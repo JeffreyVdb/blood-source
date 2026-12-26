@@ -1,0 +1,5 @@
+{
+  "prompt": "Create a full-bleed standalone illustration plate. Use the supplied image solely as the style reference: Polish donor poster, flat screenprint and cut-paper shapes, solid scarlet ground, near-black maroon vessels with a crimson wall, coral-red dimpled cells, pale pink white cells with lobed violet nuclei, slight gouache edge and ink grain. Match the reference palette and handmade character closely. No text, letters, numbers, UI, dotted lines, medical crosses, faces, gore, arrows or watermarks. Landscape 3:2. Leave the entire LEFT 45% absolutely empty solid scarlet, uninterrupted negative space. Confine ALL artwork to the right 55%. One thick artery rises from bottom at 58% of canvas width and sweeps in a graceful S, dividing into ever finer branches across the right, exiting top and right edges. Dense streaming cells inside, a few white cells amongst them.",
+  "model": "OpenAI ImageGen (version undisclosed)",
+  "tool": "image_gen.imagegen"
+}

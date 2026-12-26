@@ -1,0 +1,5 @@
+{
+  "prompt": "Create a full-bleed standalone illustration plate. Use the supplied image solely as the style reference: Polish donor poster, flat screenprint and cut-paper shapes, solid scarlet ground, near-black maroon vessels with a crimson wall, coral-red dimpled cells, pale pink white cells with lobed violet nuclei, slight gouache edge and ink grain. Match the reference palette and handmade character closely. No text, letters, numbers, UI, dotted lines, medical crosses, faces, gore, arrows or watermarks. Landscape 3:2. One massive uninterrupted thick dark maroon artery spans the whole frame horizontally, from left edge to right edge across the lower middle of the canvas, gently undulating, occupying 40% of the canvas height. ONE very narrow tributary, only a quarter of that width, curves down from the top left into this massive artery. Tiny coral cells from that small branch mingle with large red cells flowing along the main route to the right. One continuous dark flat interior with no divider. No other shapes beyond this artery and its slender tributary.",
+  "model": "OpenAI ImageGen (version undisclosed)",
+  "tool": "image_gen.imagegen"
+}

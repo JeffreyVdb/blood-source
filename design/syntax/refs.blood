@@ -1,0 +1,31 @@
+namespace example.refs
+
+/// A branch or tag, and the commit it points to.
+pub struct Ref { name: str, commit: str }
+
+pub enum RefError { Missing { name: str } }
+
+/// Reads a packed list of refs: one commit and one name to a line.
+pub fn parse(text: str) -> Vec<Ref> {
+    let refs: Vec<Ref> = []
+    for line in text.lines() {
+        if line.is_empty() || line.starts_with("#") { continue }
+        let parts = line.split(" ")
+        if parts.len() != 2 { continue }
+        let (commit, name) = (parts[0].clone(), parts[1].clone())
+        refs.push(Ref { name, commit })
+    }
+    refs
+}
+
+pub fn resolve(refs: [Ref], name: str) -> str fails { RefError } {
+    for ref in refs {
+        if ref.name == name { return ref.commit.clone() }
+    }
+    fail .Missing { name: name.clone() }
+}
+
+test "finds the commit of a branch" {
+    let refs = parse("5d20b7e refs/heads/main\n")
+    assert resolve(refs, "refs/heads/main")? == "5d20b7e"
+}

@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Design system: Blood Source</title>
+<meta name="robots" content="noindex">
+<link rel="icon" href="brand/favicon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="blood.css">
+<style>
+main{max-width:1180px;margin:auto;padding:40px clamp(16px,4vw,40px) 96px}
+main>section{margin-top:72px}
+main>section>h2{margin-bottom:20px}
+main>.page-title{margin-bottom:12px}
+#type .headline{margin-bottom:16px}#type .lead{margin-bottom:10px}
+#empty .empty{min-height:380px}
+.line{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+.line+.line{margin-top:16px}
+.region{padding:28px;border-radius:var(--r-sheet)}
+.region+.region{margin-top:16px}
+.inks{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:0;border-radius:var(--r-sheet);overflow:hidden;border:1px solid var(--line)}
+.inks li{padding:52px 14px 12px;font-size:.875rem;font-weight:600}.inks code{display:block;font-weight:400}
+.pair{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,420px),1fr));gap:28px;align-items:start}
+.pics{display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px}.pics img{border-radius:var(--r-sheet);aspect-ratio:3/2;object-fit:cover;width:100%}
+.set{display:grid;grid-template-columns:repeat(auto-fill,minmax(104px,1fr));gap:16px}.set li{display:grid;justify-items:center;gap:6px;font-size:.8125rem}.set svg{width:28px;height:28px}
+.graph{min-width:800px;width:100%}
+</style>
+</head>
+<body>
+<header class="bar on-scarlet"><a class="wordmark" href="index.html"><img src="brand/mark-on-scarlet.svg" alt="" width="34" height="34">Blood Source</a>
+<nav aria-label="Example"><a href="#graph" aria-current="page">Code</a><a href="#lists">Issues</a><a href="#lists">Pull requests</a><a href="#states">Actions</a></nav></header>
+<main>
+<h1 class="page-title">Design system</h1>
+<p class="lead prose">Every part of the interface, in the files the product ships. The reasons are in DESIGN.md. All names and figures are examples.</p>
+
+<section id="inks"><h2 class="title">Inks</h2><ul class="inks" id="swatches"></ul></section>
+
+<section id="type"><h2 class="title">Type</h2>
+<p class="headline">Bagel Fat One for headlines</p><p class="lead">Hanken Grotesk for everything people read and press.</p><p><code>Commit Mono for 5d20b7e, src/refs.blood and code</code></p></section>
+
+<section id="graph"><h2 class="title">Commit graph</h2><div class="sheet"><header><svg class="icon" aria-hidden="true"><use href="icons.svg#commit"/></svg>History<span class="label">all branches</span></header><div style="overflow-x:auto;padding:12px 8px" id="history" tabindex="0" role="group" aria-label="Commit graph"></div></div></section>
+
+<section id="buttons"><h2 class="title">Buttons</h2>
+<div class="region on-serum"><div class="line"><a class="button" href="#buttons">Create repository</a><button class="button quiet"><svg class="icon" aria-hidden="true"><use href="icons.svg#copy"/></svg>Copy address</button><button class="button" aria-busy="true"><svg class="icon" aria-hidden="true"><use href="icons.svg#wait"/></svg>Merging</button><button class="button" disabled>Merge</button><a href="#buttons">A link in text</a></div></div>
+<div class="region on-scarlet"><div class="line"><a class="button" href="#buttons">Create repository</a><button class="button quiet">Copy address</button><button class="button" disabled>Merge</button><a href="#buttons">A link in text</a></div></div>
+<div class="region on-clot"><div class="line"><a class="button" href="#buttons">Create repository</a><button class="button quiet">Copy address</button><button class="button" disabled>Merge</button><a href="#buttons">A link in text</a></div></div></section>
+
+<section id="fields"><h2 class="title">Fields</h2><div class="pair">
+<div class="field"><label for="f1">Repository name</label><input class="input" id="f1" placeholder="my-project" aria-describedby="h1"><p class="hint" id="h1">Letters, digits, dots and dashes.</p></div>
+<div class="field"><label for="f2">Repository name</label><input class="input" id="f2" value="my project" aria-invalid="true" aria-describedby="h2"><p class="error" id="h2"><svg class="icon" aria-hidden="true"><use href="icons.svg#issue"/></svg>Names cannot have spaces. Try “my-project”.</p></div>
+<div class="field"><label for="f3">Default branch</label><select class="input" id="f3"><option>main</option><option>trunk</option></select></div>
+<div><label class="check"><input type="checkbox" checked>Run Actions in this repository</label><label class="check"><input type="radio" name="v" checked>Private</label><label class="check"><input type="radio" name="v">Public</label></div></div></section>
+
+<section id="states"><h2 class="title">States</h2>
+<div class="line"><span class="state"><svg aria-hidden="true"><use href="icons.svg#passed"/></svg>Passed</span><span class="state"><svg aria-hidden="true"><use href="icons.svg#failed"/></svg>Failed</span><span class="state"><svg aria-hidden="true"><use href="icons.svg#running"/></svg>Running</span><span class="state"><svg aria-hidden="true"><use href="icons.svg#skipped"/></svg>Skipped</span></div>
+<div class="line"><span class="pill open"><svg class="icon" aria-hidden="true"><use href="icons.svg#pull"/></svg>Open</span><span class="pill merged"><svg class="icon" aria-hidden="true"><use href="icons.svg#merge"/></svg>Merged</span><span class="pill closed"><svg class="icon" aria-hidden="true"><use href="icons.svg#pull"/></svg>Closed</span><span class="pill draft"><svg class="icon" aria-hidden="true"><use href="icons.svg#pull"/></svg>Draft</span><span class="pill release"><svg class="icon" aria-hidden="true"><use href="icons.svg#tag"/></svg>v0.1.0</span><span class="pill wait"><svg class="icon" aria-hidden="true"><use href="icons.svg#wait"/></svg>Waiting for review</span></div>
+<div class="pair" style="margin-top:24px"><div class="notice"><svg class="icon" aria-hidden="true"><use href="icons.svg#issue"/></svg><p>This branch is two commits behind <code>main</code>.</p></div><div class="notice wait"><svg class="icon" aria-hidden="true"><use href="icons.svg#wait"/></svg><p>A run is waiting for a free runner.</p></div><div class="notice fail"><svg class="icon" aria-hidden="true"><use href="icons.svg#issue"/></svg><p>The branches conflict in one file. <a href="#states">Resolve the conflict</a></p></div></div></section>
+
+<section id="lists"><h2 class="title">Tabs, lists and labels</h2>
+<nav class="tabs" aria-label="Example tabs"><a href="#lists" aria-current="page"><svg class="icon" aria-hidden="true"><use href="icons.svg#pull"/></svg>Open <span class="count">3</span></a><a href="#lists">Merged <span class="count">18</span></a><a href="#lists">Closed</a></nav>
+<div class="sheet" style="margin-top:16px"><ul class="rows">
+<li><svg class="icon" aria-hidden="true"><use href="icons.svg#pull"/></svg><a href="#lists">Read refs without a lock</a><span class="agent"><svg class="icon" aria-hidden="true"><use href="icons.svg#agent"/></svg>agent for Ada</span><span class="state end"><svg aria-hidden="true"><use href="icons.svg#passed"/></svg>Passed</span></li>
+<li><svg class="icon" aria-hidden="true"><use href="icons.svg#pull"/></svg><a href="#lists">Stream pack files</a><span class="label">performance</span><span class="state end"><svg aria-hidden="true"><use href="icons.svg#failed"/></svg>Failed</span></li>
+<li><svg class="icon" aria-hidden="true"><use href="icons.svg#pull"/></svg><a href="#lists">Keep long lines in view</a><span class="state end"><svg aria-hidden="true"><use href="icons.svg#running"/></svg>Running</span></li></ul></div></section>
+
+<section id="code"><h2 class="title">Code and diffs</h2><div class="pair">
+<div class="sheet"><header>src/refs.blood<span class="label">Blood</span></header><pre class="code" tabindex="0" aria-label="Example code"><!-- blood 1-19 --><span class="n">1</span><i class="kw">namespace</i> example.refs
+<span class="n">2</span>
+<span class="n">3</span><i class="co">/// A branch or tag, and the commit it points to.</i>
+<span class="n">4</span><i class="kw">pub</i> <i class="kw">struct</i> <i class="ty">Ref</i> { name: <i class="ty">str</i>, commit: <i class="ty">str</i> }
+<span class="n">5</span>
+<span class="n">6</span><i class="kw">pub</i> <i class="kw">enum</i> <i class="ty">RefError</i> { <i class="ty">Missing</i> { name: <i class="ty">str</i> } }
+<span class="n">7</span>
+<span class="n">8</span><i class="co">/// Reads a packed list of refs: one commit and one name to a line.</i>
+<span class="n">9</span><i class="kw">pub</i> <i class="kw">fn</i> <i class="fn">parse</i>(text: <i class="ty">str</i>) -&gt; <i class="ty">Vec</i>&lt;<i class="ty">Ref</i>&gt; {
+<span class="n">10</span>    <i class="kw">let</i> refs: <i class="ty">Vec</i>&lt;<i class="ty">Ref</i>&gt; = []
+<span class="n">11</span>    <i class="kw">for</i> line <i class="kw">in</i> text.<i class="fn">lines</i>() {
+<span class="n">12</span>        <i class="kw">if</i> line.<i class="fn">is_empty</i>() || line.<i class="fn">starts_with</i>(<i class="st">"#"</i>) { <i class="kw">continue</i> }
+<span class="n">13</span>        <i class="kw">let</i> parts = line.<i class="fn">split</i>(<i class="st">" "</i>)
+<span class="n">14</span>        <i class="kw">if</i> parts.<i class="fn">len</i>() != <i class="nu">2</i> { <i class="kw">continue</i> }
+<span class="n">15</span>        <i class="kw">let</i> (commit, name) = (parts[<i class="nu">0</i>].<i class="fn">clone</i>(), parts[<i class="nu">1</i>].<i class="fn">clone</i>())
+<span class="n">16</span>        refs.<i class="fn">push</i>(<i class="ty">Ref</i> { name, commit })
+<span class="n">17</span>    }
+<span class="n">18</span>    refs
+<span class="n">19</span>}<!-- /blood --></pre></div>
+<div class="sheet"><header>src/refs.blood<span class="num">+2 −1</span></header><div class="code" tabindex="0" role="group" aria-label="Example diff"><div class="diff"><div><span class="n">22</span><span> </span><span>    <i class="kw">for</i> ref <i class="kw">in</i> refs {</span></div><div class="del"><span class="n">23</span><span>−</span><span>        <i class="kw">let</i> hit = <mark>ref.name</mark> == name</span></div><div class="add"><span class="n">23</span><span>+</span><span>        <i class="kw">if</i> <mark>ref.name == name</mark> {</span></div><div class="add"><span class="n">24</span><span>+</span><span>            <i class="kw">return</i> ref.commit.<i class="fn">clone</i>()</span></div><div><span class="n">25</span><span> </span><span>    }</span></div></div></div></div></div></section>
+
+<section id="icons"><h2 class="title">Icons</h2><ul class="set" id="set"></ul></section>
+
+<section id="empty"><h2 class="title">Nothing here yet</h2><div class="sheet empty"><h3 class="headline">No commits yet</h3><p>Push a branch and its history starts to flow.</p></div></section>
+
+<section id="art"><h2 class="title">Plates and mark</h2><div class="pics"><img src="art/hero-flow.webp" alt="An artery that divides into fine vessels" loading="lazy"><img src="art/merge.webp" alt="A vessel that joins a wider one" loading="lazy"><img src="art/release.webp" alt="A white cell among red cells" loading="lazy"></div>
+<div class="line" style="margin-top:24px"><img src="brand/favicon.svg" alt="The mark" width="96" height="96"><img src="brand/icon-192.png" alt="The app icon" width="96" height="96" style="border-radius:22px"><img src="brand/favicon.svg" alt="" width="32" height="32"><img src="brand/favicon.svg" alt="" width="16" height="16"></div></section>
+</main>
+<script type="module">
+import { graph, parse } from "./graph.js";
+const tab = "\t", log = [["c662fc2","6e04a11","HEAD -> main","Name the branch in the page title"],["6e04a11","525ad1e","","Say why a push was refused"],["ce85b83","48277ca","search","Search across repositories"],["48277ca","525ad1e","","Index words in the background"],["525ad1e","23a678d d09d5a2","tag: v0.1.0","Merge feature/web-hooks"],["23a678d","09d2bf3 d644897","","Merge fix/diff-view"],["d09d5a2","e8bc52f","feature/web-hooks","Render blame in one pass"],["d644897","09d2bf3","fix/diff-view","Keep long lines in view"],["09d2bf3","17d805d","","Show a file at a revision"],["e8bc52f","17d805d","","Stream pack files"],["17d805d","8403413","","Read refs without a lock"],["8403413","fef2060","","Serve clone over SSH"],["fef2060","","","Open a repository"]].map((l) => l.join(tab)).join("\n");
+document.getElementById("history").innerHTML = graph(parse(log), { width: 900 });
+const css = getComputedStyle(document.documentElement);
+document.getElementById("swatches").innerHTML = ["scarlet","crimson","clot","coral","dimple","nucleus","pass","bruise","plasma","blush","bone","serum","paper","added","added-word","removed","removed-word"].map((n, i) => { const c = css.getPropertyValue("--" + n); return `<li style="background:${c};color:var(--${n === "coral" || i > 7 ? "clot" : "bone"})">${n}<code>${c}</code></li>`; }).join("");
+const sheet = new DOMParser().parseFromString(await (await fetch("icons.svg")).text(), "image/svg+xml");
+document.getElementById("set").innerHTML = [...sheet.querySelectorAll("symbol")].map(({ id }) => `<li><svg class="icon" aria-hidden="true"><use href="icons.svg#${id}"/></svg>${id}</li>`).join("");
+</script>
+</body>
+</html>

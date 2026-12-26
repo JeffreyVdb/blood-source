@@ -1,0 +1,10 @@
+node_modules/
+# Impeccable's working files; the approved picture and the briefs are kept
+.impeccable/*
+!.impeccable/surfaces/
+!.impeccable/mocks/
+.impeccable/mocks/*
+!.impeccable/mocks/decision/
+.impeccable/mocks/decision/*
+!.impeccable/mocks/decision/assigned.png
+!.impeccable/mocks/decision/assigned.png.json

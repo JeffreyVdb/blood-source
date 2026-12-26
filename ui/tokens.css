@@ -1,0 +1,46 @@
+/* Blood Source: design tokens. DESIGN.md says what each one is for; design/check-colors.py tests the pairs. */
+@font-face{font-family:"Bagel Fat One";src:url(fonts/bagel-fat-one.woff2) format("woff2");font-display:swap}
+@font-face{font-family:"Hanken Grotesk";src:url(fonts/hanken-grotesk.woff2) format("woff2");font-weight:400 700;font-display:swap}
+@font-face{font-family:"Commit Mono";src:url(fonts/commit-mono.woff2) format("woff2");font-display:swap}
+
+:root{
+  /* inks */
+  --scarlet:#cf0f27; --crimson:#8f0a20; --clot:#3a0510;
+  --blush:#ffe1da; --bone:#fff3ee; --serum:#fff1ed; --paper:#fff8f5; --bruise:#8a2c3a;
+  --coral:#ff5257; --dimple:#c40f27; --nucleus:#6f3f98; --plasma:#ffc24d; --pass:#1f6f63;
+  --added:#d3e2fc; --added-word:#a9c8fb; --removed:#ffd2b8; --removed-word:#ffb184;
+  /* syntax */
+  --syn-keyword:#a30d22; --syn-type:#17568c; --syn-function:#3a0510; --syn-string:#7f4300; --syn-number:#7f4300; --syn-comment:#75505a;
+  --hairline:#e9bdb8; --edge:#a9545f;
+
+  /* type */
+  --display:"Bagel Fat One",system-ui,sans-serif;
+  --sans:"Hanken Grotesk",system-ui,sans-serif;
+  --mono:"Commit Mono",ui-monospace,"SF Mono",Menlo,Consolas,monospace;
+  --t-poster:clamp(3.25rem,1.6rem + 6vw,6rem);
+  --t-headline:clamp(2.25rem,1.5rem + 2.6vw,3.75rem);
+  --t-page:2rem; --t-title:1.25rem; --t-lead:1.375rem; --t-body:1rem; --t-small:.875rem; --t-code:.875rem;
+
+  /* space, shape, time */
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px; --s6:32px; --s7:48px; --s8:72px; --s9:112px;
+  --r-control:10px; --r-sheet:16px; --r-full:999px;
+  --control:40px;
+  --float:0 14px 34px -8px rgb(58 5 16 / .35);
+  --ease:cubic-bezier(.16,1,.3,1); --quick:.14s;
+
+  /* roles on a pale, reading page */
+  --ground:var(--serum); --sheet:var(--paper); --ink:var(--clot); --muted:var(--bruise);
+  --act:var(--scarlet); --act-hover:#a90c20; --on-act:var(--bone); --focus:var(--clot);
+  --line:var(--hairline); --control-edge:var(--edge); --hover:#ffe3dd;
+}
+/* The same roles on Scarlet and on Clot. Put the class on any region. */
+.on-scarlet{
+  --ground:var(--scarlet); --sheet:var(--clot); --ink:var(--bone); --muted:var(--bone);
+  --act:var(--blush); --act-hover:#fff; --on-act:var(--clot); --focus:var(--bone);
+  --line:#e8606b; --control-edge:var(--blush); --hover:var(--crimson);
+}
+.on-clot{
+  --ground:var(--clot); --sheet:#4a0a17; --ink:var(--blush); --muted:#e8a9a3;
+  --act:var(--blush); --act-hover:#fff; --on-act:var(--clot); --focus:var(--bone);
+  --line:#6d1c2a; --control-edge:#b8606a; --hover:#54101d;
+}
