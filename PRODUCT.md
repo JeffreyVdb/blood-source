@@ -7,7 +7,7 @@
 web
 
 ## Stack
-Server written in [Blood](https://github.com/anomalyco/blood) . Front end: static HTML, CSS and JavaScript in `ui/`, without a framework or build step, meant to be embedded in the binary.
+Server written in [Blood](https://github.com/anomalyco/blood) . Web interface: SolidJS and Vite, built to static files that are embedded in the binary (decided on 2026-12-27). The landing page and design system in `ui/` stay static HTML, CSS and JavaScript without a build step.
 
 ## Users
 One person or a small team who run their own server and want their Git repositories on it, in place of something like Forgejo. They install it, administer it and use it themselves.
@@ -27,12 +27,12 @@ The occasion: in July 2026 the members of Codeberg voted 358 to 144 to bar proje
 It is written in Blood, the systems language by Anomalyco that compiles to one native binary. Any claim beyond that (size, memory, speed) is undecided until it can be measured.
 
 ## Capabilities and Constraints
-- Only the design system and the landing page exist. No server yet.
+- Only the design system and the landing page exist. No server yet; [docs/PLAN.md](docs/PLAN.md) says how it gets built.
 - Blood code is highlighted from the first release: in files, diffs, blame and search results. Use the grammar that the language maintains itself (MIT; TextMate and tree-sitter, in `editors/` of anomalyco/blood), so that new syntax arrives with it. On 2026-12-26 GitHub did not colour `.blood` files; its support was an open pull request, github-linguist/linguist#8427. Check that before repeating it.
-- Issues, pull requests and CI are part of the product. Federation, mirroring, packages and wikis are undecided, and so is the order of building.
+- Issues, pull requests and CI are part of the product. Federation, mirroring, packages and wikis are undecided, and the order of building is in [docs/PLAN.md](docs/PLAN.md).
 - CI resembles GitHub Actions and is functionally compatible with Forgejo Actions, with a runner of its own. Existing workflow files run unchanged.
 - The API is compatible with the Gitea and Forgejo command lines, so that T3 Code works with it without an integration of its own. [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md) says what that takes.
-- Terminology is that of Git and Gitea: repository, branch, commit, merge, tag, diff, clone, issue, pull request, workflow, run, job, runner.
+- Terminology is that of Git and Gitea: repository, branch, commit, merge, tag, diff, clone, issue, workflow, run, job, runner. One exception, decided on 2026-12-27: a pull request is called a **merge request**. The compatible API, `fj`, `gt` and web addresses keep `pulls`.
 - Blood is early pre-alpha, with no backward compatibility before 1.0, and its cryptography and TLS are unaudited. Its own README says not to use them in production. Copy must not promise more.
 
 ## Brand Commitments
