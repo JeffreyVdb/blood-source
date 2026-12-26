@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Blood Source: a Git forge you host yourself</title>
-<meta name="description" content="A self-hosted Git forge written in Blood, for people and their coding agents. In development, not released yet.">
+<meta name="description" content="A self-hosted Git forge written in Blood, meant to replace Forgejo for people and coding agents. In development, not released yet.">
 <meta name="theme-color" content="#cf0f27">
 <link rel="icon" href="brand/favicon.svg" type="image/svg+xml">
 <link rel="icon" href="brand/favicon.ico" sizes="16x16 32x32 48x48">
@@ -28,8 +28,8 @@
   <section class="hero">
     <div class="say">
       <h1 class="poster">Your code has a pulse.</h1>
-      <p class="lead">A Git forge you host yourself, written in Blood. For you, your team and your coding agents.</p>
-      <p class="go"><a class="button large" href="https://github.com/JeffreyVdb/blood-source">Follow it on GitHub</a><a href="#today">Not released yet: see progress</a></p>
+      <p class="lead">A self-hosted Git forge written in Blood, meant to replace Forgejo. For you and your coding agents.</p>
+      <p class="go"><a class="button large" href="https://github.com/JeffreyVdb/blood-source">Follow it on GitHub</a><a href="#today">Not out yet. See what exists</a></p>
     </div>
     <div class="history">
 <!-- artery -->
@@ -59,11 +59,11 @@
   <section class="branches" id="branches">
     <div class="say">
       <h2 class="headline">Branches, the way they grow</h2>
-      <p class="lead">Every branch is a vessel. It leaves the artery, carries its commits, and flows back in when you merge.</p>
+      <p class="lead">Each branch splits off the artery to carry its commits. When you merge, it flows back in.</p>
       <dl class="key">
         <div><dt><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 0v48" stroke="#ffe1da" stroke-width="27"/><path d="M24 0v48" stroke="#3a0510" stroke-width="22"/><ellipse cx="24" cy="24" rx="9" ry="8" fill="#ff5257"/><ellipse cx="24" cy="24" rx="4.600" ry="4" fill="#c40f27"/></svg><span>Red cell</span></dt><dd>A commit. Merges are larger.</dd></div>
-        <div><dt><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 2c8-1 13 3 18 8s4 11 3 17-6 12-12 16-14 3-20 0S3 33 2 25s2-14 8-18 8-4 14-5Z" fill="#ffe1da"/><path d="M16 30l8-14 9 14" fill="none" stroke="#6f3f98" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/></svg><span>White cell</span></dt><dd>A release. You see it from far away.</dd></div>
-        <div><dt><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M12 0v48M36 0v48" stroke="#ffe1da" stroke-width="17"/><path d="M36 0v48" stroke="#cf0f27" stroke-width="20"/><path d="M36 0v48" stroke="#ffe1da" stroke-width="10"/><path d="M12 0v48" stroke="#3a0510" stroke-width="13"/><path d="M36 0v48" stroke="#3a0510" stroke-width="6"/></svg><span>Wide or thin</span></dt><dd>How much work a branch has carried.</dd></div>
+        <div><dt><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M24 2c8-1 13 3 18 8s4 11 3 17-6 12-12 16-14 3-20 0S3 33 2 25s2-14 8-18 8-4 14-5Z" fill="#ffe1da"/><path d="M16 30l8-14 9 14" fill="none" stroke="#6f3f98" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/></svg><span>White cell</span></dt><dd>A release. Hard to miss in the graph.</dd></div>
+        <div><dt><svg viewBox="0 0 48 48" aria-hidden="true"><path d="M12 0v48M36 0v48" stroke="#ffe1da" stroke-width="17"/><path d="M36 0v48" stroke="#cf0f27" stroke-width="20"/><path d="M36 0v48" stroke="#ffe1da" stroke-width="10"/><path d="M12 0v48" stroke="#3a0510" stroke-width="13"/><path d="M36 0v48" stroke="#3a0510" stroke-width="6"/></svg><span>Wide or thin</span></dt><dd>How many commits the branch carries.</dd></div>
       </dl>
     </div>
     <figure>
@@ -84,8 +84,8 @@
 <section class="fluent on-serum" id="blood">
   <div class="say">
     <h2 class="headline">Written in Blood. Fluent in it, too.</h2>
-    <p class="lead">Blood is brand new, and GitHub does not colour <code>.blood</code> files yet. Blood Source will, from its first release.</p>
-    <p>The colours follow the language’s own grammar, in files, diffs and search results. They are chosen so that people with colour blindness can tell them apart.</p>
+    <p class="lead">Blood is brand new, so GitHub does not colour <code>.blood</code> files yet. Blood Source will, from its first release.</p>
+    <p>It follows Blood’s official grammar in files, diffs and search results. The colours are picked with colour blindness in mind.</p>
   </div>
   <figure>
     <div class="sheet float">
@@ -117,8 +117,8 @@
 <section class="agents on-serum" id="agents">
   <div class="say">
     <h2 class="headline">Your agents are users too</h2>
-    <p class="lead">They get accounts of their own, tokens that open only what you allow, and one search across every repository you host.</p>
-    <p>The plan is a search in the manner of <a href="https://github.com/sourcegraph/zoekt">Zoekt</a>: regular expressions and symbols, answered with the file, the line and the code around it. By API, command line or MCP, and never from a repository the asker may not read.</p>
+    <p class="lead">They will get their own accounts, tokens limited to what you allow, and one search across every repository you host.</p>
+    <p>Search will be modelled on <a href="https://github.com/sourcegraph/zoekt">Zoekt</a>: regex and symbols, returning the file, line and surrounding code. Call it by API, command line or MCP. It will never show code from a repository that account may not read.</p>
   </div>
   <figure>
     <div class="sheet float">
@@ -139,7 +139,7 @@
 <section class="actions" id="actions">
   <div class="say">
     <h2 class="headline">Bring your workflows as they are</h2>
-    <p class="lead">Blood Source is meant to replace Forgejo whole: issues, pull requests and Actions, with a runner of its own. Your workflow files should run unchanged, and <code>fj</code> should not notice the difference.</p>
+    <p class="lead">Blood Source is meant to replace Forgejo whole: issues, pull requests and Actions with its own runner. Your Forgejo and GitHub-style workflows should run unchanged, and <code>fj</code> and <code>gt</code> should not notice the swap.</p>
     <ul class="checks" aria-label="Example of a workflow run">
       <li class="state"><svg aria-hidden="true"><use href="icons.svg#passed"/></svg>build: passed</li>
       <li class="state"><svg aria-hidden="true"><use href="icons.svg#failed"/></svg>test: failed</li>
@@ -154,13 +154,13 @@
     <div><h3 class="title">Here today</h3><ul><li>The design: colours, type, icons and components</li><li>A commit graph drawn from <code>git log</code></li><li>Colours for Blood code</li><li>This page</li></ul></div>
     <div><h3 class="title">Still to build</h3><ul><li>The Git server, over SSH and HTTPS</li><li>Issues and pull requests</li><li>Actions and their runner</li><li>Code search and access for agents</li><li>The API that <code>fj</code> and <code>gt</code> speak</li></ul></div>
   </div>
-  <p class="prose">Blood itself is early pre-alpha, and its cryptography has not been audited. Do not trust Blood Source with your only copy of anything when it arrives.</p>
+  <p class="prose">Blood is early pre-alpha, and its cryptography has not been audited. When Blood Source arrives, keep backups. Do not trust it with your only copy of anything.</p>
 </section>
 
 <section class="close">
   <div class="say">
     <h2 class="poster">Built with AI.<br>All of it.</h2>
-    <p class="lead">Yours may be, too. It is your server.</p>
+    <p class="lead">Yours can be, too. It is your server.</p>
     <p class="go"><a class="button large" href="https://github.com/JeffreyVdb/blood-source">Follow it on GitHub</a></p>
   </div>
 </section>
