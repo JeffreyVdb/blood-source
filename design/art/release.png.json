@@ -1,0 +1,5 @@
+{
+  "prompt": "Create a full-bleed standalone illustration plate. Use the supplied image solely as the style reference: Polish donor poster, flat screenprint and cut-paper shapes, solid scarlet ground, near-black maroon vessels with a crimson wall, coral-red dimpled cells, pale pink white cells with lobed violet nuclei, slight gouache edge and ink grain. Match the reference palette and handmade character closely. No text, letters, numbers, UI, dotted lines, medical crosses, faces, gore, arrows or watermarks. Square 1:1. Just one large luminous pale pink white cell with a bold connected three-lobed violet nucleus, central focal point about 40% of frame width, carried by a flowing crowd of tumbling red cells at various angles on scarlet. No vessels. This stands for a release tag.",
+  "model": "OpenAI ImageGen (version undisclosed)",
+  "tool": "image_gen.imagegen"
+}

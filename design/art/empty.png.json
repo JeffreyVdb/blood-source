@@ -1,0 +1,5 @@
+{
+  "prompt": "Create a full-bleed standalone illustration plate. Use the supplied image solely as the style reference: Polish donor poster, flat screenprint and cut-paper shapes, solid scarlet ground, near-black maroon vessels with a crimson wall, coral-red dimpled cells, pale pink white cells with lobed violet nuclei, slight gouache edge and ink grain. Match the reference palette and handmade character closely. No text, letters, numbers, UI, dotted lines, medical crosses, faces, gore, arrows or watermarks. Landscape 3:2. Extremely minimal. A thin empty pale pink vessel (override the dark vessel style here, two delicate blush pink flowing parallel edges enclosing plain scarlet) gently bends across the lower third. Exactly ONE small coral dimpled red cell just entering the vessel on the left. No other cells, no branches, no other elements. Vast free space on solid scarlet. A repository without commits.",
+  "model": "OpenAI ImageGen (version undisclosed)",
+  "tool": "image_gen.imagegen"
+}
