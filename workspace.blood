@@ -1,0 +1,10 @@
+/// Blood Source. Every member shares one pinned compiler and one lock file.
+Workspace {
+    toolchain: "0.0.24"
+    members: ["server", "pkg/*"]
+    grants: [
+        Grant { via: ["http", "schedule"], caps: [.Clock] }
+        Grant { via: ["http", "tls"], caps: [.Fs] }
+        Grant { via: ["http", "tls.io"], caps: [.Fs, .Net] }
+    ]
+}

@@ -1,0 +1,15 @@
+/// The official SQLite C library as an adapter for `sql.Db`.
+Package {
+    name: "csqlite"
+    src: "src"
+    deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }]
+    ffi: Ffi {
+        symbols: ["csq_*"]
+        common: Link {
+            c_sources: ["native/csqlite.c", "native/sqlite/sqlite3.c"]
+            include_dirs: ["native/sqlite"]
+            c_flags: ["-O2", "-DSQLITE_THREADSAFE=1"]
+            libs: ["m"]
+        }
+    }
+}

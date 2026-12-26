@@ -1,0 +1,6 @@
+/// An HTTP/1.1 server with one thread per active request and streamed bodies.
+Package {
+    name: "httpd"
+    src: "src"
+    deps: [Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }]
+}

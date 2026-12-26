@@ -8,3 +8,9 @@ node_modules/
 .impeccable/mocks/decision/*
 !.impeccable/mocks/decision/assigned.png
 !.impeccable/mocks/decision/assigned.png.json
+
+# Builds
+/build/
+/web/dist/
+/server/generated/
+__pycache__/

@@ -1,0 +1,7 @@
+namespace csqlite
+
+pub shareable extern service Sys {
+    fn version() -> i32 = "csq_version";
+}
+
+pub fn version() -> i32 needs { Sys } { Sys.version() }
