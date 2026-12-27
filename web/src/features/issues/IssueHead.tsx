@@ -6,12 +6,12 @@ import * as settings from '#texts/settings';
 import * as t from '#texts/one-issue';
 import { ApiError } from '../../api/client';
 import { change, forgetOnLeaving } from '../../api/page';
-import type { IssueData } from '../../api/shapes-issues';
+import type { Repo } from '../../api/shapes';
+import type { IssueData, IssueLine, Text } from '../../api/shapes-issues';
 import { repoAddress } from '../../app/addresses';
 import { createForm } from '../../app/form';
 import { Heading } from '../../app/Page';
-import { Dialog } from '../../design/Dialog';
-import { FormError, SelectField, SendButton } from '../../design/Field';
+import { FormError, SendButton } from '../../design/Field';
 import { Icon } from '../../design/Icon';
 import { Menu } from '../../design/Menu';
 import { Time } from '../../design/Time';
@@ -22,6 +22,7 @@ import { StatePill } from '../discussion/State';
 import { WritingIcon } from '../discussion/WritingIcon';
 import { Confirm } from '../settings/parts';
 import { createAct } from '../settings/act';
+import { LockDialog } from './LockDialog';
 
 /** The title of an issue, how it stands, and what can be done with the whole of it. */
 export function IssueHead(props: { data: IssueData }) {
@@ -89,7 +90,15 @@ export function IssueHead(props: { data: IssueData }) {
   );
 }
 
-function EditTitle(props: { data: IssueData; onClose: () => void }) {
+/** The field for another title, also of a merge request. */
+export function EditTitle(props: {
+  data: {
+    repo: Repo;
+    issue: Pick<IssueLine, 'number' | 'title'>;
+    text: Pick<Text, 'version'>;
+  };
+  onClose: () => void;
+}) {
   let base = untrack(() => ({ title: props.data.issue.title, version: props.data.text.version }));
   const [saved, setSaved] = createSignal<string>();
   const save = async (title: string): Promise<void> => {
@@ -173,12 +182,6 @@ function MoreMenu(props: { data: IssueData }) {
   const repo = () => props.data.repo;
   const at = () => `${forgejo(repo())}/issues/${props.data.issue.number}`;
   const close = () => setAsked(undefined);
-  const lock = createForm<'reason'>({
-    send: async ({ reason }) => {
-      await changeIn(repo(), 'PUT', `${at()}/lock`, { lock_reason: reason });
-      close();
-    },
-  });
   const remove = async () => {
     const list = `${repoAddress(repo())}/issues`;
     await change('DELETE', at(), undefined, { forget: [] });
@@ -246,29 +249,7 @@ function MoreMenu(props: { data: IssueData }) {
       </Menu>
       <FormError text={error()} />
       <Show when={asked() === 'lock'}>
-        <Dialog title={t.lockTitle} onClose={close}>
-          <form class="form" onSubmit={lock.submit}>
-            <FormError text={lock.at('form')} />
-            <p>{t.lockAbout}</p>
-            <SelectField
-              name="reason"
-              label={t.reason}
-              options={[
-                { value: '', words: t.noReason },
-                { value: 'resolved', words: t.resolved },
-                { value: 'off-topic', words: t.offTopic },
-                { value: 'too heated', words: t.tooHeated },
-                { value: 'spam', words: t.spam },
-              ]}
-            />
-            <div class="choices">
-              <SendButton busy={lock.busy()}>{t.lock}</SendButton>
-              <button class="button quiet" type="button" onClick={close}>
-                {fields.cancel}
-              </button>
-            </div>
-          </form>
-        </Dialog>
+        <LockDialog repo={repo()} number={props.data.issue.number} onClose={close} />
       </Show>
       <Show when={asked() === 'delete'}>
         <Confirm

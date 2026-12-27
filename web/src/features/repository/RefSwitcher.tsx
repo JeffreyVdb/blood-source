@@ -29,6 +29,8 @@ export interface SwitcherProps {
   about?: Record<PointKind | 'other', (values: { name: string }) => string>;
   /** The key that opens it, `w` without one. */
   keys?: string;
+  /** Where a tag or a commit makes no sense. */
+  only?: 'branch';
   to: (point: { kind: PointKind; name: string }) => string;
   /** Where there is nothing at this path, it leads to the files at the top, and says so. */
   path?: string;

@@ -40,7 +40,7 @@ export default function SwitchRef(props: SwitcherProps & { onClose: () => void }
           `${BASE}/repos${repoAddress(props.repo)}/refs?kind=${kind}&q=${encodeURIComponent(words)}&limit=${SHOWN}`,
           { read: (json) => json as Names, signal },
         );
-      const [branch, tag] = await Promise.all([ask('branch'), ask('tag')]);
+      const [branch, tag] = await Promise.all([ask('branch'), props.only ? NONE : ask('tag')]);
       return { branch, tag };
     },
   );
@@ -111,6 +111,7 @@ export default function SwitchRef(props: SwitcherProps & { onClose: () => void }
   };
   const groups = createMemo(() => {
     const now = text().trim();
+    if (props.only) return [group('branch')];
     const id = ID.test(now) ? [choice('commit', now.toLowerCase())] : [];
     return [group('branch'), group('tag'), { name: repository.commits, choices: id }];
   });
@@ -119,13 +120,13 @@ export default function SwitchRef(props: SwitcherProps & { onClose: () => void }
     <Dialog title={props.label ?? repository.switchRef} kind="top" onClose={() => props.onClose()}>
       <Picker
         label={props.label ?? repository.switchRef}
-        placeholder={t.placeholder}
+        placeholder={props.only ? t.branchPlaceholder : t.placeholder}
         text={text()}
         onText={setText}
         groups={groups()}
         busy={search.busy() || looking()}
         failed={search}
-        none={<p>{t.none}</p>}
+        none={<p>{props.only ? t.noBranch : t.none}</p>}
         onPick={(picked) => {
           if (picked.to) void go(picked.to, picked.id);
         }}

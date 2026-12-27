@@ -5,13 +5,20 @@ import { withQuery } from '../../app/query';
 import { Icon } from '../../design/Icon';
 
 /** Open or closed ones, each with how many there are. */
-export function StateLinks(props: { state: string; open: number; closed: number; label?: string }) {
+export function StateLinks(props: {
+  state: string;
+  open: number;
+  closed: number;
+  label?: string;
+  /** They are merge requests. */
+  merge?: boolean;
+}) {
   const location = useLocation();
   const to = (state?: string) => withQuery(location, { state, page: undefined });
   return (
     <nav class="segments state-links" aria-label={props.label ?? t.state}>
       <a href={to()} aria-current={props.state === 'open' ? 'true' : undefined}>
-        <Icon name="issue" />
+        <Icon name={props.merge ? 'pull' : 'issue'} />
         {t.open} <span class="num">{number(props.open)}</span>
       </a>
       <a href={to('closed')} aria-current={props.state === 'closed' ? 'true' : undefined}>

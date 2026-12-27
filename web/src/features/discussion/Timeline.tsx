@@ -1,4 +1,5 @@
 import { useLocation, useNavigate } from '@solidjs/router';
+import type { JSX } from '@solidjs/web';
 import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
 import * as t from '#texts/discussion';
 import type { Repo, Someone } from '../../api/shapes';
@@ -27,6 +28,8 @@ export function Timeline(props: {
   };
   onQuote?: (said: string) => void;
   people?: Someone[];
+  /** Shows a review with all that it says. Without it, or if it gives nothing, it is a line. */
+  review?: (entry: TimelineEntry) => JSX.Element;
 }) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -113,7 +116,16 @@ export function Timeline(props: {
                   {(group) => (
                     <Show
                       when={group()[0]?.text}
-                      fallback={<EventLine group={group()} repo={props.repo} merge={props.merge} />}
+                      fallback={
+                        <Show
+                          when={group()[0]?.kind === 'review' && props.review?.(group()[0]!)}
+                          fallback={
+                            <EventLine group={group()} repo={props.repo} merge={props.merge} />
+                          }
+                        >
+                          {(review) => review()}
+                        </Show>
+                      }
                     >
                       {(text) => {
                         const entry = () => group()[0]!;

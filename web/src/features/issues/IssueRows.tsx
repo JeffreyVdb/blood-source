@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import { For, Show } from 'solid-js';
 import * as d from '#texts/discussion';
 import * as t from '#texts/issues';
@@ -15,8 +16,10 @@ export const issueAddress = (issue: Pick<IssueLine, 'owner' | 'repository' | 'nu
   `${repoAddress({ owner: issue.owner, name: issue.repository })}/${issue.merge ? 'pulls' : 'issues'}/${issue.number}`;
 
 /** Issues or merge requests below each other. */
-export function IssueRows(props: {
-  items: IssueLine[];
+export function IssueRows<T extends IssueLine>(props: {
+  items: T[];
+  /** More about each, at the end of its second line. */
+  about?: (issue: T) => JSX.Element;
   /** Says in which repository each is, for lists over several. */
   everywhere?: boolean;
   /** Where the labels lead, in the list of one repository. */
@@ -69,6 +72,7 @@ export function IssueRows(props: {
                 <Show when={issue().due_at}>
                   {(due) => <DueDate at={due()} open={issue().state === 'open'} />}
                 </Show>
+                {props.about?.(issue())}
               </p>
             </div>
             <span class="end issue-end">

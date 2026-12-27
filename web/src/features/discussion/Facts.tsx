@@ -68,6 +68,7 @@ export function Facts(props: {
       milestoneOption,
       props.of.milestone ? [props.of.milestone] : [],
       (one) => one.closed_at === null,
+      props.list,
     );
     return all.length > 0 ? [{ key: '0', words: t.noMilestone, first: true }, ...all] : [];
   };
@@ -100,6 +101,7 @@ export function Facts(props: {
                   labelOption,
                   props.of.labels,
                   (one) => !one.archived,
+                  props.list,
                 )
               }
               onChoose={(keys) => void change('labels', { labels: keys.map(Number) })}
@@ -132,7 +134,16 @@ export function Facts(props: {
               button={<WritingIcon name="pencil" />}
               many
               chosen={accounts()}
-              load={() => optionsOf(props.repo, 'writers', personOption, props.of.assignees)}
+              load={() =>
+                optionsOf(
+                  props.repo,
+                  'writers',
+                  personOption,
+                  props.of.assignees,
+                  undefined,
+                  props.list,
+                )
+              }
               onChoose={(assignees) => void change('assignees', { assignees })}
               none={t.nobodyToAssign}
               end={t.savedOnClose}
@@ -274,7 +285,7 @@ export function Facts(props: {
 }
 
 /** A name with what it has, and the way to change it at its end. */
-function Fact(props: {
+export function Fact(props: {
   name: string;
   shown: boolean;
   busy: boolean;

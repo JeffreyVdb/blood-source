@@ -1,3 +1,4 @@
+import type { JSX } from '@solidjs/web';
 import { createEffect, createSignal, flush, lazy, Loading, Show } from 'solid-js';
 import * as t from '#texts/discussion';
 import type { Someone } from '../../api/shapes';
@@ -36,13 +37,25 @@ export function TextCard(props: {
   /** Puts it into the field for a new comment. Without it, nobody can answer here. */
   onQuote?: (said: string) => void;
   people?: Someone[];
+  /** At the end of the first line, such as that nobody else sees it yet. */
+  note?: JSX.Element;
+  /** Between the first line and the text. */
+  end?: JSX.Element;
+  /** More things to do with it, in its menu. */
+  more?: (close: () => void) => JSX.Element;
 }) {
   const { session } = useSession();
   const [isEditing, setEditing] = createSignal(false);
   const [isDeleting, setDeleting] = createSignal(false);
   const [showsVersions, setVersions] = createSignal(false);
   let card!: HTMLElement;
-  const isComment = () => props.place.comment !== undefined;
+  const isComment = () => {
+    const { comment, line, review } = props.place;
+    return (comment ?? line ?? review) !== undefined;
+  };
+  /** Only the server knows how to tick a box, and it does so for texts of issues and comments. */
+  const mayTick = () =>
+    props.may.change && props.place.line === undefined && props.place.review === undefined;
   const label = () =>
     isComment()
       ? t.commentBy({ person: nameOf(props.author) })
@@ -103,6 +116,7 @@ export function TextCard(props: {
               {t.changed}
             </button>
           </Show>
+          {props.note}
         </p>
         <Menu
           align="end"
@@ -133,6 +147,7 @@ export function TextCard(props: {
                   <Icon name="link" />
                   {t.copyLink}
                 </button>
+                {props.more?.(close)}
                 <Show when={props.may.delete}>
                   <button type="button" onClick={item(() => setDeleting(true))}>
                     <Icon name="bin" />
@@ -150,8 +165,9 @@ export function TextCard(props: {
           fallback={
             <>
               <Show when={props.text.html.trim()} fallback={<p class="muted">{t.noText}</p>}>
-                <RenderedText html={props.text.html} onTick={props.may.change ? tick : undefined} />
+                <RenderedText html={props.text.html} onTick={mayTick() ? tick : undefined} />
               </Show>
+              {props.end}
               <Reactions
                 place={props.place}
                 reactions={props.text.reactions}
