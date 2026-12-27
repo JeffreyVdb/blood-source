@@ -31,6 +31,9 @@ async function madeUp(options, path) {
       const type = TYPES[pathname.split(".").at(-1)];
       return route.fulfill({ body, contentType: type });
     }
+    // This server has accounts. With a code in the address, the page is that of one without.
+    if (pathname === "/api/blood-source/v1/setup" && path.includes("#"))
+      return route.fulfill({ json: { open: true } });
     if (request.resourceType() !== "document") return route.continue();
     // The headers of the server, with its policy. Those that name its own files would fetch them.
     const response = await route.fetch({ maxRedirects: 0 });
@@ -48,6 +51,8 @@ const PAGES = [
   ["/", null],
   ["/", "ada"],
   ["/user/login", null],
+  ["/setup", null],
+  ["/setup#CODE", null],
   ["/explore/repos", null],
   ["/explore/users", null],
   ["/ada", "ada"],
