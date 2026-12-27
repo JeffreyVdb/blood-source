@@ -176,7 +176,7 @@ priv fn push(asked: bs.link.Session, who: bs.access.Subject, r: bs.repositories.
     }
     if talk.lost is .Some(lost) { fail lost }
     if done is .Answered { code, errors } {
-        if code != 0 { log_failure("git ended a push with code $code", errors.lossy()) }
+        if code != 0 { std.Log.log(.Info, "ssh", "git ended a push with code $code", [.Str("reason", bs.system.without_hazards(errors.lossy()))]) }
         return exit_code(code)
     }
     FATAL

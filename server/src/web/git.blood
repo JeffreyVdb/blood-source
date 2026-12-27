@@ -22,7 +22,8 @@ pub fn routes() -> Vec<bs.web.Route> {
 priv const WAIT_MS: u64 = 600_000
 
 /// The longest request for a fetch, unpacked. It lists commits, some 50 bytes for each, so this is
-/// enough for a million.
+/// enough for a million. It counts for a push only if that is compressed: a few kilobytes could become
+/// millions of refs in the memory of Git, and git itself never compresses one.
 priv const MOST_ASKED: u64 = 67_108_864
 
 /// Why there is an early answer.
@@ -188,6 +189,7 @@ priv fn fetch(mut call: httpd.Call) needs { bs.web.Services } fails { No, httpd.
     match done {
         .Ok(d) => {
             if d.code != 0 && !d.is_peer_gone { log(call, .Info, "git ended a fetch with code ${d.code}", d.errors.lossy()) }
+            if d.code != 0 && !call.has_reply() && exchange.problem is .None { fail not_understood() }
             // A signal ended it in the middle of something.
             exchange.end(mut call, d.code < 256)?
         },
@@ -224,6 +226,7 @@ priv fn push(mut call: httpd.Call) needs { bs.web.Services } fails { No, httpd.E
     match done {
         .Answered { code, errors } => {
             if code != 0 { log(call, .Info, "git ended a push with code $code", errors.lossy()) }
+            if code != 0 && !call.has_reply() && exchange.problem is .None { fail not_understood() }
             exchange.end(mut call, true)?
         },
         .Unknown { reason } => {
@@ -232,6 +235,9 @@ priv fn push(mut call: httpd.Call) needs { bs.web.Services } fails { No, httpd.E
         },
     }
 }
+
+/// Git ended without a word.
+priv fn not_understood() -> No { no(400, "Git could not do anything with this request.") }
 
 /// One request that Git answers, while [[bs.vcs.pump]] copies.
 priv struct Exchanging {
@@ -272,7 +278,7 @@ pub fn Exchanging.read(mut x: Exchanging, mut call: httpd.Call, mut into: std.by
 /// `false` at the end of the body. At most two pieces at once, however well it was compressed.
 priv fn Exchanging.read_some(mut x: Exchanging, mut call: httpd.Call, mut into: std.bytes.Bytes) -> bool needs { httpd.Io } fails { httpd.Error } {
     if !x.is_zipped { return call.read(mut into, PIECE)? > 0 }
-    if x.unpacked > MOST_ASKED && x.what is .Fetch { fail httpd.Error.BodyTooLarge { max: MOST_ASKED } }
+    if x.unpacked > MOST_ASKED { fail httpd.Error.BodyTooLarge { max: MOST_ASKED } }
     let out: Vec<u8> = []
     let packed = std.bytes.Bytes.new()
     let is_open = true
