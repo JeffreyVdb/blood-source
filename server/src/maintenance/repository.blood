@@ -1,0 +1,276 @@
+/// The maintenance of one repository.
+///
+/// 1. Whatever a crash left goes, if it is older than two days.
+/// 2. Before a full one: kept refs older than 30 days go, so that nothing leads to their objects.
+/// 3. New packs are written and synced, with their indexes. The old ones are still there.
+/// 4. The old packs are deleted, while no backup copies them. After a full one also only while no push
+///    is under way and nothing leads to an object that was left out.
+///
+/// Whatever stops this in between leaves more files than needed, and never fewer.
+namespace bs.maintenance
+
+/// What the work needs.
+pub bundle Parts = {
+    sql.Db, bs.vcs.VersionControl, bs.vcs.Engine, bs.repositories.Storage, bs.repositories.Locks, bs.pushes.Underway,
+    std.sys.Fs, std.sys.Clock, std.Log, bs.ops.Disk,
+}
+
+/// Why a repository was not maintained.
+@derive(Eq, Show)
+priv enum Trouble {
+    /// Something is in the way that passes.
+    Later { reason: str },
+    /// Trying again soon does not help.
+    Broken { reason: str },
+    /// The server is stopping.
+    Stopping,
+}
+
+priv fn from_git(e: bs.vcs.Error) -> Trouble {
+    match e {
+        .Halted => .Stopping,
+        .Busy => .Later { reason: "Too many commands of Git are running." },
+        .NoRepository { dir } => .Broken { reason: "There is no usable repository in $dir." },
+        .Damaged { detail } => .Broken { reason: "It is damaged. Git says: $detail." },
+        .Git { command, detail, .. } => .Broken { reason: "git $command failed. Git says: $detail." },
+        .System { doing, reason } => .Broken { reason: "Could not $doing: ${bs.store.describe_system(doing, reason)}." },
+        .TooSlow => .Broken { reason: "It took too long." },
+        other => .Broken { reason: "It could not be maintained: $other." },
+    }
+}
+
+priv fn from_system(doing: str, e: std.sys.IoError) -> Trouble { .Broken { reason: "Could not $doing: ${bs.store.describe_system(doing, e)}." } }
+
+/// What only a crash can have left there: longer than anything may run.
+priv const LEFTOVER_SECONDS: u64 = 172_800
+
+/// How long to wait for a moment in which old packs can go.
+priv const MOMENT_MS: u64 = 60_000
+priv const PAUSE_MS: i64 = 100
+
+/// Maintains one repository and writes down how it went. `None` if the server stops first, or if the
+/// repository was purged.
+priv fn maintain(l: bs.store.Layout, c: Candidate, kind: Kind) -> Option<Report> needs { Parts } {
+    let begin = std.sys.Clock.now()
+    let repo = bs.vcs.Repository.at(l.repository(c.storage_key))
+    let report = Report {
+        repository: title_of(c), kind, result: .Done, bytes_before: 0, bytes_after: 0, packs_before: 0, packs_after: 0, milliseconds: 0, reason: "",
+    }
+    let done = try work(l, repo, c, kind, mut report)
+    report.milliseconds = (std.sys.Clock.now() - begin) / 1_000_000
+    match done {
+        .Ok(_) => (),
+        .Err(.Stopping) => return .None,
+        .Err(.Later { reason }) => { report.result = .Postponed; report.reason = reason.clone() },
+        .Err(.Broken { reason }) => { report.result = .Failed; report.reason = reason.clone() },
+    }
+    match try write_down(c, report) {
+        .Ok(there) => if !there { return .None },
+        .Err(e) => {
+            let reason = e.message()
+            std.Log.log(.Error, "maintenance", "could not write down what was done", [.Str("repository", report.repository), .Str("reason", reason)])
+        },
+    }
+    .Some(report)
+}
+
+priv fn work(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind: Kind, mut report: Report) needs { Parts } fails { Trouble } {
+    // While a backup copies repositories, nothing could be deleted at the end.
+    let free = lock_files(l)? ?? fail Trouble.Later { reason: "A backup is copying the repositories." }
+    std.sys.Fs.close_quiet(move free)
+    try {
+        let before = bs.vcs.VersionControl.count_objects(repo)?
+        note_size(mut report, before)
+        report.bytes_before = before.bytes
+        report.packs_before = before.packs
+        for name in bs.vcs.VersionControl.remove_stale(repo, LEFTOVER_SECONDS)? {
+            std.Log.log(.Info, "maintenance", "removed what a crash had left", [.Str("repository", title_of(c)), .Str("file", name)])
+        }
+        require_space(repo, kind)?
+        if kind == .Full {
+            let since = bs.db.now() - KEEP_DAYS * bs.db.DAY
+            drop_kept(repo, since)?
+            let replaced = bs.vcs.VersionControl.repack_all(repo, since / 1000)?
+            // Before the packs go, because the old one can name commits that go with them.
+            bs.vcs.VersionControl.write_commit_graph(repo, true)?
+            drop_when_quiet(l, repo, c.id, replaced)?
+        } else {
+            let replaced = bs.vcs.VersionControl.repack(repo)?
+            bs.vcs.VersionControl.write_commit_graph(repo, false)?
+            // The new packs have all that was in the old ones, so nobody can miss anything.
+            let until = std.sys.Clock.now() + MOMENT_MS * 1_000_000
+            let lock = wait_for_files(l, until)?
+            defer std.sys.Fs.close_quiet(move lock)
+            drop_files(repo, replaced)?
+        }
+        note_size(mut report, bs.vcs.VersionControl.count_objects(repo)?)
+    } catch {
+        Trouble.Later { reason } => fail Trouble.Later { reason },
+        Trouble.Broken { reason } => fail Trouble.Broken { reason },
+        Trouble.Stopping => fail Trouble.Stopping,
+        e => fail from_git(e),
+    }
+}
+
+/// What is on the disk now, also if nothing more is done.
+priv fn note_size(mut report: Report, now: bs.vcs.ObjectCount) {
+    report.bytes_after = now.bytes
+    report.packs_after = now.packs
+}
+
+/// Deletes the refs that keep what pushes before `since` deleted or replaced. The time is in the name:
+/// `refs/blood-source/kept/<milliseconds>-<push>-<n>`.
+priv fn drop_kept(repo: bs.vcs.Repository, since: i64) needs { Parts } fails { bs.vcs.Error, Trouble } {
+    let changes: Vec<bs.vcs.RefChange> = []
+    for line in std.text.from_utf8_lossy(bs.vcs.VersionControl.packed_refs(repo)?).lines() {
+        let at = line.find(" ") ?? continue
+        let name = line[at + 1..line.len()].clone()
+        let .Some(time) = kept_at(name) else { continue }
+        if time >= since { continue }
+        let (.Some(known), .Some(target)) = (bs.vcs.RefName.parse(name), bs.vcs.ObjectId.parse(line[0..at])) else { continue }
+        changes.push(bs.vcs.RefChange { name: known, before: .Is(target), after: .None })
+    }
+    let done: u64 = 0
+    while done < changes.len() {
+        let end = std.num.min(done + 500, changes.len())
+        try { bs.vcs.VersionControl.change_refs(repo, changes[done..end].to_vec(), "older than $KEEP_DAYS days")? } catch {
+            bs.vcs.RefProblem.Locked { name } => fail Trouble.Later { reason: "Another process is changing ${name.full()}." },
+            bs.vcs.RefProblem.Changed { name } => fail Trouble.Later { reason: "${name.full()} changed in the meantime." },
+            bs.vcs.RefProblem.Exists { name } | bs.vcs.RefProblem.BadTarget { name } => fail Trouble.Broken { reason: "${name.full()} cannot be deleted." },
+            bs.vcs.RefProblem.Conflict { reason, .. } => fail Trouble.Broken { reason },
+            e => fail e,
+        }
+        done = end
+    }
+}
+
+priv const KEPT: str = "refs/blood-source/kept/"
+
+/// When a push put this ref there, in milliseconds since 1970. `None` for any other ref.
+priv fn kept_at(name: str) -> Option<i64> {
+    if !name.starts_with(KEPT) { return .None }
+    let at: i64 = 0
+    for i in KEPT.len()..name.len() {
+        let c = name.byte(i)
+        if c == '-' && i > KEPT.len() { return .Some(at) }
+        // More digits than any time has.
+        if c < '0' || c > '9' || i > KEPT.len() + 15 { return .None }
+        at = at * 10 + (c - '0').to_i64()
+    }
+    .None
+}
+
+/// Deletes the old packs after everything was packed anew. What no ref leads to and is old was left
+/// out, so this needs a moment in which no push is under way: one could be about to make a ref for it.
+/// New pushes wait for that moment, which takes as long as deleting a few files.
+priv fn drop_when_quiet(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, replaced: bs.vcs.Replaced) needs { Parts } fails { bs.vcs.Error, Trouble } {
+    let until = std.sys.Clock.now() + MOMENT_MS * 1_000_000
+    loop {
+        if try_drop(l, repo, id, replaced)? { return }
+        if bs.vcs.Engine.is_halted() { fail Trouble.Stopping }
+        if std.sys.Clock.now() > until {
+            fail Trouble.Later { reason: "There was no moment without a push or a backup. The old packs stay beside the new ones until the next time." }
+        }
+        std.time.sleep(std.time.millis(PAUSE_MS))
+    }
+}
+
+/// Whether the old packs are gone. `false` if a push or a backup is in the way.
+priv fn try_drop(l: bs.store.Layout, repo: bs.vcs.Repository, id: i64, replaced: bs.vcs.Replaced) -> bool needs { Parts } fails { bs.vcs.Error, Trouble } {
+    bs.repositories.Locks.enter(id)
+    defer bs.repositories.Locks.leave(id)
+    if !bs.pushes.Underway.of(id).is_empty() { return false }
+    let lock = lock_files(l)? ?? return false
+    defer std.sys.Fs.close_quiet(move lock)
+    if !bs.vcs.VersionControl.can_drop(repo, replaced)? {
+        fail Trouble.Later { reason: "A push refers to objects that were about to go, so they stay until the next time." }
+    }
+    drop_files(repo, replaced)?
+    true
+}
+
+priv fn drop_files(repo: bs.vcs.Repository, replaced: bs.vcs.Replaced) needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
+    bs.vcs.VersionControl.drop_replaced(repo, replaced)?
+    bs.vcs.VersionControl.drop_packed(repo)?
+}
+
+/// The right to delete files of repositories, or `None` while a backup copies them.
+priv fn lock_files(l: bs.store.Layout) -> Option<std.os.Fd> needs { std.sys.Fs } fails { Trouble } {
+    let doing = "lock ${l.repositories}/maintenance.lock"
+    let fd = bs.repositories.open_maintenance_lock(l) catch { e => fail from_system(doing, e) }
+    match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
+        .Ok(_) => .Some(move fd),
+        .Err(e) => {
+            std.sys.Fs.close_quiet(move fd)
+            if e.kind is .WouldBlock { .None } else { fail from_system(doing, e) }
+        },
+    }
+}
+
+/// The same, after waiting for a backup until `until`.
+priv fn wait_for_files(l: bs.store.Layout, until: u64) -> std.os.Fd needs { Parts } fails { Trouble } {
+    loop {
+        match move lock_files(l)? {
+            .Some(fd) => return fd,
+            .None => (),
+        }
+        if bs.vcs.Engine.is_halted() { fail Trouble.Stopping }
+        if std.sys.Clock.now() > until { fail Trouble.Later { reason: "A backup is copying the repositories." } }
+        std.time.sleep(std.time.millis(PAUSE_MS))
+    }
+}
+
+/// Space that has to be left for pushes while packs are written.
+priv const SPARE: u64 = 100_000_000
+
+/// The new packs exist beside the old ones for a while. A full disk would keep everybody from
+/// pushing, so nothing begins that could fill it.
+priv fn require_space(repo: bs.vcs.Repository, kind: Kind) needs { std.sys.Fs, bs.ops.Disk } fails { Trouble } {
+    let dir = "${repo.dir}/objects/pack"
+    try {
+        let (all, largest): (u64, u64) = (0, 0)
+        for e in std.sys.Fs.list(dir)? {
+            if !e.name.ends_with(".pack") { continue }
+            let size = std.sys.Fs.stat("$dir/${e.name}")?.len
+            all += size
+            largest = std.num.max(largest, size)
+        }
+        // A quick one leaves the largest pack alone, unless the others are as large together.
+        let need = SPARE + if kind == .Full || all - largest > largest / 2 { all } else { all - largest }
+        let free = bs.ops.free_space(dir)?
+        if free < need {
+            fail Trouble.Broken { reason: "There is not enough space to pack it: that can take ${bs.ops.size_text(need)}, and ${bs.ops.size_text(free)} is free." }
+        }
+    } catch {
+        std.sys.IoError { kind: why, path } => fail from_system("look at the packs in $dir", std.sys.io(why, path)),
+        e => fail e,
+    }
+}
+
+/// Writes down what was done. `false` if the repository is gone.
+priv fn write_down(c: Candidate, r: Report) -> bool needs { sql.Db, std.sys.Clock, std.Log } fails { bs.accounts.Problem } {
+    let (id, now, size) = (c.id, bs.db.now(), r.bytes_after.to_i64())
+    // Not later than what was there at the beginning. More pushes may have come since.
+    let full: Option<i64> = if r.kind == .Full { .Some(now) } else { .None }
+    let (reason, seen) = (r.reason.clone(), c.pushes_since)
+    let there = bs.db.write(|tx: u64| -> bool {
+        provide { sql.InTx(tx) } {
+            if bs.db.number(sql"SELECT count(*) FROM repositories WHERE id = $id")? == 0 { return false }
+            let _ = bs.db.run(sql"INSERT INTO maintenance (repository_id) VALUES ($id) ON CONFLICT DO NOTHING")?
+            if size > 0 { let _ = bs.db.run(sql"UPDATE repositories SET size = $size WHERE id = $id")? }
+            let _ = match r.result {
+                .Done => bs.db.run(sql"UPDATE maintenance SET pushes_since = max(pushes_since - $seen, 0), last_repack_at = $now,
+                    last_full_at = COALESCE($full, last_full_at), last_error = NULL, last_error_at = NULL, failures = 0 WHERE repository_id = $id")?,
+                .Failed => bs.db.run(sql"UPDATE maintenance SET last_error = $reason, last_error_at = $now, failures = failures + 1 WHERE repository_id = $id")?,
+                .Postponed => 0,
+            }
+            true
+        }
+    })?
+    if r.result == .Failed && there && c.last_error != .Some(reason.clone()) {
+        std.Log.log(.Error, "maintenance", "could not maintain a repository", [
+            .Str("repository", r.repository), .Str("reason", reason), .Str("next", "It is tried again later. \"blood-source doctor\" shows it until it works."),
+        ])
+    }
+    there
+}

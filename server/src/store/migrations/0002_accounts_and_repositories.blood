@@ -288,7 +288,9 @@ CREATE TABLE maintenance (
     last_repack_at INTEGER,
     last_full_at   INTEGER,
     last_error     TEXT,
-    last_error_at  INTEGER
+    last_error_at  INTEGER,
+    -- In a row. Each one makes the wait for the next try longer.
+    failures       INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 
 -- Directories of repositories whose rows are gone. Written together with the deletion of the row,

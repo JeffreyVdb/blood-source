@@ -1,0 +1,81 @@
+/// The list of what somebody asked for, between the control socket and the thread that does it.
+namespace bs.maintenance
+
+/// Somebody wants these repositories maintained now, whether it is due or not.
+@derive(Eq, Show)
+priv struct Order {
+    number: i64,
+    repositories: Vec<i64>,
+    full: bool,
+    reports: Vec<Report>,
+    finished: bool,
+}
+
+/// How far an order is.
+@derive(Eq, Show, std.Json)
+pub struct Progress {
+    /// From the report that was asked for on, and not more than [[MOST_REPORTS]] at once.
+    pub reports: Vec<Report>,
+    pub finished: bool,
+}
+
+pub const MOST_REPORTS: u64 = 100
+
+/// How many orders are remembered. Whoever gave an older one no longer asks for it.
+priv const MOST_ORDERS: u64 = 50
+
+/// One list for the whole server.
+pub shareable service Orders {
+    /// Puts an order on the list and answers its number.
+    fn place(repositories: Vec<i64>, full: bool) -> i64;
+    /// `None` if nobody remembers this order, as after a restart.
+    fn progress(number: i64, from: u64) -> Option<Progress>;
+    /// The oldest order that is not finished: its number, its repositories, and whether it is a full one.
+    fn next() -> Option<(i64, Vec<i64>, bool)>;
+    fn report(number: i64, report: Report);
+    fn finish(number: i64);
+}
+
+pub layer Orders.Live: Orders {
+    let all: std.sync.Shared<std.sync.Mutex<Vec<Order>>> = new_orders()
+    defer drop_orders(move all)
+
+    fn place(repositories: Vec<i64>, full: bool) -> i64 { all.with_mutex({ mut v => add_order(mut v, repositories, full) }) }
+    fn progress(number: i64, from: u64) -> Option<Progress> { all.with_mutex({ mut v => progress_of(v, number, from) }) }
+    fn next() -> Option<(i64, Vec<i64>, bool)> { all.with_mutex({ mut v => first_open(v) }) }
+    fn report(number: i64, report: Report) { all.with_mutex({ mut v => add_report(mut v, number, report) }) }
+    fn finish(number: i64) { all.with_mutex({ mut v => close_order(mut v, number) }) }
+}
+
+priv fn new_orders() -> std.sync.Shared<std.sync.Mutex<Vec<Order>>> { std.sync.Shared.new_mutex<Vec<Order>>([]) }
+priv fn drop_orders(move o: std.sync.Shared<std.sync.Mutex<Vec<Order>>>) { std.sync.Shared.release_mutex(move o) }
+
+priv fn add_order(mut all: Vec<Order>, repositories: [i64], full: bool) -> i64 {
+    let number: i64 = if all.is_empty() { 1 } else { all[all.len() - 1].number + 1 }
+    if all.len() >= MOST_ORDERS { let _ = (try all.remove(0)).is_ok() }
+    all.push(Order { number, repositories: repositories.to_vec(), full, reports: [], finished: false })
+    number
+}
+
+priv fn progress_of(all: [Order], number: i64, from: u64) -> Option<Progress> {
+    for o in all {
+        if o.number != number { continue }
+        let begin = std.num.min(from, o.reports.len())
+        let end = std.num.min(begin + MOST_REPORTS, o.reports.len())
+        return .Some(Progress { reports: o.reports[begin..end].to_vec(), finished: o.finished && end == o.reports.len() })
+    }
+    .None
+}
+
+priv fn first_open(all: [Order]) -> Option<(i64, Vec<i64>, bool)> {
+    for o in all { if !o.finished { return .Some((o.number, o.repositories.clone(), o.full)) } }
+    .None
+}
+
+priv fn add_report(mut all: Vec<Order>, number: i64, report: Report) {
+    for i in 0..all.len() { if all[i].number == number { all[i].reports.push(report.clone()) } }
+}
+
+priv fn close_order(mut all: Vec<Order>, number: i64) {
+    for i in 0..all.len() { if all[i].number == number { all[i].finished = true } }
+}

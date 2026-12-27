@@ -25,7 +25,7 @@ Look after it:
   blood-source doctor               looks for problems
   blood-source backup /srv/backup   copies the server's data while it runs
 
-Exit codes: 0 fine, 1 failed, 2 used wrongly, 3 doctor or backup verify found problems.
+Exit codes: 0 fine, 1 failed, 2 used wrongly, 3 done, but with problems found.
 "blood-source help COMMAND" says more about one command."#
 )
 pub struct Arguments {
@@ -79,6 +79,8 @@ is ever overwritten. Name another one with --data."#)
 Run it as the user of the server or as root. It works whether the server runs or
 not."#)
     Admin(AdminArguments),
+    @cli.Command(help: "Look after repositories")
+    Maintenance(MaintenanceArguments),
     @cli.Command(help: r#"Answer sshd, for Git over SSH
 
 Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
@@ -108,6 +110,7 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Backup(a) => backup(globals, a)?,
         .Restore(a) => restore(globals, a)?,
         .Admin(a) => admin(globals, a)?,
+        .Maintenance(a) => maintenance(globals, a)?,
         .Ssh(a) => ssh(a)?,
         .Hook(a) => hook(a)?,
         .Version(a) => version(a)?,

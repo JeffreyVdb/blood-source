@@ -1,0 +1,138 @@
+/// The thread of the server that maintains, and the same for a command without a server.
+namespace bs.maintenance
+
+/// Everything that [[keep_house]] works with.
+pub bundle House = { Parts, Orders, bs.repositories.Repositories }
+
+/// How often to look for work, and for orders.
+priv const LOOK_MS: u64 = 60_000
+priv const PAUSE_ORDERS_MS: i64 = 200
+priv const CLEAN_MS: u64 = 3_600_000
+
+/// How long a repository rests after it was postponed.
+priv const POSTPONED_MS: u64 = 600_000
+
+/// Maintains repositories until [[bs.vcs.Engine.halt]]. Orders come first.
+pub fn keep_house(l: bs.store.Layout) needs { House } {
+    // When each repository that was postponed may be looked at again.
+    let resting: std.Map<i64, u64> = std.Map.new()
+    let look_at: u64 = 0
+    let clean_at: u64 = 0
+    let first = true
+    while !bs.vcs.Engine.is_halted() {
+        if Orders.next() is .Some(order) {
+            fill(l, order)
+            continue
+        }
+        let now = std.sys.Clock.now()
+        if now >= clean_at {
+            clean()
+            clean_at = now + CLEAN_MS * 1_000_000
+        }
+        if now >= look_at {
+            let more = look(l, mut resting, first)
+            first = first && more
+            look_at = if more { 0 } else { std.sys.Clock.now() + LOOK_MS * 1_000_000 }
+            continue
+        }
+        std.time.sleep(std.time.millis(PAUSE_ORDERS_MS))
+    }
+}
+
+/// Does what is due, until an order comes. Answers whether one did.
+priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, first: bool) -> bool needs { House } {
+    let all = candidates(.None) catch {
+        e => {
+            std.Log.log(.Error, "maintenance", "could not look for repositories to maintain", [.Str("reason", bs.accounts.Problem.Database(e).message())])
+            return false
+        },
+    }
+    for c in all {
+        if bs.vcs.Engine.is_halted() { return false }
+        if Orders.next() is .Some(_) { return true }
+        if resting.lookup(c.id) is .Some(until) {
+            if std.sys.Clock.now() < until { continue }
+            let _ = resting.remove(c.id)
+        }
+        let .Some(kind) = kind_now(l, c, first) else { continue }
+        let .Some(r) = maintain(l, c, kind) else { continue }
+        match r.result {
+            .Done => log_done(r),
+            // `maintain` has said so.
+            .Failed => (),
+            .Postponed => {
+                let _ = resting.insert(c.id, std.sys.Clock.now() + POSTPONED_MS * 1_000_000)
+                std.Log.log(.Info, "maintenance", "postponed a repository", [.Str("repository", r.repository), .Str("reason", r.reason)])
+            },
+        }
+    }
+    false
+}
+
+/// What to do with a repository, if anything. After a start, one without its indexes gets them: a
+/// backup leaves them out.
+priv fn kind_now(l: bs.store.Layout, c: Candidate, first: bool) -> Option<Kind> needs { sql.Db, std.sys.Fs, std.sys.Clock, bs.vcs.VersionControl } {
+    let dir = l.repository(c.storage_key)
+    match due(c, bs.db.now()) {
+        .Work(kind) => .Some(kind),
+        .FullIfOld => if has_old(dir) { .Some(.Full) } else {
+            // Nothing in it can go, so there is nothing to look for in another month.
+            let (id, now) = (c.id, bs.db.now())
+            let _ = (try bs.db.run(sql"INSERT INTO maintenance (repository_id, last_full_at) VALUES ($id, $now)
+                ON CONFLICT (repository_id) DO UPDATE SET last_full_at = excluded.last_full_at")).is_ok()
+            .None
+        },
+        .Nothing => if first && c.failures == 0 && lacks_index(dir) { .Some(.Quick) } else { .None },
+    }
+}
+
+/// Whether there is something that a full repack could delete: kept refs, or objects that no ref leads to.
+priv fn has_old(dir: str) -> bool needs { std.sys.Fs, bs.vcs.VersionControl } {
+    // If they cannot be read, the full repack finds out why.
+    let refs = bs.vcs.VersionControl.packed_refs(bs.vcs.Repository.at(dir)) catch { _ => return true }
+    if std.text.from_utf8_lossy(refs).contains(" $KEPT") { return true }
+    (std.sys.Fs.list("$dir/objects/pack") ?? []).any({ e => e.name.ends_with(".mtimes") })
+}
+
+priv fn lacks_index(dir: str) -> bool needs { std.sys.Fs } {
+    let there = std.sys.Fs.list("$dir/objects/pack") ?? []
+    there.any({ e => e.name.ends_with(".idx") }) && !there.any({ e => e.name == "multi-pack-index" })
+}
+
+/// Does everything in an order.
+priv fn fill(l: bs.store.Layout, order: (i64, Vec<i64>, bool)) needs { House } {
+    let (number, repositories, full) = order
+    for id in repositories {
+        if bs.vcs.Engine.is_halted() { return }
+        let .Ok(found) = try candidates(.Some(id)) else { continue }
+        // It may have been deleted since the order was given.
+        if found.is_empty() { continue }
+        if maintain(l, found[0], if full { .Full } else { .Quick }) is .Some(r) {
+            if r.result == .Done { log_done(r) }
+            Orders.report(number, r)
+        }
+    }
+    Orders.finish(number)
+}
+
+/// Does an order in this process, for a command when no server runs.
+pub fn maintain_here(l: bs.store.Layout, repositories: Vec<i64>, full: bool) -> Vec<Report> needs { House } {
+    let number = Orders.place(repositories, full)
+    fill(l, (number, repositories.clone(), full))
+    let out: Vec<Report> = []
+    loop {
+        let .Some(p) = Orders.progress(number, out.len()) else { break }
+        for r in p.reports { out.push(r.clone()) }
+        if p.finished || p.reports.is_empty() { break }
+    }
+    out
+}
+
+priv fn log_done(r: Report) needs { std.Log } {
+    std.Log.log(.Info, "maintenance", if r.kind == .Full { "packed a repository as a whole" } else { "packed what was new in a repository" }, [
+        .Str("repository", r.repository),
+        .Int("bytes", r.bytes_after.to_i64()), .Int("bytes_before", r.bytes_before.to_i64()),
+        .Int("packs", r.packs_after.to_i64()), .Int("packs_before", r.packs_before.to_i64()),
+        .Int("milliseconds", r.milliseconds.to_i64()),
+    ])
+}

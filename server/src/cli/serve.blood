@@ -91,7 +91,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     let limits = httpd.Config { workers: config.http.workers, drain_ms: config.http.drain_seconds * 1000 }
     let served = provide {
         bs.secrets.Secrets.Live, bs.oidc.Provider.Live(config.oidc),
-        bs.vcs.Engine.Of(git), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+        bs.vcs.Engine.Of(git), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.maintenance.Orders.Live,
     } {
         serve_all(move listener, move doors, store.handle(), address, stopper, limits, config)
     }
@@ -120,7 +120,7 @@ priv fn serve_all(
     stopper: httpd.Stopper,
     limits: httpd.Config,
     config: bs.config.Config,
-) -> Result<(), httpd.StartError> needs { Machine, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared } {
+) -> Result<(), httpd.StartError> needs { Machine, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders } {
     // Before any thread starts, so that they all leave SIGINT and SIGTERM to the web server.
     let signals = std.sys.Signals.open([.Int, .Term]) catch {
         e => {
@@ -145,25 +145,39 @@ priv fn serve_all(
                 bs.link.serve(entry)
             }
         }
+        let house = fork { maintain_until_halted(db, bs.store.Layout.new(config.data)) }
         let served = provide { bs.web.Site(db, setup) } { try httpd.serve(move listener, stopper, limits) }
         stopper.stop()
+        // It can go on where it was at the next start, so nobody waits for it.
+        bs.vcs.Engine.halt()
         finish.tell()
         // Sessions may take a while to finish. A second signal ends the process at once, as before.
         while !finish.is_done() {
             if (std.sys.Signals.wait(signals, .Some(100_000_000)) ?? Option<std.sys.Signal>.None) is .Some(_) { std.sys.Process.exit(130) }
         }
         std.tasks.Task.join_ok(move link)
+        std.tasks.Task.join_ok(move house)
         served
     }
     bs.link.end(move entry)
     served
 }
 
+/// The thread that maintains repositories.
+priv fn maintain_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
+    csqlite.Sys, std.sys.Clock, std.Log, bs.ops.Disk, bs.secrets.Secrets, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders,
+} {
+    provide { bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live } {
+        bs.maintenance.keep_house(l)
+    }
+}
+
 /// The socket for sshd, if there is to be one. Before the store, as the port, so that a mistake in the
 /// settings does not update the database.
 priv fn open_ssh(config: bs.config.Config) -> Vec<bs.link.Door> needs { Machine } fails { Problem } {
     let doors = Vec.new_linear<bs.link.Door>()
-    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_))
+    // One more for maintenance.
+    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 1
     let most = std.tasks.Tasks.carrier_limit()
     if need > most {
         close_doors(move doors)
