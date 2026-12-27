@@ -50,6 +50,9 @@ VARIANTS = {
     GITEA: (GITEA, []),
     "forgejo-durable": (FORGEJO, [DURABLE]),
     "gitea-durable": (GITEA, [DURABLE]),
+    # Not a setting that anybody should use: it only shows what their Git hooks cost. See parts.remove_hooks.
+    "forgejo-nohooks": (FORGEJO, []),
+    "gitea-nohooks": (GITEA, []),
     "forgejo-lean": (FORGEJO, [LEAN]),
     "gitea-lean": (GITEA, [LEAN]),
 }
@@ -58,7 +61,7 @@ PLAIN = [OURS, FORGEJO, GITEA]
 
 def plain_of(variant):
     """The variant with default settings whose data this one uses."""
-    return re.sub("-(durable|lean|nocache)$", "", variant)
+    return re.sub("-(durable|lean|nocache|nohooks)$", "", variant)
 
 
 def ini(extra, secrets, ports):

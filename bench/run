@@ -26,10 +26,11 @@ from lib.prepare import say  # noqa: E402
 from lib.products import FORGEJO, GITEA, LOCK, NO_CACHE, OURS, PLAIN, VARIANTS, binary, plain_of  # noqa: E402
 
 LEAN = [v for v in VARIANTS if v.endswith("-lean")]
+NO_HOOKS = [v for v in VARIANTS if v.endswith("-nohooks")]
 DURABLE = [v for v in VARIANTS if v.endswith("-durable")]
 WHO = {
     "resources": [*PLAIN, NO_CACHE, *LEAN], "pages": [*PLAIN, NO_CACHE], "browser": [*PLAIN, NO_CACHE], "new-git": [NO_CACHE], "old-git": [NO_CACHE, FORGEJO, GITEA],
-    "clone": PLAIN, "push": PLAIN + DURABLE, "push-first": PLAIN, "later": [OURS], "later-row": [OURS], "agents": PLAIN, "cycles": PLAIN,
+    "clone": PLAIN, "push": PLAIN + DURABLE + NO_HOOKS, "push-first": PLAIN, "later": [OURS], "later-row": [OURS], "agents": PLAIN, "cycles": [*PLAIN, NO_CACHE],
     "after-push": PLAIN, "restart": PLAIN,
 }
 # What does not depend on chance, and only says what the server does later.
@@ -118,7 +119,7 @@ def main():
         parts.client()
     result = {
         "begun": begun.strftime("%Y-%m-%dT%H:%MZ"), "quick": said.quick, "commit": commit, "dirty": dirty,
-        "run": os.environ.get("GITHUB_RUN_ID"), "machine": machine.about(), "lock": {k: LOCK[k]["version"] for k in ("forgejo", "gitea", "fj", "gt")} | {"git": LOCK["image"]["git"], "older_git": LOCK["image"]["older_git"], "blood-source": subprocess.run([str(binary(OURS, machine.ARCH)), "version"], capture_output=True, text=True).stdout.strip().splitlines()[0]},
+        "run": os.environ.get("GITHUB_RUN_ID"), "machine": machine.about() | {"sync_ms": machine.sync_ms(server.STATE)}, "lock": {k: LOCK[k]["version"] for k in ("forgejo", "gitea", "fj", "gt")} | {"git": LOCK["image"]["git"], "older_git": LOCK["image"]["older_git"], "blood-source": subprocess.run([str(binary(OURS, machine.ARCH)), "version"], capture_output=True, text=True).stdout.strip().splitlines()[0]},
         "requests": tools["requests"], "requests_when_cold": tools["cold"], "sizes": sizes, "programs": prepare.sizes_of_programs(), "outcomes": tools["outcomes"], "discarded": [], "visits": [],
     }
     said.out.mkdir(parents=True, exist_ok=True)

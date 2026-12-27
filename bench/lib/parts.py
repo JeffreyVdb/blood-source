@@ -16,7 +16,7 @@ import zlib
 
 from . import machine, pages, prepare, repos
 from .prepare import say
-from .products import NO_CACHE, OURS, plain_of
+from .products import NO_CACHE, OURS, PLAIN, plain_of
 from .repos import git
 from .server import IMAGE, NAME, PORT, SSH_PORT, STATE, Sampler, Server, podman
 
@@ -105,6 +105,7 @@ def under_load(server, out, name, lines, seconds, connections=16):
         after = machine.ticks()
         cpu = server.cpu() - cpu
     took = [ms for _, ms in done["views"]]
+    out[f"load/{name}/refused"] = done["refused"]
     out[f"load/{name}/views_per_s"] = len(took) / done["ms"] * 1000
     out[f"load/{name}/p50_ms"] = percentile(took, 0.5)
     out[f"load/{name}/p95_ms"] = percentile(took, 0.95)
@@ -188,15 +189,17 @@ def cycles(server, tools):
     out, quick = {}, tools["quick"]
     quiet_before()
     server.start()
-    server.settle(30)
     cpu, before = server.cpu(), machine.ticks()
-    requests = tools["requests"][server.program]
+    requests = tools["requests"][server.variant]
+    # The same as in page_part, or the two could not be compared.
+    warm_up(server, tools)
     for name in requests:
-        page_views(server, requests, out, name, pages.lines(requests, [name]), 5, 5 if quick else 20, cycles=True)
-    for kind, names in zip(("file", "diff"), tools["once"]):
-        some = names[:10 if quick else 60]
-        page_views(server, requests, out, f"{kind}-once", once(kind, server, tools["sources"], some), 0, len(some), cycles=True)
-    out |= git_operations(server, tools, ("clone", "push"), cycles=True)
+        page_views(server, requests, out, name, pages.lines(requests, [name]), 2 if quick else 10, 5 if quick else 20, cycles=True)
+    if server.variant != NO_CACHE:
+        for kind, names in zip(("file", "diff"), tools["once"]):
+            some = names[:10 if quick else 60]
+            page_views(server, requests, out, f"{kind}-once", once(kind, server, tools["sources"], some), 0, len(some), cycles=True)
+        out |= git_operations(server, tools, ("clone", "push"), cycles=True)
     # Rule 4: what others did on the cores of the server, and on the other thread of each of them.
     after, own = machine.ticks(), (server.cpu() - cpu) / 10
     whole = sum(after[c][0] - before[c][0] for c in machine.SERVER)
@@ -228,6 +231,13 @@ def warm_up(server, tools, names=None):
     lines = pages.lines(cold, [name for name in names or cold])
     pages.load_lines(server, lines, 1, views=len(lines))
     server.settle(60)
+    if server.variant == NO_CACHE:
+        return
+    # A server that still leaves last commits out of a page has nothing in its cache. That happened, unnoticed.
+    for name in {"home", "dir"} & set(names or cold):
+        requests = tools["requests"][server.program]
+        _, _, count = first_view(server, name, requests)
+        assert count == len(requests[name]), f"{server.variant}: {name} is not warm after the warm-up"
 
 
 # The first view after something happened
@@ -396,6 +406,23 @@ for i in $(seq {count}); do echo "line $i" >> docs/notes.md; git commit -qam "Ch
 cd ..; git clone -q --bare {http}/{name}.git b""")
 
 
+HOOKS = r"find /state/data -path '*/hooks/*' \( -name pre-receive -o -name update -o -name post-receive -o -name proc-receive \) \( -type f -o -type l \)"
+
+
+def remove_hooks(server):
+    """Takes away the hooks that Forgejo and Gitea have written for Git: one directory for all repositories
+    in one, one in each repository in the other. Pushes are then neither checked nor noted by them."""
+    assert podman("exec", server.name, "sh", "-c", HOOKS).stdout.split(), "there are no hooks to take away"
+    podman("exec", server.name, "sh", "-c", HOOKS + " -delete")
+
+
+def program_start(server, out, count):
+    """How long the program itself takes to start and end, as a hook has to: it says its version."""
+    words = "version" if server.program == OURS else "--version"
+    script = f"a=$(date +%s%N); for i in $(seq {count}); do {server.program} {words} > /dev/null; done; b=$(date +%s%N); echo $(( (b - a) / 1000 ))"
+    out["program/version_ms"] = int(server.inside("taskset", "-c", ",".join(map(str, machine.SERVER)), "sh", "-c", script).split()[-1]) / 1000 / count
+
+
 def git_operations(server, tools, which=("clone", "push"), cycles=False):
     out, quick, token = {}, tools["quick"], server.facts["token"]
     http = f"http://ada:{token}@127.0.0.1:{PORT}/ada"
@@ -421,8 +448,14 @@ def git_operations(server, tools, which=("clone", "push"), cycles=False):
         # Small pushes go to "small", which has had its maintenance, and somebody else fetches each of
         # them. Fewer than 50 in all, so that Blood Source does not begin another one in between.
         many = 5 if quick else 30
-        pushes = 0 if cycles else 3 if quick else 10
-        by_ssh = 0 if cycles else 2 if quick else 3
+        without = server.variant.endswith("-nohooks")
+        row_only = cycles or without
+        pushes = 0 if row_only else 3 if quick else 10
+        by_ssh = 0 if row_only else 2 if quick else 3
+        if without:
+            remove_hooks(server)
+        elif server.variant in PLAIN and not cycles:
+            program_start(server, out, 5 if quick else 20)
         commits(http, "small", pushes + by_ssh + many)
         if pushes:
             go("push-and-fetch", f"""for i in $(seq {pushes}); do
@@ -432,6 +465,8 @@ t fetch git -C b fetch -q {http}/small.git main:main; done""", pushes)
 t push-ssh git -C a push -q {ssh}/small.git c$i:refs/heads/main
 t fetch-ssh git -C b fetch -q {ssh}/small.git main:main; done""", by_ssh)
         go("push-row", f"for i in $(seq {pushes + by_ssh + 1} {pushes + by_ssh + many}); do t push-row git -C a push -q {http}/small.git c$i:refs/heads/main; done", many)
+        if without:
+            assert not podman("exec", server.name, "sh", "-c", HOOKS).stdout.split(), "the hooks came back"
     if "push-first" in which:
         prepare.create(server, token, "first")
         with Sampler(server) as sampler:

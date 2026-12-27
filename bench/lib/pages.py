@@ -86,4 +86,6 @@ def load_lines(server, views_of, connections, seconds=0, views=0):
     out = json.loads(done.stdout)
     # Rule 5: a request that had to be sent twice is a request that failed.
     assert not out["repeated"], f"{server.variant}: {out['repeated']} requests had to be sent again"
+    if out["refused"]:
+        print(f"{server.variant} refused {out['refused']} page views:", done.stderr.strip(), flush=True)
     return out

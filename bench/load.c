@@ -2,6 +2,9 @@
 //
 //   load PORT CONNECTIONS SECONDS VIEWS PLAN HEADERS
 //
+// With more than one connection a server may refuse a request with 503. That ends the page view, which is then
+// counted as refused and has no time. Any other status than the expected one ends the program.
+//
 // PLAN has one page view on each line: a name, a tab, and the addresses of its requests with blanks
 // between them, each as STATUS:PATH. They are asked one after the other over one connection that stays
 // open, and the lines are taken in order, by whichever connection is free, and again from the first when
@@ -29,10 +32,11 @@ typedef struct { int view; double ms; } Took;
 typedef struct { pthread_t thread; Took *took; size_t count, room; unsigned long long bytes; } Worker;
 
 static View *views;
-static int port, view_count;
+static int port, view_count, many;
 static long limit;
 static double end_at;
-static atomic_long next, repeated;
+static atomic_long next, repeated, refused;
+static pthread_mutex_t first_refusal = PTHREAD_MUTEX_INITIALIZER;
 
 static double now(void) {
     struct timespec t;
@@ -96,11 +100,15 @@ static int skip(In *in, size_t n) {
 }
 
 // Reads one answer. 1 if it is all there, 0 if the connection ended before its first byte.
-static int answer(In *in, int want, int *closes, const char *request) {
+static int answer(In *in, int want, int *closes, const char *request, int *no) {
     char *l = line(in);
     if (!l) return 0;
-    if (strncmp(l, "HTTP/1.1 ", 9) || atoi(l + 9) != want) {
+    *no = many && !strncmp(l, "HTTP/1.1 503", 12) && want != 503;
+    if (!*no && (strncmp(l, "HTTP/1.1 ", 9) || atoi(l + 9) != want)) {
         fprintf(stderr, "load: wanted %d and got: %s\n", want, l);
+        // What the server says about it, as far as it has arrived.
+        while ((l = line(in)) && *l) {}
+        fprintf(stderr, "load: %.*s\n", (int)(in->to - in->from < 500 ? in->to - in->from : 500), in->data + in->from);
         die("request", request);
     }
     long long length = -1;
@@ -121,6 +129,14 @@ static int answer(In *in, int want, int *closes, const char *request) {
         }
     }
     if (length < 0) die("an answer without a length", request);
+    if (*no && atomic_fetch_add(&refused, 1) == 0) {
+        // The first one is shown with its words, so that somebody can find out why.
+        while ((long long)(in->to - in->from) < length && in->to - in->from < 500 && more(in)) {}
+        pthread_mutex_lock(&first_refusal);
+        size_t have = in->to - in->from;
+        fprintf(stderr, "load: refused: %.*s: %.*s\n", (int)strcspn(request, "\r"), request, (int)(have < (size_t)length ? have : (size_t)length), in->data + in->from);
+        pthread_mutex_unlock(&first_refusal);
+    }
     if (!skip(in, length)) die("the answer ended early", request);
     return 1;
 }
@@ -133,14 +149,15 @@ static void *work(void *arg) {
         if ((end_at && now() >= end_at) || (limit && n >= limit)) break;
         View *v = &views[n % view_count];
         double begin = now();
-        for (int i = 0; i < v->count; i++) {
+        int no = 0;
+        for (int i = 0; i < v->count && !no; i++) {
             for (int again = 0;; again++) {
                 int closes = 0;
                 if (in.s < 0) {
                     in.s = dial();
                     in.from = in.to = 0;
                 }
-                int fine = send(in.s, v->request[i], v->length[i], MSG_NOSIGNAL) == (ssize_t)v->length[i] && answer(&in, v->status[i], &closes, v->request[i]);
+                int fine = send(in.s, v->request[i], v->length[i], MSG_NOSIGNAL) == (ssize_t)v->length[i] && answer(&in, v->status[i], &closes, v->request[i], &no);
                 if (!fine || closes) {
                     close(in.s);
                     in.s = -1;
@@ -150,6 +167,7 @@ static void *work(void *arg) {
                 if (again == 2) die("no answer", v->request[i]);
             }
         }
+        if (no) continue;
         if (w->count == w->room) w->took = realloc(w->took, (w->room = w->room * 2 + 64) * sizeof *w->took);
         w->took[w->count++] = (Took){n % view_count, now() - begin};
     }
@@ -171,6 +189,7 @@ int main(int argc, char **argv) {
     if (argc != 7) return fprintf(stderr, "usage: load PORT CONNECTIONS SECONDS VIEWS PLAN HEADERS\n"), 2;
     port = atoi(argv[1]);
     int connections = atoi(argv[2]);
+    many = connections > 1;
     double seconds = atof(argv[3]);
     limit = atol(argv[4]);
     if (!seconds && !limit) die("no end", "SECONDS and VIEWS are 0");
@@ -202,8 +221,8 @@ int main(int argc, char **argv) {
     getrusage(RUSAGE_SELF, &own);
     unsigned long long bytes = 0;
     for (int i = 0; i < connections; i++) bytes += workers[i].bytes;
-    printf("{\"ms\": %.3f, \"bytes\": %llu, \"own_cpu_ms\": %.1f, \"repeated\": %ld, \"views\": [", took, bytes,
-        (own.ru_utime.tv_sec + own.ru_stime.tv_sec) * 1e3 + (own.ru_utime.tv_usec + own.ru_stime.tv_usec) / 1e3, atomic_load(&repeated));
+    printf("{\"ms\": %.3f, \"bytes\": %llu, \"own_cpu_ms\": %.1f, \"repeated\": %ld, \"refused\": %ld, \"views\": [", took, bytes,
+        (own.ru_utime.tv_sec + own.ru_stime.tv_sec) * 1e3 + (own.ru_utime.tv_usec + own.ru_stime.tv_usec) / 1e3, atomic_load(&repeated), atomic_load(&refused));
     const char *between = "";
     for (int i = 0; i < connections; i++)
         for (size_t k = 0; k < workers[i].count; k++, between = ", ")

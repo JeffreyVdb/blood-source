@@ -3,7 +3,9 @@
 import os
 import platform
 import re
+import statistics
 import subprocess
+import time
 from pathlib import Path
 
 ARCH = {"x86_64": "amd64", "aarch64": "arm64"}[platform.machine()]
@@ -63,6 +65,22 @@ def used(before, after, cpus):
 def stolen(before, after):
     whole = after["all"][0] - before["all"][0]
     return (after["all"][2] - before["all"][2]) / whole if whole else 0.0
+
+
+def sync_ms(place, times=200):
+    """How long the disk needs until it says that 4 KB are written: the median of some tries, in milliseconds."""
+    path, took = Path(place) / "sync", []
+    file = os.open(path, os.O_WRONLY | os.O_CREAT, 0o600)
+    try:
+        for n in range(times):
+            os.pwrite(file, b"x" * 4096, n * 4096)
+            begin = time.perf_counter()
+            os.fsync(file)
+            took.append((time.perf_counter() - begin) * 1000)
+    finally:
+        os.close(file)
+        path.unlink()
+    return round(statistics.median(took), 3)
 
 
 def drop_caches():

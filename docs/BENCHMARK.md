@@ -797,6 +797,12 @@ The same with files and commits that nobody asked for before:
 | CPU for each page view | arm64 | **16.3 ms** (15.8 ms – 16.9 ms) | **70.5 ms** (69.5 ms – 71.7 ms) | **109 ms** (108 ms – 110 ms) | better than both |
 <!-- end -->
 
+A server can refuse a request when it has too much to do. Such a page view has no time in the tables above, so refusing makes a server look faster. How many there were:
+
+<!-- table refused -->
+In this run a refused request would have stopped the benchmark. None was.
+<!-- end -->
+
 <!-- table limits -->
 - x86-64, `clone`, Blood Source: the client used 89% of its processors, so the server could have done more.
 - x86-64, `clone`, Forgejo: the client used 89% of its processors, so the server could have done more.
@@ -904,6 +910,24 @@ Blood Source sets both for Git. Forgejo and Gitea leave this to Git's default, w
 | each of 30 small pushes in a row: written | x86-64 | **97.3 KB** (97.3 KB – 98.0 KB) | **28.3 KB** (26.5 KB – 28.4 KB) | **29.8 KB** | worse than both |
 | each of 30 small pushes in a row: written | arm64 | **97.1 KB** (96.4 KB – 99.4 KB) | **26.6 KB** (26.6 KB – 28.1 KB) | **29.8 KB** | worse than both |
 <!-- end -->
+
+### On another disk
+
+How long a small push takes depends on the disk, for Blood Source more than for the others: it waits until everything is written. So the same pushes were also measured on a laptop with an SSD of its own:
+
+<!-- table push-by-hand -->
+Not measured yet.
+<!-- end -->
+
+### Why a small push costs what it costs
+
+This is an explanation, **not a setting that anybody should use**. For each push, Git runs hooks that the server has put there. Those of Forgejo and Gitea are small scripts that start a shell, and that starts the whole program again: once each before a push, for each branch, and after it. Blood Source has a hook too, which starts its own much smaller program. Here the hooks of Forgejo and Gitea were taken away. They then no longer check whether a branch is protected, and do not notice that something was pushed.
+
+<!-- table hooks -->
+Not measured yet.
+<!-- end -->
+
+Not everything that is left is comparable either. After a push Forgejo and Gitea have more to do than Blood Source: issues that a commit mentions, CI, the activity of people. Blood Source will need more for a push too when it gets merge requests and issues, from phase 4 on.
 
 ### What comes later
 
@@ -1051,6 +1075,18 @@ GitHub's machines do not allow this. It is done on a laptop that has nothing els
 Not measured.
 <!-- end -->
 
+With a Blood Source that keeps no answers:
+
+<!-- table cycles-nocache -->
+Not measured.
+<!-- end -->
+
+Does this fit the rest? The CPU time of the same page views on both machines. The last column should be about the same everywhere:
+
+<!-- table cycles-check -->
+Not measured.
+<!-- end -->
+
 <!-- table instructions -->
 Not measured.
 <!-- end -->
@@ -1098,7 +1134,7 @@ It needs rootless Podman, Node.js, Chromium, a C compiler, and `tiktoken` for th
 - **Everything that Blood Source does not do.** A forge with issues, reviews and CI has more to load, to check and to store. Some of the differences in memory, start-up time and CPU time may shrink when Blood Source gets these.
 - **Large servers.** One account, four repositories, one machine with 2 processors for the server. Nothing here says how any of the three behaves with thousands of repositories or users, or with PostgreSQL or MySQL, which Forgejo and Gitea support and Blood Source does not.
 - **People who are signed in.** All pages were seen by a stranger.
-- **A real network.** With one, bytes and the number of requests matter more, and the time of the server less.
+- **A real network, and other disks.** With a real network, bytes and the number of requests matter more, and the time of the server less.
 - **Small differences.** Five rounds are few. They show what is several times faster, not what is some percent faster.
 - **Years of use.** All servers were some minutes old.
 

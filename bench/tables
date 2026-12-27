@@ -29,7 +29,7 @@ NO_CACHE = ("blood-source-nocache", FORGEJO, GITEA)
 
 
 def plain_of(variant):
-    return re.sub("-(durable|lean|nocache)$", "", variant)
+    return re.sub("-(durable|lean|nocache|nohooks)$", "", variant)
 
 
 class Results:
@@ -266,6 +266,21 @@ def load(name, title="16 at once", variants=PLAIN):
     return make
 
 
+def refused(r):
+    """Page views under load that a server refused. They have no time, so whoever refuses looks faster."""
+    rows = []
+    for name, label, variants in (("mixed", "Mixed load", (*PLAIN, NO_CACHE[0])), ("once", "Every page once", PLAIN)):
+        for where, arch in ARCHES.items():
+            cells = []
+            for v in variants:
+                no, runs = r.values.get((where, f"load/{name}/refused", v)), len(r.values.get((where, f"load/{name}/views_per_s", v), []))
+                cells.append(f"{sum(no):,} in {sum(1 for n in no if n)} of {runs} rounds" if no and sum(no) else "none" if no else "–")
+            rows.append([label, arch, *cells, *["–"] * (4 - len(cells))])
+    if all(c == "–" for row in rows for c in row[2:]):
+        return "In this run a refused request would have stopped the benchmark. None was."
+    return table(["Refused with 503", "", *NAMES.values(), "Blood Source, nothing kept"], rows)
+
+
 def limits(r):
     """Rule 6: where the client was the limit."""
     found = []
@@ -308,6 +323,33 @@ def durable(r):
         rows.append((k, l))
         show[k] = form
     return compare(r, rows, show, variants=(OURS, "forgejo-durable", "gitea-durable"), first="With `core.fsync=all`, `core.fsyncMethod=fsync`")
+
+
+def hooks(r):
+    """An explanation, not a comparison of settings that anybody should use. So it has no verdict."""
+    if not any(k[2].endswith("-nohooks") for k in r.values):
+        return "Not measured yet."
+    rows = []
+    for name, label in (("git/push-row/ms", "Time"), ("git/push-row/cpu_ms", "CPU time of the server, until settled")):
+        for where, arch in ARCHES.items():
+            rows.append([label, arch, cell(r.get(where, name, OURS), ms), *(cell(r.get(where, name, f"{o}{end}"), ms) for o in (FORGEJO, GITEA) for end in ("", "-nohooks"))])
+    for where, arch in ARCHES.items():
+        rows.append(["The program says its version", arch, cell(r.get(where, "program/version_ms", OURS), ms), *(c for o in (FORGEJO, GITEA) for c in (cell(r.get(where, "program/version_ms", o), ms), ""))])
+    return table(["Each of 30 small pushes in a row", "", "Blood Source", "Forgejo", "Forgejo, its hooks taken away", "Gitea", "Gitea, its hooks taken away"], rows)
+
+
+def push_by_hand(r):
+    """The same pushes on another disk: Blood Source waits for the disk at each push."""
+    rows = []
+    for name, label in (("git/push/ms", "`push`: time"), ("git/push-row/ms", "each of 30 small pushes in a row: time")):
+        found = [r.get(BY_HAND, name, v) for v in (OURS, FORGEJO, "forgejo-durable", GITEA, "gitea-durable")]
+        if any(found):
+            rows.append([label, *(cell(c, ms) for c in found)])
+    if not rows:
+        return "Not measured yet."
+    disks = [(ARCHES.get(f["where"], "laptop"), f["machine"]["sync_ms"]) for f in r.files if "sync_ms" in f["machine"] and any(v["part"] == "push" for v in f["visits"])]
+    said = "How long the disk needs until it says that 4 KB are written: " + ", ".join(f"{ms(took)} ({where})" for where, took in disks) + ".\n\n"
+    return said + table(["On the laptop", "Blood Source", "Forgejo", "Forgejo, `core.fsync=all`", "Gitea", "Gitea, `core.fsync=all`"], rows)
 
 
 def old_git(r):
@@ -376,15 +418,33 @@ def later(r):
     return table(["Blood Source", "", "CPU until settled", "CPU 90 s later", "Written until settled", "Written 90 s later"], rows)
 
 
-def cycles(what):
+def cycles_check(r):
+    """The CPU time of a page view on both machines. They differ, but by about the same for all programs. Once
+    the caches of Forgejo and Gitea were empty where cycles were counted, and nobody saw it."""
+    rows, strange = [], []
+    for page in PAGES + ONCE:
+        for v in (*PLAIN, NO_CACHE[0]):
+            here, there = r.get(BY_HAND, f"page/{page}/cpu_ms", v), r.get("amd64", f"page/{page}/cpu_ms", v)
+            if here and there:
+                times = here["median"] / there["median"]
+                rows.append([CODE(page), NAMES[plain_of(v)] + (", nothing kept" if v == NO_CACHE[0] else ""), ms(here["median"]), ms(there["median"]), f"{times:.2f}"])
+                if not 1 / 3 < times < 3:
+                    strange.append(f"{page} of {v}: {times:.1f} times")
+    assert not strange, f"CPU time where cycles were counted does not fit that of the part pages: {', '.join(strange)}"
+    return table(["CPU time for a page view", "", "Laptop", "GitHub, x86-64", "Laptop / GitHub"], rows) if rows else "Not measured."
+
+
+def cycles(what, variants=PLAIN):
     def make(r):
         rows = [(f"page/{p}/{what}", CODE(p)) for p in PAGES + ONCE] + [(f"git/{k}/{what}", l) for k, l in (("clone", "`clone`"), ("shallow", "`shallow`"), ("clone-small", "`clone-small`"), ("push-row", "each of 30 small pushes in a row, until settled"))]
-        file = next((f for f in r.files if f["where"] == BY_HAND), None)
+        if variants != PLAIN:
+            rows = rows[:len(PAGES)]
+        file = next((f for f in r.files if f["where"] == BY_HAND and any(v["part"] == "cycles" for v in f["visits"])), None)
         if not file:
             return "Not measured."
         m = file["machine"]
-        where = f"{m['processor']}, {m['kernel'].split('-')[0]}, commit `{file['commit'][:9]}`, {file['begun'][:10]}, {len({v['round'] for v in file['visits']})} rounds:"
-        return where + "\n\n" + compare(r, rows, millions, first=what[0].upper() + what[1:], wheres={BY_HAND: "x86-64"})
+        where = f"{m['processor']}, {m['kernel'].split('-')[0]}, commit `{file['commit'][:9]}`, {file['begun'][:10]}, {len({v['round'] for v in file['visits'] if v['part'] == 'cycles'})} rounds:"
+        return where + "\n\n" + compare(r, rows, millions, variants=variants, first=what[0].upper() + what[1:] + (", nothing kept" if variants != PLAIN else ""), wheres={BY_HAND: "x86-64"})
     return make
 
 
@@ -421,12 +481,12 @@ TABLES = {
     "visit-first-nocache": browser("visit", "first", "First visit, first screen, nothing kept", NO_CACHE), "visit-complete-nocache": browser("visit", "complete", "First visit, complete, nothing kept", NO_CACHE),
     "visit-first": browser("visit", "first", "First visit, first screen"), "visit-complete": browser("visit", "complete", "First visit, complete"), "visit-largest": browser("visit", "largest", "First visit, largest contentful paint"),
     "again-first": browser("again", "first", "Again, first screen"), "again-complete": browser("again", "complete", "Again, complete"), "after-start": browser_after, "travels": travels,
-    "load-mixed": load("mixed"), "load-once": load("once", "16 at once, every page once"), "load-mixed-nocache": load("mixed", "16 at once, nothing kept", NO_CACHE), "limits": limits,
-    "git-time": git_time, "git-cpu": git_cpu, "git-disk": git_disk, "git-memory": git_memory, "durable": durable, "later": later, "old-git": old_git,
+    "load-mixed": load("mixed"), "load-once": load("once", "16 at once, every page once"), "load-mixed-nocache": load("mixed", "16 at once, nothing kept", NO_CACHE), "limits": limits, "refused": refused,
+    "git-time": git_time, "git-cpu": git_cpu, "git-disk": git_disk, "git-memory": git_memory, "durable": durable, "hooks": hooks, "push-by-hand": push_by_hand, "later": later, "old-git": old_git,
     "sizes": sizes, "programs": programs,
     "agents-requests": agents("requests", plain), "agents-bytes": agents("bytes", size), "agents-tokens": agents("tokens", plain), "agents-time": agents("ms", ms),
     "private-token": outcomes("private-token"), "errors": outcomes("errors"),
-    "cycles": cycles("cycles"), "instructions": cycles("instructions"),
+    "cycles": cycles("cycles"), "cycles-nocache": cycles("cycles", NO_CACHE), "cycles-check": cycles_check, "instructions": cycles("instructions"),
 }
 LAST = {"worse": judged("worse"), "same": judged("no clear difference")}
 
