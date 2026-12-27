@@ -247,7 +247,7 @@ priv fn rewrite_in(who: bs.access.Subject, of: Of, id: i64, text: NewText) needs
         let _ = bs.work.run(sql"UPDATE reviews SET body = ${text.body}, version = version + 1, updated_at = $now WHERE id = $id")?
         return
     }
-    let _ = bs.work.run(sql"INSERT INTO revisions (issue_id, timeline_id, body, edited_by, edited_at) VALUES (${m.id}, $entry, ${r.body}, $me, $now)")?
+    bs.work.keep_text(.Some(me), bs.work.Before { issue: m.id, entry: .Some(entry), body: r.body.clone() })?
     let _ = bs.work.run(sql"UPDATE reviews SET body = ${text.body}, version = version + 1, updated_at = $now, edited_at = $now WHERE id = $id")?
     if may_refer(r.body) || may_refer(text.body) { refer(who, m, id)? }
     tell("merge.comment-edited", m, me, About { review: .Some(id), ..about(m) })?
@@ -441,7 +441,7 @@ priv fn edit_in(who: bs.access.Subject, of: Of, id: i64, text: NewText) needs { 
     let edited: Option<i64> = if c.is_pending { .None } else { .Some(now) }
     let _ = bs.work.run(sql"UPDATE line_comments SET body = ${text.body}, version = version + 1, updated_at = $now, edited_at = $edited WHERE id = $id")?
     if c.is_pending { return touch_pending(c.review_id)? }
-    let _ = bs.work.run(sql"INSERT INTO revisions (issue_id, line_id, body, edited_by, edited_at) VALUES (${m.id}, $id, ${c.body}, $me, $now)")?
+    bs.work.keep_text(.Some(me), bs.work.Before { issue: m.id, line: .Some(id), body: c.body.clone() })?
     if may_refer(c.body) || may_refer(text.body) { refer(who, m, c.review_id)? }
     tell("merge.comment-edited", m, me, About { line: .Some(id), from_body: .Some(c.body.clone()), ..about(m) })?
 }

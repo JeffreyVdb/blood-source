@@ -2462,6 +2462,13 @@ msgid_plural "You have tried many names. Try again in {count} seconds."
 msgstr[0] ""
 msgstr[1] ""
 
+#. {count} is a number of seconds.
+msgctxt "errors.edited-too-often"
+msgid "You have changed much text within an hour. Try again in {count} second."
+msgid_plural "You have changed much text within an hour. Try again in {count} seconds."
+msgstr[0] ""
+msgstr[1] ""
+
 msgctxt "errors.too-many-files"
 msgid "At most 50 files can be asked for at once."
 msgstr ""

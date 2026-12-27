@@ -30,7 +30,7 @@ priv fn samples() -> Vec<Code> {
         .BadReaction, .ConversationLocked, .AlreadyLocked, .NotLocked, .NotPinned, .MergedStays, .BadIssueState, .BadCloseReason, .BadIssueSort,
         .BadIssueType, .BadMergeStyle, .BadUpdateStyle, .NoMergeMethod, .MethodOff, .UpdateOff,
         .TooLargeBody { most: 65_536 }, .BadField { field: "name" }, .LongName { most: 39 }, .OwnsRepositories { count: 3 },
-        .BadExpiry { most: 30 }, .Throttled { seconds: 7 }, .AskedTooOften { seconds: 7 }, .OtherFormat { is: .Sha1, sent: .Sha256 },
+        .BadExpiry { most: 30 }, .Throttled { seconds: 7 }, .AskedTooOften { seconds: 7 }, .EditedTooOften { seconds: 7 }, .OtherFormat { is: .Sha1, sent: .Sha256 },
         .OtherFormat { is: .Sha256, sent: .Sha1 },
         // Reviews
         .NotInDiff, .NoLineComments, .NotOfMerge, .OwnWork, .MergeClosed, .MergeLocked, .ReviewSubmitted, .ReviewStays,

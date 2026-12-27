@@ -1,6 +1,7 @@
 import * as t from '#texts/new-issue';
 import type { TemplateField } from '../../api/shapes-issues';
 import type { Wrong } from '../../app/form';
+import { firstMisfit, type Asked } from './patterns';
 
 /** What is filled into a form of the repository. */
 
@@ -21,7 +22,23 @@ export function valuesOf(fields: TemplateField[], form: FormData) {
 }
 
 /** The first answer that is missing or does not fit. The server looks again, except at `regex`. */
-export function mistakeIn(fields: TemplateField[], form: FormData): Wrong<string> | undefined {
+export async function mistakeIn(
+  fields: TemplateField[],
+  form: FormData,
+  misfit = firstMisfit,
+): Promise<Wrong<string> | undefined> {
+  const patterns: (Asked & Wrong<string>)[] = [];
+  const mistake = plainMistakeIn(fields, form, patterns);
+  // The patterns belong to answers before that mistake.
+  return patterns[await misfit(patterns)] ?? mistake;
+}
+
+/** The first mistake but for `regex`. What has to be asked about before it goes into `patterns`. */
+function plainMistakeIn(
+  fields: TemplateField[],
+  form: FormData,
+  patterns: (Asked & Wrong<string>)[],
+): Wrong<string> | undefined {
   for (const field of fields) {
     if (field.kind === 'markdown') continue;
     const at = nameOfField(field);
@@ -40,17 +57,13 @@ export function mistakeIn(fields: TemplateField[], form: FormData): Wrong<string
       continue;
     }
     if (field.number && !Number.isFinite(Number(text))) return { at, text: t.enterNumber };
-    if (field.regex && !fits(field.regex, text))
-      return { at, text: t.doesNotFit({ pattern: field.regex }) };
+    if (field.regex)
+      patterns.push({
+        regex: field.regex,
+        answer: text,
+        at,
+        text: t.doesNotFit({ pattern: field.regex }),
+      });
   }
   return undefined;
-}
-
-/** A pattern that this browser cannot read stops nobody. */
-function fits(regex: string, text: string): boolean {
-  try {
-    return new RegExp(regex).test(text);
-  } catch {
-    return true;
-  }
 }

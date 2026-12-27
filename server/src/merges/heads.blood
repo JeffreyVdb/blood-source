@@ -24,7 +24,7 @@ pub fn may_push_to_head(who: bs.access.Subject, repository: i64, name: Option<st
         let gives = subject_of(b.author) catch {
             bs.work.Failure.Database(e) => fail e,
             bs.work.Failure.NotFound | bs.work.Failure.Refused(_) | bs.work.Failure.Bad(_) | bs.work.Failure.Conflict(_) | bs.work.Failure.Forbidden(_)
-                | bs.work.Failure.Busy | bs.work.Failure.Git { .. } => continue,
+                | bs.work.Failure.Busy | bs.work.Failure.TooOften { .. } | bs.work.Failure.Git { .. } => continue,
         }
         if gives is .Some(author) && may_write_to(author, repository)? && may_write_to(who, b.id)? { return true }
     }
