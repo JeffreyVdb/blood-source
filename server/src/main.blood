@@ -4,8 +4,8 @@ namespace bs
 /// The program. It gives the capabilities of the machine to `bs.cli` and does nothing else.
 pub fn main() -> u8 {
     provide {
-        std.sys.Host, std.os.Libc, std.tasks.PoolTasks, csqlite.Sys, httpd.Sys, httpd.Io.Live, bs.assets.Packed,
-        bs.ops.Disk,
+        std.sys.Host, std.os.Libc, std.tasks.PoolTasks, copenssl.Sys, csqlite.Sys, httpd.Sys, httpd.Io.Live,
+        bs.assets.Packed, bs.ops.Disk,
     } {
         provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { bs.cli.run() }
     }
