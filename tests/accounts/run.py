@@ -223,6 +223,81 @@ class Admin(Case):
                 self.assertEqual(server.ask("GET", "/api/v1/user", Authorization=basic(name))[0], 200, name)
 
 
+class Deleted(Case):
+    """Deleting an account over the API, and bringing it back with the command."""
+
+    def setUp(self):
+        super().setUp()
+        self.admin("person", "create", "root", "--admin", "--password-stdin", stdin=PASSWORD)
+        self.admin("person", "create", "ada", "--email", "ada@example.com", "--password-stdin", stdin=PASSWORD)
+        self.token = "token " + self.admin("token", "create", "ada", "--name", "ci", "--scopes", "read:user").strip()
+        (self.dir / "id.pub").write_text(KEY)
+        self.admin("key", "add", "ada", "id.pub")
+
+    def delete(self, server, name="ada"):
+        self.assertEqual(server.ask("DELETE", f"/api/v1/admin/users/{name}", Authorization=basic("root"))[0], 204)
+
+    def works(self, server, name="ada"):
+        """Password, token, address and SSH key are those of the account."""
+        for credential in [basic(name), self.token]:
+            status, user, _ = server.ask("GET", "/api/v1/user", Authorization=credential)
+            self.assertEqual((status, user["login"], user["email"]), (200, name, "ada@example.com"))
+        keys = server.ask("GET", "/api/v1/user/keys", Authorization=self.token)[1]
+        self.assertEqual([k["key"] for k in keys], [" ".join(KEY.split()[:2])])
+
+    def gone(self, server):
+        for credential in [basic("ada"), self.token]:
+            self.assertEqual(server.ask("GET", "/api/v1/user", Authorization=credential)[0], 401)
+
+    def listed(self):
+        return [(d["name"], d["deleted_by"]) for d in json.loads(self.admin("deleted", "--json"))["accounts"]]
+
+    def test_there_and_back(self):
+        server = self.serve()
+        self.works(server)
+        self.assertIn("no deleted accounts", self.admin("deleted"))
+        self.assertIn("No deleted account", self.refused("restore", "ada"))
+        self.delete(server)
+        self.gone(server)
+        self.assertEqual(self.listed(), [("ada", "root")])
+        self.assertRegex(self.admin("deleted"), r"ada +person +\S+Z +\S+Z +deleted by root")
+        self.assertEqual(self.admin("restore", "ada"), "ada is back.\n")
+        self.works(server)
+        self.refused("restore", "ada")
+        # The same without a server.
+        self.delete(server)
+        server.stop()
+        self.assertEqual(self.listed(), [("ada", "root")])
+        back = json.loads(self.admin("restore", "ada", "--json"))
+        self.assertEqual((back["account"]["name"], back["account"]["is_admin"], back["missing"]), ("ada", False, []))
+        self.works(self.serve())
+
+    def test_the_name_is_taken(self):
+        server = self.serve()
+        self.delete(server)
+        self.admin("person", "create", "ada", "--password-stdin", stdin="somebody else's password")
+        self.assertIn("--as", self.refused("restore", "ada"))
+        self.assertIn("--as", self.refused("restore", "ada", "--as", "root"))
+        self.assertIn("ada is back as lovelace.", self.admin("restore", "ada", "--as", "lovelace"))
+        self.works(server, "lovelace")
+        self.assertEqual(server.ask("GET", "/api/v1/user", Authorization=basic("ada"))[0], 401)
+
+    def test_a_server_that_is_killed_right_after_the_answer(self):
+        for _ in range(3):
+            server = self.serve()
+            self.delete(server)
+            server.stop(signal.SIGKILL)
+            server = self.serve()
+            self.gone(server)
+            self.assertEqual(self.listed(), [("ada", "root")])
+            self.admin("restore", "ada")
+            server.stop(signal.SIGKILL)
+            server = self.serve()
+            self.works(server)
+            self.assertEqual(self.listed(), [])
+            server.stop()
+
+
 class Api(Case):
     def test_tokens_with_a_password(self):
         self.admin("person", "create", "ada", "--password-stdin", stdin=PASSWORD)

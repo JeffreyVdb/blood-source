@@ -42,6 +42,26 @@ test "agents get tokens and keys, organisations do not" {
     }
 }
 
+test "a deleted account is brought back by its name, and by its number if several had it" {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ids: Vec<i64> = []
+        for _ in 0..2u64 {
+            let ada = bs.fixtures.person("ada")?
+            let _ = bs.fixtures.agent(ada, "bot")?
+            bs.accounts.Accounts.delete(bs.fixtures.operator(), ada)?
+            ids.push(ada)
+        }
+        assert run(.ListDeleted { page: 1 }, .None) is .Deleted { accounts, total } && total == 4 && accounts[1].person == .Some("ada")
+        assert run(.Restore { name: "ada", number: .None, new_name: .None }, .None) is .Refused(r) && r.misused
+            && r.what.contains("number ${ids[0]} ") && r.what.contains("number ${ids[1]} ") && r.next.contains("--number")
+        assert run(.Restore { name: "eve", number: .Some(ids[0]), new_name: .None }, .None) is .Refused(_)
+        assert run(.Restore { name: "ada", number: .Some(ids[0]), new_name: .None }, .None) is .Restored(a) && a.account.id == ids[0] && a.agents == ["bot"]
+        assert run(.Restore { name: "ada", number: .None, new_name: .None }, .None) is .Refused(taken) && taken.next.contains("--as")
+        assert run(.Restore { name: "ada", number: .None, new_name: .Some("ada2") }, .None) is .Restored(b) && b.old_name == .Some("ada") && b.missing.len() == 1
+    }
+}
+
 test "an invitation is a link when the address of the server is known" {
     provide { bs.fixtures.Live, bs.maintenance.Orders.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?

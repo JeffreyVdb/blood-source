@@ -26,6 +26,10 @@ pub enum Task {
     Invite { email: Option<str>, is_admin: bool, days: i64 },
     CreateToken { name: str, title: str, scopes: Vec<str>, days: Option<i64> },
     AddKey { name: str, title: Option<str>, key: str },
+    /// Accounts that can be brought back, the latest first.
+    ListDeleted { page: u64 },
+    /// Brings one back. `number` says which, if several had the name.
+    Restore { name: str, number: Option<i64>, new_name: Option<str> },
     /// Puts repositories on the list of the thread that maintains: `OWNER/NAME`, or all of them.
     Maintain { repository: Option<str>, full: bool },
     /// How far that is, from a report on.
@@ -42,6 +46,8 @@ pub enum Answer {
     Invitation(Invitation),
     Token(Token),
     Key(Key),
+    Deleted { accounts: Vec<Deleted>, total: i64 },
+    Restored(Restored),
     /// The number to ask with.
     Order { order: i64 },
     Maintained(bs.maintenance.Progress),
@@ -89,6 +95,34 @@ pub struct Key {
     pub id: i64,
     pub title: str,
     pub fingerprint: str,
+}
+
+/// A deleted account that can be brought back.
+@derive(std.Json, Eq, Show)
+pub struct Deleted {
+    pub id: i64,
+    pub name: str,
+    /// `person`, `agent` or `organisation`.
+    pub kind: str,
+    /// The person an agent belongs to.
+    pub person: Option<str>,
+    /// An agent that comes back with its person, and not without.
+    pub with_person: bool,
+    /// `None` when it was done from the command line.
+    pub deleted_by: Option<str>,
+    pub deleted_at: str,
+    /// Until then it can come back.
+    pub until: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Restored {
+    pub account: Account,
+    /// The name it had, if it has another one now.
+    pub old_name: Option<str>,
+    pub agents: Vec<str>,
+    /// What did not come back as it was.
+    pub missing: Vec<bs.accounts.Missing>,
 }
 
 @derive(std.Json, Eq, Show)
@@ -192,6 +226,20 @@ priv fn do_task(who: bs.access.Subject, task: Task, site: Option<str>) -> Answer
             let k = bs.keys.Keys.add(who, a.id, title, key)?
             .Key(Key { id: k.id, title: k.title.clone(), fingerprint: k.fingerprint.clone() })
         },
+        .ListDeleted { page } => {
+            let found = bs.accounts.Accounts.deleted(who, bs.accounts.DeletedFilter {}, bs.db.Page { page })?
+            .Deleted { accounts: [show_deleted(d) for d in found.items], total: found.total }
+        },
+        .Restore { name, number, new_name } => {
+            let made = bs.accounts.Accounts.restore(who, deleted_called(who, name, number)?.id, new_name) catch {
+                bs.accounts.Problem.NameTaken => fail Refused {
+                    what: "The name ${bs.system.quoted(new_name ?? name)} belongs to another account now.",
+                    next: "Bring it back under another name with --as NEW-NAME.", misused: true,
+                },
+                p => fail p,
+            }
+            .Restored(Restored { account: show(who, made.account)?, old_name: made.old_name.clone(), agents: made.agents.clone(), missing: made.missing.clone() })
+        },
         .Maintain { repository, full } => {
             bs.accounts.require(who, .AdminSite, .Site)?
             .Order { order: bs.maintenance.Orders.place(to_maintain(repository)?, full) }
@@ -247,6 +295,33 @@ priv fn account_called(who: bs.access.Subject, name: str) -> bs.accounts.Account
     found.account.clone()
 }
 
+/// The one deleted account that had this name. The answer never guesses between several.
+priv fn deleted_called(who: bs.access.Subject, name: str, number: Option<i64>) -> bs.accounts.Deleted needs { bs.accounts.Accounts } fails { Refused, bs.accounts.Problem } {
+    let found = bs.accounts.Accounts.deleted(who, bs.accounts.DeletedFilter { name: .Some(name.clone()), id: number }, bs.db.Page {})?.items
+    if found.is_empty() {
+        fail Refused {
+            what: "No deleted account with this name${if number is .Some(_) { " and number" } else { "" }} can be brought back.",
+            next: "\"blood-source admin deleted\" shows those that can. After ${bs.accounts.GRACE_DAYS} days, what an account had is gone for good.", misused: true,
+        }
+    }
+    if found.len() > 1 {
+        let each = [
+            "number ${d.id} (${d.kind.word()}${if d.person is .Some(p) { " of $p" } else { "" }}, deleted ${time_text(d.deleted_at)})" for d in found
+        ]
+        fail Refused {
+            what: "Several deleted accounts had this name: ${std.text.join(each, ", ")}.", next: "Say which one with --number N.", misused: true,
+        }
+    }
+    found[0].clone()
+}
+
+priv fn show_deleted(d: bs.accounts.Deleted) -> Deleted {
+    Deleted {
+        id: d.id, name: d.name.clone(), kind: d.kind.word(), person: d.person.clone(), with_person: d.with_person,
+        deleted_by: d.deleted_by.clone(), deleted_at: time_text(d.deleted_at), until: time_text(d.purge_after),
+    }
+}
+
 priv fn show(who: bs.access.Subject, a: bs.accounts.Account) -> Account needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
     // Again, because a task may have changed it.
     let now = bs.accounts.Accounts.get(who, a.id)?
@@ -271,6 +346,8 @@ priv fn explain(p: bs.accounts.Problem) -> Refused {
     let next: str = match p {
         .BadScope { .. } => "Scopes are read: or write: and one of repository, issue, user, organization, admin, misc, notification, package. \"all\" is everything.",
         .TokenNameTaken => "Choose another name with --name.",
+        .PersonDeleted => "Their agents come back with them. \"blood-source admin deleted\" shows whose agent it is.",
+        .NoOwner => "\"blood-source admin deleted\" shows deleted people, and \"blood-source admin person enable NAME\" enables one.",
         .LastAdministrator => "\"blood-source admin person set-admin NAME\" does that.",
         _ => match sort {
             .Later => "Run the command again in a moment.",

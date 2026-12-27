@@ -225,7 +225,13 @@ test "only what is over is deleted" {
                 VALUES (randomblob(32), randomblob(32), '', '', '', $invitation, $expires)".exec()?
         }
         for at in [now, old] { let _ = sql"INSERT INTO sign_in_failures (key_hash, count, last_at) VALUES (randomblob(32), 1, $at)".exec()? }
-        assert clear_rows()? == 5
+        for (id, until) in [(2i64, before), (3i64, soon)] {
+            let _ = sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at, deleted_at) VALUES ($id, 'person', 'ann', 'ann', 1, 1, 1)".exec()?
+            let _ = sql"INSERT INTO deleted_accounts (account_id, deleted_at, purge_after) VALUES ($id, 1, $until)".exec()?
+            let _ = sql"INSERT INTO deleted_rows (account_id, origin, content) VALUES ($id, 'passwords', '{}')".exec()?
+        }
+        assert clear_rows()? == 6
+        assert bs.db.ids(sql"SELECT account_id AS id FROM deleted_rows")? == [3] && sql"SELECT count(*) FROM accounts".scalar<i64>()? == 3
         assert bs.db.ids(sql"SELECT id FROM sessions")? == [1] && bs.db.ids(sql"SELECT id FROM invitations ORDER BY id")? == [1, 2, 4, 5]
         assert sql"SELECT count(*) FROM sign_ins".scalar<i64>()? == 1 && sql"SELECT last_at FROM sign_in_failures".scalar<i64>()? == now
         assert clear_rows()? == 0

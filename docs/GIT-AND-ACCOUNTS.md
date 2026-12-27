@@ -41,7 +41,12 @@ The services around accounts take the `Subject` of who asks and call `bs.access.
 
 - `bs.identify` turns a session, a token, a name with a password, or an SSH key into a `Subject`. A disabled or deleted account and an agent of such a person never get through.
 - **Disabling** is for administrators. It ends all sessions at once, also those of the person's agents. Tokens and keys stay, and work again after enabling.
-- **Deleting** keeps the row of the account. Its tokens, keys, password, identities, memberships and earlier names go for good, and its agents are deleted too. An account that owns repositories cannot go, and deleted repositories that can still be restored count.
+- **Deleting** keeps the row of the account. Its sessions end, and its agents are deleted too. Its name, addresses, keys, identities and earlier names are free for others at once. An account that owns repositories cannot go, and deleted repositories that can still be restored count.
+- **Bringing an account back** is for the one who runs the server, for 30 days. Deleting moves the rows of the account and its agents from their tables into `deleted_rows`, as JSON with hashes as they were. `server/src/accounts/deleted.blood` lists the tables, and a test compares that list with the schema. Restoring moves the rows back in one transaction.
+  - What others have taken since stays theirs, and the answer names it. If the name is taken, the account needs a new one. A confirmed address that is taken comes back unconfirmed. An agent whose name is taken stays deleted, and can then be brought back by itself under another name.
+  - A membership needs both sides. If the organisation and the member are both deleted, it returns with whichever comes back last. An organisation only comes back when one of its owners is there, and an agent never gets a higher role than its person.
+  - What the account was limited to stays: a disabled one is still disabled, and a token that was limited to a repository that is gone may read no other.
+  - After the 30 days the saved rows are deleted, with addresses and hashes. The row of the account stays, with its name and profile.
 - **There is always** an administrator who is not disabled, and in every organisation a person as owner who is not disabled. This also holds for the command line.
 - **Renaming** leaves a redirect. It ends when another account takes the name.
 - **Email addresses** count as confirmed only if the identity provider or an administrator says so. One account can have a confirmed address.
@@ -220,7 +225,7 @@ One thread of the server (`bs.maintenance`) does it, one repository at a time. I
 | The first push, then after 50 pushes, or a day after the last time if anything was pushed | **Quick:** new objects go into one pack, and small packs become one, so that each pack has at least twice as many objects as the next. Index over all packs with a bitmap, commit graph with changed paths |
 | A week after the last full one, if anything was pushed. After a month without a push, if there are kept refs or objects that no ref leads to | **Full:** everything into one pack, and what nobody needs goes |
 | After a start | Quick, for repositories without an index over their packs. A backup leaves it out, so that is each one after a restore |
-| Every hour | Sessions and sign-ins that ended, invitations that ended 30 days ago, old wrong passwords, deleted repositories whose 30 days are over |
+| Every hour | Sessions and sign-ins that ended, invitations that ended 30 days ago, old wrong passwords, what was kept of accounts deleted 30 days ago, deleted repositories whose 30 days are over |
 
 `blood-source maintenance run [OWNER/NAME] [--full]` puts an order on the list of that thread and waits. Without a server it does the same itself, with the server's lock.
 

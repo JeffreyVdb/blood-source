@@ -15,6 +15,25 @@ Whoever has it can use it once."#)
     Token(AdminTokenArguments),
     @cli.Command(help: "Add SSH keys")
     Key(AdminKeyArguments),
+    @cli.Command(help: "List deleted accounts that can still be brought back")
+    Deleted(Output),
+    @cli.Command(help: r#"Bring a deleted account back
+
+For 30 days after it was deleted, with its password, tokens, SSH keys and
+memberships. The agents of a person come back too. What others have taken
+meanwhile stays theirs, and the answer names it."#)
+    Restore(AdminRestoreArguments),
+}
+
+@derive(cli.Command)
+pub struct AdminRestoreArguments {
+    @cli.Command(positional: true, value_name: "NAME", help: "The name that the account had")
+    pub name: str,
+    @cli.Command(value_name: "NEW-NAME", help: "Give it another name, for when its own is taken")
+    pub as: Option<str>,
+    @cli.Command(value_name: "N", help: "Which one, if several deleted accounts had the name. \"admin deleted\" shows the numbers")
+    pub number: Option<i64>,
+    pub output: Output,
 }
 
 @derive(cli.Command)
@@ -152,6 +171,8 @@ priv fn admin(globals: Globals, a: AdminArguments) -> Exit needs { Machine } fai
             }
             admin_one(globals, .AddKey { name: k.name.clone(), title: k.title.clone(), key: key.trim().clone() }, k.output)?
         },
+        .Deleted(output) => admin_deleted(globals, output)?,
+        .Restore(r) => admin_one(globals, .Restore { name: r.name.clone(), number: r.number, new_name: r.as.clone() }, r.output)?,
     }
 }
 
@@ -184,6 +205,7 @@ priv fn admin_one(globals: Globals, task: bs.admin.Task, output: Output) -> Exit
         .Invitation(i) => answer(i, output)?,
         .Token(t) => answer(t, output)?,
         .Key(k) => answer(k, output)?,
+        .Restored(r) => answer(r, output)?,
         _ => fail no_sense(),
     }
     .Fine
@@ -199,6 +221,22 @@ priv fn admin_list(globals: Globals, output: Output) -> Exit needs { Machine } f
         if found is .People { people, total } {
             for p in people { all.people.push(p.clone()) }
             if people.is_empty() || all.people.len().to_i64() >= total { break }
+        } else { fail no_sense() }
+        page += 1
+    }
+    answer(all, output)?
+    .Fine
+}
+
+priv fn admin_deleted(globals: Globals, output: Output) -> Exit needs { Machine } fails { Problem } {
+    let config = configure(globals, [])?.config
+    let all = AdminDeleted { accounts: [] }
+    let page: u64 = 1
+    loop {
+        let found = ask_or_do(config, .ListDeleted { page })?
+        if found is .Deleted { accounts, total } {
+            for a in accounts { all.accounts.push(a.clone()) }
+            if accounts.is_empty() || all.accounts.len().to_i64() >= total { break }
         } else { fail no_sense() }
         page += 1
     }
@@ -326,6 +364,33 @@ impl Answer for AdminPeople {
             rows.push([p.name.clone(), p.kind.clone(), p.email.clone() ?? "-", std.text.join(notes, ", ")])
         }
         columns(rows)
+    }
+}
+
+@derive(std.Json)
+priv struct AdminDeleted { accounts: Vec<bs.admin.Deleted> }
+
+impl Answer for AdminDeleted {
+    fn words(a: Self) -> str {
+        if a.accounts.is_empty() { return "There are no deleted accounts that can be brought back." }
+        let rows: Vec<Vec<str>> = [["NUMBER", "NAME", "KIND", "DELETED", "UNTIL", "NOTES"]]
+        for d in a.accounts {
+            let notes: Vec<str> = []
+            if d.person is .Some(p) { notes.push(if d.with_person { "comes back with $p" } else { "agent of $p" }) }
+            if d.deleted_by is .Some(by) { notes.push("deleted by $by") }
+            rows.push(["${d.id}", d.name.clone(), d.kind.clone(), d.deleted_at.clone(), d.until.clone(), if notes.is_empty() { "-" } else { std.text.join(notes, ", ") }])
+        }
+        columns(rows)
+    }
+}
+
+impl Answer for bs.admin.Restored {
+    fn words(a: Self) -> str {
+        let out = if a.old_name is .Some(old) { "$old is back as ${a.account.name}." } else { "${a.account.name} is back." }
+        if !a.agents.is_empty() { out.push(" So are its agents: ${std.text.join(a.agents, ", ")}.") }
+        if a.account.disabled { out.push("\nIt was disabled before it was deleted, and still is.") }
+        for m in a.missing { out.push("\n- ${m.message}") }
+        out
     }
 }
 

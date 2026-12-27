@@ -132,7 +132,6 @@ From phase 2:
 - Nobody can connect a provider to an account that exists already. Changing a password has an address but no page. Both belong to the settings of phase 3.
 - Of two sign-ins with a provider that are begun in one browser at the same time, only the later one works.
 - The sign-in pages were not tried with a real screen reader.
-- Deleting an account cannot be undone. The API does it without a further question, so the settings of phase 3 have to ask first.
 - Behind a proxy that is missing from `http.trusted_proxies`, all clients share one count of failed sign-ins.
 
 *Git*

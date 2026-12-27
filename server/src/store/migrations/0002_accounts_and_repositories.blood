@@ -299,4 +299,27 @@ CREATE TABLE purges (
     storage_key    TEXT    PRIMARY KEY CHECK (length(storage_key) = 32),
     created_at     INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
+
+-- Deleted accounts that can still be brought back. The row goes when one is, or when its time is over.
+CREATE TABLE deleted_accounts (
+    account_id     INTEGER PRIMARY KEY REFERENCES accounts (id),
+    -- For an agent that was deleted with its person, whose number this is. They come back together.
+    together_with  INTEGER REFERENCES accounts (id),
+    -- NULL when it was done from the command line.
+    deleted_by     INTEGER REFERENCES accounts (id),
+    deleted_at     INTEGER NOT NULL,
+    purge_after    INTEGER NOT NULL
+) STRICT;
+CREATE INDEX deleted_accounts_together ON deleted_accounts (together_with) WHERE together_with IS NOT NULL;
+
+-- The rows that deleting an account took out of other tables.
+CREATE TABLE deleted_rows (
+    id             INTEGER PRIMARY KEY,
+    account_id     INTEGER NOT NULL REFERENCES deleted_accounts (account_id) ON DELETE CASCADE,
+    -- The table it was in.
+    origin         TEXT    NOT NULL,
+    -- A JSON object with its columns. Hashes are in hexadecimal.
+    content        TEXT    NOT NULL
+) STRICT;
+CREATE INDEX deleted_rows_by_account ON deleted_rows (account_id, id);
 "#

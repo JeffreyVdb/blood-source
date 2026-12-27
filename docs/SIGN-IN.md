@@ -95,8 +95,26 @@ The command line works without any sign-in, for the user of the server and for r
 | The only administrator is disabled | `blood-source admin person enable NAME` |
 | Nobody is an administrator you can reach | `blood-source admin person set-admin NAME` |
 | The provider was replaced, and the new one gives people new identities | They sign in with a password. Set one for each as above |
+| An account was deleted by mistake | `blood-source admin restore NAME`, see below |
 
 Setting a password ends all sessions of the account.
+
+### Bring a deleted account back
+
+This works for 30 days. After that, everything but the name and the profile is gone for good.
+
+```sh
+blood-source admin deleted
+blood-source admin restore ada
+```
+
+`admin deleted` lists the accounts, and until when each one can come back. A restored account has its password, sign-in with the provider, addresses, tokens, SSH keys and memberships again, and the agents that were deleted with it. If it was deleted because somebody got hold of its password or tokens, change those right away: they work again too.
+
+- **Somebody else has the name now:** `blood-source admin restore ada --as lovelace` brings it back under another one.
+- **Several deleted accounts had the name:** add `--number N`. `admin deleted` shows the numbers.
+- **Somebody else has a key, address or identity now:** it stays with them, and the answer says so.
+- **An agent** comes back with its person. One that was deleted by itself comes back by itself, once its person is there.
+- **An organisation** needs one of its owners. Bring that person back first.
 
 After 10 wrong passwords for one name, or 30 from one address, the next attempt has to wait, from 1 second up to 60. That goes away by itself after 15 minutes without a wrong one.
 
