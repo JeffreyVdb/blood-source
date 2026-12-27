@@ -16,12 +16,14 @@ pub struct File {
     pub content_type: str,
     /// Its name has a hash of its content, so it never changes.
     pub immutable: bool,
-    /// The start of the SHA-256 of its content, in hexadecimal.
-    pub hash: str,
     /// Lengths in bytes. A packed form that isn't there has 0.
     pub plain_len: u64,
     pub gzip_len: u64,
     pub brotli_len: u64,
+    /// For each form the start of the SHA-256 of exactly its bytes, in hexadecimal.
+    pub plain_hash: str,
+    pub gzip_hash: str,
+    pub brotli_hash: str,
 }
 
 /// Where the files are. `Embedded` has those in the binary; tests bring their own.
@@ -40,6 +42,7 @@ pub shareable extern service Packed {
     fn len(id: u64, form: u64) -> u64 = "bs_web_len"
     fn read(id: u64, form: u64, at: u64, mut out: [u8]) -> u64 = "bs_web_read"
     fn text(id: u64, field: u64, mut out: [u8]) -> u64 = "bs_web_text"
+    fn hash(id: u64, form: u64, mut out: [u8]) -> u64 = "bs_web_hash"
 }
 
 /// The files that `scripts/pack-web` put in the binary.
@@ -52,10 +55,12 @@ pub layer Embedded: Files needs { Packed } {
             path: packed_text(id, 0),
             content_type: packed_text(id, 1),
             immutable: Packed.immutable(id) != 0,
-            hash: packed_text(id, 2),
             plain_len: Packed.len(id, form_number(.Plain)),
             gzip_len: Packed.len(id, form_number(.Gzip)),
             brotli_len: Packed.len(id, form_number(.Brotli)),
+            plain_hash: packed_hash(id, .Plain),
+            gzip_hash: packed_hash(id, .Gzip),
+            brotli_hash: packed_hash(id, .Brotli),
         })
     }
 
@@ -72,6 +77,13 @@ priv fn packed_text(id: u64, field: u64) -> str needs { Packed } {
     let text = std.bytes.Bytes.zeroed(256)
     let len = Packed.text(id, field, mut text)
     text.resize(std.num.min(len, 256), 0)
+    text.to_str() ?? ""
+}
+
+priv fn packed_hash(id: u64, form: Form) -> str needs { Packed } {
+    let text = std.bytes.Bytes.zeroed(64)
+    let len = Packed.hash(id, form_number(form), mut text)
+    text.resize(std.num.min(len, 64), 0)
     text.to_str() ?? ""
 }
 
@@ -177,13 +189,13 @@ priv fn refusal(status: u16, text: str, move extra: Vec<Header>, head: bool) -> 
 
 priv fn file_answer(ask: Ask, file: File, vary: str, head: bool) -> Answer {
     let form = choose_form(ask.accept_encoding, file)
-    let (len, coding) = match form {
-        .Plain => (file.plain_len, ""),
-        .Gzip => (file.gzip_len, "gzip"),
-        .Brotli => (file.brotli_len, "br"),
+    let (len, coding, hash) = match form {
+        .Plain => (file.plain_len, "", file.plain_hash.clone()),
+        .Gzip => (file.gzip_len, "gzip", file.gzip_hash.clone()),
+        .Brotli => (file.brotli_len, "br", file.brotli_hash.clone()),
     }
     // Each form has a tag of its own: a strong tag stands for exactly these bytes.
-    let tag = if coding == "" { "\"${file.hash}\"" } else { "\"${file.hash}-$coding\"" }
+    let tag = "\"$hash\""
 
     let headers: Vec<Header> = [
         header("ETag", tag),

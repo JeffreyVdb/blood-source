@@ -4,9 +4,9 @@ namespace bs.assets
 layer Three: Files {
     fn find(path: str) -> Option<File> {
         match path {
-            "/index.html" => .Some(File { id: 0, path: path.clone(), content_type: "text/html; charset=utf-8", immutable: false, hash: "aa", plain_len: 9, gzip_len: 7, brotli_len: 6 }),
-            "/assets/app-1.js" => .Some(File { id: 1, path: path.clone(), content_type: "text/javascript; charset=utf-8", immutable: true, hash: "bb", plain_len: 9, gzip_len: 7, brotli_len: 0 }),
-            "/assets/font-1.woff2" => .Some(File { id: 2, path: path.clone(), content_type: "font/woff2", immutable: true, hash: "cc", plain_len: 9, gzip_len: 0, brotli_len: 0 }),
+            "/index.html" => .Some(File { id: 0, path: path.clone(), content_type: "text/html; charset=utf-8", immutable: false, plain_len: 9, gzip_len: 7, brotli_len: 6, plain_hash: "aa", gzip_hash: "aa-packed-gzip", brotli_hash: "aa-packed-br" }),
+            "/assets/app-1.js" => .Some(File { id: 1, path: path.clone(), content_type: "text/javascript; charset=utf-8", immutable: true, plain_len: 9, gzip_len: 7, brotli_len: 0, plain_hash: "bb", gzip_hash: "bb-packed-gzip", brotli_hash: "" }),
+            "/assets/font-1.woff2" => .Some(File { id: 2, path: path.clone(), content_type: "font/woff2", immutable: true, plain_len: 9, gzip_len: 0, brotli_len: 0, plain_hash: "cc", gzip_hash: "", brotli_hash: "" }),
             _ => .None,
         }
     }
@@ -31,7 +31,7 @@ layer Nothing: Files {
 layer Long: Files {
     fn find(path: str) -> Option<File> {
         let len = PART_LEN * 2 + 1
-        .Some(File { id: 0, path: path.clone(), content_type: "text/html; charset=utf-8", immutable: false, hash: "dd", plain_len: len, gzip_len: 0, brotli_len: 0 })
+        .Some(File { id: 0, path: path.clone(), content_type: "text/html; charset=utf-8", immutable: false, plain_len: len, gzip_len: 0, brotli_len: 0, plain_hash: "dd", gzip_hash: "", brotli_hash: "" })
     }
     fn read(_id: u64, _form: Form, at: u64, mut out: [u8]) -> u64 { std.num.min(PART_LEN * 2 + 1 - at, out.len()) }
 }
@@ -106,7 +106,7 @@ test "each form has its own length, tag and bytes" {
     provide { Three } {
         let a = answer(Ask { accept_encoding: .Some("br"), ..get("/") })
         assert a.header("Content-Length") == .Some("6")
-        assert a.header("ETag") == .Some("\"aa-br\"")
+        assert a.header("ETag") == .Some("\"aa-packed-br\"")
         assert body(a) == "brotli"
     }
 }
@@ -122,7 +122,7 @@ test "a client that has the bytes gets 304 without a body" {
             assert a.header("Cache-Control") == .Some("no-cache")
             assert a.header("Content-Length") == .None
         }
-        for tags in ["\"aa-br\"", "aa", "\"a", ""] {
+        for tags in ["\"aa-packed-br\"", "aa", "\"a", ""] {
             assert answer(Ask { if_none_match: .Some(tags.clone()), ..get("/") }).status == 200
         }
     }
@@ -247,15 +247,16 @@ test "every file in the binary is found by its own path" {
                 return
             }
             assert file.id == id
-            assert file.hash.len() == 32
             assert file.immutable == file.path.starts_with("/assets/")
             assert file.content_type != ""
             assert Files.find("${file.path}x") is .None
             for form in [Form.Plain, .Gzip, .Brotli] {
                 let a = Answer { status: 200, headers: [], body: .File { id, form, len: Packed.len(id, form_number(form)) } }
-                let total: u64 = 0
-                a.each_part { part => total += part.len() }
-                assert total == Packed.len(id, form_number(form))
+                let all = bytes(a)
+                assert all.len() == Packed.len(id, form_number(form))
+                // The tag of a form is made of the bytes of that form, not of the file it packs.
+                let wanted = if all.len() == 0 { "" } else { std.enc.hex_str(std.crypto.sha256(all))[0..32].clone() }
+                assert packed_hash(id, form) == wanted
             }
         }
         assert Files.find("") is .None
@@ -270,6 +271,8 @@ test "C refuses numbers that are out of range" {
         assert Packed.read(0, 0, std.u64.MAX, mut out) == 0
         assert Packed.text(std.u64.MAX, 0, mut out) == 0
         assert Packed.text(0, 9, mut out) == 0
+        assert Packed.hash(std.u64.MAX, 0, mut out) == 0
+        assert Packed.hash(0, 3, mut out) == 0
         assert Packed.len(std.u64.MAX, std.u64.MAX) == 0
     }
 }

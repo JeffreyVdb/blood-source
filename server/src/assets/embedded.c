@@ -7,12 +7,12 @@
 struct web_form {
   const unsigned char *bytes;
   uint64_t len;
+  const char *hash; /* the start of the SHA-256 of these bytes */
 };
 
 struct web_file {
   const char *path;
   const char *type;
-  const char *hash;
   uint8_t immutable;
   struct web_form forms[3]; /* plain, gzip, brotli; no bytes when that form is not there */
 };
@@ -60,9 +60,16 @@ uint64_t bs_web_read(uint64_t file, uint64_t form, uint64_t at, uint8_t *out, si
   return copy(web_files[file].forms[form].bytes, web_files[file].forms[form].len, at, out, room);
 }
 
-/* Copies the path (0), content type (1) or hash (2) of a file, and returns its length. */
+/* Copies the path (0) or content type (1) of a file, and returns its length. */
 uint64_t bs_web_text(uint64_t file, uint64_t field, uint8_t *out, size_t room) {
   if (file >= WEB_COUNT) return 0;
-  const char *text = field == 0 ? web_files[file].path : field == 1 ? web_files[file].type : field == 2 ? web_files[file].hash : "";
+  const char *text = field == 0 ? web_files[file].path : field == 1 ? web_files[file].type : "";
   return copy(text, strlen(text), 0, out, room);
+}
+
+/* Copies the hash of a form, and returns its length: 0 if the file does not have the form. */
+uint64_t bs_web_hash(uint64_t file, uint64_t form, uint8_t *out, size_t room) {
+  if (file >= WEB_COUNT || form >= 3) return 0;
+  const char *hash = web_files[file].forms[form].hash;
+  return copy(hash, strlen(hash), 0, out, room);
 }
