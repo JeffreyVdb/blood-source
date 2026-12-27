@@ -151,7 +151,7 @@ a.chip:hover {
   background: none;
   field-sizing: content;
 }
-.writing-box > textarea.small {
+.writing-box > textarea.short {
   min-height: 96px;
 }
 .writing-box > textarea[hidden] {
@@ -351,7 +351,10 @@ button.reaction:hover {
   height: 20px;
   margin-inline-end: 6px;
   font-size: 0.5625rem;
-  vertical-align: -5px;
+  vertical-align: middle;
+}
+.event time {
+  white-space: nowrap;
 }
 .event .chips {
   vertical-align: middle;
@@ -453,6 +456,7 @@ button.reaction:hover {
   font-weight: 650;
 }
 .choose-list {
+  grid-auto-rows: max-content;
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   max-height: min(320px, 45vh);
@@ -571,6 +575,13 @@ button.reaction:hover {
   }
 }
 @media (max-width: 640px) {
+  .writing-buttons {
+    flex-wrap: nowrap;
+  }
+  .writing-buttons > .icon-button {
+    flex: 0 1 40px;
+    min-width: 30px;
+  }
   .text-card-body {
     padding: var(--s3) var(--s4) var(--s4);
   }

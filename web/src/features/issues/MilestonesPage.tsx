@@ -108,7 +108,9 @@ function Milestones(props: { data: MilestonesData }) {
             label={t.state}
           />
           <SearchList label={t.find} q={props.data.q} />
-          <NewMilestone />
+          <span class="tools-end">
+            <NewMilestone />
+          </span>
         </div>
         <FormError text={error()} />
         <Show

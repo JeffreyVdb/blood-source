@@ -16,6 +16,7 @@ const loadSource = () => import('../features/source/SourcePage');
 const loadBoard = () => import('../features/board/BoardPage');
 const loadIssues = () => import('../features/issues/IssuesPage');
 const loadCommits = () => import('../features/commits/CommitsPage');
+const NotFound = lazy(() => import('../features/not-found/NotFoundPage'));
 
 /** Below `/{owner}/{repo}`. They have the head of the repository around them. */
 const REPOSITORY = [
@@ -33,19 +34,16 @@ const REPOSITORY = [
   page('/tags', () => import('../features/tags/TagsPage')),
   page('/issues', loadIssues),
   page('/issues/new', () => import('../features/issues/NewIssuePage')),
-  { path: '/issues/new/choose', component: lazy(() => import('../features/issues/Elsewhere')) },
   page('/issues/deleted', () => import('../features/issues/DeletedIssuesPage')),
   page('/issues/:number', () => import('../features/issues/IssuePage')),
   page('/labels', () => import('../features/issues/LabelsPage')),
   page('/milestones', () => import('../features/issues/MilestonesPage')),
-  // Forgejo's address of one milestone.
-  { path: '/milestone/:id', component: lazy(() => import('../features/issues/Elsewhere')) },
   page('/licence', () => import('../features/licence/LicencePage')),
   page(
     '/settings/*section',
     () => import('../features/repository-settings/RepositorySettingsPage'),
   ),
-  { path: '*', component: lazy(() => import('../features/not-found/NotFoundPage')) },
+  { path: '*', component: NotFound },
 ];
 
 /**
@@ -77,7 +75,7 @@ export const ROUTES = [
     component: lazy(() => import('../features/repository/RepoFrame')),
     children: REPOSITORY,
   },
-  { path: '*', component: lazy(() => import('../features/not-found/NotFoundPage')) },
+  { path: '*', component: NotFound },
 ];
 
 export const Router = createRouter({

@@ -61,6 +61,13 @@ export default defineConfig({
     // The content policy allows no fonts from data: addresses, and files with a hash are cached for good.
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
+    // The first script names the files of all pages. Short names without words make it 0.3 KB smaller.
+    rolldownOptions: {
+      output: {
+        chunkFileNames: 'assets/[hash:7].js',
+        assetFileNames: 'assets/[hash:7][extname]',
+      },
+    },
   },
   test: { environment: 'jsdom', include: ['src/**/*.test.{ts,tsx}'] },
 });
