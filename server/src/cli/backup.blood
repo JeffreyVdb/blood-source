@@ -2,42 +2,66 @@ namespace bs.cli
 
 @derive(cli.Command)
 pub enum BackupArguments {
-    @cli.Command(root: true, help: r#"Copy everything while the server runs, or verify a copy
-
-The copy shows everything as it was at one moment. Keep it on another disk or
-machine, and check it with "backup verify"."#)
+    @cli.Command(root: true, help: "Copy everything while the server runs, or verify a copy")
     Create {
-        @cli.Command(positional: true, value_name: "DIRECTORY", help: "Write the backup into this directory")
+        @cli.Command(positional: true, value_name: "DIRECTORY", help: "Put the backup into this directory. It has to exist")
         directory: str,
+        output: Output,
     },
-    @cli.Command(help: r#"Restore a backup to a temporary place and check it there
+    @cli.Command(help: r#"Check a backup by restoring it to a temporary place
 
-Your data directory is not touched. The exit code is 3 when the backup has a
-problem."#)
+It compares every file with the list in the backup, then restores all of it and
+looks at the result as a server would. Your data directory and the backup are not
+touched. The exit code is 3 when the backup has a problem."#)
     Verify(VerifyArguments),
 }
 
 @derive(cli.Command)
 pub struct VerifyArguments {
-    @cli.Command(positional: true, value_name: "BACKUP", help: "The backup to check")
+    @cli.Command(positional: true, value_name: "BACKUP", help: "The backup to check, such as /srv/backup/blood-source-20261227T093000123Z")
     pub backup: str,
+    @cli.Command(value_name: "DIR", help: "Restore into DIR for the check [default: the directory that holds the backup]")
+    pub tmp: Option<str>,
     pub output: Output,
+}
+
+impl Answer for bs.ops.BackupMade {
+    fn words(a: Self) -> str {
+        "${a.path}\n\nThe backup is complete: ${bs.ops.size_text(a.bytes)} in ${a.milliseconds} ms.\nTo check it: blood-source backup verify ${a.path}"
+    }
+}
+
+impl Answer for bs.ops.Verified {
+    fn words(a: Self) -> str {
+        if a.ok {
+            return "The backup is good: ${a.backup}\nIt was made at ${a.created ?? "?"} and has ${bs.ops.size_text(a.bytes)}."
+        }
+        let out = "The backup is not good: ${a.backup}\n"
+        for p in a.problems { out.push("\n  $p") }
+        out.push("\n\nDo not rely on it. Make a new backup, and check your older ones.")
+        out
+    }
+}
+
+/// A failure of `bs.ops` for the command line.
+priv fn ops_problem(e: bs.ops.Error) -> Problem {
+    Problem { what: e.what.clone(), details: e.details.clone(), next: e.next.clone() }
 }
 
 priv fn backup(globals: Globals, a: BackupArguments) -> Exit needs { Machine } fails { Problem } {
     match a {
-        .Create { directory } => create_backup(configure(globals, [])?.config, directory)?,
-        .Verify(v) => verify_backup(v.backup, v.output)?,
+        .Create { directory, output } => {
+            let config = configure(globals, [])?.config
+            let made = bs.ops.backup(config.data, directory) catch { e => fail ops_problem(e) }
+            for sentence in made.notes { warn(sentence) }
+            answer(made, output)?
+            .Fine
+        },
+        // It needs no configuration, so that a backup can be checked on any machine.
+        .Verify(v) => {
+            let checked = bs.ops.verify(v.backup, v.tmp) catch { e => fail ops_problem(e) }
+            answer(checked, v.output)?
+            if checked.ok { .Fine } else { .Found }
+        },
     }
-}
-
-/// Makes one consistent copy of everything in `directory`, while a server may be running.
-priv fn create_backup(_config: bs.config.Config, _directory: str) -> Exit needs { Machine } fails { Problem } {
-    fail not_built_yet("backup")
-}
-
-/// Checks the backup at `path` and answers with what is wrong: `.Found` if anything is. It needs
-/// no configuration, so that a backup can be checked on any machine.
-priv fn verify_backup(_path: str, _output: Output) -> Exit needs { Machine } fails { Problem } {
-    fail not_built_yet("backup verify")
 }

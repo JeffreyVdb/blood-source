@@ -1,0 +1,163 @@
+/// Backups, restores and `doctor`.
+///
+/// A backup is a directory:
+///
+/// ```
+/// blood-source-20261227T093000123Z/
+///   manifest.json              what is in it, with a hash of every file
+///   manifest.sha256            the hash of manifest.json
+///   database/blood-source.db   the first part, see `parts`
+/// ```
+namespace bs.ops
+
+/// What this namespace needs from the machine.
+pub bundle Machine = { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, csqlite.Sys, Disk }
+
+/// Ends the names of directories that are not finished.
+priv const PARTIAL: str = ".partial"
+
+priv const BACKUP_NAME: str = "blood-source-"
+
+/// The answer of `backup`.
+@derive(Eq, Show, std.Json)
+pub struct BackupMade {
+    pub path: str,
+    pub created: str,
+    pub instance: str,
+    pub schema: i64,
+    pub files: u64,
+    pub bytes: u64,
+    pub milliseconds: u64,
+    /// Sentences about things that did not stop the backup.
+    pub notes: Vec<str>,
+}
+
+/// Copies the data directory `data` into a new directory inside `directory`, which has to exist. A
+/// server may be running: it does not wait, and no lock is taken.
+///
+/// The copy gets its name when all of it is on disk. Until then the name ends in `.partial`.
+pub fn backup(data: str, directory: str) -> BackupMade needs { Machine } fails { Error } {
+    let nothing = "No backup was made."
+    let begin = std.sys.Clock.now()
+    let from = bs.store.Layout.new(data)
+    let unfinished = bs.store.restore_unfinished(data) catch { e => fail from_store(e, nothing) }
+    if unfinished { fail from_store(.RestoreUnfinished { path: data.clone() }, nothing) }
+    let there = std.sys.Fs.exists(from.database) catch { e => fail refused("read the data directory $data", e, nothing) }
+    if !there { fail from_store(.NoDatabase { path: from.database.clone() }, nothing) }
+    let target = find_target(data, directory)?
+    let doing = "write a backup into $target"
+    let notes = unfinished_notes(target) catch { e => fail refused(doing, e, nothing) }
+
+    let at = std.sys.Clock.wall()
+    let made = make_partial(target, mut at) catch { e => fail refused(doing, e, nothing) }
+    let (partial, path) = move made
+    // Only what this call created. If that fails too, the next backup names it.
+    errdefer remove_quietly(partial)
+    let files: Vec<File> = []
+    for part in parts() { files.append_move(copy_part(part, from, partial)?) }
+    let contents = read_contents(std.path.join(partial, DATABASE_FILE)) catch {
+        e => fail Error {
+            what: "The database ${from.database} has nothing in it that Blood Source knows: ${bs.store.explain_failure(e)}",
+            next: "$nothing Check the data directory. A server that starts there for the first time fills the database.",
+        },
+    }
+    if contents.schema > newest_known() {
+        notes.push("The database is newer than this program. The backup is fine, but only the newer Blood Source can verify and restore it.")
+    }
+    let m = Manifest {
+        format: FORMAT,
+        program: bs.build_info.VERSION,
+        schema: contents.schema,
+        instance: contents.instance,
+        created: std.time.format_rfc3339(std.time.Timestamp { ns: at.ns / 1_000_000_000 * 1_000_000_000 }),
+        files,
+    }
+    try {
+        write_manifest(partial, m)?
+        sync_dir(partial)?
+        // Fails if a directory with something in it has that name already.
+        std.sys.Fs.rename(partial, path)?
+    } catch {
+        e => fail refused(doing, e, nothing),
+    }
+    sync_dir(target) catch {
+        e => fail refused(doing, e, "The backup $path is complete, but a power cut could still undo it."),
+    }
+    BackupMade {
+        path,
+        created: m.created.clone(),
+        instance: m.instance.clone(),
+        schema: m.schema,
+        files: m.files.len(),
+        bytes: m.bytes(),
+        milliseconds: elapsed_ms(begin),
+        notes,
+    }
+}
+
+priv fn elapsed_ms(begin: u64) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now > begin { (now - begin) / 1_000_000 } else { 0 }
+}
+
+/// The directory for backups, as a full path. It has to exist: a disk that is not mounted and a
+/// mistyped "verify" both show up as a directory that is not there.
+priv fn find_target(data: str, directory: str) -> str needs { std.sys.Fs } fails { Error } {
+    let nothing = "No backup was made."
+    let name = bs.system.quoted(directory)
+    try {
+        let target = std.sys.Fs.resolve(directory)?
+        if !std.sys.Fs.exists(target)? {
+            fail Error {
+                what: "The directory $name does not exist. $nothing",
+                next: "Create it, or mount the disk it is on. To check a backup, write: blood-source backup verify BACKUP",
+            }
+        }
+        if !(std.sys.Fs.stat(target)?.kind is .Dir) {
+            fail Error { what: "$name is not a directory. $nothing", next: "Name a directory to keep backups in." }
+        }
+        if is_inside(target, std.sys.Fs.resolve(data)?)? {
+            fail Error {
+                what: "The directory $name is inside the data directory $data. $nothing",
+                next: "Choose a directory outside of it, best on another disk: whatever destroys the data would destroy the backup too.",
+            }
+        }
+        target
+    } catch {
+        std.sys.IoError { kind, path } => fail refused("use the directory $name for backups", std.sys.io(kind, path), nothing),
+        e => fail e,
+    }
+}
+
+/// Creates the directory for a backup that begins at `at`. Moves `at` on if that name is taken.
+/// Returns the path while it is unfinished, and the final one.
+priv fn make_partial(target: str, mut at: std.time.Timestamp) -> (str, str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    while true {
+        let path = std.path.join(target, "$BACKUP_NAME${bs.store.stamp(at)}")
+        let partial = "$path$PARTIAL"
+        if !std.sys.Fs.exists(path)? {
+            match try std.sys.Fs.create_dir_mode(partial, PRIVATE_DIR) {
+                .Ok(_) => return (partial, path),
+                .Err(e) => if !(e.kind is .Exists) { fail e },
+            }
+        }
+        at.ns = at.ns + 1_000_000
+    }
+    fail std.sys.io(.Exists, target)
+}
+
+/// The names in `directory` that an unfinished backup or check left behind.
+priv fn unfinished_in(directory: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    [e.name.clone() for e in std.sys.Fs.list(directory)? if e.name.starts_with(BACKUP_NAME) && e.name.ends_with(PARTIAL)]
+}
+
+priv fn unfinished_notes(directory: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let names = unfinished_in(directory)?
+    if names.is_empty() { return [] }
+    let paths = [std.path.join(directory, name) for name in names]
+    ["Unfinished directories are left in $directory. If no backup or check is running there, delete them: ${std.text.join(paths, ", ")}"]
+}
+
+priv fn remove_quietly(path: str) needs { std.sys.Fs } {
+    match try std.sys.Fs.remove_tree(path) { .Ok(_) | .Err(_) => () }
+}

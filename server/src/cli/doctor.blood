@@ -1,15 +1,30 @@
 namespace bs.cli
 
-@derive(Copy, cli.Command)
+@derive(cli.Command)
 pub struct DoctorArguments {
+    @cli.Command(value_name: "DIR", help: "Also look at the directory where you keep backups")
+    pub backups: Option<str>,
     pub output: Output,
 }
 
-priv fn doctor(globals: Globals, a: DoctorArguments) -> Exit needs { Machine } fails { Problem } {
-    examine(configure(globals, [])?.config, a.output)?
+impl Answer for bs.ops.Examination {
+    fn words(a: Self) -> str {
+        let out: str = ""
+        let problems: u64 = 0
+        for f in a.findings {
+            let word = match f.level { .Ok => "ok      ", .Note => "note    ", .Problem => "PROBLEM " }
+            if f.level is .Problem { problems += 1 }
+            out.push("$word ${f.check}: ${f.what}\n")
+            if f.next != "" { out.push("         ${f.next}\n") }
+        }
+        out.push(match problems { 0 => "\nNo problems found.", 1 => "\n1 problem found.", _ => "\n$problems problems found." })
+        out
+    }
 }
 
-/// Looks for problems in the data directory and answers with them: `.Found` if there are any.
-priv fn examine(_config: bs.config.Config, _output: Output) -> Exit needs { Machine } fails { Problem } {
-    fail not_built_yet("doctor")
+priv fn doctor(globals: Globals, a: DoctorArguments) -> Exit needs { Machine } fails { Problem } {
+    let loaded = configure(globals, [])?
+    let seen = bs.ops.examine(bs.ops.Patient { data: loaded.config.data.clone(), config_file: loaded.file.clone(), backups: a.backups.clone() })
+    answer(seen, a.output)?
+    if seen.ok { .Fine } else { .Found }
 }

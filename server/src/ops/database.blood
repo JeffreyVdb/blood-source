@@ -1,0 +1,88 @@
+/// The database as a part of a backup.
+namespace bs.ops
+
+priv const DATABASE_FILE: str = "database/blood-source.db"
+
+/// How long to wait for a lock of another process, in milliseconds. The server never holds one that
+/// stops a reader, except for a moment when it starts or stops.
+priv const WAIT_MS: u32 = 10_000
+
+priv fn copy_database(from: bs.store.Layout, to: str) -> Vec<File> needs { Machine } fails { Error } {
+    let path = std.path.join(to, DATABASE_FILE)
+    try {
+        std.sys.Fs.create_dir_mode(std.path.join(to, "database"), PRIVATE_DIR)?
+        csqlite.backup(from.database, path, WAIT_MS)?
+        let problems = csqlite.check(path, WAIT_MS)?
+        if problems.len() > 0 {
+            fail Error {
+                what: "The copy of the database is damaged, so the database ${from.database} probably is too.",
+                details: problems,
+                next: "No backup was made. Run \"blood-source doctor\", and keep your older backups.",
+            }
+        }
+        let Digest { size, sha256 } = digest(path)?
+        [File { path: DATABASE_FILE.clone(), size, sha256 }]
+    } catch {
+        csqlite.Failure { code, os_error, at, message } => fail Error {
+            what: "Could not copy the database ${from.database} to $path: ${bs.store.explain_failure(csqlite.Failure { code, os_error, at, message })}",
+            next: "No backup was made.",
+        },
+        std.sys.IoError { kind, path: at } => fail refused("copy the database ${from.database}", std.sys.io(kind, at), "No backup was made."),
+        e => fail e,
+    }
+}
+
+/// What a manifest says about the database.
+priv struct Contents {
+    schema: i64,
+    instance: str,
+}
+
+/// Reads the version and the identity in the database at `path`, which nobody has open.
+priv fn read_contents(path: str) -> Contents needs { csqlite.Sys } fails { csqlite.Failure } {
+    let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1, wait_ms: WAIT_MS })?
+    defer csqlite.Pool.close(move pool)
+    provide { csqlite.On(pool.handle()) } {
+        try {
+            Contents {
+                schema: sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()?,
+                instance: sql"SELECT id FROM instance".scalar<str>()?,
+            }
+        } catch {
+            _ => fail csqlite.Control.last_failure(),
+        }
+    }
+}
+
+priv fn check_database_list(files: Vec<File>, mut problems: Vec<str>) {
+    let there = false
+    for f in files {
+        if f.path == DATABASE_FILE { there = true } else if f.path.starts_with("database/") {
+            problems.push("The manifest names ${bs.system.quoted(f.path)}, which is no file of a database.")
+        }
+    }
+    if !there { problems.push("The manifest names no database.") }
+}
+
+priv fn restore_database(from: str, files: Vec<File>, to: bs.store.Layout) needs { Machine } fails { Error } {
+    for f in files {
+        if f.path == DATABASE_FILE { restore_file(from, f, to.database)? }
+    }
+}
+
+priv fn check_database(m: Manifest, restored: bs.store.Layout) -> Vec<str> needs { Machine } {
+    try {
+        let problems = csqlite.check(restored.database, WAIT_MS)?
+        if problems.len() > 0 { return [ "The database is damaged: ${p}." for p in problems] }
+        let status = bs.store.inspect(restored.root)?
+        if status.problem is .Some(e) { return [e.explain()] }
+        let found = read_contents(restored.database)?
+        if found.schema != m.schema { problems.push("The database has version ${found.schema}, but the manifest says ${m.schema}.") }
+        if found.instance != m.instance { problems.push("The database belongs to another installation than the manifest says.") }
+        problems
+    } catch {
+        csqlite.Failure { code, os_error, at, message } =>
+            ["The database cannot be read: ${bs.store.explain_failure(csqlite.Failure { code, os_error, at, message })}"],
+        e => [e.explain()],
+    }
+}

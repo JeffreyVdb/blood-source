@@ -61,7 +61,11 @@ first."#)
 
 It changes nothing. The exit code is 3 when it found a problem."#)
     Doctor(DoctorArguments),
-    @cli.Command(help: "Copy everything while the server runs, or verify a copy")
+    @cli.Command(help: r#"Copy everything while the server runs, or verify a copy
+
+It makes a new directory inside DIRECTORY, named after the time. Keep backups on
+another disk or machine, and check them with "backup verify". They hold
+everything the server knows, so keep them private."#)
     Backup(BackupArguments),
     @cli.Command(help: r#"Fill an empty data directory from a backup
 
@@ -75,7 +79,9 @@ is ever overwritten. Name another one with --data."#)
 }
 
 /// What commands may use of the machine. A command that needs more adds it here and in `main`.
-pub bundle Machine = { std.Log, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+pub bundle Machine = {
+    std.Log, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio, std.os.Libc, csqlite.Sys, bs.ops.Disk,
+}
 
 priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } fails { Problem } {
     match command {
