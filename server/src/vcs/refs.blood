@@ -165,13 +165,26 @@ priv fn pair_in(text: [u8], b: u8) -> Option<AheadBehind> {
 /// the order of their names. Fails with `Damaged` if one of them cannot be read.
 priv fn list_packed_refs(repo: Repository) -> Vec<u8> needs { Machine } fails { Error } {
     let cmd = Command { args: ["for-each-ref", "--format=%(objectname) %(refname)"], slot: .Long, limit_ms: LONG_MS }
-    let done = attempt(repo, cmd, [], MOST_REFS)?
-    if done.cut { fail .TooLarge { max: MOST_REFS } }
-    if done.code != 0 { fail failure_of(repo, cmd, done) }
-    // Git leaves out what it cannot read, and only warns.
-    if !done.errors.is_empty() { fail .Damaged { detail: detail_of(done.errors) } }
+    let done = read_steady(repo, cmd, MOST_REFS)?
     let Done { output, .. } = move done
     output
+}
+
+/// How often to read the refs before one that cannot be read counts as damaged.
+priv const READS: u64 = 10
+
+/// Runs `for-each-ref`. Git leaves out a ref that it cannot read, only warns, and still ends well. It says the
+/// same of one that somebody deletes at that moment, so this reads again: what is damaged stays so.
+priv fn read_steady(repo: Repository, cmd: Command, most: u64) -> Done needs { Machine } fails { Error } {
+    let n: u64 = 0
+    loop {
+        let done = attempt(repo, cmd, [], most)?
+        if done.cut { fail .TooLarge { max: most } }
+        if done.code != 0 { fail failure_of(repo, cmd, done) }
+        if done.errors.is_empty() { return done }
+        n += 1
+        if n >= READS { fail .Damaged { detail: detail_of(done.errors) } }
+    }
 }
 
 /// More than any repository should have: some ten million refs.
@@ -218,11 +231,7 @@ priv fn is_led_to_other(repo: Repository, id: ObjectId, kind: ObjectKind) -> boo
 priv fn read_all_refs(repo: Repository) -> AllRefs needs { Machine } fails { Error } {
     // Without the kinds, so that Git does not open every object.
     let cmd = Command { args: ["for-each-ref", "--exclude=refs/blood-source/", "--exclude=refs/pull/", "--format=%(objectname) %(refname)"] }
-    let done = attempt(repo, cmd, [], MOST_OUTPUT)?
-    if done.cut { fail .TooLarge { max: MOST_OUTPUT } }
-    if done.code != 0 { fail failure_of(repo, cmd, done) }
-    // It passes over a ref that it cannot read, says so, and still ends well.
-    if !done.errors.is_empty() { fail .Damaged { detail: detail_of(done.errors) } }
+    let done = read_steady(repo, cmd, MOST_OUTPUT)?
     let targets: Map<str, str> = Map.new()
     for line in split_bytes(done.output, '\n') {
         let at = std.bytes.find_byte(line, 0, line.len(), ' ')
