@@ -33,6 +33,25 @@ pub enum EngineProblem {
     TooOld { program: str, found: Version },
 }
 
+/// What is wrong, in a sentence.
+pub fn EngineProblem.what(e: EngineProblem) -> str {
+    let oldest = "${OLDEST.major}.${OLDEST.minor}"
+    match e {
+        .Missing { program } => "Could not find the program ${bs.system.quoted(program)}. Blood Source needs Git $oldest or newer.",
+        .Unusable { program, reason } => "$program does not work as Git: $reason.",
+        .TooOld { program, found } => "$program is Git ${found.major}.${found.minor}, which is too old. Blood Source needs $oldest or newer.",
+    }
+}
+
+/// What to do about it.
+pub fn EngineProblem.next(e: EngineProblem) -> str {
+    match e {
+        .Missing { .. } => "Install Git, or set git.program to where it is, such as /usr/bin/git.",
+        .Unusable { program, .. } => "Run \"$program version\" as the user of the server to see what is wrong, or set git.program to another Git.",
+        .TooOld { .. } => "Update Git, or install a newer one beside it and set git.program to it.",
+    }
+}
+
 /// Git, found and checked, for [[Engine.Of]].
 @derive(Eq, Show)
 pub struct Found {
@@ -67,6 +86,9 @@ pub shareable service Engine {
     /// Waits for a free place, and answers whether it got one. Then it has to be given back.
     fn take(slot: Slot) -> bool;
     fn give_back(slot: Slot);
+    /// Ends maintenance that is running, within a moment, and lets none begin. The server is stopping.
+    fn halt();
+    fn is_halted() -> bool;
 }
 
 /// The places that are free. The two kinds are apart, so that slow clones do not keep a page from
@@ -74,6 +96,7 @@ pub shareable service Engine {
 priv struct Slots {
     priv short: std.sync.Semaphore,
     priv long: std.sync.Semaphore,
+    priv halted: std.sync.Atomic<bool>,
 }
 
 /// How long a command waits for another one to end before it gives up.
@@ -88,11 +111,13 @@ pub layer Engine.Of(git: Found): Engine {
         slots.with { all => all.of(slot).acquire_timeout(1, std.time.millis(SLOT_WAIT_MS)) }
     }
     fn give_back(slot: Slot) { slots.with { all => all.of(slot).release(1) } }
+    fn halt() { slots.with { all => all.halted.store(true, .Release) } }
+    fn is_halted() -> bool { slots.with { all => all.halted.load(.Acquire) } }
 }
 
 // A layer can only call plain functions for its own state, not generic ones.
 priv fn new_slots(git: Found) -> std.sync.Shared<Slots> {
-    std.sync.Shared.new(Slots { short: std.sync.Semaphore.new(git.short), long: std.sync.Semaphore.new(git.long) })
+    std.sync.Shared.new(Slots { short: std.sync.Semaphore.new(git.short), long: std.sync.Semaphore.new(git.long), halted: std.sync.Atomic.new(false) })
 }
 priv fn release_slots(move slots: std.sync.Shared<Slots>) { std.sync.Shared.release(move slots) }
 

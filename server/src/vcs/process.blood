@@ -34,6 +34,8 @@ pub linear struct Child {
     priv quiet: Option<std.sys.SigpipeGuard>,
     /// To be given back to the engine.
     priv slot: Slot,
+    /// Whether [[Engine.halt]] ends it.
+    priv stoppable: bool = false,
 }
 
 /// More than this of the errors is not kept.
@@ -130,9 +132,10 @@ priv fn now_ns() -> u64 { std.perf.now_ns() }
 priv fn ns_of(ms: u64) -> u64 { std.num.min<u64>(ms, 31_536_000_000) * 1_000_000 }
 
 /// Waits a moment until something that is wanted is ready. Reads the errors on the way. Fails with
-/// `TooSlow` once the time of the process is over.
+/// `TooSlow` once the time of the process is over, and with `Halted` when it has to stop.
 pub fn Child.wait(mut c: Child, wants: Wants) -> Ready needs { Machine } fails { Error } {
     // After its end nothing more happens, except that somebody reads or writes what is there.
+    if c.stoppable && Engine.is_halted() { fail .Halted }
     let left = if wants.is_look || (c.ended && wants.peer < 0) { 0 } else { ns_of(LOOK_MS) }
     if c.until_ns is .Some(until) {
         let now = now_ns()

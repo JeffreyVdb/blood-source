@@ -1,12 +1,15 @@
 """Backup and restore on a disk that is full, or fills up while they work. Uses a small tmpfs."""
 
+import contextlib
 import os
+import random
 import shutil
 import subprocess
 import sys
 
 import harness as h
 import ops
+import repos
 
 MB = 1 << 20
 PAGE = 4096
@@ -15,10 +18,10 @@ PAGE = 4096
 class Disk:
     """A tmpfs with a file that takes up space."""
 
-    def __init__(self, path):
+    def __init__(self, path, megabytes=64):
         self.path = path
         os.mkdir(path)
-        subprocess.run(["mount", "-t", "tmpfs", "-o", "size=64m,mode=700", "tmpfs", path], check=True)
+        subprocess.run(["mount", "-t", "tmpfs", "-o", f"size={megabytes}m,mode=700", "tmpfs", path], check=True)
 
     def leave(self, wanted):
         """Fills the disk up to `wanted` bytes."""
@@ -35,10 +38,10 @@ class Disk:
         subprocess.run(["umount", "-l", self.path], check=True)
 
 
-def with_disk(test):
+def with_disk(test, megabytes=64):
     with h.scratch() as top:
         ops.filled(top + "/data", 300)
-        disk = Disk(top + "/disk")
+        disk = Disk(top + "/disk", megabytes)
         try:
             return test(top, disk)
         finally:
@@ -107,6 +110,85 @@ def a_full_disk_leaves_no_half_restore():
     return with_disk(test)
 
 
+def with_repositories():
+    """The database is small, so the disk fills up among the packs."""
+
+    def test(top, disk):
+        data, there, new = top + "/with", disk.path + "/b", disk.path + "/new"
+        repos.installation(data)
+        r = repos.Repository(data, "one", 0)
+        for n in range(3):
+            r.commit(n, 400_000)
+            r.push()
+        os.mkdir(there)
+        os.mkdir(top + "/b")
+        size = ops.answer("backup", top + "/b", "--data", data)["bytes"]
+        made = ops.finished(top + "/b")[0]
+        refused = [0, 0]
+        for space in range(0, size + 200_000, size // 9):
+            disk.leave(space)
+            done = subprocess.run(ops.command("backup", there, "--data", data), capture_output=True, text=True)
+            if done.returncode == 0:
+                assert ops.answer("backup", "verify", ops.finished(there)[0], "--tmp", top)["ok"]
+                shutil.rmtree(ops.finished(there)[0])
+            else:
+                assert done.returncode == 1 and "disk is full" in done.stderr and ops.finished(there) + ops.partial(there) == [], done
+                refused[0] += 1
+            disk.leave(space)
+            done = subprocess.run(ops.command("restore", made, "--data", new), capture_output=True, text=True)
+            if done.returncode == 0:
+                repos.copy_checked(r, new)
+            else:
+                assert done.returncode == 1 and ("disk is full" in done.stderr or "not enough space" in done.stderr), done
+                assert not os.path.exists(h.database(new)) or os.path.exists(new + "/restore-unfinished")
+                refused[1] += 1
+            shutil.rmtree(new, ignore_errors=True)
+        assert min(refused) > 4, refused
+        repos.fsck(r.path)
+        return f"refused backups and restores: {refused}"
+
+    return with_disk(test)
+
+
+def maintenance_fills_no_disk():
+    """It does not begin if the disk could become full, and loses nothing if somebody else fills it meanwhile."""
+
+    def test(top, disk):
+        data = disk.path + "/data"
+        repos.installation(data)
+        r = repos.Repository(data, "one", 0)
+        for n in range(4):
+            r.commit(n, 4_000_000)
+            r.push()
+        words = ("maintenance", "run", "--full", "--data", data)
+        disk.leave(110 * MB)
+        report = ops.answer(*words, code=3)["repositories"][0]
+        assert report["result"] == "failed" and "not enough space" in report["reason"], report
+        assert "tried again" not in ops.run(*words, code=3)
+        full = 0
+        for n in range(8):
+            r.commit(10 + n, 100_000)
+            r.push()
+            disk.leave(130 * MB)
+            p = subprocess.Popen(ops.command(*words), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            # The check of the space is over when Git writes. Then somebody else is faster.
+            while p.poll() is None and not any("tmp" in name for name in os.listdir(r.path + "/objects/pack")):
+                pass
+            with contextlib.suppress(OSError):
+                disk.leave(random.choice([0, PAGE, MB]))
+            text = p.communicate()[0]
+            full += "failed" in text and "not enough space" not in text
+            disk.free()
+            repos.fsck(r.path)
+        assert full > 0, "the disk was never full in time"
+        assert ops.answer(*words)["repositories"][0]["result"] == "done"
+        assert len(repos.packs(r.path)) == 1 and not [n for n in os.listdir(r.path + "/objects/pack") if "tmp" in n]
+        repos.fsck(r.path)
+        return f"full {full} times"
+
+    return with_disk(test, 250)
+
+
 def enter_namespace():
     """Start again where mounting is allowed. Returns only if that is impossible."""
     script = [sys.executable, os.path.abspath(__file__), h.binary(), ops.program(), "inside"]
@@ -124,4 +206,4 @@ if __name__ == "__main__":
         enter_namespace()
         print("SKIPPED every test of a full disk: they need `unshare -Urm` or sudo without a password", flush=True)
         sys.exit(0)
-    h.main([a_full_disk_leaves_no_backup, a_full_disk_leaves_no_half_restore])
+    h.main([a_full_disk_leaves_no_backup, a_full_disk_leaves_no_half_restore, with_repositories, maintenance_fills_no_disk])

@@ -1,0 +1,227 @@
+/// When maintenance is due, what it keeps, and what goes.
+namespace bs.maintenance
+
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.vcs.Sys, bs.ops.Disk, std.Log.Null }
+
+priv const DAY: i64 = bs.db.DAY
+
+/// A clock whose date can be moved ahead by days.
+priv layer Ahead(days: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp {
+        let t = std.sys.Clock.wall()
+        std.time.Timestamp { ns: t.ns + days.with({ d => d.load(.Acquire) }).to_i64() * DAY * 1_000_000 }
+    }
+    ..
+}
+
+priv layer NoSecrets: bs.secrets.Secrets {
+    fn random(count: u64) -> std.bytes.Bytes { std.bytes.Bytes.new() }
+    fn digest(bytes: [u8]) -> std.bytes.Bytes { std.bytes.Bytes.new() }
+    fn hash_password(password: str) -> str fails { bs.secrets.Busy } { "" }
+    fn check_password(password: str, hash: Option<str>) -> bool fails { bs.secrets.Busy } { false }
+}
+
+priv fn row() -> Candidate {
+    Candidate {
+        id: 1, storage_key: "", owner: "ann", name: "a", created_at: 0, pushed_at: .None, pushes_since: 0, last_repack_at: .None, last_full_at: .None,
+        last_error: .None, last_error_at: .None, failures: 0,
+    }
+}
+
+test "what is due follows the pushes and the days" {
+    let c = row()
+    assert due(c, 99 * DAY) == .Nothing
+    // The first push at once, and later ones when there are enough or after a day.
+    c.pushed_at = .Some(DAY)
+    c.pushes_since = 1
+    assert due(c, DAY) == .Work(.Quick)
+    c.last_repack_at = .Some(DAY)
+    assert due(c, 2 * DAY - 1) == .Nothing && due(c, 2 * DAY) == .Work(.Quick)
+    c.pushes_since = PUSHES
+    assert due(c, DAY) == .Work(.Quick)
+    // Everything once a week, if something was pushed since the last time.
+    assert due(c, 7 * DAY) == .Work(.Full)
+    c.last_full_at = .Some(7 * DAY)
+    c.pushes_since = 0
+    assert due(c, 20 * DAY) == .Nothing && due(c, 37 * DAY) == .FullIfOld
+    c.pushed_at = .Some(8 * DAY)
+    assert due(c, 13 * DAY) == .Nothing && due(c, 14 * DAY) == .Work(.Full)
+    // After failures it waits, longer each time.
+    c.failures = 1
+    c.last_error_at = .Some(14 * DAY)
+    assert due(c, 14 * DAY + RETRY_MS - 1) == .Nothing && due(c, 14 * DAY + RETRY_MS) == .Work(.Full)
+    assert distance(2) == 2 * RETRY_MS && distance(5) == 16 * RETRY_MS && distance(6) == DAY && distance(99) == DAY
+}
+
+test "the name of a kept ref says when it was made" {
+    assert kept_at("refs/blood-source/kept/1700000000000-7-0") == .Some(1_700_000_000_000)
+    for name in ["refs/heads/1-1-1", "refs/blood-source/kept/", "refs/blood-source/kept/x-1-1", "refs/blood-source/kept/-1-1", "refs/blood-source/kept/12", "refs/blood-source/kept/99999999999999999999-1-1"] {
+        assert kept_at(name) is .None
+    }
+}
+
+test "orders are done in turn, and their reports come in pieces" {
+    provide { Orders.Live } {
+        let (a, b) = (Orders.place([1, 2], false), Orders.place([3], true))
+        assert a != b && Orders.next() == .Some((a, [1, 2], false))
+        let report = Report { repository: "a/b", kind: .Quick, result: .Done, bytes_before: 0, bytes_after: 0, packs_before: 0, packs_after: 0, milliseconds: 0, reason: "" }
+        for _ in 0..MOST_REPORTS + 1 { Orders.report(a, report) }
+        Orders.finish(a)
+        assert Orders.next() == .Some((b, [3], true))
+        let first = must_have(Orders.progress(a, 0))?
+        assert first.reports.len() == MOST_REPORTS && !first.finished
+        let rest = must_have(Orders.progress(a, MOST_REPORTS))?
+        assert rest.reports.len() == 1 && rest.finished && must_have(Orders.progress(a, 999))?.finished
+        assert Orders.progress(77, 0) is .None && !must_have(Orders.progress(b, 0))?.finished
+        for _ in 0..MOST_ORDERS { let _ = Orders.place([], false) }
+        assert Orders.progress(a, 0) is .None
+    }
+}
+
+@derive(Copy, Show)
+priv struct Absent {}
+priv fn must_have<T: std.Clone>(x: Option<T>) -> T fails { Absent } { x.clone() ?? fail Absent {} }
+
+priv const KEY: str = "0123456789abcdef0123456789abcdef"
+
+/// A repository with a row, and one commit on `main`.
+priv fn set_up(l: bs.store.Layout) -> bs.vcs.Repository needs { sql.Db, std.sys.Fs, bs.vcs.VersionControl } fails {
+    sql.Error, std.sys.IoError, bs.vcs.Error, bs.vcs.EditProblem, bs.vcs.RefProblem, Absent,
+} {
+    std.sys.Fs.make_dir_all(std.path.parent(l.repository(KEY)) ?? "")?
+    let _ = sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES (1, 'person', 'Ann', 'ann', 1, 1)".exec()?
+    let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at, pushed_at)
+        VALUES (1, $KEY, 1, 'A', 'a', 0, 'main', 1, 1, 1)".exec()?
+    let _ = sql"INSERT INTO maintenance (repository_id, pushes_since) VALUES (1, 3)".exec()?
+    let repo = bs.vcs.VersionControl.create(l.repository(KEY), must_have(bs.vcs.RefName.branch("main"))?, .Sha1)?
+    let one = commit(repo, .None, "one")?
+    point(repo, "refs/heads/main", .Some(one))?
+    repo
+}
+
+priv fn commit(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, message: str) -> bs.vcs.ObjectId needs { bs.vcs.VersionControl } fails { bs.vcs.Error, bs.vcs.EditProblem } {
+    let ada = bs.vcs.Person { name: bs.vcs.Text.of("Ada"), email: bs.vcs.Text.of("ada@example.org"), seconds: 1_700_000_000, zone: 0 }
+    let edit = bs.vcs.Edit.Create { path: bs.vcs.TreePath.of(message) ?? fail bs.vcs.Error.NotFound, content: std.bytes.of_str(message), kind: .File }
+    bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent, edits: [edit], author: ada.clone(), committer: ada, message: message.clone() })?.commit
+}
+
+priv fn point(repo: bs.vcs.Repository, name: str, to: Option<bs.vcs.ObjectId>) needs { bs.vcs.VersionControl } fails { bs.vcs.Error, bs.vcs.RefProblem, Absent } {
+    bs.vcs.VersionControl.change_refs(repo, [bs.vcs.RefChange { name: must_have(bs.vcs.RefName.parse(name))?, before: .Any, after: to }], "")?
+}
+
+priv fn has(repo: bs.vcs.Repository, id: bs.vcs.ObjectId) -> bool needs { bs.vcs.VersionControl } { (try bs.vcs.VersionControl.commits(repo, [id])).is_ok() }
+
+test "what a push replaced can be brought back for 30 days, and then goes" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let days = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move days)
+        let tmp = std.r#test.TempDir.with_prefix("maintenance")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        provide { Ahead(days) } {
+            provide {
+                bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+                NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l),
+            } {
+                let _ = sql.migrate(bs.store.migrations())?
+                let repo = set_up(l)?
+                let c = candidates(.None)?[0].clone()
+                assert named(.Some("ann/A"))? == [1] && named(.None)? == [1] && named(.Some("ann/b"))?.is_empty() && named(.Some("ann"))?.is_empty()
+                let first = must_have(maintain(l, c, .Quick))?
+                assert first.result == .Done && first.packs_after == 1 && first.repository == "Ann/A"
+                assert sql"SELECT pushes_since FROM maintenance".scalar<i64>()? == 0 && sql"SELECT size FROM repositories".scalar<i64>()? > 0
+
+                // A push replaces a commit, and its ref keeps it. Another object never got a ref.
+                let main = must_have(bs.vcs.VersionControl.read_ref(repo, must_have(bs.vcs.RefName.branch("main"))?)?)?.target
+                let (gone, never) = (commit(repo, .Some(main), "gone")?, commit(repo, .Some(main), "never")?)
+                point(repo, "refs/blood-source/kept/${bs.db.now()}-1-0", .Some(gone))?
+                assert has_old(repo.dir)
+                days.with({ d => d.store(29, .Release) })
+                let full = must_have(maintain(l, c, .Full))?
+                assert full.result == .Done && has(repo, gone) && has(repo, never)
+
+                days.with({ d => d.store(31, .Release) })
+                // A backup shares the lock: nothing begins.
+                {
+                    let fd = bs.repositories.open_maintenance_lock(l)?
+                    defer std.sys.Fs.close_quiet(move fd)
+                    std.sys.Fs.lock(fd, .SharedNonBlocking)?
+                    let waits = must_have(maintain(l, c, .Full))?
+                    assert waits.result == .Postponed && has(repo, gone) && sql"SELECT failures FROM maintenance".scalar<i64>()? == 0
+                }
+                // A push is under way, and then it makes a ref for what was about to go.
+                drop_kept(repo, bs.db.now() - KEEP_DAYS * DAY)?
+                let replaced = bs.vcs.VersionControl.repack_all(repo, (bs.db.now() - KEEP_DAYS * DAY) / 1000)?
+                bs.pushes.Underway.add(bs.pushes.Running { push: 5, repository: 1, who: .Stranger, secret: "" })
+                assert !try_drop(l, repo, 1, replaced)? && has(repo, never)
+                let _ = bs.pushes.Underway.remove(5)
+                point(repo, "refs/heads/found", .Some(never))?
+                let kept: Option<bool> = try try_drop(l, repo, 1, replaced)
+                assert kept is .None && has(repo, never) && has(repo, gone)
+                // The next time sees that ref.
+                assert must_have(maintain(l, c, .Full))?.result == .Done
+                assert has(repo, never) && !has(repo, gone) && !has_old(repo.dir)
+                assert bs.vcs.VersionControl.fsck(repo, .Full)?.is_empty()
+                // The indexes come back after a restore.
+                assert kind_now(l, candidates(.None)?[0], true) is .None
+                std.sys.Fs.remove("${repo.dir}/objects/pack/multi-pack-index")?
+                assert kind_now(l, candidates(.None)?[0], true) == .Some(.Quick) && kind_now(l, candidates(.None)?[0], false) is .None
+            }
+        }
+    }
+}
+
+test "a failure is written down once more each time, and forgotten when it works" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("maintenance")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        provide {
+            bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+            NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l),
+        } {
+            let _ = sql.migrate(bs.store.migrations())?
+            let repo = set_up(l)?
+            std.sys.Fs.rename(repo.dir, "${repo.dir}.away")?
+            for n in [1i64, 2i64] {
+                assert must_have(maintain(l, candidates(.None)?[0], .Quick))?.result == .Failed
+                let c = candidates(.None)?[0].clone()
+                assert c.failures == n && c.last_error is .Some(_) && c.pushes_since == 3 && due(c, bs.db.now()) == .Nothing
+            }
+            std.sys.Fs.rename("${repo.dir}.away", repo.dir)?
+            assert must_have(maintain(l, candidates(.None)?[0], .Quick))?.result == .Done
+            let c = candidates(.None)?[0].clone()
+            assert c.failures == 0 && c.last_error is .None && c.pushes_since == 0
+            // The server stops: nothing is written down.
+            bs.vcs.Engine.halt()
+            assert maintain(l, c, .Full) is .None && candidates(.None)?[0].failures == 0
+            // It was purged meanwhile.
+            let _ = sql"DELETE FROM repositories".exec()?
+            assert write_down(c, Report { repository: "", kind: .Quick, result: .Done, bytes_before: 0, bytes_after: 1, packs_before: 0, packs_after: 0, milliseconds: 0, reason: "" })? == false
+        }
+    }
+}
+
+test "only what is over is deleted" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        let now = bs.db.now()
+        let _ = sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES (1, 'person', 'ann', 'ann', 1, 1)".exec()?
+        let (soon, before, idle, old) = (now + DAY, now - 1, now - bs.sessions.IDLE, now - 31 * DAY)
+        for (n, expires, seen) in [(1i64, soon, now), (2i64, before, now), (3i64, soon, idle)] {
+            let _ = sql"INSERT INTO sessions (id, secret_hash, account_id, created_at, last_seen_at, expires_at) VALUES ($n, randomblob(32), 1, 1, $seen, $expires)".exec()?
+        }
+        for (n, expires, accepted) in [(1i64, soon, Option<i64>.None), (2i64, before, Option<i64>.None), (3i64, old, Option<i64>.None), (4i64, old, .Some(5i64)), (5i64, old, Option<i64>.None)] {
+            let _ = sql"INSERT INTO invitations (id, code_hash, created_at, expires_at, accepted_at) VALUES ($n, randomblob(32), 1, $expires, $accepted)".exec()?
+        }
+        for (expires, invitation) in [(soon, 5i64), (before, 3i64)] {
+            let _ = sql"INSERT INTO sign_ins (state_hash, browser_hash, nonce, verifier, return_to, invitation_id, expires_at)
+                VALUES (randomblob(32), randomblob(32), '', '', '', $invitation, $expires)".exec()?
+        }
+        for at in [now, old] { let _ = sql"INSERT INTO sign_in_failures (key_hash, count, last_at) VALUES (randomblob(32), 1, $at)".exec()? }
+        assert clear_rows()? == 5
+        assert bs.db.ids(sql"SELECT id FROM sessions")? == [1] && bs.db.ids(sql"SELECT id FROM invitations ORDER BY id")? == [1, 2, 4, 5]
+        assert sql"SELECT count(*) FROM sign_ins".scalar<i64>()? == 1 && sql"SELECT last_at FROM sign_in_failures".scalar<i64>()? == now
+        assert clear_rows()? == 0
+    }
+}

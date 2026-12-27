@@ -216,14 +216,22 @@ priv fn no_sense() -> Problem {
 /// Lets the server do it if one runs, because only one process may write to the database. Otherwise
 /// this process does it.
 priv fn ask_or_do(config: bs.config.Config, task: bs.admin.Task) -> bs.admin.Answer needs { Machine } fails { Problem } {
-    let request = std.json.encode(bs.admin.Request { op: bs.admin.OP.clone(), task: task.clone() })
-    let done = match try bs.link.ask_admin(bs.link.control_socket(config.data), request) {
-        .Ok(text) => std.json.decode<bs.admin.Answer>(text) catch { _ => fail no_sense() },
-        .Err(.NotRunning { .. }) => do_here(config, task)?,
+    match try bs.link.ask_admin(bs.link.control_socket(config.data), admin_request(task)) {
+        .Ok(text) => read_answer(text)?,
+        .Err(.NotRunning { .. }) => unless_refused(do_here(config, task)?)?,
         .Err(e) => fail not_asked(e, config.data),
     }
-    if done is .Refused(r) { fail Problem { what: r.what.clone(), next: r.next.clone(), exit: if r.misused { .Misused } else { .Failed } } }
-    done
+}
+
+priv fn admin_request(task: bs.admin.Task) -> str { std.json.encode(bs.admin.Request { op: bs.admin.OP.clone(), task: task.clone() }) }
+
+priv fn read_answer(text: str) -> bs.admin.Answer fails { Problem } {
+    unless_refused(std.json.decode<bs.admin.Answer>(text) catch { _ => fail no_sense() })?
+}
+
+priv fn unless_refused(a: bs.admin.Answer) -> bs.admin.Answer fails { Problem } {
+    if a is .Refused(r) { fail Problem { what: r.what.clone(), next: r.next.clone(), exit: if r.misused { .Misused } else { .Failed } } }
+    a.clone()
 }
 
 priv fn not_asked(e: bs.link.CallError, data: str) -> Problem {
@@ -248,7 +256,7 @@ priv fn do_here(config: bs.config.Config, task: bs.admin.Task) -> bs.admin.Answe
     }
     let store = bs.store.open(config.data, .{ readers: 1 }) catch { e => fail store_refused(e) }
     let done = provide { bs.secrets.Secrets.Live, bs.store.Database(store.handle()) } {
-        provide { bs.admin.Local } { bs.admin.run(task, config.public_url) }
+        provide { bs.admin.Local, bs.maintenance.Orders.Live } { bs.admin.run(task, config.public_url) }
     }
     let is_new = store.migrated().from == 0
     bs.store.Store.close(move store)

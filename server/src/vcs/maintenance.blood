@@ -17,32 +17,251 @@ pub struct ObjectCount {
 /// These take as long as the repository is large.
 priv const LONG_MS: u64 = 21_600_000
 
-/// Puts new objects into packs so that each pack is at least twice as large as the next, and writes
+/// What new packs replaced. The old ones are still there, and everything can still be read, until
+/// [[VersionControl.drop_replaced]] deletes them.
+///
+/// `git repack -d` names the new files and deletes the old ones without a sync of the directory in
+/// between. So the server calls the two commands that `git repack` consists of, syncs, and deletes
+/// by itself: a power cut leaves the old packs, the new ones, or both.
+@derive(Eq, Show)
+pub struct Replaced {
+    /// Names without their endings, such as `pack-0123...`.
+    pub old: Vec<str>,
+    pub new: Vec<str>,
+    /// What the refs led to before this began. The new packs have all of it.
+    priv tips: Vec<str>,
+}
+
+/// A pack on the disk.
+@derive(Eq, Show)
+priv struct Pack {
+    /// Without an ending.
+    name: str,
+    objects: u64,
+    /// It holds what no ref leads to, with a time for each object.
+    cruft: bool,
+    /// Git was told not to touch it.
+    kept: bool,
+}
+
+/// Puts new objects into packs so that each pack has at least twice as many as the next, and writes
 /// an index over all packs with a bitmap. Quick, because it leaves large packs alone. Drops nothing.
-priv fn pack_new(repo: Repository) needs { Machine } fails { Error } {
-    long(repo, ["repack", "-q", "-n", "-d", "--geometric=2", "--write-midx", "--write-bitmap-index"])?
-    sync_objects(repo)?
+priv fn pack_new(repo: Repository) -> Replaced needs { Machine } fails { Error } {
+    clear_unfinished(repo)?
+    // Before the packs are listed, so that they have all that these lead to.
+    let tips = tips_of(repo)?
+    let packs = packs_in(repo)?
+    let plain = [p.clone() for p in packs if !p.cruft && !p.kept]
+    plain.sort_by({ (a: Pack, b: Pack) -> Ordering => if a.objects == b.objects { a.name.cmp(b.name) } else { a.objects.cmp(b.objects) } })
+    let small = small_packs([p.objects for p in plain])
+    let out = Replaced { old: [], new: [], tips }
+    if small > 0 || has_loose(repo)? {
+        let input = ""
+        for i in 0..plain.len() { input.push(if i < small { "${plain[i].name}.pack\n" } else { "^${plain[i].name}.pack\n" }) }
+        out.new = make_packs(repo, ["--stdin-packs", "--unpacked"], input)?
+        for i in 0..small { if !out.new.contains(plain[i].name) { out.old.push(plain[i].name.clone()) } }
+    }
+    index_packs(repo, out)?
+    out
+}
+
+/// How many of these packs, which are in order of their sizes, have to become one so that each of
+/// the others has at least twice as many objects as the one before.
+priv fn small_packs(sizes: Vec<u64>) -> u64 {
+    if sizes.is_empty() { return 0 }
+    let at = sizes.len() - 1
+    while at > 0 && sizes[at] >= std.u64.saturating_mul(sizes[at - 1], 2) { at -= 1 }
+    if at == 0 { return 0 }
+    at += 1
+    let sum: u64 = 0
+    for i in 0..at { sum = std.u64.saturating_add(sum, sizes[i]) }
+    while at < sizes.len() && sizes[at] < std.u64.saturating_mul(sum, 2) {
+        sum = std.u64.saturating_add(sum, sizes[at])
+        at += 1
+    }
+    at
 }
 
 /// Puts everything into one pack, and what no ref leads to into another. Of that, objects from
-/// before `keep_since` (seconds since 1970) are dropped for good. The logs of the refs would hold
-/// them, so what is older goes from there too.
-priv fn pack_all(repo: Repository, keep_since: i64) needs { Machine } fails { Error } {
+/// before `keep_since` (seconds since 1970) are left out. The logs of the refs would hold them, so
+/// what is older goes from there too.
+priv fn pack_all(repo: Repository, keep_since: i64) -> Replaced needs { Machine } fails { Error } {
     let since = "@${std.num.max<i64>(keep_since, 0)}"
+    clear_unfinished(repo)?
     long(repo, ["reflog", "expire", "--expire=$since", "--expire-unreachable=$since", "--all"])?
-    long(repo, ["repack", "-q", "-n", "-a", "-d", "--cruft", "--cruft-expiration=$since", "--write-midx", "--write-bitmap-index"])?
+    let tips = tips_of(repo)?
+    let before = packs_in(repo)?
+    let out = Replaced { old: [], new: make_packs(repo, ["--all", "--reflog", "--indexed-objects", "--keep-true-parents", "--honor-pack-keep"], "")?, tips }
+    // Git leaves packs alone that are in neither list, because they came in the meantime.
+    let input = ""
+    for name in out.new { input.push("$name.pack\n") }
+    for p in before { if !out.new.contains(p.name) { input.push(if p.kept { "${p.name}.pack\n" } else { "-${p.name}.pack\n" }) } }
+    for name in make_packs(repo, ["--cruft", "--cruft-expiration=$since", "--honor-pack-keep"], input)? { if !out.new.contains(name) { out.new.push(name.clone()) } }
+    for p in before { if !p.kept && !out.new.contains(p.name) { out.old.push(p.name.clone()) } }
+    index_packs(repo, out)?
+    out
+}
+
+/// Runs `git pack-objects` and answers the names of what it made. They are on disk.
+priv fn make_packs(repo: Repository, how: Vec<str>, input: str) -> Vec<str> needs { Machine } fails { Error } {
+    let args: Vec<str> = ["pack-objects", "-q", "--non-empty", "--delta-base-offset"]
+    for a in how { args.push(a.clone()) }
+    args.push("${repo.dir}/objects/pack/pack")
+    let said = ask(repo, Command { args, slot: .Long, limit_ms: LONG_MS, stoppable: true }, std.bytes.of_str(input))?
+    sync_objects(repo)?
+    let out: Vec<str> = []
+    for line in split_bytes(said, '\n') {
+        if line.is_empty() { continue }
+        let id = id_of_digits(line) ?? fail Error.Git { command: "pack-objects", code: 0, detail: "it did not name its pack, but said: ${detail_of(line)}" }
+        out.push("pack-${id.hex()}")
+    }
+    out
+}
+
+/// Writes one index and one bitmap over all packs except the replaced ones.
+priv fn index_packs(repo: Repository, r: Replaced) needs { Machine } fails { Error } {
+    let stay = [p.clone() for p in packs_in(repo)? if !r.old.contains(p.name)]
+    if stay.is_empty() { return }
+    let input = ""
+    let largest: Option<Pack> = .None
+    for p in stay {
+        input.push("${p.name}.idx\n")
+        if !p.cruft && (largest is .None || (largest is .Some(l) && p.objects > l.objects)) { largest = .Some(p.clone()) }
+    }
+    let args: Vec<str> = ["multi-pack-index", "write", "--no-progress", "--stdin-packs"]
+    if largest is .Some(l) { args.push("--preferred-pack=${l.name}.pack") }
+    let snapshot = "${repo.dir}/objects/bitmap-ref-tips_maintenance"
+    if !r.tips.is_empty() && largest is .Some(_) {
+        // The bitmap has to stay within what the packs have, also when a push comes at this moment.
+        std.sys.Fs.write(snapshot, std.bytes.of_str("${std.text.join(r.tips, "\n")}\n")) catch { e => fail system("write the list of refs", e) }
+        args.push("--bitmap")
+        args.push("--refs-snapshot=$snapshot")
+    }
+    let written = try ask(repo, Command { args, slot: .Long, limit_ms: LONG_MS, stoppable: true }, std.bytes.of_str(input))
+    let _ = (try std.sys.Fs.remove(snapshot)).is_ok()
+    if written is .Err(e) { fail e.clone() }
     sync_objects(repo)?
 }
 
+/// Whether everything that the refs lead to is there without the replaced packs. What they led to
+/// before is known to be in the new ones, so only what came since is looked at.
+priv fn is_whole_without_old(repo: Repository, r: Replaced) -> bool needs { Machine } fails { Error } {
+    let now = tips_of(repo)?
+    let fresh = [t.clone() for t in now if !r.tips.contains(t)]
+    if fresh.is_empty() { return true }
+    // A directory of objects as it will be: links to all that stays.
+    let place = "${repo.dir}/objects/tmp_objdir-check"
+    try {
+        std.sys.Fs.remove_tree(place)?
+        std.sys.Fs.make_dir_all("$place/pack")?
+        for e in std.sys.Fs.list("${repo.dir}/objects")? {
+            if is_loose_directory(e) { std.sys.Fs.symlink("${repo.dir}/objects/${e.name}", "$place/${e.name}")? }
+        }
+        for e in std.sys.Fs.list("${repo.dir}/objects/pack")? {
+            if e.name.starts_with("pack-") && !r.old.any({ old => e.name.starts_with("$old.") }) {
+                std.sys.Fs.symlink("${repo.dir}/objects/pack/${e.name}", "$place/pack/${e.name}")?
+            }
+        }
+    } catch {
+        e => fail system("look at a repository without its old packs", e),
+    }
+    let input = "${std.text.join(fresh, "\n")}\n--not\n"
+    for t in r.tips { input.push("$t\n") }
+    let cmd = Command {
+        args: ["rev-list", "--objects", "--quiet", "--stdin"], vars: ["GIT_OBJECT_DIRECTORY=$place"], slot: .Long, limit_ms: LONG_MS, stoppable: true,
+    }
+    let done = try attempt(repo, cmd, std.bytes.of_str(input), MOST_OUTPUT)
+    let _ = (try std.sys.Fs.remove_tree(place)).is_ok()
+    done?.code == 0
+}
+
+/// Deletes packs, the index of each first: without it, nobody looks for the rest.
+priv fn delete_packs(repo: Repository, names: Vec<str>) needs { Machine } fails { Error } {
+    for name in names {
+        for ending in ["idx", "pack", "rev", "mtimes", "bitmap"] {
+            match try std.sys.Fs.remove("${repo.dir}/objects/pack/$name.$ending") {
+                .Ok(_) => (),
+                .Err(e) => if !(e.kind is .NotFound) { fail system("delete an old pack", e) },
+            }
+        }
+    }
+}
+
+/// Deletes the files of objects that are in packs as well.
+priv fn delete_packed_loose(repo: Repository) needs { Machine } fails { Error } { long(repo, ["prune-packed", "-q"])? }
+
+/// The packs that can be used: those with an index.
+priv fn packs_in(repo: Repository) -> Vec<Pack> needs { std.sys.Fs } fails { Error } {
+    let names: std.Set<str> = std.Set.new()
+    let dir = "${repo.dir}/objects/pack"
+    try {
+        let there = std.sys.Fs.list(dir)?
+        for e in there { names.insert(e.name.clone()) }
+        let out: Vec<Pack> = []
+        for e in there {
+            if !e.name.starts_with("pack-") || !e.name.ends_with(".idx") { continue }
+            let name = e.name[0..e.name.len() - 4].clone()
+            if !names.contains("$name.pack") { continue }
+            out.push(Pack { objects: objects_in("$dir/${e.name}")?, cruft: names.contains("$name.mtimes"), kept: names.contains("$name.keep"), name })
+        }
+        out
+    } catch {
+        e => fail system("look at the packs of a repository", e),
+    }
+}
+
+/// How many objects the pack with this index has: the last of 256 numbers behind a header of 8 bytes.
+priv fn objects_in(index: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(index, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let bytes = std.bytes.Bytes.new()
+    let n = std.sys.Fs.read_at(fd, 8 + 255 * 4, 4, mut bytes)?
+    if n != 4 { fail std.sys.io(.Invalid, index) }
+    let count: u64 = 0
+    for b in bytes.view_of() { count = count * 256 + b.to_u64() }
+    count
+}
+
+priv fn is_loose_directory(e: std.sys.DirEntry) -> bool {
+    e.kind is .Dir && e.name.len() == 2 && is_hex_digit(e.name.byte(0)) && is_hex_digit(e.name.byte(1))
+}
+
+priv fn is_hex_digit(c: u8) -> bool { (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') }
+
+priv fn has_loose(repo: Repository) -> bool needs { std.sys.Fs } fails { Error } {
+    try {
+        for e in std.sys.Fs.list("${repo.dir}/objects")? {
+            if is_loose_directory(e) && !std.sys.Fs.list("${repo.dir}/objects/${e.name}")?.is_empty() { return true }
+        }
+        false
+    } catch {
+        e => fail system("look at the objects of a repository", e),
+    }
+}
+
+/// Removes what an earlier call of these functions left when it was cut short. Pushes write only to
+/// directories of their own, so nobody else makes files of these names here.
+priv fn clear_unfinished(repo: Repository) needs { std.sys.Fs } fails { Error } {
+    try {
+        for e in std.sys.Fs.list("${repo.dir}/objects/pack")? {
+            if e.kind is .File && (e.name.starts_with("tmp_") || e.name.starts_with(".tmp-")) { std.sys.Fs.remove("${repo.dir}/objects/pack/${e.name}")? }
+        }
+    } catch {
+        e => fail system("remove unfinished packs", e),
+    }
+}
+
 /// Writes down the shape of the history, and for each commit which paths it changed. This is what
-/// makes the history of a path and the last commits of a directory fast.
-priv fn graph_commits(repo: Repository) needs { Machine } fails { Error } {
-    long(repo, ["commit-graph", "write", "--reachable", "--changed-paths", "--split", "--no-progress"])?
+/// makes the history of a path and the last commits of a directory fast. `fresh` writes all of it
+/// anew, without commits that no ref leads to any more: they may be about to go.
+priv fn graph_commits(repo: Repository, fresh: bool) needs { Machine } fails { Error } {
+    let split = if fresh { "--split=replace" } else { "--split" }
+    long(repo, ["commit-graph", "write", "--reachable", "--changed-paths", split, "--no-progress"])?
     sync_objects(repo)?
 }
 
 priv fn long(repo: Repository, args: Vec<str>) needs { Machine } fails { Error } {
-    let _ = ask(repo, Command { args: args.clone(), slot: .Long, limit_ms: LONG_MS }, [])?
+    let _ = ask(repo, Command { args: args.clone(), slot: .Long, limit_ms: LONG_MS, stoppable: true }, [])?
 }
 
 priv fn measure_objects(repo: Repository) -> ObjectCount needs { Machine } fails { Error } {
@@ -67,13 +286,45 @@ priv fn measure_objects(repo: Repository) -> ObjectCount needs { Machine } fails
 }
 
 /// Removes what a crash left behind and nobody will finish: temporary files, the directories of
-/// broken pushes, and locks. Only what is older than `older_than_s`, which has to be longer than
-/// anything may run: two days. Answers what it removed, below the directory of the repository.
+/// broken pushes, locks, and what belongs to a pack that is gone. Only what is older than
+/// `older_than_s`, which has to be longer than anything may run: two days. A pack that lost its index
+/// gets a new one, because it may have objects that are nowhere else. Answers what it removed, below the directory of the repository.
 priv fn remove_leftovers(repo: Repository, older_than_s: u64) -> Vec<str> needs { Machine, std.sys.Clock } fails { Error } {
     let before = std.sys.Clock.wall().ns - ns_of(std.num.min<u64>(older_than_s, 1_000_000_000) * 1000).to_i64()
     let removed: Vec<str> = []
-    stale_in(repo.dir, "", before, mut removed) catch { e => fail system("remove old temporary files", e) }
+    let lost = try {
+        stale_in(repo.dir, "", before, mut removed)?
+        halves_in(repo, before, mut removed)?
+    } catch {
+        e => fail system("remove old temporary files", e),
+    }
+    for pack in lost { long(repo, ["index-pack", pack.clone()])? }
     removed
+}
+
+/// A pack is several files, and a crash can come between them. Removes those whose pack is gone, and
+/// answers the packs without an index: Git does not use them.
+priv fn halves_in(repo: Repository, before: i64, mut removed: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let below = "objects/pack/"
+    let entries = std.sys.Fs.list("${repo.dir}/$below")?
+    let names: std.Set<str> = std.Set.new()
+    for e in entries { names.insert(e.name.clone()) }
+    let lost: Vec<str> = []
+    for e in entries {
+        if !e.name.starts_with("pack-") { continue }
+        let dot = e.name.find(".") ?? continue
+        let (name, ending) = (e.name[0..dot].clone(), e.name[dot..e.name.len()].clone())
+        let is_lost = ending == ".pack" && !names.contains("$name.idx")
+        let is_rest = (ending == ".rev" || ending == ".mtimes" || ending == ".bitmap") && !names.contains("$name.pack")
+        if !is_lost && !is_rest { continue }
+        let path = "${repo.dir}/$below${e.name}"
+        let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
+        if st.modified.ns >= before { continue }
+        if is_lost { lost.push(path); continue }
+        std.sys.Fs.remove(path)?
+        removed.push("$below${e.name}")
+    }
+    lost
 }
 
 /// `below` is empty or ends with `/`.
@@ -99,5 +350,7 @@ priv fn is_leftover(below: str, name: str, is_dir: bool) -> bool {
     if is_dir { return below == "objects/" && name.starts_with("tmp_objdir-") }
     if name.ends_with(".lock") || (below.is_empty() && name == "packed-refs.new") { return true }
     if below == "objects/" && name.starts_with("bitmap-ref-tips_") { return true }
+    // Git protects the pack of a push with this until the refs lead to it.
+    if below == "objects/pack/" && name.starts_with("pack-") && name.ends_with(".keep") { return true }
     below.starts_with("objects/") && (name.starts_with("tmp_") || name.starts_with(".tmp-"))
 }

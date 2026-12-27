@@ -1,0 +1,34 @@
+/// Deleting what is over from the database, and repositories whose grace period has passed.
+namespace bs.maintenance
+
+/// How long an invitation that nobody accepted is still listed after its end.
+priv const INVITATION_MS: i64 = 30 * bs.db.DAY
+/// A wrong password only counts for minutes.
+priv const FAILURE_MS: i64 = bs.db.DAY
+
+/// Deletes sessions and sign-ins that have ended, invitations that ended a while ago, and old wrong
+/// passwords. Answers how many rows went.
+priv fn clear_rows() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let now = bs.db.now()
+    let gone = bs.db.run(sql"DELETE FROM sessions WHERE expires_at <= $now OR last_seen_at <= ${now - bs.sessions.IDLE}")?
+    gone += bs.db.run(sql"DELETE FROM sign_ins WHERE expires_at <= $now")?
+    gone += bs.db.run(sql"DELETE FROM invitations WHERE accepted_at IS NULL AND expires_at <= ${now - INVITATION_MS}
+        AND NOT EXISTS (SELECT 1 FROM sign_ins s WHERE s.invitation_id = invitations.id)")?
+    gone += bs.db.run(sql"DELETE FROM sign_in_failures WHERE last_at <= ${now - FAILURE_MS}")?
+    gone
+}
+
+/// Everything that is over. A failure is for the log, and the next time tries again.
+priv fn clean() needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.Repositories } {
+    match try clear_rows() {
+        .Ok(gone) => if gone > 0 { std.Log.log(.Info, "maintenance", "deleted what had expired", [.Int("rows", gone)]) },
+        .Err(e) => std.Log.log(.Error, "maintenance", "could not delete what has expired", [.Str("reason", e.message())]),
+    }
+    match try bs.repositories.Repositories.purge() {
+        .Ok(p) => {
+            if p.gone > 0 { std.Log.log(.Info, "maintenance", "removed deleted repositories for good", [.Int("repositories", p.gone.to_i64())]) }
+            for reason in p.problems { std.Log.log(.Error, "maintenance", "could not remove a deleted repository", [.Str("reason", reason)]) }
+        },
+        .Err(e) => std.Log.log(.Error, "maintenance", "could not remove deleted repositories", [.Str("reason", e.message())]),
+    }
+}

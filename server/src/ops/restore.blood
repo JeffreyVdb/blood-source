@@ -18,8 +18,8 @@ pub struct Verified {
 /// Checks the backup at `path`: its files against the manifest, then by restoring it into a new
 /// directory inside `tmp` and looking at that as a server would. Without `tmp` the directory that
 /// holds the backup is used, because a disk with one copy more likely has space for another than
-/// `/tmp` does. The backup itself is only read.
-pub fn verify(path: str, tmp: Option<str>) -> Verified needs { Machine } fails { Error } {
+/// `/tmp` does. Packs are not copied there if they can be linked. The backup itself is only read.
+pub fn verify(path: str, tmp: Option<str>, git: bs.vcs.EngineOptions) -> Verified needs { Machine } fails { Error } {
     let nothing = "The backup was not checked."
     let dir = find_backup(path, nothing)?
     let Inspected { manifest, problems } = inspect(dir, true)?
@@ -33,10 +33,13 @@ pub fn verify(path: str, tmp: Option<str>) -> Verified needs { Machine } fails {
         std.sys.Fs.create_dir_mode(place, PRIVATE_DIR) catch { e => fail refused(doing, e, hint) }
         errdefer remove_quietly(place)
         // What `fill` advises is about a data directory. This place goes away by itself.
-        problems = fill(dir, m, place, hint) catch { e => fail Error { what: e.what.clone(), details: e.details.clone(), next: hint } }
+        problems = fill(dir, m, place, hint, .Check, git) catch { e => fail Error { what: e.what.clone(), details: e.details.clone(), next: hint } }
         std.sys.Fs.remove_tree(place) catch {
             e => fail refused("remove the temporary copy $place", e, "The check itself is done. Delete that directory: it holds a copy of your data."),
         }
+    }
+    if manifest is .Some(m) {
+        for d in m.damaged { problems.push("This repository was damaged before the backup was made: ${d.words()}") }
     }
     let (created, schema, files, bytes) = match manifest {
         .Some(m) => (Option<str>.Some(bs.system.without_hazards(m.created)), Option<i64>.Some(m.schema), m.files.len(), m.bytes()),
@@ -53,13 +56,15 @@ pub struct Restored {
     pub schema: i64,
     pub files: u64,
     pub bytes: u64,
+    /// Repositories that were damaged before the backup was made, so that only a part of each is there.
+    pub damaged: Vec<Damaged>,
 }
 
 /// Fills the data directory `data`, which has to be missing or empty, from the backup at `path`. The
 /// backup is compared with its manifest first, and only read.
 ///
 /// While this works, `bs.store` refuses the directory. If it does not end well, that stays so.
-pub fn restore(path: str, data: str) -> Restored needs { Machine } fails { Error } {
+pub fn restore(path: str, data: str, git: bs.vcs.EngineOptions) -> Restored needs { Machine } fails { Error } {
     let nothing = "Nothing was restored."
     let dir = find_backup(path, nothing)?
     refuse_inside_backup(data, dir, nothing)?
@@ -69,7 +74,7 @@ pub fn restore(path: str, data: str) -> Restored needs { Machine } fails { Error
     let next = "Nothing was restored, and the backup was not changed. Restore another backup, or another copy of this one."
     let .Some(m) = manifest else { fail Error { what: "The backup $dir cannot be used.", details: problems, next } }
     if !problems.is_empty() { fail Error { what: "The backup $dir cannot be used.", details: problems, next } }
-    problems = fill(dir, m, data, nothing)?
+    problems = fill(dir, m, data, nothing, .Restore, git)?
     if !problems.is_empty() {
         fail Error {
             what: "The backup $dir matches its manifest, but the server cannot use what is in it.",
@@ -77,7 +82,7 @@ pub fn restore(path: str, data: str) -> Restored needs { Machine } fails { Error
             next: "The server refuses to start on $data. Delete everything in it and restore another backup.",
         }
     }
-    Restored { data: data.clone(), created: m.created.clone(), schema: m.schema, files: m.files.len(), bytes: m.bytes() }
+    Restored { data: data.clone(), created: m.created.clone(), schema: m.schema, files: m.files.len(), bytes: m.bytes(), damaged: m.damaged.clone() }
 }
 
 /// Refuses a data directory inside the backup: the backup would not be what its manifest says any more.
@@ -107,10 +112,10 @@ priv fn find_backup(path: str, result: str) -> str needs { std.sys.Fs } fails { 
 
 /// Restores the backup at `from` into `to` and checks the result. Returns what is wrong with it; then
 /// `to` stays marked as unfinished. `result` says what a failure means before anything is written.
-priv fn fill(from: str, m: Manifest, to: str, result: str) -> Vec<str> needs { Machine } fails { Error } {
-    check_space(to, m.bytes(), result)?
+priv fn fill(from: str, m: Manifest, to: str, result: str, purpose: Purpose, git: bs.vcs.EngineOptions) -> Vec<str> needs { Machine } fails { Error } {
+    check_space(to, space_for(from, m, to, purpose), result)?
     let work = bs.store.begin_restore(to) catch { e => fail from_store(e, result) }
-    match try fill_parts(from, m, work.layout()) {
+    match try fill_parts(from, m, work.layout(), purpose, git) {
         .Ok(problems) => {
             if problems.is_empty() {
                 bs.store.Restoring.finish(move work, m.instance) catch {
@@ -128,11 +133,20 @@ priv fn fill(from: str, m: Manifest, to: str, result: str) -> Vec<str> needs { M
     }
 }
 
-priv fn fill_parts(from: str, m: Manifest, to: bs.store.Layout) -> Vec<str> needs { Machine } fails { Error } {
-    for part in parts() { restore_part(part, from, m.files, to)? }
+priv fn fill_parts(from: str, m: Manifest, to: bs.store.Layout, purpose: Purpose, git: bs.vcs.EngineOptions) -> Vec<str> needs { Machine } fails { Error } {
+    for part in parts() { restore_part(part, from, m.files, to, purpose)? }
     let problems: Vec<str> = []
-    for part in parts() { problems.append_move(check_part(part, m, to)) }
+    for part in parts() { problems.append_move(check_part(part, m, to, purpose, git)) }
     problems
+}
+
+/// How much space the files need in `to`. For a check, packs are linked within one file system.
+priv fn space_for(from: str, m: Manifest, to: str, purpose: Purpose) -> u64 needs { std.sys.Fs } {
+    let near = try { std.sys.Fs.stat(from)?.dev == std.sys.Fs.stat(std.path.parent(to) ?? "/")?.dev }
+    if purpose == .Restore || !(near is .Ok(true)) { return m.bytes() }
+    let sum: u64 = 0
+    for f in m.files { if !f.path.contains("/objects/pack/") { sum = std.u64.saturating_add(sum, f.size) } }
+    sum
 }
 
 /// A disk that is too small is better noticed before anything is written.
@@ -154,9 +168,9 @@ priv fn check_space(to: str, needed: u64, result: str) needs { std.sys.Fs, Disk 
 }
 
 /// Copies one file of the backup at `from` to `to`, and makes sure that it still is what `inspect` saw.
-priv fn restore_file(from: str, f: File, to: str) needs { std.sys.Fs } fails { Error } {
+priv fn restore_file(from: str, f: File, to: str, synced: bool) needs { std.sys.Fs } fails { Error } {
     let source = std.path.join(from, f.path)
-    let copied = copy_file(source, to) catch { e => fail refused("restore $source", e, unfinished_advice(std.path.parent(to) ?? to)) }
+    let copied = copy_file(source, to, synced) catch { e => fail refused("restore $source", e, unfinished_advice(std.path.parent(to) ?? to)) }
     if copied.size != f.size || copied.sha256 != f.sha256 {
         fail Error {
             what: "The file $source changed while it was being restored.",

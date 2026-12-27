@@ -7,7 +7,9 @@ namespace bs.ops
 
 /// The form of a backup. A program refuses a form that it does not know. Raise it when an older
 /// program would restore a new backup wrongly.
-pub const FORMAT: u64 = 1
+///
+/// 1: only the database. 2: with repositories.
+pub const FORMAT: u64 = 2
 
 priv const MANIFEST: str = "manifest.json"
 priv const MANIFEST_SUM: str = "manifest.sha256"
@@ -27,7 +29,23 @@ pub struct Manifest {
     /// When the backup began, in RFC 3339.
     pub created: str,
     pub files: Vec<File>,
+    /// Repositories that were not whole when the backup was made. All else in it is.
+    @std.Json(omit_empty: true)
+    pub damaged: Vec<Damaged>,
 }
+
+/// A repository of which the backup has only what could be read.
+@derive(Eq, Show, std.Json)
+pub struct Damaged {
+    /// Its directory in the backup and in the data directory.
+    pub path: str,
+    /// Its owner and its name.
+    pub name: str,
+    pub reason: str,
+}
+
+/// Both in words, for a terminal.
+pub fn Damaged.words(d: Damaged) -> str { "${bs.system.without_hazards(d.name)} (${bs.system.without_hazards(d.path)}): ${bs.system.without_hazards(d.reason)}" }
 
 /// Only what every form of backup has.
 @derive(Copy, std.Json)
@@ -61,7 +79,11 @@ priv fn inspect(dir: str, read_all: bool) -> Inspected needs { std.sys.Fs } fail
     if dir.ends_with(PARTIAL) {
         problems.push("Its name ends in $PARTIAL, so this backup was never finished.")
     }
-    let manifest: Option<Manifest> = try { .Some(read_manifest(dir, found)?) } catch {
+    let missing = [name.clone() for name in [MANIFEST, MANIFEST_SUM] if !found.any({ f => f.path == name })]
+    let manifest: Option<Manifest> = try {
+        if !missing.is_empty() { fail Unusable { why: "${missing[0]} is missing. This is not a backup, or not a complete one." } }
+        .Some(read_manifest(dir)?)
+    } catch {
         Unusable { why } => {
             problems.push(why.clone())
             .None
@@ -79,10 +101,7 @@ priv struct Unusable {
     why: str,
 }
 
-priv fn read_manifest(dir: str, found: Vec<Found>) -> Manifest needs { std.sys.Fs } fails { Unusable } {
-    for name in [MANIFEST, MANIFEST_SUM] {
-        if !found.any({ f => f.path == name }) { fail Unusable { why: "$name is missing. This is not a backup, or not a complete one." } }
-    }
+priv fn read_manifest(dir: str) -> Manifest needs { std.sys.Fs } fails { Unusable } {
     let bytes = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, MANIFEST), MAX_MANIFEST) catch {
         e => fail Unusable { why: "$MANIFEST cannot be read: ${e.kind}." },
     }
@@ -94,8 +113,8 @@ priv fn read_manifest(dir: str, found: Vec<Found>) -> Manifest needs { std.sys.F
     }
     // The form comes first: a newer manifest may look different in everything else.
     let any = std.json.decode_bytes<AnyManifest>(bytes) catch { _ => fail Unusable { why: "$MANIFEST is not the manifest of a backup." } }
-    if any.format != FORMAT {
-        fail Unusable { why: "The backup has format ${any.format}, and this program knows format $FORMAT. Use a newer version of Blood Source." }
+    if any.format < 1 || any.format > FORMAT {
+        fail Unusable { why: "The backup has format ${any.format}, and this program knows formats up to $FORMAT. Use a newer version of Blood Source." }
     }
     std.json.decode_bytes<Manifest>(bytes) catch {
         e => fail Unusable { why: "$MANIFEST is not valid: ${bs.system.without_hazards("$e")}." },

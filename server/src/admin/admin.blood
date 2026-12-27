@@ -26,6 +26,10 @@ pub enum Task {
     Invite { email: Option<str>, is_admin: bool, days: i64 },
     CreateToken { name: str, title: str, scopes: Vec<str>, days: Option<i64> },
     AddKey { name: str, title: Option<str>, key: str },
+    /// Puts repositories on the list of the thread that maintains: `OWNER/NAME`, or all of them.
+    Maintain { repository: Option<str>, full: bool },
+    /// How far that is, from a report on.
+    Maintained { order: i64, from: u64 },
 }
 
 @derive(std.Json, Copy, Eq, Show)
@@ -38,6 +42,9 @@ pub enum Answer {
     Invitation(Invitation),
     Token(Token),
     Key(Key),
+    /// The number to ask with.
+    Order { order: i64 },
+    Maintained(bs.maintenance.Progress),
     /// It was not done.
     Refused(Refused),
 }
@@ -95,7 +102,7 @@ pub struct Refused {
 /// What [[run]] works with.
 pub bundle Needs = {
     sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.access.Operator, bs.accounts.Accounts, bs.signin.SignIn, bs.tokens.Tokens, bs.keys.Keys,
-    bs.invitations.Invitations,
+    bs.invitations.Invitations, bs.maintenance.Orders,
 }
 
 /// Its services, on an open store.
@@ -114,7 +121,7 @@ pub fn run(task: Task, site: Option<str>) -> Answer needs { Needs } {
 }
 
 /// [[run]] for the control socket of a server.
-pub layer ToServer(db: bs.store.Handle, site: Option<str>): bs.link.Admin needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets } {
+pub layer ToServer(db: bs.store.Handle, site: Option<str>): bs.link.Admin needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets, bs.maintenance.Orders } {
     fn answer(request: str) -> str fails { bs.link.NotNow } {
         // An older or newer command may ask for what this server does not know.
         let asked = std.json.decode<Request>(request) catch {
@@ -185,7 +192,30 @@ priv fn do_task(who: bs.access.Subject, task: Task, site: Option<str>) -> Answer
             let k = bs.keys.Keys.add(who, a.id, title, key)?
             .Key(Key { id: k.id, title: k.title.clone(), fingerprint: k.fingerprint.clone() })
         },
+        .Maintain { repository, full } => {
+            bs.accounts.require(who, .AdminSite, .Site)?
+            .Order { order: bs.maintenance.Orders.place(to_maintain(repository)?, full) }
+        },
+        .Maintained { order, from } => {
+            bs.accounts.require(who, .AdminSite, .Site)?
+            let .Some(p) = bs.maintenance.Orders.progress(order, from) else {
+                fail Refused { what: "The server does not know this order any more.", next: "Run the command again.", misused: false }
+            }
+            .Maintained(p)
+        },
     }
+}
+
+/// The numbers of the repositories that `OWNER/NAME` means, or of all.
+pub fn to_maintain(name: Option<str>) -> Vec<i64> needs { sql.Db } fails { Refused } {
+    let found = bs.maintenance.named(name) catch { e => fail explain(.Database(e)) }
+    if name is .Some(text) && found.is_empty() {
+        fail Refused {
+            what: "There is no repository ${bs.system.quoted(text)}.", next: "Write the names of today of its owner and of it, as OWNER/NAME. A deleted one is not maintained.",
+            misused: true,
+        }
+    }
+    found
 }
 
 /// The person and the password, or nothing: somebody without the password that was asked for would

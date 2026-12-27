@@ -104,18 +104,31 @@ pub shareable service VersionControl {
 
     // Maintenance.
 
-    /// Packs new objects. Quick, and drops nothing.
-    fn repack(repo: Repository) fails { Error };
-    /// Packs everything, and drops objects that no ref leads to and that are from before
+    /// Packs new objects. Quick, and drops nothing. The old packs stay until
+    /// [[VersionControl.drop_replaced]]. Only one at a time may maintain a repository.
+    fn repack(repo: Repository) -> Replaced fails { Error };
+    /// Packs everything, and leaves out objects that no ref leads to and that are from before
     /// `keep_since`, in seconds since 1970.
-    fn repack_all(repo: Repository, keep_since: i64) fails { Error };
-    /// Makes histories of paths and last commits fast.
-    fn write_commit_graph(repo: Repository) fails { Error };
+    fn repack_all(repo: Repository, keep_since: i64) -> Replaced fails { Error };
+    /// Whether nothing would be missing without the old packs. After `repack_all`, a ref can lead to
+    /// what was left out. Ask while nobody can change a ref, and drop before anybody can.
+    fn can_drop(repo: Repository, replaced: Replaced) -> bool fails { Error };
+    /// Deletes the old packs. Not while a backup reads them.
+    fn drop_replaced(repo: Repository, replaced: Replaced) fails { Error };
+    /// Deletes objects in files of their own that are in packs too. Not while a backup reads them.
+    fn drop_packed(repo: Repository) fails { Error };
+    /// Makes histories of paths and last commits fast. `fresh` forgets commits that no ref leads to.
+    fn write_commit_graph(repo: Repository, fresh: bool) fails { Error };
     fn count_objects(repo: Repository) -> ObjectCount fails { Error };
     /// Removes temporary files and locks older than this many seconds, and answers their names.
     fn remove_stale(repo: Repository, older_than_s: u64) -> Vec<str> fails { Error };
     /// Checks the repository. An empty list means that all is well.
     fn fsck(repo: Repository, kind: FsckKind) -> Vec<Finding> fails { Error };
+    /// All refs in the form of `packed-refs`, also those of the server itself. Git reads one after
+    /// the other, so this can mix two moments.
+    fn packed_refs(repo: Repository) -> Vec<u8> fails { Error };
+    /// Whether any ref leads to this object. `false` if it is missing.
+    fn is_reachable(repo: Repository, id: ObjectId) -> bool fails { Error };
 }
 
 /// Does it with the program `git`.
@@ -190,10 +203,15 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
         Child.kill(move child)
     }
 
-    fn repack(repo: Repository) fails { Error } { pack_new(repo)? }
-    fn repack_all(repo: Repository, keep_since: i64) fails { Error } { pack_all(repo, keep_since)? }
-    fn write_commit_graph(repo: Repository) fails { Error } { graph_commits(repo)? }
+    fn repack(repo: Repository) -> Replaced fails { Error } { pack_new(repo)? }
+    fn repack_all(repo: Repository, keep_since: i64) -> Replaced fails { Error } { pack_all(repo, keep_since)? }
+    fn can_drop(repo: Repository, replaced: Replaced) -> bool fails { Error } { is_whole_without_old(repo, replaced)? }
+    fn drop_replaced(repo: Repository, replaced: Replaced) fails { Error } { delete_packs(repo, replaced.old)? }
+    fn drop_packed(repo: Repository) fails { Error } { delete_packed_loose(repo)? }
+    fn write_commit_graph(repo: Repository, fresh: bool) fails { Error } { graph_commits(repo, fresh)? }
     fn count_objects(repo: Repository) -> ObjectCount fails { Error } { measure_objects(repo)? }
     fn remove_stale(repo: Repository, older_than_s: u64) -> Vec<str> fails { Error } { remove_leftovers(repo, older_than_s)? }
     fn fsck(repo: Repository, kind: FsckKind) -> Vec<Finding> fails { Error } { check_repository(repo, kind)? }
+    fn packed_refs(repo: Repository) -> Vec<u8> fails { Error } { list_packed_refs(repo)? }
+    fn is_reachable(repo: Repository, id: ObjectId) -> bool fails { Error } { is_led_to(repo, id)? }
 }

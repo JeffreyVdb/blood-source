@@ -52,7 +52,7 @@ priv fn is_backup_name(name: str) -> bool {
 /// manifest.
 priv fn is_whole(path: str, instance: str) -> bool needs { std.sys.Fs } {
     let Inspected { manifest, problems } = inspect(path, false) catch { Error { .. } => return false }
-    problems.is_empty() && manifest is .Some(m) && m.instance == instance
+    problems.is_empty() && manifest is .Some(m) && m.instance == instance && m.damaged.is_empty()
 }
 
 /// Takes away the name of a complete backup first, so that half of one never has it.

@@ -53,7 +53,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     let git = bs.vcs.find_git(bs.vcs.EngineOptions { program: config.git.program.clone(), processes: config.git.processes }) catch {
         e => {
             httpd.Listener.close(move listener)
-            fail git_refused(e)
+            fail Problem { what: e.what(), next: e.next() }
         },
     }
     let version = "${git.version.major}.${git.version.minor}"
@@ -103,7 +103,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     let limits = httpd.Config { workers: config.http.workers, drain_ms: config.http.drain_seconds * 1000 }
     let served = provide {
         bs.secrets.Secrets.Live, bs.oidc.Provider.Live(config.oidc),
-        bs.vcs.Engine.Of(git), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+        bs.vcs.Engine.Of(git), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.maintenance.Orders.Live,
     } {
         try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config)
     }
@@ -170,7 +170,7 @@ priv fn no_openssl(e: copenssl.Failure) -> Problem {
     Problem {
         what: "OpenSSL cannot be used, and Blood Source needs it for passwords and secure connections.",
         details: ["The reason: ${bs.system.without_hazards(e.why)}."],
-        next: "Install OpenSSL 3.0 or newer: the package is called libssl3 or libssl3t64 on Debian and Ubuntu, openssl-libs on Fedora and Enterprise Linux, openssl on Arch Linux. Then start the server again.",
+        next: "${bs.ops.INSTALL_OPENSSL} Then start the server again.",
     }
 }
 
@@ -184,7 +184,7 @@ priv fn serve_all(
     stopper: httpd.Stopper,
     limits: httpd.Config,
     config: bs.config.Config,
-) needs { Machine, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared } fails { Problem } {
+) needs { Machine, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders } fails { Problem } {
     let repaired = try repair(db, config.data)
     if repaired is .Err(e) {
         httpd.Listener.close(move listener)
@@ -220,9 +220,12 @@ priv fn serve_all(
         }
         // Besides the pushes that were open, anything can differ after a backup was restored.
         let comparing = fork { compare_all(db, config.data, comparing_ends) }
+        let house = fork { maintain_until_halted(db, bs.store.Layout.new(config.data)) }
         let served = provide { bs.web.Site(db, setup) } { try httpd.serve(move listener, stopper, limits) }
         stopper.stop()
         stop.cancel()
+        // It can go on where it was at the next start, so nobody waits for it.
+        bs.vcs.Engine.halt()
         std.tasks.Task.join_ok(move comparing)
         finish.tell()
         // Sessions may take a while to finish. A second signal ends the process at once, as before.
@@ -230,6 +233,7 @@ priv fn serve_all(
             if (std.sys.Signals.wait(signals, .Some(100_000_000)) ?? Option<std.sys.Signal>.None) is .Some(_) { std.sys.Process.exit(130) }
         }
         std.tasks.Task.join_ok(move link)
+        std.tasks.Task.join_ok(move house)
         served
     }
     bs.link.end(move entry)
@@ -286,11 +290,21 @@ priv fn log_repaired(what: str, done: bs.pushes.Repaired) needs { std.Log } {
     std.Log.log(if done.changes > 0 { .Warn } else { .Info }, "pushes", what, [.Uint("repositories", done.repositories), .Uint("missing_changes", done.changes)])
 }
 
+/// The thread that maintains repositories.
+priv fn maintain_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
+    csqlite.Sys, std.sys.Clock, std.Log, bs.ops.Disk, bs.secrets.Secrets, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders,
+} {
+    provide { bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live } {
+        bs.maintenance.keep_house(l)
+    }
+}
+
 /// The socket for sshd, if there is to be one. Before the store, as the port, so that a mistake in the
 /// settings does not update the database.
 priv fn open_ssh(config: bs.config.Config) -> Vec<bs.link.Door> needs { Machine } fails { Problem } {
     let doors = Vec.new_linear<bs.link.Door>()
-    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_))
+    // One more for maintenance.
+    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 1
     let most = std.tasks.Tasks.carrier_limit()
     if need > most {
         close_doors(move doors)
@@ -358,25 +372,6 @@ priv fn log_opened(done: bs.store.Migrated) needs { std.Log } {
     }
     if done.cleanup_failed is .Some(reason) {
         std.Log.log(.Warn, "store", "could not delete old snapshots", [.Str("reason", reason)])
-    }
-}
-
-/// Why this machine's Git cannot be used, and what to do about it.
-priv fn git_refused(e: bs.vcs.EngineProblem) -> Problem {
-    let oldest = "${bs.vcs.OLDEST.major}.${bs.vcs.OLDEST.minor}"
-    match e {
-        .Missing { program } => Problem {
-            what: "Could not find the program ${bs.system.quoted(program)}. Blood Source needs Git $oldest or newer.",
-            next: "Install Git, or set git.program to where it is, such as /usr/bin/git.",
-        },
-        .Unusable { program, reason } => Problem {
-            what: "$program does not work as Git: $reason.",
-            next: "Run \"$program version\" as the user of the server to see what is wrong, or set git.program to another Git.",
-        },
-        .TooOld { program, found } => Problem {
-            what: "$program is Git ${found.major}.${found.minor}, which is too old. Blood Source needs $oldest or newer.",
-            next: "Update Git, or install a newer one beside it and set git.program to it.",
-        },
     }
 }
 

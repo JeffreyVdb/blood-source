@@ -9,7 +9,7 @@ pub enum Exit {
     Failed,
     /// The command line or the configuration is wrong. Trying again does not help.
     Misused,
-    /// `doctor` or `backup verify` did its work and found problems.
+    /// It did its work and found problems: `doctor`, `backup`, `backup verify`, `maintenance run`.
     Found,
 }
 

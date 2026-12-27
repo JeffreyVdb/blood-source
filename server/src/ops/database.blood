@@ -52,6 +52,7 @@ priv fn refuse_unusable(copy: str, from: bs.store.Layout) needs { Machine } fail
 }
 
 /// What a manifest says about the database.
+@derive(Eq)
 priv struct Contents {
     schema: i64,
     instance: str,
@@ -85,7 +86,7 @@ priv fn check_database_list(files: Vec<File>, mut problems: Vec<str>) {
 
 priv fn restore_database(from: str, files: Vec<File>, to: bs.store.Layout) needs { Machine } fails { Error } {
     for f in files {
-        if f.path == DATABASE_FILE { restore_file(from, f, to.database)? }
+        if f.path == DATABASE_FILE { restore_file(from, f, to.database, true)? }
     }
 }
 
