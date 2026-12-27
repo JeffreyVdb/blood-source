@@ -34,7 +34,11 @@ pub bundle Services = {
     httpd.Io, std.Log, std.sys.Clock, bs.assets.Files, bs.system.System, Front,
     bs.identify.Identify, bs.accounts.Accounts, bs.organisations.Organisations, bs.sessions.Sessions, bs.tokens.Tokens,
     bs.keys.Keys, bs.invitations.Invitations, bs.signin.SignIn, bs.oidc.Provider,
+    bs.vcs.VersionControl, bs.repositories.Repositories, bs.pushes.Pushes,
 }
+
+/// What exists once for the whole server, because all its threads and ways in have to share it.
+pub bundle Shared = { std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway }
 
 /// What the web server has to know of the settings.
 pub struct Setup {
@@ -43,6 +47,8 @@ pub struct Setup {
     /// The address that people type, if the settings say it.
     pub public_url: Option<str> = .None,
     pub trusted_proxies: Vec<bs.config.Network> = [],
+    /// The data directory.
+    pub data: str = "",
 }
 
 /// [[Setup]] for handlers.
@@ -116,7 +122,7 @@ priv fn is_api(path: str) -> bool { path == "/api" || path.starts_with("/api/") 
 /// Everything that Blood Source answers over HTTP, on an open store. This is the one place that
 /// gives handlers their services.
 pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.oidc.Provider,
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.oidc.Provider, Shared,
 } {
     let stop_told: std.sync.Shared<std.sync.Atomic<u32>> = new_flag()
     defer release_flag(move stop_told)
@@ -132,6 +138,8 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live, bs.assets.Embedded, FrontOf(setup),
             bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
             bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
+            bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(setup.data)), bs.repositories.Repositories.Live,
+            bs.pushes.Git.Real, bs.pushes.Pushes.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

@@ -20,10 +20,10 @@ priv const HERE: str = "https://git.example.com"
 
 /// Answers `r` as a server at [[HERE]] does.
 priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs { Around } fails { http.RouteConflict } {
-    provide { Pretend, bs.web.Site(db, bs.web.Setup { public_url: .Some(HERE) }) } { r.send()? }
+    provide { Pretend, bs.vcs.Engine.Of(bs.web.usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.web.Site(db, bs.web.Setup { public_url: .Some(HERE) }) } { r.send()? }
 }
 
-priv bundle Around = { httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets }
+priv bundle Around = { httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host }
 
 /// A request from a page of this server.
 priv fn from_here(method: str, path: str, body: str) -> httpd.Request {
@@ -77,7 +77,7 @@ test "where somebody goes after signing in" {
 }
 
 test "the way through the provider" {
-    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.secrets.Secrets.Testing } {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.secrets.Secrets.Testing, bs.vcs.Sys } {
         let tmp = std.r#test.TempDir.with_prefix("signin")?
         defer { tmp.close()? }
         let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
@@ -105,7 +105,7 @@ test "the way through the provider" {
 test "an invitation, a password, and the session" {
     provide {
         std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.secrets.Secrets.Testing,
-        bs.access.Operator.Local,
+        bs.access.Operator.Local, bs.vcs.Sys,
     } {
         let tmp = std.r#test.TempDir.with_prefix("signin")?
         defer { tmp.close()? }
