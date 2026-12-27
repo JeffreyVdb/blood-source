@@ -8,6 +8,7 @@ required file design/check-colors.py
 required file pkg/csqlite/native/sqlite/SHA256SUMS
 required file tests/smoke/run.py
 required tests server/src
+required tests pkg/copenssl/src
 required tests pkg/csqlite/src
 required tests pkg/httpd/src
 required file web/package.json

@@ -1,0 +1,15 @@
+/// The system's OpenSSL: random values, hashes, signatures and HTTPS requests.
+Package {
+    name: "copenssl"
+    src: "src"
+    ffi: Ffi {
+        symbols: ["cos_*"]
+        common: Link {
+            c_sources: ["native/copenssl.c"]
+            include_dirs: ["native"]
+            c_flags: ["-O2"]
+            // For dlopen before glibc 2.34. OpenSSL itself is never linked.
+            libs: ["dl"]
+        }
+    }
+}

@@ -1,0 +1,239 @@
+/// Known answers from the RFCs, and everything that must not pass. The requests that reach a
+/// server are in tests/oidc.
+namespace copenssl
+
+priv fn decode(text: str) -> Vec<u8> { std.enc.base64_decode_vec(text, .UrlNoPad) ?? [] }
+
+priv fn hex(bytes: [u8]) -> str {
+    let out = std.bytes.Bytes.new()
+    for b in bytes { out.push_hex(b.to_u64(), 2, .Lower) }
+    out.to_str() ?? ""
+}
+
+priv fn kind<T>(move r: Result<T, Failure>) -> Option<Kind> {
+    match move r { .Ok(_) => .None, .Err(f) => .Some(f.kind) }
+}
+
+test "the library is there, and is version 3 or newer" {
+    provide { Sys } {
+        let version = load()?
+        assert version.starts_with("OpenSSL ") && version.byte(8) >= '3'
+    }
+}
+
+test "random bytes differ" {
+    provide { Sys } {
+        let a = random(32)?
+        assert a.len() == 32 && !equal(a, random(32)?) && random(0)?.is_empty()
+    }
+}
+
+test "SHA-256" {
+    provide { Sys } {
+        assert hex(sha256("")?) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        assert hex(sha256("abc")?) == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    }
+}
+
+test "equal compares lengths and bytes" {
+    provide { Sys } {
+        assert equal("abc", "abc") && equal("", "")
+        assert !equal("abc", "abd") && !equal("abc", "ab") && !equal("", "a")
+    }
+}
+
+priv const ALONE: Turns = Turns { at_once: 1, wait_ms: 20000 }
+
+test "scrypt gives the answers of RFC 7914" {
+    provide { Sys } {
+        for (password, salt, n, r, p, answer) in [
+            ("", "", 16u64, 1u64, 1u64, "77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906"),
+            ("password", "NaCl", 1024, 8, 16, "fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640"),
+            ("pleaseletmein", "SodiumChloride", 16384, 8, 1, "7023bdcb3afd7348461c06cd81fd38ebfda8fbba904f8e3ea9b543f6545da1f2d5432955613f0fcf62d49705242a9af9e61e85dc0d651e40dfcf017b45575887"),
+        ] {
+            assert hex(scrypt(password, salt, Cost { n, r, p }, 64, ALONE)?) == answer
+        }
+    }
+}
+
+test "scrypt refuses costs that make no sense" {
+    provide { Sys } {
+        for (n, r, p) in [(0u64, 8u64, 1u64), (1, 8, 1), (1000, 8, 1), (33554432, 8, 1), (1024, 0, 1), (1024, 8, 0), (1024, 65, 1), (1024, 8, 65)] {
+            assert kind(try scrypt("a", "b", Cost { n, r, p }, 32, ALONE)) == Option.Some(Kind.Usage)
+        }
+    }
+}
+
+test "scrypt lets no more run at once than it is told to" {
+    provide { Sys, std.tasks.PoolTasks } {
+        let cost = Cost { n: 16384, r: 8, p: 1 }
+        assert kind(try scrypt("a", "b", cost, 32, Turns { at_once: 0, wait_ms: 1 })) == Option.Some(Kind.Busy)
+        // Everybody gets a turn when they wait long enough.
+        let done = std.tasks.par_map([0u64, 1, 2, 3, 4, 5]) { _ => (try scrypt("a", "b", cost, 32, ALONE)).is_ok() }
+        for fine in done { assert fine }
+    }
+}
+
+// RFC 7515, A.2 and A.3.
+priv const RFC_RSA_N: str = "ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddxHmfHQp-Vaw-4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL-yRT-SFd2lZS-pCgNMsD1W_YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb_7OMg0LOL-bSf63kpaSHSXndS5z5rexMdbBYUsLA9e-KXBdQOS-UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uDZlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7aGhyxXFvUK-DWNmoudF8NAco9_h9iaGNj8q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQ"
+priv const RFC_CLAIMS: str = "eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ"
+priv const RFC_RS256: str = "cC4hiUPoj9Eetdgtv3hF80EGrhuB__dzERat0XF9g2VtQgr9PJbu3XOiZj5RZmh7AAuHIm4Bh-0Qc_lF5YKt_O8W2Fp5jujGbds9uJdbF9CUAr7t1dnZcAcQjbKBYNX4BAynRFdiuB--f_nZLgrnbyTyWzO75vRK5h6xBArLIARNPvkSjtQBMHlb1L07Qe7K0GarZRmB_eSN9383LcOLn6_dO--xi12jzDwusC-eOkHWEsqtFZESc6BfI7noOPqvhJ1phCnvWh6IeYI2w9QOYEUipUTI8np6LbgGY9Fs98rqVt5AXLIhWkWywlVmtVrBp0igcN_IoypGlUPQGe77Rw"
+priv const RFC_EC_X: str = "f83OJ3D2xF1Bg8vub9tLe1gHMzV76e8Tus9uPHvRVEU"
+priv const RFC_EC_Y: str = "x_FEzRu9m36HLN_tue659LNpXW6pCyStikYjKIWI5a0"
+priv const RFC_ES256: str = "DtEhU3ljbEg8L38VWAfUAqOyKAM6-Xx-F4GawxaepmXFCgfTjDxw5djxLa8ISlSApmWQxfKTUJqPP3-Kg6NU1Q"
+// RFC 8037, A.4.
+priv const RFC_ED_X: str = "11qYAYKxCrfVS_7TyWQHOg7hcvPapiMlrwIaaPcHURo"
+priv const RFC_ED_DATA: str = "eyJhbGciOiJFZERTQSJ9.RXhhbXBsZSBvZiBFZDI1NTE5IHNpZ25pbmc"
+priv const RFC_ED25519: str = "hgyY0il_MGCjP0JzlnLWG1PPOt7-09PGcvMg3AIbQR6dWbhijcNR4ki4iylGjg5BhVsPt9g7sVvpAr_MuM0KAg"
+// Made with the openssl program for the text "signed text": PSS with salts of 32 and of 20 bytes,
+// and a good signature by a key of 2040 bits.
+priv const PSS_N: str = "wKk1T__v5B9ugGzMlPOxJGRRKrN-BttwXnvhEiIjCg3kZb4rpowwnc4p42NNRK6Vhv4rU6ryj8rhaIDXKZ-j557orgPDZGyh11xyHR9MZnfgybha10WJrjyb7-QW2JjueqmiyW19iPyxzpzC3TWJJIDh2utzaK-_BY0p0WW1qTIK4wRk4Auy6BJiTk5inVbDDC4Wp3YpgvYsz-hmXjb8SUhYpz8W1NsbyHGBvnGfApTwzUkJkET2y6kBE2YhNRtj1721fqvvt9m0Jn5-l1l3qlePZmHh99tOrQ42nPAPXTW_z85QsZf6Qx5c1ihkZylfs7-yMFhWpf5UXIf6xNqqSQ"
+priv const PSS_32: str = "WyGIhGhMTzojt7DG_1hwHVqJgIv0PmK0Kpm1ZAQG0utZa5W6qwHqeSWG3LEWaOA6R2UFPW5Rn6GzjU1HQqVlEXOrUhDTC-BnOWe0H9rqLQqC3MkFaB9xa97qftbo69aTUIjs5a_yNFMFQosGgR4TvKlIpqMWT-56mzMo9jYTz5exWomM1_TKr0nHk1X2ywtFxbYGNRYuyxwADdMu8Qf0wICAUaINN6o2xLH0hqq-9AjC3nJnJTBD6bQMuF3hT3zMabG1OZ5Hh_aAvubU2B_Ex0G3_x2xP22JA-2qSAK6DFsYtuVu02aObrV1i0DmDXSFfBWj7ktiPeYxajpgKsmnHw"
+priv const PSS_20: str = "el8yf8hKqpmV3ib0vpr-vj33Qsw5yCzGe0FSHBtTQOtKYN0D_YzX9BTShkP5TgurqWqIeOTUsM6CK1wY1HF82LfgGiP9CziAax4bID64oaraPnm84Sw_DCTL2zZmVMU-7lcuAWqddCnjWFAVi-qzQU_2QqSECCLxD6J3c0Pboj177ZL36_0Zl-lpMx2A7aueqFcDX0XM-Pql_VC6mDw1GZ_dAlFuKVuNC15VGrvM8L6VhCOBBUWpk0s5uKYR3H0ZpfzZFiMSKPfUj1VyZgZaZRpzH0QzYrQ0zuXFEDS-20J3jd9-6rWxtPJMo85_ZOzJPlDb82ujeD_DiM-4xKuAWA"
+priv const SHORT_N: str = "wImhRdbl-ZurB0HP2Rx-YzMlkC2ckdBGKImHpP-Rde7SasdafXFEBOhJs0Z6e4iCnbQ-u92k0d8z9K3-Ffm0FNQSLMerIbTYkr9XmKO_DYTe-__ApVabtY_hqx8Uiyx4qHelsJ6Llc0piqj_41KCADCvPpOsGSZ1FZ4J3uMnPTN6DCl1CkTuLQbauji0dfdyV0Y7acgAXlxQcJ938vEPkJmj8pSXUYqjRi2jw3j_crXuJkpAtnAC5Wd9u5xg2cbvfy3DzkizGfMoCFprZyNTJXvcn_QGb8FoirvjkC0x2HfGXR1HVwKvVE3R3rRrbhQPxvixKeEW4N9WIFN0dTXP"
+priv const SHORT_SIGNATURE: str = "sA_sLvqE84uGTwU04g-FCICOaEh2xHbmSS34yoa1BoyITfcdzA0MfXq2KNfK4ll2tNREZh8u7OmL_GFN3KQLNIyB7hf6OXOQfQL0kvhRQrYAi7XS0BzxfzmbwHP7kegWLMDzE6iXDuyynE1g9gid8Vr-4HqubCGNayDSGfMZl3TptToUzhYZc0AFqMzxMOiexfxvTW2ifWUgEDqE3Bb0RYHkdrs4NWNtlSDMWUY-HHnaCXWevd8htOfBtI1hDONUYE5JJOlflsi8ejIxo_Q8-4pEnOWO4m5bf1Ta0dCdT8q2JTrUqtVUtaYroIdxnWhWGBAHpIcDLhIjtJLAXOzm"
+
+priv fn rs256(n: str) -> PublicKey { .Rs256 { n: decode(n), e: [1, 0, 1] } }
+priv fn ps256(n: str) -> PublicKey { .Ps256 { n: decode(n), e: [1, 0, 1] } }
+priv fn es256(x: str, y: str) -> PublicKey { .Es256 { x: decode(x), y: decode(y) } }
+
+/// A good signature passes, and nothing that differs from it by one bit or byte does.
+priv fn only_this_passes(key: PublicKey, data: str, signature: Vec<u8>) needs { Sys } fails { Failure } {
+    verify(key, data, signature)?
+    assert kind(try verify(key, "$data.", signature)) == Option.Some(Kind.Signature)
+    assert kind(try verify(key, "", signature)) == Option.Some(Kind.Signature)
+    for at in [0u64, signature.len() / 2, signature.len() - 1] {
+        let other = signature.clone()
+        other[at] = other[at] ^ 1
+        assert kind(try verify(key, data, other)) == Option.Some(Kind.Signature)
+    }
+    let longer = signature.clone()
+    longer.push(0)
+    assert kind(try verify(key, data, longer)) == Option.Some(Kind.Signature)
+    assert kind(try verify(key, data, signature.slice(0, signature.len() - 1))) == Option.Some(Kind.Signature)
+    assert kind(try verify(key, data, [])) == Option.Some(Kind.Signature)
+    assert kind(try verify(key, data, Vec.filled<u8>(signature.len(), 0))) == Option.Some(Kind.Signature)
+    assert kind(try verify(key, data, Vec.filled<u8>(signature.len(), 255))) == Option.Some(Kind.Signature)
+}
+
+test "good signatures pass, and only those" {
+    provide { Sys } {
+        only_this_passes(rs256(RFC_RSA_N), "eyJhbGciOiJSUzI1NiJ9.$RFC_CLAIMS", decode(RFC_RS256))?
+        only_this_passes(ps256(PSS_N), "signed text", decode(PSS_32))?
+        only_this_passes(es256(RFC_EC_X, RFC_EC_Y), "eyJhbGciOiJFUzI1NiJ9.$RFC_CLAIMS", decode(RFC_ES256))?
+        only_this_passes(.Ed25519 { x: decode(RFC_ED_X) }, RFC_ED_DATA, decode(RFC_ED25519))?
+    }
+}
+
+test "the two paddings of RSA are not mixed up, and the salt has 32 bytes" {
+    provide { Sys } {
+        assert kind(try verify(rs256(PSS_N), "signed text", decode(PSS_32))) == Option.Some(Kind.Signature)
+        assert kind(try verify(ps256(RFC_RSA_N), "eyJhbGciOiJSUzI1NiJ9.$RFC_CLAIMS", decode(RFC_RS256))) == Option.Some(Kind.Signature)
+        assert kind(try verify(ps256(PSS_N), "signed text", decode(PSS_20))) == Option.Some(Kind.Signature)
+    }
+}
+
+test "a good signature by a short RSA key is refused, also behind zeros" {
+    provide { Sys } {
+        let failed = (try verify(rs256(SHORT_N), "signed text", decode(SHORT_SIGNATURE))).err()
+        assert failed == Option.Some(Failure { kind: .Key, why: "the RSA key is shorter than 2048 bits" })
+        let padded: Vec<u8> = [0, 0, 0]
+        for b in decode(SHORT_N) { padded.push(b) }
+        assert kind(try verify(.Rs256 { n: padded, e: [1, 0, 1] }, "signed text", decode(SHORT_SIGNATURE))) == Option.Some(Kind.Key)
+    }
+}
+
+test "keys that are none are refused" {
+    provide { Sys } {
+        let exponents: Vec<Vec<u8>> = [[], [0], [1], [2], [1, 0, 0], [1, 1, 1, 1, 1, 1, 1, 1, 1]]
+        for e in exponents {
+            assert kind(try verify(.Rs256 { n: decode(RFC_RSA_N), e: e.clone() }, "a", decode(RFC_RS256))) == Option.Some(Kind.Key)
+        }
+        assert kind(try verify(.Rs256 { n: [], e: [1, 0, 1] }, "a", [])) == Option.Some(Kind.Key)
+        assert kind(try verify(.Rs256 { n: Vec.filled<u8>(1025, 255), e: [1, 0, 1] }, "a", [])) == Option.Some(Kind.Key)
+        // Not on the curve, and too short.
+        assert kind(try verify(es256(RFC_EC_X, RFC_EC_X), "a", decode(RFC_ES256))) == Option.Some(Kind.Key)
+        assert kind(try verify(es256(RFC_EC_X, ""), "a", decode(RFC_ES256))) == Option.Some(Kind.Key)
+        assert kind(try verify(.Ed25519 { x: [1, 2, 3] }, "a", decode(RFC_ED25519))) == Option.Some(Kind.Key)
+    }
+}
+
+priv fn ask(host: str, port: u16, target: str, ca_file: Option<str>, time_ms: u32) -> Option<Kind> needs { Sys } {
+    kind(try send(Request { host: host.clone(), port, target: target.clone() }, ca_file, Limits { time_ms }))
+}
+
+test "a request that cannot be made says why" {
+    provide { Sys } {
+        assert ask("127.0.0.1", 1, "/", .None, 5000) == Option.Some(Kind.Connect)
+        assert ask("localhost", 1, "/", .None, 5000) == Option.Some(Kind.Connect)
+        assert ask("localhost", 1, "/", .Some("/nowhere.pem"), 5000) == Option.Some(Kind.CaFile)
+        assert ask("localhost", 1, "/", .None, 0) == Option.Some(Kind.Timeout)
+        for host in ["", ".example.com", "-a", "a b", "a/b", "a\u{0}b", "a:1", "é.example", "[::1]"] {
+            assert ask(host, 1, "/", .None, 5000) == Option.Some(Kind.Usage)
+        }
+        for target in ["", "a", "/a b", "/a\r\nX: y"] { assert ask("localhost", 1, target, .None, 5000) == Option.Some(Kind.Usage) }
+        assert ask("localhost", 0, "/", .None, 5000) == Option.Some(Kind.Usage)
+    }
+}
+
+test "headers cannot smuggle in lines" {
+    for (name, value) in [("A", "b\r\nC: d"), ("A\r\nB", "c"), ("A B", "c"), ("", "c"), ("A:", "c"), ("A", "b\u{0}")] {
+        let r = Request { host: "a", target: "/", headers: [(name.clone(), value.clone())] }
+        assert kind(try head_of(r)) == Option.Some(Kind.Usage)
+    }
+    let r = Request { method: .Post, host: "::1", port: 8443, target: "/a?b", headers: [("A", "b")], body: "xyz" }
+    assert head_of(r)?.to_str()? == "POST /a?b HTTP/1.1\r\nHost: [::1]:8443\r\nConnection: close\r\nAccept-Encoding: identity\r\nContent-Length: 3\r\nA: b\r\n\r\n"
+}
+
+/// Reads `text` as if a server had sent it and then ended the connection properly.
+priv fn read(text: str, max_body: u64) -> Result<Reply, Failure> needs { Sys } {
+    let data = std.bytes.Bytes.new()
+    data.push_str(text)
+    let source = Incoming { handle: 0, data, over: true }
+    try read_reply(mut source, max_body)
+}
+
+priv fn body_of(text: str) -> str needs { Sys } {
+    match read(text, 10) { .Ok(r) => r.body.to_str() ?? "?", .Err(f) => "${f.kind}" }
+}
+
+test "an answer ends where it says" {
+    provide { Sys } {
+        let r = read("HTTP/1.1 200 OK\r\nContent-Length: 3\r\nX-One:  a b \r\n\r\nabcdef", 10)?
+        assert r.status == 200 && r.body.to_str()? == "abc" && r.header("x-one") == Option<str>.Some("a b") && r.header("x-two") is .None
+        assert body_of("HTTP/1.1 200\r\n\r\nabc") == "abc"
+        assert body_of("HTTP/1.0 404 Not Found\r\n\r\n") == ""
+        assert body_of("HTTP/1.1 204 No Content\r\nContent-Length: 5\r\n\r\n") == ""
+        assert body_of("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na") == "a"
+        assert body_of("HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n3;x=y\r\nabc\r\n2\r\nde\r\n0\r\n\r\n") == "abcde"
+    }
+}
+
+test "an answer that is cut short or too large is a failure" {
+    provide { Sys } {
+        for text in ["", "HTTP/1.1 200 OK\r\n", "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabc", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nab", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n"] {
+            assert body_of(text) == "Kind.Cut"
+        }
+        for text in ["HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\nabcdefghijk", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nabcdef\r\n6\r\nabcdef\r\n0\r\n\r\n", "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffffffffff\r\n"] {
+            assert body_of(text) == "Kind.TooLarge"
+        }
+        assert body_of(std.text.join(Vec.filled<str>(40000, "a"), "")) == "Kind.TooLarge"
+    }
+}
+
+test "an answer that is no HTTP, or can be read in two ways, is a failure" {
+    provide { Sys } {
+        for head in [
+            "", "hello", "HTTP/2 200", "HTTP/1.1 2x0 OK", "HTTP/1.1 99 OK", "HTTP/1.1 600 OK", "HTTP/1.1 2000 OK", "HTTP/1.1 101 Switching",
+            "HTTP/1.1 200 OK\r\nno colon", "HTTP/1.1 200 OK\r\nA: b\r\n c: d", "HTTP/1.1 200 OK\r\nContent-Length : 1", "HTTP/1.1 200 OK\r\nContent-Length: -1",
+            "HTTP/1.1 200 OK\r\nContent-Length: ", "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 1", "HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 1", "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked",
+        ] {
+            assert body_of("$head\r\n\r\na") == "Kind.Reply"
+        }
+        for body in ["x\r\n", "\r\n", "-1\r\n", "1\r\nab\r\n", "1 1\r\na\r\n"] {
+            assert body_of("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n$body") == "Kind.Reply"
+        }
+        assert body_of("HTTP/1.1 100 A\r\n\r\nHTTP/1.1 100 A\r\n\r\nHTTP/1.1 100 A\r\n\r\nHTTP/1.1 100 A\r\n\r\nHTTP/1.1 100 A\r\n\r\nHTTP/1.1 100 A\r\n\r\nHTTP/1.1 100 A\r\n\r\nHTTP/1.1 100 A\r\n\r\nHTTP/1.1 200 A\r\n\r\n") == "Kind.Reply"
+    }
+}

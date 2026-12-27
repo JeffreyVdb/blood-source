@@ -13,6 +13,7 @@ One process, one binary, one data directory. What to build when is in [PLAN.md](
 |---|---|
 | `workspace.blood` | Members, the pinned compiler, capability grants. `package.lock` pins Blood's own packages. |
 | `pkg/csqlite/` | The official SQLite C library, compiled in, as an `sql.Db` layer. The only place that calls SQLite. Knows nothing of Blood Source. |
+| `pkg/copenssl/` | The system's OpenSSL, loaded with `dlopen` when the program runs: random values, hashes, signatures, HTTPS requests. Knows nothing of Blood Source. |
 | `pkg/httpd/` | HTTP server with blocking handlers and streamed bodies, on the parser and router of Blood's `http`. Knows nothing of Blood Source. |
 | `server/` | The program: package `blood_source`, namespace `bs`. |
 | `web/` | Web interface: SolidJS and Vite. Its build is packed into the binary. |
