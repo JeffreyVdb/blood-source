@@ -297,7 +297,7 @@ def a_client_that_vanishes_ends_its_session():
             d.seen = sum("session" in line and "client left" in line for line in d.lines)
 
 
-def sessions_have_a_limit_and_keys_a_share():
+def sessions_have_a_limit_and_accounts_a_share():
     with place() as p:
         p.desk(4)
         mine = [p.connect().send(session("hold", 1)) for _ in range(3)]
@@ -315,9 +315,37 @@ def sessions_have_a_limit_and_keys_a_share():
         assert hook(p, "refs/heads/a").returncode == 0
         mine.pop().close()
         time.sleep(0.5)
-        assert p.connect().send(session("hold", 1)).frame() == (ERRORS, b"hold\n")
+        again = p.connect().send(session("hold", 1))
+        assert again.frame() == (ERRORS, b"hold\n")
+        # Another key of the same account is no way around it.
+        assert p.connect().send(session("hold", 11)).frame()[0] == REFUSED
         # Whoever ends the input ends the session, and everything before that arrives.
         assert other.send(frame(INPUT, b"x" * 1000), frame(INPUT_END)).rest() == [(EXIT, b"\0")]
+
+
+def sessions_that_stand_still_give_way():
+    """Those that only hold places keep out nobody, neither their own account nor others."""
+    with place() as p:
+        d = p.desk(8)
+        # Two accounts have all of them. The last one works.
+        still = [p.connect().send(session("hold", n)) for n in (1, 11, 21, 31, 2, 12, 22)]
+        busy = p.connect().send(session("hold", 32))
+        for c in (*still, busy):
+            assert c.frame() == (ERRORS, b"hold\n")
+        assert p.connect().send(session("hold", 3)).frame()[0] == REFUSED
+        end = time.monotonic() + 9
+        while time.monotonic() < end:
+            busy.send(frame(INPUT, bytes(60_000)))
+            time.sleep(0.1)
+        other = p.connect().send(session("hold", 3))
+        assert other.frame() == (ERRORS, b"hold\n")
+        # The first one was there for longest, and is told why it ended.
+        told = still[0].rest()
+        assert len(told) == 1 and told[0][0] == REFUSED and b"stood still" in told[0][1], told
+        d.wait_for("stood still while others waited")
+        # Not more than are needed end, and never one that works.
+        for c in (busy, other, still[-1]):
+            assert c.send(frame(INPUT_END)).rest() == [(EXIT, b"\0")]
 
 
 def hook(p, *names, input=None, secret="secret", **more):
@@ -580,7 +608,7 @@ def without_a_server_there_is_a_clear_word():
 
 TESTS = [
     the_line_for_sshd_has_only_checked_parts, a_session_passes_everything_through, git_works_through_it, a_client_that_vanishes_ends_its_session,
-    sessions_have_a_limit_and_keys_a_share, hooks_ask_the_server, nobody_can_block_or_break_the_sockets, what_a_crash_leaves_is_replaced_and_nothing_else,
+    sessions_have_a_limit_and_accounts_a_share, sessions_that_stand_still_give_way, hooks_ask_the_server, nobody_can_block_or_break_the_sockets, what_a_crash_leaves_is_replaced_and_nothing_else,
     many_starts_at_once_give_one_server, long_paths_work, stopping_waits_for_sessions_and_not_for_ever, the_server_has_both_sockets,
     wrong_settings_stop_the_start_before_the_database, without_a_server_there_is_a_clear_word,
 ]

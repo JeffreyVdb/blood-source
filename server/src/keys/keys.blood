@@ -22,6 +22,8 @@ pub service Keys {
     /// The newest first. Reading them is possible with a token, changing them is not.
     fn list(who: bs.access.Subject, account: i64, page: bs.db.Page) -> bs.db.Listed<Key> fails { bs.accounts.Problem };
     fn get(who: bs.access.Subject, account: i64, key: i64) -> Key fails { bs.accounts.Problem };
+    /// The one with this fingerprint, written as `ssh-keygen -l` shows it.
+    fn with_fingerprint(who: bs.access.Subject, account: i64, fingerprint: str) -> Option<Key> fails { bs.accounts.Problem };
     fn delete(who: bs.access.Subject, account: i64, key: i64) fails { bs.accounts.Problem };
     /// For sshd, which asks with the type and the base64 that a client offered. `None` also when
     /// the account may not sign in.
@@ -44,6 +46,10 @@ pub layer Keys.Live: Keys needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } {
         require_reading(who, account)?
         let found = find(key)?
         if move found is .Some(k) && k.account_id == account { k } else { fail bs.accounts.Problem.NotFound }
+    }
+    fn with_fingerprint(who: bs.access.Subject, account: i64, fingerprint: str) -> Option<Key> fails { bs.accounts.Problem } {
+        require_reading(who, account)?
+        bs.db.first<Key>(sql"SELECT ${columns()} FROM ssh_keys k WHERE k.account_id = $account AND k.fingerprint = $fingerprint")?
     }
     fn delete(who: bs.access.Subject, account: i64, key: i64) fails { bs.accounts.Problem } {
         let _ = bs.accounts.load_managed(who, account)?
@@ -70,6 +76,8 @@ pub fn fingerprint(key: PublicKey) -> str needs { bs.secrets.Secrets } {
 }
 
 priv const MOST_IN_TITLE: u64 = 100
+/// How many keys an account can have. One that has more from before keeps them.
+pub const MOST_KEYS: u64 = 100
 
 priv fn add_in(who: bs.access.Subject, account: i64, title: Option<str>, line: str) -> Key needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
     let _ = bs.accounts.load_managed(who, account)?
@@ -78,6 +86,9 @@ priv fn add_in(who: bs.access.Subject, account: i64, title: Option<str>, line: s
     bs.accounts.check_text(.KeyTitle, called, MOST_IN_TITLE)?
     if called.trim().is_empty() { called = bs.accounts.tidy_text(key.comment, MOST_IN_TITLE) }
     if called.is_empty() { called = key.kind.clone() }
+    if bs.db.number(sql"SELECT count(*) FROM ssh_keys WHERE account_id = $account")? >= MOST_KEYS.to_i64() {
+        fail bs.accounts.Problem.TooMany { what: .SshKeys, most: MOST_KEYS }
+    }
     let print = fingerprint(key)
     let now = bs.db.now()
     let id = bs.db.insert(sql"INSERT INTO ssh_keys(account_id, title, kind, content, fingerprint, created_at)

@@ -188,3 +188,23 @@ test "a key belongs to one account, and sshd finds it while the account may sign
         let _ = Keys.add(bs.fixtures.signed_in(bob)?, bob, .None, line)?
     }
 }
+
+test "an account can have many keys, but not any number of them" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let me = bs.fixtures.signed_in(ada)?
+        let first = Keys.add(me, ada, .None, sk_ed25519("ssh:0"))?
+        for n in 1..MOST_KEYS { let _ = Keys.add(me, ada, .None, sk_ed25519("ssh:$n"))? }
+        assert why(try Keys.add(me, ada, .None, sk_ed25519("ssh:more"))) == .Some(.TooMany { what: .SshKeys, most: 100 })
+        // An account that has more from before keeps them all.
+        bs.db.run(sql"INSERT INTO ssh_keys(account_id, title, kind, content, fingerprint, created_at) VALUES($ada, 'old', 'ssh-rsa', 'AAAA', 'SHA256:old', 1)")?
+        assert Keys.list(me, ada, bs.db.Page {})?.total == 101
+        // The oldest is far from the first page.
+        assert Keys.with_fingerprint(me, ada, first.fingerprint)? == .Some(first.clone())
+        assert Keys.with_fingerprint(me, ada, "SHA256:nothing")? is .None
+        assert why(try Keys.with_fingerprint(.Stranger, ada, first.fingerprint)) == .Some(.Refused(.SignIn))
+        Keys.delete(me, ada, first.id)?
+        assert why(try Keys.add(me, ada, .None, sk_ed25519("ssh:more"))) is .Some(.TooMany { .. })
+    }
+}

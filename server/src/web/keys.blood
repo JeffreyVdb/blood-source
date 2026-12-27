@@ -87,14 +87,7 @@ priv fn list(mut call: httpd.Call, who: bs.access.Subject, a: bs.accounts.Accoun
     let page = bs.web.wanted_page(call)
     let out: Vec<KeyShape> = []
     if call.query("fingerprint") is .Some(wanted) && wanted != "" {
-        // At most one key has it, on whatever page.
-        let at = bs.db.Page {}
-        loop {
-            let found = bs.keys.Keys.list(who, a.id, at)?
-            for k in found.items { if k.fingerprint == wanted { out.push(shape(call, k, a)) } }
-            if !out.is_empty() || found.items.is_empty() { break }
-            at.page += 1
-        }
+        if bs.keys.Keys.with_fingerprint(who, a.id, wanted)? is .Some(k) { out.push(shape(call, k, a)) }
         bs.web.set_page_headers(mut call, bs.db.Page {}, out.len().to_i64())
     } else {
         let found = bs.keys.Keys.list(who, a.id, page)?

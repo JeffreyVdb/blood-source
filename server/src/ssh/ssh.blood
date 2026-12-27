@@ -27,6 +27,17 @@ pub layer Keys.Real(db: bs.store.Handle): bs.link.Keys needs { csqlite.Sys, std.
             if found is .Some(k) { .Some(k.id) } else { .None }
         }
     }
+    fn owner(key: i64) -> Option<i64> fails { bs.link.NotNow } {
+        provide { bs.store.Database(db) } {
+            let found = bs.keys.find(key) catch {
+                p => {
+                    log_failure("a key could not be looked up", "$p")
+                    fail bs.link.NotNow { message: p.message() }
+                },
+            }
+            if found is .Some(k) { .Some(k.account_id) } else { .None }
+        }
+    }
 }
 
 /// The hook of a push that this server runs.
@@ -225,6 +236,7 @@ priv fn Talking.take_turn(mut t: Talking, stream: bs.link.Stream, turn: bs.vcs.T
         },
         .Look => {
             if stream.is_ending() { fail bs.link.Lost.Stopping }
+            if stream.is_put_out() { fail bs.link.Lost.Slow }
             // Before the end of its input, reading tells whether it is there.
             if t.has_ended && stream.watch(0) is .Some(lost) { fail lost }
             .Nothing

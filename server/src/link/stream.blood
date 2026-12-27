@@ -19,6 +19,8 @@ pub enum Lost {
     Idle,
     /// The server ends and does not wait any longer.
     Stopping,
+    /// Others needed the place more: too many sessions stood still.
+    Slow,
     /// The server does not know how it went, and must not make it look like an end.
     Unknown,
 }
@@ -37,30 +39,26 @@ priv struct State {
     priv sessions: std.sync.Atomic<u64>,
     /// Hooks and short questions that were accepted and have not ended.
     priv others: std.sync.Atomic<u64>,
-    /// The sessions of each key.
-    priv by_key: std.sync.Mutex<Map<i64, u64>>,
+    priv places: Places,
 }
 
-priv fn new_state() -> std.sync.Shared<State> {
+priv fn new_state(limits: Limits) -> std.sync.Shared<State> {
     std.sync.Shared.new<State>(State {
         stage: std.sync.Atomic.new<u32>(RUNNING),
         sessions: std.sync.Atomic.new<u64>(0),
         others: std.sync.Atomic.new<u64>(0),
-        by_key: std.sync.Mutex.new(Map.new<i64, u64>()),
+        places: new_places(limits.sessions),
     })
 }
 
-priv fn release_state(move state: std.sync.Shared<State>) {
-    std.sync.Shared.release_with(move state) { move st =>
-        let State { by_key, .. } = move st
-        let _ = std.sync.Mutex.into_inner(move by_key)
-    }
-}
+priv fn release_state(move state: std.sync.Shared<State>) { std.sync.Shared.release(move state) }
 
 /// One conversation.
 pub linear struct Stream {
     priv fd: std.os.Fd,
     priv state: std.sync.Shared<State>,
+    /// The place of a session.
+    priv place: Option<u64>,
     priv idle_ns: u64,
     /// When something moved last.
     priv moved_ns: std.sync.Atomic<u64>,
@@ -92,10 +90,11 @@ priv const SLICE_NS: u64 = 250_000_000
 /// The most bytes that are asked for at once.
 priv const PIECE: u64 = 65_536
 
-priv fn new_stream(move fd: std.os.Fd, move decoder: Decoder, state: std.sync.Shared<State>, idle_ms: u64) -> Stream needs { std.sys.Clock } {
+priv fn new_stream(move fd: std.os.Fd, move decoder: Decoder, state: std.sync.Shared<State>, place: Option<u64>, idle_ms: u64) -> Stream needs { std.sys.Clock } {
     Stream {
         fd,
         state: state.share(),
+        place,
         idle_ns: idle_ms * 1_000_000,
         moved_ns: std.sync.Atomic.new<u64>(std.sys.Clock.now()),
         reading: std.sync.Mutex.new(Reading { decoder, content: [], taken: 0, ended: false, waiter: Waiter { poll: .None } }),
@@ -166,6 +165,12 @@ pub fn Stream.watch(s: Stream, ms: u64) -> Option<Lost> needs { Wire } {
 /// Whether the server ends now and waits for nobody any more.
 pub fn Stream.is_ending(s: Stream) -> bool { stage_of(s.state) == ENDING }
 
+/// Whether the session has to give up its place. Its waits fail with [[Lost.Slow]] then; whoever waits in
+/// another way asks here.
+pub fn Stream.is_put_out(s: Stream) -> bool {
+    if s.place is .Some(place) { s.state.with { st => st.places.cut[place].load(.Relaxed) == 1 } } else { false }
+}
+
 /// The descriptor, only for waiting until something happens. What was read already can still be in
 /// the [[Stream]], so call [[Stream.try_read]] until it has nothing before waiting.
 pub fn Stream.raw(s: Stream) -> i32 { s.fd.borrow().raw_fd() }
@@ -217,7 +222,7 @@ priv fn read_some(s: Stream, mut r: Reading, mut into: std.bytes.Bytes, most: u6
         match receive(s.fd, mut bytes) {
             .Some => {
                 r.decoder.push(bytes)
-                moved(s)
+                moved(s, bytes.len(), true)
             },
             .Gone => fail Lost.Gone,
             .Nothing => return .None,
@@ -244,7 +249,7 @@ priv fn send_frame(s: Stream, kind: Kind, content: [u8]) needs { Wire } fails { 
             match try std.sys.Net.send_from(s.fd, wire, at) {
                 .Ok(n) => {
                     at += n
-                    moved(s)
+                    moved(s, n, false)
                 },
                 .Err(e) => if e.kind is .WouldBlock { pause(s, mut w.waiter, .Writable)? } else { fail Lost.Gone },
             }
@@ -252,11 +257,16 @@ priv fn send_frame(s: Stream, kind: Kind, content: [u8]) needs { Wire } fails { 
     }
 }
 
-priv fn moved(s: Stream) needs { std.sys.Clock } { s.moved_ns.store(std.sys.Clock.now(), .Relaxed) }
+priv fn moved(s: Stream, bytes: u64, is_input: bool) needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    s.moved_ns.store(now, .Relaxed)
+    if s.place is .Some(place) { s.state.with { st => note_moved(st.places, place, bytes, is_input, now) } }
+}
 
 /// Waits a moment for the socket, unless it is over.
 priv fn pause(s: Stream, mut w: Waiter, want: std.sys.InterestFlag) needs { Wire } fails { Lost } {
     if stage_of(s.state) == ENDING { fail Lost.Stopping }
+    if s.is_put_out() { fail Lost.Slow }
     if std.u64.saturating_sub(std.sys.Clock.now(), s.moved_ns.load(.Relaxed)) > s.idle_ns { fail Lost.Idle }
     wait_for(mut w, s.fd, want, SLICE_NS)
 }

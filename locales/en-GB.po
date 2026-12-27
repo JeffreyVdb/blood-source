@@ -11405,6 +11405,11 @@ msgid "The rule is saved."
 msgstr ""
 
 #. {most} is a number.
+msgctxt "errors.too-many.ssh-keys"
+msgid "There can be at most {most} SSH keys."
+msgstr ""
+
+#. {most} is a number.
 msgctxt "errors.too-many.webhooks"
 msgid "There can be at most {most} webhooks here."
 msgstr ""

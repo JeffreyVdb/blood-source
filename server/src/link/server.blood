@@ -64,6 +64,8 @@ priv linear struct Job {
     priv fd: std.os.Fd,
     priv decoder: Decoder,
     priv asked: Asked,
+    /// The place of a session, see [[Places]].
+    priv place: Option<u64>,
 }
 
 /// A connection that has not said yet what it wants.
@@ -125,7 +127,7 @@ pub fn serve(entry: std.sync.Channel<Start>) needs { Desk, Host } {
     let Start { doors, ssh_user, stopper, finish, limits } = move start
     defer finish.release()
     defer stopper.release()
-    let state = new_state()
+    let state = new_state(limits)
     defer release_state(move state)
     let hub = Hub {
         sessions: std.sync.Channel.unbounded<Job>(),
@@ -187,7 +189,7 @@ priv const ACCEPT_TURN: u64 = 64
 /// The number under which a door is watched. Its place in the list changes when another door closes.
 priv fn Purpose.token(p: Purpose) -> std.sys.Token { std.sys.Token { raw: match p { .Control => 0, .Ssh => 1 } } }
 
-priv fn attend(move doors: Vec<Door>, hub: Hub, state: std.sync.Shared<State>, stopper: httpd.Stopper, finish: Finish, limits: Limits) needs { Host } {
+priv fn attend(move doors: Vec<Door>, hub: Hub, state: std.sync.Shared<State>, stopper: httpd.Stopper, finish: Finish, limits: Limits) needs { Keys, Host } {
     let poll = std.sys.Poll.open() catch {
         e => {
             std.Log.log(.Error, "link", "the local sockets cannot be watched, so Git over SSH and hooks do not work", [.Str("reason", e.kind.message())])
@@ -252,6 +254,7 @@ priv fn attend(move doors: Vec<Door>, hub: Hub, state: std.sync.Shared<State>, s
 }
 
 priv const STOPPING: str = "Blood Source is stopping. Try again in a moment."
+priv const TOO_SLOW: str = "This session stood still while others waited for its place. Try again."
 priv const BUSY: str = "Blood Source is busy. Try again in a moment."
 
 /// Closes the socket of sshd and keeps the other: hooks of running pushes still need it.
@@ -337,7 +340,7 @@ priv fn take(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, slot: u6
 }
 
 /// A connection has something to say, or has ended.
-priv fn listen_to(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, slot: u64, hub: Hub, state: std.sync.Shared<State>, limits: Limits) needs { Host } {
+priv fn listen_to(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, slot: u64, hub: Hub, state: std.sync.Shared<State>, limits: Limits) needs { Keys, Host } {
     let .Some(w) = take(mut poll, mut slots, slot) else { return }
     let bytes = std.bytes.Bytes.new()
     let got = receive(w.fd, mut bytes)
@@ -360,19 +363,24 @@ priv fn listen_to(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, slo
 priv const NOT_UNDERSTOOD: str = "The server did not understand the request. If Blood Source was just updated, restart the server."
 
 /// Gives a request to the threads that answer its kind.
-priv fn hand_over(move w: Waiting, move asked: Asked, hub: Hub, state: std.sync.Shared<State>, limits: Limits) needs { Host } {
+priv fn hand_over(move w: Waiting, move asked: Asked, hub: Hub, state: std.sync.Shared<State>, limits: Limits) needs { Keys, Host } {
+    let place: Option<u64> = .None
     if asked is .Session(s) {
-        if !begin_session(state, s.key, limits.sessions) {
+        let owner = owner_of(s.key)
+        let now = std.sys.Clock.now()
+        place = state.with { st => take_place(st.places, owner, limits.sessions, now) }
+        if place is .None {
             std.Log.log(.Warn, "ssh", "refused a session, because too many are running", [.Int("key", s.key), .Uint("limit", limits.sessions)])
             refuse_waiting(move w, "Too many Git connections over SSH are open. Try again in a moment.")
             return
         }
+        let _ = state.with { st => st.sessions.fetch_add(1, .SeqCst) }
     } else {
         let _ = state.with { st => st.others.fetch_add(1, .SeqCst) }
     }
     let Waiting { fd, decoder, .. } = move w
     let to = match asked { .Session(_) => 0u8, .Keys(_) => 1, .Hook(_) | .Admin { .. } => 2 }
-    let job = Job { fd, decoder, asked }
+    let job = Job { fd, decoder, asked, place }
     let sent = match to {
         0 => hub.sessions.send(move job),
         1 => hub.keys.send(move job),
@@ -385,28 +393,12 @@ priv fn hand_over(move w: Waiting, move asked: Asked, hub: Hub, state: std.sync.
     }
 }
 
-/// Counts a session, unless there are too many. One key gets three quarters of them at most, so
-/// that nobody can lock out all the others.
-priv fn begin_session(state: std.sync.Shared<State>, key: i64, most: u64) -> bool {
-    let most_of_key = std.num.max<u64>(1, most * 3 / 4)
-    state.with { st =>
-        st.by_key.with { mut keys =>
-            let has = keys.lookup(key) ?? 0
-            if has >= most_of_key || st.sessions.load(.SeqCst) >= most { return false }
-            keys.insert(key, has + 1)
-            let _ = st.sessions.fetch_add(1, .SeqCst)
-            true
-        }
-    }
-}
-
-priv fn end_session(state: std.sync.Shared<State>, key: i64) {
-    state.with { st =>
-        st.by_key.with { mut keys =>
-            let has = keys.lookup(key) ?? 0
-            if has > 1 { keys.insert(key, has - 1) } else { let _ = keys.remove(key) }
-            let _ = st.sessions.fetch_sub(1, .SeqCst)
-        }
+/// The number under which the sessions of a key are counted: its account. A key that is gone by now is
+/// refused later on, and until then it counts by itself.
+priv fn owner_of(key: i64) -> u64 needs { Keys } {
+    match try Keys.owner(key) {
+        .Ok(.Some(account)) => account.to_u64(),
+        _ => key.to_u64() | (1u64 << 63),
     }
 }
 
@@ -433,18 +425,20 @@ priv fn refuse_waiting(move w: Waiting, sentence: str) needs { Wire } {
 priv fn work(jobs: std.sync.Channel<Job>, ssh_user: str, state: std.sync.Shared<State>, limits: Limits) needs { Desk, Host } {
     loop {
         let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
-        let Job { fd, decoder, asked } = move job
+        let Job { fd, decoder, asked, place } = move job
         std.sys.Net.set_nonblocking(fd, true) ?? ()
         let idle_ms = if asked is .Session(_) { limits.idle_ms } else { SHORT_IDLE_MS }
-        let stream = new_stream(move fd, move decoder, state, idle_ms)
+        let stream = new_stream(move fd, move decoder, state, place, idle_ms)
         let done = try answer(stream, asked, ssh_user)
         if done is .Err(.Garbled) { say_last(stream, NOT_UNDERSTOOD) }
         if done is .Err(.Stopping) { say_last(stream, STOPPING) }
+        if done is .Err(.Slow) { say_last(stream, TOO_SLOW) }
         // First off the count, then the exit code: a client ends when it has that, may come back at once, and
         // has to find room. Until its connection is closed it counts as another one, so nothing stops before.
-        if asked is .Session(s) {
+        if asked is .Session(_) {
             let _ = state.with { st => st.others.fetch_add(1, .SeqCst) }
-            end_session(state, s.key)
+            if place is .Some(p) { state.with { st => free_place(st.places, p) } }
+            let _ = state.with { st => st.sessions.fetch_sub(1, .SeqCst) }
             if done is .Ok(.Some(code)) { let _ = try send_frame(stream, .Exit, [code]) }
         }
         close_stream(move stream)
@@ -506,7 +500,7 @@ priv fn answer_session(stream: Stream, s: SessionRequest) -> u8 needs { Sessions
 
 /// A word for the log.
 priv fn Lost.word(l: Lost) -> str {
-    match l { .Gone => "client left", .Garbled => "garbled", .Idle => "idle for too long", .Stopping => "server stopped", .Unknown => "outcome unknown" }
+    match l { .Gone => "client left", .Garbled => "garbled", .Idle => "idle for too long", .Stopping => "server stopped", .Slow => "stood still while others waited", .Unknown => "outcome unknown" }
 }
 
 priv fn run_command(stream: Stream, s: SessionRequest, address: str) -> u8 needs { Sessions, Wire } fails { Lost } {

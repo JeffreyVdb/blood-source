@@ -321,6 +321,7 @@ too-many {"what":"labels","most":50} There can be at most 50 labels.
 too-many {"what":"pinned-issues","most":50} There can be at most 50 pinned issues.
 too-many {"what":"pinned-merge-requests","most":50} There can be at most 50 pinned merge requests.
 too-many {"what":"review-comments","most":50} There can be at most 50 comments in one request.
+too-many {"what":"ssh-keys","most":50} There can be at most 50 SSH keys.
 too-many {"what":"webhooks","most":50} There can be at most 50 webhooks in one place.
 too-many-attempts {"seconds":7} Too many failed attempts. Try again in 7 seconds.
 too-many-checks {"most":1000} One commit can have at most 1000 different contexts.
