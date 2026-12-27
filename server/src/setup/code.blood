@@ -21,7 +21,8 @@ priv fn written(random: [u8]) -> str {
         while bits >= 5 {
             bits -= 5
             if count > 0 && count % GROUP == 0 { out.push("-") }
-            out.push_byte(LETTERS.byte((kept >> bits) % 32))
+            let letter = (kept >> bits) % 32
+            out.push(LETTERS[letter..letter + 1])
             count += 1
         }
         kept = kept % 32

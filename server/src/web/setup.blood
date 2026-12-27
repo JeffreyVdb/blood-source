@@ -42,7 +42,13 @@ pub fn leads_there(mut call: httpd.Call) -> bool needs { bs.web.Services } fails
     if path != "/" && path != "/user/login" { return false }
     match call.method() { .Get | .Head => (), _ => return false }
     // If the database does not answer, the page itself says so.
-    if !(bs.setup.Setup.is_open() catch { _ => false }) { return false }
+    let open = bs.setup.Setup.is_open() catch {
+        problem => {
+            std.Log.log(.Warn, "web", "could not say whether this server is set up", [.Str("reason", problem.message())])
+            false
+        }
+    }
+    if !open { return false }
     let _ = call.set_header("Location", PAGE)
     call.start_sized(303, http.HeaderBuf.new(), 0)?
     true
