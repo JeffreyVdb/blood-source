@@ -24,7 +24,8 @@ pub shareable service VersionControl {
 
     fn list_refs(repo: Repository, query: RefQuery) -> RefPage fails { Error };
     fn read_ref(repo: Repository, name: RefName) -> Option<Ref> fails { Error };
-    /// Every ref with what it points to, except those of the server itself. Fails rather than leaving
+    /// Every ref with what it points to, except those that only the server writes: `refs/blood-source/`
+    /// and `refs/pull/`. Fails rather than leaving
     /// one out, because for `bs.pushes` a ref that is missing here was deleted.
     fn all_refs(repo: Repository) -> AllRefs fails { Error };
     /// For each ref how many commits only it has, and how many only `base`. `None` for one that is gone.
@@ -62,6 +63,9 @@ pub shareable service VersionControl {
 
     /// These commits in this order, at most [[MAX_COMMITS]].
     fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error };
+    /// The commits whose ids are or begin with these words, in the same order. `None` for what is no commit, or
+    /// fits more than one object. For references in texts.
+    fn find_commits(repo: Repository, words: Vec<str>) -> Vec<Option<ObjectId>> fails { Error };
     fn read_tag(repo: Repository, id: ObjectId) -> Tag fails { Error };
     fn history(repo: Repository, query: HistoryQuery) -> History fails { Error };
     /// A part of the history that ends in time, see [[WalkQuery]].
@@ -97,6 +101,18 @@ pub shareable service VersionControl {
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error };
     /// As `is_ancestor` for any objects. False if one is no commit, also a tag of one, or is missing.
     fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error };
+    // For forks.
+    /// Copies all branches and tags into the empty repository `into`, which nobody uses yet, and answers
+    /// them. The caller syncs all of it.
+    fn copy_all(from: Repository, into: Repository) -> AllRefs fails { Error };
+    /// Copies what `branch` leads to. Durable, but no ref leads to it. `NotFound` if `commit` is not in it.
+    fn copy_branch(from: Repository, into: Repository, branch: RefName, commit: ObjectId) fails { Error };
+    /// How many commits only `mine` has, and how many only `theirs`, which is in another repository.
+    fn distance(repo: Repository, mine: ObjectId, other: Repository, theirs: ObjectId) -> AheadBehind fails { Error };
+    // For protected branches.
+    /// The paths of all files that differ between two commits. Without `old`, all files of `new`. A file
+    /// that was moved is there with both names. Bytes that are no UTF-8 are replaced.
+    fn changed_paths(repo: Repository, old: Option<ObjectId>, new: ObjectId) -> Vec<str> fails { Error };
 
     // Changes.
 
@@ -104,10 +120,26 @@ pub shareable service VersionControl {
     /// The whole diff as text, without limits.
     fn open_diff(repo: Repository, base: DiffBase, head: ObjectId, format: PatchFormat) -> Stream fails { Error };
     fn blame(repo: Repository, query: BlameQuery) -> Blame fails { Error };
+    // For comments at lines.
+    /// The files that differ between two commits and are or were at one of `paths`, with renames, and without their lines.
+    fn changed_files(repo: Repository, old: ObjectId, new: ObjectId, paths: Vec<TreePath>) -> Vec<FileDiff> fails { Error };
+    /// Which lines were replaced between two files. `None` if one of them is not text.
+    fn line_shifts(repo: Repository, old: ObjectId, new: ObjectId) -> Option<Vec<Shift>> fails { Error };
     /// Makes a commit. No ref leads to it until [[VersionControl.change_refs]] says so.
     fn commit(repo: Repository, new: NewCommit) -> Written fails { Error, EditProblem };
     /// Makes an annotated tag. As with a commit, no ref leads to it yet.
     fn write_tag(repo: Repository, new: NewTag) -> ObjectId fails { Error };
+
+    // Merging, without a working copy. No ref leads to what these make until `change_refs` says so.
+
+    /// Whether `theirs` can be merged into `ours`. Leaves nothing behind.
+    fn try_merge(repo: Repository, query: MergeQuery) -> Mergeable fails { Error };
+    /// Makes the commit that a merge or a squash is.
+    fn merge(repo: Repository, new: NewMerge) -> Merging fails { Error };
+    /// Makes the commits that `head` has and `onto` lacks again, one after the other, on top of `onto`.
+    fn rebase(repo: Repository, new: NewRebase) -> Rebased fails { Error };
+    /// Brings the commit `id` and everything that led to it here from another repository of this server.
+    fn fetch(repo: Repository, from: Repository, id: ObjectId) fails { Error };
 
     // Content in pieces.
 
@@ -214,6 +246,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
         read_blobs(repo, ids, each, total)?
     }
     fn sizes(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<u64>> fails { Error } { read_sizes(repo, ids)? }
+    fn find_commits(repo: Repository, words: Vec<str>) -> Vec<Option<ObjectId>> fails { Error } { look_for_commits(repo, words)? }
     fn count_commits(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count fails { Error } {
         count_history(repo, from, without, path, most)?
     }
@@ -225,14 +258,28 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error } { find_merge_base(repo, a, b)? }
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error } { leads_to(repo, old, new)? }
     fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error } { both_lead_to(repo, old, new)? }
+    fn copy_all(from: Repository, into: Repository) -> AllRefs fails { Error } { copy_everything(from, into)? }
+    fn copy_branch(from: Repository, into: Repository, branch: RefName, commit: ObjectId) fails { Error } { copy_branch(from, into, branch, commit)? }
+    fn distance(repo: Repository, mine: ObjectId, other: Repository, theirs: ObjectId) -> AheadBehind fails { Error } { distance_between(repo, mine, other, theirs)? }
+    fn changed_paths(repo: Repository, old: Option<ObjectId>, new: ObjectId) -> Vec<str> fails { Error } { paths_between(repo, old, new)? }
 
     fn diff(repo: Repository, query: DiffQuery) -> Diff fails { Error } { make_diff(repo, query)? }
     fn open_diff(repo: Repository, base: DiffBase, head: ObjectId, format: PatchFormat) -> Stream fails { Error } {
         stream_diff(repo, base, head, format)?
     }
     fn blame(repo: Repository, query: BlameQuery) -> Blame fails { Error } { find_blame(repo, query)? }
+    // For comments at lines.
+    fn changed_files(repo: Repository, old: ObjectId, new: ObjectId, paths: Vec<TreePath>) -> Vec<FileDiff> fails { Error } {
+        files_that_changed(repo, old, new, paths)?
+    }
+    fn line_shifts(repo: Repository, old: ObjectId, new: ObjectId) -> Option<Vec<Shift>> fails { Error } { shifts_between(repo, old, new)? }
     fn commit(repo: Repository, new: NewCommit) -> Written fails { Error, EditProblem } { write_commit(repo, new)? }
     fn write_tag(repo: Repository, new: NewTag) -> ObjectId fails { Error } { write_tag_object(repo, new)? }
+
+    fn try_merge(repo: Repository, query: MergeQuery) -> Mergeable fails { Error } { see_merge(repo, query)? }
+    fn merge(repo: Repository, new: NewMerge) -> Merging fails { Error } { make_merge(repo, new)? }
+    fn rebase(repo: Repository, new: NewRebase) -> Rebased fails { Error } { make_rebase(repo, new)? }
+    fn fetch(repo: Repository, from: Repository, id: ObjectId) fails { Error } { fetch_beside(repo, from, id)? }
 
     fn read(mut s: Stream, mut into: std.bytes.Bytes, max: u64) -> u64 fails { Error } { read_stream(mut s, mut into, max)? }
     fn close(move s: Stream) { close_stream(move s) }

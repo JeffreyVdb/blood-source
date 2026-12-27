@@ -1,0 +1,227 @@
+/// The page of one issue, and the page for a new one.
+namespace bs.web.page.issues
+
+/// Everybody who reacted in the same way, the first ones by name.
+@derive(std.Json)
+pub struct ReactionLine { pub content: str, pub count: i64, pub mine: bool, pub names: Vec<str> }
+
+priv const MOST_NAMES: u64 = 10
+
+/// The reactions to one text, in the order in which each kind came first.
+priv fn reaction_lines(all: Vec<bs.issues.Reacted>, entry: Option<i64>, people: Crew, me: Option<i64>) -> Vec<ReactionLine> {
+    let out: Vec<ReactionLine> = []
+    for r in all {
+        if r.entry != entry { continue }
+        let at: Option<u64> = .None
+        for i in 0..out.len() { if out[i].content == r.content { at = .Some(i) } }
+        let place = if at is .Some(i) { i } else {
+            out.push(ReactionLine { content: r.content.clone(), count: 0, mine: false, names: [] })
+            out.len() - 1
+        }
+        out[place].count += 1
+        if me == .Some(r.account_id) { out[place].mine = true }
+        if out[place].names.len() < MOST_NAMES {
+            let p = people.person(.Some(r.account_id))
+            if p.name != "" { out[place].names.push(p.name) }
+        }
+    }
+    out
+}
+
+/// Where a commit is that speaks of an issue or closed it.
+@derive(std.Json)
+pub struct CommitPlace { pub id: str, pub owner: str, pub repository: str }
+
+/// What somebody wrote. `body` is there only for those who may change it.
+@derive(std.Json)
+pub struct TextShape { pub html: str, pub body: Option<str>, pub version: i64, pub edited_at: Option<str>, pub reactions: Vec<ReactionLine> }
+
+/// `Entry` of docs/WEB.md: something that happened. `kind` as docs/ISSUES-AND-MERGE-REQUESTS.md lists them.
+@derive(std.Json)
+pub struct EntryShape {
+    pub id: i64, pub kind: str, pub at: str, pub actor: bs.web.page.PersonShape,
+    /// What belongs to its kind, such as the name of a label.
+    pub detail: std.json.Value,
+    /// For a comment.
+    @std.Json(omit_empty)
+    pub text: Option<TextShape> = .None,
+    /// Whom `detail` names: who is to work on it, or to review it.
+    @std.Json(omit_empty)
+    pub person: Option<bs.web.page.PersonShape> = .None,
+    /// What speaks of this one or closed it.
+    @std.Json(omit_empty)
+    pub issue: Option<IssueLine> = .None,
+    @std.Json(omit_empty)
+    pub commit: Option<CommitPlace> = .None,
+}
+
+/// A stretch of a timeline: the `part`th [[ON_PART]] entries, counted from 1.
+@derive(std.Json)
+pub struct Part { pub part: i64, pub items: Vec<EntryShape> }
+
+/// The first and the last part, those that the address asks for in `parts`, and the one with the entry `comment`.
+@derive(std.Json)
+pub struct TimelineShape { pub total: i64, pub size: u64, pub parts: Vec<Part> }
+
+pub const ON_PART: u64 = 50
+/// More than this is not in one answer.
+priv const MOST_PARTS: u64 = 20
+
+/// The timeline of an issue or merge request, and the text of itself, which is rendered together with it.
+pub fn timeline_of(call: httpd.Call, at: bs.web.At, i: bs.issues.Issue) -> (TimelineShape, TextShape) needs { bs.web.Services } fails { bs.web.Refusal } {
+    let (who, repository, number) = (at.who.clone(), at.it.id, i.number)
+    let first = bs.web.from_work(try bs.issues.Issues.timeline(who, repository, number, .None, .None, bs.db.Page { page: 1, limit: ON_PART }))?
+    let size = ON_PART.to_i64()
+    let last = std.num.max((first.total + size - 1) / size, 1)
+    let wanted: std.Set<i64> = std.Set.new()
+    let _ = wanted.insert(last)
+    if (try std.num.parse_i64(call.query("comment") ?? "")).ok() is .Some(entry) {
+        if bs.web.from_work(try bs.issues.Issues.place_of(who, repository, number, entry))? is .Some(before) { let _ = wanted.insert(before / size + 1) }
+    }
+    for p in parts_in(call.query("parts") ?? "") {
+        if (try std.num.parse_i64(p)).ok() is .Some(n) && n > 1 && n < last && wanted.len() < MOST_PARTS { let _ = wanted.insert(n) }
+    }
+    let numbers = [n for n in wanted.items_view() if n > 1]
+    numbers.sort()
+    let found: Vec<(i64, Vec<bs.issues.Entry>)> = [(1, first.items)]
+    for n in numbers {
+        let more = bs.web.from_work(try bs.issues.Issues.timeline(who, repository, number, .None, .None, bs.db.Page { page: n.to_u64(), limit: ON_PART }))?
+        found.push((n, more.items))
+    }
+
+    let ids: Vec<i64> = [i.author]
+    let texts: Vec<str> = [i.body.clone()]
+    let comments: Vec<i64> = []
+    for (_, items) in found {
+        for e in items {
+            ids.push(e.actor ?? -1)
+            if bs.issues.number_in(e.detail, "account") is .Some(id) { ids.push(id) }
+            if e.issue is .Some(other) {
+                ids.push(other.author)
+                for a in other.assignees { ids.push(a) }
+            }
+            if e.kind == "comment" {
+                comments.push(e.id)
+                texts.push(e.body.clone())
+            }
+        }
+    }
+    let reactions = bs.web.from_work(try bs.issues.Issues.reactions_on(who, repository, number, comments))?
+    for r in reactions { ids.push(r.account_id) }
+    let people = crew(ids)?
+    let html = bs.web.from_work(try bs.references.References.render_all(who, repository, texts, bs.web.site_url(call)))?
+    let (me, may_discuss, may_manage) = (who.account_id(), at.may(.Discuss), at.may(.ManageIssues))
+
+    let text = TextShape {
+        html: html[0].clone(), body: if may_manage || (may_discuss && me == .Some(i.author)) { .Some(i.body.clone()) } else { .None }, version: i.version,
+        edited_at: bs.web.time_or_none(i.edited_at), reactions: reaction_lines(reactions, .None, people, me),
+    }
+    let next: u64 = 1
+    let parts: Vec<Part> = []
+    for (n, items) in found {
+        let shapes: Vec<EntryShape> = []
+        for e in items {
+            let shape = EntryShape {
+                id: e.id, kind: e.kind.clone(), at: bs.web.time_text(e.created_at), actor: people.person(e.actor), detail: e.detail.clone(),
+                person: if bs.issues.number_in(e.detail, "account") is .Some(id) { .Some(people.person(.Some(id))) } else { .None },
+                issue: if e.issue is .Some(other) { .Some(issue_line(other, people)) } else { .None },
+                commit: if e.commit is .Some(c) { .Some(CommitPlace { id: c.id.clone(), owner: c.owner.clone(), repository: c.repository.clone() }) } else { .None },
+            }
+            if e.kind == "comment" {
+                shape.text = .Some(TextShape {
+                    html: html[next].clone(), body: if may_manage || (may_discuss && me is .Some(_) && e.actor == me) { .Some(e.body.clone()) } else { .None }, version: e.version,
+                    edited_at: bs.web.time_or_none(e.edited_at), reactions: reaction_lines(reactions, .Some(e.id), people, me),
+                })
+                next += 1
+            }
+            shapes.push(shape)
+        }
+        parts.push(Part { part: n, items: shapes })
+    }
+    (TimelineShape { total: first.total, size: ON_PART, parts }, text)
+}
+
+/// How an issue was closed.
+@derive(std.Json)
+pub struct ClosedShape { pub at: str, pub by: bs.web.page.PersonShape, pub reason: Option<str> }
+
+/// What somebody may do with this one.
+@derive(std.Json, Copy)
+priv struct MayWithOne {
+    comment: bool, react: bool,
+    /// Change its title and text, close it and open it again.
+    change: bool,
+    /// Labels, assignees, milestone, date, locking and pinning.
+    manage: bool,
+    delete: bool,
+}
+
+@derive(std.Json)
+priv struct IssuePage {
+    page: str, repo: bs.web.page.RepoShape, issue: IssueLine, text: TextShape, closed: Option<ClosedShape>,
+    /// Why nobody but writers can comment. Nothing if it is not locked.
+    locked: Option<str>,
+    pinned: bool, may: MayWithOne, timeline: TimelineShape,
+}
+
+priv fn one_issue(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let number = bs.web.number(call, "index")?
+    let s = bs.web.page.show(call, .ReadIssues)?
+    let i = bs.web.from_work(try bs.issues.Issues.get(s.at.who, s.at.it.id, number))?
+    // Numbers are shared, so an address of an issue can mean a merge request.
+    if i.is_merge { fail bs.web.Refusal { status: 307, code: .NotFound, location: .Some("${bs.web.page.BASE}/${i.owner}/${i.repository}/pulls/$number") } }
+    let (timeline, text) = timeline_of(call, s.at, i)?
+    let (may_discuss, may_manage) = (s.at.may(.Discuss), s.at.may(.ManageIssues))
+    let is_locked = i.locked_at is .Some(_)
+    let closed: Option<ClosedShape> = if i.closed_at is .Some(at) {
+        .Some(ClosedShape {
+            at: bs.web.time_text(at), by: crew([i.closed_by ?? -1])?.person(i.closed_by), reason: if i.close_reason is .Some(r) { .Some(r.word()) } else { .None },
+        })
+    } else { .None }
+    let lines = issue_lines([i.clone()])?
+    bs.web.page.reply(mut call, IssuePage {
+        page: "issue", repo: s.repo, issue: lines[0].clone(), text, closed, locked: if is_locked { .Some(i.lock_reason.clone()) } else { .None },
+        pinned: i.pinned is .Some(_), timeline,
+        may: MayWithOne {
+            comment: may_discuss && (!is_locked || may_manage), react: may_discuss, change: may_manage || (may_discuss && s.at.who.account_id() == .Some(i.author)),
+            manage: may_manage, delete: s.at.may(.AdminRepository),
+        },
+    })?
+}
+
+/// What the address asks for: `labels` by number or name, `milestone` by number or title, `assignees` by name.
+@derive(std.Json)
+priv struct Given { labels: Vec<LabelLine>, milestone: Option<MilestoneLine>, assignees: Vec<bs.web.page.PersonShape> }
+
+@derive(std.Json)
+priv struct NewIssue { page: str, repo: bs.web.page.RepoShape, may: MayHere, templates: bs.web.templates.Page, given: Given }
+
+priv fn new_issue(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let s = bs.web.page.show(call, .Discuss)?
+    if !s.repo.has.issues { fail bs.web.missing() }
+    let (who, id) = (s.at.who.clone(), s.at.it.id)
+    let templates = bs.web.templates.page(call, s.at, bs.web.from_work(try bs.templates.Templates.all(who, id))?)?
+    let may = may_here(s.at)
+    let given = Given { labels: [], milestone: .None, assignees: [] }
+    // Others may not choose any of it. What they ask for is left out, as if it were not there.
+    if may.manage {
+        let wanted = parts_in(call.query("labels") ?? "")
+        if !wanted.is_empty() {
+            let usable = bs.web.from_work(try bs.issues.Labels.usable(who, id))?
+            for w in wanted {
+                let key = std.text.ascii_lower_str(w)
+                if usable.find({ l => l.archived_at is .None && ("${l.id}" == w || std.text.ascii_lower_str(l.name) == key) }) is .Some(l) && !given.labels.any({ g => g.id == l.id }) {
+                    given.labels.push(label_line(l))
+                }
+            }
+        }
+        if call.query("milestone") is .Some(which) && which != "" {
+            if (try bs.issues.Labels.milestone(who, id, which)).ok() is .Some(m) { given.milestone = .Some(milestone_line(m)) }
+        }
+        for name in parts_in(call.query("assignees") ?? "") {
+            if (try bs.issues.Issues.may_be_assigned(who, id, name)).ok() != .Some(true) { continue }
+            if (try bs.accounts.Accounts.find(.Stranger, name)).ok() is .Some(found) && shape_of(.Some(found.account.clone())) is .Some(p) { given.assignees.push(p) }
+        }
+    }
+    bs.web.page.reply(mut call, NewIssue { page: "new-issue", repo: s.repo, may, templates, given })?
+}

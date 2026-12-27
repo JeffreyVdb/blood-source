@@ -1,0 +1,73 @@
+/* Webhooks: what they sent, and the text of other servers. */
+.hook-way {
+  max-width: 760px;
+}
+.hook-url {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.hook-about {
+  display: grid;
+  gap: 2px;
+}
+.hook-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--s3);
+}
+.things .hook-last {
+  align-self: start;
+}
+.hook-test {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+}
+.hook-test > .muted {
+  flex: 1 1 240px;
+  max-width: 68ch;
+}
+.hook-why > .stack {
+  gap: var(--s3);
+}
+/* What comes along with something else stands below it. */
+.hook-events {
+  display: grid;
+  gap: var(--s4);
+}
+.hook-below {
+  display: grid;
+  margin-inline-start: 30px;
+}
+.hook-secret {
+  max-width: 480px;
+}
+.hook-exchange {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s2);
+}
+.hook-exchange-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: var(--control);
+}
+.hook-exchange-head > h3 {
+  margin: 0;
+}
+.hook-text {
+  max-height: 480px;
+  overflow: auto;
+  padding: var(--s3) var(--s4);
+  line-height: 1.6;
+  tab-size: 4;
+  direction: ltr;
+  text-align: left;
+}
+.hook-text.wraps {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

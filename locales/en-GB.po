@@ -104,6 +104,11 @@ msgctxt "common.yourPage"
 msgid "Your page"
 msgstr ""
 
+#. In the menu of the account and in the list of commands: issues of all repositories that somebody opened, has to do or is mentioned in.
+msgctxt "common.yourIssues"
+msgid "Your issues"
+msgstr ""
+
 #. In the list of commands.
 msgctxt "common.yourSettings"
 msgid "Your settings"
@@ -1788,6 +1793,16 @@ msgctxt "common.otherAnswer"
 msgid "The answer is not from Blood Source. Try again later."
 msgstr ""
 
+#. In the menu of the account and in the list of commands: the page with everything that somebody has to do.
+msgctxt "common.waitingForYou"
+msgid "Waiting for you"
+msgstr ""
+
+#. In the menu of the account and in the list of commands: merge requests of all repositories that somebody opened, has to do or is to review.
+msgctxt "common.yourMerges"
+msgid "Your merge requests"
+msgstr ""
+
 # Errors of the server, by their code in server/src/errors/codes.txt. Loaded only once there is one.
 
 msgctxt "errors.account-disabled"
@@ -1802,6 +1817,14 @@ msgctxt "errors.agent-beyond-person"
 msgid "An agent can only be where its person is a member, and with no higher role."
 msgstr ""
 
+msgctxt "errors.already-forked"
+msgid "There is a fork of this repository in this place already."
+msgstr ""
+
+msgctxt "errors.already-locked"
+msgid "The conversation is locked already."
+msgstr ""
+
 msgctxt "errors.already-member"
 msgid "The account is a member already."
 msgstr ""
@@ -1814,12 +1837,20 @@ msgctxt "errors.answer-too-large"
 msgid "The answer would be too large. Ask for less at once."
 msgstr ""
 
+msgctxt "errors.author-as-reviewer"
+msgid "The author of a merge request cannot be asked to review it. An agent counts as the person it belongs to."
+msgstr ""
+
 msgctxt "errors.bad-body"
 msgid "The body has to be a JSON object with the documented fields."
 msgstr ""
 
 msgctxt "errors.bad-branch-name"
 msgid "This cannot be the name of a branch."
+msgstr ""
+
+msgctxt "errors.bad-checks"
+msgid "There can be at most 100 checks, each with a name of 1 to 255 bytes."
 msgstr ""
 
 msgctxt "errors.bad-collaborator"
@@ -1848,8 +1879,16 @@ msgctxt "errors.bad-field"
 msgid "The field {field} is missing or has the wrong type."
 msgstr ""
 
+msgctxt "errors.bad-file-patterns"
+msgid "Separate the patterns of files by semicolons. There can be 50 of them, and 4096 bytes in all. * stands for anything but /, and ** for anything. Question marks, brackets, braces and backslashes are not allowed."
+msgstr ""
+
 msgctxt "errors.bad-invitation"
 msgid "This invitation is not valid. It may have expired or been used. Ask for a new one."
+msgstr ""
+
+msgctxt "errors.bad-label-color"
+msgid "Enter the colour as six digits or letters from a to f, such as #1a2b3c."
 msgstr ""
 
 msgctxt "errors.bad-object-format"
@@ -1864,6 +1903,10 @@ msgctxt "errors.bad-path"
 msgid "No file can have this path."
 msgstr ""
 
+msgctxt "errors.bad-pattern"
+msgid "This is neither the name of a branch nor a pattern for branches. * stands for anything but /, and ** for anything. Question marks, brackets, braces and backslashes are not possible."
+msgstr ""
+
 msgctxt "errors.bad-receiver"
 msgid "A repository can be transferred to yourself or to an organisation."
 msgstr ""
@@ -1874,6 +1917,10 @@ msgstr ""
 
 msgctxt "errors.bad-return-address"
 msgid "The address to return to has to be a path on this server."
+msgstr ""
+
+msgctxt "errors.bad-reviewer"
+msgid "There is no such account, or it cannot read this repository."
 msgstr ""
 
 msgctxt "errors.bad-role"
@@ -1903,8 +1950,18 @@ msgid "The full name has more than {most} characters, or characters that cannot 
 msgstr ""
 
 #. {most} is a number.
+msgctxt "errors.bad-text.label-name"
+msgid "The name of a label has more than {most} characters, or characters that cannot be shown."
+msgstr ""
+
+#. {most} is a number.
 msgctxt "errors.bad-text.location"
 msgid "The location has more than {most} characters, or characters that cannot be shown."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-text.lock-reason"
+msgid "The reason for locking has more than {most} characters, or characters that cannot be shown."
 msgstr ""
 
 #. {most} is a number.
@@ -1946,6 +2003,26 @@ msgctxt "errors.branch-in-the-way"
 msgid "Another branch is in the way. If one is called “fix”, no other can begin with “fix/”."
 msgstr ""
 
+msgctxt "errors.branch-protected.create"
+msgid "A rule protects branches of this name, and you may not create one. Choose another name."
+msgstr ""
+
+msgctxt "errors.branch-protected.delete"
+msgid "This branch is protected, and you may not delete it."
+msgstr ""
+
+msgctxt "errors.branch-protected.files"
+msgid "This branch is protected, and some of these files cannot be changed in it. Take those changes out first."
+msgstr ""
+
+msgctxt "errors.branch-protected.force"
+msgid "This branch is protected, and its history cannot be rewritten. Push without force."
+msgstr ""
+
+msgctxt "errors.branch-protected.push"
+msgid "This branch is protected, and you may not change it directly. Use another branch and open a merge request."
+msgstr ""
+
 msgctxt "errors.busy.anything"
 msgid "The server is busy. Try again in a moment."
 msgstr ""
@@ -1956,6 +2033,18 @@ msgstr ""
 
 msgctxt "errors.busy.requests"
 msgid "The server is busy with other requests. Try again in a moment."
+msgstr ""
+
+msgctxt "errors.comment-empty"
+msgid "A comment needs a text."
+msgstr ""
+
+msgctxt "errors.commit-not-in-merge-request"
+msgid "This commit does not belong to the merge request."
+msgstr ""
+
+msgctxt "errors.conversation-locked"
+msgid "The conversation is locked. Only those who may write to the repository can comment."
 msgstr ""
 
 msgctxt "errors.database-failed"
@@ -1974,12 +2063,24 @@ msgctxt "errors.default-branch-stays"
 msgid "The default branch cannot be deleted. Make another one the default first."
 msgstr ""
 
+msgctxt "errors.disk-full"
+msgid "The disk of the server is full. Ask an administrator to make room, then try again."
+msgstr ""
+
 msgctxt "errors.email-taken"
 msgid "This email address is already in use."
 msgstr ""
 
 msgctxt "errors.expiry-in-the-past"
 msgid "The end of its validity has to be in the future."
+msgstr ""
+
+msgctxt "errors.fork-diverged"
+msgid "This branch has commits that the original does not have, so it cannot be fast-forwarded. Merge the two with Git and push."
+msgstr ""
+
+msgctxt "errors.fork-stays-private"
+msgid "This repository has commits of a private one, so it can never be public."
 msgstr ""
 
 msgctxt "errors.higher-role"
@@ -2014,6 +2115,14 @@ msgctxt "errors.key-weak"
 msgid "RSA keys need at least 2048 bits. A key of type ssh-ed25519 is shorter and safer."
 msgstr ""
 
+msgctxt "errors.label-archived"
+msgid "This label is archived, so nothing can get it any more."
+msgstr ""
+
+msgctxt "errors.label-scope-missing"
+msgid "An exclusive label needs a scope in its name, such as priority/high."
+msgstr ""
+
 msgctxt "errors.last-administrator"
 msgid "This is the last administrator. Make somebody else an administrator first."
 msgstr ""
@@ -2024,6 +2133,22 @@ msgstr ""
 
 msgctxt "errors.last-way-in"
 msgid "This is the only way to sign in to the account. Set a password or connect an identity provider first."
+msgstr ""
+
+msgctxt "errors.merge-method-off"
+msgid "The settings of this repository do not allow this way of merging."
+msgstr ""
+
+msgctxt "errors.merge-request-closed"
+msgid "The merge request is closed. Open it again first."
+msgstr ""
+
+msgctxt "errors.merge-request-locked"
+msgid "The merge request is locked. Only people who can write to the repository can comment."
+msgstr ""
+
+msgctxt "errors.merged-stays"
+msgid "This merge request was merged. It cannot be closed, opened again or deleted."
 msgstr ""
 
 msgctxt "errors.method-not-allowed"
@@ -2048,6 +2173,10 @@ msgstr ""
 
 msgctxt "errors.name-reserved"
 msgid "This name is reserved. Choose another one."
+msgstr ""
+
+msgctxt "errors.name-taken.label"
+msgid "There is already a label of this name. Choose another one."
 msgstr ""
 
 msgctxt "errors.name-taken.name"
@@ -2075,12 +2204,24 @@ msgctxt "errors.no-common-history"
 msgid "The two commits have no common history."
 msgstr ""
 
+msgctxt "errors.no-line-comments-here"
+msgid "Lines of this file cannot be commented on, because it is binary or too large."
+msgstr ""
+
+msgctxt "errors.no-merge-method"
+msgid "At least one way to merge has to be allowed."
+msgstr ""
+
 msgctxt "errors.no-permission"
 msgid "You do not have the permission to do this."
 msgstr ""
 
 msgctxt "errors.no-provider"
 msgid "This server has no identity provider."
+msgstr ""
+
+msgctxt "errors.no-roles-here"
+msgid "Only the rules of repositories that belong to an organisation can name roles."
 msgstr ""
 
 msgctxt "errors.no-such-account"
@@ -2099,16 +2240,44 @@ msgctxt "errors.no-such-file"
 msgid "There is no such file."
 msgstr ""
 
+msgctxt "errors.no-such-label"
+msgid "There is no such label here."
+msgstr ""
+
+msgctxt "errors.no-such-milestone"
+msgid "There is no such milestone here."
+msgstr ""
+
 msgctxt "errors.not-a-file"
 msgid "This is a directory or a submodule, or a part of the path is a file."
+msgstr ""
+
+msgctxt "errors.not-a-fork"
+msgid "This repository is not a fork, or you may not see the original."
+msgstr ""
+
+msgctxt "errors.not-assignable"
+msgid "Only somebody who may write to the repository can be assigned."
 msgstr ""
 
 msgctxt "errors.not-found"
 msgid "This does not exist, or you do not have permission to see it."
 msgstr ""
 
+msgctxt "errors.not-in-diff"
+msgid "The merge request does not change this file, or the file does not have these lines. Reload the page and choose the lines again."
+msgstr ""
+
 msgctxt "errors.not-in-person"
 msgid "Sign in to do this. A token or a key is not enough."
+msgstr ""
+
+msgctxt "errors.not-locked"
+msgid "The conversation is not locked."
+msgstr ""
+
+msgctxt "errors.original-private"
+msgid "The original is private and this fork is public. Everybody would see the new commits, so nothing was copied."
 msgstr ""
 
 msgctxt "errors.other-site"
@@ -2125,6 +2294,14 @@ msgstr ""
 
 msgctxt "errors.outdated.ref"
 msgid "The branch or tag has changed in the meantime. Look at it again and retry."
+msgstr ""
+
+msgctxt "errors.outdated.text"
+msgid "Somebody else has changed the text. Look at it again and retry."
+msgstr ""
+
+msgctxt "errors.own-fork"
+msgid "A fork cannot belong to the same account as the original. To work on your own repository, make a branch."
 msgstr ""
 
 #. {count} is a number of repositories.
@@ -2182,6 +2359,10 @@ msgctxt "errors.request-too-slow"
 msgid "The request took too long to arrive."
 msgstr ""
 
+msgctxt "errors.rule-exists"
+msgid "There is a rule for this name or pattern already. Change that one."
+msgstr ""
+
 msgctxt "errors.server-failed"
 msgid "The server could not do this. Its log says why."
 msgstr ""
@@ -2215,6 +2396,11 @@ msgid "Another tag is in the way. If one is called “fix”, no other can begin
 msgstr ""
 
 #. {most} is a number.
+msgctxt "errors.text-too-long.body"
+msgid "The text is longer than {most} bytes."
+msgstr ""
+
+#. {most} is a number.
 msgctxt "errors.text-too-long.description"
 msgid "The description is longer than {most} bytes."
 msgstr ""
@@ -2222,6 +2408,10 @@ msgstr ""
 #. {most} is a number.
 msgctxt "errors.text-too-long.website"
 msgid "The website is longer than {most} bytes."
+msgstr ""
+
+msgctxt "errors.title-missing"
+msgid "A title is needed."
 msgstr ""
 
 msgctxt "errors.token-name-taken"
@@ -2249,8 +2439,27 @@ msgctxt "errors.too-many-files"
 msgid "At most 50 files can be asked for at once."
 msgstr ""
 
+#. {most} is a number.
+msgctxt "errors.too-many.labels"
+msgid "There can be at most {most} labels."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.pinned-issues"
+msgid "There can be at most {most} pinned issues."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.pinned-merge-requests"
+msgid "There can be at most {most} pinned merge requests."
+msgstr ""
+
 msgctxt "errors.took-too-long"
 msgid "This took too long. Ask for less at once, or try again."
+msgstr ""
+
+msgctxt "errors.update-method-off"
+msgid "Updating by rebase is not allowed here, so it cannot be offered first."
 msgstr ""
 
 msgctxt "errors.wrong-account-kind"
@@ -2267,10 +2476,54 @@ msgstr ""
 
 msgctxt "errors.year-or-day"
 msgid "Ask for a year or for a day, not for both."
+msgstr ""
 
 #. A tab of a repository, and the list of files beside a file. A noun.
 msgctxt "repository.files"
 msgid "Files"
+msgstr ""
+
+# The board, references and templates.
+
+#. {question} is a number: the questions of a form are counted from 1.
+msgctxt "errors.answer-missing"
+msgid "Question {question} of the form needs an answer."
+msgstr ""
+
+#. {question} is a number: the questions of a form are counted from 1.
+msgctxt "errors.answer-not-number"
+msgid "The answer to question {question} of the form has to be a number."
+msgstr ""
+
+#. {question} is a number: the questions of a form are counted from 1.
+msgctxt "errors.answer-not-offered"
+msgid "The form does not offer this answer to question {question}."
+msgstr ""
+
+msgctxt "errors.bad-color"
+msgid "Enter the colour as six digits or letters from a to f, such as 1d76db."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-text.column-name"
+msgid "The name of a column has more than {most} characters, or characters that cannot be shown."
+msgstr ""
+
+msgctxt "errors.cards-need-column"
+msgid "The column still has cards. Choose another column for them."
+msgstr ""
+
+msgctxt "errors.last-column"
+msgid "A board needs at least one column."
+msgstr ""
+
+msgctxt "errors.outdated.board"
+msgid "The board has changed in the meantime. Look at it again and retry."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.board-columns"
+msgid "There can be at most {most} columns."
 msgstr ""
 
 #. A tab of a repository, a link to its history, and a heading above commits. A noun.
@@ -2520,6 +2773,15 @@ msgstr ""
 #. A short message, after switching to {name}, a branch, tag or commit without the file or directory {path}.
 msgctxt "repository-switch.notThere"
 msgid "{path} does not exist at {name}. These are the files there."
+msgstr ""
+
+#. The placeholder of a search in which only branches are found.
+msgctxt "repository-switch.branchPlaceholder"
+msgid "A branch"
+msgstr ""
+
+msgctxt "repository-switch.noBranch"
+msgid "No branch has this in its name."
 msgstr ""
 
 #. Title of the page of a file or directory. {point} is the name of a branch or tag, or the id of a commit.
@@ -4124,6 +4386,29 @@ msgctxt "diff.facts"
 msgid "{facts}, {next}"
 msgstr ""
 
+#. On the button at a line of a diff.
+msgctxt "diff.addComment"
+msgid "Comment on this line"
+msgstr ""
+
+#. Read out when somebody goes through a diff with the arrow keys. {line} is a number, and {text} is code.
+msgctxt "diff.lineAdded"
+msgid "Line {line}, added: {text}"
+msgstr ""
+
+msgctxt "diff.lineDeleted"
+msgid "Line {line}, deleted: {text}"
+msgstr ""
+
+msgctxt "diff.lineSame"
+msgid "Line {line}, unchanged: {text}"
+msgstr ""
+
+#. Follows one of the texts above when more than one line is chosen.
+msgctxt "diff.linesChosen"
+msgid "Lines {from} to {to} are chosen."
+msgstr ""
+
 #. A verb. Heading of the page while it is loading.
 msgctxt "compare.title"
 msgid "Compare"
@@ -4299,6 +4584,11 @@ msgstr ""
 #. In the place of the changes.
 msgctxt "compare.sameFiles"
 msgid "The files are the same."
+msgstr ""
+
+#. On a button beside two branches that are compared. It opens the page for a new merge request.
+msgctxt "compare.newMerge"
+msgid "New merge request"
 msgstr ""
 
 #. Title of the page.
@@ -6966,6 +7256,49 @@ msgctxt "errors.other-account"
 msgid "This browser is now signed in as another account. Reload the page to go on as that one."
 msgstr ""
 
+msgctxt "errors.outdated.line-comment"
+msgid "Somebody changed the comment in the meantime. Look at it again and retry."
+msgstr ""
+
+msgctxt "errors.outdated.review"
+msgid "Somebody changed the review in the meantime. Look at it again and retry."
+msgstr ""
+
+msgctxt "errors.own-merge-request"
+msgid "Nobody approves or asks for changes on their own merge request. An agent counts as the person it belongs to."
+msgstr ""
+
+msgctxt "errors.review-empty"
+msgid "Write something, or comment on a line. Only an approval can do without."
+msgstr ""
+
+msgctxt "errors.review-stays"
+msgid "A submitted review cannot be deleted. It can be dismissed."
+msgstr ""
+
+msgctxt "errors.review-submitted"
+msgid "This review was submitted already."
+msgstr ""
+
+msgctxt "errors.review-without-verdict"
+msgid "Only a submitted review that approves or asks for changes can be dismissed."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.text-too-long.line-comment"
+msgid "The comment is longer than {most} bytes."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.text-too-long.review"
+msgid "The review is longer than {most} bytes."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.review-comments"
+msgid "There can be at most {most} comments in one request."
+msgstr ""
+
 #. In place of something that the server was still looking for. A button to try again follows.
 msgctxt "later.tookTooLong"
 msgid "This took too long."
@@ -6975,3 +7308,5176 @@ msgstr ""
 msgctxt "branches.deletedPages"
 msgid "Pages of deleted branches"
 msgstr ""
+
+#. How an issue stands. Not a verb.
+msgctxt "discussion.open"
+msgid "Open"
+msgstr ""
+
+#. How something stands. Not a verb.
+msgctxt "discussion.closed"
+msgid "Closed"
+msgstr ""
+
+#. How a merge request stands.
+msgctxt "discussion.merged"
+msgid "Merged"
+msgstr ""
+
+#. A merge request that is not ready yet.
+msgctxt "discussion.draft"
+msgid "Draft"
+msgstr ""
+
+#. Why an issue is closed: the work was done.
+msgctxt "discussion.done"
+msgid "Done"
+msgstr ""
+
+#. Why an issue is closed: nobody will work on it.
+msgctxt "discussion.notPlanned"
+msgid "Not planned"
+msgstr ""
+
+#. Why an issue is closed: another one is about the same.
+msgctxt "discussion.duplicate"
+msgid "Duplicate"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.openIssue"
+msgid "Open issue"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.closedIssue"
+msgid "Closed issue"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.issueNotPlanned"
+msgid "Issue closed as not planned"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.issueDuplicate"
+msgid "Issue closed as a duplicate"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.openMerge"
+msgid "Open merge request"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.draftMerge"
+msgid "Draft of a merge request"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.closedMerge"
+msgid "Closed merge request"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.mergedMerge"
+msgid "Merged merge request"
+msgstr ""
+
+#. {day} is a date such as 1 March.
+msgctxt "discussion.due"
+msgid "Due {day}"
+msgstr ""
+
+#. The date has passed, and it is still open. {day} is a date such as 1 March.
+msgctxt "discussion.wasDue"
+msgid "Was due {day}"
+msgstr ""
+
+#. In place of the name of somebody whose account was deleted.
+msgctxt "discussion.deletedAccount"
+msgid "Deleted account"
+msgstr ""
+
+#. {names} is one name or several, such as Ada and Bo.
+msgctxt "discussion.assignedTo"
+msgid "Assigned to {names}"
+msgstr ""
+
+msgctxt "discussion.comments"
+msgid "{count} comment"
+msgid_plural "{count} comments"
+msgstr[0] ""
+msgstr[1] ""
+
+#. For screen readers: labels, assignees and the like, beside an issue.
+msgctxt "discussion.facts"
+msgid "Details"
+msgstr ""
+
+#. For screen readers: the name of a comment. {person} wrote it.
+msgctxt "discussion.commentBy"
+msgid "Comment by {person}"
+msgstr ""
+
+#. For screen readers: the text that an issue began with. {person} wrote it.
+msgctxt "discussion.textBy"
+msgid "Text by {person}"
+msgstr ""
+
+#. Above a comment.
+msgctxt "discussion.wrote"
+msgid "<person/> wrote <time/>"
+msgstr ""
+
+#. Above the text that an issue or merge request began with.
+msgctxt "discussion.opened"
+msgid "<person/> opened this <time/>"
+msgstr ""
+
+#. Beside the name of a program that works for a person.
+msgctxt "discussion.agent"
+msgid "Agent"
+msgstr ""
+
+#. On a button beside the time of a text, which shows its earlier versions.
+msgctxt "discussion.changed"
+msgid "Changed"
+msgstr ""
+
+#. For screen readers: opens a menu. {person} wrote the comment.
+msgctxt "discussion.moreForComment"
+msgid "More for the comment by {person}"
+msgstr ""
+
+#. For screen readers: opens a menu.
+msgctxt "discussion.moreForText"
+msgid "More for this text"
+msgstr ""
+
+msgctxt "discussion.changeComment"
+msgid "Change the comment"
+msgstr ""
+
+msgctxt "discussion.changeText"
+msgid "Change the text"
+msgstr ""
+
+#. In the menu of a comment. A verb: puts it into the new comment as a quotation.
+msgctxt "discussion.quote"
+msgid "Quote"
+msgstr ""
+
+msgctxt "discussion.copyLink"
+msgid "Copy the link"
+msgstr ""
+
+msgctxt "discussion.linkCopied"
+msgid "The link is copied."
+msgstr ""
+
+msgctxt "discussion.deleteComment"
+msgid "Delete the comment"
+msgstr ""
+
+msgctxt "discussion.deleteCommentTitle"
+msgid "Delete this comment?"
+msgstr ""
+
+msgctxt "discussion.deleteCommentAbout"
+msgid "Nobody will see it any more. It stays on the server for 30 days, and those who run the repository can bring it back until then."
+msgstr ""
+
+msgctxt "discussion.commentDeleted"
+msgid "The comment is deleted."
+msgstr ""
+
+#. In place of the text of an issue that has only a title.
+msgctxt "discussion.noText"
+msgid "No text."
+msgstr ""
+
+#. For screen readers: a box to tick that has no words beside it.
+msgctxt "discussion.task"
+msgid "Task"
+msgstr ""
+
+msgctxt "discussion.addReaction"
+msgid "Add a reaction"
+msgstr ""
+
+#. What the reaction is, and who reacted with it.
+msgctxt "discussion.reactedWith"
+msgid "{reaction}: {names}"
+msgstr ""
+
+#. After some names: how many more there are.
+msgctxt "discussion.andMore"
+msgid "{names} and {count} more"
+msgid_plural "{names} and {count} more"
+msgstr[0] ""
+msgstr[1] ""
+
+#. The name of a reaction.
+msgctxt "discussion.thumbsUp"
+msgid "Thumbs up"
+msgstr ""
+
+#. The name of a reaction.
+msgctxt "discussion.thumbsDown"
+msgid "Thumbs down"
+msgstr ""
+
+#. The name of a reaction.
+msgctxt "discussion.laugh"
+msgid "Laugh"
+msgstr ""
+
+#. The name of a reaction.
+msgctxt "discussion.hooray"
+msgid "Hooray"
+msgstr ""
+
+#. The name of a reaction.
+msgctxt "discussion.confused"
+msgid "Confused"
+msgstr ""
+
+#. The name of a reaction.
+msgctxt "discussion.heart"
+msgid "Heart"
+msgstr ""
+
+#. The name of a reaction.
+msgctxt "discussion.rocket"
+msgid "Rocket"
+msgstr ""
+
+#. The name of a reaction.
+msgctxt "discussion.eyes"
+msgid "Eyes"
+msgstr ""
+
+#. Heading above the field for one.
+msgctxt "discussion.newComment"
+msgid "New comment"
+msgstr ""
+
+#. In the empty field for a comment. @ and # are signs to type.
+msgctxt "discussion.commentPlaceholder"
+msgid "Write in Markdown. Type @ for a person and # for an issue or merge request."
+msgstr ""
+
+#. On the button that sends a comment. A verb.
+msgctxt "discussion.comment"
+msgid "Comment"
+msgstr ""
+
+#. An error at an empty field.
+msgctxt "discussion.writeSomething"
+msgid "Write something first."
+msgstr ""
+
+#. Below an issue, for somebody who is not signed in.
+msgctxt "discussion.signInToComment"
+msgid "<link>Sign in</link> to comment."
+msgstr ""
+
+#. The title of a window with what changed in a text, and when.
+msgctxt "discussion.changesOfText"
+msgid "Changes of the text"
+msgstr ""
+
+#. For screen readers.
+msgctxt "discussion.changesOfTitle"
+msgid "Changes of the title"
+msgstr ""
+
+#. For screen readers: a list of when somebody changed a text.
+msgctxt "discussion.changes"
+msgid "Changes"
+msgstr ""
+
+#. One change of a text, in a list to choose from. <time/> is how long ago.
+msgctxt "discussion.changedBy"
+msgid "<person/>, <time/>"
+msgstr ""
+
+msgctxt "discussion.noChanges"
+msgid "There are no changes that you can see."
+msgstr ""
+
+#. Between two versions of a text.
+msgctxt "discussion.sameText"
+msgid "The text is the same."
+msgstr ""
+
+#. In place of lines that did not change.
+msgctxt "discussion.sameLines"
+msgid "{count} line is the same"
+msgid_plural "{count} lines are the same"
+msgstr[0] ""
+msgstr[1] ""
+
+#. For screen readers, before a line of text.
+msgctxt "discussion.addedLine"
+msgid "New:"
+msgstr ""
+
+#. For screen readers, before a line of text.
+msgctxt "discussion.removedLine"
+msgid "Gone:"
+msgstr ""
+
+msgctxt "discussion.changedMeanwhile"
+msgid "Somebody else changed this while you were writing"
+msgstr ""
+
+msgctxt "discussion.nothingSaved"
+msgid "Nothing of yours is saved yet, and nothing is lost. Compare both, change your text below if you want, and decide."
+msgstr ""
+
+#. Above a comparison of two texts.
+msgctxt "discussion.whatYoursChanges"
+msgid "What your text would change in the saved one:"
+msgstr ""
+
+#. On a button. It puts the text of the server in place of the one that was typed.
+msgctxt "discussion.takeSaved"
+msgid "Use the saved text instead"
+msgstr ""
+
+#. On a button.
+msgctxt "discussion.saveMine"
+msgid "Save my text"
+msgstr ""
+
+msgctxt "discussion.throwAwayTitle"
+msgid "Throw your changes away?"
+msgstr ""
+
+msgctxt "discussion.throwAwayAbout"
+msgid "The text stays as it was before you began to change it."
+msgstr ""
+
+#. On a button. A verb.
+msgctxt "discussion.throwAway"
+msgid "Throw away"
+msgstr ""
+
+#. On a button: do not throw anything away.
+msgctxt "discussion.writeOn"
+msgid "Write on"
+msgstr ""
+
+#. For screen readers: comments and everything else that happened.
+msgctxt "discussion.timeline"
+msgid "What happened"
+msgstr ""
+
+#. Between the parts of a long timeline that are shown. Entries are comments and events.
+msgctxt "discussion.missing"
+msgid "{count} entry is not shown"
+msgid_plural "{count} entries are not shown"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button.
+msgctxt "discussion.showNext"
+msgid "Show the next {count}"
+msgid_plural "Show the next {count}"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button: those right before what is shown below.
+msgctxt "discussion.showLast"
+msgid "Show the {count} before these"
+msgid_plural "Show the {count} before these"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button to go back from the preview to the field. A verb.
+msgctxt "writing.writeText"
+msgid "Write"
+msgstr ""
+
+#. On a button: shows the text as it will look.
+msgctxt "writing.preview"
+msgid "Preview"
+msgstr ""
+
+#. For screen readers: the group of the two buttons Write and Preview.
+msgctxt "writing.writeOrLook"
+msgid "Write or preview"
+msgstr ""
+
+#. For screen readers: the row of buttons for bold text and the like.
+msgctxt "writing.buttons"
+msgid "Format the text"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.heading"
+msgid "Heading"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.bold"
+msgid "Bold"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.italic"
+msgid "Italic"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.code"
+msgid "Code"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.link"
+msgid "Link"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.quotation"
+msgid "Quotation"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.list"
+msgid "List"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.numbers"
+msgid "Numbered list"
+msgstr ""
+
+#. On a button of an editor: a list with boxes to tick.
+msgctxt "writing.tasks"
+msgid "List of tasks"
+msgstr ""
+
+msgctxt "writing.nothingToPreview"
+msgid "There is nothing to preview yet."
+msgstr ""
+
+#. For screen readers: the list below what is typed after an @.
+msgctxt "writing.peopleThatFit"
+msgid "People that fit"
+msgstr ""
+
+#. For screen readers: the list below what is typed after a #.
+msgctxt "writing.issuesThatFit"
+msgid "Issues and merge requests that fit"
+msgstr ""
+
+#. For screen readers, when a list opens while somebody types.
+msgctxt "writing.suggestions"
+msgid "{count} suggestion. Enter takes it."
+msgid_plural "{count} suggestions. Choose with the arrow keys, Enter takes one."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Above a field. <time/> is how long ago.
+msgctxt "writing.fromLastTime"
+msgid "This is what you wrote and did not send, <time/>."
+msgstr ""
+
+#. On a button: throws a text away that was not sent.
+msgctxt "writing.discard"
+msgid "Throw it away"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.closedDone"
+msgid "<person/> closed this as done <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.closedNotPlanned"
+msgid "<person/> closed this as not planned <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.closedDuplicate"
+msgid "<person/> closed this as a duplicate <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. It is a merge request.
+msgctxt "events.closedMerge"
+msgid "<person/> closed this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <commit/> is a link to a commit.
+msgctxt "events.closedByCommit"
+msgid "<person/> closed this with the commit <commit/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <issue/> is a link to a merge request.
+msgctxt "events.closedByMerge"
+msgid "<person/> closed this by merging <issue/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.reopened"
+msgid "<person/> opened this again <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <from/> and <to/> are titles.
+msgctxt "events.renamed"
+msgid "<person/> changed the title from <from/> to <to/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <labels/> is one label or several.
+msgctxt "events.labelled"
+msgid "<person/> added <labels/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <labels/> is one label or several.
+msgctxt "events.unlabelled"
+msgid "<person/> removed <labels/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <labels/> and <others/> are labels.
+msgctxt "events.relabelled"
+msgid "<person/> added <labels/> and removed <others/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.assignedSelf"
+msgid "<person/> took this on <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.unassignedSelf"
+msgid "<person/> unassigned themselves <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> is one name or several.
+msgctxt "events.assigned"
+msgid "<person/> assigned <people/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> is one name or several.
+msgctxt "events.unassigned"
+msgid "<person/> unassigned <people/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> and <others/> are names.
+msgctxt "events.reassigned"
+msgid "<person/> assigned <people/> and unassigned <others/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <milestone/> is the name of a milestone.
+msgctxt "events.milestoneSet"
+msgid "<person/> put this into the milestone <milestone/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <milestone/> is the name of a milestone.
+msgctxt "events.milestoneRemoved"
+msgid "<person/> took this out of the milestone <milestone/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <from/> and <to/> are names of milestones.
+msgctxt "events.milestoneChanged"
+msgid "<person/> moved this from the milestone <from/> to <to/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. {day} is a date such as 1 March.
+msgctxt "events.dueSet"
+msgid "<person/> set the due date to {day} <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.dueRemoved"
+msgid "<person/> removed the due date <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. After that only those who may write can comment.
+msgctxt "events.locked"
+msgid "<person/> locked the conversation <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. {reason} is events.resolved, events.spam, events.tooHeated, events.offTopic or a word that somebody else wrote.
+msgctxt "events.lockedBecause"
+msgid "<person/> locked the conversation <time/>: {reason}"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.unlocked"
+msgid "<person/> unlocked the conversation <time/>"
+msgstr ""
+
+#. Why a conversation is locked. In events.lockedBecause and one-issue.lockedBecause.
+msgctxt "events.resolved"
+msgid "resolved"
+msgstr ""
+
+#. Why a conversation is locked. In events.lockedBecause and one-issue.lockedBecause.
+msgctxt "events.spam"
+msgid "spam"
+msgstr ""
+
+#. Why a conversation is locked. In events.lockedBecause and one-issue.lockedBecause.
+msgctxt "events.tooHeated"
+msgid "too heated"
+msgstr ""
+
+#. Why a conversation is locked. In events.lockedBecause and one-issue.lockedBecause.
+msgctxt "events.offTopic"
+msgid "off topic"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. It stands above the list of issues from then on.
+msgctxt "events.pinned"
+msgid "<person/> pinned this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.unpinned"
+msgid "<person/> unpinned this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. Where is not known.
+msgctxt "events.mentioned"
+msgid "<person/> mentioned this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <issue/> is a link to an issue or merge request.
+msgctxt "events.mentionedInIssue"
+msgid "<person/> mentioned this in <issue/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <commit/> is a link to a commit.
+msgctxt "events.mentionedInCommit"
+msgid "<person/> mentioned this in the commit <commit/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <issue/> is a link to a merge request.
+msgctxt "events.willCloseInMerge"
+msgid "<person/> noted that merging <issue/> will close this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <commit/> is a link to a commit.
+msgctxt "events.willCloseInCommit"
+msgid "<person/> noted that the commit <commit/> will close this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.pushed"
+msgid "<person/> pushed {count} commit <time/>"
+msgid_plural "<person/> pushed {count} commits <time/>"
+msgstr[0] ""
+msgstr[1] ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. How many commits is not known.
+msgctxt "events.pushedSome"
+msgid "<person/> pushed commits <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. The commits before were replaced.
+msgctxt "events.forcePushed"
+msgid "<person/> pushed a new history <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <branch/> is its name.
+msgctxt "events.branchDeleted"
+msgid "<person/> deleted the branch <branch/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <branch/> is its name.
+msgctxt "events.branchRestored"
+msgid "<person/> brought the branch <branch/> back <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <from/> and <to/> are names of branches: where the commits are to go.
+msgctxt "events.baseChanged"
+msgid "<person/> changed the target from <from/> to <to/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. It is a merge request.
+msgctxt "events.draft"
+msgid "<person/> made this a draft <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. It was a draft before.
+msgctxt "events.ready"
+msgid "<person/> marked this as ready <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> is one name or several.
+msgctxt "events.reviewRequested"
+msgid "<person/> asked <people/> for a review <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> is one name or several.
+msgctxt "events.reviewUnrequested"
+msgid "<person/> took back the request for a review by <people/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> and <others/> are names.
+msgctxt "events.reviewersChanged"
+msgid "<person/> asked <people/> for a review, and took back the request to <others/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.reviewed"
+msgid "<person/> reviewed this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. The review no longer counts.
+msgctxt "events.reviewDismissed"
+msgid "<person/> dismissed a review <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. The review no longer counts. {reason} is what somebody wrote.
+msgctxt "events.reviewDismissedBecause"
+msgid "<person/> dismissed a review <time/>: {reason}"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. A review that was dismissed counts again.
+msgctxt "events.reviewRestored"
+msgid "<person/> brought a review back <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.merged"
+msgid "<person/> merged this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <commit/> is a link to a commit.
+msgctxt "events.mergedAs"
+msgid "<person/> merged this as <commit/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. The server merges as soon as all conditions are met.
+msgctxt "events.autoMerge"
+msgid "<person/> asked to merge this when everything is ready <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. The server no longer waits to merge.
+msgctxt "events.autoMergeEnded"
+msgid "Merging by itself was turned off by <person/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. The interface does not know what it was.
+msgctxt "events.somethingElse"
+msgid "<person/> changed something <time/>"
+msgstr ""
+
+#. In the field above a list of labels, people or milestones. A verb.
+msgctxt "chooser.search"
+msgid "Search"
+msgstr ""
+
+#. No label, person or milestone has the words that were typed.
+msgctxt "chooser.nothingFits"
+msgid "Nothing fits."
+msgstr ""
+
+#. Below a long list.
+msgctxt "chooser.searchForMore"
+msgid "{count} more. Search to find it."
+msgid_plural "{count} more. Search to find them."
+msgstr[0] ""
+msgstr[1] ""
+
+#. For screen readers, after typing.
+msgctxt "chooser.found"
+msgid "{count} fits"
+msgid_plural "{count} fit"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "facts.labels"
+msgid "Labels"
+msgstr ""
+
+#. Heading: the people who work on an issue.
+msgctxt "facts.assignees"
+msgid "Assignees"
+msgstr ""
+
+msgctxt "facts.milestone"
+msgid "Milestone"
+msgstr ""
+
+msgctxt "facts.dueDate"
+msgid "Due date"
+msgstr ""
+
+#. No label, milestone or date.
+msgctxt "facts.none"
+msgid "None"
+msgstr ""
+
+#. No one works on it. A sentence “Take it on” follows as a button.
+msgctxt "facts.nobody"
+msgid "Nobody."
+msgstr ""
+
+#. On a button after facts.nobody: whoever presses it is going to work on the issue.
+msgctxt "facts.assignMe"
+msgid "Take it on"
+msgstr ""
+
+msgctxt "facts.chooseLabels"
+msgid "Choose labels"
+msgstr ""
+
+msgctxt "facts.chooseAssignees"
+msgid "Choose assignees"
+msgstr ""
+
+msgctxt "facts.chooseMilestone"
+msgid "Choose a milestone"
+msgstr ""
+
+msgctxt "facts.chooseDueDate"
+msgid "Choose a due date"
+msgstr ""
+
+#. On a button: takes the date away.
+msgctxt "facts.noDueDate"
+msgid "No due date"
+msgstr ""
+
+#. The first in a list to choose from.
+msgctxt "facts.noMilestone"
+msgid "No milestone"
+msgstr ""
+
+#. Below a list in which several can be ticked.
+msgctxt "facts.savedOnClose"
+msgid "Saved when you close this list."
+msgstr ""
+
+#. In an empty list.
+msgctxt "facts.noLabelsYet"
+msgid "There are no labels yet. <link>Create some.</link>"
+msgstr ""
+
+#. In an empty list.
+msgctxt "facts.noMilestonesYet"
+msgid "There are no open milestones. <link>Create one.</link>"
+msgstr ""
+
+#. In an empty list.
+msgctxt "facts.nobodyToAssign"
+msgid "Nobody can be assigned here."
+msgstr ""
+
+#. Title of the page while it loads.
+msgctxt "one-issue.waiting"
+msgid "Issue"
+msgstr ""
+
+#. Title of the browser window. {title} is what the issue is called.
+msgctxt "one-issue.title"
+msgid "{title}, #{number}"
+msgstr ""
+
+#. For screen readers: labels, assignees and the like, beside the text.
+msgctxt "one-issue.facts"
+msgid "Details of the issue"
+msgstr ""
+
+msgctxt "one-issue.openedBy"
+msgid "<person/> opened this <time/>"
+msgstr ""
+
+msgctxt "one-issue.closedBy"
+msgid "<person/> closed this <time/>"
+msgstr ""
+
+#. It stands above the list of issues.
+msgctxt "one-issue.pinned"
+msgid "Pinned"
+msgstr ""
+
+msgctxt "one-issue.changeTitle"
+msgid "Change the title"
+msgstr ""
+
+msgctxt "one-issue.titleLabel"
+msgid "Title"
+msgstr ""
+
+msgctxt "one-issue.enterTitle"
+msgid "Enter a title."
+msgstr ""
+
+#. <title/> is the new title.
+msgctxt "one-issue.titleChanged"
+msgid "Somebody else changed the title to <title/> in the meantime."
+msgstr ""
+
+#. On a button, after one-issue.titleChanged.
+msgctxt "one-issue.saveMyTitle"
+msgid "Save my title"
+msgstr ""
+
+#. For screen readers: opens a menu with what can be done with an issue.
+msgctxt "one-issue.more"
+msgid "More for this issue"
+msgstr ""
+
+#. In a menu. A verb.
+msgctxt "one-issue.pin"
+msgid "Pin above the list"
+msgstr ""
+
+#. In a menu. A verb.
+msgctxt "one-issue.unpin"
+msgid "Unpin"
+msgstr ""
+
+msgctxt "one-issue.pinDone"
+msgid "The issue stands above the list now."
+msgstr ""
+
+msgctxt "one-issue.unpinDone"
+msgid "The issue is no longer above the list."
+msgstr ""
+
+#. In a menu and on a button. A verb.
+msgctxt "one-issue.lock"
+msgid "Lock the conversation"
+msgstr ""
+
+#. In a menu. A verb.
+msgctxt "one-issue.unlock"
+msgid "Unlock the conversation"
+msgstr ""
+
+msgctxt "one-issue.lockTitle"
+msgid "Lock the conversation?"
+msgstr ""
+
+msgctxt "one-issue.lockAbout"
+msgid "Only those who may write to this repository can comment then. Everybody can still read it."
+msgstr ""
+
+#. Label of a field: why a conversation gets locked.
+msgctxt "one-issue.reason"
+msgid "Reason"
+msgstr ""
+
+#. The first in a list of reasons.
+msgctxt "one-issue.noReason"
+msgid "No reason"
+msgstr ""
+
+#. A reason to lock a conversation.
+msgctxt "one-issue.resolved"
+msgid "Resolved"
+msgstr ""
+
+#. A reason to lock a conversation.
+msgctxt "one-issue.offTopic"
+msgid "Off topic"
+msgstr ""
+
+#. A reason to lock a conversation.
+msgctxt "one-issue.tooHeated"
+msgid "Too heated"
+msgstr ""
+
+#. A reason to lock a conversation.
+msgctxt "one-issue.spam"
+msgid "Spam"
+msgstr ""
+
+msgctxt "one-issue.locked"
+msgid "This conversation is locked. Only those who may write to the repository can comment."
+msgstr ""
+
+#. {reason} is events.resolved, events.spam, events.tooHeated or events.offTopic.
+msgctxt "one-issue.lockedBecause"
+msgid "This conversation is locked: {reason}. Only those who may write to the repository can comment."
+msgstr ""
+
+msgctxt "one-issue.deleteIssue"
+msgid "Delete the issue"
+msgstr ""
+
+msgctxt "one-issue.deleteTitle"
+msgid "Delete issue #{number}?"
+msgstr ""
+
+msgctxt "one-issue.deleteAbout"
+msgid "It goes away with its comments. For 30 days you can bring it back from the list of issues. If the work is done or not wanted, close it instead."
+msgstr ""
+
+msgctxt "one-issue.deleted"
+msgid "The issue is deleted. You can bring it back for 30 days."
+msgstr ""
+
+#. On a button that opens a list of reasons. A verb.
+msgctxt "one-issue.close"
+msgid "Close the issue"
+msgstr ""
+
+#. On a button that opens a list of reasons. Verbs.
+msgctxt "one-issue.commentAndClose"
+msgid "Comment and close"
+msgstr ""
+
+#. A way to close an issue.
+msgctxt "one-issue.asDone"
+msgid "As done"
+msgstr ""
+
+msgctxt "one-issue.asDoneAbout"
+msgid "The work is finished"
+msgstr ""
+
+#. A way to close an issue.
+msgctxt "one-issue.asNotPlanned"
+msgid "As not planned"
+msgstr ""
+
+msgctxt "one-issue.asNotPlannedAbout"
+msgid "Nobody is going to do it"
+msgstr ""
+
+#. A way to close an issue.
+msgctxt "one-issue.asDuplicate"
+msgid "As a duplicate"
+msgstr ""
+
+msgctxt "one-issue.asDuplicateAbout"
+msgid "Another issue is about the same"
+msgstr ""
+
+#. On a button. A verb.
+msgctxt "one-issue.reopen"
+msgid "Open it again"
+msgstr ""
+
+#. On a button. Verbs.
+msgctxt "one-issue.commentAndReopen"
+msgid "Comment and open it again"
+msgstr ""
+
+msgctxt "issues.title"
+msgid "Issues"
+msgstr ""
+
+#. In a search field. A verb.
+msgctxt "issues.find"
+msgid "Search in issues"
+msgstr ""
+
+msgctxt "issues.newIssue"
+msgid "New issue"
+msgstr ""
+
+msgctxt "issues.labels"
+msgid "Labels"
+msgstr ""
+
+msgctxt "issues.milestones"
+msgid "Milestones"
+msgstr ""
+
+#. For screen readers: whether open or closed ones are listed.
+msgctxt "issues.state"
+msgid "Open or closed"
+msgstr ""
+
+#. A list of these, with their number after it. Not a verb.
+msgctxt "issues.open"
+msgid "Open"
+msgstr ""
+
+#. A list of these, with their number after it. Not a verb.
+msgctxt "issues.closed"
+msgid "Closed"
+msgstr ""
+
+#. For screen readers.
+msgctxt "issues.pages"
+msgid "Pages of issues"
+msgstr ""
+
+#. Heading above issues that always stand first.
+msgctxt "issues.pinned"
+msgid "Pinned"
+msgstr ""
+
+#. <person/> is a name, <time/> how long ago.
+msgctxt "issues.openedBy"
+msgid "opened <time/> by <person/>"
+msgstr ""
+
+#. <person/> opened it. <time/> says how long ago it was closed.
+msgctxt "issues.closedAgo"
+msgid "by <person/>, closed <time/>"
+msgstr ""
+
+#. Above a menu with ways to sort. A verb.
+msgctxt "issues.sortBy"
+msgid "Sort by"
+msgstr ""
+
+#. A way to sort.
+msgctxt "issues.newest"
+msgid "Newest"
+msgstr ""
+
+#. A way to sort.
+msgctxt "issues.oldest"
+msgid "Oldest"
+msgstr ""
+
+#. A way to sort.
+msgctxt "issues.recentlyChanged"
+msgid "Recently changed"
+msgstr ""
+
+#. A way to sort: what nobody touched for the longest time.
+msgctxt "issues.longUnchanged"
+msgid "Longest unchanged"
+msgstr ""
+
+#. A way to sort.
+msgctxt "issues.mostComments"
+msgid "Most comments"
+msgstr ""
+
+#. A way to sort.
+msgctxt "issues.fewestComments"
+msgid "Fewest comments"
+msgstr ""
+
+#. A way to sort: by their due date.
+msgctxt "issues.dueSoon"
+msgid "Due first"
+msgstr ""
+
+#. A way to sort: by their due date.
+msgctxt "issues.dueLate"
+msgid "Due last"
+msgstr ""
+
+#. A way to sort what a search found.
+msgctxt "issues.bestFit"
+msgid "Best fit"
+msgstr ""
+
+#. For screen readers: a group of buttons.
+msgctxt "issues.filters"
+msgid "Filter the list"
+msgstr ""
+
+#. For screen readers, after the name of a filter.
+msgctxt "issues.filterIsOn"
+msgid "(in use)"
+msgstr ""
+
+#. On a button that opens a list of labels.
+msgctxt "issues.label"
+msgid "Label"
+msgstr ""
+
+#. On a button that opens a list of milestones.
+msgctxt "issues.milestone"
+msgid "Milestone"
+msgstr ""
+
+#. On a button that opens a list of people: who works on it.
+msgctxt "issues.assignee"
+msgid "Assignee"
+msgstr ""
+
+#. On a button that opens a list of people: who opened it.
+msgctxt "issues.author"
+msgid "Author"
+msgstr ""
+
+#. On a button that opens a list: assigned to you, opened by you, mentioning you.
+msgctxt "issues.yours"
+msgid "About you"
+msgstr ""
+
+msgctxt "issues.filterLabels"
+msgid "Only with these labels"
+msgstr ""
+
+msgctxt "issues.filterMilestone"
+msgid "Only in this milestone"
+msgstr ""
+
+msgctxt "issues.filterAssignee"
+msgid "Only assigned to"
+msgstr ""
+
+msgctxt "issues.filterAuthor"
+msgid "Only opened by"
+msgstr ""
+
+#. A filter: issues that have no label.
+msgctxt "issues.withoutLabels"
+msgid "Without labels"
+msgstr ""
+
+#. A filter: issues that are in no milestone.
+msgctxt "issues.withoutMilestone"
+msgid "Without a milestone"
+msgstr ""
+
+#. A filter: issues that nobody works on.
+msgctxt "issues.withoutAssignee"
+msgid "Assigned to nobody"
+msgstr ""
+
+#. In an empty list.
+msgctxt "issues.noLabels"
+msgid "This repository has no labels yet."
+msgstr ""
+
+#. In an empty list.
+msgctxt "issues.noMilestones"
+msgid "This repository has no milestones yet."
+msgstr ""
+
+#. In an empty list.
+msgctxt "issues.noAssignees"
+msgid "No issue is assigned to anybody."
+msgstr ""
+
+#. In an empty list.
+msgctxt "issues.noAuthors"
+msgid "Nobody has opened an issue yet."
+msgstr ""
+
+#. A list of issues.
+msgctxt "issues.assignedToYou"
+msgid "Assigned to you"
+msgstr ""
+
+#. A list of issues.
+msgctxt "issues.openedByYou"
+msgid "Opened by you"
+msgstr ""
+
+#. A list of issues in which somebody wrote your name.
+msgctxt "issues.mentioningYou"
+msgid "Mentioning you"
+msgstr ""
+
+#. A filter that is in use. {milestone} is its name.
+msgctxt "issues.inMilestone"
+msgid "Milestone {milestone}"
+msgstr ""
+
+#. A filter that is in use.
+msgctxt "issues.byAuthor"
+msgid "Opened by {person}"
+msgstr ""
+
+#. A filter that is in use.
+msgctxt "issues.mentions"
+msgid "Mentioning {person}"
+msgstr ""
+
+#. For screen readers: a list of the filters in use.
+msgctxt "issues.chosen"
+msgid "Filters in use"
+msgstr ""
+
+#. For screen readers: a link. {filter} is a filter in use, such as “Opened by Ada”.
+msgctxt "issues.remove"
+msgid "Remove the filter “{filter}”"
+msgstr ""
+
+msgctxt "issues.clearFilters"
+msgid "Remove all filters"
+msgstr ""
+
+#. {names} are words in the address.
+msgctxt "issues.unknownNames"
+msgid "Nothing here is called {names}, so that is left out."
+msgstr ""
+
+#. Headline of an empty page.
+msgctxt "issues.noIssues"
+msgid "No issues yet"
+msgstr ""
+
+msgctxt "issues.noIssuesAbout"
+msgid "Issues are for what is broken, what is missing and what is to be decided. Everybody who works here can see how each one stands."
+msgstr ""
+
+msgctxt "issues.prepare"
+msgid "You can also prepare <labels>labels</labels> to sort them, and <milestones>milestones</milestones> to plan them."
+msgstr ""
+
+msgctxt "issues.noneOpen"
+msgid "No open issues."
+msgstr ""
+
+msgctxt "issues.noneClosed"
+msgid "No closed issues."
+msgstr ""
+
+msgctxt "issues.nothingFits"
+msgid "No issue fits."
+msgstr ""
+
+#. On a link that takes the search and the filters away. A verb.
+msgctxt "issues.showAll"
+msgid "Show all"
+msgstr ""
+
+#. Title of the page with issues of all repositories.
+msgctxt "issues.yourIssues"
+msgid "Your issues"
+msgstr ""
+
+msgctxt "issues.noneAssigned"
+msgid "No open issue is assigned to you."
+msgstr ""
+
+msgctxt "issues.noneOpened"
+msgid "You have opened no issue that is still open."
+msgstr ""
+
+msgctxt "issues.noneMentioning"
+msgid "No open issue mentions you."
+msgstr ""
+
+#. On a link.
+msgctxt "issues.deletedCount"
+msgid "{count} deleted issue"
+msgid_plural "{count} deleted issues"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "issues.deletedTitle"
+msgid "Deleted issues"
+msgstr ""
+
+msgctxt "issues.deletedAbout"
+msgid "Deleted issues can come back for 30 days, with all their comments."
+msgstr ""
+
+msgctxt "issues.noneDeleted"
+msgid "No issue is deleted."
+msgstr ""
+
+#. <time/> is how long ago, {day} a date such as 1 March.
+msgctxt "issues.deletedAt"
+msgid "Deleted <time/>. It can come back until {day}."
+msgstr ""
+
+#. On a button at a deleted issue. A verb.
+msgctxt "issues.bringBack"
+msgid "Bring back"
+msgstr ""
+
+#. For screen readers, on a button. {title} is that of the issue.
+msgctxt "issues.bringBackThis"
+msgid "Bring back “{title}”"
+msgstr ""
+
+#. {title} is that of the issue.
+msgctxt "issues.isBack"
+msgid "“{title}” is back."
+msgstr ""
+
+#. On a link.
+msgctxt "issues.backToIssues"
+msgid "Back to the issues"
+msgstr ""
+
+msgctxt "new-issue.title"
+msgid "New issue"
+msgstr ""
+
+msgctxt "new-issue.archived"
+msgid "This repository is archived, so nobody can open an issue in it."
+msgstr ""
+
+msgctxt "new-issue.mayNot"
+msgid "You cannot open an issue in this repository."
+msgstr ""
+
+#. Above a list of templates.
+msgctxt "new-issue.choose"
+msgid "What is it about?"
+msgstr ""
+
+#. In the list of templates.
+msgctxt "new-issue.blank"
+msgid "Something else"
+msgstr ""
+
+#. Below new-issue.blank.
+msgctxt "new-issue.blankAbout"
+msgid "Begin with an empty text"
+msgstr ""
+
+#. <name/> is a word from the address.
+msgctxt "new-issue.noSuchTemplate"
+msgid "There is no template <name/>. Choose one of these."
+msgstr ""
+
+#. The repository allows only issues from a template, and there is none that works.
+msgctxt "new-issue.noTemplateLeft"
+msgid "Issues here begin with a template, but none can be used at the moment. Ask those who run the repository."
+msgstr ""
+
+#. <template/> is the name of the template.
+msgctxt "new-issue.withTemplate"
+msgid "With the template <template/>."
+msgstr ""
+
+#. On a link: choose another template.
+msgctxt "new-issue.another"
+msgid "Choose another"
+msgstr ""
+
+msgctxt "new-issue.titleLabel"
+msgid "Title"
+msgstr ""
+
+#. Label of the field for the text of an issue.
+msgctxt "new-issue.text"
+msgid "Text"
+msgstr ""
+
+#. In the empty field. @ and # are signs to type.
+msgctxt "new-issue.textPlaceholder"
+msgid "What happened, and what should happen? Write in Markdown. Type @ for a person and # for an issue."
+msgstr ""
+
+msgctxt "new-issue.enterTitle"
+msgid "Enter a title."
+msgstr ""
+
+#. On the button that sends a new issue.
+msgctxt "new-issue.create"
+msgid "Open the issue"
+msgstr ""
+
+#. {label} is a question that has to be answered.
+msgctxt "new-issue.required"
+msgid "{label} (required)"
+msgstr ""
+
+#. Beside a box that has to be ticked.
+msgctxt "new-issue.isRequired"
+msgid "(required)"
+msgstr ""
+
+#. The first in a list to choose from: no answer yet.
+msgctxt "new-issue.nothingChosen"
+msgid "Nothing chosen"
+msgstr ""
+
+#. An error at a field.
+msgctxt "new-issue.answerThis"
+msgid "Please answer this."
+msgstr ""
+
+#. An error at a list.
+msgctxt "new-issue.chooseOne"
+msgid "Choose one."
+msgstr ""
+
+#. An error at a group of boxes.
+msgctxt "new-issue.tickRequired"
+msgid "Tick all that are required."
+msgstr ""
+
+#. An error at a field.
+msgctxt "new-issue.enterNumber"
+msgid "Enter a number."
+msgstr ""
+
+#. An error at a field. {pattern} is a regular expression.
+msgctxt "new-issue.doesNotFit"
+msgid "This has to fit the pattern {pattern}"
+msgstr ""
+
+#. Heading, only for those who may write to the repository.
+msgctxt "new-issue.broken"
+msgid "{count} template has a mistake"
+msgid_plural "{count} templates have a mistake"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "new-issue.fileAndLine"
+msgid "{file}, line {line}"
+msgstr ""
+
+msgctxt "new-issue.brokenAbout"
+msgid "Others do not see this. A broken template is not offered until it is repaired."
+msgstr ""
+
+msgctxt "labels.title"
+msgid "Labels"
+msgstr ""
+
+msgctxt "labels.newLabel"
+msgid "New label"
+msgstr ""
+
+#. On a link.
+msgctxt "labels.backToIssues"
+msgid "Back to the issues"
+msgstr ""
+
+#. Headline of an empty page.
+msgctxt "labels.noLabels"
+msgid "No labels yet"
+msgstr ""
+
+msgctxt "labels.noLabelsAbout"
+msgid "Labels sort issues and merge requests: by kind, by part, by how urgent they are."
+msgstr ""
+
+#. {organisation} is a name.
+msgctxt "labels.shared"
+msgid "Labels of {organisation}"
+msgstr ""
+
+msgctxt "labels.sharedAbout"
+msgid "All repositories of the organisation have them. They are changed in the settings of the organisation."
+msgstr ""
+
+msgctxt "labels.ofOrganisation"
+msgid "All repositories of this organisation have these labels besides their own."
+msgstr ""
+
+msgctxt "labels.noneShared"
+msgid "This organisation has no labels yet."
+msgstr ""
+
+#. Beside a label. Merge requests count too.
+msgctxt "labels.openIssues"
+msgid "{count} open"
+msgid_plural "{count} open"
+msgstr[0] ""
+msgstr[1] ""
+
+#. For screen readers: opens a menu. {label} is its name.
+msgctxt "labels.moreFor"
+msgid "More for the label {label}"
+msgstr ""
+
+#. In a menu. A verb.
+msgctxt "labels.change"
+msgid "Change"
+msgstr ""
+
+msgctxt "labels.deleteLabel"
+msgid "Delete the label"
+msgstr ""
+
+#. {label} is its name.
+msgctxt "labels.deleteTitle"
+msgid "Delete the label {label}?"
+msgstr ""
+
+msgctxt "labels.deleteAbout"
+msgid "All issues and merge requests lose it. They stay as they are otherwise. This cannot be undone."
+msgstr ""
+
+msgctxt "labels.archiveInstead"
+msgid "To keep it where it is and only stop using it, change the label and archive it."
+msgstr ""
+
+#. {label} is its name.
+msgctxt "labels.deleted"
+msgid "The label {label} is deleted."
+msgstr ""
+
+#. {label} is its name.
+msgctxt "labels.saved"
+msgid "The label {label} is saved."
+msgstr ""
+
+#. {label} is its name.
+msgctxt "labels.created"
+msgid "The label {label} is there."
+msgstr ""
+
+msgctxt "labels.changeTitle"
+msgid "Change the label"
+msgstr ""
+
+#. On a button.
+msgctxt "labels.create"
+msgid "Create the label"
+msgstr ""
+
+#. The label of a field.
+msgctxt "labels.name"
+msgid "Name"
+msgstr ""
+
+msgctxt "labels.enterName"
+msgid "Enter a name."
+msgstr ""
+
+#. Below a field.
+msgctxt "labels.descriptionHint"
+msgid "What it is for, in a few words."
+msgstr ""
+
+#. The label of a field.
+msgctxt "labels.color"
+msgid "Colour"
+msgstr ""
+
+#. Below a field.
+msgctxt "labels.colorHint"
+msgid "Six digits or letters from a to f, such as cf0f27."
+msgstr ""
+
+msgctxt "labels.enterColor"
+msgid "Enter six digits or letters from a to f."
+msgstr ""
+
+#. For screen readers: opens the window of the browser for colours.
+msgctxt "labels.pickColor"
+msgid "Pick a colour"
+msgstr ""
+
+#. For screen readers: a group of buttons with a colour each.
+msgctxt "labels.someColors"
+msgid "Some colours"
+msgstr ""
+
+#. For screen readers: a button. {color} is a number such as cf0f27.
+msgctxt "labels.colorNumber"
+msgid "Colour {number}: {color}"
+msgstr ""
+
+#. A box to tick, and beside a label.
+msgctxt "labels.exclusive"
+msgid "Exclusive"
+msgstr ""
+
+#. The names of the labels are only examples.
+msgctxt "labels.exclusiveAbout"
+msgid "Of all labels with the same words before the slash, such as priority/high and priority/low, an issue can have only one."
+msgstr ""
+
+#. An error at the name of an exclusive label.
+msgctxt "labels.needsScope"
+msgid "An exclusive label needs a slash in its name, such as priority/high."
+msgstr ""
+
+#. A box to tick, and beside a label.
+msgctxt "labels.archived"
+msgid "Archived"
+msgstr ""
+
+msgctxt "labels.archivedAbout"
+msgid "It stays where it is, and cannot be given to other issues or merge requests."
+msgstr ""
+
+msgctxt "milestones.title"
+msgid "Milestones"
+msgstr ""
+
+msgctxt "milestones.newMilestone"
+msgid "New milestone"
+msgstr ""
+
+#. In a search field. A verb.
+msgctxt "milestones.find"
+msgid "Search in milestones"
+msgstr ""
+
+#. For screen readers: whether open or closed ones are listed.
+msgctxt "milestones.state"
+msgid "Open or closed"
+msgstr ""
+
+#. For screen readers.
+msgctxt "milestones.pages"
+msgid "Pages of milestones"
+msgstr ""
+
+#. On a link.
+msgctxt "milestones.backToIssues"
+msgid "Back to the issues"
+msgstr ""
+
+#. Headline of an empty page.
+msgctxt "milestones.noMilestones"
+msgid "No milestones yet"
+msgstr ""
+
+msgctxt "milestones.noMilestonesAbout"
+msgid "A milestone is a goal with a date, such as a release. It shows how much of its issues and merge requests is done."
+msgstr ""
+
+msgctxt "milestones.noneOpen"
+msgid "No open milestones."
+msgstr ""
+
+msgctxt "milestones.noneClosed"
+msgid "No closed milestones."
+msgstr ""
+
+msgctxt "milestones.nothingFits"
+msgid "No milestone fits."
+msgstr ""
+
+#. On a link that takes the search away. A verb.
+msgctxt "milestones.showAll"
+msgid "Show all"
+msgstr ""
+
+#. A milestone without issues.
+msgctxt "milestones.nothingInIt"
+msgid "Nothing is in it yet."
+msgstr ""
+
+#. A link to the open issues of a milestone.
+msgctxt "milestones.stillOpen"
+msgid "{count} open"
+msgid_plural "{count} open"
+msgstr[0] ""
+msgstr[1] ""
+
+#. A link to the closed issues of a milestone.
+msgctxt "milestones.alreadyClosed"
+msgid "{count} closed"
+msgid_plural "{count} closed"
+msgstr[0] ""
+msgstr[1] ""
+
+#. For screen readers: how much of the milestone is closed.
+msgctxt "milestones.progress"
+msgid "How much is done"
+msgstr ""
+
+msgctxt "milestones.closedAt"
+msgid "Closed <time/>"
+msgstr ""
+
+#. For screen readers: opens a menu. {milestone} is its name.
+msgctxt "milestones.moreFor"
+msgid "More for the milestone {milestone}"
+msgstr ""
+
+#. In a menu. A verb.
+msgctxt "milestones.change"
+msgid "Change"
+msgstr ""
+
+#. In a menu. A verb.
+msgctxt "milestones.close"
+msgid "Close"
+msgstr ""
+
+#. In a menu. A verb.
+msgctxt "milestones.reopen"
+msgid "Open again"
+msgstr ""
+
+#. {milestone} is its name.
+msgctxt "milestones.isClosed"
+msgid "{milestone} is closed."
+msgstr ""
+
+#. {milestone} is its name.
+msgctxt "milestones.isOpen"
+msgid "{milestone} is open again."
+msgstr ""
+
+msgctxt "milestones.deleteMilestone"
+msgid "Delete the milestone"
+msgstr ""
+
+#. {milestone} is its name.
+msgctxt "milestones.deleteTitle"
+msgid "Delete the milestone {milestone}?"
+msgstr ""
+
+#. Issues and merge requests. They stay.
+msgctxt "milestones.deleteAbout"
+msgid "{count} issue or merge request is in it. It stays, without a milestone. This cannot be undone."
+msgid_plural "{count} issues and merge requests are in it. They stay, without a milestone. This cannot be undone."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "milestones.closeInstead"
+msgid "If its goal is reached, close it instead."
+msgstr ""
+
+#. {milestone} is its name.
+msgctxt "milestones.deleted"
+msgid "The milestone {milestone} is deleted."
+msgstr ""
+
+#. {milestone} is its name.
+msgctxt "milestones.saved"
+msgid "The milestone {milestone} is saved."
+msgstr ""
+
+#. {milestone} is its name.
+msgctxt "milestones.created"
+msgid "The milestone {milestone} is there."
+msgstr ""
+
+msgctxt "milestones.changeTitle"
+msgid "Change the milestone"
+msgstr ""
+
+#. On a button.
+msgctxt "milestones.create"
+msgid "Create the milestone"
+msgstr ""
+
+#. The label of a field.
+msgctxt "milestones.name"
+msgid "Name"
+msgstr ""
+
+msgctxt "milestones.dueDate"
+msgid "Due date"
+msgstr ""
+
+msgctxt "milestones.enterTitle"
+msgid "Enter a name."
+msgstr ""
+
+#. A tab of a repository.
+msgctxt "repository.issues"
+msgid "Issues"
+msgstr ""
+
+#. A section of the settings.
+msgctxt "organisation-settings.labels"
+msgid "Labels"
+msgstr ""
+
+#. A section of the settings, and a box to tick there.
+msgctxt "repository-settings.issues"
+msgid "Issues"
+msgstr ""
+
+msgctxt "repository-settings.issuesTitle"
+msgid "Issues, merge requests and the board"
+msgstr ""
+
+#. Heading.
+msgctxt "repository-settings.parts"
+msgid "What this repository has"
+msgstr ""
+
+msgctxt "repository-settings.partsAbout"
+msgid "What is switched off is hidden, also in the API. Nothing is deleted: everything is there again when you switch it on."
+msgstr ""
+
+msgctxt "repository-settings.issuesHint"
+msgid "To collect what is broken, missing or to be decided, with labels and milestones."
+msgstr ""
+
+#. A box to tick: the board shows issues and merge requests in columns.
+msgctxt "repository-settings.board"
+msgid "Board"
+msgstr ""
+
+msgctxt "repository-settings.boardHint"
+msgid "Shows issues and merge requests in columns, by how far they are."
+msgstr ""
+
+msgctxt "repository-settings.savedParts"
+msgid "The settings are saved."
+msgstr ""
+
+msgctxt "repository-settings.archivedParts"
+msgid "The repository is archived. Nothing of this can be changed."
+msgstr ""
+
+#. Heading.
+msgctxt "repository-settings.labelsAndMilestones"
+msgid "Labels and milestones"
+msgstr ""
+
+msgctxt "repository-settings.labelsAndMilestonesAbout"
+msgid "They have pages of their own beside the issues."
+msgstr ""
+
+#. On a link.
+msgctxt "repository-settings.toLabels"
+msgid "To the labels"
+msgstr ""
+
+#. On a link.
+msgctxt "repository-settings.toMilestones"
+msgid "To the milestones"
+msgstr ""
+
+msgctxt "repository-settings.mergeRequests"
+msgid "Merge requests"
+msgstr ""
+
+msgctxt "repository-settings.mergeRequestsHint"
+msgid "To look at changes together before they go into a branch."
+msgstr ""
+
+#. The name of a part of the settings.
+msgctxt "repository-settings.merging"
+msgid "Merging"
+msgstr ""
+
+msgctxt "repository-settings.mergingTitle"
+msgid "Merging"
+msgstr ""
+
+#. The name of a part of the settings. What each of these is for is in branch-rules.
+msgctxt "repository-settings.branches"
+msgid "Protected branches"
+msgstr ""
+
+msgctxt "errors.usual-method-off"
+msgid "The way to merge that is offered first has to be one that is allowed."
+msgstr ""
+
+msgctxt "errors.closed-to-reviews"
+msgid "The merge request is closed. You can still comment on it."
+msgstr ""
+
+#. The name of a page of a repository, with columns and cards.
+msgctxt "repository.board"
+msgid "Board"
+msgstr ""
+
+#. The tab of a repository.
+msgctxt "repository.mergeRequests"
+msgid "Merge requests"
+msgstr ""
+
+#. The name of the page with the columns and cards of a repository.
+msgctxt "board.title"
+msgid "Board"
+msgstr ""
+
+#. The name of the list with the issues that have no card. Also a choice among the columns.
+msgctxt "board.off"
+msgid "Not on the board"
+msgstr ""
+
+#. In the list of commands.
+msgctxt "board.showOff"
+msgid "Show what is not on the board"
+msgstr ""
+
+#. In the list of commands, and the name of a button that closes that list.
+msgctxt "board.hideOff"
+msgid "Hide what is not on the board"
+msgstr ""
+
+#. On a button, and the title of the window it opens.
+msgctxt "board.addColumn"
+msgid "Add a column"
+msgstr ""
+
+#. A message. The card has gone back to where it was. {number} is the number of an issue or merge request, {reason} a whole sentence.
+msgctxt "board.notMoved"
+msgid "Card #{number} went back, because it could not be moved. {reason}"
+msgstr ""
+
+#. A message. {reason} is a whole sentence.
+msgctxt "board.notOrdered"
+msgid "The columns went back, because their order could not be changed. {reason}"
+msgstr ""
+
+#. Read out: the name of a card.
+msgctxt "board.issueName"
+msgid "Issue #{number}: {title}"
+msgstr ""
+
+#. Read out: the name of a card.
+msgctxt "board.mergeName"
+msgid "Merge request #{number}: {title}"
+msgstr ""
+
+#. Read out, on a card.
+msgctxt "board.comments"
+msgid "{count} comment"
+msgid_plural "{count} comments"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Shown when the pointer rests on the name of a milestone, which may be cut off.
+msgctxt "board.milestone"
+msgid "Milestone: {name}"
+msgstr ""
+
+#. Shown when the pointer rests on the button of a card that opens a window to choose a place.
+msgctxt "board.moveTo"
+msgid "Move to…"
+msgstr ""
+
+#. Read out: the name of that button.
+msgctxt "board.moveCardTo"
+msgid "Move #{number} to…"
+msgstr ""
+
+#. Read out, beside the name of a column.
+msgctxt "board.cards"
+msgid "{count} card"
+msgid_plural "{count} cards"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Beside the name of a column: how many cards it has and how many it should have at most, such as 3 / 5.
+msgctxt "board.countOfLimit"
+msgid "{total} / {limit}"
+msgstr ""
+
+#. In a column with more cards than it should have. {limit} is a number.
+msgctxt "board.overLimit"
+msgid "{count} card over the limit of {limit}"
+msgid_plural "{count} cards over the limit of {limit}"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Below the name of a column. Done is what the work in it is.
+msgctxt "board.doneNote"
+msgid "An issue you move here is closed."
+msgstr ""
+
+#. At the place where a card is about to land, in a column for what is done.
+msgctxt "board.closesIt"
+msgid "Closes the issue"
+msgstr ""
+
+#. In a column without cards.
+msgctxt "board.empty"
+msgid "No cards"
+msgstr ""
+
+#. In a column without cards, for somebody who can move cards.
+msgctxt "board.emptyEditable"
+msgid "No cards. Move one here."
+msgstr ""
+
+#. Above a board on which nothing can be yet.
+msgctxt "board.bare"
+msgid "This repository has no issues or merge requests yet. Those on the board will show here."
+msgstr ""
+
+#. Above a board on which nothing can be yet, for somebody who can change it.
+msgctxt "board.bareEditable"
+msgid "This repository has no issues or merge requests yet. Once it has, you can put them on the board and move them from column to column."
+msgstr ""
+
+#. On a button at the end of a long column.
+msgctxt "board.showMore"
+msgid "Show more cards"
+msgstr ""
+
+#. Read out: the name of a button that opens a menu. {column} is the name of a column.
+msgctxt "board.moreAboutColumn"
+msgid "Options for column {column}"
+msgstr ""
+
+#. In the menu of a column, and the title of a window.
+msgctxt "board.editColumn"
+msgid "Edit column"
+msgstr ""
+
+#. In the menu of a column: moves it by one place, towards the beginning of the line.
+msgctxt "board.earlier"
+msgid "Move one place back"
+msgstr ""
+
+#. In the menu of a column: moves it by one place, towards the end of the line.
+msgctxt "board.later"
+msgid "Move one place forward"
+msgstr ""
+
+#. In the menu of a column.
+msgctxt "board.deleteColumn"
+msgid "Delete column…"
+msgstr ""
+
+#. In a field for searching, in the list of what is not on the board.
+msgctxt "board.findOff"
+msgid "Find by title or number"
+msgstr ""
+
+#. Read out: the name of the choice between issues and merge requests.
+msgctxt "board.kinds"
+msgid "What to show"
+msgstr ""
+
+#. One of two choices.
+msgctxt "board.issues"
+msgid "Issues"
+msgstr ""
+
+#. One of two choices.
+msgctxt "board.merges"
+msgid "Merge requests"
+msgstr ""
+
+#. In the list of what is not on the board, after a search. {words} is what was typed.
+msgctxt "board.noneFound"
+msgid "Nothing here matches “{words}”."
+msgstr ""
+
+#. In the list of what is not on the board.
+msgctxt "board.noneOff"
+msgid "Every open issue is on the board."
+msgstr ""
+
+#. In the list of what is not on the board.
+msgctxt "board.noMergesOff"
+msgid "Every open merge request is on the board."
+msgstr ""
+
+#. Read out after the name of a card.
+msgctxt "board.keys"
+msgid "Press Space to pick the card up, Enter to open it, and the arrow keys to go to other cards."
+msgstr ""
+
+#. Read out after the name of a card, for somebody who cannot move it.
+msgctxt "board.keysToRead"
+msgid "Press Enter to open the card, and the arrow keys to go to other cards."
+msgstr ""
+
+#. Read out. {where} is one or two whole sentences about the place of the card.
+msgctxt "board.pickedUp"
+msgid "You picked up card #{number}. {where} Move it with the arrow keys, put it down with Space, or cancel with Escape."
+msgstr ""
+
+#. Read out while a card is moved. {place} and {total} are numbers, {column} is the name of a column.
+msgctxt "board.nowAt"
+msgid "It is card {place} of {total} in {column}."
+msgstr ""
+
+#. Read out while a card is moved over a column for what is done.
+msgctxt "board.nowAtCloses"
+msgid "It is card {place} of {total} in {column}. Putting it down here closes the issue."
+msgstr ""
+
+#. Read out while a card is moved.
+msgctxt "board.nowOff"
+msgid "It is not on the board."
+msgstr ""
+
+#. Read out after a card was moved.
+msgctxt "board.putDown"
+msgid "Card #{number} is now card {place} of {total} in {column}."
+msgstr ""
+
+#. Read out after a card was moved to a column for what is done.
+msgctxt "board.putDownCloses"
+msgid "Card #{number} is now card {place} of {total} in {column}, and its issue is closed."
+msgstr ""
+
+#. Read out after a card was moved.
+msgctxt "board.putOff"
+msgid "Card #{number} is not on the board any more."
+msgstr ""
+
+#. Read out after somebody cancelled a move. {column} is the name of a column.
+msgctxt "board.wentBack"
+msgid "Cancelled. Card #{number} is back in {column}."
+msgstr ""
+
+#. Read out.
+msgctxt "board.columnAdded"
+msgid "The column {column} was added."
+msgstr ""
+
+#. Read out.
+msgctxt "board.columnSaved"
+msgid "The column {column} was saved."
+msgstr ""
+
+#. Read out.
+msgctxt "board.columnDeleted"
+msgid "The column {column} was deleted."
+msgstr ""
+
+#. Title of a window.
+msgctxt "board.moveCard"
+msgid "Move card #{number}"
+msgstr ""
+
+#. Label of a choice.
+msgctxt "board.column"
+msgid "Column"
+msgstr ""
+
+#. Label of a choice: where in the column.
+msgctxt "board.place"
+msgid "Place"
+msgstr ""
+
+#. A choice: the first place in a column.
+msgctxt "board.atTop"
+msgid "At the top"
+msgstr ""
+
+#. A choice: the last place in a column.
+msgctxt "board.atEnd"
+msgid "At the end"
+msgstr ""
+
+#. A choice: the place after another card.
+msgctxt "board.below"
+msgid "Below #{number}: {title}"
+msgstr ""
+
+#. On a button. A verb.
+msgctxt "board.moveIt"
+msgid "Move"
+msgstr ""
+
+#. Before a card is moved to a column for what is done.
+msgctxt "board.willClose"
+msgid "This column is for finished work. Moving the card there closes the issue."
+msgstr ""
+
+#. Before the card of a merge request is moved to a column for what is done.
+msgctxt "board.mergeStaysOpen"
+msgid "This column is for finished work. The merge request stays open until somebody merges or closes it."
+msgstr ""
+
+#. Before the card of a closed issue is moved out of the column for what is done.
+msgctxt "board.staysClosed"
+msgid "The issue stays closed. You can open it again on its own page."
+msgstr ""
+
+#. Above the choice of a colour for a column.
+msgctxt "board.colour"
+msgid "Colour"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.noColour"
+msgid "None"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.scarlet"
+msgid "Scarlet"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.coral"
+msgid "Coral"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.yellow"
+msgid "Yellow"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.teal"
+msgid "Teal"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.blue"
+msgid "Blue"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.brown"
+msgid "Brown"
+msgstr ""
+
+#. One of the colours for a column.
+msgctxt "board.dark"
+msgid "Dark red"
+msgstr ""
+
+#. One of the colours for a column: the one that it has now, which is none of the usual ones.
+msgctxt "board.presentColour"
+msgid "As it is now"
+msgstr ""
+
+#. Label of a field for a number.
+msgctxt "board.limit"
+msgid "Card limit"
+msgstr ""
+
+#. Below that field.
+msgctxt "board.limitHint"
+msgid "Leave it empty for no limit. More cards still fit, but the column says that it has too many."
+msgstr ""
+
+#. An error at that field.
+msgctxt "board.wrongLimit"
+msgid "Enter a whole number from 1 to 100,000, or leave the field empty."
+msgstr ""
+
+#. A box to tick.
+msgctxt "board.isDone"
+msgid "This column is for finished work"
+msgstr ""
+
+#. Below that box.
+msgctxt "board.isDoneHint"
+msgid "Moving a card here closes its issue. Issues that are closed elsewhere move here by themselves. Only one column can be for finished work."
+msgstr ""
+
+#. On the button that adds a column. A verb.
+msgctxt "board.addIt"
+msgid "Add"
+msgstr ""
+
+#. On the button that saves a column. A verb.
+msgctxt "board.saveIt"
+msgid "Save"
+msgstr ""
+
+#. Title of a window. {column} is the name of a column.
+msgctxt "board.askDelete"
+msgid "Delete the column {column}?"
+msgstr ""
+
+#. Before a column is deleted.
+msgctxt "board.deleteEmpty"
+msgid "It has no cards."
+msgstr ""
+
+#. Before a column is deleted.
+msgctxt "board.deleteCards"
+msgid "Its {count} card is kept and moves to the end of another column."
+msgid_plural "Its {count} cards are kept and move to the end of another column."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Label of a choice among the other columns.
+msgctxt "board.cardsGoTo"
+msgid "Move the cards to"
+msgstr ""
+
+#. Before a column is deleted whose cards go to the column for what is done.
+msgctxt "board.deleteCloses"
+msgid "That column is for finished work, so the open issues among these cards are closed."
+msgstr ""
+
+#. On the button that deletes a column. A verb.
+msgctxt "board.deleteIt"
+msgid "Delete column"
+msgstr ""
+
+#. Read out in place of an icon.
+msgctxt "issue.openIssue"
+msgid "Open issue"
+msgstr ""
+
+#. Read out in place of an icon.
+msgctxt "issue.openMerge"
+msgid "Open merge request"
+msgstr ""
+
+#. The state of an issue or merge request. It may stand alone, or be read out in place of an icon.
+msgctxt "issue.closed"
+msgid "Closed"
+msgstr ""
+
+#. The state of a merge request.
+msgctxt "issue.merged"
+msgid "Merged"
+msgstr ""
+
+#. The state of a merge request that is not ready yet.
+msgctxt "issue.draft"
+msgid "Draft"
+msgstr ""
+
+#. After the first few labels of an issue.
+msgctxt "issue.moreLabels"
+msgid "{count} more"
+msgid_plural "{count} more"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Read out: who works on an issue. {names} is a list such as ada, bob and carol.
+msgctxt "issue.assignedTo"
+msgid "Assigned to {names}"
+msgstr ""
+
+#. On a card. {day} is a date such as 3 May.
+msgctxt "issue.due"
+msgid "Due {day}"
+msgstr ""
+
+#. On a card whose date has passed. {day} is a date such as 3 May.
+msgctxt "issue.overdue"
+msgid "Was due {day}"
+msgstr ""
+
+#. Two numbers of approvals.
+msgctxt "errors.approvals-missing"
+msgid "It has {has} of the {needs} approvals that it needs."
+msgstr ""
+
+msgctxt "errors.bad-merge-method"
+msgid "A merge can be merge, rebase, rebase-merge, squash, fast-forward-only or manually-merged."
+msgstr ""
+
+msgctxt "errors.changes-asked"
+msgid "Somebody asked for changes."
+msgstr ""
+
+#. {count} is a number of checks.
+msgctxt "errors.checks-missing"
+msgid "{count} check has not passed yet."
+msgid_plural "{count} checks have not passed yet."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "errors.may-not-merge"
+msgid "The rules of the base branch do not let you merge into it."
+msgstr ""
+
+msgctxt "errors.merge-asked"
+msgid "This merge request is set to merge by itself already."
+msgstr ""
+
+msgctxt "errors.merge-behind"
+msgid "The base branch has new commits. Update the branch of this merge request first."
+msgstr ""
+
+msgctxt "errors.merge-blocked"
+msgid "The rules of the base branch do not allow this merge at the moment."
+msgstr ""
+
+#. {count} is a number of files.
+msgctxt "errors.merge-conflicts"
+msgid "Both sides changed the same lines in {count} file. Merge the base branch into yours, resolve the conflict and push."
+msgid_plural "Both sides changed the same lines in {count} files. Merge the base branch into yours, resolve the conflicts and push."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "errors.merge-draft"
+msgid "This is a draft. Mark it as ready first."
+msgstr ""
+
+msgctxt "errors.merge-head-gone"
+msgid "The branch of this merge request is gone. Restore it first."
+msgstr ""
+
+msgctxt "errors.merge-head-there"
+msgid "The branch is there already."
+msgstr ""
+
+msgctxt "errors.merge-not-asked"
+msgid "This merge request is not set to merge by itself."
+msgstr ""
+
+#. {number} is the number of a merge request, written !7.
+msgctxt "errors.merge-request-exists"
+msgid "There is an open merge request for these two branches already: !{number}."
+msgstr ""
+
+msgctxt "errors.merge-request-merged"
+msgid "The merge request is merged already."
+msgstr ""
+
+msgctxt "errors.no-base-branch"
+msgid "There is no such branch to merge into."
+msgstr ""
+
+msgctxt "errors.no-checks"
+msgid "Checks have to pass first, and there are none yet."
+msgstr ""
+
+msgctxt "errors.no-head-branch"
+msgid "There is no such branch to merge."
+msgstr ""
+
+msgctxt "errors.not-a-related-fork"
+msgid "Only a branch of this repository or of a fork of it can be merged here."
+msgstr ""
+
+msgctxt "errors.not-fast-forward"
+msgid "The base branch has commits that this branch lacks. Update the branch first."
+msgstr ""
+
+msgctxt "errors.not-in-base"
+msgid "This commit is not in the base branch."
+msgstr ""
+
+msgctxt "errors.nothing-to-merge"
+msgid "The base branch has all of these changes already."
+msgstr ""
+
+msgctxt "errors.outdated.merge-head"
+msgid "Somebody pushed to the branch of this merge request. Look at it again and retry."
+msgstr ""
+
+msgctxt "errors.outdated.merge-request"
+msgid "The merge request has changed in the meantime. Look at it again and retry."
+msgstr ""
+
+#. {count} is a number of files.
+msgctxt "errors.protected-files"
+msgid "This changes {count} protected file. Take that change out first."
+msgid_plural "This changes {count} protected files. Take those changes out first."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "errors.rebase-has-merges"
+msgid "The branch has merge commits, so it cannot be rebased. Merge it in another way."
+msgstr ""
+
+msgctxt "errors.rebase-too-long"
+msgid "The branch has more than {most} commits, too many to rebase here. Merge it in another way."
+msgstr ""
+
+msgctxt "errors.reviews-open"
+msgid "Somebody who was asked for a review has not given one yet."
+msgstr ""
+
+msgctxt "errors.same-branches"
+msgid "A merge request needs two different branches."
+msgstr ""
+
+#. The page with the merge requests of a repository.
+msgctxt "merges.title"
+msgid "Merge requests"
+msgstr ""
+
+msgctxt "merges.find"
+msgid "Search in merge requests"
+msgstr ""
+
+msgctxt "merges.newMerge"
+msgid "New merge request"
+msgstr ""
+
+#. The name of the links to the next and the previous page of the list.
+msgctxt "merges.pages"
+msgid "Pages of merge requests"
+msgstr ""
+
+msgctxt "merges.none"
+msgid "No merge requests yet"
+msgstr ""
+
+msgctxt "merges.noneAbout"
+msgid "A merge request proposes to bring the commits of one branch into another. People can look at them, comment on each line and approve them before that happens."
+msgstr ""
+
+msgctxt "merges.noneInEmpty"
+msgid "Merge requests need commits, and this repository has none yet. Push something first."
+msgstr ""
+
+msgctxt "merges.noneOpen"
+msgid "No open merge requests."
+msgstr ""
+
+msgctxt "merges.noneClosed"
+msgid "No closed or merged merge requests."
+msgstr ""
+
+msgctxt "merges.nothingFits"
+msgid "No merge request fits."
+msgstr ""
+
+#. In the filter of the list, when there is nobody to choose.
+msgctxt "merges.noAssignees"
+msgid "No merge request is assigned to anybody."
+msgstr ""
+
+msgctxt "merges.noAuthors"
+msgid "Nobody has opened a merge request yet."
+msgstr ""
+
+#. In the menu “About you” above the list.
+msgctxt "merges.waitingForYou"
+msgid "Waiting for your review"
+msgstr ""
+
+#. A filter in use. {person} is the name of somebody.
+msgctxt "merges.waitingFor"
+msgid "Waiting for a review by {person}"
+msgstr ""
+
+#. Checks are what a machine tries with a commit. {passed} is how many of all of them passed.
+msgctxt "merges.someFailed"
+msgid "Checks failed: {passed} of {count} passed"
+msgid_plural "Checks failed: {passed} of {count} passed"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Some checks are still running. {passed} is how many have passed so far.
+msgctxt "merges.someRunning"
+msgid "{passed} of {count} check passed so far"
+msgid_plural "{passed} of {count} checks passed so far"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "merges.passedWithWarnings"
+msgid "Checks passed with warnings"
+msgstr ""
+
+msgctxt "merges.allPassed"
+msgid "Check passed"
+msgid_plural "All {count} checks passed"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Everybody whose review counts agrees.
+msgctxt "merges.approved"
+msgid "Approved"
+msgstr ""
+
+msgctxt "merges.changesAsked"
+msgid "Changes asked for"
+msgstr ""
+
+msgctxt "merges.waitsForReview"
+msgid "Waits for a review"
+msgstr ""
+
+msgctxt "merges.hasConflicts"
+msgid "Has conflicts"
+msgstr ""
+
+#. {from} and {into} are names of branches.
+msgctxt "merges.fromInto"
+msgid "From {from} into {into}"
+msgstr ""
+
+#. In a list, for a merge request that is a draft.
+msgctxt "merges.isDraft"
+msgid "Draft"
+msgstr ""
+
+#. Title of the page with merge requests of all repositories.
+msgctxt "merges.yourMerges"
+msgid "Your merge requests"
+msgstr ""
+
+msgctxt "merges.noneOpenedByYou"
+msgid "You have opened no merge request that is still open."
+msgstr ""
+
+msgctxt "merges.noneAssignedToYou"
+msgid "No open merge request is assigned to you."
+msgstr ""
+
+msgctxt "merges.noReviewWaits"
+msgid "Nobody waits for a review by you."
+msgstr ""
+
+msgctxt "new-merge.title"
+msgid "New merge request"
+msgstr ""
+
+msgctxt "new-merge.archived"
+msgid "This repository is archived, so there can be no new merge requests."
+msgstr ""
+
+msgctxt "new-merge.mayNot"
+msgid "You may not open merge requests here."
+msgstr ""
+
+#. Before the name of a branch that can be chosen.
+msgctxt "new-merge.from"
+msgid "From"
+msgstr ""
+
+#. Before the name of the branch that the commits go into.
+msgctxt "new-merge.into"
+msgid "into"
+msgstr ""
+
+msgctxt "new-merge.noBranchYet"
+msgid "Choose a branch"
+msgstr ""
+
+msgctxt "new-merge.fromBranch"
+msgid "Branch to merge"
+msgstr ""
+
+msgctxt "new-merge.fromBranchNow"
+msgid "Branch to merge: {name}"
+msgstr ""
+
+msgctxt "new-merge.fromRepository"
+msgid "Repository of the branch"
+msgstr ""
+
+msgctxt "new-merge.intoBranch"
+msgid "Branch to merge into"
+msgstr ""
+
+msgctxt "new-merge.intoBranchNow"
+msgid "Branch to merge into: {name}"
+msgstr ""
+
+msgctxt "new-merge.intoRepository"
+msgid "Repository to merge into"
+msgstr ""
+
+msgctxt "new-merge.chooseBranch"
+msgid "Choose the branch with your commits. What it would bring is shown here before you open anything."
+msgstr ""
+
+#. {number} is that of a merge request.
+msgctxt "new-merge.isThere"
+msgid "There is an open merge request for these two branches already: <link>merge request #{number}</link>."
+msgstr ""
+
+msgctxt "new-merge.nothingToMerge"
+msgid "The branch to merge into has all of these commits already. Choose another branch."
+msgstr ""
+
+msgctxt "new-merge.sameBranches"
+msgid "A merge request needs two different branches."
+msgstr ""
+
+msgctxt "new-merge.unrelated"
+msgid "These two branches have no history in common, so they cannot be merged."
+msgstr ""
+
+msgctxt "new-merge.noBase"
+msgid "There is no such branch to merge into. Choose another one."
+msgstr ""
+
+msgctxt "new-merge.noHead"
+msgid "There is no such branch to merge. Choose another one."
+msgstr ""
+
+msgctxt "new-merge.notAFork"
+msgid "The branch to merge has to be in this repository or in a fork of it."
+msgstr ""
+
+msgctxt "new-merge.cannot"
+msgid "These two branches cannot be merged."
+msgstr ""
+
+#. The heading above the commits that a new merge request would bring.
+msgctxt "new-merge.brings"
+msgid "{count} commit"
+msgid_plural "{count} commits"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "new-merge.showCommits"
+msgid "Show {count} commit"
+msgid_plural "Show all {count} commits"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "new-merge.lastCommits"
+msgid "These are the last {known} of {count}."
+msgid_plural "These are the last {known} of {count}."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "new-merge.titleLabel"
+msgid "Title"
+msgstr ""
+
+msgctxt "new-merge.enterTitle"
+msgid "Enter a title."
+msgstr ""
+
+msgctxt "new-merge.text"
+msgid "Text"
+msgstr ""
+
+msgctxt "new-merge.textPlaceholder"
+msgid "What changes, and why? Type @ for a person and # for an issue. “Closes #12” closes that issue with the merge."
+msgstr ""
+
+msgctxt "new-merge.reviewers"
+msgid "Reviewers"
+msgstr ""
+
+msgctxt "new-merge.chooseReviewers"
+msgid "Choose reviewers"
+msgstr ""
+
+msgctxt "new-merge.nobodyToAsk"
+msgid "Nobody else can give a review here."
+msgstr ""
+
+#. A box to tick. A draft is a merge request that is not ready yet.
+msgctxt "new-merge.asDraft"
+msgid "It is a draft"
+msgstr ""
+
+msgctxt "new-merge.asDraftAbout"
+msgid "Others can see it and comment on it, and nobody can merge it before you say that it is ready."
+msgstr ""
+
+#. A box to tick. Maintainers are those who may write to the repository into which it is merged.
+msgctxt "new-merge.maintainers"
+msgid "Maintainers may push to it"
+msgstr ""
+
+msgctxt "new-merge.maintainersAbout"
+msgid "Those who may write to this repository can then push to the branch {branch} of your fork, too, until this is merged or closed."
+msgstr ""
+
+msgctxt "new-merge.create"
+msgid "Open the merge request"
+msgstr ""
+
+#. The heading while a merge request is loading.
+msgctxt "one-merge.waiting"
+msgid "Merge request"
+msgstr ""
+
+#. The title of the page. {title} is that of the merge request, and {number} its number.
+msgctxt "one-merge.title"
+msgid "{title}, #{number}"
+msgstr ""
+
+msgctxt "one-merge.commitsOf"
+msgid "Commits of {title}, #{number}"
+msgstr ""
+
+msgctxt "one-merge.filesOf"
+msgid "Changes of {title}, #{number}"
+msgstr ""
+
+#. The name of the links to the three pages of a merge request.
+msgctxt "one-merge.pages"
+msgid "Pages of this merge request"
+msgstr ""
+
+msgctxt "one-merge.conversation"
+msgid "Conversation"
+msgstr ""
+
+msgctxt "one-merge.commits"
+msgid "Commits"
+msgstr ""
+
+msgctxt "one-merge.files"
+msgid "Changes"
+msgstr ""
+
+#. A group in the list of everything that can be done with keys.
+msgctxt "one-merge.thisMerge"
+msgid "Merge request #{number}"
+msgstr ""
+
+#. {count} is the number of commits. <from/> and <into/> are names of branches.
+msgctxt "one-merge.openLine"
+msgid "<person/> wants to merge {count} commit from <from/> into <into/>"
+msgid_plural "<person/> wants to merge {count} commits from <from/> into <into/>"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "one-merge.mergedLine"
+msgid "<person/> merged {count} commit from <from/> into <into/> <time/>"
+msgid_plural "<person/> merged {count} commits from <from/> into <into/> <time/>"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "one-merge.closedLine"
+msgid "<person/> closed this <time/>. It was to merge <from/> into <into/>"
+msgstr ""
+
+msgctxt "one-merge.copyBranch"
+msgid "Copy the name of the branch"
+msgstr ""
+
+msgctxt "one-merge.more"
+msgid "More for this merge request"
+msgstr ""
+
+msgctxt "one-merge.makeReady"
+msgid "Mark it as ready"
+msgstr ""
+
+msgctxt "one-merge.isReadyNow"
+msgid "The merge request is ready now."
+msgstr ""
+
+msgctxt "one-merge.makeDraft"
+msgid "Make it a draft"
+msgstr ""
+
+msgctxt "one-merge.isDraftNow"
+msgid "The merge request is a draft now."
+msgstr ""
+
+msgctxt "one-merge.changeBase"
+msgid "Change the target branch"
+msgstr ""
+
+msgctxt "one-merge.changeBaseAbout"
+msgid "It is meant for <branch/> now. With another target branch the changes can differ, so approvals may no longer count."
+msgstr ""
+
+msgctxt "one-merge.baseChanged"
+msgid "It is to go into {branch} now."
+msgstr ""
+
+#. Maintainers are those who may write to the repository into which it is merged. The branch is in a fork.
+msgctxt "one-merge.letMaintainers"
+msgid "Let maintainers push to it"
+msgstr ""
+
+msgctxt "one-merge.stopMaintainers"
+msgid "No longer let maintainers push to it"
+msgstr ""
+
+msgctxt "one-merge.maintainersMay"
+msgid "Maintainers may push to your branch now."
+msgstr ""
+
+msgctxt "one-merge.maintainersMayNot"
+msgid "Maintainers may no longer push to your branch."
+msgstr ""
+
+#. The name of the column beside the conversation, for screen readers.
+msgctxt "one-merge.facts"
+msgid "Details of the merge request"
+msgstr ""
+
+msgctxt "one-merge.reviewers"
+msgid "Reviewers"
+msgstr ""
+
+msgctxt "one-merge.chooseReviewers"
+msgid "Choose reviewers"
+msgstr ""
+
+msgctxt "one-merge.nobodyToAsk"
+msgid "Nobody else can give a review here."
+msgstr ""
+
+#. The state of a reviewer, beside their name.
+msgctxt "one-merge.isAsked"
+msgid "Asked"
+msgstr ""
+
+msgctxt "one-merge.hasApproved"
+msgid "Approved"
+msgstr ""
+
+msgctxt "one-merge.wantsChanges"
+msgid "Asks for changes"
+msgstr ""
+
+#. The same for a review of commits that are not the last ones. {said} is “Approved” or “Asks for changes”.
+msgctxt "one-merge.wasEarlier"
+msgid "{said}, before the latest commits"
+msgstr ""
+
+msgctxt "one-merge.askAgain"
+msgid "Ask again"
+msgstr ""
+
+msgctxt "one-merge.askAgainThis"
+msgid "Ask {person} for a review again"
+msgstr ""
+
+msgctxt "one-merge.approvedBy"
+msgid "<person/> approved the changes <time/>"
+msgstr ""
+
+msgctxt "one-merge.askedForChanges"
+msgid "<person/> asked for changes <time/>"
+msgstr ""
+
+msgctxt "one-merge.reviewedBy"
+msgid "<person/> reviewed the changes <time/>"
+msgstr ""
+
+#. Beside a review.
+msgctxt "one-merge.stale"
+msgid "Before the last commits"
+msgstr ""
+
+msgctxt "one-merge.staleAbout"
+msgid "New commits came after this review."
+msgstr ""
+
+msgctxt "one-merge.dismissedBy"
+msgid "Dismissed by {person}"
+msgstr ""
+
+msgctxt "one-merge.dismiss"
+msgid "Dismiss it"
+msgstr ""
+
+msgctxt "one-merge.countAgain"
+msgid "Let it count again"
+msgstr ""
+
+msgctxt "one-merge.dismissTitle"
+msgid "Dismiss this review?"
+msgstr ""
+
+msgctxt "one-merge.dismissAbout"
+msgid "It stays here to read, and no longer counts for the merge."
+msgstr ""
+
+msgctxt "one-merge.dismissReason"
+msgid "Why?"
+msgstr ""
+
+#. Where a comment stands in a file.
+msgctxt "one-merge.line"
+msgid "Line {line}"
+msgstr ""
+
+msgctxt "one-merge.lines"
+msgid "Lines {from} to {to}"
+msgstr ""
+
+msgctxt "one-merge.oldLine"
+msgid "Line {line} of the old version"
+msgstr ""
+
+msgctxt "one-merge.oldLines"
+msgid "Lines {from} to {to} of the old version"
+msgstr ""
+
+#. The name of a conversation for screen readers. {lines} is “Line 12”.
+msgctxt "one-merge.conversationAt"
+msgid "Conversation about {path}, {lines}"
+msgstr ""
+
+#. The name of a piece of code for screen readers.
+msgctxt "one-merge.linesThen"
+msgid "The lines when this was written"
+msgstr ""
+
+msgctxt "one-merge.outdated"
+msgid "Outdated"
+msgstr ""
+
+msgctxt "one-merge.outdatedAbout"
+msgid "These lines have changed since, or are gone."
+msgstr ""
+
+msgctxt "one-merge.outdatedTitle"
+msgid "{count} conversation about lines that have changed"
+msgid_plural "{count} conversations about lines that have changed"
+msgstr[0] ""
+msgstr[1] ""
+
+#. A button that shows a conversation that is over.
+msgctxt "one-merge.settledBy"
+msgid "Resolved by {person}, {count} comment"
+msgid_plural "Resolved by {person}, {count} comments"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "one-merge.settle"
+msgid "Resolve"
+msgstr ""
+
+msgctxt "one-merge.unsettle"
+msgid "Open it again"
+msgstr ""
+
+msgctxt "one-merge.answer"
+msgid "Reply"
+msgstr ""
+
+msgctxt "one-merge.yourAnswer"
+msgid "Your reply"
+msgstr ""
+
+msgctxt "one-merge.commentDeleted"
+msgid "This comment was deleted."
+msgstr ""
+
+msgctxt "one-merge.bringBack"
+msgid "Bring back"
+msgstr ""
+
+#. On a comment that belongs to a review which is not finished.
+msgctxt "one-merge.notSent"
+msgid "Not sent"
+msgstr ""
+
+msgctxt "one-merge.notSentAbout"
+msgid "It belongs to your review. Nobody else sees it before you send that."
+msgstr ""
+
+msgctxt "one-merge.comment"
+msgid "Comment"
+msgstr ""
+
+#. The name of the field for a comment. {lines} is “Line 12”.
+msgctxt "one-merge.commentOn"
+msgid "{lines}: your comment"
+msgstr ""
+
+msgctxt "one-merge.beginReview"
+msgid "Begin a review"
+msgstr ""
+
+msgctxt "one-merge.beginReviewAbout"
+msgid "A review gathers comments, and others see them when you send it."
+msgstr ""
+
+msgctxt "one-merge.addToReview"
+msgid "Add to the review"
+msgstr ""
+
+msgctxt "one-merge.sendAtOnce"
+msgid "Send it at once"
+msgstr ""
+
+msgctxt "one-merge.giveReview"
+msgid "Give a review"
+msgstr ""
+
+msgctxt "one-merge.finishReview"
+msgid "Finish the review"
+msgstr ""
+
+msgctxt "one-merge.reviewNotSent"
+msgid "Your review is not sent. {count} comment in it is seen only by you."
+msgid_plural "Your review is not sent. {count} comments in it are seen only by you."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Below a diff. The + is the sign on a button.
+msgctxt "one-merge.howToComment"
+msgid "Point at a line and choose +, or use the arrow keys in the lines and press C."
+msgstr ""
+
+msgctxt "one-merge.reviewText"
+msgid "Your review"
+msgstr ""
+
+msgctxt "one-merge.withComments"
+msgid "{count} comment goes with it."
+msgid_plural "{count} comments go with it."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "one-merge.verdict"
+msgid "What do you think of it?"
+msgstr ""
+
+msgctxt "one-merge.justComment"
+msgid "Comment"
+msgstr ""
+
+msgctxt "one-merge.justCommentAbout"
+msgid "Says something without deciding"
+msgstr ""
+
+msgctxt "one-merge.approve"
+msgid "Approve"
+msgstr ""
+
+msgctxt "one-merge.approveAbout"
+msgid "It is good, and can be merged"
+msgstr ""
+
+msgctxt "one-merge.askForChanges"
+msgid "Ask for changes"
+msgstr ""
+
+msgctxt "one-merge.askForChangesAbout"
+msgid "Something has to change before it is merged"
+msgstr ""
+
+msgctxt "one-merge.notYourOwn"
+msgid "You opened this merge request, so you can comment, and others decide."
+msgstr ""
+
+msgctxt "one-merge.sendReview"
+msgid "Send the review"
+msgstr ""
+
+msgctxt "one-merge.sentComment"
+msgid "Your review is sent."
+msgstr ""
+
+msgctxt "one-merge.sentApproval"
+msgid "You have approved the changes."
+msgstr ""
+
+msgctxt "one-merge.sentChanges"
+msgid "You have asked for changes."
+msgstr ""
+
+msgctxt "one-merge.discardReview"
+msgid "Throw the review away"
+msgstr ""
+
+msgctxt "one-merge.discardTitle"
+msgid "Throw your review away?"
+msgstr ""
+
+msgctxt "one-merge.discardAbout"
+msgid "Nobody has seen it, and it cannot come back. {count} comment goes with it."
+msgid_plural "Nobody has seen it, and it cannot come back. {count} comments go with it."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Above a comparison of two texts of the same person.
+msgctxt "one-merge.reviewChangedTitle"
+msgid "This review has changed in another window"
+msgstr ""
+
+#. After sending a review or throwing it away. The same person was quicker in another window.
+msgctxt "one-merge.reviewChanged"
+msgid "You have changed this review in another window, so nothing was done here. Look at it again, and then decide."
+msgstr ""
+
+msgctxt "one-merge.discarded"
+msgid "Your review is gone."
+msgstr ""
+
+#. A group in the list of everything that can be done with keys.
+msgctxt "one-merge.conversations"
+msgid "Conversations"
+msgstr ""
+
+msgctxt "one-merge.nextTalk"
+msgid "Next conversation"
+msgstr ""
+
+msgctxt "one-merge.previousTalk"
+msgid "Previous conversation"
+msgstr ""
+
+#. In the head of a file. An open conversation is one that nobody has resolved.
+msgctxt "one-merge.openHere"
+msgid "{count} open conversation"
+msgid_plural "{count} open conversations"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "one-merge.commentOnLines"
+msgid "Comment on lines"
+msgstr ""
+
+msgctxt "one-merge.commentOnFile"
+msgid "Comment on lines of {path}"
+msgstr ""
+
+msgctxt "one-merge.fromLine"
+msgid "From line"
+msgstr ""
+
+msgctxt "one-merge.toLine"
+msgid "To line"
+msgstr ""
+
+#. Which version of a file the numbers of lines are from.
+msgctxt "one-merge.version"
+msgid "Version"
+msgstr ""
+
+msgctxt "one-merge.versionAfter"
+msgid "After the changes"
+msgstr ""
+
+msgctxt "one-merge.versionBefore"
+msgid "Before the changes"
+msgstr ""
+
+msgctxt "one-merge.enterLine"
+msgid "Enter the number of a line."
+msgstr ""
+
+#. A button that opens the field for a comment.
+msgctxt "one-merge.writeComment"
+msgid "Write"
+msgstr ""
+
+msgctxt "one-merge.newerCommits"
+msgid "Somebody has just pushed. These are the changes before that."
+msgstr ""
+
+msgctxt "one-merge.onlyBlanks"
+msgid "Only spaces or tabs differ."
+msgstr ""
+
+msgctxt "one-merge.noDifference"
+msgid "The files are the same as before."
+msgstr ""
+
+msgctxt "one-merge.noCommits"
+msgid "The base branch has all commits of this branch already."
+msgstr ""
+
+msgctxt "one-merge.lastCommits"
+msgid "These are the last {known} of {count} commit."
+msgid_plural "These are the last {known} of {count} commits."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "one-merge.close"
+msgid "Close the merge request"
+msgstr ""
+
+#. Below a diff, for fingers. The + is the sign on a button.
+msgctxt "one-merge.howToTouch"
+msgid "Tap the number of a line, then +, to comment on it."
+msgstr ""
+
+#. The headings of the part about merging. They say how things are.
+msgctxt "merging.isMerged"
+msgid "Merged"
+msgstr ""
+
+msgctxt "merging.isClosed"
+msgid "Closed without merging"
+msgstr ""
+
+msgctxt "merging.isMerging"
+msgid "It is being merged"
+msgstr ""
+
+msgctxt "merging.cannotNow"
+msgid "It cannot be merged yet"
+msgstr ""
+
+msgctxt "merging.isDraft"
+msgid "It is still a draft"
+msgstr ""
+
+msgctxt "merging.nothingLeft"
+msgid "There is nothing left to merge"
+msgstr ""
+
+msgctxt "merging.isLooking"
+msgid "Checking whether it can be merged"
+msgstr ""
+
+msgctxt "merging.hasToWait"
+msgid "Something is still missing"
+msgstr ""
+
+msgctxt "merging.isReady"
+msgid "It is ready to be merged"
+msgstr ""
+
+msgctxt "merging.mergedBy"
+msgid "<person/> merged it into <base/> <time/>."
+msgstr ""
+
+#. <id/> is the id of a commit.
+msgctxt "merging.toCommit"
+msgid "See the commit <id/>"
+msgstr ""
+
+msgctxt "merging.mergingAbout"
+msgid "This takes a moment. The page shows it when it is done."
+msgstr ""
+
+msgctxt "merging.baseGone"
+msgid "The branch <base/> is gone. Choose another one to merge into."
+msgstr ""
+
+msgctxt "merging.draftAbout"
+msgid "It is a draft. Nobody can merge it before it is marked as ready."
+msgstr ""
+
+msgctxt "merging.makeReady"
+msgid "Mark it as ready"
+msgstr ""
+
+msgctxt "merging.fits"
+msgid "It has no conflicts with <base/>."
+msgstr ""
+
+msgctxt "merging.looking"
+msgid "Checking for conflicts with <base/>."
+msgstr ""
+
+msgctxt "merging.nothingAbout"
+msgid "<base/> has all of these changes already."
+msgstr ""
+
+msgctxt "merging.conflicts"
+msgid "It has conflicts with <base/> in {count} file:"
+msgid_plural "It has conflicts with <base/> in {count} files:"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "merging.howToSolve"
+msgid "How to solve them"
+msgstr ""
+
+msgctxt "merging.solveAbout"
+msgid "Merge the other branch into yours on your computer, decide in each file what is right, commit, and push:"
+msgstr ""
+
+msgctxt "merging.protectedFiles"
+msgid "It changes {count} file that nobody may change:"
+msgid_plural "It changes {count} files that nobody may change:"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "merging.notAllowed"
+msgid "The rules of <base/> do not let you merge into it."
+msgstr ""
+
+#. <base/> is the branch to merge into.
+msgctxt "merging.behind"
+msgid "<base/> has {count} commit that is not in this branch."
+msgid_plural "<base/> has {count} commits that are not in this branch."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "merging.behindRule"
+msgid "The rules ask for the latest commits of <base/>, and {count} is missing from this branch."
+msgid_plural "The rules ask for the latest commits of <base/>, and {count} are missing from this branch."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Two buttons that bring the new commits of the base branch into this one.
+msgctxt "merging.updateByMerge"
+msgid "Update by merging"
+msgstr ""
+
+msgctxt "merging.updateByRebase"
+msgid "Update by rebasing"
+msgstr ""
+
+#. All of them passed. With one check, there is no number.
+msgctxt "merging.checksPassed"
+msgid "The check passed"
+msgid_plural "All {count} checks passed"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "merging.checksWarned"
+msgid "The checks passed with warnings"
+msgstr ""
+
+#. {passed} is how many of all checks passed.
+msgctxt "merging.checksRunning"
+msgid "The check is still running"
+msgid_plural "{passed} of {count} checks passed, and the rest are not finished yet"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "merging.checksFailed"
+msgid "The check failed"
+msgid_plural "{passed} of {count} checks passed, and at least one failed"
+msgstr[0] ""
+msgstr[1] ""
+
+#. {names} are the names of checks.
+msgctxt "merging.checksMissing"
+msgid "The rules wait for {count} check that has not reported yet: {names}"
+msgid_plural "The rules wait for {count} checks that have not reported yet: {names}"
+msgstr[0] ""
+msgstr[1] ""
+
+#. The state of one check.
+msgctxt "merging.checkPassed"
+msgid "Passed"
+msgstr ""
+
+msgctxt "merging.checkWarned"
+msgid "Warning"
+msgstr ""
+
+msgctxt "merging.checkRunning"
+msgid "Running"
+msgstr ""
+
+msgctxt "merging.checkFailed"
+msgid "Failed"
+msgstr ""
+
+msgctxt "merging.checkBroken"
+msgid "Error"
+msgstr ""
+
+msgctxt "merging.checkSkipped"
+msgid "Skipped"
+msgstr ""
+
+msgctxt "merging.approvedBy"
+msgid "Approved by {names}."
+msgstr ""
+
+#. {has} is how many have approved, and {count} how many have to.
+msgctxt "merging.approvals"
+msgid "{has} of {count} approval that the rules ask for."
+msgid_plural "{has} of {count} approvals that the rules ask for."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "merging.changesBy"
+msgid "{names} asked for changes."
+msgstr ""
+
+msgctxt "merging.changesAsked"
+msgid "Somebody asked for changes."
+msgstr ""
+
+msgctxt "merging.reviewsBy"
+msgid "Waiting for the review of {names}."
+msgstr ""
+
+msgctxt "merging.reviewsOpen"
+msgid "Somebody who was asked for a review has not given one yet."
+msgstr ""
+
+msgctxt "merging.mergesByItself"
+msgid "<person/> wants it to be merged by itself as soon as nothing is missing, since <time/>."
+msgstr ""
+
+msgctxt "merging.takeBack"
+msgid "Take that back"
+msgstr ""
+
+msgctxt "merging.branchGone"
+msgid "The branch <branch/> is gone."
+msgstr ""
+
+msgctxt "merging.branchGoneOpen"
+msgid "The branch <branch/> is gone, so nothing new can come. The commits are still here."
+msgstr ""
+
+msgctxt "merging.branchNotNeeded"
+msgid "Nobody needs the branch <branch/> any more."
+msgstr ""
+
+msgctxt "merging.deleteBranch"
+msgid "Delete the branch"
+msgstr ""
+
+msgctxt "merging.restoreBranch"
+msgid "Bring the branch back"
+msgstr ""
+
+msgctxt "merging.onlyWriters"
+msgid "Only those who may write to this repository can merge it."
+msgstr ""
+
+#. A verb: it opens the form for merging.
+msgctxt "merging.merge"
+msgid "Merge…"
+msgstr ""
+
+msgctxt "merging.way"
+msgid "How"
+msgstr ""
+
+msgctxt "merging.byMerge"
+msgid "With a merge commit"
+msgstr ""
+
+msgctxt "merging.byMergeAbout"
+msgid "All commits stay as they are, and one more joins the two branches."
+msgstr ""
+
+msgctxt "merging.byRebase"
+msgid "Rebased"
+msgstr ""
+
+msgctxt "merging.byRebaseAbout"
+msgid "Each commit is made again on top of the other branch. There is no merge commit."
+msgstr ""
+
+msgctxt "merging.byRebaseMerge"
+msgid "Rebased, with a merge commit"
+msgstr ""
+
+msgctxt "merging.byRebaseMergeAbout"
+msgid "Each commit is made again on top of the other branch, and one more says that they belong together."
+msgstr ""
+
+msgctxt "merging.bySquash"
+msgid "Squashed into one commit"
+msgstr ""
+
+msgctxt "merging.bySquashAbout"
+msgid "All changes become a single commit."
+msgstr ""
+
+msgctxt "merging.byForward"
+msgid "Fast-forward only"
+msgstr ""
+
+msgctxt "merging.byForwardAbout"
+msgid "No commit is made. It works only if the other branch has nothing new."
+msgstr ""
+
+msgctxt "merging.commitTitle"
+msgid "Title of the commit"
+msgstr ""
+
+msgctxt "merging.commitMessage"
+msgid "Message of the commit"
+msgstr ""
+
+msgctxt "merging.enterTitle"
+msgid "Enter a title for the commit."
+msgstr ""
+
+msgctxt "merging.deleteAfter"
+msgid "Delete the branch {branch} afterwards"
+msgstr ""
+
+msgctxt "merging.byForceAbout"
+msgid "Something is missing. You may merge it anyway, against the rules of the branch."
+msgstr ""
+
+msgctxt "merging.mergeNow"
+msgid "Merge now"
+msgstr ""
+
+msgctxt "merging.mergeAnyway"
+msgid "Merge anyway"
+msgstr ""
+
+msgctxt "merging.mergeWhenReady"
+msgid "Merge when ready"
+msgstr ""
+
+msgctxt "merging.merged"
+msgid "It is merged."
+msgstr ""
+
+msgctxt "merging.willMerge"
+msgid "It is merged as soon as nothing is missing."
+msgstr ""
+
+#. A button for a merge request whose commits came into the branch by another way.
+msgctxt "merging.wasByHand"
+msgid "It was merged by hand"
+msgstr ""
+
+msgctxt "merging.byHandTitle"
+msgid "Mark it as merged"
+msgstr ""
+
+msgctxt "merging.byHandAbout"
+msgid "For changes that are in <base/> already because somebody merged them elsewhere and pushed. Nothing in the repository changes."
+msgstr ""
+
+msgctxt "merging.commitId"
+msgid "Id of the commit"
+msgstr ""
+
+msgctxt "merging.commitIdHint"
+msgid "All 40 or 64 characters of the commit in which the merge ended."
+msgstr ""
+
+msgctxt "merging.enterCommit"
+msgid "Enter the whole id of a commit."
+msgstr ""
+
+msgctxt "merging.markMerged"
+msgid "Mark it as merged"
+msgstr ""
+
+#. Which of the ways to merge people can choose from. Their names are in “merging”.
+msgctxt "merging-settings.ways"
+msgid "Ways to merge"
+msgstr ""
+
+msgctxt "merging-settings.waysAbout"
+msgid "Whoever merges chooses one of these."
+msgstr ""
+
+msgctxt "merging-settings.byHand"
+msgid "Marked as merged by hand"
+msgstr ""
+
+msgctxt "merging-settings.byHandAbout"
+msgid "For changes that somebody merged elsewhere and pushed. The merge request is closed as merged, and nothing else happens."
+msgstr ""
+
+msgctxt "merging-settings.findByHand"
+msgid "Notice merges that were done by hand"
+msgstr ""
+
+msgctxt "merging-settings.findByHandAbout"
+msgid "When all commits of a merge request reach the branch with a push, it counts as merged."
+msgstr ""
+
+msgctxt "merging-settings.defaultWay"
+msgid "Offered first"
+msgstr ""
+
+msgctxt "merging-settings.defaultWayAbout"
+msgid "Has to be one of those that are allowed."
+msgstr ""
+
+msgctxt "merging-settings.allowOne"
+msgid "Allow at least one way to merge."
+msgstr ""
+
+msgctxt "merging-settings.defaultIsAllowed"
+msgid "This way is not allowed. Allow it above, or choose another one."
+msgstr ""
+
+msgctxt "merging-settings.updating"
+msgid "Updating a merge request"
+msgstr ""
+
+msgctxt "merging-settings.updatingAbout"
+msgid "When the branch to merge into has new commits, they can be brought into the other one."
+msgstr ""
+
+msgctxt "merging-settings.rebaseUpdate"
+msgid "Allow rebasing"
+msgstr ""
+
+msgctxt "merging-settings.rebaseUpdateAbout"
+msgid "Rebasing rewrites the commits and force-pushes the branch. Whoever has a copy of it on their computer has to fetch it again."
+msgstr ""
+
+msgctxt "merging-settings.defaultUpdate"
+msgid "Offered first"
+msgstr ""
+
+msgctxt "merging-settings.updateMerge"
+msgid "Merging"
+msgstr ""
+
+msgctxt "merging-settings.updateRebase"
+msgid "Rebasing"
+msgstr ""
+
+msgctxt "merging-settings.beginWith"
+msgid "Defaults"
+msgstr ""
+
+msgctxt "merging-settings.beginWithAbout"
+msgid "What is chosen at first. It can be changed for each merge request."
+msgstr ""
+
+msgctxt "merging-settings.deleteBranch"
+msgid "Delete the branch after the merge"
+msgstr ""
+
+msgctxt "merging-settings.deleteBranchAbout"
+msgid "It can be brought back from the merge request."
+msgstr ""
+
+msgctxt "merging-settings.maintainers"
+msgid "Let maintainers push to branches of forks"
+msgstr ""
+
+msgctxt "merging-settings.maintainersAbout"
+msgid "So they can correct something small themselves. Whoever opens the merge request decides."
+msgstr ""
+
+msgctxt "merging-settings.blanks"
+msgid "Ignore spaces and tabs in conflicts"
+msgstr ""
+
+msgctxt "merging-settings.blanksAbout"
+msgid "Two changes of the same line are no conflict if only spaces or tabs differ."
+msgstr ""
+
+msgctxt "merging-settings.saved"
+msgid "The settings for merging are saved."
+msgstr ""
+
+msgctxt "merging-settings.archived"
+msgid "This repository is archived, so nothing is merged."
+msgstr ""
+
+msgctxt "branch-rules.title"
+msgid "Rules"
+msgstr ""
+
+msgctxt "branch-rules.about"
+msgid "A rule says who may push to a branch, and what a merge request needs before it is merged into it. A protected branch cannot be deleted or forced unless its rule says so."
+msgstr ""
+
+msgctxt "branch-rules.archived"
+msgid "This repository is archived, so nobody can change its rules or its branches."
+msgstr ""
+
+msgctxt "branch-rules.none"
+msgid "No branch is protected. Everybody who may write can push to each of them."
+msgstr ""
+
+msgctxt "branch-rules.add"
+msgid "Protect a branch"
+msgstr ""
+
+msgctxt "branch-rules.change"
+msgid "Change"
+msgstr ""
+
+#. The same for screen readers. {name} is a branch or a pattern such as release/*.
+msgctxt "branch-rules.changeRule"
+msgid "Change the rule for {name}"
+msgstr ""
+
+msgctxt "branch-rules.moreFor"
+msgid "More for {name}"
+msgstr ""
+
+msgctxt "branch-rules.moveUp"
+msgid "Move up"
+msgstr ""
+
+msgctxt "branch-rules.moveDown"
+msgid "Move down"
+msgstr ""
+
+msgctxt "branch-rules.order"
+msgid "A rule with the exact name of a branch comes first. Among patterns, the upper one counts."
+msgstr ""
+
+msgctxt "branch-rules.orderSaved"
+msgid "The order is saved."
+msgstr ""
+
+msgctxt "branch-rules.deleteIt"
+msgid "Delete the rule"
+msgstr ""
+
+msgctxt "branch-rules.deleteTitle"
+msgid "Delete the rule for {name}?"
+msgstr ""
+
+msgctxt "branch-rules.deleteAbout"
+msgid "From then on, everybody who may write can push to these branches, force them and delete them, unless another rule fits."
+msgstr ""
+
+msgctxt "branch-rules.deleted"
+msgid "The rule is deleted."
+msgstr ""
+
+#. These sentences stand one after the other below the name of a rule.
+msgctxt "branch-rules.pushNobody"
+msgid "Nobody pushes directly."
+msgstr ""
+
+msgctxt "branch-rules.pushWriters"
+msgid "Everybody who may write can push."
+msgstr ""
+
+msgctxt "branch-rules.pushListed"
+msgid "Only some may push."
+msgstr ""
+
+msgctxt "branch-rules.needsApprovals"
+msgid "A merge needs {count} approval."
+msgid_plural "A merge needs {count} approvals."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "branch-rules.needsChecks"
+msgid "{count} check has to pass: {names}."
+msgid_plural "{count} checks have to pass: {names}."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "branch-rules.needsAllChecks"
+msgid "All checks have to pass."
+msgstr ""
+
+msgctxt "branch-rules.guardsFiles"
+msgid "Some files cannot be changed."
+msgstr ""
+
+msgctxt "branch-rules.newRule"
+msgid "A new rule"
+msgstr ""
+
+#. <name/> is a branch or a pattern.
+msgctxt "branch-rules.ruleFor"
+msgid "The rule for <name/>"
+msgstr ""
+
+msgctxt "branch-rules.name"
+msgid "Branch or pattern"
+msgstr ""
+
+msgctxt "branch-rules.nameHint"
+msgid "release/* fits all branches directly below release/. Two stars fit any number of parts."
+msgstr ""
+
+msgctxt "branch-rules.enterName"
+msgid "Enter the name of a branch or a pattern."
+msgstr ""
+
+msgctxt "branch-rules.enterNumber"
+msgid "Enter a number, or 0 for none."
+msgstr ""
+
+msgctxt "branch-rules.enterSomebody"
+msgid "Choose somebody below, or something else here."
+msgstr ""
+
+msgctxt "branch-rules.pushing"
+msgid "Pushing"
+msgstr ""
+
+msgctxt "branch-rules.mayPush"
+msgid "Who may push directly?"
+msgstr ""
+
+msgctxt "branch-rules.mayPushHint"
+msgid "Merge requests are merged by other rules, which are below."
+msgstr ""
+
+msgctxt "branch-rules.mayForce"
+msgid "Who may force-push?"
+msgstr ""
+
+msgctxt "branch-rules.mayForceHint"
+msgid "Forcing can throw commits away. It needs the right to push, too."
+msgstr ""
+
+msgctxt "branch-rules.mayDelete"
+msgid "Who may delete it?"
+msgstr ""
+
+#. Answers to “Who may …?”
+msgctxt "branch-rules.nobody"
+msgid "Nobody"
+msgstr ""
+
+msgctxt "branch-rules.writers"
+msgid "Everybody who may write"
+msgstr ""
+
+msgctxt "branch-rules.onlyListed"
+msgid "Only certain people and teams"
+msgstr ""
+
+msgctxt "branch-rules.nobodyElse"
+msgid "Nobody else"
+msgstr ""
+
+msgctxt "branch-rules.merging"
+msgid "Merging"
+msgstr ""
+
+msgctxt "branch-rules.mayMerge"
+msgid "Who may merge into it?"
+msgstr ""
+
+msgctxt "branch-rules.approvals"
+msgid "How many approvals does it need?"
+msgstr ""
+
+msgctxt "branch-rules.approvalsHint"
+msgid "The author of a merge request does not count."
+msgstr ""
+
+msgctxt "branch-rules.whoCounts"
+msgid "Whose approval counts?"
+msgstr ""
+
+msgctxt "branch-rules.blockOnChanges"
+msgid "Wait while somebody asks for changes"
+msgstr ""
+
+msgctxt "branch-rules.blockOnRequests"
+msgid "Wait for everybody who was asked for a review"
+msgstr ""
+
+msgctxt "branch-rules.blockOnOutdated"
+msgid "Merge only what has the latest commits of this branch"
+msgstr ""
+
+msgctxt "branch-rules.dismissStale"
+msgid "Dismiss approvals when new commits come"
+msgstr ""
+
+msgctxt "branch-rules.dismissStaleHint"
+msgid "Whoever approved has to look again."
+msgstr ""
+
+msgctxt "branch-rules.ignoreStale"
+msgid "Do not count approvals of older commits"
+msgstr ""
+
+msgctxt "branch-rules.ignoreStaleHint"
+msgid "They stay, and count again if the branch goes back to those commits."
+msgstr ""
+
+msgctxt "branch-rules.checks"
+msgid "Checks"
+msgstr ""
+
+msgctxt "branch-rules.needChecks"
+msgid "Checks have to pass"
+msgstr ""
+
+msgctxt "branch-rules.needChecksHint"
+msgid "Without names below, all that reported have to."
+msgstr ""
+
+msgctxt "branch-rules.whichChecks"
+msgid "Which ones?"
+msgstr ""
+
+msgctxt "branch-rules.whichChecksHint"
+msgid "One name in each line. A star stands for anything but a slash."
+msgstr ""
+
+msgctxt "branch-rules.knownChecks"
+msgid "Reported lately:"
+msgstr ""
+
+msgctxt "branch-rules.addCheck"
+msgid "Add the check {name}"
+msgstr ""
+
+msgctxt "branch-rules.files"
+msgid "Files"
+msgstr ""
+
+msgctxt "branch-rules.guarded"
+msgid "Files that nobody may change"
+msgstr ""
+
+msgctxt "branch-rules.guardedHint"
+msgid "Patterns with semicolons between them, such as LICENSE;ci/**"
+msgstr ""
+
+msgctxt "branch-rules.free"
+msgid "Files that everybody who may write can always change"
+msgstr ""
+
+msgctxt "branch-rules.freeHint"
+msgid "A push that changes only these is let through."
+msgstr ""
+
+msgctxt "branch-rules.exceptions"
+msgid "Exceptions"
+msgstr ""
+
+msgctxt "branch-rules.forAdmins"
+msgid "The rule also applies to administrators of the repository"
+msgstr ""
+
+msgctxt "branch-rules.forAdminsHint"
+msgid "Without this, whoever administers the repository can merge against the rule, after a question. Pushes follow the rule for everybody."
+msgstr ""
+
+msgctxt "branch-rules.mayBypass"
+msgid "Who else may merge against the rule?"
+msgstr ""
+
+#. The name of a list of people for screen readers. {what} is a question from above.
+msgctxt "branch-rules.listOf"
+msgid "People and teams: {what}"
+msgstr ""
+
+msgctxt "branch-rules.nobodyListed"
+msgid "Nobody yet."
+msgstr ""
+
+msgctxt "branch-rules.choosePeople"
+msgid "Choose people and teams"
+msgstr ""
+
+msgctxt "branch-rules.nobodyToChoose"
+msgid "Nobody else may write to this repository."
+msgstr ""
+
+#. {name} is the name of a team.
+msgctxt "branch-rules.team"
+msgid "Team {name}"
+msgstr ""
+
+msgctxt "branch-rules.protect"
+msgid "Protect"
+msgstr ""
+
+msgctxt "branch-rules.saved"
+msgid "The rule is saved."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.webhooks"
+msgid "There can be at most {most} webhooks here."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-webhook-url"
+msgid "The address has to begin with https:// or http://, with at most {most} characters, only plain letters, digits and signs, and without a user name, a password or a #."
+msgstr ""
+
+#. {host} is a name such as ci.example.com, or an address of the internet.
+msgctxt "errors.webhook-internal"
+msgid "{host} leads to an internal address, and webhooks may not go there. An administrator can allow it with the setting webhooks.allowed_hosts."
+msgstr ""
+
+msgctxt "errors.bad-webhook-filter"
+msgid "This is no pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] and \\ are not allowed."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-webhook-header"
+msgid "The authorization header can have at most {most} characters: only plain letters, digits, signs and spaces, and no line breaks."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-webhook-secret"
+msgid "The secret can have at most {most} bytes."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-webhook-name"
+msgid "The name can have at most {most} bytes, in one line."
+msgstr ""
+
+msgctxt "errors.secret-key-unusable"
+msgid "The server cannot keep secrets, because its key for them is missing or damaged. An administrator can find the reason with blood-source doctor."
+msgstr ""
+
+#. In the list of sections, and heading: what the server does by itself, such as cleaning up.
+msgctxt "administration.backgroundWork"
+msgid "Background work"
+msgstr ""
+
+#. Heading above the list of tasks.
+msgctxt "background-work.tasks"
+msgid "Tasks"
+msgstr ""
+
+#. Below the heading background-work.tasks.
+msgctxt "background-work.tasksAbout"
+msgid "What the server has to do and nobody waits for, such as sending webhooks. A task that is done leaves this list."
+msgstr ""
+
+#. In a dark box above the list, when something needs attention.
+msgctxt "background-work.someFailed"
+msgid "{count} task failed. The server does not try it again by itself. Correct the cause, then run it again."
+msgid_plural "{count} tasks failed. The server does not try them again by itself. Correct the cause, then run them again."
+msgstr[0] ""
+msgstr[1] ""
+
+#. A link after background-work.someFailed: to the list of only those that failed.
+msgctxt "background-work.showFailed"
+msgid "Show what failed"
+msgstr ""
+
+#. For screen readers: the name of the choices background-work.all, failed, running and waiting.
+msgctxt "background-work.whichTasks"
+msgid "Which tasks"
+msgstr ""
+
+#. One of the choices for background-work.whichTasks, before a number.
+msgctxt "background-work.all"
+msgid "All"
+msgstr ""
+
+#. One of the choices for background-work.whichTasks, before a number: tasks that failed.
+msgctxt "background-work.failed"
+msgid "Failed"
+msgstr ""
+
+#. One of the choices for background-work.whichTasks, before a number: tasks that the server is doing now.
+msgctxt "background-work.running"
+msgid "Running"
+msgstr ""
+
+#. One of the choices for background-work.whichTasks, before a number: tasks that wait.
+msgctxt "background-work.waiting"
+msgid "Waiting"
+msgstr ""
+
+#. In place of the list, with a tick: there are no tasks at all.
+msgctxt "background-work.nothingWaits"
+msgid "Nothing waits. The server has done everything there was to do."
+msgstr ""
+
+#. In place of the list.
+msgctxt "background-work.nothingFailed"
+msgid "No task failed."
+msgstr ""
+
+#. In place of the list.
+msgctxt "background-work.nothingRuns"
+msgid "No task is running now."
+msgstr ""
+
+#. In place of the list, when tasks run or failed but none waits.
+msgctxt "background-work.noneWaits"
+msgid "No task is waiting."
+msgstr ""
+
+#. In place of the list, on a page after the last one.
+msgctxt "background-work.pastTheEnd"
+msgid "There are no more tasks."
+msgstr ""
+
+#. State of one task, with an icon.
+msgctxt "background-work.taskFailed"
+msgid "Failed"
+msgstr ""
+
+#. State of one task, with an icon: the server is doing it now.
+msgctxt "background-work.taskRuns"
+msgid "Running"
+msgstr ""
+
+#. State of one task, with an icon.
+msgctxt "background-work.taskWaits"
+msgid "Waiting"
+msgstr ""
+
+#. After background-work.taskFailed. {count} is how often it was tried, <time/> is such as “3 days ago”.
+msgctxt "background-work.failedAfter"
+msgid "Stopped after {count} try, <time/>"
+msgid_plural "Stopped after {count} tries, <time/>"
+msgstr[0] ""
+msgstr[1] ""
+
+#. After background-work.taskRuns. {number} is 1 for the first try. <time/> is such as “3 minutes ago”.
+msgctxt "background-work.runsSince"
+msgid "Try number {number}, started <time/>"
+msgstr ""
+
+#. After background-work.taskRuns, when somebody asked for the same task once more meanwhile.
+msgctxt "background-work.runsAgain"
+msgid "Runs once more afterwards."
+msgstr ""
+
+#. After background-work.taskWaits, about a task that was not tried yet. <time/> is such as “in 3 minutes”.
+msgctxt "background-work.firstTry"
+msgid "First try <time/>"
+msgstr ""
+
+#. After background-work.taskWaits, about a task that was not tried yet and whose time has come.
+msgctxt "background-work.firstTryNow"
+msgid "First try as soon as it is its turn"
+msgstr ""
+
+#. After background-work.taskWaits. {count} is how often it was tried, <time/> is such as “in 3 minutes”.
+msgctxt "background-work.nextTry"
+msgid "{count} try so far, next one <time/>"
+msgid_plural "{count} tries so far, next one <time/>"
+msgstr[0] ""
+msgstr[1] ""
+
+#. After background-work.taskWaits. {count} is how often it was tried. The time of the next try has come.
+msgctxt "background-work.nextTryNow"
+msgid "{count} try so far, next one as soon as it is its turn"
+msgid_plural "{count} tries so far, next one as soon as it is its turn"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Before the reason why a task or something that repeats failed. <reason/> is a message of Git or of the server, in English.
+msgctxt "background-work.because"
+msgid "Reason: <reason/>"
+msgstr ""
+
+#. Before the reason why the try before failed. The task is tried again. <reason/> is a message of Git or of the server, in English.
+msgctxt "background-work.lastTime"
+msgid "The last try failed: <reason/>"
+msgstr ""
+
+#. What a task is about. {number} is the number of the task, <repository/> is such as “ada/engine”, as a link.
+msgctxt "background-work.aboutRepository"
+msgid "Task {number}, for <repository/>"
+msgstr ""
+
+#. What a task is about. {number} is the number of the task, <merge/> is a merge request, such as “ada/engine#12”, as a link.
+msgctxt "background-work.aboutMerge"
+msgid "Task {number}, for the merge request <merge/>"
+msgstr ""
+
+#. {number} is the number of a task, for the command line.
+msgctxt "background-work.number"
+msgid "Task {number}"
+msgstr ""
+
+#. On a button: a failed task begins again. Screen readers say the name of the task after it.
+msgctxt "background-work.runAgain"
+msgid "Run again"
+msgstr ""
+
+#. On a button: a task, or something that repeats, begins at once. Screen readers say the name of the task after it.
+msgctxt "background-work.runNow"
+msgid "Run now"
+msgstr ""
+
+#. Said for a moment after background-work.runNow or runAgain was pressed.
+msgctxt "background-work.begins"
+msgid "It begins as soon as it is its turn."
+msgstr ""
+
+#. Heading above the list of what the server does again and again.
+msgctxt "background-work.repeats"
+msgid "Scheduled tasks"
+msgstr ""
+
+#. Below the heading background-work.repeats.
+msgctxt "background-work.repeatsAbout"
+msgid "The server does these by itself. Running one now does not change when it runs next."
+msgstr ""
+
+#. In place of the list.
+msgctxt "background-work.nothingRepeats"
+msgid "Nothing repeats on this server."
+msgstr ""
+
+#. How often something is done.
+msgctxt "background-work.everyMinutes"
+msgid "Every minute"
+msgid_plural "Every {count} minutes"
+msgstr[0] ""
+msgstr[1] ""
+
+#. How often something is done.
+msgctxt "background-work.everyHours"
+msgid "Every hour"
+msgid_plural "Every {count} hours"
+msgstr[0] ""
+msgstr[1] ""
+
+#. How often something is done. <rule/> is a rule as in cron, such as “30 2 * * *”.
+msgctxt "background-work.byRule"
+msgid "By the rule <rule/>, in UTC"
+msgstr ""
+
+#. In place of how often something is done.
+msgctxt "background-work.byHand"
+msgid "Only when somebody starts it"
+msgstr ""
+
+#. After how often something is done, such as “Every hour”. <time/> is such as “in 3 minutes”.
+msgctxt "background-work.nextRun"
+msgid "Next run <time/>"
+msgstr ""
+
+#. After how often something is done, such as “Every hour”. Its time has come.
+msgctxt "background-work.nextRunNow"
+msgid "Next run as soon as it is its turn"
+msgstr ""
+
+#. State of something that repeats, with a tick.
+msgctxt "background-work.worked"
+msgid "Worked"
+msgstr ""
+
+#. State of something that repeats, with a cross.
+msgctxt "background-work.didNotWork"
+msgid "Failed"
+msgstr ""
+
+#. After background-work.worked or didNotWork. <time/> is such as “3 minutes ago”.
+msgctxt "background-work.lastRun"
+msgid "Last run <time/>"
+msgstr ""
+
+#. State of something that repeats.
+msgctxt "background-work.neverRan"
+msgid "Has not run yet"
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.cleanup"
+msgid "Clean up"
+msgstr ""
+
+#. Below background-work.cleanup: what that does and why.
+msgctxt "background-work.cleanupAbout"
+msgid "Deletes for good what has expired: old sign-ins, and repositories and accounts that were deleted long enough ago."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.packAll"
+msgid "Pack all repositories"
+msgstr ""
+
+#. Below background-work.packAll: what that does and why.
+msgctxt "background-work.packAllAbout"
+msgid "Git packs the objects of every repository, so that they take less room and are read faster. The server packs each repository by itself when it needs it, so this is only for when you want it now."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.sweep"
+msgid "Finish interrupted merges"
+msgstr ""
+
+#. Below background-work.sweep: what that does and why.
+msgctxt "background-work.sweepAbout"
+msgid "Finds merge requests whose merge was cut short, for example by a full disk, and those that can merge by themselves by now."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.hold"
+msgid "Check the commits of merge requests"
+msgstr ""
+
+#. Below background-work.hold: what that does and why.
+msgctxt "background-work.holdAbout"
+msgid "Makes sure after a start of the server that Git keeps the commits of every merge request in a repository."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.follow"
+msgid "Update merge requests"
+msgstr ""
+
+#. Below background-work.follow: what that does and why.
+msgctxt "background-work.followAbout"
+msgid "Brings the merge requests of a repository up to date after something was pushed or merged."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.auto"
+msgid "Merge when ready"
+msgstr ""
+
+#. Below background-work.auto: what that does and why.
+msgctxt "background-work.autoAbout"
+msgid "Merges a merge request for which somebody chose to merge as soon as everything is ready."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.webhook"
+msgid "Send a webhook"
+msgstr ""
+
+#. Below background-work.webhook: what that does and why.
+msgctxt "background-work.webhookAbout"
+msgid "Tells another server that something happened here. If it does not answer, the server tries again later."
+msgstr ""
+
+#. Title of the page with everything that somebody has to do.
+msgctxt "waiting.title"
+msgid "Waiting for you"
+msgstr ""
+
+msgctxt "waiting.reviews"
+msgid "Give a review"
+msgstr ""
+
+msgctxt "waiting.reviewsAbout"
+msgid "Somebody wants to know what you think of these changes."
+msgstr ""
+
+msgctxt "waiting.changes"
+msgid "Make the changes that a review asks for"
+msgstr ""
+
+msgctxt "waiting.changesAbout"
+msgid "These are yours, and a reviewer asked for changes."
+msgstr ""
+
+msgctxt "waiting.checks"
+msgid "Look at failed checks"
+msgstr ""
+
+msgctxt "waiting.checksAbout"
+msgid "These are yours, and a check of the last commit failed."
+msgstr ""
+
+msgctxt "waiting.merges"
+msgid "Merge requests assigned to you"
+msgstr ""
+
+msgctxt "waiting.issues"
+msgid "Issues assigned to you"
+msgstr ""
+
+#. Below the first 20 of more, a link to the page that has all of them.
+msgctxt "waiting.seeList"
+msgid "See the whole list"
+msgstr ""
+
+msgctxt "waiting.nothing"
+msgid "Nothing waits for you"
+msgstr ""
+
+msgctxt "waiting.nothingAbout"
+msgid "Reviews to give, work assigned to you and trouble with your own merge requests show up here."
+msgstr ""
+
+msgctxt "errors.webhook-nothing-to-test"
+msgid "There is no repository here yet, so there is nothing to test the webhook with."
+msgstr ""
+
+#. In the list of settings, and the heading of that page: requests that tell another server what happened here.
+msgctxt "hooks.webhooks"
+msgid "Webhooks"
+msgstr ""
+
+#. Heading of the page of one webhook.
+msgctxt "hooks.webhook"
+msgid "Webhook"
+msgstr ""
+
+#. Heading of the page with the form for a new webhook.
+msgctxt "hooks.newWebhook"
+msgid "New webhook"
+msgstr ""
+
+#. Heading of the page about one request that a webhook sent.
+msgctxt "hooks.delivery"
+msgid "Delivery"
+msgstr ""
+
+#. Heading above the list of webhooks.
+msgctxt "hooks.whoHears"
+msgid "Who is told what happens"
+msgstr ""
+
+#. Below hooks.whoHears, in the settings of a repository.
+msgctxt "hooks.aboutRepository"
+msgid "Each of these addresses gets a request when something happens in this repository, such as a push or a new issue. That is how a CI or a chat hears of it."
+msgstr ""
+
+#. Below hooks.whoHears, in the settings of an organisation.
+msgctxt "hooks.aboutOrganisation"
+msgid "Each of these addresses gets a request when something happens in any repository of this organisation. That is how a CI or a chat hears of it."
+msgstr ""
+
+#. Below hooks.whoHears, in the settings of one's account.
+msgctxt "hooks.aboutAccount"
+msgid "Each of these addresses gets a request when something happens in any of your own repositories. That is how a CI or a chat hears of it."
+msgstr ""
+
+#. Below hooks.whoHears, for administrators.
+msgctxt "hooks.aboutServer"
+msgid "Each of these addresses gets a request when something happens in any repository of this server, also in private ones."
+msgstr ""
+
+#. A button above the list: it leads to the form.
+msgctxt "hooks.add"
+msgid "Add a webhook"
+msgstr ""
+
+#. The button that sends the form for a new webhook.
+msgctxt "hooks.addThis"
+msgid "Add this webhook"
+msgstr ""
+
+#. Instead of the list.
+msgctxt "hooks.none"
+msgid "There is no webhook here yet."
+msgstr ""
+
+#. A mark beside the name of a webhook that sends nothing.
+msgctxt "hooks.off"
+msgid "Switched off"
+msgstr ""
+
+#. A state in the list of webhooks.
+msgctxt "hooks.nothingSent"
+msgid "Nothing sent yet"
+msgstr ""
+
+#. A state in the list of webhooks, before a time: the last request got a good answer.
+msgctxt "hooks.lastArrived"
+msgid "Last one arrived"
+msgstr ""
+
+#. A state in the list of webhooks, before a time: the last request got no good answer.
+msgctxt "hooks.lastFailed"
+msgid "Last one failed"
+msgstr ""
+
+#. Instead of a form.
+msgctxt "hooks.archived"
+msgid "This repository is archived. Its webhooks can be read, but not changed, and they send nothing."
+msgstr ""
+
+#. Heading above the form for a new webhook.
+msgctxt "hooks.whereAndWhat"
+msgid "Where to send what"
+msgstr ""
+
+#. Label of a field: the address on the internet that gets the requests.
+msgctxt "hooks.url"
+msgid "Address"
+msgstr ""
+
+#. Below hooks.url.
+msgctxt "hooks.urlHint"
+msgid "Where the request goes. The other server says what belongs here."
+msgstr ""
+
+#. An error at hooks.url.
+msgctxt "hooks.enterUrl"
+msgid "Enter the address that gets the requests."
+msgstr ""
+
+#. Opens the explanation hooks.internalWhy, below hooks.url.
+msgctxt "hooks.whichAddresses"
+msgid "Which addresses are refused?"
+msgstr ""
+
+#. Below hooks.whichAddresses.
+msgctxt "hooks.internalWhy"
+msgid "Addresses inside the network of this server are refused: the server itself, private networks, and those where a cloud keeps its credentials. Otherwise everybody who may add a webhook could reach what is there."
+msgstr ""
+
+#. After hooks.internalWhy.
+msgctxt "hooks.internalWhen"
+msgid "The server looks when you save, and again before each request, because a name can lead elsewhere later."
+msgstr ""
+
+#. After hooks.internalWhen, before an example. <command/> is the name of a setting.
+msgctxt "hooks.internalAllow"
+msgid "Does your CI or chat run in that network? Whoever runs the server can allow single hosts and networks with <command/> in the configuration file. It counts after a restart of the server."
+msgstr ""
+
+#. Label of a field: what people call the webhook.
+msgctxt "hooks.name"
+msgid "Name"
+msgstr ""
+
+#. Below hooks.name.
+msgctxt "hooks.nameHint"
+msgid "For you and others here. Without one, the list shows the host."
+msgstr ""
+
+#. Above the choices hooks.onlyPushes, everything and someEvents.
+msgctxt "hooks.events"
+msgid "What to send"
+msgstr ""
+
+#. One of the choices for hooks.events.
+msgctxt "hooks.onlyPushes"
+msgid "Only pushes"
+msgstr ""
+
+#. One of the choices for hooks.events.
+msgctxt "hooks.everything"
+msgid "Everything"
+msgstr ""
+
+#. Below hooks.everything.
+msgctxt "hooks.everythingHint"
+msgid "Pushes, issues, merge requests, reviews, comments, statuses and what happens to the repository itself."
+msgstr ""
+
+#. One of the choices for hooks.events. It opens a list to pick from.
+msgctxt "hooks.someEvents"
+msgid "What I pick"
+msgstr ""
+
+#. An error at hooks.events.
+msgctxt "hooks.chooseEvent"
+msgid "Pick at least one thing to send."
+msgstr ""
+
+#. Label of a field: a pattern for names.
+msgctxt "hooks.branches"
+msgid "Branches and tags"
+msgstr ""
+
+#. Below hooks.branches. The patterns stay as they are.
+msgctxt "hooks.branchesHint"
+msgid "Only pushes, new and deleted branches and tags are looked at. Write main, release/* or {{main,release/**}}, and * for all."
+msgstr ""
+
+#. Label of a field, as for a password.
+msgctxt "hooks.secret"
+msgid "Secret"
+msgstr ""
+
+#. Below hooks.secret.
+msgctxt "hooks.secretHint"
+msgid "A long random text that only you and the other server know. Requests are signed with it, so that the other server can tell who sent them."
+msgstr ""
+
+#. A box to tick below hooks.secret and hooks.authorization: shows what somebody types there.
+msgctxt "hooks.showSecret"
+msgid "Show what I type"
+msgstr ""
+
+#. Below hooks.secret, when there is one.
+msgctxt "hooks.secretKept"
+msgid "There is a secret, and it is not shown again. Leave this empty to keep it."
+msgstr ""
+
+#. A box to tick below hooks.secretKept.
+msgctxt "hooks.dropSecret"
+msgid "Send without a secret from now on"
+msgstr ""
+
+#. Label of a field. Authorization is the name of a header in HTTP.
+msgctxt "hooks.authorization"
+msgid "Authorization header"
+msgstr ""
+
+#. Below hooks.authorization. Bearer stays as it is.
+msgctxt "hooks.authorizationHint"
+msgid "If the other server asks for one, such as Bearer and a token. Most don’t."
+msgstr ""
+
+#. Below hooks.authorization, when there is one.
+msgctxt "hooks.authorizationKept"
+msgid "There is one, and it is not shown again. Leave this empty to keep it."
+msgstr ""
+
+#. A box to tick below hooks.authorizationKept.
+msgctxt "hooks.dropAuthorization"
+msgid "Send without this header from now on"
+msgstr ""
+
+#. A warning while somebody changes hooks.url.
+msgctxt "hooks.losesHeader"
+msgid "The address is another one now. The authorization header was meant for the old one, so it goes away when you save. Enter one again if the new address needs it."
+msgstr ""
+
+#. Opens the fields hooks.contentType, method and kind.
+msgctxt "hooks.format"
+msgid "How the request looks"
+msgstr ""
+
+#. Label of a list with hooks.asJson and asForm.
+msgctxt "hooks.contentType"
+msgid "Format of the content"
+msgstr ""
+
+#. Below hooks.contentType.
+msgctxt "hooks.contentTypeHint"
+msgid "JSON unless the other server says otherwise."
+msgstr ""
+
+#. One of the choices for hooks.contentType.
+msgctxt "hooks.asJson"
+msgid "JSON"
+msgstr ""
+
+#. One of the choices for hooks.contentType. “payload” is a name and stays.
+msgctxt "hooks.asForm"
+msgid "A form with the JSON in the field payload"
+msgstr ""
+
+#. Label of a list with POST and GET, which are methods of HTTP.
+msgctxt "hooks.method"
+msgid "Method"
+msgstr ""
+
+#. Below hooks.method.
+msgctxt "hooks.methodHint"
+msgid "With GET, the content is in the address. Gogs knows only POST."
+msgstr ""
+
+#. Label of a list with the names of programs: Forgejo, Gitea, Gogs.
+msgctxt "hooks.kind"
+msgid "Made for"
+msgstr ""
+
+#. Below hooks.kind.
+msgctxt "hooks.kindHint"
+msgid "Only a note for you. The requests are the same for all three."
+msgstr ""
+
+#. A box to tick: whether the webhook sends anything.
+msgctxt "hooks.active"
+msgid "Switched on"
+msgstr ""
+
+#. Below hooks.active.
+msgctxt "hooks.activeHint"
+msgid "What happens while it is off is not sent later either."
+msgstr ""
+
+#. Said for a moment after a new webhook was made.
+msgctxt "hooks.added"
+msgid "The webhook is there. Send a test to see whether it arrives."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "hooks.saved"
+msgid "The webhook is saved."
+msgstr ""
+
+#. What a webhook sends, in a list.
+msgctxt "hooks.hearsAll"
+msgid "Sends everything"
+msgstr ""
+
+#. What a webhook sends. {events} is a list such as “Pushes, Forks”.
+msgctxt "hooks.hears"
+msgid "Sends: {events}"
+msgstr ""
+
+#. Heading above the list of requests that a webhook sent.
+msgctxt "hooks.deliveries"
+msgid "What it sent"
+msgstr ""
+
+#. Below hooks.deliveries.
+msgctxt "hooks.deliveriesAbout"
+msgid "The newest first. The last 100 stay here, for 30 days at most. If one does not arrive, the server tries again for about a day."
+msgstr ""
+
+#. Above the list of what it sent.
+msgctxt "hooks.isOff"
+msgid "This webhook is switched off. It sends only tests, and what you repeat."
+msgstr ""
+
+#. A button.
+msgctxt "hooks.sendTest"
+msgid "Send a test"
+msgstr ""
+
+#. Beside the button hooks.sendTest.
+msgctxt "hooks.testAbout"
+msgid "Sends a push with the newest commit there is here."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "hooks.testSent"
+msgid "The test is on its way."
+msgstr ""
+
+#. Instead of the list of what a webhook sent.
+msgctxt "hooks.noDeliveries"
+msgid "Nothing was sent yet."
+msgstr ""
+
+#. When somebody asks for a page that is not there.
+msgctxt "hooks.pastTheEnd"
+msgid "The list ends before this page."
+msgstr ""
+
+#. A mark beside a request that repeats an earlier one.
+msgctxt "hooks.repeated"
+msgid "Repeated"
+msgstr ""
+
+#. A button: sends the same request once more.
+msgctxt "hooks.repeat"
+msgid "Send again"
+msgstr ""
+
+#. Beside the button hooks.repeat.
+msgctxt "hooks.repeatAbout"
+msgid "The same content goes out once more, as a delivery of its own, to the address that the webhook has now."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "hooks.repeatSent"
+msgid "It is on its way again."
+msgstr ""
+
+#. A state: the other server gave a good answer.
+msgctxt "hooks.arrived"
+msgid "Arrived"
+msgstr ""
+
+#. A state: there was no good answer, and the server does not try again.
+msgctxt "hooks.failed"
+msgid "Failed"
+msgstr ""
+
+#. A state: it is sent in a moment.
+msgctxt "hooks.waits"
+msgid "On its way"
+msgstr ""
+
+#. A state: it did not arrive yet, and the server tries again.
+msgctxt "hooks.triedAgain"
+msgid "Will be tried again"
+msgstr ""
+
+#. Heading above the form of a webhook.
+msgctxt "hooks.settings"
+msgid "Settings"
+msgstr ""
+
+#. Heading.
+msgctxt "hooks.deleteTitle"
+msgid "Delete this webhook"
+msgstr ""
+
+#. Below hooks.deleteTitle.
+msgctxt "hooks.deleteAbout"
+msgid "Nothing more is sent to its address, and the list of what it sent goes too."
+msgstr ""
+
+#. A button.
+msgctxt "hooks.deleteOne"
+msgid "Delete the webhook"
+msgstr ""
+
+#. Heading of the window that asks.
+msgctxt "hooks.deleteQuestion"
+msgid "Delete this webhook?"
+msgstr ""
+
+#. <name/> is the name of the webhook, in bold.
+msgctxt "hooks.deleteQuestionAbout"
+msgid "<name/> and all that is known about what it sent are gone at once. That cannot be undone."
+msgstr ""
+
+#. Said for a moment.
+msgctxt "hooks.deleted"
+msgid "The webhook is deleted."
+msgstr ""
+
+#. Heading above the state of one request.
+msgctxt "hooks.howItWent"
+msgid "How it went"
+msgstr ""
+
+#. Before the id of a request.
+msgctxt "hooks.id"
+msgid "Id"
+msgstr ""
+
+#. Before the id of the earlier request that this one repeats. A verb.
+msgctxt "hooks.repeats"
+msgid "Repeats"
+msgstr ""
+
+#. Before a number: how often the server tried.
+msgctxt "hooks.tries"
+msgid "Tries"
+msgstr ""
+
+#. Before a time such as “120 ms”.
+msgctxt "hooks.took"
+msgid "The answer took"
+msgstr ""
+
+#. A very short time. ms is the sign for milliseconds.
+msgctxt "hooks.milliseconds"
+msgid "{number} ms"
+msgstr ""
+
+#. Heading above the headers and the content of a request.
+msgctxt "hooks.request"
+msgid "What was sent"
+msgstr ""
+
+#. Heading above the headers and the content of the answer.
+msgctxt "hooks.answer"
+msgid "What came back"
+msgstr ""
+
+#. Heading above lines such as “Content-Type: application/json”.
+msgctxt "hooks.headers"
+msgid "Headers"
+msgstr ""
+
+#. Heading above the body of a request or an answer.
+msgctxt "hooks.body"
+msgid "Content"
+msgstr ""
+
+#. A button with an icon.
+msgctxt "hooks.copyBody"
+msgid "Copy the content as it was sent"
+msgstr ""
+
+#. <status/> is a number such as 200: how HTTP says whether something worked.
+msgctxt "hooks.status"
+msgid "Status <status/>"
+msgstr ""
+
+#. Instead of headers or content.
+msgctxt "hooks.empty"
+msgid "Empty"
+msgstr ""
+
+#. Instead of the answer.
+msgctxt "hooks.noAnswer"
+msgid "There was no answer."
+msgstr ""
+
+#. Instead of the answer.
+msgctxt "hooks.notSentYet"
+msgid "It was not sent yet."
+msgstr ""
+
+#. Below the content of a long answer.
+msgctxt "hooks.answerCut"
+msgid "Only the first 8 KB of an answer are kept."
+msgstr ""
+
+#. Above a group of things that a webhook can send.
+msgctxt "hooks.groupRepository"
+msgid "Repository"
+msgstr ""
+
+#. Above a group of things that a webhook can send.
+msgctxt "hooks.groupIssues"
+msgid "Issues"
+msgstr ""
+
+#. Above a group of things that a webhook can send.
+msgctxt "hooks.groupMerges"
+msgid "Merge requests"
+msgstr ""
+
+#. What a webhook can send, as a box to tick and as the name of a request that was sent.
+msgctxt "hooks.eventPush"
+msgid "Pushes"
+msgstr ""
+
+#. Below hooks.eventPush and hooks.onlyPushes.
+msgctxt "hooks.eventPushHint"
+msgid "New commits in branches, and new tags."
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventCreate"
+msgid "New branches and tags"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventDelete"
+msgid "Deleted branches and tags"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventStatus"
+msgid "Statuses of commits"
+msgstr ""
+
+#. Below hooks.eventStatus.
+msgctxt "hooks.eventStatusHint"
+msgid "What a CI says about a commit."
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventFork"
+msgid "Forks"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventRepository"
+msgid "The repository itself"
+msgstr ""
+
+#. Below hooks.eventRepository.
+msgctxt "hooks.eventRepositoryHint"
+msgid "When it is made, renamed, transferred, deleted or restored."
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventIssues"
+msgid "Issues"
+msgstr ""
+
+#. Below hooks.eventIssues. Five boxes follow.
+msgctxt "hooks.eventIssuesHint"
+msgid "Everything about them, which is all of the following."
+msgstr ""
+
+#. The first of the choices below "Issues".
+msgctxt "hooks.eventIssuesOnly"
+msgid "Opened, changed, closed, reopened or deleted"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventIssueAssign"
+msgid "Who issues are assigned to"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventIssueLabel"
+msgid "Labels of issues"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventIssueMilestone"
+msgid "Milestones of issues"
+msgstr ""
+
+#. What a webhook can send: those on issues, without those on merge requests.
+msgctxt "hooks.eventComment"
+msgid "Comments on issues"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventMergeComment"
+msgid "Comments on merge requests"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventMerge"
+msgid "Merge requests"
+msgstr ""
+
+#. Below hooks.eventMerge. Eight boxes follow.
+msgctxt "hooks.eventMergeHint"
+msgid "Everything about them, which is all of the following."
+msgstr ""
+
+#. The first of the choices below "Merge requests".
+msgctxt "hooks.eventMergeOnly"
+msgid "Opened, changed, closed, reopened or merged"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventMergeSync"
+msgid "New commits in merge requests"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventReviewRequest"
+msgid "Who is asked for a review"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventMergeAssign"
+msgid "Who merge requests are assigned to"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventMergeLabel"
+msgid "Labels of merge requests"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventMergeMilestone"
+msgid "Milestones of merge requests"
+msgstr ""
+
+#. What a webhook can send.
+msgctxt "hooks.eventReview"
+msgid "Reviews"
+msgstr ""
+
+#. What a webhook can send: reviews that approve.
+msgctxt "hooks.eventApproved"
+msgid "Approvals"
+msgstr ""
+
+#. What a webhook can send: reviews that ask for changes.
+msgctxt "hooks.eventRejected"
+msgid "Requests for changes"
+msgstr ""
+
+#. What a webhook can send: reviews that neither approve nor ask for changes.
+msgctxt "hooks.eventReviewComment"
+msgid "Reviews with comments only"
+msgstr ""
+
+#. After the state hooks.triedAgain. <time/> is a time such as “in 5 minutes”.
+msgctxt "hooks.nextTry"
+msgid "{count} try so far, next one <time/>"
+msgid_plural "{count} tries so far, next one <time/>"
+msgstr[0] ""
+msgstr[1] ""
+
+#. In a list. {status} is a number such as 200, how HTTP says that something worked. {number} is a time in milliseconds.
+msgctxt "hooks.answered"
+msgid "Status {status}, after {number} ms"
+msgstr ""
+
+#. {count} is how many there are, and the most there can be.
+msgctxt "hooks.most"
+msgid "There can be {count} webhook here at most. Delete it to add another."
+msgid_plural "There can be {count} webhooks here at most. Delete one to add another."
+msgstr[0] ""
+msgstr[1] ""

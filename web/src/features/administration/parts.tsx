@@ -56,7 +56,7 @@ export function Search(props: { label: string; text: string }) {
 export function States(props: {
   label: string;
   current: string;
-  states: { state: string; words: string }[];
+  states: { state: string; words: string; count?: number }[];
 }) {
   const location = useLocation();
   const to = (state: string) => {
@@ -70,8 +70,9 @@ export function States(props: {
   return (
     <Tabs
       label={props.label}
-      tabs={props.states.map(({ state, words }) => ({
+      tabs={props.states.map(({ state, words, count }) => ({
         words,
+        count,
         to: to(state),
         current: state === props.current,
       }))}

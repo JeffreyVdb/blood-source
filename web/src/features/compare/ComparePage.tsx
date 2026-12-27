@@ -9,6 +9,7 @@ import { useActions } from '../../app/actions';
 import { Answered } from '../../app/Answered';
 import { Awaited } from '../../app/Awaited';
 import { Page } from '../../app/Page';
+import { useSession } from '../../app/session';
 import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
 import { CodeShape } from '../../design/Shape';
@@ -36,6 +37,7 @@ const ABOUT = {
 };
 
 function Compare(props: { data: CompareData }) {
+  const { session } = useSession();
   const repo = () => props.data.repo;
   const base = () => nameOf(props.data.base);
   const head = () => nameOf(props.data.head);
@@ -46,6 +48,15 @@ function Compare(props: { data: CompareData }) {
   const isApart = () => isKnown() && !props.data.merge_base && !props.data.direct;
   const isSame = () => props.data.base.point?.commit === props.data.head.point?.commit;
   const swapped = () => address(props.data.head.text, props.data.base.text);
+  /** Where a merge request of the two begins. Only branches can be merged, and only what is new. */
+  const mergeable = () => {
+    const { base, head, ahead } = props.data;
+    const isBranches = base.point?.kind === 'branch' && head.point?.kind === 'branch';
+    if (!repo().has.merge_requests || repo().archived || !isBranches || !ahead) return undefined;
+    if (session().state !== 'person') return undefined;
+    const query = new URLSearchParams({ base: base.point!.name, head: head.point!.name });
+    return `${repoAddress(repo())}/pulls/new?${query}`;
+  };
   const later = usePatience(
     () => props.data,
     ({ complete, diff }) => !complete || (isKnown() && !isApart() && !isSame() && !diff),
@@ -113,7 +124,14 @@ function Compare(props: { data: CompareData }) {
             </a>
           </nav>
         </Show>
-        {/* The button for a merge request stands here, at the end, in phase 4. */}
+        <Show when={mergeable()}>
+          {(to) => (
+            <a class="button compare-merge" href={to()}>
+              <Icon name="pull" />
+              {t.newMerge}
+            </a>
+          )}
+        </Show>
       </div>
       <Show
         when={isKnown()}

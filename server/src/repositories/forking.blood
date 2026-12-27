@@ -1,0 +1,204 @@
+/// Forks: copies of a repository with a directory, objects and refs of their own.
+/// docs/ISSUES-AND-MERGE-REQUESTS.md says why nothing is shared.
+namespace bs.repositories
+
+/// Why a copy was not made.
+@derive(Eq, Show)
+pub enum CopyFailed {
+    /// Old files are being deleted, or Git has too much to do. Trying again helps.
+    Busy,
+    DiskFull,
+    /// It has gone, or changed in the meantime.
+    Gone,
+    Broken { reason: str },
+}
+
+/// Copying between the directories of repositories, by their `storage_key`. While it reads one, nobody
+/// deletes files for good: neither maintenance nor the purge of a deleted repository.
+pub service Copies {
+    /// Makes the repository `key` with all branches and tags of `from`, and answers them. As with
+    /// [[Storage.create]], whoever sees it in its place sees all of it, also after a power cut.
+    fn copy(from: str, key: str, branch: str, format: bs.vcs.HashKind) -> Map<str, str> fails { CopyFailed };
+    /// Copies what `branch` of `from` leads to into the repository `into`, where no ref leads to it yet.
+    fn bring(from: str, into: str, branch: str, commit: str) fails { CopyFailed };
+    /// How many commits only `mine` in `key` has, and how many only `theirs` in `other`. Without `mine`
+    /// that is all of `theirs`.
+    fn distance(key: str, mine: Option<str>, other: str, theirs: str) -> bs.vcs.AheadBehind fails { CopyFailed };
+}
+
+/// What has to stay free on the disk besides the copy.
+priv const SPARE_BYTES: u64 = 100_000_000
+/// How long to wait for whoever deletes old files. That takes a moment.
+priv const HOLD_MS: u64 = 60_000
+
+pub layer Copies.On(layout: bs.store.Layout): Copies needs { std.sys.Fs, std.sys.Clock, Git, bs.vcs.VersionControl, bs.ops.Disk } {
+    fn copy(from: str, key: str, branch: str, format: bs.vcs.HashKind) -> Map<str, str> fails { CopyFailed } { copy_held(layout, from, key, branch, format)? }
+    fn bring(from: str, into: str, branch: str, commit: str) fails { CopyFailed } {
+        let (source, target) = (there(layout, from)?, there(layout, into)?)
+        let name = bs.vcs.RefName.branch(branch) ?? fail CopyFailed.Broken { reason: "${bs.system.quoted(branch)} cannot be a branch." }
+        let id = object_named(commit)?
+        let held = hold_files(layout)?
+        defer std.sys.Fs.close_quiet(move held)
+        bs.vcs.VersionControl.copy_branch(source, target, name, id) catch { e => fail from_git(e) }
+    }
+    fn distance(key: str, mine: Option<str>, other: str, theirs: str) -> bs.vcs.AheadBehind fails { CopyFailed } {
+        let (here, far) = (there(layout, key)?, there(layout, other)?)
+        let b = object_named(theirs)?
+        let held = hold_files(layout)?
+        defer std.sys.Fs.close_quiet(move held)
+        if mine is .Some(id) {
+            let a = object_named(id)?
+            return bs.vcs.VersionControl.distance(here, a, far, b) catch { e => fail from_git(e) }
+        }
+        let all = bs.vcs.VersionControl.count_all(far, b, 60_000) catch { e => fail from_git(e) }
+        bs.vcs.AheadBehind { ahead: 0, behind: all ?? fail CopyFailed.Busy }
+    }
+}
+
+priv fn there(l: bs.store.Layout, key: str) -> bs.vcs.Repository fails { CopyFailed } {
+    bs.vcs.Repository.at(place(l, key) catch { StorageFailed { reason } => fail CopyFailed.Broken { reason } })
+}
+
+priv fn object_named(id: str) -> bs.vcs.ObjectId fails { CopyFailed } { bs.vcs.ObjectId.parse(id) ?? fail CopyFailed.Broken { reason: "${bs.system.quoted(id)} is no object." } }
+
+priv fn from_git(e: bs.vcs.Error) -> CopyFailed {
+    match e { .Busy | .TooSlow | .Halted => .Busy, .NotFound => .Gone, _ => .Broken { reason: "$e" } }
+}
+
+priv fn from_disk(doing: str, e: std.sys.IoError) -> CopyFailed {
+    if e.kind is .Other { code } && code == std.os.ENOSPC { .DiskFull } else { .Broken { reason: refused(doing, e).reason } }
+}
+
+/// Shares the file that whoever deletes files of repositories needs for itself. Closing it gives it back.
+priv fn hold_files(l: bs.store.Layout) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { CopyFailed } {
+    let fd = open_maintenance_lock(l) catch { e => fail from_disk("lock ${l.repositories}", e) }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let until = std.sys.Clock.now() + HOLD_MS * 1_000_000
+    loop {
+        match try std.sys.Fs.lock(fd, .SharedNonBlocking) {
+            .Ok(_) => break,
+            .Err(e) => {
+                // Without locks here, nobody can take the other one either, and then nothing is deleted.
+                if e.kind is .Other { code } && code == std.os.ENOTSUP { break }
+                if !(e.kind is .WouldBlock) { fail from_disk("lock ${l.repositories}", e) }
+                if std.sys.Clock.now() > until { fail CopyFailed.Busy }
+            },
+        }
+        std.time.sleep(std.time.millis(20))
+    }
+    move fd
+}
+
+priv fn copy_held(l: bs.store.Layout, from: str, key: str, branch: str, format: bs.vcs.HashKind) -> Map<str, str>
+needs { std.sys.Fs, std.sys.Clock, Git, bs.vcs.VersionControl, bs.ops.Disk } fails { CopyFailed } {
+    let (source, target) = (there(l, from)?, there(l, key)?)
+    let held = hold_files(l)?
+    defer std.sys.Fs.close_quiet(move held)
+    let size = (bs.vcs.VersionControl.count_objects(source) catch { e => fail from_git(e) }).bytes
+    let free = bs.ops.free_space(l.tmp) catch { e => fail from_disk("ask for the free space in ${l.tmp}", e) }
+    if free < std.u64.saturating_add(size, SPARE_BYTES) { fail CopyFailed.DiskFull }
+    let fresh = std.path.join(l.tmp, "$key.git")
+    make_fresh(fresh, branch, format) catch { StorageFailed { reason } => fail CopyFailed.Broken { reason } }
+    // Nobody else knows of it. If the server dies, the next start clears `tmp`.
+    errdefer discard(fresh)
+    let refs = bs.vcs.VersionControl.copy_all(source, bs.vcs.Repository.at(fresh)) catch { e => fail from_git(e) }
+    sync_tree(fresh) catch { e => fail from_disk("write $fresh", e) }
+    put_in_place(l, fresh, target.dir) catch { e => fail from_disk("create ${target.dir}", e) }
+    refs.targets.clone()
+}
+
+@derive(sql.Row, Copy)
+priv struct Stays { stays_private: bool }
+
+priv fn stays_private(id: i64) -> bool needs { sql.Db } fails { Failure } {
+    let row = sql"SELECT stays_private FROM repositories WHERE id = $id".query_opt<Stays>() catch { e => fail Failure.Database(e) }
+    row is .Some(r) && r.stays_private
+}
+
+/// A fork that somebody wants.
+@derive(Eq, Show)
+pub struct NewFork {
+    /// The name of an account. `None` is the one who asks.
+    pub owner: Option<str> = .None,
+    /// `None` is the name of the original.
+    pub name: Option<str> = .None,
+}
+
+@derive(std.Json, Copy)
+priv struct Forked { fork: i64 }
+
+/// Copies the repository `original`. For `bs.forks`.
+///
+/// 1. The files are copied into `<data>/tmp`, synced, and moved into their place. A crash leaves what
+///    the next start clears away, or a directory that nobody refers to and `doctor` names.
+/// 2. One transaction writes the row, the refs, and the events in both repositories. So there is never
+///    a fork without all of its files, and never one that nobody knows is a fork.
+///
+/// Rights and names are asked before the work and once more in the transaction. What was pushed to the
+/// original in the meantime is in the copy or not, but each ref with all that belongs to it.
+pub fn create_fork(who: bs.access.Subject, original: i64, wish: NewFork) -> Repository
+needs { sql.Db, Storage, Copies, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
+    let from = allowed(who, original, .ReadRepository)?
+    if who is .Stranger { fail Failure.Refused(.SignIn) }
+    let new = fork_of(from, wish)
+    bs.names.check_repository(new.name) catch { e => fail Failure.BadName(e) }
+    room_for_fork(who, from, new)?
+    let key = new_key()
+    let refs = Copies.copy(from.storage_key, key, from.default_branch, from.object_format) catch {
+        CopyFailed.Busy => fail Failure.Busy,
+        CopyFailed.DiskFull => fail Failure.DiskFull,
+        e => {
+            // It may have been purged a moment ago, or got its first push in another format.
+            let now = allowed(who, original, .ReadRepository)?
+            if now.storage_key != from.storage_key { fail Failure.Busy }
+            fail Failure.Storage { reason: "could not copy a repository: $e" }
+        },
+    }
+    write({ tx => provide { sql.InTx(tx) } { insert_fork(who, from, wish, key, refs)? } }) catch {
+        e => {
+            give_up(key)
+            fail e
+        },
+    }
+}
+
+priv fn fork_of(from: Repository, wish: NewFork) -> New {
+    New {
+        owner: wish.owner.clone(), name: if wish.name is .Some(name) && name != "" { name.clone() } else { from.name.clone() },
+        description: from.description.clone(), website: from.website.clone(), is_private: from.is_private,
+        default_branch: from.default_branch.clone(), object_format: from.object_format,
+    }
+}
+
+priv fn room_for_fork(who: bs.access.Subject, from: Repository, new: New) needs { sql.Db } fails { Failure } {
+    let owner = match new.owner { .Some(name) => find_owner(who, name)?, .None => find_owner(who, own_name(who)?)? }
+    require_creating(who, owner)?
+    if owner.id == from.owner_id { fail Failure.OwnFork }
+    let there = sql"SELECT count(*) FROM repositories WHERE fork_of = ${from.id} AND owner_id = ${owner.id} AND deleted_at IS NULL".scalar<i64>() catch {
+        e => fail Failure.Database(e),
+    }
+    if there > 0 { fail Failure.AlreadyForked }
+    let _ = room_for(who, new)?
+}
+
+priv fn insert_fork(who: bs.access.Subject, copied: Repository, wish: NewFork, key: str, refs: Map<str, str>) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let from = allowed(who, copied.id, .ReadRepository)?
+    if from.storage_key != copied.storage_key { fail Failure.Busy }
+    // As it is now: it may have become private while its files were copied.
+    let new = fork_of(from, wish)
+    new.default_branch = copied.default_branch.clone()
+    room_for_fork(who, from, new)?
+    let made = insert(who, new, key)?
+    let stays = from.is_private || stays_private(from.id)?
+    let pushed: Option<i64> = if refs.is_empty() { .None } else { .Some(now()) }
+    let _ = run(sql"UPDATE repositories SET fork_of = ${from.id}, stays_private = $stays, pushed_at = $pushed, size = ${from.size} WHERE id = ${made.id}")?
+    // The refs belong to the event that made the repository, so that its record explains each of them.
+    let event = sql"SELECT max(id) FROM events WHERE repository_id = ${made.id}".scalar<i64>() catch { e => fail Failure.Database(e) }
+    for (name, target) in refs.entries() {
+        let _ = run(sql"INSERT INTO ref_changes (event_id, name, old_target, new_target, is_forced) VALUES ($event, $name, NULL, $target, 0)")?
+        let _ = run(sql"INSERT INTO refs (repository_id, name, target) VALUES (${made.id}, $name, $target)")?
+    }
+    if !refs.is_empty() { let _ = run(sql"INSERT INTO maintenance (repository_id, pushes_since) VALUES (${made.id}, 1)")? }
+    note("forked", from.id, who, std.json.encode(Forked { fork: made.id }))?
+    seen(who, made.id)?
+}

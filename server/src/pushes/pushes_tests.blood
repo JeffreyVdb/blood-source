@@ -100,9 +100,15 @@ priv layer PretendGit: Git needs { Pretend } {
         let s = Pretend.look(path)
         s.targets.len() > 0 || !Pretend.kept(path).is_empty()
     }
+    fn changed_paths(path: str, quarantine: Option<str>, old: Option<str>, new: str) -> Vec<str> fails { GitFailed } { [] }
+    fn parting(path: str, quarantine: Option<str>, a: str, b: str) -> Option<str> fails { GitFailed } { .None }
     fn change(path: str, changes: [Change]) fails { GitFailed } {
         broken(path, "change")?
         for c in changes { if !Pretend.change(path, 0, c) { fail GitFailed { reason: "changed" } } }
+    }
+    fn rule(who: bs.access.Subject, r: bs.repositories.Repository, path: str, issue: i64) -> bs.protection.Ruling fails { GitFailed } {
+        let obstacles: Vec<bs.protection.Obstacle> = if Pretend.is_broken(path, "rule") { [.Behind] } else { [] }
+        bs.protection.Ruling { obstacles, is_override: bs.repositories.person(1) == who }
     }
 }
 
@@ -248,9 +254,9 @@ test "two pushes at the same time" {
             let three = begun(2)?
             let running = Underway.find(three.push) ?? fail Failure.NotUnderWay
             let back = to(MAIN, "a", "")
-            assert try_announce(running, three.path, [back.clone()])? == .Some(MAIN.clone())
+            assert try_announce(running, three.path, .None, [back.clone()], .None)? == .Some(MAIN.clone())
             assert Pushes.finish(one.push)?.changes == [to(MAIN, "", "a")]
-            assert try_announce(running, three.path, [back.clone()])? is .None
+            assert try_announce(running, three.path, .None, [back.clone()], .None)? is .None
             assert Pretend.change(three.path, three.push, back)
             assert Pushes.finish(three.push)?.changes.len() == 1
             assert recorded(1)?[2] == line(three.push, .Some(2), to(MAIN, "a", ""))

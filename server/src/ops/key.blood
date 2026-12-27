@@ -1,0 +1,75 @@
+/// The key for what is encrypted in the database, as a part of a backup. It is never replaced, so the one
+/// of now belongs to every copy of the database.
+namespace bs.ops
+
+priv const KEY_FILE: str = "secrets/secret-key"
+
+/// The names of the keys that the database at `path` needs.
+priv fn needed_keys(path: str) -> Vec<Vec<u8>> needs { csqlite.Sys } fails { csqlite.Failure } {
+    if read_contents(path)?.schema < bs.store.SEALED_SINCE { return [] }
+    let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1, wait_ms: WAIT_MS })?
+    defer csqlite.Pool.close(move pool)
+    provide { csqlite.On(pool.handle()) } { bs.store.keys_in_use() catch { _ => fail csqlite.Control.last_failure() } }
+}
+
+priv fn copy_key(from: bs.store.Layout, to: str) -> Copied needs { Machine } fails { Error } {
+    let nothing = "No backup was made."
+    let doing = "copy ${from.secret_key}"
+    let needed = needed_keys(std.path.join(to, DATABASE_FILE)) catch { e => fail unreadable_copy(e, nothing) }
+    let out = Copied {}
+    // Without it, all but the secrets of webhooks is still worth a backup. An older one may have it.
+    if bs.store.key_problem(from, needed) is .Some(reason) {
+        out.damaged.push(Damaged { path: "secret-key", name: "the key for secrets of webhooks", reason })
+    }
+    let there = bs.store.read_secret_key(from) catch { std.sys.IoError { .. } => return out }
+    if !(there is .Of { .. }) { return out }
+    try {
+        std.sys.Fs.create_dir_mode(std.path.join(to, "secrets"), PRIVATE_DIR)?
+        let Digest { size, sha256 } = copy_file(from.secret_key, std.path.join(to, KEY_FILE), true)?
+        sync_dir(std.path.join(to, "secrets"))?
+        out.files.push(File { path: KEY_FILE.clone(), size, sha256 })
+    } catch {
+        e => fail refused(doing, e, nothing),
+    }
+    out
+}
+
+priv fn check_key_list(files: Vec<File>, mut problems: Vec<str>) {
+    for f in files {
+        if !f.path.starts_with("secrets/") { continue }
+        if f.path != KEY_FILE { problems.push("The manifest names ${bs.system.quoted(f.path)}, which is not the key for secrets.") }
+    }
+}
+
+priv fn restore_key(from: str, files: Vec<File>, to: bs.store.Layout) needs { Machine } fails { Error } {
+    for f in files { if f.path == KEY_FILE { restore_file(from, f, to.secret_key, true)? } }
+}
+
+/// A restore goes on without a key that fits: all else is there, and only webhooks need it.
+priv fn check_key(m: Manifest, restored: bs.store.Layout, purpose: Purpose) -> Vec<str> needs { Machine } {
+    if purpose == .Restore || m.damaged.any({ d => d.path == "secret-key" }) { return [] }
+    // `check_database` has said it if that cannot be read.
+    let needed = needed_keys(restored.database) catch { csqlite.Failure { .. } => return [] }
+    if bs.store.key_problem(restored, needed) is .Some(_) {
+        ["The key for secrets of webhooks is not in the backup, or it is not the one that they were encrypted with."]
+    } else { [] }
+}
+
+/// What `doctor` says about the key.
+priv fn check_secret_key(l: bs.store.Layout) -> Vec<Finding> needs { std.sys.Fs, csqlite.Sys, std.sys.Clock, std.os.Libc } {
+    let name = "secret key"
+    // SQLite must not open a database that another directory shares. `check_open_database` says what is wrong.
+    if (try bs.store.check_database_files(l.root)).is_err() { return [] }
+    let needed = needed_keys(l.database) catch { csqlite.Failure { .. } => return [] }
+    if bs.store.key_problem(l, needed) is .Some(what) {
+        return [problem(name, what, "Bring back the file from a backup. It is secrets/secret-key there. If it is lost, delete the damaged one, restart the server and set the secrets of all webhooks anew: until then, those with a secret are not sent.")]
+    }
+    let st = std.sys.Fs.stat(l.secret_key) catch {
+        // It belongs to a start with this version.
+        std.sys.IoError { .. } => return [],
+    }
+    if st.mode.to_u32() & 63 != 0 {
+        return [problem(name, "Other users of this machine can read ${l.secret_key}, the key for the secrets of webhooks.", "Run: chmod 600 ${l.secret_key}")]
+    }
+    [ok(name, "${l.secret_key} fits what is encrypted in the database.")]
+}

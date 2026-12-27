@@ -78,7 +78,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 2. **Git and accounts.** Done on 2026-12-27; see [what it decided](#decided-in-phase-2). Version control interface and Git implementation. Accounts, OpenID Connect, invitations, sessions, tokens, SSH keys. Organisations. Public and private repositories. Push, fetch and clone over SSH and HTTPS. Maintenance and repacking. Backup of repositories. Crash tests.
 3. **Web interface.** Done on 2026-12-27; see [what it decided](#decided-in-phase-3). Sign-in, repository lists and creation, source browser with rendered README, licence and highlighted code including Blood (see below), history with the commit graph, diffs, blame, branches, tags, profile with commit heat map, settings, keyboard navigation and command palette. Performance budget, tested in CI.
    **3b. First impression.** The README as a shop window, installation in one step, and a fair benchmark against Forgejo and Gitea (see below). Runs beside phase 4, because it touches other files.
-4. **Issues and merge requests.** Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks. Forks, and merge requests from them. The settings marked 4 in [SETTINGS.md](SETTINGS.md).
+4. **Issues and merge requests.** Done on 2026-12-27; see [what it decided](#decided-in-phase-4). Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks. Forks, and merge requests from them. The settings marked 4 in [SETTINGS.md](SETTINGS.md).
    **Then it is deployed, and the project moves onto itself.** GitHub becomes a mirror. Later phases are pushed to Blood Source.
    **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates, topics, stars and notifications, chat webhooks. It is built after the first deployment. Then `blood-source import` for [moving from Forgejo or Gitea](#moving-from-forgejo-or-gitea), which each later phase extends.
 5. **Actions and runner.** Workflow parser, expressions, scheduler, runner in rootless containers, `uses:` actions, matrices, services, secrets, artifacts, caches, re-runs, cancelling, statuses as checks. Approval for outside contributors.
@@ -137,6 +137,26 @@ How it is built is in [WEB.md](WEB.md), and how it looks in [DESIGN.md](../DESIG
 - **Merges are compared with their first parent.**
 - **New organisations are private** unless somebody chooses otherwise.
 - **Errors have codes.** `server/src/errors/codes.txt` is the list, and the interface words them.
+
+### Decided in phase 4
+
+How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md) and [BACKGROUND-WORK.md](BACKGROUND-WORK.md).
+
+- **One table and one numbering** for issues and merge requests, as Forgejo's API has it. Numbers are never given twice, not even after something was deleted for good.
+- **A merge is one step.** The database first writes down what is to be merged, then Git moves the branch, then one transaction records the merge, the closed issues and the deleted branch. After a crash the server looks at the branch and either finishes or forgets. Merging makes the commits in a directory of its own, so a merge that fails leaves no objects behind.
+- **The commits of a merge request stay in the repository it goes to**, under refs that only the server writes. So nothing is lost if a fork or a branch goes.
+- **Forks are full copies.** Shared storage would lose objects when the original is packed or deleted, or show them when it becomes private. A fork of a private repository stays private for ever.
+- **Rules for branches are asked in one place**, for pushes over HTTP and SSH, the API and the interface alike. A rule that we do not enforce is refused with an error, never accepted in silence.
+- **Texts keep their versions.** Whoever changes a text says which version they saw, and gets both texts back if somebody was faster.
+- **The order on the board** is kept by the server. A move says beside which card, not at which place, so two people who move at once both get what they meant.
+- **References to what somebody may not see** are plain text for that person, without a title and without a link, and they are not counted.
+- **Webhooks never reach internal addresses** unless an administrator names them. The address is looked up once, checked, and that one is connected to. Redirects are not followed. What a webhook sends holds nothing of other repositories that not everybody may read.
+- **Secrets that have to be read again**, such as those of webhooks, are encrypted with a key beside the database. The key is in every backup, so a backup has to be kept as safe as the server.
+- **Merging as soon as the checks pass** waits for the checks of the newest commit, also while there are none yet, if an earlier commit had some.
+- **The newest Forgejo and Gitea** are what tests compare with. The official servers were asked in containers. The form of their answers is in `tests/clients/shapes.json`.
+- **Exit codes and short answers for agents.** `blood-source issue`, `mr` and `waiting` ask any server over HTTP. An answer that leaves something out says so.
+- **Notifications** are, for now, one list of what waits for you. The rest is phase 4b.
+- **The importer** can keep numbers and dates: no table prevents that. Authors without an account here will need accounts that stand in for them, and the old address a column.
 
 ### Languages (from phase 3)
 
@@ -338,8 +358,8 @@ From phase 2:
 - `PATCH /api/v1/admin/users/{name}` makes its changes one after the other, so an error can leave the first ones in place.
 - A crash in the middle of creating a repository with `auto_init` can leave it empty, without the README.
 - Transfers happen at once, and only to oneself or to an organisation.
-- Topics, forks, stars, watchers and languages are always empty. `editorconfig` has no address.
-- `fj` was tested, but not T3 Code or `gt`, and not `fj repo clone --ssh`.
+- Topics, stars, watchers and languages are always empty. `editorconfig` has no address.
+- `fj repo clone --ssh` was not tested.
 
 From phase 3:
 
@@ -369,7 +389,34 @@ From phase 3:
 
 *Everywhere*
 - Nobody independent compared who may see what with the documents: the reviewer declined in both rounds. A test of ours asks every address of a private repository as somebody without access and compares it with one that does not exist, and compares lists, counts and searches before and after there is one. A look at security from outside is still to come.
-- The JavaScript of the first pages is close to its budget, 52.1 of 53 KB and 59.5 of 60 KB, and so are all bytes of a first visit. What phase 4 adds has to load with its own pages.
+- The JavaScript of the first pages is close to its budget, and so are all bytes of a first visit: [PERFORMANCE.md](PERFORMANCE.md).
 - Two tabs with different accounts were tested, but not real focus between two windows, nor the browser's back button after the account changed.
 - Tested in Chrome only, by machine and by eye. Not in Firefox or Safari, not on a real phone, and not with a real screen reader. The tests in the browser run on x86-64 only.
 - English is the only language, and there is no way to choose one yet.
+
+From phase 4:
+
+*Issues and the board*
+- Searching the texts of 10,000 issues took 14 to 15 ms, and the goal was 10.
+- Two comments with the same headings on one page have the same ids for them, so a link to a heading finds the first.
+- A closing word in a merge request does nothing if nobody knows who merged, for example after a push with a deploy key.
+- Dependencies between issues, time tracking and an external tracker are for phase 4b.
+
+*Merge requests*
+- With "dismiss old approvals", an approval of an earlier commit stops to count, but it is not shown as dismissed.
+- The commits of a deleted merge request can be fetched for 30 days, until it is deleted for good.
+- There is no queue for merges, and no mark for files that somebody has looked at.
+- "Closed" in the list of merge requests also counts the merged ones.
+- On the page of what waits for somebody, one merge request can be in several groups. With more than 20 that need changes or have failed checks, the link leads to all open ones.
+- The API takes 69 ms for a list of 50 merge requests, because each has both repositories in it whole.
+- What renaming, transferring, restoring and deleting accounts, organisations and repositories does to all parts together was tested for the main cases, not for all combinations.
+- A rule for the branch itself can stop it from being deleted after a merge, and the form does not say so beforehand.
+
+*Webhooks and background work*
+- Two threads still wake up once a second. All others sleep until there is something to do.
+- Chat services such as Slack and Discord as receivers of webhooks are for phase 4b. No receiver written by somebody else was tried.
+- Why a delivery failed is told in English only.
+- The comparison of what webhooks send with Forgejo and Gitea is run by hand, not in CI.
+- Some strict filters for system calls in systemd end the server when it lowers the priority of Git. [BACKGROUND-WORK.md](BACKGROUND-WORK.md) says what to write.
+- Low priority for the disk made no difference on the disk that it was measured on, and lower priority for the processor little for pages. Packing beside busy pages took 77 s instead of 50.
+- Packing in `work/` and the second process are the first job of phase 4b.

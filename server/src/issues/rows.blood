@@ -1,0 +1,41 @@
+/// The rows that issues and merge requests share. For services, in the transaction of a change: nothing
+/// here asks for rights.
+namespace bs.issues
+
+/// How long a deleted issue or comment can come back.
+pub const GRACE_DAYS: i64 = 30
+
+/// What a new issue or merge request begins with.
+pub struct NewRow {
+    pub repository: i64,
+    pub is_merge: bool,
+    pub title: str,
+    pub body: str,
+    pub author: i64,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Placed { pub id: i64, pub number: i64 }
+
+@derive(Copy, sql.Row)
+priv struct Last { last: i64 }
+
+/// Writes the row, with the next number of the repository.
+pub fn insert_row(n: NewRow) -> Placed needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    let next = bs.work.changed<Last>(sql"INSERT INTO issue_numbers (repository_id, last) VALUES (${n.repository}, 1)
+        ON CONFLICT (repository_id) DO UPDATE SET last = last + 1 RETURNING last")?
+    let .Some(Last { last: number }) = next else { fail bs.work.Failure.Database(.Internal) }
+    let id = bs.work.insert(sql"INSERT INTO issues (repository_id, number, is_merge, title, body, author_id, created_at, updated_at)
+        VALUES (${n.repository}, $number, ${n.is_merge}, ${n.title}, ${n.body}, ${n.author}, $now, $now) RETURNING id")?
+    Placed { id, number }
+}
+
+/// Adds an entry to the timeline, and answers its number. `detail` is JSON as the document says.
+pub fn note(issue: i64, kind: str, by: Option<i64>, detail: str) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    let id = bs.work.insert(sql"INSERT INTO timeline (issue_id, kind, actor_id, detail, created_at, updated_at)
+        VALUES ($issue, $kind, $by, $detail, $now, $now) RETURNING id")?
+    let _ = bs.work.run(sql"UPDATE issues SET updated_at = $now WHERE id = $issue")?
+    id
+}

@@ -1,0 +1,504 @@
+/// The part of YAML that people write in settings by hand: maps, lists, text in every notation, and comments.
+///
+/// The text comes from strangers, so there is nothing here that could make a small file large or slow. Anchors,
+/// aliases, tags, directives, several documents and keys that are no text are refused, and so is what is often a
+/// mistake: the same key twice, and tabs as indentation. A refusal says what is wrong and in which line.
+///
+/// Written after the specification of YAML 1.2.2 (yaml.org/spec/1.2.2), which has no code.
+namespace smallyaml
+
+pub enum Value {
+    Null,
+    Scalar(Text),
+    List(Vec<Value>),
+    /// In the order of the file. No key is there twice.
+    Map(Vec<Entry>),
+}
+
+pub struct Text {
+    pub text: str
+    /// Written without quotes, so that `true` and `7` are more than text.
+    pub is_plain: bool
+}
+
+pub struct Entry {
+    pub key: str
+    pub value: Value
+    pub line: u64
+}
+
+/// Why a text cannot be read. `what` completes "Line 3: ".
+@derive(Eq, Show)
+pub struct Mistake { pub line: u64, pub what: str }
+
+pub const MOST_TEXT: u64 = 1_048_576
+/// Lists and maps inside each other.
+pub const MOST_DEPTH: u64 = 24
+/// Values in one text.
+pub const MOST_VALUES: u64 = 20_000
+
+pub fn parse(source: str) -> Value fails { Mistake } {
+    let s: [u8] = source
+    if s.len > MOST_TEXT { fail Mistake { line: 1, what: "the file is too large" } }
+    let r = Reader { at: 0, line: 1, start: 0, values: 0 }
+    if std.bytes.starts_with(s, b"\xef\xbb\xbf") { r.at = 3; r.start = 3 }
+    seek(s, mut r)?
+    // Behind the mark in the same line only text or brackets can stand.
+    let marked: u64 = 0
+    if is_mark(s, r, b"---") {
+        marked = r.line
+        r.at += 3
+        seek(s, mut r)?
+    }
+    if is_over(s, r) { return .Null }
+    let value = if r.line != marked { block(s, mut r, 0, 0)? } else { inline(s, mut r, 0, 0)? }
+    seek(s, mut r)?
+    if is_mark(s, r, b"...") { r.at += 3; seek(s, mut r)? }
+    if is_mark(s, r, b"---") { fail wrong(r, "there is a second document, and only one is read") }
+    if r.at < s.len { fail wrong(r, "this does not fit what stands before it. Is the indentation right?") }
+    value
+}
+
+// Asking a value
+
+pub fn Value.get(v: Value, key: str) -> Option<Value> {
+    if v is .Map(entries) { for e in entries { if e.key == key { return .Some(e.value.clone()) } } }
+    .None
+}
+
+/// Text, however it was written. Numbers and `true` too, but not nothing.
+pub fn Value.as_text(v: Value) -> Option<str> { if v is .Scalar(t) { .Some(t.text.clone()) } else { .None } }
+
+pub fn Value.as_bool(v: Value) -> Option<bool> {
+    let .Scalar(t) = v else { return .None }
+    if !t.is_plain { return .None }
+    match t.text {
+        "true" | "True" | "TRUE" | "yes" | "Yes" | "YES" | "on" | "On" | "ON" => .Some(true),
+        "false" | "False" | "FALSE" | "no" | "No" | "NO" | "off" | "Off" | "OFF" => .Some(false),
+        _ => .None,
+    }
+}
+
+pub fn Value.as_list(v: Value) -> Option<Vec<Value>> { if v is .List(items) { .Some(items.clone()) } else { .None } }
+
+pub fn Value.is_null(v: Value) -> bool { v is .Null }
+
+// Where the reader is
+
+@derive(Copy)
+priv struct Reader {
+    at: u64
+    /// Counted from 1, and where it begins.
+    line: u64
+    start: u64
+    values: u64
+}
+
+priv fn column(r: Reader) -> u64 { r.at - r.start }
+priv fn wrong(r: Reader, what: str) -> Mistake { Mistake { line: r.line, what: what.clone() } }
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' }
+priv fn only_blanks(s: [u8]) -> bool { for c in s { if !is_blank(c) { return false } }; true }
+priv fn is_end(s: [u8], at: u64) -> bool { at >= s.len || s[at] == '\n' || (s[at] == '\r' && (at + 1 >= s.len || s[at + 1] == '\n')) }
+/// Whether a word ends here: at a blank or the end of the line.
+priv fn is_gap(s: [u8], at: u64) -> bool { is_end(s, at) || is_blank(s[at]) }
+
+priv fn next_line(s: [u8], mut r: Reader) {
+    let stop = std.bytes.find_byte(s, r.at, s.len, '\n')
+    r.at = std.num.min(stop + 1, s.len)
+    if stop < s.len { r.line += 1; r.start = r.at }
+}
+
+/// `---` or `...` at the start of a line.
+priv fn is_mark(s: [u8], r: Reader, mark: [u8]) -> bool {
+    column(r) == 0 && r.at + 3 <= s.len && std.bytes.starts_with(s[r.at..s.len], mark) && is_gap(s, r.at + 3)
+}
+priv fn is_over(s: [u8], r: Reader) -> bool { r.at >= s.len || is_mark(s, r, b"---") || is_mark(s, r, b"...") }
+
+/// Skips blanks, comments and empty lines, from the start of a line or behind a value.
+priv fn seek(s: [u8], mut r: Reader) fails { Mistake } {
+    loop {
+        let tab = false
+        while r.at < s.len && is_blank(s[r.at]) { if s[r.at] == '\t' { tab = true }; r.at += 1 }
+        if r.at >= s.len { return }
+        if s[r.at] == '#' && (column(r) == 0 || is_blank(s[r.at - 1])) { next_line(s, mut r); continue }
+        if is_end(s, r.at) { next_line(s, mut r); continue }
+        if tab && only_blanks(s[r.start..r.at]) { fail wrong(r, "indentation is made of blanks, and this line has a tab") }
+        return
+    }
+}
+
+/// Behind a value only a comment may stand.
+priv fn finish_line(s: [u8], mut r: Reader) fails { Mistake } {
+    let before = r.line
+    seek(s, mut r)?
+    if r.line == before && r.at < s.len { fail wrong(r, "there is more behind the value than there should be") }
+}
+
+priv fn count(mut r: Reader, depth: u64) fails { Mistake } {
+    r.values += 1
+    if r.values > MOST_VALUES { fail wrong(r, "there are too many values") }
+    if depth > MOST_DEPTH { fail wrong(r, "there are too many lists and maps inside each other") }
+}
+
+// Lists and maps by indentation
+
+/// The value at the reader, whose lines are at least `least` deep.
+priv fn block(s: [u8], mut r: Reader, least: u64, depth: u64) -> Value fails { Mistake } {
+    count(mut r, depth)?
+    let here = column(r)
+    if is_dash(s, r.at) { return list(s, mut r, here, depth)? }
+    if s[r.at] == '?' && is_gap(s, r.at + 1) { fail wrong(r, "a key has to be text in one line") }
+    if key_end(s, r) is .Some(_) { return map(s, mut r, here, depth)? }
+    inline(s, mut r, least, depth)?
+}
+
+priv fn is_dash(s: [u8], at: u64) -> bool { at < s.len && s[at] == '-' && is_gap(s, at + 1) }
+
+priv fn list(s: [u8], mut r: Reader, here: u64, depth: u64) -> Value fails { Mistake } {
+    let items: Vec<Value> = []
+    while !is_over(s, r) && column(r) == here && is_dash(s, r.at) {
+        r.at += 1
+        let line = r.line
+        seek(s, mut r)?
+        items.push(if !is_over(s, r) && (r.line == line || column(r) > here) { block(s, mut r, here + 1, depth + 1)? } else { .Null })
+        finish_if_inside(s, mut r)?
+    }
+    if !is_over(s, r) && column(r) > here { fail wrong(r, "this line is indented further than the list it belongs to") }
+    .List(items)
+}
+
+/// A value ends its line, or the reader is at the next one already.
+priv fn finish_if_inside(s: [u8], mut r: Reader) fails { Mistake } {
+    if column(r) > 0 && !only_blanks(s[r.start..r.at]) { finish_line(s, mut r)? }
+}
+
+priv fn map(s: [u8], mut r: Reader, here: u64, depth: u64) -> Value fails { Mistake } {
+    let entries: Vec<Entry> = []
+    // Finding a key twice must not take long either.
+    let known: std.Map<str, bool> = std.Map.new()
+    while !is_over(s, r) && column(r) == here && !is_dash(s, r.at) {
+        let line = r.line
+        let .Some(end) = key_end(s, r) else { fail wrong(r, "there should be a key and a colon with a blank behind it") }
+        let key = read_key(s, mut r, end)?
+        if known.contains(key) { fail wrong(r, "the key \"$key\" is there twice") }
+        known.insert(key.clone(), true)
+        r.at = end + 1
+        while r.at < s.len && is_blank(s[r.at]) { r.at += 1 }
+        let value: Value = .Null
+        if is_end(s, r.at) || s[r.at] == '#' {
+            seek(s, mut r)?
+            // A list may stand directly below its key.
+            if !is_over(s, r) && (column(r) > here || (column(r) == here && is_dash(s, r.at))) { value = block(s, mut r, here + 1, depth + 1)? }
+            else { count(mut r, depth)? }
+        } else {
+            count(mut r, depth + 1)?
+            if is_dash(s, r.at) { fail wrong(r, "a list begins in the line below its key") }
+            value = inline(s, mut r, here + 1, depth + 1)?
+        }
+        finish_if_inside(s, mut r)?
+        entries.push(Entry { key, value, line })
+    }
+    if !is_over(s, r) && column(r) > here { fail wrong(r, "this line is indented further than the lines it belongs to") }
+    .Map(entries)
+}
+
+/// Where the colon behind a key is, if the line goes on with a key.
+priv fn key_end(s: [u8], r: Reader) -> Option<u64> {
+    let i = r.at
+    if s[i] == '"' || s[i] == '\'' {
+        let quote = s[i]
+        i += 1
+        while !is_end(s, i) && s[i] != quote { i += if quote == '"' && s[i] == '\\' && !is_end(s, i + 1) { 2 } else { 1 } }
+        if is_end(s, i) { return .None }
+        // `''` in single quotes. What follows is looked at when the key is read.
+        i += 1
+        while !is_end(s, i) && quote == '\'' && s[i] == quote {
+            i += 1
+            while !is_end(s, i) && s[i] != quote { i += 1 }
+            if is_end(s, i) { return .None }
+            i += 1
+        }
+        while i < s.len && is_blank(s[i]) { i += 1 }
+        return if i < s.len && s[i] == ':' && is_gap(s, i + 1) { .Some(i) } else { .None }
+    }
+    if is_flow(s[i]) || s[i] == '|' || s[i] == '>' { return .None }
+    while !is_end(s, i) {
+        if s[i] == '#' && i > r.at && is_blank(s[i - 1]) { return .None }
+        if s[i] == ':' && is_gap(s, i + 1) { return .Some(i) }
+        i += 1
+    }
+    .None
+}
+
+priv fn read_key(s: [u8], mut r: Reader, end: u64) -> str fails { Mistake } {
+    if s[r.at] == '"' || s[r.at] == '\'' { return quoted(s, mut r)? }
+    refuse_signs(s, r)?
+    let to = end
+    while to > r.at && is_blank(s[to - 1]) { to -= 1 }
+    if to == r.at { fail wrong(r, "a key is missing before the colon") }
+    std.text.from_utf8_lossy(s[r.at..to])
+}
+
+// Values
+
+priv fn is_flow(c: u8) -> bool { c == '[' || c == ']' || c == '{' || c == '}' || c == ',' }
+
+/// What YAML can do and this cannot.
+priv fn refuse_signs(s: [u8], r: Reader) fails { Mistake } {
+    match s[r.at] {
+        '&' | '*' => fail wrong(r, "anchors and aliases (& and *) are not supported. Put the text into quotes if it begins like this"),
+        '!' => fail wrong(r, "tags (!) are not supported. Put the text into quotes if it begins like this"),
+        '%' | '@' | '`' | '#' => fail wrong(r, "text that begins with this sign has to be in quotes"),
+        ']' | '}' | ',' => fail wrong(r, "a bracket or comma stands where a value should be"),
+        _ => (),
+    }
+}
+
+/// A value that begins in this line and is no list or map by indentation. Further lines are at least `least` deep.
+priv fn inline(s: [u8], mut r: Reader, least: u64, depth: u64) -> Value fails { Mistake } {
+    match s[r.at] {
+        '[' | '{' => flow(s, mut r, depth)?,
+        '"' | '\'' => .Scalar(Text { text: quoted(s, mut r)?, is_plain: false }),
+        '|' | '>' => .Scalar(Text { text: written(s, mut r, least)?, is_plain: false }),
+        _ => {
+            refuse_signs(s, r)?
+            if is_dash(s, r.at) { fail wrong(r, "a list has to begin in a line of its own") }
+            if s[r.at] == '?' && is_gap(s, r.at + 1) { fail wrong(r, "a key has to be text in one line") }
+            plain(s, mut r, least)?
+        },
+    }
+}
+
+priv fn of_plain(text: str) -> Value {
+    match text { "" | "~" | "null" | "Null" | "NULL" => .Null, _ => .Scalar(Text { text: text.clone(), is_plain: true }) }
+}
+
+/// Text without quotes, which may go on in lines that are indented further.
+priv fn plain(s: [u8], mut r: Reader, least: u64) -> Value fails { Mistake } {
+    let out = std.bytes.Bytes.new()
+    let ended = plain_part(s, mut r, mut out)?
+    // The place behind the text, in case the next lines do not belong to it.
+    while !ended {
+        let next = r
+        let breaks: u64 = 0
+        loop {
+            let line = next.line
+            next_line(s, mut next)
+            if next.line == line { break }
+            breaks += 1
+            while next.at < s.len && s[next.at] == ' ' { next.at += 1 }
+            let i = next.at
+            while i < s.len && is_blank(s[i]) { i += 1 }
+            if !is_end(s, i) || i >= s.len { break }
+        }
+        if breaks == 0 || next.at >= s.len || is_over(s, next) || column(next) < least || s[next.at] == '#' { break }
+        if s[next.at] == '\t' { fail wrong(next, "indentation is made of blanks, and this line has a tab") }
+        if breaks == 1 { out.push_byte(' ') } else { for _ in 1..breaks { out.push_byte('\n') } }
+        r = next
+        ended = plain_part(s, mut r, mut out)?
+    }
+    of_plain(out.into_str_lossy())
+}
+
+/// The part in one line. Answers whether a comment ended it.
+priv fn plain_part(s: [u8], mut r: Reader, mut out: std.bytes.Bytes) -> bool fails { Mistake } {
+    let from = r.at
+    let i = from
+    while !is_end(s, i) {
+        if s[i] == ':' && is_gap(s, i + 1) { fail wrong(r, "a colon with a blank behind it makes a key. Put the text into quotes") }
+        if s[i] == '#' && i > from && is_blank(s[i - 1]) { break }
+        i += 1
+    }
+    let is_comment = !is_end(s, i)
+    r.at = i
+    while i > from && is_blank(s[i - 1]) { i -= 1 }
+    out.push_bytes(s[from..i])
+    is_comment
+}
+
+/// Text behind `|` or `>`: as it is written, or with its lines joined.
+priv fn written(s: [u8], mut r: Reader, least: u64) -> str fails { Mistake } {
+    let folds = s[r.at] == '>'
+    let ending: u8 = 0
+    let depth: u64 = 0
+    r.at += 1
+    while !is_gap(s, r.at) {
+        let c = s[r.at]
+        if (c == '+' || c == '-') && ending == 0 { ending = c }
+        else if c >= '1' && c <= '9' && depth == 0 { depth = (c - '0').to_u64() }
+        else { fail wrong(r, "behind | or > only +, - and one digit can stand") }
+        r.at += 1
+    }
+    let first = r.line
+    let i = r.at
+    while i < s.len && is_blank(s[i]) { i += 1 }
+    if !is_end(s, i) && !(s[i] == '#' && i > r.at) { fail wrong(r, "the text belongs into the lines below | or >") }
+    next_line(s, mut r)
+    if depth > 0 { depth += std.num.max(least, 1) - 1 }
+    let out = std.bytes.Bytes.new()
+    // Line feeds that were read and not written, and whether the last line was indented further.
+    let waiting: u64 = 0
+    let kept = false
+    let begun = false
+    let ended = r.line == first
+    while r.at < s.len && r.line > first {
+        let from = r.at
+        while from < s.len && s[from] == ' ' && (depth == 0 || from - r.start < depth) { from += 1 }
+        let to = from
+        while !is_end(s, to) { to += 1 }
+        let indent = from - r.start
+        if from == to {
+            waiting += 1
+        } else {
+            if depth == 0 {
+                if s[from] == '\t' && indent < std.num.max(least, 1) { fail wrong(r, "indentation is made of blanks, and this line has a tab") }
+                if indent < least || (least == 0 && is_over(s, r)) { break }
+                depth = indent
+            }
+            if indent < depth || is_over(s, r) { break }
+            let keeps = is_blank(s[from])
+            if !begun { for _ in 0..waiting { out.push_byte('\n') } }
+            else if folds && !keeps && !kept {
+                if waiting == 1 { out.push_byte(' ') } else { for _ in 1..waiting { out.push_byte('\n') } }
+            } else { for _ in 0..waiting { out.push_byte('\n') } }
+            out.push_bytes(s[from..to])
+            waiting = 1
+            kept = keeps
+            begun = true
+        }
+        let line = r.line
+        next_line(s, mut r)
+        if r.line == line {
+            ended = true
+            // This line has no line feed at its end.
+            if waiting > 0 { waiting -= 1 }
+            break
+        }
+    }
+    if ending == '+' { for _ in 0..waiting { out.push_byte('\n') } } else if ending == 0 && begun && waiting > 0 { out.push_byte('\n') }
+    // The line that no longer belongs to the text is read from its start.
+    if !ended { r.at = r.start }
+    seek(s, mut r)?
+    out.into_str_lossy()
+}
+
+/// Text in quotes, which may go on in further lines.
+priv fn quoted(s: [u8], mut r: Reader) -> str fails { Mistake } {
+    let quote = s[r.at]
+    let first = r.line
+    let out = std.bytes.Bytes.new()
+    r.at += 1
+    loop {
+        if r.at >= s.len { fail Mistake { line: first, what: "the quotes are never closed" } }
+        let c = s[r.at]
+        if c == quote {
+            if quote == '\'' && r.at + 1 < s.len && s[r.at + 1] == quote { out.push_byte(quote); r.at += 2; continue }
+            r.at += 1
+            return out.into_str_lossy()
+        }
+        if c == '\\' && quote == '"' {
+            if is_end(s, r.at + 1) {
+                // The line goes on in the next one.
+                next_line(s, mut r)
+                while r.at < s.len && is_blank(s[r.at]) { r.at += 1 }
+            } else { escaped(s, mut r, mut out)? }
+            continue
+        }
+        if !is_end(s, r.at) { out.push_byte(c); r.at += 1; continue }
+        // Lines are joined, and each empty one is a line feed.
+        while out.len() > 0 && is_blank(out.view_of()[out.len() - 1]) { out.truncate(out.len() - 1) }
+        let breaks: u64 = 0
+        while r.at < s.len && is_end(s, r.at) {
+            next_line(s, mut r)
+            breaks += 1
+            while r.at < s.len && is_blank(s[r.at]) { r.at += 1 }
+        }
+        if breaks == 1 { out.push_byte(' ') } else { for _ in 1..breaks { out.push_byte('\n') } }
+    }
+}
+
+priv fn escaped(s: [u8], mut r: Reader, mut out: std.bytes.Bytes) fails { Mistake } {
+    let c = s[r.at + 1]
+    r.at += 2
+    let digits: u64 = match c { 'x' => 2, 'u' => 4, 'U' => 8, _ => 0 }
+    if digits == 0 {
+        let code: u32 = match c {
+            'a' => 7, 'b' => 8, 't' | '\t' => 9, 'n' => 10, 'v' => 11, 'f' => 12, 'r' => 13, 'e' => 27, ' ' => 32, '"' => 34, '/' => 47, '\\' => 92,
+            'N' => 0x85, '_' => 0xa0, 'L' => 0x2028, 'P' => 0x2029,
+            _ => fail wrong(r, "there is no such escape in double quotes. Write \\\\ for a backslash"),
+        }
+        let _ = out.push_scalar(code)
+        return
+    }
+    let code: u64 = 0
+    for _ in 0..digits {
+        if r.at >= s.len { fail wrong(r, "an escape in double quotes is cut short") }
+        code = code * 16 + (std.enc.hex_nibble(s[r.at]) ?? fail wrong(r, "an escape in double quotes needs hexadecimal digits")).to_u64()
+        r.at += 1
+    }
+    if code == 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff) { fail wrong(r, "an escape in double quotes names no character") }
+    let _ = out.push_scalar(code.to_u32())
+}
+
+// Lists and maps in brackets
+
+/// Skips blanks, line ends and comments between brackets.
+priv fn seek_flow(s: [u8], mut r: Reader) fails { Mistake } {
+    loop {
+        while r.at < s.len && is_blank(s[r.at]) { r.at += 1 }
+        if r.at >= s.len { fail wrong(r, "a bracket is never closed") }
+        if is_end(s, r.at) || (s[r.at] == '#' && (column(r) == 0 || is_blank(s[r.at - 1]))) { next_line(s, mut r); continue }
+        return
+    }
+}
+
+priv fn flow(s: [u8], mut r: Reader, depth: u64) -> Value fails { Mistake } {
+    if depth > MOST_DEPTH { fail wrong(r, "there are too many lists and maps inside each other") }
+    let is_list = s[r.at] == '['
+    let close: u8 = if is_list { ']' } else { '}' }
+    let items: Vec<Value> = []
+    let entries: Vec<Entry> = []
+    let known: std.Map<str, bool> = std.Map.new()
+    r.at += 1
+    loop {
+        seek_flow(s, mut r)?
+        if s[r.at] == close { r.at += 1; break }
+        count(mut r, depth)?
+        if is_list { items.push(flow_value(s, mut r, depth)?) } else {
+            let line = r.line
+            let .Some(key) = flow_value(s, mut r, depth)?.as_text() else { fail wrong(r, "a key has to be text") }
+            if known.contains(key) { fail wrong(r, "the key \"$key\" is there twice") }
+            known.insert(key.clone(), true)
+            seek_flow(s, mut r)?
+            let value: Value = .Null
+            if s[r.at] == ':' {
+                r.at += 1
+                seek_flow(s, mut r)?
+                if s[r.at] != ',' && s[r.at] != close { value = flow_value(s, mut r, depth)? }
+            }
+            entries.push(Entry { key, value, line })
+        }
+        seek_flow(s, mut r)?
+        if s[r.at] == ',' { r.at += 1 } else if s[r.at] != close { fail wrong(r, "between brackets, commas separate the values") }
+    }
+    if is_list { .List(items) } else { .Map(entries) }
+}
+
+priv fn flow_value(s: [u8], mut r: Reader, depth: u64) -> Value fails { Mistake } {
+    match s[r.at] {
+        '[' | '{' => return flow(s, mut r, depth + 1)?,
+        '"' | '\'' => return .Scalar(Text { text: quoted(s, mut r)?, is_plain: false }),
+        _ => refuse_signs(s, r)?,
+    }
+    let from = r.at
+    let i = from
+    while !is_end(s, i) && !is_flow(s[i]) {
+        if s[i] == ':' && (is_gap(s, i + 1) || is_flow(s[i + 1])) { break }
+        if s[i] == '#' && i > from && is_blank(s[i - 1]) { break }
+        i += 1
+    }
+    r.at = i
+    while i > from && is_blank(s[i - 1]) { i -= 1 }
+    if i == from { fail wrong(r, "a value is missing between brackets") }
+    of_plain(std.text.from_utf8_lossy(s[from..i]))
+}

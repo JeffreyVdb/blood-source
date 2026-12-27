@@ -260,6 +260,7 @@ priv fn put_prose(mut p: Page, mut notes: Notes, s: [u8]) {
 
 priv fn put_reference(mut p: Page, mut notes: Notes, k: u64) {
     if p.full { return }
+    flush(mut p)
     need_cell(mut p)
     let n = number_of(mut notes, k)
     if p.links > 0 { p.out.push_str("<sup>$n</sup>"); return }
@@ -325,6 +326,7 @@ priv fn as_list(mut notes: Notes, links: str) -> str {
 
 /// The links from a note back to the places that refer to it, at the end of its last paragraph.
 priv fn put_links_back(mut p: Page, notes: Notes, k: u64) {
+    flush(mut p)
     if p.full || notes.all[k].uses == 0 { return }
     let end: [u8] = b"</p>\n"
     let inside = std.bytes.ends_with(p.out.view_of(), end)

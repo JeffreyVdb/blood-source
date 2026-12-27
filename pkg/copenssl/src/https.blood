@@ -1,5 +1,5 @@
-/// One HTTPS request at a time, with a limit on everything: how long it takes, and how much comes
-/// back. Each has a connection of its own. Redirects are answers like any other and are not
+/// One request at a time over HTTPS or HTTP, with a limit on everything: how long it takes, and how much
+/// comes back. Each has a connection of its own. Redirects are answers like any other and are not
 /// followed.
 namespace copenssl
 
@@ -12,12 +12,17 @@ priv const MAX_LINE: u64 = 1024
 priv const BLOCK: u64 = 16_384
 
 @derive(Copy, Eq, Show)
-pub enum Method { Get, Post }
+pub enum Method { Get, Post, Put, Patch, Delete }
 
 pub struct Request {
     pub method: Method = .Get,
+    /// Without it, the request goes over HTTP: anybody on the way can read and change it.
+    pub secure: bool = true,
     /// A name, or an IP address without brackets.
     pub host: str,
+    /// Where to connect to, if the caller has chosen one of [[look_up]]. `host` stays what the server has
+    /// to prove, and what it is asked for.
+    pub address: Option<std.sys.IpAddr> = .None,
     pub port: u16 = 443,
     /// Path and query, such as `/token`.
     pub target: str,
@@ -30,7 +35,12 @@ pub struct Request {
 pub struct Limits {
     /// For everything together, from the lookup of the name to the last byte.
     pub time_ms: u32 = 10_000,
+    /// Until the server has accepted the connection. No more than `time_ms`.
+    pub connect_ms: u32 = 10_000,
     pub max_body: u64 = 262_144,
+    /// For those who want the status, and of the body what can be had: once the headers are there, a body
+    /// that is too large, too slow, cut or broken is no failure, and [[Reply.is_whole]] says so.
+    pub any_body: bool = false,
 }
 
 pub struct Reply {
@@ -38,6 +48,33 @@ pub struct Reply {
     /// The names are in lower case.
     pub headers: Vec<(str, str)>,
     pub body: std.bytes.Bytes,
+    /// Whether that is all of the body. Always so without [[Limits.any_body]].
+    pub is_whole: bool = true,
+}
+
+/// The most addresses of one name.
+priv const MOST_ADDRESSES: u64 = 64
+
+/// All addresses of `host`, in the order of the system, within `limit_ms`. An address stands for itself,
+/// however it is written: `0x7f.1` is 127.0.0.1.
+pub fn look_up(host: str, limit_ms: u32) -> Vec<std.sys.IpAddr> needs { Sys } fails { Failure } {
+    let space = MOST_ADDRESSES * 17
+    let raw = std.bytes.Bytes.zeroed(space)
+    let got = Sys.cos_look_up(host, limit_ms, mut raw.slice_mut(0, space))
+    if got < 0 { fail failure_now((0 - got).to_i32()) }
+    let out: Vec<std.sys.IpAddr> = []
+    let at: u64 = 0
+    while at + 17 <= std.num.min(got.to_u64(), space) {
+        if raw.byte(at) == 4 {
+            out.push(.V4(std.sys.Ipv4Addr.from_octets([raw.byte(at + 1), raw.byte(at + 2), raw.byte(at + 3), raw.byte(at + 4)])))
+        } else {
+            let all: [u8; 16] = [0; 16]
+            for i in 0..16u64 { all[i] = raw.byte(at + 1 + i) }
+            out.push(.V6(std.sys.Ipv6Addr.from_octets(all)))
+        }
+        at += 17
+    }
+    out
 }
 
 /// The first header called `name`, which has to be in lower case.
@@ -46,17 +83,19 @@ pub fn Reply.header(r: Reply, name: str) -> Option<str> {
     .None
 }
 
-/// Sends `request` to a server that proves who it is, by the authorities in `ca_file` if there is
-/// one, else by those of the system. A file replaces the others.
+/// Sends `request`. With `secure` the server has to prove who it is, by the authorities in `ca_file` if
+/// there is one, else by those of the system. A file replaces the others.
 pub fn send(request: Request, ca_file: Option<str>, limits: Limits) -> Reply needs { Sys } fails { Failure } {
     let text = head_of(request)?
     text.push_str(request.body)
     let handle: u64 = 0
-    check(Sys.cos_open(request.host, request.port.to_u32(), ca_file ?? "", limits.time_ms, mut handle))?
+    let address = if request.address is .Some(a) { a.text() } else { "" }
+    let secure: i32 = if request.secure { 1 } else { 0 }
+    check(Sys.cos_open(request.host, address, request.port.to_u32(), secure, ca_file ?? "", limits.connect_ms, limits.time_ms, mut handle))?
     defer Sys.cos_close(handle)
     check(Sys.cos_write(handle, text))?
-    let source = Incoming { handle, data: std.bytes.Bytes.new(), over: false }
-    read_reply(mut source, limits.max_body)?
+    let source = Incoming { handle, secure: request.secure, data: std.bytes.Bytes.new(), over: false }
+    read_reply(mut source, limits)?
 }
 
 /// Whether `text` can be part of a request without starting a line of its own.
@@ -74,12 +113,12 @@ priv fn head_of(r: Request) -> std.bytes.Bytes fails { Failure } {
     }
     let host = if r.host.contains(":") { "[${r.host}]" } else { r.host.clone() }
     let out = std.bytes.Bytes.new()
-    out.push_str(match r.method { .Get => "GET ", .Post => "POST " })
+    out.push_str(match r.method { .Get => "GET ", .Post => "POST ", .Put => "PUT ", .Patch => "PATCH ", .Delete => "DELETE " })
     out.push_str(r.target)
     out.push_str(" HTTP/1.1\r\nHost: $host")
-    if r.port != 443 { out.push_str(":${r.port}") }
+    if r.port != (if r.secure { 443u16 } else { 80 }) { out.push_str(":${r.port}") }
     out.push_str("\r\nConnection: close\r\nAccept-Encoding: identity\r\n")
-    if r.method == .Post { out.push_str("Content-Length: ${r.body.len()}\r\n") }
+    if r.method != .Get { out.push_str("Content-Length: ${r.body.len()}\r\n") }
     for h in r.headers {
         if h.0 == "" || h.0.contains(":") || h.0.contains(" ") || !is_plain(h.0) || !is_plain(h.1) {
             fail problem(.Usage, "a header holds characters that are not allowed")
@@ -93,6 +132,7 @@ priv fn head_of(r: Request) -> std.bytes.Bytes fails { Failure } {
 /// What has arrived and was not used yet.
 priv struct Incoming {
     handle: u64,
+    secure: bool,
     data: std.bytes.Bytes,
     /// The server said that nothing more comes.
     over: bool,
@@ -149,15 +189,20 @@ priv fn take_into(mut in: Incoming, count: u64, mut out: std.bytes.Bytes) needs 
 
 priv fn no_http() -> Failure { problem(.Reply, "the answer is not valid HTTP") }
 
-priv fn read_reply(mut in: Incoming, max_body: u64) -> Reply needs { Sys } fails { Failure } {
+priv fn read_reply(mut in: Incoming, limits: Limits) -> Reply needs { Sys } fails { Failure } {
     // Answers from 100 to 199 only announce the one that counts. Nobody needs many of them.
     for _ in 0u64..8 {
         let head = take_until(mut in, "\r\n\r\n", MAX_HEAD)?
         let (status, headers) = parse_head(head) ?? fail no_http()
         if status == 101 { fail no_http() }
         if status >= 200 {
-            let body = if status == 204 || status == 304 { std.bytes.Bytes.new() } else { read_body(mut in, headers, max_body)? }
-            return Reply { status, headers, body }
+            let body = std.bytes.Bytes.new()
+            if status == 204 || status == 304 { return Reply { status, headers, body } }
+            let is_whole = true
+            read_body(mut in, headers, mut body, limits) catch {
+                e => if limits.any_body { is_whole = false } else { fail e },
+            }
+            return Reply { status, headers, body, is_whole }
         }
     }
     fail no_http()
@@ -203,27 +248,37 @@ priv fn only_header(headers: Vec<(str, str)>, name: str) -> Option<str> fails { 
 
 priv fn too_large() -> Failure { problem(.TooLarge, "the answer is too large") }
 
-priv fn read_body(mut in: Incoming, headers: Vec<(str, str)>, most: u64) -> std.bytes.Bytes needs { Sys } fails { Failure } {
+/// Reads the body into `out`, which has at most `most` bytes, also after a failure.
+priv fn read_body(mut in: Incoming, headers: Vec<(str, str)>, mut out: std.bytes.Bytes, limits: Limits) needs { Sys } fails { Failure } {
+    let most = limits.max_body
     let length = only_header(headers, "content-length")?
-    let out = std.bytes.Bytes.new()
     if only_header(headers, "transfer-encoding")? is .Some(coding) {
         if length is .Some(_) || std.text.ascii_lower_str(coding) != "chunked" { fail no_http() }
         read_chunks(mut in, mut out, most)?
-        return out
+        return
     }
     if length is .Some(text) {
-        let count = parse_number(text, 10) ?? fail no_http()
-        if count > most { fail too_large() }
-        take_into(mut in, count, mut out)?
-        return out
+        take_most(mut in, parse_number(text, 10) ?? fail no_http(), mut out, most)?
+        return
     }
-    // Until the server ends the connection. A connection that is cut fails in `more`.
+    // Until the server ends the connection. With TLS, a connection that is cut fails in `more`. Without it nobody can
+    // tell the two apart, so only a caller who takes any body gets this one.
+    if !in.secure && !limits.any_body { fail problem(.Cut, "the answer does not say how long it is") }
     while true {
-        if in.data.len() > most { fail too_large() }
+        let room = most - out.len()
+        let part = std.num.min(room, in.data.len())
+        out.push_bytes(in.data.view_range(0, part))
+        in.data.consume(part)
+        if !in.data.is_empty() { fail too_large() }
         if !more(mut in)? { break }
     }
-    out.push_bytes(in.data)
-    out
+}
+
+/// As [[take_into]]. Of more than fits it takes what does, and fails.
+priv fn take_most(mut in: Incoming, count: u64, mut out: std.bytes.Bytes, most: u64) needs { Sys } fails { Failure } {
+    let room = most - out.len()
+    take_into(mut in, std.num.min(count, room), mut out) catch { e => fail if count > room { too_large() } else { e } }
+    if count > room { fail too_large() }
 }
 
 priv fn read_chunks(mut in: Incoming, mut out: std.bytes.Bytes, most: u64) needs { Sys } fails { Failure } {
@@ -234,8 +289,7 @@ priv fn read_chunks(mut in: Incoming, mut out: std.bytes.Bytes, most: u64) needs
         let end = text.find(";") ?? text.len()
         let count = parse_number(text[0..end].trim(), 16) ?? fail no_http()
         if count == 0 { return }
-        if count > most || out.len() + count > most { fail too_large() }
-        take_into(mut in, count, mut out)?
+        take_most(mut in, count, mut out, most)?
         if !take_until(mut in, "\r\n", MAX_LINE)?.is_empty() { fail no_http() }
     }
 }

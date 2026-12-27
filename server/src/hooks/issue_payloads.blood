@@ -1,0 +1,164 @@
+/// The payloads about issues, merge requests, their comments and reviews.
+///
+/// They say what is there when the payload is made. What was deleted until then comes without its words.
+namespace bs.hooks
+
+/// An issue or merge request with its JSON, as the API answers it to a stranger.
+priv struct Subject {
+    issue: bs.issues.Issue,
+    issue_json: str,
+    /// `null` for an issue.
+    pull_json: str,
+    /// The last commit of a merge request.
+    head: str,
+    /// Who anybody in the payload is.
+    people: bs.web.Persons,
+    page: str,
+}
+
+priv fn load_subject(c: Context, id: i64, dir: str) -> Option<Subject> needs { Sources } fails { bs.work.Failure } {
+    let found = bs.issues.load_many([id])?
+    let .Some(there) = found.get_view(0) else { return .None }
+    let issue = there.to_owned()
+    if issue.repository_id != c.repository.id { return .None }
+    // A deleted one comes without its words.
+    if issue.deleted_at is .Some(_) { issue.body = "" }
+    let ids: Vec<i64> = [issue.author]
+    for a in issue.assignees { ids.push(a) }
+    for one in [c.detail.account, c.event.account_id] { if one is .Some(a) { ids.push(a) } }
+    let git = bs.vcs.Repository.at(dir)
+    let shown: Option<bs.merges.Shown> = if issue.is_merge { bs.merges.seen_by_all(id, git)? } else { .None }
+    if shown is .Some(s) { ids.append_move(bs.web.pulls.people_in(s)) }
+    let people = from_web(try bs.web.persons(ids, c.site))?
+    let (pull, head): (str, str) = ("null", "")
+    if shown is .Some(s) {
+        let m = s.it.clone()
+        head = m.head_commit.clone()
+        if issue.deleted_at is .Some(_) { m.body = "" }
+        let from: Option<bs.web.RepositoryShape> = if m.head_repository_id == .Some(c.repository.id) { .Some(c.place.clone()) }
+            // A fork that not everybody may read is not named at all.
+            else if s.head is .Some(r) { .Some(repository_shape(c.site, r)?) } else { .None }
+        let counted = (try bs.web.pulls.count(git, m, DIFF_MS)).ok() ?? .None
+        pull = std.json.encode(bs.web.pulls.pull_shape(bs.merges.Shown { it: m, ..s.clone() }, c.repository, c.place, from, people, counted, c.site))
+    }
+    let page = "${page_of(c)}/${if issue.is_merge { "pulls" } else { "issues" }}/${issue.number}"
+    .Some(Subject { issue_json: std.json.encode(bs.web.issue_shape(issue, people, c.site)), pull_json: pull, head, issue, people, page })
+}
+
+priv fn from_web<T>(move r: Result<T, bs.web.Refusal>) -> T fails { bs.work.Failure } {
+    match move r { .Ok(value) => value, .Err(no) => fail if no.status == 503 { bs.work.Failure.Busy } else { bs.work.Failure.Git { reason: no.code.message() } } }
+}
+
+/// The start of every payload about an issue or a merge request.
+priv struct Base { c: Context, about: Vec<(str, str)> }
+
+priv fn Base.parcel(b: Base, event: str, action: str, more: Vec<(str, str)>) -> Parcel {
+    parcel_of(b.c, event, .None, all_of(all_of([("action", json(action))], b.about), more))
+}
+
+/// What an event of an issue or merge request is for receivers. Nothing, for what they have no word for.
+priv fn of_issue(c: Context, dir: str) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
+    let .Some(id) = c.detail.issue else { return [] }
+    let .Some(s) = load_subject(c, id, dir)? else { return [] }
+    let is_merge = s.issue.is_merge
+    let what = c.event.kind[(try c.event.kind.find(".")).ok() ?? 0..c.event.kind.len()].clone()
+    let (main, start): (str, str) = if is_merge { ("pull_request", "pull_request") } else { ("issues", "issue") }
+    // Receivers of Forgejo and Gitea get these three always.
+    let about: Vec<(str, str)> = [("number", "${s.issue.number}"), ("commit_id", json(""))]
+    if is_merge {
+        about.push(("pull_request", s.pull_json.clone()))
+        about.push(("requested_reviewer", "null"))
+        about.push(("review", "null"))
+    } else { about.push(("issue", s.issue_json.clone())) }
+    let base = Base { c: c.clone(), about: about.clone() }
+    let has_added = !(c.detail.added ?? []).is_empty()
+    let has_removed = !(c.detail.removed ?? []).is_empty()
+    match what {
+        ".opened" => [base.parcel(main, "opened", [])],
+        ".reopened" => [base.parcel(main, "reopened", [])],
+        ".closed" | ".merged" => [base.parcel(main, "closed", [])],
+        ".deleted" => [base.parcel(main, "deleted", [])],
+        ".edited" => [base.parcel(main, "edited", [("changes", changes_of(c))])],
+        // Receivers know a draft by its field.
+        ".draft" | ".ready" => [base.parcel(main, "edited", [("changes", "{}")])],
+        ".labels" => [base.parcel("${start}_label", if s.issue.labels.is_empty() { "label_cleared" } else { "label_updated" }, [])],
+        ".assignees" => {
+            let out: Vec<Parcel> = []
+            if has_added { out.push(base.parcel("${start}_assign", "assigned", [])) }
+            if has_removed { out.push(base.parcel("${start}_assign", "unassigned", [])) }
+            out
+        },
+        ".milestone" => [base.parcel("${start}_milestone", if has_added { "milestoned" } else { "demilestoned" }, [])],
+        ".commented" => comment_of(c, s, "created")?,
+        ".comment-edited" => comment_of(c, s, "edited")?,
+        ".comment-deleted" => comment_of(c, s, "deleted")?,
+        // Forgejo and Gitea send nothing for this one, so these are our words.
+        ".conversation" => comment_of(c, s, if c.detail.resolved ?? false { "resolved" } else { "unresolved" })?,
+        ".pushed" => [base.parcel("pull_request_sync", "synchronized", [("before", json(c.detail.old ?? "")), ("after", json(c.detail.new ?? ""))])],
+        ".review-requested" => {
+            let action = if c.detail.asked ?? true { "review_requested" } else { "review_request_removed" }
+            [base.parcel("pull_request_review_request", action, [("requested_reviewer", std.json.encode(s.people.shape(c.detail.account)))])]
+        },
+        ".reviewed" => review_of(c, s, base, "reviewed")?,
+        ".review-dismissed" => review_of(c, s, base, if c.detail.dismissed ?? true { "dismissed" } else { "undismissed" })?,
+        _ => [],
+    }
+}
+
+/// `first`, and those of `second`, which replace the ones with the same name.
+priv fn all_of(first: [(str, str)], second: [(str, str)]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for f in first { if !second.any({ s => s.0 == f.0 }) { out.push((f.0.clone(), f.1.clone())) } }
+    for f in second { out.push((f.0.clone(), f.1.clone())) }
+    out
+}
+
+/// What was there before an edit.
+priv fn changes_of(c: Context) -> str {
+    let out: Vec<(str, str)> = []
+    for (name, before) in [("title", c.detail.from_title.clone()), ("body", c.detail.from_body.clone()), ("ref", c.detail.from_base.clone())] {
+        if before is .Some(text) { out.push((name.clone(), object([("from", json(text))]))) }
+    }
+    object(out)
+}
+
+priv fn comment_of(c: Context, s: Subject, action: str) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
+    let is_merge = s.issue.is_merge
+    // Receivers expect the issue in both.
+    let fields: Vec<(str, str)> = [("action", json(action)), ("number", "${s.issue.number}"), ("issue", s.issue_json.clone())]
+    if is_merge { fields.push(("pull_request", s.pull_json.clone())) }
+    if c.detail.entry is .Some(id) {
+        let .Some(comment) = bs.issues.comment_of(s.issue.id, id)? else { return [] }
+        fields.push(("comment", std.json.encode(from_web(try bs.web.one_comment(comment, c.repository, c.site))?)))
+    } else if c.detail.line is .Some(id) {
+        // One that belongs to a review nobody has seen yet has no event, and is not found here.
+        let .Some(line) = bs.reviews.published(s.issue.id, id)? else { return [] }
+        fields.push(("comment", std.json.encode(from_web(try bs.web.one_comment(bs.web.line_as_comment(line, s.issue.number), c.repository, c.site))?)))
+        // Where it is. Only we have this one.
+        let people = from_web(try bs.web.persons([line.author_id, line.resolved_by ?? -1], c.site))?
+        let resolver: Option<bs.web.UserShape> = if line.resolved_by is .Some(_) { .Some(people.shape(line.resolved_by)) } else { .None }
+        fields.push(("review_comment", std.json.encode(bs.web.reviews.comment_shape(line, s.head, .Some(people.shape(.Some(line.author_id))), resolver, s.page))))
+    // The text of a review was changed. Receivers have no event for that.
+    } else { return [] }
+    if action == "edited" { fields.push(("changes", changes_of(c))) }
+    fields.push(("is_pull", if is_merge { "true" } else { "false" }))
+    [parcel_of(c, if is_merge { "pull_request_comment" } else { "issue_comment" }, .None, fields)]
+}
+
+/// A review that was submitted, or whose verdict does not count any more, or counts again.
+priv fn review_of(c: Context, s: Subject, base: Base, action: str) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
+    let .Some(r) = bs.reviews.submitted(s.issue.id, c.detail.review ?? 0)? else { return [] }
+    let people = from_web(try bs.web.persons([r.author_id], c.site))?
+    // `X-Gitea-Event` says `pull_request_approved` for the first of these, and there are receivers that look at nothing
+    // else. So a verdict that does not count any more is sent as a comment.
+    let event = if action == "dismissed" { "pull_request_review_comment" } else { match r.state {
+        .Approve => "pull_request_review_approved",
+        .Changes => "pull_request_review_rejected",
+        _ => "pull_request_review_comment",
+    } }
+    let more: Vec<(str, str)> = [
+        ("requested_reviewer", std.json.encode(people.shape(.Some(r.author_id)))), ("review", object([("type", json(event)), ("content", json(r.body))])),
+    ]
+    if action != "reviewed" { more.push(("dismissed_review", std.json.encode(bs.web.reviews.review_shape(r, .Some(people.shape(.Some(r.author_id))), false, s.page)))) }
+    [base.parcel(event, action, more)]
+}

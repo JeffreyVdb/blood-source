@@ -346,3 +346,20 @@ test "only the lines of a lock count as its signature" {
     assert is_signature(good) && is_signature("$good\n\n")
     for bad in ["", "\n", "pid 12\n", "pid 12\nsince today\n", "$good\nx", "${good}pid 12\n", "\n$good", "pid 012\nsince 2026-12-27T09:30:00Z\n"] { assert !is_signature(bad) }
 }
+
+test "nobody sleeps once the server stops, also who asked just afterwards" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("store")?
+        defer { tmp.close()? }
+        let store = open(tmp.join("data")?, .{ readers: 1 })?
+        defer Store.close(move store)
+        provide { BellOf(store.handle()) } {
+            let begin = std.sys.Clock.now()
+            Bell.wait(NEW_TASKS, Bell.heard(NEW_TASKS), 50)
+            assert std.sys.Clock.now() - begin >= 50_000_000
+            Bell.ring(STOPPING)
+            for news in [0u32, NEW_TASKS, NEW_EVENTS | NEW_COUNTS] { Bell.wait(news, Bell.heard(news), LONGEST_MS) }
+            assert std.sys.Clock.now() - begin < 20_000_000_000
+        }
+    }
+}

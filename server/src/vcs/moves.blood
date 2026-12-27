@@ -1,0 +1,79 @@
+/// Where files and lines went between two commits: which files changed, under which name, and by how many
+/// lines the others moved. For comments at lines, which follow the text they are about.
+namespace bs.vcs
+
+/// Lines that were replaced: `old_lines` of them from `old_start` on by `new_lines` from `new_start` on. If one
+/// of the numbers of lines is 0, its start is the line before the place, and 0 at the top of the file.
+@derive(Copy, Eq, Show)
+pub struct Shift {
+    pub old_start: u64,
+    pub old_lines: u64,
+    pub new_start: u64,
+    pub new_lines: u64,
+}
+
+/// The files that differ between `old` and `new` and are or were at one of `paths`. The others are the same in
+/// both, or in neither. Hunks and counts are empty.
+///
+/// Looking for renames means looking at everything that changed, so it is only done if one of the paths came or went.
+priv fn files_that_changed(repo: Repository, old: ObjectId, new: ObjectId, paths: Vec<TreePath>) -> Vec<FileDiff> needs { Machine } fails { Error } {
+    if paths.is_empty() || old == new { return [] }
+    let args: Vec<str> = ["diff-tree", "-r", "--raw", "-z", "--no-renames", "--full-index", old.hex(), new.hex()]
+    let plain = raw_changes(repo, Command { args, paths: [p.bytes().to_vec() for p in paths] }, paths)?
+    if !plain.any({ f => f.kind is .Added | .Deleted }) { return plain }
+    raw_changes(repo, Command { args: ["diff-tree", "-r", "--raw", "-z", "-M", "-l1000", "--full-index", old.hex(), new.hex()] }, paths)?
+}
+
+/// The records of `cmd` that are about one of `paths`.
+priv fn raw_changes(repo: Repository, cmd: Command, paths: Vec<TreePath>) -> Vec<FileDiff> needs { Machine } fails { Error } {
+    let wanted: std.Set<TreePath> = std.Set.new()
+    for p in paths { let _ = wanted.insert(p.clone()) }
+    let t = talk_about(repo, cmd, [])?
+    let out: Vec<FileDiff> = []
+    let read = try read_wanted(mut t, wanted, mut out)
+    if read is .Err(e) {
+        Talk.stop(move t)
+        fail e.clone()
+    }
+    Talk.end(move t)?
+    out
+}
+
+priv fn read_wanted(mut t: Talk, wanted: std.Set<TreePath>, mut out: Vec<FileDiff>) needs { Machine } fails { Error } {
+    while t.peek()? is .Some(_) {
+        let one = read_raw(mut t)?
+        let is_old = if one.old is .Some(s) { wanted.contains(s.path) } else { false }
+        let is_new = if one.new is .Some(s) { wanted.contains(s.path) } else { false }
+        if is_old || is_new { out.push(one) }
+    }
+}
+
+/// What changed between two files, without the lines themselves. `None` if one of them is not text.
+priv fn shifts_between(repo: Repository, old: ObjectId, new: ObjectId) -> Option<Vec<Shift>> needs { Machine } fails { Error } {
+    if old == new { return .Some([]) }
+    // The ids of files have no path, so no attribute of the repository changes what this says.
+    let args: Vec<str> = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--full-index", "-U0", old.hex(), new.hex()]
+    let t = talk_about(repo, Command { args }, [])?
+    let out: Vec<Shift> = []
+    let read = try read_shifts(mut t, mut out)
+    if read is .Err(e) {
+        Talk.stop(move t)
+        fail e.clone()
+    }
+    Talk.end(move t)?
+    if read is .Ok(false) { return .None }
+    .Some(out)
+}
+
+/// `false` for files that are not text.
+priv fn read_shifts(mut t: Talk, mut out: Vec<Shift>) -> bool needs { Machine } fails { Error } {
+    loop {
+        // Only heads of hunks matter. What is longer than this is content.
+        let .Some((text, _)) = t.line(HEAD_BYTES)? else { return true }
+        // Lines of content begin with a sign, so none of them looks like one of these.
+        if starts_with(text, b"Binary files ") { return false }
+        if !starts_with(text, b"@@ -") { continue }
+        let h = hunk_of(text) ?? fail t.broken()
+        out.push(Shift { old_start: h.old_start, old_lines: h.old_lines, new_start: h.new_start, new_lines: h.new_lines })
+    }
+}

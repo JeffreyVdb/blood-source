@@ -1,0 +1,157 @@
+/// The short answers of the server about an issue and a merge request, in words. `bs.web.work` has them all.
+namespace bs.cli
+
+@derive(std.Json)
+priv struct SeenReference { kind: str, repository: str, number: Option<i64>, commit: Option<str>, title: Option<str>, state: Option<str>, closes: bool }
+
+@derive(std.Json)
+priv struct SeenComment { id: i64, author: Option<str>, at: str, body: str }
+
+@derive(std.Json)
+priv struct SeenComments { total: i64, page: u64, pages: u64, items: Vec<SeenComment> }
+
+@derive(std.Json)
+priv struct SeenOpen { tasks: Vec<str>, tasks_done: u64, merge_requests: Vec<SeenReference> }
+
+@derive(std.Json)
+priv struct SeenIssue {
+    repository: str, number: i64, url: str, title: str, state: str, closed_as: Option<str>, author: Option<str>, labels: Vec<str>, milestone: Option<str>, assignees: Vec<str>,
+    due_at: Option<str>, body: str, open: SeenOpen, references: Vec<SeenReference>, comments: SeenComments, cut: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct SeenHead { branch: str, repository: Option<str>, commit: str, gone: bool }
+@derive(std.Json)
+priv struct SeenCount { files: u64, additions: u64, deletions: u64 }
+@derive(std.Json)
+priv struct SeenReason { code: str, message: str }
+@derive(std.Json)
+priv struct SeenBySelf { by: Option<str>, method: str }
+@derive(std.Json)
+priv struct SeenMerge {
+    ready: bool, reasons: Vec<SeenReason>, can_override: bool, by_itself: Option<SeenBySelf>, conflicts: Vec<str>, checks_missing: Vec<str>, protected_files: Vec<str>,
+}
+@derive(std.Json)
+priv struct SeenCheck { name: str, state: str, description: Option<str>, url: Option<str> }
+@derive(std.Json)
+priv struct SeenChecks { state: str, total: u64, items: Vec<SeenCheck> }
+@derive(std.Json)
+priv struct SeenReview { id: i64, author: Option<str>, state: str, stale: bool, dismissed: bool, body: str }
+@derive(std.Json)
+priv struct SeenLine { id: i64, author: Option<str>, pending: Option<bool>, body: str }
+@derive(std.Json)
+priv struct SeenTalk { id: i64, path: str, side: str, first: i64, last: i64, outdated: bool, code: str, comments: Vec<SeenLine> }
+@derive(std.Json)
+priv struct SeenTalks { open: u64, resolved: u64, items: Vec<SeenTalk> }
+
+@derive(std.Json)
+priv struct SeenMergeRequest {
+    repository: str, number: i64, url: str, title: str, state: str, draft: bool, author: Option<str>, base: str, head: SeenHead, labels: Vec<str>, milestone: Option<str>,
+    assignees: Vec<str>, body: str, changed: Option<SeenCount>, merge: SeenMerge, checks: SeenChecks, reviews_asked: Vec<str>, reviews: Vec<SeenReview>,
+    conversations: SeenTalks, references: Vec<SeenReference>, comments: SeenComments, cut: Vec<str>,
+}
+
+priv fn by(author: Option<str>) -> str { if author is .Some(name) { name.clone() } else { "a deleted account" } }
+
+priv fn listed(name: str, all: Vec<str>) -> str { if all.is_empty() { "" } else { "\n$name: ${std.text.join(all, ", ")}" } }
+
+priv fn indented(text: str) -> str { "  ${text.trim_end().replace("\n", "\n  ")}" }
+
+priv fn reference_words(r: SeenReference) -> str {
+    let place = if r.commit is .Some(c) { "commit ${c[0..c.floor_char_boundary(std.num.min(c.len(), 10))]} in ${r.repository}" } else { "${r.repository}#${r.number ?? 0} (${if r.kind == "merge-request" { "merge request" } else { "issue" }}, ${r.state ?? "?"})" }
+    "  $place${if r.title is .Some(t) { ": $t" } else { "" }}${if r.closes { " - closes this" } else { "" }}"
+}
+
+priv fn end_words(references: Vec<SeenReference>, comments: SeenComments, cut: Vec<str>) -> str {
+    let out: str = ""
+    if !references.is_empty() { out.push("\n\nMentioned by:\n${std.text.join([reference_words(r) for r in references], "\n")}") }
+    if comments.total > 0 { out.push("\n\nComments (${comments.total}):") }
+    for c in comments.items { out.push("\n\n[${c.id}] ${by(c.author)}, ${c.at}\n${indented(c.body)}") }
+    if !cut.is_empty() { out.push("\n\nNot everything is here:\n${std.text.join(["  $c" for c in cut], "\n")}") }
+    out
+}
+
+priv fn issue_words(i: SeenIssue) -> str {
+    let out = "${i.repository}#${i.number} ${i.title}\n${i.state}${if i.closed_as is .Some(r) { " as $r" } else { "" }}, by ${by(i.author)}"
+    out.push(listed("Labels", i.labels))
+    if i.milestone is .Some(m) { out.push("\nMilestone: $m") }
+    out.push(listed("Assigned to", i.assignees))
+    if i.due_at is .Some(d) { out.push("\nDue: $d") }
+    out.push("\n${i.url}")
+    if i.body.trim() != "" { out.push("\n\n${i.body.trim_end()}") }
+    if !i.open.tasks.is_empty() { out.push("\n\nOpen tasks (${i.open.tasks_done} are done):\n${std.text.join(["  $t" for t in i.open.tasks], "\n")}") }
+    if !i.open.merge_requests.is_empty() {
+        out.push("\n\nIt closes when one of these is merged:\n${std.text.join(["  ${r.repository}#${r.number ?? 0} ${r.title ?? ""}" for r in i.open.merge_requests], "\n")}")
+    }
+    out.push(end_words(i.references, i.comments, i.cut))
+    out
+}
+
+/// What is in the way, or that nothing is.
+priv fn merge_words(m: SeenMerge, state: str) -> str {
+    if state != "open" { return "It is $state." }
+    let out: str = if m.ready { "It can be merged." } else { "It cannot be merged yet:" }
+    for r in m.reasons { out.push("\n  ${r.message}") }
+    out.push(listed("  In conflict", m.conflicts))
+    out.push(listed("  Checks that have to pass", m.checks_missing))
+    out.push(listed("  Protected files", m.protected_files))
+    if !m.ready && m.can_override { out.push("\n  You may merge it all the same, past the rules of the branch.") }
+    if m.by_itself is .Some(b) { out.push("\nIt merges by itself (${b.method}) once nothing is in the way, as ${by(b.by)} asked.") }
+    out
+}
+
+priv fn check_words(c: SeenChecks) -> str {
+    if c.items.is_empty() { return "There are no checks." }
+    let rows: Vec<Vec<str>> = []
+    for one in c.items { rows.push(["  ${one.state}", one.name.clone(), (one.description ?? "").clone(), (one.url ?? "").clone()]) }
+    "Checks (${c.total}): ${c.state}\n${columns(rows)}"
+}
+
+priv fn merge_request_words(m: SeenMergeRequest) -> str {
+    let from = if m.head.repository is .Some(r) && r != m.repository { "$r:${m.head.branch}" } else { m.head.branch.clone() }
+    let out = "${m.repository}!${m.number} ${m.title}\n${m.state}${if m.draft { ", draft" } else { "" }}, by ${by(m.author)}: $from -> ${m.base}"
+    if m.changed is .Some(c) { out.push(", ${c.files} files, +${c.additions} -${c.deletions}") }
+    out.push("\nHead: ${m.head.commit}${if m.head.gone { ", and its branch is deleted" } else { "" }}")
+    out.push(listed("Labels", m.labels))
+    if m.milestone is .Some(one) { out.push("\nMilestone: $one") }
+    out.push(listed("Assigned to", m.assignees))
+    out.push(listed("Review asked of", m.reviews_asked))
+    out.push("\n${m.url}")
+    if m.body.trim() != "" { out.push("\n\n${m.body.trim_end()}") }
+    out.push("\n\n${merge_words(m.merge, m.state)}\n\n${check_words(m.checks)}")
+    if !m.reviews.is_empty() { out.push("\n\nReviews:") }
+    for r in m.reviews {
+        let verdict: str = match r.state { "approve" => "approves", "changes" => "asks for changes", _ => "comments" }
+        out.push("\n  ${by(r.author)} $verdict${if r.stale { ", about earlier commits" } else { "" }}${if r.dismissed { ", dismissed" } else { "" }}")
+        if r.body.trim() != "" { out.push("\n${indented(indented(r.body))}") }
+    }
+    if m.conversations.open + m.conversations.resolved > 0 { out.push("\n\nConversations: ${m.conversations.open} open, ${m.conversations.resolved} resolved") }
+    for t in m.conversations.items {
+        let lines = if t.first == t.last { "${t.first}" } else { "${t.first}-${t.last}" }
+        out.push("\n\n[${t.id}] ${t.path}:$lines${if t.side == "old" { ", before the change" } else { "" }}${if t.outdated { ", outdated" } else { "" }}")
+        if t.code != "" { out.push("\n${indented(t.code)}") }
+        for c in t.comments { out.push("\n  ${by(c.author)}${if c.pending == .Some(true) { ", not submitted" } else { "" }}: ${indented(c.body).trim()}") }
+    }
+    out.push(end_words(m.references, m.comments, m.cut))
+    out
+}
+
+@derive(std.Json)
+priv struct SeenItem { kind: str, repository: str, number: i64, title: str, url: str, draft: bool, author: Option<str>, updated_at: str }
+@derive(std.Json)
+priv struct SeenGroup { total: i64, items: Vec<SeenItem> }
+@derive(std.Json)
+priv struct SeenWaiting { assigned: SeenGroup, review_asked: SeenGroup, changes_asked: SeenGroup, checks_failed: SeenGroup, cut: Vec<str> }
+
+priv fn waiting_words(w: SeenWaiting) -> str {
+    let parts: Vec<str> = []
+    for (name, g) in [("Somebody wants your review", w.review_asked.clone()), ("Changes asked for in yours", w.changes_asked.clone()), ("Checks failed in yours", w.checks_failed.clone()), ("Assigned to you", w.assigned.clone())] {
+        if g.total == 0 { continue }
+        let rows: Vec<Vec<str>> = []
+        for i in g.items { rows.push(["  ${i.repository}${if i.kind == "merge-request" { "!" } else { "#" }}${i.number}", cut_title(i.title.replace("\n", " ")), by(i.author)]) }
+        parts.push("$name (${g.total}):\n${columns(rows)}")
+    }
+    if parts.is_empty() { return "Nothing waits for you." }
+    for c in w.cut { parts.push(c.clone()) }
+    std.text.join(parts, "\n\n")
+}

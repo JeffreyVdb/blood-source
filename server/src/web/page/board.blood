@@ -1,0 +1,36 @@
+/// The page of the board: `/{owner}/{repo}/board`. Forgejo has it at `/projects`, so those addresses lead there.
+/// What changes it is in [[bs.web.board]].
+namespace bs.web.page.board
+
+priv const BOARD: u32 = 1
+priv const PROJECTS: u32 = 2
+priv const BELOW_PROJECTS: u32 = 3
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.page.page_at("/{owner}/{repo}/board", BOARD),
+        bs.web.page.page_at("/{owner}/{repo}/projects", PROJECTS),
+        bs.web.page.page_at("/{owner}/{repo}/projects/*rest", BELOW_PROJECTS),
+    ]
+}
+
+@derive(std.Json)
+priv struct PageShape {
+    page: str,
+    repo: bs.web.page.RepoShape,
+    @std.Json(flatten)
+    board: bs.web.board.BoardShape,
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let s = bs.web.page.show(call, .ReadIssues)?
+    if !s.repo.has.board { fail bs.web.missing() }
+    if id != BOARD {
+        // The names are those of the address, and `show` has made sure that they are the present ones.
+        let parts = call.raw_path().split("/")
+        let before = bs.web.page.BASE.split("/").len()
+        fail bs.web.Refusal { status: 307, code: .RepositoryRenamed, location: .Some("${bs.web.page.BASE}/${parts[before]}/${parts[before + 1]}/board") }
+    }
+    let board = bs.web.board.board_shape(s.at, bs.web.board.USUAL_CARDS)?
+    bs.web.page.reply(mut call, PageShape { page: "board", repo: s.repo.clone(), board })?
+}

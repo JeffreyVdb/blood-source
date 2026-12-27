@@ -46,12 +46,28 @@ Blood Source takes each setting from the first place that has it:
 | `git.program` | `BLOOD_SOURCE_GIT_PROGRAM` | | `git` | The Git to use: a name that is looked for in `PATH`, or an absolute path. Git 2.43 or newer has to be installed, and the server does not start without it. From 2.52 on, directories of large repositories are shown faster |
 | `git.processes` | `BLOOD_SOURCE_GIT_PROCESSES` | | `0` | How many short Git commands run at the same time, up to 1024. `0` takes twice the number of processor cores, but at least 8 and at most 64. Others wait, and after 20 seconds the server says that it is busy. Clones, pushes and maintenance have a limit of their own: twice this number, but at least 16 |
 | `cache.memory_mb` | `BLOOD_SOURCE_CACHE_MEMORY_MB` | none | `128` | How many MiB of memory may hold what pages of repositories show, such as directories and who last changed what, up to 65536. What was used longest ago goes first. `0` keeps nothing, and each page asks Git again |
+| `webhooks.allowed_hosts` | `BLOOD_SOURCE_WEBHOOKS_ALLOWED_HOSTS` | none | `none` | Internal hosts that webhooks may reach all the same: names, `*.example.com` for all names below one, addresses, or prefixes such as `10.1.0.0/16`, with commas between them. See [Webhooks](#webhooks) |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
 
 `blood-source help settings` shows the same list.
 
 The default address answers on this machine only. To reach the server from elsewhere, put a proxy such as Caddy in front of it. The server speaks HTTP, not HTTPS.
+
+## Webhooks
+
+Whoever administers a repository can let the server send requests to an address of their choice. So that nobody reaches your internal network that way, the server refuses addresses that are not on the public internet: its own machine, private networks, link-local addresses such as those that clouds use for credentials, and the like. This is checked when a webhook is saved and again each time something is sent.
+
+If your CI or chat runs in your own network, name it:
+
+```toml
+[webhooks]
+allowed_hosts = "ci.example.com, 10.1.0.0/16"
+```
+
+- A name allows whatever address it leads to at that moment. Name only hosts whose DNS you trust.
+- An address or a prefix allows every name that leads there.
+- `*.example.com` stands for every name below `example.com`, not for `example.com` itself.
 
 ## Behind a proxy
 
@@ -100,6 +116,15 @@ format = "json"
 
 The name of a variable is `BLOOD_SOURCE_` and the name of the setting in capitals, with `_` for the dot. An empty variable is ignored. A variable that starts with `BLOOD_SOURCE_` but is not a setting triggers a warning and is ignored. It is not a mistake, because Kubernetes adds variables such as `BLOOD_SOURCE_SERVICE_HOST` by itself.
 
+The commands `issue`, `mr` and `waiting` talk to a server, perhaps on another machine, and have variables of their own. They are not settings and do not go into the file:
+
+| Variable | Option | What it is |
+|---|---|---|
+| `BLOOD_SOURCE_URL` | `--server` | The address of the server |
+| `BLOOD_SOURCE_REPOSITORY` | `--repo` | The repository, as `owner/name`. Without it, a remote of the current directory that is on that server counts |
+| `BLOOD_SOURCE_TOKEN` | none | The token |
+| `BLOOD_SOURCE_TOKEN_FILE` | `--token-file`, or `--token-stdin` | A file with the token in its first line |
+
 ## Secrets
 
 `oidc.client_secret` is a secret. It can also be read from a file: add `_file` to its name in the configuration file, or `_FILE` to its variable. Spaces and line breaks at the end of that file are dropped. Giving both the secret and its file is a mistake. No command shows the value of a secret.
@@ -127,6 +152,13 @@ Colours appear on a terminal only. Set `NO_COLOR=1` to turn them off.
 | 0 | Fine |
 | 1 | It failed |
 | 2 | Used wrongly: an unknown command or option, a mistake in the configuration, or something that `admin` refuses, such as a name that is taken. Trying again does not help |
-| 3 | `doctor`, `backup`, `backup verify`, `maintenance run` or `activity rebuild` did its work and found problems |
+| 3 | `doctor`, `backup`, `backup verify`, `maintenance run` or `activity rebuild` did its work and found problems. `mr checks`: a check failed |
+| 4 | The server does not have it, or your token may not see it |
+| 5 | The server wants a token, or one with more rights |
+| 6 | Not possible at the moment, such as merging something that lacks an approval |
+| 7 | The server did not answer, or is too busy. If something may have happened all the same, the message says so |
+| 8 | Something has to happen first: a check is still running or missing, or a merge waits for one |
 
-Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.
+Only the commands that talk to a server (`issue`, `mr`, `waiting`) end with 4 to 8.
+
+Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin`, `issue`, `mr` and `waiting` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.

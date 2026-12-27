@@ -1,0 +1,428 @@
+/// Reviews of merge requests and comments at lines: the addresses that Forgejo and Gitea have. What the web interface
+/// uses is in `conversations.blood`.
+namespace bs.web.reviews
+
+priv const LIST: u32 = 1
+priv const CREATE: u32 = 2
+priv const GET: u32 = 3
+priv const SUBMIT: u32 = 4
+priv const DELETE: u32 = 5
+priv const REWRITE: u32 = 6
+priv const COMMENTS: u32 = 7
+priv const ADD_COMMENT: u32 = 8
+priv const COMMENT: u32 = 9
+priv const DELETE_COMMENT: u32 = 10
+priv const DISMISS: u32 = 11
+priv const UNDISMISS: u32 = 12
+priv const ASK: u32 = 13
+priv const UNASK: u32 = 14
+priv const REPLY: u32 = 15
+priv const RESOLVE: u32 = 16
+priv const UNRESOLVE: u32 = 17
+priv const REVIEWERS: u32 = 18
+
+/// A review with many comments.
+priv const MOST_REVIEW: u64 = 1_048_576
+/// A text of the largest size, with room for how JSON writes it.
+priv const MOST_WORDS: u64 = 262_144
+
+priv fn route(method: http.Method, path: str, id: u32) -> bs.web.Route {
+    let most = if id == CREATE { MOST_REVIEW } else { MOST_WORDS }
+    bs.web.Route { method, path: path.clone(), id, policy: http.RoutePolicy { max_body: .Some(most) } }
+}
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let pull = "/api/v1/repos/{owner}/{repo}/pulls/{index}"
+    let all: Vec<bs.web.Route> = [
+        route(.Get, "$pull/reviews", LIST),
+        route(.Post, "$pull/reviews", CREATE),
+        route(.Get, "$pull/reviews/{id}", GET),
+        route(.Post, "$pull/reviews/{id}", SUBMIT),
+        route(.Delete, "$pull/reviews/{id}", DELETE),
+        route(.Get, "$pull/reviews/{id}/comments", COMMENTS),
+        route(.Post, "$pull/reviews/{id}/comments", ADD_COMMENT),
+        route(.Get, "$pull/reviews/{id}/comments/{comment}", COMMENT),
+        route(.Delete, "$pull/reviews/{id}/comments/{comment}", DELETE_COMMENT),
+        route(.Post, "$pull/reviews/{id}/dismissals", DISMISS),
+        route(.Post, "$pull/reviews/{id}/undismissals", UNDISMISS),
+        route(.Post, "$pull/requested_reviewers", ASK),
+        route(.Delete, "$pull/requested_reviewers", UNASK),
+        route(.Get, "/api/v1/repos/{owner}/{repo}/reviewers", REVIEWERS),
+        // Only Gitea has these.
+        route(.Put, "$pull/reviews/{id}", REWRITE),
+        route(.Post, "$pull/comments/{id}/replies", REPLY),
+        route(.Post, "/api/v1/repos/{owner}/{repo}/pulls/comments/{id}/resolve", RESOLVE),
+        route(.Post, "/api/v1/repos/{owner}/{repo}/pulls/comments/{id}/unresolve", UNRESOLVE),
+    ]
+    all.append_move(own_routes())
+    all
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id >= OWN {
+        handle_own(mut call, id)?
+        return
+    }
+    let is_reading = id == LIST || id == GET || id == COMMENTS || id == COMMENT || id == REVIEWERS
+    let at = bs.web.repository_at(call, if is_reading { .ReadRepository } else { .Propose })?
+    match id {
+        LIST => list(mut call, at)?,
+        CREATE => create(mut call, at)?,
+        GET => {
+            let (of, id) = (of(call, at)?, bs.web.number(call, "id")?)
+            if id < REQUESTS { return reply_review(mut call, at, of, id)? }
+            let one = one_request(call, at, of, id)?
+            bs.web.reply_json(mut call, 200, one[0])?
+        },
+        SUBMIT => submit(mut call, at)?,
+        DELETE => {
+            sent(try bs.reviews.Reviews.discard(at.who, of(call, at)?, bs.web.number(call, "id")?, .None))?
+            bs.web.reply_nothing(mut call)?
+        },
+        REWRITE => {
+            let (of, review) = (of(call, at)?, bs.web.number(call, "id")?)
+            let b = bs.web.read_large_json<Body>(mut call, MOST_WORDS)?
+            sent(try bs.reviews.Reviews.rewrite(at.who, of, review, bs.reviews.NewText { body: b.body }))?
+            reply_review(mut call, at, of, review)?
+        },
+        DISMISS => {
+            let (of, review) = (of(call, at)?, bs.web.number(call, "id")?)
+            let b = if call.body_len() == .Some(0) { Dismissal { message: .None, priors: .None } } else { bs.web.read_large_json<Dismissal>(mut call, MOST_WORDS)? }
+            sent(try bs.reviews.Reviews.dismiss(at.who, of, review, b.message.clone() ?? "", b.priors ?? false))?
+            reply_review(mut call, at, of, review)?
+        },
+        UNDISMISS => {
+            let (of, review) = (of(call, at)?, bs.web.number(call, "id")?)
+            sent(try bs.reviews.Reviews.undismiss(at.who, of, review))?
+            reply_review(mut call, at, of, review)?
+        },
+        // Whoever can read can be asked. These are the ones to choose from first.
+        REVIEWERS => {
+            let _ = at.signed_in()?
+            let out: Vec<bs.web.UserShape> = []
+            for one in bs.web.from_repositories(try bs.repositories.Repositories.writers(at.who, at.it.id))? {
+                out.push(bs.web.user_shape(bs.accounts.Accounts.get(.Stranger, one)?, "", bs.web.site_url(call)))
+            }
+            bs.web.reply_json(mut call, 200, out)?
+        },
+        ASK | UNASK => ask(mut call, at, id == ASK)?,
+        RESOLVE | UNRESOLVE => {
+            let comment = bs.web.number(call, "id")?
+            let of = sent(try bs.reviews.Reviews.merge_of(at.who, at.it.id, comment))?
+            sent(try bs.reviews.Reviews.resolve(at.who, of, comment, id == RESOLVE))?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => at_lines(mut call, at, id)?,
+    }
+}
+
+/// The merge request of the address.
+priv fn of(call: httpd.Call, at: bs.web.At) -> bs.reviews.Of fails { bs.web.Refusal } {
+    bs.reviews.Of { repository: at.it.id, number: bs.web.number(call, "index")? }
+}
+
+/// As [[bs.web.from_work]] for these addresses: 409 is none of the answers that they are documented with, 422 is.
+priv fn sent<T>(move r: Result<T, bs.work.Failure>) -> T fails { bs.web.Refusal } {
+    match move r {
+        .Ok(value) => value,
+        .Err(f) => {
+            let no = bs.web.refusal_of_work(f)
+            fail if no.status == 409 { bs.web.refuse(422, no.code.clone()) } else { no.clone() }
+        },
+    }
+}
+
+// What is sent.
+
+/// `CreatePullReviewComment`. Forgejo has `extra_lines_count`, the lines after the first one.
+@derive(std.Json)
+priv struct Line { path: Option<str>, body: Option<str>, old_position: Option<i64>, new_position: Option<i64>, extra_lines_count: Option<i64> }
+
+/// `CreatePullReviewOptions`.
+@derive(std.Json)
+priv struct Written { body: Option<str>, event: Option<str>, commit_id: Option<str>, comments: Option<Vec<Line>> }
+
+/// `SubmitPullReviewOptions`.
+@derive(std.Json)
+priv struct Submitted { body: Option<str>, event: Option<str> }
+
+@derive(std.Json)
+priv struct Body { body: str }
+
+/// `DismissPullReviewOptions`.
+@derive(std.Json)
+priv struct Dismissal { message: Option<str>, priors: Option<bool> }
+
+/// `PullReviewRequestOptions`.
+@derive(std.Json)
+priv struct Reviewers { reviewers: Option<Vec<str>>, team_reviewers: Option<Vec<str>> }
+
+priv fn read_line(l: Line) -> bs.reviews.NewComment fails { bs.web.Refusal } {
+    let not_there = bs.web.refuse(422, .NotInDiff)
+    let (old, new) = (l.old_position ?? 0, l.new_position ?? 0)
+    if old < 0 || new < 0 || (old == 0) == (new == 0) { fail not_there }
+    let (side, first): (bs.reviews.Side, i64) = if new > 0 { (.New, new) } else { (.Old, old) }
+    let more = l.extra_lines_count ?? 0
+    if more < 0 { fail not_there }
+    let last = first.checked_add(more) ?? fail not_there
+    bs.reviews.NewComment { spot: bs.reviews.Spot { path: l.path.clone() ?? "", side, range: bs.reviews.Range { first, last } }, body: l.body.clone() ?? "" }
+}
+
+/// The word for a verdict. Clients know `APPROVED` as the state of a review, and some send `APPROVE`.
+priv fn read_event(word: Option<str>) -> bs.reviews.State fails { bs.web.Refusal } {
+    match word ?? "" {
+        "" | "PENDING" => .Pending,
+        "APPROVED" | "APPROVE" => .Approve,
+        "REQUEST_CHANGES" => .Changes,
+        "COMMENT" => .Comment,
+        _ => fail bs.web.refuse(422, .BadVerdict),
+    }
+}
+
+// What is answered.
+
+/// `PullReview`.
+@derive(std.Json)
+pub struct ReviewShape {
+    pub id: i64,
+    pub user: Option<bs.web.UserShape>,
+    pub team: Option<bs.web.Never>,
+    pub state: str,
+    pub body: str,
+    pub commit_id: str,
+    pub stale: bool,
+    pub official: bool,
+    pub dismissed: bool,
+    pub comments_count: i64,
+    pub submitted_at: str,
+    pub updated_at: str,
+    pub html_url: str,
+    pub pull_request_url: str,
+}
+
+/// `PullReviewComment`.
+@derive(std.Json)
+pub struct CommentShape {
+    pub id: i64,
+    pub body: str,
+    pub user: Option<bs.web.UserShape>,
+    pub resolver: Option<bs.web.UserShape>,
+    pub pull_request_review_id: i64,
+    pub created_at: str,
+    pub updated_at: str,
+    pub path: str,
+    pub commit_id: str,
+    pub original_commit_id: str,
+    pub diff_hunk: str,
+    /// The first line on the new side, or 0.
+    pub position: i64,
+    /// The first line on the old side, or 0.
+    pub original_position: i64,
+    pub extra_lines_count: i64,
+    pub html_url: str,
+    pub pull_request_url: str,
+}
+
+/// Accounts that were looked up for an answer. `None` for one that is not there any more or cannot be shown.
+priv struct People { priv known: Map<i64, Option<bs.web.UserShape>> }
+
+priv fn People.find(mut p: People, call: httpd.Call, who: bs.access.Subject, id: i64) -> Option<bs.web.UserShape> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    if p.known.lookup(id) is .Some(found) { return found }
+    let found: Option<bs.web.UserShape> = match try bs.accounts.Accounts.get(who, id) {
+        .Ok(a) => .Some(bs.web.user_shape(a, "", bs.web.site_url(call))),
+        .Err(.NotFound) => .None,
+        .Err(e) => fail e,
+    }
+    p.known.insert(id, found.clone())
+    found
+}
+
+priv fn pull_url(call: httpd.Call, at: bs.web.At, of: bs.reviews.Of) -> str needs { bs.web.Services } {
+    "${bs.web.page_url(bs.web.site_url(call), at.it)}/pulls/${of.number}"
+}
+
+priv fn review_shapes(call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, all: Vec<bs.reviews.Review>) -> Vec<ReviewShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let official = bs.web.from_work(try bs.reviews.Reviews.official(at.who, at.it.id, [r.author_id for r in all]))?
+    let url = pull_url(call, at, of)
+    let people = People { known: Map.new() }
+    let out: Vec<ReviewShape> = []
+    for r in all {
+        out.push(review_shape(r, people.find(call, at.who, r.author_id)?, official.contains(r.author_id), url))
+    }
+    out
+}
+
+/// `is_writer` is whether the verdict of its author has weight, and `url` the page of the merge request.
+pub fn review_shape(r: bs.reviews.Review, user: Option<bs.web.UserShape>, is_writer: bool, url: str) -> ReviewShape {
+    let state: str = match r.state { .Pending => "PENDING", .Comment => "COMMENT", .Approve => "APPROVED", .Changes => "REQUEST_CHANGES" }
+    let is_verdict = r.state == .Approve || r.state == .Changes
+    ReviewShape {
+        id: r.id, user: user.clone(), team: .None, state, body: r.body.clone(), commit_id: r.commit_id.clone(), stale: r.is_stale,
+        official: is_verdict && r.dismissed_at is .None && is_writer, dismissed: r.dismissed_at is .Some(_), comments_count: r.comments,
+        submitted_at: bs.web.time_text(r.submitted_at ?? r.created_at), updated_at: bs.web.time_text(r.updated_at),
+        html_url: if r.timeline_id is .Some(entry) { "$url#issuecomment-$entry" } else { url.clone() }, pull_request_url: url.clone(),
+    }
+}
+
+priv fn reply_review(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, id: i64) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let all = [sent(try bs.reviews.Reviews.get(at.who, of, id))?]
+    let shapes = review_shapes(call, at, of, all.to_vec())?
+    bs.web.reply_json(mut call, 200, shapes[0])?
+}
+
+priv fn comment_shapes(call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, all: [bs.reviews.LineComment], head: str) -> Vec<CommentShape> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    let url = pull_url(call, at, of)
+    let people = People { known: Map.new() }
+    let out: Vec<CommentShape> = []
+    for c in all {
+        let resolver: Option<bs.web.UserShape> = if c.resolved_by is .Some(id) { people.find(call, at.who, id)? } else { .None }
+        out.push(comment_shape(c, head, people.find(call, at.who, c.author_id)?, resolver, url))
+    }
+    out
+}
+
+/// A comment at lines of the merge request with the page `url`, whose head is `head`.
+pub fn comment_shape(c: bs.reviews.LineComment, head: str, user: Option<bs.web.UserShape>, resolver: Option<bs.web.UserShape>, url: str) -> CommentShape {
+    // An outdated one keeps the lines that it was written at, in the commit that has them.
+    let written = bs.reviews.Spot { path: c.path.clone(), side: c.is_on(), range: bs.reviews.Range { first: c.first_line, last: c.last_line } }
+    let place = c.now() ?? written.clone()
+    let first = place.range.first
+    CommentShape {
+        id: c.id, body: c.body.clone(), user: user.clone(), resolver: resolver.clone(), pull_request_review_id: c.review_id,
+        created_at: bs.web.time_text(c.created_at), updated_at: bs.web.time_text(c.updated_at), path: place.path.clone(),
+        commit_id: if c.now() is .Some(_) { head.clone() } else { c.head_commit.clone() }, original_commit_id: c.head_commit.clone(),
+        diff_hunk: bs.reviews.hunk_until(c.hunk, c.is_on(), c.last_line),
+        position: if place.side == .New { first } else { 0 }, original_position: if place.side == .Old { first } else { 0 },
+        extra_lines_count: place.range.last - first, html_url: "$url#issuecomment-${c.id}", pull_request_url: url.clone(),
+    }
+}
+
+// Reviews.
+
+priv fn list(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let of = of(call, at)?
+    let all = sent(try bs.reviews.Reviews.list(at.who, of))?
+    let asked = sent(try bs.reviews.Reviews.requests(at.who, of))?
+    let page = bs.web.wanted_page(call)
+    let shapes = review_shapes(call, at, of, bs.web.on_page(all, page))?
+    // Those who are asked stand behind the reviews.
+    let last = std.num.min(page.offset() + page.size(), all.len() + asked.len())
+    let now: Vec<bs.reviews.Request> = []
+    for i in std.num.max(page.offset(), all.len())..std.num.max(last, all.len()) { now.push(asked[i - all.len()]) }
+    for s in move request_shapes(call, at, of, now)? { shapes.push(s) }
+    bs.web.set_page_headers(mut call, page, (all.len() + asked.len()).to_i64())
+    bs.web.reply_json(mut call, 200, shapes)?
+}
+
+priv fn create(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let of = of(call, at)?
+    // Who may not see the merge request learns nothing about what they sent.
+    let _ = sent(try bs.reviews.Reviews.pending(at.who, of))?
+    let b = bs.web.read_large_json<Written>(mut call, MOST_REVIEW)?
+    let comments: Vec<bs.reviews.NewComment> = []
+    for l in b.comments.clone() ?? [] { comments.push(read_line(l)?) }
+    let new = bs.reviews.NewReview { state: read_event(b.event)?, body: b.body.clone() ?? "", commit: b.commit_id.clone() ?? "", comments }
+    let id = sent(try bs.reviews.Reviews.create(at.who, at.git, of, new))?
+    reply_review(mut call, at, of, id)?
+}
+
+priv fn submit(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (of, id) = (of(call, at)?, bs.web.number(call, "id")?)
+    let _ = sent(try bs.reviews.Reviews.get(at.who, of, id))?
+    let b = bs.web.read_large_json<Submitted>(mut call, MOST_WORDS)?
+    // Clients send an empty text for "none", and it must not wipe out what was drafted.
+    let body: Option<str> = if (b.body ?? "") == "" { .None } else { b.body.clone() }
+    sent(try bs.reviews.Reviews.submit(at.who, at.git, of, id, read_event(b.event)?, body, "", .None))?
+    reply_review(mut call, at, of, id)?
+}
+
+/// Answers with an entry for each who is asked now, as Forgejo does.
+priv fn ask(mut call: httpd.Call, at: bs.web.At, is_asked: bool) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let of = of(call, at)?
+    let _ = sent(try bs.reviews.Reviews.requests(at.who, of))?
+    let b = bs.web.read_json<Reviewers>(mut call)?
+    if b.team_reviewers is .Some(teams) && !teams.is_empty() { fail bs.web.refuse(422, .NoTeamReviewers) }
+    let names = b.reviewers.clone() ?? []
+    if names.len() > 100 { fail bs.web.refuse(422, .BadField { field: "reviewers" }) }
+    let now = sent(try bs.reviews.Reviews.ask(at.who, of, names, is_asked))?
+    if !is_asked {
+        bs.web.reply_nothing(mut call)?
+        return
+    }
+    bs.web.reply_json(mut call, 201, request_shapes(call, at, of, now)?)?
+}
+
+/// Whoever is asked for a review is among the reviews at Forgejo and Gitea, and gt shows the reviewers from there.
+/// Reviews and comments have smaller numbers than this one and the number of the account together.
+priv const REQUESTS: i64 = 2_000_000_000_000
+
+priv fn request_shapes(call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, all: Vec<bs.reviews.Request>) -> Vec<ReviewShape> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    let url = pull_url(call, at, of)
+    let people = People { known: Map.new() }
+    let out: Vec<ReviewShape> = []
+    for r in all {
+        let time = bs.web.time_text(r.requested_at)
+        out.push(ReviewShape {
+            id: REQUESTS + r.account_id, user: people.find(call, at.who, r.account_id)?, team: .None, state: "REQUEST_REVIEW", body: "", commit_id: "", stale: false,
+            official: false, dismissed: false, comments_count: 0, submitted_at: time.clone(), updated_at: time, html_url: url.clone(), pull_request_url: url.clone(),
+        })
+    }
+    out
+}
+
+/// The one with this number, and never an empty list.
+priv fn one_request(call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, id: i64) -> Vec<ReviewShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let all = [r for r in sent(try bs.reviews.Reviews.requests(at.who, of))? if REQUESTS + r.account_id == id]
+    if all.is_empty() { fail bs.web.missing() }
+    request_shapes(call, at, of, all)?
+}
+
+// Comments at lines.
+
+priv fn at_lines(mut call: httpd.Call, at: bs.web.At, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (of, review) = (of(call, at)?, bs.web.number(call, "id")?)
+    match id {
+        COMMENTS => {
+            if review >= REQUESTS {
+                let _ = one_request(call, at, of, review)?
+                let none: Vec<CommentShape> = []
+                return bs.web.reply_json(mut call, 200, none)?
+            }
+            let all = sent(try bs.reviews.Reviews.comments(at.who, at.git, of, review))?
+            bs.web.reply_json(mut call, 200, comment_shapes(call, at, of, all, head_of(at, of)?)?)?
+        },
+        ADD_COMMENT => {
+            let _ = sent(try bs.reviews.Reviews.get(at.who, of, review))?
+            let b = bs.web.read_large_json<Line>(mut call, MOST_WORDS)?
+            let made = sent(try bs.reviews.Reviews.start(at.who, at.git, of, read_line(b)?, "", .Review(review)))?
+            reply_comment(mut call, at, of, 200, made)?
+        },
+        // Here the `{id}` of the address is a comment.
+        REPLY => {
+            let _ = sent(try bs.reviews.Reviews.comment(at.who, of, review))?
+            let b = bs.web.read_large_json<Body>(mut call, MOST_WORDS)?
+            let made = sent(try bs.reviews.Reviews.reply(at.who, of, review, b.body, false))?
+            reply_comment(mut call, at, of, 201, made)?
+        },
+        _ => {
+            let comment = bs.web.number(call, "comment")?
+            let c = sent(try bs.reviews.Reviews.comment(at.who, of, comment))?
+            if c.review_id != review { fail bs.web.missing() }
+            if id == DELETE_COMMENT {
+                sent(try bs.reviews.Reviews.delete(at.who, of, comment))?
+                bs.web.reply_nothing(mut call)?
+            } else { reply_comment(mut call, at, of, 200, comment)? }
+        },
+    }
+}
+
+/// The commit that the merge request ends with now.
+priv fn head_of(at: bs.web.At, of: bs.reviews.Of) -> str needs { bs.web.Services } fails { bs.web.Refusal } {
+    sent(try bs.reviews.Reviews.head(at.who, of))?
+}
+
+priv fn reply_comment(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, status: u16, id: i64) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let all = [sent(try bs.reviews.Reviews.comment(at.who, of, id))?]
+    let shapes = comment_shapes(call, at, of, all, head_of(at, of)?)?
+    bs.web.reply_json(mut call, status, shapes[0])?
+}

@@ -2,42 +2,35 @@
 namespace bs.maintenance
 
 /// Everything that [[keep_house]] works with.
-pub bundle House = { Parts, Orders, bs.repositories.Repositories }
+pub bundle House = { Parts, Orders }
 
-/// How often to look for work, and for orders.
+/// How often to look for work.
 priv const LOOK_MS: u64 = 60_000
-priv const PAUSE_ORDERS_MS: i64 = 200
-priv const CLEAN_MS: u64 = 3_600_000
-/// The same when something could not be deleted, for example while a backup copied the repositories.
-priv const CLEAN_AGAIN_MS: u64 = 60_000
 
 /// How long a repository rests after it was postponed.
 priv const POSTPONED_MS: u64 = 600_000
 
-/// Maintains repositories until [[bs.vcs.Engine.halt]]. Orders come first.
-pub fn keep_house(l: bs.store.Layout) needs { House } {
+/// Maintains repositories until [[bs.vcs.Engine.halt]] and the bell. Orders come first. In between it
+/// sleeps until the bell rings for an order.
+pub fn keep_house(l: bs.store.Layout) needs { House, bs.store.Bell } {
     // When each repository that was postponed may be looked at again.
     let resting: std.Map<i64, u64> = std.Map.new()
     let look_at: u64 = 0
-    let clean_at: u64 = 0
     let first = true
     while !bs.vcs.Engine.is_halted() {
+        let seen = bs.store.Bell.heard(bs.store.NEW_ORDERS)
         if Orders.next() is .Some(order) {
             fill(l, order)
             continue
         }
         let now = std.sys.Clock.now()
-        if now >= clean_at {
-            let wait = if clean() { CLEAN_MS } else { CLEAN_AGAIN_MS }
-            clean_at = std.sys.Clock.now() + wait * 1_000_000
-        }
         if now >= look_at {
             let more = look(l, mut resting, first)
             first = first && more
             look_at = if more { 0 } else { std.sys.Clock.now() + LOOK_MS * 1_000_000 }
             continue
         }
-        std.time.sleep(std.time.millis(PAUSE_ORDERS_MS))
+        bs.store.Bell.wait(bs.store.NEW_ORDERS, seen, ((look_at - now) / 1_000_000).to_i64())
     }
 }
 

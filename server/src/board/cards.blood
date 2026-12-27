@@ -1,0 +1,135 @@
+/// Putting cards into columns.
+namespace bs.board
+
+/// The distance between two cards that nothing was put between yet.
+priv const GAP: i64 = 65_536
+/// Behind this, a column is numbered anew. No board gets there by itself.
+priv const LAST_PLACE: i64 = 4_611_686_018_427_387_904
+
+@derive(Copy)
+priv enum Spot {
+    Top,
+    End,
+    /// Behind or before the card of this issue, which is in the column.
+    Behind(i64),
+    Before(i64),
+}
+
+priv fn place_card(who: bs.access.Subject, repository: i64, which: Which, to: Move) -> Placed needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ManageIssues)?
+    let has = parts_of(repository)?
+    let issue = issue_at(repository, which, has)?
+    store_columns(repository)?
+    // Not 404: the card is there, and what the client knows of the board is old.
+    let column = found_column(repository, to.column)? ?? fail bs.work.Failure.Conflict(.Outdated { what: .Board })
+    let spot = spot_for(repository, column.id, issue.id, to, has)?
+    put_card(issue.id, column.id, spot)?
+    let closed = issue.is_closed
+    if column.is_done && !issue.is_closed && !issue.is_merge { closed = bs.issues.close(issue.id, .Some(bs.work.doer(who)?), .Done, .Hand)? }
+    let (after, before) = neighbours(issue.id, column.id, has)?
+    Placed { number: issue.number, column: column.id, after, before, is_closed: closed }
+}
+
+/// Behind `after` if that is in the column, otherwise before `before` if that is, otherwise at the end.
+priv fn spot_for(repository: i64, column: i64, issue: i64, to: Move, has: Has) -> Spot needs { sql.Db } fails { bs.work.Failure } {
+    if to.position is .Some(n) {
+        if n < 0 { return .Top }
+        let there = bs.work.first<Number>(sql"SELECT c.issue_id AS n FROM board_cards c JOIN issues i ON i.id = c.issue_id
+            WHERE c.column_id = $column AND c.issue_id <> $issue AND ${is_shown(has)} ORDER BY c.place LIMIT 1 OFFSET $n")?
+        return if there is .Some(other) { .Before(other.n) } else { .End }
+    }
+    if to.after is .Some(number) && card_at(repository, column, number)? is .Some(other) && other != issue { return .Behind(other) }
+    if to.before is .Some(number) && card_at(repository, column, number)? is .Some(other) && other != issue { return .Before(other) }
+    .End
+}
+
+/// The issue with this number, if its card is in the column.
+priv fn card_at(repository: i64, column: i64, number: i64) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Number>(sql"SELECT i.id AS n FROM issues i JOIN board_cards c ON c.issue_id = i.id
+        WHERE i.repository_id = $repository AND i.number = $number AND i.deleted_at IS NULL AND c.column_id = $column")?
+    if found is .Some(one) { .Some(one.n) } else { .None }
+}
+
+/// Puts the card of an issue into a column, wherever it was before, in the transaction of the caller. The
+/// issue has one row in `board_cards`, so its card is never lost or there twice.
+priv fn put_card(issue: i64, column: i64, spot: Spot) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let place = free_place(issue, column, spot)? ?? {
+        number_anew(column)?
+        free_place(issue, column, spot)? ?? fail bs.work.Failure.Database(.Internal)
+    }
+    let now = bs.db.now()
+    let _ = bs.work.run(sql"INSERT INTO board_cards (issue_id, column_id, place, moved_at) VALUES ($issue, $column, $place, $now)
+        ON CONFLICT (issue_id) DO UPDATE SET column_id = excluded.column_id, place = excluded.place, moved_at = excluded.moved_at")?
+}
+
+/// A place that no other card has, or `None` if there is no room between the neighbours. Cards of deleted
+/// issues count: they can come back.
+priv fn free_place(issue: i64, column: i64, spot: Spot) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    match spot {
+        .Top => between(0, edge(issue, column, sql"MIN(place)")?),
+        .End => between(edge(issue, column, sql"MAX(place)")? ?? 0, .None),
+        .Behind(other) => {
+            let from = place_of(other)?
+            between(from, edge(issue, column, sql"MIN(CASE WHEN place > $from THEN place END)")?)
+        },
+        .Before(other) => {
+            let to = place_of(other)?
+            between(edge(issue, column, sql"MAX(CASE WHEN place < $to THEN place END)")? ?? 0, .Some(to))
+        },
+    }
+}
+
+/// The middle between two places, or one step behind the first. All places are above 0.
+priv fn between(from: i64, to: Option<i64>) -> Option<i64> {
+    match to {
+        .Some(end) => if end - from >= 2 { .Some(from + (end - from) / 2) } else { .None },
+        .None => if from < LAST_PLACE { .Some(from + GAP) } else { .None },
+    }
+}
+
+@derive(Copy, sql.Row)
+priv struct Edge { place: Option<i64> }
+
+/// `what` over the other cards of the column.
+priv fn edge(issue: i64, column: i64, what: sql.Query) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    (bs.work.first<Edge>(sql"SELECT $what AS place FROM board_cards WHERE column_id = $column AND issue_id <> $issue")? ?? Edge { place: .None }).place
+}
+
+priv fn place_of(issue: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } { bs.work.number(sql"SELECT place FROM board_cards WHERE issue_id = $issue")? }
+
+/// Gives every card of a column a new place with gaps, in the same order. In two steps, because no two may
+/// have the same place, not even for a moment.
+priv fn number_anew(column: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"UPDATE board_cards SET place = -r.rank FROM
+        (SELECT issue_id AS id, ROW_NUMBER() OVER (ORDER BY place) AS rank FROM board_cards WHERE column_id = $column) r
+        WHERE board_cards.issue_id = r.id")?
+    let _ = bs.work.run(sql"UPDATE board_cards SET place = -place * $GAP WHERE column_id = $column AND place < 0")?
+}
+
+/// The numbers of the cards before and behind one, as people see them.
+priv fn neighbours(issue: i64, column: i64, has: Has) -> (Option<i64>, Option<i64>) needs { sql.Db } fails { bs.work.Failure } {
+    let place = place_of(issue)?
+    let near = sql"SELECT i.number AS n FROM board_cards c JOIN issues i ON i.id = c.issue_id WHERE c.column_id = $column AND ${is_shown(has)}"
+    let after = bs.work.first<Number>(sql"$near AND c.place < $place ORDER BY c.place DESC LIMIT 1")?
+    let before = bs.work.first<Number>(sql"$near AND c.place > $place ORDER BY c.place LIMIT 1")?
+    (if after is .Some(one) { .Some(one.n) } else { .None }, if before is .Some(one) { .Some(one.n) } else { .None })
+}
+
+priv fn remove_card(who: bs.access.Subject, repository: i64, which: Which, from: Option<i64>) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ManageIssues)?
+    let issue = issue_at(repository, which, parts_of(repository)?)?
+    if from is .Some(id) {
+        let column = found_column(repository, id)? ?? fail bs.work.Failure.NotFound
+        if card_at(repository, column.id, issue.number)? is .None { fail bs.work.Failure.NotFound }
+    }
+    let _ = bs.work.run(sql"DELETE FROM board_cards WHERE issue_id = ${issue.id}")?
+}
+
+@derive(Copy, sql.Row)
+priv struct Issue { id: i64, number: i64, is_merge: bool, is_closed: bool }
+
+priv fn issue_at(repository: i64, which: Which, has: Has) -> Issue needs { sql.Db } fails { bs.work.Failure } {
+    let is_it = match which { .Number(n) => sql"i.number = $n", .Id(id) => sql"i.id = $id" }
+    bs.work.first<Issue>(sql"SELECT i.id, i.number, i.is_merge, i.closed_at IS NOT NULL AS is_closed FROM issues i
+        WHERE i.repository_id = $repository AND $is_it AND ${is_shown(has)}")? ?? fail bs.work.Failure.NotFound
+}

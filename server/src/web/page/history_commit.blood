@@ -84,7 +84,7 @@ priv fn one_commit(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.w
 }
 
 /// The diff, or `null` if it is not there in time, because the rest of the page is good without it.
-priv fn changes(call: httpd.Call, s: bs.web.page.Shown, q: bs.browse.ChangeQuery) -> str needs { bs.web.Services } fails { bs.web.Refusal } {
+pub fn changes(call: httpd.Call, s: bs.web.page.Shown, q: bs.browse.ChangeQuery) -> str needs { bs.web.Services } fails { bs.web.Refusal } {
     let limit = if bs.web.page.is_patient(call) { bs.browse.PATIENT_MS } else { bs.browse.DIFF_FIRST_MS }
     try { bs.browse.changes(s.place, q, 0, limit)? ?? "null" } catch {
         bs.vcs.Error.TooSlow => "null",
@@ -107,7 +107,7 @@ priv fn contact_in(value: str, mut faces: bs.web.page.Faces) -> Option<Contact> 
 }
 
 /// The rest of a message after its subject, and the trailers at its end.
-priv fn parts_of_message(message: str) -> (str, Vec<(str, str)>) {
+pub fn parts_of_message(message: str) -> (str, Vec<(str, str)>) {
     let lines = [l.trim_end() for l in message.split("\n")]
     // The subject is the first paragraph.
     let from: u64 = 0

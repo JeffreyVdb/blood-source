@@ -237,6 +237,8 @@ priv fn read_environment(keys: Vec<str>, mut mistakes: Vec<str>, mut warnings: V
     for entry in std.sys.Env.vars_bytes() {
         let name = entry.key.to_str() ?? continue
         if !name.starts_with(PREFIX) || entry.value.is_empty() { continue }
+        // These are for the commands that talk to a server, such as `blood-source issue`.
+        if name is "BLOOD_SOURCE_URL" | "BLOOD_SOURCE_REPOSITORY" | "BLOOD_SOURCE_TOKEN" | "BLOOD_SOURCE_TOKEN_FILE" { continue }
         if !names.contains(name) {
             let tail = name[PREFIX.len()..name.len()].clone()
             let word = std.text.ascii_lower_str(tail)

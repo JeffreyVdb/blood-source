@@ -1,0 +1,128 @@
+/// Writing down what checks say about commits, and reading it.
+namespace bs.statuses
+
+/// How many statuses of one context a commit keeps. A check that reports again and again leaves only its
+/// last ones, and only the very last one counts for anything.
+pub const KEPT: i64 = 100
+/// How many contexts one commit can have.
+pub const MOST_CONTEXTS: i64 = 1000
+/// The longest description, in bytes.
+pub const MOST_DESCRIPTION: u64 = 2000
+/// The longest address of a check, in bytes.
+pub const MOST_URL: u64 = 2048
+
+/// The context of a status that names none, as in Forgejo.
+pub const NO_CONTEXT: str = "default"
+
+@derive(Eq, Show)
+pub struct New {
+    /// `pending`, `success`, `error`, `failure`, `warning` or `skipped`.
+    pub state: str,
+    /// Empty stands for [[NO_CONTEXT]].
+    pub context: str = "",
+    pub description: str = "",
+    /// Where people read more. Only `http` and `https`, because browsers open it.
+    pub target_url: str = "",
+}
+
+/// The order of a list.
+@derive(Copy, Eq, Show)
+pub enum Order { NewestFirst, OldestFirst }
+
+pub service Statuses {
+    /// Adds a status to a commit. The caller has made sure that the repository has the commit `commit`,
+    /// whose full id it is. Drops what is more than [[KEPT]] for this context.
+    fn add(who: bs.access.Subject, repository: i64, commit: str, new: New) -> Status fails { bs.work.Failure };
+    /// All that were reported, also those that count no more. `state` empty is every state.
+    fn list(who: bs.access.Subject, repository: i64, commit: str, state: str, order: Order, page: bs.db.Page) -> bs.db.Listed<Status> fails { bs.work.Failure };
+    /// The last one for each context, see [[latest]].
+    fn last(who: bs.access.Subject, repository: i64, commit: str) -> Vec<Status> fails { bs.work.Failure };
+    /// The names of checks that reported lately, whatever they said, in the order of the alphabet. To choose from.
+    fn contexts(who: bs.access.Subject, repository: i64) -> Vec<str> fails { bs.work.Failure };
+}
+
+pub layer Statuses.Live: Statuses needs { sql.Db, std.sys.Clock } {
+    fn add(who: bs.access.Subject, repository: i64, commit: str, new: New) -> Status fails { bs.work.Failure } { add_status(who, repository, commit, new)? }
+    fn list(who: bs.access.Subject, repository: i64, commit: str, state: str, order: Order, page: bs.db.Page) -> bs.db.Listed<Status> fails { bs.work.Failure } {
+        list_statuses(who, repository, commit, state, order, page)?
+    }
+    fn last(who: bs.access.Subject, repository: i64, commit: str) -> Vec<Status> fails { bs.work.Failure } {
+        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        latest(repository, commit)?
+    }
+    fn contexts(who: bs.access.Subject, repository: i64) -> Vec<str> fails { bs.work.Failure } {
+        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        [c.context.clone() for c in bs.work.all<Context>(sql"SELECT DISTINCT context FROM
+            (SELECT context FROM commit_statuses WHERE repository_id = $repository ORDER BY id DESC LIMIT $LATELY) ORDER BY context LIMIT $MOST_CHOICES")?]
+    }
+}
+
+/// How many statuses [[Statuses.contexts]] looks at, and how many names it answers.
+priv const LATELY: i64 = 2000
+priv const MOST_CHOICES: i64 = 100
+
+@derive(sql.Row)
+priv struct Context { context: str }
+
+pub fn is_state(word: str) -> bool { ["pending", "success", "error", "failure", "warning", "skipped"].any({ s => s == word }) }
+
+/// Whether a browser can open it without running anything, and it can stand in an attribute of a page.
+priv fn is_web_address(url: str) -> bool {
+    let low = std.text.ascii_lower_str(url)
+    let start: u64 = if low.starts_with("https://") { 8 } else if low.starts_with("http://") { 7 } else { return false }
+    if url.len() == start || url.len() > MOST_URL { return false }
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        if c <= ' ' || c == 127 || c == '"' || c == '<' || c == '>' || c == '\\' { return false }
+    }
+    url.byte(start) != '/'
+}
+
+priv fn has_control(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < ' ' || text.byte(i) == 127 { return true } }
+    false
+}
+
+@derive(std.Json)
+priv struct Told { commit: str, context: str, state: str }
+
+priv fn add_status(who: bs.access.Subject, repository: i64, commit: str, new: New) -> Status needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let _ = bs.work.allowed(who, repository, .WriteRepository)?
+        let by = bs.work.doer(who)?
+        let context = if new.context.trim() == "" { NO_CONTEXT.clone() } else { new.context.trim().clone() }
+        if !is_state(new.state) { fail bs.work.Failure.Bad(.BadCheckState) }
+        if context.len() > MOST_CONTEXT || has_control(context) { fail bs.work.Failure.Bad(.BadCheckName { most: MOST_CONTEXT }) }
+        if new.description.len() > MOST_DESCRIPTION { fail bs.work.Failure.Bad(.LongText { field: .Description, most: MOST_DESCRIPTION }) }
+        if new.target_url != "" && !is_web_address(new.target_url) { fail bs.work.Failure.Bad(.BadCheckAddress { most: MOST_URL }) }
+        let own = bs.work.number(sql"SELECT count(*) FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context")?
+        if own == 0 {
+            let others = bs.work.number(sql"SELECT count(DISTINCT context) FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit")?
+            if others >= MOST_CONTEXTS { fail bs.work.Failure.Bad(.TooManyChecks { most: MOST_CONTEXTS.to_u64() }) }
+        }
+        let at = std.sys.Clock.wall().ns / 1_000_000
+        let id = bs.work.insert(sql"INSERT INTO commit_statuses (repository_id, commit_id, context, state, description, target_url, creator_id, created_at)
+            VALUES ($repository, $commit, $context, ${new.state}, ${new.description}, ${new.target_url}, $by, $at) RETURNING id")?
+        if own >= KEPT {
+            let _ = bs.work.run(sql"DELETE FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context
+                AND id <= (SELECT id FROM commit_statuses WHERE repository_id = $repository AND commit_id = $commit AND context = $context
+                    ORDER BY id DESC LIMIT 1 OFFSET $KEPT)")?
+        }
+        bs.work.tell("status.created", repository, .Some(by), std.json.encode(Told { commit: commit.clone(), context: context.clone(), state: new.state.clone() }))?
+        Status {
+            id, context, state: new.state.clone(), description: new.description.clone(), target_url: new.target_url.clone(),
+            creator_id: .Some(by), created_at: at,
+        }
+    } })?
+}
+
+priv fn list_statuses(who: bs.access.Subject, repository: i64, commit: str, state: str, order: Order, page: bs.db.Page) -> bs.db.Listed<Status> needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadRepository)?
+    if state != "" && !is_state(state) { fail bs.work.Failure.Bad(.BadCheckState) }
+    let place = sql"repository_id = $repository AND commit_id = $commit AND ($state = '' OR state = $state)"
+    let by = if order is .NewestFirst { sql"id DESC" } else { sql"id" }
+    let total = bs.work.number(sql"SELECT count(*) FROM commit_statuses WHERE $place")?
+    let items = bs.work.all<Status>(sql"SELECT id, context, state, description, target_url, creator_id, created_at FROM commit_statuses
+        WHERE $place ORDER BY $by LIMIT ${page.size().to_i64()} OFFSET ${page.offset().to_i64()}")?
+    bs.db.Listed { items, total }
+}

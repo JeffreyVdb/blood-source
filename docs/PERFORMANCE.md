@@ -8,14 +8,35 @@ What pages cost, how that is measured, and what a check fails on. No number here
 
 | Page | Budget | On 2026-12-27 |
 |---|---|---|
-| Start page | 53 KB | 52.1 KB |
-| First page of a repository | 60 KB | 59.5 KB |
+| Start page | 54 KB | 53.1 KB |
+| First page of a repository | 62 KB | 58.4 KB |
 
 The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The start page had 48 KB while it only showed the state of the server. Now it has repositories with a search, pushes and organisations, and needs what every other page needs for its answer, rows and times. The palette, the help sheet, go to file, the list of branches and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
 
 Moving all 1,389 texts into a catalogue took the start page from 50.3 to 51.2 KB and the first page of a repository from 58.3 to 58.7 KB, with the texts of errors in a file that loads only with an error. A page in the made-up language of the tests, 40% longer and full of accents, may have 2 KB more.
 
+The first page of a repository had 60 KB until phase 4. The tabs, addresses and icons of issues, the board and merge requests are on every page of a repository, and so its budget is 62 KB. What those parts do loads with their own pages.
+
 Noticing that the browser is signed in as somebody else now, so that nothing is changed in the name of another account, is needed on every page and took 0.5 KB. The budget of the start page went from 52 to 53 KB for it.
+
+The way to what waits for somebody and to their merge requests is in the menu of the account, on every page. That is two addresses and their names, 0.2 KB, and the budget of the start page went from 53 to 54 KB for it. Both pages load on demand.
+
+The board has 14.8 KB of JavaScript and 2.0 KB of CSS of its own, with gzip, which load only with its page. On the first pages it is a tab, an address and five icons. The CSS of issues (`ui/issues.css`) and of the heat map (`ui/heat.css`) loads with the pages that show them.
+
+The pages of merge requests load on demand too. Opened directly in Chrome, with what the browser counts as `encodedBodySize`, all JavaScript and CSS of the page together:
+
+| Page | JavaScript | CSS |
+|---|---|---|
+| First page of a repository, to compare | 61.5 KB | 7.6 KB |
+| List of merge requests | 73.3 KB | 12.0 KB |
+| A new one | 99.7 KB | 14.9 KB |
+| One, with its conversation | 114.6 KB | 14.9 KB |
+| Its changes | 108.9 KB | 14.9 KB |
+| Its commits | 77.5 KB | 14.3 KB |
+
+`tests/web/board.mjs` opens a board of 1,000 cards, loads 850 of them, and carries one up and down a column of 599. Nine of ten steps, until the next frame is there, took at most 20 to 55 ms in several runs beside other tests. The test fails above 150 ms.
+
+The tab for issues, the addresses of their pages and the way to one's own issues are on every page. They fit into the budget because the files got short names, `assets/x4k2p9a.js` instead of `assets/RepoFrame-Cx81kq2D.js`: the entry lists every chunk by its name, and random letters do not compress. The tab for merge requests came after that, and what made room was a spread: `<Part {...props} />` brings 2.1 KB of Solid's code for merging properties. Two components of the first page did that and name their properties now. The start page is at its limit.
 
 ## Limits that CI tests
 
@@ -23,9 +44,9 @@ Noticing that the browser is signed in as somebody else now, so that nothing is 
 
 | What | Limit | On 2026-12-27 |
 |---|---|---|
-| Start page of a stranger, all that travels, with fonts and pictures | 270 KB | 266 KB |
-| First page of a repository, the same | 200 KB | 198 KB |
-| File of 50,404 lines, the same | 290 KB | 280 KB |
+| Start page of a stranger, all that travels, with fonts and pictures | 274 KB | 270 KB |
+| First page of a repository, the same | 204 KB | 201 KB |
+| File of 50,404 lines, the same | 290 KB | 283 KB |
 | First visit until the files are drawn | 500 ms | 59 ms |
 | A click on a file, not fetched before | 200 ms | 20 ms |
 | The same after the pointer rested on it | 100 ms | 15 ms |
@@ -146,6 +167,61 @@ Cold 5 times, warm 200 times. Nothing of these answers is kept in memory: rights
 
 11 times each.
 
+## Merge requests
+
+On 2026-12-27, the same machine, release build, load average about 10. The repository has 10,000 merge requests, 6,000 of them open, each with five checks. A third waits for a review and a quarter is assigned to somebody. They were written straight into the database and share one commit, so this measures the database and the pages, not Git. Asked 40 times in a row with a token, for bob, who wrote half of them. It was measured with a script that is not in the repository.
+
+| Answer | Median | 95% | Size, not compressed |
+|---|---|---|---|
+| The list | 6.4 ms | 10.6 ms | 18.6 KB |
+| The closed ones, page 100 | 6.6 ms | 7.3 ms | 19.2 KB |
+| A search for a number | 3.1 ms | 3.4 ms | 1.4 KB |
+| `/pulls`, those of all repositories | 7.3 ms | 9.5 ms | 17.6 KB |
+| `/user/waiting`, up to 80 rows | 19.4 ms | 25.9 ms | 36.5 KB |
+| One merge request | 6.2 ms | 6.5 ms | 2.7 KB |
+| `/api/v1/repos/…/pulls`, 50 of them | 69.0 ms | 72.2 ms | 351 KB |
+
+## Issues
+
+On 2026-12-27, the same machine and software, release build, on a busy machine (load average 24 to 28 with 32 threads). The repository has 10,000 issues, 6,000 of them open, with 25,876 comments, 40 labels and 20 milestones, written straight into the database. One issue has 1,000 comments.
+
+```sh
+scripts/build && tests/web/measure.py --issues build/linux-x64/blood-source
+```
+
+| Answer | Cold, median | Cold, worst | Warm, median | Warm, 95% | Size |
+|---|---|---|---|---|---|
+| The list, signed in | 8.0 ms | 13.5 ms | 4.43 ms | 6.40 ms | 2.3 KB |
+| The last page of the open ones | 8.7 ms | 10.2 ms | 4.86 ms | 6.97 ms | 2.4 KB |
+| With a label and a milestone | 8.2 ms | 11.4 ms | 6.41 ms | 8.42 ms | 0.9 KB |
+| Assigned to ada, by the last change | 10.6 ms | 10.8 ms | 4.69 ms | 6.86 ms | 2.3 KB |
+| Open and closed, by the number of comments | 10.3 ms | 12.1 ms | 6.96 ms | 10.52 ms | 2.5 KB |
+| A search for a word that is in many | 10.4 ms | 14.5 ms | 8.83 ms | 13.55 ms | 2.3 KB |
+| A search for a word that is in none | 19.8 ms | 24.5 ms | 16.20 ms | 19.55 ms | 0.8 KB |
+| An issue with a few comments | 3.4 ms | 3.8 ms | 1.69 ms | 2.20 ms | 1.4 KB |
+| An issue with 1,000 comments | 7.4 ms | 8.7 ms | 4.15 ms | 5.21 ms | 6.6 KB |
+| A new issue | 3.5 ms | 3.6 ms | 2.05 ms | 2.18 ms | 0.7 KB |
+| Labels | 12.7 ms | 17.3 ms | 9.24 ms | 13.38 ms | 1.0 KB |
+| Milestones | 3.2 ms | 3.3 ms | 1.48 ms | 1.75 ms | 0.7 KB |
+| `/issues`, assigned to ada | 6.4 ms | 6.5 ms | 2.87 ms | 3.51 ms | 2.0 KB |
+| `#` and a word, the suggestions | 1.7 ms | 1.7 ms | 0.49 ms | 0.59 ms | 0.8 KB |
+
+Cold 3 times, warm 50 to 200 times. A page of the list has 30 issues. An issue with 1,000 comments shows the first 50 and the last 50. A search reads titles, texts and comments one after the other, so its time grows with them. The same goes for the numbers beside the labels.
+
+| In Chrome, until it is drawn | Median | Worst |
+|---|---|---|
+| The list, nothing in the browser | 87 ms | 105 ms |
+| The list, opened again | 39 ms | 49 ms |
+| A click from the list to an issue | 30 ms | 41 ms |
+| An issue with a few comments, nothing in the browser | 85 ms | 99 ms |
+| An issue with a few comments, opened again | 34 ms | 45 ms |
+| An issue with 1,000 comments, nothing in the browser | 145 ms | 181 ms |
+| An issue with 1,000 comments, opened again | 93 ms | 107 ms |
+
+11 times each.
+
+The first measurement found that an issue took 14.2 ms, warm. For every `#1` in a text the server read all issues of the repository, because SQLite chose that order for the query. The order is now fixed in `server/src/references/finding.blood`, and that query went from 10.6 to 0.02 ms.
+
 ## Commits, diffs, branches and tags
 
 The same day, machine and repository, with its 986 releases as tags and three more branches.
@@ -182,3 +258,55 @@ tests/web/measure.py --only-history --repository /tmp/git.git build/linux-x64/bl
 | The comparison above, 600 pixels a frame | 16.7 ms | 16.8 ms | 33 ms |
 
 7 clicks each, and 300 frames each. 16.7 ms is every frame of a screen with 60 a second.
+
+## Pages while a repository is packed
+
+On 2026-12-27, the same machine, which others used as well. [Why Git for maintenance steps back](BACKGROUND-WORK.md#priority-of-git). Server and Git run on two cores, one thread of each. Four readers on other cores ask for one commit of `git.git` after the other with `?patient=1`, 5 ms apart, each commit once, so that every page needs Git. Meanwhile a clone of `rust` with 353,000 commits and 1.2 GB is packed as a whole. Two rounds each, taking turns; the seconds are the median of both.
+
+```sh
+tests/tasks/measure_repack.py --pages /tmp/git.git --packed /tmp/rust.git BEFORE AFTER
+```
+
+| | Before | With `nice 19`, idle class and limits |
+|---|---|---|
+| Pages, nothing else runs, median and 99% | 27.7 ms, 90.3 ms | 22.7 ms, 63.1 ms |
+| Pages during the repack, median and 99% | 32.5 ms, 86.7 ms | 26.1 ms, 79.0 ms |
+| Pages asked for during the repack | 10,008 | 18,358 |
+| Full repack beside the pages | 49.8 s | 77.4 s |
+| Full repack alone | 24.1 s | 25.8 s |
+
+- **No clear gain for the pages.** Without a repack both should be equally quick, and they differ by as much as during one. A repack makes the median 17% slower before and 15% after.
+- **The repack does give way:** it takes about half as long again beside readers, and about the same alone.
+- **Short calls of Git gain more.** Four loops of `git diff-tree -p`, without the server, on the same cores beside `git pack-objects --no-reuse-delta`: 1.4 ms in the median and 8.5 ms for 99% with nothing else, 3.8 and 21.4 ms beside it at normal priority, 2.4 and 15.8 ms with `nice 19`. One run of 7 seconds each.
+- **Two threads of one core do not count as two cores.** There packing slows the others down whatever its priority is: 4.1 ms against 3.9 ms in the median of the same loops. The script refuses such a pair.
+- **The idle class had no part in this.** The disk has the I/O scheduler `none`, which does not look at it.
+- Git sees all 32 processors here, so the server allowed it four threads on the two cores, and two before.
+
+The limits are for the memory. `git pack-objects` alone, once each, on all cores:
+
+| | Time | Its own memory |
+|---|---|---|
+| `git.git` with `--no-reuse-delta`, 32 threads | 17.3 s | 1,196 MiB |
+| The same, 4 threads | 21.0 s | 703 MiB |
+| 40 versions of a file of 30 MB, no limit | 11.5 s | 1,428 MiB |
+| The same, 4 threads | 11.2 s | 1,418 MiB |
+| The same, 4 threads and 256 MiB each | 10.1 s | 631 MiB |
+| The same, 4 threads and 100 MiB each | 8.1 s | 401 MiB |
+| The same, 4 threads and 64 MiB each | 7.6 s | 239 MB, but the pack grows from 62.5 to 83.9 MiB |
+
+The server uses 128 MiB, a little above the smallest that kept the pack as small. That value itself was not measured. `rust` needs 911 MiB with any of these limits, because Git keeps a list of all objects.
+
+## A server with nothing to do
+
+An empty data directory, nobody connected, 60 seconds after ten to settle. Before, threads looked for work several times a second. Now they sleep until a commit rings or something is due.
+
+```sh
+tests/tasks/measure_idle.py --seconds 60 BEFORE AFTER
+```
+
+| | Before | After |
+|---|---|---|
+| Times that a thread went to sleep | 1,091, 18.2 a second | 145, 2.4 a second |
+| Processor time | 37 to 41 ms | 2.9 ms |
+
+120 of the 145 are two threads that wait for connections: Blood's library ends each such wait after a second.

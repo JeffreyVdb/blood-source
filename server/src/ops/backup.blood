@@ -7,7 +7,8 @@
 ///   manifest.json              what is in it, with a hash of every file
 ///   manifest.sha256            the hash of manifest.json
 ///   database/blood-source.db   the first part, see `parts`
-///   repositories/…             the second
+///   secrets/secret-key         the second, if there is one
+///   repositories/…             the third
 /// ```
 namespace bs.ops
 
@@ -32,7 +33,7 @@ pub struct BackupMade {
     pub repositories: u64,
     /// Of `bytes`, how many an older backup had already, so that they take no space again.
     pub linked: u64,
-    /// Repositories that are not whole in this backup, because they are not whole in the data directory.
+    /// What is not whole in this backup, because it is not whole in the data directory.
     pub damaged: Vec<Damaged>,
     /// Older backups that were deleted, because the person asked for that.
     pub deleted: Vec<str>,
@@ -89,7 +90,7 @@ pub fn backup(data: str, directory: str, keep: Option<u64>, git: bs.vcs.EngineOp
             defer std.sys.Fs.close_quiet(move lock)
             publish(target, partial, path)?
             if keep is .Some(_) && !m.damaged.is_empty() {
-                notes.push("No old backup was deleted, because this one has a damaged repository. An older one may have it whole.")
+                notes.push("No old backup was deleted, because something in this one is damaged. An older one may have it whole.")
             } else if keep is .Some(count) { deleted = delete_older(target, path, m.instance, count, before, mut notes) }
         },
         .Err(why) => {

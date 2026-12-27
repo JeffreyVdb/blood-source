@@ -349,6 +349,11 @@ class Fj(Case):
         r = subprocess.run([FJ, "--host", f"http://{self.server.address}", *words], cwd=self.dir, env=env, input=stdin,
                            capture_output=True, encoding="utf-8", timeout=30)
         self.assertEqual(r.returncode, code, f"fj {words}: {r.stdout}{r.stderr}")
+        # The server writes its log after the answer.
+        until, count = time.monotonic() + 3, -1
+        while time.monotonic() < until and (len(self.server.asked()) == before or len(self.server.asked()) != count):
+            count = len(self.server.asked())
+            time.sleep(0.05)
         self.calls = self.server.asked()[before:]
         return r.stdout + r.stderr
 

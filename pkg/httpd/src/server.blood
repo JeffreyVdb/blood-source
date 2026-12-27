@@ -100,12 +100,19 @@ pub fn Stopper.new() -> Stopper { Stopper { control: std.sync.Shared.new<Control
 pub fn Stopper.share(s: Stopper) -> Stopper { Stopper { control: s.control.share() } }
 pub fn Stopper.release(move s: Stopper) {
     let Stopper { control } = move s
-    std.sync.Shared.release(move control)
+    release_control(move control)
 }
 
-/// The server notices within a quarter of a second.
-pub fn Stopper.stop(s: Stopper) {
-    let _ = s.control.with { c => c.stage.compare_exchange(RUNNING, DRAINING, .SeqCst, .SeqCst) }
+pub fn Stopper.stop(s: Stopper) { let _ = begin_stop(s.control) }
+
+/// Wakes `waker` once, when the server is told to stop. Look at [[Stopper.is_stopping]] after this and
+/// before going to sleep, because it can have been told already.
+pub fn Stopper.wake_at_stop(s: Stopper, waker: std.sys.Waker) {
+    let sent = s.control.with { c => c.sleepers.send(waker.share()) }
+    match move sent {
+        .Ok(_) => (),
+        .Err(.Full { item }) | .Err(.Closed { item }) => item.release(),
+    }
 }
 
 /// Whether the server was told to stop, by a signal or by [[Stopper.stop]]. For other parts of the
@@ -156,6 +163,7 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
         returned: std.sync.Channel.unbounded<Parked>(),
     }
     let control = stopper.control
+    stopper.wake_at_stop(waker)
     Site.started()
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
@@ -225,7 +233,7 @@ priv fn limits_of(config: Config) -> CallLimits {
 priv fn conn_of(move c: Call) -> (Option<Conn>, Option<std.sys.Poller>) {
     let Call { link, peer, rest, scan, head_ns, skipped, .. } = move c
     let Link { fd, poll, control, .. } = move link
-    std.sync.Shared.release(move control)
+    release_control(move control)
     let conn: Option<Conn> = match move fd {
         .Some(f) => .Some(Conn {
             fd: move f, peer, scan, head_ns, skipped, queued_ns: 0,
@@ -310,8 +318,11 @@ priv linear struct Lot {
     priv free: Vec<u64>,
 }
 
-/// How often the poller looks at deadlines and at [[Stopper]].
+/// How often the poller looks at deadlines while it has any.
 priv const TICK_NS: u64 = 250_000_000
+/// How long it sleeps when nobody is connected. Everything that happens then wakes it: a connection, a
+/// signal, a worker that gives one back, and [[Stopper]].
+priv const QUIET_NS: u64 = 60_000_000_000
 /// How many connections one turn accepts before it looks at the others again.
 priv const ACCEPT_TURN: u64 = 128
 /// How long it stops accepting when the process has run out of descriptors.
@@ -341,8 +352,9 @@ priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: st
         if drain_until is .None && room != listening && now >= accept_from {
             if port is .Some(fd) { listening = listen_to(mut poll, fd, room) }
         }
+        let is_quiet = listening && lot.free.len() == lot.slots.len_linear() && stage_of(control) == RUNNING
         // An interrupted or failed wait is only an early turn.
-        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(TICK_NS)) ?? 0
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if is_quiet { QUIET_NS } else { TICK_NS })) ?? 0
         now = std.sys.Clock.now()
 
         let arrivals = false
@@ -353,8 +365,7 @@ priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: st
             }
         }
         while (std.sys.Signals.try_recv(signals) ?? Option<std.sys.Signal>.None) is .Some(_) {
-            let was = control.with { c => c.stage.compare_exchange(RUNNING, DRAINING, .SeqCst, .SeqCst) }
-            if !was.1 { std.sys.Process.exit(130) }
+            if !begin_stop(control) { std.sys.Process.exit(130) }
         }
 
         // Read before the channel: a worker gives back first and counts down second.

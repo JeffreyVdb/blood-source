@@ -1,0 +1,72 @@
+/// The end of a merge, in the transaction that records the change of the base branch.
+namespace bs.merges
+
+@derive(sql.Row)
+priv struct Intent { issue_id: i64, method: str, head_commit: str, new_target: str }
+
+/// Finishes the merge that `push` was for, or forgets it if its change did not happen. `bs.pushes` calls it
+/// in the transaction that writes the changes of a push down, so a merge request is merged exactly when the
+/// record says that its branch moved, also after a crash in between.
+///
+/// It fails only if the database does: anything else would keep the repository from being recorded at all.
+pub fn settle(repository: i64, push: i64, changes: [bs.pushes.Change]) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let .Some(t) = bs.work.first<Intent>(sql"SELECT issue_id, method, head_commit, new_target FROM merge_intents WHERE push_id = $push")? else { return }
+    let _ = bs.work.run(sql"DELETE FROM merge_intents WHERE push_id = $push")?
+    let .Some(m) = bs.work.first<MergeRequest>(sql"${select()} WHERE i.id = ${t.issue_id}")? else { return }
+    if m.repository_id != repository || m.merged_at is .Some(_) { return }
+    for c in changes {
+        if c.name != "$BRANCHES${m.base_branch}" || c.new != .Some(t.new_target.clone()) { continue }
+        let by = bs.work.first<Actor>(sql"SELECT account_id FROM pushes WHERE id = $push")?
+        mark_merged(m, Merged {
+            by: if by is .Some(a) { a.account_id } else { .None }, method: t.method.clone(), head: t.head_commit.clone(), commit: t.new_target.clone(),
+            onto: c.old.clone(), by_hand: false,
+        })?
+    }
+}
+
+priv struct Merged {
+    by: Option<i64>,
+    method: str,
+    head: str,
+    commit: str,
+    /// What the base branch was before.
+    onto: Option<str>,
+    by_hand: bool,
+}
+
+/// Writes down that `m` was merged, with everything that follows from it. In a transaction.
+priv fn mark_merged(m: MergeRequest, d: Merged) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let (id, now) = (m.id, bs.db.now())
+    let written = bs.work.run(sql"UPDATE merge_requests SET merged_at = $now, merged_by = ${d.by}, merge_method = ${d.method}, merge_commit = ${d.commit},
+        merged_onto = ${d.onto}, head_commit = ${d.head} WHERE issue_id = $id AND merged_at IS NULL")?
+    if written != 1 { return }
+    let _ = bs.work.run(sql"UPDATE issues SET closed_at = COALESCE(closed_at, $now), closed_by = COALESCE(closed_by, ${d.by}), updated_at = $now WHERE id = $id")?
+    let _ = bs.work.run(sql"DELETE FROM auto_merges WHERE issue_id = $id")?
+    let what = "\"method\":${json(d.method)},\"commit\":${json(d.commit)},\"onto\":${json_or_null(d.onto)},\"by_hand\":${d.by_hand}"
+    let _ = bs.issues.note(id, "merged", d.by, "{$what}")?
+    bs.board.follow_state(id, true)?
+    bs.work.tell("merge.merged", m.repository_id, d.by, "{${about(m)},$what}")?
+    close_issues(m, d.by)?
+}
+
+/// Closes what the merge request says that it closes, if it was merged into the default branch and whoever
+/// merged it may close that.
+priv fn close_issues(m: MergeRequest, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let is_default = bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = ${m.repository_id} AND default_branch = ${m.base_branch}")? == 1
+    if !is_default { return }
+    let .Some(account) = by else { return }
+    let .Some(who) = subject_of(account)? else { return }
+    for issue in bs.references.to_close(who, m.id)? { let _ = bs.issues.close(issue, by, .Done, .Merge { issue: m.id })? }
+}
+
+/// An account as if it asked in person, with the rights that it has at this moment. `None` if it may do
+/// nothing any more.
+priv fn subject_of(account: i64) -> Option<bs.access.Subject> needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.accounts.load_actor(account) catch {
+        bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
+        // Nothing else happens when a row is read.
+        _ => fail bs.work.Failure.Git { reason: "the account $account cannot be read" },
+    }
+    let .Some(a) = found else { return .None }
+    .Some(.Known { account: bs.access.Account { id: a.id, is_admin: a.is_admin, belongs_to: a.owner_id }, credential: .Person })
+}

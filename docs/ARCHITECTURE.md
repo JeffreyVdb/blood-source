@@ -17,6 +17,7 @@ One process, one binary, one data directory. What to build when is in [PLAN.md](
 | `pkg/httpd/` | HTTP server with blocking handlers and streamed bodies, on the parser and router of Blood's `http`. Knows nothing of Blood Source. |
 | `pkg/highlight/` | Colours for source code in forty languages. [HIGHLIGHTING.md](HIGHLIGHTING.md) says how it was chosen and how to add one. Computes only. Knows nothing of Blood Source. |
 | `pkg/markdown/` | Markdown to HTML that is safe to put into our page, on Blood's `md`. The only place that makes HTML out of what people wrote. Computes only. Knows nothing of Blood Source. |
+| `pkg/smallyaml/` | The part of YAML that people write by hand, for templates of issues. No anchors, aliases or tags, and limits on size and depth. Computes only. Knows nothing of Blood Source. |
 | `server/` | The program: package `blood_source`, namespace `bs`. |
 | `web/` | Web interface: SolidJS and Vite. Its build is packed into the binary. |
 | `ui/` | Design system and landing page: static, no build step. `web/` takes tokens, styles, fonts and icons from here. |
@@ -42,7 +43,7 @@ In `server/src/`, one directory per namespace:
 | `bs.accounts`, `bs.organisations` | People, agents, organisations, members, email addresses | 2 |
 | `bs.invitations`, `bs.signin`, `bs.sessions`, `bs.tokens`, `bs.keys` | What lets somebody in | 2 |
 | `bs.identify` | Turns a credential into the subject that `bs.access` asks about | 2 |
-| `bs.secrets` | Random values, hashes, passwords | 2 |
+| `bs.secrets` | Random values, hashes, passwords, and secrets that are encrypted in the database (`Vault`) | 2 |
 | `bs.db`, `bs.events` | Transactions and pages for services, and the record of what happened | 2 |
 | `bs.repositories` | Finding, listing, creating, changing, deleting and purging repositories, and their directories | 2 |
 | `bs.pushes` | The record of every change of a ref | 2 |
@@ -56,6 +57,8 @@ In `server/src/`, one directory per namespace:
 | `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
 | `bs.admin` | What the one who runs the server can do to accounts: one function, for the command and for the control socket | 2 |
 | `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the server's side for commands | 2 |
+| `bs.work`, `bs.issues`, `bs.references`, `bs.templates`, `bs.board`, `bs.merges`, `bs.reviews`, `bs.protection`, `bs.statuses`, `bs.forks`, `bs.settings`, `bs.hooks` | Issues, merge requests and what belongs to them: [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md) | 4 |
+| `bs.tasks` | Tasks, schedules, and the threads that do them: [BACKGROUND-WORK.md](BACKGROUND-WORK.md) | 4 |
 | `bs.licences` | Which licence a file is, and what that licence allows. Names and bytes in, an answer out: [LICENCES.md](LICENCES.md) | 3 |
 
 ## Rules
@@ -74,6 +77,7 @@ In `server/src/`, one directory per namespace:
   git.lock                   held with flock by the server and by every Git that it started
   hooks/                     what Git asks during a push. Every start writes it anew
   installation               the id of the installation, written once the database is there
+  secret-key                 32 random bytes that encrypt secrets in the database. Written once, never replaced
   blood-source.db (-wal, -shm)
   snapshots/                 one copy of the database before each update
   tmp/                       unfinished files. The next start deletes those that Blood Source made there, and nothing else
@@ -102,6 +106,8 @@ Only the holder of `lock` writes. Another process may open the database for read
 **One database, one directory.** The lock belongs to the directory. If a database had a second name in another data directory, by a hard link or a symbolic one, two servers would each hold a lock and write a log of their own for the same file, and acknowledged changes would be lost. So everything that opens a database in a data directory refuses such a file first: `serve`, `migrate`, `migrate --status`, `backup` and `doctor`. The data directory itself may be a symbolic link, because the lock is then the same file under both names. A bind mount of the database file alone is not noticed.
 
 **A lost database is not replaced by an empty one.** `installation` holds the same id as the database and is durable after the first start. If it is there, or a `-wal` file, a snapshot or a repository, and the database is not, the start fails and says what to do. If the first start is cut short after it created the database, the next start writes `installation`. A backup does not contain the file, because `restore` writes it again.
+
+**A lost key is not replaced by a new one.** The first start writes `secret-key`, before anything is encrypted with it. If it is missing or damaged later and something in the database needs it, the server runs, but it says so in its log, `doctor` reports it, and webhooks with a secret fail with that reason. What is encrypted begins with the name of its key, so a wrong key is noticed as well. Everything that holds something encrypted has to be named in `bs.store.keys_in_use`.
 
 **A database of another installation is refused.** If `installation` names another id than the database, somebody mixed up two data directories. `serve` and `migrate` then stop before they clean up, copy or migrate anything, and `migrate --status`, `backup` and `doctor` report it. A damaged `installation` is refused as well. The server does not write it again from the database, because that would hide such a mix-up. Only `backup` goes on then, with a warning: the database is sound, and a backup is better than none.
 
@@ -135,9 +141,11 @@ After an I/O error or damage in the file the database stops writing until the ne
 
 **A command.** A file in `server/src/cli/` with its arguments and one function, a variant in `Command` and an arm in `dispatch`. It ends with an `Exit` or fails with a `Problem`, which says what happened and what to do next. What it needs of the machine goes into `Machine` and `main`.
 
-**Something that has to be deleted when its time is over.** A line in `clear_rows` in `server/src/maintenance/cleaning.blood`. The thread of `bs.maintenance` calls it every hour. It stops with `Engine.halt()`, so whatever takes long there has to look at `Engine.is_halted()`.
+**Something that has to be deleted when its time is over.** A line in `clear_rows` in `server/src/maintenance/cleaning.blood`. The task `cleanup` calls it every hour. It stops with `Engine.halt()`, so whatever takes long there has to look at `Engine.is_halted()`.
 
-**Work that follows events.** `server/src/activity/background.blood` is the model: `bs.events.unread`, the work, and `bs.events.advance` in the transaction that writes its result. No transaction is open while Git runs. Give it a thread in `bs.cli.serve`, count that thread in `open_ssh`, and end it when `Engine.is_halted()`.
+**Work that is done later, again, or on a schedule.** A kind of task in `server/src/tasks/kinds.blood`, whose first lines say how. [BACKGROUND-WORK.md](BACKGROUND-WORK.md) has the rules and an example.
+
+**Work that follows events.** `server/src/activity/background.blood` is the model: `bs.events.unread`, the work, and `bs.events.advance` in the transaction that writes its result. No transaction is open while Git runs. Give it a thread in `bs.cli.serve`, count that thread in `open_ssh`, and end it when `Engine.is_halted()`. It sleeps with `bs.store.Bell.wait`, which ends when an event is committed and when the server stops. Never look several times a second.
 
 **A part of the backup** (logs, artifacts): a variant in `bs.ops.Part`, its place in `parts()`, and a file with its functions to copy, restore and check. The database is copied first, then what it refers to, so that a copy can have too much but never too little. Raise `FORMAT` if an older program would restore the new part wrongly.
 

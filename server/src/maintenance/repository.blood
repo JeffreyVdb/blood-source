@@ -71,7 +71,7 @@ priv fn maintain(l: bs.store.Layout, c: Candidate, kind: Kind) -> Option<Report>
 
 priv fn work(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind: Kind, mut report: Report) needs { Parts } fails { Trouble } {
     // While a backup copies repositories, nothing could be deleted at the end.
-    let free = lock_files(l)? ?? fail Trouble.Later { reason: "A backup is copying the repositories." }
+    let free = lock_files(l)? ?? fail Trouble.Later { reason: "A backup or a fork is copying repositories." }
     std.sys.Fs.close_quiet(move free)
     try {
         let before = bs.vcs.VersionControl.count_objects(repo)?
@@ -214,7 +214,7 @@ priv fn wait_for_files(l: bs.store.Layout, until: u64) -> std.os.Fd needs { Part
             .None => (),
         }
         if bs.vcs.Engine.is_halted() { fail Trouble.Stopping }
-        if std.sys.Clock.now() > until { fail Trouble.Later { reason: "A backup is copying the repositories." } }
+        if std.sys.Clock.now() > until { fail Trouble.Later { reason: "A backup or a fork is copying repositories." } }
         std.time.sleep(std.time.millis(PAUSE_MS))
     }
 }

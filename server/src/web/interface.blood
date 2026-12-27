@@ -57,8 +57,8 @@ priv fn parts_of(path: str) -> Vec<str> { [p.clone() for p in path.split("/") if
 /// Whether the page has data at [[bs.web.page.BASE]]: all but those for signing in.
 priv fn has_data(parts: Vec<str>) -> bool {
     let first = parts.get(0) ?? return true
-    if first == "user" { return (parts.get(1) ?? "") == "settings" }
-    first == "explore" || first == "org" || first == "repo" || first == "admin" || !bs.names.is_reserved(first)
+    if first == "user" { return (parts.get(1) ?? "") == "settings" || (parts.get(1) ?? "") == "waiting" }
+    first == "explore" || first == "issues" || first == "pulls" || first == "org" || first == "repo" || first == "admin" || !bs.names.is_reserved(first)
 }
 
 /// Whether there is no account or repository of this name for whoever asks. That is quick to know,

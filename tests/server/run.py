@@ -406,7 +406,7 @@ class Log(Case):
         # `log` fails if a line is not JSON.
         entries = server.log()
         self.assertGreaterEqual(sum(entry["path"].startswith("/byte") for entry in server.requests()), 60)
-        self.assertTrue(all(entry["target"] in ("serve", "git", "store", "http") for entry in entries))
+        self.assertTrue(all(entry["target"] in ("serve", "git", "store", "http", "secrets", "tasks") for entry in entries))
         self.assertNotIn("error", {entry["level"] for entry in entries})
         self.assertNotIn("SECRET", server.text())
         self.assertFalse(re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", server.text()))
@@ -475,6 +475,23 @@ class Stop(Case):
         for _ in range(20):
             self.stop(self.serve())
 
+    def test_answers_at_once_with_few_processors(self):
+        """The runtime has as many slots as there are processors. Threads that sleep in C keep theirs, and then nobody
+        is answered for seconds after a start."""
+        all_of_them = os.sched_getaffinity(0)
+        waited = []
+        for _ in range(3):
+            os.sched_setaffinity(0, sorted(all_of_them)[:2])
+            try:
+                server = self.serve()
+            finally:
+                os.sched_setaffinity(0, all_of_them)
+            began = time.monotonic()
+            self.assertEqual(server.ask("/readyz").status, 200)
+            waited.append(time.monotonic() - began)
+            self.stop(server)
+        self.assertLess(min(waited), 1.5, waited)
+
     def test_second_signal(self):
         server = self.serve()
         self.slow(server)
@@ -519,8 +536,9 @@ class Trouble(Case):
         self.assertFalse(server.ask(STATUS).json()["ready"])
         server.signal()
         self.assertEqual(server.end(), 0, server.text())
-        # Maintenance and counting commits begin with the server, and say for themselves what they could not do.
-        loud = [entry for entry in server.log() if entry["level"] == "error" and entry["target"] not in ("maintenance", "activity")]
+        # What the server does by itself begins with it, and says for itself what it could not do.
+        own = ("maintenance", "activity", "references", "merges", "tasks", "hooks")
+        loud = [entry for entry in server.log() if entry["level"] == "error" and entry["target"] not in own]
         self.assertEqual(len(loud), 1, server.text())
         self.assertIn("stopped accepting writes", loud[0]["msg"])
         self.assertIn("damaged", loud[0]["fields"]["reason"])

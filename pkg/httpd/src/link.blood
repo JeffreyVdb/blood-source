@@ -45,6 +45,8 @@ priv struct Control {
     priv active: std.sync.Atomic<u64>,
     priv open: std.sync.Atomic<u64>,
     priv serial: std.sync.Atomic<u64>,
+    /// Threads that sleep and want to know when the server is told to stop.
+    priv sleepers: std.sync.Channel<std.sys.Waker>,
 }
 
 /// Accepting and answering.
@@ -60,7 +62,27 @@ priv fn new_control() -> Control {
         active: std.sync.Atomic.new<u64>(0),
         open: std.sync.Atomic.new<u64>(0),
         serial: std.sync.Atomic.new<u64>(0),
+        sleepers: std.sync.Channel.unbounded<std.sys.Waker>(),
     }
+}
+
+priv fn release_control(move control: std.sync.Shared<Control>) {
+    std.sync.Shared.release_with(move control) { move c =>
+        let Control { sleepers, .. } = move c
+        std.sync.Channel.close_drain(move sleepers) { move w => w.release() }
+    }
+}
+
+/// Begins to stop, and wakes those who sleep until then. `false` if it had begun before.
+priv fn begin_stop(control: std.sync.Shared<Control>) -> bool {
+    let was = control.with { c => c.stage.compare_exchange(RUNNING, DRAINING, .SeqCst, .SeqCst) }
+    let wakers = Vec.new_linear<std.sys.Waker>()
+    let _ = control.with { c => c.sleepers.drain(mut wakers) }
+    for w in move wakers {
+        w.wake()
+        w.release()
+    }
+    was.1
 }
 
 priv fn stage_of(control: std.sync.Shared<Control>) -> u32 {

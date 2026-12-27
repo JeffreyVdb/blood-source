@@ -1,0 +1,72 @@
+namespace bs.hooks
+
+priv fn ip(text: str) -> std.sys.IpAddr { std.sys.IpAddr.parse(text) ?? .V4(std.sys.Ipv4Addr.from_octets([1, 2, 3, 4])) }
+
+test "internal addresses, also inside others" {
+    for text in [
+        "0.0.0.0", "0.1.2.3", "10.0.0.1", "10.255.255.255", "100.64.0.1", "100.127.255.255", "127.0.0.1", "127.255.255.254", "169.254.169.254", "172.16.0.1",
+        "172.31.255.255", "192.0.0.1", "192.0.2.1", "192.88.99.1", "192.168.1.1", "198.18.0.1", "198.19.255.255", "198.51.100.1", "203.0.113.1", "224.0.0.1",
+        "239.255.255.255", "240.0.0.1", "255.255.255.255",
+        "::", "::1", "::127.0.0.1", "::10.0.0.1", "::8.8.8.8", "::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:7f00:1", "::ffff:0:127.0.0.1", "64:ff9b::127.0.0.1", "64:ff9b::a00:1",
+        "64:ff9b:1::1", "64:ff9b:1::8.8.8.8", "100::1", "2001::1", "2001:db8::1", "2002:7f00:1::", "2002:808:808::1", "2600::5efe:10.0.0.1", "2600::200:5efe:127.0.0.1",
+        "3fff::1", "4000::1", "5f00::1", "fc00::1", "fd12:3456::1", "fe80::1", "fec0::1", "ff02::1", "ffff::1",
+    ] { assert is_internal(ip(text)) }
+    for text in [
+        "1.1.1.1", "8.8.8.8", "9.255.255.255", "11.0.0.0", "100.63.255.255", "100.128.0.0", "126.255.255.255", "128.0.0.1", "169.253.255.255", "172.15.255.255", "172.32.0.0",
+        "192.0.1.1", "192.167.255.255", "192.169.0.0", "198.17.255.255", "198.20.0.0", "223.255.255.255",
+        "::ffff:8.8.8.8", "64:ff9b::8.8.8.8", "2001:200::1", "2001:4860:4860::8888", "2606:4700:4700::1111", "2a00:1450::1", "2600::5efe:8.8.8.8",
+    ] { assert !is_internal(ip(text)) }
+}
+
+test "every network of the lists can be read" {
+    for n in CLOSED { assert bs.config.read_network(n) is .Some(_) }
+    for n in [OPEN, TRANSLATED, MAPPED] { assert bs.config.read_network(n) is .Some(_) }
+}
+
+priv fn parts(url: str) -> str { match read_url(url) { .Some(p) => "${p.is_secure} ${p.host} ${p.port} ${p.target}", .None => "" } }
+
+test "addresses of webhooks" {
+    for (url, want) in [
+        ("https://ci.example.com/hook?x=1", "true ci.example.com 443 /hook?x=1"), ("HTTP://CI.Example.com", "false ci.example.com 80 /"),
+        ("http://ci:8080?x", "false ci 8080 /?x"), ("https://[2606:4700::1]:8443/", "true 2606:4700::1 8443 /"), ("http://[::1]", "false ::1 80 /"),
+        ("http://example.com./a//b", "false example.com 80 /a//b"), ("http://2130706433/", "false 2130706433 80 /"), ("http://0x7f.1/", "false 0x7f.1 80 /"),
+        ("http://example.com:/", "false example.com 80 /"), ("https://a/?u=x@y", "true a 443 /?u=x@y"),
+    ] { assert parts(url) == want }
+    for url in [
+        "", "https://", "http:///x", "ftp://example.com/", "file:///etc/passwd", "gopher://x", "//example.com", "example.com", "http:example.com", "https://user@example.com/",
+        "https://user:pass@example.com/", "http://example.com@127.0.0.1/", "http://127.0.0.1#@example.com/", "http://example.com\\@127.0.0.1/", "http://exa mple.com/",
+        "http://example.com/\r\nX: y", "http://example.com/\t", "http://é.example/", "http://example.com:0/", "http://example.com:65536/", "http://example.com:x/", "http://[::1", "http://[::1]x/",
+        "http://[fe80::1%25eth0]/", "http://[127.0.0.1]/", "http://::1/", "http://.example.com/", "http://a..b/", "http://%31/", "http://a/${"x".repeat(2048)}",
+    ] { assert parts(url) == "" }
+}
+
+test "events by their name, their group, and all reviews" {
+    assert is_wanted(["push"], "push") && !is_wanted(["push"], "create") && !is_wanted([], "push")
+    assert is_wanted(["issues"], "issue_label") && is_wanted(["issue_label"], "issue_label") && !is_wanted(["issue_label"], "issues")
+    assert is_wanted(["pull_request"], "pull_request_sync") && is_wanted(["pull_request"], "pull_request_review_approved")
+    assert is_wanted(["issues"], "issue_comment") && is_wanted(["pull_request"], "pull_request_comment") && !is_wanted(["issues"], "pull_request_comment")
+    assert is_wanted(["issues_only"], "issues") && !is_wanted(["issues_only"], "issue_label") && !is_wanted(["issues_only"], "issue_comment")
+    assert is_wanted(["pull_request_only"], "pull_request") && !is_wanted(["pull_request_only"], "pull_request_sync")
+    for e in ["pull_request_review_approved", "pull_request_review_rejected", "pull_request_review_comment"] { assert is_wanted(["pull_request_review"], e) }
+    assert !is_wanted(["pull_request_review"], "pull_request_review_request") && !is_wanted(["pull_request_comment"], "pull_request_review_comment")
+    for t in TYPES { assert is_event(t) && (["pull_request_review", "issues_only", "pull_request_only"].any({ only => only == t }) || is_wanted([t.clone()], t)) }
+    assert !is_event("wiki") && !is_event("pull_request_approved") && !is_event("")
+}
+
+test "what an answer says that a webhook asked for" {
+    assert spelled_out(["issues", "push"]) == ["push", "issues", "issue_assign", "issue_label", "issue_milestone", "issue_comment"]
+    assert spelled_out(["issues_only", "pull_request_only"]) == ["issues", "pull_request"]
+    assert spelled_out(["pull_request_review"]) == ["pull_request_review_approved", "pull_request_review_rejected", "pull_request_review_comment", "pull_request_review"]
+    assert spelled_out(["pull_request_review_approved"]) == ["pull_request_review_approved"]
+    assert spelled_out(["pull_request"]).len() == 11 && spelled_out(["pull_request_comment"]) == ["pull_request_comment"] && spelled_out(["issue_comment"]) == ["issue_comment"]
+    assert !is_wanted(["pull_request_comment"], "pull_request_review_comment") && !is_wanted(["issue_comment"], "pull_request_comment")
+}
+
+test "the filter for branches" {
+    for filter in ["", "*", "**", "main", "refs/heads/main", "m*", "{dev,main}", "{dev,m}*", "refs/heads/{a,main}"] { assert passes(filter, "refs/heads/main") }
+    for filter in ["dev", "Main", "refs/tags/*", "{dev,ma}", "release/*"] { assert !passes(filter, "refs/heads/main") }
+    assert passes("release/*", "refs/heads/release/1") && !passes("release/*", "refs/heads/release/1/2") && passes("release/**", "refs/heads/release/1/2")
+    assert passes("v*", "refs/tags/v1") && passes("refs/tags/**", "refs/tags/a/b") && !passes("refs/heads/**", "refs/tags/v1")
+    for bad in ["a?", "[ab]", "a\\*", "a b", "{a", "a}", "{a,{b}}", "x".repeat(256), "{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}{a,b}"] { assert read_filter(bad) is .None }
+    assert read_filter("{a,b}-{c,d}") == .Some(["a-c", "a-d", "b-c", "b-d"])
+}

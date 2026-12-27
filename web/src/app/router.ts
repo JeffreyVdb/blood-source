@@ -13,7 +13,10 @@ const page = (path: string, load: Load) => ({
 
 const loadAdministration = () => import('../features/administration/AdministrationPage');
 const loadSource = () => import('../features/source/SourcePage');
+const loadBoard = () => import('../features/board/BoardPage');
+const loadIssues = () => import('../features/issues/IssuesPage');
 const loadCommits = () => import('../features/commits/CommitsPage');
+const NotFound = lazy(() => import('../features/not-found/NotFoundPage'));
 
 /** Below `/{owner}/{repo}`. They have the head of the repository around them. */
 const REPOSITORY = [
@@ -25,13 +28,27 @@ const REPOSITORY = [
   page('/commit/:id', () => import('../features/commit/CommitPage')),
   page('/compare/*range', () => import('../features/compare/ComparePage')),
   page('/branches', () => import('../features/branches/BranchesPage')),
+  page('/board', loadBoard),
+  // Forgejo's address of the board. The server leads from there to ours.
+  page('/projects/*rest', loadBoard),
   page('/tags', () => import('../features/tags/TagsPage')),
+  page('/issues', loadIssues),
+  page('/issues/new', () => import('../features/issues/NewIssuePage')),
+  page('/issues/deleted', () => import('../features/issues/DeletedIssuesPage')),
+  page('/issues/:number', () => import('../features/issues/IssuePage')),
+  page('/pulls', () => import('../features/merges/MergesPage')),
+  page('/pulls/new', () => import('../features/merges/NewMergePage')),
+  page('/pulls/:number', () => import('../features/merges/MergePage')),
+  page('/pulls/:number/commits', () => import('../features/merges/MergeCommitsPage')),
+  page('/pulls/:number/files', () => import('../features/merges/MergeFilesPage')),
+  page('/labels', () => import('../features/issues/LabelsPage')),
+  page('/milestones', () => import('../features/issues/MilestonesPage')),
   page('/licence', () => import('../features/licence/LicencePage')),
   page(
     '/settings/*section',
     () => import('../features/repository-settings/RepositorySettingsPage'),
   ),
-  { path: '*', component: lazy(() => import('../features/not-found/NotFoundPage')) },
+  { path: '*', component: NotFound },
 ];
 
 /**
@@ -48,6 +65,8 @@ export const ROUTES = [
   page('/admin', loadAdministration),
   page('/admin/:section', loadAdministration),
   page('/admin/people/:name', loadAdministration),
+  page('/admin/hooks/:hook', loadAdministration),
+  page('/admin/hooks/:hook/deliveries/:uuid', loadAdministration),
   page('/explore/:what', () => import('../features/explore/ExplorePage')),
   { path: '/licences', component: lazy(() => import('../features/licences/LicencesPage')) },
   page('/repo/create', () => import('../features/new-repository/NewRepositoryPage')),
@@ -56,13 +75,16 @@ export const ROUTES = [
     '/org/:org/settings/*section',
     () => import('../features/organisation-settings/OrganisationSettingsPage'),
   ),
+  page('/issues', () => import('../features/issues/AllIssuesPage')),
+  page('/pulls', () => import('../features/merges/AllMergesPage')),
+  page('/user/waiting', () => import('../features/merges/WaitingPage')),
   page('/:name', () => import('../features/account/AccountPage')),
   {
     path: '/:owner/:repo',
     component: lazy(() => import('../features/repository/RepoFrame')),
     children: REPOSITORY,
   },
-  { path: '*', component: lazy(() => import('../features/not-found/NotFoundPage')) },
+  { path: '*', component: NotFound },
 ];
 
 export const Router = createRouter({

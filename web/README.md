@@ -26,7 +26,7 @@ To put a build in the binary, run `scripts/pack-web` and build the server again.
 | `src/features/` | One directory for each subject, with its pages, loaded when somebody opens them   |
 | `build/`        | Vite plugins: files with a fixed name, early code, and the budget                 |
 
-New CSS goes into `ui/blood.css`, with an example in `ui/system.html`. What only one page uses goes beside the page, as `source/source.css`.
+New CSS goes into `ui/blood.css`, with an example in `ui/system.html`. What only one page uses goes beside the page, as `source/source.css`. `ui/issues.css` and `ui/heat.css` are apart, because the first pages show no issues and no heat map.
 
 ## A page
 
@@ -67,6 +67,8 @@ In `src/design/`. The comment above each says how it behaves.
 | `whenNear(element, then)`, `isPhone()`, `usePatience(lacks)`                                                               | Work for what is near the screen, narrow windows, and what an answer left out                                                                            |
 | `useLater(address)`, `<Awaited>`                                                                                           | What a page left out for lack of time: asks for it, then for the page again, and says so if that fails                                                   |
 | `createSearch(...)`                                                                                                        | The search behind a `<Picker>`: only the last answer counts, and a failure is not an empty list                                                          |
+| `<IssueLabels labels most>`, `<IssueLabel>`, `<IssueState of isUsual>`, `<DueDate at isOpen>`, `<AvatarRow names most>`    | What issues and merge requests look like in any list. In `IssueParts.tsx`, with `ui/issues.css`                                                          |
+| `<Swatch color>`                                                                                                           | A colour that somebody has chosen, beside the words it belongs to                                                                                        |
 | `<Icon name>`, `<FileIcon kind>`, `<State name word>`, `<CopyButton text label>`, `toast(words)`                           | A toast says what was done. Errors stay where they happened                                                                                              |
 
 A form checks, sends once at a time, puts errors at their field and moves the focus there. What somebody types while it is being sent stays, and leaving before it is saved asks first. If a form leads elsewhere by itself when it is done, it does so in `leaves`:
@@ -86,6 +88,41 @@ const { busy, at, submit } = createForm<'name'>({
 </form>;
 ```
 
+### Texts, comments and what belongs to an issue
+
+In `src/features/discussion/`, for issues, merge requests and reviews alike. The first page that imports one of them brings its code, so no page that everybody opens may do so.
+
+| Part                                                                                                                | For                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<MarkdownEditor repo name label people ref>`                                                                       | A field for Markdown with buttons, a preview, and suggestions for `@` and `#`. It is a field like any other: it goes into a `<form>`, `name` is its name there, and Ctrl+Enter sends that form. `small` begins with fewer lines, `ref` gives a `Writing` with `text()`, `set()`, `focus()` and `quote()` |
+| `createDraft({ place, version, more, onRestore })`, `<DraftNote draft>`                                             | Keeps what is typed until it was sent. `ref={draft.keep}` goes to the form, `draft.sent()` comes after sending. `place` says what it is for, and has to be another one for every form                                                                                                                    |
+| `<CommentForm repo number people>`                                                                                  | The two above together, for a new comment. Its children get `hasText()` and `send()`, for a button such as "Close with this comment"                                                                                                                                                                     |
+| `<TextCard place author at text may>`                                                                               | One text with who wrote it, reactions, its menu, changing it, earlier versions, and what happens when somebody else was faster                                                                                                                                                                           |
+| `<EditText>`, `<Conflict saved mine>`, `<Differences>`                                                              | Changing a text, both texts after a 409, and the differences between two                                                                                                                                                                                                                                 |
+| `<RenderedText html onTick>`                                                                                        | Markdown of the server, with boxes that can be ticked if there is an `onTick`                                                                                                                                                                                                                            |
+| `<Timeline repo timeline may people onQuote merge>`                                                                 | All that happened, with parts that load when asked for. A kind that it does not know gets a plain line. A new kind is a case in `EventLine.tsx`                                                                                                                                                          |
+| `<Timeline review>`                                                                                                 | `{ has, show }`: what a review looks like in there. `show` runs once for each and gets the entry as a function, so a form inside it stays when the data comes again                                                                                                                                      |
+| `<Facts repo of may onChange list>`                                                                                 | Labels, assignees, milestone and due date, with lists to choose from. `onChange` gets one change and sends it. `list="pulls"` makes the names lead to merge requests                                                                                                                                     |
+| `<Chooser label button load chosen many onChoose>`                                                                  | A button with a list, a search in it, and one or several to choose. With `to` each choice is a link, as in the filters. `choices.tsx` makes its options out of labels, people and milestones                                                                                                             |
+| `<LabelChip label to>`, `<LabelChips>`, `<AvatarRow people words>`, `<StatePill of>`, `<StateIcon of>`, `<DueDate>` | Small things that show one fact                                                                                                                                                                                                                                                                          |
+
+```tsx
+let form!: HTMLFormElement;
+const draft = createDraft({ place: () => `${repo().id}/issues/${number}/review` });
+
+<form ref={draft.keep} onSubmit={submit}>
+  <DraftNote draft={draft} />
+  <MarkdownEditor repo={repo()} name="body" label="Your review" people={people()} />
+  <SendButton busy={busy()}>Send</SendButton>
+</form>;
+```
+
+### Merge requests
+
+In `src/features/merges/`, with pages of their own. `createHere` makes a `Here`: what the parts of such a page need to know of it, as functions. `standing.ts` decides what the merge box says and offers, `placing.ts` where a conversation stands in a diff, and `hunk.ts` which lines of the past are shown with it. None of the three touches the page, and all have tests.
+
+A diff knows nothing about reviews. It takes `Notes` (`src/features/diff/notes.tsx`), which say what stands after which line, and draws its blocks of lines around them.
+
 ## In a real browser
 
 These need the installed Chrome, and a binary with the interface in it (`scripts/build --dev`).
@@ -96,7 +133,7 @@ tests/web/shoot.py /ada/engine /ada/engine/branches   # pictures at 1440 and 390
 tests/web/shoot.py --as bo --press t --press type:pump --width 320 /ada/engine
 ```
 
-`tests/web/example.py BINARY` runs a server with examples until Ctrl+C and prints its address and people. `example_people.py` has those with a full year, with nothing at all, and with names that are hard to show. To see changes at once, leave it running, start `npm run dev` with its address in `BLOOD_SOURCE_URL`, and add `--running FILE --at http://localhost:5173` to `shoot.py`. `--help` says more. `tests/web/measure.py`, also with `--people`, makes the numbers of [docs/PERFORMANCE.md](../docs/PERFORMANCE.md).
+`tests/web/example.py BINARY` runs a server with examples until Ctrl+C and prints its address and people. `example_people.py` has those with a full year, with nothing at all, and with names that are hard to show. To see changes at once, leave it running, start `npm run dev` with its address in `BLOOD_SOURCE_URL`, and add `--running FILE --at http://localhost:5173` to `shoot.py`. `--help` says more. `tests/web/measure.py`, also with `--people` or `--issues`, makes the numbers of [docs/PERFORMANCE.md](../docs/PERFORMANCE.md).
 
 ## Rules
 

@@ -39,7 +39,8 @@ fetch() { # sha256, output, url...
     if [ -f "$out" ] && printf '%s  %s\n' "$sum" "$out" | sha256sum --check --status; then return; fi
     mkdir -p "$(dirname "$out")"
     for url in "$@"; do
-        if ! curl --fail --silent --show-error --location --proto '=http,https' --retry 3 \
+        # codeberg.org ends downloads over HTTP/2 early at times.
+        if ! curl --http1.1 --fail --silent --show-error --location --proto '=http,https' --retry 3 \
             --connect-timeout 20 --max-time 600 --output "$out.part" "$url"; then
             warn "could not download $url"
             continue

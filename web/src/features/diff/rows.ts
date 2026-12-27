@@ -5,7 +5,7 @@ import type { FileChange } from '../../api/shapes-history';
  * lines that somebody opened in between, and the gaps that are left. It knows nothing of the page,
  * so that it can be tested alone.
  *
- * What a review puts between lines, such as comments, becomes another kind of `Item` here.
+ * What a review puts between lines, such as comments, comes in by `cutAt`: notes.ts says how.
  */
 export interface Line {
   sign: ' ' | '+' | '-';
@@ -112,6 +112,52 @@ export function pairs(lines: readonly Line[]): Pair[] {
   }
   return all;
 }
+
+/** A line after which something stands: `L` counts in the old file, and `R` in the new one. */
+export interface NotePlace {
+  side: 'L' | 'R';
+  line: number;
+}
+
+/** Rows that belong together, and what stands after the last of them. */
+export interface Cut<T> {
+  rows: T[];
+  notes: NotePlace[];
+}
+
+/** Cuts rows after each line that has a note. `lineOf` says which line of a side a row shows, or 0. */
+export function cutAt<T>(
+  rows: readonly T[],
+  lineOf: (row: T, side: NotePlace['side']) => number,
+  notes: readonly NotePlace[],
+): Cut<T>[] {
+  if (notes.length === 0) return [{ rows: [...rows], notes: [] }];
+  const cuts: Cut<T>[] = [];
+  let now: Cut<T> = { rows: [], notes: [] };
+  for (const row of rows) {
+    now.rows.push(row);
+    now.notes = notes.filter(({ side, line }) => lineOf(row, side) === line);
+    if (now.notes.length === 0) continue;
+    cuts.push(now);
+    now = { rows: [], notes: [] };
+  }
+  if (now.rows.length > 0) cuts.push(now);
+  return cuts;
+}
+
+/** The same place in the lines of one column, and beside each other. */
+export const lineIn = (line: Line, side: NotePlace['side']) => (side === 'L' ? line.old : line.new);
+export const lineInPair = ({ left, right }: Pair, side: NotePlace['side']) =>
+  (side === 'L' ? left?.old : right?.new) ?? 0;
+
+/** Those whose line is not on the screen: it is in a gap, or in a file that shows no lines. */
+export const notesAway = (items: readonly Item[], notes: readonly NotePlace[]) =>
+  notes.filter(
+    ({ side, line }) =>
+      !items.some(
+        (item) => item.kind === 'lines' && item.lines.some((l) => lineIn(l, side) === line),
+      ),
+  );
 
 /** So many lines are drawn together. */
 export const BLOCK = 100;

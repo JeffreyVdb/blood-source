@@ -1,0 +1,363 @@
+/// Rules on a real database: whom they let through, for pushes and for merges.
+namespace bs.protection
+
+test "patterns" {
+    for (pattern, text, want) in [
+        ("main", "main", true), ("main", "mainly", false), ("main", "Main", false), ("main", "mai", false),
+        ("*", "main", true), ("*", "a/b", false), ("**", "a/b", true), ("rel/*", "rel/1", true), ("rel/*", "rel/", true),
+        ("rel/*", "rel/1/x", false), ("rel/**", "rel/1/x", true), ("*/x", "a/x", true), ("*/x", "a/b/x", false), ("**/x", "a/b/x", true),
+        ("**/x", "x", false), ("a*c", "ac", true), ("a*c", "abbbc", true), ("a*c", "abbbcd", false), ("***", "a/b", true),
+        ("*.lock", "a.lock", true), ("**.lock", "d/a.lock", true), ("*.lock", "d/a.lock", false), ("*a*b*", "xxaxxbxx", true), ("*a*b*", "xxbxxaxx", false),
+        ("ü*", "über", true), ("*", "", true), ("", "", true), ("", "a", false), ("*a", "aaa", true), ("a.b", "axb", false),
+    ] { if fits(pattern, text) != want { std.test.fail_msg("$pattern and $text") } }
+    // What makes others try every way there is.
+    assert !fits("${"*a".repeat(100)}b", "a".repeat(1000))
+    assert !fits("${"**a".repeat(80)}b", "a/".repeat(500))
+}
+
+test "names of rules and patterns of files" {
+    for good in ["main", "rel/*", "**", "a/**/b", "*-stable", "fix#1"] { if !is_branch_pattern(good) { std.test.fail_msg(good) } }
+    for bad in ["", "a b", "a..b", "/a", "a/", "a?", "[ab]", "{a,b}", "a\\*", "a\nb", "refs~1", "x".repeat(256)] { if is_branch_pattern(bad) { std.test.fail_msg(bad) } }
+    assert file_patterns(" a/** ;; *.lock;") == .Some(["a/**", "*.lock"]) && file_patterns("") == .Some([])
+    for bad in ["a?", "a;[b]", "a\nb", "x;".repeat(51), "x".repeat(4097)] { assert file_patterns(bad) is .None }
+}
+
+/// The repository 1 of the organisation Acme, which ann owns and bob writes to. Eve writes to it as a
+/// collaborator, root is the administrator of the site, and `bot`, the agent of ann, has the role of a writer.
+priv fn furnish() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate(bs.store.migrations())?
+    bs.repositories.add_accounts()?
+    let _ = sql.exec("INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at)
+        VALUES (1, '00000000000000000000000000000001', 5, 'r', 'r', 0, 'main', 1, 1),
+            (2, '00000000000000000000000000000002', 2, 'own', 'own', 0, 'main', 1, 1)", [])?
+    let _ = sql.exec("INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES (1, 3, 'write', 1)", [])?
+    let _ = sql.exec("INSERT INTO organisation_members (organisation_id, account_id, role, created_at) VALUES (5, 4, 'writer', 1)", [])?
+}
+
+priv fn ann() -> bs.access.Subject { bs.repositories.person(1) }
+priv fn bob() -> bs.access.Subject { bs.repositories.person(2) }
+priv fn eve() -> bs.access.Subject { bs.repositories.person(3) }
+priv fn bot() -> bs.access.Subject { bs.repositories.account(4, false, .Some(1), .Person) }
+priv fn root() -> bs.access.Subject { bs.repositories.account(6, true, .None, .Person) }
+
+/// Every new object changes `src/a.txt`; one of `d` also `locked/x`, and one of `e` only `docs/x`.
+priv layer Paper: bs.pushes.Git {
+    fn refs(path: str) -> bs.pushes.Refs fails { bs.pushes.GitFailed } { bs.pushes.Refs { head: "refs/heads/main", targets: Map.new() } }
+    fn sync(path: str, names: [str]) fails { bs.pushes.GitFailed } { () }
+    fn is_forced(path: str, quarantine: Option<str>, old: str, new: str) -> bool fails { bs.pushes.GitFailed } { false }
+    fn keep(path: str, refs: [bs.pushes.Kept]) fails { bs.pushes.GitFailed } { () }
+    fn has_refs(path: str) -> bool fails { bs.pushes.GitFailed } { true }
+    fn changed_paths(path: str, quarantine: Option<str>, old: Option<str>, new: str) -> Vec<str> fails { bs.pushes.GitFailed } {
+        match new[0..1] {
+            "0" => fail bs.pushes.GitFailed { reason: "broken" },
+            "c" => [],
+            "d" => ["src/a.txt", "locked/x"],
+            "e" => ["docs/x"],
+            _ => ["src/a.txt"],
+        }
+    }
+    fn parting(path: str, quarantine: Option<str>, a: str, b: str) -> Option<str> fails { bs.pushes.GitFailed } { .Some(a.clone()) }
+    fn change(path: str, changes: [bs.pushes.Change]) fails { bs.pushes.GitFailed } { () }
+    fn rule(who: bs.access.Subject, r: bs.repositories.Repository, path: str, issue: i64) -> bs.protection.Ruling fails { bs.pushes.GitFailed } {
+        bs.protection.Ruling { obstacles: [], is_override: false }
+    }
+}
+
+priv fn letters(one: str) -> Option<str> { if one == "" { .None } else { .Some(one.repeat(40)) } }
+
+/// What the rules say when `who` changes `branch` from `old` to `new`, letters that stand for objects.
+priv fn push(who: bs.access.Subject, branch: str, old: str, new: str, forced: bool) -> str needs { sql.Db } {
+    let known = bs.repositories.look_up(who, 1) ?? .None
+    let .Some(k) = known else { return "no repository" }
+    let c = bs.pushes.Change { name: "refs/heads/$branch", old: letters(old), new: letters(new), forced }
+    provide { Paper } {
+        match try check_push(who, k.repository, bs.vcs.Repository.at("/x"), [c]) {
+            .Ok(_) => "yes",
+            .Err(.Protected { why, .. }) => why.word().term().code.clone(),
+            .Err(e) => "$e",
+        }
+    }
+}
+
+priv fn names(all: Vec<str>) -> Option<Vec<str>> { .Some(all.clone()) }
+
+test "a rule decides who pushes, creates, rewrites and deletes" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        furnish()?
+        let _ = sql.exec("INSERT INTO refs (repository_id, name, target) VALUES (1, 'refs/heads/main', 'aa')", [])?
+        provide { Protections.Live } {
+            assert push(eve(), "main", "a", "b", true) == "yes"
+            // What nothing is said about stays shut.
+            let made = Protections.create(ann(), 1, "main", Wish {})?
+            assert made.priority == 1 && made.push is .Nobody && made.deletion is .Nobody && made.bypass is .Nobody && made.merge is .Writers
+            for who in [ann(), bob(), eve(), bot(), root()] {
+                assert push(who, "main", "a", "b", false) == "push" && push(who, "main", "a", "", true) == "delete"
+                assert push(who, "main", "", "b", false) == "create" && push(who, "other", "a", "b", true) == "yes"
+            }
+            // Everybody who may write, without force.
+            let _ = Protections.change(ann(), 1, "main", Wish { push: Door { is_open: .Some(true) } })?
+            assert push(eve(), "main", "a", "b", false) == "yes" && push(eve(), "main", "a", "b", true) == "force" && push(eve(), "main", "a", "", true) == "delete"
+            let _ = Protections.change(ann(), 1, "main", Wish { force_push: Door { is_open: .Some(true), people: names(["eve"]) } })?
+            assert push(eve(), "main", "a", "b", true) == "yes" && push(bob(), "main", "a", "b", true) == "force" && push(root(), "main", "a", "b", true) == "force"
+            // Who may force has to be able to push as well.
+            let _ = Protections.change(ann(), 1, "main", Wish { push: Door { people: names(["BOB"]) } })?
+            assert push(eve(), "main", "a", "b", true) == "push" && push(bob(), "main", "a", "b", false) == "yes"
+            let _ = Protections.change(ann(), 1, "main", Wish { deletion: Door { is_open: .Some(true), only_listed: .Some(true), people: names(["eve"]) } })?
+            assert push(eve(), "main", "a", "", true) == "yes" && push(ann(), "main", "a", "", true) == "delete"
+            let _ = Protections.change(ann(), 1, "main", Wish { deletion: Door { only_listed: .Some(false) } })?
+            assert push(ann(), "main", "a", "", true) == "yes"
+            let _ = Protections.change(ann(), 1, "main", Wish { deletion: Door { is_open: .Some(false) } })?
+            assert push(ann(), "main", "a", "", true) == "delete"
+            Protections.delete(ann(), 1, "main")?
+            assert push(eve(), "main", "a", "", true) == "yes"
+        }
+    }
+}
+
+priv fn door(people: Vec<str>, teams: Vec<str>) -> Wish {
+    Wish { push: Door { is_open: .Some(true), only_listed: .Some(true), people: names(people), teams: names(teams) } }
+}
+priv fn got(who: bs.access.Subject) -> str needs { sql.Db } { push(who, "x", "a", "b", false) }
+
+test "roles, and agents with their person" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        furnish()?
+        provide { Protections.Live } {
+            let _ = Protections.create(ann(), 1, "*", door([], ["owners"]))?
+            // The role of the agent is that of a writer, although its person owns everything.
+            assert (got(ann()), got(bob()), got(bot())) == ("yes", "push", "push") && got(eve()) == "push" && got(root()) == "push"
+            let _ = Protections.change(ann(), 1, "*", door([], ["Writers"]))?
+            assert (got(ann()), got(bob()), got(bot()), got(eve())) == ("yes", "yes", "yes", "push")
+            let _ = Protections.change(ann(), 1, "*", door(["bot"], []))?
+            assert (got(ann()), got(bot())) == ("push", "push")
+            let _ = Protections.change(ann(), 1, "*", door(["bot", "ann"], []))?
+            assert (got(ann()), got(bot()), got(bob())) == ("yes", "yes", "push")
+            // The repository goes to somebody without roles: nobody has one any more.
+            let _ = Protections.change(ann(), 1, "*", door([], ["readers"]))?
+            assert got(bob()) == "yes"
+            let _ = sql.exec("UPDATE repositories SET owner_id = 1 WHERE id = 1", [])?
+            assert got(ann()) == "push"
+        }
+    }
+}
+
+test "names before patterns, and patterns by their priority" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        furnish()?
+        provide { Protections.Live } {
+            let open = Wish { push: Door { is_open: .Some(true) } }
+            let all = Protections.create(ann(), 1, "**", Wish {})?
+            let rel = Protections.create(ann(), 1, "rel/*", open)?
+            let one = Protections.create(ann(), 1, "rel/1", Wish {})?
+            assert (all.priority, rel.priority, one.priority) == (1i64, 2i64, 3i64)
+            assert push(bob(), "rel/2", "a", "b", false) == "push" && push(bob(), "rel/1", "a", "b", false) == "push"
+            Protections.reorder(ann(), 1, [rel.id])?
+            assert push(bob(), "rel/2", "a", "b", false) == "yes" && push(bob(), "rel/1", "a", "b", false) == "push" && push(bob(), "x", "a", "b", false) == "push"
+            assert [r.pattern.clone() for r in Protections.list(ann(), 1)?] == ["rel/1", "rel/*", "**"]
+            let _ = Protections.change(ann(), 1, "**", Wish { priority: .Some(1) })?
+            assert [r.priority for r in Protections.list(ann(), 1)?] == [3i64, 1i64, 1i64]
+            for other in [rel.id, 99i64] {
+                assert (try Protections.reorder(ann(), 1, [rel.id, other])).err() == .Some(bs.work.Failure.Bad(.BadRuleOrder))
+            }
+            let all_of = Protections.standings(bob(), 1, ["rel/2", "rel/1", "x"])?
+            assert [(s.may_push, s.may_merge, s.may_delete) for s in all_of] == [(false, true, false), (false, true, false), (false, true, false)]
+            assert Protections.standings(.Stranger, 1, ["x"])?[0].may_merge == false
+        }
+    }
+}
+
+test "patterns of files" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        furnish()?
+        provide { Protections.Live } {
+            let shut = Wish { push: Door { is_open: .Some(true) }, protected_files: .Some("locked/**; *.key") }
+            let _ = Protections.create(ann(), 1, "main", shut)?
+            assert push(bob(), "main", "a", "b", false) == "yes" && push(bob(), "main", "a", "d", false) == "files" && push(root(), "main", "a", "d", false) == "files"
+            // In doubt it is shut.
+            assert push(bob(), "main", "a", "0", false).contains("broken")
+            // A repository without anything has nothing to compare with.
+            assert push(bob(), "main", "", "d", false) == "yes"
+            let _ = sql.exec("INSERT INTO refs (repository_id, name, target) VALUES (1, 'refs/heads/other', 'aa')", [])?
+            assert push(bob(), "main", "", "d", false) == "files" && push(bob(), "main", "", "b", false) == "yes"
+
+            // Who may not push may change what is free, and only that, and only on top.
+            let _ = Protections.change(ann(), 1, "main", Wish { push: Door { is_open: .Some(false) }, unprotected_files: .Some("docs/*") })?
+            assert push(bob(), "main", "a", "e", false) == "yes" && push(bob(), "main", "a", "b", false) == "push" && push(bob(), "main", "a", "c", false) == "push"
+            assert push(bob(), "main", "a", "e", true) == "push" && push(bob(), "main", "", "e", false) == "create" && push(bob(), "main", "a", "", true) == "delete"
+            let _ = Protections.change(ann(), 1, "main", Wish { protected_files: .Some("docs/x") })?
+            assert push(bob(), "main", "a", "e", false) == "files"
+        }
+    }
+}
+
+test "who may change rules, and which ones are refused" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        furnish()?
+        provide { Protections.Live } {
+            let no = bs.work.Failure.Refused(.Permission)
+            for who in [bob(), eve(), bot()] {
+                assert (try Protections.create(who, 1, "x", Wish {})).err() == .Some(no.clone()) && (try Protections.list(who, 1)).err() == .Some(no.clone())
+            }
+            assert (try Protections.list(.Stranger, 1)).err() == .Some(bs.work.Failure.Refused(.SignIn))
+            let _ = Protections.create(root(), 1, "x", Wish {})?
+            assert (try Protections.create(ann(), 1, "x", Wish {})).err() == .Some(bs.work.Failure.Conflict(.RuleExists))
+            let bad: Vec<(str, Wish, bs.errors.Code)> = [
+                ("a?", Wish {}, .BadPattern),
+                ("y", Wish { protected_files: .Some("[a]") }, .BadFilePatterns),
+                ("y", Wish { unprotected_files: .Some("{a}") }, .BadFilePatterns),
+                ("y", Wish { checks: names([""]) }, .BadChecks),
+                ("y", Wish { approvals: .Some(-1) }, .BadField { field: "required_approvals" }),
+                ("y", Wish { priority: .Some(-1) }, .BadField { field: "priority" }),
+                ("y", Wish { push: Door { people: names(["nobody"]) } }, .NoSuchAccount),
+                ("y", Wish { push: Door { people: names(["acme"]) } }, .NoSuchAccount),
+                ("y", Wish { push: Door { teams: names(["Everybody"]) } }, .NoRolesHere),
+            ]
+            for (pattern, wish, code) in bad { assert (try Protections.create(ann(), 1, pattern, wish)).err() == .Some(bs.work.Failure.Bad(code.clone())) }
+            assert (try Protections.create(bob(), 2, "y", Wish { merge: Door { teams: names(["Owners"]) } })).err() == .Some(bs.work.Failure.Bad(.NoRolesHere))
+            assert Protections.list(ann(), 1)?.len() == 1 && Protections.list(bob(), 2)?.is_empty()
+            assert (try Protections.delete(ann(), 1, "y")).err() == .Some(bs.work.Failure.NotFound)
+            assert sql"SELECT count(*) FROM events WHERE kind = 'protection.changed'".scalar<i64>()? == 1
+
+            // A list survives that its right is switched off, and counts again when that is switched on.
+            let _ = Protections.change(ann(), 1, "x", Wish { push: Door { is_open: .Some(false), only_listed: .Some(true), people: names(["eve"]) } })?
+            let _ = Protections.change(ann(), 1, "x", Wish { push: Door { is_open: .Some(true) } })?
+            assert push(eve(), "x", "a", "b", false) == "yes" && push(bob(), "x", "a", "b", false) == "push"
+
+            // Archived: to be seen, not to be changed.
+            let _ = sql.exec("UPDATE repositories SET archived_at = 1 WHERE id = 1", [])?
+            assert Protections.list(ann(), 1)?.len() == 1 && (try Protections.delete(ann(), 1, "x")).err() == .Some(bs.work.Failure.Refused(.Archived))
+        }
+    }
+}
+
+priv fn commit(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, file: str, second: i64) -> bs.vcs.ObjectId needs { bs.vcs.VersionControl } fails { bs.vcs.Error, bs.vcs.EditProblem } {
+    let who = bs.vcs.Person { name: bs.vcs.Text.of("t"), email: bs.vcs.Text.of("t@example.org"), seconds: 1_700_000_000 + second, zone: 0 }
+    let edit = bs.vcs.Edit.Create { path: bs.vcs.TreePath.of(file) ?? bs.vcs.TreePath.top(), content: b"x".to_vec(), kind: .File }
+    bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent, edits: [move edit], author: who.clone(), committer: who, message: file.clone() })?.commit
+}
+
+/// Why `who` cannot merge the merge request 1, and `!` if they could all the same.
+priv fn merging(who: bs.access.Subject, git: bs.vcs.Repository) -> str needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure, sql.Error } {
+    let .Some(k) = bs.repositories.look_up(who, 1)? else { return "no repository" }
+    let ruling = check_merge(who, k.repository, git, 1)?
+    let out: str = if ruling.is_override { "!" } else { "" }
+    for o in ruling.obstacles {
+        out.push(match o {
+            .NotAllowed => "not allowed;", .Approvals { has, needs } => "$has of $needs;", .ChangesAsked => "changes;", .ReviewsOpen => "open;", .Behind => "behind;",
+            .Checks { missing } => "checks ${std.text.join(missing, ",")};", .ProtectedFiles { paths } => "files ${std.text.join(paths, ",")};",
+        })
+    }
+    out
+}
+
+/// A merge request 1 of eve from a commit with `src/a` and `locked/x` into main, which has one commit more.
+priv fn request(repo: bs.vcs.Repository) -> str needs { sql.Db, bs.vcs.VersionControl } fails { sql.Error, bs.vcs.Error, bs.vcs.EditProblem } {
+    let base = commit(repo, .None, "a", 0)?
+    let head = commit(repo, .Some(commit(repo, .Some(base), "src/a", 1)?), "locked/x", 2)?
+    let tip = commit(repo, .Some(base), "b", 3)?
+    let _ = sql"INSERT INTO refs (repository_id, name, target) VALUES (1, 'refs/heads/main', ${tip.hex()})".exec()?
+    let _ = sql.exec("INSERT INTO issues (id, repository_id, number, is_merge, title, author_id, created_at, updated_at) VALUES (1, 1, 1, 1, 't', 3, 1, 1)", [])?
+    let _ = sql"INSERT INTO merge_requests (issue_id, base_branch, head_repository_id, head_branch, merge_base, head_commit)
+        VALUES (1, 'main', 1, 'x', ${base.hex()}, ${head.hex()})".exec()?
+    head.hex()
+}
+
+priv fn one(wish: Wish) needs { Protections } fails { bs.work.Failure } { let _ = Protections.change(ann(), 1, "main", wish)? }
+priv fn report(head: str, context: str, state: str) needs { bs.statuses.Statuses } fails { bs.work.Failure } {
+    let _ = bs.statuses.Statuses.add(bob(), 1, head, bs.statuses.New { state: state.clone(), context: context.clone() })?
+}
+
+test "what a merge needs" {
+    provide { std.sys.Host, std.os.Libc, bs.vcs.Sys, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("protection")?
+        defer { tmp.close()? }
+        furnish()?
+        provide { bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions { program: "git" })?), bs.vcs.Git, Protections.Live, bs.statuses.Statuses.Live } {
+            let repo = bs.vcs.VersionControl.create(tmp.join("r.git")?, bs.vcs.RefName.branch("main") ?? fail bs.vcs.Error.NotFound, .Sha1)?
+            let head = request(repo)?
+            assert merging(bob(), repo)? == "" && merging(.Stranger, repo)? == "not allowed;"
+
+            // Nobody may push, and all writers may merge. Administrators are let through unless the rule is for them too.
+            let _ = Protections.create(ann(), 1, "main", Wish {})?
+            assert (merging(bob(), repo)?, merging(ann(), repo)?, merging(.Stranger, repo)?) == ("", "!", "not allowed;")
+            one(Wish { merge: Door { people: names(["eve"]) } })?
+            assert (merging(bob(), repo)?, merging(eve(), repo)?, merging(ann(), repo)?, merging(root(), repo)?) == ("not allowed;", "", "!not allowed;", "!not allowed;")
+            one(Wish { applies_to_admins: .Some(true) })?
+            assert (merging(ann(), repo)?, merging(root(), repo)?) == ("not allowed;", "not allowed;")
+            // Whom the rule names gets past it, also if it is for administrators. An agent only with its person.
+            one(Wish { bypass: Door { is_open: .Some(true), only_listed: .Some(true), people: names(["bob", "bot"]) } })?
+            assert (merging(bob(), repo)?, merging(ann(), repo)?, merging(bot(), repo)?) == ("!not allowed;", "not allowed;", "not allowed;")
+            let _ = sql.exec("DELETE FROM organisation_members WHERE account_id = 2", [])?
+            assert merging(bob(), repo)? == "not allowed;"
+            let _ = sql.exec("INSERT INTO organisation_members (organisation_id, account_id, role, created_at) VALUES (5, 2, 'writer', 1)", [])?
+            one(Wish { bypass: Door { is_open: .Some(false), only_listed: .Some(true) }, merge: Door { only_listed: .Some(false) } })?
+            assert merging(bob(), repo)? == ""
+
+            one(Wish { block_on_outdated: .Some(true) })?
+            assert merging(bob(), repo)? == "behind;"
+            one(Wish { block_on_outdated: .Some(false), protected_files: .Some("locked/**;b") })?
+            // `b` is only in main: the merge does not change it.
+            assert merging(bob(), repo)? == "files locked/x;"
+            one(Wish { protected_files: .Some("") })?
+
+            one(Wish { needs_checks: .Some(true) })?
+            assert merging(bob(), repo)? == "checks ;"
+            report(head, "lint", "pending")?
+            report(head, "test/linux", "success")?
+            assert merging(bob(), repo)? == "checks lint;"
+            one(Wish { checks: names(["test/*", "build"]) })?
+            assert merging(bob(), repo)? == "checks build;"
+            report(head, "build", "skipped")?
+            report(head, "test/arm", "failure")?
+            assert merging(bob(), repo)? == "checks test/arm;"
+            report(head, "test/arm", "warning")?
+            assert merging(bob(), repo)? == ""
+        }
+    }
+}
+
+/// What stands in the way after these reviews: account, whether it approves, whether it is stale.
+priv fn say(r: bs.repositories.Repository, of: Rule, given: Vec<(i64, bool, bool)>) -> str needs { sql.Db } fails { bs.work.Failure } {
+    let out: Vec<Obstacle> = []
+    let verdicts = [bs.reviews.Verdict { account, approves, is_stale } for (account, approves, is_stale) in given]
+    add_reviews(mut out, r, of, 1, 3, verdicts)?
+    std.text.join(["$o" for o in out], ";")
+}
+priv fn has(n: i64) -> str { "${Obstacle.Approvals { has: n, needs: 2 }}" }
+
+test "which reviews count" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        furnish()?
+        let _ = sql.exec("INSERT INTO accounts (id, kind, name, name_key, owner_id, is_admin, created_at, updated_at) VALUES
+            (7, 'agent', 'evebot', 'evebot', 3, 0, 1, 1), (8, 'person', 'zoe', 'zoe', NULL, 0, 1, 1)", [])?
+        let _ = sql.exec("INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES (1, 7, 'write', 1), (1, 8, 'read', 1)", [])?
+        let _ = sql.exec("INSERT INTO issues (id, repository_id, number, is_merge, title, author_id, created_at, updated_at) VALUES (1, 1, 1, 1, 't', 3, 1, 1)", [])?
+        let known = bs.repositories.look_up(ann(), 1)? ?? fail bs.work.Failure.NotFound
+        let r = known.repository.clone()
+        let rule = Rule { approvals: 2, block_on_changes: true, ..new_rule(1, "main", 1) }
+        assert say(r, rule, [])? == has(0) && say(r, rule, [(1, true, false), (2, true, false)])? == ""
+        // The author, their agent, somebody who may only read, and an agent beside its person.
+        assert say(r, rule, [(3, true, false), (7, true, false), (8, true, false), (1, true, false), (4, true, false)])? == has(1)
+        // A wish for changes counts until it is taken back, from whoever may approve.
+        assert say(r, rule, [(1, true, false), (2, true, false), (6, false, true)])? == "${Obstacle.ChangesAsked}"
+        assert say(r, rule, [(1, true, false), (2, true, false), (8, false, false)])? == ""
+        // Approvals of an earlier head, by what the rule says.
+        let old: Vec<(i64, bool, bool)> = [(1, true, true), (2, true, false)]
+        assert say(r, rule, old)? == "" && say(r, Rule { ignore_stale: true, ..rule.clone() }, old)? == has(1) && say(r, Rule { dismiss_stale: true, ..rule.clone() }, old)? == has(1)
+        let listed = Rule { approve: .Listed, lists: [Listing { right: .Approve, people: [(2, "bob")], roles: [] }], ..rule.clone() }
+        assert say(r, listed, [(1, true, false), (2, true, false)])? == has(1)
+        let _ = sql.exec("UPDATE accounts SET disabled_at = 1 WHERE id = 2", [])?
+        assert say(r, rule, [(1, true, false), (2, true, false)])? == has(1)
+        let _ = sql.exec("UPDATE accounts SET disabled_at = NULL WHERE id = 2", [])?
+
+        // Somebody was asked. A review from before does not answer that.
+        let waits = Rule { block_on_requests: true, ..new_rule(1, "main", 1) }
+        let _ = sql.exec("INSERT INTO review_requests (issue_id, account_id, requested_at) VALUES (1, 2, 10), (1, 8, 10)", [])?
+        assert say(r, waits, [])? == "${Obstacle.ReviewsOpen}"
+        let review = "INSERT INTO reviews (issue_id, author_id, state, commit_id, created_at, updated_at, submitted_at) VALUES (1, 2, 'comment', 'a', 1, 1, "
+        let _ = sql.exec("${review}5)", [])?
+        assert say(r, waits, [])? == "${Obstacle.ReviewsOpen}"
+        let _ = sql.exec("${review}11)", [])?
+        assert say(r, waits, [])? == ""
+    }
+}
