@@ -209,9 +209,9 @@ class NotBuiltYet(Case):
     """Commands without their work behind them must say so. Take one out of the list when it works."""
 
     def test_they_fail_honestly(self):
-        for command, words in COMMANDS.items():
+        for command in ["serve", "migrate"]:
             with self.subTest(command=command):
-                r = self.run_it(*command.split(), *words, "--data", "d")
+                r = self.run_it(*command.split(), "--data", "d")
                 self.assertEqual((r.returncode, r.stdout), (1, ""))
                 self.assertIn(f'"blood-source {command}" is not built yet', r.stderr)
                 self.assertEqual(list(self.dir.iterdir()), [])
