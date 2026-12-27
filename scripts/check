@@ -112,6 +112,7 @@ step_shell() {
 }
 
 step_workflows() {
+    python3 -I scripts/lib/check_ci.py
     local actionlint zizmor shellcheck
     actionlint=$(tool actionlint)
     zizmor=$(tool zizmor)
@@ -170,13 +171,32 @@ step_web() {
 # After web, which writes down whose packages are in the bundle.
 step_notices() { scripts/pack-notices --check; }
 
+# In-process Blood unit tests prove nothing about physical disk durability; placing their scratch
+# directories on tmpfs avoids fsync stalls while still executing every system call under sanitizers.
+tmpfs_dir() {
+    if [ -n "${TMPDIR:-}" ] || [ ! -d /dev/shm ] || [ ! -w /dev/shm ]; then return 1; fi
+    local avail
+    avail=$(df -Pk /dev/shm 2>/dev/null | awk 'NR == 2 { print $4 }')
+    [ -n "$avail" ] && [ "$avail" -ge 1048576 ] || return 1
+    mktemp -d /dev/shm/blood-source-test-XXXXXX
+}
+
 run_tests() { # name, options of blood test...
     local name=$1
     shift
     [ -n "$(blood_tests server/src)$(blood_tests pkg)" ] || die "there are no Blood tests"
     need_blood
-    # A store of its own, so that these steps can run at the same time.
-    blood --frozen --db "$build_dir/db/$name" test "$@"
+    (
+        tmp=
+        if tmp=$(tmpfs_dir); then
+            trap 'rm -rf "$tmp"' EXIT
+            export TMPDIR=$tmp
+        fi
+        # Always execute every test in CI instead of reusing cached test verdicts.
+        if [ -n "${CI:-}" ]; then export BLOOD_NO_VERDICT_CACHE=1; fi
+        # A store of its own, so that these steps can run at the same time.
+        blood --frozen --db "$build_dir/db/$name" test "$@"
+    )
 }
 step_test() { run_tests test; }
 step_asan() { run_tests asan --asan; }
@@ -193,17 +213,65 @@ step_smoke() {
     tests/smoke/run.py "$BINARY"
 }
 step_external() {
-    need_binary
-    # Tests of packages build a program of their own.
-    need_blood
-    local script count=0
-    for script in tests/*/run.py; do
-        [ "$script" != tests/smoke/run.py ] || continue
-        say "--- $script"
-        python3 "$script" "$BINARY"
-        count=$((count + 1))
+    local suite script suites=() need_bin=no need_comp=no need_helpers=no
+    if [ -n "${EXTERNAL_SUITES:-}" ]; then
+        read -r -a suites <<< "$EXTERNAL_SUITES"
+        for suite in "${suites[@]}"; do
+            [ "$suite" != smoke ] || die "smoke is a step of its own, not part of EXTERNAL_SUITES"
+            [ -f "tests/$suite/run.py" ] || die "no external test suite \"$suite\""
+        done
+    else
+        for script in tests/*/run.py; do
+            [ -f "$script" ] || continue
+            [ "$script" != tests/smoke/run.py ] || continue
+            suite=${script#tests/}
+            suites+=("${suite%/run.py}")
+        done
+    fi
+    [ "${#suites[@]}" -gt 0 ] || die "there are no external tests"
+
+    for suite in "${suites[@]}"; do
+        case $suite in
+            httpd | store | repositories | scripts) ;;
+            *) need_bin=yes ;;
+        esac
+        case $suite in
+            httpd) need_comp=yes ;;
+            link) if [ -z "${BLOOD_SOURCE_LINK_DESK:-}" ]; then need_comp=yes; need_helpers=yes; fi ;;
+            ssh) if [ -z "${BLOOD_SOURCE_LINK_DESK_EL9:-}" ]; then need_comp=yes; need_helpers=yes; fi ;;
+            store | ops) if [ -z "${BLOOD_SOURCE_STORE_WRITER:-}" ]; then need_comp=yes; need_helpers=yes; fi ;;
+            oidc) if [ -z "${BLOOD_SOURCE_OIDC_CLIENT:-}" ]; then need_comp=yes; need_helpers=yes; fi ;;
+            repositories) if [ -z "${BLOOD_SOURCE_REPOSITORY_WRITER:-}" ]; then need_comp=yes; need_helpers=yes; fi ;;
+        esac
     done
-    [ "$count" -gt 0 ] || die "there are no external tests"
+    if [ "$need_bin" = yes ]; then need_binary; fi
+    if [ "$need_comp" = yes ]; then need_blood; fi
+    # When running all external tests without prebuilt helpers, build all four helpers once so
+    # link_desk is not compiled twice and they share one incremental database.
+    if [ -z "${EXTERNAL_SUITES:-}" ] && [ "$need_helpers" = yes ] && [ -x "$root/scripts/build-helpers" ]; then
+        "$root/scripts/build-helpers"
+        export BLOOD_SOURCE_LINK_DESK=${BLOOD_SOURCE_LINK_DESK:-$build_dir/helpers/link_desk}
+        export BLOOD_SOURCE_LINK_DESK_EL9=${BLOOD_SOURCE_LINK_DESK_EL9:-$build_dir/helpers/link_desk}
+        export BLOOD_SOURCE_STORE_WRITER=${BLOOD_SOURCE_STORE_WRITER:-$build_dir/helpers/store_writer}
+        export BLOOD_SOURCE_OIDC_CLIENT=${BLOOD_SOURCE_OIDC_CLIENT:-$build_dir/helpers/oidc_client}
+        export BLOOD_SOURCE_REPOSITORY_WRITER=${BLOOD_SOURCE_REPOSITORY_WRITER:-$build_dir/helpers/repository_writer}
+    fi
+
+    local web_files=()
+    if [ -n "${WEB_FILES:-}" ]; then
+        read -r -a web_files <<< "$WEB_FILES"
+    fi
+    for suite in "${suites[@]}"; do
+        script=tests/$suite/run.py
+        say "--- $script"
+        if [ "$suite" = web ] && [ "${#web_files[@]}" -gt 0 ]; then
+            python3 "$script" "$BINARY" "${web_files[@]}"
+        elif [ -x "$BINARY" ]; then
+            python3 "$script" "$BINARY"
+        else
+            python3 "$script"
+        fi
+    done
 }
 
 case ${1:-} in
