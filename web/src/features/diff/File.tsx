@@ -1,7 +1,9 @@
+import * as common from '#texts/common';
+import * as t from '#texts/diff';
 import { createEffect, createMemo, createSignal, Match, onSettled, Show, Switch } from 'solid-js';
 import { number } from '../../app/language';
 import type { Repo } from '../../api/shapes';
-import type { Diff, FileChange } from '../../api/shapes-history';
+import type { Diff, FileChange, FileKind } from '../../api/shapes-history';
 import { encodePath, repoAddress } from '../../app/addresses';
 import { sizeInWords } from '../../app/size';
 import { sizes } from '../../design/sizes';
@@ -14,12 +16,13 @@ import { Lines } from './Lines';
 import { isImage, writePlace, type Place } from './place';
 import type { FileState } from './state';
 
-export const KINDS: Record<FileChange['kind'], { icon: IconName; words: string }> = {
-  added: { icon: 'added', words: 'Added' },
-  deleted: { icon: 'deleted', words: 'Deleted' },
-  modified: { icon: 'changed', words: 'Changed' },
-  renamed: { icon: 'moved', words: 'Renamed' },
-  retyped: { icon: 'changed', words: 'Changed its kind' },
+/** `label` is for screen readers, before the path of the file. */
+export const KINDS: Record<FileChange['kind'], { icon: IconName; words: string; label: string }> = {
+  added: { icon: 'added', words: t.added, label: t.addedLabel },
+  deleted: { icon: 'deleted', words: t.deleted, label: t.deletedLabel },
+  modified: { icon: 'changed', words: t.changed, label: t.changedLabel },
+  renamed: { icon: 'moved', words: t.renamed, label: t.renamedLabel },
+  retyped: { icon: 'changed', words: t.retyped, label: t.retypedLabel },
 };
 
 /** How many lines came and went, always with their signs. */
@@ -105,39 +108,46 @@ function Head(props: Props) {
   };
   const mode = () => {
     const { old, new: now } = file();
-    return old && now && old.kind !== now.kind ? modeInWords(old.kind, now.kind) : '';
+    return old && now && old.kind !== now.kind ? MODES[`${old.kind} ${now.kind}`] : undefined;
   };
+  const path = () => (
+    <a href={link()}>
+      <bdi>{props.state.path}</bdi>
+    </a>
+  );
   return (
     <header class="diff-head">
       <button
         class="icon-button fold"
         type="button"
         aria-expanded={props.state.isFolded() ? 'false' : 'true'}
-        aria-label={`Show ${props.state.path}`}
+        aria-label={t.show({ path: props.state.path })}
         onClick={() => props.state.fold(!props.state.isFolded())}
       >
         <Icon name="down" />
       </button>
       <span class={['kind', file().kind]} title={KINDS[file().kind].words}>
         <Icon name={KINDS[file().kind].icon} />
-        <span class="sr">{KINDS[file().kind].words}: </span>
+        <span class="sr">{KINDS[file().kind].label} </span>
       </span>
       <h3>
-        <Show when={file().kind === 'renamed' && file().old}>
-          {(old) => (
-            <>
-              <bdi class="old-path">{old().path}</bdi>
-              <Icon name="arrow" />
-              <span class="sr"> to </span>
-            </>
-          )}
+        <Show when={file().kind === 'renamed' && file().old} fallback={path()}>
+          {(old) =>
+            t.fromTo({
+              old: () => <bdi class="old-path">{old().path}</bdi>,
+              to: (words) => (
+                <>
+                  <Icon name="arrow" />
+                  <span class="sr">{words}</span>
+                </>
+              ),
+              new: path,
+            })
+          }
         </Show>
-        <a href={link()}>
-          <bdi>{props.state.path}</bdi>
-        </a>
       </h3>
       <Show when={file().kind === 'renamed'}>
-        <span class="muted small">{file().similarity}% the same</span>
+        <span class="muted small">{t.similarity({ percent: file().similarity ?? 0 })}</span>
       </Show>
       <Show when={mode()}>
         <span class="muted small">{mode()}</span>
@@ -146,14 +156,14 @@ function Head(props: Props) {
         <Show when={file().additions + file().deletions > 0}>
           <Counts additions={file().additions} deletions={file().deletions} />
         </Show>
-        <CopyButton text={props.state.path} label="Copy the path" />
+        <CopyButton text={props.state.path} label={t.copyPath} />
         <Show when={view()}>
           {(view) => (
             <a
               class="icon-button"
               href={view()}
-              title="View the file"
-              aria-label={`View ${props.state.path}`}
+              title={t.view}
+              aria-label={t.viewPath({ path: props.state.path })}
             >
               <Icon name="file" />
             </a>
@@ -164,16 +174,21 @@ function Head(props: Props) {
   );
 }
 
-const MODES: Record<string, string> = {
-  file: 'a plain file',
-  program: 'executable',
-  link: 'a symbolic link',
-  submodule: 'a submodule',
+/** The kind of the file before and after. */
+const MODES: Partial<Record<`${FileKind} ${FileKind}`, string>> = {
+  'file program': t.modeProgram,
+  'file link': t.modeLink,
+  'file submodule': t.modeSubmodule,
+  'program file': t.modeNoProgram,
+  'program link': t.modeProgramLink,
+  'program submodule': t.modeProgramSubmodule,
+  'link file': t.modeLinkFile,
+  'link program': t.modeLinkProgram,
+  'link submodule': t.modeLinkSubmodule,
+  'submodule file': t.modeSubmoduleFile,
+  'submodule program': t.modeSubmoduleProgram,
+  'submodule link': t.modeSubmoduleLink,
 };
-const modeInWords = (old: string, now: string) =>
-  now === 'file' && old === 'program'
-    ? 'No longer executable'
-    : `Now ${MODES[now] ?? now}${old === 'file' ? '' : `, was ${MODES[old] ?? old}`}`;
 
 function Body(props: Props) {
   const file = createMemo(() => props.state.file());
@@ -181,7 +196,6 @@ function Body(props: Props) {
   const isLfs = () => Boolean(file().old?.lfs || file().new?.lfs);
   const hasImage = () => file().binary && (isImage(file().old) || isImage(file().new));
   const hasLines = () => file().hunks.length > 0;
-  const changed = () => number(file().additions + file().deletions);
   const lines = () => (
     <Lines
       state={props.state}
@@ -198,21 +212,21 @@ function Body(props: Props) {
       </Match>
       <Match when={file().state === 'large'}>
         <div class="diff-words">
-          <p>{changed()} lines changed, so this file is not shown at once.</p>
+          <p>{t.large({ count: file().additions + file().deletions })}</p>
           <button
             class="button quiet"
             type="button"
             aria-busy={props.state.busy() ? 'true' : 'false'}
             onClick={() => props.state.load()}
           >
-            Show the changes
+            {t.showChanges}
           </button>
         </div>
       </Match>
       <Match when={isLfs() && !hasImage()}>
         <div class="diff-words">
           <p>
-            <strong>Stored with Git LFS.</strong> {lfsInWords(file())}
+            <strong>{t.lfs}</strong> {lfsInWords(file())}
           </p>
           <Show when={hasLines()}>
             <button
@@ -221,7 +235,7 @@ function Body(props: Props) {
               aria-expanded={showsPointer() ? 'true' : 'false'}
               onClick={() => setPointer(!showsPointer())}
             >
-              {showsPointer() ? 'Hide the pointer' : 'Show the pointer'}
+              {showsPointer() ? t.hidePointer : t.showPointer}
             </button>
           </Show>
         </div>
@@ -236,13 +250,11 @@ function Body(props: Props) {
       <Match when={hasLines()}>
         {lines()}
         <Show when={file().state === 'cut'}>
-          <p class="diff-words">
-            This file is too long to be shown whole. These are its first changes.
-          </p>
+          <p class="diff-words">{t.tooLong}</p>
         </Show>
       </Match>
       <Match when={file().state === 'cut'}>
-        <p class="diff-words">The changes of this file are too large to be shown.</p>
+        <p class="diff-words">{t.tooLarge}</p>
       </Match>
       <Match when={true}>
         <p class="diff-words">{nothingInWords(file(), props.ignoresSpace)}</p>
@@ -271,41 +283,48 @@ function Later(props: { state: FileState }) {
     <div class="diff-later" ref={[(element) => (box = element), sizes(() => ({ lines: count() }))]}>
       <Show when={props.state.wrong()}>
         <button class="button quiet" type="button" onClick={() => props.state.load()}>
-          Try again
+          {common.tryAgain}
         </button>
       </Show>
       <Show when={isNear() && !props.state.wrong()}>
-        <span class="late muted">Loading</span>
+        <span class="late muted">{t.loading}</span>
       </Show>
     </div>
   );
 }
 
-function sizesInWords({ old, new: now }: FileChange): string {
-  const [before, after] = [old?.size, now?.size].map(
-    (size) => size !== undefined && sizeInWords(size),
+/** Nothing if no size is known, one if both are the same, and otherwise both. */
+function sizesOf({ old, new: now }: FileChange) {
+  const [before, after] = [old?.size, now?.size].map((size) =>
+    size === undefined ? '' : sizeInWords(size),
   );
-  if (before && after) return before === after ? after : `${before} before, ${after} after`;
-  return after || before || '';
+  if (before && after && before !== after) return { before, after };
+  return after || before || undefined;
 }
 
+/** One or two sentences. */
 function lfsInWords(file: FileChange): string {
-  const sizes = sizesInWords(file);
-  if (file.old && file.new && !file.old.lfs) return `It was in Git itself before. ${sizes}.`;
-  if (file.old && file.new && !file.new.lfs) return `It is in Git itself now. ${sizes}.`;
-  return sizes && `${sizes}.`;
+  const sizes = sizesOf(file);
+  const isBoth = file.old && file.new;
+  return [
+    isBoth && !file.old?.lfs && t.lfsNow,
+    isBoth && file.old?.lfs && !file.new?.lfs && t.lfsBefore,
+    sizes && (typeof sizes === 'string' ? t.size({ size: sizes }) : t.sizes(sizes)),
+  ]
+    .filter(Boolean)
+    .join(' ');
 }
 
 function binaryInWords(file: FileChange): string {
-  if (file.old?.id === file.new?.id) return 'A binary file, moved as it was.';
-  const sizes = sizesInWords(file);
-  return `A binary file${sizes && `: ${sizes}`}.`;
+  if (file.old?.id === file.new?.id) return t.binaryMoved;
+  const sizes = sizesOf(file);
+  if (!sizes) return t.binary;
+  return typeof sizes === 'string' ? t.binarySize({ size: sizes }) : t.binarySizes(sizes);
 }
 
 function nothingInWords(file: FileChange, ignoresSpace: boolean): string {
   const { old, new: now } = file;
-  if (old && now && old.id === now.id)
-    return file.kind === 'renamed' ? 'Moved as it was.' : 'Only the mode changed.';
-  if (!old || !now) return 'The file is empty.';
-  return ignoresSpace ? 'Only blanks changed.' : 'No lines changed.';
+  if (old && now && old.id === now.id) return file.kind === 'renamed' ? t.moved : t.onlyMode;
+  if (!old || !now) return t.empty;
+  return ignoresSpace ? t.onlyBlanks : t.noLines;
 }

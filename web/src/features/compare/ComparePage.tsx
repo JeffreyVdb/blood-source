@@ -1,5 +1,7 @@
+import * as commits from '#texts/commits';
+import * as t from '#texts/compare';
+import * as changes from '#texts/diff';
 import { createSignal, Show } from 'solid-js';
-import { number } from '../../app/language';
 import { usePatience } from '../../api/patient';
 import type { CompareData, CompareSide } from '../../api/shapes-history';
 import { commitAddress, encodePath, pointName, repoAddress, shortId } from '../../app/addresses';
@@ -19,15 +21,13 @@ import './compare.css';
 export default function ComparePage() {
   const page = usePage<CompareData>();
   return (
-    <Answered page={page()} waiting={<CodeShape title="Compare" />}>
+    <Answered page={page()} waiting={<CodeShape title={t.title} />}>
       {(data) => <Compare data={data()} />}
     </Answered>
   );
 }
 
 const FEW = 10;
-const count = (many: number, one: string, more: string) =>
-  many === 1 ? `1 ${one}` : `${number(many)} ${more}`;
 
 function Compare(props: { data: CompareData }) {
   const repo = () => props.data.repo;
@@ -42,54 +42,63 @@ function Compare(props: { data: CompareData }) {
   const swapped = () => address(props.data.head.text, props.data.base.text);
   usePatience(() => isKnown() && !isApart() && !isSame() && props.data.diff === null);
   const [all, setAll] = createSignal(false);
+  const names = {
+    head: () => <strong>{head()}</strong>,
+    base: () => <strong>{base()}</strong>,
+  };
+  const commitLink = (id: string) => (
+    <a href={commitAddress(repo(), id)}>
+      <code>{shortId(id)}</code>
+    </a>
+  );
   const rows = () => (all() ? props.data.commits : props.data.commits.slice(0, FEW));
 
   useActions(() => [
     {
-      words: 'Swap the two sides',
-      group: 'This comparison',
+      words: t.swap,
+      group: t.group,
       keys: 's',
       to: swapped(),
     },
   ]);
 
   return (
-    <Page title={`${head()} compared with ${base()}`} heading="hidden">
+    <Page title={t.titleOf({ head: head(), base: base() })} heading="hidden">
       <div class="compare-tools">
         <RefSwitcher
           repo={repo()}
           point={props.data.base.point ?? undefined}
           words={props.data.base.text}
-          label="Compare with"
+          label={t.base}
           to={({ name }) => address(name, props.data.head.text)}
         />
-        <a class="icon-button swap" href={swapped()} title="Swap the two sides">
+        <a class="icon-button swap" href={swapped()} title={t.swap}>
           <Icon name="arrow" />
-          <span class="sr">Swap the two sides</span>
+          <span class="sr">{t.swap}</span>
         </a>
         <RefSwitcher
           repo={repo()}
           point={props.data.head.point ?? undefined}
           words={props.data.head.text}
-          label="Compare this"
+          label={t.head}
           keys="e"
           to={({ name }) => address(props.data.base.text, name)}
         />
         <Show when={isKnown() && !isSame()}>
-          <nav class="segments" aria-label="What to compare">
+          <nav class="segments" aria-label={t.what}>
             <a
               href={address(props.data.base.text, props.data.head.text, false)}
               aria-current={props.data.direct ? undefined : 'true'}
-              title="What happened on the right side since both parted"
+              title={t.sincePartedTitle}
             >
-              Since they parted
+              {t.sinceParted}
             </a>
             <a
               href={address(props.data.base.text, props.data.head.text, true)}
               aria-current={props.data.direct ? 'true' : undefined}
-              title="Every difference between the files of both"
+              title={t.endsTitle}
             >
-              The two ends
+              {t.ends}
             </a>
           </nav>
         </Show>
@@ -109,57 +118,47 @@ function Compare(props: { data: CompareData }) {
         <Show
           when={!isSame()}
           fallback={
-            <p class="lead prose">
-              Both are at the same commit,{' '}
-              <a href={commitAddress(repo(), props.data.head.point?.commit ?? '')}>
-                <code>{shortId(props.data.head.point?.commit ?? '')}</code>
-              </a>
-              . Choose another branch, tag or commit to compare.
+            <p class="lead prose compare-nothing">
+              {t.same({ commit: () => commitLink(props.data.head.point?.commit ?? '') })}
             </p>
           }
         >
           <p class="compare-words">
-            <strong>{head()}</strong> {apartInWords(props.data).has} <strong>{base()}</strong>
-            {apartInWords(props.data).lacks}
+            {props.data.ahead ? t.ahead({ count: props.data.ahead, ...names }) : t.notAhead(names)}
+            <Show when={props.data.behind}>
+              {' '}
+              {t.behind({ count: props.data.behind, base: names.base })}
+            </Show>
             <Show when={props.data.merge_base}>
-              {(id) => (
-                <>
-                  {' '}
-                  They parted at{' '}
-                  <a href={commitAddress(repo(), id())}>
-                    <code>{shortId(id())}</code>
-                  </a>
-                  .
-                </>
-              )}
+              {(id) => <> {t.parted({ commit: () => commitLink(id()) })}</>}
             </Show>
           </p>
           <Show when={isApart()}>
-            <div class="notice">
+            <div class="notice compare-notice">
               <Icon name="issue" />
               <p>
-                <strong>They have no history in common,</strong> so there is no point since which
-                they changed.{' '}
-                <a href={address(props.data.base.text, props.data.head.text, true)}>
-                  Compare the two ends
-                </a>{' '}
-                to see how their files differ.
+                {t.apart({
+                  strong: (words) => <strong>{words}</strong>,
+                  ends: (words) => (
+                    <a href={address(props.data.base.text, props.data.head.text, true)}>{words}</a>
+                  ),
+                })}
               </p>
             </div>
           </Show>
           <Show when={props.data.commits.length > 0}>
-            <section class="compare-commits" aria-label="Commits">
+            <section class="compare-commits" aria-label={commits.title}>
               <CommitRows repo={repo()} rows={rows()} />
               <Show when={!all() && props.data.commits.length > FEW}>
                 <button class="button quiet" type="button" onClick={() => setAll(true)}>
                   {props.data.more
-                    ? `Show the last ${props.data.commits.length} commits`
-                    : `Show all ${props.data.commits.length} commits`}
+                    ? t.showLast({ count: props.data.commits.length })
+                    : t.showAll({ count: props.data.commits.length })}
                 </button>
               </Show>
               <Show when={all() && props.data.more}>
                 <p class="muted">
-                  These are the last {props.data.commits.length} of {number(props.data.ahead)}.
+                  {t.last({ known: props.data.commits.length, count: props.data.ahead })}
                 </p>
               </Show>
             </section>
@@ -169,7 +168,7 @@ function Compare(props: { data: CompareData }) {
               when={props.data.diff}
               fallback={
                 <p class="muted" role="status">
-                  Finding what changed takes a while. It appears here when it is done.
+                  {changes.finding}
                 </p>
               }
             >
@@ -186,27 +185,20 @@ function Compare(props: { data: CompareData }) {
   );
 }
 
-/** The sentence around the name of the other side. */
-const apartInWords = ({ ahead, behind }: CompareData) => ({
-  has: ahead ? `has ${count(ahead, 'commit', 'commits')} more than` : 'has no commit more than',
-  lacks: behind ? `, and lacks ${count(behind, 'commit', 'commits')} of it.` : '.',
-});
-
 const nameOf = (side: CompareSide) => (side.point ? pointName(side.point) : side.text);
 
 const nothing = (data: CompareData) => {
-  if (data.ignores_space) return 'Only blanks differ.';
+  if (data.ignores_space) return t.onlyBlanks;
   return data.ahead === 0 && !data.direct
-    ? `${nameOf(data.base)} has everything that ${nameOf(data.head)} has. Swap the two sides to see what it has more.`
-    : 'The files are the same.';
+    ? t.nothingNew({ base: nameOf(data.base), head: nameOf(data.head) })
+    : t.sameFiles;
 };
 
 function Unknown(props: { side: CompareSide }) {
   return (
     <Show when={!props.side.point}>
-      <p class="lead prose">
-        There is no branch, tag or commit called <code class="address">{props.side.text}</code>.
-        Choose another one above.
+      <p class="lead prose compare-nothing">
+        {t.unknown({ name: () => <code class="address">{props.side.text}</code> })}
       </p>
     </Show>
   );

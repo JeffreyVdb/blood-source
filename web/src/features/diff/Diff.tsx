@@ -1,5 +1,6 @@
 import { useLocation, useNavigate, usePreloadRoute } from '@solidjs/router';
-import { number } from '../../app/language';
+import * as common from '#texts/common';
+import * as t from '#texts/diff';
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
 import type { Repo } from '../../api/shapes';
 import type { Diff as DiffData } from '../../api/shapes-history';
@@ -150,42 +151,42 @@ export function Diff(props: { repo: Repo; diff: DiffData; ignoresSpace: boolean 
   };
 
   useActions(() => {
-    const group = 'Changed files';
+    const group = t.changedFiles;
     if (files().length === 0) return [];
     return [
-      { words: 'Next file', group, keys: 'j', unlisted: true, run: () => step(1) },
-      { words: 'Previous file', group, keys: 'k', unlisted: true, run: () => step(-1) },
+      { words: t.next, group, keys: 'j', unlisted: true, run: () => step(1) },
+      { words: t.previous, group, keys: 'k', unlisted: true, run: () => step(-1) },
       {
-        words: 'Go to a changed file',
+        words: t.goTo,
         group,
         icon: 'file',
         keys: 'f',
         run: () => setPicking(true),
       },
       {
-        words: isSplit() ? 'Show the changes in one column' : 'Show the changes side by side',
+        words: isSplit() ? t.showOneColumn : t.showSideBySide,
         group,
         keys: 'u',
         run: () => split(!wantsSplit()),
       },
       {
-        words: props.ignoresSpace ? 'Show changes of blanks' : 'Ignore changes of blanks',
+        words: props.ignoresSpace ? t.showBlankChanges : t.ignoreBlankChanges,
         group,
         keys: 'b',
         run: () => navigate(spaceAddress(), { scroll: false }),
       },
-      { words: 'Fold or unfold all files', group, run: foldAll },
+      { words: t.foldAll, group, run: foldAll },
     ];
   });
 
   return (
     <section
       class={['diff-view', { split: isSplit() }]}
-      aria-label="Changes"
+      aria-label={t.changes}
       ref={(element) => (box = element)}
     >
       <div class="diff-tools">
-        <h2>{props.diff.total === 1 ? '1 file' : `${number(props.diff.total)} files`} changed</h2>
+        <h2>{t.count({ count: props.diff.total })}</h2>
         <Counts additions={props.diff.additions} deletions={props.diff.deletions} />
         <div class="diff-tools-end">
           <button
@@ -198,22 +199,22 @@ export function Diff(props: { repo: Repo; diff: DiffData; ignoresSpace: boolean 
             <Show when={props.ignoresSpace}>
               <Icon name="check" />
             </Show>
-            Ignore blanks
+            {t.ignoreBlanks}
           </button>
-          <div class="segments split-choice" role="group" aria-label="How to show the changes">
+          <div class="segments split-choice" role="group" aria-label={t.layout}>
             <button
               type="button"
               aria-pressed={wantsSplit() ? 'false' : 'true'}
               onClick={() => split(false)}
             >
-              One column
+              {t.oneColumn}
             </button>
             <button
               type="button"
               aria-pressed={wantsSplit() ? 'true' : 'false'}
               onClick={() => split(true)}
             >
-              Side by side
+              {t.sideBySide}
             </button>
           </div>
         </div>
@@ -276,7 +277,7 @@ function FileList(props: { files: FileState[]; total: number; onGo: (path: strin
         onClick={toggle}
       >
         <Icon name="down" />
-        {isOpen() ? 'Changed files' : 'Show the changed files'}
+        {isOpen() ? t.changedFiles : t.showFiles}
       </button>
       <Show when={isOpen()}>
         <ul class="diff-names">
@@ -299,8 +300,7 @@ function FileList(props: { files: FileState[]; total: number; onGo: (path: strin
         </ul>
         <Show when={props.files.length < props.total}>
           <p class="diff-words muted">
-            The first {number(props.files.length)} of {number(props.total)} files. The others follow
-            below.
+            {t.first({ known: props.files.length, count: props.total })}
           </p>
         </Show>
       </Show>
@@ -314,7 +314,7 @@ function Name(props: { file: FileState }) {
     <>
       <span class={['kind', change().kind]}>
         <Icon name={KINDS[change().kind].icon} />
-        <span class="sr">{KINDS[change().kind].words}: </span>
+        <span class="sr">{KINDS[change().kind].label} </span>
       </span>
       <bdi class="diff-name">{props.file.path}</bdi>
       <Show when={change().additions + change().deletions > 0}>
@@ -341,14 +341,14 @@ function PickFile(props: {
     return fits.slice(0, SHOWN).map((file) => ({ id: file.path, content: <Name file={file} /> }));
   });
   return (
-    <Dialog title="Go to a changed file" kind="top" onClose={() => props.onClose()}>
+    <Dialog title={t.goTo} kind="top" onClose={() => props.onClose()}>
       <Picker
-        label="Go to a changed file"
-        placeholder="A part of its path"
+        label={t.goTo}
+        placeholder={t.pathPart}
         text={text()}
         onText={setText}
         groups={[{ name: '', choices: choices() }]}
-        none={<p>No changed file has this in its path.</p>}
+        none={<p>{t.noSuchFile}</p>}
         onPick={(choice) => props.onPick(choice.id)}
       />
     </Dialog>
@@ -372,7 +372,7 @@ function MoreFiles(props: { left: number; busy: boolean; wrong: string; onMore: 
         aria-busy={props.busy ? 'true' : 'false'}
         onClick={() => props.onMore()}
       >
-        {props.wrong ? 'Try again' : `Show ${number(props.left)} more files`}
+        {props.wrong ? common.tryAgain : t.moreFiles({ count: props.left })}
       </button>
     </div>
   );

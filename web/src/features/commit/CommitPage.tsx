@@ -1,3 +1,6 @@
+import * as t from '#texts/commit';
+import * as commits from '#texts/commits';
+import * as changes from '#texts/diff';
 import { createMemo, For, Show } from 'solid-js';
 import { usePatience } from '../../api/patient';
 import type { Repo } from '../../api/shapes';
@@ -23,7 +26,7 @@ import './commit.css';
 export default function CommitPage() {
   const page = usePage<CommitData>();
   return (
-    <Answered page={page()} waiting={<CodeShape title="Commit" />}>
+    <Answered page={page()} waiting={<CodeShape title={t.title} />}>
       {(data) => <Commit data={data()} />}
     </Answered>
   );
@@ -38,8 +41,8 @@ function Commit(props: { data: CommitData }) {
   const plain = (end: string) => `${commitAddress(props.data.repo, commit().id)}${end}`;
   useActions(() => [
     {
-      words: 'Browse the files at this commit',
-      group: `Commit ${shortId(commit().id)}`,
+      words: commits.browse,
+      group: t.titleOf({ id: shortId(commit().id) }),
       icon: 'folder',
       to: files(),
     },
@@ -49,31 +52,31 @@ function Commit(props: { data: CommitData }) {
     commit().author.email === commit().committer.email;
 
   return (
-    <Page title={commit().subject || `Commit ${shortId(commit().id)}`} heading="own">
+    <Page title={commit().subject || t.titleOf({ id: shortId(commit().id) })} heading="own">
       <article class="sheet commit-sheet">
         <div class="commit-words">
           <div class="commit-top">
             <Heading class="commit-title">
-              <span dir="auto">{commit().subject || 'No message'}</span>
+              <span dir="auto">{commit().subject || commits.noMessage}</span>
             </Heading>
             <div class="commit-do">
               <a class="button quiet" href={files()}>
                 <Icon name="folder" />
-                Browse files
+                {t.browse}
               </a>
               <Menu
                 class="icon-button"
                 button={<Icon name="more" />}
-                label="More about this commit"
-                title="More about this commit"
+                label={t.more}
+                title={t.more}
                 align="end"
               >
                 {/* The server answers these as text, so the browser has to go there itself. */}
                 <a href={plain('.diff')} rel="external">
-                  As a diff
+                  {t.asDiff}
                 </a>
                 <a href={plain('.patch')} rel="external">
-                  As a patch
+                  {t.asPatch}
                 </a>
               </Menu>
             </div>
@@ -95,11 +98,13 @@ function Commit(props: { data: CommitData }) {
           </Show>
           <Show when={commit().cut}>
             <p class="muted">
-              The message is longer. All of it is in{' '}
-              <a href={plain('.patch')} rel="external">
-                the patch
-              </a>
-              .
+              {t.cut({
+                patch: (words) => (
+                  <a href={plain('.patch')} rel="external">
+                    {words}
+                  </a>
+                ),
+              })}
             </p>
           </Show>
           <Show when={commit().trailers.length > 0}>
@@ -121,33 +126,30 @@ function Commit(props: { data: CommitData }) {
         </div>
         <dl class="commit-facts">
           <div>
-            <dt>{isSame() ? 'Author' : 'Written by'}</dt>
+            <dt>{isSame() ? t.author : t.writtenBy}</dt>
             <dd>
               <Person of={commit().author} /> <Time at={commit().authored_at} />
             </dd>
           </div>
           <Show when={!isSame()}>
             <div>
-              <dt>Committed by</dt>
+              <dt>{t.committedBy}</dt>
               <dd>
                 <Person of={commit().committer} /> <Time at={commit().committed_at} />
               </dd>
             </div>
           </Show>
           <div>
-            <dt>Commit</dt>
+            <dt>{t.id}</dt>
             <dd>
               <code class="whole-id">{commit().id}</code>
-              <CopyButton text={commit().id} label="Copy the id" />
+              <CopyButton text={commit().id} label={t.copyId} />
             </dd>
           </div>
           <div>
-            <dt>{commit().parents.length > 1 ? 'Parents' : 'Parent'}</dt>
+            <dt>{commit().parents.length > 1 ? t.parents : t.parent}</dt>
             <dd class="parents">
-              <For
-                each={commit().parents}
-                fallback={<span class="muted">None: a history begins here</span>}
-              >
+              <For each={commit().parents} fallback={<span class="muted">{t.noParent}</span>}>
                 {(parent) => (
                   <a href={commitAddress(props.data.repo, parent.id)}>
                     <code>{shortId(parent.id)}</code> <span dir="auto">{parent.subject}</span>
@@ -161,10 +163,10 @@ function Commit(props: { data: CommitData }) {
           <Show when={commit().signature}>
             {(kind) => (
               <div>
-                <dt>Signature</dt>
+                <dt>{t.signature}</dt>
                 <dd>
-                  {kind() === 'unknown' ? 'Of an unknown kind' : kind()}{' '}
-                  <span class="muted">Blood Source has not checked it.</span>
+                  {kind() === 'unknown' ? t.unknownSignature : kind()}{' '}
+                  <span class="muted">{commits.notChecked}</span>
                 </dd>
               </div>
             )}
@@ -175,7 +177,7 @@ function Commit(props: { data: CommitData }) {
         when={props.data.diff}
         fallback={
           <p class="muted" role="status">
-            Finding what changed takes a while. It appears here when it is done.
+            {changes.finding}
           </p>
         }
       >
@@ -183,11 +185,13 @@ function Commit(props: { data: CommitData }) {
           <>
             <Show when={commit().parents.length > 1}>
               <p class="muted">
-                Compared with the first parent,{' '}
-                <a href={commitAddress(props.data.repo, commit().parents[0]?.id ?? '')}>
-                  <code>{shortId(commit().parents[0]?.id ?? '')}</code>
-                </a>
-                : this is what the merge brought.
+                {t.firstParent({
+                  parent: () => (
+                    <a href={commitAddress(props.data.repo, commit().parents[0]?.id ?? '')}>
+                      <code>{shortId(commit().parents[0]?.id ?? '')}</code>
+                    </a>
+                  ),
+                })}
               </p>
             </Show>
             <Show when={diff().total > 0} fallback={<p class="lead">{emptyInWords(props.data)}</p>}>
@@ -201,10 +205,8 @@ function Commit(props: { data: CommitData }) {
 }
 
 const emptyInWords = ({ commit, ignores_space }: CommitData) => {
-  if (ignores_space) return 'Only blanks changed.';
-  return commit.parents.length > 1
-    ? 'The merge brought no change to the files.'
-    : 'This commit changes no files.';
+  if (ignores_space) return changes.onlyBlanks;
+  return commit.parents.length > 1 ? t.emptyMerge : t.empty;
 };
 
 /** Somebody as Git has them, with the address that they gave. */
@@ -223,13 +225,12 @@ const SHOWN = 6;
 
 function Holders(props: { repo: Repo; kind: 'branch' | 'tag'; of: Names | null }) {
   const names = createMemo(() => props.of?.names ?? []);
-  const words = () => (props.kind === 'branch' ? 'Branches' : 'Tags');
   return (
     <Show when={props.of === null || names().length > 0}>
       <div>
-        <dt>{words()} with it</dt>
+        <dt>{props.kind === 'branch' ? t.branchesWithIt : t.tagsWithIt}</dt>
         <dd class="holders">
-          <Show when={props.of} fallback={<span class="muted">Looking for them</span>}>
+          <Show when={props.of} fallback={<span class="muted">{t.looking}</span>}>
             <For each={names().slice(0, SHOWN)}>
               {(name) => <RefLabel repo={props.repo} of={{ kind: props.kind, name }} />}
             </For>
@@ -237,7 +238,9 @@ function Holders(props: { repo: Repo; kind: 'branch' | 'tag'; of: Names | null }
               <Menu
                 class="as-link"
                 button={
-                  props.of?.more ? `More than ${names().length}` : `${names().length - SHOWN} more`
+                  props.of?.more
+                    ? t.moreThan({ count: names().length })
+                    : t.moreNames({ count: names().length - SHOWN })
                 }
               >
                 <For each={names()}>
@@ -249,8 +252,10 @@ function Holders(props: { repo: Repo; kind: 'branch' | 'tag'; of: Names | null }
                   )}
                 </For>
                 <Show when={props.of?.more}>
-                  <a href={`${repoAddress(props.repo)}/${words().toLowerCase()}`}>
-                    All {words().toLowerCase()}
+                  <a
+                    href={`${repoAddress(props.repo)}/${props.kind === 'branch' ? 'branches' : 'tags'}`}
+                  >
+                    {props.kind === 'branch' ? t.allBranches : t.allTags}
                   </a>
                 </Show>
               </Menu>

@@ -1,3 +1,6 @@
+import * as branches from '#texts/branches';
+import * as commits from '#texts/commits';
+import * as t from '#texts/tags';
 import { createSignal, For, Show } from 'solid-js';
 import type { Repo } from '../../api/shapes';
 import type { TagLine, TagsData } from '../../api/shapes-history';
@@ -22,7 +25,7 @@ import '../branches/refs.css';
 export default function TagsPage() {
   const page = usePage<TagsData>();
   return (
-    <Answered page={page()} waiting={<RowsShape title="Tags" />}>
+    <Answered page={page()} waiting={<RowsShape title={t.title} />}>
       {(data) => <Tags data={data()} />}
     </Answered>
   );
@@ -36,7 +39,7 @@ function Tags(props: { data: TagsData }) {
     mayChange(repo())
       ? [
           {
-            words: 'New tag',
+            words: t.create,
             group: `${repo().owner}/${repo().name}`,
             icon: 'plus',
             keys: 'n',
@@ -46,24 +49,20 @@ function Tags(props: { data: TagsData }) {
       : [],
   );
   return (
-    <Page title="Tags" heading="hidden">
+    <Page title={t.title} heading="hidden">
       <div class="list-tools">
-        <SearchField label="Find a tag" q={props.data.q} />
+        <SearchField label={t.find} q={props.data.q} />
         <Show when={mayChange(repo())}>
           <button class="button" type="button" onClick={() => setNew(true)}>
             <Icon name="plus" />
-            New tag
+            {t.create}
           </button>
         </Show>
       </div>
       <Show
         when={props.data.items.length > 0}
         fallback={
-          <p class="lead prose">
-            {props.data.q
-              ? `No tag has “${props.data.q}” in its name.`
-              : 'There are no tags yet. A tag gives a commit a name that stays, such as v1.0.'}
-          </p>
+          <p class="lead prose">{props.data.q ? t.noneFound({ words: props.data.q }) : t.none}</p>
         }
       >
         <ul class="sheet ref-list">
@@ -75,7 +74,7 @@ function Tags(props: { data: TagsData }) {
       <Pages
         page={props.data.number}
         more={props.data.number * props.data.size < props.data.total}
-        label="Pages of tags"
+        label={t.pages}
       />
       <Show when={isNew()}>
         <NewTag repo={repo()} onClose={() => setNew(false)} />
@@ -125,9 +124,9 @@ function Row(props: { repo: Repo; tag: TagLine; onDelete: () => void }) {
           <Show when={who()}>{(who) => <Author of={named(who())} />}</Show>
           <Show when={when()}>{(when) => <Time at={when()} />}</Show>
           <Show when={props.tag.note?.signature}>
-            <span title="Blood Source has not checked it.">Signed, not checked</span>
+            <span title={commits.notChecked}>{t.signed}</span>
           </Show>
-          <Show when={props.tag.commit} fallback={<span>Not a tag of a commit</span>}>
+          <Show when={props.tag.commit} fallback={<span>{t.noCommit}</span>}>
             {(commit) => (
               <a class="ref-subject" href={commitAddress(props.repo, commit().id)} dir="auto">
                 <code>{shortId(commit().id)}</code> {commit().subject}
@@ -138,13 +137,13 @@ function Row(props: { repo: Repo; tag: TagLine; onDelete: () => void }) {
       </div>
       <div class="tag-do">
         <Show when={props.tag.commit}>
-          <Menu button={<>Download</>} label={`Download ${props.tag.name}`} align="end">
+          <Menu button={t.download} label={t.downloadName({ tag: props.tag.name })} align="end">
             {/* Files, which the browser itself has to fetch. */}
             <a href={archive('.zip')} rel="external" download="">
-              As .zip
+              {t.zip}
             </a>
             <a href={archive('.tar.gz')} rel="external" download="">
-              As .tar.gz
+              {t.tarGz}
             </a>
           </Menu>
         </Show>
@@ -152,8 +151,8 @@ function Row(props: { repo: Repo; tag: TagLine; onDelete: () => void }) {
           <button
             class="icon-button"
             type="button"
-            title="Delete"
-            aria-label={`Delete ${props.tag.name}`}
+            title={branches.deleteIt}
+            aria-label={t.deleteName({ tag: props.tag.name })}
             onClick={() => props.onDelete()}
           >
             <Icon name="bin" />

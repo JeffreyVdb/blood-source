@@ -1,3 +1,5 @@
+import * as t from '#texts/branches';
+import * as commits from '#texts/commits';
 import { createSignal, For, Show } from 'solid-js';
 import { inWords } from '../../api/client';
 import type { Repo } from '../../api/shapes';
@@ -25,7 +27,7 @@ import './refs.css';
 export default function BranchesPage() {
   const page = usePage<BranchesData>();
   return (
-    <Answered page={page()} waiting={<RowsShape title="Branches" />}>
+    <Answered page={page()} waiting={<RowsShape title={t.title} />}>
       {(data) => <Branches data={data()} />}
     </Answered>
   );
@@ -47,7 +49,7 @@ function Branches(props: { data: BranchesData }) {
     mayChange(repo())
       ? [
           {
-            words: 'New branch',
+            words: t.create,
             group: `${repo().owner}/${repo().name}`,
             icon: 'plus',
             keys: 'n',
@@ -57,24 +59,20 @@ function Branches(props: { data: BranchesData }) {
       : [],
   );
   return (
-    <Page title="Branches" heading="hidden">
+    <Page title={t.title} heading="hidden">
       <div class="list-tools">
-        <SearchField label="Find a branch" q={props.data.q} />
+        <SearchField label={t.find} q={props.data.q} />
         <Show when={mayChange(repo())}>
           <button class="button" type="button" onClick={() => setOpen({ what: 'new' })}>
             <Icon name="plus" />
-            New branch
+            {t.create}
           </button>
         </Show>
       </div>
       <Show
         when={props.data.items.length > 0}
         fallback={
-          <p class="lead prose">
-            {props.data.q
-              ? `No branch has “${props.data.q}” in its name.`
-              : 'There are no branches here.'}
-          </p>
+          <p class="lead prose">{props.data.q ? t.noneFound({ words: props.data.q }) : t.none}</p>
         }
       >
         <ul class="sheet ref-list">
@@ -93,7 +91,7 @@ function Branches(props: { data: BranchesData }) {
       <Pages
         page={props.data.number}
         more={props.data.number * props.data.size < props.data.total}
-        label="Pages of branches"
+        label={t.pages}
       />
       <Show when={props.data.deleted.length > 0}>
         <Deleted repo={repo()} branches={props.data.deleted} />
@@ -121,12 +119,7 @@ function Row(props: {
   const isDefault = () => props.branch.name === props.repo.default_branch;
   const isStale = () =>
     !isDefault() && Date.now() - Date.parse(props.branch.commit.committed_at) > STALE_MS;
-  const copy = async () =>
-    toast(
-      (await copyText(props.branch.name))
-        ? 'Copied the name'
-        : 'The browser did not allow copying the name',
-    );
+  const copy = async () => toast((await copyText(props.branch.name)) ? t.copied : t.notCopied);
   return (
     <li class={{ stale: isStale() }}>
       <div class="ref-main">
@@ -136,10 +129,10 @@ function Row(props: {
             <bdi>{props.branch.name}</bdi>
           </a>
           <Show when={isDefault()}>
-            <span class="label">Default</span>
+            <span class="label">{t.isDefault}</span>
           </Show>
           <Show when={isStale()}>
-            <span class="muted small">Stale</span>
+            <span class="muted small">{t.stale}</span>
           </Show>
         </div>
         <div class="ref-about">
@@ -150,7 +143,7 @@ function Row(props: {
             href={commitAddress(props.repo, props.branch.commit.id)}
             dir="auto"
           >
-            {props.branch.commit.subject || 'No message'}
+            {props.branch.commit.subject || commits.noMessage}
           </a>
         </div>
       </div>
@@ -160,14 +153,14 @@ function Row(props: {
       <Menu
         class="icon-button"
         button={<Icon name="more" />}
-        label={`More about ${props.branch.name}`}
+        label={t.more({ branch: props.branch.name })}
         align="end"
       >
         {(close) => (
           <>
             <a href={pointAddress(props.repo, point(), '', 'commits')}>
               <Icon name="commit" />
-              Commits
+              {commits.title}
             </a>
             <button
               type="button"
@@ -177,7 +170,7 @@ function Row(props: {
               }}
             >
               <Icon name="copy" />
-              Copy the name
+              {t.copyName}
             </button>
             <Show when={mayChange(props.repo)}>
               <button
@@ -188,7 +181,7 @@ function Row(props: {
                 }}
               >
                 <Icon name="gear" />
-                Rename
+                {t.rename}
               </button>
               <Show when={!isDefault()}>
                 <button
@@ -199,7 +192,7 @@ function Row(props: {
                   }}
                 >
                   <Icon name="close" />
-                  Delete
+                  {t.deleteIt}
                 </button>
               </Show>
             </Show>
@@ -220,14 +213,14 @@ function Deleted(props: { repo: Repo; branches: DeletedBranch[] }) {
     try {
       await bringBack(props.repo, branch.name, branch.commit.id);
     } catch (error) {
-      setWrong(`${branch.name} could not be brought back. ${inWords(error)}`);
+      setWrong(t.notBroughtBack({ branch: branch.name, reason: inWords(error) }));
     }
     setBusy('');
   };
   return (
     <section class="deleted" aria-labelledby="deleted-branches">
       <h2 class="title" id="deleted-branches">
-        Deleted in the last 30 days
+        {t.deleted}
       </h2>
       <div role="alert">{wrong()}</div>
       <ul class="sheet ref-list">
@@ -241,24 +234,25 @@ function Deleted(props: { repo: Repo; branches: DeletedBranch[] }) {
                 </div>
                 <div class="ref-about">
                   <span>
-                    was at{' '}
-                    <a href={commitAddress(props.repo, branch.commit.id)}>
-                      <code>{shortId(branch.commit.id)}</code>
-                    </a>
+                    {t.wasAt({
+                      commit: () => (
+                        <a href={commitAddress(props.repo, branch.commit.id)}>
+                          <code>{shortId(branch.commit.id)}</code>
+                        </a>
+                      ),
+                    })}
                   </span>
-                  <span>
-                    deleted <Time at={branch.deleted_at} />
-                  </span>
+                  <span>{t.deletedAt({ time: () => <Time at={branch.deleted_at} /> })}</span>
                 </div>
               </div>
               <button
                 class="button quiet"
                 type="button"
                 aria-busy={busy() === branch.name ? 'true' : 'false'}
-                aria-label={`Bring back ${branch.name}`}
+                aria-label={t.bringBackName({ branch: branch.name })}
                 onClick={() => bring(branch)}
               >
-                Bring back
+                {t.bringBack}
               </button>
             </li>
           )}

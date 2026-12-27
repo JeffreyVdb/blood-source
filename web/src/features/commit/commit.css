@@ -57,8 +57,9 @@
   gap: 0 var(--s3);
 }
 .commit-facts dt {
+  padding-block: 4px;
   color: var(--muted);
-  line-height: 32px;
+  line-height: 24px;
 }
 .commit-facts dd {
   display: flex;
@@ -125,6 +126,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
   .commit-facts dt {
+    padding-block: 0;
     line-height: inherit;
   }
   .commit-facts dd {

@@ -49,6 +49,13 @@
 .graph .folded {
   fill: var(--muted);
   font: 650 0.75rem var(--sans);
+  direction: ltr;
+}
+/* From right to left the whole drawing is mirrored. A number is turned back in its place. */
+[dir='rtl'] .graph .folded {
+  transform: scaleX(-1);
+  transform-box: fill-box;
+  transform-origin: center;
 }
 .commit-row {
   display: grid;

@@ -1,3 +1,4 @@
+import * as t from '#texts/diff';
 import { CLASSES } from '../../design/lines';
 import { piecesOf, type Line } from './rows';
 
@@ -76,9 +77,7 @@ export function putLines(
     if (line.isUnended || line.isCut) {
       const end = document.createElement('span');
       end.className = 'line-end';
-      end.dataset.words = line.isCut
-        ? 'the rest of the line is not shown'
-        : 'no line feed at the end';
+      end.dataset.words = line.isCut ? t.lineCut : t.noLineFeed;
       to.appendChild(end);
     }
   });
