@@ -708,6 +708,22 @@ class Fj(Case):
         self.runs("repo", "delete", "bob/machine", asks=[("DELETE", "repos/bob/machine", 204)], stdin="y\n")
         self.runs("repo", "view", "bob/machine", asks=[("GET", "repos/bob/machine", 404)], says="does not exist", code=1)
 
+    def test_clone(self):
+        """fj does not give its token to Git. For a private repository it asks the credential helper of git."""
+        one = "repos/bob/tool"
+        self.create()
+        self.write("README.md", "# Hello\n")
+        refs, pack = "/bob/tool.git/info/refs", "/bob/tool.git/git-upload-pack"
+        self.runs("repo", "clone", "bob/tool", "public", asks=[("GET", one, 200), ("GET", refs, 200), ("POST", pack, 200)])
+        self.ask("bob", "PATCH", one, {"private": True})
+        self.runs("repo", "clone", "bob/tool", "refused", asks=[("GET", one, 200), ("GET", refs, 401)], says="authentication", code=1)
+        home = self.dir / "home"
+        (home / ".gitconfig").write_text("[credential]\n\thelper = store\n")
+        (home / ".git-credentials").write_text(f"http://bob:{self.tokens['bob']}@{self.server.address}\n")
+        self.runs("repo", "clone", "bob/tool", "private", asks=[("GET", one, 200), ("GET", refs, 401), ("GET", refs, 200), ("POST", pack, 200)])
+        for name in ("public", "private"):
+            self.assertEqual((self.dir / name / "README.md").read_text(), "# Hello\n")
+
     def test_browse(self):
         self.create()
         browser = self.dir / "browser"

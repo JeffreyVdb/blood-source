@@ -9,8 +9,6 @@ The OpenSSH server of the machine does all of SSH: ports, encryption, host keys,
 
 So the user `git` needs no rights on the data, and its files hold no keys. `tests/ssh/run.py` tests the users, the settings and the snippet below with the sshd of AlmaLinux 9. The systemd unit was tested by hand, see [SELinux](#selinux).
 
-**Not finished:** the server has the sockets, but accounts, keys and repositories are still being built. Until then it knows no key, so nobody gets in.
-
 ## Set it up
 
 As root. You need the packages `git-core` and `openssh-server`, and the program at `/usr/bin/blood-source`. sshd refuses to run a program that somebody other than root owns or can change, or that lies in such a directory.
