@@ -99,7 +99,8 @@ test "a name has addresses, and an address is one however it is written" {
         }
         assert look_up("::ffff:10.0.0.1", 1000)?[0] is .V6(_)
         assert !look_up("localhost", 5000)?.is_empty()
-        assert kind(try look_up("nothing.invalid", 20000)) == Option.Some(Kind.Lookup)
+        // A label longer than 63 bytes fails in the resolver without asking an outside DNS server.
+        assert kind(try look_up("${"a".repeat(64)}.invalid.", 5000)) == Option.Some(Kind.Lookup)
         for name in ["", "a b", "a/b", "::1%lo", "a\u{0}"] { assert kind(try look_up(name, 1000)) == Option.Some(Kind.Usage) }
     }
 }

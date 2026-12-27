@@ -482,8 +482,7 @@ int32_t cos_verify_ed25519(const uint8_t *x, size_t x_len, const uint8_t *data, 
 
 /* ---- name lookup ------------------------------------------------------- */
 
-/* getaddrinfo has no time limit, so it runs in a thread that nobody has to wait for. Whoever
- * leaves last frees this. */
+/* getaddrinfo has no time limit. If the caller times out, the thread frees this itself. */
 struct lookup {
     pthread_mutex_t lock;
     pthread_cond_t ready;
@@ -532,14 +531,12 @@ static void *run_lookup(void *arg) {
 }
 
 /* A thread that gets no signals, so that those go to the threads that expect them. */
-static int start_lookup(struct lookup *l) {
-    pthread_t thread;
+static int start_lookup(struct lookup *l, pthread_t *thread) {
     sigset_t all, before;
     sigfillset(&all);
     pthread_sigmask(SIG_SETMASK, &all, &before);
-    int error = pthread_create(&thread, NULL, run_lookup, l);
+    int error = pthread_create(thread, NULL, run_lookup, l);
     pthread_sigmask(SIG_SETMASK, &before, NULL);
-    if (error == 0) pthread_detach(thread);
     return error;
 }
 
@@ -569,7 +566,8 @@ static int look_up(const char *host, const char *port, int64_t deadline, struct 
     pthread_mutex_init(&l->lock, NULL);
     snprintf(l->host, sizeof l->host, "%s", host);
     snprintf(l->port, sizeof l->port, "%s", port);
-    int error = start_lookup(l);
+    pthread_t thread;
+    int error = start_lookup(l, &thread);
     if (error) {
         count_lookup(-1);
         free_lookup(l);
@@ -588,7 +586,12 @@ static int look_up(const char *host, const char *port, int64_t deadline, struct 
         l->found = NULL;
     }
     pthread_mutex_unlock(&l->lock);
-    if (!done) return fail_with(COS_TIMEOUT, "the name lookup took too long");
+    if (!done) {
+        pthread_detach(thread);
+        return fail_with(COS_TIMEOUT, "the name lookup took too long");
+    }
+    /* The answer is ready, but libc frees the thread's resolver state only as it exits. */
+    pthread_join(thread, NULL);
     free_lookup(l);
     return result == 0 ? COS_OK : fail_lookup(result, error);
 }
