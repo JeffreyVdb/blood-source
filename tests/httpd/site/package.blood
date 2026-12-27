@@ -1,0 +1,10 @@
+/// The site that run.py talks to. Not shipped, and no member of the workspace: run.py builds it.
+Package {
+    name: "httpd_site"
+    src: "src"
+    entry: "httpd_site.main"
+    deps: [
+        Dep { name: "httpd", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+    ]
+}

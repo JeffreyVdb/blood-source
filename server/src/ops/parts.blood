@@ -1,0 +1,64 @@
+/// What a backup consists of.
+///
+/// Each part has a directory of its own in the backup, and three functions: copy, restore, check.
+/// To add one: a variant of `Part`, its place in `parts`, a file beside this one with the functions,
+/// and the arms that the compiler then asks for.
+///
+/// ## The order
+///
+/// The database is copied first, and what it refers to afterwards. The server keeps working in the
+/// meantime, so the parts cannot show the same moment, and one of them has to be the older one:
+///
+/// - Database first: a repository can have commits, or exist at all, without the database knowing.
+///   Nothing is lost. The database can be brought up to date from the repository, and `doctor` can
+///   say where.
+/// - Repositories first: the database could name repositories, commits and artifacts that are not in
+///   the backup. Nothing can bring those back.
+///
+/// This holds because the server removes nothing at once: whatever the copy of the database refers to
+/// stays for a grace period much longer than a backup takes. Inside a repository the same thought
+/// applies: refs first, then the objects they point to.
+namespace bs.ops
+
+@derive(Copy, Eq, Show)
+priv enum Part {
+    Database,
+}
+
+/// Every part, in the order in which they are copied.
+priv fn parts() -> Vec<Part> { [.Database] }
+
+/// The directory of the part in a backup.
+priv fn part_directory(p: Part) -> str {
+    match p { .Database => "database" }
+}
+
+/// The part that the file at `path` belongs to.
+priv fn part_of(path: str) -> Option<Part> {
+    for p in parts() { if path.starts_with("${part_directory(p)}/") { return .Some(p) } }
+    .None
+}
+
+/// Copies the part from the data directory `from` into the backup at `to`, while a server may be
+/// writing, and checks the copy. Everything is on disk afterwards, except the entry of the part's
+/// directory in `to`.
+priv fn copy_part(p: Part, from: bs.store.Layout, to: str) -> Vec<File> needs { Machine } fails { Error } {
+    match p { .Database => copy_database(from, to)? }
+}
+
+/// Adds what is wrong with the files that a manifest names for this part, before any is read.
+/// A part that older backups lack is no problem in those.
+priv fn check_part_list(p: Part, files: Vec<File>, mut problems: Vec<str>) {
+    match p { .Database => check_database_list(files, mut problems) }
+}
+
+/// Copies the part from the backup at `from` into the data directory `to`. Everything is on disk
+/// afterwards, except entries in the data directory itself.
+priv fn restore_part(p: Part, from: str, files: Vec<File>, to: bs.store.Layout) needs { Machine } fails { Error } {
+    match p { .Database => restore_database(from, files, to)? }
+}
+
+/// What is wrong with the restored part, looked at as a server would at its start.
+priv fn check_part(p: Part, m: Manifest, restored: bs.store.Layout) -> Vec<str> needs { Machine } {
+    match p { .Database => check_database(m, restored) }
+}

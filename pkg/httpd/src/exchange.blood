@@ -1,0 +1,227 @@
+/// Requests on one connection, one after the other: read a head, run the handler, settle what is
+/// left. It knows nothing of threads or sockets, so tests run it as it is.
+namespace httpd
+
+/// What the server does with a connection when a worker is through with it.
+@derive(Copy, Eq, Show)
+priv enum Next {
+    /// Wait for another request.
+    Idle,
+    /// Wait for the rest of a head. The worker doesn't, so slow clients don't hold one.
+    Head,
+    /// Close, but give the client time to read the reply first.
+    Linger,
+    Close,
+}
+
+/// Fills in `route_id`, parameters and `match_status` through `http.dispatch`, which can't do that
+/// without calling an `App`.
+priv layer MatchOnly: http.App {
+    fn routes(mut _b: http.RouterBuilder) fails { http.RouteConflict } {}
+    fn handle(mut _req: http.Request) -> http.Response { http.Response.empty(200) }
+}
+
+/// Answers requests as long as they arrive without waiting.
+priv fn converse(mut c: Call, router: http.Router, config: Config) -> Next needs { Site, Io } {
+    let limits = http.ConnLimits { max_head: config.max_head, max_headers: config.max_headers }
+    loop {
+        skip_empty_line(mut c)
+        if c.at < c.rest.len() {
+            if c.head_ns is .None { c.head_ns = .Some(Io.now_ns(c.link)) }
+            let scan = c.scan
+            let step = http.next_head(c.rest.view_range(c.at, c.rest.len()), mut scan, limits)
+            // An empty line may still turn up, and is skipped only before the search begins.
+            c.scan = if c.rest.len() - c.at < 4 { 0 } else { scan }
+            match step {
+                .Whole { head, end } => {
+                    let keep = answer(mut c, head, end, router, config)
+                    if !keep { break if c.body is .Read && c.at >= c.rest.len() { .Close } else { .Linger } }
+                    continue
+                },
+                .Refused { status, .. } => {
+                    refuse(mut c, status, .None)
+                    break .Linger
+                },
+                .More => if has_bare_lf(c.rest.view_range(c.at, c.rest.len())) {
+                    refuse(mut c, 400, .None)
+                    break .Linger
+                },
+            }
+        } else {
+            c.rest.clear()
+            c.at = 0
+            c.head_ns = .None
+        }
+        if c.at > 0 {
+            let tail = std.bytes.Bytes.new()
+            tail.push_bytes(c.rest.view_range(c.at, c.rest.len()))
+            c.rest = move tail
+            c.at = 0
+        }
+        let got = Io.try_recv(mut c.link, mut c.rest, 16_384) ?? Option<u64>.Some(0)
+        match got {
+            .None => break if link_is_stopping(c.link) { .Close } else if c.head_ns is .None { .Idle } else { .Head },
+            .Some(n) => if n == 0 { break .Close },
+        }
+    }
+}
+
+/// RFC 9112, 2.2: a server should ignore one empty line before a request line.
+priv fn skip_empty_line(mut c: Call) {
+    if c.skipped || c.scan != 0 || c.rest.len() < c.at + 2 { return }
+    if c.rest.view_range(c.at, c.at + 2) == b"\r\n" {
+        c.at += 2
+        c.skipped = true
+    }
+}
+
+/// Whether an unfinished head has a line that ends without a carriage return. The parser would
+/// wait for an end that never comes.
+priv fn has_bare_lf(head: [u8]) -> bool {
+    let at: u64 = 0
+    loop {
+        let lf = std.bytes.find_byte(head, at, head.len(), '\n')
+        if lf >= head.len() { break false }
+        if lf == 0 || head[lf - 1] != '\r' { break true }
+        at = lf + 1
+    }
+}
+
+/// Makes `c` ready for the next request, without touching the bytes that already arrived.
+priv fn renew(mut c: Call, move req: http.Request) needs { Io } {
+    c.req = move req
+    c.serial = c.link.control.with { ctl => ctl.serial.fetch_add(1, .Relaxed) }
+    c.began_ns = c.head_ns ?? Io.now_ns(c.link)
+    c.head_ns = .None
+    c.scan = 0
+    c.skipped = false
+    c.received = 0
+    c.max_body = .Some(c.limits.max_body)
+    c.expects = false
+    c.common = http.HeaderBuf.new()
+    c.reply = .None
+    c.status = 0
+    c.sent = 0
+    c.wired = false
+    c.link.reading = Patience { ms: c.limits.body_ms, min_bytes: c.link.reading.min_bytes }
+    c.link.writing = Patience { ms: c.limits.write_ms, min_bytes: c.link.writing.min_bytes }
+}
+
+/// Runs the handler for one request and settles the connection. Returns whether another request
+/// can follow.
+priv fn answer(mut c: Call, head: http.RequestHead, end: u64, router: http.Router, config: Config) -> bool needs { Site, Io } {
+    // The offsets in `head` count from the start of the request.
+    let bytes = std.bytes.Bytes.new()
+    bytes.push_bytes(c.rest.view_range(c.at, c.at + end))
+    c.at += end
+    let none = std.bytes.Span { off: 0, len: 0 }
+    renew(mut c, http.Request.from_wire(http.WireRequest { head, body: none }, move bytes))
+    c.keep = head.keep_alive
+    c.body = if head.chunked {
+        .Chunked { decoder: http.ChunkedDecoder.new() }
+    } else if head.content_length > 0 {
+        .Length { left: head.content_length }
+    } else {
+        .Read
+    }
+    c.expects = head.expect_continue && !(c.body is .Read)
+
+    // A tunnel is no request for a site, and its bytes would be read as requests.
+    if head.method is .Connect {
+        c.keep = false
+        c.body = .Broken
+        Site.begin(mut c)
+        conclude(mut c, .None, 501)
+        return false
+    }
+    provide { MatchOnly } { let _ = http.dispatch(router, mut c.req) }
+    if router.policy(c.req.route_id) is .Some(policy) {
+        c.max_body = match policy.effective_max_body() {
+            .Some(n) => .Some(n),
+            .None => if policy.body_plan is .Pipe { .None } else { .Some(config.max_body) },
+        }
+    }
+    Site.begin(mut c)
+    let failed: Option<Error> = try {
+        Site.handle(mut c)?
+        .None
+    } catch { e => .Some(e) }
+    conclude(mut c, failed, if c.req.match_status == 200 { 500 } else { c.req.match_status })
+    c.keep && drain(mut c)
+}
+
+/// Whether the client closed its side without a byte of a request. It was queued only for a worker
+/// to notice that, so there is nothing to refuse and nothing for the log.
+priv fn left_silently(mut c: Call) -> bool needs { Io } {
+    if c.rest.len() > 0 { return false }
+    (Io.try_recv(mut c.link, mut c.rest, 16_384) ?? Option<u64>.Some(0)) is .Some(0)
+}
+
+/// Answers a connection whose request can't be read, or for which there is no worker.
+priv fn refuse(mut c: Call, status: u16, retry_after_s: Option<u64>) needs { Site, Io } {
+    renew(mut c, blank_request())
+    c.keep = false
+    c.body = .Broken
+    Site.begin(mut c)
+    if retry_after_s is .Some(s) { let _ = c.set_header("Retry-After", "$s") }
+    conclude(mut c, .None, status)
+}
+
+/// Ends the reply: finishes one that the handler left open, writes one with `missing` as its
+/// status if there is none, or one for the error if that is still possible, and reports to the
+/// site.
+priv fn conclude(mut c: Call, failed: Option<Error>, missing: u16) needs { Site, Io } {
+    let error = failed
+    if error is .None && !(c.reply is .None) {
+        let ended = try c.finish()
+        if ended is .Err(e) { error = .Some(e) }
+    }
+    if error is .Some(_) && !c.wired {
+        // Nothing has left yet, so the client can still get a proper answer.
+        cut(mut c)
+        c.reply = .None
+        c.sent = 0
+        c.status = 0
+    }
+    if c.reply is .None {
+        let status: Option<u16> = match error {
+            .None => .Some(missing),
+            .Some(.BodyTooLarge { .. }) => .Some(413),
+            .Some(.BadBody) => .Some(400),
+            .Some(.TooSlow) => .Some(408),
+            .Some(.ClientGone) => .None,
+            .Some(.Stopping) => .Some(503),
+            .Some(.Misuse) => .Some(500),
+        }
+        if status is .Some(s) {
+            let r = if s == 405 { http.Response.wrong_method(c.req.allow) } else { http.Response.status(s) }
+            let sent = try c.reply(move r)
+            if sent is .Err(e) && error is .None { error = .Some(e) }
+        } else {
+            c.keep = false
+        }
+    } else if error is .Some(_) {
+        // What was sent so far is all the client gets. It must not look complete.
+        if c.reply != .Done { cut(mut c) }
+        c.keep = false
+    }
+    let spent = std.u64.saturating_sub(Io.now_ns(c.link), c.began_ns)
+    Site.finished(c, Done { status: c.status, sent: c.sent, received: c.received, duration_ns: spent, error })
+}
+
+/// Reads what the handler left of the body, so that the next request can be found.
+priv fn drain(mut c: Call) -> bool needs { Io } {
+    if c.body is .Read { return true }
+    // Politeness, not work: a client that takes long loses only its connection.
+    let patience = c.link.reading
+    c.link.reading = Patience { ms: 2_000, min_bytes: std.u64.MAX }
+    c.max_body = .None
+    let scratch = std.bytes.Bytes.new()
+    let ok = loop {
+        scratch.clear()
+        let n = c.read(mut scratch, IN_BYTES) ?? break false
+        if n == 0 { break true }
+    }
+    c.link.reading = patience
+    ok
+}

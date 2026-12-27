@@ -1,0 +1,130 @@
+/// The command line of Blood Source.
+///
+/// To add a command: write a file beside this one with its arguments and one function that runs
+/// it, then add a variant to [[Command]] and its line to [[dispatch]]. The compiler asks for the
+/// second when the first is there. A command with commands of its own, such as `backup`, has an
+/// enum for its arguments.
+namespace bs.cli
+
+/// Everything on the command line.
+@derive(cli.Command)
+@cli.Command(
+    name: "blood-source",
+    about: "Blood Source, a self-hosted Git forge.",
+    after_help: r#"Try it, with everything in one directory:
+  blood-source serve --data ./blood-source-data
+
+Run it as a service:
+  1. To change settings, create /etc/blood-source/config.toml
+     ("blood-source help settings" lists them)
+  2. blood-source serve --check     shows the settings and where each came from
+  3. blood-source serve
+
+Look after it:
+  blood-source doctor               looks for problems
+  blood-source backup /srv/backup   copies the server's data while it runs
+
+Exit codes: 0 fine, 1 failed, 2 used wrongly, 3 doctor or backup verify found problems.
+"blood-source help COMMAND" says more about one command."#
+)
+pub struct Arguments {
+    globals: Globals,
+    command: Command,
+}
+
+/// The options that every command takes, before or after its name.
+@derive(cli.Command)
+pub struct Globals {
+    @cli.Command(value_name: "FILE", section: "Global Options", help: "Read settings from FILE [default: /etc/blood-source/config.toml]")
+    pub config: Option<str>,
+    @cli.Command(value_name: "DIR", section: "Global Options", help: "Keep everything in DIR [default: /var/lib/blood-source]")
+    pub data: Option<str>,
+}
+
+/// Every command.
+@derive(cli.Command)
+pub enum Command {
+    @cli.Command(help: r#"Start the server
+
+It listens on 127.0.0.1:3000 by default. It speaks HTTP, so put a proxy such as
+Caddy in front for HTTPS. On its first start it creates the data directory. After
+an upgrade it makes a snapshot of the database in snapshots/, then brings the
+database up to date. Stop it with Ctrl+C or SIGTERM."#)
+    Serve(ServeArguments),
+    @cli.Command(help: r#"Bring the database up to date with this version
+
+"serve" does this by itself when it starts. Use this command to do it at a time
+you choose, with the server stopped. It makes a snapshot of the database in
+snapshots/ first."#)
+    Migrate(MigrateArguments),
+    @cli.Command(help: r#"Look for problems and explain them
+
+It changes nothing. The exit code is 3 when it found a problem."#)
+    Doctor(DoctorArguments),
+    @cli.Command(help: r#"Copy the server's data while it runs, or verify a backup
+
+It makes a new directory inside DIRECTORY, named after the time. Keep backups on
+another disk or machine, and check them with "backup verify". They hold
+all of the server's data, so keep them private. The configuration file is not in
+them."#)
+    Backup(BackupArguments),
+    @cli.Command(help: r#"Fill an empty data directory from a backup
+
+The server must be stopped. A directory that is not empty is refused, so nothing
+is ever overwritten. Name another one with --data."#)
+    Restore(RestoreArguments),
+    @cli.Command(help: "Show the version")
+    Version(VersionArguments),
+    @cli.Command(help: "Explain a command, or list the settings")
+    Help(HelpArguments),
+}
+
+/// What commands may use of the machine. A command that needs more adds it here and in `main`.
+pub bundle Machine = {
+    std.Log, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random,
+    std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, csqlite.Sys, httpd.Io, httpd.Sys, bs.assets.Packed,
+    bs.ops.Disk,
+}
+
+priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } fails { Problem } {
+    match command {
+        .Serve(a) => serve(globals, a)?,
+        .Migrate(a) => migrate(globals, a)?,
+        .Doctor(a) => doctor(globals, a)?,
+        .Backup(a) => backup(globals, a)?,
+        .Restore(a) => restore(globals, a)?,
+        .Version(a) => version(a)?,
+        .Help(a) => help(a)?,
+    }
+}
+
+/// Runs the command line of this process and answers its exit code. `main` calls it.
+pub fn run() -> u8 needs { Machine } {
+    let arguments = try { cli.try_parse_env_as<Arguments>("", version_line())? } catch {
+        usage => return cli.report(move usage),
+    }
+    try { dispatch(arguments.globals, arguments.command)?.code() } catch {
+        problem => {
+            print_problem(problem)
+            problem.exit.code()
+        },
+    }
+}
+
+/// The configuration for a command: what the options say, over the environment and the file.
+/// Warnings go to standard error.
+pub fn configure(globals: Globals, move flags: Vec<bs.config.Flag>) -> bs.config.Loaded needs { Machine } fails { Problem } {
+    if globals.data is .Some(data) {
+        flags.push(bs.config.Flag { key: "data", option: "--data", value: data.clone() })
+    }
+    let loaded = try { bs.config.load(bs.config.Input { file: globals.config.clone(), flags })? } catch {
+        bs.config.Invalid { mistakes } => fail Problem {
+            what: if mistakes.len() == 1 { "The configuration has a mistake." } else { "The configuration has ${mistakes.len()} mistakes." },
+            details: mistakes.clone(),
+            next: "Correct it and run the command again. \"blood-source help settings\" explains the configuration file and every setting.",
+            exit: .Misused,
+        },
+    }
+    for sentence in loaded.warnings { warn(sentence) }
+    loaded
+}

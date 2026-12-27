@@ -1,0 +1,96 @@
+# httpd
+
+An HTTP/1.1 and 1.0 server for handlers that block. A handler may query a database, wait for a child process, and read or write bodies of any size without holding them in memory. It uses the parser, router and chunk codec of Blood's `http`, and brings its own connections and threads. It knows nothing of Blood Source.
+
+One thread, the poller, accepts connections and watches the silent ones. A worker takes a connection when the client says something and gives it back when it falls silent. An idle connection costs no thread, and a client that sends its request slowly doesn't hold one either.
+
+## A site
+
+```blood
+namespace hello
+
+priv const HOME: u32 = 1
+priv const UPLOAD: u32 = 2
+
+priv layer Hello: httpd.Site needs { httpd.Io, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/hello/{name}", HOME)?
+        // `Pipe`: a body of any length.
+        b.add(.Post, "/upload", UPLOAD, http.RoutePolicy { body_plan: http.BodyPlan.Pipe })?
+    }
+
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        match call.route_id() {
+            HOME => call.reply(http.Response.text(200, "Hello, ${call.param_named("name") ?? "you"}\n"))?,
+            UPLOAD => {
+                let total: u64 = 0
+                let buffer = std.bytes.Bytes.new()
+                while call.read(mut buffer, 65_536)? > 0 {
+                    total += buffer.len()
+                    buffer.clear()
+                }
+                call.reply(http.Response.text(200, "$total bytes\n"))?
+            },
+            // No reply: the server answers with 404 or 405.
+            _ => (),
+        }
+    }
+
+    fn begin(mut call: httpd.Call) {
+        let _ = call.set_header("X-Content-Type-Options", "nosniff")
+    }
+
+    fn finished(call: httpd.Call, done: httpd.Done) {
+        std.sys.Stdio.eprintln("${call.method()} ${call.raw_path()} ${done.status} ${done.sent}")
+    }
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, httpd.Sys, httpd.Io.Live, Hello } {
+        let stopper = httpd.Stopper.new()
+        defer stopper.release()
+        try {
+            let listener = httpd.bind("127.0.0.1:3000")?
+            httpd.serve(move listener, stopper, httpd.Config { workers: 64 })?
+        } catch { e => {
+            std.sys.Stdio.eprintln("can't serve: $e")
+            return 1
+        } }
+    }
+    0
+}
+
+test "it greets" {
+    provide { std.sys.Stdio.Null, httpd.Io.Memory, Hello } {
+        assert httpd.Request.get("/hello/Ada").send()?.text() == "Hello, Ada\n"
+        assert httpd.Request.post("/upload", b"12345").in_chunks(2).send()?.text() == "5 bytes\n"
+    }
+}
+```
+
+The program's `package.blood` allows the one C call, `getpeername`, that Blood's `std.sys` doesn't offer:
+
+```blood
+Dep { name: "httpd", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+```
+
+## Replies
+
+- `call.reply(response)` sends a whole `http.Response`.
+- `call.start(status, headers)`, then `call.write(bytes)`: a stream, chunked for HTTP/1.1 and until the connection closes for 1.0. `start_sized` announces the length. `start_events` begins server-sent events.
+- `call.flush()` sends what is gathered, `call.pause(ms)` waits and says if the client left or the server is stopping.
+- If a handler fails before anything was sent, the client gets the status that fits the `httpd.Error`. If it fails later, the connection is closed, so the client does not treat a partial reply as complete.
+
+Header names and values are checked in `call.set_header`, `http.HeaderBuf` and `Response.with_header`. Don't write to `Response.headers` by hand: that is raw text.
+
+## Limits
+
+All in `httpd.Config`. When all workers are busy, requests wait in a queue; when that is full or they waited too long, they get 503 with `Retry-After`. At `max_connections` new ones wait in the kernel. A client must move `min_progress` bytes in each `body_ms` or `write_ms` of waiting; `call.limit_wait` changes that for one request and `call.limit_body` its largest body.
+
+SIGINT and SIGTERM stop the server: it refuses new connections, closes idle ones and lets running requests finish for `drain_ms`. Requests that are still in the queue get 503 once shutdown begins. A second signal ends the process at once.
+
+Not supported: TLS, HTTP/2, and upgrades such as WebSocket. Put a reverse proxy in front for TLS and HTTP/2.
+
+## Tests
+
+`blood test pkg/httpd` runs requests in memory. `tests/httpd/run.py` does it over real sockets, with slow, vanishing and hostile clients; `--asan` and `--tsan` build with a sanitizer, `--bench` measures.

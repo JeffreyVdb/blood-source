@@ -1,0 +1,180 @@
+/// The list of what is in a backup.
+///
+/// `manifest.json` names every file with its size and hash. `manifest.sha256` has the hash of
+/// `manifest.json` itself, in the form that `sha256sum --check` reads. Together they show any change
+/// that happened by accident. They do not prove who made the backup.
+namespace bs.ops
+
+/// The form of a backup. A program refuses a form that it does not know. Raise it when an older
+/// program would restore a new backup wrongly.
+pub const FORMAT: u64 = 1
+
+priv const MANIFEST: str = "manifest.json"
+priv const MANIFEST_SUM: str = "manifest.sha256"
+
+/// More than this is refused, when writing as well as when reading.
+priv const MAX_MANIFEST: u64 = 268_435_456
+
+@derive(Eq, Show, std.Json)
+pub struct Manifest {
+    pub format: u64,
+    /// The version of the program that made the backup.
+    pub program: str,
+    /// The newest migration in the database.
+    pub schema: i64,
+    /// The identity of the installation, from the table `instance`.
+    pub instance: str,
+    /// When the backup began, in RFC 3339.
+    pub created: str,
+    pub files: Vec<File>,
+}
+
+/// Only what every form of backup has.
+@derive(Copy, std.Json)
+priv struct AnyManifest {
+    format: u64,
+}
+
+priv fn sum_line(sha256: str) -> str { "$sha256  $MANIFEST\n" }
+
+/// Writes the manifest and its hash into the backup at `dir`.
+priv fn write_manifest(dir: str, m: Manifest) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let text = std.json.encode(m)
+    text.push("\n")
+    if text.len() > MAX_MANIFEST { fail std.sys.io(.Invalid, std.path.join(dir, MANIFEST)) }
+    write_file(std.path.join(dir, MANIFEST), text)?
+    write_file(std.path.join(dir, MANIFEST_SUM), sum_line(std.enc.hex_str(std.crypto.sha256(text))))?
+}
+
+/// A backup as `inspect` found it.
+priv struct Inspected {
+    /// `None` if there is none that can be read. Then there are problems.
+    manifest: Option<Manifest>,
+    problems: Vec<str>,
+}
+
+/// Compares the backup at `dir` with its manifest: every file, by its size and, if `read_all`, by its
+/// hash. Everything in it is treated as if an enemy had written it. Changes nothing.
+priv fn inspect(dir: str, read_all: bool) -> Inspected needs { std.sys.Fs } fails { Error } {
+    let tree = walk(dir) catch { e => fail refused("read the backup $dir", e, "Nothing was checked or changed.") }
+    let Tree { files: found, problems } = move tree
+    if dir.ends_with(PARTIAL) {
+        problems.push("Its name ends in $PARTIAL, so this backup was never finished.")
+    }
+    let manifest: Option<Manifest> = try { .Some(read_manifest(dir, found)?) } catch {
+        Unusable { why } => {
+            problems.push(why.clone())
+            .None
+        },
+    }
+    if manifest is .Some(m) {
+        check_statements(m, mut problems)
+        found.retain({ f => f.path != MANIFEST && f.path != MANIFEST_SUM })
+        compare_files(dir, m.files, found, read_all, mut problems)
+    }
+    Inspected { manifest, problems }
+}
+
+priv struct Unusable {
+    why: str,
+}
+
+priv fn read_manifest(dir: str, found: Vec<Found>) -> Manifest needs { std.sys.Fs } fails { Unusable } {
+    for name in [MANIFEST, MANIFEST_SUM] {
+        if !found.any({ f => f.path == name }) { fail Unusable { why: "$name is missing. This is not a backup, or not a complete one." } }
+    }
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, MANIFEST), MAX_MANIFEST) catch {
+        e => fail Unusable { why: "$MANIFEST cannot be read: ${e.kind}." },
+    }
+    let sum = std.sys.Fs.read_regular_bounded_nofollow(std.path.join(dir, MANIFEST_SUM), 1000) catch {
+        e => fail Unusable { why: "$MANIFEST_SUM cannot be read: ${e.kind}." },
+    }
+    if (sum.to_str() ?? "") != sum_line(std.enc.hex_str(std.crypto.sha256(bytes))) {
+        fail Unusable { why: "$MANIFEST was changed: its hash is not the one in $MANIFEST_SUM." }
+    }
+    // The form comes first: a newer manifest may look different in everything else.
+    let any = std.json.decode_bytes<AnyManifest>(bytes) catch { _ => fail Unusable { why: "$MANIFEST is not the manifest of a backup." } }
+    if any.format != FORMAT {
+        fail Unusable { why: "The backup has format ${any.format}, and this program knows format $FORMAT. Use a newer version of Blood Source." }
+    }
+    std.json.decode_bytes<Manifest>(bytes) catch {
+        e => fail Unusable { why: "$MANIFEST is not valid: ${bs.system.without_hazards("$e")}." },
+    }
+}
+
+/// Checks what the manifest says about the backup as a whole.
+priv fn check_statements(m: Manifest, mut problems: Vec<str>) {
+    let known = newest_known()
+    if m.schema > known {
+        problems.push("The backup is newer than this program: its database has version ${m.schema}, and this program knows versions up to $known. Use a newer version of Blood Source.")
+    }
+    if (try std.time.parse_rfc3339(m.created)).is_err() { problems.push("The manifest has no valid time.") }
+    for part in parts() { check_part_list(part, m.files, mut problems) }
+}
+
+/// The newest migration of this program.
+priv fn newest_known() -> i64 {
+    let newest: i64 = 0
+    for m in bs.store.migrations() { newest = std.num.max(newest, m.version) }
+    newest
+}
+
+/// Compares the files that the manifest names with those that were found, which are in order of
+/// their paths.
+priv fn compare_files(dir: str, listed: Vec<File>, found: Vec<Found>, read_all: bool, mut problems: Vec<str>) needs { std.sys.Fs } {
+    let wanted = listed.clone()
+    wanted.sort_by({ (a: File, b: File) -> Ordering => a.path.cmp(b.path) })
+    let next: u64 = 0
+    for i in 0..wanted.len() {
+        let f = wanted[i]
+        let name = bs.system.quoted(f.path)
+        if !is_plain_path(f.path) {
+            problems.push("The manifest names $name, which is not a path inside a backup.")
+            continue
+        }
+        if i > 0 && wanted[i - 1].path == f.path {
+            problems.push("The manifest names $name twice.")
+            continue
+        }
+        if part_of(f.path) is .None { problems.push("The manifest names $name, which does not belong to any backup part this program knows.") }
+        while next < found.len() && found[next].path < f.path {
+            problems.push(not_listed(found[next]))
+            next += 1
+        }
+        if next == found.len() || found[next].path != f.path {
+            problems.push("$name is missing.")
+            continue
+        }
+        let size = found[next].size
+        next += 1
+        if size != f.size {
+            problems.push("$name has $size bytes, but it had ${f.size} when the backup was made.")
+            continue
+        }
+        if !read_all { continue }
+        match try digest(std.path.join(dir, f.path)) {
+            .Ok(d) => if d.sha256 != f.sha256 || d.size != f.size { problems.push("$name was changed: its hash does not match the manifest.") },
+            .Err(e) => problems.push("$name cannot be read: ${e.kind}."),
+        }
+    }
+    for i in next..found.len() { problems.push(not_listed(found[i])) }
+}
+
+priv fn not_listed(f: Found) -> str { "${bs.system.quoted(f.path)} is not in the manifest." }
+
+/// Whether `path` stays inside the directory it is joined to: names between single slashes, none of
+/// them `.` or `..`, and no control characters.
+priv fn is_plain_path(path: str) -> bool {
+    if path.len() > 4096 { return false }
+    for i in 0..path.len() { if path.byte(i) < 32 || path.byte(i) == 127 { return false } }
+    for name in path.split("/") { if name == "" || name == "." || name == ".." { return false } }
+    true
+}
+
+/// The size of all files together.
+pub fn Manifest.bytes(m: Manifest) -> u64 {
+    let sum: u64 = 0
+    // Somebody may have written numbers here that no disk can hold.
+    for f in m.files { sum = if f.size > std.u64.MAX - sum { std.u64.MAX } else { sum + f.size } }
+    sum
+}

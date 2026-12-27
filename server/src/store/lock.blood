@@ -1,0 +1,187 @@
+/// The lock of the process that may write.
+namespace bs.store
+
+/// The system drops the lock when the process ends, however that happens. The file stays: removing
+/// it would let two processes lock two different files.
+priv linear struct Lock {
+    priv fd: std.os.Fd,
+}
+
+/// How often `take_lock` tries, and how long it waits in between. `lock_state` holds the lock for a
+/// moment to look at it, and that must not stop a server from starting.
+priv const LOCK_TRIES: u64 = 5
+priv const LOCK_PAUSE_MS: i64 = 40
+
+/// More than this is in no lock file of ours.
+priv const LOCK_BYTES: u64 = 200
+
+/// Opens the lock file, and creates it if it is missing. Neither follows a link nor changes a file.
+priv fn open_lock(l: Layout) -> std.os.Fd needs { std.sys.Fs, std.os.Libc } fails { Error } {
+    try {
+        // Opening a pipe or a device can do things, so look first.
+        if std.sys.Fs.exists(l.lock)? && !(std.sys.Fs.stat(l.lock)?.kind is .File) {
+            fail Error.BadLock { path: l.lock.clone() }
+        }
+        let fd = std.sys.Fs.open(l.lock, .ReadWriteCreateNoFollow)?
+        errdefer std.sys.Fs.close_quiet(move fd)
+        if !is_plain(fd, l.lock)? { fail Error.BadLock { path: l.lock.clone() } }
+        fd
+    } catch {
+        std.sys.IoError { kind, path } => fail system("lock the data directory ${l.root}", std.sys.IoError { kind, path }),
+        e => fail e,
+    }
+}
+
+/// Whether the open file is an ordinary one of this user without a second name elsewhere.
+priv fn is_plain(fd: std.os.Fd, path: str) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat_fd(fd)?
+    let owner = owner_of(fd, path)?
+    st.kind is .File && st.nlink == 1 && owner == (std.os.current_euid() ?? owner)
+}
+
+/// Takes the lock. Gives up after a fraction of a second. The file is not written yet: that is for
+/// `sign_lock`, once it is known that the directory is ours.
+priv fn take_lock(l: Layout) -> Lock needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Error } {
+    let doing = "lock the data directory ${l.root}"
+    let fd = open_lock(l)?
+    errdefer std.sys.Fs.close_quiet(move fd)
+    for attempt in 1..=LOCK_TRIES {
+        match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
+            .Ok(_) => break,
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail system(doing, e) }
+                if attempt == LOCK_TRIES {
+                    let (pid, since) = read_holder(fd)
+                    fail Error.Locked { path: l.root.clone(), pid, since }
+                }
+            },
+        }
+        std.time.sleep(std.time.millis(LOCK_PAUSE_MS))
+    }
+    // If somebody replaced the file in between, this is not the lock that the next process takes.
+    let mine = std.sys.Fs.stat_fd(fd) catch { e => fail system(doing, e) }
+    let there = std.sys.Fs.stat(l.lock) catch { e => fail system(doing, e) }
+    if mine.file_id() != there.file_id() { fail Error.Locked { path: l.root.clone(), pid: .None, since: .None } }
+    Lock { fd }
+}
+
+/// Writes down who has the lock, and returns once that is on disk. Until then the file can name the
+/// one before.
+///
+/// This is also the proof that Blood Source began to use the directory: only with it are files in `tmp`
+/// ours, and may be deleted. So it is written before the first of them, and it is never missing in
+/// between: one write replaces the old text, and line ends fill up what was longer.
+priv fn sign_lock(k: Lock, l: Layout) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Error } {
+    let now = std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns / 1_000_000_000 * 1_000_000_000 })
+    try {
+        let had = std.sys.Fs.size(k.fd)?
+        // A first start that cannot write all of it leaves an empty file, not one that looks like
+        // somebody else's.
+        errdefer if had == 0 { forget_signature(k) }
+        let text = "pid ${std.sys.Process.pid()}\nsince $now\n"
+        while text.len() < std.num.min(had, LOCK_BYTES) { text.push("\n") }
+        if std.sys.Fs.write_at(k.fd, 0, text)? != text.len() { fail std.sys.io_of(ENOSPC, l.lock) }
+        // More than this was never ours.
+        if had > LOCK_BYTES { std.sys.Fs.truncate(k.fd, text.len())? }
+        std.sys.Fs.sync(k.fd, .Stable)?
+        sync_dir(l.root)?
+    } catch {
+        e => fail system("lock the data directory ${l.root}", e),
+    }
+}
+
+priv fn forget_signature(k: Lock) needs { std.sys.Fs } {
+    match try std.sys.Fs.truncate(k.fd, 0) { .Ok(_) | .Err(_) => () }
+}
+
+/// What a lock file says about who made it.
+@derive(Copy, Eq, Show)
+priv enum LockFile {
+    Missing,
+    /// It could be ours, from a start that was cut off or refused. It proves nothing.
+    Empty,
+    /// It has the lines of `sign_lock`.
+    Signed,
+    /// It has other text, or is no ordinary file of this user.
+    Foreign,
+}
+
+/// Whether the lock file is one that this program left, or missing.
+priv fn is_own_lock(l: Layout) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    !(lock_file(l)? is .Foreign)
+}
+
+priv fn lock_file(l: Layout) -> LockFile needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(l.lock)? { return .Missing }
+    if !(std.sys.Fs.stat(l.lock)?.kind is .File) { return .Foreign }
+    let fd = std.sys.Fs.open(l.lock, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    if !is_plain(fd, l.lock)? { return .Foreign }
+    let text = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, 0, LOCK_BYTES, mut text)?
+    if text.len() == 0 { return .Empty }
+    if is_signature(text.to_str() ?? "") { .Signed } else { .Foreign }
+}
+
+/// Whether `sign_lock` writes a text like this one.
+priv fn is_signature(text: str) -> bool {
+    let (pid, since) = parse_holder(text)
+    let .Some(p) = pid else { return false }
+    let .Some(s) = since else { return false }
+    let lines = "pid $p\nsince $s\n"
+    if !text.starts_with(lines) || (try std.time.parse_rfc3339(s)).is_err() { return false }
+    for i in lines.len()..text.len() { if text.byte(i) != 10 { return false } }
+    true
+}
+
+/// Whether a process holds the lock of a data directory.
+@derive(Eq, Show)
+pub enum LockState {
+    Free,
+    /// The id and start time are missing if that process had not written them yet.
+    Held { pid: Option<u64>, since: Option<str> },
+}
+
+/// Looks at the lock of the data directory `dir` without creating or changing anything.
+pub fn lock_state(dir: str) -> LockState needs { std.sys.Fs } fails { Error } {
+    let l = Layout.new(dir)
+    try {
+        if !std.sys.Fs.exists(l.lock)? { return .Free }
+        let fd = std.sys.Fs.open(l.lock, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        match try std.sys.Fs.lock(fd, .SharedNonBlocking) {
+            // Closing the file gives it back.
+            .Ok(_) => .Free,
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail e }
+                let (pid, since) = read_holder(fd)
+                .Held { pid, since }
+            },
+        }
+    } catch {
+        e => fail system("look at the lock ${l.lock}", e),
+    }
+}
+
+/// Who wrote the lock file. It may be empty, if that process has only just started.
+priv fn read_holder(fd: std.os.Fd) -> (Option<u64>, Option<str>) needs { std.sys.Fs } {
+    let text = std.bytes.Bytes.new()
+    // Without the names the message is shorter, and still true.
+    if (try std.sys.Fs.read_at(fd, 0, LOCK_BYTES, mut text)).is_err() { return (.None, .None) }
+    parse_holder(text.to_str() ?? "")
+}
+
+priv fn parse_holder(text: str) -> (Option<u64>, Option<str>) {
+    let pid: Option<u64> = .None
+    let since: Option<str> = .None
+    for line in text.lines() {
+        if line.starts_with("pid ") { pid = try std.num.parse_u64(line[4..line.len()]) }
+        if line.starts_with("since ") { since = .Some(line[6..line.len()].clone()) }
+    }
+    (pid, since)
+}
+
+priv fn release_lock(move l: Lock) needs { std.sys.Fs } {
+    let Lock { fd } = move l
+    std.sys.Fs.close_quiet(move fd)
+}

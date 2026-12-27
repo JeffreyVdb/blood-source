@@ -1,0 +1,30 @@
+/// What the log says about requests.
+namespace bs.web
+
+/// The header with a request's id, so that a person can point to a line in the log. A client's own
+/// id is ignored: it could be forged to look like another request's.
+priv const REQUEST_ID: str = "X-Request-Id"
+
+/// 32 hexadecimal digits by chance.
+priv fn new_request_id() -> str needs { std.sys.Random } {
+    let out = std.bytes.Bytes.with_capacity(32)
+    // Without random bytes the request is answered all the same, with an empty id.
+    for b in std.sys.Random.bytes(16) ?? [] { out.push_hex(b.to_u64(), 2, .Lower) }
+    out.to_str() ?? ""
+}
+
+priv fn log_request(call: httpd.Call, done: httpd.Done) needs { std.Log } {
+    let route = call.route()
+    bs.system.log_access(bs.system.Access {
+        method: http.method_name(call.method()),
+        path: call.raw_path(),
+        route,
+        status: done.status,
+        bytes: done.sent,
+        milliseconds: done.duration_ns / 1_000_000,
+        peer: if call.peer() is .Some(address) { address.text() } else { "" },
+        request_id: call.reply_header(REQUEST_ID) ?? "",
+        cut_short: if done.error is .Some(e) { .Some("$e") } else { .None },
+        routine: route == "/healthz" || route == "/readyz",
+    })
+}

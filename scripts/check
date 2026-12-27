@@ -1,0 +1,245 @@
+#!/usr/bin/env bash
+# Runs the checks that CI runs. Stops at the first step that fails.
+#
+#   scripts/check                all steps
+#   scripts/check <step>...      only these
+#   scripts/check --list         what the steps are
+#
+# Set BINARY to test another binary than build/<target>/blood-source.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+cd "$root"
+
+steps=(
+    "parts       everything in scripts/parts.txt is there"
+    "format      layout of text files"
+    "shell       shellcheck on the scripts"
+    "workflows   actionlint and zizmor on .github/"
+    "vendor      SQLite's files are the published ones"
+    "lock        package.lock belongs to the manifests"
+    "check       blood check"
+    "lint        blood lint"
+    "colors      contrast and colour vision"
+    "web         check, test and build of web/"
+    "test        blood test"
+    "asan        blood test with AddressSanitizer"
+    "ubsan       blood test with UndefinedBehaviorSanitizer (C only)"
+    "tsan        blood test with ThreadSanitizer"
+    "build       release binary for this machine"
+    "binary      libraries and hardening of the binary"
+    "smoke       the binary starts and answers"
+    "external    tests/*/run.py against the binary"
+)
+
+list() { printf '%s\n' "${steps[@]}"; }
+notice() {
+    warn "$*"
+    # On GitHub this also shows on the page of the run.
+    if [ "${GITHUB_ACTIONS:-}" = true ]; then printf '::warning::%s\n' "$*"; fi
+}
+
+BINARY=${BINARY:-$build_dir/$(host_target)/blood-source}
+need_binary() { [ -x "$BINARY" ] || die "no binary at $BINARY. Run scripts/build."; }
+
+# The checkers that scripts/setup --tools fetched, or else those of the system. CI has to have them.
+tool() { # name
+    if [ -x "$build_dir/tools/$1" ]; then
+        echo "$build_dir/tools/$1"
+    elif have "$1"; then
+        command -v "$1"
+    elif [ -n "${CI:-}" ]; then
+        die "$1 is missing. Run scripts/setup --tools."
+    else
+        warn "$1 is not installed, so this check is skipped. scripts/setup --tools fetches it."
+    fi
+}
+
+# Steps that compile. The others also run where Blood is not installed.
+need_blood() {
+    use_blood
+    write_build_info
+}
+
+# The files with Blood tests below a directory.
+blood_tests() { grep -rlE --include='*.blood' '^[[:space:]]*test "' "$1" 2>/dev/null; }
+
+step_parts() {
+    local list=scripts/parts.txt state kind path more there missing=0 count=0
+    [ -f "$list" ] && [ -r "$list" ] || die "$list cannot be read"
+    while read -r state kind path more; do
+        case $state in '' | '#'*) continue ;; esac
+        [ "$state" = required ] || die "$list: unknown state '$state'"
+        [ -n "$path" ] || die "$list: '$state $kind' names nothing"
+        [ -z "$more" ] || die "$list: unknown word '$more' after $path"
+        there=no
+        case $kind in
+            file) if [ -f "$path" ]; then there=yes; fi ;;
+            tests) if [ -n "$(blood_tests "$path")" ]; then there=yes; fi ;;
+            *) die "$list: unknown kind '$kind'" ;;
+        esac
+        if [ "$there" = no ]; then
+            say "missing: $kind $path"
+            missing=1
+        fi
+        count=$((count + 1))
+    done < <(cat "$list" && echo) # The line end is for a last line without one.
+    [ "$count" -gt 0 ] || die "$list requires nothing"
+    for path in tests/*/run.py; do
+        grep -qxF "required file $path" "$list" ||
+            notice "$path is not in $list. Add it so it cannot be removed unnoticed."
+    done
+    [ "$missing" -eq 0 ] || die "parts are missing"
+    say "$count parts"
+}
+
+step_format() { python3 -I scripts/lib/check_format.py; }
+
+step_shell() {
+    local shellcheck file line files=()
+    shellcheck=$(tool shellcheck)
+    [ -n "$shellcheck" ] || return 0
+    while IFS= read -r file; do
+        [ -f "$file" ] || continue
+        line=
+        IFS= read -r line < "$file" || true
+        if [[ $line =~ ^#!.*[/\ ](ba)?sh$ || $line == "# shellcheck shell="* ]]; then files+=("$file"); fi
+    done < <(git ls-files --cached --others --exclude-standard scripts tests design)
+    [ "${#files[@]}" -gt 0 ] || die "no shell scripts found"
+    "$shellcheck" --external-sources --source-path=SCRIPTDIR "${files[@]}"
+    say "${#files[@]} scripts"
+}
+
+step_workflows() {
+    local actionlint zizmor shellcheck
+    actionlint=$(tool actionlint)
+    zizmor=$(tool zizmor)
+    shellcheck=$(tool shellcheck)
+    if [ -n "$actionlint" ]; then "$actionlint" -shellcheck "$shellcheck"; fi
+    if [ -n "$zizmor" ]; then "$zizmor" --offline --quiet .github; fi
+}
+
+step_vendor() { (cd pkg/csqlite/native/sqlite && sha256sum --check --strict SHA256SUMS); }
+
+step_lock() {
+    need_blood
+    blood --frozen pkg fetch
+    blood --frozen pkg lock
+}
+
+step_check() {
+    need_blood
+    blood --frozen check
+}
+step_lint() {
+    need_blood
+    blood --frozen lint
+}
+step_colors() { python3 -I design/check-colors.py; }
+
+step_web() {
+    install_web
+    local script
+    for script in check test; do
+        npm --prefix web run "$script"
+    done
+    build_web
+}
+
+run_tests() { # name, options of blood test...
+    local name=$1
+    shift
+    [ -n "$(blood_tests server/src)$(blood_tests pkg)" ] || die "there are no Blood tests"
+    need_blood
+    # A store of its own, so that these steps can run at the same time.
+    blood --frozen --db "$build_dir/db/$name" test "$@"
+}
+step_test() { run_tests test; }
+step_asan() { run_tests asan --asan; }
+step_ubsan() { UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 run_tests ubsan --ubsan; }
+step_tsan() { run_tests tsan --tsan; }
+
+step_build() { scripts/build --release; }
+step_binary() {
+    need_binary
+    scripts/check-binary "$BINARY"
+}
+step_smoke() {
+    need_binary
+    tests/smoke/run.py "$BINARY"
+}
+step_external() {
+    need_binary
+    # Tests of packages build a program of their own.
+    need_blood
+    local script count=0
+    for script in tests/*/run.py; do
+        [ "$script" != tests/smoke/run.py ] || continue
+        say "--- $script"
+        python3 "$script" "$BINARY"
+        count=$((count + 1))
+    done
+    [ "$count" -gt 0 ] || die "there are no external tests"
+}
+
+case ${1:-} in
+    --list)
+        list
+        exit
+        ;;
+    -*) die "usage: scripts/check [--list | <step>...]" ;;
+esac
+
+wanted=("$@")
+if [ "$#" -eq 0 ]; then
+    for line in "${steps[@]}"; do wanted+=("${line%% *}"); done
+fi
+for step in "${wanted[@]}"; do
+    [[ $'\n'$(list) == *$'\n'"$step "* ]] || die "no step \"$step\". See scripts/check --list."
+done
+
+begin=$SECONDS
+current=
+failed() {
+    printf '\nFAILED: scripts/check %s\n' "$1" >&2
+    exit 1
+}
+trap '[ -z "$current" ] || failed "$current"' EXIT
+
+run_step() { # name
+    local start=$SECONDS
+    say "== $1"
+    "step_$1"
+    say "   $1: $((SECONDS - start)) s"
+}
+
+# The four runs of the Blood tests share nothing, so they run side by side.
+side_by_side() { # names
+    local name bad=
+    local -A jobs=()
+    for name in "$@"; do
+        "$root/scripts/check" "$name" > "$build_dir/check-$name.log" 2>&1 &
+        jobs[$name]=$!
+    done
+    for name in "$@"; do
+        wait "${jobs[$name]}" || bad="$bad $name"
+        cat "$build_dir/check-$name.log"
+    done
+    [ -z "$bad" ] || failed "${bad# }"
+}
+
+group=()
+for step in "${wanted[@]}" end; do
+    if [ "$#" -ne 1 ] && [[ $step =~ ^(test|asan|ubsan|tsan)$ ]]; then
+        group+=("$step")
+        continue
+    fi
+    if [ "${#group[@]}" -gt 0 ]; then
+        side_by_side "${group[@]}"
+        group=()
+    fi
+    [ "$step" != end ] || break
+    current=$step
+    run_step "$step"
+    current=
+done
+[ "${#wanted[@]}" -eq 1 ] || say "Passed in $((SECONDS - begin)) s: ${wanted[*]}"

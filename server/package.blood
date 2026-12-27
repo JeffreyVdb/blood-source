@@ -1,0 +1,22 @@
+Package {
+    name: "blood_source"
+    version: "0.1.0"
+    src: "src"
+    entry: "bs.main"
+    deps: [
+        Dep { name: "csqlite", caps: [.Clock], allow_ffi: true }
+        Dep { name: "httpd", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
+        Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
+        Dep { name: "toml", source: .Blood, caps: [] }
+    ]
+    // Also for std.os.Libc: bs.store asks who owns the data directory. bs.ops asks for free space.
+    ffi: Ffi {
+        symbols: ["bs_web_*", "statvfs"]
+        common: Link {
+            c_sources: ["src/assets/embedded.c"]
+            include_dirs: ["generated"]
+        }
+    }
+}

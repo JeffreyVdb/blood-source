@@ -1,0 +1,21 @@
+namespace bs.cli
+
+@derive(cli.Command)
+pub struct RestoreArguments {
+    @cli.Command(positional: true, value_name: "BACKUP", help: "The backup to restore. The data directory must be empty")
+    pub backup: str,
+    pub output: Output,
+}
+
+impl Answer for bs.ops.Restored {
+    fn words(a: Self) -> str {
+        "The backup of ${a.created} is restored into ${a.data} (${bs.ops.size_text(a.bytes)}).\n\nStart the server as the user who owns that directory."
+    }
+}
+
+priv fn restore(globals: Globals, a: RestoreArguments) -> Exit needs { Machine } fails { Problem } {
+    let config = configure(globals, [])?.config
+    let done = bs.ops.restore(a.backup, config.data) catch { e => fail ops_problem(e) }
+    answer(done, a.output)?
+    .Fine
+}

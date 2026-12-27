@@ -1,0 +1,3 @@
+/* The design system comes from ui/. A part that more than one page needs belongs there too. */
+@import '../../../ui/tokens.css';
+@import '../../../ui/blood.css';

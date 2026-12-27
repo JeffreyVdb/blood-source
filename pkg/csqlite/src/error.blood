@@ -1,0 +1,117 @@
+/// What went wrong, with everything SQLite said about it.
+namespace csqlite
+
+/// One failure in full. `sql.Error` says only what sort it is; this is for messages and logs.
+@derive(Eq, Show)
+pub struct Failure {
+    /// SQLite's extended result code, or one of this package's own, which start at 10001.
+    pub code: i32,
+    /// The `errno` of the system call that failed, or 0.
+    pub os_error: i32,
+    /// Where in the SQL text, in bytes, if SQLite said so.
+    pub at: Option<u64>,
+    /// What SQLite said. It can hold names of tables and columns, never values.
+    pub message: str,
+}
+
+/// Failures of the pool itself. `native/csqlite.c` has the same list.
+priv const WAIT: i32 = 10001
+priv const USAGE: i32 = 10002
+priv const TRANSACTION: i32 = 10003
+priv const NOT_UTF8: i32 = 10004
+priv const FAILED: i32 = 10005
+priv const OS: i32 = 10007
+
+/// SQLite's primary codes, the low byte of an extended code.
+priv const SQLITE_ERROR: i32 = 1
+priv const SQLITE_BUSY: i32 = 5
+priv const SQLITE_LOCKED: i32 = 6
+priv const SQLITE_READONLY: i32 = 8
+priv const SQLITE_INTERRUPT: i32 = 9
+priv const SQLITE_IOERR: i32 = 10
+priv const SQLITE_CORRUPT: i32 = 11
+priv const SQLITE_FULL: i32 = 13
+priv const SQLITE_CANTOPEN: i32 = 14
+priv const SQLITE_PROTOCOL: i32 = 15
+priv const SQLITE_TOOBIG: i32 = 18
+priv const SQLITE_CONSTRAINT: i32 = 19
+priv const SQLITE_MISMATCH: i32 = 20
+priv const SQLITE_MISUSE: i32 = 21
+priv const SQLITE_AUTH: i32 = 23
+priv const SQLITE_RANGE: i32 = 25
+priv const SQLITE_NOTADB: i32 = 26
+
+priv const CONSTRAINT_FOREIGN_KEY: i32 = 787
+priv const CONSTRAINT_PRIMARY_KEY: i32 = 1555
+priv const CONSTRAINT_UNIQUE: i32 = 2067
+priv const CONSTRAINT_ROWID: i32 = 2579
+priv const IOERR_SHMSIZE: i32 = 4874
+
+/// `ENOSPC` and `EDQUOT` on Linux.
+priv const NO_SPACE: i32 = 28
+priv const OVER_QUOTA: i32 = 122
+
+priv fn Failure.primary(f: Failure) -> i32 {
+    if f.code > 10000 { f.code } else { f.code & 255 }
+}
+
+/// Whether the disk or the quota is full. Nothing that was committed is lost, and writing works
+/// again once there is space.
+pub fn Failure.is_full(f: Failure) -> bool {
+    f.primary() == SQLITE_FULL || f.code == IOERR_SHMSIZE || f.os_error == NO_SPACE || f.os_error == OVER_QUOTA
+}
+
+/// Whether the file is damaged or no database at all.
+pub fn Failure.is_damaged(f: Failure) -> bool {
+    f.primary() == SQLITE_CORRUPT || f.primary() == SQLITE_NOTADB
+}
+
+/// Whether the pool stopped writing after an earlier error. Only opening it again helps.
+pub fn Failure.is_stopped(f: Failure) -> bool { f.code == FAILED }
+
+/// The sort of failure, for `sql.Db`.
+pub fn Failure.to_sql(f: Failure) -> sql.Error {
+    match f.primary() {
+        SQLITE_ERROR => .Syntax { at: f.at.unwrap_or(0) },
+        SQLITE_CONSTRAINT => match f.code {
+            CONSTRAINT_UNIQUE | CONSTRAINT_PRIMARY_KEY | CONSTRAINT_ROWID => .UniqueViolation,
+            CONSTRAINT_FOREIGN_KEY => .ForeignKeyViolation,
+            _ => .Constraint,
+        },
+        SQLITE_MISMATCH => .Constraint,
+        SQLITE_BUSY | SQLITE_LOCKED | SQLITE_PROTOCOL | WAIT => .Busy,
+        SQLITE_INTERRUPT => .Timeout,
+        SQLITE_IOERR | SQLITE_CANTOPEN | FAILED | OS => .Connection,
+        SQLITE_READONLY | SQLITE_TOOBIG | SQLITE_MISUSE | SQLITE_AUTH | SQLITE_RANGE | USAGE => .Usage,
+        TRANSACTION => .Transaction,
+        NOT_UTF8 => .Decode,
+        _ => .Internal,
+    }
+}
+
+/// The last failure of the C side on this thread.
+priv fn failure_now() -> Failure needs { Sys } {
+    let numbers: [i64; 3] = [0; 3]
+    let text = std.bytes.Bytes.zeroed(512)
+    let len = Sys.csq_last_error(mut numbers, mut text.slice_mut(0, 512))
+    text.truncate(std.num.clamp(len, 0, 512).to_u64())
+    let at: Option<u64> = if numbers[2] >= 0 { .Some(numbers[2].to_u64()) } else { .None }
+    Failure {
+        code: numbers[0].to_i32(),
+        os_error: numbers[1].to_i32(),
+        at,
+        message: text.to_str() ?? "SQLite's message is not UTF-8",
+    }
+}
+
+/// Fails with the last failure unless `code` is 0.
+priv fn check_code(code: i32) needs { Sys } fails { Failure } {
+    if code != 0 { fail failure_now() }
+}
+
+/// As `check_code`, for `sql.Db`.
+priv fn check_sql(code: i32) needs { Sys } fails { sql.Error } {
+    // Rolling back what has ended leaves the failure before it in place, so do not ask for it.
+    if code == TRANSACTION { fail sql.Error.Transaction }
+    if code != 0 { fail failure_now().to_sql() }
+}

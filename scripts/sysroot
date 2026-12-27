@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Makes the C library that release binaries are linked against, and prints its directory.
+#
+#   scripts/sysroot linux-x64|linux-arm64
+#
+# The packages and their SHA-256 are in scripts/sysroot.lock. Needs no root.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+case ${1:-} in
+    linux-x64) arch=amd64 triple=x86_64-linux-gnu ;;
+    linux-arm64) arch=arm64 triple=aarch64-linux-gnu ;;
+    *) die "usage: scripts/sysroot linux-x64|linux-arm64" ;;
+esac
+[ "$#" -eq 1 ] || die "usage: scripts/sysroot linux-x64|linux-arm64"
+
+lock=$root/scripts/sysroot.lock
+# The directory carries the hash of the lock file, so a changed lock makes a new one.
+out=$build_dir/sysroot/$1-$(cat "$lock" "$root/scripts/sysroot" | sha256sum | cut -c1-12)
+if [ -d "$out" ]; then
+    printf '%s\n' "$out"
+    exit
+fi
+
+for tool in curl ar tar xz sha256sum; do
+    have "$tool" || die "$tool is needed to make the sysroot. Run scripts/setup for help."
+done
+mkdir -p "$build_dir/sysroot"
+work=$(mktemp -d "$build_dir/sysroot/.new-XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+count=0
+while read -r a sum path; do
+    [ "$a" = "$arch" ] || continue
+    deb=$build_dir/downloads/$(basename "$path")
+    fetch "$sum" "$deb" \
+        "https://deb.debian.org/debian/$path" \
+        "https://snapshot.debian.org/archive/debian/20240901T000000Z/$path" \
+        "https://archive.debian.org/debian/$path"
+    ar p "$deb" data.tar.xz | tar --extract --xz --no-same-owner --directory "$work"
+    count=$((count + 1))
+done < <(grep -v '^#' "$lock")
+[ "$count" -eq 5 ] || die "expected 5 packages for $arch in scripts/sysroot.lock, found $count"
+
+# Debian 11 has /lib and /usr/lib apart, and some links are absolute.
+find "$work" -type l | while read -r link; do
+    to=$(readlink "$link")
+    case $to in /*) ln -sfn "$(realpath --canonicalize-missing --relative-to="$(dirname "$link")" "$work$to")" "$link" ;; esac
+done
+rm -rf "${work:?}/usr/share"
+[ -e "$work/usr/lib/$triple/crt1.o" ] && [ -e "$work/lib/$triple/libc.so.6" ] &&
+    [ -e "$work/usr/lib/gcc/$triple/10/crtbeginS.o" ] || die "the sysroot for $1 is incomplete"
+
+mv -T "$work" "$out" 2>/dev/null || [ -d "$out" ] || die "cannot write $out"
+printf '%s\n' "$out"

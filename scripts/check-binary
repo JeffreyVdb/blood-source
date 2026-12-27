@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Checks that a binary runs on the systems we promise, and that it is hardened.
+#
+#   scripts/check-binary <file>
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+export LC_ALL=C
+
+[ "$#" -eq 1 ] || die "usage: scripts/check-binary <file>"
+file=$1
+[ -f "$file" ] || die "no such file: $file"
+have readelf || die "readelf is needed (package binutils)"
+
+max=2.34
+failed=0
+bad() {
+    printf 'BAD %s\n' "$*"
+    failed=1
+}
+ok() { printf 'ok  %s\n' "$*"; }
+
+header=$(readelf --file-header --wide "$file")
+segments=$(readelf --program-headers --wide "$file")
+dynamic=$(readelf --dynamic --wide "$file")
+versions=$(readelf --version-info --wide "$file")
+has() { grep -Eq -- "$2" <<< "$1"; }
+
+machine=$(sed -nE 's/^ *Machine: *//p' <<< "$header")
+case $machine in
+    *X86-64*) loader=/lib64/ld-linux-x86-64.so.2 ;;
+    AArch64) loader=/lib/ld-linux-aarch64.so.1 ;;
+    *) die "unexpected machine: $machine" ;;
+esac
+ok "machine: $machine"
+if has "$segments" "interpreter: $loader]"; then ok "loader: $loader"; else bad "the loader is not $loader"; fi
+
+# Only the part about what the file needs. A program defines no versions of its own.
+needed=$(sed -n '/^Version needs section/,$p' <<< "$versions" | grep -oE 'Name: [^ ]+' | sed 's/Name: //' | sort -Vu)
+[ -n "$needed" ] || bad "no needed symbol versions found, which a dynamic program always has"
+say "    symbol versions: $(tr '\n' ' ' <<< "$needed")"
+while read -r v; do
+    case $v in
+        GLIBC_[0-9]*)
+            number=${v#GLIBC_}
+            [ "$(printf '%s\n%s\n' "$number" "$max" | sort -V | tail -n 1)" = "$max" ] ||
+                bad "needs $v, newer than glibc $max"
+            ;;
+        '') ;;
+        *) bad "needs $v, which is not a public version of glibc" ;;
+    esac
+done <<< "$needed"
+newest=$(grep -E '^GLIBC_[0-9]' <<< "$needed" | tail -n 1 || true)
+ok "newest glibc version needed: ${newest#GLIBC_} (limit $max)"
+
+while read -r lib; do
+    case $lib in
+        libc.so.6 | libm.so.6 | libdl.so.2 | libpthread.so.0 | librt.so.1 | ld-linux-*) ok "needs $lib" ;;
+        '') bad "needs no library at all, expected a dynamic program" ;;
+        *) bad "needs $lib, which is not part of glibc" ;;
+    esac
+done <<< "$(sed -nE 's/.*\(NEEDED\).*\[(.*)\]/\1/p' <<< "$dynamic")"
+
+if has "$header" 'Type: +DYN' && has "$dynamic" 'FLAGS_1.*PIE'; then ok "PIE"; else bad "not position independent (PIE)"; fi
+if has "$segments" 'GNU_RELRO' && has "$dynamic" 'BIND_NOW|FLAGS_1.*NOW'; then ok "full RELRO"; else bad "no full RELRO"; fi
+stack=$(grep GNU_STACK <<< "$segments" || true)
+if [ -n "$stack" ] && ! has "$stack" 'RWE'; then ok "NX stack"; else bad "the stack may be executable"; fi
+if has "$segments" 'LOAD.* RWE '; then bad "a segment is writable and executable"; else ok "no segment is writable and executable"; fi
+if has "$dynamic" '\((RPATH|RUNPATH)\)'; then bad "has an RPATH or RUNPATH"; else ok "no RPATH"; fi
+if has "$dynamic" '\(TEXTREL\)'; then bad "has text relocations"; else ok "no text relocations"; fi
+if has "$dynamic" '\(RELR'; then bad "has packed relocations (DT_RELR), which glibc before 2.36 cannot load"; else ok "no DT_RELR"; fi
+
+[ "$failed" -eq 0 ] || die "$file must not be released"

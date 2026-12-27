@@ -1,0 +1,106 @@
+#!/usr/bin/env bash
+# Makes a fresh clone ready to work on. Run it again at any time.
+#
+#   scripts/setup [--tools]
+#
+# --tools also fetches the checkers for shell scripts and workflows into build/tools.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+tools=no
+case ${1:-} in
+    '') ;;
+    --tools) tools=yes ;;
+    *) die "usage: scripts/setup [--tools]" ;;
+esac
+
+# --- Programs ---
+
+missing=()
+need() { # program, Ubuntu package, Arch package
+    have "$1" || missing+=("$(printf '  %-10s Ubuntu: apt install %-14s Arch: pacman -S %s' "$1" "$2" "$3")")
+}
+need git git git
+need curl curl curl
+need tar tar tar
+need xz xz-utils xz
+need clang clang clang
+need ld.lld lld lld
+need ar binutils binutils
+need readelf binutils binutils
+need python3 python3 python
+need node "nodejs (22+)" nodejs
+need npm npm npm
+if [ "${#missing[@]}" -gt 0 ]; then
+    printf 'Missing required programs:\n' >&2
+    printf '%s\n' "${missing[@]}" >&2
+    exit 1
+fi
+# shellcheck disable=SC2016 # ${...} is for JavaScript
+node -e '
+    const wanted = require(process.argv[1]).engines?.node ?? "";
+    const least = wanted.match(/^>=\s*(\d+)\.?(\d*)\.?(\d*)$/)?.slice(1).map(Number) ?? [];
+    const have = process.versions.node.split(".").map(Number);
+    const at = least.findIndex((n, i) => n !== have[i]);
+    if (at >= 0 && have[at] < least[at]) {
+        console.error(`error: web/ needs Node ${wanted}, this is ${process.versions.node}. ` +
+            "The package of Ubuntu 24.04 is too old: see https://nodejs.org/en/download.");
+        process.exit(1);
+    }' "$root/web/package.json"
+clang_major=$(clang -dumpversion | cut -d. -f1)
+[ "$clang_major" -ge 16 ] || die "Blood needs Clang 16 or later, this is $clang_major"
+for s in address thread undefined; do
+    if ! echo 'int main(void){return 0;}' | clang -fsanitize="$s" -x c - -o "$build_dir/.probe" 2>/dev/null; then
+        warn "Clang cannot link with -fsanitize=$s, which scripts/check needs. Ubuntu: apt install libclang-rt-$clang_major-dev. Arch: pacman -S compiler-rt."
+    fi
+    rm -f "$build_dir/.probe"
+done
+
+# --- Compiler ---
+
+version=$(blood_version)
+toolchain=$HOME/.blood/toolchains/v$version
+if [ ! -x "$toolchain/blood" ]; then
+    say "Installing Blood $version into $toolchain"
+    if have blood; then
+        # Outside the workspace, because its pin would ask for the version that is not there yet.
+        (cd / && blood toolchain install "$version")
+    else
+        case $(host_target) in linux-x64) machine=linux-x86_64 ;; *) machine=linux-arm64 ;; esac
+        sum=$(awk -v v="$version" -v m="$machine" '$1 == v && $2 == m { print $3 }' "$root/scripts/blood.lock")
+        [ -n "$sum" ] || die "scripts/blood.lock has no Blood $version for $machine"
+        archive=$build_dir/downloads/blood-$version-$machine.tar.gz
+        fetch "$sum" "$archive" \
+            "https://github.com/anomalyco/blood/releases/download/v$version/blood-$version-$machine.tar.gz"
+        mkdir -p "$HOME/.blood/toolchains"
+        new=$(mktemp -d "$HOME/.blood/toolchains/.new-XXXXXX")
+        chmod 755 "$new"
+        tar --extract --gzip --no-same-owner --file "$archive" --directory "$new"
+        mv -T "$new" "$toolchain"
+    fi
+fi
+use_blood
+[[ "$(cd / && "$toolchain/blood" --version)" == "blood $version "* ]] || die "$toolchain/blood is not Blood $version"
+
+# --- Packages and generated files ---
+
+(cd "$root" && blood pkg fetch)
+write_build_info
+build_web
+
+# --- Checkers ---
+
+if [ "$tools" = yes ]; then
+    mkdir -p "$build_dir/tools"
+    while read -r name machine sum url; do
+        [ "$machine" = "$(uname -m)" ] || continue
+        archive=$build_dir/downloads/$(basename "$url")
+        fetch "$sum" "$archive" "$url"
+        member=$(tar --list --gzip --file "$archive" | grep -E "(^|/)$name\$")
+        tar --extract --gzip --to-stdout --file "$archive" "$member" > "$build_dir/tools/$name.new"
+        chmod +x "$build_dir/tools/$name.new"
+        mv "$build_dir/tools/$name.new" "$build_dir/tools/$name"
+    done < <(grep -v '^#' "$root/scripts/tools.lock")
+fi
+
+say "Ready. Next: scripts/check, or scripts/build."

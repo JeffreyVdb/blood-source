@@ -1,0 +1,21 @@
+# What scripts/check expects to find, so that it never passes because something is missing.
+#
+# Each line is "required", a kind and a path:
+#
+# file   a file
+# tests  a directory that has Blood tests in it or below it
+required file design/check-colors.py
+required file pkg/csqlite/native/sqlite/SHA256SUMS
+required file tests/smoke/run.py
+required tests server/src
+required tests pkg/csqlite/src
+required tests pkg/httpd/src
+required file web/package.json
+required file web/package-lock.json
+required file scripts/pack-web
+required file tests/cli/run.py
+required file tests/store/run.py
+required file tests/httpd/run.py
+required file tests/server/run.py
+required file tests/ops/run.py
+required file tests/scripts/run.py

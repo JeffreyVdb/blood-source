@@ -1,0 +1,78 @@
+/// The settings of Blood Source. To add one: a row in [[settings]], a field in [[Config]], a line
+/// in [[read_config]], and a row in `docs/CONFIGURATION.md`. An option on the command line is one
+/// more step, in `bs.cli`.
+namespace bs.config
+
+/// One setting, as people write it.
+pub struct Setting {
+    /// The name in the configuration file, such as `http.listen` for `listen` under `[http]`.
+    pub key: str,
+    /// What it does, in one sentence.
+    pub about: str,
+    /// The value when nobody chose one, written as in the file. `""` leaves it unset.
+    pub default: str = "",
+    /// A secret is never shown. It can also come from a file, named by the same key with `_file`
+    /// behind it.
+    pub secret: bool = false,
+}
+
+/// Every setting, in the order in which they are shown.
+pub fn settings() -> Vec<Setting> {
+    [
+        Setting { key: "data", default: "/var/lib/blood-source", about: "The directory that holds everything Blood Source keeps." },
+        Setting { key: "public_url", about: "The address people type to reach this server, such as https://git.example.com, without a path." },
+        Setting { key: "http.listen", default: "127.0.0.1:3000", about: "The address and port to listen on. Port 0 takes any free port." },
+        Setting { key: "http.workers", default: "64", about: "How many requests are answered at the same time, from 1 to 4096." },
+        Setting { key: "http.drain_seconds", default: "30", about: "How long running requests may take to finish on shutdown, from 0 to 3600." },
+        Setting { key: "log.level", default: "info", about: "The lowest log level to write: trace, debug, info, warn or error." },
+        Setting { key: "log.format", default: "text", about: "How log lines look: text for people, json for machines." },
+    ]
+}
+
+/// The settings with their types, all of them valid.
+pub struct Config {
+    /// An absolute path. It need not exist yet.
+    pub data: str,
+    /// Scheme and host, and the port if there is one, without a slash at the end.
+    pub public_url: Option<str>,
+    pub http: HttpConfig,
+    pub log: LogConfig,
+}
+
+@derive(Copy)
+pub struct HttpConfig {
+    pub listen: std.sys.SocketAddr,
+    /// Requests answered at the same time.
+    pub workers: u64,
+    /// How long running requests may take to finish on shutdown.
+    pub drain_seconds: u64,
+}
+
+@derive(Copy)
+pub struct LogConfig {
+    pub level: std.log.Level,
+    pub format: bs.system.LogFormat,
+}
+
+/// Reads every setting. The value after `??` only stands in for one that `r` has just complained
+/// about, so that the rest can still be read; such a configuration is never used.
+priv fn read_config(mut r: Reader) -> Config {
+    let config = Config {
+        data: take(mut r, "data", read_path) ?? "",
+        public_url: take(mut r, "public_url", read_public_url) ?? .None,
+        http: HttpConfig {
+            listen: take(mut r, "http.listen", read_listen) ?? std.sys.SocketAddr.localhost(0),
+            workers: take(mut r, "http.workers", { text => read_number(text, 1, 4096) }) ?? 1,
+            drain_seconds: take(mut r, "http.drain_seconds", { text => read_number(text, 0, 3600) }) ?? 0,
+        },
+        log: LogConfig {
+            level: take(mut r, "log.level", read_level) ?? .Info,
+            format: take(mut r, "log.format", read_format) ?? .Text,
+        },
+    }
+    // People see these as they are used, not as they were typed.
+    settle(mut r, "data", config.data)
+    settle(mut r, "public_url", config.public_url ?? "")
+    settle(mut r, "http.listen", config.http.listen.text())
+    config
+}

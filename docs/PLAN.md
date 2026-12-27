@@ -7,7 +7,7 @@ How Blood Source gets built, decided on 2026-12-27. Read [AGENTS.md](../AGENTS.m
 | Subject | Decision |
 |---|---|
 | Delivery | One binary, `blood-source`: server, web interface, migrations, administration, SSH command, runner and agent command line. Git and OpenSSH are the only programs a server needs beside it. A runner also needs Podman or Docker. |
-| Platforms | Linux x86-64 and arm64, glibc 2.34 or later. Both are built and smoke-tested in CI. |
+| Platforms | Linux x86-64 and arm64, glibc 2.34 or later. CI builds and tests each one on a machine of that architecture (`ubuntu-24.04`, `ubuntu-24.04-arm`), without cross-building or emulation. That goes for release builds too. |
 | Database | SQLite, through the official C library compiled in (amalgamation, pinned by hash), behind Blood's `sql.Db` service so that PostgreSQL can follow. Not `pkg/bsqlite`: it is too young to be the only copy of somebody's data. |
 | Migrations | `sql.migrate` from Blood's `pkg/sql`: embedded, forward-only, with checksums. |
 | Git | The installed `git`, behind a version control interface that names no Git specifics where it can avoid them, so that Jujutsu can follow. Blood's own `pkg/git` may serve reads where it is measured to be faster and gives equal results. |
@@ -27,7 +27,7 @@ These rules outrank features and dates. A change that breaks one does not merge.
 
 1. SQLite runs in WAL mode with `synchronous=FULL` and foreign keys on. The process holds a lock, so two servers cannot open one data directory.
 2. A push is acknowledged only after Git has written it durably: `core.fsync=all`, `core.fsyncMethod=fsync`, `receive.fsckObjects=true`.
-3. Before any migration the server takes a snapshot with SQLite's backup API, runs `integrity_check` on it, and refuses to migrate if either fails. Migrations are never edited after they were merged. A binary refuses a database that is newer than itself.
+3. Before any migration the server takes a snapshot with SQLite's backup API, runs `integrity_check` on it, and refuses to migrate if either fails. An update makes one snapshot, however many migrations it runs. Migrations are never edited after they were merged. A binary refuses a database that is newer than itself.
 4. Destructive migrations take two releases: stop using, then remove.
 5. Deleting a repository, issue, merge request or account is a soft delete with a grace period. Unreachable Git objects are kept for at least 30 days, and objects of merge requests are held by refs.
 6. Where the database and the file system both change, the order is chosen so that a crash leaves something that can be repaired, never something lost. `blood-source doctor` finds and explains what is left over.
@@ -46,7 +46,7 @@ These rules outrank features and dates. A change that breaks one does not merge.
 
 Every phase ends with a working program, its tests, and up-to-date documentation.
 
-1. **Foundation.** Package layout, pinned Blood version, SQLite binding and `sql.Db` adapter, migrations with snapshots, configuration, HTTP server, structured logs, health, `doctor`, graceful shutdown, backup and restore of what exists, embedded web shell, cross-build for arm64. CI on GitHub for pull requests: format, lint, tests, sanitizers, both builds. `CONTRIBUTING.md`, `SECURITY.md`, templates.
+1. **Foundation.** Done on 2026-12-27; see [what it decided](#decided-in-phase-1). Package layout, pinned Blood version, SQLite binding and `sql.Db` adapter, migrations with snapshots, configuration, HTTP server, structured logs, health, `doctor`, graceful shutdown, backup and restore of what exists, embedded web shell, builds for x86-64 and arm64. CI on GitHub for pull requests: format, lint, tests, sanitizers, both builds. `CONTRIBUTING.md`, `SECURITY.md`, templates.
 2. **Git and accounts.** Version control interface and Git implementation. Accounts, OpenID Connect, invitations, sessions, tokens, SSH keys. Organisations. Public and private repositories. Push, fetch and clone over SSH and HTTPS. Maintenance and repacking. Backup of repositories. Crash tests.
 3. **Web interface.** Sign-in, repository lists and creation, source browser with rendered README, licence and highlighted code including Blood (see below), history with the commit graph, diffs, blame, branches, tags, profile with commit heat map, settings, keyboard navigation and command palette. Performance budget, tested in CI.
 4. **Issues and merge requests.** Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks.
@@ -54,7 +54,17 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 5. **Actions and runner.** Workflow parser, expressions, scheduler, runner in rootless containers, `uses:` actions, matrices, services, secrets, artifacts, caches, re-runs, cancelling, statuses as checks. Approval for outside contributors.
 6. **Logs, easy runners, agents.** Log store, live streaming, search in logs, failed-step summaries, `blood-source` commands made for agents, adding a runner with one command, finding machines through Tailscale. The project's own CI moves over.
 7. **Code search and MCP.** What [AGENT-ACCESS.md](AGENT-ACCESS.md) describes: Zoekt's query language over a trigram index, and an MCP server.
-8. **Release.** Whole-system review for security, data safety, speed and accessibility. Install and upgrade guides, signed release builds, Forgejo import if it fits.
+8. **Release.** Whole-system review for security, data safety, speed and accessibility. Install and upgrade guides, signed release builds, each made on a machine of its architecture, Forgejo import if it fits.
+
+### Decided in phase 1
+
+- **HTTP server.** Our own, in `pkg/httpd`, on top of the parser, router and encoders of Blood's `http`. Blood's server keeps a whole request body in memory and limits long replies, which does not suit pushes.
+- **SQLite** 3.55.0, vendored in `pkg/csqlite`. `scripts/check vendor` compares it with the published hashes.
+- **Format check.** Blood 0.0.24 has no formatter, so `scripts/check format` looks at tabs, blanks and line length. Replace it when `blood fmt` exists.
+- **Builds** link against a pinned Debian 11 sysroot, for x86-64-v2 and armv8-a. CI checks which glibc symbols a binary needs.
+- **Addresses.** `/api/v1/` is for the Forgejo-compatible API, `/api/blood-source/v1/` for our own. `/healthz`, `/readyz`, `/assets/`, `/brand/`, `/app.webmanifest`, `/favicon.ico` and `/index.html` are taken too. Everything else belongs to the web interface. Phase 2 has to refuse account names that clash with these.
+- **Lost databases.** The file `installation` in the data directory keeps the server from starting with an empty database where there once was one.
+- **Old backups** are deleted only on request, with `backup --keep N`.
 
 ### Reading source (phase 3)
 
@@ -87,4 +97,15 @@ Interface work uses the `impeccable` skill.
 
 ## Known gaps
 
-None recorded yet.
+From phase 1:
+
+- If syncing the database's write-ahead log (`-wal`) fails during a commit, the commit reports an error and the database stops writing. SQLite may still bring that commit back at the next start. So an error there means "not known", not "did not happen".
+- Tests kill the process and make system calls fail. None of them cuts the power.
+- There is only one migration so far. Updates from one version to the next are tested with migrations made for the tests, not with two real versions of the server.
+- The locks for the data directory and for backups were tested on local file systems only, not on NFS or SMB. If the database file alone is bind-mounted into two data directories, nothing notices it.
+- The HTTP server got tests with malformed and ambiguous requests and a look at its security by its own builders. The reviewer from outside did not do that part. Phase 8 has to.
+- `http.workers` cannot go above what the runtime allows, about 380 on a machine with 32 cores. The server refuses to start with more.
+- Clients that send just fast enough can occupy all workers. Put a reverse proxy in front that waits for the whole request before it passes it on.
+- An unknown web address answers 200 with the web interface, which then says that there is no such page.
+- The web shell was tested in Chrome only.
+- The arm64 build is made and tested on GitHub's arm64 machines, also in a container of AlmaLinux 9. In Oracle Linux 9 it was only started under emulation, not yet on a real server.

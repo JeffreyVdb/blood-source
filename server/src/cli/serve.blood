@@ -1,0 +1,153 @@
+namespace bs.cli
+
+/// The arguments of `serve`. The options are text, so that `bs.config` can report every wrong one
+/// at once, together with the mistakes in the file.
+@derive(cli.Command)
+pub struct ServeArguments {
+    @cli.Command(value_name: "ADDRESS", help: "Listen on this address and port [default: 127.0.0.1:3000]")
+    pub listen: Option<str>,
+    @cli.Command(value_name: "URL", help: "The address people type, such as https://git.example.com")
+    pub public_url: Option<str>,
+    @cli.Command(value_name: "N", help: "Answer up to N requests at the same time [default: 64]")
+    pub workers: Option<str>,
+    @cli.Command(value_name: "SECONDS", help: "On shutdown, let running requests finish for this long [default: 30]")
+    pub drain_seconds: Option<str>,
+    @cli.Command(value_name: "LEVEL", help: "Log from this level up: trace, debug, info, warn, error [default: info]")
+    pub log_level: Option<str>,
+    @cli.Command(value_name: "FORMAT", help: "Log as text for people or json for machines [default: text]")
+    pub log_format: Option<str>,
+    @cli.Command(help: "Only check the settings, and show where each came from")
+    pub check: bool,
+    @cli.Command(require: "check", help: "With --check, answer with one JSON object on one line")
+    pub json: bool,
+}
+
+priv fn serve(globals: Globals, a: ServeArguments) -> Exit needs { Machine } fails { Problem } {
+    let loaded = configure(globals, serve_flags(a))?
+    if a.check {
+        answer(CheckAnswer { file: loaded.file.clone(), settings: loaded.shown.clone() }, Output { json: a.json })?
+        return .Fine
+    }
+    let logging = loaded.config.log
+    provide { bs.system.LogOutput(logging.level, bs.system.log_shape(logging.format)) } {
+        run_server(loaded.config)?
+    }
+}
+
+/// Runs the server until it is told to stop. `std.Log` goes where the configuration says.
+///
+/// The port and the threads come before the store, so that a wrong setting does not update the
+/// database. Clients
+/// that connect in between wait in the system's queue until the store is ready.
+priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { Problem } {
+    std.Log.log(.Info, "serve", "starting", [
+        .Str("version", bs.build_info.VERSION),
+        .Str("commit", bs.build_info.COMMIT),
+        .Str("data", config.data),
+    ])
+    let most = httpd.most_workers()
+    if config.http.workers > most { fail not_started(.BadWorkers { requested: config.http.workers, limit: most }) }
+    let listener = httpd.bind(config.http.listen.text()) catch { e => fail not_started(e) }
+    let address = listener.address().text()
+    let store = bs.store.open(config.data, .{}) catch {
+        e => {
+            httpd.Listener.close(move listener)
+            fail store_refused(e)
+        },
+    }
+    log_opened(store.migrated())
+
+    let stopper = httpd.Stopper.new()
+    let limits = httpd.Config { workers: config.http.workers, drain_ms: config.http.drain_seconds * 1000 }
+    let served = provide { bs.web.Site(store.handle(), address) } { try httpd.serve(move listener, stopper, limits) }
+    stopper.release()
+    // Last, when no request can use it any more. This also moves the log of SQLite into its file.
+    bs.store.Store.close(move store)
+    if served is .Err(e) { fail not_started(e) }
+    std.Log.log(.Info, "serve", "stopped")
+    .Fine
+}
+
+priv fn log_opened(done: bs.store.Migrated) needs { std.Log } {
+    if done.from == done.to {
+        std.Log.log(.Info, "store", "the database is up to date", [.Int("schema", done.to)])
+    } else {
+        std.Log.log(.Info, "store", if done.from == 0 { "created the database" } else { "updated the database" }, [
+            .Int("from", done.from),
+            .Int("schema", done.to),
+            .Str("snapshot", done.snapshot ?? "none"),
+        ])
+    }
+    if done.cleanup_failed is .Some(reason) {
+        std.Log.log(.Warn, "store", "could not delete old snapshots", [.Str("reason", reason)])
+    }
+}
+
+/// Why nobody is served, and what to do about it.
+priv fn not_started(e: httpd.StartError) -> Problem {
+    match e {
+        .Listen { address, kind } => Problem {
+            what: "Could not listen on $address: ${kind.message()}.",
+            next: match kind {
+                .Other { code } if code == std.os.EADDRINUSE => "Another program uses this address. Stop it, or choose another address with --listen.",
+                .Denied => "Ports below 1024 need special rights. Choose a higher port with --listen, and put a proxy in front.",
+                _ => "Choose an address of this machine with --listen, such as 127.0.0.1:3000.",
+            },
+        },
+        .BadAddress { address } => Problem {
+            what: "$address is not an address to listen on.",
+            next: "Write an address and a port, such as 127.0.0.1:3000.",
+            exit: .Misused,
+        },
+        .BadWorkers { requested, limit } => Problem {
+            what: "On this machine the server can answer at most $limit requests at the same time, not $requested.",
+            next: "Set http.workers (or --workers) to $limit or less.",
+            exit: .Misused,
+        },
+        // A mistake in this program. A test looks for it.
+        .BadRoutes { conflict } => Problem {
+            what: "This build has two addresses that clash: $conflict.",
+            next: "Install another version of Blood Source, and report this.",
+        },
+        .System { kind } => Problem {
+            what: "The system refused what a server needs: ${kind.message()}.",
+            next: "Check the limits of this user: \"ulimit -n\" shows how many files may be open, \"ulimit -u\" how many processes may run. For a systemd service they are LimitNOFILE and LimitNPROC. Then start the server again.",
+        },
+    }
+}
+
+/// The options that are settings, under their names in the configuration.
+priv fn serve_flags(a: ServeArguments) -> Vec<bs.config.Flag> {
+    let out: Vec<bs.config.Flag> = []
+    add_flag(mut out, "http.listen", "--listen", a.listen)
+    add_flag(mut out, "public_url", "--public-url", a.public_url)
+    add_flag(mut out, "http.workers", "--workers", a.workers)
+    add_flag(mut out, "http.drain_seconds", "--drain-seconds", a.drain_seconds)
+    add_flag(mut out, "log.level", "--log-level", a.log_level)
+    add_flag(mut out, "log.format", "--log-format", a.log_format)
+    out
+}
+
+priv fn add_flag(mut out: Vec<bs.config.Flag>, key: str, option: str, value: Option<str>) {
+    if value is .Some(text) {
+        out.push(bs.config.Flag { key: key.clone(), option: option.clone(), value: text.clone() })
+    }
+}
+
+/// The answer of `serve --check`.
+@derive(std.Json)
+priv struct CheckAnswer {
+    file: Option<str>,
+    settings: Vec<bs.config.Shown>,
+}
+
+impl Answer for CheckAnswer {
+    fn words(a: Self) -> str {
+        let file = match a.file {
+            .Some(path) => "The file $path was read.",
+            .None => "No configuration file was read.",
+        }
+        let table = columns([[s.key.clone(), s.value.clone(), s.from.clone()] for s in a.settings])
+        "The settings are valid. $file\n\n$table"
+    }
+}

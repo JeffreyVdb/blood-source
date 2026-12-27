@@ -1,0 +1,57 @@
+namespace bs.cli
+
+test "columns line up, also with letters outside ASCII" {
+    assert columns([["é", "b"], ["ccc", "d"]]) == "é    b\nccc  d"
+    assert columns([]) == ""
+}
+
+test "an answer is words or one line of JSON" {
+    provide { std.sys.Stdio.Capture } {
+        answer(VersionAnswer { version: "1", commit: "\"c\"" }, Output { json: true })?
+        assert std.sys.Stdio.Capture.stdout_text()? == "{\"version\":\"1\",\"commit\":\"\\\"c\\\"\"}\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        answer(VersionAnswer { version: "1", commit: "c" }, Output { json: false })?
+        assert std.sys.Stdio.Capture.stdout_text()? == "blood-source 1 (commit c)\n"
+    }
+}
+
+test "a commit that the build did not know is empty for programs and said to people" {
+    provide { std.sys.Stdio.Capture } {
+        answer(VersionAnswer { version: "1", commit: "" }, Output { json: false })?
+        assert std.sys.Stdio.Capture.stdout_text()? == "blood-source 1 (unknown commit)\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        answer(VersionAnswer { version: "1", commit: "" }, Output { json: true })?
+        assert std.sys.Stdio.Capture.stdout_text()? == "{\"version\":\"1\",\"commit\":\"\"}\n"
+    }
+}
+
+test "a reader that has gone is fine, a full disk is not" {
+    provide { std.sys.Stdio.BrokenPipe } { print("x")? }
+    provide { std.sys.Stdio.Full } {
+        let exit: Exit = try { print("x")?; .Fine } catch { Problem { exit, .. } => exit }
+        assert exit == .Failed
+    }
+}
+
+test "a problem is coloured on a terminal only" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
+        print_problem(Problem { what: "x failed.", next: "Try again." })
+        assert std.sys.Stdio.Capture.stderr_text()?.starts_with("error: x failed.")
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Stdio.Capture.set_tty(true)
+        print_problem(Problem { what: "x failed.", next: "Try again." })
+        assert std.sys.Stdio.Capture.stderr_text()?.starts_with("\u{1b}[1;31merror:\u{1b}[0m")
+    }
+}
+
+test "every option of serve that is a setting names one that exists" {
+    let all = "--listen a --public-url a --workers a --drain-seconds a --log-level a --log-format a"
+    let words = std.text.split_whitespace("serve $all")
+    let parsed = cli.parse<Arguments>(words)?
+    let known = [s.key.clone() for s in bs.config.settings()]
+    if parsed.command is .Serve(a) {
+        let flags = serve_flags(a)
+        assert flags.len() == 6
+        for f in flags { assert known.contains(f.key) }
+    }
+}

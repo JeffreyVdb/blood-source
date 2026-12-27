@@ -1,0 +1,59 @@
+namespace bs.system.tests
+
+priv fn one_number(n: i64) -> sql.Rows {
+    sql.Rows { columns: ["version"], items: [sql.Record { vals: [sql.int(n)] }] }
+}
+
+/// A database that writes, or one that stopped.
+priv layer Writing: bs.store.Writer { fn stopped() -> Option<str> { .None } }
+priv layer Stopped: bs.store.Writer { fn stopped() -> Option<str> { .Some("disk I/O error") } }
+
+test "status has the newest migration when the database answers" {
+    provide { bs.system.System.Live, Writing, sql.Recorder(.Sqlite), std.Log.Null } {
+        sql.RecorderCtrl.push_rows(one_number(7))
+        let status = bs.system.System.status()
+        assert status.ready
+        assert status.schema == Option.Some(7)
+        assert status.version == bs.build_info.VERSION
+        assert status.commit == bs.build_info.COMMIT
+    }
+}
+
+test "status says so when the database does not answer, and logs the reason" {
+    let lines = log.Ring.Buffer.new(8)
+    defer lines.close()
+    provide { bs.system.System.Live, Writing, sql.Recorder(.Sqlite), std.Log.Null, std.sys.Clock.Fixed, log.Ring(lines) } {
+        sql.RecorderCtrl.push_rows_err(.Busy)
+        let status = bs.system.System.status()
+        assert !status.ready
+        assert status.schema is .None
+        assert lines.len() == 1
+    }
+}
+
+test "a database that no longer writes is not ready, although it answers" {
+    provide { bs.system.System.Live, Stopped, sql.Recorder(.Sqlite), std.Log.Null } {
+        sql.RecorderCtrl.push_rows(one_number(7))
+        let status = bs.system.System.status()
+        assert !status.ready
+        assert status.schema == Option.Some(7)
+    }
+}
+
+test "status as JSON" {
+    let up = bs.system.Status { version: "1.0", commit: "abc", ready: true, schema: .Some(3) }
+    assert std.json.encode(up) == r#"{"version":"1.0","commit":"abc","ready":true,"schema":3}"#
+    let down = bs.system.Status { version: "1.0", commit: "abc", ready: false, schema: .None }
+    assert std.json.encode(down) == r#"{"version":"1.0","commit":"abc","ready":false,"schema":null}"#
+}
+
+/// Callers are tested with a stub like this one instead of a database.
+priv layer Stub: bs.system.System {
+    fn status() -> bs.system.Status {
+        bs.system.Status { version: "1.0", commit: "abc", ready: true, schema: .Some(3) }
+    }
+}
+
+test "a stub stands in for the service" {
+    provide { Stub } { assert bs.system.System.status().ready }
+}

@@ -1,7 +1,5 @@
 /* The landing page. The artery is drawn by design/artery.mjs; --ax is its middle, --k its scale. */
 html{scroll-behavior:smooth}
-.skip{position:absolute;top:8px;left:8px;z-index:9;transform:translateY(-200%)}
-.skip:focus{transform:none}
 main{overflow:clip}
 section{position:relative}
 .on-serum{background:var(--serum);--ground:var(--serum);--sheet:var(--paper);--ink:var(--clot);--muted:var(--bruise);--act:var(--scarlet);--act-hover:#a90c20;--on-act:var(--bone);--focus:var(--clot);--line:var(--hairline);--control-edge:var(--edge);--hover:#ffe3dd}

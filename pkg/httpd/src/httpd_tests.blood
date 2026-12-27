@@ -1,0 +1,405 @@
+/// Requests to a site in memory. What needs sockets, threads or signals is in `tests/httpd`.
+namespace httpd
+
+priv const HELLO: u32 = 1
+priv const ECHO: u32 = 2
+priv const SMALL: u32 = 3
+priv const IGNORE: u32 = 4
+priv const STREAM: u32 = 5
+priv const SHORT: u32 = 6
+priv const LONG: u32 = 7
+priv const NOTHING: u32 = 8
+priv const HEADERS: u32 = 9
+priv const LATE: u32 = 10
+priv const TWICE: u32 = 11
+priv const PARAMS: u32 = 12
+priv const EVENTS: u32 = 13
+priv const BARE: u32 = 14
+priv const DISCARD: u32 = 15
+priv const DEFAULT: u32 = 16
+priv const EARLY: u32 = 17
+priv const LISTS: u32 = 18
+
+priv layer TestSite: Site needs { Io } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let any_length = http.RoutePolicy { body_plan: http.BodyPlan.Pipe }
+        b.add(.Get, "/", HELLO)?
+        b.add(.Post, "/echo", ECHO, any_length)?
+        b.add(.Post, "/small", SMALL, http.RoutePolicy { max_body: .Some(10) })?
+        b.add(.Post, "/default", DEFAULT)?
+        b.add(.Post, "/ignore", IGNORE, any_length)?
+        b.add(.Get, "/stream", STREAM)?
+        b.add(.Get, "/short", SHORT)?
+        b.add(.Get, "/long", LONG)?
+        b.add(.Get, "/nothing", NOTHING)?
+        b.add(.Get, "/headers", HEADERS)?
+        b.add(.Get, "/late", LATE)?
+        b.add(.Get, "/twice", TWICE)?
+        b.add(.Get, "/{owner}/{repo}/raw", PARAMS)?
+        b.add(.Get, "/events", EVENTS)?
+        b.add(.Get, "/bare/{status}", BARE)?
+        b.add(.Post, "/early", EARLY)?
+        b.add(.Get, "/lists", LISTS)?
+        b.add(.Post, "/discard", DISCARD, http.RoutePolicy { body_plan: http.BodyPlan.Discard })?
+    }
+
+    fn handle(mut call: Call) fails { Error } {
+        match call.route_id() {
+            HELLO => call.reply(http.Response.text(200, "hello"))?,
+            ECHO => {
+                call.start(200, http.HeaderBuf.new())?
+                let buffer = std.bytes.Bytes.new()
+                while call.read(mut buffer, 7)? > 0 {
+                    call.write(buffer)?
+                    buffer.clear()
+                }
+            },
+            SMALL | DEFAULT | DISCARD => {
+                let body = call.read_all(1_000_000)?
+                call.reply(http.Response.text(200, "${body.len()}"))?
+            },
+            IGNORE => call.reply(http.Response.text(200, "ignored"))?,
+            STREAM => {
+                call.start(200, http.HeaderBuf.new())?
+                for i in 0..3 {
+                    call.write("part $i;")?
+                    call.flush()?
+                }
+            },
+            SHORT => {
+                call.start_sized(200, http.HeaderBuf.new(), 10)?
+                call.write("four")?
+                // Without this nothing would have left, and the client would get a 500.
+                if call.query("flush") is .Some(_) { call.flush()? }
+            },
+            LONG => {
+                call.start_sized(200, http.HeaderBuf.new(), 2)?
+                call.write("four")?
+            },
+            HEADERS => {
+                assert !call.set_header("X-Bad", "a\r\nX-Injected: b")
+                assert !call.set_header("X Bad", "a")
+                assert !call.set_header("Content-Length", "3")
+                assert !call.set_header("Transfer-Encoding", "chunked")
+                assert call.set_header("X-Common", "from hook")
+                let headers = http.HeaderBuf.new()
+                assert !headers.push("X-Bad", "a\nb")
+                assert headers.push("x-frame-options", "SAMEORIGIN")
+                call.start(200, headers)?
+            },
+            LATE => {
+                call.reply(http.Response.text(200, "first"))?
+                call.write("more")?
+            },
+            TWICE => {
+                call.reply(http.Response.text(200, "first"))?
+                call.reply(http.Response.text(200, "second"))?
+            },
+            PARAMS => {
+                let text = "${call.param(0) ?? "?"}|${call.param_named("repo") ?? "?"}|${call.param_named("nope") ?? "?"}|${call.query("ref") ?? "?"}|${call.route()}"
+                call.reply(http.Response.text(200, text))?
+            },
+            EVENTS => {
+                call.start_events()?
+                let out = std.bytes.Bytes.new()
+                loop {
+                    out.clear()
+                    http.sse_event(mut out, "tick", "", "x")
+                    call.write(out)?
+                    call.flush()?
+                    if call.pause(1000) != .Elapsed { break }
+                }
+            },
+            EARLY => {
+                call.start(200, http.HeaderBuf.new())?
+                call.write("early ")?
+                if call.query("flush") is .Some(_) { call.flush()? }
+                call.write(call.read_all(100)?)?
+            },
+            LISTS => call.reply(http.Response.text(200, "[${call.header_list("accept") ?? "none"}]"))?,
+            BARE => {
+                let status = std.num.parse_u64(call.param(0) ?? "") ?? 0
+                call.start(status.to_u16(), http.HeaderBuf.new())?
+                call.write("not to be seen")?
+            },
+            _ => (),
+        }
+    }
+
+    fn begin(mut call: Call) {
+        let _ = call.set_header("X-Request-Id", "id-${call.serial()}")
+        let _ = call.set_header("X-Frame-Options", "DENY")
+    }
+}
+
+/// The status of the only reply to these bytes, which must also be the last on the connection.
+priv fn refused(bytes: str) -> u16 needs { Site, Io } fails { http.RouteConflict } {
+    // A second request follows, which must not be answered.
+    let all = Request.raw("${bytes}GET / HTTP/1.1\r\nHost: a\r\n\r\n").send_all()?
+    if all.len() != 1 { return 0 }
+    if all[0].header("Connection") != .Some("close") { return 1 }
+    all[0].status
+}
+
+test "a request gets its reply" {
+    provide { Io.Memory, TestSite } {
+        let r = Request.get("/").send()?
+        assert r.status == 200
+        assert r.text() == "hello"
+        assert r.complete
+        assert r.header("content-length") == .Some("5")
+        assert r.header("Connection") == .None
+        assert r.header("Date") is .Some(_)
+    }
+}
+
+test "addresses without a handler" {
+    provide { Io.Memory, TestSite } {
+        assert Request.get("/nowhere").send()?.status == 404
+        let wrong = Request.post("/", b"").send()?
+        assert wrong.status == 405
+        assert wrong.header("Allow") is .Some(_)
+        assert Request.get("/nothing").send()?.status == 500
+    }
+}
+
+test "parameters and queries are decoded" {
+    provide { Io.Memory, TestSite } {
+        let r = Request.get("/a%20b/c%26d/raw?ref=x+y%26").send()?
+        assert r.text() == "a b|c&d|?|x y&|/{owner}/{repo}/raw"
+        let bad = Request.get("/%ff/r/raw?ref=%zz").send()?
+        assert bad.text() == "?|r|?|?|/{owner}/{repo}/raw" || bad.status == 400
+    }
+}
+
+test "bodies stream through, however they arrive" {
+    provide { Io.Memory, TestSite } {
+        let body = "0123456789".repeat(50)
+        for piece in [1u64, 2, 3, 7, 64, 65_536] {
+            let sized = Request.post("/echo", body).in_pieces(piece).send()?
+            assert sized.text() == body && sized.complete
+            let chunked = Request.post("/echo", body).in_chunks(13).in_pieces(piece).send()?
+            assert chunked.text() == body && chunked.complete
+        }
+        assert Request.post("/echo", b"").send()?.complete
+        assert Request.post("/echo", b"").in_chunks(5).send()?.complete
+    }
+}
+
+test "body limits" {
+    provide { Io.Memory, TestSite } {
+        assert Request.post("/small", b"0123456789").send()?.text() == "10"
+        assert Request.post("/small", b"0123456789").in_chunks(3).send()?.text() == "10"
+        for r in [Request.post("/small", b"01234567890"), Request.post("/small", b"01234567890").in_chunks(4)] {
+            let reply = r.send()?
+            assert reply.status == 413
+            assert reply.header("Connection") == .Some("close")
+        }
+        assert Request.post("/default", b"0123").send(Config { max_body: 4 })?.status == 200
+        assert Request.post("/default", b"01234").send(Config { max_body: 4 })?.status == 413
+        assert Request.post("/discard", b"0").send()?.status == 413
+        assert Request.post("/discard", b"").send()?.status == 200
+    }
+}
+
+test "100 Continue only when the handler reads" {
+    provide { Io.Memory, TestSite } {
+        let head = "HTTP/1.1\r\nHost: a\r\nContent-Length: 4\r\nExpect: 100-continue\r\n\r\n"
+        // The client closes before it sends the body, so the server has asked and got nothing.
+        let asked = Request.raw("POST /default $head").send_all()?
+        assert asked.len() == 0
+        let ignored = Request.raw("POST /ignore $head").send_all()?
+        assert ignored.len() == 1 && !ignored[0].continued
+        // The body isn't coming, or is it? Such a connection can't be used again.
+        assert ignored[0].header("Connection") == .Some("close")
+        let too_long = Request.raw("POST /small HTTP/1.1\r\nHost: a\r\nContent-Length: 40\r\nExpect: 100-continue\r\n\r\n").send()?
+        assert too_long.status == 413 && !too_long.continued
+        let read = Request.post("/default", b"abcd").with_header("Expect", "100-continue").in_pieces(1).send()?
+        assert read.status == 200 && read.text() == "4"
+    }
+}
+
+test "100 Continue also after start, as long as nothing has left" {
+    provide { Io.Memory, TestSite } {
+        for (target, continued) in [("/early", true), ("/early?flush=1", false)] {
+            let r = Request.post(target, b"abcd").with_header("Expect", "100-continue").in_pieces(1).send()?
+            assert r.status == 200 && r.text() == "early abcd" && r.complete
+            assert r.continued == continued
+        }
+    }
+}
+
+test "a header in several lines is one list" {
+    provide { Io.Memory, TestSite } {
+        assert Request.get("/lists").send()?.text() == "[none]"
+        assert Request.get("/lists").with_header("Accept", "a").with_header("X-Accept", "x").send()?.text() == "[a]"
+        let r = Request.get("/lists").with_header("Accept", " a;q=1 ").with_header("Other", "x").with_header("ACCEPT", "").with_header("accept", "b, c").send()?
+        assert r.text() == "[a;q=1, , b, c]"
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("GET /lists HTTP/1.1\r\nHost: a\r\nAccept: ")
+        bytes.push_bytes([0xff])
+        bytes.push_str("\r\nAccept: b\r\n\r\n")
+        assert Request.raw(bytes).send()?.text() == "[b]"
+    }
+}
+
+test "requests follow each other on a connection" {
+    provide { Io.Memory, TestSite } {
+        let three = "GET / HTTP/1.1\r\nHost: a\r\n\r\nPOST /ignore HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabcGET /nowhere HTTP/1.1\r\nHost: a\r\n\r\n"
+        for piece in [1u64, 5, 65_536] {
+            let all = Request.raw(three).in_pieces(piece).send_all()?
+            assert all.len() == 3
+            assert all[0].status == 200 && all[1].text() == "ignored" && all[2].status == 404
+        }
+        let closed = Request.raw("GET / HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n").send_all()?
+        assert closed.len() == 1
+        // A body that is too long to drop ends the connection.
+        let long = Request.post("/ignore", b"0123456789").send(Config { max_drain: 5 })?
+        assert long.header("Connection") == .Some("close")
+    }
+}
+
+test "HTTP/1.0" {
+    provide { Io.Memory, TestSite } {
+        let stream = Request.raw("GET /stream HTTP/1.0\r\n\r\n").send()?
+        assert stream.text() == "part 0;part 1;part 2;"
+        assert stream.header("Transfer-Encoding") == .None && stream.header("Connection") == .Some("close")
+        let kept = Request.raw("GET / HTTP/1.0\r\nConnection: keep-alive\r\n\r\nGET / HTTP/1.0\r\n\r\n").send_all()?
+        assert kept.len() == 2 && kept[0].header("Connection") == .Some("keep-alive")
+    }
+}
+
+test "replies without a body" {
+    provide { Io.Memory, TestSite } {
+        let head = Request.new("HEAD", "/").send()?
+        assert head.status == 200 || head.status == 405
+        for status in ["204", "304"] {
+            let wire = "GET /bare/$status HTTP/1.1\r\nHost: a\r\n\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n"
+            let all = Request.raw(wire).send_all()?
+            assert all.len() == 2 && all[0].body.len() == 0 && all[1].text() == "hello"
+            assert all[0].header("Content-Length") == .None && all[0].header("Transfer-Encoding") == .None
+        }
+        // Informational and impossible statuses are not a handler's to send.
+        for status in ["0", "100", "600"] { assert Request.get("/bare/$status").send()?.status == 500 }
+    }
+}
+
+test "a reply that isn't whole doesn't look whole" {
+    provide { Io.Memory, TestSite } {
+        let sent = Request.get("/short?flush=1").send()?
+        assert sent.status == 200 && !sent.complete && sent.text() == "four"
+        // As long as nothing has left, the client gets an honest error.
+        assert Request.get("/short").send()?.status == 500
+        assert Request.get("/long").send()?.status == 500
+        assert Request.get("/late").send()?.text() == "first"
+        assert Request.get("/twice").send_all()?.len() == 1
+    }
+}
+
+test "headers are checked, and a handler's own wins" {
+    provide { Io.Memory, TestSite } {
+        let r = Request.get("/headers").send()?
+        assert r.status == 200
+        assert r.header("X-Bad") == .None && r.header("X-Injected") == .None
+        assert r.header("X-Common") == .Some("from hook")
+        assert r.header("X-Frame-Options") == .Some("SAMEORIGIN")
+        assert !r.headers.contains("DENY")
+        // Refusals pass the same hook.
+        let bad = Request.raw("nonsense\r\n\r\n").send()?
+        assert bad.status == 400 && bad.header("X-Frame-Options") == .Some("DENY") && bad.header("X-Request-Id") is .Some(_)
+    }
+}
+
+test "ambiguous requests are refused and end the connection" {
+    provide { Io.Memory, TestSite } {
+        assert refused("POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")? == 400
+        assert refused("POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabc")? == 400
+        assert refused("POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: +3\r\n\r\nabc")? == 400
+        assert refused("POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 99999999999999999999\r\n\r\nabc")? == 400
+        assert refused("POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n")? >= 400
+        assert refused("POST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")? >= 400
+        assert refused("POST /echo HTTP/1.0\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n")? == 400
+        assert refused("GET / HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n")? == 400
+        assert refused("GET / HTTP/1.1\r\n\r\n")? == 400
+        assert refused("GET / HTTP/1.1\r\nHost: a\r\nX: b\r\n folded\r\n\r\n")? == 400
+        assert refused("GET / HTTP/1.1\r\nHost : a\r\n\r\n")? == 400
+        assert refused("GET / HTTP/1.1\nHost: a\n\n")? == 400
+        assert refused("GET / HTTP/1.1\r\nHost: a\nX: b\r\n\r\n")? == 400
+        assert refused("CONNECT a:1 HTTP/1.1\r\nHost: a\r\n\r\n")? == 501
+    }
+}
+
+test "a head with bare line feeds is refused without waiting for more" {
+    provide { Io.Memory, TestSite } {
+        assert Request.raw("GET / HTTP/1.1\nHost: a\n\n").send()?.status == 400
+        assert Request.raw("\nGET / HTTP/1.1\r\n").send()?.status == 400
+    }
+}
+
+test "bad chunks end the connection" {
+    provide { Io.Memory, TestSite } {
+        let head = "POST /default HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"
+        for body in ["x\r\n", "3\nabc\r\n0\r\n\r\n", "3\r\nabcd\r\n0\r\n\r\n", "-1\r\n", "fffffffffffffffff\r\n", " 3\r\nabc\r\n0\r\n\r\n"] {
+            assert refused("$head$body")? >= 400
+        }
+    }
+}
+
+test "limits on the head" {
+    provide { Io.Memory, TestSite } {
+        let long = Request.get("/").with_header("X-Long", "a".repeat(5000)).send(Config { max_head: 4096 })?
+        assert long.status == 431
+        let many = Request.get("/")
+        for i in 0..30 { many = many.with_header("X-$i", "a") }
+        assert many.send(Config { max_headers: 20 })?.status == 431
+        assert many.send()?.status == 200
+    }
+}
+
+test "one empty line before a request is ignored" {
+    provide { Io.Memory, TestSite } {
+        for piece in [1u64, 3, 65_536] {
+            assert Request.raw("\r\nGET / HTTP/1.1\r\nHost: a\r\n\r\n").in_pieces(piece).send()?.status == 200
+        }
+    }
+}
+
+test "a client that leaves ends the stream" {
+    provide { Io.Memory, TestSite } {
+        let r = Request.get("/events").leaving_after(2000).send()?
+        assert r.status == 200 && !r.complete
+        assert r.body.len() > 1000
+    }
+}
+
+test "streams end when the server stops" {
+    provide { Io.Memory, TestSite } {
+        let r = Request.get("/events").while_stopping().send()?
+        assert r.complete && r.text().contains("data: x")
+        assert r.header("Connection") == .Some("close")
+    }
+}
+
+/// Bytes that look a little like HTTP, so that they get past the first check now and then.
+priv fn garbage(mut rng: std.rand.Rng) -> std.bytes.Bytes {
+    let words = ["GET ", "POST ", "/", "/echo", "/default", "?", "%", "%zz", " HTTP/1.1\r\n", " HTTP/1.0\r\n", "\r\n", "\n", "\r", ":", " ", "Host: a\r\n", "Content-Length: ", "Transfer-Encoding: chunked\r\n", "Expect: 100-continue\r\n", "0", "5", "ffffffffffffffff", "18446744073709551615", "\r\n\r\n", "0\r\n\r\n", "HEAD ", "*", "http://a/", ";", ","]
+    let out = std.bytes.Bytes.new()
+    for _ in 0..rng.below(24) {
+        if rng.below(6) == 0 {
+            out.push_byte(rng.below(256).to_u8())
+        } else {
+            out.push_str(words[rng.below(words.len())])
+        }
+    }
+    out
+}
+
+test "nothing a client sends stops the process" (seed: u64) {
+    provide { Io.Memory, TestSite } {
+        let rng = std.rand.seeded(seed)
+        for _ in 0..500 {
+            let bytes = garbage(mut rng)
+            let _ = Request.raw(bytes).in_pieces(1 + rng.below(40)).send_all()?
+        }
+    }
+}

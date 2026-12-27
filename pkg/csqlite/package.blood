@@ -1,0 +1,33 @@
+/// The official SQLite C library as an adapter for `sql.Db`.
+Package {
+    name: "csqlite"
+    src: "src"
+    deps: [Dep { name: "sql", source: .Blood, caps: [.Clock] }]
+    ffi: Ffi {
+        symbols: ["csq_*"]
+        common: Link {
+            c_sources: ["native/csqlite.c", "native/sqlite/sqlite3.c"]
+            include_dirs: ["native/sqlite"]
+            // What each option is for is in README.md.
+            c_flags: [
+                "-O2",
+                "-DSQLITE_THREADSAFE=1",
+                "-DSQLITE_DEFAULT_SYNCHRONOUS=2",
+                "-DSQLITE_DEFAULT_WAL_SYNCHRONOUS=2",
+                "-DSQLITE_DEFAULT_FOREIGN_KEYS=1",
+                "-DSQLITE_DEFAULT_FILE_PERMISSIONS=0600",
+                "-DSQLITE_DEFAULT_MEMSTATUS=0",
+                "-DSQLITE_TRUSTED_SCHEMA=0",
+                "-DSQLITE_DQS=0",
+                "-DSQLITE_TEMP_STORE=2",
+                "-DSQLITE_LIKE_DOESNT_MATCH_BLOBS",
+                "-DSQLITE_OMIT_LOAD_EXTENSION",
+                "-DSQLITE_OMIT_SHARED_CACHE",
+                "-DSQLITE_OMIT_DEPRECATED",
+                "-DSQLITE_ENABLE_FTS5",
+                "-DSQLITE_ENABLE_DBSTAT_VTAB",
+            ]
+            libs: ["m"]
+        }
+    }
+}

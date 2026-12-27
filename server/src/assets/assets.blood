@@ -1,0 +1,312 @@
+/// The web interface inside the binary: which file answers an address, and in which form.
+///
+/// Nothing here opens a socket. `answer` says what to send, and `Answer.each_part`
+/// gives the body. Everything from a client is only compared, never used as an index or in
+/// unchecked arithmetic, so no request can end the process.
+namespace bs.assets
+
+/// How the bytes of a file are packed.
+@derive(Copy, Eq, Show)
+pub enum Form { Plain, Gzip, Brotli }
+
+/// A file of the web interface.
+pub struct File {
+    pub id: u64,
+    pub path: str,
+    pub content_type: str,
+    /// Its name has a hash of its content, so it never changes.
+    pub immutable: bool,
+    /// Lengths in bytes. A packed form that isn't there has 0.
+    pub plain_len: u64,
+    pub gzip_len: u64,
+    pub brotli_len: u64,
+    /// For each form the start of the SHA-256 of exactly its bytes, in hexadecimal.
+    pub plain_hash: str,
+    pub gzip_hash: str,
+    pub brotli_hash: str,
+}
+
+/// Where the files are. `Embedded` has those in the binary; tests bring their own.
+pub service Files {
+    /// The file with exactly this path, such as `/index.html`.
+    fn find(path: str) -> Option<File>
+    /// Fills `out` with bytes of a file from `at` on, and returns how many: 0 at the end.
+    fn read(id: u64, form: Form, at: u64, mut out: [u8]) -> u64
+}
+
+/// The C functions of `embedded.c`, which only read constants. Provide it together with `Embedded`.
+pub shareable extern service Packed {
+    fn find(path: [u8]) -> u64 = "bs_web_find"
+    fn count() -> u64 = "bs_web_count"
+    fn immutable(id: u64) -> u8 = "bs_web_immutable"
+    fn len(id: u64, form: u64) -> u64 = "bs_web_len"
+    fn read(id: u64, form: u64, at: u64, mut out: [u8]) -> u64 = "bs_web_read"
+    fn text(id: u64, field: u64, mut out: [u8]) -> u64 = "bs_web_text"
+    fn hash(id: u64, form: u64, mut out: [u8]) -> u64 = "bs_web_hash"
+}
+
+/// The files that `scripts/pack-web` put in the binary.
+pub layer Embedded: Files needs { Packed } {
+    fn find(path: str) -> Option<File> {
+        let id = Packed.find(path)
+        if id >= Packed.count() { return .None }
+        .Some(File {
+            id,
+            path: packed_text(id, 0),
+            content_type: packed_text(id, 1),
+            immutable: Packed.immutable(id) != 0,
+            plain_len: Packed.len(id, form_number(.Plain)),
+            gzip_len: Packed.len(id, form_number(.Gzip)),
+            brotli_len: Packed.len(id, form_number(.Brotli)),
+            plain_hash: packed_hash(id, .Plain),
+            gzip_hash: packed_hash(id, .Gzip),
+            brotli_hash: packed_hash(id, .Brotli),
+        })
+    }
+
+    fn read(id: u64, form: Form, at: u64, mut out: [u8]) -> u64 {
+        Packed.read(id, form_number(form), at, mut out)
+    }
+}
+
+priv fn form_number(form: Form) -> u64 {
+    match form { .Plain => 0, .Gzip => 1, .Brotli => 2 }
+}
+
+priv fn packed_text(id: u64, field: u64) -> str needs { Packed } {
+    let text = std.bytes.Bytes.zeroed(256)
+    let len = Packed.text(id, field, mut text)
+    text.resize(std.num.min(len, 256), 0)
+    text.to_str() ?? ""
+}
+
+priv fn packed_hash(id: u64, form: Form) -> str needs { Packed } {
+    let text = std.bytes.Bytes.zeroed(64)
+    let len = Packed.hash(id, form_number(form), mut text)
+    text.resize(std.num.min(len, 64), 0)
+    text.to_str() ?? ""
+}
+
+/// What a request says that matters here. Join a header that comes more than once with ", ".
+pub struct Ask {
+    pub method: str,
+    /// The path as it was sent. A query after `?` is ignored.
+    pub path: str,
+    pub accept: Option<str> = .None,
+    pub accept_encoding: Option<str> = .None,
+    pub if_none_match: Option<str> = .None,
+}
+
+pub struct Header { pub name: str, pub value: str }
+
+/// What an answer has for a body.
+pub enum Body {
+    /// Nothing to send, as for HEAD and 304.
+    Empty,
+    /// A few words, for errors.
+    Text(str),
+    /// A file, in the form the client asked for.
+    File { id: u64, form: Form, len: u64 },
+}
+
+/// A complete answer. `headers` has Content-Length wherever HTTP wants it, so don't add one.
+pub struct Answer {
+    pub status: u16,
+    pub headers: Vec<Header>,
+    pub body: Body,
+}
+
+/// The security headers of a page. `answer` already puts them on every page it gives.
+pub fn page_headers() -> Vec<Header> {
+    [
+        header("Content-Security-Policy", CONTENT_POLICY),
+        header("Referrer-Policy", "same-origin"),
+        header("Cross-Origin-Opener-Policy", "same-origin"),
+        header("Permissions-Policy", "camera=(), geolocation=(), microphone=(), payment=(), usb=()"),
+    ]
+}
+
+/// Pages load only what this server sends, run no inline script or style, and can't be framed.
+pub const CONTENT_POLICY: str = "default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+
+/// Answers a request for a file or a page of the web interface.
+///
+/// An address without a file gets the interface itself, which reads the address and shows the right
+/// page, or its own "not found". The status is 200 even then: the server doesn't know the pages yet.
+/// Below `/api/` and `/assets/`, and for clients that don't take HTML, it is a real 404.
+pub fn answer(ask: Ask) -> Answer needs { Files } {
+    let head = ask.method == "HEAD"
+    if !head && ask.method != "GET" {
+        return refusal(405, "This HTTP method is not allowed for this address.\n", [header("Allow", "GET, HEAD")], false)
+    }
+
+    let path = path_of(ask.path)
+    let name = if path == "/" { "/index.html" } else { path.clone() }
+    if Files.find(name) is .Some(file) { return file_answer(ask, file, "Accept-Encoding", head) }
+
+    if is_below(path, "/api") || is_below(path, "/assets") {
+        return refusal(404, "There is nothing at this address.\n", [], head)
+    }
+    let vary = "Accept, Accept-Encoding"
+    if takes_html(ask.accept) {
+        if Files.find("/index.html") is .Some(file) { return file_answer(ask, file, vary, head) }
+    }
+    refusal(404, "There is nothing at this address.\n", [header("Vary", vary)], head)
+}
+
+/// The size of a part from `each_part`, at most.
+pub const PART_LEN: u64 = 65536
+
+/// Hands the body over in parts of at most `PART_LEN`, so that a large file never lies in memory
+/// as a whole. `send` may fail, for example when the client is gone.
+pub fn Answer.each_part(a: Answer, send: [u8] -> () fails E) needs { Files } fails E {
+    match a.body {
+        .Empty => {},
+        .Text(text) => send(text)?,
+        .File { id, form, len } => {
+            let part = std.bytes.Bytes.zeroed(std.num.min(len, PART_LEN))
+            let at: u64 = 0
+            while at < len {
+                let n = Files.read(id, form, at, mut part.slice_mut(0, part.len()))
+                if n == 0 { break }
+                send(part.view_of()[0..n])?
+                at += n
+            }
+        },
+    }
+}
+
+priv fn header(name: str, value: str) -> Header { Header { name: name.clone(), value: value.clone() } }
+
+priv fn refusal(status: u16, text: str, move extra: Vec<Header>, head: bool) -> Answer {
+    let headers = move extra
+    headers.push(header("Content-Type", "text/plain; charset=utf-8"))
+    headers.push(header("Content-Length", "${text.len()}"))
+    headers.push(header("Cache-Control", "no-store"))
+    headers.push(header("X-Content-Type-Options", "nosniff"))
+    Answer { status, headers, body: if head { .Empty } else { .Text(text.clone()) } }
+}
+
+priv fn file_answer(ask: Ask, file: File, vary: str, head: bool) -> Answer {
+    let form = choose_form(ask.accept_encoding, file)
+    let (len, coding, hash) = match form {
+        .Plain => (file.plain_len, "", file.plain_hash.clone()),
+        .Gzip => (file.gzip_len, "gzip", file.gzip_hash.clone()),
+        .Brotli => (file.brotli_len, "br", file.brotli_hash.clone()),
+    }
+    // Each form has a tag of its own: a strong tag stands for exactly these bytes.
+    let tag = "\"$hash\""
+
+    let headers: Vec<Header> = [
+        header("ETag", tag),
+        header("Cache-Control", if file.immutable { "public, max-age=31536000, immutable" } else { "no-cache" }),
+        header("Vary", vary),
+        header("X-Content-Type-Options", "nosniff"),
+    ]
+    if file.content_type.starts_with("text/html") { headers.append_move(page_headers()) }
+    if has_tag(ask.if_none_match, tag) { return Answer { status: 304, headers, body: .Empty } }
+
+    headers.push(header("Content-Type", file.content_type))
+    headers.push(header("Content-Length", "$len"))
+    if coding != "" { headers.push(header("Content-Encoding", coding)) }
+    Answer { status: 200, headers, body: if head { .Empty } else { .File { id: file.id, form, len } } }
+}
+
+/// The path without its query.
+priv fn path_of(target: str) -> str {
+    for part in target.split("?") { return part.clone() }
+    ""
+}
+
+/// Whether `path` is `top` or below it.
+priv fn is_below(path: str, top: str) -> bool { path == top || path.starts_with("$top/") }
+
+/// Whether an `If-None-Match` names this tag. A weak tag of the same text counts, as RFC 9110 says.
+priv fn has_tag(value: Option<str>, tag: str) -> bool {
+    let .Some(list) = value else { return false }
+    if list.trim() == "*" { return true }
+    // A tag may hold commas, so cut at its quotes: every second piece is the inside of one.
+    let inside = false
+    for part in list.split("\"") {
+        if inside && "\"$part\"" == tag { return true }
+        inside = !inside
+    }
+    false
+}
+
+/// The packed form a client likes best, and the smallest among those it likes as much.
+///
+/// Without `Accept-Encoding` the file goes out plain. So it does when the client refuses every
+/// form, because an answer it may not want is of more use than none.
+priv fn choose_form(accept: Option<str>, file: File) -> Form {
+    let .Some(list) = accept else { return .Plain }
+    let brotli = if file.brotli_len > 0 { weight(list, ["br"], 0) } else { 0 }
+    let gzip = if file.gzip_len > 0 { weight(list, ["gzip", "x-gzip"], 0) } else { 0 }
+    // Plain is always allowed unless refused, but only a client that names it prefers it.
+    let plain = weight(list, ["identity"], 1)
+    let brotli_first = file.brotli_len <= file.gzip_len || gzip == 0
+
+    if brotli > 0 && brotli >= plain && (brotli > gzip || (brotli == gzip && brotli_first)) { return .Brotli }
+    if gzip > 0 && gzip >= plain { return .Gzip }
+    .Plain
+}
+
+/// The weight, 0 to 1000, of the first of `names` in a list such as `br;q=0.8, *;q=0.1`.
+/// `*` stands for whatever is not named. `missing` is the weight when neither is there.
+priv fn weight(list: str, names: Vec<str>, missing: u64) -> u64 {
+    let any = missing
+    for item in list.split(",") {
+        let parts = item.split(";")
+        let name = (parts.get(0) ?? "").trim()
+        if names.contains(std.text.ascii_lower_str(name)) { return quality(parts) }
+        if name == "*" { any = quality(parts) }
+    }
+    any
+}
+
+/// Whether a client takes HTML. The most exact range counts, and no `Accept` means anything goes.
+priv fn takes_html(accept: Option<str>) -> bool {
+    let .Some(list) = accept else { return true }
+    let best: u64 = 0
+    let takes = false
+    for item in list.split(",") {
+        let parts = item.split(";")
+        let exact: u64 = match std.text.ascii_lower_str((parts.get(0) ?? "").trim()) {
+            "text/html" => 3,
+            "text/*" => 2,
+            "*/*" => 1,
+            _ => 0,
+        }
+        if exact > best {
+            best = exact
+            takes = quality(parts) > 0
+        }
+    }
+    takes
+}
+
+/// The `q` among the parameters of an item, in thousandths: 1000 without one, 0 if it makes no sense.
+priv fn quality(parts: Vec<str>) -> u64 {
+    for part in parts {
+        let text = std.text.ascii_lower_str(part.trim())
+        if !text.starts_with("q=") { continue }
+        return match text {
+            "q=1" | "q=1." | "q=1.0" | "q=1.00" | "q=1.000" => 1000,
+            _ => thousandths(text),
+        }
+    }
+    1000
+}
+
+/// Reads `q=0.123` as 123.
+priv fn thousandths(text: str) -> u64 {
+    if !text.starts_with("q=0.") || text.len() > 7 { return 0 }
+    let total: u64 = 0
+    let unit: u64 = 100
+    for c in text.replace("q=0.", "").chars() {
+        if c < '0' || c > '9' { return 0 }
+        total += (c - '0').to_u64() * unit
+        unit = unit / 10
+    }
+    total
+}

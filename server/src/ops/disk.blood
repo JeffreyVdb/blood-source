@@ -1,0 +1,29 @@
+/// How much space a file system has left.
+namespace bs.ops
+
+/// The call for free space, which Blood's library lacks.
+pub shareable extern service Disk {
+    priv fn statvfs(@ptr path: [u8], mut out: StatVfs) -> i32 fails { std.os.Errno } = "statvfs";
+}
+
+/// `struct statvfs` of glibc on 64-bit Linux, the same on x86-64 and arm64: 112 bytes.
+@repr(C)
+priv struct StatVfs {
+    block_size: u64,
+    fragment_size: u64,
+    blocks: u64,
+    blocks_free: u64,
+    blocks_available: u64,
+    rest: [u64; 9],
+}
+
+/// The bytes that this user can still write on the file system of `path`, which has to exist.
+priv fn free_space(path: str) -> u64 needs { Disk } fails { std.sys.IoError } {
+    let name = std.bytes.of_str(path)
+    if name.contains(0) { fail std.sys.io(.Invalid, path) }
+    name.push(0)
+    let out = StatVfs { block_size: 0, fragment_size: 0, blocks: 0, blocks_free: 0, blocks_available: 0, rest: [0; 9] }
+    let _ = Disk.statvfs(name, mut out) catch { e => fail std.sys.io_of(e.code, path) }
+    if out.fragment_size > 0 && out.blocks_available > std.u64.MAX / out.fragment_size { return std.u64.MAX }
+    out.blocks_available * out.fragment_size
+}

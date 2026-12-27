@@ -1,0 +1,3 @@
+pkg/csqlite/native/sqlite/sqlite3.c linguist-vendored -diff
+pkg/csqlite/native/sqlite/sqlite3.h linguist-vendored -diff
+*.blood text eol=lf

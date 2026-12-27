@@ -1,0 +1,563 @@
+/// One request and its reply, as a handler sees them.
+namespace httpd
+
+/// How much of the request's body is still to come.
+@derive(Copy)
+priv enum Body {
+    Read,
+    Length { left: u64 },
+    Chunked { decoder: http.ChunkedDecoder },
+    /// Reading failed. What follows on the connection can't be told apart any more.
+    Broken,
+}
+
+/// Where the reply stands.
+@derive(Copy, Eq, Show)
+priv enum Progress {
+    None,
+    /// The head is written and the body has a declared length.
+    Sized { left: u64 },
+    Chunked,
+    /// For HTTP/1.0: the end of the connection is the end of the body.
+    ToClose,
+    /// The answer to a HEAD request, or a status without a body. What is written is dropped.
+    Quiet,
+    Done,
+    /// Sending failed or the handler stopped halfway.
+    Cut,
+}
+
+/// The parts of [[Config]] that a request needs.
+@derive(Copy)
+priv struct CallLimits {
+    priv max_body: u64,
+    priv max_drain: u64,
+    priv body_ms: u64,
+    priv write_ms: u64,
+}
+
+/// One request and its reply. The handler borrows it from the server. Everything that reads from
+/// or writes to the client `needs { httpd.Io }` and fails with [[Error]].
+pub linear struct Call {
+    priv link: Link,
+    priv peer: Option<std.sys.SocketAddr>,
+    priv limits: CallLimits,
+    /// What arrived and is not read yet: `rest[at..]`.
+    priv rest: std.bytes.Bytes,
+    priv at: u64 = 0,
+    /// Where the search for the end of an unfinished head goes on, counted from `at`.
+    priv scan: u64 = 0,
+    /// When the first byte of the head that is arriving came.
+    priv head_ns: Option<u64> = .None,
+    /// The one empty line that may come before a request line has been skipped.
+    priv skipped: bool = false,
+    // What follows is set anew for each request.
+    priv req: http.Request,
+    priv serial: u64 = 0,
+    priv began_ns: u64 = 0,
+    priv body: Body = Body.Read,
+    priv received: u64 = 0,
+    priv max_body: Option<u64> = .None,
+    /// The client waits for `100 Continue` before it sends the body.
+    priv expects: bool = false,
+    priv common: http.HeaderBuf = http.HeaderBuf.new(),
+    priv reply: Progress = Progress.None,
+    priv status: u16 = 0,
+    priv sent: u64 = 0,
+    priv keep: bool = false,
+    /// Some of the reply has left, so it can't be replaced by another.
+    priv wired: bool = false,
+    /// Bytes for the wire that are not sent yet.
+    priv out: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// Body bytes that are not in a chunk yet.
+    priv unframed: std.bytes.Bytes = std.bytes.Bytes.new(),
+}
+
+/// How much of a reply is gathered before it is sent.
+priv const OUT_BYTES: u64 = 65_536
+/// How much is read from a socket at once when the caller doesn't say.
+priv const IN_BYTES: u64 = 65_536
+
+/// A request with nothing in it, for replies to what could not be parsed.
+priv fn blank_request() -> http.Request {
+    let none = std.bytes.Span { off: 0, len: 0 }
+    let head = http.RequestHead {
+        method: .Get, target: none, path_len: 0, minor: 1, headers: none, header_count: 0,
+        content_length: 0, chunked: false, keep_alive: false,
+    }
+    http.Request.from_wire(http.WireRequest { head, body: none }, std.bytes.Bytes.new())
+}
+
+// The request
+
+/// The request as Blood's `http` knows it, for its helpers (`bearer`, `cors_preflight`, cookies).
+/// Its body is always empty: read it with [[Call.read]].
+pub fn Call.request(c: Call) -> view http.Request from { c } { c.req }
+
+pub fn Call.method(c: Call) -> http.Method { c.req.head.method }
+
+/// The path as it was sent, percent signs and all, without the query.
+pub fn Call.raw_path(c: Call) -> str { http.path(c.req.rx, c.req.head) }
+
+/// The path with its percent signs decoded, or `None` if that isn't UTF-8.
+pub fn Call.path(c: Call) -> Option<str> { decode(http.path(c.req.rx, c.req.head)) }
+
+/// The query as it was sent, without the `?`.
+pub fn Call.raw_query(c: Call) -> str { http.query_text(c.req.rx, c.req.head) }
+
+/// The decoded value of the first `name=` in the query. `None` if there is none or it can't be
+/// decoded.
+pub fn Call.query(c: Call, name: str) -> Option<str> {
+    try {
+        .Some(std.url.query_param(http.query_text(c.req.rx, c.req.head), name)?)
+    } catch {
+        std.NotFound {} => .None,
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// The value of the first header `name`, in any case. `None` if there is none or it isn't UTF-8.
+pub fn Call.header(c: Call, name: str) -> Option<str> { c.req.header(name) }
+
+/// The values of every header `name`, in any case and in their order, joined with `, `. That is what
+/// a list such as `Accept` means when it comes in several lines; it is wrong for `Cookie`. Lines
+/// that aren't UTF-8 are left out, and it is `None` if no other is there.
+pub fn Call.header_list(c: Call, name: str) -> Option<str> {
+    let from = c.req.head.headers.off.to_u64()
+    let lines = c.req.rx.view_range(from, from + c.req.head.headers.len.to_u64())
+    let all: Option<str> = .None
+    let at: u64 = 0
+    while at < lines.len() {
+        let end = http.line_end_of(lines, at, lines.len())
+        let colon = std.bytes.find_byte(lines, at, end, ':')
+        if colon < end {
+            let found = http.text(lines, at, colon) ?? ""
+            if std.text.eq_ignore_ascii_case(found, name) && (try http.text(lines, colon + 1, end)) is .Ok(value) {
+                all = match all {
+                    .Some(before) => .Some("$before, ${value.trim()}"),
+                    .None => .Some(value.trim().clone()),
+                }
+            }
+        }
+        at = end + 2
+    }
+    all
+}
+
+/// The id that [[Site.routes]] gave this address, or `http.NO_ROUTE`.
+pub fn Call.route_id(c: Call) -> u32 { c.req.route_id }
+
+/// The address as [[Site.routes]] wrote it, such as `/{owner}/{repo}`, for logs. Empty without a
+/// route.
+pub fn Call.route(c: Call) -> str { c.req.pattern.clone() }
+
+/// The decoded value of the parameter at `index`, counted from the left of the route. `None` if
+/// there is none or it isn't UTF-8.
+pub fn Call.param(c: Call, index: u64) -> Option<str> {
+    match c.req.param(index) {
+        .Some(raw) => decode(raw),
+        .None => .None,
+    }
+}
+
+/// The decoded value of the parameter that the route calls `name`.
+pub fn Call.param_named(c: Call, name: str) -> Option<str> {
+    let index: u64 = 0
+    let at: u64 = 0
+    let pattern = c.req.pattern.clone()
+    while at < pattern.len() {
+        let b = pattern.byte(at)
+        at += 1
+        if b != '{' && b != '*' { continue }
+        let end = at
+        while end < pattern.len() && pattern.byte(end) != '}' && pattern.byte(end) != '/' { end += 1 }
+        if pattern[at..end] == name { return c.param(index) }
+        index += 1
+        at = end
+    }
+    .None
+}
+
+priv fn decode(raw: str) -> Option<str> {
+    let out = ""
+    try {
+        std.url.decode_segment(raw, mut out)?
+        .Some(out)
+    } catch {
+        std.Malformed { .. } => .None,
+    }
+}
+
+/// Who is connected: the client, or the proxy in front. `None` in tests, or when the client left
+/// before the server could ask.
+pub fn Call.peer(c: Call) -> Option<std.sys.SocketAddr> { c.peer }
+
+/// A number that no other request of this process has.
+pub fn Call.serial(c: Call) -> u64 { c.serial }
+
+/// Whether the server has been told to stop. A handler with a long stream should then end it.
+pub fn Call.is_stopping(c: Call) -> bool { link_is_stopping(c.link) }
+
+// The body
+
+/// The length that the client announced: `None` for a chunked body, `0` without a body.
+pub fn Call.body_len(c: Call) -> Option<u64> {
+    if c.req.head.chunked { .None } else { .Some(c.req.head.content_length) }
+}
+
+/// Replaces the limit on this request's body. `None` accepts any length.
+pub fn Call.limit_body(mut c: Call, max: Option<u64>) { c.max_body = max }
+
+/// Replaces [[Config.body_ms]] and [[Config.write_ms]] for this request, for clients that are
+/// silent for good reasons.
+pub fn Call.limit_wait(mut c: Call, ms: u64) {
+    c.link.reading.ms = ms
+    c.link.writing.ms = ms
+}
+
+/// Appends at most `max` bytes of the body to `into`, waiting for the client if none are there.
+/// Returns how many, and `0` only at the end. The first read is what makes the server send
+/// `100 Continue`. Fails with `BodyTooLarge` as soon as the body is known to pass its limit.
+pub fn Call.read(mut c: Call, mut into: std.bytes.Bytes, max: u64) -> u64 needs { Io } fails { Error } {
+    if max == 0 { return 0 }
+    let got = try c.read_some(mut into, max)
+    match got {
+        .Ok(n) => n,
+        .Err(e) => {
+            c.body = .Broken
+            c.keep = false
+            fail e
+        },
+    }
+}
+
+/// The whole body, at most `max` bytes of it: a longer one fails with `BodyTooLarge`.
+pub fn Call.read_all(mut c: Call, max: u64) -> std.bytes.Bytes needs { Io } fails { Error } {
+    c.max_body = match c.max_body {
+        .Some(n) => .Some(std.num.min(n, max)),
+        .None => .Some(max),
+    }
+    let all = std.bytes.Bytes.new()
+    while c.read(mut all, IN_BYTES)? > 0 {}
+    all
+}
+
+priv fn Call.read_some(mut c: Call, mut into: std.bytes.Bytes, max: u64) -> u64 needs { Io } fails { Error } {
+    let limit = c.max_body ?? std.u64.MAX
+    let room = std.u64.saturating_sub(limit, c.received)
+    let n = match c.body {
+        .Read => return 0,
+        .Broken => fail .ClientGone,
+        .Length { left } => {
+            if left > room { fail .BodyTooLarge { max: limit } }
+            c.send_continue()?
+            let n = c.take(mut into, std.num.min(max, left))?
+            if n == 0 { fail .ClientGone }
+            let after = left - n
+            c.body = if after == 0 { .Read } else { .Length { left: after } }
+            n
+        },
+        .Chunked { decoder } => {
+            c.send_continue()?
+            c.read_chunked(decoder, mut into, max, room, limit)?
+        },
+    }
+    c.received = std.u64.saturating_add(c.received, n)
+    n
+}
+
+/// Decodes until there is at least one byte or the last chunk has been read.
+priv fn Call.read_chunked(mut c: Call, start: http.ChunkedDecoder, mut into: std.bytes.Bytes, max: u64, room: u64, limit: u64) -> u64 needs { Io } fails { Error } {
+    let decoder = start
+    let before = into.len()
+    // The decoder's limit is on everything in `into`, also what the caller had there.
+    let cap = std.u64.saturating_add(before, room)
+    loop {
+        if c.at >= c.rest.len() {
+            c.rest.clear()
+            c.at = 0
+            if link_recv(mut c.link, mut c.rest, IN_BYTES)? == 0 { fail .ClientGone }
+        }
+        let to = c.at + std.num.min(max, c.rest.len() - c.at)
+        let used = try {
+            decoder.feed_bounded(c.rest.view_range(c.at, to), mut into, cap)?
+        } catch {
+            http.BodyTooLarge { .. } => fail .BodyTooLarge { max: limit },
+            http.BadReply { .. } => fail .BadBody,
+        }
+        c.at += used
+        if decoder.is_done() {
+            c.body = .Read
+            break
+        }
+        c.body = .Chunked { decoder }
+        if into.len() > before { break }
+        // The decoder takes all it is given until it is done, so this can't happen.
+        if used == 0 { fail .BadBody }
+    }
+    into.len() - before
+}
+
+/// Moves bytes that already arrived, or reads from the socket straight into `into`.
+priv fn Call.take(mut c: Call, mut into: std.bytes.Bytes, max: u64) -> u64 needs { Io } fails { Error } {
+    let have = c.rest.len() - c.at
+    if have == 0 { return link_recv(mut c.link, mut into, max)? }
+    let n = std.num.min(have, max)
+    into.push_bytes(c.rest.view_range(c.at, c.at + n))
+    c.at += n
+    n
+}
+
+priv fn Call.send_continue(mut c: Call) needs { Io } fails { Error } {
+    if !c.expects { return }
+    c.expects = false
+    // A client that didn't wait has no use for it, and once some of the final reply has left it must
+    // not appear. A reply that only started is still in `out`, and the client waits.
+    if c.at < c.rest.len() || c.wired { return }
+    let line = std.bytes.Bytes.new()
+    line.push_str("HTTP/1.1 100 Continue\r\n\r\n")
+    link_send(mut c.link, line)?
+}
+
+// The reply
+
+/// Sets a header that this request's reply will have, whoever writes the reply. A header of the
+/// same name in the reply itself wins. `false` if the name or value is not allowed: line breaks,
+/// control characters, and what the server decides itself, such as `Content-Length`.
+pub fn Call.set_header(mut c: Call, name: str, value: str) -> bool { c.common.set(name, value) }
+
+/// What [[Call.set_header]] set, such as a request id.
+pub fn Call.reply_header(c: Call, name: str) -> Option<view str> from { c } { c.common.get(name) }
+
+/// Whether the head of the reply is written.
+pub fn Call.has_reply(c: Call) -> bool { c.reply != .None }
+
+/// Sends a whole reply.
+pub fn Call.reply(mut c: Call, move r: http.Response) needs { Io } fails { Error } {
+    let http.Response { status, content_type, headers: lines, body } = move r
+    let headers = header_buf(lines)
+    if content_type.len() > 0 {
+        let _ = headers.set("Content-Type", content_type)
+    } else if body.len() > 0 && headers.content_type() is .None {
+        let _ = headers.set("Content-Type", "text/plain; charset=utf-8")
+    }
+    let bytes = body.as_bytes()
+    // `SizedEmpty` names a length without bytes, which only an answer to HEAD can have.
+    if body.len() != bytes.len() && !(c.req.head.method is .Head) { fail .Misuse }
+    c.start_with(status, headers, .Some(body.len()))?
+    c.write(bytes)?
+    c.finish()?
+}
+
+/// Starts a reply of unknown length. [[Call.write]] sends its body; it ends when the handler
+/// returns. The head leaves together with the first bytes, or at [[Call.flush]].
+pub fn Call.start(mut c: Call, status: u16, headers: http.HeaderBuf) needs { Io } fails { Error } {
+    c.start_with(status, headers, .None)?
+}
+
+/// Starts a reply whose body is exactly `length` bytes.
+pub fn Call.start_sized(mut c: Call, status: u16, headers: http.HeaderBuf, length: u64) needs { Io } fails { Error } {
+    c.start_with(status, headers, .Some(length))?
+}
+
+/// Starts a stream of server-sent events. Write them with `http.sse_event` and `http.sse_keepalive`
+/// into a buffer, then [[Call.write]] and [[Call.flush]].
+pub fn Call.start_events(mut c: Call) needs { Io } fails { Error } {
+    let headers = http.HeaderBuf.new()
+    let _ = headers.set("Content-Type", "text/event-stream")
+    let _ = headers.set("Cache-Control", "no-cache")
+    // For proxies such as nginx, which would otherwise gather the events.
+    let _ = headers.set("X-Accel-Buffering", "no")
+    c.start_with(200, headers, .None)?
+    c.flush()?
+}
+
+/// Adds `bytes` to the reply's body, waiting while the client is slow to read. They may stay in a
+/// buffer until more follow; [[Call.flush]] sends them now.
+pub fn Call.write(mut c: Call, bytes: [u8]) needs { Io } fails { Error } {
+    let n = bytes.len()
+    match c.reply {
+        .Quiet => return,
+        .Chunked | .ToClose => (),
+        .Sized { left } => {
+            if n > left {
+                cut(mut c)
+                fail .Misuse
+            }
+            c.reply = .Sized { left: left - n }
+        },
+        .None | .Done | .Cut => fail .Misuse,
+    }
+    let chunked = c.reply is .Chunked
+    let at: u64 = 0
+    while at < n {
+        let held = if chunked { c.unframed.len() } else { c.out.len() }
+        let take = std.num.min(n - at, std.num.max<u64>(1, std.u64.saturating_sub(OUT_BYTES, held)))
+        if chunked {
+            c.unframed.push_bytes(bytes[at..at + take])
+        } else {
+            c.out.push_bytes(bytes[at..at + take])
+        }
+        at += take
+        c.sent = std.u64.saturating_add(c.sent, take)
+        if held + take >= OUT_BYTES { c.flush()? }
+    }
+}
+
+/// Sends everything written so far.
+pub fn Call.flush(mut c: Call) needs { Io } fails { Error } {
+    if c.reply is .None | .Cut { fail .Misuse }
+    if c.unframed.len() > 0 {
+        http.encode_chunk(mut c.out, c.unframed)
+        c.unframed.clear()
+    }
+    if c.out.len() == 0 { return }
+    c.wired = true
+    match (try link_send(mut c.link, c.out)) {
+        .Ok(_) => c.out.clear(),
+        .Err(e) => {
+            cut(mut c)
+            fail e
+        },
+    }
+}
+
+/// Ends the reply. The server does this after the handler returns, so only a handler that has work
+/// left once the client has its answer calls it.
+pub fn Call.finish(mut c: Call) needs { Io } fails { Error } {
+    match c.reply {
+        .Done => return,
+        .None | .Cut => fail .Misuse,
+        .Sized { left } => if left > 0 {
+            cut(mut c)
+            fail .Misuse
+        },
+        .Chunked => {
+            http.encode_chunk(mut c.out, c.unframed)
+            c.unframed.clear()
+            http.encode_final_chunk(mut c.out)
+        },
+        .ToClose | .Quiet => (),
+    }
+    c.flush()?
+    c.reply = .Done
+}
+
+/// Whether the client has closed the connection. One that closes only its sending side counts too.
+pub fn Call.is_client_gone(mut c: Call) -> bool needs { Io } {
+    if c.link.ended { return true }
+    let woke = Io.wait(mut c.link, .HangUp, 0) ?? Woke.HungUp
+    if woke is .HungUp { c.link.ended = true }
+    c.link.ended
+}
+
+/// Why [[Call.pause]] came back.
+@derive(Copy, Eq, Show)
+pub enum Paused {
+    Elapsed,
+    ClientGone,
+    Stopping,
+}
+
+/// Waits `ms`, or less if the client leaves or the server is told to stop. For a stream that has
+/// nothing to send for a while.
+pub fn Call.pause(mut c: Call, ms: u64) -> Paused needs { Io } {
+    let until = std.u64.saturating_add(Io.now_ns(c.link), ms_to_ns(ms))
+    loop {
+        if link_is_stopping(c.link) { break .Stopping }
+        let now = Io.now_ns(c.link)
+        if now >= until { break .Elapsed }
+        let left_ms = (until - now) / 1_000_000 + 1
+        let woke = Io.wait(mut c.link, .HangUp, left_ms) ?? Woke.HungUp
+        if woke is .HungUp {
+            c.link.ended = true
+            break .ClientGone
+        }
+    }
+}
+
+/// Gives the reply up. Whatever the client got, the closed connection tells it that this isn't all.
+priv fn cut(mut c: Call) {
+    c.reply = .Cut
+    c.keep = false
+    c.out.clear()
+    c.unframed.clear()
+}
+
+/// Whether the connection can carry another request once this one is answered: only if the end of
+/// this one's body will be found.
+priv fn Call.body_will_end(c: Call) -> bool {
+    match c.body {
+        .Read => true,
+        .Length { left } => !c.expects && left <= c.limits.max_drain,
+        .Chunked { .. } | .Broken => false,
+    }
+}
+
+priv fn Call.start_with(mut c: Call, status: u16, headers: http.HeaderBuf, length: Option<u64>) needs { Io } fails { Error } {
+    if c.reply != .None || status < 200 || status > 599 { fail .Misuse }
+    let bodyless = status == 204 || status == 304
+    let quiet = bodyless || status == 205 || c.req.head.method is .Head
+    let old = c.req.head.minor == 0
+    c.reply = if quiet {
+        .Quiet
+    } else {
+        match length {
+            .Some(n) => .Sized { left: n },
+            .None => if old { .ToClose } else { .Chunked },
+        }
+    }
+    c.keep = c.keep && !(c.reply is .ToClose) && !link_is_stopping(c.link) && c.body_will_end()
+    c.status = status
+
+    let date = http.date_header(Io.wall(c.link))
+    let w = http.begin_response_minor(mut c.out, status, date, c.req.head.minor)
+    // The lines of a `HeaderBuf` were checked when they were added.
+    http.push_header_lines(mut c.out, w, headers.as_str())
+    http.push_header_lines(mut c.out, w, lines_not_in(c.common, headers))
+    let kind = headers.content_type() ?? (c.common.content_type() ?? "")
+    if kind.len() > 0 && !bodyless { let _ = http.push_header(mut c.out, w, "Content-Type", kind) }
+    if status == 205 {
+        let _ = http.push_header(mut c.out, w, "Content-Length", "0")
+    } else if !bodyless {
+        if length is .Some(n) {
+            let _ = http.push_header(mut c.out, w, "Content-Length", "$n")
+        } else if c.reply is .Chunked {
+            let _ = http.push_header(mut c.out, w, "Transfer-Encoding", "chunked")
+        }
+    }
+    if !c.keep {
+        let _ = http.push_header(mut c.out, w, "Connection", "close")
+    } else if old {
+        let _ = http.push_header(mut c.out, w, "Connection", "keep-alive")
+    }
+    http.finish_headers(mut c.out, move w)
+}
+
+/// Header lines as a `HeaderBuf`, which drops what is not a valid header or not the handler's to
+/// decide.
+priv fn header_buf(lines: str) -> http.HeaderBuf {
+    let out = http.HeaderBuf.new()
+    let at: u64 = 0
+    while at < lines.len() {
+        let end = http.line_end_of(lines, at, lines.len())
+        let colon = http.colon_in(lines, at, end)
+        if colon < end { let _ = out.push(lines[at..colon], lines[colon + 1..end].trim()) }
+        at = end + 2
+    }
+    out
+}
+
+/// The lines of `common` whose names `own` doesn't have.
+priv fn lines_not_in(common: http.HeaderBuf, own: http.HeaderBuf) -> str {
+    let lines = common.as_str()
+    let out = ""
+    let at: u64 = 0
+    while at < lines.len() {
+        let end = http.line_end_of(lines, at, lines.len())
+        let colon = http.colon_in(lines, at, end)
+        if colon < end && end + 2 <= lines.len() && own.get(lines[at..colon]) is .None { out.push(lines[at..end + 2]) }
+        at = end + 2
+    }
+    out
+}

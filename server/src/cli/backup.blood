@@ -1,0 +1,74 @@
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum BackupArguments {
+    @cli.Command(root: true, help: "Copy the server's data while it runs, or verify a backup")
+    Create {
+        @cli.Command(positional: true, value_name: "DIRECTORY", help: "Put the backup into this directory. It has to exist")
+        directory: str,
+        @cli.Command(value_name: "N", help: "Keep the newest N backups of this installation there, counting the new one, and delete older ones")
+        keep: Option<u64>,
+        output: Output,
+    },
+    @cli.Command(help: r#"Check a backup by restoring it to a temporary place
+
+It compares every file with the list in the backup, then restores all of it and
+looks at the result as a server would. Your data directory and the backup are not
+touched. The exit code is 3 when the backup has a problem."#)
+    Verify(VerifyArguments),
+}
+
+@derive(cli.Command)
+pub struct VerifyArguments {
+    @cli.Command(positional: true, value_name: "BACKUP", help: "The backup to check, such as /srv/backup/blood-source-20261227T093000123Z")
+    pub backup: str,
+    @cli.Command(value_name: "DIR", help: "Restore into DIR for the check [default: the directory that holds the backup]")
+    pub tmp: Option<str>,
+    pub output: Output,
+}
+
+impl Answer for bs.ops.BackupMade {
+    fn words(a: Self) -> str {
+        let out = "${a.path}\n\nThe backup is complete: ${bs.ops.size_text(a.bytes)} in ${a.milliseconds} ms.\nTo check it: blood-source backup verify ${a.path}"
+        for path in a.deleted { out.push("\nDeleted old backup: $path") }
+        out
+    }
+}
+
+impl Answer for bs.ops.Verified {
+    fn words(a: Self) -> str {
+        if a.ok {
+            return "The backup is good: ${a.backup}\nIt was made at ${a.created ?? "?"}. Its size is ${bs.ops.size_text(a.bytes)}."
+        }
+        let out = "The backup is not good: ${a.backup}\n"
+        for p in a.problems { out.push("\n  $p") }
+        out.push("\n\nDo not rely on it. Make a new backup, and check your older ones.")
+        out
+    }
+}
+
+/// A failure of `bs.ops` for the command line.
+priv fn ops_problem(e: bs.ops.Error) -> Problem {
+    Problem { what: e.what.clone(), details: e.details.clone(), next: e.next.clone() }
+}
+
+priv fn backup(globals: Globals, a: BackupArguments) -> Exit needs { Machine } fails { Problem } {
+    match a {
+        .Create { directory, keep, output } => {
+            if keep is .Some(count) && count == 0 {
+                fail Problem { what: "--keep 0 would keep no backup.", next: "Choose a number from 1 up.", exit: .Misused }
+            }
+            let config = configure(globals, [])?.config
+            let made = bs.ops.backup(config.data, directory, keep) catch { e => fail ops_problem(e) }
+            for sentence in made.notes { warn(sentence) }
+            answer(made, output)?
+            .Fine
+        },
+        // It needs no configuration, so that a backup can be checked on any machine.
+        .Verify(v) => {
+            let checked = bs.ops.verify(v.backup, v.tmp) catch { e => fail ops_problem(e) }
+            answer(checked, v.output)?
+            if checked.ok { .Fine } else { .Found }
+        },
+    }
+}

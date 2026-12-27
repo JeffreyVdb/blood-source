@@ -1,0 +1,97 @@
+/// The file that says which installation a data directory belongs to.
+///
+/// It is written once: after the first start made the database, or at the end of a restore. From
+/// then on a directory without a usable database is one that lost it, and no start makes a new one
+/// there. If a start is killed between the database and this file, the next one writes it.
+namespace bs.store
+
+/// What the file says.
+@derive(Eq, Show)
+pub enum Identity {
+    /// There is none yet.
+    Missing,
+    /// The id from the table `instance`.
+    Of(str),
+    /// Somebody else wrote it, or it is damaged.
+    Unreadable,
+}
+
+/// Reads the file in the data directory `dir`.
+pub fn identity(dir: str) -> Identity needs { std.sys.Fs } fails { Error } {
+    let l = Layout.new(dir)
+    try {
+        if !std.sys.Fs.exists(l.identity)? { return .Missing }
+        if !(std.sys.Fs.stat(l.identity)?.kind is .File) { return .Unreadable }
+        let bytes = std.sys.Fs.read_regular_bounded_nofollow(l.identity, 1000)?
+        parse_identity(bytes.to_str() ?? "")
+    } catch {
+        e => fail system("read ${l.identity}", e),
+    }
+}
+
+/// Refuses the database with the id `instance` if the file in `dir` names another one. Then somebody
+/// mixed up two installations, and whatever is done next could be done to the wrong data.
+///
+/// A file that cannot be read is refused too. Writing it again from the database would hide exactly
+/// such a mix-up. Only a missing file is fine: a first start can be cut off before it writes that.
+pub fn check_instance(dir: str, instance: str) needs { std.sys.Fs } fails { Error } {
+    let l = Layout.new(dir)
+    match identity(dir)? {
+        .Missing => (),
+        .Of(id) => if id != instance {
+            fail Error.OtherInstallation { path: l.database.clone(), found: instance.clone(), identity: l.identity.clone(), named: id.clone() }
+        },
+        .Unreadable => fail Error.BadIdentity { path: l.identity.clone() },
+    }
+}
+
+/// `check_instance` for a database that is not open, and that this program knows.
+priv fn refuse_mismatch(l: Layout, access: csqlite.Access) needs { std.sys.Fs, csqlite.Sys } fails { Error } {
+    let pool = open_pool(l, access, .{ readers: 1 })?
+    defer csqlite.Pool.close(move pool)
+    check_instance(l.root, read_instance(pool.handle(), l)?)?
+}
+
+priv fn parse_identity(text: str) -> Identity {
+    for line in text.lines() {
+        if !line.starts_with("instance ") { return .Unreadable }
+        let id = line[9..line.len()].clone()
+        if id.len() != 32 { return .Unreadable }
+        for i in 0..id.len() {
+            let c = id.byte(i)
+            if !std.text.is_ascii_digit(c) && !(c >= 97 && c <= 102) { return .Unreadable }
+        }
+        return .Of(id)
+    }
+    .Unreadable
+}
+
+priv fn identity_text(id: str) -> str {
+    "instance $id\nThis file belongs to Blood Source. With it, the server notices when the database is missing.\n"
+}
+
+/// Writes the file if it is missing. Only for the holder of the lock.
+priv fn keep_identity(l: Layout, id: str) needs { std.sys.Fs } fails { Error } {
+    try {
+        if std.sys.Fs.exists(l.identity)? { return }
+        let fresh = std.path.join(l.tmp, NEW_IDENTITY)
+        write_new(fresh, identity_text(id))?
+        std.sys.Fs.rename(fresh, l.identity)?
+        sync_dir(l.root)?
+    } catch {
+        e => fail system("write ${l.identity}", e),
+    }
+}
+
+/// Writes the new file `path` and returns once its content is on disk. The entry in the directory is
+/// not.
+priv fn write_new(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, PRIVATE_FILE)?
+    defer std.sys.Fs.close_quiet(move fd)
+    try {
+        std.sys.Fs.write_all(fd, text)?
+        std.sys.Fs.sync(fd, .Stable)?
+    } catch {
+        e => fail std.sys.io(e.kind, path),
+    }
+}

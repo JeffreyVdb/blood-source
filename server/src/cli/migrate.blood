@@ -1,0 +1,96 @@
+namespace bs.cli
+
+@derive(Copy, cli.Command)
+pub struct MigrateArguments {
+    @cli.Command(help: "Show what would be done, and change nothing")
+    pub status: bool,
+    pub output: Output,
+}
+
+/// `serve` migrates by itself. This command is for people who want to do it at a time they choose.
+priv fn migrate(globals: Globals, a: MigrateArguments) -> Exit needs { Machine } fails { Problem } {
+    let config = configure(globals, [])?.config
+    if a.status { migration_status(config, a.output)? } else { apply_migrations(config, a.output)? }
+}
+
+/// Only reads, so it also works while the server runs.
+priv fn migration_status(config: bs.config.Config, output: Output) -> Exit needs { Machine } fails { Problem } {
+    let status = bs.store.status(config.data) catch { e => fail store_refused(e) }
+    if status.problem is .Some(e) { fail store_refused(e) }
+    answer(StatusAnswer {
+        data: config.data.clone(),
+        schema: status.current,
+        newest: status.known,
+        pending: [Step { version: p.version, name: p.name.clone() } for p in status.pending],
+    }, output)?
+    .Fine
+}
+
+priv fn apply_migrations(config: bs.config.Config, output: Output) -> Exit needs { Machine } fails { Problem } {
+    let done = bs.store.migrate(config.data) catch { e => fail store_refused(e) }
+    if done.cleanup_failed is .Some(reason) { warn("Old snapshots could not be deleted: $reason") }
+    answer(MigrateAnswer { data: config.data.clone(), from: done.from, schema: done.to, snapshot: done.snapshot.clone() }, output)?
+    .Fine
+}
+
+/// The problem of a command that could not open the data directory.
+priv fn store_refused(e: bs.store.Error) -> Problem {
+    Problem { what: e.what(), next: e.advice() }
+}
+
+/// The answer of `migrate --status`.
+@derive(std.Json)
+priv struct StatusAnswer {
+    data: str,
+    /// The newest migration in the database.
+    schema: i64,
+    /// The newest migration in this program.
+    newest: i64,
+    pending: Vec<Step>,
+}
+
+/// One migration.
+@derive(std.Json)
+priv struct Step {
+    version: i64,
+    name: str,
+}
+
+impl Answer for StatusAnswer {
+    fn words(a: Self) -> str {
+        let out = "The database in ${a.data} has version ${a.schema}. This program needs version ${a.newest}."
+        if a.pending.len() == 0 {
+            out.push("\nThere is nothing to do.")
+        } else {
+            out.push("\nRun \"blood-source migrate\" (with the server stopped), or start or restart the server, to apply:")
+            for p in a.pending { out.push("\n  ${p.version} ${p.name}") }
+        }
+        out
+    }
+}
+
+/// The answer of `migrate`.
+@derive(std.Json)
+priv struct MigrateAnswer {
+    data: str,
+    /// The version before, or 0 for a new database.
+    from: i64,
+    /// The version now.
+    schema: i64,
+    /// The copy of the database from before, if there was anything to copy.
+    snapshot: Option<str>,
+}
+
+impl Answer for MigrateAnswer {
+    fn words(a: Self) -> str {
+        let out = if a.from == a.schema {
+            "The database in ${a.data} was up to date already, at version ${a.schema}."
+        } else if a.from == 0 {
+            "Created the database in ${a.data}, at version ${a.schema}."
+        } else {
+            "Updated the database in ${a.data} from version ${a.from} to ${a.schema}."
+        }
+        if a.snapshot is .Some(path) { out.push("\nA snapshot of the previous database is in $path.") }
+        out
+    }
+}

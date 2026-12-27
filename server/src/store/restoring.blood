@@ -1,0 +1,107 @@
+/// A data directory while a restore fills it.
+///
+/// `begin_restore` takes the lock, looks again whether the directory is empty, and puts the file
+/// `Layout.restoring` into it before anything else. `finish` removes that after everything is on
+/// disk. `open` refuses a directory that has it. So whenever a restore is killed, the directory is as
+/// empty as before, refused, or complete. When a server starts at the same time, one of the two gets
+/// the lock, and the other one refuses. A file `lock` that this program left and nobody holds counts
+/// as empty.
+namespace bs.store
+
+/// An empty data directory with the lock held. It ends with `finish` or `abandon`.
+pub linear struct Restoring {
+    priv dir: Layout,
+    priv lock: Lock,
+}
+
+/// Whether a restore into `dir` began and did not end.
+pub fn restore_unfinished(dir: str) -> bool needs { std.sys.Fs } fails { Error } {
+    let l = Layout.new(dir)
+    std.sys.Fs.exists(l.restoring) catch { e => fail system("look at the data directory ${l.root}", e) }
+}
+
+priv fn refuse_unfinished(l: Layout) needs { std.sys.Fs } fails { Error } {
+    if restore_unfinished(l.root)? { fail Error.RestoreUnfinished { path: l.root.clone() } }
+}
+
+/// Refuses `dir` if a restore could not begin there: it has to be missing or empty. Changes nothing.
+pub fn check_restore_target(dir: str) needs { std.sys.Fs, std.os.Libc } fails { Error } {
+    let l = Layout.new(dir)
+    let doing = "look at the directory ${l.root}"
+    let there = std.sys.Fs.exists(l.root) catch { e => fail system(doing, e) }
+    if !there { return }
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(l.root)) catch { e => fail system(doing, e) }
+    if !(st.kind is .Dir) { fail Error.NotADirectory { path: l.root.clone() } }
+    refuse_unfinished(l)?
+    let plain = is_own_lock(l) catch { e => fail system(doing, e) }
+    // A running server has files here. That it runs is then the better answer.
+    if plain && lock_state(dir)? is .Held { pid, since } { fail Error.Locked { path: l.root.clone(), pid, since: since.clone() } }
+    refuse_entries(l)?
+}
+
+/// Claims `dir` for a restore. Creates it if it is missing, and refuses one that holds anything.
+pub fn begin_restore(dir: str) -> Restoring needs { Machine } fails { Error } {
+    let l = Layout.new(dir)
+    prepare_root(l)?
+    // Taking the lock can create its file. A directory that is refused has to stay as it is.
+    check_restore_target(dir)?
+    let lock = take_lock(l)?
+    errdefer release_lock(move lock)
+    // A server or another restore may have come and gone since the first look.
+    refuse_unfinished(l)?
+    refuse_entries(l)?
+    sign_lock(lock, l)?
+    sync_above(l) catch { e => fail system("begin a restore into ${l.root}", e) }
+    make_marker(l)?
+    Restoring { dir: l, lock }
+}
+
+/// Where everything goes.
+pub fn Restoring.layout(r: Restoring) -> view Layout from { r } { r.dir }
+
+/// Declares the restore complete, and names the installation by the id in its database. The files have
+/// to be on disk; this does it for the directory.
+pub fn Restoring.finish(move r: Restoring, instance: str) needs { std.sys.Fs } fails { Error } {
+    let Restoring { dir, lock } = move r
+    defer release_lock(move lock)
+    try {
+        write_new(dir.identity, identity_text(instance))?
+        sync_dir(dir.root)?
+        std.sys.Fs.remove(dir.restoring)?
+        sync_dir(dir.root)?
+    } catch {
+        e => fail system("finish the restore into ${dir.root}", e),
+    }
+}
+
+/// Gives up the lock and leaves everything as it is. The directory stays refused.
+pub fn Restoring.abandon(move r: Restoring) needs { std.sys.Fs } {
+    let Restoring { lock, .. } = move r
+    release_lock(move lock)
+}
+
+/// Refuses a directory with anything in it. A lock that nobody holds says nothing: a start or restore
+/// that failed at once can leave it. But it has to be a lock of ours, and not just have that name.
+priv fn refuse_entries(l: Layout) needs { std.sys.Fs, std.os.Libc } fails { Error } {
+    let doing = "look into the directory ${l.root}"
+    let plain = is_own_lock(l) catch { e => fail system(doing, e) }
+    let entry = first_entry(l.root, { name => !plain || std.path.join(l.root, name) != l.lock }) catch { e => fail system(doing, e) }
+    if entry is .Some(name) { fail Error.NotEmpty { path: l.root.clone(), entry: name.clone() } }
+}
+
+/// The file itself says it all. Its text is for people who find it.
+priv fn make_marker(l: Layout) needs { std.sys.Fs } fails { Error } {
+    try {
+        // Nothing of the backup is there yet, so the directory may go back to what it was.
+        errdefer drop_marker(l)
+        write_new(l.restoring, "A restore into this directory has begun. Blood Source deletes this file when the restore is complete.\n")?
+        sync_dir(l.root)?
+    } catch {
+        e => fail system("begin a restore into ${l.root}", e),
+    }
+}
+
+/// If it cannot be removed, the directory stays refused, which is safe.
+priv fn drop_marker(l: Layout) needs { std.sys.Fs } {
+    match try std.sys.Fs.remove(l.restoring) { .Ok(_) | .Err(_) => () }
+}

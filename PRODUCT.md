@@ -27,7 +27,7 @@ The occasion: in July 2026 the members of Codeberg voted 358 to 144 to bar proje
 It is written in Blood, the systems language by Anomalyco that compiles to one native binary. Any claim beyond that (size, memory, speed) is undecided until it can be measured.
 
 ## Capabilities and Constraints
-- Only the design system and the landing page exist. No server yet; [docs/PLAN.md](docs/PLAN.md) says how it gets built.
+- The design system, the landing page and the foundation of the server exist: it starts, keeps a database, makes and restores backups, and shows a page with its status. It has no accounts and no repositories yet. [docs/PLAN.md](docs/PLAN.md) says what comes next.
 - Blood code is highlighted from the first release: in files, diffs, blame and search results. Use the grammar that the language maintains itself (MIT; TextMate and tree-sitter, in `editors/` of anomalyco/blood), so that new syntax arrives with it. On 2026-12-26 GitHub did not colour `.blood` files; its support was an open pull request, github-linguist/linguist#8427. Check that before repeating it.
 - Issues, pull requests and CI are part of the product. Federation, mirroring, packages and wikis are undecided, and the order of building is in [docs/PLAN.md](docs/PLAN.md).
 - CI resembles GitHub Actions and is functionally compatible with Forgejo Actions, with a runner of its own. Existing workflow files run unchanged.

@@ -1,0 +1,22 @@
+/// Why a backup or a restore did not work.
+namespace bs.ops
+
+/// A failure in words, for the person at the command line.
+@derive(Eq, Show)
+pub struct Error {
+    /// What happened, in one sentence.
+    pub what: str,
+    /// More of it, one sentence each.
+    pub details: Vec<str> = [],
+    /// What to do now.
+    pub next: str,
+}
+
+/// The system refused something. `doing` completes "Could not ...". `result` says what that means for
+/// the person, such as "No backup was made."
+priv fn refused(doing: str, e: std.sys.IoError, result: str) -> Error {
+    Error { what: "Could not $doing: ${bs.store.describe_system(doing, e)}.", next: "$result ${bs.store.advise_system(e)}" }
+}
+
+/// The store refused.
+priv fn from_store(e: bs.store.Error, result: str) -> Error { Error { what: e.what(), next: "$result ${e.next()}" } }

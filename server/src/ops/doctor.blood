@@ -1,0 +1,315 @@
+/// `doctor`: looks at an installation and says what it sees. It changes nothing.
+///
+/// A check is a function that returns findings. It never fails: what it cannot look at is a finding
+/// too. To add one, write it and call it in `examine`.
+namespace bs.ops
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Level {
+    /// As it should be.
+    Ok,
+    /// Good to know. Nothing is broken.
+    Note,
+    /// Something is wrong, or soon will be.
+    Problem,
+}
+
+/// One thing that `doctor` saw.
+@derive(Eq, Show, std.Json)
+pub struct Finding {
+    /// Which check found it.
+    pub check: str,
+    pub level: Level,
+    /// What was found and what it means.
+    pub what: str,
+    /// What to do. Empty if there is nothing to do.
+    pub next: str,
+}
+
+/// The answer of `doctor`.
+@derive(Eq, Show, std.Json)
+pub struct Examination {
+    pub data: str,
+    /// Whether no finding is a problem.
+    pub ok: bool,
+    pub findings: Vec<Finding>,
+}
+
+/// What `examine` looks at.
+pub struct Patient {
+    /// The data directory.
+    pub data: str,
+    /// The configuration file that was read, if there was one.
+    pub config_file: Option<str>,
+    /// Where backups are kept, if the person said so.
+    pub backups: Option<str>,
+}
+
+/// Runs every check, also while a server is running.
+pub fn examine(p: Patient) -> Examination needs { Machine } {
+    let l = bs.store.Layout.new(p.data)
+    let running = (try bs.store.lock_state(p.data)) is .Ok(.Held { .. })
+    let findings = check_configuration(p)
+    findings.append_move(check_directory(l))
+    // Without a directory there is nothing in it to look at, and nothing in it is fine.
+    if (try is_directory(l.root)) is .Ok(true) {
+        for found in [
+            check_space_left(l),
+            check_lock(l),
+            check_restore(l),
+            check_open_database(l),
+            check_identity(l),
+            check_snapshots(l),
+            check_leftovers(l, running),
+        ] {
+            findings.append_move(found.clone())
+        }
+    }
+    findings.append_move(check_backups(p))
+    findings.append_move(check_programs())
+    Examination { data: p.data.clone(), ok: !findings.any({ f => f.level is .Problem }), findings }
+}
+
+priv fn is_directory(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.exists(path)? && std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind is .Dir
+}
+
+priv fn ok(check: str, what: str) -> Finding { Finding { check: check.clone(), level: .Ok, what: what.clone(), next: "" } }
+
+priv fn note(check: str, what: str, next: str) -> Finding {
+    Finding { check: check.clone(), level: .Note, what: what.clone(), next: next.clone() }
+}
+
+priv fn problem(check: str, what: str, next: str) -> Finding {
+    Finding { check: check.clone(), level: .Problem, what: what.clone(), next: next.clone() }
+}
+
+priv fn unreadable(check: str, e: std.sys.IoError) -> Finding {
+    let next = if e.kind is .Denied { "Run doctor as the user who runs the server." } else { "Check that path and the disk it is on." }
+    problem(check, "It could not be looked at: $e.", next)
+}
+
+priv fn refused_by_store(check: str, e: bs.store.Error) -> Finding { problem(check, e.what(), e.next()) }
+
+/// It was read before, because it says where the data is. A wrong one never gets here.
+priv fn check_configuration(p: Patient) -> Vec<Finding> {
+    let from = match p.config_file {
+        .Some(path) => "The file $path was read.",
+        .None => "No configuration file was read.",
+    }
+    [ok("configuration", "The settings are valid. $from")]
+}
+
+priv fn check_directory(l: bs.store.Layout) -> Vec<Finding> needs { std.sys.Fs, std.os.Libc } {
+    let name = "data directory"
+    try {
+        if !std.sys.Fs.exists(l.root)? {
+            return [problem(name, "${l.root} does not exist.", "Check --data and the setting data. If no server ever ran here, start one: it creates the directory.")]
+        }
+        let fd = std.sys.Fs.open(l.root, .ReadNonBlock)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let st = std.sys.Fs.stat_fd(fd)?
+        if !(st.kind is .Dir) { return [problem(name, "${l.root} is not a directory.", "Choose another path, or move away what is there.")] }
+        let out: Vec<Finding> = []
+        let owner = std.sys.stat_uid(fd.fstat() catch { e => fail std.sys.io_of(e.code, l.root) })
+        let user = std.os.current_euid() ?? owner
+        if owner != user {
+            out.push(note(name, "${l.root} belongs to user $owner, and doctor runs as user $user. The server works only as user $owner.", "Run doctor as user $owner."))
+        }
+        let mode = st.mode.to_u32() & 511
+        if mode & 18 != 0 {
+            out.push(problem(name, "Other users of this machine can change ${l.root}. The server refuses to start.", "Check whether somebody changed what is in it. Then run: chmod 700 ${l.root}"))
+        } else if mode & 63 != 0 {
+            out.push(note(name, "Other users of this machine can look into ${l.root}.", "Run: chmod 700 ${l.root}"))
+        }
+        if (try bs.store.check_inside(l.root)) is .Err(e) { out.push(refused_by_store(name, e)) }
+        if out.is_empty() { out.push(ok(name, "${l.root} belongs to the right user, and nobody else can look into it.")) }
+        out
+    } catch {
+        e => [unreadable(name, e)],
+    }
+}
+
+/// Below this, writing soon fails.
+priv const LITTLE_SPACE: u64 = 200_000_000
+
+priv fn check_space_left(l: bs.store.Layout) -> Vec<Finding> needs { std.sys.Fs, Disk } {
+    let name = "disk"
+    try {
+        let out: Vec<Finding> = []
+        let free = free_space(l.root)?
+        let database = if std.sys.Fs.exists(l.database)? { std.sys.Fs.stat(l.database)?.len } else { 0 }
+        if free < LITTLE_SPACE {
+            out.push(problem(name, "Only ${size_text(free)} is free. When the disk is full, nothing can be saved any more.", "Free some space, or move the data directory to a bigger disk."))
+        } else if free < database {
+            out.push(problem(name, "${size_text(free)} is free, less than the size of the database (${size_text(database)}). An update makes a snapshot of the database first, and would fail.", "Free some space before the next update."))
+        } else {
+            out.push(ok(name, "${size_text(free)} is free."))
+        }
+        if std.sys.Fs.exists(l.tmp)? {
+            let tmp = std.sys.Fs.stat(l.tmp)?
+            // `check_directory` says so if it is no directory.
+            if tmp.kind is .Dir && tmp.dev != std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(l.root))?.dev {
+                out.push(problem(name, "${l.tmp} is on another file system than ${l.root}. The server prepares files there and moves them into place, which works only within one file system.", "Stop the server, and unmount ${l.tmp}."))
+            }
+        }
+        out
+    } catch {
+        e => [unreadable(name, e)],
+    }
+}
+
+priv fn check_lock(l: bs.store.Layout) -> Vec<Finding> needs { std.sys.Fs } {
+    let name = "server"
+    match try bs.store.lock_state(l.root) {
+        .Ok(.Free) => [ok(name, "No server is using the data directory.")],
+        .Ok(.Held { pid, since }) => {
+            let who = match pid { .Some(p) => "Process $p", .None => "A process" }
+            let when = match since { .Some(s) => " since ${bs.system.without_hazards(s)}", .None => "" }
+            [ok(name, "$who has been using the data directory$when.")]
+        },
+        .Err(e) => [refused_by_store(name, e)],
+    }
+}
+
+priv fn check_restore(l: bs.store.Layout) -> Vec<Finding> needs { std.sys.Fs } {
+    if (try bs.store.restore_unfinished(l.root)) is .Ok(true) {
+        return [refused_by_store("restore", .RestoreUnfinished { path: l.root.clone() })]
+    }
+    []
+}
+
+/// What to do when the database cannot be checked. The advice of the store may be to run doctor.
+priv fn advise_check(f: csqlite.Failure) -> str {
+    if f.is_full() || f.is_damaged() { return bs.store.advise_failure(f) }
+    "Check the disk and who may read the files, then run doctor again."
+}
+
+/// A log beyond this size means that something keeps SQLite from copying it into the database.
+priv const BIG_LOG: u64 = 500_000_000
+
+priv fn check_open_database(l: bs.store.Layout) -> Vec<Finding> needs { Machine } {
+    let name = "database"
+    try {
+        // Not `status`, which would report an unfinished restore once more.
+        let status = bs.store.inspect(l.root)?
+        if status.problem is .Some(e) { return [refused_by_store(name, e)] }
+        let damage = csqlite.check(l.database, WAIT_MS)?
+        if !damage.is_empty() {
+            return [problem(name, "${l.database} is damaged: ${std.text.join(damage, "; ")}.", "Stop the server, keep a copy of the data directory, and restore the newest backup that \"blood-source backup verify\" finds good.")]
+        }
+        let out: Vec<Finding> = [ok(name, "${l.database} is sound. Its version is ${status.current} and its size is ${size_text(std.sys.Fs.stat(l.database)?.len)}.")]
+        if !status.pending.is_empty() {
+            let waiting = if status.pending.len() == 1 { "1 migration of the database is waiting." } else { "${status.pending.len()} migrations of the database are waiting." }
+            out.push(note(name, waiting, "Start the server, or run \"blood-source migrate\" with the server stopped. Both make a snapshot of the database first."))
+        }
+        let log = "${l.database}-wal"
+        let log_size = if std.sys.Fs.exists(log)? { std.sys.Fs.stat(log)?.len } else { 0 }
+        if log_size > BIG_LOG {
+            out.push(note(name, "The size of the log beside the database is ${size_text(log_size)}. It should be much smaller: a reader has stayed open for a long time.", "If no backup is running, restart the server."))
+        }
+        out
+    } catch {
+        std.sys.IoError { kind, path } => [unreadable(name, std.sys.io(kind, path))],
+        csqlite.Failure { code, os_error, at, message } => {
+            let f = csqlite.Failure { code, os_error, at, message }
+            [problem(name, "${l.database} could not be checked: ${bs.store.describe_failure(f)}", advise_check(f))]
+        },
+        e => [refused_by_store(name, e)],
+    }
+}
+
+/// The file `installation` and the database have to name the same installation. Otherwise somebody put
+/// a database here that belongs to other data.
+priv fn check_identity(l: bs.store.Layout) -> Vec<Finding> needs { std.sys.Fs, std.sys.Clock, std.os.Libc, csqlite.Sys } {
+    let name = "installation"
+    let written = bs.store.identity(l.root) catch { e => return [refused_by_store(name, e)] }
+    // SQLite must not open a database that another directory shares.
+    if (try bs.store.check_database_files(l.root)).is_err() { return [] }
+    // Without a database that can be read, `check_open_database` has said all there is to say.
+    let contents = read_contents(l.database) catch { csqlite.Failure { .. } => return [] }
+    match written {
+        .Of(id) => if id == contents.instance {
+            [ok(name, "The database belongs to this installation, $id.")]
+        } else {
+            [problem(name, "The database belongs to installation ${bs.system.quoted(contents.instance)}, but ${l.identity} names ${bs.system.quoted(id)}.", "Stop the server and find out which database belongs here. If it is this one, move ${l.identity} away and start the server: it writes the file again.")]
+        },
+        .Missing => [note(name, "${l.identity} is missing. With this file, the server notices when the database is missing.", "Start the server: it writes the file.")],
+        .Unreadable => [problem(name, "${l.identity} is damaged.", "Stop the server and move the file away. The server writes it again.")],
+    }
+}
+
+priv fn check_snapshots(l: bs.store.Layout) -> Vec<Finding> needs { std.sys.Fs, csqlite.Sys } {
+    let name = "snapshots"
+    let all = bs.store.snapshots(l.root) catch { e => return [refused_by_store(name, e)] }
+    if all.is_empty() { return [ok(name, "There are none yet. The server makes one before it updates the database.")] }
+    let newest = all[all.len() - 1]
+    let remedy = "This snapshot cannot be used, so you can delete it. Make a backup now."
+    match try csqlite.check(newest.path, WAIT_MS) {
+        .Ok(damage) => if damage.is_empty() {
+            [ok(name, "${all.len()} found. The newest is sound: ${newest.path}")]
+        } else {
+            [problem(name, "The newest snapshot ${newest.path} is damaged: ${std.text.join(damage, "; ")}.", remedy)]
+        },
+        .Err(e) => [problem(name, "The newest snapshot ${newest.path} cannot be read: ${bs.store.describe_failure(e)}", remedy)],
+    }
+}
+
+priv fn check_leftovers(l: bs.store.Layout, running: bool) -> Vec<Finding> needs { std.sys.Fs } {
+    let name = "leftovers"
+    // What a running server has in tmp/ is in use.
+    if running { return [] }
+    try {
+        if !std.sys.Fs.exists(l.tmp)? { return [] }
+        let ours: Vec<str> = []
+        let others: Vec<str> = []
+        for entry in std.sys.Fs.list(l.tmp)? {
+            if entry.kind is .File && bs.store.is_temporary(entry.name) { ours.push(entry.name.clone()) } else { others.push(bs.system.quoted(entry.name)) }
+        }
+        let out: Vec<Finding> = []
+        if !ours.is_empty() { out.push(note(name, "${l.tmp} holds files of work that was cut short: ${std.text.join(ours, ", ")}. They are not needed.", "You do not have to do anything. The server deletes them when it starts.")) }
+        if !others.is_empty() { out.push(note(name, "${l.tmp} holds something that Blood Source did not put there: ${std.text.join(others, ", ")}.", "If you do not need it, delete it. The server leaves it alone.")) }
+        out
+    } catch {
+        // A server that starts right now empties it.
+        std.sys.IoError { kind: .NotFound, .. } => [],
+        e => [unreadable(name, e)],
+    }
+}
+
+priv fn check_backups(p: Patient) -> Vec<Finding> needs { std.sys.Fs } {
+    let name = "backups"
+    let .Some(dir) = p.backups else { return [] }
+    try {
+        let out: Vec<Finding> = []
+        let finished = [e.name.clone() for e in std.sys.Fs.list(dir)? if e.kind is .Dir && is_backup_name(e.name)]
+        if finished.is_empty() {
+            out.push(problem(name, "There is no backup in $dir.", "Run: blood-source backup $dir"))
+        } else {
+            // The list is in order of the names, and they begin with the time.
+            let newest = std.path.join(dir, finished[finished.len() - 1])
+            out.push(ok(name, "The newest is $newest. To check it: blood-source backup verify $newest"))
+        }
+        for sentence in unfinished_notes(dir)? { out.push(note(name, sentence, "")) }
+        out
+    } catch {
+        e => [unreadable(name, e)],
+    }
+}
+
+/// Programs that the server starts. Nothing needs Git yet, so its absence is no problem.
+priv fn check_programs() -> Vec<Finding> needs { std.sys.Process } {
+    let name = "git"
+    let command = std.sys.command("git")
+    command.args.push("--version")
+    std.sys.timeout(mut command, 10_000_000_000)
+    match try std.sys.Process.run_status(command) {
+        .Ok(out) => if out.status is .Code { code } && code == 0 {
+            [ok(name, "${bs.system.without_hazards(out.stdout.trim().clone())} is installed.")]
+        } else {
+            [note(name, "\"git --version\" does not work.", "Reinstall Git. Repositories will need it.")]
+        },
+        .Err(_) => [note(name, "Git is not installed.", "Install Git. This version works without it, but repositories will need it.")],
+    }
+}

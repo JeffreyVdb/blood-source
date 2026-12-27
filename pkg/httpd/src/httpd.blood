@@ -1,0 +1,81 @@
+/// An HTTP/1.1 and 1.0 server for handlers that block: they may query a database, wait for a child
+/// process, and read or write bodies of any size. It uses the parser, router and chunk codec of
+/// Blood's `http`, and brings its own connections and threads.
+///
+/// A site is a layer of [[Site]]. [[bind]] opens a port, [[serve]] answers on it until it is told
+/// to stop, and [[Request]] sends a request to a site without a socket, for tests.
+namespace httpd
+
+/// What a program answers. `handle` runs on many threads at once, one per request.
+pub shareable service Site {
+    /// The addresses of the site and the id that `handle` gets for each. A route's
+    /// `http.RoutePolicy { max_body }` replaces [[Config.max_body]]; `http.BodyPlan.Pipe` without
+    /// a `max_body` accepts a body of any length.
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict }
+
+    /// Answers one request. An address that isn't in `routes` arrives with `http.NO_ROUTE`. A
+    /// handler that returns without a reply gets 404 or 405 there and 500 elsewhere; one that
+    /// fails gets the status that [[Error]] names.
+    fn handle(mut call: Call) fails { Error }
+
+    /// Runs once, when requests will be answered and signals stop the server in an orderly way. Say
+    /// here that the server is up: a signal that comes earlier ends the process at once.
+    fn started() {}
+
+    /// Runs before every reply, also before those of the server itself, so that
+    /// [[Call.set_header]] here reaches all of them. A request that could not be parsed has an
+    /// empty path. Must not block: refusals run on the thread that accepts connections.
+    fn begin(mut _call: Call) {}
+
+    /// Runs after every reply, for an access log. Must not block, as `begin`.
+    fn finished(_call: Call, _done: Done) {}
+}
+
+/// How a request ended.
+@derive(Copy, Eq, Show)
+pub struct Done {
+    /// The status sent, or `0` when the client left before there was one.
+    pub status: u16,
+    /// Bytes of the reply's body that were sent, without chunk framing.
+    pub sent: u64,
+    /// Bytes of the request's body that were read.
+    pub received: u64,
+    pub duration_ns: u64,
+    /// What went wrong, if the reply is not what the handler meant to send.
+    pub error: Option<Error>,
+}
+
+/// The limits of a server. Times are in milliseconds.
+pub struct Config {
+    /// Threads that answer requests, and so the most requests at once. A long stream keeps one.
+    pub workers: u64 = 128,
+    /// Open connections, idle ones included. At the limit, new ones wait in the kernel's queue.
+    pub max_connections: u64 = 8192,
+    /// Requests that wait for a worker. More are answered with 503.
+    pub max_queue: u64 = 1024,
+    /// A request that waited longer than this for a worker is answered with 503.
+    pub queue_ms: u64 = 15_000,
+    /// The seconds that a 503 names in `Retry-After`.
+    pub retry_after_s: u64 = 2,
+    /// The request line and headers together.
+    pub max_head: u64 = 32_768,
+    pub max_headers: u64 = 100,
+    /// From the first byte of a head to its end, however the bytes arrive.
+    pub head_ms: u64 = 15_000,
+    /// How long a connection may stay open between requests.
+    pub idle_ms: u64 = 75_000,
+    /// A client that sends a body has this long to deliver `min_progress` bytes, again and again.
+    /// Only the time that the server waits for it counts.
+    pub body_ms: u64 = 30_000,
+    /// The same for a client that reads a reply.
+    pub write_ms: u64 = 30_000,
+    pub min_progress: u64 = 16_384,
+    /// The longest request body, unless the route says otherwise.
+    pub max_body: u64 = 1_048_576,
+    /// How much of a body that the handler left unread is read and dropped to keep the connection.
+    pub max_drain: u64 = 262_144,
+    /// How long running requests may take to finish after the first signal.
+    pub drain_ms: u64 = 30_000,
+    /// Whether SIGINT and SIGTERM stop the server.
+    pub signals: bool = true,
+}
