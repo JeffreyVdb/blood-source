@@ -1,0 +1,332 @@
+/// Which licence a file is. docs/LICENCES.md explains how it decides.
+///
+/// Everything here is plain computation on names and bytes. It takes any bytes of any length, reads at most
+/// `MOST_BYTES` of them and never traps. It never guesses either: a file that has one word more than the
+/// licences we know, other than names and copyright notices, is `Custom`.
+namespace bs.licences
+
+/// How a file shows a licence, the best first.
+@derive(Copy, Eq, Show)
+pub enum Evidence {
+    /// It has the whole text.
+    Text,
+    /// It has the notice that the licence asks for, such as "Licensed under the Apache License, Version 2.0".
+    Notice,
+    /// It has a line with `SPDX-License-Identifier`.
+    Tag,
+}
+
+/// Whether later versions of a GNU licence may be used too. The licence itself cannot say that: the text of
+/// "only" and "or later" is the same.
+@derive(Copy, Eq, Show)
+pub enum Said {
+    /// The question does not arise, because the licence is no GNU licence.
+    Fixed,
+    /// The file does not say.
+    Unsaid,
+    Only,
+    OrLater,
+    /// One place says "only" and another "or later".
+    Both,
+}
+
+/// A licence that a file has.
+@derive(Copy, Eq, Show)
+pub struct Found { pub licence: Licence, pub said: Said, pub evidence: Evidence }
+
+/// What a file is.
+@derive(Eq, Show)
+pub enum Reading {
+    /// There is not a single word in it.
+    Empty,
+    /// These licences and nothing else, in the order of the file. Never an empty list.
+    Known(Vec<Found>),
+    /// "Custom licence": there is something in it that we do not know. If `contains` has licences, their
+    /// complete text or notice is in the file too, but what else is there may change what they allow.
+    Custom { contains: Vec<Found> },
+}
+
+/// All licences of a project.
+@derive(Eq, Show)
+pub struct Together {
+    pub licences: Vec<Found>,
+    /// How many files are a custom licence.
+    pub custom: u64,
+}
+
+/// What a file is. `name` is its name without a directory: in `LICENSES/GPL-3.0-or-later.txt` it answers what
+/// the text leaves open. The name alone never makes a licence.
+pub fn read(name: str, content: [u8]) -> Reading {
+    let bytes = readable(content)
+    let w = words_of(bytes)
+    if word_count(w) == 0 { return .Empty }
+
+    let found: Vec<Found> = []
+    let all = matches(w)
+    for m in all {
+        let f = FINGERPRINTS[m.fingerprint]
+        match f.kind {
+            .Text => add_found(mut found, .{ licence: f.licence, said: f.said, evidence: .Text }),
+            // Behind the text of the licence it is the example that the text itself gives, and claims nothing.
+            .Notice => {
+                let example = false
+                for old in found { if old.licence == f.licence && old.evidence == .Text { example = true } }
+                if !example { add_found(mut found, .{ licence: f.licence, said: f.said, evidence: .Notice }) }
+            },
+            .Preface => {},
+        }
+    }
+    let tags = read_tags(bytes)
+    for tag in tags.found { add_found(mut found, tag) }
+    if from_spdx(without_ending(name)) is .Some(named) {
+        for f in mut found {
+            if f.licence == named.licence && f.said == .Unsaid { f.said = named.said }
+        }
+    }
+    let known = !found.is_empty() && !tags.strange && content.len() <= MOST_BYTES && rest_is_harmless(w, all, tags.lines, found)
+    if known { .Known(found) } else { .Custom { contains: found } }
+}
+
+/// The licences of several files, each once, in the order of the files.
+pub fn together(readings: Vec<Reading>) -> Together {
+    let all = Together { licences: [], custom: 0 }
+    for r in readings {
+        match r {
+            .Empty => {},
+            .Known(licences) => { for f in licences { add_found(mut all.licences, f) } },
+            // What a custom licence contains is not what the project offers, so it is not listed.
+            .Custom { .. } => { all.custom += 1 },
+        }
+    }
+    all
+}
+
+/// Adds a licence, or improves what is known of it.
+priv fn add_found(mut list: Vec<Found>, new: Found) {
+    for old in mut list {
+        if old.licence != new.licence { continue }
+        if old.said == .Unsaid { old.said = new.said } else if new.said != .Unsaid && new.said != old.said { old.said = .Both }
+        if evidence_rank(new.evidence) < evidence_rank(old.evidence) { old.evidence = new.evidence }
+        return
+    }
+    list.push(new)
+}
+
+priv fn evidence_rank(e: Evidence) -> u64 { match e { .Text => 0, .Notice => 1, .Tag => 2 } }
+
+/// The SPDX identifier.
+///
+/// Where nobody says whether later versions of a GNU licence count, or two places disagree, this is the
+/// identifier without an ending, such as `GPL-3.0`. SPDX has it on its list as outdated. Both others would
+/// claim something that nobody wrote.
+pub fn Found.spdx(f: Found) -> str {
+    let id = f.licence.id()
+    match f.said { .Only => "$id-only", .OrLater => "$id-or-later", .Fixed | .Unsaid | .Both => id }
+}
+
+/// The page of SPDX about it.
+pub fn Found.link(f: Found) -> str { "https://spdx.org/licenses/${f.spdx()}.html" }
+
+/// A sentence for people about later versions, or "" where the question does not arise.
+pub fn Said.words(s: Said) -> str {
+    match s {
+        .Fixed => "",
+        .Unsaid => "The file does not say whether later versions of this licence may be used too.",
+        .Only => "Only this version of the licence counts.",
+        .OrLater => "Later versions of this licence may be used too.",
+        .Both => "One place says that later versions of this licence may be used too, and another says that they may not.",
+    }
+}
+
+/// The licence of an SPDX identifier, in any case as SPDX allows. None for what we do not know.
+priv fn from_spdx(id: str) -> Option<Found> {
+    let base = id.trim()
+    let said: Said = .Unsaid
+    if ends_with_any_case(base, "-or-later") {
+        said = .OrLater
+        base = base[0..base.len() - 9].clone()
+    } else if ends_with_any_case(base, "-only") {
+        said = .Only
+        base = base[0..base.len() - 5].clone()
+    } else if base.ends_with("+") {
+        said = .OrLater
+        base = base[0..base.len() - 1].clone()
+    }
+    for licence in LICENCES {
+        if !licence.id().eq_ignore_ascii_case(base) { continue }
+        if is_gnu(licence) { return .Some(.{ licence, said, evidence: .Tag }) }
+        return if said == .Unsaid { .Some(.{ licence, said: .Fixed, evidence: .Tag }) } else { .None }
+    }
+    .None
+}
+
+priv fn ends_with_any_case(text: str, end: str) -> bool {
+    text.len() >= end.len() && text.is_char_boundary(text.len() - end.len()) && text[text.len() - end.len()..].eq_ignore_ascii_case(end)
+}
+
+/// What the lines with `SPDX-License-Identifier` say.
+priv struct Tags {
+    found: Vec<Found>,
+    /// The lines they are on.
+    lines: Vec<u64>,
+    /// One of them names a licence or an exception that we do not know.
+    strange: bool,
+}
+
+priv const TAG: str = "SPDX-License-Identifier:"
+priv const MOST_TAGS: u64 = 100
+
+priv fn read_tags(d: [u8]) -> Tags {
+    let tags = Tags { found: [], lines: [], strange: false }
+    let line: u64 = 0
+    let from: u64 = 0
+    while from < d.len() {
+        let end = std.bytes.find_byte(d, from, d.len(), '\n')
+        let at = std.bytes.find(d, from, end, TAG)
+        if at < end {
+            if tags.lines.len() >= MOST_TAGS {
+                tags.strange = true
+                return tags
+            }
+            tags.lines.push(line)
+            read_expression(mut tags, d[at + TAG.len()..end])
+        }
+        from = end + 1
+        line += 1
+    }
+    tags
+}
+
+/// Reads an expression such as `MIT OR Apache-2.0`. An exception makes a licence another one, so it is strange.
+priv fn read_expression(mut tags: Tags, rest: [u8]) {
+    let names: u64 = 0
+    let id = std.bytes.Bytes.new()
+    for i in 0..=rest.len() {
+        let b = byte_at(rest, i)
+        if is_letter(b) || b == '.' || b == '-' || b == '+' {
+            id.push_byte(b)
+            continue
+        }
+        // "-->" and "*/" end a comment.
+        let name = id.to_str() ?? ""
+        id.clear()
+        if name == "" || name == "--" || name == "OR" || name == "AND" { continue }
+        names += 1
+        if from_spdx(name) is .Some(found) {
+            // In a tag SPDX gives the short form a meaning: "GPL-2.0" is defined as version 2 only.
+            add_found(mut tags.found, if found.said == .Unsaid { .{ said: .Only, ..found } } else { found })
+        } else {
+            tags.strange = true
+        }
+    }
+    if names == 0 { tags.strange = true }
+}
+
+/// Whether all words outside the matches are titles, copyright notices and the like.
+priv fn rest_is_harmless(w: Words, all: Vec<Match>, tag_lines: Vec<u64>, found: Vec<Found>) -> bool {
+    let titles: Vec<str> = [HARMLESS.clone()]
+    for f in found { titles.push(f.licence.about().title_words.clone()) }
+    let at: u64 = 0
+    for m in all {
+        let f = FINGERPRINTS[m.fingerprint]
+        if m.from > at {
+            // The Business Source License begins with what its author filled in.
+            let filled_in = f.licence == .Busl11 && are_parameters(w, at, m.from)
+            if !filled_in && !is_harmless(w, at, m.from, tag_lines, titles) { return false }
+        }
+        at = m.to
+    }
+    is_harmless(w, at, word_count(w), tag_lines, titles)
+}
+
+/// Whether the words from `from` to `end` say nothing that matters, line by line.
+priv fn is_harmless(w: Words, from: u64, end: u64, tag_lines: Vec<u64>, titles: Vec<str>) -> bool {
+    let at = from
+    let tag: u64 = 0
+    // A copyright notice goes on until an empty line, "Developed by:" for a few lines more.
+    let in_notice = false
+    let more_lines: u64 = 0
+    let last_line: u64 = 0
+    while at < end {
+        let line = number(w.lines, at)
+        let next = at
+        while next < end && number(w.lines, next) == line { next += 1 }
+        if line > last_line + 1 && more_lines == 0 { in_notice = false }
+        more_lines = if names_makers(w, at, next) { 6 } else if more_lines > 0 { more_lines - 1 } else { 0 }
+        last_line = line
+        while tag < tag_lines.len() && number(tag_lines, tag) < line { tag += 1 }
+
+        if tag < tag_lines.len() && number(tag_lines, tag) == line {
+            in_notice = false
+        } else if begins_notice(w, at, next) || (in_notice && next - at <= MOST_OF_A_LINE) {
+            if !is_notice(w, at, next) && !is_title(w, at, next, titles) { return false }
+            in_notice = true
+        } else if !is_title(w, at, next, titles) {
+            return false
+        }
+        at = next
+    }
+    true
+}
+
+priv const MOST_OF_A_LINE: u64 = 24
+
+/// Whether a line begins as copyright notices do: "Copyright 2020 Ada", "Portions (c) 2020", "2020 Copyright".
+priv fn begins_notice(w: Words, from: u64, end: u64) -> bool {
+    for i in from..std.num.min(end, from + 5) {
+        let word = word_at(w, i)
+        if std.bytes.eq(word, b"copyright") || std.bytes.eq(word, b"copyrights") || std.bytes.eq(word, b"filecopyrighttext") { return true }
+        if std.bytes.eq(word, b"c") && i + 1 < end && is_year(word_at(w, i + 1)) { return true }
+    }
+    names_makers(w, from, end)
+}
+
+/// "Developed by:", "Written by", "Authors:".
+priv fn names_makers(w: Words, from: u64, end: u64) -> bool {
+    let first = word_at(w, from)
+    if std.bytes.eq(first, b"author") || std.bytes.eq(first, b"authors") { return true }
+    end - from >= 2 && std.bytes.eq(word_at(w, from + 1), b"by")
+        && (std.bytes.eq(first, b"developed") || std.bytes.eq(first, b"written") || std.bytes.eq(first, b"created"))
+}
+
+priv fn is_year(word: [u8]) -> bool { word.len() == 4 && (word[0] == '1' || word[0] == '2') && word[3] >= '0' && word[3] <= '9' }
+
+/// Whether these words could be a copyright notice: names, years and addresses, but nothing about rights.
+priv fn is_notice(w: Words, from: u64, end: u64) -> bool {
+    for i in from..end {
+        if says_something(word_at(w, i)) && !is_reservation(w, i) { return false }
+    }
+    true
+}
+
+/// Whether a word is the middle of "All rights reserved", also across lines.
+priv fn is_reservation(w: Words, at: u64) -> bool { at > 0 && std.bytes.eq(run_of(w, at - 1, 3), b"all rights reserved") }
+
+/// Whether these words are only a title such as "The MIT License (MIT)" or "Licensed under either of", with no
+/// name of a licence that the file does not have.
+priv fn is_title(w: Words, from: u64, end: u64, titles: Vec<str>) -> bool {
+    // The number of the first item, when the fingerprint begins behind it.
+    if end - from <= 2 && is_bullet(word_at(w, from)) && is_bullet(word_at(w, end - 1)) { return true }
+    for i in from..end {
+        let word = word_at(w, i)
+        let known = is_year(word)
+        for list in titles { if is_in(list, word) { known = true } }
+        if !known { return false }
+    }
+    true
+}
+
+/// Words of titles that say nothing of their own. None of them can limit or forbid anything.
+priv const HARMLESS: str = " a an and any are at available below by choice complete copy copyright dual either file following for full found in is it its legal license licensed licenses notice of on one open option or package program project released reserved rights all s see software source spdx terms text that the their these this to two under version v with work you your code both "
+
+/// Whether these words are the parameters of the Business Source License. They change what is allowed, so the
+/// summary of that licence says to read them.
+priv fn are_parameters(w: Words, from: u64, end: u64) -> bool {
+    if end - from > 2000 { return false }
+    let all = run_of(w, from, end - from)
+    let named: u64 = 0
+    for name in ["licensor", "licensed work", "change date", "change license"] {
+        if std.bytes.find(all, 0, all.len(), name) < all.len() { named += 1 }
+    }
+    named == 4 || is_title(w, from, end, [HARMLESS.clone(), Licence.Busl11.about().title_words.clone()])
+}

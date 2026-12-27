@@ -1,0 +1,310 @@
+/// A text as the words that count when licences are compared.
+///
+/// This follows the matching guidelines of SPDX: case, blanks, line ends, signs, quotes, comment marks and
+/// Markdown do not matter, "©" is "copyright", and words with two spellings have one here.
+/// scripts/pack-licences makes the words of the fingerprints in the same way, so change both or none.
+namespace bs.licences
+
+/// More than this is not read. The longest licence we know has 42 KB.
+pub const MOST_BYTES: u64 = 262144
+
+/// The words of a text, in lower case. All numbers are below `MOST_BYTES` times a small factor.
+priv struct Words {
+    /// The words with one blank between them.
+    text: std.bytes.Bytes,
+    /// Where each word begins in `text`.
+    begins: Vec<u64>,
+    /// The line each word is on in the file, from 0.
+    lines: Vec<u64>,
+    /// Sums for `fold`: `sums[i]` stands for the first `i` words.
+    sums: Vec<u64>,
+    powers: Vec<u64>,
+}
+
+priv const PRIME: u64 = 2147483647
+priv const BASE: u64 = 1000003
+
+priv struct Spelling { from: str, to: str }
+
+priv const SPELLINGS: [Spelling; 70] = [
+    Spelling { from: "acknowledgement", to: "acknowledgment" },
+    Spelling { from: "analogue", to: "analog" },
+    Spelling { from: "analyse", to: "analyze" },
+    Spelling { from: "artefact", to: "artifact" },
+    Spelling { from: "authorisation", to: "authorization" },
+    Spelling { from: "authorised", to: "authorized" },
+    Spelling { from: "authorises", to: "authorizes" },
+    Spelling { from: "authorising", to: "authorizing" },
+    Spelling { from: "calibre", to: "caliber" },
+    Spelling { from: "cancelled", to: "canceled" },
+    Spelling { from: "catalogue", to: "catalog" },
+    Spelling { from: "categorise", to: "categorize" },
+    Spelling { from: "centre", to: "center" },
+    Spelling { from: "emphasised", to: "emphasized" },
+    Spelling { from: "favour", to: "favor" },
+    Spelling { from: "favourite", to: "favorite" },
+    Spelling { from: "fulfil", to: "fulfill" },
+    Spelling { from: "fulfilment", to: "fulfillment" },
+    Spelling { from: "https", to: "http" },
+    Spelling { from: "initialise", to: "initialize" },
+    Spelling { from: "judgement", to: "judgment" },
+    Spelling { from: "labelling", to: "labeling" },
+    Spelling { from: "labour", to: "labor" },
+    Spelling { from: "licencable", to: "licensable" },
+    Spelling { from: "licence", to: "license" },
+    Spelling { from: "licenced", to: "licensed" },
+    Spelling { from: "licencee", to: "licensee" },
+    Spelling { from: "licencees", to: "licensees" },
+    Spelling { from: "licences", to: "licenses" },
+    Spelling { from: "licencing", to: "licensing" },
+    Spelling { from: "licencor", to: "licensor" },
+    Spelling { from: "licencors", to: "licensors" },
+    Spelling { from: "maximise", to: "maximize" },
+    Spelling { from: "merchantibility", to: "merchantability" },
+    Spelling { from: "modelled", to: "modeled" },
+    Spelling { from: "modelling", to: "modeling" },
+    Spelling { from: "offence", to: "offense" },
+    Spelling { from: "optimise", to: "optimize" },
+    Spelling { from: "organisation", to: "organization" },
+    Spelling { from: "organisations", to: "organizations" },
+    Spelling { from: "organise", to: "organize" },
+    Spelling { from: "owner", to: "holder" },
+    Spelling { from: "owners", to: "holders" },
+    Spelling { from: "practise", to: "practice" },
+    Spelling { from: "programme", to: "program" },
+    Spelling { from: "realise", to: "realize" },
+    Spelling { from: "recognise", to: "recognize" },
+    Spelling { from: "relicence", to: "relicense" },
+    Spelling { from: "relicenced", to: "relicensed" },
+    Spelling { from: "relicencing", to: "relicensing" },
+    Spelling { from: "signalling", to: "signaling" },
+    Spelling { from: "unauthorised", to: "unauthorized" },
+    Spelling { from: "utilisation", to: "utilization" },
+    Spelling { from: "whilst", to: "while" },
+    Spelling { from: "wilful", to: "willful" },
+    Spelling { from: "wilfull", to: "willful" },
+    Spelling { from: "noncommercial", to: "non commercial" },
+    Spelling { from: "nonexclusive", to: "non exclusive" },
+    Spelling { from: "noninfringement", to: "non infringement" },
+    Spelling { from: "percent", to: "per cent" },
+    Spelling { from: "sublicencable", to: "sub licensable" },
+    Spelling { from: "sublicence", to: "sub license" },
+    Spelling { from: "sublicenced", to: "sub licensed" },
+    Spelling { from: "sublicences", to: "sub licenses" },
+    Spelling { from: "sublicencing", to: "sub licensing" },
+    Spelling { from: "sublicensable", to: "sub licensable" },
+    Spelling { from: "sublicense", to: "sub license" },
+    Spelling { from: "sublicensed", to: "sub licensed" },
+    Spelling { from: "sublicenses", to: "sub licenses" },
+    Spelling { from: "sublicensing", to: "sub licensing" },
+]
+
+/// The bytes to work on: UTF-16 becomes UTF-8 as far as it matters, and the rest beyond `MOST_BYTES` is gone.
+priv fn readable(content: [u8]) -> std.bytes.Bytes {
+    let part = content[0..std.num.min(content.len(), MOST_BYTES)]
+    let first = byte_at(part, 0)
+    let second = byte_at(part, 1)
+    let out = std.bytes.Bytes.with_capacity(part.len())
+    let little = first == 0xff && second == 0xfe
+    if little || (first == 0xfe && second == 0xff) {
+        let at: u64 = 2
+        while at < part.len() {
+            let (a, b) = (byte_at(part, at).to_u32(), byte_at(part, at + 1).to_u32())
+            push_char(mut out, if little { b << 8 | a } else { a << 8 | b })
+            at += 2
+        }
+    } else {
+        out.push_bytes(part)
+    }
+    // Files of old Macs end their lines with CR alone.
+    if std.bytes.find_byte(out, 0, out.len(), '\n') == out.len() {
+        for i in 0..out.len() {
+            if out.byte(i) == '\r' { out.set(i, '\n') }
+        }
+    }
+    out
+}
+
+/// Writes one unit of UTF-16. Halves of a pair become bytes that are no UTF-8, which are only letters here.
+priv fn push_char(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 {
+        out.push_byte(c.to_u8())
+    } else if c < 0x800 {
+        out.push_byte((0xc0 | c >> 6).to_u8())
+        out.push_byte((0x80 | c & 0x3f).to_u8())
+    } else {
+        out.push_byte((0xe0 | c >> 12).to_u8())
+        out.push_byte((0x80 | c >> 6 & 0x3f).to_u8())
+        out.push_byte((0x80 | c & 0x3f).to_u8())
+    }
+}
+
+/// A byte, or 0 behind the end.
+priv fn byte_at(d: [u8], at: u64) -> u8 { if at < d.len() { d[at] } else { 0 } }
+
+priv fn words_of(d: [u8]) -> Words {
+    let spellings: Map<u32, u64> = Map.new()
+    for i in 0..SPELLINGS.len() { spellings.insert(word_hash(SPELLINGS[i].from), i) }
+    let w = Words { text: std.bytes.Bytes.with_capacity(d.len()), begins: [], lines: [], sums: [0], powers: [1] }
+    let word = std.bytes.Bytes.new()
+    let line: u64 = 0
+    let at: u64 = 0
+    while at < d.len() {
+        let b = d[at]
+        if is_letter(b) {
+            word.push_byte(if b >= 'A' && b <= 'Z' { b + 32 } else { b })
+            at += 1
+            continue
+        }
+        if b >= 0x80 {
+            let (c, len) = char_at(d, at)
+            if !is_sign(c) {
+                word.push_bytes(d[at..at + len])
+            } else {
+                w.add(mut word, spellings, line)
+                if c == 0xa9 { w.add_copyright(line) }
+            }
+            at += len
+            continue
+        }
+        w.add(mut word, spellings, line)
+        match b {
+            '\n' => { line += 1 },
+            '&' => {
+                let len = entity_len(d, at)
+                let name = d[at + 1..at + len]
+                if std.bytes.eq(name, b"copy;") {
+                    w.add_copyright(line)
+                } else if len == 1 || std.bytes.eq(name, b"amp;") {
+                    word.push_bytes(b"and")
+                    w.add(mut word, spellings, line)
+                }
+                at += len - 1
+            },
+            '(' => {
+                if byte_at(d, at + 1) | 32 == 'c' && byte_at(d, at + 2) == ')' {
+                    if !w.ends_with_copyright() {
+                        word.push_byte('c')
+                        w.add(mut word, spellings, line)
+                    }
+                    at += 2
+                }
+            },
+            ']' => { at += target_len(d, at) },
+            _ => {},
+        }
+        at += 1
+    }
+    w.add(mut word, spellings, line)
+    w
+}
+
+priv fn is_letter(b: u8) -> bool { (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') }
+
+/// Signs, blanks and quotes outside ASCII, as in scripts/pack-licences. Everything else there is a letter.
+priv fn is_sign(c: u32) -> bool {
+    (c >= 0x80 && c <= 0xbf && c != 0xaa && c != 0xb5 && c != 0xb9 && c != 0xba)
+        || (c >= 0x2000 && c <= 0x206f) || (c >= 0x20a0 && c <= 0x22ff) || (c >= 0x2500 && c <= 0x27bf)
+        || (c >= 0x3000 && c <= 0x303f) || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xfe30 && c <= 0xfe4f) || c == 0xfeff
+        || (c >= 0xff00 && c <= 0xff0f) || (c >= 0xff1a && c <= 0xff20) || (c >= 0xff3b && c <= 0xff40)
+        || (c >= 0xff5b && c <= 0xff65)
+}
+
+/// The character at a byte that is not ASCII, and its length. A byte that begins none stands for itself,
+/// as in Latin-1, so that © and quotes of old files are still what they are.
+priv fn char_at(d: [u8], at: u64) -> (u32, u64) {
+    let b = d[at].to_u32()
+    let len: u64 = if b >= 0xf0 && b < 0xf5 { 4 } else if b >= 0xe0 && b < 0xf0 { 3 } else if b >= 0xc2 && b < 0xe0 { 2 } else { 1 }
+    if len == 1 { return (b, 1) }
+    let c = match len { 2 => b & 0x1f, 3 => b & 0x0f, _ => b & 0x07 }
+    for i in 1..len {
+        let next = byte_at(d, at + i).to_u32()
+        if next & 0xc0 != 0x80 { return (b, 1) }
+        c = c << 6 | next & 0x3f
+    }
+    (c, len)
+}
+
+/// The length of `&name;` or `&#39;` at an ampersand, or 1 if it is only an ampersand.
+priv fn entity_len(d: [u8], at: u64) -> u64 {
+    for i in 1..10u64 {
+        let b = byte_at(d, at + i)
+        if b == ';' { return if i > 1 { i + 1 } else { 1 } }
+        if !is_letter(b) && b != '#' { return 1 }
+    }
+    1
+}
+
+/// The length of `(target)` behind the text of a Markdown link, at its `]`. 0 if there is none.
+priv fn target_len(d: [u8], at: u64) -> u64 {
+    if byte_at(d, at + 1) != '(' { return 0 }
+    for i in 2..303u64 {
+        let b = byte_at(d, at + i)
+        if b == ')' { return i }
+        if b <= ' ' || b == '(' { return 0 }
+    }
+    0
+}
+
+/// FNV-1a.
+@overflow(wrap)
+priv fn word_hash(word: [u8]) -> u32 {
+    let h: u32 = 2166136261
+    for b in word { h = (h ^ b.to_u32()) * 16777619 }
+    h
+}
+
+priv fn word_count(w: Words) -> u64 { w.begins.len() }
+
+/// Adds a word in its usual spelling, and empties it.
+priv fn Words.add(mut w: Words, mut word: std.bytes.Bytes, spellings: Map<u32, u64>, line: u64) {
+    if word.is_empty() { return }
+    let hash = word_hash(word)
+    let found = false
+    if spellings.get_view(hash) is .Some(i) {
+        let same = SPELLINGS[i]
+        if std.bytes.eq(same.from, word) {
+            found = true
+            for part in same.to.split(" ") { w.put(part, word_hash(part), line) }
+        }
+    }
+    if !found { w.put(word, hash, line) }
+    word.clear()
+}
+
+priv fn Words.put(mut w: Words, word: [u8], hash: u32, line: u64) {
+    if !w.text.is_empty() { w.text.push_byte(' ') }
+    w.begins.push(w.text.len())
+    w.lines.push(line)
+    w.text.push_bytes(word)
+    // Every factor is below 2^31, so nothing here can overflow.
+    w.sums.push((number(w.sums, w.sums.len() - 1) * BASE + hash.to_u64() % PRIME + 1) % PRIME)
+    w.powers.push(number(w.powers, w.powers.len() - 1) * BASE % PRIME)
+}
+
+/// "Copyright ©" and "Copyright (c)" are one word.
+priv fn Words.add_copyright(mut w: Words, line: u64) {
+    if !w.ends_with_copyright() { w.put(b"copyright", word_hash(b"copyright"), line) }
+}
+
+priv fn Words.ends_with_copyright(w: Words) -> bool {
+    word_count(w) > 0 && std.bytes.eq(word_at(w, word_count(w) - 1), b"copyright")
+}
+
+/// A number of a list, or 0 behind its end.
+priv fn number(list: Vec<u64>, at: u64) -> u64 { if at < list.len() { list[at] } else { 0 } }
+
+/// The `count` words from `from` on with a blank between them. Empty if there are not so many.
+priv fn run_of(w: Words, from: u64, count: u64) -> [u8] {
+    if count == 0 || from >= word_count(w) || count > word_count(w) - from { return w.text.view_of()[0..0] }
+    let next = from + count
+    let end = if next < word_count(w) { number(w.begins, next) - 1 } else { w.text.len() }
+    w.text.view_of()[number(w.begins, from)..end]
+}
+
+priv fn word_at(w: Words, at: u64) -> [u8] { run_of(w, at, 1) }
+
+/// A quick hash of these words, the same for the same words wherever they are.
+priv fn fold_of(w: Words, from: u64, count: u64) -> u64 {
+    (number(w.sums, from + count) + PRIME - number(w.sums, from) * number(w.powers, count) % PRIME) % PRIME
+}

@@ -1,0 +1,203 @@
+/// Finds the licences that a text holds, by the fingerprints of fingerprints.blood.
+///
+/// There is no likeness here and no threshold. A licence is there if every word of it is there, in order. Only
+/// where SPDX says that copies may differ, such as in names, may there be other words, and only few of them.
+///
+/// Everything takes time in proportion to the text: a fingerprint is only tried where its first words are, at
+/// most `MOST_TRIES` times, and the places it can go on from are at most `MOST_PLACES`.
+namespace bs.licences
+
+/// What a fingerprint is of.
+@derive(Copy, Eq, Show)
+priv enum Kind {
+    /// A licence.
+    Text,
+    /// What a licence asks people to write into their files, such as "Licensed under the Apache License".
+    Notice,
+    /// What some copies have before the licence itself. It says nothing about which licence it is.
+    Preface,
+}
+
+priv struct Fingerprint {
+    licence: Licence,
+    said: Said,
+    kind: Kind,
+    /// The fold of the first `LEAD` words.
+    start: u64,
+    steps: str,
+}
+
+/// So many words begin every fingerprint, and are looked for first. START in scripts/pack-licences.
+priv const LEAD: u64 = 3
+priv const MOST_TRIES: u64 = 200
+priv const MOST_PLACES: u64 = 400
+
+@derive(Copy)
+priv enum Step {
+    Words { count: u64, fold: u64, hash: u64 },
+    Bullet,
+    Gap { least: u64, most: u64 },
+    Or(u64),
+    Jump(u64),
+}
+
+/// A licence, notice or preface that covers the words `from..to`.
+@derive(Copy)
+priv struct Match { fingerprint: u64, from: u64, to: u64 }
+
+/// All matches from front to back. They do not overlap: of two that begin together the longer one counts.
+priv fn matches(w: Words) -> Vec<Match> {
+    let maybe = Vec.filled(TABLE, false)
+    for f in FINGERPRINTS { maybe[f.start % TABLE] = true }
+    let steps: Vec<Vec<Step>> = Vec.filled(FINGERPRINTS.len(), [])
+    let tries: Vec<u64> = Vec.filled(FINGERPRINTS.len(), 0)
+
+    let out: Vec<Match> = []
+    let at: u64 = 0
+    while at + LEAD <= word_count(w) {
+        let fold = fold_of(w, at, LEAD)
+        let best = Match { fingerprint: 0, from: at, to: at }
+        if maybe[fold % TABLE] {
+            for i in 0..FINGERPRINTS.len() {
+                if FINGERPRINTS[i].start != fold || tries[i] >= MOST_TRIES { continue }
+                tries[i] += 1
+                if steps[i].is_empty() { steps[i] = read_steps(FINGERPRINTS[i].steps) }
+                let to = end_of(w, steps[i], at)
+                if to > best.to { best = Match { fingerprint: i, from: at, to } }
+            }
+        }
+        if best.to > at {
+            out.push(best)
+            at = best.to
+        } else {
+            at += 1
+        }
+    }
+    out
+}
+
+priv const TABLE: u64 = 1024
+
+/// Where these steps end if they begin at this word, or 0 if they do not fit.
+priv fn end_of(w: Words, steps: Vec<Step>, from: u64) -> u64 {
+    // For each step the words it can begin at, in order. Steps only lead forward.
+    let places: Vec<Vec<u64>> = Vec.filled(steps.len() + 1, [])
+    places[0].push(from)
+    for i in 0..steps.len() {
+        let here = std.Vec.take(mut places, i) ?? []
+        if here.is_empty() { continue }
+        match steps[i] {
+            .Words { count, fold, hash } => {
+                for p in here {
+                    if p + count <= word_count(w) && fold_of(w, p, count) == fold && strong_hash(run_of(w, p, count)) == hash {
+                        reach(mut places, i + 1, p + count)
+                    }
+                }
+            },
+            .Bullet => {
+                for p in here { reach(mut places, i + 1, p) }
+                for p in here {
+                    if p < word_count(w) && is_bullet(word_at(w, p)) {
+                        reach(mut places, i + 1, p + 1)
+                        if p + 1 < word_count(w) && is_bullet(word_at(w, p + 1)) { reach(mut places, i + 1, p + 2) }
+                    }
+                }
+            },
+            .Gap { least, most } => {
+                for p in here {
+                    for n in 0..=most {
+                        if n >= least { reach(mut places, i + 1, p + n) }
+                        if p + n >= word_count(w) || says_something(word_at(w, p + n)) { break }
+                    }
+                }
+            },
+            .Or(skip) => {
+                for p in here {
+                    reach(mut places, i + 1, p)
+                    reach(mut places, i + 1 + skip, p)
+                }
+            },
+            .Jump(skip) => { for p in here { reach(mut places, i + 1 + skip, p) } },
+        }
+    }
+    let end: u64 = 0
+    for p in places[steps.len()] { end = std.num.max(end, p) }
+    end
+}
+
+priv fn reach(mut places: Vec<Vec<u64>>, step: u64, place: u64) {
+    if step < places.len() && places[step].len() < MOST_PLACES && !places[step].contains(place) { places[step].push(place) }
+}
+
+/// "1", "a", "iv" and the like, as they stand before the items of a list.
+priv fn is_bullet(word: [u8]) -> bool {
+    if word.len() == 1 { return is_letter(word[0]) }
+    if word.len() > 4 { return false }
+    let (digits, roman) = (true, true)
+    for b in word {
+        if b < '0' || b > '9' { digits = false }
+        if b != 'i' && b != 'v' && b != 'x' { roman = false }
+    }
+    roman || digits && word.len() <= 2
+}
+
+/// The start of BLAKE3. The quick hash finds the place, this one makes sure of the words.
+priv fn strong_hash(run: [u8]) -> u64 {
+    let whole = std.hash.blake3(run)
+    let start: u64 = 0
+    for i in 0..8u64 { start = start << 8 | whole[i].to_u64() }
+    start
+}
+
+/// Reads the steps of a fingerprint. fingerprints.blood says how they are written.
+priv fn read_steps(text: str) -> Vec<Step> {
+    let out: Vec<Step> = []
+    for part in text.split(" ") {
+        let at: u64 = 1
+        let first = byte_at(part, 0)
+        out.push(match first {
+            'w' => .Words { count: read_number(part, mut at, 10), fold: read_number(part, mut at, 16), hash: read_number(part, mut at, 16) },
+            'g' => .Gap { least: read_number(part, mut at, 10), most: read_number(part, mut at, 10) },
+            'o' => .Or(read_number(part, mut at, 10)),
+            'j' => .Jump(read_number(part, mut at, 10)),
+            _ => .Bullet,
+        })
+    }
+    out
+}
+
+/// Reads a number up to the next colon, and goes behind it.
+@overflow(wrap)
+priv fn read_number(text: str, mut at: u64, base: u64) -> u64 {
+    let n: u64 = 0
+    while at < text.len() {
+        let b = byte_at(text, at)
+        at += 1
+        if b == ':' { break }
+        n = n * base + (if b >= 'a' { b - 'a' + 10 } else { b - '0' }).to_u64()
+    }
+    n
+}
+
+/// Words that names and copyright notices do not have, but permissions, conditions and limits do. A gap that
+/// has one of them is no name, so the text is not the licence we know. Some are names as well, such as "May": then a
+/// known licence is called custom, which is the better mistake.
+priv fn says_something(word: [u8]) -> bool {
+    std.bytes.starts_with(word, b"commerc") || std.bytes.starts_with(word, b"kommerz") || is_in(TELLING, word)
+}
+
+priv const TELLING: str = " not no non never none must shall should cannot can only solely except unless without within provided if when because however but condition conditions restriction restrictions restricted limit limitation limitations prohibit prohibited prohibits prohibition forbid forbidden forbids disallowed allow allowed allows permit permitted permits permission permissions use used uses using usage user users sell sells selling sold sale resell copy copies copying modify modified modification redistribute redistribution distribute distributed distribution grant granted grants require required requires requirement rights right agree agreed agreement subject clause clauses term terms license licensed licenses licensee licensor sublicense patent patents warranty liability liable fee fees pay paid payment purchase royalty military evil ethical harm been you your we our who which whose charge charges money terminate terminates terminated void expires may can could will would stays remains whoever anyone anybody everyone everybody nobody person persons personal private academic educational purpose purposes internal until "
+
+/// Whether a list of words, with a blank before and after each, has this word.
+priv fn is_in(list: str, word: [u8]) -> bool {
+    if word.is_empty() { return false }
+    let all: [u8] = list
+    let at: u64 = 0
+    while at < all.len() {
+        let found = std.bytes.find(all, at, all.len(), word)
+        if found >= all.len() { return false }
+        if byte_at(all, found - 1) == ' ' && byte_at(all, found + word.len()) == ' ' { return true }
+        at = found + 1
+    }
+    false
+}
