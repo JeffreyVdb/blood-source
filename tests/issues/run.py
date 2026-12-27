@@ -432,7 +432,7 @@ class Killed(Case):
         self.create()
         rng = random.Random(SEED)
         told, unsure, lock = {}, set(), threading.Lock()
-        said = {}
+        said, refused = {}, []
         end = time.monotonic() + SECONDS
         kills = 0
         while time.monotonic() < end or kills < 5 or len(told) <= 20:
@@ -456,6 +456,11 @@ class Killed(Case):
                         with lock:
                             said[json.loads(text)["id"]] = title
                         status, text, _ = self.raw("bob", "PATCH", f"/api/v1/{ONE}/issues/{number}", {"title": title + "!", "state": "closed"})
+                        if status == 429:
+                            # One account changes only so many texts in an hour. Then nothing of the change is there.
+                            self.assertEqual(json.loads(text)["code"], "edited-too-often")
+                            refused.append(number)
+                            continue
                         self.assertEqual(status, 201, text)
                         with lock:
                             told[number] = title + "!"
@@ -496,7 +501,7 @@ class Killed(Case):
         for query in ("SELECT count(*) FROM revisions", "SELECT count(*) FROM timeline WHERE kind = 'closed'", "SELECT count(*) FROM events WHERE kind = 'issue.closed'"):
             self.assertEqual(count(query), closed, query)
         self.assertGreater(len(told), 20)
-        print(f"  {kills} kills with seed {SEED}: {len(told)} issues and {len(said)} comments were acknowledged, and all are there")
+        print(f"  {kills} kills with seed {SEED}: {len(told)} issues and {len(said)} comments were acknowledged, and all are there. {len(refused)} edits were refused")
 
 
 # Written once for all runs, so that the numbers can be compared.
