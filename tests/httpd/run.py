@@ -308,6 +308,13 @@ def expect_continue():
         assert c.until(b"\r\n\r\n") == b"HTTP/1.1 100 Continue"
         c.send("abc")
         assert c.reply()[2].startswith(b"3 ")
+        # This handler starts its reply before it reads. Nothing of it has left, so the client is told to go on.
+        c.send("POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\n")
+        assert c.until(b"\r\n\r\n") == b"HTTP/1.1 100 Continue"
+        c.send("abc")
+        status, _, body = c.reply()
+        assert (status, body) == (200, b"abc") and c.closed()
+    with Server() as s, s.client() as c:
         # Too long is said before the client sends anything.
         c.send("POST /small HTTP/1.1\r\nHost: a\r\nContent-Length: 5000\r\nExpect: 100-continue\r\n\r\n")
         assert c.reply()[0] == 413 and c.closed()
@@ -596,6 +603,29 @@ def drain():
         stream.socket.close()
         assert s.wait() == 0 and time.monotonic() - began < 2
         s.log("stopped")
+
+
+@case
+def drain_starts_nothing():
+    with Server(workers=1) as s:
+        running = s.client()
+        running.send("GET /sleep/2000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        time.sleep(0.2)
+        waiting = [s.client() for _ in range(3)]
+        for c in waiting:
+            c.send("GET /who/waiting HTTP/1.1\r\nHost: a\r\n\r\n")
+        time.sleep(0.2)
+        began = time.monotonic()
+        s.signal()
+        for c in waiting:
+            status, headers, _ = c.reply()
+            assert (status, headers["connection"]) == (503, "close") and c.closed()
+            c.socket.close()
+        assert time.monotonic() - began < 1, "they waited for the running request"
+        assert running.reply()[2] == b"slept\n"
+        running.socket.close()
+        assert s.wait() == 0
+        assert not [l for l in s.lines if "/who/" in l], "a handler was started"
 
 
 @case

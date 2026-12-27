@@ -17,6 +17,8 @@ priv const EVENTS: u32 = 13
 priv const BARE: u32 = 14
 priv const DISCARD: u32 = 15
 priv const DEFAULT: u32 = 16
+priv const EARLY: u32 = 17
+priv const LISTS: u32 = 18
 
 priv layer TestSite: Site needs { Io } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -36,6 +38,8 @@ priv layer TestSite: Site needs { Io } {
         b.add(.Get, "/{owner}/{repo}/raw", PARAMS)?
         b.add(.Get, "/events", EVENTS)?
         b.add(.Get, "/bare/{status}", BARE)?
+        b.add(.Post, "/early", EARLY)?
+        b.add(.Get, "/lists", LISTS)?
         b.add(.Post, "/discard", DISCARD, http.RoutePolicy { body_plan: http.BodyPlan.Discard })?
     }
 
@@ -106,6 +110,13 @@ priv layer TestSite: Site needs { Io } {
                     if call.pause(1000) != .Elapsed { break }
                 }
             },
+            EARLY => {
+                call.start(200, http.HeaderBuf.new())?
+                call.write("early ")?
+                if call.query("flush") is .Some(_) { call.flush()? }
+                call.write(call.read_all(100)?)?
+            },
+            LISTS => call.reply(http.Response.text(200, "[${call.header_list("accept") ?? "none"}]"))?,
             BARE => {
                 let status = std.num.parse_u64(call.param(0) ?? "") ?? 0
                 call.start(status.to_u16(), http.HeaderBuf.new())?
@@ -205,6 +216,30 @@ test "100 Continue only when the handler reads" {
         assert too_long.status == 413 && !too_long.continued
         let read = Request.post("/default", b"abcd").with_header("Expect", "100-continue").in_pieces(1).send()?
         assert read.status == 200 && read.text() == "4"
+    }
+}
+
+test "100 Continue also after start, as long as nothing has left" {
+    provide { Io.Memory, TestSite } {
+        for (target, continued) in [("/early", true), ("/early?flush=1", false)] {
+            let r = Request.post(target, b"abcd").with_header("Expect", "100-continue").in_pieces(1).send()?
+            assert r.status == 200 && r.text() == "early abcd" && r.complete
+            assert r.continued == continued
+        }
+    }
+}
+
+test "a header in several lines is one list" {
+    provide { Io.Memory, TestSite } {
+        assert Request.get("/lists").send()?.text() == "[none]"
+        assert Request.get("/lists").with_header("Accept", "a").with_header("X-Accept", "x").send()?.text() == "[a]"
+        let r = Request.get("/lists").with_header("Accept", " a;q=1 ").with_header("Other", "x").with_header("ACCEPT", "").with_header("accept", "b, c").send()?
+        assert r.text() == "[a;q=1, , b, c]"
+        let bytes = std.bytes.Bytes.new()
+        bytes.push_str("GET /lists HTTP/1.1\r\nHost: a\r\nAccept: ")
+        bytes.push_bytes([0xff])
+        bytes.push_str("\r\nAccept: b\r\n\r\n")
+        assert Request.raw(bytes).send()?.text() == "[b]"
     }
 }
 

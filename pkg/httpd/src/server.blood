@@ -113,8 +113,8 @@ pub fn Stopper.stop(s: Stopper) {
 pub fn most_workers() -> u64 needs { std.tasks.Tasks } { std.num.max<u64>(1, std.tasks.Tasks.carrier_limit() / 4 * 3) }
 
 /// Answers connections on `listener` with the [[Site]] that is provided, until SIGINT, SIGTERM or
-/// `stopper`. Then it stops accepting, closes idle connections and returns once the running
-/// requests are done.
+/// `stopper`. Then it stops accepting, closes idle connections, refuses requests that wait for a
+/// worker with 503, and returns once the running ones are done.
 ///
 /// If they are not done after [[Config.drain_ms]], they fail the next time they wait for their
 /// client; those that don't are ended with the process, which exits with status 1. A second signal ends
@@ -243,7 +243,8 @@ priv fn work(hub: Hub, waker: std.sys.Waker, control: std.sync.Shared<Control>, 
         let conn = try { hub.jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
         let waited = std.u64.saturating_sub(std.sys.Clock.now(), conn.queued_ns)
         let c = call_of(move conn, std.mem.replace(mut poll, Option<std.sys.Poller>.None), control, config)
-        let next = if waited > ms_to_ns(config.queue_ms) {
+        // The poller refuses what waits when the server begins to stop. This one was quicker.
+        let next = if waited > ms_to_ns(config.queue_ms) || stage_of(control) != RUNNING {
             refuse(mut c, 503, .Some(config.retry_after_s))
             Next.Linger
         } else {
@@ -375,6 +376,7 @@ priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: st
             }
             next_sweep = 0
         }
+        if stopping { refuse_waiting(mut poll, mut lot, now, hub, control, config) }
         if now >= next_sweep {
             sweep(mut poll, mut lot, now, stopping, control, config)
             next_sweep = now + TICK_NS
@@ -511,6 +513,17 @@ priv fn stir(mut poll: std.sys.Poller, mut lot: Lot, slot: u64, now: u64, hub: H
                 turn_away(mut poll, mut lot, move item, 503, now, control, config)
             },
         }
+    }
+}
+
+/// Refuses the connections that no worker has taken yet. A server that stops starts no request, and
+/// their clients shouldn't have to wait for those that are running to hear of it.
+priv fn refuse_waiting(mut poll: std.sys.Poller, mut lot: Lot, now: u64, hub: Hub, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    let waiting = Vec.new_linear<Conn>()
+    let _ = hub.jobs.drain(mut waiting)
+    for conn in move waiting {
+        turn_away(mut poll, mut lot, move conn, 503, now, control, config)
+        let _ = control.with { c => c.active.fetch_sub(1, .SeqCst) }
     }
 }
 
