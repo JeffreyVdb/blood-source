@@ -49,7 +49,7 @@ This project stands on open source, so it follows the licences of what it uses. 
 - **Every copy says whose it is.** Code, data, fonts and pictures from elsewhere come with their licence and copyright line, the address and version they came from, and what we changed. That also holds for a single function, a table, or a translation from another language.
 - **Allowed in the binary:** public domain, MIT, BSD, ISC, Apache 2.0 with its notice, Unicode, and OFL for fonts. Anything else is decided here first. GPL, LGPL, AGPL, and code without a licence: never copied, translated or used as a model line by line. Tools that only build or test may have other licences, and are not shipped.
 - **Our own code is written from documentation, standards and what programs do.** An interface that has to match, such as the functions of `sql.Db`, may match.
-- **The binary carries its notices.** Most of these licences ask for that in every copy, not only in the repository. `THIRD-PARTY-NOTICES.md` is made by a script from the packages that are really in the build, `blood-source licences` prints it, and a page of the interface shows it. `scripts/check` fails on a shipped package without a licence we allow, or when the file is out of date. Until the binary has them there is no release and no deployment.
+- **The binary carries its notices.** Most of these licences ask for that in every copy, not only in the repository. `THIRD-PARTY-NOTICES.md` is made by a script from the packages that are really in the build, `blood-source licences` prints it, and a page of the interface shows it. `scripts/check` fails on a shipped package without a licence we allow, or when the file is out of date. The binary has them since phase 3.
 
 | In the binary | Licence |
 |---|---|
