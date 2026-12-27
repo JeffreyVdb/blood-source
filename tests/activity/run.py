@@ -294,7 +294,8 @@ class Killed(Case):
                 failed.append(repr(e))
 
         end = time.monotonic() + SECONDS
-        while time.monotonic() < end:
+        # A busy machine may need longer until a kill comes between a push and its count.
+        while time.monotonic() < end or (not seen["behind"] and time.monotonic() < end + 120):
             stop.clear()
             died.clear()
             people = [threading.Thread(target=work, args=(n,)) for n in range(3)]

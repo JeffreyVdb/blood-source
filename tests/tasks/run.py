@@ -200,7 +200,9 @@ def test_random_kills(world):
     world.add("test.feed")
     kills, states = 0, collections.Counter()
     end = time.monotonic() + SECONDS
-    while time.monotonic() < end:
+    enough = lambda: kills >= SECONDS / 3 and states["running"] and states["running and wanted again"]
+    # A busy machine takes longer to get to as many.
+    while time.monotonic() < end or (not enough() and time.monotonic() < end + 120):
         world.start(ready=choose.random() < 0.8)
         time.sleep(choose.uniform(0, 0.7))
         world.kill()
@@ -208,7 +210,7 @@ def test_random_kills(world):
         for state, again, n in world.query("SELECT state, again_at IS NOT NULL, count(*) FROM tasks WHERE kind = 'test.mark' GROUP BY 1, 2"):
             states[state + (" and wanted again" if again else "")] += n
     added, done = finish_marks(world)
-    assert kills >= SECONDS / 3 and states["running"] and states["running and wanted again"], (kills, states)
+    assert enough(), (kills, states)
     return f"{kills} kills, {added} tasks asked for, {done} times done; found after the kills: {dict(states)}"
 
 
