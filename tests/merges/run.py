@@ -288,6 +288,7 @@ def opening(w):
     assert w.query("SELECT count(*) FROM issues") == [(0,)]
     label = execute(w, "INSERT INTO labels (repository_id, name, color, created_at) VALUES (?, 'bug', 'ff0000', 1)", p.id)
     made = p.open("bob:fix", title="WIP: Fix it", body="Zoë", labels=[label], assignees=["bob"], due_date="2030-01-02T03:04:05Z", allow_maintainer_edit=True)
+    assert p.ask("GET", "issues/1")["title"] == "WIP: Fix it", "a draft has the same title among the issues"
     assert made["draft"] and made["title"] == "WIP: Fix it" and not made["mergeable"] and made["body"] == "Zoë"
     assert [x["name"] for x in made["labels"]] == ["bug"] and made["assignee"]["login"] == "bob" and made["due_date"] == "2030-01-02T03:04:05Z" and made["allow_maintainer_edit"]
     assert p.kinds(1) == ["labelled", "assigned", "due"], "as for an issue"
@@ -302,6 +303,13 @@ def opening(w):
     assert w.query("SELECT title, body FROM revisions") == [("Fix it", "Zoë")]
     p.ask("PATCH", "pulls/1", {"unset_due_date": True, "labels": [], "assignees": []}, 201)
     assert [k for k in p.kinds(1)] == ["labelled", "assigned", "due", "renamed", "ready", "unlabelled", "due", "unassigned"]
+    # gt sends these with every change. They clear nothing, as at Forgejo and Gitea.
+    milestone = p.ask("POST", "milestones", {"title": "1.0"}, 201)["id"]
+    p.ask("PATCH", "issues/1", {"milestone": milestone, "assignees": ["bob"]}, 201)
+    kept = p.ask("PATCH", "pulls/1", {"title": "", "milestone": 0, "assignee": "", "assignees": None}, 201)
+    assert (kept["title"], kept["milestone"]["title"], [a["login"] for a in kept["assignees"]]) == ("Fix that", "1.0", ["bob"]), kept
+    p.ask("PATCH", "issues/1", {"milestone": 0}, 201)
+    assert p.pull(1)["milestone"] is None
     # Another base.
     p.write("stable", {"s": "s\n"}, push=True)
     assert p.ask("PATCH", "pulls/1", {"base": "no"}, 422)["code"] == "no-base-branch"
@@ -660,7 +668,7 @@ def automatically(w):
 
     status("pending", head)
     p.ask("DELETE", "pulls/1/merge", want=404)
-    p.merge(1, "squash", merge_when_checks_succeed=True, MergeTitleField="By itself", delete_branch_after_merge=True)
+    p.merge(1, "squash", want=201, merge_when_checks_succeed=True, MergeTitleField="By itself", delete_branch_after_merge=True)
     asked = p.pull(1)
     assert not asked["merged"] and asked["auto_merge"]["merge_method"] == "squash" and asked["auto_merge"]["enabled_by"]["login"] == "bob" and asked["auto_merge"]["commit_title"] == "By itself"
     assert p.merge(1, merge_when_checks_succeed=True, want=409)["code"] == "merge-asked"
@@ -668,13 +676,13 @@ def automatically(w):
     assert p.pull(1)["auto_merge"] is None
     # A push by somebody else ends it, and one by the same person does not.
     w.ask("bob", "PUT", f"{p.path}/collaborators/carol", {"permission": "write"}, 204)
-    p.merge(1, "squash", merge_when_checks_succeed=True)
+    p.merge(1, "squash", want=201, merge_when_checks_succeed=True)
     head = p.write("fix", {"a.txt": lines(9, l1="carol")}, start=None)
     p.push("fix", who="carol")
     wait(lambda: p.kinds(1)[-1] == "auto-merge-ended")
     assert p.timeline(1)[-1] == ("auto-merge-ended", "carol", {"reason": "pushed"})
     status("pending", head)
-    p.merge(1, "squash", merge_when_checks_succeed=True, MergeTitleField="By itself", delete_branch_after_merge=True)
+    p.merge(1, "squash", want=201, merge_when_checks_succeed=True, MergeTitleField="By itself", delete_branch_after_merge=True)
     head = p.write("fix", {"a.txt": lines(9, l1="bob")}, start=None)
     status("failure", head)
     p.push("fix")
@@ -688,7 +696,7 @@ def automatically(w):
     head = p.write("fix2", {"b.txt": "2\n"}, push=True)
     status("pending", head)
     p.open("fix2")
-    p.merge(2, merge_when_checks_succeed=True, who="carol")
+    p.merge(2, want=201, merge_when_checks_succeed=True, who="carol")
     w.ask("bob", "PUT", f"{p.path}/collaborators/carol", {"permission": "read"}, 204)
     status("success", head)
     wait(lambda: p.kinds(2)[-1] == "auto-merge-ended")
@@ -703,7 +711,7 @@ def a_killed_server_still_merges_by_itself(w):
         head = p.write(f"g{n}", {f"g{n}": "1\n"}, push=True)
         p.open(f"g{n}")
         execute(w, "INSERT INTO commit_statuses (repository_id, commit_id, context, state, created_at) VALUES (?, ?, 'test', 'pending', 1)", p.id, head)
-        p.merge(n, "squash", merge_when_checks_succeed=True)
+        p.merge(n, "squash", want=201, merge_when_checks_succeed=True)
         wait(lambda: followed(w))
         assert not p.pull(n)["merged"]
         # First without a server at all, then while it works on it: kills after more and more time.

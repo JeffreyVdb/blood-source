@@ -146,6 +146,8 @@ pub struct Filter {
     /// `fix` or `ann:fix`.
     pub head: Option<Head> = .None,
     pub is_pinned: bool = false,
+    /// The one that this commit merged into its base branch.
+    pub merge_commit: Option<str> = .None,
     pub page: bs.db.Page = bs.db.Page {},
 }
 

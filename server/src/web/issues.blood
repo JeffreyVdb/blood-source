@@ -354,15 +354,17 @@ priv fn read_change(e: Edited) -> bs.issues.Change fails { bs.web.Refusal } {
     let milestone: Option<Option<i64>> = match e.milestone { .None => .None, .Some(0) => .Some(.None), .Some(id) => .Some(.Some(id)) }
     let reason: Option<bs.issues.Reason> = if e.close_reason is .Some(word) { .Some(bs.issues.reason_named(word) ?? fail bs.web.refuse(422, .BadCloseReason)) } else { .None }
     bs.issues.Change {
-        title: e.title.clone(), body: e.body.clone(), version: e.content_version, is_closed: bs.web.read_is_closed(e.state)?, reason, milestone, due_at: due,
-        assignees: read_names(e.assignee, e.assignees),
+        // gt sends an empty one when it changes something else.
+        title: if e.title == .Some("") { .None } else { e.title.clone() }, body: e.body.clone(), version: e.content_version, is_closed: bs.web.read_is_closed(e.state)?, reason, milestone, due_at: due,
+        // An empty name takes everybody away, as it does in Forgejo and Gitea.
+        assignees: read_names(e.assignee, if e.assignee == .Some("") && e.assignees is .None { .Some([]) } else { e.assignees.clone() }),
     }
 }
 
 /// What the lists of one and of all repositories have in common.
 priv fn read_filter(call: httpd.Call) -> bs.issues.Filter fails { bs.web.Refusal } {
     let is_merge: Option<bool> = match call.query("type") ?? "" {
-        "" => .None,
+        "" | "all" => .None,
         "issues" => .Some(false),
         "pulls" => .Some(true),
         _ => fail bs.web.refuse(422, .BadIssueType),

@@ -32,6 +32,8 @@ pub struct UserShape {
     pub following_count: i64,
     pub starred_repos_count: i64,
     pub username: str,
+    /// `User`, `Organization` or, for an agent, `Bot`. Only Gitea has it.
+    pub type: str,
 }
 
 priv const NEVER: str = "0001-01-01T00:00:00Z"
@@ -45,6 +47,7 @@ pub fn user_shape(a: bs.accounts.Account, email: str, site: str) -> UserShape {
         created: time_text(a.created_at), restricted: false, active: !shut, prohibit_login: shut, location: a.location.clone(),
         pronouns: "", website: a.website.clone(), description: a.description.clone(), visibility: visibility_word(a.is_private),
         followers_count: 0, following_count: 0, starred_repos_count: 0, username: a.name.clone(),
+        type: match a.kind { .Organisation => "Organization", .Agent => "Bot", .Person => "User" },
     }
 }
 
