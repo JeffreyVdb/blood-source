@@ -315,7 +315,7 @@ test "every licence has a summary in plain words" {
         for c in a.required { assert c.words() != "" && !c.detail().contains("license") }
         for x in a.excluded { assert x.words() != "" }
         assert from_spdx(l.id()) is .Some(f) && f.licence == l
-        assert a.is_open() == !(l is .Busl11 | .Sspl1 | .Elastic2)
+        assert (a.osi || a.fsf) == !(l is .Busl11 | .Sspl1 | .Elastic2)
         let fingerprints: u64 = 0
         for f in FINGERPRINTS { if f.licence == l && f.kind == .Text { fingerprints += 1 } }
         assert fingerprints > 0

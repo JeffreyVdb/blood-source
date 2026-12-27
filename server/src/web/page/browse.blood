@@ -83,7 +83,10 @@ priv fn list(call: httpd.Call, s: bs.web.page.Shown, here: bs.web.page.Here, dir
         last_commits = .Some(LastCommits { complete: !all.is_cut, commits })
     }
     let entries: Vec<EntryShape> = []
-    for e in dir.entries { entries.push(EntryShape { name: e.name.clone(), link: e.link.clone(), kind: e.kind.clone(), id: if e.kind == "submodule" { .Some(e.id.clone()) } else { .None }, size: e.size, last: places.lookup(e.name) }) }
+    for e in dir.entries {
+        let id: Option<str> = if e.kind == "submodule" { .Some(e.id.clone()) } else { .None }
+        entries.push(EntryShape { name: e.name.clone(), link: e.link.clone(), kind: e.kind.clone(), id, size: e.size, last: places.lookup(e.name) })
+    }
     Listed { entries, total: dir.total, last, last_commits }
 }
 

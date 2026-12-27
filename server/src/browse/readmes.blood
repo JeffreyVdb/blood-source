@@ -64,15 +64,15 @@ priv fn pick(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, dir: Dire
 
 /// The file at the end of the symbolic links that begin with `e`, and where it is. `None` if there is none.
 pub fn follow(p: Place, commit: bs.vcs.ObjectId, at: bs.vcs.TreePath, e: Entry) -> Option<(bs.vcs.TreePath, Entry)> needs { Reading } fails { bs.vcs.Error } {
-    let (at, e) = (at.clone(), e.clone())
+    let (place, found) = (at.clone(), e.clone())
     for _ in 0..MOST_STEPS {
-        if e.kind == "file" || e.kind == "program" { return .Some((at, e)) }
-        if e.kind != "link" { return .None }
-        let to = target_of(p, commit, at, e)?.link?
+        if found.kind == "file" || found.kind == "program" { return .Some((place, found)) }
+        if found.kind != "link" { return .None }
+        let to = target_of(p, commit, place, found)?.link?
         let next = bs.vcs.TreePath.parse(decoded(to))?
         let there = (entry(p, commit, next)?)?
-        at = next
-        e = there
+        place = next
+        found = there
     }
     .None
 }
