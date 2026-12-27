@@ -405,7 +405,9 @@ From phase 4:
 *Merge requests*
 - With "dismiss old approvals", an approval of an earlier commit stops to count, but it is not shown as dismissed.
 - The commits of a deleted merge request can be fetched for 30 days, until it is deleted for good.
-- There is no queue for merges.
+- There is no queue for merges, and no mark for files that somebody has looked at.
+- "Closed" in the list of merge requests also counts the merged ones.
+- A rule for the branch itself can stop it from being deleted after a merge, and the form does not say so beforehand.
 
 *Webhooks and background work*
 - Two threads still wake up once a second. All others sleep until there is something to do.
