@@ -1,4 +1,4 @@
-/// One HTTPS request at a time, with a limit on everything: how long it takes, and how much comes
+/// One request over HTTPS or HTTP at a time, with a limit on everything: how long it takes, and how much comes
 /// back. Each has a connection of its own. Redirects are answers like any other and are not
 /// followed.
 namespace copenssl
@@ -12,10 +12,12 @@ priv const MAX_LINE: u64 = 1024
 priv const BLOCK: u64 = 16_384
 
 @derive(Copy, Eq, Show)
-pub enum Method { Get, Post }
+pub enum Method { Get, Post, Put, Patch, Delete }
 
 pub struct Request {
     pub method: Method = .Get,
+    /// Whether nothing is encrypted and the server need not prove who it is: `http://`.
+    pub is_plain: bool = false,
     /// A name, or an IP address without brackets.
     pub host: str,
     pub port: u16 = 443,
@@ -47,15 +49,16 @@ pub fn Reply.header(r: Reply, name: str) -> Option<str> {
 }
 
 /// Sends `request` to a server that proves who it is, by the authorities in `ca_file` if there is
-/// one, else by those of the system. A file replaces the others.
+/// one, else by those of the system. A file replaces the others. If `request` is plain, the server
+/// proves nothing.
 pub fn send(request: Request, ca_file: Option<str>, limits: Limits) -> Reply needs { Sys } fails { Failure } {
     let text = head_of(request)?
     text.push_str(request.body)
     let handle: u64 = 0
-    check(Sys.cos_open(request.host, request.port.to_u32(), ca_file ?? "", limits.time_ms, mut handle))?
+    check(Sys.cos_open(if request.is_plain { 0 } else { 1 }, request.host, request.port.to_u32(), ca_file ?? "", limits.time_ms, mut handle))?
     defer Sys.cos_close(handle)
     check(Sys.cos_write(handle, text))?
-    let source = Incoming { handle, data: std.bytes.Bytes.new(), over: false }
+    let source = Incoming { handle, is_plain: request.is_plain, data: std.bytes.Bytes.new(), over: false }
     read_reply(mut source, limits.max_body)?
 }
 
@@ -74,12 +77,12 @@ priv fn head_of(r: Request) -> std.bytes.Bytes fails { Failure } {
     }
     let host = if r.host.contains(":") { "[${r.host}]" } else { r.host.clone() }
     let out = std.bytes.Bytes.new()
-    out.push_str(match r.method { .Get => "GET ", .Post => "POST " })
+    out.push_str(match r.method { .Get => "GET ", .Post => "POST ", .Put => "PUT ", .Patch => "PATCH ", .Delete => "DELETE " })
     out.push_str(r.target)
     out.push_str(" HTTP/1.1\r\nHost: $host")
-    if r.port != 443 { out.push_str(":${r.port}") }
+    if r.port != (if r.is_plain { 80u16 } else { 443u16 }) { out.push_str(":${r.port}") }
     out.push_str("\r\nConnection: close\r\nAccept-Encoding: identity\r\n")
-    if r.method == .Post { out.push_str("Content-Length: ${r.body.len()}\r\n") }
+    if r.method != .Get { out.push_str("Content-Length: ${r.body.len()}\r\n") }
     for h in r.headers {
         if h.0 == "" || h.0.contains(":") || h.0.contains(" ") || !is_plain(h.0) || !is_plain(h.1) {
             fail problem(.Usage, "a header holds characters that are not allowed")
@@ -93,6 +96,7 @@ priv fn head_of(r: Request) -> std.bytes.Bytes fails { Failure } {
 /// What has arrived and was not used yet.
 priv struct Incoming {
     handle: u64,
+    is_plain: bool,
     data: std.bytes.Bytes,
     /// The server said that nothing more comes.
     over: bool,
@@ -217,7 +221,9 @@ priv fn read_body(mut in: Incoming, headers: Vec<(str, str)>, most: u64) -> std.
         take_into(mut in, count, mut out)?
         return out
     }
-    // Until the server ends the connection. A connection that is cut fails in `more`.
+    // Until the server ends the connection. A connection that is cut fails in `more`, but without TLS
+    // it looks the same as one that ended.
+    if in.is_plain { fail problem(.Cut, "the answer does not say how long it is") }
     while true {
         if in.data.len() > most { fail too_large() }
         if !more(mut in)? { break }

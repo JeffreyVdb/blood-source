@@ -189,7 +189,7 @@ test "headers cannot smuggle in lines" {
 priv fn read(text: str, max_body: u64) -> Result<Reply, Failure> needs { Sys } {
     let data = std.bytes.Bytes.new()
     data.push_str(text)
-    let source = Incoming { handle: 0, data, over: true }
+    let source = Incoming { handle: 0, is_plain: false, data, over: true }
     try read_reply(mut source, max_body)
 }
 
@@ -207,6 +207,34 @@ test "an answer ends where it says" {
         assert body_of("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\na") == "a"
         assert body_of("HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n3;x=y\r\nabc\r\n2\r\nde\r\n0\r\n\r\n") == "abcde"
     }
+}
+
+test "without TLS an answer has to say how long it is" {
+    provide { Sys } {
+        for (text, wanted) in [
+            ("HTTP/1.1 200 OK\r\n\r\nabc", "Kind.Cut"),
+            ("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nabc", "abc"),
+            ("HTTP/1.1 204 No Content\r\n\r\n", ""),
+        ] {
+            let data = std.bytes.Bytes.new()
+            data.push_str(text)
+            let source = Incoming { handle: 0, is_plain: true, data, over: true }
+            let got = match try read_reply(mut source, 10) { .Ok(r) => r.body.to_str() ?? "?", .Err(f) => "${f.kind}" }
+            assert got == wanted
+        }
+        let nobody = Request { is_plain: true, host: "127.0.0.1", port: 1, target: "/" }
+        assert kind(try send(nobody, .None, Limits { time_ms: 5000 })) == Option.Some(Kind.Connect)
+    }
+}
+
+test "every method but GET says how long its body is" {
+    for (method, line) in [(Method.Get, "GET / HTTP/1.1\r\nHost: a\r\n"), (Method.Put, "PUT / HTTP/1.1\r\nHost: a\r\n"), (Method.Patch, "PATCH / HTTP/1.1\r\nHost: a\r\n"), (Method.Delete, "DELETE / HTTP/1.1\r\nHost: a\r\n")] {
+        let text = head_of(Request { method, is_plain: true, host: "a", port: 80, target: "/" })?.to_str()?
+        assert text.starts_with(line) && text.contains("Content-Length: 0") == (method != Method.Get)
+    }
+    // Each has a port of its own that goes without saying.
+    assert head_of(Request { is_plain: true, host: "a", target: "/" })?.to_str()?.contains("Host: a:443\r\n")
+    assert head_of(Request { host: "a", port: 80, target: "/" })?.to_str()?.contains("Host: a:80\r\n")
 }
 
 test "an answer that is cut short or too large is a failure" {

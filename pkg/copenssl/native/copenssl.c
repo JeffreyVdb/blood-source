@@ -540,7 +540,7 @@ struct connection {
     int fd;
     int64_t deadline;
     SSL_CTX *ctx;
-    SSL *ssl;
+    SSL *ssl;      /* NULL on a connection without TLS */
     BIO *in, *out; /* belong to ssl */
     int broken;    /* after a fatal error OpenSSL allows nothing but freeing */
 };
@@ -598,22 +598,41 @@ static int connect_any(const char *host, const char *port, int64_t deadline, int
     return fail_errno(COS_CONNECT, "cannot connect", error);
 }
 
+/* Puts all of `data` on the wire. */
+static int send_all(struct connection *c, const uint8_t *data, size_t len) {
+    for (size_t at = 0; at < len;) {
+        ssize_t sent = send(c->fd, data + at, len - at, MSG_NOSIGNAL);
+        if (sent > 0) {
+            at += (size_t)sent;
+        } else if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (!wait_for(c->fd, POLLOUT, c->deadline)) return fail_with(COS_TIMEOUT, "the server read too slowly");
+        } else if (sent == 0 || errno != EINTR) {
+            return fail_errno(COS_CUT, "the connection was lost", sent == 0 ? EPIPE : errno);
+        }
+    }
+    return COS_OK;
+}
+
+/* Waits for what the server sends. The number of bytes, 0 at the end of the connection, or a
+ * failure as its code below zero. */
+static ssize_t receive(struct connection *c, uint8_t *out, size_t cap) {
+    for (;;) {
+        if (!wait_for(c->fd, POLLIN, c->deadline)) return -fail_with(COS_TIMEOUT, "the server did not answer in time");
+        ssize_t got = recv(c->fd, out, cap, 0);
+        if (got >= 0) return got;
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+            return -fail_errno(COS_CUT, "the connection was lost", errno);
+    }
+}
+
 /* Sends what OpenSSL wrote. */
 static int flush(struct connection *c) {
     uint8_t block[BLOCK];
     while (api.BIO_ctrl_pending(c->out) > 0) {
         int len = api.BIO_read(c->out, block, sizeof block);
         if (len <= 0) return fail_openssl(COS_FAILED, "cannot read what is to be sent");
-        for (int at = 0; at < len;) {
-            ssize_t sent = send(c->fd, block + at, (size_t)(len - at), MSG_NOSIGNAL);
-            if (sent > 0) {
-                at += (int)sent;
-            } else if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                if (!wait_for(c->fd, POLLOUT, c->deadline)) return fail_with(COS_TIMEOUT, "the server read too slowly");
-            } else if (sent == 0 || errno != EINTR) {
-                return fail_errno(COS_CUT, "the connection was lost", sent == 0 ? EPIPE : errno);
-            }
-        }
+        int code = send_all(c, block, (size_t)len);
+        if (code != COS_OK) return code;
     }
     return COS_OK;
 }
@@ -621,17 +640,11 @@ static int flush(struct connection *c) {
 /* Gives OpenSSL what the server sent, and waits for at least one byte of it. */
 static int fill(struct connection *c) {
     uint8_t block[BLOCK];
-    for (;;) {
-        if (!wait_for(c->fd, POLLIN, c->deadline)) return fail_with(COS_TIMEOUT, "the server did not answer in time");
-        ssize_t got = recv(c->fd, block, sizeof block, 0);
-        if (got > 0) {
-            if (api.BIO_write(c->in, block, (int)got) != (int)got) return fail_openssl(COS_FAILED, "cannot keep what was received");
-            return COS_OK;
-        }
-        if (got == 0) return fail_with(COS_CUT, "the server closed the connection");
-        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
-            return fail_errno(COS_CUT, "the connection was lost", errno);
-    }
+    ssize_t got = receive(c, block, sizeof block);
+    if (got < 0) return (int)-got;
+    if (got == 0) return fail_with(COS_CUT, "the server closed the connection");
+    if (api.BIO_write(c->in, block, (int)got) != (int)got) return fail_openssl(COS_FAILED, "cannot keep what was received");
+    return COS_OK;
 }
 
 /* Says what the end of an SSL call means that returned `result`, which was no success. COS_OK:
@@ -763,14 +776,15 @@ void cos_close(uint64_t handle) {
     free(c);
 }
 
-/* Connects to `host` and checks that it is who it says. Everything on this connection has to be
- * done within `limit_ms` from now. An empty `ca_file` means the authorities of the system. */
-int32_t cos_open(const uint8_t *host, size_t host_len, uint32_t port, const uint8_t *ca_file, size_t ca_len, uint32_t limit_ms,
-                 uint64_t *handle) {
+/* Connects to `host`. With `tls` it checks that the host is who it says; an empty `ca_file` means
+ * the authorities of the system. Without `tls` nothing is encrypted, nobody proves anything, and
+ * OpenSSL is not needed. Everything on this connection has to be done within `limit_ms` from now. */
+int32_t cos_open(int32_t tls, const uint8_t *host, size_t host_len, uint32_t port, const uint8_t *ca_file, size_t ca_len,
+                 uint32_t limit_ms, uint64_t *handle) {
     char name[MAX_HOST + 1], service[8], path[PATH_MAX];
     int64_t deadline = now_ms() + limit_ms;
     *handle = 0;
-    int code = cos_load();
+    int code = tls ? cos_load() : COS_OK;
     if (code != COS_OK) return code;
     if (!is_host((const char *)host, host_len)) return fail_with(COS_USAGE, "this is not a host name");
     if (port < 1 || port > 65535) return fail_with(COS_USAGE, "this is not a port");
@@ -785,9 +799,9 @@ int32_t cos_open(const uint8_t *host, size_t host_len, uint32_t port, const uint
     if (!c) return fail_with(COS_FAILED, "out of memory");
     c->fd = -1;
     c->deadline = deadline;
-    code = prepare(c, name, ca_len ? path : NULL);
+    if (tls) code = prepare(c, name, ca_len ? path : NULL);
     if (code == COS_OK) code = connect_any(name, service, deadline, &c->fd);
-    if (code == COS_OK) code = shake_hands(c);
+    if (code == COS_OK && tls) code = shake_hands(c);
     if (code != COS_OK) {
         char first[MESSAGE_SIZE];
         memcpy(first, last, sizeof first);
@@ -804,6 +818,11 @@ int32_t cos_open(const uint8_t *host, size_t host_len, uint32_t port, const uint
 int32_t cos_write(uint64_t handle, const uint8_t *data, size_t len) {
     struct connection *c = (struct connection *)(uintptr_t)handle;
     if (c->broken) return fail_with(COS_USAGE, "the connection has failed before");
+    if (!c->ssl) {
+        int code = send_all(c, data, len);
+        if (code != COS_OK) c->broken = 1;
+        return code;
+    }
     for (size_t at = 0; at < len;) {
         int part = len - at > BLOCK ? BLOCK : (int)(len - at);
         api.ERR_clear_error();
@@ -826,11 +845,17 @@ int32_t cos_write(uint64_t handle, const uint8_t *data, size_t len) {
 }
 
 /* The number of bytes read, at least 1, or 0 after the server said that this is all. A failure is
- * its code below zero. A connection that is cut is a failure and never the end. */
+ * its code below zero. A connection that is cut is a failure and never the end; without TLS nobody
+ * can tell the two apart, so there the length in the answer has to. */
 int64_t cos_read(uint64_t handle, uint8_t *out, size_t cap) {
     struct connection *c = (struct connection *)(uintptr_t)handle;
     if (c->broken) return -fail_with(COS_USAGE, "the connection has failed before");
     if (cap == 0) return -fail_with(COS_USAGE, "there is no room to read into");
+    if (!c->ssl) {
+        ssize_t got = receive(c, out, cap);
+        if (got < 0) c->broken = 1;
+        return got;
+    }
     for (;;) {
         if (now_ms() >= c->deadline) {
             c->broken = 1;

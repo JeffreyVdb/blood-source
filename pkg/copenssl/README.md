@@ -1,6 +1,6 @@
 # copenssl
 
-The system's OpenSSL for Blood: random bytes, SHA-256, scrypt, signatures by public keys, and HTTPS requests.
+The system's OpenSSL for Blood: random bytes, SHA-256, scrypt, signatures by public keys, and requests over HTTPS and HTTP.
 
 ```blood
 provide { copenssl.Sys } {
@@ -21,6 +21,7 @@ Nothing links to OpenSSL and its headers are not needed to build. The first call
 - RSA keys have 2048 to 8192 bits.
 - `scrypt` takes turns: no more than `at_once` run in the process, and others wait up to `wait_ms`, then get `Busy`.
 - `send` makes one request on a connection of its own, with TLS 1.2 or newer. It checks the certificate and the host name. One time limit holds for everything, from the lookup of the name to the last byte. If a host has several addresses, each gets a fair share of the time.
+- With `is_plain` it speaks HTTP without TLS and needs no OpenSSL. Then nobody checks who answers, and whoever sits in between can read everything. An answer has to say how long it is.
 - An answer that is too large, ends early or is ambiguous about its length is a failure. Redirects are not followed.
 - `Failure.kind` tells apart a name without an address, no connection, a certificate that is refused, and time that ran out. `Failure.why` has the reason of OpenSSL or of the system, and never a key, a password or content.
 - A server that closes the connection does not end the program with SIGPIPE.
