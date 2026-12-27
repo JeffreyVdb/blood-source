@@ -50,17 +50,34 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     if config.http.workers > most { fail not_started(.BadWorkers { requested: config.http.workers, limit: most }) }
     let listener = httpd.bind(config.http.listen.text()) catch { e => fail not_started(e) }
     let address = listener.address().text()
+    let doors = open_ssh(config) catch {
+        e => {
+            httpd.Listener.close(move listener)
+            fail e
+        },
+    }
     let store = bs.store.open(config.data, .{}) catch {
         e => {
             httpd.Listener.close(move listener)
+            close_doors(move doors)
             fail store_refused(e)
         },
     }
     log_opened(store.migrated())
+    // Only now: until the store has its lock, another server may be using this directory.
+    match try bs.link.open_door(bs.link.control_socket(config.data), .Control, 384, []) {
+        .Ok(door) => doors.push_linear(move door),
+        .Err(e) => {
+            httpd.Listener.close(move listener)
+            close_doors(move doors)
+            bs.store.Store.close(move store)
+            fail no_door(e, "")
+        },
+    }
 
     let stopper = httpd.Stopper.new()
     let limits = httpd.Config { workers: config.http.workers, drain_ms: config.http.drain_seconds * 1000 }
-    let served = provide { bs.web.Site(store.handle(), address) } { try httpd.serve(move listener, stopper, limits) }
+    let served = serve_all(move listener, move doors, store.handle(), address, stopper, limits, config)
     stopper.release()
     // Last, when no request can use it any more. This also moves the log of SQLite into its file.
     bs.store.Store.close(move store)
@@ -75,6 +92,110 @@ priv fn no_openssl(e: copenssl.Failure) -> Problem {
         details: ["The reason: ${bs.system.without_hazards(e.why)}."],
         next: "Install OpenSSL 3.0 or newer: the package is called libssl3 or libssl3t64 on Debian and Ubuntu, openssl-libs on Fedora and Enterprise Linux, openssl on Arch Linux. Then start the server again.",
     }
+}
+
+/// The web server and the local sockets, until both have stopped.
+priv fn serve_all(
+    move listener: httpd.Listener,
+    move doors: Vec<bs.link.Door>,
+    db: bs.store.Handle,
+    address: str,
+    stopper: httpd.Stopper,
+    limits: httpd.Config,
+    config: bs.config.Config,
+) -> Result<(), httpd.StartError> needs { Machine } {
+    // Before any thread starts, so that they all leave SIGINT and SIGTERM to the web server.
+    let signals = std.sys.Signals.open([.Int, .Term]) catch {
+        e => {
+            httpd.Listener.close(move listener)
+            close_doors(move doors)
+            return .Err(.System { kind: e.kind })
+        },
+    }
+    defer signals.close() ?? ()
+    let finish = bs.link.Finish.new()
+    defer finish.release()
+    let link_limits = bs.link.Limits { sessions: config.ssh.sessions, drain_ms: config.http.drain_seconds * 1000 }
+    let entry = bs.link.begin(move doors, config.ssh.user, stopper, finish, link_limits)
+    let served = scope {
+        let link = fork {
+            // The parts that know keys, repositories and accounts take the place of these.
+            provide { bs.link.NoKeys, bs.link.NoSessions, bs.link.NoHooks, bs.link.NoAdmin } {
+                bs.link.serve(entry)
+            }
+        }
+        let served = provide { bs.web.Site(db, address) } { try httpd.serve(move listener, stopper, limits) }
+        stopper.stop()
+        finish.tell()
+        // Sessions may take a while to finish. A second signal ends the process at once, as before.
+        while !finish.is_done() {
+            if (std.sys.Signals.wait(signals, .Some(100_000_000)) ?? Option<std.sys.Signal>.None) is .Some(_) { std.sys.Process.exit(130) }
+        }
+        std.tasks.Task.join_ok(move link)
+        served
+    }
+    bs.link.end(move entry)
+    served
+}
+
+/// The socket for sshd, if there is to be one. Before the store, as the port, so that a mistake in the
+/// settings does not update the database.
+priv fn open_ssh(config: bs.config.Config) -> Vec<bs.link.Door> needs { Machine } fails { Problem } {
+    let doors = Vec.new_linear<bs.link.Door>()
+    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_))
+    let most = std.tasks.Tasks.carrier_limit()
+    if need > most {
+        close_doors(move doors)
+        fail Problem {
+            what: "http.workers and ssh.sessions together need $need threads. On this machine the server can have at most $most.",
+            next: "Lower one of them. A session of Git over SSH counts twice.",
+            exit: .Misused,
+        }
+    }
+    let .Some(path) = config.ssh.socket else { return doors }
+    let user = config.ssh.user
+    let id = match try bs.link.user_id(user) {
+        .Ok(found) => found,
+        .Err(e) => {
+            close_doors(move doors)
+            fail Problem {
+                what: "Could not look up the user $user: ${e.kind.message()}.",
+                next: "Check that \"id $user\" works on this machine, then start the server again.",
+            }
+        },
+    }
+    let .Some(uid) = id else {
+        close_doors(move doors)
+        fail Problem {
+            what: "This machine has no user $user, which is ssh.user in the settings.",
+            next: "Create it as docs/SSH.md says, or remove ssh.socket from the settings to run without Git over SSH.",
+            exit: .Misused,
+        }
+    }
+    match try bs.link.open_door(path, .Ssh, 438, [uid]) {
+        .Ok(door) => doors.push_linear(move door),
+        .Err(e) => {
+            close_doors(move doors)
+            fail no_door(e, "Or choose another path with ssh.socket.")
+        },
+    }
+    doors
+}
+
+priv fn close_doors(move doors: Vec<bs.link.Door>) needs { Machine } {
+    for d in move doors { bs.link.Door.close(move d) }
+}
+
+/// Why there is no socket. `other` is one more way out.
+priv fn no_door(e: bs.link.DoorError, other: str) -> Problem {
+    let (what, next): (str, str) = match e {
+        .InUse { path } => ("Another server answers at the socket $path.", "Stop it first."),
+        .NotASocket { path } => ("There is something at $path that is not a socket. Nothing was changed.", "Move it away."),
+        .OpenDirectory { path } => ("Others could replace a socket in $path, because the directory belongs to somebody else or others may write to it.", "Make it belong to the user of the server, with mode 0755 or less."),
+        .NameTooLong { path } => ("The name of the socket $path is too long.", "Use a name with fewer than 60 characters."),
+        .System { path, kind } => ("Could not make the socket $path: ${kind.message()}.", "Check that its directory exists and belongs to the user of the server. RuntimeDirectory= makes one with systemd."),
+    }
+    Problem { what, next: if other == "" { next } else { "$next $other" } }
 }
 
 priv fn log_opened(done: bs.store.Migrated) needs { std.Log } {

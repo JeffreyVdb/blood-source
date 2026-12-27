@@ -29,6 +29,11 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "oidc.client_secret", secret: true, about: "The secret that the provider gave to this server." },
         Setting { key: "oidc.name", default: "Single sign-on", about: "What the button for signing in with the provider says." },
         Setting { key: "oidc.ca_file", about: "A file with the certificate authorities to trust for the provider, instead of those of the system." },
+        Setting { key: "ssh.socket", about: "The socket through which sshd reaches the server, in a directory of its own. Without it there is no Git over SSH." },
+        Setting { key: "ssh.user", default: "git", about: "The user of this machine whom people log in as for Git over SSH." },
+        Setting { key: "ssh.host", about: "The host in SSH addresses for cloning. Not set, it is the one of public_url." },
+        Setting { key: "ssh.port", default: "22", about: "The port in SSH addresses for cloning. It is sshd that listens on it." },
+        Setting { key: "ssh.sessions", default: "32", about: "How many people can use Git over SSH at the same time, from 1 to 1024." },
         Setting { key: "log.level", default: "info", about: "The lowest log level to write: trace, debug, info, warn or error." },
         Setting { key: "log.format", default: "text", about: "How log lines look: text for people, json for machines." },
     ]
@@ -43,6 +48,7 @@ pub struct Config {
     pub http: HttpConfig,
     /// `None` when people do not sign in with a provider.
     pub oidc: Option<OidcConfig>,
+    pub ssh: SshConfig,
     pub log: LogConfig,
 }
 
@@ -67,6 +73,18 @@ pub struct OidcConfig {
     pub ca_file: Option<str>,
 }
 
+pub struct SshConfig {
+    /// An absolute path. Without it, there is no Git over SSH.
+    pub socket: Option<str>,
+    /// The user of this machine whom sshd lets in.
+    pub user: str,
+    /// Only for the addresses that people are shown.
+    pub host: Option<str>,
+    pub port: u64,
+    /// Sessions at the same time.
+    pub sessions: u64,
+}
+
 @derive(Copy)
 pub struct LogConfig {
     pub level: std.log.Level,
@@ -87,6 +105,13 @@ priv fn read_config(mut r: Reader) -> Config {
             drain_seconds: take(mut r, "http.drain_seconds", { text => read_number(text, 0, 3600) }) ?? 0,
         },
         oidc,
+        ssh: SshConfig {
+            socket: take(mut r, "ssh.socket", read_socket) ?? .None,
+            user: take(mut r, "ssh.user", read_user) ?? "",
+            host: take(mut r, "ssh.host", read_host) ?? .None,
+            port: take(mut r, "ssh.port", { text => read_number(text, 1, 65535) }) ?? 22,
+            sessions: take(mut r, "ssh.sessions", { text => read_number(text, 1, 1024) }) ?? 1,
+        },
         log: LogConfig {
             level: take(mut r, "log.level", read_level) ?? .Info,
             format: take(mut r, "log.format", read_format) ?? .Text,
@@ -96,6 +121,7 @@ priv fn read_config(mut r: Reader) -> Config {
     settle(mut r, "data", config.data)
     settle(mut r, "public_url", config.public_url ?? "")
     settle(mut r, "http.listen", config.http.listen.text())
+    settle(mut r, "ssh.socket", config.ssh.socket ?? "")
     config
 }
 

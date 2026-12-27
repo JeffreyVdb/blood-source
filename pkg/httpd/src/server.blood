@@ -108,6 +108,10 @@ pub fn Stopper.stop(s: Stopper) {
     let _ = s.control.with { c => c.stage.compare_exchange(RUNNING, DRAINING, .SeqCst, .SeqCst) }
 }
 
+/// Whether the server was told to stop, by a signal or by [[Stopper.stop]]. For other parts of the
+/// program that end with it.
+pub fn Stopper.is_stopping(s: Stopper) -> bool { stage_of(s.control) != RUNNING }
+
 /// The most [[Config.workers]] that this process can have. A quarter of its threads stays free for
 /// what handlers start themselves.
 pub fn most_workers() -> u64 needs { std.tasks.Tasks } { std.num.max<u64>(1, std.tasks.Tasks.carrier_limit() / 4 * 3) }

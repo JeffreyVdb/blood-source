@@ -1,0 +1,252 @@
+/// What the local sockets are asked, and who answers. The parts that know accounts, repositories
+/// and pushes provide the layers of these services; `bs.cli.serve` wires them in.
+///
+/// Every operation runs on a thread of its own and may block. Like `bs.web.Site`, a layer holds a
+/// `bs.store.Handle` and provides `sql.Db` where it needs it.
+namespace bs.link
+
+/// Something cannot be answered now, such as when the database does not work. The message is a
+/// sentence for people, without anything secret.
+@derive(Eq, Show)
+pub struct NotNow {
+    pub message: str,
+}
+
+/// Which SSH keys let somebody in.
+pub shareable service Keys {
+    /// The number of a key, or `None` if nobody has it or its account may not get in. `kind` is one
+    /// of [[key_kinds]], and `content` is base64 as `ssh-keygen` writes it: both as in the table
+    /// `ssh_keys`.
+    fn find(kind: str, content: str) -> Option<i64> fails { NotNow };
+}
+
+/// A session that a client began over SSH.
+@derive(Eq, Show)
+pub struct Session {
+    /// The number that [[Keys.find]] gave. The key may be gone by now, or its account disabled.
+    pub key: i64,
+    pub command: Command,
+    /// `GIT_PROTOCOL` for Git, such as `version=2`, or nothing. It is safe to pass on.
+    pub protocol: str,
+    /// The address of the client, for the record, or nothing.
+    pub address: str,
+}
+
+/// Git over SSH, and the greeting for [[Command.Hello]].
+pub shareable service Sessions {
+    /// Runs the command to its end and answers its exit code. It asks `bs.access` first, and tells
+    /// people with [[Stream.say]] what is wrong.
+    ///
+    /// When a call on `stream` fails, the client or the server is gone: end Git, and pass it on.
+    /// While all input is read and Git is quiet, call [[Stream.watch]] now and then.
+    fn run(asked: Session, stream: Stream) -> u8 fails { Lost };
+}
+
+/// One line that Git gives to a hook.
+@derive(Eq, Show)
+pub struct RefChange {
+    pub name: str,
+    /// `None` for a ref that does not exist yet.
+    pub old: Option<str>,
+    /// `None` for a ref that will be deleted.
+    pub new: Option<str>,
+}
+
+/// The push that a hook belongs to, as the environment of Git named it.
+@derive(Eq)
+pub struct Hook {
+    pub push: i64,
+    /// Proves that this is the Git that the server started for that push.
+    pub secret: str,
+    /// `GIT_QUARANTINE_PATH`: where the new objects are until Git takes them over. Compare it with the
+    /// directory of the repository before using it.
+    pub quarantine: str,
+}
+
+/// Why a push is refused. Git shows the message to whoever pushes.
+@derive(Eq, Show)
+pub struct NotAllowed {
+    pub message: str,
+}
+
+/// The hooks of Git.
+pub shareable service Hooks {
+    /// Whether the push may go on. When this returns, what has to be on disk before is there.
+    fn pre_receive(hook: Hook, changes: [RefChange]) fails { NotAllowed };
+}
+
+/// `blood-source admin`, from the user of the server or root.
+pub shareable service Admin {
+    /// One JSON object for another. The request has `"op": "admin"` and whatever else the command
+    /// put there. An answer is at most [[MOST]] bytes long.
+    fn answer(request: str) -> str fails { NotNow };
+}
+
+/// Everybody who answers.
+pub bundle Desk = { Keys, Sessions, Hooks, Admin }
+
+priv const NOT_YET: str = "This version of Blood Source cannot do that yet."
+
+// Until the parts exist that know the answers.
+
+pub layer NoKeys: Keys {
+    fn find(_kind: str, _content: str) -> Option<i64> fails { NotNow } { .None }
+}
+
+pub layer NoSessions: Sessions needs { Wire } {
+    fn run(_asked: Session, stream: Stream) -> u8 fails { Lost } {
+        stream.say("Git is not available yet in this version of Blood Source.")?
+        1
+    }
+}
+
+pub layer NoHooks: Hooks {
+    fn pre_receive(_hook: Hook, _changes: [RefChange]) fails { NotAllowed } { fail NotAllowed { message: NOT_YET.clone() } }
+}
+
+pub layer NoAdmin: Admin {
+    fn answer(_request: str) -> str fails { NotNow } { fail NotNow { message: NOT_YET.clone() } }
+}
+
+// The JSON of the first frame, and of the answers.
+
+@derive(std.Json)
+priv struct AnyRequest { op: str }
+
+@derive(std.Json)
+priv struct KeysRequest {
+    op: str,
+    /// Who wants to log in, as sshd says.
+    user: str,
+    kind: str,
+    content: str,
+}
+
+@derive(std.Json)
+priv struct SessionRequest {
+    op: str,
+    key: i64,
+    command: str,
+    protocol: str,
+    connection: str,
+}
+
+@derive(std.Json)
+priv struct HookRequest {
+    op: str,
+    push: i64,
+    secret: str,
+    quarantine: str,
+}
+
+@derive(Copy, std.Json)
+priv struct KeysAnswer { key: Option<i64> }
+
+@derive(std.Json)
+priv struct HookAnswer {
+    /// Why the push is refused, or `None` if it may go on.
+    refused: Option<str>,
+}
+
+/// A request that was understood.
+priv enum Asked {
+    Keys(KeysRequest),
+    Session(SessionRequest),
+    Hook(HookRequest),
+    Admin { text: str },
+}
+
+/// Reads the first frame. `None` if it is nothing that `purpose` answers.
+priv fn read_request(purpose: Purpose, content: [u8]) -> Option<Asked> {
+    try {
+        let text = std.bytes.to_str(content)?
+        let op = std.json.decode<AnyRequest>(text)?.op
+        match (purpose, op) {
+            (.Ssh, "keys") => .Some(Asked.Keys(std.json.decode<KeysRequest>(text)?)),
+            (.Ssh, "session") => .Some(Asked.Session(std.json.decode<SessionRequest>(text)?)),
+            (.Control, "hook") => .Some(Asked.Hook(std.json.decode<HookRequest>(text)?)),
+            (.Control, "admin") => .Some(Asked.Admin { text }),
+            _ => .None,
+        }
+    } catch {
+        std.Malformed { .. } => .None,
+        std.json.Bad { .. } => .None,
+    }
+}
+
+/// Reads the lines `old new ref` that Git gives to `pre-receive`. The failure is a sentence.
+pub fn read_changes(input: [u8]) -> Vec<RefChange> fails { NotAllowed } {
+    let out: Vec<RefChange> = []
+    let at: u64 = 0
+    while at < input.len() {
+        let end = std.bytes.find_byte(input, at, input.len(), '\n')
+        if end == input.len() { fail NotAllowed { message: "The hook got half a line from Git." } }
+        // Names in the database are text. Git itself also takes other bytes.
+        let line = std.bytes.to_str(input[at..end]) catch {
+            _ => fail NotAllowed { message: "The name of a branch or tag is not valid UTF-8. Rename it and push again." },
+        }
+        out.push(read_change(line) ?? fail NotAllowed { message: "The hook got a line from Git that it does not understand." })
+        at = end + 1
+    }
+    out
+}
+
+priv fn read_change(line: str) -> Option<RefChange> {
+    // Git allows no space in the name of a ref.
+    let words = line.split(" ")
+    if words.len() != 3 || !words[2].starts_with("refs/") || words[0].len() != words[1].len() { return .None }
+    let old = read_object(words[0])?
+    let new = read_object(words[1])?
+    if old is .None && new is .None { return .None }
+    .Some(RefChange { name: words[2].clone(), old, new })
+}
+
+/// An object id, `Some(None)` for the zeros that stand for no object, or `None` if it is no id.
+priv fn read_object(word: str) -> Option<Option<str>> {
+    if word.len() != 40 && word.len() != 64 { return .None }
+    let zeros = true
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return .None }
+        if c != '0' { zeros = false }
+    }
+    if zeros { .Some(Option<str>.None) } else { .Some(.Some(word.clone())) }
+}
+
+/// The kinds of keys that can let somebody in, as they stand in `authorized_keys`. DSA is broken, and
+/// certificates need an authority that Blood Source does not have.
+pub fn key_kinds() -> Vec<str> {
+    [
+        "ssh-ed25519", "ssh-rsa", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521",
+        "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
+    ]
+}
+
+/// The longest key that is looked at, in base64. RSA with 16384 bits fits.
+priv const MOST_KEY: u64 = 16_384
+
+/// A public key whose parts were checked and written anew, so that they are safe in a file of sshd.
+@derive(Eq, Show)
+pub struct PublicKey {
+    pub kind: str,
+    pub content: str,
+}
+
+/// Reads a key from its kind and its base64, or `None` if they are not one. The key names its kind
+/// itself as well, and both have to agree.
+pub fn read_key(kind: str, content: str) -> Option<PublicKey> {
+    let known: Option<str> = .None
+    for k in key_kinds() { if k == kind { known = .Some(k.clone()) } }
+    let name = known?
+    if content.is_empty() || content.len() > MOST_KEY { return .None }
+    let bytes = (try std.enc.base64_decode_vec(std.bytes.of_str(content), .Standard)).ok()?
+    let r = std.bytes.Reader.new(bytes)
+    let len = r.u32_be()?
+    if len.to_u64() != name.len() { return .None }
+    let inner = r.take(name.len())?
+    if !inner.eq(std.bytes.of_str(name)) || r.remaining() == 0 { return .None }
+    let again = std.enc.base64_str(bytes, .Standard)
+    // Another spelling of the same bytes would not be found in the database.
+    if again != content { return .None }
+    .Some(PublicKey { kind: name, content: again })
+}
