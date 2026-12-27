@@ -1,0 +1,17 @@
+/// Marks the file as a database of Blood Source, and gives this installation an identity.
+namespace bs.store
+
+// 1114399827 is APPLICATION_ID. `created_at` is in milliseconds since 1970, like every time in
+// this database.
+priv const M0001: str = r#"
+PRAGMA application_id = 1114399827;
+
+CREATE TABLE instance (
+    only_row   INTEGER PRIMARY KEY CHECK (only_row = 1),
+    id         TEXT    NOT NULL CHECK (length(id) = 32),
+    created_at INTEGER NOT NULL
+) STRICT;
+
+INSERT INTO instance (only_row, id, created_at)
+VALUES (1, lower(hex(randomblob(16))), CAST(unixepoch('subsec') * 1000 AS INTEGER));
+"#

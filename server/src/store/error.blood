@@ -1,0 +1,107 @@
+/// Why the store could not be opened, and how to say that to people.
+namespace bs.store
+
+/// A failure of the store, with everything that a message needs.
+@derive(Eq, Show)
+pub enum Error {
+    /// `path` exists and is not a directory.
+    NotADirectory { path: str },
+    /// Everybody on the machine may write to the data directory.
+    WritableByAll { path: str, mode: u32 },
+    /// The data directory belongs to another user.
+    NotOwner { path: str, owner: u32, user: u32 },
+    /// Another process has the data directory open. Its id and start time are missing if it had
+    /// not written them yet.
+    Locked { path: str, pid: Option<u64>, since: Option<str> },
+    /// There is no database at `path`.
+    NoDatabase { path: str },
+    /// The database is gone, but something shows that there was one.
+    DatabaseGone { path: str, trace: str },
+    /// The file at `path` belongs to another program.
+    NotOurs { path: str, application_id: i64 },
+    /// A newer Blood Source has migrated this database.
+    Newer { path: str, found: i64, known: i64 },
+    /// The database has a migration that this program does not know.
+    UnknownMigration { path: str, version: i64, name: str },
+    /// The database lacks a migration that is older than the newest one it has.
+    SkippedMigration { path: str, version: i64, name: str },
+    /// A migration was changed after it was applied to this database.
+    ChangedMigration { path: str, version: i64, name: str },
+    /// The copy before a migration could not be made or is not sound. Nothing was migrated.
+    SnapshotFailed { path: str, reason: SnapshotReason },
+    /// A migration failed and was rolled back.
+    MigrationFailed { path: str, version: i64, name: str, reason: csqlite.Failure, snapshot: Option<str> },
+    /// The database could not be opened or read.
+    Database { path: str, reason: csqlite.Failure },
+    /// The system refused something. `doing` completes "Could not ...".
+    System { doing: str, reason: std.sys.IoError },
+}
+
+/// Why there is no snapshot.
+@derive(Eq, Show)
+pub enum SnapshotReason {
+    Copy(csqlite.Failure),
+    Damaged { problems: Vec<str> },
+    System(std.sys.IoError),
+}
+
+/// What happened and what to do next, in plain sentences.
+pub fn Error.explain(e: Error) -> str {
+    match e {
+        .NotADirectory { path } => "The data directory $path is not a directory. Choose another path.",
+        .WritableByAll { path, mode } => "Everybody on this machine can write to the data directory $path (mode ${octal(mode)}). Run: chmod 700 $path",
+        .NotOwner { path, owner, user } => "The data directory $path belongs to user $owner, and this program runs as user $user. Run it as user $owner, or change the owner of the directory.",
+        .Locked { path, pid, since } => explain_locked(path, pid, since),
+        .NoDatabase { path } => "There is no database at $path. Check the data directory. The server creates the database when it starts.",
+        .DatabaseGone { path, trace } => "The database $path is missing or empty, but $trace is still there. Nothing was changed. If a disk is not mounted, mount it. If the database was lost, copy a backup or the newest snapshot to $path. To begin with an empty database, move $trace away first.",
+        .NotOurs { path, application_id } => "The database $path belongs to another program (application id $application_id). Nothing was changed. Choose another data directory.",
+        .Newer { path, found, known } => "The database $path is newer than this program: it has version $found, and this program knows versions up to $known. Nothing was changed. Install the newer Blood Source, or restore a backup from before the update.",
+        .UnknownMigration { path, version, name } => "The database $path has migration $version ($name), which this program does not know. Nothing was changed. Use the Blood Source that made this database.",
+        .SkippedMigration { path, version, name } => "The database $path lacks migration $version ($name), but has newer ones. Nothing was changed. Use the Blood Source that made this database.",
+        .ChangedMigration { path, version, name } => "Migration $version ($name) in this program differs from the one that made the database $path. Nothing was changed. Use an official build of Blood Source.",
+        .SnapshotFailed { path, reason } => explain_snapshot(path, reason),
+        .MigrationFailed { path, version, name, reason, snapshot } => explain_migration(path, version, name, reason, snapshot),
+        .Database { path, reason } => "Could not open the database $path: ${explain_failure(reason)}",
+        .System { doing, reason } => "Could not $doing: $reason.${if reason.kind is .Other { code } && code == ENOSPC { " Free some space and try again." } else { "" }}",
+    }
+}
+
+priv const ENOSPC: i32 = 28
+
+priv fn octal(mode: u32) -> str {
+    "${mode >> 9 & 7}${mode >> 6 & 7}${mode >> 3 & 7}${mode & 7}"
+}
+
+priv fn explain_locked(path: str, pid: Option<u64>, since: Option<str>) -> str {
+    let who = match (pid, since) {
+        (.Some(p), .Some(s)) => "process $p, running since $s",
+        (.Some(p), .None) => "process $p",
+        _ => "another process",
+    }
+    "The data directory $path is in use by $who. Only one server can use it. Stop the other one first."
+}
+
+priv fn explain_failure(f: csqlite.Failure) -> str {
+    if f.code == 0 { return "${f.message}." }
+    let code = "(SQLite code ${f.code}${if f.os_error != 0 { ", system error ${f.os_error}" } else { "" }})"
+    if f.is_full() { return "the disk is full $code. Free some space and try again." }
+    if f.is_damaged() { return "the file is damaged or no database: ${f.message} $code. Keep a copy of it, then restore a backup." }
+    "${f.message} $code."
+}
+
+priv fn explain_snapshot(path: str, reason: SnapshotReason) -> str {
+    let why = match reason {
+        .Copy(f) => explain_failure(f),
+        .Damaged { problems } => "the copy is damaged, so the database probably is too: ${std.text.join(problems, "; ")}. Restore a backup.",
+        .System(e) => "$e.",
+    }
+    "Could not make a snapshot of the database $path before updating it: $why The database was not changed."
+}
+
+priv fn explain_migration(path: str, version: i64, name: str, f: csqlite.Failure, snapshot: Option<str>) -> str {
+    let copy = match snapshot {
+        .Some(s) => " A copy from before is in $s.",
+        .None => "",
+    }
+    "Migration $version ($name) of the database $path failed: ${explain_failure(f)} It was rolled back, and nothing is lost.$copy"
+}

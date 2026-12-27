@@ -1,0 +1,163 @@
+/// The data directory and the database in it.
+///
+/// The server calls `open`: it takes the lock, brings the database up to date and keeps both until
+/// `close`. Other processes call `open_read_only`, also while the server runs. Both give a
+/// `Store`, whose `handle` any thread can turn into `sql.Db`:
+///
+/// ```blood
+/// let store = bs.store.open(dir, .{})?
+/// let db = store.handle()
+/// provide { bs.store.Database(db) } { ... }
+/// ```
+///
+/// `sql.Db` itself does not cross into another thread in Blood 0.0.24. The handle does.
+namespace bs.store
+
+/// What the store needs from the machine.
+pub bundle Machine = { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, csqlite.Sys }
+
+/// How the database is opened. The defaults suit a server.
+@derive(Copy, Eq, Show)
+pub struct Options {
+    /// Connections that only read.
+    pub readers: u32 = 4,
+    /// How long a statement waits for its turn, in milliseconds.
+    pub wait_ms: u32 = 5000,
+}
+
+/// An open data directory. It has to be closed.
+pub linear struct Store {
+    priv dir: Layout,
+    priv pool: csqlite.Pool,
+    /// `None` when it was opened for reading only.
+    priv lock: Option<Lock>,
+    priv known: Vec<sql.Migration>,
+    priv migrated: Migrated,
+}
+
+/// An open database, for `Database`. Any thread may use a copy, until the store is closed.
+@derive(Copy)
+pub struct Handle {
+    priv pool: csqlite.Handle,
+}
+
+/// What `open` did to the database.
+@derive(Eq, Show)
+pub struct Migrated {
+    /// The version before and after. 0 is a database without tables.
+    pub from: i64,
+    pub to: i64,
+    /// The copy that was made before, if there was anything to copy.
+    pub snapshot: Option<str>,
+    /// Why older snapshots could not be cleaned up. The database is fine all the same.
+    pub cleanup_failed: Option<str>,
+}
+
+/// Opens the data directory for the only process that may write. Creates what is missing, takes
+/// the lock, and applies migrations that are pending, after a snapshot.
+pub fn open(dir: str, options: Options) -> Store needs { Machine } fails { Error } {
+    open_with(dir, options, migrations())?
+}
+
+/// As `open`, with other migrations. For tests.
+pub fn open_with(dir: str, options: Options, move known: Vec<sql.Migration>) -> Store needs { Machine } fails { Error } {
+    let layout = Layout.new(dir)
+    prepare_root(layout)?
+    let lock = take_lock(layout)?
+    errdefer release_lock(move lock)
+    prepare_inside(layout)?
+    create_database(layout)?
+    // Reads only. Whatever is refused here has not been touched.
+    let before = read_status(layout, .Inspect, known)?
+    if before.problem is .Some(problem) { fail problem.clone() }
+    let migrated = Migrated { from: before.current, to: before.current, snapshot: .None, cleanup_failed: .None }
+    if before.pending.len() > 0 && before.applied.len() > 0 {
+        migrated.snapshot = .Some(take_snapshot(layout, before.current)?)
+    }
+    let pool = open_pool(layout, .Write, options)?
+    errdefer csqlite.Pool.close(move pool)
+    if before.pending.len() > 0 {
+        apply(pool.handle(), layout, known, before.pending, migrated.snapshot)?
+        migrated.to = known[known.len() - 1].version
+        // Only now, when everything went well, may an old snapshot go.
+        match try prune_snapshots(layout, migrated.snapshot) {
+            .Ok(_) => (),
+            .Err(e) => { migrated.cleanup_failed = .Some("$e") },
+        }
+    }
+    Store { dir: layout, pool, lock: .Some(move lock), known, migrated }
+}
+
+/// Opens the database for reading, also while a server has it open. Takes no lock and changes
+/// nothing. Migrations may be pending: ask `status`.
+pub fn open_read_only(dir: str, options: Options) -> Store needs { Machine } fails { Error } {
+    let layout = Layout.new(dir)
+    let known = migrations()
+    let status = read_status(layout, .Read, known)?
+    if status.problem is .Some(problem) { fail problem.clone() }
+    let pool = open_pool(layout, .Read, options)?
+    let migrated = Migrated { from: status.current, to: status.current, snapshot: .None, cleanup_failed: .None }
+    Store { dir: layout, pool, lock: .None, known, migrated }
+}
+
+/// Closes the database and gives up the lock. Nobody may use the handle any more.
+pub fn Store.close(move s: Store) needs { Machine } {
+    let Store { pool, lock, .. } = move s
+    csqlite.Pool.close(move pool)
+    // The lock goes last: until then, nobody else may touch the file.
+    if move lock is .Some(held) { release_lock(move held) }
+}
+
+/// Applies pending migrations and closes again. For the command that does only this.
+pub fn migrate(dir: str) -> Migrated needs { Machine } fails { Error } {
+    let store = open(dir, .{ readers: 0 })?
+    let done = store.migrated.clone()
+    Store.close(move store)
+    done
+}
+
+/// The handle for `Database`.
+pub fn Store.handle(s: Store) -> Handle { Handle { pool: s.pool.handle() } }
+
+/// Where everything is.
+pub fn Store.layout(s: Store) -> view Layout from { s } { s.dir }
+
+/// What `open` did to the database.
+pub fn Store.migrated(s: Store) -> view Migrated from { s } { s.migrated }
+
+/// The versions of the open database.
+pub fn Store.status(s: Store) -> Status needs { csqlite.Sys } fails { Error } {
+    ask_status(s.pool.handle(), s.dir.database, s.known)?
+}
+
+/// The versions of the database in `dir`, without a lock and without changing anything. Also
+/// answers for a database that this program refuses to open: see `Status.problem`.
+pub fn status(dir: str) -> Status needs { std.sys.Fs, csqlite.Sys } fails { Error } {
+    read_status(Layout.new(dir), .Read, migrations())?
+}
+
+/// The error after which the database stopped writing, or `None` while it writes.
+pub fn Handle.stopped_by(h: Handle) -> Option<csqlite.Failure> needs { csqlite.Sys } { h.pool.stopped_by() }
+
+/// All that SQLite said about the last failure on this thread. Ask right after an `sql.Error`.
+pub fn Handle.last_failure(h: Handle) -> csqlite.Failure needs { csqlite.Sys } {
+    provide { csqlite.On(h.pool) } { csqlite.Control.last_failure() }
+}
+
+/// What every connection answers about the settings that keep data safe.
+pub fn Handle.settings(h: Handle) -> Vec<csqlite.Settings> needs { csqlite.Sys } fails { csqlite.Failure } { h.pool.settings()? }
+
+/// `sql.Db` on an open store. Each thread provides it for itself.
+pub layer Database(h: Handle): sql.Db needs { csqlite.Sys } {
+    fn dialect() -> sql.Dialect { .Sqlite }
+    fn run(tx: sql.TxScope, kind: sql.BatchKind, s: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut fails { sql.Error } {
+        provide { csqlite.On(h.pool) } { sql.Db.run(tx, kind, s, params, stmt_id)? }
+    }
+    fn run_batch(tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } {
+        provide { csqlite.On(h.pool) } { sql.Db.run_batch(tx, ops)? }
+    }
+    fn exec_script(s: str) fails { sql.Error } { provide { csqlite.On(h.pool) } { sql.Db.exec_script(s)? } }
+    fn begin(mode: sql.TxMode) -> u64 fails { sql.Error } { provide { csqlite.On(h.pool) } { sql.Db.begin(mode)? } }
+    fn commit(tx_id: u64) fails { sql.Error } { provide { csqlite.On(h.pool) } { sql.Db.commit(tx_id)? } }
+    fn rollback(tx_id: u64) fails { sql.Error } { provide { csqlite.On(h.pool) } { sql.Db.rollback(tx_id)? } }
+}

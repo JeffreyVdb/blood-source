@@ -1,0 +1,104 @@
+/// Copies of the database, one before each update.
+namespace bs.store
+
+/// How many snapshots are kept.
+pub const KEEP_SNAPSHOTS: u64 = 10
+
+/// One copy of the database.
+@derive(Eq, Show)
+pub struct Snapshot {
+    pub path: str,
+    /// When it was made, as `20261227T093000123Z`. Names sort by it.
+    pub taken: str,
+    /// The version of the database in it.
+    pub version: i64,
+    pub bytes: u64,
+}
+
+/// The snapshots in the data directory `dir`, oldest first.
+pub fn snapshots(dir: str) -> Vec<Snapshot> needs { std.sys.Fs } fails { Error } {
+    let l = Layout.new(dir)
+    list_snapshots(l) catch { e => fail system("list the snapshots in ${l.snapshots}", e) }
+}
+
+/// Files whose name is not one of ours are left out, so nobody else's file is ever deleted.
+priv fn list_snapshots(l: Layout) -> Vec<Snapshot> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<Snapshot> = []
+    if !std.sys.Fs.exists(l.snapshots)? { return out }
+    for entry in std.sys.Fs.list(l.snapshots)? {
+        if parse_name(entry.name) is .Some((taken, version)) {
+            let path = std.path.join(l.snapshots, entry.name)
+            let bytes = std.sys.Fs.stat(path)?.len
+            out.push(Snapshot { path, taken, version, bytes })
+        }
+    }
+    out.sort_by({ (a: Snapshot, b: Snapshot) -> Ordering => a.taken.cmp(b.taken) })
+    out
+}
+
+/// `20261227T093000123Z-v3.db`
+priv fn snapshot_name(at: std.time.Timestamp, version: i64) -> str {
+    let digits = ""
+    for c in std.time.format_rfc3339(std.time.Timestamp { ns: at.ns / 1_000_000_000 * 1_000_000_000 }).chars() {
+        if c != 45 && c != 58 && c != 90 { std.text.push_scalar(mut digits, c) }
+    }
+    let ms = "${1000 + at.ns / 1_000_000 % 1000}"
+    "$digits${ms[1..4]}Z-v$version.db"
+}
+
+priv const STAMP: u64 = 19
+
+priv fn parse_name(name: str) -> Option<(str, i64)> {
+    let n = name.len()
+    if n < STAMP + 6 || !name.ends_with(".db") { return .None }
+    for i in 0..n {
+        if name.byte(i) >= 128 { return .None }
+    }
+    if name.byte(8) != 84 || name.byte(STAMP - 1) != 90 || name[STAMP..STAMP + 2] != "-v" { return .None }
+    for i in 0..STAMP - 1 {
+        if i != 8 && !std.text.is_ascii_digit(name.byte(i)) { return .None }
+    }
+    let number: Option<u64> = try std.num.parse_u64(name[STAMP + 2..n - 3])
+    let .Some(version) = number else { return .None }
+    if version > 1_000_000 { return .None }
+    .Some((name[0..STAMP].clone(), version.to_i64()))
+}
+
+/// Copies the database, checks the copy and gives it its name. Until then it is in `tmp`, so
+/// everything in `snapshots` is whole.
+priv fn take_snapshot(l: Layout, version: i64) -> str needs { std.sys.Fs, std.sys.Clock, csqlite.Sys } fails { Error } {
+    let unfinished = std.path.join(l.tmp, "snapshot.db")
+    try {
+        csqlite.backup(l.database, unfinished, 5000)?
+        let problems = csqlite.check(unfinished, 5000)?
+        if problems.len() > 0 {
+            fail Error.SnapshotFailed { path: l.database.clone(), reason: .Damaged { problems } }
+        }
+        let at = std.sys.Clock.wall()
+        let path = std.path.join(l.snapshots, snapshot_name(at, version))
+        while std.sys.Fs.exists(path)? {
+            at.ns = at.ns + 1_000_000
+            path = std.path.join(l.snapshots, snapshot_name(at, version))
+        }
+        std.sys.Fs.rename(unfinished, path)?
+        sync_dir(l.snapshots)?
+        path
+    } catch {
+        csqlite.Failure { code, os_error, at, message } =>
+            fail Error.SnapshotFailed { path: l.database.clone(), reason: .Copy(csqlite.Failure { code, os_error, at, message }) },
+        std.sys.IoError { kind, path } =>
+            fail Error.SnapshotFailed { path: l.database.clone(), reason: .System(std.sys.IoError { kind, path }) },
+        e => fail e,
+    }
+}
+
+/// Deletes the oldest snapshots, except the one just made: a clock that was set back can make
+/// that one look old.
+priv fn prune_snapshots(l: Layout, just_made: Option<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let all = list_snapshots(l)?
+    if all.len() <= KEEP_SNAPSHOTS { return }
+    for i in 0..all.len() - KEEP_SNAPSHOTS {
+        if just_made is .Some(made) && made == all[i].path { continue }
+        std.sys.Fs.remove(all[i].path)?
+    }
+}
