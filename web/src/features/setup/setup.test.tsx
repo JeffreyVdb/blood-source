@@ -52,7 +52,7 @@ it('says where the code is, and takes a whole link for it', async () => {
   await shows('journalctl -u blood-source');
   expect(help().open).toBe(true);
   create('ada', PASSWORD);
-  await shows('Enter the code from the log of the server.');
+  await shows('Enter the code from the server log.');
   expect(document.activeElement).toBe(field('Setup code'));
   field('Setup code').value = ` http://127.0.0.1:3000/setup#${CODE} `;
   create('ada', PASSWORD);
@@ -86,16 +86,16 @@ it('finds a short password before it is sent', async () => {
 it('leads to signing in when there is an account', async () => {
   serve({ [`GET ${SETUP}`]: () => Response.json({ open: false }) });
   open('/setup');
-  await shows('This server is set up already.');
+  await shows('This server is already set up.');
   expect(control('Sign in').getAttribute('href')).toBe('/user/login');
   expect(document.querySelector('form')).toBeNull();
 });
 
 it('also when somebody else was faster', async () => {
-  server(() => problem(403, 'This server is set up already.', 'setup-closed'));
+  server(() => problem(403, 'This server is already set up.', 'setup-closed'));
   open(`/setup#${CODE}`);
   await shows('Create administrator');
   create('ada', PASSWORD);
   await vi.waitFor(() => expect(document.querySelector('form')).toBeNull());
-  expect(text()).toContain('This server is set up already.');
+  expect(text()).toContain('This server is already set up.');
 });
