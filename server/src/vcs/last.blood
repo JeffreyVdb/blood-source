@@ -14,6 +14,9 @@ pub struct LastCommits {
     pub is_cut: bool,
 }
 
+/// For at most so many entries of a directory. The others are missing, as if the time had been over.
+pub const MOST_LAST: u64 = 100_000
+
 /// `git last-modified` exists since this version.
 priv const HAS_LAST_MODIFIED: Version = Version { major: 2, minor: 52 }
 
@@ -44,7 +47,7 @@ priv fn trace_last_commits(repo: Repository, at: ObjectId, path: TreePath, effor
     }
     let t = Trace.new(path, move entries, at)
     match try finish(mut t, repo, effort) {
-        .Ok(_) | .Err(.TooSlow) => found_by(t),
+        .Ok(_) | .Err(.TooSlow) | .Err(.TooLarge { .. }) => found_by(t),
         .Err(e) => fail e,
     }
 }

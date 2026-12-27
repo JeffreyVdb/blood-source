@@ -57,6 +57,8 @@ pub fn Talk.more(mut t: Talk) -> bool needs { Machine } fails { Error } {
             match t.child.read(mut t.got, PIPE_BYTES)? {
                 .Some(0) => {
                     t.over = true
+                    // Why it ends, if it is not what it should be.
+                    t.child.hear()
                     return false
                 },
                 .Some(_) => return true,
@@ -64,6 +66,7 @@ pub fn Talk.more(mut t: Talk) -> bool needs { Machine } fails { Error } {
             }
         } else if ready.ended && !ready.input {
             t.over = true
+            t.child.hear()
             return false
         }
     }
@@ -121,6 +124,7 @@ pub fn Talk.peek(mut t: Talk) -> Option<u8> needs { Machine } fails { Error } {
 
 /// The failure for an answer that is not what Git should write.
 pub fn Talk.broken(t: Talk) -> Error {
+    if is_out_of_memory(std.text.from_utf8_lossy(t.child.said.view_of())) { return .NoRoom }
     .Git { command: t.command.clone(), code: 0, detail: "the answer is not complete: ${detail_of(t.child.said.view_of())}" }
 }
 

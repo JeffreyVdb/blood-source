@@ -73,6 +73,7 @@ priv layer PlainGit: bs.repositories.Git, bs.pushes.Git needs { std.sys.Process 
         for k in refs { lines.push("create ${k.name} ${k.target}\n") }
         let _ = git(["-C", path.clone(), "update-ref", "--stdin"], lines)?
     }
+    fn unlock(path: str) fails { bs.pushes.GitFailed } { () }
     fn has_refs(path: str) -> bool fails { bs.pushes.GitFailed } { git(["-C", path.clone(), "for-each-ref"], "")? != "" }
     fn changed_paths(path: str, quarantine: Option<str>, old: Option<str>, new: str) -> Vec<str> fails { bs.pushes.GitFailed } {
         git(["-C", path.clone(), "diff", "--name-only", (old ?? "4b825dc642cb6eb9a060e54bf8d69288fbee4904").clone(), new.clone()], "")?.lines()

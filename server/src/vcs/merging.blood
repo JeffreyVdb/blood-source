@@ -191,8 +191,7 @@ priv fn commit_again(repo: Repository, old: ObjectId, tree: ObjectId, parent: Ob
     defer Talk.stop(move t)
     ask_object(mut t, false, std.bytes.of_str(old.hex()))
     flush_questions(mut t)
-    let (head, raw) = read_record(mut t)?
-    if head.size > raw.len() { fail .TooLarge { max: MAX_MESSAGE } }
+    let raw = read_whole_record(mut t)?
     let (fields, start) = fields_of(raw)
     let out = std.bytes.Bytes.new()
     out.push_str("tree ${tree.hex()}\nparent ${parent.hex()}\n")

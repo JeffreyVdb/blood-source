@@ -24,11 +24,13 @@ pub struct TreeItem {
 pub struct TreePage {
     /// A directory comes before what is in it.
     pub items: Vec<TreeItem>,
-    /// How many there are on all pages.
+    /// How many there are on all pages, or [[MOST_COUNTED_IN_TREE]] and one if there are more.
     pub total: u64,
 }
 
 pub const MAX_IN_TREE: u64 = 10_000
+/// So far they are counted. What comes after that is on no page.
+pub const MOST_COUNTED_IN_TREE: u64 = 1_000_000
 
 /// Git goes through all of them for the total. Only those on the page are kept, and only their
 /// sizes looked up, because each means opening an object.
@@ -37,12 +39,17 @@ priv fn page_of_tree(repo: Repository, root: ObjectId, q: TreeQuery) -> TreePage
     let args: Vec<str> = ["ls-tree", "-z", "--full-tree"]
     if q.recursive { args.push("-r"); args.push("-t") }
     args.push(root.hex())
-    let t = talk_about(repo, Command { args }, [])?
+    let t = talk_about(repo, Command { args, slot: if q.recursive { .Listing } else { .Short } }, [])?
     let out = TreePage { items: [], total: 0 }
     let read = try read_tree_lines(mut t, q, mut out)
     if read is .Err(e) {
         Talk.stop(move t)
         fail e.clone()
+    }
+    if out.total > MOST_COUNTED_IN_TREE {
+        Talk.stop(move t)
+        add_item_sizes(repo, mut out.items)?
+        return out
     }
     match try Talk.end(move t) {
         .Ok(_) => (),
@@ -59,6 +66,7 @@ priv fn read_tree_lines(mut t: Talk, q: TreeQuery, mut out: TreePage) needs { Ma
     loop {
         let .Some(line) = t.until(0)? else { break }
         out.total += 1
+        if out.total > MOST_COUNTED_IN_TREE { break }
         if out.total <= q.skip || out.items.len() >= q.limit { continue }
         let tab = std.bytes.find_byte(line, 0, line.len(), '\t')
         let words = split_bytes(line[0..tab], ' ')
@@ -91,7 +99,7 @@ pub const MOST_PATH_BYTES: u64 = 33_554_432
 
 /// Only names, so no object but the trees is opened. That is fast also for the largest repositories.
 priv fn list_paths(repo: Repository, commit: ObjectId, most: u64) -> PathPage needs { Machine } fails { Error } {
-    let t = talk_about(repo, Command { args: ["ls-tree", "-r", "-z", "--full-tree", "--name-only", commit.hex()] }, [])?
+    let t = talk_about(repo, Command { args: ["ls-tree", "-r", "-z", "--full-tree", "--name-only", commit.hex()], slot: .Listing }, [])?
     let out = PathPage { items: [], more: false }
     let read = try read_paths(mut t, most, mut out)
     if out.more || read is .Err(_) {

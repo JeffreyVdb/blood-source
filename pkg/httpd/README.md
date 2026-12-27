@@ -6,7 +6,7 @@ One thread, the poller, accepts connections and watches the silent ones. It also
 
 A handler begins earlier when the body is larger than 1 MiB, or when the client asks with `Expect: 100-continue`, so that it can refuse before anything is sent. If it reads the body, it ends there and begins again once the body is whole. So read with `?`, and change nothing before that.
 
-That holds for what fits into memory. A handler that streams calls `call.move_to(.Exchange)` or `call.move_to(.Download)` first and goes on in a lane with threads and places of its own. There a request keeps a thread as long as its client takes, and [the places are shared out](#lanes).
+That holds for what fits into memory. A handler that streams calls `call.move_to(.Exchange)` or `call.move_to(.Download)` first and goes on in a lane with threads and places of its own. `.Costly` is a third one, for replies of which the program can afford only a few at once. There a request keeps a thread as long as its client takes, and [the places are shared out](#lanes).
 
 ## A site
 
@@ -89,7 +89,7 @@ Header names and values are checked in `call.set_header`, `http.HeaderBuf` and `
 
 ## Limits
 
-All in `httpd.Config`. `workers`, `exchanges` and `downloads` are the threads of the three lanes. When all workers are busy, requests wait in a queue; when that is full or they waited too long, they get 503 with `Retry-After`. At `max_connections` new ones wait in the kernel. A client must move `min_progress` bytes in each `body_ms` or `write_ms` of waiting; `call.limit_wait` changes that for one request and `call.limit_body` its largest body.
+All in `httpd.Config`. `workers`, `exchanges`, `downloads` and `costly` are the threads of the four lanes. When all workers are busy, requests wait in a queue; when that is full or they waited too long, they get 503 with `Retry-After`. At `max_connections` new ones wait in the kernel. A client must move `min_progress` bytes in each `body_ms` or `write_ms` of waiting; `call.limit_wait` changes that for one request and `call.limit_body` its largest body.
 
 A client can be `max_behind` bytes behind with its reply before the handler has to wait for it, and `max_held` is the most that is kept for all of them together. Beyond that, whoever has the most loses the largest.
 

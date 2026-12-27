@@ -6,7 +6,7 @@ priv fn shell(script: str, limit_ms: u64) -> Child needs { Machine } fails { Err
     let words = Words {}
     for w in ["/bin/sh", "-c", script.clone(), "PATH=/usr/bin:/bin"] { words.add_bytes(std.bytes.of_str(w)) }
     assert_slot()?
-    start_child(words.bytes.view_of(), 3, 1, limit_ms, .Short)?
+    start_child(words.bytes.view_of(), 3, 1, limit_ms, .Short, Engine.found().allowance(.Short))?
 }
 
 priv fn assert_slot() needs { Engine } fails { Error } { if !Engine.take(.Short, SLOT_WAIT_MS) { fail .Busy } }

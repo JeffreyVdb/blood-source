@@ -13,6 +13,7 @@ import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
 import { CodeShape } from '../../design/Shape';
 import { Diff } from '../diff/Diff';
+import { whyEmpty } from '../diff/empty';
 import type { Notes } from '../diff/notes';
 import { draftsBelow } from '../discussion/drafts';
 import { sideOf } from './addresses';
@@ -201,7 +202,9 @@ function Files(props: { data: MergeFilesData }) {
           <Show
             when={diff().total > 0}
             fallback={
-              <p class="lead">{props.data.ignores_space ? t.onlyBlanks : t.noDifference}</p>
+              <p class="lead">
+                {whyEmpty(diff(), props.data.ignores_space ? t.onlyBlanks : t.noDifference)}
+              </p>
             }
           >
             <Diff

@@ -47,13 +47,16 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     let version = copenssl.load() catch { e => fail no_openssl(e) }
     std.Log.log(.Info, "serve", "loaded OpenSSL", [.Str("version", version)])
     let limits = http_limits(config)
-    let asked = limits.workers + limits.exchanges + limits.downloads
+    let asked = limits.workers + limits.exchanges + limits.downloads + limits.costly
     let most = httpd.most_workers()
     if asked > most { fail not_started(.BadWorkers { requested: asked, limit: most }) }
+    bs.system.give_memory_back()
     let listener = httpd.bind(config.http.listen.text()) catch { e => fail not_started(e) }
     let address = listener.address().text()
-    let git = bs.vcs.find_git(bs.vcs.EngineOptions { program: config.git.program.clone(), processes: config.git.processes, clients: clients_of(config, limits),
-        archives: bs.vcs.ArchiveLimits { bytes: config.git.archive_mb * 1_048_576, work_ms: config.git.archive_seconds * 1000 } }) catch {
+    let options = git_options(config)
+    options.clients = clients_of(config, limits)
+    options.files = limits.downloads
+    let git = bs.vcs.find_git(options) catch {
         e => {
             httpd.Listener.close(move listener)
             fail Problem { what: e.what(), next: e.next() }
@@ -64,7 +67,11 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
         .Str("program", git.program),
         .Str("version", version),
         .Int("processes", git.short.to_i64()),
+        .Int("memory_mb", (git.large_room / 1_048_576).to_i64()),
     ])
+    if bs.vcs.Sys.can_limit() == 0 {
+        std.Log.log(.Warn, "git", "the system does not let the server limit the memory and the processor time of Git: allow it the call prlimit64", [])
+    }
     let doors = open_ssh(config, asked) catch {
         e => {
             httpd.Listener.close(move listener)
@@ -109,7 +116,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
         bs.secrets.Secrets.Live, bs.oidc.Provider.Live(config.oidc),
         bs.vcs.Engine.Of(git), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.maintenance.Orders.Live,
         bs.store.BellOf(store.handle()), bs.maintenance.Orders.Ringing, bs.browse.Cache.Live(config.cache.memory_mb * 1_048_576),
-        bs.browse.Answers.On(layout, bs.browse.AnswerLimits {}), bs.setup.Door.Live,
+        bs.browse.Answers.On(layout, bs.browse.AnswerLimits {}), bs.web.Large.Live, bs.setup.Door.Live,
         bs.secrets.Vault.In(layout), bs.hooks.Wire.Real(config.allowed_hosts),
     } {
         try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config)
@@ -128,17 +135,17 @@ priv const MOST_FILES: u64 = 65_536
 priv const MOST_CONNECTIONS: u64 = 8_192
 
 /// How the web server shares itself out. docs/ARCHITECTURE.md says why.
-priv fn http_limits(config: bs.config.Config) -> httpd.Config needs { bs.link.Users, std.os.Libc } {
+priv fn http_limits(config: bs.config.Config) -> httpd.Config needs { bs.link.Users, bs.vcs.Sys, std.os.Libc } {
     // A fetch costs a process and mostly waits for its client. Small machines get enough for a few people.
     let exchanges = if config.http.exchanges > 0 { config.http.exchanges } else { std.num.clamp<u64>(std.sys.default_width() * 2, 16, 48) }
     // The other half is for repositories, pipes to Git and the database.
     let connections = std.num.clamp<u64>(bs.link.open_files(MOST_FILES) / 2, 64, MOST_CONNECTIONS)
-    httpd.Config { workers: config.http.workers, exchanges, downloads: config.http.downloads, max_connections: connections, drain_ms: config.http.drain_seconds * 1000 }
+    httpd.Config { workers: config.http.workers, exchanges, downloads: config.http.downloads, costly: bs.vcs.most_streams(), max_connections: connections, drain_ms: config.http.drain_seconds * 1000 }
 }
 
-/// How many commands of Git clients can have going at once that last as long as they take.
+/// How many clones, pushes and archives over SSH clients can have going at once.
 priv fn clients_of(config: bs.config.Config, limits: httpd.Config) -> u64 {
-    limits.exchanges + limits.downloads + if config.ssh.socket is .Some(_) { config.ssh.sessions } else { 0 }
+    limits.exchanges + if config.ssh.socket is .Some(_) { config.ssh.sessions } else { 0 }
 }
 
 /// Makes sure that nothing of an earlier server works on the repositories any more, clears away what it

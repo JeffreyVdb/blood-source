@@ -124,12 +124,12 @@ priv fn clear_in(root: str, below: str, mut out: Cleared) needs { std.sys.Fs } {
     }
 }
 
-/// Whether this file protects the pack of a push. Git removes it once the refs point there. If it stays,
+/// Whether this file protects the pack of a push or a fetch. Git removes it once the refs point there. If it stays,
 /// no repack ever takes that pack, and the same push fails for good, because its file would say something
 /// else. Files of this kind that an administrator made say something of their own, and stay.
 priv fn is_keep_of_push(below: str, name: str, path: str) -> bool needs { std.sys.Fs } {
     if below != "objects/pack/" || !name.ends_with(".keep") { return false }
     let said: Option<str> = try std.sys.Fs.read_text(path)
     // One that cannot be read stays, because nobody knows whose it is.
-    said is .Some(text) && text.starts_with("receive-pack ")
+    said is .Some(text) && (text.starts_with("receive-pack ") || text.starts_with("fetch-pack "))
 }

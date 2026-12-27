@@ -21,9 +21,16 @@ pub struct EngineOptions {
     pub program: str = "git",
     /// How many short commands run at once. 0 chooses by the number of cores.
     pub processes: u64 = 0,
-    /// How many commands clients can have going that last as long as they take: a place for each of them, so
-    /// that nobody waits here for somebody else's slow line. Whoever lets clients in counts them.
+    /// How many clones, pushes and archives over SSH clients can have going, and how many files they can be
+    /// taking: a place for each, so that nobody waits here for somebody else's slow line. Whoever lets clients
+    /// in counts them, also those of [[most_streams]].
     pub clients: u64 = 16,
+    pub files: u64 = 16,
+    /// How much memory one process may use that packs, checks or copies a repository, in MiB. 0 chooses
+    /// by the memory of the machine.
+    pub memory_mb: u64 = 0,
+    /// How many seconds of the processor one push may use. 0 for no limit.
+    pub push_cpu_s: u64 = PUSH_CPU_S,
     pub archives: ArchiveLimits = ArchiveLimits {},
 }
 
@@ -36,6 +43,18 @@ pub struct ArchiveLimits {
     /// How long Git works on it. The time in which it waits for the client does not count.
     pub work_ms: u64 = 300_000,
 }
+
+/// See docs/PERFORMANCE.md for how these were chosen.
+priv const PUSH_CPU_S: u64 = 10_800
+priv const MIB: u64 = 1_048_576
+priv const GIB: u64 = 1_073_741_824
+/// A first clone of a repository with twelve million objects needs 2.9 GiB for its list of them.
+priv const LEAST_LARGE: u64 = 4_294_967_296
+/// What a process that answers a question may use at first.
+priv const QUESTION_ROOM: u64 = 268_435_456
+/// The same for the few that need more. Git stores a file of up to 512 MiB as a difference, and then holds
+/// it and the one that it differs from as a whole.
+priv const HEAVY_ROOM: u64 = 1_610_612_736
 
 /// Why this machine's Git cannot be used.
 @derive(Eq, Show)
@@ -75,6 +94,15 @@ pub struct Found {
     /// How many short and long commands may run at once.
     pub short: u64,
     pub long: u64,
+    /// How many heavy questions, and how many diffs and archives.
+    pub heavy: u64 = 2,
+    pub streams: u64 = 8,
+    /// How many files may be on their way.
+    pub files: u64 = 16,
+    /// Bytes of memory for one process that works on a whole repository.
+    pub large_room: u64 = 4_294_967_296,
+    /// See [[EngineOptions.push_cpu_s]].
+    pub push_cpu_s: u64 = PUSH_CPU_S,
     pub archives: ArchiveLimits = ArchiveLimits {},
     /// What [[Leash.end]] gave, for every process to hold on to, or -1.
     pub leash: i32 = -1,
@@ -91,6 +119,17 @@ pub bundle Machine = { Host, Engine }
 pub enum Slot {
     /// It answers a question and ends within seconds.
     Short,
+    /// It answers a question that leads through all directories of a commit. It needs as little as a short one,
+    /// but there are half as many, so that the others find a place.
+    Listing,
+    /// It answers a question that needed more memory than others may use. There are few of these, so
+    /// that they never add up to the memory of the machine, and the others do not wait for them.
+    Heavy,
+    /// It writes a diff, an archive or a very large file for as long as a client takes, and may use as much
+    /// as a heavy question.
+    Stream,
+    /// It writes a file for as long as a client takes, and needs little for that.
+    File,
     /// It lasts as long as a client takes, or as a large repository needs.
     Long,
     /// It makes something ready that nobody waits for. There is one place, so that it takes none of the others.
@@ -100,55 +139,156 @@ pub enum Slot {
 /// Which Git to use, and the places for its processes. One for the whole server, because it counts them.
 pub shareable service Engine {
     fn found() -> Found;
-    /// Waits that long for a free place, and answers whether it got one. Then it has to be given back.
+    /// Waits for a free place, at most `wait_ms`, and answers whether it got one. Then it has to be given back.
     fn take(slot: Slot, wait_ms: u64) -> bool;
     fn give_back(slot: Slot);
     /// Ends maintenance that is running, within a moment, and lets none begin. The server is stopping.
     fn halt();
     fn is_halted() -> bool;
+    /// Around a process that may lock refs of the repository at `dir`, or bring objects into it. Not for
+    /// pushes, which bs.pushes knows. Waits while somebody is between the next two.
+    fn begin_change(dir: str);
+    fn end_change(dir: str);
+    /// Notes that such a process, or a push, was ended by a signal: it may have left its locks.
+    fn note_broken(dir: str);
+    /// Whether none of these processes is running, and none can begin until `end_cleaning`. With
+    /// `only_broken`, also `false` if none was ended by a signal since the last cleaning.
+    fn begin_cleaning(dir: str, only_broken: bool) -> bool;
+    fn end_cleaning(dir: str, clean: bool);
 }
 
-/// The places that are free. The kinds are apart, so that slow clones do not keep a page from
-/// being shown.
+/// The places that are free. The kinds are apart, so that neither slow clones nor a diff that needs
+/// much memory keep a page from being shown.
 priv struct Slots {
     priv short: std.sync.Semaphore,
+    priv listings: std.sync.Semaphore,
     priv long: std.sync.Semaphore,
+    priv heavy: std.sync.Semaphore,
+    priv streams: std.sync.Semaphore,
+    priv files: std.sync.Semaphore,
     priv aside: std.sync.Semaphore,
+    /// How many wait for a listing, for a heavy question, and for a diff or an archive.
+    priv listing_queue: std.sync.Semaphore,
+    priv heavy_queue: std.sync.Semaphore,
+    priv stream_queue: std.sync.Semaphore,
+    /// Has no place and never gets one: for waiting a moment.
+    priv nothing: std.sync.Semaphore,
     priv halted: std.sync.Atomic<bool>,
 }
 
 /// How long a command waits for another one to end before it gives up.
 priv const SLOT_WAIT_MS: u64 = 20_000
+/// How many commands may wait like that for a listing, for a heavy question, and for a diff or an archive. Each keeps
+/// a request of http.workers waiting too, and pages have to find one that is free.
+priv const LISTING_QUEUE: u64 = 8
+priv const HEAVY_QUEUE: u64 = 16
+priv const STREAM_QUEUE: u64 = 8
 
 pub layer Engine.Of(git: Found): Engine {
     let slots: std.sync.Shared<Slots> = new_slots(git)
     defer release_slots(move slots)
+    let changing: std.sync.Shared<std.sync.Mutex<Vec<Changing>>> = new_changing()
+    defer release_changing(move changing)
 
     fn found() -> Found { git.clone() }
     fn take(slot: Slot, wait_ms: u64) -> bool {
-        slots.with { all => all.of(slot).acquire_timeout(1, std.time.millis(wait_ms.to_i64())) }
+        slots.with { all => all.take(slot, std.num.min<u64>(wait_ms, SLOT_WAIT_MS)) }
     }
     fn give_back(slot: Slot) { slots.with { all => all.of(slot).release(1) } }
     fn halt() { slots.with { all => all.halted.store(true, .Release) } }
     fn is_halted() -> bool { slots.with { all => all.halted.load(.Acquire) } }
+
+    fn begin_change(dir: str) {
+        while !changing.with_mutex({ mut all => enter(mut all, dir) }) { slots.with { all => all.pause() } }
+    }
+    fn end_change(dir: str) { changing.with_mutex({ mut all => leave(mut all, dir) }) }
+    fn note_broken(dir: str) { changing.with_mutex({ mut all => mark_broken(mut all, dir) }) }
+    fn begin_cleaning(dir: str, only_broken: bool) -> bool { changing.with_mutex({ mut all => close_off(mut all, dir, only_broken) }) }
+    fn end_cleaning(dir: str, clean: bool) { changing.with_mutex({ mut all => open_again(mut all, dir, clean) }) }
 }
 
 // A layer can only call plain functions for its own state, not generic ones.
 priv fn new_slots(git: Found) -> std.sync.Shared<Slots> {
-    std.sync.Shared.new(Slots { short: std.sync.Semaphore.new(git.short), long: std.sync.Semaphore.new(git.long), aside: std.sync.Semaphore.new(1), halted: std.sync.Atomic.new(false) })
+    std.sync.Shared.new(Slots {
+        short: std.sync.Semaphore.new(git.short), long: std.sync.Semaphore.new(git.long), heavy: std.sync.Semaphore.new(git.heavy),
+        streams: std.sync.Semaphore.new(git.streams), files: std.sync.Semaphore.new(git.files),
+        listings: std.sync.Semaphore.new(git.listings()), listing_queue: std.sync.Semaphore.new(LISTING_QUEUE),
+        heavy_queue: std.sync.Semaphore.new(HEAVY_QUEUE), stream_queue: std.sync.Semaphore.new(STREAM_QUEUE), nothing: std.sync.Semaphore.new(0),
+        aside: std.sync.Semaphore.new(1), halted: std.sync.Atomic.new(false),
+    })
 }
 priv fn release_slots(move slots: std.sync.Shared<Slots>) { std.sync.Shared.release(move slots) }
 
 priv fn Slots.of(all: Slots, slot: Slot) -> view std.sync.Semaphore from { all } {
-    match slot { .Short => all.short, .Long => all.long, .Aside => all.aside }
+    match slot { .Short => all.short, .Listing => all.listings, .Long => all.long, .Heavy => all.heavy, .Stream => all.streams, .File => all.files, .Aside => all.aside }
 }
+
+priv fn Slots.pause(all: Slots) { let _ = all.nothing.acquire_timeout(1, std.time.millis(1)) }
+
+priv fn Slots.take(all: Slots, slot: Slot, wait_ms: u64) -> bool {
+    let wait = std.time.millis(wait_ms.to_i64())
+    let now = std.time.millis(0)
+    match slot {
+        .Listing => all.listings.acquire_timeout(1, now) || all.wait_in(all.listing_queue, all.listings, wait_ms),
+        .Heavy => all.heavy.acquire_timeout(1, now) || all.wait_in(all.heavy_queue, all.heavy, wait_ms),
+        .Stream => all.streams.acquire_timeout(1, now) || all.wait_in(all.stream_queue, all.streams, wait_ms),
+        _ => all.of(slot).acquire_timeout(1, wait),
+    }
+}
+
+/// Waits for `place`, if not too many do already. Nobody waits any longer once the server stops.
+priv fn Slots.wait_in(all: Slots, queue: std.sync.Semaphore, place: std.sync.Semaphore, wait_ms: u64) -> bool {
+    if !queue.acquire_timeout(1, std.time.millis(0)) { return false }
+    defer queue.release(1)
+    let until = std.u64.saturating_add(now_ns(), ns_of(wait_ms))
+    while !all.halted.load(.Acquire) {
+        let now = now_ns()
+        if now >= until { return false }
+        let left = std.num.min<u64>((until - now) / 1_000_000 + 1, SLOT_LOOK_MS)
+        if place.acquire_timeout(1, std.time.millis(left.to_i64())) { return true }
+    }
+    false
+}
+
+/// Whether only so many may wait for this kind. Then [[Engine.take]] has to be asked for the whole time at
+/// once, because whoever asks again is behind all others.
+pub fn Slot.has_queue(slot: Slot) -> bool { slot is .Listing | .Heavy | .Stream }
+
+/// How many listings may run at once.
+pub fn Found.listings(git: Found) -> u64 { std.num.max<u64>(git.short / 2, 1) }
+
+/// What a command with this kind of place may use.
+pub fn Found.allowance(git: Found, slot: Slot) -> Allowance {
+    match slot {
+        .Short | .Listing | .File => Allowance { memory: QUESTION_ROOM, score: 800 },
+        // There is only one of the last kind, and nobody misses it.
+        .Heavy | .Stream | .Aside => Allowance { memory: HEAVY_ROOM, score: 900 },
+        // Ending one of these costs a client or a night's work more than a page.
+        .Long => Allowance { memory: git.large_room, score: 500 },
+    }
+}
+
+/// How much memory there is, as far as it matters here.
+priv fn memory() -> u64 needs { Sys } { std.num.clamp<u64>(if Sys.memory() == 0 { 8 * GIB } else { Sys.memory() }, GIB, 1024 * GIB) }
+
+/// How many diffs, archives and very large files can be on their way on this machine. Whoever lets clients in
+/// takes no more than that at once: who waits for a place in here cannot see that somebody slow has it.
+pub fn most_streams() -> u64 needs { Sys } { std.num.clamp<u64>(memory() / 2 / HEAVY_ROOM, 4, 24) }
 
 /// Finds Git and asks for its version.
 pub fn find_git(options: EngineOptions) -> Found needs { Host, std.sys.Env } fails { EngineProblem } {
     let program = find_program(options.program)?
     let short = if options.processes > 0 { options.processes } else { std.num.clamp<u64>(cores() * 2, 8, 64) }
     // Most of their time the long ones wait for the network. Some more, for what the server does by itself.
-    let found = Found { program, version: OLDEST, short, long: options.clients + std.num.max<u64>(short, 8), archives: options.archives }
+    let found = Found {
+        program, version: OLDEST, short, long: options.clients + std.num.max<u64>(short, 8), files: std.num.max<u64>(options.files, 1),
+        push_cpu_s: options.push_cpu_s, archives: options.archives,
+    }
+    let all = memory()
+    // All of a kind together get a quarter and a half of the memory. Most of them need far less than they may.
+    found.heavy = std.num.clamp<u64>(all / 4 / HEAVY_ROOM, 1, 8)
+    found.streams = most_streams()
+    found.large_room = if options.memory_mb > 0 { std.num.min<u64>(options.memory_mb, 1024 * 1024) * MIB } else { std.num.clamp<u64>(all / 4, LEAST_LARGE, 16 * GIB) }
     found.version = provide { Engine.Of(found.clone()) } { ask_version(found.program)? }
     found
 }

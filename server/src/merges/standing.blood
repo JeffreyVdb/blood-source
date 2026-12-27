@@ -39,7 +39,9 @@ priv fn standing_of(who: bs.access.Subject, repository: i64, number: i64) -> Sta
         // Git did not manage to look. The next request tries again.
         out.blocks.push(.Busy { with: .Anything })
     } else if m.checked_result == .Some("conflict") {
-        out.blocks.push(.MergeConflicts { count: conflicts_of(m).len().to_i64() })
+        let count = conflicts_of(m).len().to_i64()
+        // No file of them means that Git could not even try.
+        out.blocks.push(if count == 0 { .MergeTooLarge } else { .MergeConflicts { count } })
     } else if m.checked_result == .Some("nothing") { out.blocks.push(.NothingToMerge) }
     // What the rules ask for is for those who may write. Merging would tell others no more than this either.
     if !r.permission.includes(.Write) {

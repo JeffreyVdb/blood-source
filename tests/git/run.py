@@ -21,6 +21,7 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -768,6 +769,9 @@ class Limits(Case):
         while piece := line.recv(1 << 20):
             got += len(piece)
         self.assertGreater(got, 16_000_000)
+        # Of archives there can be only a few at a time.
+        with urllib.request.urlopen(f"http://{address}/bob/pub/archive/main.tar.gz", timeout=40) as answer:
+            self.assertGreater(len(answer.read()), 15_000_000)
         for s in (line, *crowd):
             s.close()
 

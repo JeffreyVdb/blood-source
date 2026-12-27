@@ -466,6 +466,20 @@ def long_requests_take_turns():
 
 
 @case
+def costly_replies_have_a_lane_of_their_own():
+    """However many wait for one of the few places, other downloads have theirs, and the places change hands."""
+    with Server(costly=2, downloads=1, workers=2, drain_ms=200) as s:
+        slow = [s.client(buffer=4096) for _ in range(12)]
+        for c in slow:
+            c.send("GET /costly/100000000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        time.sleep(0.5)
+        quick(s)
+        quick(s, "/stream/1000")
+        quick(s, "/costly/1000", source="127.0.0.2")
+        quick(s, "/costly/1000", limit=15)
+
+
+@case
 def slow_downloads_go_on():
     """As long as nobody needs their place, slow ones keep it."""
     with Server(downloads=4) as s:

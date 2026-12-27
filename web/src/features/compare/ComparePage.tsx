@@ -15,6 +15,7 @@ import { Icon } from '../../design/Icon';
 import { CodeShape } from '../../design/Shape';
 import { CommitRows } from '../commits/CommitRows';
 import { Diff } from '../diff/Diff';
+import { whyEmpty } from '../diff/empty';
 import { RefSwitcher } from '../repository/RefSwitcher';
 import '../commits/history.css';
 import './compare.css';
@@ -207,7 +208,10 @@ function Compare(props: { data: CompareData }) {
               }
             >
               {(diff) => (
-                <Show when={diff().total > 0} fallback={<p class="lead">{nothing(props.data)}</p>}>
+                <Show
+                  when={diff().total > 0}
+                  fallback={<p class="lead">{whyEmpty(diff(), nothing(props.data))}</p>}
+                >
                   <Diff repo={repo()} diff={diff()} ignoresSpace={props.data.ignores_space} />
                 </Show>
               )}

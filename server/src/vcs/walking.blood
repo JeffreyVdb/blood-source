@@ -30,7 +30,7 @@ pub struct WalkQuery {
 @derive(Eq, Show)
 pub struct Node {
     pub id: ObjectId,
-    /// Not known for a walk along a path.
+    /// Not known for a walk along a path. At most [[MAX_PARENTS]].
     pub parents: Vec<ObjectId>,
     /// What the file was called here, if it is followed.
     pub path: Option<TreePath>,
@@ -82,7 +82,12 @@ priv fn read_nodes(mut t: Talk, mut out: Walk) needs { Machine } fails { Error }
     loop {
         let .Some(line) = t.until('\n')? else { return }
         let all: Vec<ObjectId> = []
-        for word in split_bytes(line, ' ') { all.push(id_of_digits(word) ?? fail t.broken()) }
+        let from: u64 = 0
+        while from <= line.len() && all.len() <= MAX_PARENTS {
+            let end = std.bytes.find_byte(line, from, line.len(), ' ')
+            all.push(id_of_digits(line[from..end]) ?? fail t.broken())
+            from = end + 1
+        }
         let id = all[0]
         out.nodes.push(Node { id, parents: all[1..all.len()].to_vec(), path: .None })
     }
@@ -212,10 +217,13 @@ priv fn read_tags(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<Tag>> need
     for kind in read_kinds(mut t, ids)? { if !(kind is .Some(.Tag)) { out.push(.None) } else { out.push(.Some(empty_tag())) } }
     for i in 0..ids.len() { if out[i] is .Some(_) { ask_object(mut t, false, std.bytes.of_str(ids[i].hex())) } }
     flush_questions(mut t)
+    let left = MAX_TOGETHER
     for i in 0..ids.len() {
         if out[i] is .None { continue }
-        let (head, raw) = read_record(mut t)?
-        out[i] = tag_of(ids[i], raw, head.size > raw.len())
+        let after = (ids.len() - i - 1) * LEAST_MESSAGE
+        let r = read_record(mut t, std.num.clamp<u64>(std.u64.saturating_sub(left, after), LEAST_MESSAGE, MAX_MESSAGE))?
+        left = std.u64.saturating_sub(left, r.message.len() + r.kept)
+        out[i] = tag_of(ids[i], r)
     }
     out
 }

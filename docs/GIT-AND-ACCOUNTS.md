@@ -192,7 +192,12 @@ A killed server leaves its `git receive-pack` behind, which could still move ref
 
 `tests/crash/run.py` kills the server, Git, and both at random during pushes over HTTP and SSH, and holds Git at the two worst moments while the server is replaced.
 
-**Not solved:** if only Git is killed, for example because the machine has no memory left, and the server goes on, then the refs of that push can stay locked until the next start, or until maintenance finds the lock after two days. Nobody is told that such a push succeeded.
+**If only Git is killed** and the server goes on, for example because the machine has no memory left, its locks of refs would stay: a signal leaves Git no time to remove them. The server notes that a process was ended by a signal, and removes `*.lock` below `refs/` and `logs/` and at the top, and the `.keep` files of pushes and fetches. It does so before the next push, at the end of one, and before maintenance, and only
+
+- with the lock of the repository, while no push has asked its hook and is not over yet, so none may be changing refs;
+- while none of the server's own processes that change refs or fetch is running there. New ones wait for these few milliseconds.
+
+So the lock of a living Git never goes. A push that takes long after its hook delays this until it ends. Nobody is told that a push succeeded whose Git was killed. (`server/src/vcs/unlocking.blood`)
 
 Do not run Git commands that write in a data directory while a server starts there: it would take their locks for abandoned ones.
 
@@ -226,7 +231,7 @@ Tried with Git 2.43.0 and 2.56.1 as clients, over HTTP and SSH, with protocol 0,
 - **Tokens only**, as the password in Basic with any name, or as `Bearer` or `token`. The password of an account is not looked at, and the 401 says so. A sign-in cookie never counts here, so no page can make a browser push.
 - `git` sends a token only after a 401. So on a public repository a wrong token goes unnoticed until somebody pushes.
 - An old name of a repository answers `info/refs` with 301, for those who may read it. `git` follows that and uses the new address for the rest, also for a push. Over SSH the old name works, with a note.
-- Bodies are streamed, chunked ones too. Compressed ones are unpacked in pieces, up to 64 MiB for a request, because a small one can become very large. Git compresses only what it asks for in a fetch, never a push. A push has no limit yet.
+- Bodies are streamed, chunked ones too. Compressed ones are unpacked in pieces, up to 64 MiB for a request, because a small one can become very large. Git compresses only what it asks for in a fetch, never a push. The size of a push has no limit yet, but [its memory and its processor time](#what-git-may-use) have.
 - A client may be silent for ten minutes, because it can take that long to look for what to send. Over SSH it is half an hour. After that the push is cut, and nothing of it is there. When Git needs long, nothing is sent. A proxy in front has to allow for both, and must not collect whole requests or answers before it passes them on.
 - Fetches and pushes have places of their own (`http.exchanges`), so they never keep pages from being answered, nor the other way round. [ARCHITECTURE.md](ARCHITECTURE.md#slow-clients) says who has to wait or give way.
 
@@ -235,6 +240,34 @@ Tried with Git 2.43.0 and 2.56.1 as clients, over HTTP and SSH, with protocol 0,
 **Archives** come from `git archive`, over HTTP and with `git archive --remote` over SSH. Git obeys `.gitattributes` in the repository: `export-ignore` leaves files out, and `export-subst` writes facts about the commit into them. People rely on both, so they work. But with `export-subst` a small file can become any size: in a probe a repository of 3.3 KB made a tar of 1.2 GB in 0.6 seconds. So an archive ends at `git.archive_mb`, or when Git has worked on it for `git.archive_seconds`. Only the time counts in which the server waits for Git, so a slow line takes nothing away. An hour is the most in any case, over SSH too. Git keeps each file whole in memory while it writes facts into it; these limits do not change that.
 
 **What everybody should know:** with protocol 2, whoever may read a repository can fetch every object in it by its hash, also one that no ref holds any more. A forced push or a deleted branch does not make a secret disappear: what was replaced is kept for 30 days on purpose. Whoever pushed a password has to change it.
+
+## What Git may use
+
+What a repository holds decides how much memory Git needs, and it can be far more than what was pushed. So every process of Git has a limit, and there are only so many of the hungry ones at a time. (`server/src/vcs/engine.blood`)
+
+| Kind | For | Memory of each | At the same time |
+|---|---|---|---|
+| Short | Questions for pages and the API | 256 MiB | `git.processes` |
+| Listing | All files of a commit | 256 MiB | Half of `git.processes` |
+| Heavy | The same question once more, if that was not enough | 1.5 GiB | A quarter of the memory of the machine, 1 to 8 |
+| Stream | Archives, `.diff`, `.patch`, files over 48 MiB | 1.5 GiB | Half of the memory, 4 to 24 |
+| File | Other files | 256 MiB | `http.downloads` |
+| Long | Clones, pushes, forks, maintenance, backups | `git.memory_mb` | One for each that `http.exchanges` and `ssh.sessions` let in, and for the server itself `git.processes`, at least 8 |
+| Aside | What prepares pages after a push, first to go when memory runs out | 1.5 GiB | One |
+
+- **The limit counts what a process writes** (`RLIMIT_DATA`), not the packs that it maps. Those can be larger than the memory, and the system takes them back when it needs room. So a large repository does not fail for its size. [The measurements](PERFORMANCE.md#memory-of-git).
+- **What is still too much** is answered with 413 by the API, and pages say that a comparison is too large. Webhooks are sent without the list of files then. Nothing is tried again and again.
+- **Before Git compares, archives or lists the files that differ,** the server counts how many files that is about, and reads each directory once, however often it is there. Beyond 300,000 changed files, or 1,000,000 in an archive, Git is not asked at all.
+- **Text files over 8 MiB** are compared as binary ones, and have no blame. A `.diff` or `.patch` has files up to 384 MiB, before and after together.
+- **Waiting:** at most 8 listings, 16 heavy questions and 8 streams wait for a place, others get 503 at once. Each keeps a request of `http.workers` waiting, and other pages need those.
+- **When the whole machine runs out,** the kernel ends a Git first and not the server: every Git has a higher `oom_score_adj`. Heavy ones go before short ones, and clones, pushes and maintenance last.
+- **A push has a limit on processor time too,** `git.push_cpu_seconds`, for each process that it needs. A push that reaches one of the two limits changes nothing, and `git` shows which one it was.
+- **Maintenance that reaches the limit** changes nothing either: old packs are deleted only after new ones are complete and synced. It is a failure like any other, tried again after an hour, then after two.
+- **History as it is:** commits with dates that Git cannot print, with headers it does not know, or with more parents than anybody counts are taken and shown, because imports bring them. What cannot be read is one odd row in a list. Paths over 4,096 bytes are left out, and the page says how many.
+
+**The server itself.** File contents in JSON of 512 KiB and more are built six at a time, and the messages in one list of commits are cut after 2 MiB together. Memory in larger pieces goes back to the system as soon as it is free.
+
+**What the service around it needs.** With systemd: `OOMPolicy=continue`, or systemd stops the whole server when the kernel ends one Git, and `MemoryMax=`, so that Git and the server together leave the rest of the machine alone. The server reads that limit and chooses its numbers by it. A filter of system calls has to allow `prlimit64`, as `@default` of systemd does. If the system refuses it, the server says so in its log and Git runs without limits. `LimitDATA=` and `LimitCPU=` hold for the server too and are not needed.
 
 ## Changes through the API
 

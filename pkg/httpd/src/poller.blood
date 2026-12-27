@@ -311,6 +311,7 @@ priv fn refuse_waiting(mut poll: std.sys.Poller, mut lot: Lot, now: u64, hub: Hu
     let _ = hub.short.drain(mut waiting)
     let _ = hub.exchanges.drain(mut waiting)
     let _ = hub.downloads.drain(mut waiting)
+    let _ = hub.costly.drain(mut waiting)
     for c in move waiting {
         if c.link.place is .Some(place) {
             c.link.place = .None
@@ -463,8 +464,7 @@ priv fn lighten(mut poll: std.sys.Poller, mut lot: Lot, now: u64, control: std.s
 priv fn admit(mut poll: std.sys.Poller, mut lot: Lot, now: u64, hub: Hub, control: std.sync.Shared<Control>) needs { std.sys.Net, std.sys.Poll } {
     if !lot.lanes.has_news { return }
     lot.lanes.has_news = false
-    let lanes: [Lane; 2] = [.Exchange, .Download]
-    for lane in lanes {
+    for lane in PLACED {
         while choose(lot, lane, now) is .Some((slot, place)) {
             if unpark(mut poll, mut lot, slot) is .Some(p) {
                 let Parked { call, .. } = move p

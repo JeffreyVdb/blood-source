@@ -88,7 +88,6 @@ pub fn changes(call: httpd.Call, s: bs.web.page.Shown, q: bs.browse.ChangeQuery)
     let limit = if bs.web.page.is_patient(call) { bs.browse.PATIENT_MS } else { bs.browse.DIFF_FIRST_MS }
     try { bs.browse.changes(s.place, q, 0, limit)? ?? "null" } catch {
         bs.vcs.Error.TooSlow => "null",
-        bs.vcs.Error.TooLarge { max } => "null",
         e => fail bs.web.refusal_of_git(e),
     }
 }

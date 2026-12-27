@@ -81,11 +81,12 @@ priv struct Hub {
     priv short: std.sync.Channel<Call>,
     priv exchanges: std.sync.Channel<Call>,
     priv downloads: std.sync.Channel<Call>,
+    priv costly: std.sync.Channel<Call>,
     priv returned: std.sync.Channel<Parked>,
 }
 
 priv fn lane_channel(hub: Hub, lane: Lane) -> view std.sync.Channel<Call> from { hub } {
-    match lane { .Short => hub.short, .Exchange => hub.exchanges, .Download => hub.downloads }
+    match lane { .Short => hub.short, .Exchange => hub.exchanges, .Download => hub.downloads, .Costly => hub.costly }
 }
 
 /// Tells a server to stop, from any thread, as the first SIGTERM does.
@@ -139,8 +140,8 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
     defer close_port(move port)
 
     let limit = most_workers()
-    let count = config.workers + places_of(config)
-    if config.workers == 0 || config.exchanges == 0 || config.downloads == 0 || count > limit || places_of(config) > MOST_PLACES { fail .BadWorkers { requested: count, limit } }
+    let count = std.u64.saturating_add(config.workers, places_of(config))
+    if config.workers == 0 || config.exchanges == 0 || config.downloads == 0 || config.costly == 0 || count > limit || places_of(config) > MOST_PLACES { fail .BadWorkers { requested: count, limit } }
     let builder = http.RouterBuilder.new()
     let router = try {
         Site.routes(mut builder)?
@@ -160,6 +161,7 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
         short: std.sync.Channel.unbounded<Call>(),
         exchanges: std.sync.Channel.unbounded<Call>(),
         downloads: std.sync.Channel.unbounded<Call>(),
+        costly: std.sync.Channel.unbounded<Call>(),
         returned: std.sync.Channel.unbounded<Parked>(),
     }
     let control = stopper.control
@@ -175,12 +177,14 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
         hub.short.close()
         hub.exchanges.close()
         hub.downloads.close()
+        hub.costly.close()
         for t in move workers { std.tasks.Task.join_ok(move t) }
     }
-    let Hub { short, exchanges, downloads, returned } = move hub
+    let Hub { short, exchanges, downloads, costly, returned } = move hub
     std.sync.Channel.close_drain(move short) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move exchanges) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move downloads) { move c => close_call(move c) }
+    std.sync.Channel.close_drain(move costly) { move c => close_call(move c) }
     std.sync.Channel.close_drain(move returned) { move p =>
         let Parked { call, .. } = move p
         close_call(move call)

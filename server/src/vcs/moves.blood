@@ -21,7 +21,9 @@ priv fn files_that_changed(repo: Repository, old: ObjectId, new: ObjectId, paths
     let args: Vec<str> = ["diff-tree", "-r", "--raw", "-z", "--no-renames", "--full-index", old.hex(), new.hex()]
     let plain = raw_changes(repo, Command { args, paths: [p.bytes().to_vec() for p in paths] }, paths)?
     if !plain.any({ f => f.kind is .Added | .Deleted }) { return plain }
-    raw_changes(repo, Command { args: ["diff-tree", "-r", "--raw", "-z", "-M", "-l1000", "--full-index", old.hex(), new.hex()] }, paths)?
+    check_extent(repo, .Some(old), new, [], MOST_CHANGED)?
+    let args: Vec<str> = ["diff-tree", "-r", "--raw", "-z", "-M", "-l1000", "--full-index", old.hex(), new.hex()]
+    raw_changes(repo, Command { args, settings: [compares_little()] }, paths)?
 }
 
 /// The records of `cmd` that are about one of `paths`.
@@ -53,7 +55,7 @@ priv fn shifts_between(repo: Repository, old: ObjectId, new: ObjectId) -> Option
     if old == new { return .Some([]) }
     // The ids of files have no path, so no attribute of the repository changes what this says.
     let args: Vec<str> = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--full-index", "-U0", old.hex(), new.hex()]
-    let t = talk_about(repo, Command { args }, [])?
+    let t = talk_about(repo, Command { args, settings: [compares_little()] }, [])?
     let out: Vec<Shift> = []
     let read = try read_shifts(mut t, mut out)
     if read is .Err(e) {

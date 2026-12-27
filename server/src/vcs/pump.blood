@@ -133,6 +133,7 @@ priv struct Pump {
     priv is_holding: bool = false,
     priv held: std.bytes.Bytes = std.bytes.Bytes.new(),
     priv is_cut: bool = false,
+    priv notes: Notes = Notes {},
     priv received: u64 = 0,
     priv sent: u64 = 0,
     /// When something moved last.
@@ -163,6 +164,7 @@ pub fn Pump.with_git(mut p: Pump, mut s: Session) -> Ready needs { VersionContro
     }
     if ready.output {
         if VersionControl.read_session(mut s, mut p.down)? is .Some(0) { p.is_down_open = false }
+        if s.what is .Push { Notes.look(mut p.notes, mut p.down, s.child.said.view_of()) }
     } else if ready.ended && p.down.is_empty() {
         p.is_down_open = false
     }

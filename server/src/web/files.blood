@@ -35,10 +35,11 @@ priv const PIECE_BYTES: u64 = 65_536
 /// to take it.
 priv const MOST_AT_ONCE: u64 = 1_048_576
 
-/// Goes on among the downloads if this can be long. Before anything is opened.
+/// Goes on among the downloads if this can be long, and among the few costly ones if Git may need much memory
+/// for it, as [[bs.vcs.Slot.Stream]]. `None` is a diff or an archive. Before anything is opened.
 pub fn leave_pages(mut call: httpd.Call, size: Option<u64>) fails { httpd.Error } {
     if call.method() is .Head || (size ?? std.u64.MAX) <= MOST_AT_ONCE { return }
-    call.move_to(.Download)?
+    call.move_to(if (size ?? std.u64.MAX) > bs.vcs.MOST_IN_ROOM { .Costly } else { .Download })?
 }
 
 /// As [[from_git]] for a stream, which has to be closed.

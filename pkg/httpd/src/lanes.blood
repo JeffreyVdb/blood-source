@@ -32,9 +32,10 @@ priv struct Holder {
 }
 
 priv struct Lanes {
-    /// The first `exchanges` belong to that lane, the others to the downloads.
+    /// The first `exchanges` belong to that lane, the next up to `long` to the downloads, the others to the costly ones.
     priv holders: Vec<Option<Holder>>,
     priv exchanges: u64,
+    priv long: u64,
     /// The slots of those who wait for a place.
     priv waiting: Vec<u64> = [],
     /// Somebody new waits, or a place is free.
@@ -44,19 +45,21 @@ priv struct Lanes {
 priv fn new_lanes(config: Config) -> Lanes {
     let holders: Vec<Option<Holder>> = []
     for _ in 0..places_of(config) { holders.push(.None) }
-    Lanes { holders, exchanges: config.exchanges }
+    Lanes { holders, exchanges: config.exchanges, long: config.exchanges + config.downloads }
 }
 
 /// How many threads the lanes need besides the workers.
-priv fn places_of(config: Config) -> u64 { std.u64.saturating_add(config.exchanges, config.downloads) }
+priv fn places_of(config: Config) -> u64 { std.u64.saturating_add(std.u64.saturating_add(config.exchanges, config.downloads), config.costly) }
 
 /// The lane of the thread with this number.
 priv fn lane_of(thread: u64, config: Config) -> Lane {
-    if thread < config.workers { .Short } else if thread < config.workers + config.exchanges { .Exchange } else { .Download }
+    if thread < config.workers { return .Short }
+    let place = thread - config.workers
+    if place < config.exchanges { .Exchange } else if place < config.exchanges + config.downloads { .Download } else { .Costly }
 }
 
 priv fn lanes_range(l: Lanes, lane: Lane) -> (u64, u64) {
-    match lane { .Short => (0, 0), .Exchange => (0, l.exchanges), .Download => (l.exchanges, l.holders.len()) }
+    match lane { .Short => (0, 0), .Exchange => (0, l.exchanges), .Download => (l.exchanges, l.long), .Costly => (l.long, l.holders.len()) }
 }
 
 priv fn lanes_most_of_one(l: Lanes, lane: Lane) -> u64 {
@@ -111,8 +114,7 @@ priv fn lanes_look(mut l: Lanes, control: std.sync.Shared<Control>, now: u64) {
     if l.waiting.is_empty() { return }
     // Those who wait may be able to go on now that some have lasted long enough.
     l.has_news = true
-    let lanes: [Lane; 2] = [.Exchange, .Download]
-    for lane in lanes {
+    for lane in PLACED {
         if lanes_free_place(l, lane) is .None {
             let (from, to) = lanes_range(l, lane)
             lanes_end_slowest(mut l, lane, .None, (to - from) / 2, control)

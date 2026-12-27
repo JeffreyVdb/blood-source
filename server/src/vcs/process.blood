@@ -3,7 +3,9 @@ namespace bs.vcs
 
 /// The calls in spawn.c and leash.c.
 pub shareable extern service Sys {
-    fn spawn(words: [u8], args: u64, vars: u64, keep: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
+    fn spawn(words: [u8], args: u64, vars: u64, keep: i32, memory: u64, seconds: u64, score: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
+    fn memory() -> u64 = "bs_vcs_memory"
+    fn can_limit() -> i32 = "bs_vcs_can_limit"
     fn step_back(pid: i32) -> i32 = "bs_vcs_step_back"
     fn has_ended(pid: i32) -> i32 = "bs_vcs_has_ended"
     fn end(pid: i32) -> i32 = "bs_vcs_end"
@@ -39,18 +41,26 @@ pub linear struct Child {
     priv stoppable: bool = false,
     /// See [[Command.is_fsck]].
     priv is_fsck: bool = false,
-    priv allowance: Option<Allowance> = .None,
+    /// What it may take of the server, if that is limited.
+    priv quota: Option<Quota> = .None,
+    /// The directory of the repository where it may leave locks if a signal ends it.
+    priv locks_in: Option<str> = .None,
+    /// It is between [[Engine.begin_change]] and [[Engine.end_change]].
+    priv is_change: bool = false,
 }
 
 /// What a process may take of the server. A client that reads slowly uses up nothing of it.
 @derive(Copy)
-priv struct Allowance {
+priv struct Quota {
     /// How long others may wait for its output, all waiting together.
     priv work_ns: u64,
     /// How much it may write, and how much of that is left.
     priv most: u64,
     priv left: u64,
 }
+
+/// The signal that ends a process which used more of the processor than it may.
+priv const SIGNAL_CPU: u32 = 24
 
 /// More than this of the errors is not kept.
 priv const MOST_SAID: u64 = 16_384
@@ -111,9 +121,20 @@ pub struct Wants {
     priv is_look: bool = false,
 }
 
+/// What a process may use, and each one that it starts.
+@derive(Copy)
+pub struct Allowance {
+    /// Bytes of memory of its own. Files that it maps, such as packs, do not count. 0 for no limit.
+    priv memory: u64,
+    /// Seconds of the processor, of all its threads together. 0 for no limit.
+    priv seconds: u64 = 0,
+    /// How soon the kernel ends it when memory runs out, up to 1000. The server itself has 0.
+    priv score: i32,
+}
+
 /// Starts a process that holds a slot already. `words` are the arguments and the environment, each
 /// ending with NUL.
-priv fn start_child(words: [u8], args: u64, vars: u64, limit_ms: u64, slot: Slot) -> Child needs { Machine } fails { Error } {
+priv fn start_child(words: [u8], args: u64, vars: u64, limit_ms: u64, slot: Slot, may: Allowance) -> Child needs { Machine } fails { Error } {
     let quiet = std.sys.ignore_sigpipe_scoped() catch {
         std.os.Errno { code } => {
             Engine.give_back(slot)
@@ -128,7 +149,7 @@ priv fn start_child(words: [u8], args: u64, vars: u64, limit_ms: u64, slot: Slot
         },
     }
     let ends: [i32; 4] = [-1; 4]
-    let pid = Sys.spawn(words, args, vars, Engine.found().leash, mut ends)
+    let pid = Sys.spawn(words, args, vars, Engine.found().leash, may.memory, may.seconds, may.score, mut ends)
     if pid <= 0 {
         std.sys.Poll.close(mut poller) ?? ()
         std.sys.SigpipeGuard.restore(move quiet)
@@ -157,7 +178,7 @@ pub fn Child.wait(mut c: Child, wants: Wants) -> Ready needs { Machine } fails {
         left = std.num.min(left, until - now)
     }
     let began = now_ns()
-    if wants.output && c.allowance is .Some(a) {
+    if wants.output && c.quota is .Some(a) {
         if a.work_ns == 0 { fail .TooSlow }
         left = std.num.min(left, a.work_ns)
     }
@@ -194,7 +215,7 @@ pub fn Child.wait(mut c: Child, wants: Wants) -> Ready needs { Machine } fails {
 
 /// Somebody waited for its output.
 pub fn Child.worked(mut c: Child, ns: u64) {
-    if c.allowance is .Some(a) { c.allowance = .Some(Allowance { work_ns: std.u64.saturating_sub(a.work_ns, ns), ..a }) }
+    if c.quota is .Some(a) { c.quota = .Some(Quota { work_ns: std.u64.saturating_sub(a.work_ns, ns), ..a }) }
 }
 
 /// Tells the poller what is wanted at `place`, if that is not what it does already.
@@ -227,9 +248,9 @@ pub fn Child.read(mut c: Child, mut into: std.bytes.Bytes, max: u64) -> Option<u
     if c.output < 0 { return .Some(0) }
     let got = read_some(c.output, mut into, max)?
     if got is .Some(0) { c.close_at(AT_OUTPUT) }
-    if got is .Some(n) && c.allowance is .Some(a) {
+    if got is .Some(n) && c.quota is .Some(a) {
         if n > a.left { fail .TooLarge { max: a.most } }
-        c.allowance = .Some(Allowance { left: a.left - n, ..a })
+        c.quota = .Some(Quota { left: a.left - n, ..a })
     }
     got
 }
@@ -322,7 +343,7 @@ pub fn Child.finish(move c: Child) -> Ending needs { Machine } fails { Error } {
 /// Ends the process and everything it started, now.
 pub fn Child.kill(move c: Child) -> Ending needs { Machine } {
     c.close_input()
-    let Child { pid, output, errors, end, poller, said, quiet, slot, .. } = move c
+    let Child { pid, output, errors, end, poller, said, quiet, slot, locks_in, is_change, .. } = move c
     if move quiet is .Some(guard) { std.sys.SigpipeGuard.restore(move guard) }
     std.sys.Poll.close(mut poller) ?? ()
     let code = Sys.end(pid)
@@ -330,5 +351,10 @@ pub fn Child.kill(move c: Child) -> Ending needs { Machine } {
     close_end(mut errors)
     close_end(mut end)
     Engine.give_back(slot)
+    if locks_in is .Some(dir) {
+        // In this order, so that nobody finds it free of changes and of the mark.
+        if code < 0 || code >= 256 { Engine.note_broken(dir) }
+        if is_change { Engine.end_change(dir) }
+    }
     Ending { code: std.num.max(code, 0).to_u32(), errors: said.into_vec() }
 }

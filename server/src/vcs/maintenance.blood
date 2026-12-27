@@ -255,12 +255,20 @@ priv fn has_loose(repo: Repository) -> bool needs { std.sys.Fs } fails { Error }
     }
 }
 
-/// Removes what an earlier call of these functions left when it was cut short. Pushes write only to
-/// directories of their own, so nobody else makes files of these names here.
-priv fn clear_unfinished(repo: Repository) needs { std.sys.Fs } fails { Error } {
+/// Removes what an earlier call of these functions left when it was cut short: unfinished files, and
+/// the locks of indexes and graphs, with which every later call would fail. Pushes write only to
+/// directories of their own. Besides them only a fetch makes files of these names here, and while one is
+/// running, everything stays.
+priv fn clear_unfinished(repo: Repository) needs { std.sys.Fs, Engine } fails { Error } {
+    if !Engine.begin_cleaning(repo.dir, false) { return }
+    defer Engine.end_cleaning(repo.dir, false)
     try {
-        for e in std.sys.Fs.list("${repo.dir}/objects/pack")? {
-            if e.kind is .File && (e.name.starts_with("tmp_") || e.name.starts_with(".tmp-")) { std.sys.Fs.remove("${repo.dir}/objects/pack/${e.name}")? }
+        for below in ["objects/", "objects/pack/", "objects/info/", "objects/info/commit-graphs/"] {
+            let dir = "${repo.dir}/$below"
+            if !std.sys.Fs.exists(dir)? { continue }
+            for e in std.sys.Fs.list(dir)? {
+                if e.kind is .File && is_leftover(below, e.name, false) { std.sys.Fs.remove("$dir${e.name}")? }
+            }
         }
     } catch {
         e => fail system("remove unfinished packs", e),

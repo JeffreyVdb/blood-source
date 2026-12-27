@@ -331,6 +331,34 @@ The limits are for the memory. `git pack-objects` alone, once each, on all cores
 
 The server uses 128 MiB, a little above the smallest that kept the pack as small. That value itself was not measured. `rust` needs 911 MiB with any of these limits, because Git keeps a list of all objects.
 
+## Memory of Git
+
+On 2026-12-27, the same machine, Git 2.56.1. The highest `VmData` of one process of Git, which is what `RLIMIT_DATA` counts: its own memory, without the packs that it maps. No repository had a commit graph or a bitmap, which is the worst case: a fresh import. [The limits](GIT-AND-ACCOUNTS.md#what-git-may-use) follow from this.
+
+| | `git.git`, 0.3 GiB | `rust`, 1.2 GiB, 3.7 M objects | `linux`, 6.6 GiB, 12.2 M objects |
+|---|---|---|---|
+| History in the order of the graph | | 100 MiB | 477 MiB |
+| Common ancestor of two branches | | 267 MiB | 837 MiB |
+| Blame of a large file | 109 MiB | 169 MiB | 171 MiB |
+| Comparing two far releases | 99 MiB | 207 MiB | 299 MiB |
+| Archive | 47 MiB | 131 MiB | 242 MiB |
+| Reading a push of everything | 251 MiB, 21 s of processor time | | 2,339 MiB, 580 s |
+| Clone of everything | | | 2,870 MiB, 100 s |
+
+- With a commit graph, which the first maintenance writes, the common ancestor in `rust` needs 19 MiB instead of 267, and the history 41.
+- So nearly every question fits into 256 MiB. The few that do not are asked a second time, which costs what the first try took: up to a few seconds in `linux`, until its graph is there.
+- Comparing texts takes up to 70 times their size, in the worst case that we could make: 593 MiB for two files of 8 MiB. That is why larger ones are not compared line by line.
+- `git diff -M` looks for renames among at most 1,000 files on each side, as Git does by itself. 900 renamed and changed files of 5 KB took 0.6 s, and of 50 KB 6.1 s. With a limit of 300 they are not found at all. In `rust`, both limits took the same time.
+
+And of the server (`RssAnon`), with 64 clients at once that ask for the same as fast as they can:
+
+| | Before | After |
+|---|---|---|
+| A file of 5.9 MB in JSON | 1,445 MiB | 112 MiB |
+| 50 commits with messages of 1 MiB, 40 clients | 1,319 MiB | 245 MiB |
+
+Most of that was memory that was free already: the C library keeps what a thread gave back, up to 32 MiB in a piece, for each thread. The server now has it return pieces from 256 KiB on.
+
 ## A server with nothing to do
 
 An empty data directory, nobody connected, 60 seconds after ten to settle. Before, threads looked for work several times a second. Now they sleep until a commit rings or something is due.
@@ -356,26 +384,26 @@ tests/git/measure_slow.py --counts 70,300,1000 BEFORE AFTER
 
 | Slow connections | `/healthz` before | after | Page before | after | `git ls-remote` before | after |
 |---|---|---|---|---|---|---|
-| Half a head: 70 | 0 ms | 0 ms | 1 ms | 1 ms | 8 ms | 9 ms |
-| Half a head: 300 | 0 ms | 0 ms | 1 ms | 1 ms | 9 ms | 8 ms |
-| Half a head: 1,000 | 1 ms | 0 ms | 0 ms | 1 ms | 10 ms | 9 ms |
-| A body that does not come: 70 | 999 ms | 1 ms | 1 ms | 1 ms | 8 ms | 7 ms |
-| A body that does not come: 300 | 6999 ms | 0 ms | 1 ms | 1 ms | 8 ms | 7 ms |
-| A body that does not come: 1,000 | none | 0 ms | 4985 ms | 0 ms | 8 ms | 8 ms |
-| The same for a fetch: 70 | none | 0 ms | none | 0 ms | none | 8 ms |
-| The same for a fetch: 300 | none | 0 ms | none | 1 ms | none | 7 ms |
-| The same for a fetch: 1,000 | none | 0 ms | none | 1 ms | none | 8 ms |
-| A file of 30 MB, not read: 70 | none | 0 ms | none | 0 ms | 9060 ms | 7 ms |
-| A file of 30 MB, not read: 300 | none | 0 ms | none | 1 ms | 9078 ms | 7 ms |
-| A file of 30 MB, not read: 1,000 | none | 260 ms | none | 2 ms | 9006 ms | 23 ms |
-| An archive, not read: 70 | none | 0 ms | none | 1 ms | 9765 ms | 7 ms |
-| An archive, not read: 300 | none | 0 ms | none | 1 ms | 9729 ms | 9 ms |
-| An archive, not read: 1,000 | none | 0 ms | none | 0 ms | 9496 ms | 7 ms |
-| A clone, not read: 70 | none | 1 ms | none | 0 ms | none | 9 ms |
-| A clone, not read: 300 | none | 0 ms | none | 1 ms | none | 7 ms |
-| A clone, not read: 1,000 | none | 1 ms | none | 1 ms | none | 8 ms |
+| Half a head: 70 | 0 ms | 1 ms | 1 ms | 1 ms | 8 ms | 9 ms |
+| Half a head: 300 | 0 ms | 1 ms | 1 ms | 1 ms | 9 ms | 9 ms |
+| Half a head: 1,000 | 1 ms | 1 ms | 0 ms | 1 ms | 10 ms | 10 ms |
+| A body that does not come: 70 | 999 ms | 0 ms | 1 ms | 1 ms | 8 ms | 10 ms |
+| A body that does not come: 300 | 6999 ms | 1 ms | 1 ms | 1 ms | 8 ms | 9 ms |
+| A body that does not come: 1,000 | none | 1 ms | 4985 ms | 1 ms | 8 ms | 10 ms |
+| The same for a fetch: 70 | none | 0 ms | none | 1 ms | none | 8 ms |
+| The same for a fetch: 300 | none | 1 ms | none | 1 ms | none | 10 ms |
+| The same for a fetch: 1,000 | none | 1 ms | none | 1 ms | none | 10 ms |
+| A file of 30 MB, not read: 70 | none | 1 ms | none | 1 ms | 9060 ms | 10 ms |
+| A file of 30 MB, not read: 300 | none | 1 ms | none | 1 ms | 9078 ms | 9 ms |
+| A file of 30 MB, not read: 1,000 | none | 1 ms | none | 1 ms | 9006 ms | 9 ms |
+| An archive, not read: 70 | none | 0 ms | none | 1 ms | 9765 ms | 9 ms |
+| An archive, not read: 300 | none | 0 ms | none | 1 ms | 9729 ms | 8 ms |
+| An archive, not read: 1,000 | none | 1 ms | none | 1 ms | 9496 ms | 9 ms |
+| A clone, not read: 70 | none | 0 ms | none | 1 ms | none | 9 ms |
+| A clone, not read: 300 | none | 1 ms | none | 1 ms | none | 9 ms |
+| A clone, not read: 1,000 | none | 0 ms | none | 1 ms | none | 9 ms |
 
-A clone of a small repository from the same address took 159 to 345 ms beside all of these, and 190 to 229 ms alone.
+A clone of a small repository from the same address took 157 to 258 ms beside all of these, and 160 ms alone.
 
 **Without slow clients** nothing got slower that could be told from noise, except the smallest answer. Both programs in turn, ten rounds, the median, on a machine with 32 cores that others used too:
 

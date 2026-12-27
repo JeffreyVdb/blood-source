@@ -24,7 +24,7 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "http.listen", default: "127.0.0.1:3000", about: "The address and port to listen on. Port 0 takes any free port." },
         Setting { key: "http.workers", default: "64", about: "How many requests for pages and the API are answered at the same time, from 1 to 4096." },
         Setting { key: "http.exchanges", default: "0", about: "How many fetches, clones and pushes over HTTP run at the same time, up to 1024. 0 chooses by the number of processor cores." },
-        Setting { key: "http.downloads", default: "16", about: "How many archives, patches and large files are sent at the same time, from 1 to 1024." },
+        Setting { key: "http.downloads", default: "16", about: "How many files over 1 MiB are sent at the same time, from 1 to 1024." },
         Setting { key: "http.drain_seconds", default: "30", about: "How long running requests may take to finish on shutdown, from 0 to 3600." },
         Setting { key: "http.trusted_proxies", default: "127.0.0.0/8, ::1", about: "The proxies that may say in X-Forwarded-For who the client is: addresses or prefixes with commas between them, or none." },
         Setting { key: "oidc.issuer", about: "The address of the OpenID Connect provider that people sign in with, exactly as it calls itself." },
@@ -41,6 +41,8 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "git.processes", default: "0", about: "How many short Git commands run at the same time, up to 1024. 0 chooses by the number of processor cores." },
         Setting { key: "git.archive_mb", default: "8192", about: "How many MiB an archive of a repository may have, up to 1048576." },
         Setting { key: "git.archive_seconds", default: "300", about: "How many seconds Git may work on an archive, up to 3600." },
+        Setting { key: "git.memory_mb", default: "0", about: "How many MiB of memory one Git may use for a clone, a push, maintenance or a backup, from 1024 to 1048576. 0 chooses by the memory of the machine." },
+        Setting { key: "git.push_cpu_seconds", default: "10800", about: "How many seconds of processor time one push may take, up to 604800. 0 sets no limit." },
         Setting { key: "cache.memory_mb", default: "128", about: "How many MiB of memory may hold what pages of repositories show, up to 65536. 0 keeps nothing." },
         Setting { key: "webhooks.allowed_hosts", default: "none", about: "Internal hosts that webhooks may reach all the same: names, *.example.com, addresses or prefixes with commas between them, or none." },
         Setting { key: "log.level", default: "info", about: "The lowest log level to write: trace, debug, info, warn or error." },
@@ -112,6 +114,10 @@ pub struct GitConfig {
     pub archive_mb: u64,
     /// How long Git may work on one, without the time in which it waits for the client.
     pub archive_seconds: u64,
+    /// For one that works on a whole repository, or 0 to choose by the memory of the machine.
+    pub memory_mb: u64,
+    /// Of the processor for one push, or 0 for no limit.
+    pub push_cpu_seconds: u64,
 }
 
 @derive(Copy)
@@ -155,6 +161,8 @@ priv fn read_config(mut r: Reader) -> Config {
             processes: take(mut r, "git.processes", { text => read_number(text, 0, 1024) }) ?? 0,
             archive_mb: take(mut r, "git.archive_mb", { text => read_number(text, 1, 1_048_576) }) ?? 1,
             archive_seconds: take(mut r, "git.archive_seconds", { text => read_number(text, 1, 3600) }) ?? 1,
+            memory_mb: take(mut r, "git.memory_mb", read_git_memory) ?? 0,
+            push_cpu_seconds: take(mut r, "git.push_cpu_seconds", { text => read_number(text, 0, 604_800) }) ?? 0,
         },
         allowed_hosts: take(mut r, "webhooks.allowed_hosts", read_hosts) ?? Hosts {},
         cache: CacheConfig { memory_mb: take(mut r, "cache.memory_mb", { text => read_number(text, 0, 65_536) }) ?? 0 },

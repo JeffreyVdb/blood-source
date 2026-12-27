@@ -46,6 +46,7 @@ priv layer Paper: bs.pushes.Git {
     fn sync(path: str, names: [str]) fails { bs.pushes.GitFailed } { () }
     fn is_forced(path: str, quarantine: Option<str>, old: str, new: str) -> bool fails { bs.pushes.GitFailed } { false }
     fn keep(path: str, refs: [bs.pushes.Kept]) fails { bs.pushes.GitFailed } { () }
+    fn unlock(path: str) fails { bs.pushes.GitFailed } { () }
     fn has_refs(path: str) -> bool fails { bs.pushes.GitFailed } { true }
     fn changed_paths(path: str, quarantine: Option<str>, old: Option<str>, new: str) -> Vec<str> fails { bs.pushes.GitFailed } {
         match new[0..1] {

@@ -4,10 +4,26 @@ namespace bs.vcs
 
 /// `false` if it stopped before the end, because nothing more would be kept.
 priv fn read_diff(mut t: Talk, limits: DiffLimits, mut out: Diff) -> bool needs { Machine } fails { Error } {
+    let is_whole = read_parts(mut t, limits, mut out)?
+    if out.left_out > 0 {
+        let all = std.mem.replace<Vec<FileDiff>>(mut out.files, [])
+        out.files = [f.clone() for f in all if !f.is_odd]
+        out.total_files -= out.left_out
+    }
+    is_whole
+}
+
+priv fn read_parts(mut t: Talk, limits: DiffLimits, mut out: Diff) -> bool needs { Machine } fails { Error } {
+    let good: u64 = 0
     while t.peek()? is .Some(':') {
         let one = read_raw(mut t)?
         out.total_files += 1
-        if out.files.len() < limits.files { out.files.push(one) }
+        if one.is_odd { out.left_out += 1 }
+        // One with a path that nothing here can hold stays until the end, because the patches have only their order.
+        if good < limits.files {
+            if !one.is_odd { good += 1 }
+            out.files.push(one)
+        }
     }
     let i: u64 = 0
     while t.peek()? is .Some(b) && b != 0 {
@@ -43,6 +59,7 @@ priv fn read_raw(mut t: Talk) -> FileDiff needs { Machine } fails { Error } {
     }
     let first = read_path(mut t)?
     let second = if kind is .Renamed { read_path(mut t)? } else { first.clone() }
+    let is_odd = first.is_top() || second.is_top()
     let old = Side { path: first, kind: entry_kind(parts[0]), id: id_of_digits(parts[2]) ?? fail t.broken() }
     let new = Side { path: second, kind: entry_kind(parts[1]), id: id_of_digits(parts[3]) ?? fail t.broken() }
     FileDiff {
@@ -51,13 +68,14 @@ priv fn read_raw(mut t: Talk) -> FileDiff needs { Machine } fails { Error } {
         new: if kind is .Deleted { .None } else { .Some(new) },
         // slice: bytes, and it is not empty, see above.
         similarity: if kind is .Renamed { std.num.min<u64>(number_in(parts[4][1..parts[4].len()]) ?? 100, 100) } else { 100 },
-        is_binary: false, additions: 0, deletions: 0, hunks: [], is_cut: false,
+        is_binary: false, additions: 0, deletions: 0, hunks: [], is_cut: false, is_odd,
     }
 }
 
+/// The top, which no file is, for one that is longer than a [[TreePath]] can be or that has odd names in it.
 priv fn read_path(mut t: Talk) -> TreePath needs { Machine } fails { Error } {
     let raw = t.until(0)? ?? fail t.broken()
-    TreePath.parse(raw) ?? fail .Damaged { detail: "a tree holds a path that cannot be one: ${std.text.from_utf8_lossy(raw)}" }
+    TreePath.parse(raw) ?? TreePath.top()
 }
 
 /// `12<tab>3<tab>path`, or an empty path and two more for a rename. `-` for binary files.
@@ -160,7 +178,7 @@ priv fn read_hunk(mut t: Talk, first: [u8], limits: DiffLimits, mut kept: Kept, 
         }
         if !(kind is .Added) { old = std.u64.checked_sub(old, 1) ?? fail t.broken() }
         if !(kind is .Deleted) { new = std.u64.checked_sub(new, 1) ?? fail t.broken() }
-        is_kept = file.additions + file.deletions <= limits.file_changes && in_file + hunk.lines.len() < limits.file_lines && kept.lines < limits.lines && kept.bytes < limits.bytes
+        is_kept = !file.is_odd && file.additions + file.deletions <= limits.file_changes && in_file + hunk.lines.len() < limits.file_lines && kept.lines < limits.lines && kept.bytes < limits.bytes
         if !is_kept {
             file.is_cut = true
             continue

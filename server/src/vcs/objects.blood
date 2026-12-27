@@ -150,7 +150,56 @@ priv fn entry_kind(mode: [u8]) -> EntryKind {
     .File
 }
 
-/// Asks for the tree at `path` and reads it.
+/// What is wanted of a directory.
+priv struct Wanted {
+    /// Only the first ones.
+    priv most: u64 = 0,
+    /// Or only the one with this name.
+    priv name: Option<Text> = .None,
+}
+
+/// Asks for the tree at `path`, keeps what is wanted of it, and answers how many entries it has. It never
+/// holds a directory as a whole, which can have millions of them.
+priv fn read_entries(mut t: Talk, root: ObjectId, path: TreePath, wanted: Wanted) -> Directory needs { Machine } fails { Error } {
+    ask_object(mut t, false, name_in(root, path))
+    flush_questions(mut t)
+    let .Some(head) = read_head(mut t)? else { fail .NotFound }
+    if !(head.kind is .Tree) { fail .WrongKind }
+    let out = Directory { id: head.id, entries: [], total: 0 }
+    let width: u64 = if head.id.hash() is .Sha256 { 32 } else { 20 }
+    let left = head.size
+    // What was read of the entry that goes on in the next piece.
+    let raw: Vec<u8> = []
+    while left > 0 {
+        let piece = t.exactly(std.num.min(left, PIPE_BYTES))?
+        left -= piece.len()
+        for b in piece { raw.push(b) }
+        let at: u64 = 0
+        loop {
+            let blank = std.bytes.find_byte(raw, at, raw.len(), ' ')
+            let end = std.bytes.find_byte(raw, std.num.min(blank + 1, raw.len()), raw.len(), 0)
+            if end >= raw.len() || raw.len() - end - 1 < width { break }
+            let name = raw[blank + 1..end]
+            let is_wanted = if wanted.name is .Some(n) { n.bytes() == name } else { out.entries.len() < wanted.most }
+            if is_wanted {
+                let id = id_of_bytes(raw[end + 1..end + 1 + width]) ?? fail damaged_tree()
+                out.entries.push(Entry { name: Text.of_bytes(name), kind: entry_kind(raw[at..blank]), id })
+            }
+            out.total += 1
+            at = end + 1 + width
+        }
+        raw = raw[at..raw.len()].to_vec()
+        if raw.len() > LONGEST_ENTRY { fail damaged_tree() }
+    }
+    let _ = t.exactly(1)?
+    if !raw.is_empty() { fail damaged_tree() }
+    out
+}
+
+/// Longer than any name on a disk.
+priv const LONGEST_ENTRY: u64 = 1_048_576
+
+/// Asks for the tree at `path` and reads all of it.
 priv fn read_tree(mut t: Talk, root: ObjectId, path: TreePath) -> (ObjectId, Vec<Entry>) needs { Machine } fails { Error } {
     ask_object(mut t, false, name_in(root, path))
     flush_questions(mut t)
@@ -184,6 +233,13 @@ priv fn entries_at(repo: Repository, root: ObjectId, path: TreePath) -> Vec<Entr
     entries
 }
 
+/// The first `most` entries without their sizes.
+priv fn entries_of_directory(repo: Repository, root: ObjectId, path: TreePath, most: u64) -> Directory needs { Machine } fails { Error } {
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    read_entries(mut t, root, path, Wanted { most })?
+}
+
 /// The same as a part of a longer piece of work. `None` if there are more than `most`, of which no more is read.
 priv fn entries_for(repo: Repository, root: ObjectId, path: TreePath, most: u64, effort: Effort) -> Option<Vec<Entry>> needs { Machine } fails { Error } {
     let t = open_objects_for(repo, effort)?
@@ -211,25 +267,23 @@ priv fn entries_for(repo: Repository, root: ObjectId, path: TreePath, most: u64,
 priv fn read_directory(repo: Repository, root: ObjectId, path: TreePath, most: u64) -> Directory needs { Machine } fails { Error } {
     let t = open_objects(repo)?
     defer Talk.stop(move t)
-    let (id, entries) = read_tree(mut t, root, path)?
-    let total = entries.len()
-    entries.truncate(most)
-    add_sizes(mut t, mut entries)?
-    Directory { id, entries, total }
+    let out = read_entries(mut t, root, path, Wanted { most })?
+    add_sizes(mut t, mut out.entries)?
+    out
 }
 
 priv fn find_entry(repo: Repository, root: ObjectId, path: TreePath) -> Option<Entry> needs { Machine } fails { Error } {
     let t = open_objects(repo)?
     defer Talk.stop(move t)
     let .Some((dir, name)) = path.split() else {
-        let (id, _) = read_tree(mut t, root, path)?
-        return .Some(Entry { name: Text.of(""), kind: .Directory, id })
+        let top = read_entries(mut t, root, path, Wanted {})?
+        return .Some(Entry { name: Text.of(""), kind: .Directory, id: top.id })
     }
-    let found = try read_tree(mut t, root, dir)
+    let found = try read_entries(mut t, root, dir, Wanted { name: .Some(name.clone()) })
     match found {
         .Err(e) => if e is .WrongKind || (e is .NotFound && !dir.is_top()) { .None } else { fail e },
         .Ok(tree) => {
-            let one = [e.clone() for e in tree.1 if e.name == name]
+            let one = tree.entries.clone()
             add_sizes(mut t, mut one)?
             if one.is_empty() { .None } else { .Some(one[0].clone()) }
         },
@@ -240,7 +294,7 @@ priv fn find_entry(repo: Repository, root: ObjectId, path: TreePath) -> Option<E
 priv fn talk_to_file(repo: Repository, id: ObjectId, slot: Slot, limit_ms: u64) -> (Talk, u64) needs { Machine } fails { Error } {
     let line = std.bytes.of_str(id.hex())
     line.push(0)
-    let t = talk_about(repo, Command { args: ["cat-file", "--batch", "-Z"], slot, limit_ms }, line)?
+    let t = talk_about(repo, Command { args: ["cat-file", "--batch", "-Z"], settings: [BIG_IN_PIECES], slot, limit_ms }, line)?
     let found = try read_head(mut t)
     match move found {
         .Ok(.Some(head)) if head.kind is .Blob => (move t, head.size),
@@ -280,7 +334,20 @@ priv fn read_file_part(repo: Repository, id: ObjectId, from: u64, most: u64) -> 
 }
 
 priv fn stream_file(repo: Repository, id: ObjectId) -> Stream needs { Machine } fails { Error } {
-    let (t, size) = talk_to_file(repo, id, .Long, STREAM_MS)?
+    let (t, size) = talk_to_file(repo, id, .File, STREAM_MS)?
+    if size > MOST_IN_ROOM {
+        // Its size is known now, and it can need more memory than this process has.
+        Talk.stop(move t)
+        let (again, _) = talk_to_file(repo, id, .Stream, STREAM_MS)?
+        return stream_of(move again, size)
+    }
+    stream_of(move t, size)
+}
+
+/// Git needs about three times this for a file that is stored as a difference. Larger ones count as [[Slot.Stream]].
+pub const MOST_IN_ROOM: u64 = 50_331_648
+
+priv fn stream_of(move t: Talk, size: u64) -> Stream {
     let Talk { child, got, at, command, dir, .. } = move t
     Stream { child: .Some(move child), held: got, at, size: .Some(size), left: .Some(size), command, dir }
 }
