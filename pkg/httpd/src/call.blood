@@ -123,25 +123,42 @@ pub fn Call.header(c: Call, name: str) -> Option<str> { c.req.header(name) }
 /// a list such as `Accept` means when it comes in several lines; it is wrong for `Cookie`. Lines
 /// that aren't UTF-8 are left out, and it is `None` if no other is there.
 pub fn Call.header_list(c: Call, name: str) -> Option<str> {
+    let all: Option<str> = .None
+    c.each_header(name) { value =>
+        if value is .Some(text) {
+            all = match all {
+                .Some(before) => .Some("$before, $text"),
+                .None => .Some(text.clone()),
+            }
+        }
+    }
+    all
+}
+
+/// How many header lines `name` there are, in any case, also those that aren't UTF-8. For headers
+/// that must not come twice.
+pub fn Call.header_count(c: Call, name: str) -> u64 {
+    let count: u64 = 0
+    c.each_header(name) { _ => count += 1 }
+    count
+}
+
+/// Calls `body` with the value of each header `name`, or `None` for one that isn't UTF-8.
+priv fn Call.each_header(c: Call, name: str, body: |Option<str>| -> ()) {
     let from = c.req.head.headers.off.to_u64()
     let lines = c.req.rx.view_range(from, from + c.req.head.headers.len.to_u64())
-    let all: Option<str> = .None
     let at: u64 = 0
     while at < lines.len() {
         let end = http.line_end_of(lines, at, lines.len())
         let colon = std.bytes.find_byte(lines, at, end, ':')
         if colon < end {
             let found = http.text(lines, at, colon) ?? ""
-            if std.text.eq_ignore_ascii_case(found, name) && (try http.text(lines, colon + 1, end)) is .Ok(value) {
-                all = match all {
-                    .Some(before) => .Some("$before, ${value.trim()}"),
-                    .None => .Some(value.trim().clone()),
-                }
+            if std.text.eq_ignore_ascii_case(found, name) {
+                body(match try http.text(lines, colon + 1, end) { .Ok(value) => .Some(value.trim().clone()), .Err(_) => .None })
             }
         }
         at = end + 2
     }
-    all
 }
 
 /// The id that [[Site.routes]] gave this address, or `http.NO_ROUTE`.

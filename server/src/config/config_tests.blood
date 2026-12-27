@@ -273,3 +273,22 @@ test "the provider is reached over https only" {
     assert read_ca_file("ca.pem").is_err() && read_ca_file("") == Result<Option<str>, str>.Ok(.None)
     assert read_words("a\nb", 9).is_err() && read_words(" a", 9).is_err() && read_words("abc", 2).is_err()
 }
+
+test "networks have the addresses that begin alike" {
+    let cases: Vec<(str, str, bool)> = [
+        ("10.0.0.0/8", "10.255.0.1", true), ("10.0.0.0/8", "11.0.0.1", false), ("192.0.2.128/25", "192.0.2.200", true),
+        ("192.0.2.128/25", "192.0.2.5", false), ("192.0.2.1", "192.0.2.1", true), ("192.0.2.1", "192.0.2.2", false),
+        ("0.0.0.0/0", "203.0.113.1", true), ("0.0.0.0/0", "2001:db8::1", false), ("::/0", "203.0.113.1", true),
+        ("10.0.0.0/8", "::ffff:10.0.0.1", true), ("fd00::/8", "fdab::1", true), ("fd00::/8", "fe80::1", false),
+    ]
+    for (network, address, want) in cases {
+        let .Some(n) = read_network(network) else { std.test.fail_msg(network); return }
+        assert n.contains(std.sys.IpAddr.parse(address)?) == want
+    }
+    for bad in ["", "10.0.0.0/33", "::1/129", "10.0.0.0/", "10.0.0.0/8/8", "10.0.0.0/-1", "localhost", "10.0.0"] { assert read_network(bad) is .None }
+    assert plain_address(std.sys.IpAddr.parse("::ffff:192.0.2.1")?) == "192.0.2.1"
+    assert plain_address(std.sys.IpAddr.parse("2001:db8::1")?) == "2001:db8::1"
+    assert read_networks("127.0.0.1, ::1") is .Ok(two) && two.len() == 2
+    assert read_networks("none") is .Ok(none) && none.is_empty()
+    assert read_networks("127.0.0.1,") is .Err(_)
+}

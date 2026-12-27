@@ -53,7 +53,7 @@ With OpenID Connect, `bs.signin` does everything but talk to the provider: `begi
 
 An invitation is valid for 7 days, at most 30, and is used once. It ends with the rights of the administrator who made it. One for an email address can only be accepted by a sign-in that confirms this address, not with a password, because nothing else here proves whose an address is.
 
-Failed passwords are counted per account name and per address (per /64 with IPv6), in the table `sign_in_failures`. After 10 for a name or 30 for an address, the next attempt has to wait, from 1 second up to 60. The count of a name does not matter at an address where the account has a session, so others cannot keep somebody out there. After 15 minutes without a failure it is forgotten. If the server does not know the real address of its clients, because a proxy hides it, they all share one count.
+Failed passwords are counted per account name and per address (per /64 with IPv6), in the table `sign_in_failures`. After 10 for a name or 30 for an address, the next attempt has to wait, from 1 second up to 60. The count of a name does not matter at an address where the account has a session, so others cannot keep somebody out there. After 15 minutes without a failure it is forgotten. The address comes from `X-Forwarded-For` only if the connection comes from one of `http.trusted_proxies`. If a proxy is not among them, all its clients share one count.
 
 A session ends 30 days after its last use, and after 90 days in any case. Changing a password needs the old one and ends the other sessions.
 

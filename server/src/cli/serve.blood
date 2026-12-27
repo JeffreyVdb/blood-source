@@ -77,7 +77,9 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
 
     let stopper = httpd.Stopper.new()
     let limits = httpd.Config { workers: config.http.workers, drain_ms: config.http.drain_seconds * 1000 }
-    let served = serve_all(move listener, move doors, store.handle(), address, stopper, limits, config)
+    let served = provide { bs.secrets.Secrets.Live } {
+        serve_all(move listener, move doors, store.handle(), address, stopper, limits, config)
+    }
     stopper.release()
     // Last, when no request can use it any more. This also moves the log of SQLite into its file.
     bs.store.Store.close(move store)
@@ -103,7 +105,7 @@ priv fn serve_all(
     stopper: httpd.Stopper,
     limits: httpd.Config,
     config: bs.config.Config,
-) -> Result<(), httpd.StartError> needs { Machine } {
+) -> Result<(), httpd.StartError> needs { Machine, bs.secrets.Secrets } {
     // Before any thread starts, so that they all leave SIGINT and SIGTERM to the web server.
     let signals = std.sys.Signals.open([.Int, .Term]) catch {
         e => {
@@ -117,6 +119,9 @@ priv fn serve_all(
     defer finish.release()
     let link_limits = bs.link.Limits { sessions: config.ssh.sessions, drain_ms: config.http.drain_seconds * 1000 }
     let entry = bs.link.begin(move doors, config.ssh.user, stopper, finish, link_limits)
+    let setup = bs.web.Setup {
+        address: address.clone(), public_url: config.public_url.clone(), trusted_proxies: config.http.trusted_proxies.clone(),
+    }
     let served = scope {
         let link = fork {
             // The parts that know keys, repositories and accounts take the place of these.
@@ -124,7 +129,7 @@ priv fn serve_all(
                 bs.link.serve(entry)
             }
         }
-        let served = provide { bs.web.Site(db, address) } { try httpd.serve(move listener, stopper, limits) }
+        let served = provide { bs.web.Site(db, setup) } { try httpd.serve(move listener, stopper, limits) }
         stopper.stop()
         finish.tell()
         // Sessions may take a while to finish. A second signal ends the process at once, as before.

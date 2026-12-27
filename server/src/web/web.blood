@@ -3,10 +3,11 @@
 /// Each subject has a file and a namespace of its own, such as `bs.web.server`, with two functions:
 /// `routes` lists its addresses, each with an id that only this subject has to keep apart, and
 /// `handle` answers them. To add a subject, write its file, give it a number below, and add it to
-/// [[all_routes]] and [[answer]]. A test names the addresses that clash.
+/// [[all_routes]] and [[dispatch]]. A test names the addresses that clash.
 ///
-/// A handler reads the request, calls a service and writes its answer with [[reply_json]] or
-/// [[reply_error]]. It finds its services in [[Services]].
+/// A handler reads the request, asks [[who_asks]], calls a service and writes its answer with
+/// [[reply_json]]. What it cannot do it fails with, and [[answer]] writes the reply for that. It
+/// finds its services in [[Services]].
 namespace bs.web
 
 // The number of each subject. The id of a route is this number times `IDS`, plus its own.
@@ -28,7 +29,31 @@ pub struct Route {
 
 /// What a handler may use. To add a service, name it here and provide its layer in [[Site]].
 /// `sql.Db` is missing on purpose: only services talk to the database.
-pub bundle Services = { httpd.Io, std.Log, bs.assets.Files, bs.system.System }
+pub bundle Services = {
+    httpd.Io, std.Log, std.sys.Clock, bs.assets.Files, bs.system.System, Front,
+    bs.identify.Identify, bs.accounts.Accounts, bs.organisations.Organisations, bs.sessions.Sessions, bs.tokens.Tokens,
+    bs.keys.Keys, bs.invitations.Invitations, bs.signin.SignIn,
+}
+
+/// What the web server has to know of the settings.
+pub struct Setup {
+    /// Where it listens, for the log.
+    pub address: str = "",
+    /// The address that people type, if the settings say it.
+    pub public_url: Option<str> = .None,
+    pub trusted_proxies: Vec<bs.config.Network> = [],
+}
+
+/// [[Setup]] for handlers.
+pub service Front {
+    fn public_url() -> Option<str>;
+    fn trusted_proxies() -> Vec<bs.config.Network>;
+}
+
+pub layer FrontOf(setup: Setup): Front {
+    fn public_url() -> Option<str> { setup.public_url.clone() }
+    fn trusted_proxies() -> Vec<bs.config.Network> { setup.trusted_proxies.clone() }
+}
 
 /// Every address, with its final id.
 priv fn all_routes() -> Vec<Route> {
@@ -44,11 +69,24 @@ priv fn answer(mut call: httpd.Call) needs { Services } fails { httpd.Error } {
         answer_unknown(mut call)?
         return
     }
-    match id / IDS {
-        SERVER => bs.web.server.handle(mut call, id % IDS)?,
-        _ => (),
+    try { dispatch(mut call, id / IDS, id % IDS)? } catch {
+        Refusal { status, message, wait, location, forget_session } => reply_refusal(mut call, Refusal { status, message, wait, location, forget_session })?,
+        httpd.Error.BodyTooLarge { max } => fail httpd.Error.BodyTooLarge { max },
+        httpd.Error.BadBody => fail httpd.Error.BadBody,
+        httpd.Error.TooSlow => fail httpd.Error.TooSlow,
+        httpd.Error.Stopping => fail httpd.Error.Stopping,
+        httpd.Error.ClientGone => fail httpd.Error.ClientGone,
+        httpd.Error.Misuse => fail httpd.Error.Misuse,
+        p => reply_problem(mut call, p)?,
     }
     if !call.has_reply() { reply_error(mut call, 500, "The server made a mistake.")? }
+}
+
+priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services } fails { httpd.Error, Refusal, bs.accounts.Problem } {
+    match subject {
+        SERVER => bs.web.server.handle(mut call, id)?,
+        _ => (),
+    }
 }
 
 priv fn add_subject(mut all: Vec<Route>, subject: u32, move routes: Vec<Route>) {
@@ -73,8 +111,10 @@ priv fn answer_unknown(mut call: httpd.Call) needs { Services } fails { httpd.Er
 priv fn is_api(path: str) -> bool { path == "/api" || path.starts_with("/api/") }
 
 /// Everything that Blood Source answers over HTTP, on an open store. This is the one place that
-/// gives handlers their services. `address` is where it listens, for the log.
-pub layer Site(db: bs.store.Handle, address: str): httpd.Site needs { httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random } {
+/// gives handlers their services.
+pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets,
+} {
     let stop_told: std.sync.Shared<std.sync.Atomic<u32>> = new_flag()
     defer release_flag(move stop_told)
 
@@ -82,10 +122,14 @@ pub layer Site(db: bs.store.Handle, address: str): httpd.Site needs { httpd.Io, 
         for r in all_routes() { b.add(r.method, r.path, r.id, r.policy)? }
     }
 
-    fn started() { std.Log.log(.Info, "serve", "listening", [.Str("address", address)]) }
+    fn started() { std.Log.log(.Info, "serve", "listening", [.Str("address", setup.address)]) }
 
     fn handle(mut call: httpd.Call) fails { httpd.Error } {
-        provide { bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live, bs.assets.Embedded } {
+        provide {
+            bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live, bs.assets.Embedded, FrontOf(setup),
+            bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
+            bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
+        } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }
         }
