@@ -167,6 +167,8 @@ What an agent does through the API and the command line. Counted: requests, byte
 | `merge-request` | Create one from a branch, read its diff, comment on a line, merge. **Blood Source cannot do this yet** (phase 4), so its cells say "not yet" |
 | `command-line` | `branch-and-diff`, `file-history` and `merge-request` with the command line of each project: `fj` 0.7.0 for Forgejo and for Blood Source, `gt` 2.3.0 for Gitea. Counted is what they print. Where one has no command for a step, it says so |
 
+What agents may do differs, as of 2026-12-27. Forgejo and Blood Source can limit a token to certain repositories, Gitea only to kinds of rights. No token of Forgejo or Gitea can be given an end date through their APIs. Gitea has accounts for bots, which an administrator makes (`gitea admin user create --user-type bot`), and an official [MCP server](https://gitea.com/gitea/gitea-mcp), which is a program of its own. It is not measured, because Blood Source has none yet and Forgejo has none of its own.
+
 Requests and bytes are counted by a small proxy in between, in a pass of its own. Time is measured without it.
 
 **Planned, not measured:** find out why a CI run failed, and search the code of all repositories (phases 5 to 7).
