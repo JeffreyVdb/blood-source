@@ -135,11 +135,10 @@ pub fn serve(entry: std.sync.Channel<Start>) needs { Desk, Host } {
     let with_ssh = has_ssh(doors)
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..CONTROL_THREADS { workers.push_linear(fork { work(hub.control, ssh_user, state, limits) }) }
-        if with_ssh {
-            for _ in 0..KEY_THREADS { workers.push_linear(fork { work(hub.keys, ssh_user, state, limits) }) }
-            for _ in 0..limits.sessions { workers.push_linear(fork { work(hub.sessions, ssh_user, state, limits) }) }
-        }
+        // One `fork` for all kinds of work: with several of them here, Blood 0.0.24 refuses to build layers as
+        // large as those of `serve` ("reading from an already-moved slot").
+        let count = CONTROL_THREADS + if with_ssh { KEY_THREADS + limits.sessions } else { 0 }
+        for i in 0..count { workers.push_linear(fork { work_as(i, hub, ssh_user, state, limits) }) }
         attend(move doors, hub, state, stopper, finish, limits)
         hub.sessions.close()
         hub.keys.close()
@@ -151,6 +150,17 @@ pub fn serve(entry: std.sync.Channel<Start>) needs { Desk, Host } {
     std.sync.Channel.close_drain(move keys) { move j => drop_job(move j) }
     std.sync.Channel.close_drain(move control) { move j => drop_job(move j) }
     finish.flag.with { a => a.store(2, .SeqCst) }
+}
+
+/// What the thread with this number does.
+priv fn work_as(thread: u64, hub: Hub, ssh_user: str, state: std.sync.Shared<State>, limits: Limits) needs { Desk, Host } {
+    if thread < CONTROL_THREADS {
+        work(hub.control, ssh_user, state, limits)
+    } else if thread < CONTROL_THREADS + KEY_THREADS {
+        work(hub.keys, ssh_user, state, limits)
+    } else {
+        work(hub.sessions, ssh_user, state, limits)
+    }
 }
 
 priv fn has_ssh(doors: Vec<Door>) -> bool {
@@ -470,7 +480,7 @@ priv fn answer_session(stream: Stream, s: SessionRequest) needs { Sessions, Wire
 
 /// A word for the log.
 priv fn Lost.word(l: Lost) -> str {
-    match l { .Gone => "client left", .Garbled => "garbled", .Idle => "idle for too long", .Stopping => "server stopped" }
+    match l { .Gone => "client left", .Garbled => "garbled", .Idle => "idle for too long", .Stopping => "server stopped", .Unknown => "outcome unknown" }
 }
 
 priv fn run_command(stream: Stream, s: SessionRequest, address: str) -> u8 needs { Sessions, Wire } fails { Lost } {

@@ -1,0 +1,228 @@
+/// Git over SSH, for `bs.link`: whose key it is, and what `git` asks for with it.
+///
+/// sshd has checked the key. Everything else happens here: a session runs in the server, with the
+/// rights that the owner of the key has at this moment.
+namespace bs.ssh
+
+/// What people are told about cloning.
+pub struct Setup {
+    /// The user of this machine whom sshd lets in, and where people reach it.
+    pub user: str = "git",
+    pub host: str = "HOST",
+    pub port: u64 = 22,
+    /// The data directory.
+    pub data: str = "",
+}
+
+/// Who has a key. Layers of `bs.link` are shared by threads, so each call opens the database anew.
+pub layer Keys.Real(db: bs.store.Handle): bs.link.Keys needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets, std.Log } {
+    fn find(kind: str, content: str) -> Option<i64> fails { bs.link.NotNow } {
+        provide { bs.store.Database(db), bs.keys.Keys.Live } {
+            let found = bs.keys.Keys.for_sshd(kind, content) catch {
+                p => {
+                    log_failure("a key could not be looked up", "$p")
+                    fail bs.link.NotNow { message: p.message() }
+                },
+            }
+            if found is .Some(k) { .Some(k.id) } else { .None }
+        }
+    }
+}
+
+/// The hook of a push that this server runs.
+pub layer Hooks.Real(db: bs.store.Handle, data: str): bs.link.Hooks needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets, std.Log, bs.web.Shared } {
+    fn pre_receive(hook: bs.link.Hook, changes: [bs.link.RefChange]) fails { bs.link.NotAllowed } {
+        let wanted = [bs.pushes.Change { name: c.name.clone(), old: c.old.clone(), new: c.new.clone() } for c in changes]
+        let quarantine: Option<str> = if hook.quarantine == "" { .None } else { .Some(hook.quarantine.clone()) }
+        provide {
+            bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(data)), bs.repositories.Repositories.Live,
+            bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(data),
+        } {
+            bs.pushes.Pushes.propose(hook.push, hook.secret, quarantine, wanted) catch {
+                e => {
+                    if e is .Git { .. } | .Database(_) { log_failure("a push could not be checked", "$e") }
+                    fail bs.link.NotAllowed { message: e.message() }
+                },
+            }
+        }
+    }
+}
+
+/// Sessions of people and agents.
+pub layer Sessions.Real(db: bs.store.Handle, setup: Setup): bs.link.Sessions needs { bs.link.Wire, csqlite.Sys, bs.secrets.Secrets, std.Log, bs.web.Shared } {
+    fn run(asked: bs.link.Session, stream: bs.link.Stream) -> u8 fails { bs.link.Lost } {
+        provide {
+            bs.store.Database(db), bs.identify.Identify.Live, bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(setup.data)), bs.repositories.Repositories.Live,
+            bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data),
+        } {
+            serve(asked, stream, setup)?
+        }
+    }
+}
+
+priv fn log_failure(what: str, reason: str) needs { std.Log } {
+    std.Log.log(.Error, "ssh", what, [.Str("reason", bs.system.without_hazards(reason))])
+}
+
+/// What a session works with.
+priv bundle Services = {
+    bs.link.Wire, std.Log, bs.identify.Identify, bs.repositories.Repositories, bs.repositories.Storage,
+    bs.vcs.VersionControl, bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace,
+}
+
+/// As `git` itself ends when something is wrong before it begins.
+priv const FATAL: u8 = 128
+
+priv const NO_REPOSITORY: str = "There is no such repository, or this key may not read it."
+
+/// What cannot be done, in a sentence for the person. `git` adds that it could not read from the remote.
+priv struct No { message: str }
+
+priv fn no(message: str) -> No { No { message: message.clone() } }
+
+/// Says to the person what is wrong, where `git` shows it.
+priv fn serve(asked: bs.link.Session, stream: bs.link.Stream, setup: Setup) -> u8 needs { Services } fails { bs.link.Lost } {
+    answer(asked, stream, setup) catch {
+        No { message } => {
+            stream.say(message)?
+            FATAL
+        },
+        lost => fail lost,
+    }
+}
+
+priv fn answer(asked: bs.link.Session, stream: bs.link.Stream, setup: Setup) -> u8 needs { Services } fails { bs.link.Lost, No } {
+    let found = bs.identify.Identify.caller(.SshKey { id: asked.key }) catch { p => fail failed("an account could not be looked up", p.message(), "$p") }
+    // sshd asked for the key a moment ago, but it can be gone since then.
+    let .Some(caller) = found else { fail no("This key belongs to nobody any more.") }
+    match asked.command {
+        .Hello => {
+            stream.say(greeting(caller.name, setup))?
+            0
+        },
+        .Git { service, owner, name } => {
+            let what: bs.vcs.Exchange = match service { .UploadPack => .Fetch, .ReceivePack => .Push, .UploadArchive => .Archive }
+            let action: bs.access.Action = if what is .Push { .WriteRepository } else { .ReadRepository }
+            let place = bs.repositories.Repositories.find(caller.subject, owner, name, action) catch {
+                bs.repositories.Failure.NotFound => fail no(NO_REPOSITORY),
+                bs.repositories.Failure.Refused(reason) => fail no(bs.repositories.explain(reason)),
+                e => fail failed("a repository could not be looked up", e.message(), "$e"),
+            }
+            let r = place.repository
+            if place.moved { stream.say("This repository is now ${r.owner}/${r.name}. To change your copy: git remote set-url origin ${address(setup, r.owner, r.name)}")? }
+            if what is .Push { push(asked, caller.subject, r, stream)? } else { fetch(asked, what, r, stream)? }
+        },
+    }
+}
+
+priv fn greeting(name: str, setup: Setup) -> str {
+    "Hello $name! Your key works. Blood Source gives no shell; use it with git, such as:\n  git clone ${address(setup, "OWNER", "REPOSITORY")}"
+}
+
+/// Where people clone a repository from.
+priv fn address(setup: Setup, owner: str, name: str) -> str {
+    if setup.port == 22 { "${setup.user}@${setup.host}:$owner/$name.git" } else { "ssh://${setup.user}@${setup.host}:${setup.port}/$owner/$name.git" }
+}
+
+/// A failure of ours: the sentence for the person, and the reason for the log.
+priv fn failed(what: str, message: str, reason: str) -> No needs { std.Log } {
+    log_failure(what, reason)
+    no(message)
+}
+
+/// How long nothing may happen. Somebody's own hooks can run for minutes before a push begins.
+priv const IDLE_MS: u64 = 1_800_000
+
+priv fn options(stream: bs.link.Stream) -> bs.vcs.PumpOptions { bs.vcs.PumpOptions { fd: stream.raw(), idle_ms: IDLE_MS } }
+
+priv fn fetch(asked: bs.link.Session, what: bs.vcs.Exchange, r: bs.repositories.Repository, stream: bs.link.Stream) -> u8 needs { Services } fails { bs.link.Lost, No } {
+    let path = bs.repositories.Storage.path(r.storage_key) catch {
+        bs.repositories.StorageFailed { reason } => fail failed("a repository has no place", "The server cannot find the files of this repository.", reason),
+    }
+    let session = bs.vcs.VersionControl.open_session(bs.vcs.Repository.at(path), what, bs.vcs.ExchangeOptions { protocol: .Some(asked.protocol.clone()) }) catch {
+        bs.vcs.Error.Busy => fail failed("git was not started", "The server is busy with others. Try again in a moment.", "too many run already"),
+        e => fail failed("git was not started", "The server could not read this repository. Its log says why.", "$e"),
+    }
+    let talk = Talking {}
+    let done = try bs.vcs.pump(move session, mut talk, options(stream), { mut t, turn, mut bytes => t.act(stream, turn, mut bytes) }, || false)
+    if talk.lost is .Some(lost) { fail lost }
+    let end = match done {
+        .Ok(d) => d,
+        .Err(e) => fail failed("a fetch did not come to its end", "The server had to stop this. Its log says why.", "$e"),
+    }
+    if end.code != 0 {
+        log_failure("git ended with code ${end.code}", end.errors.lossy())
+        // Otherwise Git has told the client itself.
+        if end.sent == 0 { stream.say("The server could not read this repository. Its log says why.")? }
+    }
+    exit_code(end.code)
+}
+
+/// 256 and more is a signal.
+priv fn exit_code(code: u32) -> u8 { if code < 256 { code.to_u8() } else { FATAL } }
+
+priv fn push(asked: bs.link.Session, who: bs.access.Subject, r: bs.repositories.Repository, stream: bs.link.Stream) -> u8 needs { Services } fails { bs.link.Lost, No } {
+    let incoming = bs.pushes.Incoming { who: who.clone(), repository: r.id, via: .Ssh { key: asked.key }, protocol: .Some(asked.protocol.clone()), pump: options(stream) }
+    let talk = Talking {}
+    let done = bs.pushes.receive(incoming, mut talk, { mut t, turn, mut bytes => t.act(stream, turn, mut bytes) }) catch {
+        bs.pushes.Failure.NotFound => fail no(NO_REPOSITORY),
+        bs.pushes.Failure.Refused(reason) => fail no(bs.repositories.explain(reason)),
+        e => fail failed("a push did not begin", e.message(), "$e"),
+    }
+    if done is .Unknown { reason } {
+        log_failure("the outcome of a push is unknown to its client", reason)
+        // Without an exit code the client sees a connection that was cut.
+        fail bs.link.Lost.Unknown
+    }
+    if talk.lost is .Some(lost) { fail lost }
+    if done is .Answered { code, errors } {
+        if code != 0 { log_failure("git ended a push with code $code", errors.lossy()) }
+        return exit_code(code)
+    }
+    FATAL
+}
+
+/// The client, as [[bs.vcs.pump]] sees it.
+@derive(Copy)
+priv struct Talking {
+    /// Everything that it sends was read.
+    priv has_ended: bool = false,
+    priv lost: Option<bs.link.Lost> = .None,
+}
+
+priv const PIECE: u64 = 65_536
+
+pub fn Talking.act(mut t: Talking, stream: bs.link.Stream, turn: bs.vcs.Turn, mut bytes: std.bytes.Bytes) -> bs.vcs.PeerRead needs { bs.link.Wire } {
+    let done = try t.take_turn(stream, turn, mut bytes)
+    match done {
+        .Ok(found) => found,
+        .Err(lost) => {
+            t.lost = .Some(lost)
+            .Gone
+        },
+    }
+}
+
+priv fn Talking.take_turn(mut t: Talking, stream: bs.link.Stream, turn: bs.vcs.Turn, mut bytes: std.bytes.Bytes) -> bs.vcs.PeerRead needs { bs.link.Wire } fails { bs.link.Lost } {
+    match turn {
+        .Read => match stream.try_read(mut bytes, PIECE)? {
+            .None => .Nothing,
+            .Some(0) => {
+                t.has_ended = true
+                .End
+            },
+            .Some(_) => .Some,
+        },
+        .Write => {
+            stream.output(bytes)?
+            bytes.clear()
+            .Some
+        },
+        .Look => {
+            if stream.is_ending() { fail bs.link.Lost.Stopping }
+            // Before the end of its input, reading tells whether it is there.
+            if t.has_ended && stream.watch(0) is .Some(lost) { fail lost }
+            .Nothing
+        },
+    }
+}

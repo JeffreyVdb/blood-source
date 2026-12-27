@@ -517,7 +517,7 @@ def the_server_has_both_sockets():
         done = run("ssh", "keys", "--socket", p.ssh, USER, *key(1))
         assert (done.returncode, done.stdout, done.stderr) == (0, b"", b""), done
         done = visit(p, "git-upload-pack 'ada/engine'")
-        assert done.returncode == 1 and b"not available yet" in done.stderr, done
+        assert done.returncode == 128 and b"belongs to nobody" in done.stderr, done
         assert "admin" not in p.connect(p.control).send(ask(op="admin", do="x")).rest()[0][1].decode()
         again = p.serve()
         again.wait_for("Another server")
