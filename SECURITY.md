@@ -10,6 +10,8 @@ It is written in Blood, which is itself early pre-alpha. Blood's cryptography an
 
 Please report it privately: [open a security advisory](https://github.com/JeffreyVdb/blood-source/security/advisories/new) on GitHub. Only the maintainers can read it. Do not open an issue, a pull request or a discussion about it.
 
+If GitHub does not let you open an advisory, open an issue that only asks for a private way to reach us. Put no details in it.
+
 Tell us, as far as you know:
 
 - what an attacker can do, and what they need for it
