@@ -72,7 +72,12 @@ class Town:
         w.ask("bob", "POST", f"repos/{self.secret}/issues", {"title": f"{WORD} speaks of it", "body": "See bob/open#1, bob/open#2 and @carol"}, 201)
         self.commit(f"{WORD}-more", f"{WORD}: closes bob/open#1")
         w.git("bob", "push", "-q", w.url(self.secret, "bob", "http"), f"{WORD}-more:main", cwd=self.here)
-        time.sleep(1)
+        # The next checks use both the commit references and the delivery UUIDs of this push.
+        end = time.monotonic() + 30
+        while w.query("""SELECT count(*) FROM event_consumers WHERE name IN ('references', 'hooks')
+                         AND position >= (SELECT max(id) FROM events WHERE kind = 'push')""") != [(2,)]:
+            assert time.monotonic() < end, w.server.problems()[-3:]
+            time.sleep(0.02)
 
     def offer(self):
         """A merge request from the private fork into the public repository. Its branch and its commits are public then."""
@@ -227,21 +232,24 @@ def a_backup_holds_everything(top):
     town = Town(top)
     w = town.w
     try:
-        stop, told = threading.Event(), []
+        stop, ready, told = threading.Event(), threading.Event(), []
 
         def write():
             while not stop.is_set():
                 told.append(w.ask("bob", "POST", "repos/bob/open/issues", {"title": f"busy {len(told)}"}, 201)["number"])
+                ready.set()
 
-        writer = threading.Thread(target=write)
-        writer.start()
-        time.sleep(0.3)
-        before = len(told)
         (top / "busy").mkdir()
         (top / "quiet").mkdir()
-        command("backup", top / "busy", "--data", w.data)
-        stop.set()
-        writer.join()
+        with ThreadPoolExecutor(1) as pool:
+            writer = pool.submit(write)
+            try:
+                assert ready.wait(30), "no issue was acknowledged before the backup"
+                before = len(told)
+                command("backup", top / "busy", "--data", w.data)
+            finally:
+                stop.set()
+                writer.result()
         [busy] = [p for p in (top / "busy").iterdir() if p.is_dir()]
         command("backup", "verify", busy)
         command("restore", busy, "--data", top / "early")
@@ -266,7 +274,7 @@ def a_backup_holds_everything(top):
         now = answers(town)
         for path, text in then.items():
             at = next((n for n, (a, b) in enumerate(zip(text, now[path])) if a != b), 0)
-        assert now[path] == text, (path, text[max(0, at - 100):at + 300], now[path][max(0, at - 100):at + 300])
+            assert now[path] == text, (path, text[max(0, at - 100):at + 300], now[path][max(0, at - 100):at + 300])
         # Merging needs the objects, the refs and the settings.
         for repo, word in (("bob/open", "plain"), (town.secret, WORD)):
             [(repository,)] = w.query("SELECT id FROM repositories WHERE name = ?", repo.split("/")[1])
