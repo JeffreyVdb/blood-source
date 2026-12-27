@@ -1,4 +1,5 @@
 import { useLocation, useParams, type RouteSectionProps } from '@solidjs/router';
+import * as t from '#texts/repository';
 import { createEffect, createMemo, createSignal, lazy, Loading, Show } from 'solid-js';
 import { fetchPage } from '../../api/page';
 import type { OfRepo, Point, Repo } from '../../api/shapes';
@@ -52,7 +53,7 @@ export default function RepoFrame(props: RouteSectionProps) {
     const rest = path().slice(at.length);
     const list: Tab[] = [
       {
-        words: 'Files',
+        words: t.files,
         icon: 'folder',
         to: pointAddress(now, here),
         current: /^(\/(src|blame|licence)(\/|$)|$)/.test(rest),
@@ -62,14 +63,14 @@ export default function RepoFrame(props: RouteSectionProps) {
     if (!now.empty) {
       list.push(
         {
-          words: 'Commits',
+          words: t.commits,
           icon: 'commit',
           to: pointAddress(now, here, '', 'commits'),
           current: /^\/(commits?|graph)(\/|$)/.test(rest),
           keys: 'g c',
         },
         {
-          words: 'Branches',
+          words: t.branches,
           icon: 'branch',
           to: `${at}/branches`,
           count: now.branches,
@@ -77,7 +78,7 @@ export default function RepoFrame(props: RouteSectionProps) {
           keys: 'g b',
         },
         {
-          words: 'Tags',
+          words: t.tags,
           icon: 'tag',
           to: `${at}/tags`,
           count: now.tags,
@@ -88,7 +89,7 @@ export default function RepoFrame(props: RouteSectionProps) {
     }
     if (now.permission === 'admin' || now.permission === 'owner') {
       list.push({
-        words: 'Settings',
+        words: t.settings,
         icon: 'gear',
         to: `${at}/settings`,
         current: rest.startsWith('/settings'),
@@ -111,7 +112,7 @@ export default function RepoFrame(props: RouteSectionProps) {
     }));
     if (now.empty) return pages;
     return [
-      { words: 'Go to file', group, icon: 'file', keys: 't', run: () => setFinding(true) },
+      { words: t.goToFile, group, icon: 'file', keys: 't', run: () => setFinding(true) },
       ...pages,
     ];
   });
@@ -148,10 +149,10 @@ function Name(props: { repo: Repo }) {
         </a>
       </p>
       <Show when={props.repo.private}>
-        <span class="label">Private</span>
+        <span class="label">{t.isPrivate}</span>
       </Show>
       <Show when={props.repo.archived}>
-        <span class="label">Archived: read only</span>
+        <span class="label">{t.archived}</span>
       </Show>
     </div>
   );

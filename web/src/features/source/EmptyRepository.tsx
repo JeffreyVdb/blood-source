@@ -1,10 +1,11 @@
+import * as t from '#texts/repository-empty';
 import { createEffect, For, Show } from 'solid-js';
 import { forget } from '../../api/page';
 import type { Repo } from '../../api/shapes';
 import { repoAddress } from '../../app/addresses';
 import { CopyButton } from '../../design/CopyButton';
 import { Empty } from '../../design/Empty';
-import { cloneAddress, CloneAddress } from '../repository/CloneMenu';
+import { cloneAddress, CloneAddress } from '../repository/ClonePanel';
 
 /** A repository without a commit at its default branch: how to bring the first one. */
 export default function EmptyRepository(props: { repo: Repo }) {
@@ -12,12 +13,8 @@ export default function EmptyRepository(props: { repo: Repo }) {
   useFirstPush(() => props.repo);
   return (
     <Show when={props.repo.empty} fallback={<NoDefault repo={props.repo} />}>
-      <Empty title="No commits yet">
-        <p>
-          {mayPush()
-            ? 'Push the first one from your computer. This page shows it as soon as it is here.'
-            : 'There is nothing to see until somebody pushes.'}
-        </p>
+      <Empty title={t.title}>
+        <p>{mayPush() ? t.pushFirst : t.nothingYet}</p>
       </Empty>
       <Show when={mayPush()}>
         <Commands repo={props.repo} />
@@ -73,8 +70,10 @@ function Commands(props: { repo: Repo }) {
   const isSsh = () => address() === props.repo.clone_ssh;
   const ways = () => [
     {
-      title: 'A new project',
-      about: 'In an empty directory, or in one with files that are not in Git yet.',
+      title: t.newProject,
+      about: t.newProjectAbout,
+      commands: t.newProjectCommands,
+      copy: t.copyNewProject,
       lines: [
         `git init -b ${branch()}${format()}`,
         'git add .',
@@ -84,8 +83,10 @@ function Commands(props: { repo: Repo }) {
       ],
     },
     {
-      title: 'A repository you have',
-      about: 'All its branches and tags come along.',
+      title: t.existing,
+      about: t.existingAbout,
+      commands: t.existingCommands,
+      copy: t.copyExisting,
       lines: [
         `git remote add origin ${address()}`,
         'git push -u origin --all',
@@ -100,15 +101,11 @@ function Commands(props: { repo: Repo }) {
         <p class="hint">
           <Show
             when={isSsh()}
-            fallback={
-              <>
-                Git asks for a password: give it an access token.{' '}
-                <a href="/user/settings/applications">Make a token</a>
-              </>
-            }
+            fallback={t.needsToken({
+              link: (words) => <a href="/user/settings/applications">{words}</a>,
+            })}
           >
-            Git needs an SSH key that belongs to your account.{' '}
-            <a href="/user/settings/keys">Add a key</a>
+            {t.needsKey({ link: (words) => <a href="/user/settings/keys">{words}</a> })}
           </Show>
         </p>
       </div>
@@ -118,13 +115,10 @@ function Commands(props: { repo: Repo }) {
             <h2 class="title">{way().title}</h2>
             <p>{way().about}</p>
             <div class="sheet begin-commands">
-              <pre class="code" tabindex="0" aria-label={`Commands: ${way().title}`}>
+              <pre class="code" tabindex="0" aria-label={way().commands}>
                 {way().lines.join('\n')}
               </pre>
-              <CopyButton
-                text={way().lines.join('\n')}
-                label={`Copy the commands: ${way().title}`}
-              />
+              <CopyButton text={way().lines.join('\n')} label={way().copy} />
             </div>
           </section>
         )}
@@ -140,10 +134,12 @@ const shellWord = (word: string) =>
 function NoDefault(props: { repo: Repo }) {
   return (
     <div class="sheet panel">
-      <h2 class="title">The default branch does not exist</h2>
+      <h2 class="title">{t.noDefault}</h2>
       <p>
-        It is <code class="address">{props.repo.default_branch}</code>, and nobody has pushed it
-        yet. <a href={`${repoAddress(props.repo)}/branches`}>See the branches there are</a>
+        {t.noDefaultAbout({
+          branch: () => <code class="address">{props.repo.default_branch}</code>,
+          link: (words) => <a href={`${repoAddress(props.repo)}/branches`}>{words}</a>,
+        })}
       </p>
     </div>
   );

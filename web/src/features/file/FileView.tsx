@@ -1,5 +1,7 @@
 import { useLocation, useNavigate } from '@solidjs/router';
-import { number } from '../../app/language';
+import * as t from '#texts/file';
+import * as repository from '#texts/repository';
+import * as source from '#texts/source';
 import { createSignal, Match, Show, Switch } from 'solid-js';
 import type { FileAnswer } from '../../api/shapes-source';
 import { useActions } from '../../app/actions';
@@ -21,6 +23,9 @@ import { FileTree } from './FileTree';
 import { sizeInWords } from '../../app/size';
 import './file.css';
 
+/** A name, the same in every language. */
+const HASH = 'SHA-256';
+
 /** One file, with all others beside it. */
 export default function FileView(props: { data: FileAnswer }) {
   useLastCommitLater(() => props.data);
@@ -34,10 +39,10 @@ export default function FileView(props: { data: FileAnswer }) {
   const hasText = () => props.data.file.code !== undefined;
   useActions(() => {
     const at = props.data;
-    const group = 'This file';
+    const group = t.thisFile;
     return [
       {
-        words: beside() ? 'Hide the files' : 'Show the files',
+        words: beside() ? t.hideFiles : t.showFiles,
         group,
         icon: 'sidebar',
         keys: 'f',
@@ -46,7 +51,7 @@ export default function FileView(props: { data: FileAnswer }) {
       ...(hasText()
         ? [
             {
-              words: 'Who changed what (blame)',
+              words: t.showBlame,
               group,
               icon: 'blame' as const,
               keys: 'b',
@@ -58,7 +63,7 @@ export default function FileView(props: { data: FileAnswer }) {
         ? []
         : [
             {
-              words: 'Permanent link to this commit',
+              words: t.lastingLink,
               group,
               icon: 'link' as const,
               keys: 'y',
@@ -67,7 +72,7 @@ export default function FileView(props: { data: FileAnswer }) {
                   replace: true,
                   scroll: false,
                 });
-                toast(`The address now stays with commit ${shortId(at.point.commit)}.`);
+                toast(t.addressStays({ id: shortId(at.point.commit) }));
               },
             },
           ]),
@@ -75,7 +80,10 @@ export default function FileView(props: { data: FileAnswer }) {
   });
 
   return (
-    <Page title={`${props.data.path} at ${pointName(props.data.point)}`} heading="own">
+    <Page
+      title={source.titleOfPath({ path: props.data.path, point: pointName(props.data.point) })}
+      heading="own"
+    >
       <SourceTools
         repo={props.data.repo}
         point={props.data.point}
@@ -85,8 +93,8 @@ export default function FileView(props: { data: FileAnswer }) {
           <button
             class="icon-button files-button"
             type="button"
-            aria-label="Files"
-            title={beside() ? 'Hide the files' : 'Show the files'}
+            aria-label={repository.files}
+            title={beside() ? t.hideFiles : t.showFiles}
             aria-expanded={(isWide() ? filesShown() : drawer()) ? 'true' : 'false'}
             onClick={switchFiles}
           >
@@ -96,14 +104,14 @@ export default function FileView(props: { data: FileAnswer }) {
       />
       <div class={['file-page', { 'with-files': beside() }]}>
         <Show when={beside()}>
-          <aside class="sheet files" aria-label="Files">
+          <aside class="sheet files" aria-label={repository.files}>
             <FileTree repo={props.data.repo} point={props.data.point} path={props.data.path} />
           </aside>
         </Show>
         <div class="sheet code-sheet file-sheet">
           <Show
             when={props.data.last}
-            fallback={<p class="last-commit-later muted">Looking for the last commit…</p>}
+            fallback={<p class="last-commit-later muted">{t.lookingForLast}</p>}
           >
             {(last) => <LastCommitLine repo={props.data.repo} commit={last()} />}
           </Show>
@@ -111,7 +119,7 @@ export default function FileView(props: { data: FileAnswer }) {
         </div>
       </div>
       <Show when={drawer() && !isWide()}>
-        <Dialog title="Files" kind="side" onClose={() => setDrawer(false)}>
+        <Dialog title={repository.files} kind="side" onClose={() => setDrawer(false)}>
           <FileTree
             repo={props.data.repo}
             point={props.data.point}
@@ -139,15 +147,15 @@ function Body(props: { data: FileAnswer }) {
     <>
       <FileHead at={props.data} view="src">
         <Show when={hasTwo()}>
-          <nav class="segments" aria-label="Show as">
+          <nav class="segments" aria-label={source.showAs}>
             <a href={location.pathname} aria-current={asSource() ? undefined : 'true'}>
-              {isDrawing() ? 'Picture' : 'Preview'}
+              {isDrawing() ? t.asPicture : t.asPreview}
             </a>
             <a
               href={`${location.pathname}?display=source`}
               aria-current={asSource() ? 'true' : undefined}
             >
-              Source
+              {t.asSource}
             </a>
           </nav>
         </Show>
@@ -163,25 +171,23 @@ function Body(props: { data: FileAnswer }) {
           {(pointer) => (
             <>
               <div class="file-other pointer">
-                <p>
-                  <strong>Stored with Git LFS.</strong> Blood Source does not have the file itself.
-                </p>
+                <p>{t.inLfs({ strong: (words) => <strong>{words}</strong> })}</p>
                 <dl class="named">
                   <div>
-                    <dt>Size</dt>
-                    <dd class="num" title={`${number(pointer().size)} bytes`}>
+                    <dt>{t.size}</dt>
+                    <dd class="num" title={t.bytes({ count: pointer().size })}>
                       {sizeInWords(pointer().size)}
                     </dd>
                   </div>
                   <div>
-                    <dt>SHA-256</dt>
+                    <dt>{HASH}</dt>
                     <dd>
                       <code>{pointer().sha256}</code>
-                      <CopyButton label="Copy the hash" text={pointer().sha256} />
+                      <CopyButton label={t.copyHash} text={pointer().sha256} />
                     </dd>
                   </div>
                 </dl>
-                <p class="muted">This is the pointer that the repository has in its place:</p>
+                <p class="muted">{t.pointer}</p>
               </div>
               <Show when={file().code}>
                 {(code) => <Code code={code()} label={props.data.path} />}
@@ -200,12 +206,13 @@ function PictureView(props: { data: FileAnswer }) {
   const address = () => placeAddress(props.data.repo, props.data.point, props.data, 'media');
   const picture = () => props.data.file.picture;
   const name = () => props.data.path.slice(props.data.path.lastIndexOf('/') + 1);
+  const words = () => {
+    const { format = '', width, height } = picture() ?? {};
+    return width ? t.pictureSize({ format, width, height: height ?? 0 }) : format;
+  };
   return (
     <figure class="picture">
-      <Show
-        when={failed() !== address()}
-        fallback={<p class="panel">The browser can't show this picture.</p>}
-      >
+      <Show when={failed() !== address()} fallback={<p class="panel">{t.pictureNotShown}</p>}>
         <div class="picture-ground">
           <img
             src={address()}
@@ -216,12 +223,7 @@ function PictureView(props: { data: FileAnswer }) {
           />
         </div>
       </Show>
-      <figcaption class="num">
-        {picture()?.format}
-        <Show when={picture()?.width}>
-          , {number(picture()?.width ?? 0)} × {number(picture()?.height ?? 0)} pixels
-        </Show>
-      </figcaption>
+      <figcaption class="num">{words()}</figcaption>
     </figure>
   );
 }
@@ -234,56 +236,54 @@ function Other(props: { data: FileAnswer }) {
     <div class="file-other">
       <Switch>
         <Match when={file().what === 'empty'}>
-          <p>This file is empty.</p>
+          <p>{t.isEmpty}</p>
         </Match>
         <Match when={file().what === 'binary'}>
-          <p>This file is not text, so it can't be shown here.</p>
+          <p>{t.isBinary}</p>
           <Download data={props.data} />
         </Match>
         <Match when={file().what === 'large' || file().what === 'text'}>
-          <p>This file is too large to show here: {sizeInWords(file().size)}.</p>
+          <p>{t.isLarge({ size: sizeInWords(file().size) })}</p>
           <Download data={props.data} />
         </Match>
         <Match when={file().target}>
           {(target) => (
             <>
               <p>
-                This is a symbolic link to{' '}
-                <Show when={target().link !== null} fallback={<code>{target().text}</code>}>
-                  <a href={`${at()}/${encodePath(props.data.point.name)}/${target().link}`}>
-                    <code>{target().text}</code>
-                  </a>
-                </Show>
-                .
+                {t.isLink({
+                  target: () => (
+                    <Show when={target().link !== null} fallback={<code>{target().text}</code>}>
+                      <a href={`${at()}/${encodePath(props.data.point.name)}/${target().link}`}>
+                        <code>{target().text}</code>
+                      </a>
+                    </Show>
+                  ),
+                })}
               </p>
               <Show when={target().link === null}>
-                <p class="muted">
-                  {target().outside
-                    ? 'That is outside this repository.'
-                    : 'There is nothing at that path.'}
-                </p>
+                <p class="muted">{target().outside ? t.linkLeadsOutside : t.linkLeadsNowhere}</p>
               </Show>
             </>
           )}
         </Match>
         <Match when={file().what === 'submodule'}>
-          <p>This is a submodule: another repository, at one of its commits.</p>
+          <p>{t.isSubmodule}</p>
           <dl class="named">
             <div>
-              <dt>Commit</dt>
+              <dt>{t.commit}</dt>
               <dd>
                 <code>{file().id}</code>
-                <CopyButton label="Copy the id of the commit" text={file().id} />
+                <CopyButton label={t.copyCommit} text={file().id} />
               </dd>
             </div>
             <div>
-              <dt>Repository</dt>
+              <dt>{t.repository}</dt>
               <dd>
-                <Show when={file().address} fallback="Not named in .gitmodules">
+                <Show when={file().address} fallback={t.notNamed}>
                   {(address) => (
                     <>
                       <code>{address()}</code>
-                      <CopyButton label="Copy the address of the repository" text={address()} />
+                      <CopyButton label={t.copyRepository} text={address()} />
                     </>
                   )}
                 </Show>
@@ -301,7 +301,7 @@ function Download(props: { data: FileAnswer }) {
     <p>
       <a class="button" href={rawAddress(props.data)} download="">
         <Icon name="download" />
-        Download
+        {t.download}
       </a>
     </p>
   );

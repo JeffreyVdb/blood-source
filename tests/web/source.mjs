@@ -117,7 +117,7 @@ describe("README", { concurrency: 4 }, () => {
     );
     // The one that is not there says so.
     await readme
-      .locator(".remote-image", { hasText: "can't be shown" })
+      .locator(".remote-image", { hasText: "can’t be shown" })
       .waitFor();
     assert.equal(await readme.locator("script, iframe, [onclick]").count(), 0);
   });

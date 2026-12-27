@@ -1,4 +1,5 @@
 import type { JSX } from '@solidjs/web';
+import * as t from '#texts/repository';
 import type { Point, Repo } from '../../api/shapes';
 import { placeAddress, type View } from '../../app/addresses';
 import { useRepo } from '../../app/repo';
@@ -36,10 +37,10 @@ export function SourceTools(props: {
         <Crumbs repo={props.repo} point={props.point} path={props.path} link={props.link} />
       )}
       <div class="source-tools-end">
-        <button class="button quiet" type="button" title="Go to file" onClick={findFile}>
+        <button class="button quiet" type="button" title={t.goToFile} onClick={findFile}>
           <Icon name="search" />
-          <span class="wide-words">Go to file</span>
-          <span class="sr narrow-words">Go to file</span>
+          <span class="wide-words">{t.goToFile}</span>
+          <span class="sr narrow-words">{t.goToFile}</span>
         </button>
         {props.children}
       </div>

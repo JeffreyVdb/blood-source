@@ -1,5 +1,7 @@
+import * as t from '#texts/blame';
+
 /** How old a line is, in steps that mean the same in every file. 0 is the newest. */
-export const AGES = ['Under a month', 'Under 6 months', 'Under a year', 'Under 3 years', 'Older'];
+export const AGES = [t.underMonth, t.underHalfYear, t.underYear, t.underThreeYears, t.older];
 const DAY = 86_400_000;
 const STEPS = [30, 182, 365, 3 * 365];
 

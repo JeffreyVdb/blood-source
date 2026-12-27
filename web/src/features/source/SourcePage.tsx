@@ -1,3 +1,4 @@
+import * as t from '#texts/source';
 import { lazy, Match, Switch } from 'solid-js';
 import type { DirAnswer, FileAnswer } from '../../api/shapes-source';
 import { Answered } from '../../app/Answered';
@@ -33,8 +34,13 @@ const asFile = (data: DirAnswer | FileAnswer) => (data.page === 'file' ? data : 
 
 function Directory(props: { data: DirAnswer }) {
   useLater(() => props.data);
+  const title = () => {
+    const { path } = props.data;
+    const point = pointName(props.data.point);
+    return path ? t.titleOfPath({ path, point }) : t.titleOfTop({ point });
+  };
   return (
-    <Page title={`${props.data.path || 'Files'} at ${pointName(props.data.point)}`} heading="own">
+    <Page title={title()} heading="own">
       <SourceTools
         repo={props.data.repo}
         point={props.data.point}

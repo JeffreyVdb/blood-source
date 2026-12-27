@@ -1,5 +1,5 @@
+import * as t from '#texts/source-pictures';
 import { createMemo, createSignal, For, Show } from 'solid-js';
-import { number } from '../../app/language';
 import type { Entry } from '../../api/shapes';
 import { Icon } from '../../design/Icon';
 import { sizeInWords } from '../../app/size';
@@ -23,9 +23,9 @@ export default function Pictures(props: { entries: Entry[]; base: string }) {
       </ul>
       <Show when={all().length > most()}>
         <p class="tree-cut">
-          {number(most())} of {number(all().length)} pictures.{' '}
+          {t.isCut({ shown: most(), count: all().length })}{' '}
           <button class="as-link" type="button" onClick={() => setMost((now) => now + PAGE)}>
-            Show more
+            {t.more}
           </button>
         </p>
       </Show>
@@ -37,6 +37,7 @@ function Preview(props: { entry: Entry; base: string }) {
   const [failed, setFailed] = createSignal(false);
   const link = () => props.entry.link ?? encodeURIComponent(props.entry.name);
   const isSmall = () => (props.entry.size ?? 0) <= MOST_BYTES;
+  const size = () => sizeInWords(props.entry.size ?? 0);
   // The address of the directory is `/{owner}/{repo}/src/…`, and that of its files the same.
   const media = () => props.base.replace(/^(\/[^/]+\/[^/]+)\/src\//, '$1/media/');
   return (
@@ -54,10 +55,7 @@ function Preview(props: { entry: Entry; base: string }) {
           </Show>
         </span>
         <span class="preview-name">{props.entry.name}</span>
-        <span class="muted num">
-          {sizeInWords(props.entry.size ?? 0)}
-          {failed() ? ', no preview' : ''}
-        </span>
+        <span class="muted num">{failed() ? t.noPreview({ size: size() }) : size()}</span>
       </a>
     </li>
   );

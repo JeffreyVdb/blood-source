@@ -1,5 +1,5 @@
 import { useLocation } from '@solidjs/router';
-import { number } from '../../app/language';
+import * as t from '#texts/source';
 import { createMemo, createSignal, For, lazy, onSettled, Show } from 'solid-js';
 import { pageAddress } from '../../api/page';
 import type { Entry, Tree } from '../../api/shapes';
@@ -51,16 +51,16 @@ export function Entries(props: { tree: Tree; path: string }) {
         {(last) => <LastCommitLine repo={props.tree.repo} commit={last()} />}
       </Show>
       <Show when={hasManyPictures(props.tree.entries)}>
-        <nav class="tree-views" aria-label="Show as">
+        <nav class="tree-views" aria-label={t.showAs}>
           <div class="segments">
             <a href={location.pathname} aria-current={asPictures() ? undefined : 'true'}>
-              List
+              {t.asList}
             </a>
             <a
               href={`${location.pathname}?display=pictures`}
               aria-current={asPictures() ? 'true' : undefined}
             >
-              Pictures
+              {t.asPictures}
             </a>
           </div>
         </nav>
@@ -81,8 +81,11 @@ export function Entries(props: { tree: Tree; path: string }) {
       </Show>
       <Show when={props.tree.total > props.tree.entries.length}>
         <p class="tree-cut">
-          These are the first {number(props.tree.entries.length)} of {number(props.tree.total)}{' '}
-          entries. Press <kbd>T</kbd> to find any other by its name.
+          {t.isCut({
+            shown: props.tree.entries.length,
+            count: props.tree.total,
+            key: () => <kbd>T</kbd>,
+          })}
         </p>
       </Show>
     </div>
@@ -162,7 +165,7 @@ function Piece(props: {
           aria-label={
             props.only
               ? undefined
-              : `Entries ${props.from + 1} to ${props.from + props.entries.length}`
+              : t.entries({ from: props.from + 1, to: props.from + props.entries.length })
           }
         >
           <colgroup>
@@ -172,9 +175,9 @@ function Piece(props: {
           </colgroup>
           <thead class="sr">
             <tr>
-              <th scope="col">Name</th>
-              <th scope="col">Last commit</th>
-              <th scope="col">When</th>
+              <th scope="col">{t.name}</th>
+              <th scope="col">{t.lastCommit}</th>
+              <th scope="col">{t.when}</th>
             </tr>
           </thead>
           <tbody>
@@ -186,7 +189,7 @@ function Piece(props: {
                       <span class="file-icon dir" aria-hidden="true">
                         ..
                       </span>
-                      <span class="sr">The directory above</span>
+                      <span class="sr">{t.above}</span>
                     </a>
                   </td>
                   <td class="tree-commit" />

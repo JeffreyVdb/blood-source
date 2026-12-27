@@ -1,4 +1,6 @@
 import { useNavigate } from '@solidjs/router';
+import * as repository from '#texts/repository';
+import * as t from '#texts/repository-find';
 import { createMemo, createSignal, For, onSettled } from 'solid-js';
 import { ApiError, getJson, inWords } from '../../api/client';
 import { BASE, fetchPage } from '../../api/page';
@@ -51,7 +53,7 @@ export default function GoToFile(props: { repo: Repo; point?: Point; onClose: ()
       // Pages such as the list of branches are not about a commit. Then it is the default branch.
       const at =
         props.point ?? (await fetchPage<{ point?: Point }>(repoAddress(props.repo))).data?.point;
-      if (!at) throw new ApiError('status', 'The default branch has no files.');
+      if (!at) throw new ApiError('status', t.noFiles);
       setPoint(at);
       setFiles(await filesOf(props.repo, at.commit));
     };
@@ -74,24 +76,24 @@ export default function GoToFile(props: { repo: Repo; point?: Point; onClose: ()
   };
   const title = () => {
     const at = point();
-    return at ? `Go to file at ${pointName(at)}` : 'Go to file';
+    return at ? t.titleAt({ point: pointName(at) }) : repository.goToFile;
   };
 
   return (
     <Dialog title={title()} kind="top" onClose={() => props.onClose()}>
       <Picker
         label={title()}
-        placeholder="Some letters of a path"
+        placeholder={t.placeholder}
         text={text()}
         onText={setText}
         groups={[
           {
-            name: files()?.complete === false ? 'Only the first files of this large tree' : '',
+            name: files()?.complete === false ? t.isCut : '',
             choices: choices(),
           },
         ]}
         busy={!files() && !error()}
-        none={<p>{error() || 'No path has these letters in this order.'}</p>}
+        none={<p>{error() || t.none}</p>}
         onPick={(picked) => {
           props.onClose();
           if (picked.to) navigate(picked.to);

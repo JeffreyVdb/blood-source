@@ -1,5 +1,6 @@
+import * as repository from '#texts/repository';
+import * as t from '#texts/source';
 import { createMemo, lazy, Match, Show, Switch } from 'solid-js';
-import { number } from '../../app/language';
 import type { EmptyData } from '../../api/shapes';
 import type { HomeAnswer } from '../../api/shapes-source';
 import { Answered } from '../../app/Answered';
@@ -55,10 +56,12 @@ function Home(props: { data: HomeAnswer }) {
             href={pointAddress(props.data.repo, props.data.point, '', 'commits')}
           >
             <Icon name="commit" />
-            <Show when={commits() !== null} fallback="Commits">
+            <Show when={commits() !== null} fallback={repository.commits}>
               <span>
-                <strong class="num">{number(commits() ?? 0)}</strong>{' '}
-                {commits() === 1 ? 'commit' : 'commits'}
+                {t.commits({
+                  count: commits() ?? 0,
+                  number: (words) => <strong class="num">{words}</strong>,
+                })}
               </span>
             </Show>
           </a>

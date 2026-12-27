@@ -1,3 +1,4 @@
+import * as t from '#texts/repository';
 import { createSignal, lazy, Loading, onSettled, Show } from 'solid-js';
 import type { Point, PointKind, Repo } from '../../api/shapes';
 import { useActions } from '../../app/actions';
@@ -11,9 +12,16 @@ const SwitchRef = lazy(loadSwitch);
 
 export const ICONS = { branch: 'branch', tag: 'tag', commit: 'commit' } as const;
 
+const SWITCH = {
+  branch: t.switchFromBranch,
+  tag: t.switchFromTag,
+  commit: t.switchFromCommit,
+};
+const CHOICE = { branch: t.choiceOfBranch, tag: t.choiceOfTag, commit: t.choiceOfCommit };
+
 export interface SwitcherProps {
   repo: Repo;
-  /** Nothing if the page is not at one place. Then `words` says what it shows. */
+  /** Nothing if the page is not at one place. Then `words` says what it shows: all branches, if there is no `label`. */
   point?: Pick<Point, 'kind' | 'name'>;
   words?: string;
   /** For a page with two of them: what this one is for, such as 'Compare with'. */
@@ -31,11 +39,18 @@ export interface SwitcherProps {
  */
 export function RefSwitcher(props: SwitcherProps) {
   const [open, setOpen] = createSignal(false);
-  const from = () => (props.point ? `${props.point.kind} ${props.point.name}` : props.words);
+  /** What it does, for those who cannot see where it stands. */
+  const about = () => {
+    const { point, label, words = '' } = props;
+    if (!label) return point ? SWITCH[point.kind]({ name: pointName(point) }) : t.switchFromAll;
+    return point
+      ? CHOICE[point.kind]({ label, name: pointName(point) })
+      : t.choice({ label, name: words });
+  };
   onSettled(() => soon(() => void loadSwitch()));
   useActions(() => [
     {
-      words: props.label ?? 'Switch branch or tag',
+      words: props.label ?? t.switchRef,
       group: `${props.repo.owner}/${props.repo.name}`,
       icon: 'branch',
       keys: props.keys ?? 'w',
@@ -48,14 +63,11 @@ export function RefSwitcher(props: SwitcherProps) {
         class="button quiet ref-button"
         type="button"
         aria-haspopup="dialog"
-        title={props.label ?? `Switch from ${from()}`}
+        aria-label={about()}
+        title={props.label ?? about()}
         onClick={() => setOpen(true)}
       >
         <Icon name={ICONS[props.point?.kind ?? 'branch']} />
-        <span class="sr">
-          {props.label ? `${props.label}: ` : 'Switch from '}
-          {props.point?.kind}{' '}
-        </span>
         <span class="ref-name">{props.point ? pointName(props.point) : props.words}</span>
         <Icon name="down" />
       </button>
