@@ -1,9 +1,9 @@
 # Benchmark: Blood Source, Forgejo and Gitea
 
-Measured on 2026-12-27 on GitHub's standard machines, x86-64 and arm64, in [one run](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) of about an hour: Blood Source at commit `efa9624`, Forgejo 17.0.5 and Gitea 28.5.0. We make Blood Source, so read this with that in mind. [What could be unfair](#what-could-be-unfair) lists what we know of.
+Measured on 2026-12-27 on GitHub's standard machines, x86-64 and arm64, in [one run](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) of about 40 minutes: Blood Source at commit `3e498a0`, Forgejo 17.0.5 and Gitea 28.5.0. We make Blood Source, so read this with that in mind. [What could be unfair](#what-could-be-unfair) lists what we know of.
 
-- **What is measured and by which rules** is in [bench/TASKS.md](../bench/TASKS.md), which explains every name in the tables below. The [first rules](https://github.com/JeffreyVdb/blood-source/blob/a25ab84/bench/TASKS.md) were published before any time was taken. They were revised during trials, in which we saw some numbers, and after a [first complete run](https://github.com/JeffreyVdb/blood-source/blob/fc291bb/docs/BENCHMARK.md) of the same day. The [final ones](https://github.com/JeffreyVdb/blood-source/blob/efa9624/bench/TASKS.md) are those of commit `efa9624`, made before this run started. [Every change, and whom it favours](../bench/TASKS.md#what-changed-and-whom-it-favours), is listed. Between the two runs Blood Source was made faster for large repositories, because the first one showed that it was slow there. The versions of Forgejo and Gitea are the same.
-- **Raw results** are in [bench/results](../bench/results), this run in `2026-12-27-2`. No round was left out, and no visit had to be repeated. [bench/tables](../bench/tables) makes every table of this page from them, so no number in a table was typed by hand.
+- **What is measured and by which rules** is in [bench/TASKS.md](../bench/TASKS.md), which explains every name in the tables below. The [first rules](https://github.com/JeffreyVdb/blood-source/blob/a25ab84/bench/TASKS.md) were published before any time was taken. They were revised during trials, in which we saw some numbers, and after two complete runs of the same day, the [first](https://github.com/JeffreyVdb/blood-source/blob/fc291bb/docs/BENCHMARK.md) and the [second](https://github.com/JeffreyVdb/blood-source/blob/b13b364/docs/BENCHMARK.md). The [final ones](https://github.com/JeffreyVdb/blood-source/blob/3e498a0/bench/TASKS.md) are those of commit `3e498a0`, made before this run started. [Every change, and whom it favours](../bench/TASKS.md#what-changed-and-whom-it-favours), is listed. After the first run Blood Source was made faster for large repositories, because that run showed that it was slow there. The third was made because Blood Source has got issues, merge requests, protected branches and webhooks since the second, and numbers without them would no longer be true. The versions of Forgejo and Gitea are the same in all three.
+- **Raw results** are in [bench/results](../bench/results), this run in `2026-12-27-3`. No round was left out, and no visit had to be repeated. [bench/tables](../bench/tables) makes every table of this page from them, so no number in a table was typed by hand.
 - **How to read the tables:** the median of 5 rounds, in brackets the smallest and the largest. Two programs count as different only if these ranges do not overlap and the medians are at least 10% apart. A value whose middle half spreads over more than 25% of the median is "too noisy" and not printed. "–" means not measured or not possible.
 
 Forgejo and Gitea are mature projects that do far more than Blood Source. Blood Source has no CI, no packages, no wiki, no large files (Git LFS), no mirrors and no releases with files yet, and nobody has run it for years. Please read [what this does not show](#what-this-does-not-show) before you quote a number.
@@ -15,39 +15,40 @@ Medians. Where two numbers stand for one program, the first is x86-64 and the se
 <!-- table short -->
 |  | Blood Source | Forgejo | Gitea |
 |---|---|---|---|
-| Start until the first answer | 497 / 30 ms | 502 / 387 ms | 475 / 385 ms |
-| Memory (`anon`), idle | 5.5 / 5.6 MB | 104 / 104 MB | 96 / 97 MB |
-| Memory (`anon`), mixed load, highest | 106 / 107 MB | 426 / 420 MB | 411 / 375 MB |
-| The same, **nothing kept in memory** by Blood Source | 893 / 901 MB | 426 / 420 MB | 411 / 375 MB |
-| A small push over HTTP | 44 / 41 ms | 357 / 286 ms | 339 / 255 ms |
-| A file nobody asked for before, server time | 12 / 10 ms | 66 / 62 ms | 133 / 108 ms |
-| Clone of git/git | 31 / 15 s | 31 / 15 s | 31 / 15 s |
-| First page of git/git, server time, answer kept | 3.0 / 2.1 ms | 140 / 123 ms | 117 / 92 ms |
-| The same, **nothing kept in memory** by Blood Source | 25 / 19 ms | 140 / 123 ms | 117 / 92 ms |
-| The same, the first view **after a push** | 17 / 21 ms | 4.2 / 6.9 s | 6.9 / 6.3 s |
-| The same, the first view **after a restart** | 22 / 27 ms | 2.3 / 5.8 s | 2.2 / 5.7 s |
-| The same page in a browser, first visit, first screen | 187 / 280 ms | 171 / 236 ms | 182 / 216 ms |
-| In a browser, first view after a push, complete | 304 / 427 ms | too noisy / 7.3 s | 4.3 / 3.9 s |
+| Start until the first answer | 53 / 35 ms | 582 / 280 ms | 541 / 280 ms |
+| Memory (`anon`), idle | 6.9 / 6.9 MB | 100 / 105 MB | 96 / 93 MB |
+| Memory (`anon`), mixed load, highest | 134 / 140 MB | 433 / 437 MB | 371 / 473 MB |
+| The same, **nothing kept in memory** by Blood Source | 866 / 907 MB | 433 / 437 MB | 371 / 473 MB |
+| A small push over HTTP | 44 / 38 ms | 366 / 274 ms | 343 / 246 ms |
+| A file nobody asked for before, server time | 11 / 11 ms | 61 / 62 ms | 114 / 112 ms |
+| Clone of git/git | 22 / 18 s | 22 / 18 s | 22 / 18 s |
+| First page of git/git, server time, answer kept | 2.4 / 2.2 ms | 105 / 122 ms | 86 / 93 ms |
+| The same, **nothing kept in memory** by Blood Source | 21 / 20 ms | 105 / 122 ms | 86 / 93 ms |
+| The same, the first view **after a push** | 27 / 26 ms | 11 / 7.2 s | 10 / 6.6 s |
+| The same, the first view **after a restart** | 28 / 25 ms | 6.1 / 5.8 s | 6.0 / 5.7 s |
+| The same page in a browser, first visit, first screen | 284 / 286 ms | 237 / 238 ms | 223 / 227 ms |
+| In a browser, first view after a push, complete | 405 / 486 ms | 11 / 7.8 s | 9.4 / 4.1 s |
 <!-- end -->
 
-- **Better on both architectures:** allocated memory with default settings, small pushes, the time of the server for pages, also for those that nobody asked for before, and the first page after a push or a restart.
-- **No clear difference:** the time of large clones, shallow clones and the first push of a large repository. On x86-64 also the start.
+- **Better on both architectures:** the start, allocated memory with default settings, small pushes, the time of the server for pages, also for those that nobody asked for before, and the first page after a push or a restart.
+- **No clear difference:** the time of large clones, shallow clones and the first push of a large repository.
 - **Worse:** many first visits in a browser, memory under load when nothing is kept in memory, a README with many pictures when it is not in memory, and what an agent has to read for some tasks. Details follow.
 
 ## Where Blood Source is slower or worse
 
 The most important first. Numbers are medians, x86-64 / arm64.
 
-1. **First visits in a browser.** The server answers sooner, and the page is still often there later. The browser has to fetch more files and draw the page itself. On arm64 the first screen of `home`, `home-small`, `home-images` and `history` comes later than with both others, on x86-64 that of `home-images` and `history`. The largest gap is 124 ms, for `history` against Gitea on arm64: <!--n browser/history/visit/first blood-source arm64-->281 ms<!--/--> against <!--n browser/history/visit/first gitea arm64-->157 ms<!--/-->. These are visits without any network delay. For `diff` there is no clear difference to Gitea, but the first screen of Blood Source shows no changed line there, where the two others show some.
-2. **Memory under load when nothing is kept in memory:** <!--n load/mixed/memory/anon blood-source-nocache-->893 / 901 MB<!--/-->, about twice as much as Forgejo with <!--n load/mixed/memory/anon forgejo-->426 / 420 MB<!--/--> and Gitea with <!--n load/mixed/memory/anon gitea-->411 / 375 MB<!--/-->. With its default settings it is <!--n load/mixed/memory/anon blood-source-->106 / 107 MB<!--/-->, because the mixed load asks for the same nine pages again and again.
-3. **The slowest pages of that load:** with nothing kept in memory, 1% of the page views take longer than <!--n load/mixed/p99_ms blood-source-nocache-->6.1 / 4.3 s<!--/-->. That is worse than both others on arm64 (<!--n load/mixed/p99_ms forgejo arm64-->3.6 s<!--/--> and <!--n load/mixed/p99_ms gitea arm64-->3.3 s<!--/-->), and no clear difference on x86-64. For one in three views on x86-64 and one in five on arm64, the first answer was not whole, and Blood Source had to be asked again. The median and 95% are better than those of both others.
-4. **A README with 24 pictures, when the answer is not in memory:** <!--n page/home-images/server_ms blood-source-nocache-->49 / 44 ms<!--/-->, against <!--n page/home-images/server_ms forgejo-->33 / 23 ms<!--/--> for Forgejo and <!--n page/home-images/server_ms gitea-->12 / 10 ms<!--/--> for Gitea. Blood Source looks up the size of each picture, so that the page does not jump.
-5. **Start on a slow disk.** On x86-64 Blood Source took <!--n start/first_answer_ms blood-source x86-64-->497 ms<!--/--> until its first answer, no clear difference to the two others. Its five rounds were between 53 and 598 ms. On arm64 it was <!--n start/first_answer_ms blood-source arm64-->30 ms<!--/-->. [We do not know why](#start).
-6. **Work for agents.** Finding a file by its name and reading its beginning through the API costs <!--n agents/find-and-read/tokens blood-source x86-64-->539,879<!--/--> tokens, against <!--n agents/find-and-read/tokens forgejo x86-64-->298,306<!--/--> with Forgejo and <!--n agents/find-and-read/tokens gitea x86-64-->298,315<!--/--> with Gitea. That has two causes: our API gives the tree of files in pages of up to 10,000 entries and theirs in pages of 1,000, so an agent there can stop as soon as it has found the file, and ours cannot give a part of a file. **With Git instead of the API the same task costs <!--n agents/find-and-read-git/tokens blood-source x86-64-->520<!--/--> tokens with all three.** Reading the difference between two branches costs <!--n agents/branch-and-diff/tokens blood-source x86-64-->2,451<!--/--> tokens and 10 requests, against <!--n agents/branch-and-diff/tokens forgejo x86-64-->861<!--/--> and <!--n agents/branch-and-diff/tokens gitea x86-64-->854<!--/--> tokens and 8 requests: our API cannot give it in one answer. Merge requests do not exist yet.
-7. **Small pushes are faster because of what the others do beside Git.** Without their hooks, pushes to Forgejo and Gitea take <!--n git/push-row/ms forgejo-nohooks-->43 / 39 ms<!--/--> and <!--n git/push-row/ms gitea-nohooks-->34 / 33 ms<!--/-->, and to Blood Source <!--n git/push-row/ms blood-source-->47 / 42 ms<!--/-->. [More about this](#why-a-small-push-costs-what-it-costs). Blood Source also writes more for each: <!--n git/push-row/written_bytes blood-source-->98 / 97 KB<!--/-->, against <!--n git/push-row/written_bytes forgejo-->26 / 27 KB<!--/--> for Forgejo and <!--n git/push-row/written_bytes gitea-->30 / 30 KB<!--/--> for Gitea, also when Git syncs everything there.
-8. **Work after a push.** After the first push of git/git, Blood Source puts packs in order. 90 seconds later it has used <!--n later/push-first-later/cpu_ms blood-source-->63 / 57 s<!--/--> of CPU time, <!--n later/push-first/cpu_ms blood-source-->53 / 42 s<!--/--> before that. That is more than Forgejo (<!--n git/push-first/cpu_ms forgejo-->60 / 48 s<!--/-->) and Gitea (<!--n git/push-first/cpu_ms gitea-->60 / 48 s<!--/-->), which do not do this work by default. This was seen once, not five times.
-9. **Clones over SSH** cost the server <!--n git/clone-ssh/cpu_ms blood-source-->2.8 / 1.4 s<!--/--> of CPU time, against <!--n git/clone-ssh/cpu_ms forgejo-->2.6 / 1.3 s<!--/--> for Forgejo and <!--n git/clone-ssh/cpu_ms gitea-->2.6 / 1.2 s<!--/--> for Gitea. On arm64 the difference to Forgejo is too small to count. The time of the clone is the same.
-10. **Doing nothing:** <!--n idle/cpu_ms_per_s blood-source-->1.3 / 1.1 ms<!--/--> of CPU time each second, against <!--n idle/cpu_ms_per_s forgejo-->0.6 / 0.4 ms<!--/--> for Forgejo and <!--n idle/cpu_ms_per_s gitea-->0.6 / 0.4 ms<!--/--> for Gitea. Kernel memory at idle is <!--n idle/kernel blood-source-->3.5 / 3.2 MB<!--/-->, against <!--n idle/kernel forgejo-->1.3 / 1.1 MB<!--/--> and <!--n idle/kernel gitea-->1.2 / 1.1 MB<!--/-->.
+1. **First visits in a browser.** The server answers sooner, and the page is still often there later. The browser has to fetch more files and draw the page itself. On both architectures the first screen of `home`, `home-images` and `history` comes later than with both others, on arm64 also that of `home-small` and `dir`. That of `dir-many` comes later than with Gitea. The largest gap is 142 ms, for `history` against Gitea on arm64: <!--n browser/history/visit/first blood-source arm64-->302 ms<!--/--> against <!--n browser/history/visit/first gitea arm64-->160 ms<!--/-->. These are visits without any network delay. For `diff` there is no clear difference to Gitea, but the first screen of Blood Source shows no changed line there, where the two others show some.
+2. **Memory under load when nothing is kept in memory:** <!--n load/mixed/memory/anon blood-source-nocache-->866 / 907 MB<!--/-->, about twice as much as Forgejo with <!--n load/mixed/memory/anon forgejo-->433 / 437 MB<!--/--> and Gitea with <!--n load/mixed/memory/anon gitea-->371 / 473 MB<!--/-->. With its default settings it is <!--n load/mixed/memory/anon blood-source-->134 / 140 MB<!--/-->, because the mixed load asks for the same nine pages again and again.
+3. **The slowest pages of that load:** with nothing kept in memory, 1% of the page views take longer than <!--n load/mixed/p99_ms blood-source-nocache-->6.2 / 3.3 s<!--/-->. That is worse than both others on arm64 (<!--n load/mixed/p99_ms forgejo arm64-->2.6 s<!--/--> and <!--n load/mixed/p99_ms gitea arm64-->2.6 s<!--/-->), and no clear difference on x86-64. For one in four views on x86-64 and one in five on arm64, the first answer was not whole, and Blood Source had to be asked again. The median and 95% are better than those of both others.
+4. **A README with 24 pictures, when the answer is not in memory:** <!--n page/home-images/server_ms blood-source-nocache-->44 / 45 ms<!--/-->, against <!--n page/home-images/server_ms forgejo-->23 / 30 ms<!--/--> for Forgejo and <!--n page/home-images/server_ms gitea-->9.0 / 10 ms<!--/--> for Gitea. Blood Source looks up the size of each picture, so that the page does not jump.
+5. **Work for agents.** Finding a file by its name and reading its beginning through the API costs <!--n agents/find-and-read/tokens blood-source x86-64-->539,879<!--/--> tokens, against <!--n agents/find-and-read/tokens forgejo x86-64-->298,306<!--/--> with Forgejo and <!--n agents/find-and-read/tokens gitea x86-64-->298,315<!--/--> with Gitea. That has two causes: our API gives the tree of files in pages of up to 10,000 entries and theirs in pages of 1,000, so an agent there can stop as soon as it has found the file, and ours cannot give a part of a file. **With Git instead of the API the same task costs <!--n agents/find-and-read-git/tokens blood-source x86-64-->520<!--/--> tokens with all three.** Reading the difference between two branches costs <!--n agents/branch-and-diff/tokens blood-source x86-64-->2,568<!--/--> tokens and 10 requests, against <!--n agents/branch-and-diff/tokens forgejo x86-64-->861<!--/--> and <!--n agents/branch-and-diff/tokens gitea x86-64-->854<!--/--> tokens and 8 requests: our API cannot give it in one answer. To create a merge request, read it, comment on it and merge it costs about as many tokens with all three through the API. With the command line programs it costs <!--n agents/command-line-merge-request/tokens blood-source x86-64-->212<!--/--> tokens, against <!--n agents/command-line-merge-request/tokens forgejo x86-64-->140<!--/--> and <!--n agents/command-line-merge-request/tokens gitea x86-64-->173<!--/-->.
+6. **Small pushes are faster because of what the others do beside Git.** Without their hooks, pushes to Forgejo and Gitea take <!--n git/push-row/ms forgejo-nohooks-->44 / 37 ms<!--/--> and <!--n git/push-row/ms gitea-nohooks-->36 / 30 ms<!--/-->, and to Blood Source <!--n git/push-row/ms blood-source-->47 / 40 ms<!--/-->. [More about this](#why-a-small-push-costs-what-it-costs). Blood Source also writes more for each: <!--n git/push-row/written_bytes blood-source-->137 / 137 KB<!--/-->, against <!--n git/push-row/written_bytes forgejo-->26 / 26 KB<!--/--> for Forgejo and <!--n git/push-row/written_bytes gitea-->30 / 30 KB<!--/--> for Gitea, also when Git syncs everything there. In the second run it was 98 KB: Blood Source now notes more about each push.
+7. **Work after a push.** After the first push of git/git, Blood Source puts packs in order. 90 seconds later it has used <!--n later/push-first-later/cpu_ms blood-source-->89 / 56 s<!--/--> of CPU time, <!--n later/push-first/cpu_ms blood-source-->77 / 42 s<!--/--> before that. That is more than Forgejo (<!--n git/push-first/cpu_ms forgejo-->86 / 48 s<!--/-->) and Gitea (<!--n git/push-first/cpu_ms gitea-->85 / 47 s<!--/-->), which do not do this work by default. This was seen once, not five times.
+8. **Clones over SSH** cost the server <!--n git/clone-ssh/cpu_ms blood-source-->1.5 / 2.4 s<!--/--> of CPU time, against <!--n git/clone-ssh/cpu_ms forgejo-->1.5 / 1.8 s<!--/--> for Forgejo and <!--n git/clone-ssh/cpu_ms gitea-->1.5 / 1.8 s<!--/--> for Gitea. On x86-64 that is too small to count as a difference. The time of the clone is the same.
+9. **Kernel memory** at idle is <!--n idle/kernel blood-source-->3.9 / 3.6 MB<!--/-->, against <!--n idle/kernel forgejo-->1.2 / 1.2 MB<!--/--> and <!--n idle/kernel gitea-->1.2 / 1.1 MB<!--/-->.
+
+**Blood Source has grown.** Since the second run its allocated memory went from 5.5 to 6.9 MB at idle, and from 106 to 134 MB under the mixed load on x86-64. Each of 30 small pushes in a row costs it 37 / 31 ms of CPU time instead of 30 / 27 ms. Part of that may be the machines, which are not the same in each run.
 
 In the first run, large first pages were slower with nothing kept in memory than those of both others. They no longer are, because Blood Source now keeps the last commits of large directories in files. The state in which that does not help is measured under [never opened before](#never-opened-before).
 
@@ -62,39 +63,38 @@ Every row of the tables on this page in which Blood Source is worse than one of 
 |---|---|---|---|
 | Memory, nothing kept in memory | Mixed load, highest: allocated | worse than both | x86-64 and arm64 |
 | Memory | Idle: kernel | worse than both | x86-64 and arm64 |
-| Doing nothing | CPU for each second | worse than both | x86-64 and arm64 |
 | Server time, nothing kept in memory | `home-images` | worse than both | x86-64 and arm64 |
-| CPU time for a page view, nothing kept in memory | `home-images` | worse than both | x86-64 and arm64 |
-| First visit, first screen, nothing kept in memory | `home` | worse than both | arm64 |
-| First visit, first screen, nothing kept in memory | `home-small` | worse than Gitea | x86-64 |
+| CPU time for a page view, nothing kept in memory | `home-images` | worse than Forgejo | x86-64 |
+| CPU time for a page view, nothing kept in memory | `home-images` | worse than both | arm64 |
+| First visit, first screen, nothing kept in memory | `home` | worse than both | x86-64 and arm64 |
 | First visit, first screen, nothing kept in memory | `home-small` | worse than both | arm64 |
 | First visit, first screen, nothing kept in memory | `home-images` | worse than Gitea | x86-64 |
 | First visit, first screen, nothing kept in memory | `home-images` | worse than both | arm64 |
-| First visit, first screen, nothing kept in memory | `dir` | worse than Gitea | arm64 |
+| First visit, first screen, nothing kept in memory | `dir` | worse than Gitea | x86-64 |
+| First visit, first screen, nothing kept in memory | `dir` | worse than both | arm64 |
+| First visit, first screen, nothing kept in memory | `dir-many` | worse than Gitea | x86-64 and arm64 |
 | First visit, first screen, nothing kept in memory | `history` | worse than both | x86-64 and arm64 |
-| First visit, complete, nothing kept in memory | `home-small` | worse than Gitea | x86-64 |
 | First visit, complete, nothing kept in memory | `home-small` | worse than both | arm64 |
 | First visit, complete, nothing kept in memory | `home-images` | worse than Gitea | x86-64 |
 | First visit, complete, nothing kept in memory | `home-images` | worse than both | arm64 |
 | First visit, complete, nothing kept in memory | `history` | worse than both | x86-64 and arm64 |
-| First visit, first screen | `home` | worse than both | arm64 |
-| First visit, first screen | `home-small` | worse than Gitea | x86-64 |
+| First visit, first screen | `home` | worse than both | x86-64 and arm64 |
 | First visit, first screen | `home-small` | worse than both | arm64 |
 | First visit, first screen | `home-images` | worse than both | x86-64 and arm64 |
-| First visit, first screen | `dir` | worse than Gitea | arm64 |
+| First visit, first screen | `dir` | worse than both | arm64 |
+| First visit, first screen | `dir-many` | worse than Gitea | x86-64 and arm64 |
 | First visit, first screen | `history` | worse than both | x86-64 and arm64 |
-| First visit, complete | `home-small` | worse than Gitea | x86-64 |
 | First visit, complete | `home-small` | worse than both | arm64 |
 | First visit, complete | `home-images` | worse than both | x86-64 and arm64 |
 | First visit, complete | `history` | worse than both | x86-64 and arm64 |
-| First visit, largest contentful paint | `home` | worse than both | arm64 |
+| First visit, largest contentful paint | `home` | worse than both | x86-64 and arm64 |
 | First visit, largest contentful paint | `home-small` | worse than both | x86-64 and arm64 |
 | First visit, largest contentful paint | `home-images` | worse than both | x86-64 and arm64 |
-| First visit, largest contentful paint | `dir` | worse than both | arm64 |
+| First visit, largest contentful paint | `dir` | worse than both | x86-64 and arm64 |
 | First visit, largest contentful paint | `dir-many` | worse than Gitea | x86-64 and arm64 |
 | First visit, largest contentful paint | `history` | worse than both | x86-64 and arm64 |
 | First visit, largest contentful paint | `diff` | worse than both | x86-64 and arm64 |
-| Again, first screen | `history` | worse than Gitea | arm64 |
+| Again, first screen | `history` | worse than Gitea | x86-64 |
 | What travels | `home`, first visit: requests | worse than both | x86-64 and arm64 |
 | What travels | `home`, again: requests | worse than both | x86-64 and arm64 |
 | What travels | `home-images`, first visit: requests | worse than both | x86-64 and arm64 |
@@ -106,21 +106,24 @@ Every row of the tables on this page in which Blood Source is worse than one of 
 | What travels | `diff`, first visit: requests | worse than both | x86-64 and arm64 |
 | What travels | `diff`, again: requests | worse than both | x86-64 and arm64 |
 | 16 at once, nothing kept in memory | 99% | worse than both | arm64 |
-| CPU time of the server | `clone-ssh` | worse than both | x86-64 |
-| CPU time of the server | `clone-ssh` | worse than Gitea | arm64 |
+| CPU time of the server | `clone-ssh` | worse than both | arm64 |
 | Written to disk | each of 30 small pushes in a row | worse than both | x86-64 and arm64 |
 | With `core.fsync=all`, `core.fsyncMethod=fsync` | each of 30 small pushes in a row: written | worse than both | x86-64 and arm64 |
 | Requests | `branch-and-diff` | worse than both | x86-64 and arm64 |
 | Requests | `command-line-create` | worse than Gitea | x86-64 and arm64 |
+| Requests | `command-line-merge-request` | worse than Gitea | x86-64 and arm64 |
 | Bytes | `find-and-read` | worse than both | x86-64 and arm64 |
 | Bytes | `branch-and-diff` | worse than both | x86-64 and arm64 |
 | Bytes | `private-token` | worse than Forgejo | x86-64 and arm64 |
 | Bytes | `errors` | worse than both | x86-64 and arm64 |
+| Bytes | `merge-request` | worse than both | x86-64 and arm64 |
 | Bytes | `command-line-create` | worse than both | x86-64 and arm64 |
+| Bytes | `command-line-merge-request` | worse than both | x86-64 and arm64 |
 | Tokens | `find-and-read` | worse than both | x86-64 and arm64 |
 | Tokens | `branch-and-diff` | worse than both | x86-64 and arm64 |
 | Tokens | `private-token` | worse than Forgejo | x86-64 and arm64 |
 | Tokens | `errors` | worse than Gitea | x86-64 and arm64 |
+| Tokens | `command-line-merge-request` | worse than both | x86-64 and arm64 |
 <!-- end -->
 
 </details>
@@ -132,54 +135,42 @@ Every row of the tables on this page in which Blood Source is worse than one of 
 <!-- table same -->
 |  |  |  |  |
 |---|---|---|---|
-| Start until | First answer | no clear difference | x86-64 |
 | Server time, nothing kept in memory | `home-small` | no clear difference to Gitea | x86-64 |
-| First visit, first screen, nothing kept in memory | `home` | no clear difference | x86-64 |
 | First visit, first screen, nothing kept in memory | `home-small` | no clear difference to Forgejo | x86-64 |
 | First visit, first screen, nothing kept in memory | `home-images` | no clear difference to Forgejo | x86-64 |
-| First visit, first screen, nothing kept in memory | `dir` | no clear difference | x86-64 |
-| First visit, first screen, nothing kept in memory | `dir` | no clear difference to Forgejo | arm64 |
-| First visit, first screen, nothing kept in memory | `dir-many` | no clear difference to Gitea | x86-64 |
+| First visit, first screen, nothing kept in memory | `dir` | no clear difference to Forgejo | x86-64 |
 | First visit, first screen, nothing kept in memory | `diff` | no clear difference to Gitea | x86-64 and arm64 |
 | First visit, complete, nothing kept in memory | `home` | no clear difference to Forgejo | x86-64 and arm64 |
 | First visit, complete, nothing kept in memory | `home-small` | no clear difference to Forgejo | x86-64 |
 | First visit, complete, nothing kept in memory | `home-images` | no clear difference to Forgejo | x86-64 |
-| First visit, complete, nothing kept in memory | `dir` | no clear difference to Forgejo | x86-64 |
-| First visit, first screen | `home` | no clear difference | x86-64 |
+| First visit, complete, nothing kept in memory | `dir` | no clear difference to Forgejo | arm64 |
 | First visit, first screen | `home-small` | no clear difference to Forgejo | x86-64 |
-| First visit, first screen | `dir` | no clear difference | x86-64 |
-| First visit, first screen | `dir` | no clear difference to Forgejo | arm64 |
-| First visit, first screen | `dir-many` | no clear difference to Gitea | x86-64 |
-| First visit, first screen | `diff` | no clear difference to Gitea | x86-64 |
-| First visit, first screen | `diff` | no clear difference | arm64 |
+| First visit, first screen | `dir` | no clear difference to Gitea | x86-64 |
+| First visit, first screen | `diff` | no clear difference to Gitea | x86-64 and arm64 |
 | First visit, complete | `home` | no clear difference to Forgejo | x86-64 and arm64 |
 | First visit, complete | `home-small` | no clear difference to Forgejo | x86-64 |
-| First visit, complete | `dir` | no clear difference to Forgejo | x86-64 |
-| First visit, largest contentful paint | `home` | no clear difference | x86-64 |
-| First visit, largest contentful paint | `dir` | no clear difference | x86-64 |
 | First visit, largest contentful paint | `file` | no clear difference to Forgejo | x86-64 |
 | Again, first screen | `home` | no clear difference to Gitea | x86-64 |
-| Again, first screen | `home` | no clear difference to Forgejo | arm64 |
-| Again, first screen | `home-small` | no clear difference to Forgejo | x86-64 and arm64 |
-| Again, first screen | `home-images` | no clear difference to Forgejo | x86-64 |
+| Again, first screen | `home-small` | no clear difference to Forgejo | x86-64 |
+| Again, first screen | `home-images` | no clear difference | x86-64 |
+| Again, first screen | `home-images` | no clear difference to Forgejo | arm64 |
 | Again, first screen | `dir` | no clear difference to Gitea | arm64 |
-| Again, first screen | `dir-many` | no clear difference to Gitea | arm64 |
-| Again, first screen | `history` | no clear difference | x86-64 |
-| Again, first screen | `history` | no clear difference to Forgejo | arm64 |
+| Again, first screen | `history` | no clear difference to Forgejo | x86-64 and arm64 |
 | Again, complete | `home-small` | no clear difference to Forgejo | x86-64 |
-| Again, complete | `home-small` | no clear difference | arm64 |
-| Again, complete | `home-images` | no clear difference to Forgejo | x86-64 |
+| Again, complete | `home-images` | no clear difference | x86-64 |
+| Again, complete | `home-images` | no clear difference to Forgejo | arm64 |
 | Again, complete | `history` | no clear difference to Forgejo | x86-64 and arm64 |
 | What travels | `home-images`, first visit: bytes | no clear difference | x86-64 and arm64 |
 | 16 at once, nothing kept in memory | 99% | no clear difference | x86-64 |
 | Time | `clone` | no clear difference | x86-64 and arm64 |
 | Time | `clone-ssh` | no clear difference | x86-64 and arm64 |
 | Time | `shallow` | no clear difference | x86-64 and arm64 |
+| Time | `clone-small` | no clear difference to Gitea | x86-64 |
 | Time | `clone-images` | no clear difference | x86-64 and arm64 |
 | Time | 8 × `shallow` at once | no clear difference | x86-64 and arm64 |
 | Time | `push-first` | no clear difference | x86-64 and arm64 |
-| CPU time of the server | `clone` | no clear difference | arm64 |
-| CPU time of the server | `clone-ssh` | no clear difference to Forgejo | arm64 |
+| CPU time of the server | `clone` | no clear difference | x86-64 and arm64 |
+| CPU time of the server | `clone-ssh` | no clear difference | x86-64 |
 | CPU time of the server | `shallow` | no clear difference | x86-64 and arm64 |
 | CPU time of the server | `clone-images` | no clear difference | arm64 |
 | CPU time of the server | 8 × `shallow` at once | no clear difference | x86-64 and arm64 |
@@ -189,14 +180,16 @@ Every row of the tables on this page in which Blood Source is worse than one of 
 | Requests | `file-history` | no clear difference | x86-64 and arm64 |
 | Requests | `private-token` | no clear difference | x86-64 and arm64 |
 | Requests | `errors` | no clear difference | x86-64 and arm64 |
+| Requests | `merge-request` | no clear difference | x86-64 and arm64 |
 | Requests | `command-line-create` | no clear difference to Forgejo | x86-64 and arm64 |
+| Requests | `command-line-merge-request` | no clear difference to Forgejo | x86-64 and arm64 |
 | Bytes | `find-and-read-git` | no clear difference | x86-64 and arm64 |
 | Bytes | `file-history` | no clear difference to Forgejo | x86-64 and arm64 |
 | Tokens | `find-and-read-git` | no clear difference | x86-64 and arm64 |
 | Tokens | `file-history` | no clear difference to Forgejo | x86-64 and arm64 |
 | Tokens | `errors` | no clear difference to Forgejo | x86-64 and arm64 |
-| Tokens | `command-line-create` | no clear difference to Forgejo | x86-64 |
-| Time | `find-and-read-git` | no clear difference to Forgejo | x86-64 |
+| Tokens | `merge-request` | no clear difference | x86-64 and arm64 |
+| Tokens | `command-line-create` | no clear difference to Forgejo | arm64 |
 <!-- end -->
 
 </details>
@@ -208,11 +201,11 @@ Every row of the tables on this page in which Blood Source is worse than one of 
 <!-- table start -->
 | Start until |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| First answer | x86-64 | **497 ms** (52.5 ms – 598 ms) | **502 ms** (474 ms – 548 ms) | **475 ms** (471 ms – 516 ms) | no clear difference |
-| First answer | arm64 | **29.6 ms** (28.8 ms – 31.8 ms) | **387 ms** (380 ms – 398 ms) | **385 ms** (377 ms – 403 ms) | better than both |
+| First answer | x86-64 | **53.0 ms** (52.4 ms – 57.0 ms) | **582 ms** (561 ms – 588 ms) | **541 ms** (522 ms – 547 ms) | better than both |
+| First answer | arm64 | **34.5 ms** (30.5 ms – 36.7 ms) | **280 ms** (277 ms – 284 ms) | **280 ms** (270 ms – 288 ms) | better than both |
 <!-- end -->
 
-**On x86-64, four of the five starts of Blood Source took 471 to 598 ms and one 53 ms.** Before each start the page cache is emptied, so whatever is needed comes from the disk. On arm64 all five took 29 to 32 ms. In the first run, with another x86-64 machine, all five took 28 to 30 ms, and there two starts of `blood-source-nocache` on arm64 took about 500 ms. So this is not new and not limited to one kind of processor. We think of the disk of the machine, but have not looked into it. Do not count on 30 ms after the machine itself was started.
+**A start can take ten times as long as this table shows.** Before each start the page cache is emptied, so whatever is needed comes from the disk. In this run no start of Blood Source with its default settings took longer than 57 ms. In the second run four of five took 471 to 598 ms on x86-64, no clear difference to the two others. In the first run two starts of `blood-source-nocache` took about 500 ms on arm64, and in a short trial of the commit measured here, both starts on arm64 took 479 and 525 ms. So this is not limited to one kind of processor, and it is not over because this run does not show it. We think of the disk of the machine, but have not looked into it. Do not count on 50 ms after the machine itself was started.
 
 Forgejo and Gitea contain much that Blood Source does not have: CI, packages, a wiki, mirrors and more. How much of the difference comes from that was not measured. [Switching it off](#with-what-we-do-not-have-switched-off) made no clear difference.
 
@@ -223,24 +216,24 @@ All numbers are those of the control group: the server, every Git it starts, and
 <!-- table memory -->
 | Memory |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| Idle: allocated | x86-64 | **5.48 MB** (5.44 MB – 5.51 MB) | **104 MB** (100.0 MB – 105 MB) | **95.8 MB** (94.2 MB – 98.7 MB) | better than both |
-| Idle: allocated | arm64 | **5.56 MB** (5.53 MB – 5.63 MB) | **104 MB** (97.2 MB – 116 MB) | **96.8 MB** (92.0 MB – 101 MB) | better than both |
-| Idle: page cache | x86-64 | **25.1 MB** (25.1 MB – 25.1 MB) | **134 MB** (134 MB – 134 MB) | **130 MB** (130 MB – 130 MB) | better than both |
-| Idle: page cache | arm64 | **23.6 MB** (23.6 MB – 23.6 MB) | **125 MB** (125 MB – 125 MB) | **121 MB** (121 MB – 121 MB) | better than both |
-| Idle: kernel | x86-64 | **3.53 MB** (3.45 MB – 3.56 MB) | **1.27 MB** (1.23 MB – 1.36 MB) | **1.18 MB** (1.17 MB – 1.21 MB) | worse than both |
-| Idle: kernel | arm64 | **3.20 MB** (3.16 MB – 3.21 MB) | **1.15 MB** (1.13 MB – 1.23 MB) | **1.10 MB** (1.09 MB – 1.13 MB) | worse than both |
-| Mixed load, highest: allocated | x86-64 | **106 MB** (103 MB – 107 MB) | **426 MB** (350 MB – 456 MB) | **411 MB** (360 MB – 479 MB) | better than both |
-| Mixed load, highest: allocated | arm64 | **107 MB** (107 MB – 112 MB) | **420 MB** (343 MB – 447 MB) | **375 MB** (369 MB – 428 MB) | better than both |
-| Mixed load, highest: page cache | x86-64 | **295 MB** (295 MB – 296 MB) | **397 MB** (397 MB – 398 MB) | **394 MB** (394 MB – 394 MB) | better than both |
-| Mixed load, highest: page cache | arm64 | **298 MB** (296 MB – 298 MB) | **391 MB** (391 MB – 391 MB) | **388 MB** (388 MB – 388 MB) | better than both |
-| Mixed load, highest: kernel | x86-64 | **4.98 MB** (4.91 MB – 5.01 MB) | **10.9 MB** (10.7 MB – 11.5 MB) | **7.25 MB** (6.59 MB – 7.76 MB) | better than both |
-| Mixed load, highest: kernel | arm64 | **4.69 MB** (4.67 MB – 4.73 MB) | **10.8 MB** (10.2 MB – 11.2 MB) | **6.73 MB** (6.61 MB – 6.87 MB) | better than both |
-| Every page once, highest: allocated | x86-64 | **163 MB** (145 MB – 196 MB) | **415 MB** (353 MB – 424 MB) | **383 MB** (344 MB – 463 MB) | better than both |
-| Every page once, highest: allocated | arm64 | **132 MB** (124 MB – 164 MB) | too noisy | **350 MB** (273 MB – 457 MB) | better than Gitea |
-| 3 s after the load: allocated | x86-64 | **102 MB** (101 MB – 105 MB) | **210 MB** (195 MB – 218 MB) | **226 MB** (214 MB – 236 MB) | better than both |
-| 3 s after the load: allocated | arm64 | **105 MB** (105 MB – 109 MB) | **204 MB** (187 MB – 215 MB) | **232 MB** (224 MB – 235 MB) | better than both |
-| Highest of all, everything together | x86-64 | **407 MB** (405 MB – 408 MB) | **866 MB** (863 MB – 875 MB) | **883 MB** (878 MB – 951 MB) | better than both |
-| Highest of all, everything together | arm64 | **411 MB** (409 MB – 415 MB) | **849 MB** (834 MB – 855 MB) | **873 MB** (862 MB – 963 MB) | better than both |
+| Idle: allocated | x86-64 | **6.86 MB** (6.81 MB – 6.87 MB) | **100 MB** (99.3 MB – 102 MB) | **96.3 MB** (92.4 MB – 101 MB) | better than both |
+| Idle: allocated | arm64 | **6.85 MB** (6.83 MB – 6.90 MB) | **105 MB** (102 MB – 105 MB) | **92.7 MB** (90.8 MB – 97.4 MB) | better than both |
+| Idle: page cache | x86-64 | **30.2 MB** (30.2 MB – 30.2 MB) | **133 MB** (133 MB – 133 MB) | **130 MB** (130 MB – 130 MB) | better than both |
+| Idle: page cache | arm64 | **28.7 MB** | **125 MB** (125 MB – 125 MB) | **121 MB** (121 MB – 121 MB) | better than both |
+| Idle: kernel | x86-64 | **3.85 MB** (3.85 MB – 3.90 MB) | **1.21 MB** (1.20 MB – 1.21 MB) | **1.16 MB** (1.14 MB – 1.17 MB) | worse than both |
+| Idle: kernel | arm64 | **3.65 MB** (3.62 MB – 3.66 MB) | **1.16 MB** (1.15 MB – 1.18 MB) | **1.09 MB** (1.08 MB – 1.13 MB) | worse than both |
+| Mixed load, highest: allocated | x86-64 | **134 MB** (133 MB – 136 MB) | **433 MB** (335 MB – 457 MB) | **371 MB** (358 MB – 474 MB) | better than both |
+| Mixed load, highest: allocated | arm64 | **140 MB** (139 MB – 141 MB) | **437 MB** (362 MB – 474 MB) | **473 MB** (445 MB – 542 MB) | better than both |
+| Mixed load, highest: page cache | x86-64 | **299 MB** (299 MB – 299 MB) | **397 MB** (397 MB – 397 MB) | **394 MB** (394 MB – 394 MB) | better than both |
+| Mixed load, highest: page cache | arm64 | **306 MB** (306 MB – 307 MB) | **377 MB** (376 MB – 392 MB) | **374 MB** (373 MB – 374 MB) | better than both |
+| Mixed load, highest: kernel | x86-64 | **5.25 MB** (5.24 MB – 5.29 MB) | **11.3 MB** (10.3 MB – 11.8 MB) | **6.75 MB** (6.70 MB – 7.82 MB) | better than both |
+| Mixed load, highest: kernel | arm64 | **5.27 MB** (5.25 MB – 5.29 MB) | **11.1 MB** (10.6 MB – 11.3 MB) | **7.42 MB** (7.19 MB – 8.04 MB) | better than both |
+| Every page once, highest: allocated | x86-64 | **207 MB** (182 MB – 209 MB) | **339 MB** (319 MB – 387 MB) | **326 MB** (263 MB – 405 MB) | better than both |
+| Every page once, highest: allocated | arm64 | **174 MB** (159 MB – 202 MB) | too noisy | **368 MB** (299 MB – 427 MB) | better than Gitea |
+| 3 s after the load: allocated | x86-64 | **134 MB** (133 MB – 136 MB) | **206 MB** (185 MB – 224 MB) | **231 MB** (207 MB – 242 MB) | better than both |
+| 3 s after the load: allocated | arm64 | **140 MB** (139 MB – 141 MB) | **215 MB** (202 MB – 222 MB) | **187 MB** (167 MB – 239 MB) | better than both |
+| Highest of all, everything together | x86-64 | **439 MB** (438 MB – 441 MB) | **860 MB** (857 MB – 868 MB) | **876 MB** (863 MB – 898 MB) | better than both |
+| Highest of all, everything together | arm64 | **453 MB** (451 MB – 453 MB) | **849 MB** (830 MB – 863 MB) | **875 MB** (851 MB – 937 MB) | better than both |
 <!-- end -->
 
 With nothing kept in memory, nearly every page is work, and many Gits run at once. Then Blood Source needs **more** memory than the two others. The last commits of `home` and `dir`, 5 of 20 page views, still come from files that it keeps on disk. Most of the memory is not that of the server but that of Git: on another machine, `git log` for the history of one file (`history-file`) held 0.8 to 0.9 of 1.0 to 1.1 GB, in up to eight processes at once with some 120 MB each. The server itself had 0.13 to 0.25 GB. The files themselves are in the page cache, not in the allocated memory:
@@ -248,12 +241,12 @@ With nothing kept in memory, nearly every page is work, and many Gits run at onc
 <!-- table memory-nocache -->
 | Memory, nothing kept in memory |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| Mixed load, highest: allocated | x86-64 | **893 MB** (806 MB – 907 MB) | **426 MB** (350 MB – 456 MB) | **411 MB** (360 MB – 479 MB) | worse than both |
-| Mixed load, highest: allocated | arm64 | **901 MB** (791 MB – 939 MB) | **420 MB** (343 MB – 447 MB) | **375 MB** (369 MB – 428 MB) | worse than both |
-| Mixed load, highest: page cache | x86-64 | **288 MB** (287 MB – 289 MB) | **397 MB** (397 MB – 398 MB) | **394 MB** (394 MB – 394 MB) | better than both |
-| Mixed load, highest: page cache | arm64 | **289 MB** (289 MB – 289 MB) | **391 MB** (391 MB – 391 MB) | **388 MB** (388 MB – 388 MB) | better than both |
-| 3 s after the load: allocated | x86-64 | **95.6 MB** (92.4 MB – 96.1 MB) | **210 MB** (195 MB – 218 MB) | **226 MB** (214 MB – 236 MB) | better than both |
-| 3 s after the load: allocated | arm64 | **96.7 MB** (94.1 MB – 99.0 MB) | **204 MB** (187 MB – 215 MB) | **232 MB** (224 MB – 235 MB) | better than both |
+| Mixed load, highest: allocated | x86-64 | **866 MB** (782 MB – 889 MB) | **433 MB** (335 MB – 457 MB) | **371 MB** (358 MB – 474 MB) | worse than both |
+| Mixed load, highest: allocated | arm64 | **907 MB** (871 MB – 1.02 GB) | **437 MB** (362 MB – 474 MB) | **473 MB** (445 MB – 542 MB) | worse than both |
+| Mixed load, highest: page cache | x86-64 | **294 MB** (294 MB – 294 MB) | **397 MB** (397 MB – 397 MB) | **394 MB** (394 MB – 394 MB) | better than both |
+| Mixed load, highest: page cache | arm64 | **294 MB** (294 MB – 294 MB) | **377 MB** (376 MB – 392 MB) | **374 MB** (373 MB – 374 MB) | better than both |
+| 3 s after the load: allocated | x86-64 | **125 MB** (123 MB – 129 MB) | **206 MB** (185 MB – 224 MB) | **231 MB** (207 MB – 242 MB) | better than both |
+| 3 s after the load: allocated | arm64 | **138 MB** (135 MB – 139 MB) | **215 MB** (202 MB – 222 MB) | **187 MB** (167 MB – 239 MB) | better than both |
 <!-- end -->
 
 ### With what we do not have switched off
@@ -263,23 +256,23 @@ A fairer look at start and memory: "lean" is Forgejo and Gitea without wiki, pac
 <!-- table lean -->
 | Start until the first answer | Blood Source | Forgejo | Forgejo, lean | Gitea | Gitea, lean |
 |---|---|---|---|---|---|
-| x86-64 | **497 ms** (52.5 ms – 598 ms) | **502 ms** (474 ms – 548 ms) | **496 ms** (474 ms – 545 ms) | **475 ms** (471 ms – 516 ms) | **470 ms** (449 ms – 482 ms) |
-| arm64 | **29.6 ms** (28.8 ms – 31.8 ms) | **387 ms** (380 ms – 398 ms) | **384 ms** (379 ms – 390 ms) | **385 ms** (377 ms – 403 ms) | **374 ms** (367 ms – 391 ms) |
+| x86-64 | **53.0 ms** (52.4 ms – 57.0 ms) | **582 ms** (561 ms – 588 ms) | **571 ms** (559 ms – 593 ms) | **541 ms** (522 ms – 547 ms) | **545 ms** (525 ms – 552 ms) |
+| arm64 | **34.5 ms** (30.5 ms – 36.7 ms) | **280 ms** (277 ms – 284 ms) | **275 ms** (270 ms – 277 ms) | **280 ms** (270 ms – 288 ms) | **275 ms** (274 ms – 279 ms) |
 
 | Idle memory | Blood Source | Forgejo | Forgejo, lean | Gitea | Gitea, lean |
 |---|---|---|---|---|---|
-| x86-64 | **5.48 MB** (5.44 MB – 5.51 MB) | **104 MB** (100.0 MB – 105 MB) | **103 MB** (98.6 MB – 104 MB) | **95.8 MB** (94.2 MB – 98.7 MB) | **94.8 MB** (91.8 MB – 99.5 MB) |
-| arm64 | **5.56 MB** (5.53 MB – 5.63 MB) | **104 MB** (97.2 MB – 116 MB) | **104 MB** (99.4 MB – 107 MB) | **96.8 MB** (92.0 MB – 101 MB) | **95.0 MB** (92.2 MB – 98.0 MB) |
+| x86-64 | **6.86 MB** (6.81 MB – 6.87 MB) | **100 MB** (99.3 MB – 102 MB) | **103 MB** (98.5 MB – 106 MB) | **96.3 MB** (92.4 MB – 101 MB) | **97.0 MB** (96.0 MB – 102 MB) |
+| arm64 | **6.85 MB** (6.83 MB – 6.90 MB) | **105 MB** (102 MB – 105 MB) | **104 MB** (102 MB – 106 MB) | **92.7 MB** (90.8 MB – 97.4 MB) | **95.1 MB** (91.5 MB – 102 MB) |
 
 | Memory under load | Blood Source | Forgejo | Forgejo, lean | Gitea | Gitea, lean |
 |---|---|---|---|---|---|
-| x86-64 | **106 MB** (103 MB – 107 MB) | **426 MB** (350 MB – 456 MB) | too noisy | **411 MB** (360 MB – 479 MB) | **366 MB** (364 MB – 458 MB) |
-| arm64 | **107 MB** (107 MB – 112 MB) | **420 MB** (343 MB – 447 MB) | **393 MB** (344 MB – 453 MB) | **375 MB** (369 MB – 428 MB) | **419 MB** (323 MB – 442 MB) |
+| x86-64 | **134 MB** (133 MB – 136 MB) | **433 MB** (335 MB – 457 MB) | **442 MB** (347 MB – 452 MB) | **371 MB** (358 MB – 474 MB) | **374 MB** (364 MB – 424 MB) |
+| arm64 | **140 MB** (139 MB – 141 MB) | **437 MB** (362 MB – 474 MB) | **459 MB** (452 MB – 460 MB) | **473 MB** (445 MB – 542 MB) | **469 MB** (442 MB – 488 MB) |
 
 | Memory 3 s after the load | Blood Source | Forgejo | Forgejo, lean | Gitea | Gitea, lean |
 |---|---|---|---|---|---|
-| x86-64 | **102 MB** (101 MB – 105 MB) | **210 MB** (195 MB – 218 MB) | **212 MB** (203 MB – 216 MB) | **226 MB** (214 MB – 236 MB) | too noisy |
-| arm64 | **105 MB** (105 MB – 109 MB) | **204 MB** (187 MB – 215 MB) | **203 MB** (184 MB – 216 MB) | **232 MB** (224 MB – 235 MB) | **211 MB** (170 MB – 238 MB) |
+| x86-64 | **134 MB** (133 MB – 136 MB) | **206 MB** (185 MB – 224 MB) | **204 MB** (194 MB – 222 MB) | **231 MB** (207 MB – 242 MB) | too noisy |
+| arm64 | **140 MB** (139 MB – 141 MB) | **215 MB** (202 MB – 222 MB) | **211 MB** (204 MB – 214 MB) | **187 MB** (167 MB – 239 MB) | **223 MB** (210 MB – 234 MB) |
 <!-- end -->
 
 ### Doing nothing
@@ -287,8 +280,8 @@ A fairer look at start and memory: "lean" is Forgejo and Gitea without wiki, pac
 <!-- table idle-cpu -->
 | Doing nothing |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| CPU for each second | x86-64 | **1.35 ms** (1.17 ms – 1.40 ms) | **0.64 ms** (0.59 ms – 0.74 ms) | **0.58 ms** (0.45 ms – 0.65 ms) | worse than both |
-| CPU for each second | arm64 | **1.09 ms** (0.96 ms – 1.11 ms) | **0.44 ms** (0.38 ms – 0.47 ms) | **0.40 ms** (0.36 ms – 0.46 ms) | worse than both |
+| CPU for each second | x86-64 | **0.30 ms** (0.29 ms – 0.34 ms) | **0.61 ms** (0.56 ms – 0.70 ms) | **0.65 ms** (0.58 ms – 0.68 ms) | better than both |
+| CPU for each second | arm64 | **0.13 ms** (0.13 ms – 0.14 ms) | **0.28 ms** (0.26 ms – 0.28 ms) | **0.25 ms** (0.25 ms – 0.27 ms) | better than both |
 <!-- end -->
 
 ### Disk
@@ -301,16 +294,16 @@ Blood Source, Forgejo and Gitea hold the same four repositories here, after the 
 | The four repositories | x86-64 | 414 MB | 398 MB | 398 MB |
 | The whole data directory | x86-64 | 416 MB | 405 MB | 405 MB |
 | The four repositories | arm64 | 416 MB | 400 MB | 400 MB |
-| The whole data directory | arm64 | 417 MB | 407 MB | 407 MB |
+| The whole data directory | arm64 | 418 MB | 407 MB | 407 MB |
 <!-- end -->
 
 <!-- table programs -->
 |  |  | Blood Source | Forgejo | Gitea |
 |---|---|---|---|---|
-| Program | x86-64 | 11.0 MB | 123 MB | 120 MB |
-| Download, `xz` | x86-64 | 4.36 MB | 36.4 MB | 42.1 MB |
-| Program | arm64 | 10.1 MB | 114 MB | 111 MB |
-| Download, `xz` | arm64 | 4.02 MB | 32.6 MB | 37.4 MB |
+| Program | x86-64 | 16.4 MB | 123 MB | 120 MB |
+| Download, `xz` | x86-64 | 6.00 MB | 36.4 MB | 42.1 MB |
+| Program | arm64 | 14.9 MB | 114 MB | 111 MB |
+| Download, `xz` | arm64 | 5.67 MB | 32.6 MB | 37.4 MB |
 <!-- end -->
 
 The Blood Source program is the one that `scripts/build --release` made, compressed with `xz` like the downloads of the others. All three need Git beside them.
@@ -326,55 +319,55 @@ A page view is every request that a browser makes for the page, without scripts,
 <!-- table page-time -->
 | Server time |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home` | x86-64 | **2.96 ms** (2.91 ms – 3.16 ms) | **140 ms** (139 ms – 141 ms) | **117 ms** (116 ms – 119 ms) | better than both |
-| `home` | arm64 | **2.08 ms** (2.00 ms – 2.13 ms) | **123 ms** (121 ms – 124 ms) | **91.8 ms** (89.6 ms – 93.5 ms) | better than both |
-| `home-small` | x86-64 | **0.42 ms** (0.42 ms – 0.46 ms) | **30.3 ms** (25.7 ms – 34.8 ms) | **11.7 ms** (9.76 ms – 11.7 ms) | better than both |
-| `home-small` | arm64 | **0.32 ms** (0.31 ms – 0.36 ms) | **20.9 ms** (19.3 ms – 25.0 ms) | **9.67 ms** (8.89 ms – 9.99 ms) | better than both |
-| `home-images` | x86-64 | **0.71 ms** (0.69 ms – 0.71 ms) | **33.3 ms** (32.0 ms – 34.1 ms) | **11.9 ms** (11.8 ms – 12.2 ms) | better than both |
-| `home-images` | arm64 | **0.47 ms** (0.46 ms – 0.50 ms) | **23.2 ms** (21.5 ms – 30.6 ms) | **10.2 ms** (9.61 ms – 10.5 ms) | better than both |
-| `dir` | x86-64 | **3.80 ms** (3.79 ms – 4.00 ms) | **210 ms** (203 ms – 217 ms) | **287 ms** (280 ms – 292 ms) | better than both |
-| `dir` | arm64 | **2.84 ms** (2.81 ms – 3.05 ms) | **189 ms** (186 ms – 191 ms) | **230 ms** (225 ms – 232 ms) | better than both |
-| `dir-many` | x86-64 | **6.54 ms** (6.40 ms – 6.60 ms) | **821 ms** (811 ms – 828 ms) | **388 ms** (386 ms – 393 ms) | better than both |
-| `dir-many` | arm64 | **5.40 ms** (5.24 ms – 5.65 ms) | **661 ms** (656 ms – 663 ms) | **351 ms** (347 ms – 359 ms) | better than both |
-| `file` | x86-64 | **0.60 ms** (0.59 ms – 0.83 ms) | **169 ms** (165 ms – 172 ms) | **216 ms** (215 ms – 220 ms) | better than both |
-| `file` | arm64 | **0.45 ms** (0.43 ms – 0.64 ms) | **149 ms** (145 ms – 151 ms) | **183 ms** (176 ms – 190 ms) | better than both |
-| `history` | x86-64 | **0.90 ms** (0.89 ms – 0.91 ms) | **76.8 ms** (75.2 ms – 78.6 ms) | **41.8 ms** (41.6 ms – 42.3 ms) | better than both |
-| `history` | arm64 | **0.72 ms** (0.71 ms – 0.75 ms) | **67.5 ms** (65.1 ms – 68.3 ms) | **39.1 ms** (38.7 ms – 39.5 ms) | better than both |
-| `history-file` | x86-64 | **0.86 ms** (0.85 ms – 0.87 ms) | **465 ms** (464 ms – 470 ms) | **432 ms** (432 ms – 434 ms) | better than both |
-| `history-file` | arm64 | **0.69 ms** (0.68 ms – 0.70 ms) | **403 ms** (399 ms – 407 ms) | **373 ms** (369 ms – 377 ms) | better than both |
-| `diff` | x86-64 | **0.57 ms** (0.55 ms – 0.59 ms) | **67.6 ms** (66.5 ms – 70.2 ms) | **53.2 ms** (51.8 ms – 56.3 ms) | better than both |
-| `diff` | arm64 | **0.45 ms** (0.44 ms – 0.46 ms) | **63.6 ms** (61.2 ms – 64.5 ms) | **47.6 ms** (44.3 ms – 49.5 ms) | better than both |
-| `blame` | x86-64 | **1.81 ms** (1.78 ms – 1.89 ms) | **752 ms** (751 ms – 755 ms) | **735 ms** (733 ms – 739 ms) | better than both |
-| `blame` | arm64 | **1.50 ms** (1.47 ms – 1.60 ms) | **669 ms** (662 ms – 674 ms) | **601 ms** (596 ms – 611 ms) | better than both |
-| `file-once` | x86-64 | **12.0 ms** (11.9 ms – 12.1 ms) | **66.3 ms** (64.4 ms – 75.8 ms) | **133 ms** (129 ms – 139 ms) | better than both |
-| `file-once` | arm64 | **10.1 ms** (9.96 ms – 10.3 ms) | **61.8 ms** (56.3 ms – 64.0 ms) | **108 ms** (105 ms – 114 ms) | better than both |
-| `diff-once` | x86-64 | **17.0 ms** (16.9 ms – 17.7 ms) | **63.5 ms** (62.0 ms – 65.4 ms) | **44.5 ms** (44.2 ms – 45.5 ms) | better than both |
-| `diff-once` | arm64 | **14.6 ms** (14.5 ms – 15.2 ms) | **58.0 ms** (52.1 ms – 59.1 ms) | **40.3 ms** (39.7 ms – 43.9 ms) | better than both |
+| `home` | x86-64 | **2.44 ms** (2.42 ms – 2.58 ms) | **105 ms** (102 ms – 106 ms) | **85.7 ms** (82.6 ms – 89.7 ms) | better than both |
+| `home` | arm64 | **2.18 ms** (2.08 ms – 2.25 ms) | **122 ms** (121 ms – 123 ms) | **92.7 ms** (89.2 ms – 94.7 ms) | better than both |
+| `home-small` | x86-64 | **0.41 ms** (0.37 ms – 0.45 ms) | **21.5 ms** (20.0 ms – 22.6 ms) | **9.15 ms** (8.59 ms – 9.57 ms) | better than both |
+| `home-small` | arm64 | **0.35 ms** (0.35 ms – 0.36 ms) | **22.9 ms** (19.8 ms – 32.0 ms) | **10.4 ms** (9.64 ms – 10.8 ms) | better than both |
+| `home-images` | x86-64 | **0.60 ms** (0.58 ms – 0.65 ms) | **22.7 ms** (21.4 ms – 23.5 ms) | **9.01 ms** (8.79 ms – 10.4 ms) | better than both |
+| `home-images` | arm64 | **0.52 ms** (0.51 ms – 0.67 ms) | **29.7 ms** (23.0 ms – 30.5 ms) | **10.4 ms** (9.26 ms – 10.9 ms) | better than both |
+| `dir` | x86-64 | **3.33 ms** (3.20 ms – 3.43 ms) | **153 ms** (151 ms – 158 ms) | **222 ms** (215 ms – 228 ms) | better than both |
+| `dir` | arm64 | **2.92 ms** (2.88 ms – 3.12 ms) | **189 ms** (186 ms – 192 ms) | **230 ms** (225 ms – 233 ms) | better than both |
+| `dir-many` | x86-64 | **5.23 ms** (4.89 ms – 5.53 ms) | **563 ms** (559 ms – 565 ms) | **293 ms** (286 ms – 297 ms) | better than both |
+| `dir-many` | arm64 | **4.75 ms** (4.69 ms – 4.86 ms) | **660 ms** (653 ms – 663 ms) | **344 ms** (340 ms – 347 ms) | better than both |
+| `file` | x86-64 | **0.59 ms** (0.59 ms – 0.59 ms) | **131 ms** (126 ms – 137 ms) | **166 ms** (163 ms – 174 ms) | better than both |
+| `file` | arm64 | **0.57 ms** (0.55 ms – 0.59 ms) | **147 ms** (145 ms – 150 ms) | **183 ms** (181 ms – 183 ms) | better than both |
+| `history` | x86-64 | **0.84 ms** (0.82 ms – 0.86 ms) | **60.0 ms** (58.5 ms – 62.1 ms) | **40.1 ms** (39.8 ms – 40.5 ms) | better than both |
+| `history` | arm64 | **0.84 ms** (0.83 ms – 0.86 ms) | **65.7 ms** (61.3 ms – 68.2 ms) | **39.5 ms** (39.1 ms – 39.7 ms) | better than both |
+| `history-file` | x86-64 | **0.82 ms** (0.81 ms – 0.82 ms) | **403 ms** (399 ms – 414 ms) | **394 ms** (383 ms – 402 ms) | better than both |
+| `history-file` | arm64 | **0.80 ms** (0.78 ms – 0.80 ms) | **400 ms** (398 ms – 411 ms) | **382 ms** (378 ms – 387 ms) | better than both |
+| `diff` | x86-64 | **0.58 ms** (0.58 ms – 0.59 ms) | **54.2 ms** (54.1 ms – 55.4 ms) | **42.1 ms** (40.9 ms – 46.5 ms) | better than both |
+| `diff` | arm64 | **0.57 ms** (0.57 ms – 0.59 ms) | **63.9 ms** (62.9 ms – 64.6 ms) | **45.9 ms** (45.1 ms – 47.0 ms) | better than both |
+| `blame` | x86-64 | **1.53 ms** (1.53 ms – 1.55 ms) | **596 ms** (594 ms – 611 ms) | **578 ms** (575 ms – 595 ms) | better than both |
+| `blame` | arm64 | **1.58 ms** (1.57 ms – 1.68 ms) | **670 ms** (667 ms – 674 ms) | **603 ms** (600 ms – 616 ms) | better than both |
+| `file-once` | x86-64 | **10.7 ms** (10.4 ms – 11.3 ms) | **60.6 ms** (59.6 ms – 61.5 ms) | **114 ms** (109 ms – 116 ms) | better than both |
+| `file-once` | arm64 | **10.9 ms** (10.6 ms – 11.6 ms) | **61.8 ms** (58.3 ms – 64.5 ms) | **112 ms** (102 ms – 112 ms) | better than both |
+| `diff-once` | x86-64 | **15.0 ms** (14.4 ms – 15.7 ms) | **52.8 ms** (49.1 ms – 53.9 ms) | **39.8 ms** (38.7 ms – 41.2 ms) | better than both |
+| `diff-once` | arm64 | **15.1 ms** (14.6 ms – 15.7 ms) | **55.2 ms** (51.5 ms – 59.1 ms) | **42.0 ms** (39.1 ms – 46.0 ms) | better than both |
 <!-- end -->
 
 <!-- table page-time-nocache -->
 | Server time, nothing kept in memory |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home` | x86-64 | **24.9 ms** (24.8 ms – 25.0 ms) | **140 ms** (139 ms – 141 ms) | **117 ms** (116 ms – 119 ms) | better than both |
-| `home` | arm64 | **19.1 ms** (18.7 ms – 19.2 ms) | **123 ms** (121 ms – 124 ms) | **91.8 ms** (89.6 ms – 93.5 ms) | better than both |
-| `home-small` | x86-64 | **9.92 ms** (9.84 ms – 9.96 ms) | **30.3 ms** (25.7 ms – 34.8 ms) | **11.7 ms** (9.76 ms – 11.7 ms) | better than Forgejo, no clear difference to Gitea |
-| `home-small` | arm64 | **8.57 ms** (8.13 ms – 8.66 ms) | **20.9 ms** (19.3 ms – 25.0 ms) | **9.67 ms** (8.89 ms – 9.99 ms) | better than both |
-| `home-images` | x86-64 | **49.5 ms** (49.3 ms – 49.5 ms) | **33.3 ms** (32.0 ms – 34.1 ms) | **11.9 ms** (11.8 ms – 12.2 ms) | worse than both |
-| `home-images` | arm64 | **44.2 ms** (43.5 ms – 44.7 ms) | **23.2 ms** (21.5 ms – 30.6 ms) | **10.2 ms** (9.61 ms – 10.5 ms) | worse than both |
-| `dir` | x86-64 | **27.0 ms** (26.8 ms – 27.4 ms) | **210 ms** (203 ms – 217 ms) | **287 ms** (280 ms – 292 ms) | better than both |
-| `dir` | arm64 | **20.5 ms** (19.9 ms – 20.9 ms) | **189 ms** (186 ms – 191 ms) | **230 ms** (225 ms – 232 ms) | better than both |
-| `dir-many` | x86-64 | **30.1 ms** (30.0 ms – 30.3 ms) | **821 ms** (811 ms – 828 ms) | **388 ms** (386 ms – 393 ms) | better than both |
-| `dir-many` | arm64 | **24.6 ms** (23.6 ms – 27.7 ms) | **661 ms** (656 ms – 663 ms) | **351 ms** (347 ms – 359 ms) | better than both |
-| `file` | x86-64 | **20.8 ms** (20.7 ms – 20.9 ms) | **169 ms** (165 ms – 172 ms) | **216 ms** (215 ms – 220 ms) | better than both |
-| `file` | arm64 | **17.0 ms** (16.9 ms – 17.7 ms) | **149 ms** (145 ms – 151 ms) | **183 ms** (176 ms – 190 ms) | better than both |
-| `history` | x86-64 | **25.3 ms** (24.4 ms – 25.8 ms) | **76.8 ms** (75.2 ms – 78.6 ms) | **41.8 ms** (41.6 ms – 42.3 ms) | better than both |
-| `history` | arm64 | **21.8 ms** (20.9 ms – 22.7 ms) | **67.5 ms** (65.1 ms – 68.3 ms) | **39.1 ms** (38.7 ms – 39.5 ms) | better than both |
-| `history-file` | x86-64 | **83.0 ms** (82.5 ms – 83.2 ms) | **465 ms** (464 ms – 470 ms) | **432 ms** (432 ms – 434 ms) | better than both |
-| `history-file` | arm64 | **70.2 ms** (69.3 ms – 72.2 ms) | **403 ms** (399 ms – 407 ms) | **373 ms** (369 ms – 377 ms) | better than both |
-| `diff` | x86-64 | **15.4 ms** (15.2 ms – 15.5 ms) | **67.6 ms** (66.5 ms – 70.2 ms) | **53.2 ms** (51.8 ms – 56.3 ms) | better than both |
-| `diff` | arm64 | **13.1 ms** (12.7 ms – 13.2 ms) | **63.6 ms** (61.2 ms – 64.5 ms) | **47.6 ms** (44.3 ms – 49.5 ms) | better than both |
-| `blame` | x86-64 | **257 ms** (257 ms – 258 ms) | **752 ms** (751 ms – 755 ms) | **735 ms** (733 ms – 739 ms) | better than both |
-| `blame` | arm64 | **228 ms** (224 ms – 231 ms) | **669 ms** (662 ms – 674 ms) | **601 ms** (596 ms – 611 ms) | better than both |
+| `home` | x86-64 | **20.9 ms** (20.1 ms – 21.0 ms) | **105 ms** (102 ms – 106 ms) | **85.7 ms** (82.6 ms – 89.7 ms) | better than both |
+| `home` | arm64 | **19.6 ms** (18.6 ms – 20.1 ms) | **122 ms** (121 ms – 123 ms) | **92.7 ms** (89.2 ms – 94.7 ms) | better than both |
+| `home-small` | x86-64 | **8.51 ms** (8.42 ms – 8.56 ms) | **21.5 ms** (20.0 ms – 22.6 ms) | **9.15 ms** (8.59 ms – 9.57 ms) | better than Forgejo, no clear difference to Gitea |
+| `home-small` | arm64 | **8.55 ms** (8.26 ms – 8.69 ms) | **22.9 ms** (19.8 ms – 32.0 ms) | **10.4 ms** (9.64 ms – 10.8 ms) | better than both |
+| `home-images` | x86-64 | **43.6 ms** (43.0 ms – 44.1 ms) | **22.7 ms** (21.4 ms – 23.5 ms) | **9.01 ms** (8.79 ms – 10.4 ms) | worse than both |
+| `home-images` | arm64 | **44.8 ms** (44.3 ms – 46.3 ms) | **29.7 ms** (23.0 ms – 30.5 ms) | **10.4 ms** (9.26 ms – 10.9 ms) | worse than both |
+| `dir` | x86-64 | **22.4 ms** (21.9 ms – 23.1 ms) | **153 ms** (151 ms – 158 ms) | **222 ms** (215 ms – 228 ms) | better than both |
+| `dir` | arm64 | **21.0 ms** (20.6 ms – 21.3 ms) | **189 ms** (186 ms – 192 ms) | **230 ms** (225 ms – 233 ms) | better than both |
+| `dir-many` | x86-64 | **24.4 ms** (24.2 ms – 25.9 ms) | **563 ms** (559 ms – 565 ms) | **293 ms** (286 ms – 297 ms) | better than both |
+| `dir-many` | arm64 | **24.1 ms** (22.9 ms – 25.6 ms) | **660 ms** (653 ms – 663 ms) | **344 ms** (340 ms – 347 ms) | better than both |
+| `file` | x86-64 | **17.3 ms** (17.2 ms – 18.2 ms) | **131 ms** (126 ms – 137 ms) | **166 ms** (163 ms – 174 ms) | better than both |
+| `file` | arm64 | **17.7 ms** (17.4 ms – 17.9 ms) | **147 ms** (145 ms – 150 ms) | **183 ms** (181 ms – 183 ms) | better than both |
+| `history` | x86-64 | **21.0 ms** (20.5 ms – 23.8 ms) | **60.0 ms** (58.5 ms – 62.1 ms) | **40.1 ms** (39.8 ms – 40.5 ms) | better than both |
+| `history` | arm64 | **22.8 ms** (21.0 ms – 24.7 ms) | **65.7 ms** (61.3 ms – 68.2 ms) | **39.5 ms** (39.1 ms – 39.7 ms) | better than both |
+| `history-file` | x86-64 | **71.4 ms** (70.3 ms – 73.0 ms) | **403 ms** (399 ms – 414 ms) | **394 ms** (383 ms – 402 ms) | better than both |
+| `history-file` | arm64 | **71.7 ms** (70.9 ms – 73.3 ms) | **400 ms** (398 ms – 411 ms) | **382 ms** (378 ms – 387 ms) | better than both |
+| `diff` | x86-64 | **13.1 ms** (12.9 ms – 13.5 ms) | **54.2 ms** (54.1 ms – 55.4 ms) | **42.1 ms** (40.9 ms – 46.5 ms) | better than both |
+| `diff` | arm64 | **13.4 ms** (12.9 ms – 13.9 ms) | **63.9 ms** (62.9 ms – 64.6 ms) | **45.9 ms** (45.1 ms – 47.0 ms) | better than both |
+| `blame` | x86-64 | **236 ms** (234 ms – 238 ms) | **596 ms** (594 ms – 611 ms) | **578 ms** (575 ms – 595 ms) | better than both |
+| `blame` | arm64 | **231 ms** (226 ms – 236 ms) | **670 ms** (667 ms – 674 ms) | **603 ms** (600 ms – 616 ms) | better than both |
 <!-- end -->
 
 ### CPU time
@@ -384,55 +377,55 @@ Of the server and every Git that it starts.
 <!-- table page-cpu -->
 | CPU time for a page view |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home` | x86-64 | **3.03 ms** (3.00 ms – 3.11 ms) | **171 ms** (168 ms – 179 ms) | **162 ms** (161 ms – 165 ms) | better than both |
-| `home` | arm64 | **2.21 ms** (2.12 ms – 2.25 ms) | **135 ms** (133 ms – 138 ms) | **118 ms** (114 ms – 119 ms) | better than both |
-| `home-small` | x86-64 | **0.48 ms** (0.44 ms – 0.49 ms) | **30.2 ms** (29.4 ms – 33.0 ms) | **13.9 ms** (11.8 ms – 14.5 ms) | better than both |
-| `home-small` | arm64 | **0.40 ms** (0.38 ms – 0.45 ms) | **22.5 ms** (22.0 ms – 23.5 ms) | **10.6 ms** (9.80 ms – 10.9 ms) | better than both |
-| `home-images` | x86-64 | **0.75 ms** (0.75 ms – 0.77 ms) | **28.7 ms** (28.0 ms – 33.2 ms) | **19.4 ms** (14.4 ms – 20.0 ms) | better than both |
-| `home-images` | arm64 | **0.54 ms** (0.53 ms – 0.59 ms) | **22.5 ms** (21.3 ms – 25.3 ms) | **15.1 ms** (11.2 ms – 15.3 ms) | better than both |
-| `dir` | x86-64 | **3.88 ms** (3.80 ms – 4.06 ms) | **248 ms** (246 ms – 254 ms) | **383 ms** (378 ms – 390 ms) | better than both |
-| `dir` | arm64 | **3.04 ms** (2.97 ms – 3.28 ms) | **208 ms** (205 ms – 208 ms) | **284 ms** (282 ms – 288 ms) | better than both |
-| `dir-many` | x86-64 | **6.57 ms** (6.47 ms – 6.61 ms) | **1.01 s** (999 ms – 1.02 s) | **464 ms** (462 ms – 470 ms) | better than both |
-| `dir-many` | arm64 | **5.60 ms** (5.44 ms – 5.61 ms) | **762 ms** (754 ms – 765 ms) | **396 ms** (393 ms – 400 ms) | better than both |
-| `file` | x86-64 | **0.65 ms** (0.63 ms – 0.85 ms) | **188 ms** (181 ms – 191 ms) | **271 ms** (268 ms – 274 ms) | better than both |
-| `file` | arm64 | **0.54 ms** (0.51 ms – 0.66 ms) | **160 ms** (159 ms – 160 ms) | **218 ms** (215 ms – 229 ms) | better than both |
-| `history` | x86-64 | **0.93 ms** (0.92 ms – 0.94 ms) | **84.5 ms** (79.8 ms – 84.8 ms) | **43.7 ms** (36.5 ms – 44.8 ms) | better than both |
-| `history` | arm64 | **0.80 ms** (0.78 ms – 0.82 ms) | **62.9 ms** (59.5 ms – 63.2 ms) | **31.0 ms** (30.1 ms – 33.6 ms) | better than both |
-| `history-file` | x86-64 | **0.91 ms** (0.89 ms – 0.93 ms) | **479 ms** (477 ms – 481 ms) | **441 ms** (440 ms – 446 ms) | better than both |
-| `history-file` | arm64 | **0.74 ms** (0.73 ms – 0.79 ms) | **403 ms** (401 ms – 407 ms) | **379 ms** (373 ms – 381 ms) | better than both |
-| `diff` | x86-64 | **0.62 ms** (0.59 ms – 0.63 ms) | **74.2 ms** (71.4 ms – 78.7 ms) | **62.8 ms** (62.4 ms – 68.8 ms) | better than both |
-| `diff` | arm64 | **0.51 ms** (0.49 ms – 0.54 ms) | **60.9 ms** (58.9 ms – 63.3 ms) | **52.4 ms** (50.7 ms – 55.2 ms) | better than both |
-| `blame` | x86-64 | **1.87 ms** (1.84 ms – 1.92 ms) | **827 ms** (822 ms – 833 ms) | **863 ms** (857 ms – 869 ms) | better than both |
-| `blame` | arm64 | **1.60 ms** (1.56 ms – 1.70 ms) | **709 ms** (706 ms – 716 ms) | **676 ms** (672 ms – 681 ms) | better than both |
-| `file-once` | x86-64 | **13.3 ms** (13.3 ms – 13.4 ms) | **86.5 ms** (86.1 ms – 87.2 ms) | **185 ms** (180 ms – 187 ms) | better than both |
-| `file-once` | arm64 | **11.6 ms** (10.9 ms – 11.6 ms) | **70.6 ms** (69.6 ms – 71.9 ms) | **140 ms** (136 ms – 141 ms) | better than both |
-| `diff-once` | x86-64 | **21.9 ms** (21.8 ms – 22.1 ms) | **74.7 ms** (73.4 ms – 75.3 ms) | **73.0 ms** (72.6 ms – 73.6 ms) | better than both |
-| `diff-once` | arm64 | **18.7 ms** (18.2 ms – 18.9 ms) | **60.7 ms** (60.6 ms – 61.9 ms) | **57.2 ms** (55.7 ms – 60.0 ms) | better than both |
+| `home` | x86-64 | **2.55 ms** (2.53 ms – 2.65 ms) | **122 ms** (120 ms – 125 ms) | **118 ms** (116 ms – 124 ms) | better than both |
+| `home` | arm64 | **2.32 ms** (2.22 ms – 2.40 ms) | **135 ms** (131 ms – 138 ms) | **118 ms** (114 ms – 123 ms) | better than both |
+| `home-small` | x86-64 | **0.46 ms** (0.42 ms – 0.46 ms) | **24.2 ms** (23.4 ms – 27.4 ms) | too noisy | better than Forgejo |
+| `home-small` | arm64 | **0.42 ms** (0.41 ms – 0.46 ms) | **23.8 ms** (22.5 ms – 24.6 ms) | **11.5 ms** (10.6 ms – 14.5 ms) | better than both |
+| `home-images` | x86-64 | **0.64 ms** (0.62 ms – 0.66 ms) | **22.7 ms** (22.6 ms – 28.2 ms) | too noisy | better than Forgejo |
+| `home-images` | arm64 | **0.61 ms** (0.58 ms – 0.71 ms) | **23.6 ms** (21.8 ms – 27.3 ms) | **11.4 ms** (10.1 ms – 15.3 ms) | better than both |
+| `dir` | x86-64 | **3.38 ms** (3.26 ms – 3.40 ms) | **180 ms** (178 ms – 182 ms) | **294 ms** (284 ms – 299 ms) | better than both |
+| `dir` | arm64 | **3.11 ms** (3.05 ms – 3.28 ms) | **206 ms** (204 ms – 208 ms) | **287 ms** (280 ms – 296 ms) | better than both |
+| `dir-many` | x86-64 | **5.19 ms** (5.00 ms – 5.51 ms) | **687 ms** (680 ms – 689 ms) | **347 ms** (340 ms – 349 ms) | better than both |
+| `dir-many` | arm64 | **4.92 ms** (4.89 ms – 5.12 ms) | **753 ms** (752 ms – 767 ms) | **395 ms** (385 ms – 403 ms) | better than both |
+| `file` | x86-64 | **0.63 ms** (0.63 ms – 0.64 ms) | **148 ms** (139 ms – 148 ms) | **211 ms** (204 ms – 221 ms) | better than both |
+| `file` | arm64 | **0.64 ms** (0.61 ms – 0.66 ms) | **159 ms** (157 ms – 162 ms) | **219 ms** (215 ms – 225 ms) | better than both |
+| `history` | x86-64 | **0.88 ms** (0.87 ms – 0.90 ms) | **62.3 ms** (61.2 ms – 66.1 ms) | **30.4 ms** (29.0 ms – 34.1 ms) | better than both |
+| `history` | arm64 | **0.91 ms** (0.91 ms – 0.95 ms) | **62.3 ms** (61.3 ms – 64.3 ms) | **33.5 ms** (30.7 ms – 35.5 ms) | better than both |
+| `history-file` | x86-64 | **0.87 ms** (0.85 ms – 0.88 ms) | **410 ms** (408 ms – 423 ms) | **394 ms** (381 ms – 400 ms) | better than both |
+| `history-file` | arm64 | **0.86 ms** (0.85 ms – 0.88 ms) | **401 ms** (399 ms – 411 ms) | **383 ms** (379 ms – 391 ms) | better than both |
+| `diff` | x86-64 | **0.63 ms** (0.62 ms – 0.64 ms) | **56.6 ms** (55.4 ms – 58.3 ms) | **48.5 ms** (47.6 ms – 50.6 ms) | better than both |
+| `diff` | arm64 | **0.64 ms** (0.64 ms – 0.67 ms) | **60.6 ms** (59.3 ms – 62.7 ms) | **52.2 ms** (52.0 ms – 53.4 ms) | better than both |
+| `blame` | x86-64 | **1.60 ms** (1.58 ms – 1.62 ms) | **650 ms** (646 ms – 664 ms) | **674 ms** (657 ms – 686 ms) | better than both |
+| `blame` | arm64 | **1.68 ms** (1.67 ms – 1.77 ms) | **712 ms** (707 ms – 716 ms) | **681 ms** (675 ms – 696 ms) | better than both |
+| `file-once` | x86-64 | **11.8 ms** (11.6 ms – 12.6 ms) | **70.3 ms** (69.4 ms – 73.0 ms) | **152 ms** (143 ms – 155 ms) | better than both |
+| `file-once` | arm64 | **12.0 ms** (11.6 ms – 12.8 ms) | **71.6 ms** (70.5 ms – 73.1 ms) | **139 ms** (139 ms – 145 ms) | better than both |
+| `diff-once` | x86-64 | **19.2 ms** (18.6 ms – 20.3 ms) | **58.8 ms** (58.3 ms – 60.4 ms) | **57.7 ms** (54.8 ms – 59.9 ms) | better than both |
+| `diff-once` | arm64 | **19.4 ms** (18.4 ms – 19.7 ms) | **60.9 ms** (60.5 ms – 62.8 ms) | **59.0 ms** (56.9 ms – 60.6 ms) | better than both |
 <!-- end -->
 
 <!-- table page-cpu-nocache -->
 | CPU time for a page view, nothing kept in memory |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home` | x86-64 | **29.0 ms** (28.9 ms – 29.1 ms) | **171 ms** (168 ms – 179 ms) | **162 ms** (161 ms – 165 ms) | better than both |
-| `home` | arm64 | **21.0 ms** (20.6 ms – 21.1 ms) | **135 ms** (133 ms – 138 ms) | **118 ms** (114 ms – 119 ms) | better than both |
-| `home-small` | x86-64 | **10.6 ms** (10.5 ms – 10.7 ms) | **30.2 ms** (29.4 ms – 33.0 ms) | **13.9 ms** (11.8 ms – 14.5 ms) | better than both |
-| `home-small` | arm64 | **8.97 ms** (8.64 ms – 9.14 ms) | **22.5 ms** (22.0 ms – 23.5 ms) | **10.6 ms** (9.80 ms – 10.9 ms) | better than both |
-| `home-images` | x86-64 | **53.4 ms** (53.1 ms – 53.5 ms) | **28.7 ms** (28.0 ms – 33.2 ms) | **19.4 ms** (14.4 ms – 20.0 ms) | worse than both |
-| `home-images` | arm64 | **47.6 ms** (46.3 ms – 47.8 ms) | **22.5 ms** (21.3 ms – 25.3 ms) | **15.1 ms** (11.2 ms – 15.3 ms) | worse than both |
-| `dir` | x86-64 | **31.1 ms** (30.6 ms – 31.4 ms) | **248 ms** (246 ms – 254 ms) | **383 ms** (378 ms – 390 ms) | better than both |
-| `dir` | arm64 | **22.6 ms** (22.3 ms – 22.9 ms) | **208 ms** (205 ms – 208 ms) | **284 ms** (282 ms – 288 ms) | better than both |
-| `dir-many` | x86-64 | **33.9 ms** (33.6 ms – 34.1 ms) | **1.01 s** (999 ms – 1.02 s) | **464 ms** (462 ms – 470 ms) | better than both |
-| `dir-many` | arm64 | **26.5 ms** (25.7 ms – 29.2 ms) | **762 ms** (754 ms – 765 ms) | **396 ms** (393 ms – 400 ms) | better than both |
-| `file` | x86-64 | **22.4 ms** (22.4 ms – 22.7 ms) | **188 ms** (181 ms – 191 ms) | **271 ms** (268 ms – 274 ms) | better than both |
-| `file` | arm64 | **18.1 ms** (18.0 ms – 18.7 ms) | **160 ms** (159 ms – 160 ms) | **218 ms** (215 ms – 229 ms) | better than both |
-| `history` | x86-64 | **29.8 ms** (28.9 ms – 30.0 ms) | **84.5 ms** (79.8 ms – 84.8 ms) | **43.7 ms** (36.5 ms – 44.8 ms) | better than both |
-| `history` | arm64 | **23.9 ms** (23.5 ms – 24.8 ms) | **62.9 ms** (59.5 ms – 63.2 ms) | **31.0 ms** (30.1 ms – 33.6 ms) | better than both |
-| `history-file` | x86-64 | **86.0 ms** (85.6 ms – 86.1 ms) | **479 ms** (477 ms – 481 ms) | **441 ms** (440 ms – 446 ms) | better than both |
-| `history-file` | arm64 | **71.4 ms** (70.7 ms – 73.4 ms) | **403 ms** (401 ms – 407 ms) | **379 ms** (373 ms – 381 ms) | better than both |
-| `diff` | x86-64 | **16.3 ms** (16.2 ms – 16.4 ms) | **74.2 ms** (71.4 ms – 78.7 ms) | **62.8 ms** (62.4 ms – 68.8 ms) | better than both |
-| `diff` | arm64 | **13.8 ms** (13.3 ms – 13.9 ms) | **60.9 ms** (58.9 ms – 63.3 ms) | **52.4 ms** (50.7 ms – 55.2 ms) | better than both |
-| `blame` | x86-64 | **268 ms** (267 ms – 268 ms) | **827 ms** (822 ms – 833 ms) | **863 ms** (857 ms – 869 ms) | better than both |
-| `blame` | arm64 | **232 ms** (228 ms – 234 ms) | **709 ms** (706 ms – 716 ms) | **676 ms** (672 ms – 681 ms) | better than both |
+| `home` | x86-64 | **23.9 ms** (23.1 ms – 24.1 ms) | **122 ms** (120 ms – 125 ms) | **118 ms** (116 ms – 124 ms) | better than both |
+| `home` | arm64 | **21.5 ms** (20.8 ms – 22.1 ms) | **135 ms** (131 ms – 138 ms) | **118 ms** (114 ms – 123 ms) | better than both |
+| `home-small` | x86-64 | **9.11 ms** (9.05 ms – 9.13 ms) | **24.2 ms** (23.4 ms – 27.4 ms) | too noisy | better than Forgejo |
+| `home-small` | arm64 | **9.09 ms** (8.75 ms – 9.19 ms) | **23.8 ms** (22.5 ms – 24.6 ms) | **11.5 ms** (10.6 ms – 14.5 ms) | better than both |
+| `home-images` | x86-64 | **47.0 ms** (46.5 ms – 47.8 ms) | **22.7 ms** (22.6 ms – 28.2 ms) | too noisy | worse than Forgejo |
+| `home-images` | arm64 | **48.1 ms** (47.4 ms – 49.4 ms) | **23.6 ms** (21.8 ms – 27.3 ms) | **11.4 ms** (10.1 ms – 15.3 ms) | worse than both |
+| `dir` | x86-64 | **25.2 ms** (24.9 ms – 25.8 ms) | **180 ms** (178 ms – 182 ms) | **294 ms** (284 ms – 299 ms) | better than both |
+| `dir` | arm64 | **23.0 ms** (22.5 ms – 23.2 ms) | **206 ms** (204 ms – 208 ms) | **287 ms** (280 ms – 296 ms) | better than both |
+| `dir-many` | x86-64 | **27.2 ms** (27.1 ms – 28.7 ms) | **687 ms** (680 ms – 689 ms) | **347 ms** (340 ms – 349 ms) | better than both |
+| `dir-many` | arm64 | **26.2 ms** (25.0 ms – 27.5 ms) | **753 ms** (752 ms – 767 ms) | **395 ms** (385 ms – 403 ms) | better than both |
+| `file` | x86-64 | **18.6 ms** (18.6 ms – 19.5 ms) | **148 ms** (139 ms – 148 ms) | **211 ms** (204 ms – 221 ms) | better than both |
+| `file` | arm64 | **18.8 ms** (18.4 ms – 19.0 ms) | **159 ms** (157 ms – 162 ms) | **219 ms** (215 ms – 225 ms) | better than both |
+| `history` | x86-64 | **24.7 ms** (24.3 ms – 27.3 ms) | **62.3 ms** (61.2 ms – 66.1 ms) | **30.4 ms** (29.0 ms – 34.1 ms) | better than both |
+| `history` | arm64 | **24.9 ms** (23.5 ms – 26.8 ms) | **62.3 ms** (61.3 ms – 64.3 ms) | **33.5 ms** (30.7 ms – 35.5 ms) | better than both |
+| `history-file` | x86-64 | **73.6 ms** (72.8 ms – 74.9 ms) | **410 ms** (408 ms – 423 ms) | **394 ms** (381 ms – 400 ms) | better than both |
+| `history-file` | arm64 | **73.0 ms** (72.1 ms – 74.7 ms) | **401 ms** (399 ms – 411 ms) | **383 ms** (379 ms – 391 ms) | better than both |
+| `diff` | x86-64 | **13.9 ms** (13.7 ms – 14.3 ms) | **56.6 ms** (55.4 ms – 58.3 ms) | **48.5 ms** (47.6 ms – 50.6 ms) | better than both |
+| `diff` | arm64 | **13.9 ms** (13.5 ms – 14.6 ms) | **60.6 ms** (59.3 ms – 62.7 ms) | **52.2 ms** (52.0 ms – 53.4 ms) | better than both |
+| `blame` | x86-64 | **244 ms** (242 ms – 246 ms) | **650 ms** (646 ms – 664 ms) | **674 ms** (657 ms – 686 ms) | better than both |
+| `blame` | arm64 | **236 ms** (231 ms – 240 ms) | **712 ms** (707 ms – 716 ms) | **681 ms** (675 ms – 696 ms) | better than both |
 <!-- end -->
 
 ### After a push
@@ -444,26 +437,26 @@ The page is asked for as soon as `git push` has ended. Blood Source continues fr
 <!-- table after-push -->
 | First view after a push |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home`, server time | x86-64 | **16.9 ms** (16.5 ms – 17.4 ms) | **4.23 s** (3.88 s – 7.82 s) | **6.90 s** (6.84 s – 7.05 s) | better than both |
-| `home`, server time | arm64 | **21.3 ms** (20.8 ms – 22.2 ms) | **6.92 s** (6.76 s – 7.12 s) | **6.29 s** (6.20 s – 6.44 s) | better than both |
-| `home`, server time, without what comes later | x86-64 | **16.9 ms** (16.5 ms – 17.4 ms) | **1.06 s** (1.06 s – 1.06 s) | **1.16 s** (1.14 s – 1.18 s) | better than both |
-| `home`, server time, without what comes later | arm64 | **21.3 ms** (20.8 ms – 22.2 ms) | **1.10 s** (1.09 s – 1.10 s) | **1.20 s** (1.18 s – 1.21 s) | better than both |
-| `home`, in the browser, first screen | x86-64 | **196 ms** (184 ms – 207 ms) | **1.17 s** (1.15 s – 1.18 s) | **1.22 s** (1.22 s – 1.24 s) | better than both |
-| `home`, in the browser, first screen | arm64 | **275 ms** (263 ms – 295 ms) | **1.20 s** (1.20 s – 1.21 s) | **1.28 s** (1.26 s – 1.28 s) | better than both |
-| `home`, in the browser, complete | x86-64 | **304 ms** (299 ms – 314 ms) | too noisy | **4.26 s** (4.17 s – 4.41 s) | better than Gitea |
-| `home`, in the browser, complete | arm64 | **427 ms** (413 ms – 455 ms) | **7.33 s** (5.55 s – 7.43 s) | **3.88 s** (3.81 s – 3.92 s) | better than both |
-| `dir`, server time | x86-64 | **27.3 ms** (26.7 ms – 27.9 ms) | **8.79 s** (8.73 s – 8.89 s) | **8.22 s** (8.11 s – 8.35 s) | better than both |
-| `dir`, server time | arm64 | **30.9 ms** (30.4 ms – 31.9 ms) | **8.36 s** (8.35 s – 8.59 s) | **8.11 s** (8.03 s – 8.16 s) | better than both |
-| `dir`, server time, without what comes later | x86-64 | **27.3 ms** (26.7 ms – 27.9 ms) | **1.13 s** (1.12 s – 1.21 s) | **1.39 s** (1.36 s – 1.43 s) | better than both |
-| `dir`, server time, without what comes later | arm64 | **30.9 ms** (30.4 ms – 31.9 ms) | **1.19 s** (1.18 s – 1.23 s) | **1.42 s** (1.41 s – 1.46 s) | better than both |
-| `dir`, in the browser, first screen | x86-64 | **194 ms** (189 ms – 208 ms) | **1.19 s** (1.19 s – 1.22 s) | **1.28 s** (1.26 s – 1.29 s) | better than both |
-| `dir`, in the browser, first screen | arm64 | **256 ms** (246 ms – 264 ms) | **1.27 s** (1.26 s – 1.27 s) | **1.34 s** (1.31 s – 1.36 s) | better than both |
-| `dir`, in the browser, complete | x86-64 | **404 ms** (396 ms – 410 ms) | **9.02 s** (8.85 s – 9.46 s) | **10.2 s** (10.0 s – 10.4 s) | better than both |
-| `dir`, in the browser, complete | arm64 | **549 ms** (534 ms – 566 ms) | **9.02 s** (8.97 s – 9.07 s) | **11.6 s** (10.2 s – 12.9 s) | better than both |
-| push and `home`: CPU, until settled | x86-64 | **55.0 ms** (53.6 ms – 57.1 ms) | **11.0 s** (10.6 s – 14.7 s) | **13.4 s** (13.3 s – 13.6 s) | better than both |
-| push and `home`: CPU, until settled | arm64 | **67.1 ms** (66.8 ms – 70.7 ms) | **13.0 s** (12.8 s – 13.1 s) | **11.9 s** (11.8 s – 12.0 s) | better than both |
-| push and `dir`: CPU, until settled | x86-64 | **65.0 ms** (64.1 ms – 66.3 ms) | **15.9 s** (15.8 s – 16.2 s) | **14.9 s** (14.8 s – 15.3 s) | better than both |
-| push and `dir`: CPU, until settled | arm64 | **77.0 ms** (76.0 ms – 79.1 ms) | **14.7 s** (14.7 s – 15.2 s) | **13.9 s** (13.9 s – 14.0 s) | better than both |
+| `home`, server time | x86-64 | **26.7 ms** (26.7 ms – 27.3 ms) | **10.8 s** (10.8 s – 10.8 s) | **10.00 s** (9.95 s – 10.1 s) | better than both |
+| `home`, server time | arm64 | **25.7 ms** (25.3 ms – 26.4 ms) | **7.22 s** (7.16 s – 7.29 s) | **6.61 s** (6.56 s – 6.68 s) | better than both |
+| `home`, server time, without what comes later | x86-64 | **26.7 ms** (26.7 ms – 27.3 ms) | **1.15 s** (1.14 s – 1.15 s) | **1.23 s** (1.21 s – 1.26 s) | better than both |
+| `home`, server time, without what comes later | arm64 | **25.7 ms** (25.3 ms – 26.4 ms) | **1.11 s** (1.11 s – 1.13 s) | **1.23 s** (1.20 s – 1.24 s) | better than both |
+| `home`, in the browser, first screen | x86-64 | **273 ms** (269 ms – 312 ms) | **1.22 s** (1.21 s – 1.25 s) | **1.28 s** (1.26 s – 1.30 s) | better than both |
+| `home`, in the browser, first screen | arm64 | **311 ms** (292 ms – 315 ms) | **1.21 s** (1.20 s – 1.21 s) | **1.30 s** (1.29 s – 1.31 s) | better than both |
+| `home`, in the browser, complete | x86-64 | **405 ms** (402 ms – 443 ms) | **11.3 s** (11.2 s – 11.5 s) | **9.39 s** (7.51 s – 11.0 s) | better than both |
+| `home`, in the browser, complete | arm64 | **486 ms** (468 ms – 491 ms) | **7.75 s** (7.63 s – 7.79 s) | **4.09 s** (4.00 s – 4.18 s) | better than both |
+| `dir`, server time | x86-64 | **38.6 ms** (37.9 ms – 38.8 ms) | **13.1 s** (13.0 s – 13.3 s) | **12.3 s** (12.3 s – 12.4 s) | better than both |
+| `dir`, server time | arm64 | **35.7 ms** (34.7 ms – 39.2 ms) | **8.81 s** (8.74 s – 8.84 s) | **8.47 s** (8.38 s – 8.57 s) | better than both |
+| `dir`, server time, without what comes later | x86-64 | **38.6 ms** (37.9 ms – 38.8 ms) | **1.23 s** (1.19 s – 1.23 s) | **1.56 s** (1.53 s – 1.61 s) | better than both |
+| `dir`, server time, without what comes later | arm64 | **35.7 ms** (34.7 ms – 39.2 ms) | **1.24 s** (1.20 s – 1.26 s) | **1.43 s** (1.41 s – 1.50 s) | better than both |
+| `dir`, in the browser, first screen | x86-64 | **277 ms** (264 ms – 280 ms) | **1.28 s** (1.27 s – 1.30 s) | **1.34 s** (1.33 s – 1.38 s) | better than both |
+| `dir`, in the browser, first screen | arm64 | **299 ms** (289 ms – 309 ms) | **1.28 s** (1.27 s – 1.31 s) | **1.37 s** (1.34 s – 1.40 s) | better than both |
+| `dir`, in the browser, complete | x86-64 | **527 ms** (522 ms – 542 ms) | **14.0 s** (13.9 s – 14.3 s) | **15.0 s** (14.8 s – 15.1 s) | better than both |
+| `dir`, in the browser, complete | arm64 | **631 ms** (610 ms – 639 ms) | **9.62 s** (9.61 s – 9.72 s) | **12.4 s** (12.1 s – 13.9 s) | better than both |
+| push and `home`: CPU, until settled | x86-64 | **83.8 ms** (83.0 ms – 85.1 ms) | **21.3 s** (21.3 s – 21.4 s) | **19.8 s** (19.6 s – 20.0 s) | better than both |
+| push and `home`: CPU, until settled | arm64 | **79.0 ms** (75.6 ms – 80.1 ms) | **13.6 s** (13.6 s – 13.8 s) | **12.7 s** (12.5 s – 12.8 s) | better than both |
+| push and `dir`: CPU, until settled | x86-64 | **95.1 ms** (94.5 ms – 96.3 ms) | **24.4 s** (24.4 s – 24.7 s) | **22.7 s** (22.5 s – 22.9 s) | better than both |
+| push and `dir`: CPU, until settled | arm64 | **88.6 ms** (87.2 ms – 103 ms) | **15.7 s** (15.4 s – 15.8 s) | **14.6 s** (14.5 s – 14.8 s) | better than both |
 <!-- end -->
 
 ### After a restart
@@ -473,22 +466,22 @@ The server was in use, is stopped and started again, and somebody opens a page r
 <!-- table restart -->
 | First view after a restart |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home`, server time | x86-64 | **21.8 ms** (21.4 ms – 23.9 ms) | **2.26 s** (2.17 s – 2.30 s) | **2.23 s** (2.12 s – 2.26 s) | better than both |
-| `home`, server time | arm64 | **26.8 ms** (24.9 ms – 28.0 ms) | **5.80 s** (5.74 s – 5.81 s) | **5.71 s** (5.68 s – 5.80 s) | better than both |
-| `home`, server time, without what comes later | x86-64 | **21.8 ms** (21.4 ms – 23.9 ms) | **1.13 s** (1.11 s – 1.13 s) | **1.12 s** (1.11 s – 1.13 s) | better than both |
-| `home`, server time, without what comes later | arm64 | **26.8 ms** (24.9 ms – 28.0 ms) | **1.18 s** (1.17 s – 1.19 s) | **1.18 s** (1.17 s – 1.18 s) | better than both |
-| `home`, in the browser, first screen | x86-64 | **180 ms** (172 ms – 192 ms) | **1.20 s** (1.17 s – 1.20 s) | **1.21 s** (1.20 s – 1.26 s) | better than both |
-| `home`, in the browser, first screen | arm64 | **284 ms** (278 ms – 318 ms) | **1.28 s** (1.27 s – 1.28 s) | **1.31 s** (1.28 s – 1.32 s) | better than both |
-| `home`, in the browser, complete | x86-64 | **287 ms** (275 ms – 293 ms) | **2.55 s** (2.43 s – 2.59 s) | **2.70 s** (2.62 s – 2.88 s) | better than both |
-| `home`, in the browser, complete | arm64 | **446 ms** (435 ms – 460 ms) | **6.20 s** (6.18 s – 6.28 s) | **7.06 s** (7.02 s – 7.18 s) | better than both |
-| `dir`, server time | x86-64 | **24.3 ms** (23.4 ms – 24.6 ms) | **5.28 s** (5.19 s – 5.40 s) | **5.14 s** (5.07 s – 5.19 s) | better than both |
-| `dir`, server time | arm64 | **27.9 ms** (25.6 ms – 29.5 ms) | **7.40 s** (7.34 s – 7.46 s) | **7.42 s** (7.35 s – 7.48 s) | better than both |
-| `dir`, server time, without what comes later | x86-64 | **24.3 ms** (23.4 ms – 24.6 ms) | **1.19 s** (1.18 s – 1.20 s) | **1.27 s** (1.24 s – 1.27 s) | better than both |
-| `dir`, server time, without what comes later | arm64 | **27.9 ms** (25.6 ms – 29.5 ms) | **1.28 s** (1.26 s – 1.28 s) | **1.36 s** (1.34 s – 1.38 s) | better than both |
-| `dir`, in the browser, first screen | x86-64 | **179 ms** (162 ms – 200 ms) | **1.25 s** (1.23 s – 1.30 s) | **1.27 s** (1.26 s – 1.30 s) | better than both |
-| `dir`, in the browser, first screen | arm64 | **278 ms** (274 ms – 284 ms) | **1.34 s** (1.33 s – 1.34 s) | **1.35 s** (1.33 s – 1.38 s) | better than both |
-| `dir`, in the browser, complete | x86-64 | **386 ms** (370 ms – 404 ms) | **5.75 s** (5.73 s – 5.89 s) | **6.32 s** (6.16 s – 6.34 s) | better than both |
-| `dir`, in the browser, complete | arm64 | **583 ms** (568 ms – 604 ms) | **8.22 s** (8.17 s – 8.26 s) | **10.2 s** (10.0 s – 10.5 s) | better than both |
+| `home`, server time | x86-64 | **28.3 ms** (27.8 ms – 30.3 ms) | **6.14 s** (5.85 s – 6.17 s) | **6.03 s** (5.93 s – 6.07 s) | better than both |
+| `home`, server time | arm64 | **25.0 ms** (24.3 ms – 26.6 ms) | **5.79 s** (5.75 s – 5.82 s) | **5.72 s** (5.66 s – 5.72 s) | better than both |
+| `home`, server time, without what comes later | x86-64 | **28.3 ms** (27.8 ms – 30.3 ms) | **1.16 s** (1.14 s – 1.17 s) | **1.18 s** (1.17 s – 1.19 s) | better than both |
+| `home`, server time, without what comes later | arm64 | **25.0 ms** (24.3 ms – 26.6 ms) | **1.17 s** (1.16 s – 1.18 s) | **1.18 s** (1.17 s – 1.20 s) | better than both |
+| `home`, in the browser, first screen | x86-64 | **244 ms** (236 ms – 255 ms) | **1.24 s** (1.24 s – 1.27 s) | **1.29 s** (1.26 s – 1.31 s) | better than both |
+| `home`, in the browser, first screen | arm64 | **289 ms** (271 ms – 298 ms) | **1.26 s** (1.26 s – 1.28 s) | **1.30 s** (1.28 s – 1.30 s) | better than both |
+| `home`, in the browser, complete | x86-64 | **365 ms** (361 ms – 386 ms) | **6.53 s** (6.42 s – 6.71 s) | **7.00 s** (6.91 s – 7.07 s) | better than both |
+| `home`, in the browser, complete | arm64 | **447 ms** (442 ms – 460 ms) | **6.25 s** (6.16 s – 6.27 s) | **7.05 s** (7.00 s – 7.05 s) | better than both |
+| `dir`, server time | x86-64 | **30.5 ms** (29.4 ms – 31.8 ms) | **7.54 s** (7.32 s – 7.60 s) | **7.30 s** (7.21 s – 7.38 s) | better than both |
+| `dir`, server time | arm64 | **26.4 ms** (25.9 ms – 28.4 ms) | **7.39 s** (7.35 s – 7.46 s) | **7.41 s** (7.35 s – 7.44 s) | better than both |
+| `dir`, server time, without what comes later | x86-64 | **30.5 ms** (29.4 ms – 31.8 ms) | **1.25 s** (1.24 s – 1.26 s) | **1.36 s** (1.33 s – 1.38 s) | better than both |
+| `dir`, server time, without what comes later | arm64 | **26.4 ms** (25.9 ms – 28.4 ms) | **1.28 s** (1.26 s – 1.29 s) | **1.37 s** (1.34 s – 1.37 s) | better than both |
+| `dir`, in the browser, first screen | x86-64 | **250 ms** (229 ms – 254 ms) | **1.35 s** (1.33 s – 1.38 s) | **1.36 s** (1.33 s – 1.38 s) | better than both |
+| `dir`, in the browser, first screen | arm64 | **281 ms** (270 ms – 284 ms) | **1.34 s** (1.33 s – 1.34 s) | **1.34 s** (1.33 s – 1.34 s) | better than both |
+| `dir`, in the browser, complete | x86-64 | **475 ms** (443 ms – 479 ms) | **8.20 s** (7.97 s – 8.23 s) | **9.35 s** (9.14 s – 9.41 s) | better than both |
+| `dir`, in the browser, complete | arm64 | **591 ms** (588 ms – 602 ms) | **8.18 s** (8.09 s – 8.22 s) | **10.1 s** (10.0 s – 10.2 s) | better than both |
 <!-- end -->
 
 ### Never opened before
@@ -498,14 +491,14 @@ The first visitor of a page, when no server knows anything about it. What Blood 
 <!-- table never -->
 | First view of a page that nobody opened before |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home`, server time | x86-64 | **270 ms** (263 ms – 279 ms) | **2.28 s** (2.25 s – 2.34 s) | **2.16 s** (2.15 s – 2.28 s) | better than both |
-| `home`, server time | arm64 | **361 ms** (358 ms – 369 ms) | **5.76 s** (5.75 s – 5.76 s) | **5.70 s** (5.70 s – 5.75 s) | better than both |
-| `home`, server time, without what comes later | x86-64 | **56.7 ms** (55.0 ms – 57.8 ms) | **1.12 s** (1.11 s – 1.13 s) | **1.13 s** (1.11 s – 1.13 s) | better than both |
-| `home`, server time, without what comes later | arm64 | **57.9 ms** (57.1 ms – 60.8 ms) | **1.17 s** (1.16 s – 1.19 s) | **1.19 s** (1.16 s – 1.20 s) | better than both |
-| `dir`, server time | x86-64 | **775 ms** (764 ms – 794 ms) | **5.30 s** (5.23 s – 5.37 s) | **5.15 s** (5.10 s – 5.32 s) | better than both |
-| `dir`, server time | arm64 | **1.15 s** (1.14 s – 1.16 s) | **7.40 s** (7.39 s – 7.51 s) | **7.40 s** (7.39 s – 7.45 s) | better than both |
-| `dir`, server time, without what comes later | x86-64 | **57.4 ms** (55.8 ms – 57.6 ms) | **1.19 s** (1.19 s – 1.19 s) | **1.27 s** (1.26 s – 1.28 s) | better than both |
-| `dir`, server time, without what comes later | arm64 | **59.9 ms** (57.7 ms – 62.4 ms) | **1.28 s** (1.27 s – 1.28 s) | **1.36 s** (1.34 s – 1.36 s) | better than both |
+| `home`, server time | x86-64 | **361 ms** (359 ms – 364 ms) | **6.13 s** (5.91 s – 6.17 s) | **5.95 s** (5.85 s – 6.03 s) | better than both |
+| `home`, server time | arm64 | **361 ms** (360 ms – 364 ms) | **5.80 s** (5.74 s – 5.85 s) | **5.69 s** (5.65 s – 5.77 s) | better than both |
+| `home`, server time, without what comes later | x86-64 | **59.1 ms** (58.5 ms – 59.5 ms) | **1.15 s** (1.14 s – 1.17 s) | **1.17 s** (1.17 s – 1.19 s) | better than both |
+| `home`, server time, without what comes later | arm64 | **58.8 ms** (58.0 ms – 63.2 ms) | **1.17 s** (1.16 s – 1.18 s) | **1.18 s** (1.18 s – 1.19 s) | better than both |
+| `dir`, server time | x86-64 | **1.09 s** (1.09 s – 1.11 s) | **7.54 s** (7.36 s – 7.61 s) | **7.31 s** (7.16 s – 7.35 s) | better than both |
+| `dir`, server time | arm64 | **1.15 s** (1.14 s – 1.15 s) | **7.39 s** (7.34 s – 7.43 s) | **7.38 s** (7.33 s – 7.40 s) | better than both |
+| `dir`, server time, without what comes later | x86-64 | **61.2 ms** (60.6 ms – 62.8 ms) | **1.26 s** (1.25 s – 1.26 s) | **1.36 s** (1.33 s – 1.37 s) | better than both |
+| `dir`, server time, without what comes later | arm64 | **60.3 ms** (59.6 ms – 61.8 ms) | **1.27 s** (1.26 s – 1.29 s) | **1.36 s** (1.34 s – 1.37 s) | better than both |
 <!-- end -->
 
 ### Bytes
@@ -515,30 +508,30 @@ As they travel. Blood Source compresses its answers. Forgejo and Gitea do not by
 <!-- table page-bytes -->
 | Answers for a page view |  | Blood Source | Forgejo | Gitea |
 |---|---|---|---|---|
-| `home` | x86-64 | **40.6 KB** | **758 KB** | **577 KB** (577 KB – 577 KB) |
-| `home` | arm64 | **40.6 KB** | **758 KB** | **577 KB** |
-| `home-small` | x86-64 | **3.49 KB** | **50.4 KB** (50.4 KB – 50.4 KB) | **55.2 KB** (55.2 KB – 55.2 KB) |
-| `home-small` | arm64 | **3.49 KB** | **50.4 KB** | **55.2 KB** |
-| `home-images` | x86-64 | **3.92 KB** | **51.5 KB** (51.5 KB – 51.5 KB) | **55.8 KB** (55.8 KB – 55.8 KB) |
-| `home-images` | arm64 | **3.92 KB** | **51.5 KB** | **55.8 KB** (55.8 KB – 55.8 KB) |
-| `dir` | x86-64 | **64.7 KB** | **1.65 MB** (1.65 MB – 1.65 MB) | **1.72 MB** (1.72 MB – 1.72 MB) |
-| `dir` | arm64 | **64.7 KB** | **1.65 MB** (1.65 MB – 1.65 MB) | **1.72 MB** (1.72 MB – 1.72 MB) |
-| `dir-many` | x86-64 | **21.8 KB** | **6.24 MB** | **5.52 MB** (5.52 MB – 5.52 MB) |
-| `dir-many` | arm64 | **21.8 KB** | **6.24 MB** | **5.52 MB** |
-| `file` | x86-64 | **49.4 KB** | **780 KB** | **911 KB** (911 KB – 911 KB) |
-| `file` | arm64 | **49.4 KB** | **780 KB** | **911 KB** (911 KB – 911 KB) |
-| `history` | x86-64 | **10.1 KB** | **206 KB** (206 KB – 206 KB) | **218 KB** |
-| `history` | arm64 | **10.1 KB** | **206 KB** | **218 KB** |
-| `history-file` | x86-64 | **9.90 KB** | **272 KB** | **284 KB** |
-| `history-file` | arm64 | **9.90 KB** | **272 KB** | **284 KB** |
-| `diff` | x86-64 | **5.26 KB** | **169 KB** | **178 KB** |
-| `diff` | arm64 | **5.27 KB** | **169 KB** | **178 KB** |
-| `blame` | x86-64 | **44.2 KB** | **4.16 MB** | **3.10 MB** (3.10 MB – 3.10 MB) |
-| `blame` | arm64 | **44.2 KB** | **4.16 MB** | **3.10 MB** (3.10 MB – 3.10 MB) |
+| `home` | x86-64 | **40.4 KB** | **758 KB** (758 KB – 758 KB) | **577 KB** |
+| `home` | arm64 | **40.4 KB** | **758 KB** | **577 KB** |
+| `home-small` | x86-64 | **3.40 KB** | **50.4 KB** | **55.2 KB** (55.2 KB – 55.2 KB) |
+| `home-small` | arm64 | **3.41 KB** | **50.4 KB** | **55.2 KB** (55.2 KB – 55.2 KB) |
+| `home-images` | x86-64 | **3.83 KB** | **51.5 KB** | **55.8 KB** (55.8 KB – 55.8 KB) |
+| `home-images` | arm64 | **3.83 KB** | **51.5 KB** | **55.8 KB** (55.8 KB – 55.8 KB) |
+| `dir` | x86-64 | **64.6 KB** | **1.65 MB** | **1.72 MB** (1.72 MB – 1.72 MB) |
+| `dir` | arm64 | **64.6 KB** | **1.65 MB** (1.65 MB – 1.65 MB) | **1.72 MB** (1.72 MB – 1.72 MB) |
+| `dir-many` | x86-64 | **21.6 KB** | **6.24 MB** | **5.52 MB** |
+| `dir-many` | arm64 | **21.6 KB** | **6.24 MB** | **5.52 MB** |
+| `file` | x86-64 | **49.3 KB** | **780 KB** | **911 KB** (911 KB – 911 KB) |
+| `file` | arm64 | **49.3 KB** | **780 KB** | **911 KB** (911 KB – 911 KB) |
+| `history` | x86-64 | **10.0 KB** | **206 KB** | **218 KB** |
+| `history` | arm64 | **10.0 KB** | **206 KB** | **218 KB** |
+| `history-file` | x86-64 | **9.82 KB** | **272 KB** | **284 KB** |
+| `history-file` | arm64 | **9.82 KB** | **272 KB** | **284 KB** |
+| `diff` | x86-64 | **5.19 KB** | **169 KB** | **178 KB** |
+| `diff` | arm64 | **5.19 KB** | **169 KB** | **178 KB** |
+| `blame` | x86-64 | **44.1 KB** | **4.16 MB** | **3.10 MB** (3.10 MB – 3.10 MB) |
+| `blame` | arm64 | **44.1 KB** | **4.16 MB** | **3.10 MB** (3.10 MB – 3.10 MB) |
 | `file-once` | x86-64 | **38.5 KB** | **150 KB** (150 KB – 150 KB) | **523 KB** (523 KB – 523 KB) |
 | `file-once` | arm64 | **38.5 KB** | **150 KB** (150 KB – 150 KB) | **523 KB** (523 KB – 523 KB) |
-| `diff-once` | x86-64 | **8.61 KB** | **113 KB** (113 KB – 113 KB) | **119 KB** (119 KB – 119 KB) |
-| `diff-once` | arm64 | **8.61 KB** | **113 KB** (113 KB – 113 KB) | **119 KB** (119 KB – 119 KB) |
+| `diff-once` | x86-64 | **8.56 KB** | **113 KB** (113 KB – 113 KB) | **119 KB** |
+| `diff-once` | arm64 | **8.56 KB** | **113 KB** (113 KB – 113 KB) | **119 KB** (119 KB – 119 KB) |
 <!-- end -->
 
 ### In the browser
@@ -550,26 +543,26 @@ First visit, with an empty cache, until a given text of the first screen is draw
 <!-- table visit-first -->
 | First visit, first screen |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home` | x86-64 | **187 ms** (183 ms – 192 ms) | **171 ms** (147 ms – 219 ms) | **182 ms** (172 ms – 223 ms) | no clear difference |
-| `home` | arm64 | **280 ms** (266 ms – 286 ms) | **236 ms** (224 ms – 240 ms) | **216 ms** (202 ms – 227 ms) | worse than both |
-| `home-small` | x86-64 | **142 ms** (138 ms – 149 ms) | **124 ms** (98.8 ms – 143 ms) | **87.9 ms** (80.5 ms – 126 ms) | no clear difference to Forgejo, worse than Gitea |
-| `home-small` | arm64 | **205 ms** (192 ms – 218 ms) | **172 ms** (170 ms – 186 ms) | **118 ms** (114 ms – 178 ms) | worse than both |
-| `home-images` | x86-64 | **176 ms** (159 ms – 184 ms) | **138 ms** (126 ms – 141 ms) | **85.6 ms** (75.7 ms – 106 ms) | worse than both |
-| `home-images` | arm64 | **225 ms** (210 ms – 259 ms) | **184 ms** (139 ms – 186 ms) | **134 ms** (125 ms – 137 ms) | worse than both |
-| `dir` | x86-64 | **171 ms** (165 ms – 186 ms) | **160 ms** (152 ms – 213 ms) | **198 ms** (185 ms – 214 ms) | no clear difference |
-| `dir` | arm64 | **266 ms** (255 ms – 273 ms) | **234 ms** (223 ms – 260 ms) | **230 ms** (218 ms – 238 ms) | no clear difference to Forgejo, worse than Gitea |
-| `dir-many` | x86-64 | **165 ms** (163 ms – 181 ms) | **346 ms** (343 ms – 384 ms) | **159 ms** (132 ms – 171 ms) | better than Forgejo, no clear difference to Gitea |
-| `dir-many` | arm64 | **264 ms** (244 ms – 281 ms) | **527 ms** (512 ms – 541 ms) | too noisy | better than Forgejo |
-| `file` | x86-64 | **194 ms** (180 ms – 198 ms) | **249 ms** (233 ms – 341 ms) | **291 ms** (274 ms – 300 ms) | better than both |
-| `file` | arm64 | **262 ms** (249 ms – 279 ms) | **411 ms** (302 ms – 435 ms) | **395 ms** (388 ms – 407 ms) | better than both |
-| `history` | x86-64 | **178 ms** (173 ms – 208 ms) | **114 ms** (105 ms – 127 ms) | **111 ms** (106 ms – 117 ms) | worse than both |
-| `history` | arm64 | **281 ms** (268 ms – 292 ms) | **173 ms** (158 ms – 200 ms) | **157 ms** (136 ms – 161 ms) | worse than both |
-| `history-file` | x86-64 | **189 ms** (187 ms – 212 ms) | **473 ms** (455 ms – 502 ms) | **470 ms** (466 ms – 473 ms) | better than both |
-| `history-file` | arm64 | **308 ms** (287 ms – 323 ms) | **493 ms** (483 ms – 530 ms) | **513 ms** (482 ms – 528 ms) | better than both |
-| `diff` | x86-64 | **157 ms** (154 ms – 179 ms) | **199 ms** (189 ms – 225 ms) | **160 ms** (156 ms – 164 ms) | better than Forgejo, no clear difference to Gitea |
-| `diff` | arm64 | **245 ms** (234 ms – 265 ms) | **278 ms** (262 ms – 312 ms) | **254 ms** (227 ms – 269 ms) | no clear difference |
-| `blame` | x86-64 | **176 ms** (166 ms – 196 ms) | **673 ms** (646 ms – 750 ms) | **570 ms** (569 ms – 622 ms) | better than both |
-| `blame` | arm64 | **245 ms** (242 ms – 248 ms) | **823 ms** (812 ms – 834 ms) | **650 ms** (629 ms – 654 ms) | better than both |
+| `home` | x86-64 | **284 ms** (276 ms – 302 ms) | **237 ms** (230 ms – 258 ms) | **223 ms** (206 ms – 269 ms) | worse than both |
+| `home` | arm64 | **286 ms** (282 ms – 299 ms) | **238 ms** (224 ms – 254 ms) | **227 ms** (200 ms – 236 ms) | worse than both |
+| `home-small` | x86-64 | **202 ms** (199 ms – 216 ms) | **185 ms** (179 ms – 187 ms) | too noisy | no clear difference to Forgejo |
+| `home-small` | arm64 | **216 ms** (213 ms – 241 ms) | **182 ms** (178 ms – 187 ms) | **124 ms** (114 ms – 136 ms) | worse than both |
+| `home-images` | x86-64 | **233 ms** (229 ms – 252 ms) | **193 ms** (146 ms – 195 ms) | **122 ms** (115 ms – 145 ms) | worse than both |
+| `home-images` | arm64 | **246 ms** (231 ms – 270 ms) | **193 ms** (190 ms – 208 ms) | **134 ms** (132 ms – 142 ms) | worse than both |
+| `dir` | x86-64 | **248 ms** (244 ms – 253 ms) | **274 ms** (263 ms – 291 ms) | **246 ms** (233 ms – 255 ms) | better than Forgejo, no clear difference to Gitea |
+| `dir` | arm64 | **279 ms** (269 ms – 289 ms) | **224 ms** (221 ms – 250 ms) | **241 ms** (224 ms – 257 ms) | worse than both |
+| `dir-many` | x86-64 | **240 ms** (239 ms – 251 ms) | **660 ms** (645 ms – 684 ms) | **206 ms** (202 ms – 224 ms) | better than Forgejo, worse than Gitea |
+| `dir-many` | arm64 | **265 ms** (261 ms – 278 ms) | **530 ms** (526 ms – 541 ms) | **203 ms** (177 ms – 230 ms) | better than Forgejo, worse than Gitea |
+| `file` | x86-64 | **257 ms** (253 ms – 290 ms) | **328 ms** (297 ms – 365 ms) | **361 ms** (351 ms – 374 ms) | better than both |
+| `file` | arm64 | **270 ms** (261 ms – 311 ms) | **411 ms** (396 ms – 435 ms) | **392 ms** (389 ms – 413 ms) | better than both |
+| `history` | x86-64 | **266 ms** (264 ms – 269 ms) | **154 ms** (149 ms – 202 ms) | **146 ms** (131 ms – 150 ms) | worse than both |
+| `history` | arm64 | **302 ms** (286 ms – 331 ms) | **178 ms** (159 ms – 185 ms) | **160 ms** (147 ms – 163 ms) | worse than both |
+| `history-file` | x86-64 | **280 ms** (279 ms – 295 ms) | **528 ms** (524 ms – 537 ms) | **533 ms** (523 ms – 540 ms) | better than both |
+| `history-file` | arm64 | **329 ms** (321 ms – 330 ms) | **520 ms** (509 ms – 529 ms) | **522 ms** (504 ms – 525 ms) | better than both |
+| `diff` | x86-64 | **243 ms** (240 ms – 251 ms) | **284 ms** (280 ms – 300 ms) | **243 ms** (233 ms – 250 ms) | better than Forgejo, no clear difference to Gitea |
+| `diff` | arm64 | **257 ms** (256 ms – 266 ms) | **297 ms** (275 ms – 322 ms) | **264 ms** (251 ms – 271 ms) | better than Forgejo, no clear difference to Gitea |
+| `blame` | x86-64 | **260 ms** (238 ms – 265 ms) | **867 ms** (861 ms – 898 ms) | **775 ms** (767 ms – 786 ms) | better than both |
+| `blame` | arm64 | **272 ms** (247 ms – 289 ms) | **828 ms** (817 ms – 848 ms) | **661 ms** (656 ms – 663 ms) | better than both |
 <!-- end -->
 
 First visit, until the last entry is in the page too, however far down, and in directories its last commit. For `history` and `history-file`, until the last of 50 commits is there:
@@ -577,20 +570,20 @@ First visit, until the last entry is in the page too, however far down, and in d
 <!-- table visit-complete -->
 | First visit, complete |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home` | x86-64 | **290 ms** (288 ms – 303 ms) | **251 ms** (240 ms – 350 ms) | **402 ms** (391 ms – 483 ms) | no clear difference to Forgejo, better than Gitea |
-| `home` | arm64 | **437 ms** (410 ms – 453 ms) | **442 ms** (436 ms – 449 ms) | **822 ms** (795 ms – 841 ms) | no clear difference to Forgejo, better than Gitea |
-| `home-small` | x86-64 | **142 ms** (138 ms – 149 ms) | **124 ms** (98.8 ms – 143 ms) | **88.0 ms** (80.5 ms – 126 ms) | no clear difference to Forgejo, worse than Gitea |
-| `home-small` | arm64 | **205 ms** (193 ms – 218 ms) | **172 ms** (170 ms – 186 ms) | **118 ms** (114 ms – 178 ms) | worse than both |
-| `home-images` | x86-64 | **176 ms** (159 ms – 184 ms) | **138 ms** (126 ms – 141 ms) | **85.6 ms** (75.7 ms – 106 ms) | worse than both |
-| `home-images` | arm64 | **225 ms** (210 ms – 259 ms) | **184 ms** (139 ms – 186 ms) | **134 ms** (125 ms – 137 ms) | worse than both |
-| `dir` | x86-64 | **369 ms** (359 ms – 392 ms) | **384 ms** (382 ms – 426 ms) | **663 ms** (649 ms – 740 ms) | no clear difference to Forgejo, better than Gitea |
-| `dir` | arm64 | **564 ms** (544 ms – 571 ms) | **649 ms** (637 ms – 664 ms) | **1.48 s** (1.47 s – 1.56 s) | better than both |
-| `dir-many` | x86-64 | **1.04 s** (1.01 s – 1.05 s) | **1.14 s** (1.13 s – 1.27 s) | **2.33 s** (2.30 s – 2.33 s) | better than both |
-| `dir-many` | arm64 | **1.43 s** (1.36 s – 1.50 s) | **2.27 s** (2.25 s – 2.30 s) | **5.85 s** (5.70 s – 5.91 s) | better than both |
-| `history` | x86-64 | **178 ms** (173 ms – 208 ms) | **125 ms** (112 ms – 160 ms) | **133 ms** (132 ms – 133 ms) | worse than both |
-| `history` | arm64 | **281 ms** (268 ms – 292 ms) | **180 ms** (174 ms – 202 ms) | **222 ms** (203 ms – 238 ms) | worse than both |
-| `history-file` | x86-64 | **189 ms** (187 ms – 212 ms) | **486 ms** (473 ms – 511 ms) | **493 ms** (490 ms – 498 ms) | better than both |
-| `history-file` | arm64 | **308 ms** (287 ms – 323 ms) | **532 ms** (526 ms – 554 ms) | **592 ms** (551 ms – 620 ms) | better than both |
+| `home` | x86-64 | **417 ms** (410 ms – 450 ms) | **435 ms** (432 ms – 469 ms) | **630 ms** (607 ms – 658 ms) | no clear difference to Forgejo, better than Gitea |
+| `home` | arm64 | **459 ms** (450 ms – 482 ms) | **472 ms** (454 ms – 490 ms) | **878 ms** (824 ms – 912 ms) | no clear difference to Forgejo, better than Gitea |
+| `home-small` | x86-64 | **202 ms** (199 ms – 216 ms) | **185 ms** (179 ms – 187 ms) | too noisy | no clear difference to Forgejo |
+| `home-small` | arm64 | **216 ms** (213 ms – 241 ms) | **182 ms** (178 ms – 187 ms) | **124 ms** (114 ms – 138 ms) | worse than both |
+| `home-images` | x86-64 | **233 ms** (229 ms – 252 ms) | **193 ms** (146 ms – 195 ms) | **122 ms** (115 ms – 145 ms) | worse than both |
+| `home-images` | arm64 | **246 ms** (231 ms – 270 ms) | **193 ms** (190 ms – 209 ms) | **134 ms** (132 ms – 142 ms) | worse than both |
+| `dir` | x86-64 | **501 ms** (494 ms – 513 ms) | **587 ms** (580 ms – 605 ms) | **1.06 s** (1.06 s – 1.08 s) | better than both |
+| `dir` | arm64 | **606 ms** (590 ms – 617 ms) | **668 ms** (646 ms – 679 ms) | **1.60 s** (1.58 s – 1.60 s) | better than both |
+| `dir-many` | x86-64 | **1.21 s** (1.19 s – 1.21 s) | **2.08 s** (2.05 s – 2.11 s) | **3.94 s** (3.93 s – 4.02 s) | better than both |
+| `dir-many` | arm64 | **1.50 s** (1.47 s – 1.57 s) | **2.35 s** (2.33 s – 2.40 s) | **6.23 s** (6.12 s – 6.33 s) | better than both |
+| `history` | x86-64 | **266 ms** (264 ms – 269 ms) | **203 ms** (187 ms – 222 ms) | **210 ms** (205 ms – 216 ms) | worse than both |
+| `history` | arm64 | **302 ms** (286 ms – 331 ms) | **182 ms** (179 ms – 186 ms) | **227 ms** (219 ms – 235 ms) | worse than both |
+| `history-file` | x86-64 | **281 ms** (279 ms – 295 ms) | **570 ms** (567 ms – 584 ms) | **602 ms** (596 ms – 605 ms) | better than both |
+| `history-file` | arm64 | **329 ms** (321 ms – 330 ms) | **546 ms** (535 ms – 556 ms) | **597 ms** (595 ms – 620 ms) | better than both |
 <!-- end -->
 
 First visit, "largest contentful paint" as Chrome defines it:
@@ -598,26 +591,26 @@ First visit, "largest contentful paint" as Chrome defines it:
 <!-- table visit-largest -->
 | First visit, largest contentful paint |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home` | x86-64 | **196 ms** (188 ms – 208 ms) | **160 ms** (140 ms – 204 ms) | **172 ms** (160 ms – 224 ms) | no clear difference |
-| `home` | arm64 | **300 ms** (280 ms – 312 ms) | **216 ms** (208 ms – 236 ms) | **208 ms** (204 ms – 220 ms) | worse than both |
-| `home-small` | x86-64 | **156 ms** (148 ms – 160 ms) | **116 ms** (116 ms – 136 ms) | **108 ms** (104 ms – 116 ms) | worse than both |
-| `home-small` | arm64 | **224 ms** (208 ms – 240 ms) | **160 ms** (152 ms – 172 ms) | **144 ms** (140 ms – 152 ms) | worse than both |
-| `home-images` | x86-64 | **184 ms** (180 ms – 212 ms) | **124 ms** (116 ms – 136 ms) | **104 ms** (100 ms – 112 ms) | worse than both |
-| `home-images` | arm64 | **248 ms** (240 ms – 260 ms) | **160 ms** (148 ms – 176 ms) | **148 ms** (140 ms – 156 ms) | worse than both |
-| `dir` | x86-64 | **180 ms** (172 ms – 208 ms) | **148 ms** (144 ms – 184 ms) | **176 ms** (172 ms – 200 ms) | no clear difference |
-| `dir` | arm64 | **272 ms** (264 ms – 296 ms) | **216 ms** (208 ms – 232 ms) | **200 ms** (192 ms – 216 ms) | worse than both |
-| `dir-many` | x86-64 | **180 ms** (168 ms – 188 ms) | **340 ms** (332 ms – 364 ms) | **132 ms** (100 ms – 136 ms) | better than Forgejo, worse than Gitea |
-| `dir-many` | arm64 | **272 ms** (252 ms – 288 ms) | **484 ms** (472 ms – 500 ms) | **160 ms** (136 ms – 184 ms) | better than Forgejo, worse than Gitea |
-| `file` | x86-64 | **184 ms** (180 ms – 200 ms) | **208 ms** (196 ms – 276 ms) | **252 ms** (236 ms – 260 ms) | no clear difference to Forgejo, better than Gitea |
-| `file` | arm64 | **268 ms** (244 ms – 292 ms) | **332 ms** (316 ms – 344 ms) | **324 ms** (324 ms – 344 ms) | better than both |
-| `history` | x86-64 | **180 ms** (176 ms – 208 ms) | **120 ms** (112 ms – 120 ms) | **100 ms** (100 ms – 124 ms) | worse than both |
-| `history` | arm64 | **280 ms** (276 ms – 296 ms) | **168 ms** (156 ms – 188 ms) | **136 ms** (128 ms – 140 ms) | worse than both |
-| `history-file` | x86-64 | **192 ms** (188 ms – 216 ms) | **480 ms** (460 ms – 500 ms) | **456 ms** (452 ms – 460 ms) | better than both |
-| `history-file` | arm64 | **308 ms** (284 ms – 328 ms) | **480 ms** (472 ms – 520 ms) | **496 ms** (472 ms – 508 ms) | better than both |
-| `diff` | x86-64 | **176 ms** (172 ms – 196 ms) | **140 ms** (124 ms – 144 ms) | **84.0 ms** (80.0 ms – 136 ms) | worse than both |
-| `diff` | arm64 | **268 ms** (240 ms – 272 ms) | **128 ms** (116 ms – 140 ms) | **120 ms** (108 ms – 136 ms) | worse than both |
-| `blame` | x86-64 | **164 ms** (160 ms – 188 ms) | **624 ms** (604 ms – 732 ms) | **580 ms** (560 ms – 668 ms) | better than both |
-| `blame` | arm64 | **236 ms** (232 ms – 256 ms) | **800 ms** (760 ms – 812 ms) | **676 ms** (656 ms – 684 ms) | better than both |
+| `home` | x86-64 | **292 ms** (284 ms – 328 ms) | **232 ms** (220 ms – 248 ms) | **240 ms** (196 ms – 264 ms) | worse than both |
+| `home` | arm64 | **312 ms** (300 ms – 336 ms) | **220 ms** (212 ms – 244 ms) | **228 ms** (200 ms – 244 ms) | worse than both |
+| `home-small` | x86-64 | **232 ms** (212 ms – 236 ms) | **172 ms** (168 ms – 172 ms) | **148 ms** (140 ms – 152 ms) | worse than both |
+| `home-small` | arm64 | **244 ms** (232 ms – 252 ms) | **168 ms** (156 ms – 168 ms) | **156 ms** (144 ms – 164 ms) | worse than both |
+| `home-images` | x86-64 | **264 ms** (264 ms – 268 ms) | **172 ms** (164 ms – 176 ms) | **144 ms** (140 ms – 144 ms) | worse than both |
+| `home-images` | arm64 | **260 ms** (252 ms – 276 ms) | **172 ms** (160 ms – 180 ms) | **156 ms** (148 ms – 164 ms) | worse than both |
+| `dir` | x86-64 | **272 ms** (268 ms – 284 ms) | **228 ms** (224 ms – 252 ms) | **240 ms** (220 ms – 252 ms) | worse than both |
+| `dir` | arm64 | **288 ms** (284 ms – 300 ms) | **212 ms** (204 ms – 224 ms) | **208 ms** (204 ms – 220 ms) | worse than both |
+| `dir-many` | x86-64 | **264 ms** (252 ms – 272 ms) | **612 ms** (588 ms – 620 ms) | **172 ms** (164 ms – 176 ms) | better than Forgejo, worse than Gitea |
+| `dir-many` | arm64 | **272 ms** (268 ms – 288 ms) | **476 ms** (472 ms – 492 ms) | **152 ms** (144 ms – 160 ms) | better than Forgejo, worse than Gitea |
+| `file` | x86-64 | **280 ms** (272 ms – 288 ms) | **296 ms** (264 ms – 332 ms) | **328 ms** (316 ms – 336 ms) | no clear difference to Forgejo, better than Gitea |
+| `file` | arm64 | **284 ms** (280 ms – 288 ms) | **328 ms** (316 ms – 348 ms) | **328 ms** (324 ms – 348 ms) | better than both |
+| `history` | x86-64 | **268 ms** (264 ms – 272 ms) | **152 ms** (148 ms – 184 ms) | **132 ms** (132 ms – 140 ms) | worse than both |
+| `history` | arm64 | **296 ms** (284 ms – 324 ms) | **164 ms** (156 ms – 164 ms) | **136 ms** (132 ms – 144 ms) | worse than both |
+| `history-file` | x86-64 | **284 ms** (284 ms – 292 ms) | **524 ms** (516 ms – 528 ms) | **516 ms** (516 ms – 524 ms) | better than both |
+| `history-file` | arm64 | **324 ms** (316 ms – 328 ms) | **512 ms** (500 ms – 516 ms) | **496 ms** (492 ms – 504 ms) | better than both |
+| `diff` | x86-64 | **260 ms** (252 ms – 268 ms) | **176 ms** (172 ms – 188 ms) | **116 ms** (108 ms – 120 ms) | worse than both |
+| `diff` | arm64 | **284 ms** (272 ms – 292 ms) | **124 ms** (124 ms – 128 ms) | **120 ms** (116 ms – 124 ms) | worse than both |
+| `blame` | x86-64 | **248 ms** (236 ms – 252 ms) | **844 ms** (836 ms – 848 ms) | **812 ms** (796 ms – 832 ms) | better than both |
+| `blame` | arm64 | **256 ms** (252 ms – 268 ms) | **808 ms** (776 ms – 856 ms) | **692 ms** (688 ms – 708 ms) | better than both |
 <!-- end -->
 
 The first visit again, with a Blood Source that keeps nothing in memory:
@@ -625,45 +618,45 @@ The first visit again, with a Blood Source that keeps nothing in memory:
 <!-- table visit-first-nocache -->
 | First visit, first screen, nothing kept in memory |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home` | x86-64 | **187 ms** (186 ms – 207 ms) | **171 ms** (147 ms – 219 ms) | **182 ms** (172 ms – 223 ms) | no clear difference |
-| `home` | arm64 | **282 ms** (263 ms – 295 ms) | **236 ms** (224 ms – 240 ms) | **216 ms** (202 ms – 227 ms) | worse than both |
-| `home-small` | x86-64 | **143 ms** (136 ms – 162 ms) | **124 ms** (98.8 ms – 143 ms) | **87.9 ms** (80.5 ms – 126 ms) | no clear difference to Forgejo, worse than Gitea |
-| `home-small` | arm64 | **214 ms** (195 ms – 228 ms) | **172 ms** (170 ms – 186 ms) | **118 ms** (114 ms – 178 ms) | worse than both |
-| `home-images` | x86-64 | **138 ms** (136 ms – 160 ms) | **138 ms** (126 ms – 141 ms) | **85.6 ms** (75.7 ms – 106 ms) | no clear difference to Forgejo, worse than Gitea |
-| `home-images` | arm64 | **205 ms** (203 ms – 234 ms) | **184 ms** (139 ms – 186 ms) | **134 ms** (125 ms – 137 ms) | worse than both |
-| `dir` | x86-64 | **190 ms** (188 ms – 198 ms) | **160 ms** (152 ms – 213 ms) | **198 ms** (185 ms – 214 ms) | no clear difference |
-| `dir` | arm64 | **278 ms** (260 ms – 290 ms) | **234 ms** (223 ms – 260 ms) | **230 ms** (218 ms – 238 ms) | no clear difference to Forgejo, worse than Gitea |
-| `dir-many` | x86-64 | **164 ms** (161 ms – 169 ms) | **346 ms** (343 ms – 384 ms) | **159 ms** (132 ms – 171 ms) | better than Forgejo, no clear difference to Gitea |
-| `dir-many` | arm64 | **258 ms** (247 ms – 265 ms) | **527 ms** (512 ms – 541 ms) | too noisy | better than Forgejo |
-| `file` | x86-64 | **164 ms** (158 ms – 184 ms) | **249 ms** (233 ms – 341 ms) | **291 ms** (274 ms – 300 ms) | better than both |
-| `file` | arm64 | **248 ms** (246 ms – 298 ms) | **411 ms** (302 ms – 435 ms) | **395 ms** (388 ms – 407 ms) | better than both |
-| `history` | x86-64 | **180 ms** (173 ms – 184 ms) | **114 ms** (105 ms – 127 ms) | **111 ms** (106 ms – 117 ms) | worse than both |
-| `history` | arm64 | **284 ms** (264 ms – 291 ms) | **173 ms** (158 ms – 200 ms) | **157 ms** (136 ms – 161 ms) | worse than both |
-| `history-file` | x86-64 | **191 ms** (185 ms – 202 ms) | **473 ms** (455 ms – 502 ms) | **470 ms** (466 ms – 473 ms) | better than both |
-| `history-file` | arm64 | **308 ms** (287 ms – 367 ms) | **493 ms** (483 ms – 530 ms) | **513 ms** (482 ms – 528 ms) | better than both |
-| `diff` | x86-64 | **166 ms** (161 ms – 173 ms) | **199 ms** (189 ms – 225 ms) | **160 ms** (156 ms – 164 ms) | better than Forgejo, no clear difference to Gitea |
-| `diff` | arm64 | **247 ms** (226 ms – 248 ms) | **278 ms** (262 ms – 312 ms) | **254 ms** (227 ms – 269 ms) | better than Forgejo, no clear difference to Gitea |
-| `blame` | x86-64 | **174 ms** (166 ms – 190 ms) | **673 ms** (646 ms – 750 ms) | **570 ms** (569 ms – 622 ms) | better than both |
-| `blame` | arm64 | **229 ms** (218 ms – 239 ms) | **823 ms** (812 ms – 834 ms) | **650 ms** (629 ms – 654 ms) | better than both |
+| `home` | x86-64 | **282 ms** (276 ms – 299 ms) | **237 ms** (230 ms – 258 ms) | **223 ms** (206 ms – 269 ms) | worse than both |
+| `home` | arm64 | **300 ms** (289 ms – 310 ms) | **238 ms** (224 ms – 254 ms) | **227 ms** (200 ms – 236 ms) | worse than both |
+| `home-small` | x86-64 | **201 ms** (197 ms – 225 ms) | **185 ms** (179 ms – 187 ms) | too noisy | no clear difference to Forgejo |
+| `home-small` | arm64 | **218 ms** (216 ms – 229 ms) | **182 ms** (178 ms – 187 ms) | **124 ms** (114 ms – 136 ms) | worse than both |
+| `home-images` | x86-64 | **203 ms** (200 ms – 222 ms) | **193 ms** (146 ms – 195 ms) | **122 ms** (115 ms – 145 ms) | no clear difference to Forgejo, worse than Gitea |
+| `home-images` | arm64 | **225 ms** (213 ms – 244 ms) | **193 ms** (190 ms – 208 ms) | **134 ms** (132 ms – 142 ms) | worse than both |
+| `dir` | x86-64 | **273 ms** (267 ms – 287 ms) | **274 ms** (263 ms – 291 ms) | **246 ms** (233 ms – 255 ms) | no clear difference to Forgejo, worse than Gitea |
+| `dir` | arm64 | **291 ms** (281 ms – 304 ms) | **224 ms** (221 ms – 250 ms) | **241 ms** (224 ms – 257 ms) | worse than both |
+| `dir-many` | x86-64 | **244 ms** (242 ms – 256 ms) | **660 ms** (645 ms – 684 ms) | **206 ms** (202 ms – 224 ms) | better than Forgejo, worse than Gitea |
+| `dir-many` | arm64 | **272 ms** (263 ms – 277 ms) | **530 ms** (526 ms – 541 ms) | **203 ms** (177 ms – 230 ms) | better than Forgejo, worse than Gitea |
+| `file` | x86-64 | **250 ms** (242 ms – 252 ms) | **328 ms** (297 ms – 365 ms) | **361 ms** (351 ms – 374 ms) | better than both |
+| `file` | arm64 | **260 ms** (243 ms – 274 ms) | **411 ms** (396 ms – 435 ms) | **392 ms** (389 ms – 413 ms) | better than both |
+| `history` | x86-64 | **264 ms** (261 ms – 272 ms) | **154 ms** (149 ms – 202 ms) | **146 ms** (131 ms – 150 ms) | worse than both |
+| `history` | arm64 | **301 ms** (292 ms – 310 ms) | **178 ms** (159 ms – 185 ms) | **160 ms** (147 ms – 163 ms) | worse than both |
+| `history-file` | x86-64 | **282 ms** (280 ms – 290 ms) | **528 ms** (524 ms – 537 ms) | **533 ms** (523 ms – 540 ms) | better than both |
+| `history-file` | arm64 | **329 ms** (327 ms – 346 ms) | **520 ms** (509 ms – 529 ms) | **522 ms** (504 ms – 525 ms) | better than both |
+| `diff` | x86-64 | **242 ms** (236 ms – 246 ms) | **284 ms** (280 ms – 300 ms) | **243 ms** (233 ms – 250 ms) | better than Forgejo, no clear difference to Gitea |
+| `diff` | arm64 | **260 ms** (256 ms – 270 ms) | **297 ms** (275 ms – 322 ms) | **264 ms** (251 ms – 271 ms) | better than Forgejo, no clear difference to Gitea |
+| `blame` | x86-64 | **231 ms** (222 ms – 239 ms) | **867 ms** (861 ms – 898 ms) | **775 ms** (767 ms – 786 ms) | better than both |
+| `blame` | arm64 | **245 ms** (227 ms – 251 ms) | **828 ms** (817 ms – 848 ms) | **661 ms** (656 ms – 663 ms) | better than both |
 <!-- end -->
 
 <!-- table visit-complete-nocache -->
 | First visit, complete, nothing kept in memory |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home` | x86-64 | **297 ms** (289 ms – 317 ms) | **251 ms** (240 ms – 350 ms) | **402 ms** (391 ms – 483 ms) | no clear difference to Forgejo, better than Gitea |
-| `home` | arm64 | **432 ms** (406 ms – 454 ms) | **442 ms** (436 ms – 449 ms) | **822 ms** (795 ms – 841 ms) | no clear difference to Forgejo, better than Gitea |
-| `home-small` | x86-64 | **143 ms** (136 ms – 162 ms) | **124 ms** (98.8 ms – 143 ms) | **88.0 ms** (80.5 ms – 126 ms) | no clear difference to Forgejo, worse than Gitea |
-| `home-small` | arm64 | **214 ms** (195 ms – 228 ms) | **172 ms** (170 ms – 186 ms) | **118 ms** (114 ms – 178 ms) | worse than both |
-| `home-images` | x86-64 | **138 ms** (136 ms – 160 ms) | **138 ms** (126 ms – 141 ms) | **85.6 ms** (75.7 ms – 106 ms) | no clear difference to Forgejo, worse than Gitea |
-| `home-images` | arm64 | **205 ms** (203 ms – 234 ms) | **184 ms** (139 ms – 186 ms) | **134 ms** (125 ms – 137 ms) | worse than both |
-| `dir` | x86-64 | **397 ms** (393 ms – 400 ms) | **384 ms** (382 ms – 426 ms) | **663 ms** (649 ms – 740 ms) | no clear difference to Forgejo, better than Gitea |
-| `dir` | arm64 | **572 ms** (543 ms – 596 ms) | **649 ms** (637 ms – 664 ms) | **1.48 s** (1.47 s – 1.56 s) | better than both |
-| `dir-many` | x86-64 | **1.00 s** (996 ms – 1.06 s) | **1.14 s** (1.13 s – 1.27 s) | **2.33 s** (2.30 s – 2.33 s) | better than both |
-| `dir-many` | arm64 | **1.41 s** (1.38 s – 1.43 s) | **2.27 s** (2.25 s – 2.30 s) | **5.85 s** (5.70 s – 5.91 s) | better than both |
-| `history` | x86-64 | **180 ms** (173 ms – 184 ms) | **125 ms** (112 ms – 160 ms) | **133 ms** (132 ms – 133 ms) | worse than both |
-| `history` | arm64 | **284 ms** (264 ms – 291 ms) | **180 ms** (174 ms – 202 ms) | **222 ms** (203 ms – 238 ms) | worse than both |
-| `history-file` | x86-64 | **191 ms** (185 ms – 202 ms) | **486 ms** (473 ms – 511 ms) | **493 ms** (490 ms – 498 ms) | better than both |
-| `history-file` | arm64 | **308 ms** (287 ms – 367 ms) | **532 ms** (526 ms – 554 ms) | **592 ms** (551 ms – 620 ms) | better than both |
+| `home` | x86-64 | **415 ms** (404 ms – 436 ms) | **435 ms** (432 ms – 469 ms) | **630 ms** (607 ms – 658 ms) | no clear difference to Forgejo, better than Gitea |
+| `home` | arm64 | **466 ms** (455 ms – 466 ms) | **472 ms** (454 ms – 490 ms) | **878 ms** (824 ms – 912 ms) | no clear difference to Forgejo, better than Gitea |
+| `home-small` | x86-64 | **201 ms** (197 ms – 225 ms) | **185 ms** (179 ms – 187 ms) | too noisy | no clear difference to Forgejo |
+| `home-small` | arm64 | **218 ms** (216 ms – 229 ms) | **182 ms** (178 ms – 187 ms) | **124 ms** (114 ms – 138 ms) | worse than both |
+| `home-images` | x86-64 | **203 ms** (200 ms – 222 ms) | **193 ms** (146 ms – 195 ms) | **122 ms** (115 ms – 145 ms) | no clear difference to Forgejo, worse than Gitea |
+| `home-images` | arm64 | **225 ms** (213 ms – 244 ms) | **193 ms** (190 ms – 209 ms) | **134 ms** (132 ms – 142 ms) | worse than both |
+| `dir` | x86-64 | **529 ms** (509 ms – 556 ms) | **587 ms** (580 ms – 605 ms) | **1.06 s** (1.06 s – 1.08 s) | better than both |
+| `dir` | arm64 | **616 ms** (608 ms – 634 ms) | **668 ms** (646 ms – 679 ms) | **1.60 s** (1.58 s – 1.60 s) | no clear difference to Forgejo, better than Gitea |
+| `dir-many` | x86-64 | **1.21 s** (1.20 s – 1.22 s) | **2.08 s** (2.05 s – 2.11 s) | **3.94 s** (3.93 s – 4.02 s) | better than both |
+| `dir-many` | arm64 | **1.53 s** (1.50 s – 1.59 s) | **2.35 s** (2.33 s – 2.40 s) | **6.23 s** (6.12 s – 6.33 s) | better than both |
+| `history` | x86-64 | **264 ms** (261 ms – 272 ms) | **203 ms** (187 ms – 222 ms) | **210 ms** (205 ms – 216 ms) | worse than both |
+| `history` | arm64 | **301 ms** (292 ms – 310 ms) | **182 ms** (179 ms – 186 ms) | **227 ms** (219 ms – 235 ms) | worse than both |
+| `history-file` | x86-64 | **282 ms** (280 ms – 290 ms) | **570 ms** (567 ms – 584 ms) | **602 ms** (596 ms – 605 ms) | better than both |
+| `history-file` | arm64 | **329 ms** (327 ms – 346 ms) | **546 ms** (535 ms – 556 ms) | **597 ms** (595 ms – 620 ms) | better than both |
 <!-- end -->
 
 The same page again, with what the browser keeps:
@@ -671,45 +664,45 @@ The same page again, with what the browser keeps:
 <!-- table again-first -->
 | Again, first screen |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home` | x86-64 | **108 ms** (104 ms – 118 ms) | **132 ms** (127 ms – 231 ms) | **125 ms** (114 ms – 194 ms) | better than Forgejo, no clear difference to Gitea |
-| `home` | arm64 | **175 ms** (147 ms – 184 ms) | **186 ms** (173 ms – 195 ms) | too noisy | no clear difference to Forgejo |
-| `home-small` | x86-64 | **67.1 ms** (66.4 ms – 74.1 ms) | **81.8 ms** (72.8 ms – 85.2 ms) | **90.9 ms** (85.7 ms – 93.4 ms) | no clear difference to Forgejo, better than Gitea |
-| `home-small` | arm64 | **88.5 ms** (84.8 ms – 99.7 ms) | **101 ms** (99.4 ms – 119 ms) | too noisy | no clear difference to Forgejo |
-| `home-images` | x86-64 | **81.7 ms** (79.7 ms – 85.1 ms) | **86.1 ms** (78.2 ms – 98.5 ms) | **90.6 ms** (87.7 ms – 99.6 ms) | no clear difference to Forgejo, better than Gitea |
-| `home-images` | arm64 | **108 ms** (83.5 ms – 114 ms) | **126 ms** (119 ms – 130 ms) | too noisy | better than Forgejo |
-| `dir` | x86-64 | **114 ms** (109 ms – 128 ms) | **163 ms** (142 ms – 298 ms) | too noisy | better than Forgejo |
-| `dir` | arm64 | **170 ms** (146 ms – 181 ms) | too noisy | **180 ms** (175 ms – 522 ms) | no clear difference to Gitea |
-| `dir-many` | x86-64 | **109 ms** (108 ms – 121 ms) | too noisy | **216 ms** (174 ms – 855 ms) | better than Gitea |
-| `dir-many` | arm64 | **157 ms** (154 ms – 241 ms) | **506 ms** (493 ms – 1.38 s) | **213 ms** (193 ms – 229 ms) | better than Forgejo, no clear difference to Gitea |
-| `file` | x86-64 | **99.8 ms** (84.3 ms – 111 ms) | **256 ms** (245 ms – 283 ms) | too noisy | better than Forgejo |
-| `file` | arm64 | **128 ms** (117 ms – 159 ms) | **336 ms** (326 ms – 697 ms) | **328 ms** (320 ms – 746 ms) | better than both |
-| `history` | x86-64 | **110 ms** (97.9 ms – 126 ms) | **98.9 ms** (62.2 ms – 113 ms) | **106 ms** (92.2 ms – 108 ms) | no clear difference |
-| `history` | arm64 | **158 ms** (147 ms – 175 ms) | **129 ms** (127 ms – 171 ms) | **93.2 ms** (88.4 ms – 95.1 ms) | no clear difference to Forgejo, worse than Gitea |
-| `history-file` | x86-64 | **119 ms** (104 ms – 125 ms) | **453 ms** (432 ms – 463 ms) | **433 ms** (431 ms – 450 ms) | better than both |
-| `history-file` | arm64 | **186 ms** (170 ms – 224 ms) | **479 ms** (425 ms – 534 ms) | **454 ms** (427 ms – 498 ms) | better than both |
-| `diff` | x86-64 | **86.2 ms** (73.2 ms – 90.7 ms) | **134 ms** (123 ms – 152 ms) | **151 ms** (125 ms – 163 ms) | better than both |
-| `diff` | arm64 | **107 ms** (104 ms – 123 ms) | too noisy | **195 ms** (175 ms – 226 ms) | better than Gitea |
-| `blame` | x86-64 | **106 ms** (90.9 ms – 114 ms) | **642 ms** (634 ms – 647 ms) | too noisy | better than Forgejo |
-| `blame` | arm64 | **154 ms** (110 ms – 159 ms) | too noisy | too noisy | – |
+| `home` | x86-64 | **151 ms** (149 ms – 159 ms) | **186 ms** (173 ms – 297 ms) | **167 ms** (132 ms – 232 ms) | better than Forgejo, no clear difference to Gitea |
+| `home` | arm64 | **170 ms** (161 ms – 185 ms) | too noisy | **251 ms** (244 ms – 255 ms) | better than Gitea |
+| `home-small` | x86-64 | **94.1 ms** (88.5 ms – 97.5 ms) | **105 ms** (94.3 ms – 111 ms) | **138 ms** (119 ms – 143 ms) | no clear difference to Forgejo, better than Gitea |
+| `home-small` | arm64 | **92.7 ms** (86.2 ms – 97.5 ms) | **103 ms** (98.4 ms – 121 ms) | too noisy | better than Forgejo |
+| `home-images` | x86-64 | **121 ms** (114 ms – 126 ms) | **121 ms** (116 ms – 130 ms) | **128 ms** (125 ms – 137 ms) | no clear difference |
+| `home-images` | arm64 | **117 ms** (99.1 ms – 128 ms) | **121 ms** (112 ms – 133 ms) | too noisy | no clear difference to Forgejo |
+| `dir` | x86-64 | **147 ms** (140 ms – 157 ms) | **205 ms** (197 ms – 278 ms) | **217 ms** (216 ms – 230 ms) | better than both |
+| `dir` | arm64 | **158 ms** (152 ms – 192 ms) | **218 ms** (193 ms – 472 ms) | **178 ms** (173 ms – 250 ms) | better than Forgejo, no clear difference to Gitea |
+| `dir-many` | x86-64 | **165 ms** (161 ms – 168 ms) | too noisy | **266 ms** (254 ms – 268 ms) | better than Gitea |
+| `dir-many` | arm64 | too noisy | too noisy | **209 ms** (195 ms – 234 ms) | – |
+| `file` | x86-64 | **120 ms** (109 ms – 126 ms) | **316 ms** (284 ms – 569 ms) | too noisy | better than Forgejo |
+| `file` | arm64 | too noisy | **321 ms** (313 ms – 332 ms) | too noisy | – |
+| `history` | x86-64 | **158 ms** (142 ms – 160 ms) | **162 ms** (140 ms – 175 ms) | **110 ms** (95.9 ms – 117 ms) | no clear difference to Forgejo, worse than Gitea |
+| `history` | arm64 | **190 ms** (164 ms – 194 ms) | **184 ms** (180 ms – 193 ms) | too noisy | no clear difference to Forgejo |
+| `history-file` | x86-64 | **183 ms** (154 ms – 186 ms) | **545 ms** (487 ms – 574 ms) | **479 ms** (478 ms – 504 ms) | better than both |
+| `history-file` | arm64 | **193 ms** (191 ms – 241 ms) | **476 ms** (448 ms – 531 ms) | **450 ms** (447 ms – 486 ms) | better than both |
+| `diff` | x86-64 | **120 ms** (112 ms – 122 ms) | **171 ms** (168 ms – 188 ms) | **218 ms** (189 ms – 222 ms) | better than both |
+| `diff` | arm64 | **126 ms** (106 ms – 134 ms) | **194 ms** (182 ms – 199 ms) | **202 ms** (189 ms – 203 ms) | better than both |
+| `blame` | x86-64 | **154 ms** (118 ms – 155 ms) | **883 ms** (853 ms – 897 ms) | **765 ms** (758 ms – 782 ms) | better than both |
+| `blame` | arm64 | **165 ms** (136 ms – 172 ms) | **780 ms** (764 ms – 784 ms) | **610 ms** (591 ms – 624 ms) | better than both |
 <!-- end -->
 
 <!-- table again-complete -->
 | Again, complete |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home` | x86-64 | **210 ms** (209 ms – 226 ms) | **245 ms** (232 ms – 337 ms) | **398 ms** (381 ms – 432 ms) | better than both |
-| `home` | arm64 | **309 ms** (277 ms – 327 ms) | **424 ms** (407 ms – 450 ms) | **886 ms** (763 ms – 918 ms) | better than both |
-| `home-small` | x86-64 | **67.1 ms** (66.4 ms – 74.1 ms) | **81.8 ms** (72.8 ms – 85.2 ms) | **90.9 ms** (85.7 ms – 93.4 ms) | no clear difference to Forgejo, better than Gitea |
-| `home-small` | arm64 | **88.6 ms** (84.9 ms – 99.7 ms) | **101 ms** (99.4 ms – 119 ms) | **119 ms** (86.4 ms – 135 ms) | no clear difference |
-| `home-images` | x86-64 | **81.7 ms** (79.8 ms – 85.1 ms) | **86.1 ms** (78.2 ms – 98.5 ms) | **90.6 ms** (87.7 ms – 99.7 ms) | no clear difference to Forgejo, better than Gitea |
-| `home-images` | arm64 | **108 ms** (84.8 ms – 114 ms) | **126 ms** (119 ms – 130 ms) | too noisy | better than Forgejo |
-| `dir` | x86-64 | **312 ms** (310 ms – 328 ms) | **464 ms** (427 ms – 547 ms) | **828 ms** (653 ms – 882 ms) | better than both |
-| `dir` | arm64 | **429 ms** (396 ms – 462 ms) | **713 ms** (697 ms – 920 ms) | **1.53 s** (1.47 s – 1.82 s) | better than both |
-| `dir-many` | x86-64 | **946 ms** (946 ms – 996 ms) | too noisy | **2.27 s** (2.22 s – 2.87 s) | better than Gitea |
-| `dir-many` | arm64 | **1.25 s** (1.18 s – 1.30 s) | **2.45 s** (2.28 s – 2.98 s) | **5.90 s** (5.79 s – 6.02 s) | better than both |
-| `history` | x86-64 | **110 ms** (97.9 ms – 126 ms) | **100 ms** (95.8 ms – 113 ms) | **141 ms** (126 ms – 150 ms) | no clear difference to Forgejo, better than Gitea |
-| `history` | arm64 | **158 ms** (147 ms – 175 ms) | **159 ms** (155 ms – 171 ms) | **204 ms** (183 ms – 223 ms) | no clear difference to Forgejo, better than Gitea |
-| `history-file` | x86-64 | **119 ms** (104 ms – 125 ms) | **457 ms** (452 ms – 463 ms) | **482 ms** (481 ms – 492 ms) | better than both |
-| `history-file` | arm64 | **186 ms** (170 ms – 224 ms) | **512 ms** (495 ms – 534 ms) | **546 ms** (513 ms – 627 ms) | better than both |
+| `home` | x86-64 | **260 ms** (260 ms – 276 ms) | **407 ms** (398 ms – 487 ms) | **605 ms** (580 ms – 669 ms) | better than both |
+| `home` | arm64 | **309 ms** (305 ms – 327 ms) | too noisy | **948 ms** (925 ms – 982 ms) | better than Gitea |
+| `home-small` | x86-64 | **94.1 ms** (88.5 ms – 97.5 ms) | **105 ms** (94.3 ms – 111 ms) | **138 ms** (119 ms – 143 ms) | no clear difference to Forgejo, better than Gitea |
+| `home-small` | arm64 | **92.8 ms** (86.2 ms – 97.6 ms) | **103 ms** (98.4 ms – 121 ms) | too noisy | better than Forgejo |
+| `home-images` | x86-64 | **121 ms** (114 ms – 126 ms) | **121 ms** (116 ms – 130 ms) | **128 ms** (125 ms – 137 ms) | no clear difference |
+| `home-images` | arm64 | **117 ms** (99.1 ms – 128 ms) | **121 ms** (112 ms – 133 ms) | too noisy | no clear difference to Forgejo |
+| `dir` | x86-64 | **395 ms** (366 ms – 411 ms) | **627 ms** (610 ms – 658 ms) | **1.09 s** (1.06 s – 1.10 s) | better than both |
+| `dir` | arm64 | **462 ms** (445 ms – 478 ms) | **737 ms** (665 ms – 950 ms) | **1.64 s** (1.62 s – 1.72 s) | better than both |
+| `dir-many` | x86-64 | **1.08 s** (1.06 s – 1.08 s) | **2.31 s** (2.13 s – 2.60 s) | **3.90 s** (3.75 s – 3.94 s) | better than both |
+| `dir-many` | arm64 | **1.38 s** (1.31 s – 1.46 s) | **3.12 s** (2.47 s – 3.44 s) | **6.33 s** (6.23 s – 6.68 s) | better than both |
+| `history` | x86-64 | **158 ms** (142 ms – 160 ms) | **169 ms** (160 ms – 175 ms) | **203 ms** (199 ms – 219 ms) | no clear difference to Forgejo, better than Gitea |
+| `history` | arm64 | **190 ms** (164 ms – 194 ms) | **189 ms** (180 ms – 198 ms) | **229 ms** (225 ms – 240 ms) | no clear difference to Forgejo, better than Gitea |
+| `history-file` | x86-64 | **183 ms** (154 ms – 186 ms) | **557 ms** (548 ms – 574 ms) | **590 ms** (584 ms – 615 ms) | better than both |
+| `history-file` | arm64 | **193 ms** (191 ms – 241 ms) | **511 ms** (506 ms – 538 ms) | **585 ms** (575 ms – 593 ms) | better than both |
 <!-- end -->
 
 The very first page of a server that nobody ever asked for one:
@@ -717,51 +710,51 @@ The very first page of a server that nobody ever asked for one:
 <!-- table after-start -->
 | First page after a start |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home`, first screen | x86-64 | **198 ms** (179 ms – 204 ms) | **1.22 s** (1.20 s – 1.23 s) | **1.24 s** (1.22 s – 1.27 s) | better than both |
-| `home`, first screen | arm64 | **280 ms** (278 ms – 284 ms) | **1.27 s** (1.26 s – 1.29 s) | **1.30 s** (1.27 s – 1.31 s) | better than both |
-| `home`, complete | x86-64 | **304 ms** (287 ms – 317 ms) | **3.40 s** (3.31 s – 6.33 s) | **3.60 s** (3.58 s – 3.79 s) | better than both |
-| `home`, complete | arm64 | **428 ms** (418 ms – 444 ms) | **6.25 s** (6.22 s – 6.31 s) | **7.13 s** (7.01 s – 7.24 s) | better than both |
+| `home`, first screen | x86-64 | **288 ms** (281 ms – 292 ms) | **1.28 s** (1.27 s – 1.31 s) | **1.30 s** (1.29 s – 1.31 s) | better than both |
+| `home`, first screen | arm64 | **291 ms** (280 ms – 302 ms) | **1.26 s** (1.26 s – 1.27 s) | **1.30 s** (1.27 s – 1.30 s) | better than both |
+| `home`, complete | x86-64 | **425 ms** (410 ms – 430 ms) | **8.10 s** (7.88 s – 8.12 s) | **8.38 s** (8.32 s – 8.51 s) | better than both |
+| `home`, complete | arm64 | **459 ms** (451 ms – 483 ms) | **6.28 s** (6.22 s – 6.32 s) | **7.17 s** (7.12 s – 7.26 s) | better than both |
 <!-- end -->
 
 <!-- table travels -->
 | What travels |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home`, first visit: requests | x86-64 | **36** | **11** | **13** | worse than both |
-| `home`, first visit: requests | arm64 | **36** | **11** | **13** | worse than both |
-| `home`, first visit: bytes | x86-64 | **238 KB** | **1.15 MB** (1.15 MB – 1.15 MB) | **876 KB** (876 KB – 876 KB) | better than both |
-| `home`, first visit: bytes | arm64 | **238 KB** | **1.15 MB** (1.15 MB – 1.15 MB) | **876 KB** | better than both |
+| `home`, first visit: requests | x86-64 | **38** | **11** | **13** | worse than both |
+| `home`, first visit: requests | arm64 | **38** | **11** | **13** | worse than both |
+| `home`, first visit: bytes | x86-64 | **240 KB** | **1.15 MB** (1.15 MB – 1.15 MB) | **876 KB** | better than both |
+| `home`, first visit: bytes | arm64 | **240 KB** | **1.15 MB** (1.15 MB – 1.15 MB) | **876 KB** (876 KB – 876 KB) | better than both |
 | `home`, again: requests | x86-64 | **3** | **2** | **1** | worse than both |
 | `home`, again: requests | arm64 | **3** | **2** | **1** | worse than both |
 | `home`, again: bytes | x86-64 | **1.62 KB** | **760 KB** (760 KB – 760 KB) | **577 KB** | better than both |
 | `home`, again: bytes | arm64 | **1.62 KB** | **760 KB** (760 KB – 760 KB) | **577 KB** (577 KB – 577 KB) | better than both |
-| `home-images`, first visit: requests | x86-64 | **60** | **33** | **37** | worse than both |
-| `home-images`, first visit: requests | arm64 | **60** | **33** | **37** | worse than both |
-| `home-images`, first visit: bytes | x86-64 | **4.94 MB** | **5.18 MB** | **5.09 MB** (5.09 MB – 5.09 MB) | no clear difference |
+| `home-images`, first visit: requests | x86-64 | **62** | **33** | **37** | worse than both |
+| `home-images`, first visit: requests | arm64 | **62** | **33** | **37** | worse than both |
+| `home-images`, first visit: bytes | x86-64 | **4.94 MB** | **5.18 MB** | **5.09 MB** | no clear difference |
 | `home-images`, first visit: bytes | arm64 | **4.94 MB** | **5.18 MB** | **5.09 MB** | no clear difference |
 | `home-images`, again: requests | x86-64 | **27** | **1** | **1** | worse than both |
 | `home-images`, again: requests | arm64 | **27** | **1** | **1** | worse than both |
 | `home-images`, again: bytes | x86-64 | **8.83 KB** | **51.5 KB** | **55.8 KB** | better than both |
 | `home-images`, again: bytes | arm64 | **8.83 KB** | **51.5 KB** | **55.8 KB** | better than both |
-| `dir`, first visit: requests | x86-64 | **35** | **9** | **14** | worse than both |
-| `dir`, first visit: requests | arm64 | **35** | **9** | **14** | worse than both |
-| `dir`, first visit: bytes | x86-64 | **261 KB** | **2.03 MB** | **2.01 MB** (2.01 MB – 2.01 MB) | better than both |
-| `dir`, first visit: bytes | arm64 | **261 KB** | **2.03 MB** | **2.01 MB** (2.01 MB – 2.01 MB) | better than both |
+| `dir`, first visit: requests | x86-64 | **37** | **9** | **14** | worse than both |
+| `dir`, first visit: requests | arm64 | **37** | **9** | **14** | worse than both |
+| `dir`, first visit: bytes | x86-64 | **263 KB** | **2.03 MB** (2.03 MB – 2.03 MB) | **2.01 MB** (2.01 MB – 2.01 MB) | better than both |
+| `dir`, first visit: bytes | arm64 | **263 KB** | **2.03 MB** | **2.01 MB** (2.01 MB – 2.01 MB) | better than both |
 | `dir`, again: requests | x86-64 | **3** | **1** | **2** | worse than both |
 | `dir`, again: requests | arm64 | **3** | **1** | **2** | worse than both |
-| `dir`, again: bytes | x86-64 | **1.64 KB** | **1.65 MB** | **1.72 MB** (1.72 MB – 1.72 MB) | better than both |
+| `dir`, again: bytes | x86-64 | **1.64 KB** | **1.65 MB** (1.65 MB – 1.65 MB) | **1.72 MB** (1.72 MB – 1.72 MB) | better than both |
 | `dir`, again: bytes | arm64 | **1.64 KB** | **1.65 MB** (1.65 MB – 1.65 MB) | **1.72 MB** (1.72 MB – 1.72 MB) | better than both |
-| `file`, first visit: requests | x86-64 | **47** | **9** | **14** | worse than both |
-| `file`, first visit: requests | arm64 | **47** | **9** | **14** | worse than both |
-| `file`, first visit: bytes | x86-64 | **265 KB** | **1.17 MB** (1.17 MB – 1.17 MB) | **1.21 MB** (1.21 MB – 1.21 MB) | better than both |
-| `file`, first visit: bytes | arm64 | **265 KB** | **1.17 MB** | **1.21 MB** (1.21 MB – 1.21 MB) | better than both |
+| `file`, first visit: requests | x86-64 | **49** | **9** | **14** | worse than both |
+| `file`, first visit: requests | arm64 | **49** | **9** | **14** | worse than both |
+| `file`, first visit: bytes | x86-64 | **267 KB** | **1.17 MB** | **1.21 MB** (1.21 MB – 1.21 MB) | better than both |
+| `file`, first visit: bytes | arm64 | **267 KB** | **1.17 MB** | **1.21 MB** (1.21 MB – 1.21 MB) | better than both |
 | `file`, again: requests | x86-64 | **4** | **1** | **2** | worse than both |
 | `file`, again: requests | arm64 | **4** | **1** | **2** | worse than both |
-| `file`, again: bytes | x86-64 | **1.98 KB** | **780 KB** (780 KB – 780 KB) | **911 KB** (911 KB – 911 KB) | better than both |
+| `file`, again: bytes | x86-64 | **1.98 KB** | **780 KB** | **911 KB** (911 KB – 911 KB) | better than both |
 | `file`, again: bytes | arm64 | **1.98 KB** | **780 KB** | **911 KB** (911 KB – 911 KB) | better than both |
-| `diff`, first visit: requests | x86-64 | **42** | **9** | **11** | worse than both |
-| `diff`, first visit: requests | arm64 | **42** | **9** | **11** | worse than both |
-| `diff`, first visit: bytes | x86-64 | **220 KB** | **553 KB** | **473 KB** | better than both |
-| `diff`, first visit: bytes | arm64 | **220 KB** | **553 KB** | **473 KB** | better than both |
+| `diff`, first visit: requests | x86-64 | **45** | **9** | **11** | worse than both |
+| `diff`, first visit: requests | arm64 | **45** | **9** | **11** | worse than both |
+| `diff`, first visit: bytes | x86-64 | **227 KB** | **553 KB** | **473 KB** | better than both |
+| `diff`, first visit: bytes | arm64 | **227 KB** | **553 KB** | **473 KB** | better than both |
 | `diff`, again: requests | x86-64 | **3** | **1** | **1** | worse than both |
 | `diff`, again: requests | arm64 | **3** | **1** | **1** | worse than both |
 | `diff`, again: bytes | x86-64 | **1.67 KB** | **169 KB** | **178 KB** | better than both |
@@ -777,17 +770,17 @@ Blood Source uses a command of Git 2.52 and later to find the last commits of a 
 <!-- table old-git -->
 | Blood Source, nothing kept in memory |  | Server time |
 |---|---|---|
-| `home`, Git 2.54.1 | x86-64 | **17.0 ms** (16.0 ms – 17.2 ms) |
-| `home`, Git 2.54.1 | arm64 | **19.3 ms** (19.1 ms – 20.0 ms) |
-| `dir`, Git 2.54.1 | x86-64 | **18.0 ms** (17.5 ms – 19.9 ms) |
-| `dir`, Git 2.54.1 | arm64 | **21.5 ms** (21.2 ms – 21.7 ms) |
+| `home`, Git 2.54.1 | x86-64 | **16.7 ms** (16.5 ms – 16.9 ms) |
+| `home`, Git 2.54.1 | arm64 | **19.8 ms** (19.4 ms – 20.1 ms) |
+| `dir`, Git 2.54.1 | x86-64 | **19.0 ms** (19.0 ms – 19.2 ms) |
+| `dir`, Git 2.54.1 | arm64 | **21.2 ms** (20.5 ms – 22.3 ms) |
 
 | Server time, nothing kept in memory |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `home`, Git 2.47.3 | x86-64 | **16.5 ms** (15.9 ms – 17.5 ms) | **78.5 ms** (76.9 ms – 80.9 ms) | **63.7 ms** (61.2 ms – 65.4 ms) | better than both |
-| `home`, Git 2.47.3 | arm64 | **19.4 ms** (19.2 ms – 19.5 ms) | **124 ms** (122 ms – 126 ms) | **93.1 ms** (92.4 ms – 94.1 ms) | better than both |
-| `dir`, Git 2.47.3 | x86-64 | **18.0 ms** (17.4 ms – 18.9 ms) | **117 ms** (111 ms – 118 ms) | **170 ms** (168 ms – 184 ms) | better than both |
-| `dir`, Git 2.47.3 | arm64 | **21.0 ms** (20.8 ms – 21.3 ms) | **192 ms** (188 ms – 195 ms) | **229 ms** (228 ms – 237 ms) | better than both |
+| `home`, Git 2.47.3 | x86-64 | **17.0 ms** (16.5 ms – 17.2 ms) | **69.5 ms** (68.0 ms – 70.7 ms) | **71.1 ms** (70.7 ms – 72.0 ms) | better than both |
+| `home`, Git 2.47.3 | arm64 | **19.7 ms** (18.8 ms – 20.3 ms) | **126 ms** (122 ms – 127 ms) | **92.6 ms** (91.3 ms – 93.8 ms) | better than both |
+| `dir`, Git 2.47.3 | x86-64 | **19.1 ms** (18.8 ms – 19.1 ms) | **112 ms** (110 ms – 118 ms) | **196 ms** (194 ms – 200 ms) | better than both |
+| `dir`, Git 2.47.3 | arm64 | **21.6 ms** (21.1 ms – 23.0 ms) | **193 ms** (191 ms – 196 ms) | **235 ms** (224 ms – 238 ms) | better than both |
 <!-- end -->
 
 ## Many at once
@@ -797,31 +790,31 @@ Blood Source uses a command of Git 2.52 and later to find the last commits of a 
 <!-- table load-mixed -->
 | 16 at once |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| Page views per second | x86-64 | **753** (729 – 799) | **9.13** (8.37 – 9.30) | **8.75** (8.14 – 9.05) | better than both |
-| Page views per second | arm64 | **997** (982 – 1,022) | **13.5** (13.2 – 13.6) | **12.8** (12.7 – 13.1) | better than both |
-| Median | x86-64 | **6.24 ms** (5.83 ms – 6.43 ms) | **949 ms** (827 ms – 973 ms) | **1.68 s** (1.66 s – 1.96 s) | better than both |
-| Median | arm64 | **5.33 ms** (5.20 ms – 5.44 ms) | **544 ms** (528 ms – 566 ms) | **1.19 s** (1.13 s – 1.22 s) | better than both |
-| 95% | x86-64 | **61.3 ms** (57.5 ms – 63.0 ms) | **5.11 s** (4.72 s – 5.43 s) | **4.26 s** (3.54 s – 4.42 s) | better than both |
-| 95% | arm64 | **45.2 ms** (43.9 ms – 45.8 ms) | **3.31 s** (3.20 s – 3.34 s) | **2.78 s** (2.68 s – 2.82 s) | better than both |
-| 99% | x86-64 | **68.9 ms** (65.0 ms – 70.6 ms) | **5.39 s** (5.19 s – 6.01 s) | **5.50 s** (4.16 s – 7.36 s) | better than both |
-| 99% | arm64 | **51.3 ms** (50.0 ms – 52.1 ms) | **3.63 s** (3.58 s – 3.70 s) | **3.33 s** (3.10 s – 3.47 s) | better than both |
-| CPU for each page view | x86-64 | **2.50 ms** (2.36 ms – 2.58 ms) | **210 ms** (206 ms – 229 ms) | **217 ms** (212 ms – 235 ms) | better than both |
-| CPU for each page view | arm64 | **1.71 ms** (1.67 ms – 1.74 ms) | **141 ms** (139 ms – 143 ms) | **146 ms** (143 ms – 147 ms) | better than both |
+| Page views per second | x86-64 | **605** (596 – 614) | **7.79** (7.64 – 7.94) | **7.38** (7.22 – 7.41) | better than both |
+| Page views per second | arm64 | **1,362** (1,351 – 1,390) | **19.0** (18.8 – 19.0) | **16.9** (16.6 – 17.2) | better than both |
+| Median | x86-64 | **10.1 ms** (9.86 ms – 10.2 ms) | **1.14 s** (1.08 s – 1.16 s) | **1.97 s** (1.89 s – 2.15 s) | better than both |
+| Median | arm64 | **4.84 ms** (4.76 ms – 4.93 ms) | **389 ms** (380 ms – 415 ms) | **879 ms** (837 ms – 941 ms) | better than both |
+| 95% | x86-64 | **69.8 ms** (69.0 ms – 70.6 ms) | **5.69 s** (5.69 s – 5.92 s) | **4.49 s** (4.36 s – 4.62 s) | better than both |
+| 95% | arm64 | **30.9 ms** (30.3 ms – 31.1 ms) | **2.41 s** (2.34 s – 2.50 s) | **2.07 s** (1.95 s – 2.22 s) | better than both |
+| 99% | x86-64 | **78.1 ms** (77.1 ms – 78.9 ms) | **6.12 s** (5.89 s – 6.47 s) | **6.40 s** (5.78 s – 7.68 s) | better than both |
+| 99% | arm64 | **34.6 ms** (33.9 ms – 34.9 ms) | **2.64 s** (2.56 s – 2.82 s) | **2.59 s** (2.46 s – 2.86 s) | better than both |
+| CPU for each page view | x86-64 | **3.12 ms** (3.05 ms – 3.16 ms) | **248 ms** (243 ms – 253 ms) | **260 ms** (258 ms – 269 ms) | better than both |
+| CPU for each page view | arm64 | **1.20 ms** (1.18 ms – 1.21 ms) | **97.4 ms** (96.9 ms – 98.8 ms) | **109 ms** (106 ms – 109 ms) | better than both |
 <!-- end -->
 
 <!-- table load-mixed-nocache -->
 | 16 at once, nothing kept in memory |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| Page views per second | x86-64 | **19.2** (17.0 – 20.0) | **9.13** (8.37 – 9.30) | **8.75** (8.14 – 9.05) | better than both |
-| Page views per second | arm64 | **28.8** (28.6 – 29.5) | **13.5** (13.2 – 13.6) | **12.8** (12.7 – 13.1) | better than both |
-| Median | x86-64 | **412 ms** (369 ms – 462 ms) | **949 ms** (827 ms – 973 ms) | **1.68 s** (1.66 s – 1.96 s) | better than both |
-| Median | arm64 | **258 ms** (251 ms – 266 ms) | **544 ms** (528 ms – 566 ms) | **1.19 s** (1.13 s – 1.22 s) | better than both |
-| 95% | x86-64 | **2.23 s** (1.98 s – 2.72 s) | **5.11 s** (4.72 s – 5.43 s) | **4.26 s** (3.54 s – 4.42 s) | better than both |
-| 95% | arm64 | **1.34 s** (1.16 s – 1.44 s) | **3.31 s** (3.20 s – 3.34 s) | **2.78 s** (2.68 s – 2.82 s) | better than both |
-| 99% | x86-64 | **6.11 s** (5.95 s – 6.57 s) | **5.39 s** (5.19 s – 6.01 s) | **5.50 s** (4.16 s – 7.36 s) | no clear difference |
-| 99% | arm64 | **4.26 s** (4.12 s – 4.38 s) | **3.63 s** (3.58 s – 3.70 s) | **3.33 s** (3.10 s – 3.47 s) | worse than both |
-| CPU for each page view | x86-64 | **104 ms** (99.7 ms – 118 ms) | **210 ms** (206 ms – 229 ms) | **217 ms** (212 ms – 235 ms) | better than both |
-| CPU for each page view | arm64 | **69.1 ms** (67.1 ms – 69.3 ms) | **141 ms** (139 ms – 143 ms) | **146 ms** (143 ms – 147 ms) | better than both |
+| Page views per second | x86-64 | **18.6** (18.2 – 18.9) | **7.79** (7.64 – 7.94) | **7.38** (7.22 – 7.41) | better than both |
+| Page views per second | arm64 | **38.3** (38.2 – 39.7) | **19.0** (18.8 – 19.0) | **16.9** (16.6 – 17.2) | better than both |
+| Median | x86-64 | **402 ms** (377 ms – 422 ms) | **1.14 s** (1.08 s – 1.16 s) | **1.97 s** (1.89 s – 2.15 s) | better than both |
+| Median | arm64 | **198 ms** (189 ms – 209 ms) | **389 ms** (380 ms – 415 ms) | **879 ms** (837 ms – 941 ms) | better than both |
+| 95% | x86-64 | **2.00 s** (1.94 s – 2.88 s) | **5.69 s** (5.69 s – 5.92 s) | **4.49 s** (4.36 s – 4.62 s) | better than both |
+| 95% | arm64 | **1.06 s** (997 ms – 1.34 s) | **2.41 s** (2.34 s – 2.50 s) | **2.07 s** (1.95 s – 2.22 s) | better than both |
+| 99% | x86-64 | **6.18 s** (6.08 s – 6.23 s) | **6.12 s** (5.89 s – 6.47 s) | **6.40 s** (5.78 s – 7.68 s) | no clear difference |
+| 99% | arm64 | **3.34 s** (3.28 s – 3.52 s) | **2.64 s** (2.56 s – 2.82 s) | **2.59 s** (2.46 s – 2.86 s) | worse than both |
+| CPU for each page view | x86-64 | **107 ms** (105 ms – 109 ms) | **248 ms** (243 ms – 253 ms) | **260 ms** (258 ms – 269 ms) | better than both |
+| CPU for each page view | arm64 | **51.8 ms** (50.2 ms – 52.3 ms) | **97.4 ms** (96.9 ms – 98.8 ms) | **109 ms** (106 ms – 109 ms) | better than both |
 <!-- end -->
 
 Slow servers get through few views, so it matters that all were asked for the same mix. Every 20 views have it, and this is what was really asked for:
@@ -830,14 +823,14 @@ Slow servers get through few views, so it matters that all were asked for the sa
 | Views of each page |  | All rounds | `home` | `home-small` | `file` | `history` | `diff` | `dir` | `history-file` | `blame` | `home-images` |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | Planned |  |  | 20% | 20% | 20% | 10% | 10% | 5% | 5% | 5% | 5% |
-| Blood Source | x86-64 | 37,816 | 20.0% | 20.0% | 20.0% | 10.0% | 10.0% | 5.0% | 5.0% | 5.0% | 5.0% |
-| Forgejo | x86-64 | 503 | 20.1% | 19.7% | 19.9% | 10.1% | 9.5% | 5.6% | 5.0% | 5.2% | 5.0% |
-| Gitea | x86-64 | 481 | 20.4% | 20.0% | 20.2% | 9.6% | 9.6% | 5.4% | 5.2% | 4.8% | 5.0% |
-| Blood Source, nothing kept in memory | x86-64 | 1,132 | 19.8% | 20.3% | 20.3% | 10.1% | 10.0% | 4.9% | 4.9% | 4.8% | 5.0% |
-| Blood Source | arm64 | 50,098 | 20.0% | 20.0% | 20.0% | 10.0% | 10.0% | 5.0% | 5.0% | 5.0% | 5.0% |
-| Forgejo | arm64 | 737 | 21.2% | 19.7% | 19.0% | 9.5% | 9.8% | 5.4% | 4.7% | 5.3% | 5.4% |
-| Gitea | arm64 | 699 | 20.2% | 20.2% | 19.6% | 10.0% | 10.0% | 5.0% | 5.0% | 5.0% | 5.0% |
-| Blood Source, nothing kept in memory | arm64 | 1,646 | 20.0% | 20.0% | 19.7% | 10.3% | 9.7% | 5.1% | 5.0% | 5.2% | 5.0% |
+| Blood Source | x86-64 | 30,289 | 20.0% | 20.0% | 20.0% | 10.0% | 10.0% | 5.0% | 5.0% | 5.0% | 5.0% |
+| Forgejo | x86-64 | 445 | 20.7% | 18.9% | 21.1% | 9.0% | 10.1% | 5.6% | 5.6% | 4.5% | 4.5% |
+| Gitea | x86-64 | 432 | 20.6% | 18.5% | 20.8% | 9.3% | 10.0% | 5.8% | 5.8% | 4.6% | 4.6% |
+| Blood Source, nothing kept in memory | x86-64 | 1,116 | 19.9% | 20.3% | 20.1% | 9.9% | 10.2% | 4.9% | 4.9% | 4.9% | 4.9% |
+| Blood Source | arm64 | 68,359 | 20.0% | 20.0% | 20.0% | 10.0% | 10.0% | 5.0% | 5.0% | 5.0% | 5.0% |
+| Forgejo | arm64 | 1,009 | 20.0% | 19.8% | 20.1% | 10.3% | 9.9% | 5.0% | 5.0% | 5.0% | 5.0% |
+| Gitea | arm64 | 909 | 19.9% | 20.0% | 20.2% | 10.0% | 9.9% | 5.0% | 5.0% | 5.1% | 5.0% |
+| Blood Source, nothing kept in memory | arm64 | 2,159 | 20.0% | 20.1% | 20.0% | 9.9% | 10.1% | 5.0% | 5.0% | 5.0% | 5.0% |
 <!-- end -->
 
 The same with files and commits that nobody asked for before:
@@ -845,16 +838,16 @@ The same with files and commits that nobody asked for before:
 <!-- table load-once -->
 | 16 at once, every page once |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| Page views per second | x86-64 | **87.4** (86.6 – 87.5) | **17.4** (17.3 – 17.5) | **11.3** (11.3 – 11.4) | better than both |
-| Page views per second | arm64 | **127** (124 – 131) | **26.3** (25.7 – 26.6) | **17.0** (16.9 – 17.3) | better than both |
-| Median | x86-64 | **169 ms** (167 ms – 173 ms) | **788 ms** (781 ms – 807 ms) | **1.27 s** (1.24 s – 1.29 s) | better than both |
-| Median | arm64 | **114 ms** (110 ms – 117 ms) | **511 ms** (506 ms – 526 ms) | **856 ms** (833 ms – 866 ms) | better than both |
-| 95% | x86-64 | **316 ms** (307 ms – 334 ms) | **1.70 s** (1.61 s – 1.73 s) | **2.56 s** (2.33 s – 2.68 s) | better than both |
-| 95% | arm64 | **225 ms** (221 ms – 243 ms) | **1.06 s** (1.05 s – 1.09 s) | **1.63 s** (1.56 s – 1.68 s) | better than both |
-| 99% | x86-64 | **460 ms** (431 ms – 513 ms) | **2.75 s** (2.66 s – 2.83 s) | **3.35 s** (3.07 s – 3.58 s) | better than both |
-| 99% | arm64 | **326 ms** (323 ms – 349 ms) | **1.76 s** (1.69 s – 1.87 s) | **2.34 s** (2.21 s – 2.44 s) | better than both |
-| CPU for each page view | x86-64 | **22.8 ms** (22.8 ms – 23.1 ms) | **110 ms** (109 ms – 111 ms) | **165 ms** (163 ms – 166 ms) | better than both |
-| CPU for each page view | arm64 | **15.7 ms** (15.2 ms – 16.0 ms) | **70.6 ms** (69.8 ms – 71.1 ms) | **105 ms** (103 ms – 106 ms) | better than both |
+| Page views per second | x86-64 | **107** (98.0 – 108) | **22.6** (22.4 – 23.0) | **14.0** (13.7 – 14.5) | better than both |
+| Page views per second | arm64 | **118** (117 – 127) | **26.4** (26.1 – 26.5) | **16.8** (16.3 – 17.1) | better than both |
+| Median | x86-64 | **136 ms** (134 ms – 150 ms) | **607 ms** (587 ms – 618 ms) | **1.07 s** (995 ms – 1.10 s) | better than both |
+| Median | arm64 | **121 ms** (114 ms – 124 ms) | **510 ms** (502 ms – 524 ms) | **877 ms** (851 ms – 895 ms) | better than both |
+| 95% | x86-64 | **277 ms** (268 ms – 291 ms) | **1.29 s** (1.28 s – 1.36 s) | **1.99 s** (1.88 s – 2.05 s) | better than both |
+| 95% | arm64 | **241 ms** (223 ms – 243 ms) | **1.07 s** (1.03 s – 1.12 s) | **1.68 s** (1.46 s – 1.86 s) | better than both |
+| 99% | x86-64 | **394 ms** (387 ms – 407 ms) | **2.03 s** (1.88 s – 2.15 s) | **2.92 s** (2.71 s – 3.12 s) | better than both |
+| 99% | arm64 | **348 ms** (325 ms – 361 ms) | **1.73 s** (1.61 s – 1.80 s) | **2.30 s** (2.16 s – 2.53 s) | better than both |
+| CPU for each page view | x86-64 | **18.7 ms** (18.4 ms – 20.4 ms) | **83.5 ms** (82.0 ms – 84.5 ms) | **132 ms** (127 ms – 134 ms) | better than both |
+| CPU for each page view | arm64 | **16.8 ms** (15.6 ms – 17.0 ms) | **70.1 ms** (69.7 ms – 70.6 ms) | **107 ms** (105 ms – 110 ms) | better than both |
 <!-- end -->
 
 A server can refuse a request when it has too much to do. Such a page view has no time in the tables above, so refusing makes a server look faster. How many there were:
@@ -869,60 +862,60 @@ A server can refuse a request when it has too much to do. Such a page view has n
 
 Page views for which Blood Source had to be asked once more, because its first answer was not whole. That time is in the view:
 
-- the mixed load, x86-64, default settings: 0 of 37,816 page views
-- the mixed load, x86-64, nothing kept in memory: 373 of 1,132 page views
-- the mixed load, arm64, default settings: 0 of 50,098 page views
-- the mixed load, arm64, nothing kept in memory: 347 of 1,646 page views
-- every page once, x86-64, default settings: 0 of 4,407 page views
-- every page once, arm64, default settings: 0 of 6,419 page views
+- the mixed load, x86-64, default settings: 0 of 30,289 page views
+- the mixed load, x86-64, nothing kept in memory: 285 of 1,116 page views
+- the mixed load, arm64, default settings: 0 of 68,359 page views
+- the mixed load, arm64, nothing kept in memory: 473 of 2,159 page views
+- every page once, x86-64, default settings: 0 of 5,270 page views
+- every page once, arm64, default settings: 0 of 6,111 page views
 <!-- end -->
 
 <!-- table limits -->
-- x86-64, `clone`, Blood Source: the client used 91% of its processors, so the server could have done more.
-- x86-64, `clone`, Forgejo: the client used 91% of its processors, so the server could have done more.
-- x86-64, `clone`, Gitea: the client used 90% of its processors, so the server could have done more.
-- x86-64, `clone-ssh`, Blood Source: the client used 91% of its processors, so the server could have done more.
-- x86-64, `clone-ssh`, Forgejo: the client used 91% of its processors, so the server could have done more.
-- x86-64, `clone-ssh`, Gitea: the client used 91% of its processors, so the server could have done more.
-- arm64, `clone`, Blood Source: the client used 85% of its processors, so the server could have done more.
-- arm64, `clone`, Forgejo: the client used 85% of its processors, so the server could have done more.
-- arm64, `clone`, Gitea: the client used 85% of its processors, so the server could have done more.
-- arm64, `clone-ssh`, Blood Source: the client used 86% of its processors, so the server could have done more.
-- arm64, `clone-ssh`, Forgejo: the client used 86% of its processors, so the server could have done more.
-- arm64, `clone-ssh`, Gitea: the client used 86% of its processors, so the server could have done more.
+- x86-64, `clone`, Blood Source: the client used 89% of its processors, so the server could have done more.
+- x86-64, `clone`, Forgejo: the client used 89% of its processors, so the server could have done more.
+- x86-64, `clone`, Gitea: the client used 89% of its processors, so the server could have done more.
+- x86-64, `clone-ssh`, Blood Source: the client used 89% of its processors, so the server could have done more.
+- x86-64, `clone-ssh`, Forgejo: the client used 89% of its processors, so the server could have done more.
+- x86-64, `clone-ssh`, Gitea: the client used 89% of its processors, so the server could have done more.
+- arm64, `clone`, Blood Source: the client used 87% of its processors, so the server could have done more.
+- arm64, `clone`, Forgejo: the client used 87% of its processors, so the server could have done more.
+- arm64, `clone`, Gitea: the client used 87% of its processors, so the server could have done more.
+- arm64, `clone-ssh`, Blood Source: the client used 88% of its processors, so the server could have done more.
+- arm64, `clone-ssh`, Forgejo: the client used 88% of its processors, so the server could have done more.
+- arm64, `clone-ssh`, Gitea: the client used 88% of its processors, so the server could have done more.
 <!-- end -->
 
 ## Git
 
-The client is the same Git 2.54.1, on processors of its own, over the network of the machine itself. In the large clones the client used 85% to 91% of its processors, so their times say little about the servers. The CPU time of the server says more.
+The client is the same Git 2.54.1, on processors of its own, over the network of the machine itself. In the large clones the client used 87% to 89% of its processors, so their times say little about the servers. The CPU time of the server says more.
 
 <!-- table git-time -->
 | Time |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `clone` | x86-64 | **31.1 s** (31.0 s – 31.1 s) | **31.0 s** (31.0 s – 31.0 s) | **31.1 s** (31.0 s – 31.1 s) | no clear difference |
-| `clone` | arm64 | **14.7 s** (14.7 s – 14.7 s) | **14.7 s** (14.7 s – 14.7 s) | **14.7 s** (14.7 s – 14.7 s) | no clear difference |
-| `clone-ssh` | x86-64 | **31.4 s** (31.3 s – 31.4 s) | **31.4 s** (31.4 s – 31.5 s) | **31.4 s** (31.4 s – 31.5 s) | no clear difference |
-| `clone-ssh` | arm64 | **14.8 s** (14.8 s – 14.8 s) | **14.8 s** (14.8 s – 14.9 s) | **14.8 s** (14.8 s – 14.9 s) | no clear difference |
-| `shallow` | x86-64 | **1.95 s** (1.95 s – 1.96 s) | **1.96 s** (1.95 s – 1.96 s) | **1.96 s** (1.95 s – 1.96 s) | no clear difference |
-| `shallow` | arm64 | **1.32 s** (1.31 s – 1.32 s) | **1.32 s** (1.31 s – 1.32 s) | **1.32 s** (1.31 s – 1.32 s) | no clear difference |
-| `clone-small` | x86-64 | **35.4 ms** (35.4 ms – 35.8 ms) | **40.9 ms** (39.9 ms – 41.0 ms) | **39.7 ms** (39.6 ms – 40.9 ms) | better than both |
-| `clone-small` | arm64 | **19.8 ms** (19.6 ms – 20.2 ms) | **22.1 ms** (21.7 ms – 22.7 ms) | **22.4 ms** (20.9 ms – 22.9 ms) | better than both |
-| `clone-small-ssh` | x86-64 | **113 ms** (113 ms – 114 ms) | **198 ms** (196 ms – 199 ms) | **184 ms** (183 ms – 184 ms) | better than both |
-| `clone-small-ssh` | arm64 | **91.9 ms** (90.9 ms – 98.2 ms) | **137 ms** (135 ms – 139 ms) | **132 ms** (131 ms – 134 ms) | better than both |
-| `clone-images` | x86-64 | **628 ms** (619 ms – 630 ms) | **635 ms** (631 ms – 641 ms) | **633 ms** (625 ms – 640 ms) | no clear difference |
-| `clone-images` | arm64 | **331 ms** (331 ms – 332 ms) | **334 ms** (333 ms – 334 ms) | **334 ms** (334 ms – 357 ms) | no clear difference |
-| 8 × `shallow` at once | x86-64 | **12.8 s** (12.8 s – 12.8 s) | **12.9 s** (12.8 s – 12.9 s) | **12.8 s** (12.8 s – 12.9 s) | no clear difference |
-| 8 × `shallow` at once | arm64 | **7.05 s** (7.03 s – 7.06 s) | **7.06 s** (6.92 s – 7.07 s) | **7.05 s** (7.04 s – 7.10 s) | no clear difference |
-| `push` | x86-64 | **43.6 ms** (42.9 ms – 47.1 ms) | **357 ms** (354 ms – 365 ms) | **339 ms** (328 ms – 340 ms) | better than both |
-| `push` | arm64 | **41.1 ms** (40.5 ms – 42.6 ms) | **286 ms** (283 ms – 291 ms) | **255 ms** (253 ms – 258 ms) | better than both |
-| `push-ssh` | x86-64 | **118 ms** (118 ms – 120 ms) | **506 ms** (505 ms – 512 ms) | **461 ms** (444 ms – 469 ms) | better than both |
-| `push-ssh` | arm64 | **110 ms** (107 ms – 111 ms) | **414 ms** (407 ms – 426 ms) | **381 ms** (378 ms – 389 ms) | better than both |
-| `fetch` | x86-64 | **24.4 ms** (24.1 ms – 24.8 ms) | **30.0 ms** (29.5 ms – 31.5 ms) | **29.7 ms** (28.4 ms – 30.0 ms) | better than both |
-| `fetch` | arm64 | **22.9 ms** (22.4 ms – 23.5 ms) | **26.8 ms** (26.2 ms – 27.6 ms) | **26.3 ms** (25.6 ms – 27.2 ms) | better than both |
-| `fetch-ssh` | x86-64 | **101 ms** (100 ms – 102 ms) | **197 ms** (194 ms – 198 ms) | **199 ms** (194 ms – 202 ms) | better than both |
-| `fetch-ssh` | arm64 | **92.0 ms** (90.7 ms – 93.0 ms) | **166 ms** (164 ms – 173 ms) | **167 ms** (165 ms – 171 ms) | better than both |
-| `push-first` | x86-64 | **34.3 s** (34.1 s – 34.7 s) | **34.6 s** (34.4 s – 34.9 s) | **34.5 s** (34.5 s – 34.7 s) | no clear difference |
-| `push-first` | arm64 | **32.1 s** (31.9 s – 32.2 s) | **32.3 s** (31.9 s – 32.4 s) | **32.3 s** (32.1 s – 32.4 s) | no clear difference |
+| `clone` | x86-64 | **22.1 s** (22.1 s – 22.2 s) | **22.1 s** (22.1 s – 22.1 s) | **22.1 s** (22.1 s – 22.2 s) | no clear difference |
+| `clone` | arm64 | **18.2 s** (18.1 s – 18.3 s) | **18.1 s** (18.1 s – 18.2 s) | **18.2 s** (18.2 s – 18.2 s) | no clear difference |
+| `clone-ssh` | x86-64 | **22.4 s** (22.4 s – 22.4 s) | **22.5 s** (22.5 s – 22.5 s) | **22.5 s** (22.5 s – 22.5 s) | no clear difference |
+| `clone-ssh` | arm64 | **18.5 s** (18.4 s – 18.6 s) | **18.5 s** (18.4 s – 18.6 s) | **18.5 s** (18.5 s – 18.6 s) | no clear difference |
+| `shallow` | x86-64 | **1.62 s** (1.61 s – 1.62 s) | **1.61 s** (1.61 s – 1.62 s) | **1.62 s** (1.61 s – 1.62 s) | no clear difference |
+| `shallow` | arm64 | **1.38 s** (1.38 s – 1.39 s) | **1.38 s** (1.38 s – 1.40 s) | **1.39 s** (1.38 s – 1.41 s) | no clear difference |
+| `clone-small` | x86-64 | **21.4 ms** (21.2 ms – 21.6 ms) | **24.0 ms** (23.8 ms – 24.0 ms) | **23.5 ms** (23.2 ms – 23.5 ms) | better than Forgejo, no clear difference to Gitea |
+| `clone-small` | arm64 | **28.8 ms** (27.4 ms – 29.6 ms) | **32.5 ms** (30.6 ms – 33.2 ms) | **32.0 ms** (31.0 ms – 33.2 ms) | better than both |
+| `clone-small-ssh` | x86-64 | **93.0 ms** (92.4 ms – 93.9 ms) | **148 ms** (146 ms – 149 ms) | **146 ms** (142 ms – 148 ms) | better than both |
+| `clone-small-ssh` | arm64 | **105 ms** (104 ms – 105 ms) | **169 ms** (169 ms – 173 ms) | **161 ms** (159 ms – 164 ms) | better than both |
+| `clone-images` | x86-64 | **333 ms** (332 ms – 334 ms) | **334 ms** (333 ms – 336 ms) | **335 ms** (334 ms – 337 ms) | no clear difference |
+| `clone-images` | arm64 | **417 ms** (414 ms – 419 ms) | **420 ms** (415 ms – 420 ms) | **419 ms** (418 ms – 423 ms) | no clear difference |
+| 8 × `shallow` at once | x86-64 | **10.3 s** (10.3 s – 10.3 s) | **10.3 s** (10.3 s – 10.3 s) | **10.3 s** (10.3 s – 10.3 s) | no clear difference |
+| 8 × `shallow` at once | arm64 | **7.54 s** (7.51 s – 7.59 s) | **7.53 s** (7.42 s – 7.56 s) | **7.50 s** (7.45 s – 7.55 s) | no clear difference |
+| `push` | x86-64 | **44.2 ms** (43.9 ms – 46.9 ms) | **366 ms** (360 ms – 373 ms) | **343 ms** (332 ms – 347 ms) | better than both |
+| `push` | arm64 | **37.7 ms** (37.0 ms – 38.2 ms) | **274 ms** (274 ms – 278 ms) | **246 ms** (244 ms – 250 ms) | better than both |
+| `push-ssh` | x86-64 | **123 ms** (121 ms – 126 ms) | **507 ms** (504 ms – 512 ms) | **463 ms** (457 ms – 472 ms) | better than both |
+| `push-ssh` | arm64 | **110 ms** (109 ms – 111 ms) | **409 ms** (400 ms – 413 ms) | **361 ms** (358 ms – 366 ms) | better than both |
+| `fetch` | x86-64 | **25.4 ms** (25.1 ms – 26.1 ms) | **30.6 ms** (30.2 ms – 31.3 ms) | **30.3 ms** (29.6 ms – 30.9 ms) | better than both |
+| `fetch` | arm64 | **21.3 ms** (20.2 ms – 21.5 ms) | **25.2 ms** (24.7 ms – 25.5 ms) | **24.3 ms** (23.6 ms – 24.6 ms) | better than both |
+| `fetch-ssh` | x86-64 | **104 ms** (102 ms – 117 ms) | **194 ms** (190 ms – 197 ms) | **199 ms** (197 ms – 200 ms) | better than both |
+| `fetch-ssh` | arm64 | **94.1 ms** (93.7 ms – 94.9 ms) | **166 ms** (162 ms – 167 ms) | **158 ms** (155 ms – 159 ms) | better than both |
+| `push-first` | x86-64 | **47.3 s** (47.1 s – 47.6 s) | **48.0 s** (47.9 s – 48.4 s) | **48.0 s** (47.8 s – 48.1 s) | no clear difference |
+| `push-first` | arm64 | **31.9 s** (31.6 s – 32.1 s) | **32.0 s** (31.8 s – 32.1 s) | **31.9 s** (31.7 s – 32.0 s) | no clear difference |
 <!-- end -->
 
 **How much faster a small push is depends on the disk.** Blood Source answers a push only when the disk has confirmed that it is written. On a slower disk its pushes take longer, and the ratio to the two others shrinks. This is how long one such write took on the machines of the table above:
@@ -930,8 +923,8 @@ The client is the same Git 2.54.1, on processors of its own, over the network of
 <!-- table disk-sync -->
 | Machine of the pushes | One confirmed write of 4 KB |
 |---|---|
-| x86-64 | 0.30 ms |
-| arm64 | 0.17 ms |
+| x86-64 | 0.26 ms |
+| arm64 | 0.22 ms |
 <!-- end -->
 
 CPU time and bytes of a small push come from 30 pushes in a row, which nobody fetched. In the table above pushes and fetches take turns, so the CPU time of a fetch was not separated and is not given.
@@ -939,42 +932,42 @@ CPU time and bytes of a small push come from 30 pushes in a row, which nobody fe
 <!-- table git-cpu -->
 | CPU time of the server |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `clone` | x86-64 | **1.54 s** (1.52 s – 1.63 s) | **1.75 s** (1.74 s – 1.77 s) | **1.76 s** (1.74 s – 1.78 s) | better than both |
-| `clone` | arm64 | **847 ms** (845 ms – 858 ms) | **858 ms** (849 ms – 865 ms) | **853 ms** (849 ms – 885 ms) | no clear difference |
-| `clone-ssh` | x86-64 | **2.82 s** (2.73 s – 2.90 s) | **2.55 s** (2.53 s – 2.62 s) | **2.56 s** (2.51 s – 2.62 s) | worse than both |
-| `clone-ssh` | arm64 | **1.38 s** (1.37 s – 1.40 s) | **1.25 s** (1.25 s – 1.26 s) | **1.24 s** (1.24 s – 1.25 s) | no clear difference to Forgejo, worse than Gitea |
-| `shallow` | x86-64 | **2.56 s** (2.56 s – 2.57 s) | **2.58 s** (2.58 s – 2.58 s) | **2.58 s** (2.57 s – 2.58 s) | no clear difference |
-| `shallow` | arm64 | **1.66 s** (1.66 s – 1.67 s) | **1.66 s** (1.66 s – 1.67 s) | **1.67 s** (1.67 s – 1.67 s) | no clear difference |
-| `clone-small` | x86-64 | **9.64 ms** (9.48 ms – 9.67 ms) | **15.7 ms** (15.0 ms – 15.9 ms) | **14.4 ms** (13.8 ms – 15.1 ms) | better than both |
-| `clone-small` | arm64 | **5.38 ms** (5.17 ms – 5.45 ms) | **7.10 ms** (6.91 ms – 7.17 ms) | **7.05 ms** (6.62 ms – 12.6 ms) | better than both |
-| `clone-small-ssh` | x86-64 | **38.4 ms** (37.8 ms – 39.1 ms) | **155 ms** (154 ms – 159 ms) | **135 ms** (132 ms – 136 ms) | better than both |
-| `clone-small-ssh` | arm64 | **24.8 ms** (23.8 ms – 28.8 ms) | **83.9 ms** (83.3 ms – 87.0 ms) | **77.1 ms** (75.1 ms – 77.6 ms) | better than both |
-| `clone-images` | x86-64 | **292 ms** (287 ms – 294 ms) | **344 ms** (338 ms – 345 ms) | **341 ms** (340 ms – 347 ms) | better than both |
-| `clone-images` | arm64 | **160 ms** (160 ms – 160 ms) | **167 ms** (165 ms – 168 ms) | **167 ms** (166 ms – 190 ms) | no clear difference |
-| 8 × `shallow` at once | x86-64 | **24.6 s** (24.5 s – 24.6 s) | **24.7 s** (24.7 s – 24.9 s) | **24.7 s** (24.6 s – 24.7 s) | no clear difference |
-| 8 × `shallow` at once | arm64 | **13.6 s** (13.5 s – 13.6 s) | **13.6 s** (13.6 s – 13.7 s) | **13.6 s** (13.6 s – 13.7 s) | no clear difference |
-| `push-first` | x86-64 | **52.9 s** (52.7 s – 53.0 s) | **60.4 s** (60.3 s – 60.4 s) | **59.8 s** (59.7 s – 59.8 s) | better than both |
-| `push-first` | arm64 | **42.2 s** (42.1 s – 42.4 s) | **48.5 s** (42.0 s – 49.3 s) | **47.7 s** (47.6 s – 47.8 s) | no clear difference to Forgejo, better than Gitea |
-| each of 30 small pushes in a row | x86-64 | **30.0 ms** (29.6 ms – 31.8 ms) | **484 ms** (479 ms – 487 ms) | **449 ms** (433 ms – 457 ms) | better than both |
-| each of 30 small pushes in a row | arm64 | **27.1 ms** (26.6 ms – 28.9 ms) | **352 ms** (345 ms – 356 ms) | **312 ms** (307 ms – 313 ms) | better than both |
+| `clone` | x86-64 | **925 ms** (913 ms – 933 ms) | **1.00 s** (1.00 s – 1.00 s) | **998 ms** (990 ms – 1.01 s) | no clear difference |
+| `clone` | arm64 | **1.21 s** (1.21 s – 1.23 s) | **1.27 s** (1.27 s – 1.29 s) | **1.27 s** (1.25 s – 1.29 s) | no clear difference |
+| `clone-ssh` | x86-64 | **1.54 s** (1.54 s – 1.55 s) | **1.48 s** (1.47 s – 1.48 s) | **1.47 s** (1.46 s – 1.47 s) | no clear difference |
+| `clone-ssh` | arm64 | **2.39 s** (2.36 s – 2.42 s) | **1.80 s** (1.78 s – 1.81 s) | **1.78 s** (1.76 s – 1.80 s) | worse than both |
+| `shallow` | x86-64 | **2.15 s** (2.14 s – 2.15 s) | **2.15 s** (2.14 s – 2.16 s) | **2.15 s** (2.15 s – 2.15 s) | no clear difference |
+| `shallow` | arm64 | **1.76 s** (1.76 s – 1.77 s) | **1.77 s** (1.76 s – 1.78 s) | **1.77 s** (1.76 s – 1.78 s) | no clear difference |
+| `clone-small` | x86-64 | **5.65 ms** (5.64 ms – 5.71 ms) | **8.23 ms** (8.11 ms – 8.43 ms) | **7.92 ms** (7.79 ms – 8.00 ms) | better than both |
+| `clone-small` | arm64 | **8.77 ms** (8.12 ms – 9.03 ms) | **11.7 ms** (11.0 ms – 12.5 ms) | **11.1 ms** (10.8 ms – 11.9 ms) | better than both |
+| `clone-small-ssh` | x86-64 | **23.9 ms** (23.7 ms – 24.2 ms) | **95.0 ms** (93.9 ms – 95.6 ms) | **85.7 ms** (85.5 ms – 97.0 ms) | better than both |
+| `clone-small-ssh` | arm64 | **35.4 ms** (34.7 ms – 35.7 ms) | **113 ms** (111 ms – 115 ms) | **102 ms** (101 ms – 105 ms) | better than both |
+| `clone-images` | x86-64 | **177 ms** (177 ms – 179 ms) | **197 ms** (196 ms – 198 ms) | **196 ms** (194 ms – 197 ms) | better than both |
+| `clone-images` | arm64 | **236 ms** (233 ms – 240 ms) | **248 ms** (247 ms – 255 ms) | **247 ms** (241 ms – 256 ms) | no clear difference |
+| 8 × `shallow` at once | x86-64 | **19.8 s** (19.8 s – 19.8 s) | **19.8 s** (19.8 s – 19.9 s) | **19.8 s** (19.8 s – 19.9 s) | no clear difference |
+| 8 × `shallow` at once | arm64 | **14.5 s** (14.4 s – 14.6 s) | **14.5 s** (14.5 s – 14.6 s) | **14.5 s** (14.5 s – 14.7 s) | no clear difference |
+| `push-first` | x86-64 | **76.9 s** (76.8 s – 77.2 s) | **86.2 s** (77.2 s – 86.6 s) | **85.1 s** (84.9 s – 85.3 s) | better than both |
+| `push-first` | arm64 | **41.8 s** (41.8 s – 42.1 s) | **47.9 s** (41.9 s – 48.3 s) | **47.2 s** (47.1 s – 47.4 s) | no clear difference to Forgejo, better than Gitea |
+| each of 30 small pushes in a row | x86-64 | **37.0 ms** (36.4 ms – 38.6 ms) | **495 ms** (492 ms – 505 ms) | **453 ms** (443 ms – 457 ms) | better than both |
+| each of 30 small pushes in a row | arm64 | **31.2 ms** (30.1 ms – 31.2 ms) | **337 ms** (333 ms – 341 ms) | **299 ms** (294 ms – 300 ms) | better than both |
 <!-- end -->
 
 <!-- table git-disk -->
 | Written to disk |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `push-first` | x86-64 | **334 MB** | **330 MB** | **325 MB** | no clear difference |
+| `push-first` | x86-64 | **334 MB** | **330 MB** (330 MB – 330 MB) | **325 MB** | no clear difference |
 | `push-first` | arm64 | **335 MB** | **331 MB** (331 MB – 331 MB) | **326 MB** | no clear difference |
-| each of 30 small pushes in a row | x86-64 | **98.0 KB** (97.9 KB – 98.7 KB) | **26.5 KB** (22.5 KB – 26.5 KB) | **29.8 KB** | worse than both |
-| each of 30 small pushes in a row | arm64 | **97.3 KB** (96.4 KB – 98.0 KB) | **26.6 KB** (22.7 KB – 26.6 KB) | **29.8 KB** | worse than both |
+| each of 30 small pushes in a row | x86-64 | **137 KB** | **26.5 KB** (22.5 KB – 26.5 KB) | **29.8 KB** | worse than both |
+| each of 30 small pushes in a row | arm64 | **137 KB** | **26.5 KB** (22.5 KB – 26.6 KB) | **29.8 KB** | worse than both |
 <!-- end -->
 
 <!-- table git-memory -->
 | Allocated memory, highest |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `push-first` | x86-64 | **159 MB** (145 MB – 161 MB) | **265 MB** (254 MB – 269 MB) | **249 MB** (239 MB – 254 MB) | better than both |
-| `push-first` | arm64 | **161 MB** (161 MB – 161 MB) | **260 MB** (259 MB – 269 MB) | **248 MB** (242 MB – 254 MB) | better than both |
-| 8 × `shallow` at once | x86-64 | **477 MB** (464 MB – 488 MB) | **569 MB** (547 MB – 590 MB) | **562 MB** (554 MB – 566 MB) | better than both |
-| 8 × `shallow` at once | arm64 | **453 MB** (452 MB – 456 MB) | **543 MB** (541 MB – 543 MB) | **539 MB** (536 MB – 545 MB) | better than both |
+| `push-first` | x86-64 | **162 MB** (156 MB – 163 MB) | **257 MB** (257 MB – 261 MB) | **249 MB** (246 MB – 255 MB) | better than both |
+| `push-first` | arm64 | **162 MB** (158 MB – 162 MB) | **264 MB** (255 MB – 271 MB) | **249 MB** (248 MB – 254 MB) | better than both |
+| 8 × `shallow` at once | x86-64 | **477 MB** (475 MB – 493 MB) | **571 MB** (567 MB – 574 MB) | **569 MB** (558 MB – 578 MB) | better than both |
+| 8 × `shallow` at once | arm64 | **458 MB** (449 MB – 464 MB) | **546 MB** (541 MB – 565 MB) | **546 MB** (534 MB – 560 MB) | better than both |
 <!-- end -->
 
 ### With `core.fsync=all` and `core.fsyncMethod=fsync`
@@ -984,14 +977,14 @@ Blood Source sets both for Git. Forgejo and Gitea leave this to Git's default, w
 <!-- table durable -->
 | With `core.fsync=all`, `core.fsyncMethod=fsync` |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `push`: time | x86-64 | **43.6 ms** (42.9 ms – 47.1 ms) | **357 ms** (353 ms – 359 ms) | **332 ms** (329 ms – 345 ms) | better than both |
-| `push`: time | arm64 | **41.1 ms** (40.5 ms – 42.6 ms) | **287 ms** (283 ms – 294 ms) | **259 ms** (254 ms – 261 ms) | better than both |
-| `push-ssh`: time | x86-64 | **118 ms** (118 ms – 120 ms) | **507 ms** (506 ms – 510 ms) | **453 ms** (450 ms – 457 ms) | better than both |
-| `push-ssh`: time | arm64 | **110 ms** (107 ms – 111 ms) | **418 ms** (413 ms – 423 ms) | **387 ms** (378 ms – 391 ms) | better than both |
-| each of 30 small pushes in a row: CPU, until settled | x86-64 | **30.0 ms** (29.6 ms – 31.8 ms) | **485 ms** (485 ms – 488 ms) | **436 ms** (435 ms – 439 ms) | better than both |
-| each of 30 small pushes in a row: CPU, until settled | arm64 | **27.1 ms** (26.6 ms – 28.9 ms) | **352 ms** (350 ms – 358 ms) | **308 ms** (307 ms – 320 ms) | better than both |
-| each of 30 small pushes in a row: written | x86-64 | **98.0 KB** (97.9 KB – 98.7 KB) | **26.5 KB** (26.5 KB – 28.3 KB) | **29.8 KB** | worse than both |
-| each of 30 small pushes in a row: written | arm64 | **97.3 KB** (96.4 KB – 98.0 KB) | **26.6 KB** (26.6 KB – 28.1 KB) | **29.8 KB** (29.8 KB – 31.3 KB) | worse than both |
+| `push`: time | x86-64 | **44.2 ms** (43.9 ms – 46.9 ms) | **373 ms** (359 ms – 385 ms) | **337 ms** (334 ms – 347 ms) | better than both |
+| `push`: time | arm64 | **37.7 ms** (37.0 ms – 38.2 ms) | **281 ms** (279 ms – 284 ms) | **249 ms** (248 ms – 254 ms) | better than both |
+| `push-ssh`: time | x86-64 | **123 ms** (121 ms – 126 ms) | **512 ms** (510 ms – 527 ms) | **464 ms** (462 ms – 469 ms) | better than both |
+| `push-ssh`: time | arm64 | **110 ms** (109 ms – 111 ms) | **411 ms** (408 ms – 420 ms) | **371 ms** (365 ms – 374 ms) | better than both |
+| each of 30 small pushes in a row: CPU, until settled | x86-64 | **37.0 ms** (36.4 ms – 38.6 ms) | **499 ms** (494 ms – 508 ms) | **452 ms** (447 ms – 455 ms) | better than both |
+| each of 30 small pushes in a row: CPU, until settled | arm64 | **31.2 ms** (30.1 ms – 31.2 ms) | **341 ms** (338 ms – 341 ms) | **299 ms** (298 ms – 303 ms) | better than both |
+| each of 30 small pushes in a row: written | x86-64 | **137 KB** | **26.5 KB** (26.5 KB – 26.6 KB) | **29.8 KB** | worse than both |
+| each of 30 small pushes in a row: written | arm64 | **137 KB** | **26.6 KB** (26.6 KB – 28.4 KB) | **29.8 KB** | worse than both |
 <!-- end -->
 
 ### On another disk
@@ -1009,29 +1002,29 @@ This is an explanation, **not a setting that anybody should use**. For each push
 <!-- table hooks -->
 | Each of 30 small pushes in a row |  | Blood Source | Forgejo | Forgejo, its hooks taken away | Gitea | Gitea, its hooks taken away |
 |---|---|---|---|---|---|---|
-| Time | x86-64 | **46.6 ms** (46.4 ms – 48.9 ms) | **364 ms** (358 ms – 373 ms) | **43.0 ms** (41.0 ms – 44.1 ms) | **335 ms** (326 ms – 343 ms) | **34.4 ms** (34.4 ms – 36.5 ms) |
-| Time | arm64 | **42.3 ms** (42.1 ms – 45.0 ms) | **292 ms** (289 ms – 296 ms) | **39.1 ms** (38.5 ms – 41.2 ms) | **257 ms** (255 ms – 259 ms) | **33.2 ms** (32.2 ms – 34.6 ms) |
-| CPU time of the server, until settled | x86-64 | **30.0 ms** (29.6 ms – 31.8 ms) | **484 ms** (479 ms – 487 ms) | **29.5 ms** (28.1 ms – 29.7 ms) | **449 ms** (433 ms – 457 ms) | **21.3 ms** (19.8 ms – 21.6 ms) |
-| CPU time of the server, until settled | arm64 | **27.1 ms** (26.6 ms – 28.9 ms) | **352 ms** (345 ms – 356 ms) | **25.3 ms** (24.3 ms – 25.8 ms) | **312 ms** (307 ms – 313 ms) | **18.9 ms** (18.8 ms – 19.9 ms) |
-| The program says its version | x86-64 | **1.17 ms** (1.16 ms – 1.19 ms) | **88.6 ms** (87.7 ms – 90.1 ms) |  | **76.3 ms** (75.4 ms – 77.6 ms) |  |
-| The program says its version | arm64 | **0.99 ms** (0.95 ms – 1.02 ms) | **67.1 ms** (66.6 ms – 69.0 ms) |  | **59.8 ms** (59.6 ms – 61.0 ms) |  |
+| Time | x86-64 | **47.4 ms** (47.0 ms – 50.1 ms) | **368 ms** (359 ms – 383 ms) | **43.9 ms** (43.5 ms – 44.3 ms) | **338 ms** (332 ms – 341 ms) | **36.4 ms** (35.0 ms – 36.8 ms) |
+| Time | arm64 | **40.3 ms** (38.8 ms – 40.8 ms) | **282 ms** (279 ms – 285 ms) | **36.6 ms** (35.6 ms – 37.4 ms) | **248 ms** (242 ms – 249 ms) | **29.9 ms** (29.8 ms – 31.3 ms) |
+| CPU time of the server, until settled | x86-64 | **37.0 ms** (36.4 ms – 38.6 ms) | **495 ms** (492 ms – 505 ms) | **29.7 ms** (29.2 ms – 30.2 ms) | **453 ms** (443 ms – 457 ms) | **21.7 ms** (20.8 ms – 23.9 ms) |
+| CPU time of the server, until settled | arm64 | **31.2 ms** (30.1 ms – 31.2 ms) | **337 ms** (333 ms – 341 ms) | **23.2 ms** (22.6 ms – 23.7 ms) | **299 ms** (294 ms – 300 ms) | **17.1 ms** (16.3 ms – 18.0 ms) |
+| The program says its version | x86-64 | **1.31 ms** (1.31 ms – 1.34 ms) | **90.6 ms** (88.9 ms – 90.8 ms) |  | **78.1 ms** (77.7 ms – 79.0 ms) |  |
+| The program says its version | arm64 | **1.05 ms** (1.02 ms – 1.09 ms) | **66.0 ms** (65.3 ms – 67.3 ms) |  | **57.3 ms** (57.2 ms – 59.0 ms) |  |
 <!-- end -->
 
-**The hooks explain essentially the whole difference.** Without them, a push takes <!--n git/push-row/ms forgejo-nohooks-->43 / 39 ms<!--/--> with Forgejo and <!--n git/push-row/ms gitea-nohooks-->34 / 33 ms<!--/--> with Gitea. Blood Source, with its hook, takes <!--n git/push-row/ms blood-source-->47 / 42 ms<!--/-->: no clear difference to Forgejo then, and slower than Gitea. What costs so much is mostly to start a large program several times: to say its version, it needs <!--n program/version_ms forgejo-->89 / 67 ms<!--/--> and <!--n program/version_ms gitea-->76 / 60 ms<!--/-->, ours <!--n program/version_ms blood-source-->1.2 / 1.0 ms<!--/-->.
+**The hooks explain essentially the whole difference.** Without them, a push takes <!--n git/push-row/ms forgejo-nohooks-->44 / 37 ms<!--/--> with Forgejo and <!--n git/push-row/ms gitea-nohooks-->36 / 30 ms<!--/--> with Gitea. Blood Source, with its hook, takes <!--n git/push-row/ms blood-source-->47 / 40 ms<!--/-->: slower than Gitea then, and than Forgejo on arm64. On x86-64 the difference to Forgejo is too small to count. It also uses more CPU time than both. What costs so much is mostly to start a large program several times: to say its version, it needs <!--n program/version_ms forgejo-->91 / 66 ms<!--/--> and <!--n program/version_ms gitea-->78 / 57 ms<!--/-->, ours <!--n program/version_ms blood-source-->1.3 / 1.0 ms<!--/-->.
 
 Not everything that is left is comparable either. After a push Forgejo and Gitea have more to do than Blood Source: CI, mirrors, the activity of people. All three have protected branches, issues that a commit can close, and webhooks. No repository here has a protected branch or a webhook: Blood Source looks whether there is a rule and notes the event, and nothing is sent.
 
 ### What comes later
 
-Blood Source puts the packs of a repository in order by itself after the first push and after every 50. That work is **not in the tables above**, and with it the lower CPU time of `push-first` is gone: <!--n later/push-first-later/cpu_ms blood-source-->63 / 57 s<!--/--> are more than what Forgejo and Gitea used there. Forgejo and Gitea have a timed task for it, which is off by default. Seen once, not five times:
+Blood Source puts the packs of a repository in order by itself after the first push and after every 50. That work is **not in the tables above**, and with it the lower CPU time of `push-first` is gone: <!--n later/push-first-later/cpu_ms blood-source-->89 / 56 s<!--/--> are more than what Forgejo and Gitea used there. Forgejo and Gitea have a timed task for it, which is off by default. Seen once, not five times:
 
 <!-- table later -->
 | Blood Source |  | CPU until settled | CPU 90 s later | Written until settled | Written 90 s later |
 |---|---|---|---|---|---|
-| First push of `git` | x86-64 | 52.6 s | 62.8 s | 334 MB | 355 MB |
-| First push of `git` | arm64 | 42.0 s | 56.8 s | 335 MB | 357 MB |
-| Each of 50 small pushes | x86-64 | 26.8 ms | 30.1 ms | 99.0 KB | 101 KB |
-| Each of 50 small pushes | arm64 | 27.9 ms | 31.4 ms | 96.7 KB | 98.9 KB |
+| First push of `git` | x86-64 | 76.9 s | 89.2 s | 334 MB | 355 MB |
+| First push of `git` | arm64 | 41.7 s | 55.9 s | 335 MB | 357 MB |
+| Each of 50 small pushes | x86-64 | 30.0 ms | 31.4 ms | 137 KB | 139 KB |
+| Each of 50 small pushes | arm64 | 34.0 ms | 35.2 ms | 137 KB | 139 KB |
 <!-- end -->
 
 ## Work for agents
@@ -1053,14 +1046,14 @@ Each program in the best way that its documentation or API description shows. To
 | `private-token` | arm64 | **3** | **3** | **3** | no clear difference |
 | `errors` | x86-64 | **4** | **4** | **4** | no clear difference |
 | `errors` | arm64 | **4** | **4** | **4** | no clear difference |
-| `merge-request` | x86-64 | not yet | **4** | **4** | – |
-| `merge-request` | arm64 | not yet | **4** | **4** | – |
+| `merge-request` | x86-64 | **4** | **4** | **4** | no clear difference |
+| `merge-request` | arm64 | **4** | **4** | **4** | no clear difference |
 | `command-line-create` | x86-64 | **8** | **8** | **7** | no clear difference to Forgejo, worse than Gitea |
 | `command-line-create` | arm64 | **8** | **8** | **7** | no clear difference to Forgejo, worse than Gitea |
 | `command-line-history` | x86-64 | no command | no command | **1** | – |
 | `command-line-history` | arm64 | no command | no command | **1** | – |
-| `command-line-merge-request` | x86-64 | not yet | **33** | **11** | – |
-| `command-line-merge-request` | arm64 | not yet | **33** | **11** | – |
+| `command-line-merge-request` | x86-64 | **33** | **33** | **11** | no clear difference to Forgejo, worse than Gitea |
+| `command-line-merge-request` | arm64 | **33** | **33** | **11** | no clear difference to Forgejo, worse than Gitea |
 <!-- end -->
 
 <!-- table agents-bytes -->
@@ -1070,22 +1063,22 @@ Each program in the best way that its documentation or API description shows. To
 | `find-and-read` | arm64 | **1.29 MB** | **695 KB** | **696 KB** | worse than both |
 | `find-and-read-git` | x86-64 | **182 KB** | **182 KB** | **182 KB** | no clear difference |
 | `find-and-read-git` | arm64 | **182 KB** | **182 KB** | **182 KB** | no clear difference |
-| `branch-and-diff` | x86-64 | **11.8 KB** | **5.60 KB** | **6.21 KB** | worse than both |
-| `branch-and-diff` | arm64 | **11.8 KB** | **5.60 KB** | **6.21 KB** | worse than both |
+| `branch-and-diff` | x86-64 | **12.4 KB** | **5.60 KB** | **6.21 KB** | worse than both |
+| `branch-and-diff` | arm64 | **12.4 KB** | **5.60 KB** | **6.23 KB** | worse than both |
 | `file-history` | x86-64 | **19.0 KB** | **19.3 KB** | **93.8 KB** | no clear difference to Forgejo, better than Gitea |
 | `file-history` | arm64 | **19.0 KB** | **19.3 KB** | **93.8 KB** | no clear difference to Forgejo, better than Gitea |
 | `private-token` | x86-64 | **1.42 KB** | **1.23 KB** | **3.62 KB** | worse than Forgejo, better than Gitea |
 | `private-token` | arm64 | **1.42 KB** | **1.23 KB** | **3.62 KB** | worse than Forgejo, better than Gitea |
 | `errors` | x86-64 | **1.96 KB** | **1.69 KB** | **1.40 KB** | worse than both |
 | `errors` | arm64 | **1.96 KB** | **1.69 KB** | **1.40 KB** | worse than both |
-| `merge-request` | x86-64 | not yet | **8.56 KB** | **8.57 KB** | – |
-| `merge-request` | arm64 | not yet | **8.56 KB** | **8.56 KB** | – |
-| `command-line-create` | x86-64 | **6.50 KB** | **5.49 KB** | **5.45 KB** | worse than both |
-| `command-line-create` | arm64 | **6.50 KB** | **5.61 KB** | **5.45 KB** | worse than both |
+| `merge-request` | x86-64 | **9.46 KB** | **8.56 KB** | **8.57 KB** | worse than both |
+| `merge-request` | arm64 | **9.46 KB** | **8.56 KB** | **8.57 KB** | worse than both |
+| `command-line-create` | x86-64 | **6.99 KB** | **5.61 KB** | **5.45 KB** | worse than both |
+| `command-line-create` | arm64 | **6.99 KB** | **5.49 KB** | **5.45 KB** | worse than both |
 | `command-line-history` | x86-64 | no command | no command | **93.8 KB** | – |
-| `command-line-history` | arm64 | no command | no command | **93.8 KB** | – |
-| `command-line-merge-request` | x86-64 | not yet | **40.4 KB** | **40.3 KB** | – |
-| `command-line-merge-request` | arm64 | not yet | **40.4 KB** | **40.3 KB** | – |
+| `command-line-history` | arm64 | no command | no command | **93.7 KB** | – |
+| `command-line-merge-request` | x86-64 | **45.6 KB** | **40.4 KB** | **40.3 KB** | worse than both |
+| `command-line-merge-request` | arm64 | **45.6 KB** | **40.4 KB** | **40.3 KB** | worse than both |
 <!-- end -->
 
 <!-- table agents-tokens -->
@@ -1095,47 +1088,47 @@ Each program in the best way that its documentation or API description shows. To
 | `find-and-read` | arm64 | **539,879** | **298,306** | **298,315** | worse than both |
 | `find-and-read-git` | x86-64 | **520** | **520** | **520** | no clear difference |
 | `find-and-read-git` | arm64 | **520** | **520** | **520** | no clear difference |
-| `branch-and-diff` | x86-64 | **2,451** | **861** | **854** | worse than both |
-| `branch-and-diff` | arm64 | **2,456** | **861** | **854** | worse than both |
+| `branch-and-diff` | x86-64 | **2,568** | **861** | **854** | worse than both |
+| `branch-and-diff` | arm64 | **2,582** | **861** | **854** | worse than both |
 | `file-history` | x86-64 | **6,869** | **6,916** | **34,815** | no clear difference to Forgejo, better than Gitea |
 | `file-history` | arm64 | **6,869** | **6,916** | **34,815** | no clear difference to Forgejo, better than Gitea |
 | `private-token` | x86-64 | **105** | **74** | **789** | worse than Forgejo, better than Gitea |
 | `private-token` | arm64 | **105** | **74** | **789** | worse than Forgejo, better than Gitea |
 | `errors` | x86-64 | **197** | **190** | **140** | no clear difference to Forgejo, worse than Gitea |
 | `errors` | arm64 | **197** | **190** | **140** | no clear difference to Forgejo, worse than Gitea |
-| `merge-request` | x86-64 | not yet | **2,487** | **2,514** | – |
-| `merge-request` | arm64 | not yet | **2,505** | **2,532** | – |
-| `command-line-create` | x86-64 | **143** | **143** | **185** | no clear difference to Forgejo, better than Gitea |
-| `command-line-create` | arm64 | **143** | **189** | **185** | better than both |
+| `merge-request` | x86-64 | **2,547** | **2,495** | **2,514** | no clear difference |
+| `merge-request` | arm64 | **2,553** | **2,483** | **2,520** | no clear difference |
+| `command-line-create` | x86-64 | **143** | **189** | **185** | better than both |
+| `command-line-create` | arm64 | **143** | **143** | **185** | no clear difference to Forgejo, better than Gitea |
 | `command-line-history` | x86-64 | no command | no command | **398** | – |
 | `command-line-history` | arm64 | no command | no command | **398** | – |
-| `command-line-merge-request` | x86-64 | not yet | **140** | **173** | – |
-| `command-line-merge-request` | arm64 | not yet | **140** | **173** | – |
+| `command-line-merge-request` | x86-64 | **212** | **140** | **173** | worse than both |
+| `command-line-merge-request` | arm64 | **212** | **140** | **173** | worse than both |
 <!-- end -->
 
 <!-- table agents-time -->
 | Time |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| `find-and-read` | x86-64 | **39.4 ms** (38.7 ms – 39.8 ms) | **127 ms** (124 ms – 132 ms) | **102 ms** (92.6 ms – 120 ms) | better than both |
-| `find-and-read` | arm64 | **39.6 ms** (38.9 ms – 40.0 ms) | **117 ms** (115 ms – 124 ms) | **97.7 ms** (91.7 ms – 128 ms) | better than both |
-| `find-and-read-git` | x86-64 | **111 ms** (107 ms – 127 ms) | **113 ms** (110 ms – 118 ms) | too noisy | no clear difference to Forgejo |
-| `find-and-read-git` | arm64 | too noisy | **129 ms** (122 ms – 170 ms) | too noisy | – |
-| `branch-and-diff` | x86-64 | **145 ms** (141 ms – 148 ms) | **688 ms** (685 ms – 1.01 s) | **595 ms** (547 ms – 607 ms) | better than both |
-| `branch-and-diff` | arm64 | **225 ms** (223 ms – 239 ms) | **767 ms** (755 ms – 789 ms) | **661 ms** (654 ms – 683 ms) | better than both |
-| `file-history` | x86-64 | **94.0 ms** (92.9 ms – 94.2 ms) | **369 ms** (362 ms – 381 ms) | **423 ms** (420 ms – 425 ms) | better than both |
-| `file-history` | arm64 | **89.8 ms** (89.0 ms – 95.5 ms) | **341 ms** (338 ms – 344 ms) | **391 ms** (390 ms – 392 ms) | better than both |
-| `private-token` | x86-64 | **6.99 ms** (6.75 ms – 7.15 ms) | **27.0 ms** (22.2 ms – 27.5 ms) | **16.2 ms** (16.1 ms – 16.4 ms) | better than both |
-| `private-token` | arm64 | **8.83 ms** (8.76 ms – 9.14 ms) | **21.8 ms** (21.5 ms – 26.4 ms) | **16.9 ms** (16.8 ms – 17.1 ms) | better than both |
-| `errors` | x86-64 | **8.49 ms** (8.37 ms – 8.67 ms) | **28.7 ms** (23.5 ms – 30.3 ms) | **13.8 ms** (13.6 ms – 14.3 ms) | better than both |
-| `errors` | arm64 | **10.0 ms** (9.65 ms – 10.2 ms) | **23.6 ms** (23.4 ms – 24.7 ms) | **15.3 ms** (15.0 ms – 15.4 ms) | better than both |
-| `merge-request` | x86-64 | not yet | **518 ms** (506 ms – 552 ms) | **396 ms** (381 ms – 408 ms) | – |
-| `merge-request` | arm64 | not yet | **619 ms** (588 ms – 627 ms) | **455 ms** (440 ms – 465 ms) | – |
-| `command-line-create` | x86-64 | too noisy | **689 ms** (644 ms – 717 ms) | **673 ms** (662 ms – 700 ms) | – |
-| `command-line-create` | arm64 | **252 ms** (247 ms – 259 ms) | **747 ms** (735 ms – 754 ms) | **741 ms** (722 ms – 771 ms) | better than both |
-| `command-line-history` | x86-64 | no command | no command | **503 ms** (499 ms – 509 ms) | – |
-| `command-line-history` | arm64 | no command | no command | **504 ms** (470 ms – 526 ms) | – |
-| `command-line-merge-request` | x86-64 | not yet | **1.14 s** (1.12 s – 1.45 s) | **643 ms** (637 ms – 662 ms) | – |
-| `command-line-merge-request` | arm64 | not yet | **1.17 s** (1.16 s – 1.18 s) | **749 ms** (694 ms – 759 ms) | – |
+| `find-and-read` | x86-64 | **38.9 ms** (38.5 ms – 43.9 ms) | **122 ms** (119 ms – 124 ms) | **98.4 ms** (92.3 ms – 127 ms) | better than both |
+| `find-and-read` | arm64 | **38.1 ms** (36.8 ms – 39.0 ms) | **120 ms** (113 ms – 139 ms) | **99.6 ms** (99.5 ms – 123 ms) | better than both |
+| `find-and-read-git` | x86-64 | too noisy | too noisy | **126 ms** (118 ms – 173 ms) | – |
+| `find-and-read-git` | arm64 | too noisy | too noisy | too noisy | – |
+| `branch-and-diff` | x86-64 | **216 ms** (209 ms – 234 ms) | **772 ms** (761 ms – 795 ms) | **669 ms** (654 ms – 672 ms) | better than both |
+| `branch-and-diff` | arm64 | **227 ms** (219 ms – 241 ms) | **764 ms** (715 ms – 1.97 s) | **668 ms** (667 ms – 935 ms) | better than both |
+| `file-history` | x86-64 | **99.4 ms** (95.4 ms – 103 ms) | **339 ms** (335 ms – 343 ms) | **392 ms** (391 ms – 395 ms) | better than both |
+| `file-history` | arm64 | **90.0 ms** (87.8 ms – 93.5 ms) | **339 ms** (335 ms – 341 ms) | **391 ms** (386 ms – 408 ms) | better than both |
+| `private-token` | x86-64 | **7.74 ms** (7.62 ms – 9.84 ms) | **23.9 ms** (22.6 ms – 27.5 ms) | **15.9 ms** (14.4 ms – 16.9 ms) | better than both |
+| `private-token` | arm64 | **9.03 ms** (8.62 ms – 9.18 ms) | **22.3 ms** (21.4 ms – 27.5 ms) | **16.8 ms** (16.6 ms – 22.2 ms) | better than both |
+| `errors` | x86-64 | **9.54 ms** (9.37 ms – 12.1 ms) | **27.0 ms** (23.5 ms – 30.1 ms) | **13.2 ms** (13.0 ms – 13.9 ms) | better than both |
+| `errors` | arm64 | **10.1 ms** (10.0 ms – 10.2 ms) | **23.5 ms** (23.0 ms – 25.0 ms) | **16.1 ms** (13.9 ms – 24.7 ms) | better than both |
+| `merge-request` | x86-64 | **53.3 ms** (52.0 ms – 59.0 ms) | **606 ms** (582 ms – 630 ms) | **447 ms** (440 ms – 453 ms) | better than both |
+| `merge-request` | arm64 | **55.2 ms** (52.6 ms – 58.4 ms) | **593 ms** (579 ms – 640 ms) | **446 ms** (439 ms – 463 ms) | better than both |
+| `command-line-create` | x86-64 | **238 ms** (193 ms – 253 ms) | **758 ms** (726 ms – 766 ms) | **727 ms** (714 ms – 759 ms) | better than both |
+| `command-line-create` | arm64 | **248 ms** (247 ms – 293 ms) | **764 ms** (734 ms – 772 ms) | **735 ms** (717 ms – 750 ms) | better than both |
+| `command-line-history` | x86-64 | no command | no command | **472 ms** (469 ms – 522 ms) | – |
+| `command-line-history` | arm64 | no command | no command | **469 ms** (465 ms – 860 ms) | – |
+| `command-line-merge-request` | x86-64 | **312 ms** (306 ms – 352 ms) | **1.16 s** (1.15 s – 1.18 s) | **718 ms** (679 ms – 734 ms) | better than both |
+| `command-line-merge-request` | arm64 | **283 ms** (265 ms – 312 ms) | **1.16 s** (1.14 s – 1.19 s) | **736 ms** (713 ms – 861 ms) | better than both |
 <!-- end -->
 
 A token that may only read, and if possible only one repository. Status of the answers:
@@ -1188,26 +1181,26 @@ Not measured.
 <!-- table machines -->
 | Parts | Processor | Processors, memory | Linux | Begun | Run | Commit | Visits that did not count |
 |---|---|---|---|---|---|---|---|
-| after-push | Intel(R) Xeon(R) 6975P-C | 4, 15.3 GiB | 7.0.0-1018-aws | 2026-12-27 15:57 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| after-push | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:57 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| agents | INTEL(R) XEON(R) PLATINUM 8573C | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:57 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| agents | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:56 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| browser | Intel(R) Xeon(R) 6973P-C | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:56 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| browser | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:57 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| clone | AMD EPYC 7763 64-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:56 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| clone | Neoverse-V3 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:57 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| old-git, new-git | AMD EPYC 9V45 96-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:57 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| old-git, new-git | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:58 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| pages | AMD EPYC 7763 64-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:57 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| pages | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 16:25 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| push | AMD EPYC 7763 64-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:56 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| push | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:56 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| push-first, later, later-row | AMD EPYC 9V74 80-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:56 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| push-first, later, later-row | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:57 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| resources | AMD EPYC 9V74 80-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:56 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| resources | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:58 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| restart | AMD EPYC 9V45 96-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:56 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
-| restart | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 15:57 UTC | [52133330130](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | `efa962449` | 0 |
+| after-push | AMD EPYC 7763 64-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:29 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| after-push | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:39 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| agents | AMD EPYC 9V74 80-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:30 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| agents | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:31 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| browser | AMD EPYC 7763 64-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:29 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| browser | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:30 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| clone | Intel(R) Xeon(R) 6975P-C | 4, 15.3 GiB | 7.0.0-1018-aws | 2026-12-27 17:28 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| clone | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:29 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| old-git, new-git | Intel(R) Xeon(R) 6975P-C | 4, 15.3 GiB | 7.0.0-1018-aws | 2026-12-27 17:30 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| old-git, new-git | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:31 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| pages | AMD EPYC 9V74 80-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:33 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| pages | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:30 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| push | AMD EPYC 7763 64-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:28 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| push | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:33 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| push-first, later, later-row | Intel(R) Xeon(R) Platinum 8370C CPU @ 2.80GHz | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:29 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| push-first, later, later-row | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:31 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| resources | AMD EPYC 7763 64-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:30 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| resources | Neoverse-V3 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:29 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| restart | AMD EPYC 9V74 80-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:30 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| restart | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:32 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
 <!-- end -->
 
 - **Versions:** Forgejo 17.0.5 and Gitea 28.5.0, the newest stable ones on 2026-12-27, as official binaries. Blood Source at the commit in the table. Git 2.54.1 for all three, as in the official container images of both. `fj` 0.7.0 and `gt` 2.3.0. Checksums of everything are in [bench/lock.json](../bench/lock.json).
@@ -1257,8 +1250,8 @@ Against Blood Source:
 
 Neither:
 
-- **What we cannot explain in the browser:** the first visit of `home-images` is slower with a Blood Source that keeps answers (<!--n browser/home-images/visit/first blood-source-->176 / 225 ms<!--/-->) than with one that keeps nothing in memory (<!--n browser/home-images/visit/first blood-source-nocache-->138 / 205 ms<!--/-->). The ranges overlap in this run, but it was the same in the first one. So the browser numbers contain something that we do not know, of up to some 50 ms. Do not build on smaller differences there.
-- **What we cannot explain after a push:** the first page of Gitea was complete in the browser after <!--n after-push/home/browser/complete gitea-->4.3 / 3.9 s<!--/-->, although its requests by hand took <!--n after-push/home/server_ms gitea-->6.9 / 6.3 s<!--/-->. For Forgejo the rounds spread widely on x86-64. Both are measured the same way for all three, and the difference to Blood Source is much larger than this.
+- **What we cannot explain in the browser:** the first visit of `home-images` is slower with a Blood Source that keeps answers (<!--n browser/home-images/visit/first blood-source-->233 / 246 ms<!--/-->) than with one that keeps nothing in memory (<!--n browser/home-images/visit/first blood-source-nocache-->203 / 225 ms<!--/-->). On x86-64 the ranges do not overlap, and it was the same in both earlier runs. So the browser numbers contain something that we do not know, of up to some 50 ms. Do not build on smaller differences there.
+- **What we cannot explain after a push:** the first page of Gitea was complete in the browser after <!--n after-push/home/browser/complete gitea-->9.4 / 4.1 s<!--/-->, although its requests by hand took <!--n after-push/home/server_ms gitea-->10 / 6.6 s<!--/-->. On x86-64 its rounds spread from 7.5 to 11 s. Both are measured the same way for all three, and the difference to Blood Source is much larger than this.
 - **Virtual machines of GitHub** differ from day to day, and other people use the same hardware. The parts ran at the same time as jobs of their own, some on other processors than others, so do not compare one table with another. Within a table all three ran on the same machine, in changing order, and visits during which the machine lost more than 2% of its time to others were repeated. The two architectures are different machines: do not compare a row of one with a row of the other.
 - **Memory that Go keeps.** Forgejo and Gitea are written in Go, which returns memory to the system late. What they hold right after a load can be more than what they need. Limits such as `GOMEMLIMIT` were not tried.
 
