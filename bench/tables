@@ -394,7 +394,7 @@ def machines(r):
         m = f["machine"]
         run = f"[{f['run']}](https://github.com/JeffreyVdb/blood-source/actions/runs/{f['run']})" if f["run"] else "by hand"
         what = ", ".join(dict.fromkeys(v["part"] for v in f["visits"]))
-        rows.append([what, m["processor"], f"{m['processors']}, {m['memory_gib']} GiB", m["kernel"], f["begun"].replace("T", " ").replace("Z", " UTC"), run, f"`{f['commit'][:9]}`", str(len(f["discarded"]))])
+        rows.append([what, m["processor"], f"{m['processors']}, {m['memory_gib']} GiB", m["kernel"] if f["run"] else m["kernel"].split("-")[0], f["begun"].replace("T", " ").replace("Z", " UTC"), run, f"`{f['commit'][:9]}`", str(len(f["discarded"]))])
     return table(["Parts", "Processor", "Processors, memory", "Linux", "Begun", "Run", "Commit", "Visits that did not count"], rows)
 
 

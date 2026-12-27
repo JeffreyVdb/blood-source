@@ -81,7 +81,8 @@ def about():
         "processor": name,
         "processors": os.cpu_count(),
         "memory_gib": round(int(re.search(r"MemTotal:\s+(\d+)", read("/proc/meminfo"))[1]) / 1048576, 1),
-        "kernel": platform.release(),
+        # On a machine of somebody only the version: the rest can say whose it is.
+        "kernel": platform.release() if os.environ.get("GITHUB_ACTIONS") == "true" else platform.release().split("-")[0],
         "system": system.get("PRETTY_NAME", "").strip('"'),
         "github_image": os.environ.get("ImageVersion"),
         "server_cpus": SERVER,
