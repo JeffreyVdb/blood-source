@@ -758,8 +758,10 @@ def the_server_outlives_a_child_without_memory():
         """How often the server itself was killed, and not stopped by systemd."""
         return run("journalctl", "-u", "blood-source", "--no-pager", "-o", "cat").stdout.count("Main process exited, code=killed, status=9/KILL")
 
-    survived = 0
-    for _ in range(5):
+    survived = tries = 0
+    # On the machines of CI the kernel took the server as well in 9 of 30 tries.
+    while tries < 5 or (not survived and tries < 15):
+        tries += 1
         before, after, answers, killed = starve()
         if killed:
             # The kernel chooses, and at times it takes the server as well. Then it has to come back.
@@ -769,7 +771,7 @@ def the_server_outlives_a_child_without_memory():
             survived += 1
         assert world.push("engine")
         world.check()
-    print(f"        the same process went on answering {survived} times of 5" + (", and came back after the kernel had ended it too" if survived < 5 else ""))
+    print(f"        the same process went on answering {survived} times of {tries}" + (", and came back after the kernel had ended it too" if survived < tries else ""))
     assert survived, "the server never outlived it"
     # Without the line in the unit it would not be so.
     before, after, answers, _ = starve("OOMPolicy=stop\n")
