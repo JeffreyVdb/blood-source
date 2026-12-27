@@ -40,6 +40,14 @@ Blood tests are in `*_tests.blood`, next to the code. Tests from outside are in 
 
 `scripts/parts.txt` lists what has to exist, so that a check cannot pass because its subject is gone. Add new tests from outside to it.
 
+## Texts and languages
+
+Every text of the web interface is in `locales/en-GB.po`, and none is written straight into a component. To add one, give it a key and a comment for translators there, run `scripts/pack-i18n`, and use it as `t.nameOfTheText`. A whole sentence is one text, never put together from parts.
+
+A language is one more file in `locales/`, which you can fill in with Weblate, Poedit or a text editor. You don't have to write any code. [locales/README.md](locales/README.md) explains both. English is the only language so far, and choosing one gets built with the first translation: open an issue before you start on it.
+
+Translations are under the MIT licence like everything else. Do not copy them, or texts, from Forgejo or Gitea.
+
 ## Commits and merge requests
 
 - One subject for each commit. The first line says what the commit does: "Refuse a database from a newer version". The rest says why, if that is not plain.
