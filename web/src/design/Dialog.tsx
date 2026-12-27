@@ -59,4 +59,3 @@ export function Dialog(props: {
 }
 
 /** In a file of its own: it brings the code of forms, which most pages with a dialog don't need. */
-export { ConfirmByName } from './ConfirmByName';
