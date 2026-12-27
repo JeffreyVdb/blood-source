@@ -751,6 +751,8 @@ jobs:
             files: people.mjs
           - name: board, tasks
             files: board.mjs tasks.mjs
+          - name: merge requests
+            files: merges.mjs
           - name: issues
             files: issues.mjs
           - name: pages, speed

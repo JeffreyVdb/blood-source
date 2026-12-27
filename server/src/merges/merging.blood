@@ -154,8 +154,8 @@ priv fn make_commits(
             if tip == base { base.hex() } else { joined(r, git, m, base, tip, w, s)? }
         },
         .Squash => {
-            let commits = asked(try bs.vcs.VersionControl.history(git, bs.vcs.HistoryQuery { from: head, without: .Some(base), limit: bs.vcs.MAX_COMMITS }))?.steps
-            let message = words(w, "${m.title} (!${m.number})", squash_body(commits))
+            let commits = commits_of(git, head, base)?
+            let message = words(w, squash_title(m), squash_body(commits))
             // Whoever wrote the first commit made the branch.
             let author = if commits.is_empty() { w.committer.clone() } else { commits[commits.len() - 1].commit.author.clone() }
             let new = bs.vcs.NewMerge { ours: base, theirs: head, kind: .Squash, ignore_blanks: s.ignore_blanks, author, committer: w.committer.clone(), message }
@@ -168,7 +168,7 @@ priv fn make_commits(
 priv fn joined(r: bs.repositories.Repository, git: bs.vcs.Repository, m: MergeRequest, base: bs.vcs.ObjectId, tip: bs.vcs.ObjectId, w: Wish, s: bs.settings.Kept) -> str
     needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure }
 {
-    let message = words(w, "Merge !${m.number}: ${m.title}", trailers(r, m)?)
+    let message = words(w, joined_title(m), trailers(r, m)?)
     let new = bs.vcs.NewMerge {
         ours: base, theirs: tip, kind: .Merge, ignore_blanks: s.ignore_blanks, author: w.committer.clone(), committer: w.committer.clone(), message,
     }
@@ -200,6 +200,14 @@ priv fn words(w: Wish, title: str, body: str) -> str {
     let first = if w.title.trim() == "" { title.clone() } else { w.title.trim().clone() }
     let rest = if is_ours { body.trim().clone() } else { w.message.trim().clone() }
     if rest == "" { "$first\n" } else { "$first\n\n$rest\n" }
+}
+
+priv fn joined_title(m: MergeRequest) -> str { "Merge !${m.number}: ${m.title}" }
+priv fn squash_title(m: MergeRequest) -> str { "${m.title} (!${m.number})" }
+
+/// What only `head` has, the newest first.
+priv fn commits_of(git: bs.vcs.Repository, head: bs.vcs.ObjectId, base: bs.vcs.ObjectId) -> Vec<bs.vcs.Step> needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    asked(try bs.vcs.VersionControl.history(git, bs.vcs.HistoryQuery { from: head, without: .Some(base), limit: bs.vcs.MAX_COMMITS }))?.steps
 }
 
 @derive(sql.Row)

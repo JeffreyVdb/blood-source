@@ -95,7 +95,11 @@ function About(props: { data: HomeAnswer }) {
           </a>
         )}
       </Show>
-      <LicenceLinks {...props.data} />
+      <LicenceLinks
+        repo={props.data.repo}
+        point={props.data.point}
+        licences={props.data.licences}
+      />
     </div>
   );
 }

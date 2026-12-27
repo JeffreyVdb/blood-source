@@ -8,8 +8,8 @@ What pages cost, how that is measured, and what a check fails on. No number here
 
 | Page | Budget | On 2026-12-27 |
 |---|---|---|
-| Start page | 53 KB | 52.5 KB |
-| First page of a repository | 62 KB | 60.2 KB |
+| Start page | 53 KB | 52.9 KB |
+| First page of a repository | 62 KB | 58.4 KB |
 
 The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The start page had 48 KB while it only showed the state of the server. Now it has repositories with a search, pushes and organisations, and needs what every other page needs for its answer, rows and times. The palette, the help sheet, go to file, the list of branches and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
 
@@ -21,9 +21,20 @@ Noticing that the browser is signed in as somebody else now, so that nothing is 
 
 The board has 14.8 KB of JavaScript and 2.0 KB of CSS of its own, with gzip, which load only with its page. On the first pages it is a tab, an address and five icons. The CSS of issues (`ui/issues.css`) and of the heat map (`ui/heat.css`) loads with the pages that show them.
 
+The pages of merge requests load on demand too. Opened directly in Chrome, with what the browser counts as `encodedBodySize`, all JavaScript and CSS of the page together:
+
+| Page | JavaScript | CSS |
+|---|---|---|
+| First page of a repository, to compare | 61.5 KB | 7.6 KB |
+| List of merge requests | 73.3 KB | 12.0 KB |
+| A new one | 99.7 KB | 14.9 KB |
+| One, with its conversation | 114.6 KB | 14.9 KB |
+| Its changes | 108.9 KB | 14.9 KB |
+| Its commits | 77.5 KB | 14.3 KB |
+
 `tests/web/board.mjs` opens a board of 1,000 cards, loads 850 of them, and carries one up and down a column of 599. Nine of ten steps, until the next frame is there, took at most 20 to 55 ms in several runs beside other tests. The test fails above 150 ms.
 
-The tab for issues, the addresses of their pages and the way to one's own issues are on every page. They fit into the budget because the files got short names, `assets/x4k2p9a.js` instead of `assets/RepoFrame-Cx81kq2D.js`: the entry lists every chunk by its name, and random letters do not compress. The first page of a repository is at its limit, so the next tab needs either something that goes or a higher budget with its reason.
+The tab for issues, the addresses of their pages and the way to one's own issues are on every page. They fit into the budget because the files got short names, `assets/x4k2p9a.js` instead of `assets/RepoFrame-Cx81kq2D.js`: the entry lists every chunk by its name, and random letters do not compress. The tab for merge requests came after that, and what made room was a spread: `<Part {...props} />` brings 2.1 KB of Solid's code for merging properties. Two components of the first page did that and name their properties now. The start page is at its limit.
 
 ## Limits that CI tests
 

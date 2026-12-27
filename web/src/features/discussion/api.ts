@@ -2,6 +2,7 @@ import { getJson } from '../../api/client';
 import { BASE, change } from '../../api/page';
 import type { Repo } from '../../api/shapes';
 import type { IssueChoices } from '../../api/shapes-issues';
+import type { Talks } from '../../api/shapes-merges';
 import { repoAddress } from '../../app/addresses';
 
 /** Where the server is asked about issues, merge requests and what people write there. */
@@ -13,19 +14,36 @@ export const forgejo = (repo: Named) => `/api/v1/repos${repoAddress(repo)}`;
 /** The address of a repository in our own API. */
 export const ours = (repo: Named) => `${BASE}/repos${repoAddress(repo)}`;
 
-/** A text that people write: that of an issue or merge request itself, or a comment. */
+/**
+ * A text that people write: that of an issue or merge request itself, or a comment. In a merge
+ * request there are two more, which only our own API has.
+ */
 export interface TextPlace {
   repo: Repo;
   /** The text of the issue or merge request with this number… */
   number?: number;
   /** …or the comment with this id. */
   comment?: number;
+  /** …or, in the merge request `number`, the comment at a line… */
+  line?: number;
+  /** …or what a review says as a whole. */
+  review?: number;
 }
 
-const below = ({ number, comment }: TextPlace) =>
-  comment === undefined ? `/issues/${number}` : `/issues/comments/${comment}`;
+/** Comments at lines and reviews have addresses below their merge request. */
+const isInMerge = ({ line, review }: TextPlace) => line !== undefined || review !== undefined;
+
+const below = ({ number, comment, line, review }: TextPlace) => {
+  if (line !== undefined) return `/pulls/${number}/line-comments/${line}`;
+  if (review !== undefined) return `/pulls/${number}/reviews/${review}`;
+  return comment === undefined ? `/issues/${number}` : `/issues/comments/${comment}`;
+};
 export const oursOf = (place: TextPlace) => ours(place.repo) + below(place);
-export const forgejoOf = (place: TextPlace) => forgejo(place.repo) + below(place);
+export const forgejoOf = (place: TextPlace) =>
+  (isInMerge(place) ? ours : forgejo)(place.repo) + below(place);
+/** A changed text, with the version that somebody had before them when they began. */
+export const changedText = (place: TextPlace, body: string, version: number) =>
+  isInMerge(place) ? { body, version } : { body, content_version: version };
 /** Names a text for a draft. The id of a repository stays when its name changes. */
 export const draftOf = (place: TextPlace) => `${place.repo.id}${below(place)}`;
 
@@ -45,6 +63,7 @@ export interface Saved {
 
 /** What the server has now, as it was typed. */
 export function getText(place: TextPlace): Promise<Saved> {
+  if (isInMerge(place)) return getTextInMerge(place);
   return getJson(oursOf(place), {
     read: (json) => {
       const { version, issue, comment } = json as {
@@ -58,6 +77,15 @@ export function getText(place: TextPlace): Promise<Saved> {
   });
 }
 
+async function getTextInMerge({ repo, number, line, review }: TextPlace): Promise<Saved> {
+  const all = await getJson(`${ours(repo)}/pulls/${number}/conversations`, {
+    read: (json) => json as Pick<Talks, 'reviews' | 'conversations'>,
+  });
+  const texts = line === undefined ? all.reviews : all.conversations.flatMap((one) => one.comments);
+  const found = texts.find(({ id }) => id === (line ?? review));
+  return { title: '', body: found?.body ?? '', version: found?.version ?? 0 };
+}
+
 export interface Revision {
   id: number;
   title: string;
@@ -67,7 +95,19 @@ export interface Revision {
   edited_at: string;
 }
 export const getRevisions = (place: TextPlace): Promise<Revision[]> =>
-  getJson(`${oursOf(place)}/revisions`, { read: (json) => json as Revision[] });
+  getJson(`${oursOf(place)}/revisions`, {
+    read: (json) =>
+      isInMerge(place)
+        ? (json as RevisionInMerge[]).map((one, id) => ({
+            id,
+            title: '',
+            body: one.body,
+            edited_by: { login: one.edited_by ?? '', full_name: '' },
+            edited_at: one.edited_at,
+          }))
+        : (json as Revision[]),
+  });
+type RevisionInMerge = { body: string; edited_by: string | null; edited_at: string };
 
 /** Markdown as it will look. */
 export const getRendered = (repo: Repo, text: string) =>

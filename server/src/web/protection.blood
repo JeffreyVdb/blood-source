@@ -156,7 +156,7 @@ priv fn door(is_open: Option<bool>, only_listed: Option<bool>, people: Option<Ve
 
 /// `BranchProtection` of both.
 @derive(std.Json)
-priv struct RuleShape {
+pub struct RuleShape {
     id: i64,
     rule_name: str,
     branch_name: str,
@@ -211,7 +211,7 @@ priv fn is_listing(r: bs.protection.Rule, right: bs.protection.Right) -> bool {
 priv fn people(r: bs.protection.Rule, right: bs.protection.Right) -> Vec<str> { [p.1.clone() for p in r.listing(right).people] }
 priv fn teams(r: bs.protection.Rule, right: bs.protection.Right) -> Vec<str> { [bs.protection.team_name(role) for role in r.listing(right).roles] }
 
-priv fn shape_of(r: bs.protection.Rule) -> RuleShape {
+pub fn shape_of(r: bs.protection.Rule) -> RuleShape {
     RuleShape {
         id: r.id, rule_name: r.pattern.clone(), branch_name: r.pattern.clone(), priority: r.priority,
         enable_push: !(r.push is .Nobody), enable_push_whitelist: is_listing(r, .Push), push_whitelist_usernames: people(r, .Push),

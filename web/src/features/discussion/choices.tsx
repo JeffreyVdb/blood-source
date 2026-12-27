@@ -60,8 +60,9 @@ export async function optionsOf<
   toOption: (one: IssueChoices[K][number]) => Option,
   chosen: IssueChoices[K][number][] = [],
   only: (one: IssueChoices[K][number]) => boolean = () => true,
+  of: 'issues' | 'pulls' = 'issues',
 ): Promise<Option[]> {
-  const all = (await getChoices(repo))[kind] as IssueChoices[K][number][];
+  const all = (await getChoices(repo, of))[kind] as IssueChoices[K][number][];
   const options = [...chosen, ...all.filter(only)].map(toOption);
   return [...new Map(options.map((one) => [one.key, one])).values()];
 }

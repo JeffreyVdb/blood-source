@@ -64,3 +64,15 @@ function parse(text: string | null): Draft | undefined {
     return undefined;
   }
 }
+
+/** The ends of the names of all drafts whose place begins with `below`. */
+export function draftsBelow(account: string, below: string): string[] {
+  const start = keyOf(account, below);
+  try {
+    return Object.keys(localStorage)
+      .filter((key) => key.startsWith(start))
+      .map((key) => key.slice(start.length));
+  } catch {
+    return [];
+  }
+}

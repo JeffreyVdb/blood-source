@@ -101,6 +101,7 @@ In `src/features/discussion/`, for issues, merge requests and reviews alike. The
 | `<EditText>`, `<Conflict saved mine>`, `<Differences>`                                                              | Changing a text, both texts after a 409, and the differences between two                                                                                                                                                                                                                                 |
 | `<RenderedText html onTick>`                                                                                        | Markdown of the server, with boxes that can be ticked if there is an `onTick`                                                                                                                                                                                                                            |
 | `<Timeline repo timeline may people onQuote merge>`                                                                 | All that happened, with parts that load when asked for. A kind that it does not know gets a plain line. A new kind is a case in `EventLine.tsx`                                                                                                                                                          |
+| `<Timeline review>`                                                                                                 | `{ has, show }`: what a review looks like in there. `show` runs once for each and gets the entry as a function, so a form inside it stays when the data comes again                                                                                                                                      |
 | `<Facts repo of may onChange list>`                                                                                 | Labels, assignees, milestone and due date, with lists to choose from. `onChange` gets one change and sends it. `list="pulls"` makes the names lead to merge requests                                                                                                                                     |
 | `<Chooser label button load chosen many onChoose>`                                                                  | A button with a list, a search in it, and one or several to choose. With `to` each choice is a link, as in the filters. `choices.tsx` makes its options out of labels, people and milestones                                                                                                             |
 | `<LabelChip label to>`, `<LabelChips>`, `<AvatarRow people words>`, `<StatePill of>`, `<StateIcon of>`, `<DueDate>` | Small things that show one fact                                                                                                                                                                                                                                                                          |
@@ -115,6 +116,12 @@ const draft = createDraft({ place: () => `${repo().id}/issues/${number}/review` 
   <SendButton busy={busy()}>Send</SendButton>
 </form>;
 ```
+
+### Merge requests
+
+In `src/features/merges/`, with pages of their own. `createHere` makes a `Here`: what the parts of such a page need to know of it, as functions. `standing.ts` decides what the merge box says and offers, `placing.ts` where a conversation stands in a diff, and `hunk.ts` which lines of the past are shown with it. None of the three touches the page, and all have tests.
+
+A diff knows nothing about reviews. It takes `Notes` (`src/features/diff/notes.tsx`), which say what stands after which line, and draws its blocks of lines around them.
 
 ## In a real browser
 

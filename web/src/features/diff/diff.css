@@ -259,6 +259,7 @@
   align-items: center;
   justify-content: center;
   gap: var(--s2);
+  flex: none;
   min-width: 32px;
   height: 28px;
   padding: 0 var(--s2);
@@ -372,7 +373,7 @@
   }
   /* The name needs the room. */
   .diff-head > .small,
-  .diff-head-end > button {
+  .diff-head-end > button:not(.choose-button) {
     display: none;
   }
   .old-path,
@@ -390,5 +391,64 @@
   }
   .image-pair {
     gap: var(--s2);
+  }
+}
+
+/* What a review says between the lines. It stays in view while long lines move sideways. */
+.diff-notes {
+  /* Its own lines count, too. */
+  min-height: calc(var(--beside, 0) * 1px + 2px);
+  border-block: 1px solid var(--line);
+  background: var(--ground);
+  color: var(--ink);
+  font: 400 var(--t-body) / 1.5 var(--sans);
+  white-space: normal;
+}
+.diff-notes-in {
+  position: sticky;
+  inset-inline-start: 0;
+  width: 100cqw;
+}
+.diff-notes-in,
+.diff-notes.away {
+  display: grid;
+  grid-template-columns: minmax(0, 820px);
+  gap: var(--s3);
+  padding: var(--s3) var(--s4);
+}
+.diff-notes-in:empty {
+  padding: 0;
+}
+.line-add {
+  position: absolute;
+  inset-inline-start: 0;
+  top: calc(var(--at) * var(--code-line));
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: var(--act);
+  color: var(--sheet);
+  cursor: pointer;
+}
+.line-add .icon {
+  width: 18px;
+  height: 18px;
+}
+@media (pointer: coarse) {
+  .line-add {
+    top: calc(var(--at) * var(--code-line) - 8px);
+    width: 40px;
+    height: 40px;
+  }
+}
+@media (max-width: 640px) {
+  .diff-notes-in,
+  .diff-notes.away {
+    padding: var(--s2);
   }
 }

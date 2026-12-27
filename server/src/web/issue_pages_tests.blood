@@ -15,7 +15,7 @@ test "the page of an issue says what somebody may do, and nothing that they may 
         defer bs.store.Store.close(move store)
         let v = settle_village(store.handle(), tmp.join("data")?)?
         let t = v.town.clone()
-        // Issue 1 of each is there already, without a comment.
+        // Issue 2 of each is there already, without a comment. Number 1 is a merge request.
         let one = "/bob/vault/issues/2"
         for who in [stranger(), t.carol.clone(), t.bot.clone(), v.narrow.clone()] {
             for path in ["/issues", "/issues/2", "/issues/new", "/issues/deleted", "/labels", "/milestones"] {
@@ -91,7 +91,7 @@ test "a list of issues is what its address says" {
         ] {
             let got = page_of(t, v.dave, "/bob/vault/issues?$query", 200)?
             if field(got, "total") != total || !got.contains("\"open\":$open,\"closed\":$closed,\"list\"") { std.test.fail_msg("$query: $got") }
-            assert got.contains("\"unknown\":true") == (total == "0")
+            assert got.contains("\"unknown\":[]") == (total != "0")
         }
         assert page_of(t, v.dave, "/bob/vault/issues?q=pinned", 200)?.contains("\"pinned\":[]")
 

@@ -109,6 +109,23 @@ The shapes are in [`shapes-board.ts`](../web/src/api/shapes-board.ts). A page ha
 - Moves are sent one after the other, in the order in which they were made.
 - `drag.ts` knows pointers and nothing of the board. A mouse drags once it has moved 5 pixels. A finger scrolls, unless it rests for 350 ms first or begins at the grip.
 
+### Merge requests
+
+`server/src/web/page/merges*.blood` answers these, and [`shapes-merges.ts`](../web/src/api/shapes-merges.ts) has every field. The addresses say `pulls`, because clients depend on them, and the interface says "merge request".
+
+| Address | `page` | What is in it |
+|---|---|---|
+| `/{owner}/{repo}/pulls` | `merge-requests` | `list`, the numbers of `open` and `closed` ones, and `filter` as for issues. `closed` counts merged ones too. `?asked=` is one more filter: whose review is waited for. Each line has its branches, `checks`, `review` and `conflict` |
+| `.../pulls/new?base=&head=` | `new-merge-request` | Where it can go and come from (`into`, `from`), what it would bring (`commits`, `diff`), a `title` and `body` made of the commits, `problem` with the code of what is against it, and `existing`, the number of one that is open already. 401 for strangers |
+| `.../pulls/{n}` | `merge-request` | `merge`, `text`, `timeline`, `talks`, `reviewers`, `checks`, `merging`, `may`. The number of an issue answers 307 to `/issues/{n}` |
+| `.../pulls/{n}/commits` | `merge-request-commits` | `commits`. `complete` is `false` if finding them took too long |
+| `.../pulls/{n}/files` | `merge-request-files` | `diff` as for a commit, and `talks`. `diff` is `null` if it is not there in time |
+
+- **`merging`** says all that the box at the end shows: whether it fits (`fit`, with the files of `conflicts`), which `obstacles` there are with their numbers and names, which `ways` whoever asks can use, with the title and message that the server would write, and what they may do with the branch. The page decides nothing about rights. `ways` is empty for those who may not merge.
+- **`may_delete_after`** is false where the branch would stay anyway: it is the default one, another merge request needs it, or whoever merges may not write to the fork. A rule for that branch can still keep it.
+- **`talks`** has the reviews that were sent, all conversations at lines, and `pending_review`, which only its author gets. A conversation has the lines as they were (`hunk`), and in `now` where they are in the present diff. That is `null` once they changed. Accounts are names, and `people` has the rest of them.
+- With the merge requests of a repository switched off, all of these are 404, also for its owner.
+
 ### Addresses beside the pages
 
 Below `/api/blood-source/v1`:
@@ -278,7 +295,7 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 
 | Address | `page` | Sections |
 |---|---|---|
-| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues and board on or off), `people` (`collaborators`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
+| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues, board and merge requests on or off), `merging` (`merging`), `branches` (`rules`, and the names of `checks` that were reported), `people` (`collaborators`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
 | `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `deleted`. `/agents/{name}` is `agent` |
 | `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `tasks` (`?state=failed`, `running` or `waiting`), `server`. `/people/{name}` is `person` |
 
