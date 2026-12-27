@@ -31,6 +31,14 @@ priv fn find_comment(p: Place, id: i64, is_deleted: bool) -> Comment needs { sql
     c
 }
 
+/// The comment `id` of `issue`, also a deleted one, which has no words. Asks for no rights: for what speaks of a comment
+/// once it decided that somebody may see it.
+pub fn comment_of(issue: i64, id: i64) -> Option<Comment> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Comment>(sql"SELECT c.id, c.issue_id, i.number, i.is_merge, c.actor_id AS author, CASE WHEN c.deleted_at IS NULL THEN c.body ELSE '' END AS body,
+            c.version, c.created_at, c.updated_at, c.edited_at, c.deleted_at, c.purge_after FROM timeline c JOIN issues i ON i.id = c.issue_id
+        WHERE c.id = $id AND c.issue_id = $issue AND c.kind = 'comment'")?
+}
+
 priv fn check_comment(body: str) fails { bs.work.Failure } {
     if body.trim() == "" { fail bs.work.Failure.Bad(.CommentEmpty) }
     check_body(body)?

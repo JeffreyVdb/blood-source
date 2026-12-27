@@ -543,11 +543,7 @@ priv fn line_in(call: httpd.Call) -> Option<i64> fails { bs.web.Refusal } {
 priv fn reply_line(mut call: httpd.Call, at: bs.web.At, id: i64) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let of = bs.web.from_work(try bs.reviews.Reviews.merge_of(at.who, at.it.id, id))?
     let c = bs.web.from_work(try bs.reviews.Reviews.comment(at.who, of, id))?
-    let as_comment = bs.issues.Comment {
-        id: c.id, issue_id: 0, number: of.number, is_merge: true, author: .Some(c.author_id), body: c.body.clone(), version: c.version,
-        created_at: c.created_at, updated_at: c.updated_at, edited_at: c.edited_at, deleted_at: .None, purge_after: .None,
-    }
-    bs.web.reply_json(mut call, 200, bs.web.one_comment(as_comment, at.it, bs.web.site_url(call))?)?
+    bs.web.reply_json(mut call, 200, bs.web.one_comment(bs.web.line_as_comment(c, of.number), at.it, bs.web.site_url(call))?)?
 }
 
 /// The same for reactions.

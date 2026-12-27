@@ -49,10 +49,10 @@ class Host:
     def __init__(self, address, tokens, home):
         self.address, self.tokens, self.home = address, tokens, home
 
-    def ask(self, who, method, path, body=None):
+    def ask(self, who, method, path, body=None, start="/api/v1/"):
         link = http.client.HTTPConnection(self.address, timeout=60)
         try:
-            link.request(method, f"/api/v1/{path}", body=json.dumps(body) if body is not None else None,
+            link.request(method, f"{start}{path}", body=json.dumps(body) if body is not None else None,
                          headers={"Authorization": f"token {self.tokens[who]}", "Content-Type": "application/json"})
             answer = link.getresponse()
             text = answer.read()
@@ -115,6 +115,9 @@ class Forgejo(Host):
                 there, since = len(self.receiver.at()), time.monotonic()
             time.sleep(0.05)
 
+    def restore(self, who, number):
+        raise AssertionError("it cannot be restored there")
+
     def close(self):
         subprocess.run(["podman", "rm", "-f", "-t", "1", self.box], stdout=subprocess.DEVNULL)
 
@@ -127,6 +130,9 @@ class Ours(Host):
     def __init__(self, w):
         super().__init__(w.server.address, w.tokens, w.home)
         self.w = w
+
+    def restore(self, who, number):
+        self.ask(who, "POST", f"deleted-repositories/{number}/undelete", {}, "/api/blood-source/v1/")
 
     def settle(self):
         wait(lambda: self.w.query("SELECT (SELECT max(id) FROM events) <= (SELECT min(position) FROM event_consumers WHERE name IN ('hooks', 'merges'))"

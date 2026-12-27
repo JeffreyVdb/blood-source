@@ -19,6 +19,9 @@ priv struct About {
     dismissed: Option<bool> = .None,
     @std.Json(omit_empty)
     resolved: Option<bool> = .None,
+    /// What a comment said before.
+    @std.Json(omit_empty)
+    from_body: Option<str> = .None,
 }
 
 @derive(std.Json)
@@ -414,7 +417,7 @@ priv fn edit_in(who: bs.access.Subject, of: Of, id: i64, text: NewText) needs { 
     if c.is_pending { return }
     let _ = bs.work.run(sql"INSERT INTO revisions (issue_id, line_id, body, edited_by, edited_at) VALUES (${m.id}, $id, ${c.body}, $me, $now)")?
     if may_refer(c.body) || may_refer(text.body) { refer(who, m, c.review_id)? }
-    tell("merge.comment-edited", m, me, About { line: .Some(id), ..about(m) })?
+    tell("merge.comment-edited", m, me, About { line: .Some(id), from_body: .Some(c.body.clone()), ..about(m) })?
 }
 
 priv fn delete_in(who: bs.access.Subject, of: Of, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {

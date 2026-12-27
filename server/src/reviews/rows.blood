@@ -124,6 +124,20 @@ pub fn requested(issue: i64) -> Vec<Request> needs { sql.Db } fails { bs.work.Fa
     bs.work.all<Request>(sql"SELECT account_id, requested_by, requested_at FROM review_requests WHERE issue_id = $issue ORDER BY requested_at, account_id")?
 }
 
+/// The review `id` of the merge request `issue` as everybody sees it who may read the repository. Asks for no rights: for
+/// what speaks of a review once it decided that somebody may see it. `None` for one that nobody submitted.
+pub fn submitted(issue: i64, id: i64) -> Option<Review> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<Review>(sql"SELECT ${review_columns()} FROM reviews r WHERE r.id = $id AND r.issue_id = $issue AND ${seen_by(.Stranger)}")?
+}
+
+/// The same for a comment at lines. A deleted one has no words.
+pub fn published(issue: i64, id: i64) -> Option<LineComment> needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Merge>(sql"SELECT i.id, i.repository_id, i.number, i.author_id, i.closed_at, m.merged_at, i.locked_at, m.merge_base, m.head_commit, m.head_version
+        FROM issues i JOIN merge_requests m ON m.issue_id = i.id WHERE i.id = $issue")?
+    let .Some(m) = found else { return .None }
+    bs.work.first<LineComment>(sql"${select_comments(.Stranger, m)} AND c.id = $id")?
+}
+
 priv fn revisions_of_review(who: bs.access.Subject, of: Of, id: i64) -> Vec<Revision> needs { sql.Db } fails { bs.work.Failure } {
     let r = one_review(who, open(who, of, .ReadRepository)?, id)?
     let .Some(entry) = r.timeline_id else { return [] }

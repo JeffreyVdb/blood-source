@@ -35,17 +35,17 @@ priv const MOST_COUNTED: u64 = 100_000
 /// `site` is the address of this server, for the links.
 pub layer Payloads.On(db: bs.store.Handle, l: bs.store.Layout, setup: bs.web.Setup): Payloads needs { csqlite.Sys, std.sys.Clock, std.sys.Random, std.Log, bs.vcs.VersionControl } {
     fn of_event(e: bs.events.Event) -> Vec<Parcel> fails { bs.work.Failure } {
-        provide { bs.store.Database(db), bs.accounts.Accounts.Live, bs.web.FrontOf(setup) } { parcels(site_of(setup), l, e)? }
+        provide { bs.store.Database(db), bs.accounts.Accounts.Live, bs.issues.Issues.Live, bs.web.FrontOf(setup) } { parcels(site_of(setup), l, e)? }
     }
     fn of_test(repository: i64, by: Option<i64>, ref: str) -> Parcel fails { bs.work.Failure } {
-        provide { bs.store.Database(db), bs.accounts.Accounts.Live, bs.web.FrontOf(setup) } { test_push(site_of(setup), l, repository, by, ref)? }
+        provide { bs.store.Database(db), bs.accounts.Accounts.Live, bs.issues.Issues.Live, bs.web.FrontOf(setup) } { test_push(site_of(setup), l, repository, by, ref)? }
     }
 }
 
 /// There is no request here whose `Host` could say it.
 priv fn site_of(setup: bs.web.Setup) -> str { if setup.public_url is .Some(url) { url.clone() } else { "http://${setup.address}" } }
 
-priv bundle Sources = { sql.Db, std.Log, bs.accounts.Accounts, bs.vcs.VersionControl, bs.web.Front }
+priv bundle Sources = { sql.Db, std.Log, bs.accounts.Accounts, bs.issues.Issues, bs.vcs.VersionControl, bs.web.Front }
 
 // JSON, put together from shapes.
 
@@ -58,7 +58,7 @@ priv fn object(fields: [(str, str)]) -> str {
 priv fn json(text: str) -> str { std.json.encode(text) }
 
 @derive(std.Json)
-priv struct Named { name: str = "" }
+priv struct Named { owner: str = "", name: str = "" }
 
 /// The detail of an event. A field that is not there is `None` or false.
 @derive(std.Json)
@@ -72,6 +72,8 @@ priv struct Detail {
     review: Option<i64> = .None,
     account: Option<i64> = .None,
     asked: Option<bool> = .None,
+    resolved: Option<bool> = .None,
+    dismissed: Option<bool> = .None,
     old: Option<str> = .None,
     new: Option<str> = .None,
     from_title: Option<str> = .None,
@@ -95,7 +97,8 @@ priv fn parcels(site: str, l: bs.store.Layout, e: bs.events.Event) -> Vec<Parcel
             return []
         },
     }
-    let c = Context { site: site.clone(), repository: r.clone(), here: repository_json(site, r)?, sender: person_json(site, e.account_id)?, event: e.clone(), detail }
+    let place = repository_shape(site, r)?
+    let c = Context { site: site.clone(), repository: r.clone(), here: std.json.encode(place), place, sender: person_json(site, e.account_id)?, event: e.clone(), detail }
     let dir = directory_of(l, r)?
     if e.kind == "push" || e.kind == "repository.created" {
         let out: Vec<Parcel> = if e.kind == "push" { [] } else { [of_repository(c, "created", [])?] }
@@ -103,10 +106,17 @@ priv fn parcels(site: str, l: bs.store.Layout, e: bs.events.Event) -> Vec<Parcel
         return out
     }
     if e.kind == "repository.deleted" { return [of_repository(c, "deleted", [])?] }
-    if e.kind == "repository.renamed" { return [of_repository(c, "renamed", [("changes", object([("name", object([("from", json(former_name(c)))]))]))])?] }
+    if e.kind == "repository.renamed" { return [of_repository(c, "renamed", [("changes", object([("name", object([("from", json(former(c).name))]))]))])?] }
+    // Forgejo and Gitea send nothing for these two, so these are our words. Whom it belonged to before hears nothing: it is
+    // not theirs any more.
+    if e.kind == "repository.transferred" {
+        let from = object([("owner", object([("from", json(former(c).owner))])), ("full_name", object([("from", json("${former(c).owner}/${former(c).name}"))]))])
+        return [of_repository(c, "transferred", [("changes", from)])?]
+    }
+    if e.kind == "repository.undeleted" { return [of_repository(c, "restored", [])?] }
     if e.kind == "repository.forked" { return fork_of(c)? }
     if e.kind == "status.created" { return status_of(c, dir)? }
-    if e.kind.starts_with("issue.") || e.kind.starts_with("merge.") { return of_issue(c)? }
+    if e.kind.starts_with("issue.") || e.kind.starts_with("merge.") { return of_issue(c, dir)? }
     []
 }
 
@@ -114,6 +124,7 @@ priv fn parcels(site: str, l: bs.store.Layout, e: bs.events.Event) -> Vec<Parcel
 priv struct Context {
     site: str,
     repository: bs.repositories.Repository,
+    place: bs.web.RepositoryShape,
     /// The repository and who did it, as JSON.
     here: str,
     sender: str,
@@ -165,7 +176,7 @@ priv fn person_json(site: str, id: Option<i64>) -> str needs { sql.Db, bs.accoun
 priv struct FamilyRow { is_fork: bool, forks: i64 }
 
 /// The repository for everybody, with nothing in it of forks and originals that not everybody may read.
-priv fn repository_json(site: str, r: bs.repositories.Repository) -> str needs { sql.Db, bs.accounts.Accounts, bs.web.Front } fails { bs.work.Failure } {
+priv fn repository_shape(site: str, r: bs.repositories.Repository) -> bs.web.RepositoryShape needs { sql.Db, bs.accounts.Accounts, bs.web.Front } fails { bs.work.Failure } {
     let shape = bs.web.repository_shape(r, bs.settings.summary(r.id)?, person(site, .Some(r.owner_id))?, site)
     let id = r.id
     let row = bs.work.first<FamilyRow>(sql"SELECT
@@ -176,7 +187,7 @@ priv fn repository_json(site: str, r: bs.repositories.Repository) -> str needs {
         shape.fork = f.is_fork
         shape.forks_count = f.forks
     }
-    std.json.encode(shape)
+    shape
 }
 
 /// Another repository than the one of the event, or `null` if not everybody may read it. The receiver may
@@ -185,7 +196,7 @@ priv fn repository_of_others(site: str, id: i64) -> Option<str> needs { sql.Db, 
     let known = bs.repositories.look_up(.Stranger, id) catch { f => fail bs.work.Failure.Database(f) }
     let .Some(k) = known else { return .None }
     if bs.access.decide(.Stranger, .ReadRepository, .Repository(k.facts)) != .Allow { return .None }
-    .Some(repository_json(site, k.repository)?)
+    .Some(std.json.encode(repository_shape(site, k.repository)?))
 }
 
 priv fn of_repository(c: Context, action: str, more: [(str, str)]) -> Parcel needs { Sources } fails { bs.work.Failure } {
@@ -194,7 +205,7 @@ priv fn of_repository(c: Context, action: str, more: [(str, str)]) -> Parcel nee
     parcel_of(c, "repository", .None, fields)
 }
 
-priv fn former_name(c: Context) -> str { if c.detail.from is .Some(n) { n.name.clone() } else { "" } }
+priv fn former(c: Context) -> Named { if c.detail.from is .Some(n) { n.clone() } else { Named {} } }
 
 /// The event is on the original, and those who read that may not know of the fork.
 priv fn fork_of(c: Context) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
@@ -218,16 +229,27 @@ priv fn add_refs(mut out: Vec<Parcel>, c: Context, dir: str) needs { Sources } f
     }
     for row in rows {
         let kind = if row.name.starts_with("refs/tags/") { "tag" } else { "branch" }
-        let short = json(short_ref(row.name))
+        // Forgejo sends the whole name, and Gitea only its end.
+        let whole = json(row.name)
         let .Some(new) = row.new_target else {
-            out.push(parcel_of(c, "delete", .Some(row.name.clone()), [("ref", short), ("ref_type", json(kind)), ("pusher_type", json("user"))]))
+            // Both send a push for a tag that is gone, and none for a branch.
+            if kind == "tag" { out.push(gone_of(c, row.name, row.old_target ?? "")) }
+            out.push(parcel_of(c, "delete", .Some(row.name.clone()), [("ref", whole), ("ref_type", json(kind)), ("pusher_type", json("user"))]))
             continue
         }
         if row.old_target is .None {
-            out.push(parcel_of(c, "create", .Some(row.name.clone()), [("sha", json(new)), ("ref", short), ("ref_type", json(kind))]))
+            out.push(parcel_of(c, "create", .Some(row.name.clone()), [("sha", json(new)), ("ref", whole), ("ref_type", json(kind))]))
         }
         out.push(push_of(c, dir, row.name, row.old_target, new)?)
     }
+}
+
+/// A push that leaves nothing.
+priv fn gone_of(c: Context, name: str, old: str) -> Parcel {
+    parcel_of(c, "push", .Some(name.clone()), [
+        ("ref", json(name)), ("before", json(old)), ("after", json("0".repeat(old.len()))), ("compare_url", json("")), ("commits", "[]"), ("total_commits", "0"),
+        ("head_commit", "null"), ("pusher", c.sender.clone()),
+    ])
 }
 
 priv fn push_of(c: Context, dir: str, name: str, old: Option<str>, new: str) -> Parcel needs { Sources } fails { bs.work.Failure } {
@@ -364,7 +386,8 @@ priv fn test_push(site: str, l: bs.store.Layout, repository: i64, by: Option<i64
     let .Some(k) = known else { fail bs.work.Failure.NotFound }
     let r = k.repository.clone()
     let event = bs.events.Event { id: 0, kind: "push", repository_id: .Some(repository), account_id: by, push_id: .None, happened_at: 0, detail: "{}" }
-    let c = Context { site: site.clone(), repository: r.clone(), here: repository_json(site, r)?, sender: person_json(site, by)?, event,
+    let place = repository_shape(site, r)?
+    let c = Context { site: site.clone(), repository: r.clone(), here: std.json.encode(place), place, sender: person_json(site, by)?, event,
         detail: std.json.decode<Detail>("{}") ?? fail bs.work.Failure.NotFound }
     let trunk = "refs/heads/${r.default_branch}"
     let wanted = if ref == "" { trunk.clone() } else { ref.clone() }

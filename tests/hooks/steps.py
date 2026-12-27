@@ -17,7 +17,8 @@ TEXT = "".join(f"line {i}\n" for i in range(1, 21))
 
 
 class Play:
-    """`host` has `ask(who, method, path, body)`, `url(path, who)` and `git(*words, cwd=)`, and `settle()` waits until everything was sent.
+    """`host` has `ask(who, method, path, body)`, `url(path, who)`, `git(*words, cwd=)`
+    and `restore(who, number)`, and `settle()` waits until everything was sent.
     `receiver` is the one of run.py."""
 
     def __init__(self, host, receiver, where):
@@ -25,11 +26,8 @@ class Play:
         self.steps, self.trouble = {}, {}
 
     @contextlib.contextmanager
-    def step(self, name, only=None):
+    def step(self, name):
         """Whatever arrives from here to the end belongs to `name`. What a server does not have is noted and passed over."""
-        if only and only != self.host.name:
-            yield
-            return
         before = len(self.receiver.at())
         try:
             yield
@@ -157,6 +155,8 @@ class Play:
             self.ask("dave", "POST", f"{one}/reviews", {"event": "APPROVED", "body": "Good"})
         with self.step("conversation resolved"):
             self.ask("bob", "POST", f"{TOOL}/pulls/comments/{self.line}/resolve")
+        with self.step("conversation taken up again"):
+            self.ask("bob", "POST", f"{TOOL}/pulls/comments/{self.line}/unresolve")
 
     def merging(self):
         with self.step("status"):
@@ -197,5 +197,8 @@ class Play:
             self.ask("bob", "POST", f"{TOOL}/transfer", {"new_owner": "acme"})
         with self.step("renamed"):
             self.ask("bob", "PATCH", "repos/acme/tool", {"name": "machine"})
+        number = self.ask("bob", "GET", "repos/acme/machine")["id"]
         with self.step("repository deleted"):
             self.ask("bob", "DELETE", "repos/acme/machine")
+        with self.step("repository restored"):
+            self.host.restore("bob", number)

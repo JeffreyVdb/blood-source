@@ -178,44 +178,44 @@ priv fn read_event(word: Option<str>) -> bs.reviews.State fails { bs.web.Refusal
 
 /// `PullReview`.
 @derive(std.Json)
-priv struct ReviewShape {
-    id: i64,
-    user: Option<bs.web.UserShape>,
-    team: Option<bs.web.Never>,
-    state: str,
-    body: str,
-    commit_id: str,
-    stale: bool,
-    official: bool,
-    dismissed: bool,
-    comments_count: i64,
-    submitted_at: str,
-    updated_at: str,
-    html_url: str,
-    pull_request_url: str,
+pub struct ReviewShape {
+    pub id: i64,
+    pub user: Option<bs.web.UserShape>,
+    pub team: Option<bs.web.Never>,
+    pub state: str,
+    pub body: str,
+    pub commit_id: str,
+    pub stale: bool,
+    pub official: bool,
+    pub dismissed: bool,
+    pub comments_count: i64,
+    pub submitted_at: str,
+    pub updated_at: str,
+    pub html_url: str,
+    pub pull_request_url: str,
 }
 
 /// `PullReviewComment`.
 @derive(std.Json)
-priv struct CommentShape {
-    id: i64,
-    body: str,
-    user: Option<bs.web.UserShape>,
-    resolver: Option<bs.web.UserShape>,
-    pull_request_review_id: i64,
-    created_at: str,
-    updated_at: str,
-    path: str,
-    commit_id: str,
-    original_commit_id: str,
-    diff_hunk: str,
+pub struct CommentShape {
+    pub id: i64,
+    pub body: str,
+    pub user: Option<bs.web.UserShape>,
+    pub resolver: Option<bs.web.UserShape>,
+    pub pull_request_review_id: i64,
+    pub created_at: str,
+    pub updated_at: str,
+    pub path: str,
+    pub commit_id: str,
+    pub original_commit_id: str,
+    pub diff_hunk: str,
     /// The first line on the new side, or 0.
-    position: i64,
+    pub position: i64,
     /// The first line on the old side, or 0.
-    original_position: i64,
-    extra_lines_count: i64,
-    html_url: str,
-    pull_request_url: str,
+    pub original_position: i64,
+    pub extra_lines_count: i64,
+    pub html_url: str,
+    pub pull_request_url: str,
 }
 
 /// Accounts that were looked up for an answer. `None` for one that is not there any more or cannot be shown.
@@ -242,16 +242,21 @@ priv fn review_shapes(call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, all: V
     let people = People { known: Map.new() }
     let out: Vec<ReviewShape> = []
     for r in all {
-        let state: str = match r.state { .Pending => "PENDING", .Comment => "COMMENT", .Approve => "APPROVED", .Changes => "REQUEST_CHANGES" }
-        let is_verdict = r.state == .Approve || r.state == .Changes
-        out.push(ReviewShape {
-            id: r.id, user: people.find(call, at.who, r.author_id)?, team: .None, state, body: r.body.clone(), commit_id: r.commit_id.clone(),
-            stale: r.is_stale, official: is_verdict && r.dismissed_at is .None && official.contains(r.author_id), dismissed: r.dismissed_at is .Some(_),
-            comments_count: r.comments, submitted_at: bs.web.time_text(r.submitted_at ?? r.created_at), updated_at: bs.web.time_text(r.updated_at),
-            html_url: if r.timeline_id is .Some(entry) { "$url#issuecomment-$entry" } else { url.clone() }, pull_request_url: url.clone(),
-        })
+        out.push(review_shape(r, people.find(call, at.who, r.author_id)?, official.contains(r.author_id), url))
     }
     out
+}
+
+/// `is_writer` is whether the verdict of its author has weight, and `url` the page of the merge request.
+pub fn review_shape(r: bs.reviews.Review, user: Option<bs.web.UserShape>, is_writer: bool, url: str) -> ReviewShape {
+    let state: str = match r.state { .Pending => "PENDING", .Comment => "COMMENT", .Approve => "APPROVED", .Changes => "REQUEST_CHANGES" }
+    let is_verdict = r.state == .Approve || r.state == .Changes
+    ReviewShape {
+        id: r.id, user: user.clone(), team: .None, state, body: r.body.clone(), commit_id: r.commit_id.clone(), stale: r.is_stale,
+        official: is_verdict && r.dismissed_at is .None && is_writer, dismissed: r.dismissed_at is .Some(_), comments_count: r.comments,
+        submitted_at: bs.web.time_text(r.submitted_at ?? r.created_at), updated_at: bs.web.time_text(r.updated_at),
+        html_url: if r.timeline_id is .Some(entry) { "$url#issuecomment-$entry" } else { url.clone() }, pull_request_url: url.clone(),
+    }
 }
 
 priv fn reply_review(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, id: i64) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
@@ -265,21 +270,26 @@ priv fn comment_shapes(call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, all: 
     let people = People { known: Map.new() }
     let out: Vec<CommentShape> = []
     for c in all {
-        // An outdated one keeps the lines that it was written at, in the commit that has them.
-        let written = bs.reviews.Spot { path: c.path.clone(), side: c.is_on(), range: bs.reviews.Range { first: c.first_line, last: c.last_line } }
-        let place = c.now() ?? written.clone()
-        let first = place.range.first
         let resolver: Option<bs.web.UserShape> = if c.resolved_by is .Some(id) { people.find(call, at.who, id)? } else { .None }
-        out.push(CommentShape {
-            id: c.id, body: c.body.clone(), user: people.find(call, at.who, c.author_id)?, resolver, pull_request_review_id: c.review_id,
-            created_at: bs.web.time_text(c.created_at), updated_at: bs.web.time_text(c.updated_at), path: place.path.clone(),
-            commit_id: if c.now() is .Some(_) { head.clone() } else { c.head_commit.clone() }, original_commit_id: c.head_commit.clone(),
-            diff_hunk: bs.reviews.hunk_until(c.hunk, c.is_on(), c.last_line),
-            position: if place.side == .New { first } else { 0 }, original_position: if place.side == .Old { first } else { 0 },
-            extra_lines_count: place.range.last - first, html_url: "$url#issuecomment-${c.id}", pull_request_url: url.clone(),
-        })
+        out.push(comment_shape(c, head, people.find(call, at.who, c.author_id)?, resolver, url))
     }
     out
+}
+
+/// A comment at lines of the merge request with the page `url`, whose head is `head`.
+pub fn comment_shape(c: bs.reviews.LineComment, head: str, user: Option<bs.web.UserShape>, resolver: Option<bs.web.UserShape>, url: str) -> CommentShape {
+    // An outdated one keeps the lines that it was written at, in the commit that has them.
+    let written = bs.reviews.Spot { path: c.path.clone(), side: c.is_on(), range: bs.reviews.Range { first: c.first_line, last: c.last_line } }
+    let place = c.now() ?? written.clone()
+    let first = place.range.first
+    CommentShape {
+        id: c.id, body: c.body.clone(), user: user.clone(), resolver: resolver.clone(), pull_request_review_id: c.review_id,
+        created_at: bs.web.time_text(c.created_at), updated_at: bs.web.time_text(c.updated_at), path: place.path.clone(),
+        commit_id: if c.now() is .Some(_) { head.clone() } else { c.head_commit.clone() }, original_commit_id: c.head_commit.clone(),
+        diff_hunk: bs.reviews.hunk_until(c.hunk, c.is_on(), c.last_line),
+        position: if place.side == .New { first } else { 0 }, original_position: if place.side == .Old { first } else { 0 },
+        extra_lines_count: place.range.last - first, html_url: "$url#issuecomment-${c.id}", pull_request_url: url.clone(),
+    }
 }
 
 // Reviews.
