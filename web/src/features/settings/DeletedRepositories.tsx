@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from 'solid-js';
+import * as t from '#texts/settings';
 import { ApiError } from '../../api/client';
 import { BASE, change } from '../../api/page';
 import type { DeletedRepository } from '../../api/shapes-settings';
@@ -21,10 +22,13 @@ export function DeletedRepositories(props: { repositories: DeletedRepository[]; 
             <p class="notice">
               <Icon name="check" />
               <span>
-                <a href={repoAddress(repo())}>
-                  {repo().owner}/{repo().name}
-                </a>{' '}
-                is back.
+                {t.restored({
+                  repository: () => (
+                    <a href={repoAddress(repo())}>
+                      {repo().owner}/{repo().name}
+                    </a>
+                  ),
+                })}
               </span>
             </p>
           )}
@@ -50,9 +54,7 @@ function Row(props: {
   const field = () => `name-${props.repository.id}`;
   const { busy, at, submit, keep } = createSettingsForm<string>({
     check: (values) =>
-      taken() && !values[field()]?.trim()
-        ? { at: field(), text: 'Enter another name.' }
-        : undefined,
+      taken() && !values[field()]?.trim() ? { at: field(), text: t.enterAnotherName } : undefined,
     send: async (values) => {
       const { id, owner, name: before } = props.repository;
       const { onRestored } = props;
@@ -80,24 +82,32 @@ function Row(props: {
         <span class="thing-name">
           {props.repository.owner}/{props.repository.name}
           <Show when={props.repository.private}>
-            <span class="label">Private</span>
+            <span class="label">{t.isPrivate}</span>
           </Show>
         </span>
-        <span class="muted">
-          Deleted <Show when={props.repository.deleted_at}>{(when) => <Time at={when()} />}</Show>
-          {props.repository.size > 0 && `, ${sizeInWords(props.repository.size)}`}
-        </span>
+        <Show when={props.repository.deleted_at}>
+          {(when) => (
+            <span class="muted">
+              {props.repository.size > 0
+                ? t.deletedAtWithSize({
+                    time: () => <Time at={when()} />,
+                    size: sizeInWords(props.repository.size),
+                  })
+                : t.deletedAt({ time: () => <Time at={when()} /> })}
+            </span>
+          )}
+        </Show>
         <Show when={props.repository.purge_after}>
-          {(until) => <span class="muted">Gone for good after {dayInWords(until())}</span>}
+          {(until) => <span class="muted">{t.goneAfter({ date: dayInWords(until()) })}</span>}
         </Show>
       </div>
       <form class="line-form" ref={keep} onSubmit={submit} novalidate>
         <FormError text={at('form')} />
         <Show when={taken()}>
-          <TextField name={field()} label="New name" exact error={at(field())} />
+          <TextField name={field()} label={t.newName} exact error={at(field())} />
         </Show>
         <SendButton busy={busy()} quiet>
-          Restore
+          {t.restore}
         </SendButton>
       </form>
     </li>

@@ -1,5 +1,7 @@
 import { useNavigate } from '@solidjs/router';
 import { For, Show } from 'solid-js';
+import * as t from '#texts/administration';
+import * as settings from '#texts/settings';
 import { change } from '../../api/page';
 import type { PeopleData, PersonLine } from '../../api/shapes-settings';
 import { Avatar } from '../../design/Avatar';
@@ -8,32 +10,33 @@ import { Icon } from '../../design/Icon';
 import { Time } from '../../design/Time';
 import { createSettingsForm } from '../settings/form';
 import { Part } from '../settings/parts';
-import { counted } from '../settings/words';
+
 import { ADMIN, More, personAddress, Search, States } from './parts';
 
 const STATES = [
-  { state: '', words: 'All' },
-  { state: 'administrators', words: 'Administrators' },
-  { state: 'agents', words: 'Agents' },
-  { state: 'disabled', words: 'Disabled' },
+  { state: '', words: t.allAccounts },
+  { state: 'administrators', words: t.administrators },
+  { state: 'agents', words: settings.agents },
+  { state: 'disabled', words: t.disabledAccounts },
 ];
 
 export default function PeopleSection(props: { data: PeopleData }) {
   return (
     <>
       <div class="list-head">
-        <Search label="Part of a name" text={props.data.q} />
+        <Search label={t.searchPeople} text={props.data.q} />
         <a class="button" href={`${ADMIN}/invitations`}>
           <Icon name="plus" />
-          Invite somebody
+          {t.invite}
         </a>
       </div>
-      <States label="Which accounts" current={props.data.state} states={STATES} />
+      <States label={t.whichAccounts} current={props.data.state} states={STATES} />
       <p class="muted" role="status">
-        {counted(props.data.total, 'account')}
-        {props.data.q && ` with “${props.data.q}” in the name`}
+        {props.data.q
+          ? t.countAccountsWith({ count: props.data.total, words: props.data.q })
+          : t.countAccounts({ count: props.data.total })}
       </p>
-      <Show when={props.data.people.length > 0} fallback={<p>No account fits.</p>}>
+      <Show when={props.data.people.length > 0} fallback={<p>{t.noAccountFits}</p>}>
         <ul class="sheet rows things">
           <For each={props.data.people} keyed={(person) => person.name}>
             {(person) => (
@@ -51,7 +54,7 @@ export default function PeopleSection(props: { data: PeopleData }) {
                   </Show>
                 </div>
                 <span class="muted">
-                  Since <Time at={person().created_at} />
+                  {t.since({ time: () => <Time at={person().created_at} /> })}
                 </span>
               </li>
             )}
@@ -59,9 +62,9 @@ export default function PeopleSection(props: { data: PeopleData }) {
         </ul>
       </Show>
       <More data={props.data} />
-      <Part title="Without an invitation">
+      <Part title={t.withoutInvitation}>
         <details>
-          <summary>Create an account yourself</summary>
+          <summary>{t.createYourself}</summary>
           <Create />
         </details>
       </Part>
@@ -76,27 +79,27 @@ export function Standing(props: { person: PersonLine }) {
       <Show when={props.person.agent}>
         <span class="agent">
           <Icon name="agent" />
-          agent
+          {settings.agent}
         </span>
       </Show>
       <Show when={props.person.admin}>
-        <span class="label">Administrator</span>
+        <span class="label">{t.administrator}</span>
       </Show>
       <Show when={props.person.disabled}>
-        <span class="label">Disabled</span>
+        <span class="label">{settings.disabled}</span>
       </Show>
     </>
   );
 }
+
+const SET_PASSWORD = 'blood-source admin person set-password';
 
 function Create() {
   const navigate = useNavigate();
   const { busy, at, submit, keep } = createSettingsForm<'new-name' | 'new-full-name' | 'new-email'>(
     {
       check: (values) =>
-        values['new-name'].trim()
-          ? undefined
-          : { at: 'new-name', text: 'Enter a name for the account.' },
+        values['new-name'].trim() ? undefined : { at: 'new-name', text: t.enterAccountName },
       send: async (values) => {
         const name = values['new-name'].trim();
         await change(
@@ -111,7 +114,7 @@ function Create() {
         );
         navigate(personAddress(name));
       },
-      saved: 'The account is created.',
+      saved: t.accountCreated,
       explain: (error) => {
         if (![409, 422].includes(error.status)) return undefined;
         const field = /email/.test(error.message)
@@ -125,30 +128,26 @@ function Create() {
   );
   return (
     <form class="form" ref={keep} onSubmit={submit} novalidate>
-      <p class="prose">
-        Nobody can sign in to the new account until whoever runs the server gives it a password,
-        with <code>blood-source admin person set-password</code>. An invitation is easier: people
-        choose their own name and password.
-      </p>
+      <p class="prose">{t.createAbout({ command: () => <code>{SET_PASSWORD}</code> })}</p>
       <FormError text={at('form')} />
       <TextField
         name="new-name"
-        label="Account name"
+        label={settings.accountName}
         exact
-        hint="Letters and digits, with - _ or . between them."
+        hint={settings.accountNameHint}
         error={at('new-name')}
       />
-      <TextField name="new-full-name" label="Full name" error={at('new-full-name')} />
+      <TextField name="new-full-name" label={settings.fullName} error={at('new-full-name')} />
       <TextField
         name="new-email"
-        label="Email address"
+        label={settings.emailAddress}
         type="email"
         exact
-        hint="Not needed. With one, commits can be linked to the account."
+        hint={t.createEmailHint}
         error={at('new-email')}
       />
       <SendButton busy={busy()} quiet>
-        Create the account
+        {t.createAccount}
       </SendButton>
     </form>
   );

@@ -1,8 +1,11 @@
 import { createSignal, createUniqueId, For, onSettled, Show } from 'solid-js';
+import * as t from '#texts/account-settings';
+import * as settings from '#texts/settings';
 import { getJson } from '../../api/client';
 import { BASE, change } from '../../api/page';
 import { readText } from '../../api/session';
 import type { Token } from '../../api/shapes-settings';
+import { list } from '../../app/language';
 import { useSession } from '../../app/session';
 import { Choices, FormError, SelectField, SendButton, TextField } from '../../design/Field';
 import { Icon } from '../../design/Icon';
@@ -32,27 +35,20 @@ export function TokenList(props: { account: string; tokens: Token[]; none: strin
                     {(names) => (
                       <span class="muted">
                         {names().length > 0
-                          ? `Only in ${names().join(', ')}`
-                          : 'Only in repositories that you can no longer see'}
+                          ? t.onlyIn({ repositories: list(names()) })
+                          : t.onlyInUnseen}
                       </span>
                     )}
                   </Show>
                   <span class="muted">
-                    <Show when={token().last_used_at} fallback="Never used">
-                      {(at) => (
-                        <>
-                          Last used <Time at={at()} />
-                        </>
-                      )}
-                    </Show>
-                    , <Ends at={token().expires_at} />
+                    <Use token={token()} />
                   </span>
                 </div>
                 <ActButton
-                  label={`Delete the token ${token().name}`}
+                  label={t.deleteToken({ name: token().name })}
                   onClick={() => setRemoving(token())}
                 >
-                  Delete
+                  {t.deleteOne}
                 </ActButton>
               </li>
             )}
@@ -62,16 +58,13 @@ export function TokenList(props: { account: string; tokens: Token[]; none: strin
       <Show when={removing()} keyed>
         {(token) => (
           <Confirm
-            title="Delete this token?"
-            action="Delete the token"
+            title={t.deleteTokenTitle}
+            action={t.deleteTheToken}
             act={() => changeHere('DELETE', `${accountApi(props.account)}/tokens/${token.id}`)}
-            done="The token is deleted."
+            done={t.tokenDeleted}
             onClose={() => setRemoving(undefined)}
           >
-            <p>
-              Whatever uses <strong>{token.name}</strong> stops working at once. This can’t be
-              undone, but you can make a new token.
-            </p>
+            <p>{t.deleteTokenAbout({ token: () => <strong>{token.name}</strong> })}</p>
           </Confirm>
         )}
       </Show>
@@ -79,37 +72,38 @@ export function TokenList(props: { account: string; tokens: Token[]; none: strin
   );
 }
 
-function Ends(props: { at: string | null }) {
-  return (
-    <Show when={props.at} fallback="has no end">
-      {(at) => (
-        <>
-          {Date.parse(at()) < Date.now() ? 'ended ' : 'ends '}
-          <Time at={at()} />
-        </>
-      )}
-    </Show>
-  );
+/** When a token was used, and until when it is valid. */
+function Use(props: { token: Token }) {
+  const words = () => {
+    const { last_used_at, expires_at } = props.token;
+    const used = () => <Time at={last_used_at ?? ''} />;
+    const end = () => <Time at={expires_at ?? ''} />;
+    if (!expires_at) return last_used_at ? t.tokenUsedNoEnd({ used }) : t.tokenNotUsedNoEnd;
+    const isOver = Date.parse(expires_at) < Date.now();
+    if (!last_used_at) return isOver ? t.tokenNotUsedEnded({ end }) : t.tokenNotUsedEnds({ end });
+    return isOver ? t.tokenUsedEnded({ used, end }) : t.tokenUsedEnds({ used, end });
+  };
+  return <>{words()}</>;
 }
 
 const PURPOSES = [
   {
     value: 'read',
-    words: 'Read repositories',
-    hint: 'Clone and fetch, and ask the API about them.',
+    words: t.mayRead,
+    hint: t.mayReadHint,
   },
   {
     value: 'write',
-    words: 'Read and write repositories',
-    hint: 'Also push, and change repositories through the API.',
+    words: t.mayWrite,
+    hint: t.mayWriteHint,
   },
-  { value: 'choose', words: 'Something else', hint: 'Choose for each part of the server.' },
+  { value: 'choose', words: t.mayElse, hint: t.mayElseHint },
 ];
 const LIFETIMES = [
-  { value: '30', words: '30 days' },
-  { value: '90', words: '90 days' },
-  { value: '365', words: 'A year' },
-  { value: '', words: 'No end' },
+  { value: '30', words: t.days({ count: 30 }) },
+  { value: '90', words: t.days({ count: 90 }) },
+  { value: '365', words: t.aYear },
+  { value: '', words: t.noEnd },
 ];
 
 const SCOPE = 'scope-';
@@ -131,12 +125,10 @@ export function AddToken(props: { account: string; agent?: boolean }) {
   const { busy, at, submit, keep } = createSettingsForm<'token-name' | 'days' | 'token-repository'>(
     {
       check: (values) => {
-        if (!values['token-name'].trim())
-          return { at: 'token-name', text: 'Enter a name that says what the token is for.' };
-        if (scopesOf(values).length === 0)
-          return { at: 'form', text: 'Choose at least one thing that the token may do.' };
+        if (!values['token-name'].trim()) return { at: 'token-name', text: t.enterTokenName };
+        if (scopesOf(values).length === 0) return { at: 'form', text: t.chooseScope };
         if (limited() && chosen().length === 0)
-          return { at: 'token-repository', text: 'Add at least one repository.' };
+          return { at: 'token-repository', text: t.addRepository };
         return undefined;
       },
       send: async (values) => {
@@ -170,10 +162,10 @@ export function AddToken(props: { account: string; agent?: boolean }) {
       <Show when={made()} keyed>
         {(made) => (
           <ShownOnce
-            title={`The token ${made.name} is made.`}
-            about="Copy it now. It is not shown again."
+            title={t.tokenMade({ name: made.name })}
+            about={t.copyNow}
             text={made.token}
-            copy="Copy the token"
+            copy={t.copyToken}
           />
         )}
       </Show>
@@ -181,12 +173,12 @@ export function AddToken(props: { account: string; agent?: boolean }) {
         <FormError text={at('form')} />
         <TextField
           name="token-name"
-          label="Name"
-          hint="What it is for, such as “backup” or “laptop”."
+          label={t.name}
+          hint={t.tokenNameHint}
           error={at('token-name')}
         />
         <div onChange={(event) => pick(event, 'purpose', setPurpose)}>
-          <Choices name="purpose" label="What it may do" value={purpose()} options={PURPOSES} />
+          <Choices name="purpose" label={t.mayDo} value={purpose()} options={PURPOSES} />
         </div>
         <Show when={purpose() === 'choose'}>
           <Scopes admin={!props.agent && Boolean(session().person?.is_admin)} />
@@ -194,17 +186,15 @@ export function AddToken(props: { account: string; agent?: boolean }) {
         <div onChange={(event) => pick(event, 'where', (value) => setLimited(value === 'some'))}>
           <Choices
             name="where"
-            label="Where"
+            label={t.where}
             value={limited() ? 'some' : 'all'}
             options={[
               {
                 value: 'all',
-                words: props.agent
-                  ? 'All repositories that the agent can use'
-                  : 'All repositories that you can use',
-                hint: 'Also those that come later.',
+                words: props.agent ? t.everywhereOfAgent : t.everywhere,
+                hint: t.everywhereHint,
               },
-              { value: 'some', words: 'Only some repositories' },
+              { value: 'some', words: t.somewhere },
             ]}
           />
         </div>
@@ -217,12 +207,12 @@ export function AddToken(props: { account: string; agent?: boolean }) {
         </Show>
         <SelectField
           name="days"
-          label="How long it is valid"
+          label={t.lifetime}
           value="90"
           options={LIFETIMES}
           error={at('days')}
         />
-        <SendButton busy={busy()}>Make the token</SendButton>
+        <SendButton busy={busy()}>{t.makeToken}</SendButton>
       </form>
     </>
   );
@@ -237,13 +227,11 @@ function pick(event: Event, name: string, take: (value: string) => void) {
 function Scopes(props: { admin: boolean }) {
   return (
     <fieldset class="scopes">
-      <legend>Parts of the server</legend>
+      <legend>{t.parts}</legend>
       <For each={props.admin ? [...AREAS, ADMIN] : AREAS}>{(area) => <Scope area={area} />}</For>
       <details>
-        <summary>Scopes that change nothing yet</summary>
-        <p class="hint">
-          This server does not have these parts yet. Some programs insist on having the scope.
-        </p>
+        <summary>{t.unusedScopes}</summary>
+        <p class="hint">{t.unusedScopesHint}</p>
         <For each={UNUSED}>{(area) => <Scope area={area} />}</For>
       </details>
     </fieldset>
@@ -261,9 +249,9 @@ function Scope(props: { area: Area }) {
         </Show>
       </label>
       <select class="input" id={id()} name={id()}>
-        <option value="">Nothing</option>
-        <option value="read">Read</option>
-        <option value="write">Read and write</option>
+        <option value="">{t.accessNone}</option>
+        <option value="read">{t.accessRead}</option>
+        <option value="write">{t.accessWrite}</option>
       </select>
     </div>
   );
@@ -280,7 +268,7 @@ function RepositoryPicker(props: {
   setChosen: (chosen: Found[]) => void;
   error?: string;
 }) {
-  const list = createUniqueId();
+  const names = createUniqueId();
   const [hits, setHits] = createSignal<string[]>([]);
   const [wrong, setWrong] = createSignal<string>();
   let box: HTMLElement | undefined;
@@ -312,7 +300,7 @@ function RepositoryPicker(props: {
     const [owner, name, ...rest] = (field?.value.trim() ?? '').split('/');
     setWrong(undefined);
     if (!field || !owner || !name || rest.length > 0) {
-      setWrong('Enter the owner and the name, such as ada/engine.');
+      setWrong(t.enterOwnerAndName);
       field?.focus();
       return;
     }
@@ -328,7 +316,7 @@ function RepositoryPicker(props: {
         props.setChosen([...props.chosen, found]);
       field.value = '';
     } catch {
-      setWrong('There is no repository with this name that you can see.');
+      setWrong(t.noRepository);
     }
     field.focus();
   };
@@ -347,28 +335,28 @@ function RepositoryPicker(props: {
       >
         <TextField
           name="token-repository"
-          label="Repository"
-          placeholder="owner/name"
+          label={t.repository}
+          placeholder={t.ownerAndName}
           exact
-          list={list}
+          list={names}
           error={wrong() ?? props.error}
         />
-        <datalist id={list}>
+        <datalist id={names}>
           <For each={hits()}>{(name) => <option value={name} />}</For>
         </datalist>
         <button class="button quiet" type="button" onClick={() => void add()}>
-          Add
+          {settings.add}
         </button>
       </div>
       <Show when={props.chosen.length > 0}>
-        <ul class="collected-list" aria-label="Repositories of the token">
+        <ul class="collected-list" aria-label={t.tokenRepositories}>
           <For each={props.chosen}>
             {(repository) => (
               <li class="label">
                 {repository.name}
                 <button
                   type="button"
-                  aria-label={`Take out ${repository.name}`}
+                  aria-label={t.takeOut({ name: repository.name })}
                   onClick={() => {
                     props.setChosen(props.chosen.filter(({ id }) => id !== repository.id));
                     box?.querySelector('input')?.focus();

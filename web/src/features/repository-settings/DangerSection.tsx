@@ -1,5 +1,6 @@
 import { useNavigate } from '@solidjs/router';
 import { createSignal, Show } from 'solid-js';
+import * as t from '#texts/repository-settings';
 import { change, forgetOnLeaving } from '../../api/page';
 import type { Repo } from '../../api/shapes';
 import type { DangerData } from '../../api/shapes-settings';
@@ -30,27 +31,17 @@ function Visibility(props: { repo: Repo }) {
   const publish = async () => {
     await changeRepo(props.repo, { private: false });
     setAsking(false);
-    toast('The repository is public now.');
+    toast(t.isPublicNow);
   };
   return (
-    <Part
-      title="Who can see it"
-      about={
-        isPrivate()
-          ? 'It is private. Only its owner, its collaborators and the administrators of the server see it.'
-          : 'It is public. Everybody who reaches this server can read and clone it, without signing in.'
-      }
-    >
-      <Show
-        when={!props.repo.archived}
-        fallback={<NotOffered>Unarchive it first to change who can see it.</NotOffered>}
-      >
+    <Part title={t.visibility} about={isPrivate() ? t.visibilityPrivate : t.visibilityPublic}>
+      <Show when={!props.repo.archived} fallback={<NotOffered>{t.unarchiveFirst}</NotOffered>}>
         <Show
           when={!isPrivate() || isOwner(props.repo)}
-          fallback={<NotOffered>Only an owner of the repository can make it public.</NotOffered>}
+          fallback={<NotOffered>{t.onlyOwnerPublishes}</NotOffered>}
         >
           <button class="button quiet" type="button" onClick={() => setAsking(true)}>
-            {isPrivate() ? 'Make it public' : 'Make it private'}
+            {isPrivate() ? t.makePublic : t.makePrivate}
           </button>
         </Show>
       </Show>
@@ -59,32 +50,26 @@ function Visibility(props: { repo: Repo }) {
           when={isPrivate()}
           fallback={
             <Confirm
-              title="Make this repository private?"
-              action="Make it private"
+              title={t.makePrivateTitle}
+              action={t.makePrivate}
               act={() => changeRepo(props.repo, { private: true })}
-              done="The repository is private now."
+              done={t.isPrivateNow}
               onClose={() => setAsking(false)}
             >
-              <p>
-                From then on, only its owner, its collaborators and the administrators of the server
-                can read it. For everybody else it looks as if it did not exist.
-              </p>
-              <p>What people have cloned before stays with them.</p>
+              <p>{t.makePrivateAbout}</p>
+              <p>{t.makePrivateCloned}</p>
             </Confirm>
           }
         >
           <ConfirmByName
-            title="Make this repository public?"
+            title={t.makePublicTitle}
             name={`${props.repo.owner}/${props.repo.name}`}
-            action="Make it public"
+            action={t.makePublic}
             act={publish}
             onClose={() => setAsking(false)}
           >
-            <p>
-              Everybody who reaches this server can then read all files, all branches and the whole
-              history, also what was deleted in a later commit. Check it for passwords and keys.
-            </p>
-            <p>You can make it private again, but not take back what somebody has cloned.</p>
+            <p>{t.makePublicAbout}</p>
+            <p>{t.makePublicCloned}</p>
           </ConfirmByName>
         </Show>
       </Show>
@@ -100,29 +85,20 @@ function Archive(props: { repo: Repo }) {
     return act.run(
       'archive',
       () => changeRepo(repo, { archived: value }),
-      value ? 'The repository is archived.' : 'The repository takes changes again.',
+      value ? t.isArchivedNow : t.isUnarchivedNow,
     );
   };
   return (
-    <Part
-      title="Archive"
-      about={
-        archived()
-          ? 'It is archived: people can read and clone it, and nobody can push to it or change its settings.'
-          : 'An archived repository can be read and cloned, but not pushed to or changed. You can take that back at any time.'
-      }
-    >
+    <Part title={t.archive} about={archived() ? t.archivedAbout : t.archiveAbout}>
       <FormError text={act.error()} />
       <Show
         when={isOwner(props.repo)}
         fallback={
-          <NotOffered>
-            Only an owner of the repository can {archived() ? 'unarchive' : 'archive'} it.
-          </NotOffered>
+          <NotOffered>{archived() ? t.onlyOwnerUnarchives : t.onlyOwnerArchives}</NotOffered>
         }
       >
         <ActButton busy={act.busy('archive')} onClick={() => void set(!archived())}>
-          {archived() ? 'Unarchive it' : 'Archive it'}
+          {archived() ? t.unarchiveIt : t.archiveIt}
         </ActButton>
       </Show>
     </Part>
@@ -134,8 +110,7 @@ function Transfer(props: { data: DangerData }) {
   const [to, setTo] = createSignal<string>();
   const repo = () => props.data.repo;
   const { busy, at, submit, keep } = createSettingsForm<'receiver'>({
-    check: ({ receiver }) =>
-      receiver ? undefined : { at: 'receiver', text: 'Choose who gets the repository.' },
+    check: ({ receiver }) => (receiver ? undefined : { at: 'receiver', text: t.chooseReceiver }),
     // The question comes in a dialog, which does the work.
     send: ({ receiver }) => Promise.resolve(void setTo(receiver)),
     explain: belongsTo('receiver'),
@@ -144,44 +119,33 @@ function Transfer(props: { data: DangerData }) {
     const { name } = repo();
     await change('POST', `${repoApi(repo())}/transfer`, { new_owner: receiver }, { forget: [] });
     setTo(undefined);
-    toast(`The repository belongs to ${receiver} now.`);
+    toast(t.transferred({ name: receiver }));
     forgetOnLeaving();
     navigate(repoAddress({ owner: receiver, name }));
   };
   return (
-    <Part
-      title="Transfer"
-      about="Gives the repository to an organisation where you can create repositories, or takes it to yourself. The old address goes on working."
-    >
-      <Show
-        when={isOwner(repo())}
-        fallback={<NotOffered>Only an owner of the repository can transfer it.</NotOffered>}
-      >
+    <Part title={t.transfer} about={t.transferAbout}>
+      <Show when={isOwner(repo())} fallback={<NotOffered>{t.onlyOwnerTransfers}</NotOffered>}>
         <Show
           when={props.data.receivers.length > 0}
-          fallback={
-            <NotOffered>
-              There is nobody it could go to: you can’t create repositories in another organisation.
-              Giving it to another person is not possible yet, because they would have to accept it.
-            </NotOffered>
-          }
+          fallback={<NotOffered>{t.nobodyToTransfer}</NotOffered>}
         >
           <form class="line-form" ref={keep} onSubmit={submit} novalidate>
             <FormError text={at('form')} />
             <SelectField
               name="receiver"
-              label="New owner"
+              label={t.newOwner}
               error={at('receiver')}
               options={[
-                { value: '', words: 'Choose one' },
+                { value: '', words: t.chooseOne },
                 ...props.data.receivers.map(({ name, organisation }) => ({
                   value: name,
-                  words: organisation ? name : `${name} (you)`,
+                  words: organisation ? name : t.nameOfYou({ name }),
                 })),
               ]}
             />
             <SendButton busy={busy()} quiet>
-              Transfer it
+              {t.transferIt}
             </SendButton>
           </form>
         </Show>
@@ -189,17 +153,14 @@ function Transfer(props: { data: DangerData }) {
       <Show when={to()} keyed>
         {(receiver) => (
           <ConfirmByName
-            title={`Transfer this repository to ${receiver}?`}
+            title={t.transferTitle({ name: receiver })}
             name={`${repo().owner}/${repo().name}`}
-            action="Transfer it"
+            action={t.transferIt}
             act={() => transfer(receiver)}
             onClose={() => setTo(undefined)}
           >
-            <p>
-              From then on, {receiver} decides about it. Collaborators keep their roles, and the old
-              address leads to the new one.
-            </p>
-            <p>Taking it back needs somebody who may give it away there.</p>
+            <p>{t.transferQuestionAbout({ name: receiver })}</p>
+            <p>{t.transferBack}</p>
           </ConfirmByName>
         )}
       </Show>
@@ -215,39 +176,29 @@ function Delete(props: { repo: Repo }) {
     const { owner } = props.repo;
     await change('DELETE', repoApi(props.repo), undefined, { forget: [] });
     setAsking(false);
-    toast('The repository is deleted. You can restore it for 30 days.');
+    toast(t.deleted);
     forgetOnLeaving();
     navigate(accountAddress(owner));
   };
   return (
-    <Part
-      title="Delete"
-      about="Takes the repository away for everybody. For 30 days it can be restored with everything that was in it. After that it is gone for good."
-    >
-      <Show
-        when={isOwner(props.repo)}
-        fallback={<NotOffered>Only an owner of the repository can delete it.</NotOffered>}
-      >
+    <Part title={t.deletion} about={t.deleteAbout}>
+      <Show when={isOwner(props.repo)} fallback={<NotOffered>{t.onlyOwnerDeletes}</NotOffered>}>
         <button class="button quiet" type="button" onClick={() => setAsking(true)}>
-          Delete this repository
+          {t.deleteIt}
         </button>
         <p class="muted">
-          Deleted repositories are in <a href="/user/settings/deleted">your settings</a>, where you
-          can restore them.
+          {t.deletedAreIn({ link: (words) => <a href="/user/settings/deleted">{words}</a> })}
         </p>
       </Show>
       <Show when={asking()}>
         <ConfirmByName
-          title="Delete this repository?"
+          title={t.deleteTitle}
           name={full()}
-          action="Delete this repository"
+          action={t.deleteIt}
           act={remove}
           onClose={() => setAsking(false)}
         >
-          <p>
-            Nobody can read it, clone it or push to it from then on. Within 30 days you can restore
-            it from your settings, under “Deleted repositories”.
-          </p>
+          <p>{t.deleteQuestionAbout}</p>
         </ConfirmByName>
       </Show>
     </Part>

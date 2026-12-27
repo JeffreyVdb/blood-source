@@ -1,11 +1,13 @@
 import { createSignal, For, Show } from 'solid-js';
+import * as t from '#texts/account-settings';
+import * as settings from '#texts/settings';
 import { change } from '../../api/page';
 import type { Email, EmailsData } from '../../api/shapes-settings';
 import { FormError, SendButton, TextField } from '../../design/Field';
-import { Icon } from '../../design/Icon';
+
 import { createAct } from '../settings/act';
 import { createSettingsForm } from '../settings/form';
-import { ActButton, Confirm, NotOffered, Part } from '../settings/parts';
+import { ActButton, Confirm, EmailState, NotOffered, Part } from '../settings/parts';
 import { belongsTo } from '../settings/words';
 import { accountApi } from './api';
 
@@ -17,32 +19,20 @@ const changeEmail: (
 export default function EmailsSection(props: { data: EmailsData }) {
   return (
     <>
-      <Part title="Your addresses">
+      <Part title={t.yourAddresses}>
         <List data={props.data} />
       </Part>
-      <Part title="Add an address">
+      <Part title={t.addAddress}>
         <Show
           when={props.data.emails.length < props.data.most}
-          fallback={
-            <NotOffered>You have {props.data.most} addresses, and that is the most.</NotOffered>
-          }
+          fallback={<NotOffered>{t.mostAddresses({ count: props.data.most })}</NotOffered>}
         >
           <Add />
         </Show>
       </Part>
-      <Part title="Why confirming matters">
-        <p class="prose">
-          Commits carry the email address of who wrote them. Only a confirmed address links them to
-          you: your name beside a commit, and your days on the calendar of commits. Otherwise
-          anybody could claim the work of somebody else.
-        </p>
-        <p class="prose">
-          This server sends no email. An address is confirmed{' '}
-          <Show when={props.data.provider} fallback="by an administrator of this server.">
-            when you connect a sign-in with the identity provider that vouches for it, or by an
-            administrator of this server.
-          </Show>
-        </p>
+      <Part title={t.whyConfirm}>
+        <p class="prose">{t.whyConfirmAbout}</p>
+        <p class="prose">{props.data.provider ? t.howConfirmedWithProvider : t.howConfirmed}</p>
       </Part>
     </>
   );
@@ -58,7 +48,7 @@ function List(props: { data: EmailsData }) {
     return act.run(
       `main ${email.id}`,
       () => changeEmail('PUT', to),
-      `${email.address} is your main address now.`,
+      t.mainNow({ address: email.address }),
     );
   };
   const confirm = (email: Email) => {
@@ -66,17 +56,14 @@ function List(props: { data: EmailsData }) {
     return act.run(
       `confirm ${email.id}`,
       () => changeEmail('PUT', to),
-      `${email.address} is confirmed.`,
+      settings.addressConfirmed({ address: email.address }),
     );
   };
 
   return (
     <>
       <FormError text={act.error()} />
-      <Show
-        when={props.data.emails.length > 0}
-        fallback={<p class="muted">Your account has no address yet.</p>}
-      >
+      <Show when={props.data.emails.length > 0} fallback={<p class="muted">{t.noAddress}</p>}>
         <ul class="sheet rows things">
           <For each={props.data.emails} keyed={(email) => email.id}>
             {(email) => (
@@ -85,7 +72,7 @@ function List(props: { data: EmailsData }) {
                   <span class="thing-name">
                     <span>{email().address}</span>
                     <Show when={email().main}>
-                      <span class="label">Main address</span>
+                      <span class="label">{settings.mainAddress}</span>
                     </Show>
                   </span>
                   <EmailState email={email()} />
@@ -93,28 +80,28 @@ function List(props: { data: EmailsData }) {
                 <div class="thing-ends">
                   <Show when={props.data.admin && !email().confirmed_at}>
                     <ActButton
-                      label={`Confirm ${email().address}`}
+                      label={settings.confirmAddress({ address: email().address })}
                       busy={act.busy(`confirm ${email().id}`)}
                       onClick={() => void confirm(email())}
                     >
-                      Confirm
+                      {settings.confirm}
                     </ActButton>
                   </Show>
                   <Show when={!email().main}>
                     <Show when={email().confirmed_at}>
                       <ActButton
-                        label={`Make ${email().address} the main address`}
+                        label={t.makeAddressMain({ address: email().address })}
                         busy={act.busy(`main ${email().id}`)}
                         onClick={() => void makeMain(email())}
                       >
-                        Make it the main one
+                        {t.makeMain}
                       </ActButton>
                     </Show>
                     <ActButton
-                      label={`Remove ${email().address}`}
+                      label={t.removeAddress({ address: email().address })}
                       onClick={() => setRemoving(email())}
                     >
-                      Remove
+                      {settings.remove}
                     </ActButton>
                   </Show>
                 </div>
@@ -126,18 +113,15 @@ function List(props: { data: EmailsData }) {
       <Show when={removing()} keyed>
         {(email) => (
           <Confirm
-            title="Remove this address?"
-            action="Remove the address"
+            title={t.removeAddressTitle}
+            action={t.removeTheAddress}
             act={() => changeEmail('DELETE', '/api/v1/user/emails', { emails: [email.address] })}
-            done="The address is removed."
+            done={t.addressRemoved}
             onClose={() => setRemoving(undefined)}
           >
-            <p>
-              <strong>{email.address}</strong> no longer belongs to you here, and commits with it
-              are no longer linked to you. The commits stay as they are.
-            </p>
+            <p>{t.removeAddressAbout({ address: () => <strong>{email.address}</strong> })}</p>
             <Show when={email.confirmed_at}>
-              <p>If you add it again, it has to be confirmed again.</p>
+              <p>{t.removeConfirmed}</p>
             </Show>
           </Confirm>
         )}
@@ -146,40 +130,25 @@ function List(props: { data: EmailsData }) {
   );
 }
 
-/** Whether an address is confirmed: with a sign and in words. */
-export function EmailState(props: { email: Email }) {
-  return (
-    <Show
-      when={props.email.confirmed_at}
-      fallback={
-        <span class="muted email-state">
-          <Icon name="issue" />
-          Not confirmed
-        </span>
-      }
-    >
-      <span class="muted email-state">
-        <Icon name="check" />
-        Confirmed
-      </span>
-    </Show>
-  );
-}
-
 function Add() {
   const { busy, at, submit, keep } = createSettingsForm<'email'>({
-    check: ({ email }) =>
-      email.trim() ? undefined : { at: 'email', text: 'Enter an email address.' },
+    check: ({ email }) => (email.trim() ? undefined : { at: 'email', text: t.enterAddress }),
     send: ({ email }) => changeEmail('POST', '/api/v1/user/emails', { emails: [email.trim()] }),
     adds: true,
-    saved: 'The address is added. It still has to be confirmed.',
+    saved: t.addressAdded,
     explain: belongsTo('email'),
   });
   return (
     <form class="line-form" ref={keep} onSubmit={submit} novalidate>
       <FormError text={at('form')} />
-      <TextField name="email" label="Email address" type="email" exact error={at('email')} />
-      <SendButton busy={busy()}>Add</SendButton>
+      <TextField
+        name="email"
+        label={settings.emailAddress}
+        type="email"
+        exact
+        error={at('email')}
+      />
+      <SendButton busy={busy()}>{settings.add}</SendButton>
     </form>
   );
 }

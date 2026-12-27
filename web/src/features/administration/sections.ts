@@ -1,32 +1,33 @@
 import { lazy } from 'solid-js';
+import * as t from '#texts/administration';
 import { sectionPage, type Section } from '../settings/SettingsPage';
 
 /** The sections of the administration. The server has them in server/src/web/page/site.blood. */
 export const SECTIONS: Section[] = [
   {
     name: 'people',
-    words: 'People and agents',
+    words: t.people,
     component: sectionPage(lazy(() => import('./PeopleSection'))),
   },
   {
     name: 'person',
-    words: 'Account',
+    words: t.account,
     below: 'people',
     component: sectionPage(lazy(() => import('./PersonSection'))),
   },
   {
     name: 'invitations',
-    words: 'Invitations',
+    words: t.invitations,
     component: sectionPage(lazy(() => import('./InvitationsSection'))),
   },
   {
     name: 'repositories',
-    words: 'Repositories',
+    words: t.repositories,
     component: sectionPage(lazy(() => import('./RepositoriesSection'))),
   },
   {
     name: 'server',
-    words: 'Server',
+    words: t.server,
     component: sectionPage(lazy(() => import('./ServerSection'))),
   },
 ];

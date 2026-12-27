@@ -1,11 +1,6 @@
 import { expect, test } from 'vitest';
 import { scopesInWords } from '../account-settings/scopes';
-import { browserInWords, counted } from './words';
-
-test('counts', () => {
-  expect(counted(1, 'repository', 'repositories')).toBe('1 repository');
-  expect(counted(10_000, 'account')).toBe('10,000 accounts');
-});
+import { browserInWords } from './words';
 
 test('browsers, and what is none', () => {
   const chrome =

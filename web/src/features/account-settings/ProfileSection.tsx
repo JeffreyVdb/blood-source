@@ -1,3 +1,5 @@
+import * as t from '#texts/account-settings';
+import * as settings from '#texts/settings';
 import { change } from '../../api/page';
 import type { ProfileData } from '../../api/shapes-settings';
 import { leaveTo } from '../../app/leave';
@@ -32,7 +34,7 @@ function About(props: { data: ProfileData }) {
         },
         { forget: [''] },
       ),
-    saved: 'Your profile is saved.',
+    saved: t.profileSaved,
     explain: (error) => {
       if (error.status !== 422) return undefined;
       const fields: [RegExp, Field][] = [
@@ -46,25 +48,25 @@ function About(props: { data: ProfileData }) {
     },
   });
   return (
-    <Part title="About you" about="Everybody who reaches this server can see these.">
+    <Part title={t.about} about={t.aboutAbout}>
       <form class="form" ref={keep} onSubmit={submit} novalidate>
         <FormError text={at('form')} />
         <TextField
           name="full-name"
-          label="Full name"
+          label={settings.fullName}
           value={props.data.full_name}
           error={at('full-name')}
         />
         <TextArea
           name="about"
-          label="Description"
+          label={settings.description}
           rows={3}
           value={props.data.description}
           error={at('about')}
         />
         <TextField
           name="website"
-          label="Website"
+          label={settings.website}
           type="url"
           placeholder="https://"
           exact
@@ -73,11 +75,11 @@ function About(props: { data: ProfileData }) {
         />
         <TextField
           name="location"
-          label="Place"
+          label={t.place}
           value={props.data.location}
           error={at('location')}
         />
-        <SendButton busy={busy()}>Save</SendButton>
+        <SendButton busy={busy()}>{settings.save}</SendButton>
       </form>
     </Part>
   );
@@ -87,9 +89,8 @@ function Name(props: { data: ProfileData }) {
   const { busy, at, submit, keep } = createSettingsForm<'account-name'>({
     check: (values) => {
       const name = values['account-name'].trim();
-      if (!name) return { at: 'account-name', text: 'Enter a name for your account.' };
-      if (name === props.data.name)
-        return { at: 'account-name', text: 'This is the name you have now.' };
+      if (!name) return { at: 'account-name', text: t.enterAccountName };
+      if (name === props.data.name) return { at: 'account-name', text: t.sameAccountName };
       return undefined;
     },
     send: async (values) => {
@@ -105,22 +106,19 @@ function Name(props: { data: ProfileData }) {
     explain: belongsTo('account-name'),
   });
   return (
-    <Part
-      title="Account name"
-      about="It is part of the address of your repositories, and what you sign in with. The old addresses go on working until somebody else takes the old name."
-    >
+    <Part title={settings.accountName} about={t.accountNameAbout}>
       <form class="form" ref={keep} onSubmit={submit} novalidate>
         <FormError text={at('form')} />
         <TextField
           name="account-name"
-          label="Account name"
+          label={settings.accountName}
           exact
-          hint="Letters and digits, with - _ or . between them."
+          hint={settings.accountNameHint}
           value={props.data.name}
           error={at('account-name')}
         />
         <SendButton busy={busy()} quiet>
-          Rename the account
+          {t.renameAccount}
         </SendButton>
       </form>
     </Part>

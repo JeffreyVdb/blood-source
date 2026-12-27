@@ -65,6 +65,10 @@ const relativeDay = later(() => new Intl.RelativeTimeFormat(LANGUAGE, { numeric:
 export const distance = (count: number, unit: Intl.RelativeTimeFormatUnit) =>
   (unit === 'day' ? relativeDay() : relative()).format(count, unit);
 
+const enumeration = later(() => new Intl.ListFormat(LANGUAGE, { type: 'unit', style: 'short' }));
+/** 'one, two, three', with the comma of the language and without an "and". */
+export const list = (words: string[]) => enumeration().format(words);
+
 const plurals = later(() => new Intl.PluralRules(LANGUAGE));
 /** Which plural form a number takes. Only for the modules that scripts/pack-i18n makes. */
 export const form = (count: number) => plurals().select(count);
