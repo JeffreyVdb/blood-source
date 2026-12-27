@@ -1,0 +1,303 @@
+/// `blood-source mr`: merge requests on a server, for people and agents. And `blood-source waiting`.
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum MergeRequestArguments {
+    @cli.Command(help: "List merge requests, the one that changed last first")
+    List(MergeListArguments),
+    @cli.Command(help: r#"Show a merge request: its state, checks, reviews and open conversations
+
+It says what still keeps it from being merged. Long texts are cut off, and the
+answer says where. --full shows all of them."#)
+    Show(ShowArguments),
+    @cli.Command(help: "Open a merge request")
+    Open(MergeOpenArguments),
+    @cli.Command(help: r#"Comment on a merge request, at lines of the diff if you like
+
+--at begins a conversation at lines, and --reply answers in one. "mr show" lists
+their numbers."#)
+    Comment(MergeCommentArguments),
+    @cli.Command(help: "Review a merge request")
+    Review(MergeReviewArguments),
+    @cli.Command(help: r#"Merge a merge request
+
+If something is in the way, it says what, and nothing is merged. --when-ready
+merges it later by itself, as soon as nothing is in the way."#)
+    Merge(MergeArguments),
+    @cli.Command(help: r#"Show the checks of a merge request
+
+The exit code is 0 if all passed or there are none, 3 if one failed, and 8 while
+they run."#)
+    Checks(NumberArguments),
+    @cli.Command(help: "Print the changes of a merge request as a diff")
+    Diff(MergeDiffArguments),
+}
+
+@derive(cli.Command)
+pub struct MergeListArguments {
+    pub part: ListPart,
+    @cli.Command(value_name: "NAME", help: "Only by this account")
+    pub author: Option<str>,
+    @cli.Command(value_name: "BRANCH", help: "Only into this branch")
+    pub base: Option<str>,
+    @cli.Command(value_name: "BRANCH", help: "Only from this branch, or OWNER:BRANCH of a fork")
+    pub head: Option<str>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct MergeOpenArguments {
+    @cli.Command(value_name: "TEXT", help: "The title")
+    pub title: str,
+    pub words: Words,
+    @cli.Command(value_name: "BRANCH", help: "The branch to merge, which has to be pushed already. OWNER:BRANCH for one of a fork [default: the current branch]")
+    pub head: Option<str>,
+    @cli.Command(value_name: "BRANCH", help: "The branch to merge into [default: the default branch of the repository]")
+    pub base: Option<str>,
+    @cli.Command(help: "It is not ready to be merged")
+    pub draft: bool,
+    @cli.Command(value_name: "NAME", help: "Whom to ask for a review. Can be there several times")
+    pub reviewer: Vec<str>,
+    @cli.Command(value_name: "NAME", help: "Who works on it. Can be there several times")
+    pub assignee: Vec<str>,
+    @cli.Command(value_name: "NAME", help: "A label. Can be there several times")
+    pub label: Vec<str>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct MergeCommentArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "Its number")
+    pub number: str,
+    pub words: Words,
+    @cli.Command(value_name: "PATH:LINE", help: "Begin a conversation at this line of the changed file, or at lines, such as src/a.c:12-15")
+    pub at: Option<str>,
+    @cli.Command(help: "With --at: the line is one of the file before the change")
+    pub old: bool,
+    @cli.Command(value_name: "ID", help: "Answer in this conversation")
+    pub reply: Option<i64>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct MergeReviewArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "Its number")
+    pub number: str,
+    @cli.Command(help: "Approve it")
+    pub approve: bool,
+    @cli.Command(help: "Ask for changes. Say which in the text")
+    pub request_changes: bool,
+    @cli.Command(help: "Only comment")
+    pub comment: bool,
+    pub words: Words,
+    @cli.Command(value_name: "COMMIT", help: "The commit that you looked at. If the branch has others since, the review counts as one of earlier commits")
+    pub commit: Option<str>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct MergeArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "Its number")
+    pub number: str,
+    @cli.Command(value_name: "HOW", help: "merge, rebase, rebase-merge, squash or fast-forward-only [default: as the repository is set]")
+    pub method: Option<str>,
+    @cli.Command(value_name: "COMMIT", help: "Merge only if this is still the last commit of the branch")
+    pub head: Option<str>,
+    @cli.Command(help: "Delete the branch afterwards")
+    pub delete_branch: bool,
+    @cli.Command(help: "If something is in the way that can go away by itself, merge later")
+    pub when_ready: bool,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct MergeDiffArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "Its number")
+    pub number: str,
+    @cli.Command(help: "Print the commits as mails, for \"git am\"")
+    pub patch: bool,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct WaitingArguments {
+    @cli.Command(value_name: "N", help: "How many of each kind at once, up to 50 [default: 10]")
+    pub limit: Option<i64>,
+    @cli.Command(value_name: "N", help: "Which page [default: 1]")
+    pub page: Option<i64>,
+    pub output: Output,
+    pub far: Far,
+}
+
+priv fn waiting(a: WaitingArguments) -> Exit needs { Machine } fails { Problem } {
+    if a.far.repo is .Some(_) { fail Problem { what: "This is about all repositories.", next: "Run it without --repo.", exit: .Misused } }
+    let query = paging(a.limit, a.page)?
+    let text = reach(a.far)?.ask(.Get, "$OUR_API/waiting?$query", "")?.body
+    if a.output.json { print(text)? } else { print(safe(waiting_words(understood(text)?)))? }
+    .Fine
+}
+
+priv fn merge_request(a: MergeRequestArguments) -> Exit needs { Machine } fails { Problem } {
+    match a {
+        .List(l) => {
+            let query = "${list_query(l.part)?}${part_of_query("poster", l.author)}${part_of_query("base", l.base)}${part_of_query("head", l.head)}"
+            list_work(reach_repository(l.far)?, "pulls?$query", l.part, true, l.output)?
+        },
+        .Show(s) => {
+            let n = number_in(s.number)?
+            let text = brief(reach_repository(s.far)?, n, show_query(s)?)?
+            if s.output.json { print(text)? } else { print(safe(merge_request_words(understood(text)?)))? }
+            .Fine
+        },
+        .Open(o) => open_merge_request(o)?,
+        .Comment(c) => comment_on_merge_request(c)?,
+        .Review(r) => review(r)?,
+        .Merge(m) => merge(m)?,
+        .Checks(c) => {
+            let n = number_in(c.number)?
+            let checks = understood<SeenMergeRequest>(brief(reach_repository(c.far)?, n, "limit=1")?)?.checks
+            if c.output.json { print(std.json.encode(checks))? } else { print(safe(check_words(checks)))? }
+            match checks.state { "failure" => .Found, "pending" => .Waiting, _ => .Fine }
+        },
+        .Diff(p) => {
+            let n = number_in(p.number)?
+            let d = reach_repository(p.far)?
+            let text = send_to(d.forge, .Get, "/api/v1${d.path()}/pulls/$n.${if p.patch { "patch" } else { "diff" }}", "", MOST_DIFF)?.body
+            // For a program every byte counts. On a terminal nothing may drive it.
+            print(if std.sys.Stdio.is_tty(1) { safe(text.trim_end()) } else { text.trim_end().clone() })?
+            .Fine
+        },
+    }
+}
+
+priv fn brief(d: Desk, number: i64, query: str) -> str needs { Machine } fails { Problem } {
+    d.forge.ask(.Get, "$OUR_API${d.path()}/pulls/$number/brief?$query", "")?.body
+}
+
+priv fn page_of_merge_request(d: Desk, number: i64) -> str { "${d.forge.site.text()}/${d.owner}/${d.name}/pulls/$number" }
+
+@derive(std.Json)
+priv struct MergeSent { title: str, body: str, head: str, base: str, reviewers: Vec<str>, assignees: Vec<str>, labels: Vec<i64> }
+@derive(std.Json)
+priv struct DefaultBranch { default_branch: str }
+
+priv fn open_merge_request(o: MergeOpenArguments) -> Exit needs { Machine } fails { Problem } {
+    let d = reach_repository(o.far)?
+    let head = o.head.clone() ?? ask_git(["symbolic-ref", "--short", "HEAD"]) ?? fail Problem {
+        what: "It is not said which branch to merge, and the current directory is on none.", next: "Name it with --head BRANCH.", exit: .Misused,
+    }
+    let body = read_words(o.words, o.far.token_stdin)? ?? ""
+    let base = o.base.clone() ?? understood<DefaultBranch>(d.forge.ask(.Get, "/api/v1${d.path()}", "")?.body)?.default_branch
+    if base == head { fail Problem { what: "${bs.system.quoted(head)} cannot be merged into itself.", next: "Name the branch to merge with --head, or the one to merge into with --base.", exit: .Misused } }
+    let title = if o.draft { "WIP: ${o.title}" } else { o.title.clone() }
+    let sent = MergeSent { title, body, head, base, reviewers: o.reviewer.clone(), assignees: o.assignee.clone(), labels: label_ids(d, o.label)? }
+    done(d.forge.ask(.Post, "/api/v1${d.path()}/pulls", std.json.encode(sent))?, "opened", o.output)?
+}
+
+@derive(std.Json)
+priv struct TalkSent { path: str, side: str, first: i64, last: i64, body: str }
+@derive(std.Json)
+priv struct TalkMade { id: i64, comments: Vec<SeenLine> }
+
+priv fn comment_on_merge_request(c: MergeCommentArguments) -> Exit needs { Machine } fails { Problem } {
+    if c.at is .Some(_) && c.reply is .Some(_) { fail Problem { what: "--at and --reply cannot go together.", next: "A new conversation needs --at, and an answer --reply.", exit: .Misused } }
+    if c.old && c.at is .None { fail Problem { what: "--old needs --at.", next: "Name the line with --at PATH:LINE.", exit: .Misused } }
+    if c.at is .None && c.reply is .None {
+        return comment(CommentArguments { number: c.number.clone(), words: Words { body: c.words.body.clone(), body_file: c.words.body_file.clone() }, output: c.output, far: again(c.far) }, "pulls")?
+    }
+    let n = number_in(c.number)?
+    let spot: Option<(str, i64, i64)> = if c.at is .Some(text) {
+        .Some(read_lines(text) ?? fail Problem { what: "${bs.system.quoted(text)} is no place in a file.", next: "Write it like src/a.c:12 or src/a.c:12-15.", exit: .Misused })
+    } else { .None }
+    let d = reach_repository(c.far)?
+    let body = read_words(c.words, c.far.token_stdin)? ?? fail no_text()
+    let talks = "$OUR_API${d.path()}/pulls/$n/conversations"
+    let made = if spot is .Some((path, first, last)) {
+        d.forge.ask(.Post, talks, std.json.encode(TalkSent { path, side: if c.old { "old" } else { "new" }, first, last, body }))?
+    } else { d.forge.ask(.Post, "$talks/${c.reply ?? 0}/replies", std.json.encode(Text { body }))? }
+    let talk = understood<TalkMade>(made.body)?
+    let id = if talk.comments.is_empty() { talk.id } else { talk.comments[talk.comments.len() - 1].id }
+    answer(Commented { id, url: page_of_merge_request(d, n) }, c.output)?
+    .Fine
+}
+
+priv fn again(f: Far) -> Far { Far { server: f.server.clone(), repo: f.repo.clone(), token_file: f.token_file.clone(), token_stdin: f.token_stdin, ca_file: f.ca_file.clone() } }
+
+/// `path:12` or `path:12-15`.
+priv fn read_lines(text: str) -> Option<(str, i64, i64)> {
+    let colon = text.len()
+    for i in 0..text.len() { if text.byte(i) == ':' { colon = i } }
+    if colon == 0 || colon == text.len() { return .None }
+    let numbers = text[colon + 1..text.len()].clone().split("-")
+    if numbers.len() > 2 { return .None }
+    let first = std.num.parse_i64(numbers[0]) ?? 0
+    let last = std.num.parse_i64(numbers[numbers.len() - 1]) ?? 0
+    if first < 1 || last < first { return .None }
+    .Some((text[0..colon].clone(), first, last))
+}
+
+@derive(std.Json)
+priv struct ReviewSent { event: str, body: str, commit_id: str }
+@derive(std.Json)
+priv struct ReviewMade { id: i64, state: str }
+
+@derive(std.Json)
+priv struct Reviewed { id: i64, state: str, url: str }
+
+impl Answer for Reviewed {
+    fn words(a: Self) -> str {
+        let what: str = match a.state { "approve" => "approves it", "changes" => "asks for changes", _ => "comments" }
+        "Review ${a.id} $what. ${a.url}"
+    }
+}
+
+priv fn review(r: MergeReviewArguments) -> Exit needs { Machine } fails { Problem } {
+    let n = number_in(r.number)?
+    let count = (if r.approve { 1u64 } else { 0 }) + (if r.request_changes { 1 } else { 0 }) + (if r.comment { 1 } else { 0 })
+    if count != 1 { fail Problem { what: "A review needs one verdict.", next: "Use one of --approve, --request-changes and --comment.", exit: .Misused } }
+    let d = reach_repository(r.far)?
+    let body = read_words(r.words, r.far.token_stdin)? ?? ""
+    if body.trim() == "" && !r.approve { fail no_text() }
+    let (event, state): (str, str) = if r.approve { ("APPROVED", "approve") } else if r.request_changes { ("REQUEST_CHANGES", "changes") } else { ("COMMENT", "comment") }
+    let made = understood<ReviewMade>(d.forge.ask(.Post, "/api/v1${d.path()}/pulls/$n/reviews", std.json.encode(ReviewSent { event, body, commit_id: r.commit.clone() ?? "" }))?.body)?
+    answer(Reviewed { id: made.id, state, url: page_of_merge_request(d, n) }, r.output)?
+    .Fine
+}
+
+@derive(std.Json)
+priv struct MergeWish {
+    @std.Json(omit_empty)
+    Do: Option<str>,
+    @std.Json(omit_empty)
+    head_commit_id: Option<str>,
+    @std.Json(omit_empty)
+    delete_branch_after_merge: Option<bool>,
+    merge_when_checks_succeed: bool,
+}
+
+priv fn merge(m: MergeArguments) -> Exit needs { Machine } fails { Problem } {
+    let n = number_in(m.number)?
+    if m.method is .Some(how) && !(how is "merge" | "rebase" | "rebase-merge" | "squash" | "fast-forward-only") {
+        fail Problem { what: "${bs.system.quoted(how)} is no way to merge.", next: "Use merge, rebase, rebase-merge, squash or fast-forward-only.", exit: .Misused }
+    }
+    let d = reach_repository(m.far)?
+    let wish = MergeWish { Do: m.method.clone(), head_commit_id: m.head.clone(), delete_branch_after_merge: if m.delete_branch { .Some(true) } else { .None }, merge_when_checks_succeed: m.when_ready }
+    let _ = d.forge.ask(.Post, "/api/v1${d.path()}/pulls/$n/merge", std.json.encode(wish)) catch {
+        p => {
+            if p.exit != .NotNow { fail p }
+            // The first obstacle is in the answer. Whoever wants to merge needs all of them.
+            let all = try { understood<SeenMergeRequest>(brief(d, n, "limit=1")?)?.merge.reasons.clone() } catch { _ => [] }
+            fail Problem { what: p.what.clone(), details: [safe(r.message) for r in all if safe(r.message) != p.what], next: "\"blood-source mr show $n\" says more about it.", exit: .NotNow }
+        },
+    }
+    // Whether it is merged now or waits, only the merge request itself says.
+    let now = understood<SeenMergeRequest>(brief(d, n, "limit=1")?)?
+    let is_merged = now.state == "merged"
+    answer(Changed { repository: "${d.owner}/${d.name}", number: n, done: if is_merged { "merged" } else { "merges by itself as soon as nothing is in the way" }, url: page_of_merge_request(d, n) }, m.output)?
+    if is_merged { .Fine } else { .Waiting }
+}
