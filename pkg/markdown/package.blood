@@ -1,0 +1,15 @@
+/// GitHub-flavoured Markdown to HTML that is safe to put into our page. It reads text and answers text: no
+/// files, no clock, no C. Blood's `md` reads the Markdown; the writer and the allow list are here.
+Package {
+    name: "markdown"
+    version: "0.1.0"
+    src: "src"
+    deps: [
+        Dep { name: "highlight", caps: [] }
+        Dep { name: "html", source: .Blood, caps: [] }
+        Dep { name: "md", source: .Blood, caps: [] }
+    ]
+    caps: []
+    // The examples of the specifications are files.
+    test_caps: [.Fs]
+}

@@ -1,0 +1,331 @@
+/// The only place that writes HTML. It keeps the open elements on a stack, so that what it writes is
+/// always nested the way a browser reads it back, and it escapes every byte of content.
+namespace markdown
+
+/// Elements inside each other. Browsers stop at about 500, and nobody can read a tenth of that.
+priv const MOST_DEPTH: u64 = 100
+
+@derive(Copy)
+priv struct Open {
+    priv el: El
+    /// Counts up, so that a caller can close exactly what it opened.
+    priv serial: u64
+    /// Came from HTML in the content. HTML in the content can close only such elements.
+    priv raw: bool
+    /// Nothing was written for it, but its end tag has to find it.
+    priv silent: bool
+    /// Where the id of a heading belongs, or 0 if it needs none.
+    priv id_at: u64
+}
+
+priv struct Page {
+    priv out: std.bytes.Bytes
+    priv open: Vec<Open>
+    priv serial: u64 = 0
+    /// Links that are open and were written.
+    priv links: u64 = 0
+    /// The text of the open heading, for its id.
+    priv heard: std.bytes.Bytes
+    priv headings: u64 = 0
+    priv slugs: std.Map<str, u64>
+    /// Inside the description of an image text goes to `alt`.
+    priv images: u64 = 0
+    priv alt: std.bytes.Bytes
+    /// Behind an image that became a link. Two of them in a row need a space.
+    priv chip_end: u64 = 0
+    /// How often the end tag of a `<script>` or the like was looked for in vain.
+    priv searches: u64 = 0
+    /// Room for the output. Above it the page is given up.
+    priv most: u64
+    priv full: bool = false
+}
+
+priv fn page_new(room: u64, most: u64) -> Page {
+    Page {
+        out: std.bytes.Bytes.with_capacity(room), open: [], heard: std.bytes.Bytes.new(), slugs: std.Map.new(),
+        alt: std.bytes.Bytes.new(), most,
+    }
+}
+
+/// Writes text so that it is text, in an element or between double quotes.
+priv fn put_escaped(s: [u8], mut out: std.bytes.Bytes) {
+    let done: u64 = 0
+    for i in 0..s.len {
+        let c = s[i]
+        if c != '&' && c != '<' && c != '>' && c != '"' && c != 0 && c != '\r' { continue }
+        out.push_bytes(s[done..i])
+        out.push_str(match c { '&' => "&amp;", '<' => "&lt;", '>' => "&gt;", '"' => "&quot;", '\r' => "&#13;", _ => "\u{fffd}" })
+        done = i + 1
+    }
+    out.push_bytes(s[done..s.len])
+}
+
+/// One attribute. `name` is always a word of this source code.
+priv fn put_attr(mut out: std.bytes.Bytes, name: str, value: [u8]) {
+    out.push_byte(' ')
+    out.push_str(name)
+    out.push_str("=\"")
+    put_escaped(value, mut out)
+    out.push_byte('"')
+}
+
+priv fn is_blank(s: [u8]) -> bool {
+    for c in s { if c != ' ' && c != '\n' && c != '\t' && c != '\r' { return false } }
+    true
+}
+
+priv fn find(s: [u8], what: [u8]) -> Option<u64> {
+    let i = std.bytes.find(s, 0, s.len, what)
+    if i < s.len { .Some(i) } else { .None }
+}
+
+/// Writes something that is no content, such as a line feed between blocks.
+priv fn put_own(mut p: Page, s: str) {
+    if p.images == 0 && !p.full { p.out.push_str(s) }
+}
+
+priv fn put_text(mut p: Page, s: [u8]) {
+    if p.full || s.len == 0 { return }
+    if p.images > 0 { p.alt.push_bytes(s); return }
+    if !is_blank(s) { need_cell(mut p) }
+    if p.headings > 0 { p.heard.push_bytes(s) }
+    put_escaped(s, mut p.out)
+    if p.out.len() > p.most { p.full = true }
+}
+
+/// Opens an element and answers the number that closes it, or 0 if it was left out. `attrs` was written
+/// by `put_attr`.
+priv fn begin(mut p: Page, el: El, raw: bool, attrs: [u8]) -> u64 {
+    if p.full || p.images > 0 { return 0 }
+    if !make_room(mut p, el, raw) { return 0 }
+    // Rows and cells may go a little deeper, or a table would lose its shape.
+    if p.open.len() >= MOST_DEPTH && !(el is .Tr | .Td | .Th | .Tbody | .Thead | .Tfoot) { return 0 }
+    if el is .Table {
+        push_open(mut p, .TableBox, raw)
+        p.out.push_str("<div class=\"table\" role=\"region\" aria-label=\"Table\" tabindex=\"0\">")
+    }
+    if el is .A { space_out(mut p); p.links += 1 }
+    let id_at: u64 = 0
+    p.out.push_byte('<')
+    p.out.push_str(tag_name(el))
+    if is_heading(el) {
+        p.headings += 1
+        // A heading in a heading gets no id: each could repeat the text of all inside it.
+        if p.headings == 1 {
+            p.heard.clear()
+            if find(attrs, b" id=\"") is .None { id_at = p.out.len() }
+        }
+    }
+    p.out.push_bytes(attrs)
+    p.out.push_byte('>')
+    push_open(mut p, el, raw)
+    let last = p.open.len() - 1
+    p.open[last].id_at = id_at
+    if p.out.len() > p.most { p.full = true }
+    p.serial
+}
+
+priv fn push_open(mut p: Page, el: El, raw: bool) {
+    p.serial += 1
+    p.open.push(Open { el, serial: p.serial, raw, silent: false, id_at: 0 })
+}
+
+/// Remembers a start tag of the content that was not written, so that its end tag closes nothing else.
+priv fn begin_silent(mut p: Page, el: El) {
+    if p.full || p.images > 0 || p.open.len() >= MOST_DEPTH { return }
+    push_open(mut p, el, true)
+    let last = p.open.len() - 1
+    p.open[last].silent = true
+}
+
+/// An element without content.
+priv fn put_lone(mut p: Page, el: El, raw: bool, attrs: [u8]) {
+    if p.full || p.images > 0 || !make_room(mut p, el, raw) { return }
+    p.out.push_byte('<')
+    p.out.push_str(tag_name(el))
+    p.out.push_bytes(attrs)
+    p.out.push_byte('>')
+    if p.out.len() > p.most { p.full = true }
+}
+
+/// Closes an element and everything that is still open inside it. If it is closed already, nothing happens.
+priv fn end(mut p: Page, serial: u64) {
+    if serial == 0 { return }
+    let i = p.open.len()
+    while i > 0 {
+        i -= 1
+        if p.open[i].serial < serial { return }
+        if p.open[i].serial == serial { cut(mut p, i); return }
+    }
+}
+
+/// An end tag of the content.
+priv fn end_raw(mut p: Page, el: El) {
+    if p.full || p.images > 0 { return }
+    if find_raw(p, |o| o == el) is .Some(i) { cut(mut p, i) }
+}
+
+/// The innermost open element that HTML of the content may reach. The blocks of Markdown are walls:
+/// a `</div>` in a list item does not end the `<div>` around the list.
+priv fn find_raw(p: Page, wanted: El -> bool) -> Option<u64> {
+    let i = p.open.len()
+    while i > 0 {
+        i -= 1
+        let o = p.open[i]
+        if o.raw && wanted(o.el) { return .Some(i) }
+        if !o.raw && !(o.el is .P) && (is_block(o.el) || o.el is .Td | .Th | .Tr | .Thead | .Tbody) { return .None }
+    }
+    .None
+}
+
+/// Closes until only `keep` elements are open.
+priv fn cut(mut p: Page, keep: u64) {
+    while p.open.len() > keep { pop_open(mut p) }
+}
+
+priv fn pop_open(mut p: Page) {
+    let o = p.open.pop() ?? return
+    if o.silent { return }
+    if is_heading(o.el) { finish_heading(mut p, o) }
+    let chip = p.chip_end == p.out.len()
+    p.out.push_str("</")
+    p.out.push_str(tag_name(o.el))
+    p.out.push_byte('>')
+    if o.el is .A {
+        p.links -= 1
+        if chip { p.chip_end = p.out.len() }
+    }
+    let n = p.open.len()
+    if o.el is .Table && n > 0 && p.open[n - 1].el is .TableBox { pop_open(mut p) }
+}
+
+/// Puts a space between two images that became links.
+priv fn space_out(mut p: Page) {
+    if p.chip_end > 0 && p.chip_end == p.out.len() { p.out.push_byte(' ') }
+}
+
+/// The innermost element that was written.
+priv fn top_of(p: Page) -> Option<El> {
+    let i = p.open.len()
+    while i > 0 { i -= 1; if !p.open[i].silent { return .Some(p.open[i].el) } }
+    .None
+}
+
+/// Text cannot stand between the cells of a table: a browser would move it out. So it gets a cell.
+priv fn need_cell(mut p: Page) {
+    if top_of(p) is .Some(el) && is_frame(el) {
+        need_row(mut p, el)
+        p.out.push_str("<td>")
+        push_open(mut p, .Td, true)
+    }
+}
+
+/// Opens what is missing between `el`, the innermost part of a table, and a cell.
+priv fn need_row(mut p: Page, el: El) {
+    if el is .Table { p.out.push_str("<tbody>"); push_open(mut p, .Tbody, true) }
+    if !(el is .Tr) { p.out.push_str("<tr>"); push_open(mut p, .Tr, true) }
+}
+
+/// Closes what a browser would close before `el` begins, and opens what it would open. False if `el` has
+/// no place here.
+priv fn make_room(mut p: Page, el: El, raw: bool) -> bool {
+    match el {
+        .Tr | .Td | .Th | .Thead | .Tbody | .Tfoot | .Caption => {
+            let table = near(p, raw, |o| o is .Table) ?? return false
+            if el is .Caption | .Thead | .Tbody | .Tfoot { cut(mut p, table + 1); return true }
+            // The innermost section or row of that table.
+            let keep = table + 1
+            while keep < p.open.len() && p.open[keep].el is .Tbody | .Thead | .Tfoot { keep += 1 }
+            if !(el is .Tr) && keep < p.open.len() && p.open[keep].el is .Tr { keep += 1 }
+            cut(mut p, keep)
+            let inner = p.open[keep - 1].el
+            if el is .Tr {
+                if inner is .Table { p.out.push_str("<tbody>"); push_open(mut p, .Tbody, raw) }
+            } else { need_row(mut p, inner) }
+            return true
+        }
+        .Li => { let list = near(p, raw, |o| o is .Ul | .Ol) ?? return false; cut(mut p, list + 1); return true }
+        .Dt | .Dd => { let list = near(p, raw, |o| o is .Dl) ?? return false; cut(mut p, list + 1); return true }
+        _ => (),
+    }
+    need_cell(mut p)
+    if is_block(el) { end_paragraph(mut p) }
+    if is_heading(el) && top_of(p) is .Some(top) && is_heading(top) {
+        while p.open.len() > 0 && p.open[p.open.len() - 1].silent { pop_open(mut p) }
+        pop_open(mut p)
+    }
+    true
+}
+
+priv fn near(p: Page, raw: bool, wanted: El -> bool) -> Option<u64> {
+    if raw { return find_raw(p, wanted) }
+    let i = p.open.len()
+    while i > 0 { i -= 1; if wanted(p.open[i].el) { return .Some(i) } }
+    .None
+}
+
+/// A paragraph ends where a block begins.
+priv fn end_paragraph(mut p: Page) {
+    let i = p.open.len()
+    while i > 0 {
+        i -= 1
+        if p.open[i].el is .P { cut(mut p, i); return }
+        if p.open[i].el is .Td | .Th | .Caption | .Table { return }
+    }
+}
+
+/// Gives a heading its id, made of its text as GitHub does, and a link to itself.
+priv fn finish_heading(mut p: Page, o: Open) {
+    p.headings -= 1
+    if o.id_at == 0 { return }
+    let text = std.text.from_utf8_lossy(p.heard.view_of())
+    let slug = new_slug(mut p, slug_of(text))
+    if slug.len == 0 { return }
+    let tail = std.bytes.Bytes.new()
+    tail.push_bytes(p.out.view_of()[o.id_at..p.out.len()])
+    p.out.truncate(o.id_at)
+    put_attr(mut p.out, "id", "$PREFIX$slug")
+    p.out.push_bytes(tail.view_of())
+    // A link cannot lie in a link.
+    if p.links > 0 { return }
+    p.out.push_str("<a class=\"anchor\"")
+    put_attr(mut p.out, "href", "#$PREFIX$slug")
+    put_attr(mut p.out, "aria-label", "Link to this section: ${std.text.trim(text)}")
+    p.out.push_str("></a>")
+}
+
+/// Stands before every id that content brings, so that it cannot be taken for one of the interface.
+priv const PREFIX: str = "user-content-"
+
+/// The id of a heading as GitHub makes it: lower case, only letters, digits, `-` and `_`, blanks as `-`.
+priv fn slug_of(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in std.text.chars(std.text.lower(std.text.trim(text))) {
+        let n = c
+        if c == ' ' || c == '\n' { out.push_byte('-') }
+        else if c == '-' || c == '_' || std.text.is_alphanumeric(c) || is_mark(n) { let _ = out.push_scalar(n) }
+    }
+    out.into_str_lossy()
+}
+
+/// Characters that combine with the one before them.
+priv fn is_mark(c: u32) -> bool {
+    (c >= 0x300 && c <= 0x36f) || c == 0x200c || c == 0x200d || c == 0x203f || c == 0x2040
+        || (c >= 0x1ab0 && c <= 0x1aff) || (c >= 0x1dc0 && c <= 0x1dff) || (c >= 0x20d0 && c <= 0x20ff)
+        || (c >= 0xfe00 && c <= 0xfe0f) || (c >= 0xfe20 && c <= 0xfe2f)
+}
+
+/// Numbers a slug that was taken before.
+priv fn new_slug(mut p: Page, move slug: str) -> str {
+    if slug.len == 0 { return slug }
+    let n = p.slugs.lookup(slug) ?? { p.slugs.insert(slug.clone(), 0); return slug }
+    loop {
+        n += 1
+        let next = "$slug-$n"
+        if p.slugs.lookup(next) is .None {
+            p.slugs.insert(move slug, n)
+            p.slugs.insert(next.clone(), 0)
+            return next
+        }
+    }
+}
