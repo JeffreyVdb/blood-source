@@ -17,6 +17,21 @@ pub struct ObjectCount {
 /// These take as long as the repository is large.
 priv const LONG_MS: u64 = 21_600_000
 
+/// Git for maintenance: it takes long, nobody waits for it, and the next run can do it again.
+///
+/// Not for what holds a lock: the logs of the refs, and what runs while the old packs go. A push or a
+/// backup waits for these, and behind everybody else they could take very long on a busy machine.
+priv fn slow(move args: Vec<str>) -> Command { Command { args, slot: .Long, limit_ms: LONG_MS, stoppable: true, steps_back: true } }
+
+/// Half of the cores, so that pages have the others, but not more than this.
+priv const MOST_PACK_THREADS: u64 = 4
+
+/// What packing may take. Without limits, each thread keeps ten objects of any size in memory, and
+/// there are as many threads as cores. docs/PERFORMANCE.md has the measurements.
+priv fn pack_limits() -> Vec<str> needs { Machine } {
+    ["pack.threads=${std.num.clamp<u64>(cores() / 2, 1, MOST_PACK_THREADS)}", "pack.windowMemory=128m"]
+}
+
 /// What new packs replaced. The old ones are still there, and everything can still be read, until
 /// [[VersionControl.drop_replaced]] deletes them.
 ///
@@ -88,7 +103,7 @@ priv fn small_packs(sizes: Vec<u64>) -> u64 {
 priv fn pack_all(repo: Repository, keep_since: i64) -> Replaced needs { Machine } fails { Error } {
     let since = "@${std.num.max<i64>(keep_since, 0)}"
     clear_unfinished(repo)?
-    long(repo, ["reflog", "expire", "--expire=$since", "--expire-unreachable=$since", "--all"])?
+    brief(repo, ["reflog", "expire", "--expire=$since", "--expire-unreachable=$since", "--all"])?
     let tips = tips_of(repo)?
     let before = packs_in(repo)?
     let out = Replaced { old: [], new: make_packs(repo, ["--all", "--reflog", "--indexed-objects", "--keep-true-parents", "--honor-pack-keep"], "")?, tips }
@@ -107,7 +122,7 @@ priv fn make_packs(repo: Repository, how: Vec<str>, input: str) -> Vec<str> need
     let args: Vec<str> = ["pack-objects", "-q", "--non-empty", "--delta-base-offset"]
     for a in how { args.push(a.clone()) }
     args.push("${repo.dir}/objects/pack/pack")
-    let said = ask(repo, Command { args, slot: .Long, limit_ms: LONG_MS, stoppable: true }, std.bytes.of_str(input))?
+    let said = ask(repo, Command { settings: pack_limits(), ..slow(args) }, std.bytes.of_str(input))?
     sync_objects(repo)?
     let out: Vec<str> = []
     for line in split_bytes(said, '\n') {
@@ -137,7 +152,7 @@ priv fn index_packs(repo: Repository, r: Replaced) needs { Machine } fails { Err
         args.push("--bitmap")
         args.push("--refs-snapshot=$snapshot")
     }
-    let written = try ask(repo, Command { args, slot: .Long, limit_ms: LONG_MS, stoppable: true }, std.bytes.of_str(input))
+    let written = try ask(repo, slow(args), std.bytes.of_str(input))
     let _ = (try std.sys.Fs.remove(snapshot)).is_ok()
     if written is .Err(e) { fail e.clone() }
     sync_objects(repo)?
@@ -188,7 +203,7 @@ priv fn delete_packs(repo: Repository, names: Vec<str>) needs { Machine } fails 
 }
 
 /// Deletes the files of objects that are in packs as well.
-priv fn delete_packed_loose(repo: Repository) needs { Machine } fails { Error } { long(repo, ["prune-packed", "-q"])? }
+priv fn delete_packed_loose(repo: Repository) needs { Machine } fails { Error } { brief(repo, ["prune-packed", "-q"])? }
 
 /// The packs that can be used: those with an index.
 priv fn packs_in(repo: Repository) -> Vec<Pack> needs { std.sys.Fs } fails { Error } {
@@ -260,8 +275,13 @@ priv fn graph_commits(repo: Repository, fresh: bool) needs { Machine } fails { E
     sync_objects(repo)?
 }
 
-priv fn long(repo: Repository, args: Vec<str>) needs { Machine } fails { Error } {
+/// For what holds a lock: see [[slow]].
+priv fn brief(repo: Repository, args: Vec<str>) needs { Machine } fails { Error } {
     let _ = ask(repo, Command { args: args.clone(), slot: .Long, limit_ms: LONG_MS, stoppable: true }, [])?
+}
+
+priv fn long(repo: Repository, args: Vec<str>) needs { Machine } fails { Error } {
+    let _ = ask(repo, slow(args.clone()), [])?
 }
 
 priv fn measure_objects(repo: Repository) -> ObjectCount needs { Machine } fails { Error } {
