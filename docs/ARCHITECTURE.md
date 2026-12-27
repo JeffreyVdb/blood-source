@@ -38,6 +38,7 @@ In `server/src/`, one directory per namespace:
 | `bs.system` | Version, health, status | 1 |
 | `bs.access` | Who may do what: `decide`, and the same rules as SQL for lists | 2 |
 | `bs.names` | Which names are allowed | 2 |
+| `bs.errors` | The code and the sentence of every error in JSON | 3 |
 | `bs.accounts`, `bs.organisations` | People, agents, organisations, members, email addresses | 2 |
 | `bs.invitations`, `bs.signin`, `bs.sessions`, `bs.tokens`, `bs.keys` | What lets somebody in | 2 |
 | `bs.identify` | Turns a credential into the subject that `bs.access` asks about | 2 |
@@ -142,7 +143,7 @@ After an I/O error or damage in the file the database stops writing until the ne
 
 **A check of `doctor`.** A function that returns findings, and a line in `examine`. It runs beside a server that works, so it has to look twice at anything that a request in this moment could explain.
 
-**An error of the API** has the shape that Forgejo documents, `{"message": "...", "url": "..."}`, for `/api/v1` and for our own addresses. `message` is a fixed sentence without anything the client sent.
+**An error of the API** has the shape that Forgejo documents, `{"message": "...", "url": "..."}`, for `/api/v1` and for our own addresses, with our `code` and `values` beside it. A handler fails with `bs.web.refuse(status, code)`, and a problem of a service has a `code()`. All codes and their sentences are in `bs.errors`. Nothing in them comes from the client. [WEB.md](WEB.md#errors) says how to add one.
 
 ## Web addresses
 

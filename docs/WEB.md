@@ -192,6 +192,20 @@ The router and the server already have every address of phase 3. Most pages are 
 
 [web/README.md](../web/README.md) has the shared parts, forms, shortcuts and pictures.
 
+## Errors
+
+Every error in JSON has a `code` that never changes, and in `values` the facts that its `message` contains:
+
+```json
+{"message": "There can be at most 50 agents.", "url": "...", "code": "too-many", "values": {"what": "agents", "most": 50}}
+```
+
+`ApiError` in `web/src/api/client.ts` has both. Tell errors apart by `code`, never by the words of `message`. What the browser finds itself is `unreachable` or `bad-format`, and an answer of a proxy has no code.
+
+`server/src/errors/codes.txt` lists every code with its values and its sentence, one line for each word that can stand in it, so a translation can be checked against it. Numbers there are examples. A fixed number, such as the 12 characters of a password, is a part of the sentence and not in `values`.
+
+To add an error, write a variant and its arm in `server/src/errors/codes.blood`, and add it to `samples()` in the test beside it. The test prints the new list. A code that was released is not renamed and gets no other meaning. It may not say more than its sentence: what is hidden and what is missing are both `not-found`.
+
 ## Settings and administration
 
 `web/src/api/shapes-settings.ts` has the complete shapes. Every answer has `page` and `section`. A section is a page with an address of its own, and the first one is also there without its name in the address.
