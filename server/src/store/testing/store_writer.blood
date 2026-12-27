@@ -1,0 +1,185 @@
+/// A program for `tests/store`: it opens a data directory as the server does and reports what
+/// has been committed. It is not part of `blood-source`.
+///
+///     store_writer write DIR PREFIX THREADS [ROUNDS]   write until killed, or ROUNDS per thread
+///     store_writer open DIR SET                        open with a set of migrations and close
+///     store_writer hold DIR                            open and wait to be killed
+///     store_writer settings DIR                        print what each connection answers
+///     store_writer start DIR                           open with the migrations that are shipped
+///     store_writer look DIR                            read without the lock, as `doctor` would
+///     store_writer copy DIR FILE                       copy the database, as `backup` would
+///
+/// It prints `S`, `B` or `T` and an id only after the commit of that id returned.
+namespace bs.testing.store_writer
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, std.tasks.PoolTasks } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            say("usage: store_writer write|open|hold|settings|start|look|copy DIR ...")
+            return 2
+        }
+        if args[0] == "look" { return report(try look(args[1])) }
+        if args[0] == "start" { return report(try start(args[1])) }
+        if args[0] == "copy" && args.len() > 2 { return copy(args[1], args[2]) }
+        let set = if args.len() > 2 && args[0] == "open" { args[2].clone() } else { "base" }
+        match try bs.store.open_with(args[1], .{ readers: 3, wait_ms: 20000 }, migrations(set)) {
+            .Err(e) => report(.Err(e)),
+            .Ok(store) => {
+                let done = store.migrated()
+                say("open from ${done.from} to ${done.to}")
+                let db = store.handle()
+                match args[0] {
+                    "write" => {
+                        let threads = number(args, 3, 4)
+                        let rounds = number(args, 4, std.u64.MAX)
+                        let prefix = if args.len() > 2 { args[2].clone() } else { "x" }
+                        let _ = std.tasks.run_workers(threads) { who => write(db, "$prefix-$who", rounds) }
+                    },
+                    "hold" => while true { std.time.sleep(std.time.seconds(1)) },
+                    "settings" => print_settings(db),
+                    _ => (),
+                }
+                bs.store.Store.close(move store)
+                say("closed")
+                0
+            },
+        }
+    }
+}
+
+/// The exit status for `r`, after saying what went wrong.
+priv fn report(r: Result<(), bs.store.Error>) -> u8 needs { std.sys.Stdio } {
+    match r {
+        .Ok(_) => 0,
+        .Err(e) => {
+            say("refused $e")
+            say("because ${e.explain()}")
+            1
+        },
+    }
+}
+
+priv fn start(dir: str) needs { std.sys.Stdio, bs.store.Machine } fails { bs.store.Error } {
+    let store = bs.store.open(dir, .{})?
+    say("open from ${store.migrated().from} to ${store.migrated().to}")
+    bs.store.Store.close(move store)
+}
+
+priv fn look(dir: str) needs { std.sys.Stdio, bs.store.Machine } fails { bs.store.Error } {
+    let before = bs.store.status(dir)?
+    say("status current=${before.current} known=${before.known} pending=${before.pending.len()} problem=${before.problem is .Some(_)}")
+    for s in bs.store.snapshots(dir)? { say("snapshot ${s.path} version=${s.version} bytes=${s.bytes}") }
+    let store = bs.store.open_read_only(dir, .{ readers: 1 })?
+    defer bs.store.Store.close(move store)
+    say("open for reading at version ${store.status()?.current}")
+    provide { bs.store.Database(store.handle()) } {
+        say("instance ${sql.scalar<str>("SELECT id FROM instance", []) ?? "?"}")
+        say("writing gives ${try sql.exec("DELETE FROM instance", [])}")
+    }
+}
+
+priv fn copy(dir: str, to: str) -> u8 needs { std.sys.Stdio, csqlite.Sys } {
+    match try csqlite.backup(bs.store.Layout.new(dir).database, to, 5000) {
+        .Ok(_) => 0,
+        .Err(e) => {
+            say("failed $e")
+            1
+        },
+    }
+}
+
+/// One call for one line, so that lines of several threads do not mix.
+priv fn say(line: str) needs { std.sys.Stdio } {
+    // Nobody reads any more: then there is nothing left to do here.
+    if (try std.sys.Stdio.write_out("$line\n")).is_err() { std.sys.Stdio.eprintln("cannot print") }
+}
+
+priv fn number(args: [str], at: u64, fallback: u64) -> u64 {
+    if at >= args.len() { return fallback }
+    std.num.parse_u64(args[at]) ?? fallback
+}
+
+priv fn print_settings(db: bs.store.Handle) needs { std.sys.Stdio, csqlite.Sys } {
+    match try db.settings() {
+        .Ok(all) => { for s in all { say("connection $s") } },
+        .Err(e) => say("failed $e"),
+    }
+}
+
+/// Migrations beyond the real ones. `slow` takes long enough to be killed in the middle.
+priv fn migrations(set: str) -> Vec<sql.Migration> {
+    let all = bs.store.migrations()
+    add(mut all, "ledger", r#"
+        CREATE TABLE single(id TEXT PRIMARY KEY) STRICT;
+        CREATE TABLE part(grp TEXT NOT NULL, n INTEGER NOT NULL, filler BLOB, PRIMARY KEY(grp, n)) STRICT;
+    "#)
+    match set {
+        "slow" => {
+            for n in 0u64..5 {
+                add(mut all, "slow_$n", "CREATE TABLE slow_$n(x INTEGER PRIMARY KEY, y TEXT);
+                    INSERT INTO slow_$n(y) WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 20000) SELECT hex(randomblob(20)) FROM c;
+                    CREATE INDEX slow_index_$n ON slow_$n(y);")
+            }
+        },
+        "failing" => {
+            add(mut all, "good", "CREATE TABLE good(x); INSERT INTO good VALUES(1);")
+            add(mut all, "failing", "CREATE TABLE half(x); INSERT INTO good VALUES(2); INSERT INTO nowhere VALUES(1);")
+        },
+        "tampered" => { all[1].up.push("-- changed") },
+        "older" => all.truncate(all.len() - 1),
+        "bigger" => add(mut all, "bigger", "CREATE TABLE bigger(x);"),
+        _ => (),
+    }
+    all
+}
+
+priv fn add(mut all: Vec<sql.Migration>, name: str, up: str) {
+    all.push(sql.Migration { version: all.len().to_i64() + 1, name: name.clone(), up: up.clone() })
+}
+
+/// Commits by turns a single statement, a batch and a transaction. On a failure it says so,
+/// waits a little and goes on with the next id.
+priv fn write(db: bs.store.Handle, prefix: str, rounds: u64) needs { std.sys.Stdio, std.sys.Clock, csqlite.Sys } {
+    provide { bs.store.Database(db) } {
+        for n in 0..rounds {
+            let id = "$prefix-$n"
+            let (kind, result) = match n % 3 {
+                0 => ("S", try single(id)),
+                1 => ("B", try batch(id)),
+                _ => ("T", try transaction(id)),
+            }
+            match result {
+                .Ok(_) => say("$kind $id"),
+                .Err(e) => {
+                    let f = db.last_failure()
+                    say("E $id $e full=${f.is_full()} stopped=${db.stopped_by() is .Some(_)} code=${f.code} os=${f.os_error}")
+                    std.time.sleep(std.time.millis(20))
+                },
+            }
+        }
+    }
+}
+
+priv fn single(id: str) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO single(id) VALUES($id)".exec()?
+}
+
+/// The rows of a batch and of a transaction belong together: always `PARTS` of them, or none.
+priv const PARTS: i64 = 4
+
+priv fn part(id: str, n: i64) -> sql.Query {
+    sql"INSERT INTO part(grp, n, filler) VALUES($id, $n, zeroblob(1500))"
+}
+
+priv fn batch(id: str) needs { sql.Db } fails { sql.Error } {
+    let b = sql.batch()
+    for n in 0..PARTS { let _ = b.exec(part(id, n)) }
+    let _ = b.run()?
+}
+
+priv fn transaction(id: str) needs { sql.Db } fails { sql.Error } {
+    sql.tx_write(|mut tx: sql.Tx| -> () {
+        for n in 0..PARTS { let _ = tx.exec(part(id, n))? }
+    })?
+}

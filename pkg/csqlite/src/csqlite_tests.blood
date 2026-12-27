@@ -1,0 +1,513 @@
+/// Statements, values, transactions and settings, in memory and on files.
+namespace csqlite
+
+@derive(sql.Row, Eq, Show)
+priv struct Item {
+    id: i64,
+    name: str,
+}
+
+priv fn setup() needs { sql.Db } fails { sql.Error } {
+    sql.exec_script("CREATE TABLE items(id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE) STRICT;")?
+}
+
+priv fn count_items() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT count(*) FROM items".scalar<i64>()?
+}
+
+priv fn add(name: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"INSERT INTO items(name) VALUES($name)".exec()?
+}
+
+/// The failure of `r`, or `None`.
+priv fn error_of<T>(move r: Result<T, sql.Error>) -> Option<sql.Error> { r.err() }
+
+test "a row goes in and comes back" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        setup()?
+        assert add("one")? == 1
+        let made = sql"INSERT INTO items(name) VALUES(${"two"}) RETURNING id, name".returning_one<Item>()?
+        assert made == Item { id: 2, name: "two" }
+        let all = sql"SELECT id, name FROM items ORDER BY id".query_as<Item>()?
+        assert all.len() == 2 && all[0].name == "one"
+        assert sql"SELECT id, name FROM items WHERE id = ${9i64}".query_opt<Item>()? is .None
+        assert version() == 3055000
+    }
+}
+
+test "changes count rows, and nothing for statements that change none" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        setup()?
+        let _ = add("a")?
+        let _ = add("b")?
+        assert sql"UPDATE items SET name = name || 'x'".exec()? == 2
+        assert sql"CREATE TABLE other(x)".exec()? == 0
+        assert sql"DELETE FROM items WHERE id = ${77i64}".exec()? == 0
+        assert sql"DELETE FROM items".exec()? == 2
+    }
+}
+
+priv fn echo(v: sql.Val) -> sql.Val needs { sql.Db } fails { sql.Error } {
+    let rows = match sql.Db.run(.Auto, .Query, "SELECT ?1", [v.clone()], 1)? {
+        .Rows { rows } => move rows,
+        .Exec { .. } => fail sql.Error.Internal,
+    }
+    rows.items[0].vals[0].clone()
+}
+
+test "values come back as they went in" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        let empty: [u8] = []
+        let big = Vec.filled<u8>(5_000_000, 171)
+        let values: Vec<sql.Val> = [
+            sql.null(),
+            sql.int(0),
+            sql.int(std.i64.MIN),
+            sql.int(std.i64.MAX),
+            sql.real(0.1),
+            sql.real(-1.5e300),
+            sql.text(""),
+            sql.text("a\0b"),
+            sql.text("é 🩸 \u{FFFF}"),
+            sql.bytes(empty),
+            sql.bytes([0, 255, 10]),
+            sql.bytes(big),
+        ]
+        for v in values { assert echo(v)? == v }
+        assert echo(sql.bool(true))? == sql.int(1)
+        // An empty text and an empty blob are not NULL, and not each other.
+        assert sql"SELECT typeof(${""}) || typeof(${empty.to_vec()})".scalar<str>()? == "textblob"
+        let inf = 1.0e308 * 10.0
+        assert echo(sql.real(inf))? == sql.real(inf)
+    }
+}
+
+test "a value SQLite cannot store is refused, not turned into NULL" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        let zero = 0.0
+        assert error_of(try echo(sql.real(zero / zero))) is .Some(.Usage)
+        assert Control.last_failure().message.contains("NaN")
+        assert error_of(try echo(sql.ext(.Postgres, 1, false, []))) is .Some(.Usage)
+    }
+}
+
+test "text that is not UTF-8 fails, and is not committed by RETURNING" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        sql.exec_script("CREATE TABLE raw(t TEXT)")?
+        assert error_of(try sql"SELECT CAST(x'ff' AS TEXT)".scalar<str>()) is .Some(.Decode)
+        for bad in ["c080", "eda080", "f4908080", "e282", "80", "f8888080"] {
+            let q = "SELECT CAST(x'$bad' AS TEXT)"
+            assert error_of(try sql.scalar<str>(q, [])) is .Some(.Decode)
+        }
+        let r = try sql.Db.run(.Auto, .Returning, "INSERT INTO raw VALUES(CAST(x'ff' AS TEXT)) RETURNING t", [], 0)
+        assert error_of(move r) is .Some(.Decode)
+        assert sql"SELECT count(*) FROM raw".scalar<i64>()? == 0
+    }
+}
+
+test "errors have the right sort, and the full story is kept" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        setup()?
+        sql.exec_script("CREATE TABLE child(item INTEGER NOT NULL REFERENCES items(id), n INTEGER CHECK(n > 0)) STRICT")?
+        let _ = add("a")?
+        assert error_of(try add("a")) is .Some(.UniqueViolation)
+        let f = Control.last_failure()
+        assert f.code == 2067 && f.message.contains("items.name")
+        assert error_of(try sql"INSERT INTO items(id, name) VALUES(1, 'z')".exec()) is .Some(.UniqueViolation)
+        assert error_of(try sql"INSERT INTO child VALUES(99, 1)".exec()) is .Some(.ForeignKeyViolation)
+        assert error_of(try sql"INSERT INTO child VALUES(1, 0)".exec()) is .Some(.Constraint)
+        assert error_of(try sql"INSERT INTO child VALUES(1, 'x')".exec()) is .Some(.Constraint)
+        assert error_of(try sql.exec("SELECT 1 FROM FROM items", [])) is .Some(.Syntax { at: 14 })
+        assert error_of(try sql.exec("SELECT * FROM nowhere", [])) is .Some(.Syntax { .. })
+        assert error_of(try sql.exec("SELECT \"no such column\"", [])) is .Some(.Syntax { .. })
+        assert Control.stopped_by() is .None
+    }
+}
+
+test "one call takes one statement and exactly its values" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        setup()?
+        assert error_of(try sql.exec("INSERT INTO items(name) VALUES('a'); DELETE FROM items", [])) is .Some(.Usage)
+        assert error_of(try sql.exec("SELECT 1; nonsense", [])) is .Some(.Usage)
+        assert error_of(try sql.exec("", [])) is .Some(.Usage)
+        assert error_of(try sql.exec("-- nothing", [])) is .Some(.Usage)
+        assert error_of(try sql.exec("SELECT 1\0; DROP TABLE items", [])) is .Some(.Usage)
+        assert error_of(try sql.exec("SELECT ?1, ?2", [sql.int(1)])) is .Some(.Usage)
+        assert error_of(try sql.exec("SELECT 1", [sql.int(1)])) is .Some(.Usage)
+        assert sql.exec("INSERT INTO items(name) VALUES('a'); -- done", [])? == 1
+        assert count_items()? == 1
+    }
+}
+
+test "a transaction commits as a whole or not at all" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        setup()?
+        let id = sql.Db.begin(.Immediate)?
+        let _ = sql.Db.run(.In(id), .Exec, "INSERT INTO items(name) VALUES('a')", [], 0)?
+        sql.Db.rollback(id)?
+        assert count_items()? == 0
+        assert error_of(try sql.Db.commit(id)) is .Some(.Transaction)
+        assert error_of(try sql.Db.rollback(id)) is .Some(.Transaction)
+        assert error_of(try sql.Db.run(.In(id), .Exec, "SELECT 1", [], 0)) is .Some(.Transaction)
+        assert error_of(try sql.Db.run(.In(0), .Exec, "SELECT 1", [], 0)) is .Some(.Transaction)
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            let _ = tx.exec(sql"INSERT INTO items(name) VALUES('b')")?
+            let _ = tx.exec(sql"INSERT INTO items(name) VALUES('c')")?
+        })?
+        assert count_items()? == 2
+    }
+}
+
+test "a commit that fails is over and rolled back" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        setup()?
+        sql.exec_script("CREATE TABLE child(item INTEGER REFERENCES items(id) DEFERRABLE INITIALLY DEFERRED) STRICT")?
+        let id = sql.Db.begin(.Immediate)?
+        let _ = sql.Db.run(.In(id), .Exec, "INSERT INTO child VALUES(5)", [], 0)?
+        assert error_of(try sql.Db.commit(id)) is .Some(.ForeignKeyViolation)
+        assert error_of(try sql.Db.rollback(id)) is .Some(.Transaction)
+        // The rollback that came too late does not hide why the commit failed.
+        assert Control.last_failure().code == 787
+        assert sql"SELECT count(*) FROM child".scalar<i64>()? == 0
+        assert add("next")? == 1
+    }
+}
+
+priv fn nested(ok: bool) needs { sql.Db } fails { sql.Error } {
+    sql.savepoint(|| -> () {
+        let _ = add(if ok { "kept" } else { "dropped" })?
+        if !ok { fail sql.Error.NotFound }
+    })?
+}
+
+test "savepoints nest" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        setup()?
+        sql.tx_write(|mut tx: sql.Tx| -> () {
+            provide { sql.InTx(tx.id()) } {
+                nested(true)?
+                assert error_of(try nested(false)) is .Some(.NotFound)
+            }
+        })?
+        assert sql"SELECT name FROM items".scalar<str>()? == "kept"
+    }
+}
+
+test "transactions cannot be opened, ended or weakened through SQL text" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        setup()?
+        for text in ["BEGIN", "COMMIT", "SAVEPOINT x", "PRAGMA synchronous = OFF", "PRAGMA foreign_keys = 0", "PRAGMA journal_mode = DELETE"] {
+            assert error_of(try sql.exec(text, [])) is .Some(.Usage)
+        }
+        assert error_of(try sql.exec_script("INSERT INTO items(name) VALUES('a'); COMMIT; SELECT 1")) is .Some(.Usage)
+        assert count_items()? == 0
+        let id = sql.Db.begin(.Immediate)?
+        assert error_of(try sql.Db.run(.In(id), .Exec, "COMMIT", [], 0)) is .Some(.Usage)
+        // A savepoint statement that was compiled inside a transaction must not open one later.
+        let _ = sql.Db.run(.In(id), .Exec, "SAVEPOINT x", [], 7)?
+        sql.Db.commit(id)?
+        assert error_of(try sql.Db.run(.Auto, .Exec, "SAVEPOINT x", [], 7)) is .Some(.Usage)
+        assert add("after")? == 1
+        assert sql"SELECT foreign_keys FROM pragma_foreign_keys".scalar<i64>()? == 1
+    }
+}
+
+test "a batch outside a transaction is all or nothing" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        setup()?
+        let b = sql.batch()
+        let first = b.exec(sql"INSERT INTO items(name) VALUES('a')")
+        let seen = b.query_all<Item>(sql"SELECT id, name FROM items")
+        let out = b.run()?
+        assert out.exec(first)? == 1 && out.rows(seen)?.len() == 1
+        let bad = sql.batch()
+        let _ = bad.exec(sql"INSERT INTO items(name) VALUES('b')")
+        let _ = bad.exec(sql"INSERT INTO items(name) VALUES('a')")
+        assert (try bad.run()).err() is .Some(.UniqueViolation)
+        assert count_items()? == 1
+        assert sql.Db.run_batch(.Auto, [])?.len() == 0
+    }
+}
+
+test "a script is all or nothing, and says where it is wrong" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        assert error_of(try sql.exec_script("CREATE TABLE a(x); CREATE TABLE b(x); SELEKT 1;")) is .Some(.Syntax { at: 38 })
+        assert sql"SELECT count(*) FROM sqlite_schema".scalar<i64>()? == 0
+        sql.exec_script("-- only words\n;;  ")?
+        sql.exec_script("")?
+        sql.exec_script("CREATE TABLE t(x); CREATE TRIGGER g AFTER INSERT ON t BEGIN UPDATE t SET x = 1; END; INSERT INTO t VALUES(5)")?
+        assert sql"SELECT x FROM t".scalar<i64>()? == 1
+    }
+}
+
+test "a statement survives a change of the schema, and the cache stays bounded" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        setup()?
+        let _ = add("a")?
+        for n in 0u64..3 {
+            let rows = match sql.Db.run(.Auto, .Query, "SELECT * FROM items", [], 42)? {
+                .Rows { rows } => move rows,
+                .Exec { .. } => fail sql.Error.Internal,
+            }
+            assert rows.columns.len() == 2 + n && rows.items[0].vals.len() == 2 + n
+            sql.exec_script("ALTER TABLE items ADD COLUMN c$n INTEGER")?
+        }
+        // More shapes than the cache has places, and an id shared by all of them.
+        for n in 0..400 {
+            let text = "SELECT $n"
+            for _ in 0..2 {
+                match sql.Db.run(.Auto, .Query, text, [], 5)? {
+                    .Rows { rows } => { assert rows.items[0].vals[0] == sql.int(n.to_i64()) },
+                    .Exec { .. } => fail sql.Error.Internal,
+                }
+            }
+        }
+    }
+}
+
+test "full-text search is there, and quoted words are never text" {
+    provide { Sys, Open("", .{ access: .Memory }) } {
+        sql.exec_script("CREATE VIRTUAL TABLE notes USING fts5(body); INSERT INTO notes VALUES('blood is thicker'), ('water')")?
+        assert sql"SELECT count(*) FROM notes WHERE notes MATCH ${"thicker"}".scalar<i64>()? == 1
+        assert sql"SELECT count(*) > 0 FROM dbstat".scalar<bool>()?
+    }
+}
+
+test "a file keeps its data, and every connection has the settings" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("csqlite")?
+        defer { dir.close()? }
+        let path = dir.join("a # b%?.db")?
+        create(path)?
+        assert (try create(path)).is_err()
+        provide { Open(path, .{ access: .Write, readers: 3 }) } {
+            let all = Control.settings()?
+            assert all.len() == 4
+            for i in 0..all.len() {
+                let s = all[i]
+                assert s.writer == (i == 0) && s.query_only == (i > 0)
+                assert s.wal && s.synchronous == 2 && s.foreign_keys && !s.trusted_schema && s.cell_size_check
+            }
+            setup()?
+            let _ = add("kept")?
+            // Reading goes to a connection that cannot write.
+            assert error_of(try sql"INSERT INTO items(name) VALUES('x') RETURNING id, name".query_one<Item>()) is .Some(.Usage)
+            assert error_of(try sql.scalar<i64>("PRAGMA query_only = 0", [])) is .Some(.Usage)
+            assert sql"VACUUM".exec()? == 0
+        }
+        assert check(path, 1000)? == []
+        assert !std.sys.Fs.exists("$path-wal")?
+        provide { Open(path, .{ access: .Inspect, readers: 1 }) } {
+            assert count_items()? == 1
+            assert error_of(try add("no")) is .Some(.Usage)
+            assert error_of(try sql.exec_script("SELECT 1")) is .Some(.Usage)
+            assert (try sql.Db.begin(.Immediate)).err() is .Some(.Usage)
+        }
+        assert std.sys.Fs.list(dir.path())?.len() == 1
+    }
+}
+
+test "a reading transaction sees one moment" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("csqlite")?
+        defer { dir.close()? }
+        provide { Open(dir.join("a.db")?, .{ readers: 2 }) } {
+            setup()?
+            let id = sql.Db.begin(.ReadOnly)?
+            let _ = add("later")?
+            match sql.Db.run(.In(id), .Query, "SELECT count(*) FROM items", [], 0)? {
+                .Rows { rows } => { assert rows.items[0].vals[0] == sql.int(0) },
+                .Exec { .. } => fail sql.Error.Internal,
+            }
+            assert error_of(try sql.Db.run(.In(id), .Exec, "DELETE FROM items", [], 0)) is .Some(.Usage)
+            assert count_items()? == 1
+            sql.Db.commit(id)?
+        }
+    }
+}
+
+test "who waits too long for the writer gets Busy, and reading goes on" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("csqlite")?
+        defer { dir.close()? }
+        provide { Open(dir.join("a.db")?, .{ readers: 1, wait_ms: 60 }) } {
+            setup()?
+            let id = sql.Db.begin(.Exclusive)?
+            assert error_of(try add("x")) is .Some(.Busy)
+            assert (try sql.Db.begin(.Deferred)).err() is .Some(.Busy)
+            assert count_items()? == 0
+            let reading = sql.Db.begin(.ReadOnly)?
+            assert error_of(try count_items()) is .Some(.Busy)
+            sql.Db.rollback(reading)?
+            sql.Db.rollback(id)?
+            assert add("x")? == 1
+        }
+    }
+}
+
+/// Adds `rounds` rows, by turns with single statements, batches and transactions, and reads in
+/// between. Each round moves two counters together, and no reader may see them apart.
+priv fn hammer(who: u64, rounds: u64) needs { sql.Db } fails { sql.Error } {
+    for n in 0..rounds {
+        let name = "$who-$n"
+        match n % 3 {
+            0 => { let _ = sql"UPDATE pair SET a = a + 1, b = b + 1".exec()? },
+            1 => {
+                let b = sql.batch()
+                let _ = b.exec(sql"UPDATE pair SET a = a + 1")
+                let _ = b.exec(sql"UPDATE pair SET b = b + 1")
+                let _ = b.run()?
+            },
+            _ => {
+                sql.tx_write(|mut tx: sql.Tx| -> () {
+                    let _ = tx.exec(sql"UPDATE pair SET a = a + 1")?
+                    let _ = tx.exec(sql"UPDATE pair SET b = b + 1")?
+                })?
+            },
+        }
+        let _ = add(name)?
+        assert sql"SELECT a - b FROM pair".scalar<i64>()? == 0
+    }
+}
+
+/// `sql.Db` itself cannot go to another thread, so each thread provides it from the handle.
+priv fn hammer_on(pool: Handle, who: u64) -> bool needs { Sys } {
+    provide { On(pool) } { (try hammer(who, 30)).is_ok() }
+}
+
+test "many threads share one pool" {
+    provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
+        let dir = std.r#test.TempDir.with_prefix("csqlite")?
+        defer { dir.close()? }
+        let path = dir.join("a.db")?
+        let copy = dir.join("copy.db")?
+        let pool = Pool.open(path, .{ readers: 3, wait_ms: 60000 })?
+        defer Pool.close(move pool)
+        let handle = pool.handle()
+        provide { On(handle) } {
+            setup()?
+            sql.exec_script("CREATE TABLE pair(a INTEGER, b INTEGER) STRICT; INSERT INTO pair VALUES(0, 0)")?
+        }
+        // The ninth worker copies the file while the others write.
+        let done = std.tasks.run_workers(9) { who =>
+            if who < 8 { hammer_on(handle, who) } else { (try backup(path, copy, 60000)).is_ok() }
+        }
+        for ok in done { assert ok }
+        provide { On(handle) } {
+            assert count_items()? == 240
+            assert sql"SELECT a FROM pair".scalar<i64>()? == 240
+        }
+        assert check(copy, 1000)? == []
+    }
+}
+
+test "a copy is complete, and nothing is overwritten" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("csqlite")?
+        defer { dir.close()? }
+        let path = dir.join("a.db")?
+        let copy = dir.join("copy.db")?
+        provide { Open(path, .{ readers: 1 }) } {
+            setup()?
+            let _ = add("one")?
+            backup(path, copy, 1000)?
+            // A transaction in progress is not in the copy, and does not hold it up.
+            let id = sql.Db.begin(.Immediate)?
+            let _ = sql.Db.run(.In(id), .Exec, "INSERT INTO items(name) VALUES('half')", [], 0)?
+            backup(path, dir.join("second.db")?, 1000)?
+            sql.Db.rollback(id)?
+        }
+        let taken = (try backup(path, copy, 1000)).err()
+        assert taken is .Some(f) && f.os_error == 17
+        assert (try backup(dir.join("none.db")?, dir.join("x.db")?, 1000)).is_err()
+        assert !std.sys.Fs.exists(dir.join("x.db")?)?
+        for name in ["copy.db", "second.db"] {
+            assert check(dir.join(name)?, 1000)? == []
+            provide { Open(dir.join(name)?, .{ access: .Inspect, readers: 1 }) } { assert count_items()? == 1 }
+            assert !std.sys.Fs.exists("${dir.join(name)?}-shm")?
+        }
+    }
+}
+
+/// Why the database at `path` does not open, or `None`.
+priv fn open_failure(path: str) -> Option<Failure> needs { Sys } {
+    match try Pool.open(path, .{ access: .Write }) {
+        .Ok(pool) => {
+            Pool.close(move pool)
+            .None
+        },
+        .Err(f) => .Some(f),
+    }
+}
+
+test "check finds damage, dangling references and files that are no database" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("csqlite")?
+        defer { dir.close()? }
+        let path = dir.join("a.db")?
+        provide { Open(path, .{ readers: 1 }) } {
+            setup()?
+            sql.exec_script("CREATE TABLE child(item INTEGER REFERENCES items(id)) STRICT")?
+            for n in 0..500 { let _ = add("a longer name, to fill some pages, $n")? }
+        }
+        let bytes = std.sys.Fs.read(path)?
+        for i in 12288..20480 { bytes[i] = 90 }
+        std.sys.Fs.write(path, bytes)?
+        assert check(path, 1000)?.len() > 0
+        std.sys.write_text(path, "this is a letter, not a database, and long enough to be read as a header of one, or so I hope.....")?
+        assert check(path, 1000)?.len() == 1
+        assert open_failure(path) is .Some(f) && f.is_damaged()
+    }
+}
+
+test "after damage is found the pool stops writing" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("csqlite")?
+        defer { dir.close()? }
+        let path = dir.join("a.db")?
+        provide { Open(path, .{ readers: 1 }) } {
+            setup()?
+            for n in 0..500 { let _ = add("a longer name, to fill some pages, $n")? }
+        }
+        let bytes = std.sys.Fs.read(path)?
+        for i in 8192..bytes.len() { bytes[i] = 90 }
+        std.sys.Fs.write(path, bytes)?
+        provide { Open(path, .{ readers: 1 }) } {
+            assert Control.stopped_by() is .None
+            assert error_of(try sql"SELECT count(*) FROM items WHERE name <> 'x'".scalar<i64>()) is .Some(.Internal)
+            assert Control.stopped_by() is .Some(f) && f.is_damaged()
+            assert error_of(try sql"CREATE TABLE more(x)".exec()) is .Some(.Connection)
+            assert Control.last_failure().is_stopped()
+            assert (try sql.Db.begin(.Immediate)).err() is .Some(.Connection)
+        }
+    }
+}
+
+/// How many locks the kernel holds on the file at `path`, for any process.
+priv fn locks_on(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let inode = std.sys.Fs.stat(path)?.inode
+    let n: u64 = 0
+    for line in std.sys.Fs.read_text("/proc/locks")?.lines() {
+        if line.contains(":$inode ") { n += 1 }
+    }
+    n
+}
+
+@target(os: "linux")
+test "checking a database that this process has open keeps its locks" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("csqlite")?
+        defer { dir.close()? }
+        let path = dir.join("a.db")?
+        create(path)?
+        provide { Open(path, .{ readers: 1 }) } {
+            // Closing any descriptor of a file drops every lock that the process has on it. SQLite
+            // guards against that. Opening the file past SQLite would break it.
+            let before = locks_on(path)?
+            assert before > 0
+            assert check(path, 1000)? == []
+            assert locks_on(path)? == before
+        }
+        assert !std.sys.Fs.exists("$path-shm")?
+    }
+}

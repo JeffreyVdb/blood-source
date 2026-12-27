@@ -1,0 +1,271 @@
+/// Open databases, and the way of a statement to C and back.
+namespace csqlite
+
+/// How a file is opened.
+@derive(Copy, Eq, Show)
+pub enum Access {
+    /// Read and write. The file has to exist.
+    Write,
+    /// Read and write, and create the file if there is none.
+    Create,
+    /// Read a database that another process may be writing. SQLite can leave empty `-wal` and
+    /// `-shm` files behind when nobody else has the database open.
+    Read,
+    /// Read a database that nobody writes. Leaves no files behind and takes no locks.
+    Inspect,
+    /// A fresh database in memory, for tests. The path does not matter. It behaves like a file,
+    /// except that everything takes turns on one connection.
+    Memory,
+}
+
+/// How a database is opened. Every number has a sensible default.
+@derive(Copy, Eq, Show)
+pub struct OpenOptions {
+    pub access: Access = .Create,
+    /// Connections that only read, up to 64. With 0, reading waits for the writer.
+    pub readers: u32 = 4,
+    /// How long a caller waits for a connection, and SQLite for a lock of another process.
+    pub wait_ms: u32 = 5000,
+    /// Prepared statements that each connection keeps, up to 1024.
+    pub statements: u32 = 128,
+}
+
+priv fn Access.code(a: Access) -> i32 {
+    match a { .Write => 0, .Create => 1, .Read => 2, .Inspect => 3, .Memory => 4 }
+}
+
+/// An open database. It has to be closed.
+pub linear struct Pool {
+    priv raw: u64,
+}
+
+/// An open database, as `On` takes it. Any thread may use it, because the C side does the locking.
+/// It is no longer valid once the pool is closed.
+//
+// Blood 0.0.24 lets no `linear` struct into a layer that threads share, hence this second type.
+@derive(Copy)
+pub struct Handle {
+    priv raw: u64,
+}
+
+/// The handle for `On`.
+pub fn Pool.handle(pool: Pool) -> Handle { Handle { raw: pool.raw } }
+
+/// Opens the database at `path`. Every connection has been configured and has read the file.
+pub fn Pool.open(path: str, options: OpenOptions) -> Pool needs { Sys } fails { Failure } {
+    Pool { raw: open_handle(path, options)?.raw }
+}
+
+/// Closes every connection. What is still open in a transaction is rolled back.
+pub fn Pool.close(move pool: Pool) needs { Sys } {
+    let Pool { raw } = move pool
+    close_handle(Handle { raw })
+}
+
+priv fn open_handle(path: str, options: OpenOptions) -> Handle needs { Sys } fails { Failure } {
+    let raw: u64 = 0
+    check_code(Sys.csq_open(path, options.access.code(), options.readers, options.wait_ms, options.statements, mut raw))?
+    Handle { raw }
+}
+
+priv fn close_handle(pool: Handle) needs { Sys } { Sys.csq_close(pool.raw) }
+
+/// What one connection answers about the settings that keep data safe.
+@derive(Copy, Eq, Show)
+pub struct Settings {
+    pub writer: bool,
+    pub wal: bool,
+    /// 2 is FULL.
+    pub synchronous: i64,
+    pub foreign_keys: bool,
+    pub trusted_schema: bool,
+    pub cell_size_check: bool,
+    pub query_only: bool,
+}
+
+priv const SETTINGS: u64 = 7
+priv const MAX_CONNECTIONS: u64 = 65
+
+/// Asks every connection for its settings, the writer first. Waits until all of them are free.
+pub fn Handle.settings(pool: Handle) -> Vec<Settings> needs { Sys } fails { Failure } {
+    let raw = Vec.filled<i64>(SETTINGS * MAX_CONNECTIONS, 0)
+    let count = Sys.csq_settings(pool.raw, mut raw)
+    if count < 0 { fail failure_now() }
+    let out: Vec<Settings> = []
+    for i in 0..count.to_u64() {
+        let at = i * SETTINGS
+        out.push(Settings {
+            writer: raw[at] == 1,
+            wal: raw[at + 1] == 1,
+            synchronous: raw[at + 2],
+            foreign_keys: raw[at + 3] == 1,
+            trusted_schema: raw[at + 4] == 1,
+            cell_size_check: raw[at + 5] == 1,
+            query_only: raw[at + 6] == 1,
+        })
+    }
+    out
+}
+
+/// The error after which the pool stopped writing, or `None` while it writes.
+pub fn Handle.stopped_by(pool: Handle) -> Option<Failure> needs { Sys } {
+    if Sys.csq_health(pool.raw) == 0 { return .None }
+    .Some(failure_now())
+}
+
+// A request is: number of statements, u8 "all of them only read", u8 "wrap them in a
+// transaction", then for each statement its kind, id, text and values. A reply is, for each
+// statement, the number of changed rows, or the columns and then the rows, each after a 1, with a
+// 0 at the end. Numbers have 8 bytes, little-endian. C and Blood run on the same machine, and
+// every platform we build for is little-endian.
+
+priv const VAL_NULL: u8 = 0
+priv const VAL_INT: u8 = 1
+priv const VAL_REAL: u8 = 2
+priv const VAL_TEXT: u8 = 3
+priv const VAL_BYTES: u8 = 4
+
+priv fn put_header(mut out: std.bytes.Bytes, count: u64, only_reads: bool, wrap: bool) {
+    out.push_u64_le(count)
+    out.push_byte(if only_reads { 1 } else { 0 })
+    out.push_byte(if wrap { 1 } else { 0 })
+}
+
+priv fn put_text(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_u64_le(bytes.len())
+    out.push_bytes(bytes)
+}
+
+priv fn put_statement(mut out: std.bytes.Bytes, kind: sql.BatchKind, text: str, params: [sql.Val], stmt_id: u64) fails { sql.Error } {
+    out.push_byte(match kind { .Exec => 0, .Query => 1, .Returning => 2 })
+    out.push_u64_le(stmt_id)
+    put_text(mut out, text)
+    out.push_u64_le(params.len())
+    for v in params {
+        match v {
+            .Null => out.push_byte(VAL_NULL),
+            .Bool(b) => {
+                out.push_byte(VAL_INT)
+                out.push_u64_le(if b { 1 } else { 0 })
+            },
+            .Int(n) => {
+                out.push_byte(VAL_INT)
+                out.push_u64_le(n.to_u64())
+            },
+            .Real(f) => {
+                out.push_byte(VAL_REAL)
+                out.push_u64_le(f.to_bits())
+            },
+            .Text(s) => {
+                out.push_byte(VAL_TEXT)
+                put_text(mut out, s)
+            },
+            .Bytes(b) => {
+                out.push_byte(VAL_BYTES)
+                put_text(mut out, b)
+            },
+            .Ext { .. } => fail sql.Error.Usage,
+        }
+    }
+}
+
+// The reply comes from our own C code. If it is cut short all the same, that is `Internal`, not
+// a trap that ends the server.
+
+priv fn read_u64(mut r: std.bytes.Reader) -> u64 fails { sql.Error } {
+    let .Some(n) = r.u64_le() else { fail sql.Error.Internal }
+    n
+}
+
+priv fn read_u8(mut r: std.bytes.Reader) -> u8 fails { sql.Error } {
+    let .Some(n) = r.u8() else { fail sql.Error.Internal }
+    n
+}
+
+priv fn read_bytes(mut r: std.bytes.Reader) -> [u8] from { r } fails { sql.Error } {
+    let len = read_u64(mut r)?
+    let .Some(bytes) = r.take(len) else { fail sql.Error.Internal }
+    bytes
+}
+
+priv fn read_text(mut r: std.bytes.Reader) -> str fails { sql.Error } {
+    let bytes = read_bytes(mut r)?
+    std.bytes.to_str(bytes) catch { std.Malformed { .. } => fail sql.Error.Decode }
+}
+
+priv fn read_value(mut r: std.bytes.Reader) -> sql.Val fails { sql.Error } {
+    match read_u8(mut r)? {
+        VAL_NULL => .Null,
+        VAL_INT => .Int(read_u64(mut r)?.to_i64()),
+        VAL_REAL => .Real(std.f64.from_bits(read_u64(mut r)?)),
+        VAL_TEXT => .Text(read_text(mut r)?),
+        VAL_BYTES => sql.bytes(read_bytes(mut r)?),
+        _ => fail sql.Error.Internal,
+    }
+}
+
+priv fn read_result(mut r: std.bytes.Reader, kind: sql.BatchKind) -> sql.BatchOut fails { sql.Error } {
+    if kind is .Exec { return .Exec { changes: read_u64(mut r)?.to_i64() } }
+    let width = read_u64(mut r)?
+    let columns: Vec<str> = []
+    for _ in 0..width { columns.push(read_text(mut r)?) }
+    let items: Vec<sql.Record> = []
+    while read_u8(mut r)? == 1 {
+        let vals: Vec<sql.Val> = Vec.with_capacity(width)
+        for _ in 0..width { vals.push(read_value(mut r)?) }
+        items.push(sql.Record { vals })
+    }
+    .Rows { rows: sql.Rows { columns, items } }
+}
+
+priv fn scope_id(tx: sql.TxScope) -> u64 fails { sql.Error } {
+    match tx {
+        .Auto => 0,
+        .In(id) => if id == 0 { fail sql.Error.Transaction } else { id },
+    }
+}
+
+/// Sends a request and gives back the reply.
+priv fn send(pool: Handle, tx: u64, request: std.bytes.Bytes) -> std.bytes.Bytes needs { Sys } fails { sql.Error } {
+    let reply: u64 = 0
+    let len: u64 = 0
+    check_sql(Sys.csq_run(pool.raw, tx, request, mut reply, mut len))?
+    take_reply(reply, len)
+}
+
+priv fn pool_run(pool: Handle, tx: sql.TxScope, kind: sql.BatchKind, text: str, params: [sql.Val], stmt_id: u64) -> sql.BatchOut
+    needs { Sys } fails { sql.Error } {
+    let id = scope_id(tx)?
+    let request = std.bytes.Bytes.with_capacity(64 + text.len() + params.len() * 16)
+    // One statement is a transaction already. RETURNING gets one of its own, so that a row that
+    // cannot be read back is not committed either.
+    put_header(mut request, 1, kind is .Query, kind is .Returning)
+    put_statement(mut request, kind, text, params, stmt_id)?
+    let reply = send(pool, id, request)?
+    let r = std.bytes.Reader.new(reply)
+    read_result(mut r, kind)?
+}
+
+priv fn pool_run_batch(pool: Handle, tx: sql.TxScope, ops: [sql.BatchOp]) -> Vec<sql.BatchOut> needs { Sys } fails { sql.Error } {
+    let id = scope_id(tx)?
+    let out: Vec<sql.BatchOut> = Vec.with_capacity(ops.len())
+    if ops.len() == 0 { return out }
+    let only_reads = true
+    for op in ops { if !(op.kind is .Query) { only_reads = false } }
+    let request = std.bytes.Bytes.new()
+    put_header(mut request, ops.len(), only_reads, true)
+    for op in ops { put_statement(mut request, op.kind, op.sql, op.params, op.stmt_id)? }
+    let reply = send(pool, id, request)?
+    let r = std.bytes.Reader.new(reply)
+    for op in ops { out.push(read_result(mut r, op.kind)?) }
+    out
+}
+
+priv fn pool_begin(pool: Handle, mode: sql.TxMode) -> u64 needs { Sys } fails { sql.Error } {
+    let id: u64 = 0
+    // A deferred transaction would find out only at its first write that another one is ahead of
+    // it, and could then only give up. So it takes its turn at the start.
+    let code = match mode { .Deferred | .Immediate => 0, .Exclusive => 1, .ReadOnly => 2 }
+    check_sql(Sys.csq_begin(pool.raw, code, mut id))?
+    id
+}

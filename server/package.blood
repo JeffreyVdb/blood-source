@@ -3,6 +3,8 @@ Package {
     version: "0.1.0"
     src: "src"
     entry: "bs.main"
+    // For std.os.Libc: bs.store asks who owns the data directory.
+    ffi: Ffi {}
     deps: [
         Dep { name: "csqlite", caps: [.Clock], allow_ffi: true }
         Dep { name: "httpd", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
