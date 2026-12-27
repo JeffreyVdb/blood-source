@@ -69,6 +69,11 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
         .Int("processes", git.short.to_i64()),
         .Int("memory_mb", (git.large_room / 1_048_576).to_i64()),
     ])
+    if options.memory_mb > 0 && git.large_room > git.available {
+        std.Log.log(.Warn, "git", "git.memory_mb exceeds the memory available to the whole service", [
+            .Uint("memory_mb", options.memory_mb), .Uint("available_mb", git.available / 1_048_576),
+        ])
+    }
     if bs.vcs.Sys.can_limit() == 0 {
         std.Log.log(.Warn, "git", "the system does not let the server limit the memory and the processor time of Git: allow it the call prlimit64", [])
     }

@@ -8,13 +8,27 @@ priv fn limited(script: str, may: Allowance) -> Child needs { Machine } fails { 
     start_child(words.bytes.view_of(), 3, 1, 20_000, .Short, may)?
 }
 
+test "Git fits the memory of the service" {
+    let git = Found { program: "git", version: OLDEST, short: 8, long: 24 }
+    fit(mut git, 16 * GIB, 0)
+    assert (git.large_room, git.long, git.heavy, git.streams) == (4 * GIB, 24, 2, 5)
+    for mb in [3200u64, 1600, 800] {
+        let all = mb * MIB
+        fit(mut git, all, 0)
+        assert git.large_room == all / 2 && git.long == 1 && git.heavy == 1 && git.streams == 1
+        for slot in [Slot.Stream, .Heavy, .Aside, .Long, .Short] { assert git.allowance(slot).memory <= all / 2 }
+    }
+    fit(mut git, 800 * MIB, 4096)
+    assert git.large_room == 4 * GIB && git.streams == 1
+}
+
 test "a process has as much memory and processor as it may, and so has what it starts" {
     provide { TestMachine } {
         provide { Engine.Of(test_git()?) } {
             let git = Engine.found()
             let asks = "ulimit -d; ulimit -c; cat /proc/self/oom_score_adj; sh -c 'ulimit -d'"
             let said = std.text.from_utf8_lossy(capture(limited(asks, git.allowance(.Short))?, [], 1000)?.output)
-            let kib = QUESTION_ROOM / 1024
+            let kib = git.allowance(.Short).memory / 1024
             assert said == "$kib\n0\n800\n$kib\n"
             let busy = limited("while :; do :; done", Allowance { memory: 0, seconds: 1, score: 0 })?
             assert capture(move busy, [], 1000)?.code == 256 + SIGNAL_CPU
@@ -29,14 +43,15 @@ test "a question that needs too much memory is asked once more as one of the few
         let fake = tmp.join("git")?
         let script = r#"
 if [ "$1" = version ]; then echo git version 2.50.0; exit 0; fi
-if [ "$(ulimit -d)" -gt 300000 ]; then echo fine; exit 0; fi
+if [ "$(ulimit -d)" -gt QUESTION_KIB ]; then echo fine; exit 0; fi
 echo 'fatal: Out of memory, malloc failed (tried to allocate 9 bytes)' >&2
 echo 'fatal: unable to read 1234' >&2
 exit 128
 "#
-        fake_program(fake, script)?
+        let short = std.num.min(QUESTION_ROOM, memory() / 8) / 1024
+        fake_program(fake, script.replace("QUESTION_KIB", "$short"))?
         let git = find_git(EngineOptions { program: fake })?
-        assert git.heavy >= 1 && git.streams >= 2 && git.large_room >= 2 * GIB
+        assert git.heavy >= 1 && git.streams >= 1 && git.large_room <= git.available / 2
         provide { Engine.Of(git) } {
             let repo = Repository.at("/nowhere")
             let cmd = Command { args: ["ask"] }

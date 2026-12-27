@@ -44,12 +44,12 @@ Blood Source takes each setting from the first place that has it:
 | `ssh.user` | `BLOOD_SOURCE_SSH_USER` | none | `git` | The user of this machine whom people log in as for Git over SSH. It has to exist, and it cannot be `root` |
 | `ssh.host` | `BLOOD_SOURCE_SSH_HOST` | none | not set | The host in SSH addresses for cloning. Not set, it is the one of `public_url` |
 | `ssh.port` | `BLOOD_SOURCE_SSH_PORT` | none | `22` | The port that people are shown in SSH addresses for cloning. It does not change the port on which sshd listens |
-| `ssh.sessions` | `BLOOD_SOURCE_SSH_SESSIONS` | none | `32` | How many people can use Git over SSH at the same time, 1 to 1024. One account gets three quarters of that at most, with all its keys together. Each needs two threads, so the highest number depends on the machine, as for `http.workers` |
+| `ssh.sessions` | `BLOOD_SOURCE_SSH_SESSIONS` | none | `32` | How many people can use Git over SSH at the same time, 1 to 1024. One person gets three quarters of that at most, with all their agents and keys together. Each needs two threads, so the highest number depends on the machine, as for `http.workers` |
 | `git.program` | `BLOOD_SOURCE_GIT_PROGRAM` | | `git` | The Git to use: a name that is looked for in `PATH`, or an absolute path. Git 2.43 or newer has to be installed, and the server does not start without it. From 2.52 on, directories of large repositories are shown faster |
 | `git.processes` | `BLOOD_SOURCE_GIT_PROCESSES` | | `0` | How many short Git commands run at the same time, up to 1024. `0` takes twice the number of processor cores, but at least 8 and at most 64. Others wait, and after 20 seconds the server says that it is busy. Clones, pushes and maintenance do not count here: there is a place for each that `http.exchanges` and `ssh.sessions` let in, and as many as this number for maintenance, but at least 8. One more prepares pages after a push |
 | `git.archive_mb` | `BLOOD_SOURCE_GIT_ARCHIVE_MB` | none | `8192` | How many MiB an archive of a repository may have as it is sent, 1 to 1048576. One that gets larger ends there, and the client sees that it is not whole |
 | `git.archive_seconds` | `BLOOD_SOURCE_GIT_ARCHIVE_SECONDS` | none | `300` | How many seconds Git may work on one archive, 1 to 3600. The time in which it waits for the client does not count |
-| `git.memory_mb` | `BLOOD_SOURCE_GIT_MEMORY_MB` | none | `0` | How many MiB of memory one Git may use for a clone, a push, a fork, maintenance or a backup, 1024 to 1048576. `0` takes a quarter of the memory, but at least 4096 and at most 16384. A first clone of the Linux kernel needed 2,870. Questions for pages have [limits of their own](GIT-AND-ACCOUNTS.md#what-git-may-use) |
+| `git.memory_mb` | `BLOOD_SOURCE_GIT_MEMORY_MB` | none | `0` | How many MiB of memory one Git may use for a clone, a push, a fork, maintenance or a backup, 1024 to 1048576. `0` takes a quarter of the available memory, raised to 4096 or lowered to 16384, then capped at half the available memory. This includes the limit of the control group. An explicit value is kept, with a warning if it exceeds the available memory. A first clone of the Linux kernel needed 2,870. Questions for pages have [limits of their own](GIT-AND-ACCOUNTS.md#what-git-may-use) |
 | `git.push_cpu_seconds` | `BLOOD_SOURCE_GIT_PUSH_CPU_SECONDS` | none | `10800` | How many seconds of processor time one push may take, up to 604800. `0` sets no limit. The whole history of the Linux kernel, 12 million objects, took 580 on a fast machine. Whoever pushes is told when it was not enough |
 | `cache.memory_mb` | `BLOOD_SOURCE_CACHE_MEMORY_MB` | none | `128` | How many MiB of memory may hold what pages of repositories show, such as directories and who last changed what, up to 65536. What was used longest ago goes first. `0` keeps nothing in memory, and each page asks Git again. Up to 64 MiB in `cache/` of the data directory hold what takes Git long, whatever this says |
 | `webhooks.allowed_hosts` | `BLOOD_SOURCE_WEBHOOKS_ALLOWED_HOSTS` | none | `none` | Internal hosts that webhooks may reach all the same: names, `*.example.com` for all names below one, addresses, or prefixes such as `10.1.0.0/16`, with commas between them. See [Webhooks](#webhooks) |
@@ -59,6 +59,10 @@ Blood Source takes each setting from the first place that has it:
 `blood-source help settings` shows the same list.
 
 The default address answers on this machine only. To reach the server from elsewhere, put a proxy such as Caddy in front of it. The server speaks HTTP, not HTTPS.
+
+## Memory for Git
+
+For small machines, the [installation measurements](INSTALL.md#memory) used service limits of 800, 1,600 and 3,200 MiB, roughly 80% of 1, 2 and 4 GiB. With `git.memory_mb = 0`, one Git for a push got 400, 800 and 1,600 MiB respectively. All three handled the small repository described there.
 
 ## Webhooks
 
@@ -77,7 +81,9 @@ allowed_hosts = "ci.example.com, 10.1.0.0/16"
 
 ## Behind a proxy
 
-Behind a proxy, every connection comes from the proxy. Who the client is stands in the header `X-Forwarded-For`, and anybody can send that. So it counts only if the connection comes from an address in `http.trusted_proxies`. Then Blood Source reads the header from its end and takes the first address that is not such a proxy.
+Behind a proxy, every connection comes from the proxy. Who the client is stands in the header `X-Forwarded-For`, and anybody can send that. So it counts only if the connection comes from an address in `http.trusted_proxies`. Then Blood Source reads the header from its end and takes the first address that is not such a proxy. It accepts addresses with ports, including bracketed IPv4 and IPv6. It ignores empty entries at the end. An unreadable entry or a gap further left stops the walk at the last address read.
+
+Set `public_url` to the address in the browser so that the server can check the origin of requests. Without it, `serve` warns once when it listens outside loopback or receives a request with `X-Forwarded-For` from a trusted proxy.
 
 The default fits a proxy on the same machine. If yours runs elsewhere, such as in another container, add its address. If it is not trusted, all clients look like one: they share the limit on wrong passwords, and the list of sessions shows the address of the proxy. Never trust addresses from which people connect directly, because they could then choose what address they seem to have.
 

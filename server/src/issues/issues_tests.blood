@@ -128,10 +128,18 @@ test "one account changes texts only so fast, and nothing is lost by it" {
             assert Issues.change(ann(), 1, 1, Change { body: .Some("second") })?.version == 2
             assert sql"SELECT count(*) FROM revisions".scalar<i64>()? == 2 * bs.work.MOST_EDITS + 1
 
-            // Few, but large.
-            let _ = sql"DELETE FROM revisions WHERE edited_by = 2".exec()?
+            // Ann and her agent share the allowance. Another person may still change a text.
+            let _ = sql"UPDATE revisions SET edited_by = 4 WHERE edited_by = 2 AND edited_at > ${bs.db.now() - 3_600_000}".exec()?
+            assert refused(try Issues.change(ann(), 1, 1, Change { body: .Some("again") })) is .TooOften { .. }
+            assert Issues.change_comment(bob(), 1, c.id, "again", .None)?.version == 3
+
+            // Few, but large. Half were edited by Ann and half by her agent.
+            let _ = sql"DELETE FROM revisions".exec()?
             replaced(bs.work.MOST_EDITED / 65_536, 65_536, 1000)?
-            assert refused(try Issues.change_comment(bob(), 1, c.id, "again", .None)) is .TooOften { .. }
+            let _ = sql"UPDATE revisions SET edited_by = CASE WHEN id % 2 = 0 THEN 1 ELSE 4 END".exec()?
+            for editor in [1i64, 4] {
+                assert refused(try bs.work.keep_text(.Some(editor), bs.work.Before { issue: 1, body: "old" })) is .TooOften { .. }
+            }
         }
     }
 }

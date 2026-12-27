@@ -397,7 +397,7 @@ priv fn hand_over(move w: Waiting, move asked: Asked, hub: Hub, state: std.sync.
     }
 }
 
-/// The number under which the sessions of a key are counted: its account. A key that is gone by now is
+/// The number under which the sessions of a key are counted: its person. A key that is gone by now is
 /// refused later on, and until then it counts by itself.
 priv fn owner_of(key: i64) -> u64 needs { Keys } {
     match try Keys.owner(key) {

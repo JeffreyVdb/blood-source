@@ -238,6 +238,10 @@ test "of what was going on when the server ended, one thing at a time is done ag
             assert enter("pushes", 1)? == .Wait(LOOK_AGAIN_MS) && take(hooks)? is .Due(_)
             // What is new does not wait.
             assert enter("pushes", 2)? == .Go
+            add("hook", "2", T0 + 1000)?
+            add("hook", "3", T0 + 1000)?
+            assert must_take(hooks)?.subject == "2" && must_take(hooks)?.subject == "3"
+            assert take(hooks)? is .Due(due) && due == T0 + 1000 + LOOK_AGAIN_MS
             leave("hooks", 1)?
             let w = must_take(hooks)?
             assert enter("pushes", 1)? == .Wait(LOOK_AGAIN_MS)

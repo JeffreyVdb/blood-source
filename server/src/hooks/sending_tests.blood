@@ -138,19 +138,27 @@ test "turns at a host" {
 
 test "neither one owner nor slow hosts get all turns" {
     let all = Turns { hosts: [], owners: [] }
-    // Known to answer soon.
-    assert take_turn(mut all, "good", 9, 0, false, 100)
-    give_back(mut all, "good", 9, 1, true, true)
-    // Any number of names, but one owner.
-    assert take_turn(mut all, "s1", 1, 2, false, 100) && take_turn(mut all, "s2", 1, 2, false, 100) && take_turn(mut all, "s2", 1, 2, false, 100) && !take_turn(mut all, "s3", 1, 2, true, 100)
-    // Any number of owners, but nobody knows whether their hosts answer.
-    assert take_turn(mut all, "s3", 2, 2, false, 100) && take_turn(mut all, "s3", 2, 2, false, 100) && !take_turn(mut all, "s4", 3, 2, true, 100)
-    assert take_turn(mut all, "good", 9, 2, false, 100)
-    // It answers slowly from now on, and has to stand in line with the others.
-    give_back(mut all, "good", 9, 3, true, false)
-    assert !take_turn(mut all, "good", 9, 4, false, 100)
-    give_back(mut all, "s1", 1, 5, true, true)
-    assert take_turn(mut all, "s1", 1, 6, false, 100) && take_turn(mut all, "good", 9, 6, false, 100)
+    for name in ["s1", "s2", "s3", "s4", "s5"] {
+        assert turn(mut all, name, 0, false)
+        give_back(mut all, name, 1, 1, true, true)
+    }
+    // A third owner still has a turn, even with a new host.
+    assert turn(mut all, "s1", 2, false) && turn(mut all, "s2", 2, false) && !turn(mut all, "s2", 2, true)
+    assert take_turn(mut all, "s3", 2, 2, false, 100) && take_turn(mut all, "s4", 2, 2, false, 100)
+    assert take_turn(mut all, "new", 3, 2, false, 100)
+    // A single quick answer is not enough. Each slow or missing answer resets the count.
+    assert !take_turn(mut all, "s5", 9, 3, true, 100)
+    for answered in [true, false] {
+        give_back(mut all, "new", 3, 4, true, false)
+        for _ in 0..3 {
+            assert take_turn(mut all, "good", 9, 5, true, 100)
+            give_back(mut all, "good", 9, 6, true, true)
+        }
+        assert take_turn(mut all, "new", 3, 7, false, 100)
+        assert take_turn(mut all, "good", 9, 8, false, 100)
+        give_back(mut all, "good", 9, 9, answered, !answered)
+        assert !take_turn(mut all, "good", 9, 10, true, 100)
+    }
 }
 
 test "no more hosts are remembered than there is room for" {

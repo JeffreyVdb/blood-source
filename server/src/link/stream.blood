@@ -228,6 +228,7 @@ priv fn read_some(s: Stream, mut r: Reading, mut into: std.bytes.Bytes, most: u6
             let n = std.num.min(most, r.content.len() - r.taken)
             into.push_bytes(r.content.view_of()[r.taken..r.taken + n])
             r.taken += n
+            moved(s, n, true)
             return .Some(n)
         }
         if r.ended { return .Some(0) }
@@ -249,7 +250,6 @@ priv fn read_some(s: Stream, mut r: Reading, mut into: std.bytes.Bytes, most: u6
         match receive(s.fd, mut bytes) {
             .Some => {
                 r.decoder.push(bytes)
-                moved(s, bytes.len(), true)
             },
             .Gone => fail Lost.Gone,
             .Nothing => return .None,

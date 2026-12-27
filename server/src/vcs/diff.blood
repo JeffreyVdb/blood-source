@@ -180,16 +180,66 @@ priv fn make_diff(repo: Repository, q: DiffQuery) -> Diff needs { Machine } fail
 /// files. Git keeps both, both again compressed, and a table of the old one.
 pub const MOST_PATCHED: u64 = 402_653_184
 
-/// Fails with `TooLarge` if a file is too large for Git to write how it changed. It would notice
-/// only after it has begun to answer.
-priv fn check_sizes(repo: Repository, old: Option<ObjectId>, new: ObjectId) needs { Machine } fails { Error } {
+/// A mail series must fit before we send even its first header.
+priv const MOST_MAILS: u64 = 128
+priv const MAIL_BYTES: u64 = MOST_OUTPUT
+
+/// List the same commits as format-patch. Count all changed paths together, also when a later commit
+/// undoes the change. Git omits merges. A root commit is compared with the empty tree.
+priv fn series(repo: Repository, range: str) -> Vec<u8> needs { Machine } fails { Error } {
+    let list = ask(repo, Command { args: ["rev-list", "--parents", "--max-count=${MOST_MAILS + 1}", range.clone()] }, [])?
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    let level: std.Map<TreePair, u64> = std.Map.new()
+    let input = std.bytes.Bytes.new()
+    let count: u64 = 0
+    for line in split_bytes(list, '\n') {
+        if line.is_empty() { continue }
+        count += 1
+        if count > MOST_MAILS { fail .TooLarge { max: MOST_MAILS } }
+        let words = split_bytes(line, ' ')
+        if words.len() > 2 { continue }
+        if words.is_empty() { fail invalid("Missing commit in rev-list.") }
+        let id = id_of_digits(words[0]) ?? fail invalid("Invalid commit in rev-list.")
+        let old: Option<ObjectId> = .None
+        if words.len() == 2 {
+            let parent = id_of_digits(words[1]) ?? fail invalid("Invalid parent in rev-list.")
+            old = .Some(directory_at(mut t, parent, TreePath.top())? ?? fail t.broken())
+        }
+        let tree = directory_at(mut t, id, TreePath.top())? ?? fail t.broken()
+        let pair = TreePair { old, new: .Some(tree) }
+        if pair.old != pair.new { level.insert(pair, (level.lookup(pair) ?? 0) + 1) }
+        input.push_str("${id.hex()}\n")
+    }
+    let c = Counting { trees: std.Map.new(), most: MOST_CHANGED }
+    count_trees(mut t, move level, mut c)?
+    input.into_vec()
+}
+
+/// One diff-tree and one cat-file for all the files, whether of one comparison or a series.
+priv fn check_sizes(repo: Repository, old: Option<ObjectId>, new: ObjectId, commits: Option<Vec<u8>>) needs { Machine } fails { Error } {
     let args: Vec<str> = ["diff-tree", "-r", "--raw", "--no-renames", "--no-abbrev", "--no-ext-diff", "-z"]
-    args.push(match old { .Some(id) => id.hex(), .None => empty_tree(new.hash()) })
-    args.push(new.hex())
-    let names = talk_about(repo, Command { args }, [])?
-    defer Talk.stop(move names)
+    if commits is .Some(_) {
+        args.push("--stdin")
+        args.push("--root")
+        args.push("--no-commit-id")
+    } else {
+        args.push(match old { .Some(id) => id.hex(), .None => empty_tree(new.hash()) })
+        args.push(new.hex())
+    }
     let objects = open_objects(repo)?
     defer Talk.stop(move objects)
+    let names = talk_about(repo, Command { args }, commits ?? [])?
+    let checked = try check_pairs(mut names, mut objects, commits is .Some(_))
+    if checked is .Err(e) {
+        Talk.stop(move names)
+        fail e.clone()
+    }
+    Talk.end(move names)?
+}
+
+priv fn check_pairs(mut names: Talk, mut objects: Talk, together: bool) needs { Machine } fails { Error } {
+    let left = MOST_PATCHED
     // Two of each file, in turn. A few at a time, so that Git does not wait for us while we still write.
     let sides: Vec<ObjectId> = []
     loop {
@@ -208,8 +258,9 @@ priv fn check_sizes(repo: Repository, old: Option<ObjectId>, new: ObjectId) need
             // `None` stands for a file that is not there, or for a submodule.
             let before = read_head(mut objects)?
             let after = read_head(mut objects)?
-            let size = (if before is .Some(h) { h.size } else { 0u64 }) + (if after is .Some(h) { h.size } else { 0u64 })
-            if size > MOST_PATCHED { fail .TooLarge { max: MOST_PATCHED } }
+            let size = std.u64.saturating_add(if before is .Some(h) { h.size } else { 0u64 }, if after is .Some(h) { h.size } else { 0u64 })
+            if size > left { fail .TooLarge { max: MOST_PATCHED } }
+            if together { left -= size }
         }
         if line is .None { break }
         sides.clear()
@@ -219,9 +270,15 @@ priv fn check_sizes(repo: Repository, old: Option<ObjectId>, new: ObjectId) need
 /// The whole as a stream, with what is needed to apply it to binary files too.
 priv fn stream_diff(repo: Repository, base: DiffBase, head: ObjectId, format: PatchFormat) -> Stream needs { Machine } fails { Error } {
     let from = base_of(repo, head, base)?
-    // Of several commits together it can be fewer files than of each. Then the limits of Git's memory hold.
-    check_extent(repo, from, head, [], MOST_CHANGED)?
-    check_sizes(repo, from, head)?
+    let range = match from { .Some(id) => "${id.hex()}..${head.hex()}", .None => head.hex() }
+    let is_series = format is .Mail && !(base is .Parent)
+    if is_series {
+        let commits = series(repo, range)?
+        check_sizes(repo, from, head, .Some(move commits))?
+    } else {
+        check_extent(repo, from, head, [], MOST_CHANGED)?
+        check_sizes(repo, from, head, .None)?
+    }
     if format is .Diff { return open_stream(repo, Command { args: diff_args(from, head, ["--binary"]), settings: [compares_little()] }, .Stream)? }
     let args: Vec<str> = ["format-patch", "--stdout", "--no-signature", "--full-index", "--binary", "-M", "--no-ext-diff", "--no-textconv", "--no-color"]
     if base is .Parent {
@@ -229,9 +286,12 @@ priv fn stream_diff(repo: Repository, base: DiffBase, head: ObjectId, format: Pa
         args.push("-1")
         args.push(head.hex())
     } else {
-        args.push(match from { .Some(id) => "${id.hex()}..${head.hex()}", .None => head.hex() })
+        args.push(range)
     }
-    open_stream(repo, Command { args, settings: [compares_little()] }, .Stream) catch {
+    let cmd = Command { args, settings: [compares_little()] }
+    if is_series { cmd.quota = .Some(Quota { work_ns: ns_of(QUICK_MS), most: MAIL_BYTES, left: MAIL_BYTES }) }
+    start_stream(repo, move cmd, .Stream, is_series) catch {
+        Error.TooSlow {} if is_series => fail Error.TooLarge { max: MAIL_BYTES },
         e => fail if e is .Git { detail, .. } && (detail.lower().contains("timestamp") || detail.contains("bad parent")) { Error.NoPatch } else { e.clone() },
     }
 }

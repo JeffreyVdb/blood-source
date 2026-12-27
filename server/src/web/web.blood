@@ -280,13 +280,21 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Payloads,
 } {
     let stop_told: std.sync.Shared<std.sync.Atomic<u32>> = new_flag()
+    let url_told: std.sync.Shared<std.sync.Atomic<u32>> = new_flag()
+    defer release_flag(move url_told)
     defer release_flag(move stop_told)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for r in all_routes() { b.add(r.method, r.path, r.id, r.policy)? }
     }
 
-    fn started() { std.Log.log(.Info, "serve", "listening", [.Str("address", setup.address)]) }
+    fn started() {
+        if setup.public_url is .None && (try std.sys.SocketAddr.parse(setup.address)) is .Ok(address) {
+            let ip = bs.config.plain_address(address.ip())
+            if !ip.starts_with("127.") && ip != "::1" { warn_url(url_told) }
+        }
+        std.Log.log(.Info, "serve", "listening", [.Str("address", setup.address)])
+    }
 
     fn handle(mut call: httpd.Call) fails { httpd.Error } {
         provide {
@@ -318,6 +326,10 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     fn begin(mut call: httpd.Call) { set_common_headers(mut call) }
 
     fn who(call: httpd.Call) -> str {
+        // Loopback proxies are trusted by default. Warn only when one actually forwards a request.
+        if setup.public_url is .None && call.peer() is .Some(peer) && setup.trusted_proxies.any({ n => n.contains(peer.ip()) }) && call.header_count("X-Forwarded-For") > 0 {
+            warn_url(url_told)
+        }
         provide { FrontOf(setup) } { bs.signin.network(client_of(call).address) }
     }
 
@@ -330,6 +342,11 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             }
         }
     }
+}
+
+priv fn warn_url(told: std.sync.Shared<std.sync.Atomic<u32>>) needs { std.Log } {
+    let before = told.with { flag => flag.swap(1, .AcqRel) }
+    if before == 0 { std.Log.log(.Warn, "serve", "set public_url to the address in the browser so the server can check where requests come from", []) }
 }
 
 // A layer can only call plain functions for its own state, not generic ones.

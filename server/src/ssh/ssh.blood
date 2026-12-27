@@ -14,6 +14,9 @@ pub struct Setup {
     pub data: str = "",
 }
 
+@derive(sql.Row, Copy)
+priv struct Person { id: i64 }
+
 /// Who has a key. Layers of `bs.link` are shared by threads, so each call opens the database anew.
 pub layer Keys.Real(db: bs.store.Handle): bs.link.Keys needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets, std.Log } {
     fn find(kind: str, content: str) -> Option<i64> fails { bs.link.NotNow } {
@@ -29,13 +32,14 @@ pub layer Keys.Real(db: bs.store.Handle): bs.link.Keys needs { csqlite.Sys, std.
     }
     fn owner(key: i64) -> Option<i64> fails { bs.link.NotNow } {
         provide { bs.store.Database(db) } {
-            let found = bs.keys.find(key) catch {
+            let found = bs.db.first<Person>(sql"SELECT COALESCE(a.owner_id, a.id) AS id
+                FROM ssh_keys k JOIN accounts a ON a.id = k.account_id WHERE k.id = $key") catch {
                 p => {
                     log_failure("a key could not be looked up", "$p")
                     fail bs.link.NotNow { message: p.message() }
                 },
             }
-            if found is .Some(k) { .Some(k.account_id) } else { .None }
+            if found is .Some(person) { .Some(person.id) } else { .None }
         }
     }
 }

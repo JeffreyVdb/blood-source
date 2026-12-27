@@ -1,6 +1,38 @@
 /// The frames and the commands, with whatever a hostile client could send.
 namespace bs.link
 
+test "a session gives way only when a place is wanted and little has moved" {
+    let places = new_places(2)
+    assert take_place(places, 1, 2, 0) == .Some(0)
+    note_moved(places, 0, 1, true, 1)
+    note_moved(places, 0, 1, true, PACE_NS)
+    assert take_place(places, 1, 2, PACE_NS) == .Some(1)
+    note_moved(places, 1, PACE_BYTES - 1, false, PACE_NS)
+    note_moved(places, 1, 1, true, PACE_NS)
+    assert still_for(places, 1, 2 * PACE_NS) == PACE_NS
+    // Progress in several pieces gives Git time to work. A slow session alone is never cut.
+    note_moved(places, 1, PACE_BYTES / 2, true, PACE_NS)
+    note_moved(places, 1, PACE_BYTES / 2, true, 2 * PACE_NS)
+    assert take_place(places, 1, 2, 4 * PACE_NS) is .None
+    assert still_for(places, 1, 2 * WORK_NS) > 0 && places.cut[1].load(.Relaxed) == 0
+}
+
+test "an SSH key counts for the person, even when it belongs to an agent" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, std.Log.Null, bs.secrets.Secrets.Testing } {
+        let tmp = std.r#test.TempDir.with_prefix("places")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+        provide { bs.store.Database(db), bs.ssh.Keys.Real(db) } {
+            bs.repositories.add_accounts()?
+            let _ = sql"INSERT INTO ssh_keys (id, account_id, title, kind, content, fingerprint, created_at)
+                VALUES (11, 1, '', '', '', 'a', 1), (12, 4, '', '', '', 'b', 1), (13, 2, '', '', '', 'c', 1)".exec()?
+            assert owner_of(11) == 1 && owner_of(12) == 1 && owner_of(13) == 2
+        }
+    }
+}
+
 priv fn all_of(bytes: [u8], step: u64) -> Vec<Frame> fails { BadFrame } {
     let d = Decoder.new(MOST)
     let out: Vec<Frame> = []

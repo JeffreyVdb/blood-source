@@ -149,7 +149,7 @@ restrict,command="/usr/bin/blood-source ssh session --socket S --key 12" ssh-ed2
 
 `ssh session` only passes bytes. It sends the key's number, `SSH_ORIGINAL_COMMAND`, `GIT_PROTOCOL` and `SSH_CONNECTION`, and the **server** reads the command, asks `bs.access`, and runs Git. So the SSH user needs no rights on the data directory, and pushes over SSH and HTTP take the same path. The server knows exactly `git-upload-pack`, `git-receive-pack` and `git-upload-archive`, with one path. `git-upload-archive` does not know `transfer.hideRefs`: whoever may read a repository and knows the full name of a kept ref can ask for its files. With no command it says hello. Everything else is refused.
 
-Sessions are counted for accounts, not for keys, so more keys give nobody more places: one account has three quarters of `ssh.sessions` at most. An account can have 100 keys. If it had more before, it keeps them. When no place is free, a session that has stood still for longest gives way, as over HTTP. There are no deploy keys yet.
+A person and their agents share at most three quarters of `ssh.sessions` across all their keys. An account can have 100 keys. If it had more before, it keeps them. When no place is free, a session that has stood still for longest gives way, as over HTTP. After 128 KiB of input Git may take up to five minutes to compute before the session counts as stalled again. Once Git sends 1 KiB back, the usual eight seconds apply. A session gives way only when someone needs a place. There are no deploy keys yet.
 
 ## A push
 
@@ -250,15 +250,18 @@ What a repository holds decides how much memory Git needs, and it can be far mor
 | Short | Questions for pages and the API | 256 MiB | `git.processes` |
 | Listing | All files of a commit | 256 MiB | Half of `git.processes` |
 | Heavy | The same question once more, if that was not enough | 1.5 GiB | A quarter of the memory of the machine, 1 to 8 |
-| Stream | Archives, `.diff`, `.patch`, files over 48 MiB | 1.5 GiB | Half of the memory, 4 to 24 |
+| Stream | Archives, `.diff`, `.patch`, files over 48 MiB | 1.5 GiB | Half of the memory, 1 to 24 |
 | File | Other files | 256 MiB | `http.downloads` |
 | Long | Clones, pushes, forks, maintenance, backups | `git.memory_mb` | One for each that `http.exchanges` and `ssh.sessions` let in, and for the server itself `git.processes`, at least 8 |
 | Aside | What prepares pages after a push, first to go when memory runs out | 1.5 GiB | One |
+
+The smaller of physical memory and the limits of the enclosing control groups counts. Short commands, listings and files get at most an eighth of it each, heavy commands, streams and preparation at most a quarter. Below 16 GiB, at most one long command runs per 2 GiB, with at least one place. Its automatic limit never exceeds half the available memory. [Measurements on small machines](INSTALL.md#memory).
 
 - **The limit counts what a process writes** (`RLIMIT_DATA`), not the packs that it maps. Those can be larger than the memory, and the system takes them back when it needs room. So a large repository does not fail for its size. [The measurements](PERFORMANCE.md#memory-of-git).
 - **What is still too much** is answered with 413 by the API, and pages say that a comparison is too large. Webhooks are sent without the list of files then. Nothing is tried again and again.
 - **Before Git compares, archives or lists the files that differ,** the server counts how many files that is about, and reads each directory once, however often it is there. Beyond 300,000 changed files, or 1,000,000 in an archive, Git is not asked at all.
 - **Text files over 8 MiB** are compared as binary ones, and have no blame. A `.diff` or `.patch` has files up to 384 MiB, before and after together.
+- **A merge request as mail** (`.patch`) may cover up to 128 commits, including merges, which Git leaves out of the mail. The 300,000 changed files and 384 MiB of file contents count across the series, including intermediate versions. The server holds up to 64 MiB of mail and waits up to 30 seconds for Git to write it. It answers 413 before sending any mail if a limit is exceeded. A `.diff` still compares the endpoints.
 - **Waiting:** at most 8 listings, 16 heavy questions and 8 streams wait for a place, others get 503 at once. Each keeps a request of `http.workers` waiting, and other pages need those.
 - **When the whole machine runs out,** the kernel ends a Git first and not the server: every Git has a higher `oom_score_adj`. Heavy ones go before short ones, and clones, pushes and maintenance last.
 - **A push has a limit on processor time too,** `git.push_cpu_seconds`, for each process that it needs. A push that reaches one of the two limits changes nothing, and `git` shows which one it was.

@@ -133,6 +133,28 @@ class Size(Case):
         self.assertLess(seen.git, 100 * MIB)
         self.assertLess(seen.server, 300 * MIB)
 
+    def test_mail_counts_the_whole_series(self):
+        w = self.world()
+        here = self.repository(w)
+        main = self.head(w, here)
+        trees = [self.head(w, here, "main^{tree}"), self.head(w, here, "main~1^{tree}")]
+        last = main
+        for n in range(1, 130):
+            last = self.commit(w, here, trees[n % 2], [last], message=f"Change {n}\n")
+            if n in (40, 129):
+                name = f"series-{n}"
+                self.push(w, here, f"{last}:refs/heads/{name}")
+                pr = w.ask("ada", "POST", "repos/ada/odd/pulls", {"title": name, "head": name, "base": "main"}, 201)
+                url = f"{API}/repos/ada/odd/pulls/{pr['number']}"
+                status, body, _ = w.raw("GET", url + ".patch")
+                if n == 40:
+                    self.assertEqual((status, body.count(b"Subject: [PATCH")), (200, n))
+                else:
+                    self.assertEqual(status, 413)
+                    self.assertNotIn(b"Subject: [PATCH", body)
+                self.assertEqual(w.raw("HEAD", url + ".patch")[0], status)
+                self.assertEqual(w.raw("GET", url + ".diff")[0], 200)
+
     def test_a_webhook_for_it(self):
         w, listener = self.world(LOCAL), Receiver()
         self.addCleanup(listener.close)
@@ -157,7 +179,11 @@ class Size(Case):
         zeros = self.tree(w, here, ("100644", "zeros", self.file(w, here, bytes(450 * MIB))))
         larger = self.commit(w, here, zeros)
         self.push(w, here, f"{large}:refs/heads/large", f"{larger}:refs/heads/larger")
+        back = self.commit(w, here, lines, [larger])
+        self.push(w, here, f"{back}:refs/heads/back")
+        pr = w.ask("ada", "POST", "repos/ada/odd/pulls", {"title": "Revised", "head": "back", "base": "main"}, 201)
         with Watch(w) as seen:
+            self.get(w, f"{API}/repos/ada/odd/pulls/{pr['number']}.patch", 413)
             for commit in (large, larger):
                 self.get(w, f"{OWN}/page/ada/odd/commit/{commit}?patient=1")
             self.get(w, f"{OWN}/repos/ada/odd/blame?ref={large}&path=lines", 413)

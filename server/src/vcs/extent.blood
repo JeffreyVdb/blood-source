@@ -57,9 +57,14 @@ priv fn check_extent(repo: Repository, old: Option<ObjectId>, new: ObjectId, pat
         let pair = TreePair { old: before, new: directory_at(mut t, new, path)? }
         if pair.old != pair.new { level.insert(pair, 1) }
     }
+    count_trees(mut t, move level, mut c)?
+}
+
+/// A series shares both the reader and the allowance across all its comparisons.
+priv fn count_trees(mut t: Talk, move level: std.Map<TreePair, u64>, mut c: Counting) needs { Machine } fails { Error } {
     let depth: u64 = 0
     while level.len() > 0 {
-        if depth >= DEEPEST { fail .TooLarge { max: most } }
+        if depth >= DEEPEST { fail .TooLarge { max: c.most } }
         depth += 1
         c.trees = std.Map.new()
         c.kept = 0

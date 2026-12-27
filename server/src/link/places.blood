@@ -1,6 +1,6 @@
 /// The places of sessions, and who has to give one up.
 ///
-/// - One account has at most three quarters of them, with all its keys together.
+/// - One person has at most three quarters of them, with all keys and agents together.
 /// - When a place is wanted and none is free, sessions that stand still have at most half of them, and half of
 ///   what one account may have. The one that stands still for longest ends. So whoever only holds places keeps
 ///   nobody out, and a slow line is left alone as long as there are not many of them.
@@ -16,7 +16,9 @@ priv struct Places {
     /// When it began or when [[PACE_BYTES]] had moved again, and how much moved since.
     priv mark_ns: Vec<std.sync.Atomic<u64>>,
     priv moved: Vec<std.sync.Atomic<u64>>,
-    /// How much Git said since the client last sent something.
+    /// Client data since the last full block. Git output cannot complete it for the client.
+    priv received: Vec<std.sync.Atomic<u64>>,
+    /// How much Git said since the client sent a full block.
     priv said: Vec<std.sync.Atomic<u64>>,
     /// 1 for a session that has to end.
     priv cut: Vec<std.sync.Atomic<u64>>,
@@ -34,11 +36,19 @@ priv const WORK_NS: u64 = 300_000_000_000
 
 priv fn new_places(sessions: u64) -> Places {
     let n = sessions * 2
-    Places { owner: Vec.zeroed_atomic_u64(n), mark_ns: Vec.zeroed_atomic_u64(n), moved: Vec.zeroed_atomic_u64(n), said: Vec.zeroed_atomic_u64(n), cut: Vec.zeroed_atomic_u64(n) }
+    Places {
+        owner: Vec.zeroed_atomic_u64(n), mark_ns: Vec.zeroed_atomic_u64(n), moved: Vec.zeroed_atomic_u64(n),
+        received: Vec.zeroed_atomic_u64(n), said: Vec.zeroed_atomic_u64(n), cut: Vec.zeroed_atomic_u64(n),
+    }
 }
 
 priv fn note_moved(p: Places, place: u64, bytes: u64, is_input: bool, now: u64) {
-    if is_input { p.said[place].store(0, .Relaxed) } else { let _ = p.said[place].fetch_add(bytes, .Relaxed) }
+    if is_input {
+        if p.received[place].fetch_add(bytes, .Relaxed) + bytes >= PACE_BYTES {
+            p.received[place].store(0, .Relaxed)
+            p.said[place].store(0, .Relaxed)
+        }
+    } else { let _ = p.said[place].fetch_add(bytes, .Relaxed) }
     if p.moved[place].fetch_add(bytes, .Relaxed) + bytes >= PACE_BYTES {
         p.moved[place].store(0, .Relaxed)
         p.mark_ns[place].store(now, .Relaxed)
@@ -61,6 +71,7 @@ priv fn take_place(p: Places, owner: u64, most: u64, now: u64) -> Option<u64> {
         if p.owner[i].load(.Acquire) != 0 { continue }
         p.mark_ns[i].store(now, .Relaxed)
         p.moved[i].store(0, .Relaxed)
+        p.received[i].store(0, .Relaxed)
         p.said[i].store(ANSWER_BYTES, .Relaxed)
         p.cut[i].store(0, .Relaxed)
         p.owner[i].store(owner, .Release)

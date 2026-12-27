@@ -22,8 +22,7 @@ pub struct EngineOptions {
     /// How many short commands run at once. 0 chooses by the number of cores.
     pub processes: u64 = 0,
     /// How many clones, pushes and archives over SSH clients can have going, and how many files they can be
-    /// taking: a place for each, so that nobody waits here for somebody else's slow line. Whoever lets clients
-    /// in counts them, also those of [[most_streams]].
+    /// taking. On small machines memory can set a lower limit on long operations.
     pub clients: u64 = 16,
     pub files: u64 = 16,
     /// How much memory one process may use that packs, checks or copies a repository, in MiB. 0 chooses
@@ -99,6 +98,8 @@ pub struct Found {
     pub streams: u64 = 8,
     /// How many files may be on their way.
     pub files: u64 = 16,
+    /// Memory available to the server and its children together.
+    pub available: u64 = 17_179_869_184,
     /// Bytes of memory for one process that works on a whole repository.
     pub large_room: u64 = 4_294_967_296,
     /// See [[EngineOptions.push_cpu_s]].
@@ -260,20 +261,39 @@ pub fn Found.listings(git: Found) -> u64 { std.num.max<u64>(git.short / 2, 1) }
 /// What a command with this kind of place may use.
 pub fn Found.allowance(git: Found, slot: Slot) -> Allowance {
     match slot {
-        .Short | .Listing | .File => Allowance { memory: QUESTION_ROOM, score: 800 },
+        .Short | .Listing | .File => Allowance { memory: std.num.min(QUESTION_ROOM, git.available / 8), score: 800 },
         // There is only one of the last kind, and nobody misses it.
-        .Heavy | .Stream | .Aside => Allowance { memory: HEAVY_ROOM, score: 900 },
+        .Heavy | .Stream | .Aside => Allowance { memory: std.num.min(HEAVY_ROOM, git.available / 4), score: 900 },
         // Ending one of these costs a client or a night's work more than a page.
         .Long => Allowance { memory: git.large_room, score: 500 },
     }
 }
 
 /// How much memory there is, as far as it matters here.
-priv fn memory() -> u64 needs { Sys } { std.num.clamp<u64>(if Sys.memory() == 0 { 8 * GIB } else { Sys.memory() }, GIB, 1024 * GIB) }
+priv fn memory() -> u64 needs { Sys } {
+    let all = Sys.memory()
+    if all == 0 { 8 * GIB } else { all }
+}
 
 /// How many diffs, archives and very large files can be on their way on this machine. Whoever lets clients in
 /// takes no more than that at once: who waits for a place in here cannot see that somebody slow has it.
-pub fn most_streams() -> u64 needs { Sys } { std.num.clamp<u64>(memory() / 2 / HEAVY_ROOM, 4, 24) }
+pub fn most_streams() -> u64 needs { Sys } { streams_for(memory()) }
+
+priv fn streams_for(all: u64) -> u64 { std.num.clamp<u64>(all / 2 / HEAVY_ROOM, 1, 24) }
+
+/// Most long operations wait for the network. On small machines limit their number too, even if
+/// the administrator gave a single process more room.
+priv fn fit(mut found: Found, all: u64, memory_mb: u64) {
+    found.available = all
+    found.heavy = std.num.clamp<u64>(all / 4 / HEAVY_ROOM, 1, 8)
+    found.streams = streams_for(all)
+    if all < 16 * GIB { found.long = std.num.clamp<u64>(all / (2 * GIB), 1, found.long) }
+    found.large_room = if memory_mb > 0 {
+        std.num.min<u64>(memory_mb, 1024 * 1024) * MIB
+    } else {
+        std.num.min(all / 2, std.num.clamp<u64>(all / 4, LEAST_LARGE, 16 * GIB))
+    }
+}
 
 /// Finds Git and asks for its version.
 pub fn find_git(options: EngineOptions) -> Found needs { Host, std.sys.Env } fails { EngineProblem } {
@@ -284,11 +304,7 @@ pub fn find_git(options: EngineOptions) -> Found needs { Host, std.sys.Env } fai
         program, version: OLDEST, short, long: options.clients + std.num.max<u64>(short, 8), files: std.num.max<u64>(options.files, 1),
         push_cpu_s: options.push_cpu_s, archives: options.archives,
     }
-    let all = memory()
-    // All of a kind together get a quarter and a half of the memory. Most of them need far less than they may.
-    found.heavy = std.num.clamp<u64>(all / 4 / HEAVY_ROOM, 1, 8)
-    found.streams = most_streams()
-    found.large_room = if options.memory_mb > 0 { std.num.min<u64>(options.memory_mb, 1024 * 1024) * MIB } else { std.num.clamp<u64>(all / 4, LEAST_LARGE, 16 * GIB) }
+    fit(mut found, memory(), options.memory_mb)
     found.version = provide { Engine.Of(found.clone()) } { ask_version(found.program)? }
     found
 }

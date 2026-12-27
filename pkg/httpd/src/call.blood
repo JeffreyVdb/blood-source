@@ -172,19 +172,12 @@ pub fn Call.query(c: Call, name: str) -> Option<str> {
 pub fn Call.header(c: Call, name: str) -> Option<str> { c.req.header(name) }
 
 /// The values of every header `name`, in any case and in their order, joined with `, `. That is what
-/// a list such as `Accept` means when it comes in several lines; it is wrong for `Cookie`. Lines
-/// that aren't UTF-8 are left out, and it is `None` if no other is there.
+/// a list such as `Accept` means when it comes in several lines. It is wrong for `Cookie`. Replace
+/// unreadable bytes in place so they never hide later entries or join the lists on either side.
 pub fn Call.header_list(c: Call, name: str) -> Option<str> {
-    let all: Option<str> = .None
-    c.each_header(name) { value =>
-        if value is .Some(text) {
-            all = match all {
-                .Some(before) => .Some("$before, $text"),
-                .None => .Some(text.clone()),
-            }
-        }
-    }
-    all
+    let values: Vec<str> = []
+    c.each_header(name) { value => values.push(value.clone()) }
+    if values.is_empty() { .None } else { .Some(std.text.join(values, ", ")) }
 }
 
 /// How many header lines `name` there are, in any case, also those that aren't UTF-8. For headers
@@ -195,8 +188,8 @@ pub fn Call.header_count(c: Call, name: str) -> u64 {
     count
 }
 
-/// Calls `body` with the value of each header `name`, or `None` for one that isn't UTF-8.
-priv fn Call.each_header(c: Call, name: str, body: |Option<str>| -> ()) {
+/// Calls `body` once for each line, including empty ones.
+priv fn Call.each_header(c: Call, name: str, body: |str| -> ()) {
     let from = c.req.head.headers.off.to_u64()
     let lines = c.req.rx.view_range(from, from + c.req.head.headers.len.to_u64())
     let at: u64 = 0
@@ -206,7 +199,7 @@ priv fn Call.each_header(c: Call, name: str, body: |Option<str>| -> ()) {
         if colon < end {
             let found = http.text(lines, at, colon) ?? ""
             if std.text.eq_ignore_ascii_case(found, name) {
-                body(match try http.text(lines, colon + 1, end) { .Ok(value) => .Some(value.trim().clone()), .Err(_) => .None })
+                body(std.text.from_utf8_lossy(lines[colon + 1..end]).trim())
             }
         }
         at = end + 2

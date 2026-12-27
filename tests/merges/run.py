@@ -914,6 +914,8 @@ def orders_end_with_the_words(w):
         ("carol", {"title": "Another"}, "edited"), ("carol", {"body": "closes #1"}, "edited"), ("carol", {"title": "WIP: Merge carol/fork:b3"}, "draft"),
         ("bob", {"title": "WIP: Merge carol/fork:b4"}, "draft"), ("bob", {"title": "Better"}, None), ("carol", {"title": "Merge carol/fork:b6"}, None),
     ], 1):
+        if n == 2:
+            w.ask("bob", "PUT", f"{p.path}/collaborators/carol", {"permission": "write"}, 204)
         head = ordered(n)
         p.ask("PATCH", f"pulls/{n}", change, 201, who=who)
         ended = [detail for kind, _, detail in p.timeline(n) if kind == "auto-merge-ended"]

@@ -32,7 +32,11 @@ priv const AT_ONCE: u64 = 2
 /// The same for the webhooks of one owner, for whom any number of names can lead to one slow host. One more
 /// than for a host, so that a slow receiver does not hold up another one of the same owner.
 priv const AT_ONCE_OF_ONE: u64 = 3
-/// And for all hosts that were not quick the last time or are new. One thread is always there for those
+/// Of those three, at most two for hosts still proving themselves. Two owners leave a place for a third
+/// owner even if the third host is new too.
+priv const UNPROVEN_OF_ONE: u64 = 2
+priv const QUICK_IN_A_ROW: u64 = 3
+/// For all hosts still proving themselves. One thread is always there for those
 /// that are known to answer.
 priv const AT_ONCE_UNPROVEN: u64 = 5
 /// How many hosts are remembered.
@@ -42,7 +46,7 @@ priv const MOST_KNOWN: u64 = 1000
 priv const REST_MS: i64 = 30_000
 
 /// A host: how many are at it, when it was left last, and how that went.
-priv struct Turn { host: str, busy: u64, silent_at: Option<i64>, is_quick: bool = false, unproven: u64 = 0, left_at: i64 = 0 }
+priv struct Turn { host: str, busy: u64, silent_at: Option<i64>, quick: u64 = 0, unproven: u64 = 0, left_at: i64 = 0 }
 
 priv struct Turns { hosts: Vec<Turn>, owners: Vec<(i64, u64)> }
 
@@ -72,8 +76,11 @@ priv fn take_turn(mut all: Turns, host: str, owner: i64, now: i64, hurry: bool, 
     let mine: Option<u64> = .None
     for i in 0..all.owners.len() { if all.owners[i].0 == owner { mine = .Some(i) } }
     if mine is .Some(i) && all.owners[i].1 >= AT_ONCE_OF_ONE { return false }
-    let is_proven = at is .Some(i) && all.hosts[i].is_quick
-    if !is_proven && unproven >= AT_ONCE_UNPROVEN { return false }
+    let is_proven = at is .Some(i) && all.hosts[i].quick == QUICK_IN_A_ROW
+    if !is_proven {
+        if unproven >= AT_ONCE_UNPROVEN { return false }
+        if mine is .Some(i) && all.owners[i].1 >= UNPROVEN_OF_ONE { return false }
+    }
     if at is .Some(i) {
         let t = all.hosts[i].clone()
         if t.busy >= AT_ONCE { return false }
@@ -97,7 +104,8 @@ priv fn give_back(mut all: Turns, host: str, owner: i64, now: i64, answered: boo
         // The turns of a host are all alike, so it does not matter which one ends.
         all.hosts[i].unproven = std.num.min(all.hosts[i].unproven, all.hosts[i].busy)
         all.hosts[i].silent_at = if answered { .None } else { .Some(now) }
-        all.hosts[i].is_quick = answered && is_quick
+        all.hosts[i].quick = if answered && is_quick { std.num.min(QUICK_IN_A_ROW, all.hosts[i].quick + 1) } else { 0 }
+        if all.hosts[i].quick == 0 { all.hosts[i].unproven = all.hosts[i].busy }
         all.hosts[i].left_at = now
     }
     for i in 0..all.owners.len() { if all.owners[i].0 == owner && all.owners[i].1 > 0 { all.owners[i].1 -= 1 } }
