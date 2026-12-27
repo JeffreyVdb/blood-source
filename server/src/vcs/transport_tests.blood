@@ -26,6 +26,10 @@ pub fn Socket.write(mut s: Socket, mut from: std.bytes.Bytes) -> bool needs { st
     }
 }
 
+pub fn Socket.act(mut s: Socket, turn: Turn, mut bytes: std.bytes.Bytes) -> PeerRead needs { std.os.Libc } {
+    match turn { .Read => Socket.read(mut s, mut bytes), .Write => if Socket.write(mut s, mut bytes) { .Some } else { .Gone }, .Look => .Nothing }
+}
+
 /// Serves the client at the other end of `raw`.
 priv fn serve(repo: Repository, what: Exchange, o: ExchangeOptions, raw: i32, idle_ms: u64) -> Pumped needs { VersionControl, std.os.Libc, std.sys.Process } fails { Error } {
     // As in the server: writing to a client that has gone is a failure, not the end of the process.
@@ -38,7 +42,7 @@ priv fn serve(repo: Repository, what: Exchange, o: ExchangeOptions, raw: i32, id
 priv fn serve_quietly(repo: Repository, what: Exchange, o: ExchangeOptions, raw: i32, idle_ms: u64) -> Pumped needs { VersionControl, std.os.Libc } fails { Error } {
     let s = VersionControl.open_session(repo, what, o)?
     let peer = Socket { raw }
-    pump(move s, mut peer, PumpOptions { fd: raw, idle_ms }, { mut p, mut into => Socket.read(mut p, mut into) }, { mut p, mut from => Socket.write(mut p, mut from) }, { mut _p => false })?
+    pump(move s, mut peer, PumpOptions { fd: raw, idle_ms }, { mut p, turn, mut bytes => Socket.act(mut p, turn, mut bytes) }, || false)?
 }
 
 /// Stands in for ssh: connects its input and output with a socket.
@@ -224,6 +228,21 @@ priv struct Trickle {
     priv patience: u64 = std.u64.MAX,
 }
 
+pub fn Trickle.act(mut p: Trickle, turn: Turn, mut bytes: std.bytes.Bytes) -> PeerRead {
+    if turn is .Look { return .Nothing }
+    if turn is .Read {
+        if p.at >= p.request.len() { return .End }
+        bytes.push_byte(p.request[p.at])
+        p.at += 1
+        return .Some
+    }
+    if p.got.len() >= p.patience { return .Gone }
+    let n = std.num.min<u64>(7, bytes.len())
+    for b in bytes.view_range(0, n) { p.got.push(b) }
+    bytes.consume(n)
+    .Some
+}
+
 test "a request of HTTP is answered, however slowly it comes" {
     provide { TestMachine } {
         provide { Engine.Of(test_git()?), Git } {
@@ -242,20 +261,7 @@ test "a request of HTTP is answered, however slowly it comes" {
             for patience in [std.u64.MAX, 10] {
                 let peer = Trickle { request: std.bytes.of_str("0014command=ls-refs\n00010009peel\n0000"), patience }
                 let s = VersionControl.open_session(repo, .Fetch, o)?
-                let done = pump(move s, mut peer, PumpOptions {}, { mut p, mut into =>
-                    if p.at >= p.request.len() { PeerRead.End } else {
-                        into.push_byte(p.request[p.at])
-                        p.at += 1
-                        PeerRead.Some
-                    }
-                }, { mut p, mut from =>
-                    if p.got.len() >= p.patience { false } else {
-                        let n = std.num.min<u64>(7, from.len())
-                        for b in from.view_range(0, n) { p.got.push(b) }
-                        from.consume(n)
-                        true
-                    }
-                }, { mut _p => false })?
+                let done = pump(move s, mut peer, PumpOptions {}, { mut p, turn, mut bytes => p.act(turn, mut bytes) }, || false)?
                 assert done.received == peer.request.len() && done.sent == peer.got.len()
                 if patience > 10 {
                     assert done.code == 0 && std.text.from_utf8_lossy(peer.got).contains("${one.hex()} refs/heads/main\n")
@@ -288,6 +294,10 @@ test "objects of a push that is being checked can be read, and nothing of elsewh
 }
 
 test "only what we know gets into the environment" {
+    provide { TestMachine } { check_environment() }
+}
+
+priv fn check_environment() needs { Sys, std.test.Asserts } {
     for good in ["version=0", "version=1", "version=2"] { assert known_protocol(good) == .Some(good.clone()) }
     for bad in ["", "version=3", "version=2:x", "VERSION=2", "version=2\n", "2"] { assert known_protocol(bad) is .None }
     let repo = Repository.at("/x")

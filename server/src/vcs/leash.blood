@@ -1,0 +1,149 @@
+/// Being sure that no Git of an earlier server is running any more.
+///
+/// When a server is killed, the processes it started live on. A `git receive-pack` could still change
+/// refs after the next server has looked at them, and nobody would write that down. So every process
+/// inherits an open file on which the server holds a lock (flock). Such a lock belongs to the open file,
+/// not to a process: it stays until the last one that inherited it is gone, also those that Git
+/// started itself. The next server takes the lock before it does anything with repositories, and ends
+/// whoever keeps it from doing so.
+///
+/// `PR_SET_PDEATHSIG` would not do: it follows a thread, and what a child starts does not have it.
+namespace bs.vcs
+
+/// The lock, held by this process and by each Git that gets [[Leash.end]].
+pub linear struct Leash {
+    priv fd: std.os.Fd,
+    /// A copy of it, for children.
+    priv copy: i32,
+    priv path: str,
+    priv was_clean: bool,
+}
+
+/// Why the lock cannot be had. Then nothing may be served.
+@derive(Eq, Show)
+pub enum LeashError {
+    /// Processes of an earlier server cannot be ended.
+    StillRunning { path: str },
+    /// They belong to another user.
+    NotOurs { path: str },
+    System { path: str, reason: std.sys.IoError },
+}
+
+/// How long killed processes may take to go. One that waits for a slow disk goes only after that.
+priv const LAST_MS: u64 = 30_000
+priv const LEASH_PAUSE_MS: i64 = 10
+
+/// What the file says while a server runs, and after one that stopped in order.
+priv const RUNNING: str = "running\n"
+priv const STOPPED: str = "stopped\n"
+
+/// Ends every process of Git that an earlier server left, and takes the lock at `path`. Only for the
+/// one who has the lock of the data directory, so that no other server is running.
+pub fn take_leash(path: str) -> Leash needs { std.sys.Fs, std.sys.Clock, std.os.Libc, Sys } fails { LeashError } {
+    let fd = std.sys.Fs.open(path, .ReadWriteCreateNoFollow) catch { e => fail LeashError.System { path: path.clone(), reason: e } }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    end_others(fd, path)?
+    let said = std.bytes.Bytes.new()
+    try {
+        let _ = std.sys.Fs.read_at(fd, 0, STOPPED.len(), mut said)?
+        write_state(fd, RUNNING)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(std.path.parent(path) ?? "/"))?
+    } catch {
+        e => fail LeashError.System { path: path.clone(), reason: e },
+    }
+    let copy = Sys.keep(fd.borrow().raw_fd())
+    if copy < 0 { fail LeashError.System { path: path.clone(), reason: std.sys.io_of(0 - copy, path) } }
+    Leash { fd, copy, path: path.clone(), was_clean: (said.to_str() ?? "") == STOPPED }
+}
+
+priv fn end_others(fd: std.os.Fd, path: str) needs { std.sys.Fs, std.sys.Clock, Sys } fails { LeashError } {
+    let until = std.sys.Clock.now() + ns_of(LAST_MS)
+    loop {
+        match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
+            .Ok(_) => return,
+            .Err(e) => if !(e.kind is .WouldBlock) { fail LeashError.System { path: path.clone(), reason: e } },
+        }
+        let found = Sys.end_holders(fd.borrow().raw_fd())
+        if found == 0 - std.os.EPERM { fail LeashError.NotOurs { path: path.clone() } }
+        if found < 0 { fail LeashError.System { path: path.clone(), reason: std.sys.io_of(0 - found, "/proc") } }
+        if std.sys.Clock.now() >= until { fail LeashError.StillRunning { path: path.clone() } }
+        std.time.sleep(std.time.millis(LEASH_PAUSE_MS))
+    }
+}
+
+/// Both texts are equally long, so there is always one of them.
+priv fn write_state(fd: std.os.Fd, state: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = std.sys.Fs.write_at(fd, 0, std.bytes.of_str(state))?
+    std.sys.Fs.sync(fd, .Stable)?
+}
+
+/// For [[Found.leash]].
+pub fn Leash.end(l: Leash) -> i32 { l.copy }
+
+/// Whether the server before this one ended all its processes itself. If not, they can have left
+/// locks and unfinished files: see [[clear_abandoned]].
+pub fn Leash.was_clean(l: Leash) -> bool { l.was_clean }
+
+/// Gives the lock back. Only after every process has ended.
+pub fn Leash.release(move l: Leash) needs { std.sys.Fs, std.os.Libc } {
+    let Leash { fd, copy, .. } = move l
+    // Without this the next start only looks at more than it has to.
+    write_state(fd, STOPPED) ?? ()
+    std.sys.close_raw(copy)
+    std.sys.Fs.close_quiet(move fd)
+}
+
+/// What [[clear_abandoned]] did.
+@derive(Eq, Show)
+pub struct Cleared {
+    /// Paths of what it removed.
+    pub removed: Vec<str>,
+    /// What it could not look at or remove, and why.
+    pub problems: Vec<str>,
+}
+
+/// Removes what killed processes left in the repositories below `shelves`: locks, which would block a
+/// ref for good, the directories of broken pushes, and packs that are not complete. However young they
+/// are: only for the holder of the [[Leash]] who has not started any Git yet.
+///
+/// Unfinished files of single objects stay for [[VersionControl.remove_stale]]. They are in up to 256
+/// directories of each repository, and hold up nobody.
+pub fn clear_abandoned(shelves: str) -> Cleared needs { std.sys.Fs } {
+    let out = Cleared { removed: [], problems: [] }
+    for shelf in directories_in(shelves, mut out) {
+        for repo in directories_in(shelf, mut out) {
+            if repo.ends_with(".git") { clear_in(repo, "", mut out) }
+        }
+    }
+    out
+}
+
+priv fn directories_in(path: str, mut out: Cleared) -> Vec<str> needs { std.sys.Fs } {
+    [std.path.join(path, e.name) for e in list_or_note(path, mut out) if e.kind is .Dir]
+}
+
+priv fn list_or_note(path: str, mut out: Cleared) -> Vec<std.sys.DirEntry> needs { std.sys.Fs } {
+    std.sys.Fs.list(path) catch {
+        e => {
+            out.problems.push("$path: ${e.kind.message()}")
+            []
+        },
+    }
+}
+
+/// `below` is empty or ends with `/`.
+priv fn clear_in(root: str, below: str, mut out: Cleared) needs { std.sys.Fs } {
+    for e in list_or_note("$root/$below", mut out) {
+        let is_dir = e.kind is .Dir
+        let path = "$root/$below${e.name}"
+        if is_leftover(below, e.name, is_dir) {
+            let gone = if is_dir { try std.sys.Fs.remove_tree(path) } else { try std.sys.Fs.remove(path) }
+            match gone {
+                .Ok(_) => out.removed.push(path),
+                .Err(why) => out.problems.push("$path: ${why.kind.message()}"),
+            }
+        } else if is_dir && !(below == "objects/" && e.name.len() == 2) {
+            clear_in(root, "$below${e.name}/", mut out)
+        }
+    }
+}

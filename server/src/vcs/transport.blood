@@ -15,8 +15,8 @@ pub enum Exchange {
 pub struct ExchangeOptions {
     /// What the client sent as `GIT_PROTOCOL` or `Git-Protocol`. Anything but a version is ignored.
     pub protocol: Option<str> = .None,
-    /// For a push: the directory with our hooks. Without it no hook runs. Those in the repository
-    /// itself never do.
+    /// For a push: the directory with our `pre-receive`, which has to be there. Without this no hook
+    /// runs. Those in the repository itself never do.
     pub hooks: Option<str> = .None,
     /// For the hooks: names and values. The names start with `BLOOD_SOURCE_`.
     pub vars: Vec<(str, str)> = [],
@@ -68,7 +68,7 @@ priv fn start_session(repo: Repository, what: Exchange, o: ExchangeOptions) -> S
     Session { child, what }
 }
 
-priv fn exchange_command(repo: Repository, what: Exchange, o: ExchangeOptions, flags: Vec<str>) -> Command fails { Error } {
+priv fn exchange_command(repo: Repository, what: Exchange, o: ExchangeOptions, flags: Vec<str>) -> Command needs { Sys } fails { Error } {
     let args: Vec<str> = [program_of(what)]
     // Only this directory, not one inside of it.
     if what is .Fetch { args.push("--strict") }
@@ -77,6 +77,8 @@ priv fn exchange_command(repo: Repository, what: Exchange, o: ExchangeOptions, f
     let settings: Vec<str> = []
     if what is .Push && o.hooks is .Some(dir) {
         if !dir.starts_with("/") { fail invalid("The directory of the hooks has to be absolute.") }
+        // Git leaves out a hook that it cannot run, without a word, and takes the push.
+        if !can_run("$dir/pre-receive") { fail invalid("$dir/pre-receive is missing or may not be run.") }
         settings.push("core.hooksPath=$dir")
     }
     let vars: Vec<str> = []
@@ -87,6 +89,9 @@ priv fn exchange_command(repo: Repository, what: Exchange, o: ExchangeOptions, f
     }
     Command { args, settings, vars, slot: .Long, limit_ms: o.limit_ms }
 }
+
+/// Whether Git would run the hook at `path`.
+pub fn can_run(path: str) -> bool needs { Sys } { Sys.can_run(std.bytes.of_str("$path\0")) != 0 }
 
 /// Capitals, digits and `_`, and nothing that Git, the loader or a shell would act on.
 priv fn is_variable(name: str) -> bool {

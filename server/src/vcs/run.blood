@@ -103,12 +103,13 @@ priv fn same_name(a: str, b: str) -> bool {
 }
 
 /// The directory of a push's new objects, for a variable that takes several with `:` in between.
-/// It has to be where Git makes them, so that nobody can have objects of elsewhere read.
+/// Only its name is taken from `dir`, so that nobody can have objects of elsewhere read. The rest can
+/// be written differently, because Git follows links to get there: "<real dir>/./objects/<name>".
 priv fn quoted_directory(r: Repository, dir: str) -> str fails { Error } {
-    // Git calls it "<dir>/./objects/...".
-    let plain = dir.replace("${r.dir}/./", "${r.dir}/")
-    let start = "${r.dir}/objects/tmp_objdir-"
-    let is_ours = plain.starts_with(start) && !plain[start.len()..plain.len()].contains("/")
+    let parts = dir.split("/")
+    let name = parts[parts.len() - 1].clone()
+    let is_ours = name.starts_with("tmp_objdir-") && dir.ends_with("/objects/$name")
+    let plain = "${r.dir}/objects/$name"
     if !is_ours || plain.contains("\"") || plain.contains("\\") || plain.contains("\n") || plain.contains(":") {
         fail invalid("The directory with new objects is not one of this repository.")
     }
