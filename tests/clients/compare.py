@@ -123,7 +123,8 @@ def report(name, ours, theirs, wrong):
     print(f"\n===== {name}: {len(ours)} steps, {len(theirs)} on the official server")
     fields = {}
     for a, b in zip(ours, theirs):
-        if found := differences(a, b, fields):
+        found = differences(a, b, fields)
+        if found or a.name in wrong:
             print(f"\n-- {a.name[:140]}{' (UNEXPECTED)' if a.name in wrong else ''}\n" + "\n".join(found))
     for found, places in sorted(fields.items()):
         print(f"\n   {found}\n      " + "\n      ".join(sorted(places)[:6]) + (f"\n      and {len(places) - 6} more" if len(places) > 6 else ""))

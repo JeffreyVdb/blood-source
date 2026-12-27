@@ -545,6 +545,9 @@ class Events(Case):
         number, here = self.tool(w)
         self.hook(w, r.url("/ok"), events=["issues", "issue_comment", "pull_request", "pull_request_review"])
         self.hook(w, r.url("/ok-labels"), events=["issue_label"])
+        # A name of a group is all of it, as Forgejo and Gitea have it, and `_only` is the one event.
+        for name in ("issues", "issues_only", "pull_request", "pull_request_only", "issue_comment"):
+            self.hook(w, r.url(f"/group/{name}"), events=[name])
         w.server.stop()
         db = sqlite3.connect(w.data / "blood-source.db", isolation_level=None)
         [(bob,)], [(carol,)] = (db.execute("SELECT id FROM accounts WHERE name = ?", (n,)).fetchall() for n in ("bob", "carol"))
@@ -570,8 +573,12 @@ class Events(Case):
             db.execute("INSERT INTO events (kind, repository_id, account_id, happened_at, detail) VALUES (?, ?, ?, ?, ?)", (kind, number, carol, now, json.dumps(detail)))
         db.close()
         w.start(**w.pace)
-        r.wait(11)
+        r.wait(11 + 6 + 3 + 4 + 1 + 2)
         time.sleep(0.3)
+        kinds = lambda name: sorted(g.type for g in r.at(f"/group/{name}") if g.target == f"/group/{name}")  # noqa: E731
+        self.assertEqual(kinds("issues"), ["issue_comment", "issue_comment", "issue_label", "issues", "issues", "issues"])
+        self.assertEqual((kinds("issues_only"), kinds("issue_comment"), kinds("pull_request_only")), (["issues"] * 3, ["issue_comment"] * 2, ["pull_request"]))
+        self.assertEqual(kinds("pull_request"), ["pull_request", "pull_request_review_approved", "pull_request_review_request", "pull_request_sync"])
         got = {(g.type, g.json["action"]): g for g in r.at("/ok") if not g.target.startswith("/ok-")}
         self.assertEqual(sorted(got), sorted([
             ("issues", "opened"), ("issues", "edited"), ("issue_label", "label_cleared"), ("issue_comment", "created"), ("issue_comment", "deleted"), ("issues", "closed"),
@@ -614,6 +621,10 @@ class Rules(Case):
         # What is not mentioned stays. The authorization was meant for this address only.
         w.ask("bob", "PATCH", f"{HOOKS}/{id}", {"events": []}, 200)
         self.assertEqual({k: v for k, v in self.own(w, "GET", f"/{id}").items() if k != "updated_at"}, {k: v for k, v in shown.items() if k != "updated_at"})
+        # The compatible API says one by one what that stands for.
+        self.assertEqual(w.ask("bob", "GET", f"{HOOKS}/{id}")["events"], ["push", "issues", "issue_assign", "issue_label", "issue_milestone", "issue_comment"])
+        self.assertEqual(w.ask("bob", "PATCH", f"{HOOKS}/{id}", {"events": ["issues_only", "pull_request_review"]}, 200)["events"],
+                         ["issues", "pull_request_review_approved", "pull_request_review_rejected", "pull_request_review_comment", "pull_request_review"])
         moved = self.own(w, "PATCH", f"/{id}", {"url": r.url("/other")})
         self.assertEqual((moved["has_secret"], moved["has_authorization"], moved["url"]), (True, False, r.url("/other")))
         self.assertEqual(self.own(w, "PATCH", f"/{id}", {"secret": ""})["has_secret"], False)

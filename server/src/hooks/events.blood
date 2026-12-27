@@ -3,13 +3,13 @@
 namespace bs.hooks
 
 /// What can be sent. Each is an `X-Gitea-Event-Type`.
-priv const TYPES: [str; 22] = [
+priv const TYPES: [str; 24] = [
     "push", "create", "delete", "fork", "repository", "status",
     "issues", "issue_assign", "issue_label", "issue_milestone", "issue_comment",
     "pull_request", "pull_request_assign", "pull_request_label", "pull_request_milestone", "pull_request_sync", "pull_request_review_request",
     "pull_request_comment", "pull_request_review_approved", "pull_request_review_rejected", "pull_request_review_comment",
-    // Only for asking: the three above it.
-    "pull_request_review",
+    // Only for asking: the three above it, and those without what else belongs to them.
+    "pull_request_review", "issues_only", "pull_request_only",
 ]
 
 pub fn is_event(name: str) -> bool { TYPES.any({ t => t == name }) }
@@ -27,11 +27,36 @@ pub fn group_of(event: str) -> str {
     }
 }
 
-/// Whether somebody who asked for `wanted` gets `event`: by its own name, by that of its group, or by the
-/// name of all reviews. So whoever asks for `pull_request` also hears of new commits in it.
+/// Whether somebody who asked for `wanted` gets `event`. As Forgejo and Gitea do it, `issues` and
+/// `pull_request` are everything about them, with comments and reviews, and `issues_only` and
+/// `pull_request_only` are the event of that name alone.
 pub fn is_wanted(wanted: [str], event: str) -> bool {
     let group = group_of(event)
-    wanted.any({ w => w == event || w == group || (w == "pull_request_review" && event.starts_with("pull_request_review_") && event != "pull_request_review_request") })
+    let is_review = event.starts_with("pull_request_review_") && event != "pull_request_review_request"
+    wanted.any({ w =>
+        match w {
+            "issues" => group == "issues" || event == "issue_comment",
+            "issues_only" => event == "issues",
+            "pull_request" => group == "pull_request" || event == "pull_request_comment" || is_review,
+            "pull_request_only" => event == "pull_request",
+            "pull_request_review" => is_review,
+            // Those of merge requests have a name of their own.
+            "issue_comment" => event == "issue_comment",
+            _ => w == event || w == group,
+        }
+    })
+}
+
+/// The events that `wanted` stands for, one by one, as Forgejo and Gitea answer them. Gitea has one name
+/// for all reviews and Forgejo three, so all four are there. gt sends this list back when it changes
+/// something else, and takes the comments of reviews for all reviews: so with `pull_request_comment` they
+/// are not in it, as at Gitea.
+pub fn spelled_out(wanted: [str]) -> Vec<str> {
+    let all_reviews = wanted.any({ w => w == "pull_request_review" || w == "pull_request" })
+    [t.clone() for t in TYPES if match t { "issues_only" | "pull_request_only" => false, "pull_request_review" => all_reviews,
+        "pull_request_review_comment" => all_reviews || wanted.any({ w => w == t }),
+        _ => is_wanted(wanted, t),
+    }]
 }
 
 pub const MOST_FILTER: u64 = 255
