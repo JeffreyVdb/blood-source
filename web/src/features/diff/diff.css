@@ -30,6 +30,9 @@
   white-space: nowrap;
 }
 .counts span {
+  /* The sign stands before the number in every language. */
+  direction: ltr;
+  unicode-bidi: isolate;
   padding: 1px 5px;
   border-radius: 5px;
   color: var(--ink);
@@ -63,6 +66,9 @@
 :is(.diff-files-head, .fold)[aria-expanded='false'] .icon {
   transform: rotate(-90deg);
 }
+[dir='rtl'] :is(.diff-files-head, .fold)[aria-expanded='false'] .icon {
+  transform: rotate(90deg);
+}
 .diff-names {
   max-height: 264px;
   overflow-y: auto;
@@ -89,6 +95,7 @@
   outline-offset: -3px;
 }
 .diff-name {
+  text-align: match-parent;
   flex: 1;
   min-width: 0;
   overflow: hidden;

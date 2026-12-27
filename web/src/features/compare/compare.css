@@ -8,12 +8,18 @@
 .compare-tools > nav {
   margin-inline-start: var(--s3);
 }
-.compare-words {
+.compare-words,
+.compare-notice p,
+.compare-nothing {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 /* What is new comes from the right. */
 .swap .icon {
   transform: rotate(180deg);
+}
+[dir='rtl'] .swap .icon {
+  transform: none;
 }
 .compare-commits {
   display: grid;
