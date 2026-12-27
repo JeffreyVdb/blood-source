@@ -163,7 +163,7 @@ priv fn tell_misplaced(m: Misplaced, running: bool) -> Vec<Finding> {
             "They only take space. If you do not miss a repository, delete them. The server leaves them alone."))
     }
     if m.doomed > 0 && !running {
-        out.push(note(name, "The directories of ${count_of(m.doomed, "deleted repository", "deleted repositories")} are still there, although their 30 days are over.", "You do not have to do anything. The server removes them."))
+        out.push(note(name, "${count_of(m.doomed, "directory that no repository uses any more is", "directories that no repository uses any more are")} still there.", "You do not have to do anything. The server removes them."))
     }
     out
 }
@@ -253,11 +253,14 @@ priv fn check_refs(l: bs.store.Layout, known: Known, there: std.Set<str>, runnin
     if suspects.is_empty() { return out }
     // A push changes Git first and the database right after. It gets time to do so.
     if running { std.time.sleep(std.time.millis(SETTLE_MS)) }
-    let open = if running { (read_known(l.database) catch { csqlite.Failure { .. } => return out }).open } else { [] }
+    let now = if running { read_known(l.database) catch { csqlite.Failure { .. } => return out } } else { known }
     let ahead: Vec<str> = []
-    for r in suspects {
+    for s in suspects {
         // Another push may be at it by now.
-        if open.contains(r.id) { continue }
+        if running && now.open.contains(s.id) { continue }
+        // The first push can have given it another directory.
+        let r = s.clone()
+        for k in now.repositories { if k.id == s.id { r = k.clone() } }
         let found = differences(l, r)
         if !(found is .Same) && running && is_gone(l, r) { continue }
         match found {
@@ -276,10 +279,11 @@ priv fn check_refs(l: bs.store.Layout, known: Known, there: std.Set<str>, runnin
     out
 }
 
-/// Whether it was purged while doctor looked: its row goes before its directory.
+/// Whether its directory is no longer that of a repository. It can have been purged while doctor looked,
+/// and its row goes before its directory. Or it was empty, and got another one with its first push.
 priv fn is_gone(l: bs.store.Layout, r: KnownRepository) -> bool needs { csqlite.Sys } {
     let known = read_known(l.database) catch { csqlite.Failure { .. } => return false }
-    !known.repositories.any({ k => k.id == r.id })
+    !known.repositories.any({ k => k.storage_key == r.storage_key })
 }
 
 priv enum Difference {

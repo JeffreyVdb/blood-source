@@ -46,11 +46,11 @@ class Server:
             self.process.wait()
 
 
-def with_data(test, names=("one", "two"), commits=3):
+def with_data(test, names=("one", "two"), commits=3, format=None):
     with h.scratch() as top:
         data = top + "/data"
         repos.installation(data)
-        return test(top, data, [repos.Repository(data, name, commits) for name in names])
+        return test(top, data, [repos.Repository(data, name, commits, format) for name in names] if format else repos.mixed(data, names, commits))
 
 
 def with_server(test, *names, commits=3):
@@ -117,7 +117,8 @@ def beside_pushes_and_clones():
     return with_server(test, "one", "two")
 
 
-def packs_vanish_under_a_clone():
+@repos.in_each_format
+def packs_vanish_under_a_clone(format):
     """A client reads slowly, and meanwhile all packs that its `upload-pack` uses are replaced."""
 
     def test(top, data, there):
@@ -135,7 +136,7 @@ def packs_vanish_under_a_clone():
 
         while line() is not None:
             pass
-        want = f"want {tip} ofs-delta no-progress\n"
+        want = f"want {tip} ofs-delta no-progress object-format={format}\n"
         p.stdin.write(f"{len(want) + 4:04x}{want}00000009done\n".encode())
         p.stdin.flush()
         assert line() == b"NAK\n"
@@ -150,18 +151,19 @@ def packs_vanish_under_a_clone():
         p.stdout.close()
         assert p.wait() == 0
         new = top + "/new.git"
-        repos.git("init", "-q", "--bare", new)
+        repos.git("init", "-q", "--bare", f"--object-format={format}", new)
         subprocess.run(["git", "-C", new, "index-pack", "--stdin"], input=pack, check=True, capture_output=True, env=repos.GIT)
         repos.git("-C", new, "update-ref", "refs/heads/main", tip)
         repos.fsck(new)
         return f"{len(pack) >> 20} MiB"
 
-    return with_data(test, ("one",))
+    return with_data(test, ("one",), format=format)
 
 
 def the_server_does_it_by_itself():
     def test(top, data, there):
-        busy, quiet, gone = there
+        # Both work, each in its own format.
+        quiet, busy, gone = there
         for n in range(20):
             busy.push("b%d" % n, source=f"HEAD~{n % 3}")
         for n in range(20):
@@ -202,10 +204,11 @@ def the_server_does_it_by_itself():
             assert 0 < db.execute("SELECT size FROM repositories WHERE id = ?", (busy.id,)).fetchone()[0] < on_disk * 2
         return f"{before[0]} packs became {len(repos.packs(busy.path))}"
 
-    return with_data(test, ("busy", "quiet", "gone"))
+    return with_data(test, ("quiet", "busy", "gone"))
 
 
-def what_expired_goes_and_the_rest_stays():
+@repos.in_each_format
+def what_expired_goes_and_the_rest_stays(format):
     def test(top, data, there):
         r = there[0]
         ids = {}
@@ -226,7 +229,7 @@ def what_expired_goes_and_the_rest_stays():
         repos.git("-C", r.path, "cat-file", "-e", ids["old"], code=1)
         repos.fsck(r.path)
 
-    return with_data(test, ("one",))
+    return with_data(test, ("one",), format=format)
 
 
 def killed_at_any_moment():
@@ -267,9 +270,9 @@ def killed_at_any_moment():
         left = sorted(os.listdir(r.path + "/objects/pack"))
         assert len(repos.packs(r.path)) <= 2 and not [x for x in left if "tmp" in x], left
         repos.fsck(r.path)
-        return f"{kills} kills in {n} runs"
+        return f"{kills} kills in {n} runs, {r.format}"
 
-    return with_data(test, ("one",))
+    return with_data(test, ("one",), format=random.choice(repos.FORMATS))
 
 
 def beside_backups():

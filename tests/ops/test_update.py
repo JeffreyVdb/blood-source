@@ -8,6 +8,7 @@ import time
 
 import harness as h
 import ops
+import repos
 from test_kill import killed, side_by_side
 
 OLD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "phase1")
@@ -50,12 +51,13 @@ def schema(data):
 
 def check_snapshot(path, wanted):
     """The snapshot is the database from before the update, complete."""
-    assert path.endswith("-v1.db"), path
+    # A kill between two migrations leaves the first one done, and the next start begins with a snapshot of that.
+    version = int(path.removesuffix(".db").rsplit("-v", 1)[1])
     db = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
     try:
         h.check_sound(db)
         assert rows(db) == wanted, "the snapshot is not what was there before"
-        assert db.execute("SELECT max(version) FROM schema_migrations").fetchone() == (1,)
+        assert db.execute("SELECT max(version) FROM schema_migrations").fetchone() == (version,)
     finally:
         db.close()
 
@@ -79,6 +81,34 @@ def an_update_keeps_everything():
         again = ops.answer("migrate", "--data", data)
         assert again["from"] == again["schema"] and again["snapshot"] is None, again
         assert ops.answer("doctor", "--data", data)["ok"]
+
+
+def repositories_from_before_object_formats():
+    """The database of a server with repositories, as it was before migration 3."""
+    with h.scratch() as top:
+        data = top + "/data"
+        repos.installation(data)
+        there = [repos.Repository(data, name) for name in ("one", "two")]
+        db = repos.connect(data)
+        rows = db.execute("SELECT * FROM repositories ORDER BY id").fetchall()
+        [(at,)] = db.execute("SELECT cid FROM pragma_table_info('repositories') WHERE name = 'object_format'")
+        assert h.newest() == 3, "later migrations have to be undone here too"
+        db.execute("ALTER TABLE repositories DROP COLUMN object_format")
+        db.execute("DELETE FROM schema_migrations WHERE version = 3")
+        db.close()
+        before = {r.path: (h.state(r.path), repos.refs(r.path)) for r in there}
+        assert h.version_of(data) == 2
+        done = ops.answer("migrate", "--data", data)
+        assert (done["from"], done["schema"]) == (2, 3) and done["snapshot"].endswith("-v2.db"), done
+        db = repos.connect(data)
+        assert db.execute("SELECT * FROM repositories ORDER BY id").fetchall() == rows and {row[at] for row in rows} == {"sha1"}
+        db.close()
+        # No file of them was touched, and they go on.
+        assert {r.path: (h.state(r.path), repos.refs(r.path)) for r in there} == before
+        assert ops.answer("doctor", "--data", data, "--full")["ok"]
+        there[0].commit(9)
+        there[0].push()
+        assert ops.answer("maintenance", "run", "--data", data)["repositories"][0]["result"] == "done"
 
 
 def the_old_program_refuses_it_afterwards():
@@ -122,7 +152,7 @@ def a_killed_update_is_repaired():
                 ops.run("migrate", "--data", data)
                 assert h.version_of(data) == h.newest() and schema(data) == wanted
                 assert contents(data) == before and h.instance(data) == identity
-                assert h.snapshots(data), "an update without a snapshot"
+                assert any(path.endswith("-v1.db") for path in h.snapshots(data)), "an update without a snapshot"
                 for path in h.snapshots(data):
                     check_snapshot(path, before)
                 assert os.listdir(data + "/tmp") == []
@@ -135,4 +165,4 @@ def a_killed_update_is_repaired():
 
 
 if __name__ == "__main__":
-    h.main([an_update_keeps_everything, the_old_program_refuses_it_afterwards, a_killed_update_is_repaired])
+    h.main([an_update_keeps_everything, repositories_from_before_object_formats, the_old_program_refuses_it_afterwards, a_killed_update_is_repaired])
