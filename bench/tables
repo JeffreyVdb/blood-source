@@ -231,7 +231,7 @@ def durable(r):
                        ("git/push-first/cpu_ms", "`push-first`: CPU, until settled", ms), ("git/push-row/written_bytes", "small push: written", size)):
         rows.append((k, l))
         show[k] = form
-    return compare(r, rows, show, variants=(OURS, "forgejo-durable", "gitea-durable"), first="All with Git syncing and checking everything")
+    return compare(r, rows, show, variants=(OURS, "forgejo-durable", "gitea-durable"), first="All with Git syncing everything")
 
 
 def old_git(r):
