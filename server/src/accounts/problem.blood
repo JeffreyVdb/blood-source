@@ -25,6 +25,10 @@ pub enum Problem {
     OwnsRepositories { count: i64 },
     LastAdministrator,
     LastOwner { organisation: str },
+    /// A deleted agent can only come back to its person.
+    PersonDeleted,
+    /// A deleted organisation can only come back if one of its owners is there.
+    NoOwner,
     AlreadyMember,
     /// An agent cannot be where its person is not, or have a higher role.
     AgentBeyondPerson,
@@ -89,6 +93,7 @@ pub fn Problem.sort(p: Problem) -> Sort {
         .Refused(.SignIn) | .WrongPassword | .BadSignIn => .SignIn,
         .Refused(_) | .NeedsInvitation | .InvitationForEmail | .BadInvitation | .Disabled => .Forbidden,
         .NameTaken | .EmailTaken | .PrimaryEmail | .OwnsRepositories { .. } | .LastAdministrator | .LastOwner { .. } => .Conflict,
+        .PersonDeleted | .NoOwner => .Conflict,
         .AlreadyMember | .IdentityTaken | .LastWayIn | .TokenNameTaken | .KeyTaken | .TooMany { .. } => .Conflict,
         .BadName(_) | .BadText { .. } | .BadWebsite | .BadEmail | .WrongKind | .AgentBeyondPerson | .BadExpiry { .. } => .Invalid,
         .BadPassword | .BadReturnAddress | .BadScope { .. } | .BadKey(_) => .Invalid,
@@ -115,6 +120,8 @@ pub fn Problem.message(p: Problem) -> str {
         .OwnsRepositories { count } => "The account still owns $count repositories, counting deleted ones that can be restored. Transfer them first.",
         .LastAdministrator => "This is the last administrator. Make somebody else an administrator first.",
         .LastOwner { .. } => "This is the last owner of an organisation. Give it another owner first.",
+        .PersonDeleted => "The person this agent belongs to is deleted. Bring that person back first.",
+        .NoOwner => "None of the owners of this organisation is there. Bring one of them back, or enable one, first.",
         .AlreadyMember => "The account is a member already.",
         .AgentBeyondPerson => "An agent can only be where its person is a member, and with no higher role.",
         .BadInvitation => "This invitation is not valid. It may have expired or been used. Ask for a new one.",

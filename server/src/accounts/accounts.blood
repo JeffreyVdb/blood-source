@@ -78,9 +78,15 @@ pub service Accounts {
     /// Shuts a person or an agent out at once, with all agents of the person. Nothing is deleted.
     fn disable(who: bs.access.Subject, id: i64) -> Account fails { Problem };
     fn enable(who: bs.access.Subject, id: i64) -> Account fails { Problem };
-    /// The row stays, because history refers to it. What let somebody in goes for good, and the
-    /// agents of a person go with it.
+    /// The row stays, because history refers to it. Everything else that belongs to the account is
+    /// free for others at once. The agents of a person go with it. See [[restore]].
     fn delete(who: bs.access.Subject, id: i64) fails { Problem };
+    /// For the operator: accounts that [[restore]] can bring back, the latest first.
+    fn deleted(who: bs.access.Subject, filter: DeletedFilter, page: bs.db.Page) -> bs.db.Listed<Deleted> fails { Problem };
+    /// For the operator: undoes `delete` for [[GRACE_DAYS]] days, for a person with the agents that
+    /// went along. Whatever others have taken since stays theirs, and the answer lists it. `name`
+    /// is a new name, for when the old one is taken.
+    fn restore(who: bs.access.Subject, id: i64, name: Option<str>) -> Restored fails { Problem };
 
     /// The main address first.
     fn emails(who: bs.access.Subject, id: i64) -> Vec<Email> fails { Problem };
@@ -139,6 +145,14 @@ pub layer Accounts.Live: Accounts needs { sql.Db, std.sys.Clock } {
     }
     fn delete(who: bs.access.Subject, id: i64) fails { Problem } {
         bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { delete_in(who, id)? } })?
+    }
+    fn deleted(who: bs.access.Subject, filter: DeletedFilter, page: bs.db.Page) -> bs.db.Listed<Deleted> fails { Problem } {
+        require_operator(who)?
+        list_deleted(filter, page)?
+    }
+    fn restore(who: bs.access.Subject, id: i64, name: Option<str>) -> Restored fails { Problem } {
+        require_operator(who)?
+        bs.db.write(|tx: u64| -> Restored { provide { sql.InTx(tx) } { restore_in(who, id, name)? } })?
     }
     fn emails(who: bs.access.Subject, id: i64) -> Vec<Email> fails { Problem } {
         require_or_admin(who, .ReadOwnAccount, target_of(who, load_user(id)?)?)?
@@ -326,17 +340,12 @@ priv fn delete_in(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock
     if count > 0 { fail Problem.OwnsRepositories { count } }
 
     let owned = bs.db.ids(sql"SELECT organisation_id AS id FROM organisation_members WHERE account_id = $id AND role = 'owner'")?
-    let _ = bs.db.run(sql"DELETE FROM organisation_members WHERE account_id IN $theirs OR organisation_id = $id")?
+    end_sessions(id)?
+    let now = bs.db.now()
+    put_aside(id, theirs, who.account_id(), now)?
     for o in owned { bs.organisations.keep_an_owner(o)? }
 
-    end_sessions(id)?
-    for table in ["tokens", "ssh_keys", "passwords", "identities", "collaborators", "account_redirects"] {
-        let _ = bs.db.run(sql"DELETE FROM ${sql.ident(table)} WHERE account_id IN $theirs")?
-    }
-    // The addresses are free for another account now.
-    let _ = bs.db.run(sql"UPDATE emails SET verified_at = NULL WHERE account_id IN $theirs")?
     let gone = bs.db.ids(sql"SELECT id FROM accounts WHERE id IN $theirs ORDER BY id")?
-    let now = bs.db.now()
     let _ = bs.db.run(sql"UPDATE accounts SET deleted_at = $now, updated_at = $now WHERE id IN $theirs")?
     if a.is_admin { keep_an_administrator()? }
     for g in gone { record("account.deleted", who.account_id(), g)? }

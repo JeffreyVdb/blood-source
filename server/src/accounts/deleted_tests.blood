@@ -1,0 +1,303 @@
+/// Deleting accounts and bringing them back.
+namespace bs.accounts
+
+bundle Here = { bs.fixtures.World }
+
+/// The problem of a call that has to fail.
+priv fn why<T>(move r: Result<T, Problem>) -> Option<Problem> { r.err() }
+
+priv const HOLLOW: str = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f laptop"
+
+@derive(sql.Row)
+priv struct Line { line: str }
+
+/// Every row of every table that is put aside, as text.
+priv fn everything() -> Vec<str> needs { sql.Db } fails { Problem } {
+    let out: Vec<str> = []
+    for o in origins() {
+        if o.account == "organisation_id" { continue }
+        let parts: Vec<sql.Query> = []
+        for c in o.columns { parts.push(sql"quote(${sql.ident(c)})") }
+        for h in o.hashes { parts.push(sql"quote(${sql.ident(h)})") }
+        for row in bs.db.all<Line>(sql"SELECT ${sql.join_queries(parts, " || ',' || ")} AS line FROM ${sql.ident(o.table)} ORDER BY 1")? {
+            out.push("${o.table}: ${row.line}")
+        }
+    }
+    out
+}
+
+priv fn missing_of(r: Restored) -> Vec<str> { ["${m.what} ${m.name}" for m in r.missing] }
+
+priv fn restore(id: i64, name: Option<str>) -> Restored needs { Here } fails { Problem } { Accounts.restore(bs.fixtures.operator(), id, name)? }
+
+priv fn delete(id: i64) needs { Here } fails { Problem } { Accounts.delete(bs.fixtures.operator(), id)? }
+
+/// The numbers of the accounts that can be brought back, the latest first.
+priv fn listed(name: Option<str>) -> Vec<i64> needs { Here } fails { Problem } {
+    [d.id for d in Accounts.deleted(bs.fixtures.operator(), DeletedFilter { name: name.clone() }, bs.db.Page {})?.items]
+}
+
+priv fn confirmed(id: i64, address: str) needs { Here } fails { Problem } {
+    let e = Accounts.add_email(bs.fixtures.operator(), id, address)?
+    Accounts.verify_email(bs.fixtures.operator(), id, e.id)?
+}
+
+priv fn connect(id: i64, issuer: str, subject: str) needs { sql.Db } fails { Problem } {
+    let _ = bs.db.run(sql"INSERT INTO identities(issuer, subject, account_id, created_at) VALUES($issuer, $subject, $id, 1)")?
+}
+
+test "every table that refers to accounts is thought of, with all its columns" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let there: Vec<str> = []
+        for row in bs.db.all<Line>(sql"SELECT t.name || '.' || f.\"from\" AS line FROM sqlite_schema t, pragma_foreign_key_list(t.name) f
+            WHERE t.type = 'table' AND f.\"table\" = 'accounts' ORDER BY 1")? { there.push(row.line.clone()) }
+        let known = staying()
+        for o in origins() {
+            if !o.account.starts_with("(") { known.push("${o.table}.${o.account}") }
+            let has = bs.db.all<Line>(sql"SELECT name AS line FROM pragma_table_info(${o.table}) ORDER BY 1")?
+            let columns = o.columns.clone()
+            for h in o.hashes { columns.push(h.clone()) }
+            columns.sort()
+            assert (o.table.clone(), [c.line.clone() for c in has]) == (o.table.clone(), columns)
+        }
+        known.sort()
+        assert there == known
+    }
+}
+
+test "a person comes back with everything, and with the agents" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let me = bs.fixtures.operator()
+        let root = bs.fixtures.administrator("root")?
+        let ada = bs.fixtures.administrator("Ada")?
+        let bot = bs.fixtures.agent(ada, "bot")?
+        // This one was deleted before, and has nothing to do with it.
+        let old = bs.fixtures.agent(ada, "old")?
+        delete(old)?
+        bs.fixtures.pass(60)
+        let club = bs.fixtures.organisation(root, "club", true)?
+        bs.organisations.Organisations.add(me, club, ada, .Owner)?
+        bs.organisations.Organisations.add(me, club, bot, .Writer)?
+        let engine = bs.fixtures.repository(root, "engine", true)?
+        for id in [ada, bot] { let _ = bs.db.run(sql"INSERT INTO collaborators VALUES($engine, $id, 'write', 5)")? }
+        confirmed(ada, "ada@example.org")?
+        let _ = Accounts.add_email(me, ada, "second@example.org")?
+        connect(ada, "https://id.example.org", "42")?
+        let _ = Accounts.rename(me, ada, "Countess")?
+        bs.signin.SignIn.set_password(me, ada, bs.signin.PasswordChange { password: "a good long password" })?
+        let _ = bs.keys.Keys.add(me, ada, .None, HOLLOW)?
+        let all = bs.tokens.Tokens.create(me, ada, bs.tokens.NewToken { name: "all", scopes: ["all"] })?.secret.clone()
+        let few = bs.tokens.Tokens.create(me, bot, bs.tokens.NewToken { name: "few", scopes: ["read:repository"], repositories: .Some([engine]) })?.secret.clone()
+        let session = bs.sessions.start(ada, bs.sessions.Client {})?.secret.clone()
+
+        let before = everything()?
+        assert before.len() == 14
+        Accounts.delete(bs.fixtures.signed_in(ada)?, ada)?
+        assert everything()?.len() == 1 && bs.tokens.find(all)? is .None
+        assert bs.db.number(sql"SELECT count(*) FROM deleted_rows WHERE instr(content, $all) > 0")? == 0
+
+        let found = Accounts.deleted(me, DeletedFilter {}, bs.db.Page {})?
+        assert found.total == 3 && [d.id for d in found.items] == [ada, bot, old]
+        assert found.items[0].deleted_by == .Some("Countess") && found.items[0].person is .None && !found.items[0].with_person
+        assert found.items[1].with_person && found.items[1].person == .Some("Countess") && !found.items[2].with_person
+        assert found.items[0].purge_after - found.items[0].deleted_at == 30 * bs.db.DAY
+        for id in [bot, old] { assert why(try restore(id, .None)) == .Some(.PersonDeleted) }
+
+        let back = restore(ada, .None)?
+        assert back.account.name == "Countess" && back.account.is_admin && back.old_name is .None
+        assert back.agents == ["bot"] && back.missing.is_empty()
+        assert everything()? == before
+        assert bs.tokens.find(all)? is .Some(_) && bs.tokens.find(few)? is .Some(_) && bs.sessions.find(session)? is .None
+        assert bs.signin.check_password("countess", "a good long password", "x")? is .Some(_)
+        assert Accounts.find(.Stranger, "ada")?.renamed
+        let kinds = bs.fixtures.events()?
+        assert kinds[kinds.len() - 1] == "account.restored" && kinds[kinds.len() - 2] == "account.restored"
+
+        // Once is enough.
+        assert why(try restore(ada, .None)) == .Some(.NotFound) && listed(.None)? == [old]
+        assert restore(old, .None)?.account.owner_id == .Some(ada)
+        assert bs.db.number(sql"SELECT (SELECT count(*) FROM deleted_accounts) + (SELECT count(*) FROM deleted_rows)")? == 0
+    }
+}
+
+test "only the operator brings accounts back" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let root = bs.fixtures.administrator("root")?
+        let ada = bs.fixtures.person("ada")?
+        delete(ada)?
+        for who in [bs.fixtures.signed_in(root)?, bs.fixtures.with_token(root, ["all"])?] {
+            assert why(try Accounts.restore(who, ada, .None)) == .Some(.Refused(.Permission))
+            assert why(try Accounts.deleted(who, DeletedFilter {}, bs.db.Page {})) == .Some(.Refused(.Permission))
+        }
+        assert why(try Accounts.restore(.Stranger, ada, .None)) == .Some(.Refused(.SignIn))
+        for id in [root, 0, 99] { assert why(try restore(id, .None)) == .Some(.NotFound) }
+        // An account that was shut out stays so, and an ordinary one does not become more.
+        let bob = bs.fixtures.person("bob")?
+        let _ = Accounts.disable(bs.fixtures.operator(), bob)?
+        delete(bob)?
+        let back = restore(bob, .None)?.account.clone()
+        assert back.disabled_at is .Some(_) && !back.is_admin
+    }
+}
+
+test "what others have taken stays theirs" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let me = bs.fixtures.operator()
+        let ada = bs.fixtures.person("first")?
+        let bot = bs.fixtures.agent(ada, "bot")?
+        let _ = bs.fixtures.agent(ada, "helper")?
+        for name in ["second", "ada"] { let _ = Accounts.rename(me, ada, name)? }
+        confirmed(ada, "ada@example.org")?
+        connect(ada, "https://id.example.org", "42")?
+        let _ = bs.keys.Keys.add(me, ada, .None, HOLLOW)?
+        let secret = bs.tokens.Tokens.create(me, bot, bs.tokens.NewToken { name: "t", scopes: ["all"] })?.secret.clone()
+        delete(ada)?
+
+        let eve = bs.fixtures.person("ADA")?
+        let _ = bs.fixtures.agent(eve, "bot")?
+        let _ = bs.fixtures.person("first")?
+        confirmed(eve, "ADA@example.org")?
+        connect(eve, "https://id.example.org", "42")?
+        let _ = bs.keys.Keys.add(me, eve, .None, HOLLOW)?
+
+        // Refused as a whole: nothing has changed.
+        assert why(try restore(ada, .None)) == .Some(.NameTaken) && why(try restore(ada, .Some("first"))) == .Some(.NameTaken)
+        assert why(try restore(ada, .Some("a b"))) == .Some(.BadName(.Character))
+        assert listed(.None)?.len() == 3
+        let back = restore(ada, .Some("lovelace"))?
+        assert back.account.name == "lovelace" && back.old_name == .Some("ada") && back.agents == ["helper"]
+        assert missing_of(back) == ["agent bot", "email ada@example.org", "identity https://id.example.org", "key laptop", "name first"]
+        let mail = Accounts.emails(me, ada)?
+        assert mail.len() == 1 && mail[0].is_primary && mail[0].verified_at is .None
+        assert Accounts.account_for_email("ada@example.org")? is .Some(a) && a.id == eve
+        assert Accounts.find(.Stranger, "ada")?.account.id == eve && Accounts.find(.Stranger, "second")?.account.id == ada
+        assert bs.db.number(sql"SELECT count(*) FROM ssh_keys WHERE account_id = $eve")? == 1 && bs.tokens.find(secret)? is .None
+
+        // The agent is deleted by itself now.
+        assert listed(.None)? == [bot] && why(try restore(bot, .None)) == .Some(.NameTaken)
+        assert restore(bot, .Some("bot2"))?.missing.is_empty() && bs.tokens.find(secret)? is .Some(_)
+    }
+}
+
+test "a new name leaves the old one leading to the account" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        delete(ada)?
+        let _ = restore(ada, .Some("lovelace"))?
+        assert Accounts.find(.Stranger, "ada")?.account.id == ada
+        // Somebody had the name for a while. It is free, as for a new account.
+        delete(ada)?
+        let bob = bs.fixtures.person("lovelace")?
+        let _ = Accounts.rename(bs.fixtures.operator(), bob, "bob")?
+        let _ = restore(ada, .None)?
+        let f = Accounts.find(.Stranger, "lovelace")?
+        assert f.account.id == ada && !f.renamed
+    }
+}
+
+test "memberships come back when both sides are there" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let me = bs.fixtures.operator()
+        let ada = bs.fixtures.person("ada")?
+        let bot = bs.fixtures.agent(ada, "bot")?
+        let bob = bs.fixtures.person("bob")?
+        let club = bs.fixtures.organisation(ada, "club", false)?
+        for (id, role) in [(bot, bs.access.Role.Owner), (bob, bs.access.Role.Reader)] { bs.organisations.Organisations.add(me, club, id, role)? }
+        let before = everything()?
+
+        // The organisation went first, so its owner could go. It waits for one.
+        delete(club)?
+        delete(ada)?
+        assert why(try restore(club, .None)) == .Some(.NoOwner)
+        assert restore(ada, .None)?.missing.is_empty() && restore(club, .None)?.missing.is_empty()
+        assert everything()? == before
+
+        // The member went first. Each side can come back first.
+        for (first, second) in [(bob, club), (club, bob)] {
+            delete(bob)?
+            delete(club)?
+            let one = restore(first, .None)?
+            assert one.missing.len() == (if first == bob { 1u64 } else { 0u64 })
+            for m in one.missing { assert m.what == "membership" && m.message.contains("bob in club") && m.message.contains("returns with club") }
+            assert restore(second, .None)?.missing.is_empty() && everything()? == before
+        }
+
+        // An agent never has more than its person.
+        delete(bot)?
+        bs.organisations.Organisations.add(me, club, bs.fixtures.person("eve")?, .Owner)?
+        bs.organisations.Organisations.set_role(me, club, ada, .Reader)?
+        assert missing_of(restore(bot, .None)?) == ["membership club"] && bs.organisations.role_of(club, bot)? == .Some(.Reader)
+        delete(bot)?
+        bs.organisations.Organisations.remove(me, club, ada)?
+        assert missing_of(restore(bot, .None)?) == ["membership club"] && bs.organisations.role_of(club, bot)? is .None
+    }
+}
+
+test "an organisation or repository that is gone for good takes its rows along" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let me = bs.fixtures.operator()
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let club = bs.fixtures.organisation(bob, "club", false)?
+        bs.organisations.Organisations.add(me, club, ada, .Writer)?
+        let engine = bs.fixtures.repository(bob, "engine", true)?
+        let _ = bs.db.run(sql"INSERT INTO collaborators VALUES($engine, $ada, 'write', 5)")?
+        let new = bs.tokens.NewToken { name: "t", scopes: ["read:repository"], repositories: .Some([engine]) }
+        let secret = bs.tokens.Tokens.create(me, ada, new)?.secret.clone()
+        delete(club)?
+        bs.fixtures.pass(20 * 86_400)
+        delete(ada)?
+        let _ = bs.db.run(sql"DELETE FROM repositories")?
+        bs.fixtures.pass(15 * 86_400)
+        assert purge_deleted()? == 1
+        assert restore(ada, .None)?.missing.is_empty()
+        // It may still do nothing but what it was limited to.
+        assert bs.tokens.find(secret)? is .Some(_)
+        assert bs.db.number(sql"SELECT is_limited FROM tokens")? == 1 && bs.db.number(sql"SELECT count(*) FROM token_repositories")? == 0
+        assert bs.db.number(sql"SELECT count(*) FROM collaborators")? == 0
+    }
+}
+
+test "two deleted accounts with one name are told apart" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ids: Vec<i64> = []
+        for name in ["ada", "ADA"] {
+            let id = bs.fixtures.person(name)?
+            confirmed(id, "ada@example.org")?
+            delete(id)?
+            ids.push(id)
+            bs.fixtures.pass(1)
+        }
+        assert listed(.Some("Ada"))? == [ids[1], ids[0]] && listed(.Some("ad"))?.is_empty()
+        assert restore(ids[0], .None)?.missing.is_empty()
+        assert why(try restore(ids[1], .None)) == .Some(.NameTaken)
+        assert missing_of(restore(ids[1], .Some("other"))?) == ["email ada@example.org"]
+    }
+}
+
+test "after 30 days it is gone for good" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let _ = bs.fixtures.agent(ada, "bot")?
+        confirmed(ada, "ada@example.org")?
+        delete(ada)?
+        bs.fixtures.pass(30 * 86_400 - 1)
+        assert purge_deleted()? == 0 && listed(.None)?.len() == 2
+        // Too late, also before the rows are deleted.
+        bs.fixtures.pass(1)
+        assert listed(.None)?.is_empty() && why(try restore(ada, .None)) == .Some(.NotFound)
+        assert purge_deleted()? == 2 && why(try restore(ada, .None)) == .Some(.NotFound)
+        assert everything()?.is_empty()
+        assert bs.db.number(sql"SELECT (SELECT count(*) FROM deleted_accounts) + (SELECT count(*) FROM deleted_rows)")? == 0
+        assert bs.db.number(sql"SELECT count(*) FROM accounts WHERE deleted_at IS NOT NULL")? == 2
+    }
+}
