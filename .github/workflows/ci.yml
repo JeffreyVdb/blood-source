@@ -1,0 +1,152 @@
+# Every step calls a script, so that the same checks run on a laptop, here and on our own runner.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels the run before it. On main every push is checked to the end.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+# About the caches: they only hold downloads, and each download is compared with a hash from the
+# repository whenever it is used. A cache made by a pull request is not visible to main either.
+
+jobs:
+  checks:
+    name: Format, lint, check, web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/downloads
+            ~/.npm
+          key: downloads-checks-${{ runner.arch }}-${{ hashFiles('scripts/*.lock', 'web/package-lock.json') }}
+      - run: scripts/ci-prepare
+      - run: scripts/setup --tools
+      - run: scripts/check parts format shell workflows vendor lock check lint colors web
+
+  tests:
+    name: Tests and sanitizers (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/downloads
+            ~/.npm
+          key: downloads-tests-${{ runner.arch }}-${{ hashFiles('scripts/*.lock', 'web/package-lock.json') }}
+      - run: scripts/ci-prepare
+      - run: scripts/setup
+      - run: scripts/check test asan ubsan tsan
+
+  build:
+    name: Build ${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux-x64, linux-arm64]
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/downloads
+            ~/.npm
+          key: downloads-build-${{ matrix.target }}-${{ hashFiles('scripts/*.lock', 'web/package-lock.json') }}
+      - run: scripts/ci-prepare
+      - run: scripts/setup
+      - run: scripts/build --release --target "$TARGET"
+      - run: scripts/check-binary "build/$TARGET/blood-source"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: blood-source-${{ matrix.target }}
+          path: build/${{ matrix.target }}/blood-source
+          if-no-files-found: error
+          retention-days: 5
+
+  run:
+    name: Run ${{ matrix.target }}
+    needs: build
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+    env:
+      TARGET: ${{ matrix.target }}
+      # AlmaLinux 9.9 of 2026-11-16, for both architectures: the same glibc 2.34 as Oracle Linux 9.
+      EL9: quay.io/almalinuxorg/9-minimal@sha256:3e24285c7341003c4448ce0a9c3295e3736bcb1a21c47220b32a87cd3716b621
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/downloads
+            ~/.npm
+          key: downloads-run-${{ runner.arch }}-${{ hashFiles('scripts/*.lock', 'web/package-lock.json') }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: blood-source-${{ matrix.target }}
+          path: build/${{ matrix.target }}
+      - run: chmod +x "build/$TARGET/blood-source"
+      - run: scripts/ci-prepare
+      - run: scripts/setup
+      - run: scripts/check binary smoke
+      - run: tests/smoke/run.py --container "$EL9" "build/$TARGET/blood-source"
+      - run: scripts/check external
