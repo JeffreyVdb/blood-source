@@ -12,6 +12,7 @@ runs it until Ctrl+C, to look around in it, or for `npm run dev`.
 
 import argparse
 import json
+import signal
 import subprocess
 import sys
 import tempfile
@@ -238,6 +239,8 @@ def main():
     parse.add_argument("binary", type=Path)
     said = parse.parse_args()
     accounts.BINARY = said.binary.resolve()
+    # Whoever ends this wants the server and its data gone too.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     with tempfile.TemporaryDirectory(prefix="blood-source-example-") as top:
         w = Example(Path(top).resolve(), said.big)
         try:
