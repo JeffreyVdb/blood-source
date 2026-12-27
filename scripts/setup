@@ -82,6 +82,20 @@ fi
 use_blood
 [[ "$(cd / && "$toolchain/blood" --version)" == "blood $version "* ]] || die "$toolchain/blood is not Blood $version"
 
+# --- Texts for the tests of bs.licences ---
+
+licences=https://raw.githubusercontent.com/spdx/license-list-data/$(sed -n 's/.* at the tag \(v[0-9.]*\)\..*/\1/p' "$root/scripts/licences.lock")
+jobs=()
+while read -r sum path; do
+    fetch "$sum" "$build_dir/downloads/licences/$(basename "$path")" "$licences/$path" &
+    jobs+=("$!")
+    if [ "${#jobs[@]}" -eq 10 ]; then
+        for job in "${jobs[@]}"; do wait "$job"; done
+        jobs=()
+    fi
+done < <(grep -v '^#' "$root/scripts/licences.lock")
+for job in "${jobs[@]}"; do wait "$job"; done
+
 # --- Packages and generated files ---
 
 (cd "$root" && blood pkg fetch)
