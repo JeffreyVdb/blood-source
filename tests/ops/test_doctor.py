@@ -68,7 +68,8 @@ def a_server_can_start_while_doctor_looks():
 
         def look():
             count = 0
-            while not done.is_set():
+            # Each looks once at least, however soon the starts are over.
+            while not done.is_set() or not count:
                 ops.run("doctor", "--data", data)
                 count += 1
             return count

@@ -166,7 +166,9 @@ def maintenance_fills_no_disk():
         assert report["result"] == "failed" and "not enough space" in report["reason"], report
         assert "tried again" not in ops.run(*words, code=3)
         full = 0
-        for n in range(8):
+        for n in range(24):
+            if n >= 8 and full:
+                break
             r.commit(10 + n, 100_000)
             r.push()
             disk.leave(130 * MB)

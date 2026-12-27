@@ -1,25 +1,21 @@
-/// A program for `tests/tasks`: `blood-source` with more kinds of tasks, and with a clock that a test can
-/// set. It is not part of `blood-source`, where [[bs.tasks.More]] is always `None`.
+/// `blood-source` for `tests/tasks` and `tests/hooks`: with more kinds of tasks, with a clock that a test
+/// can set, and with shorter waits between the tries of a webhook. It is not part of `blood-source`, where
+/// [[bs.tasks.More]] is always `None` and [[bs.hooks.Pace]] always `Usual`.
 ///
-/// What its tasks do goes to the standard output, one line for each step. `BLOOD_SOURCE_TEST_CLOCK` is a
-/// file with the milliseconds that the clock is ahead.
-namespace bs.testing.task_server
+/// Without a word from the environment it does what `blood-source` does:
+///
+/// - `BLOOD_SOURCE_TEST_KINDS=1` adds the kinds of tasks below. What they do goes to the standard output,
+///   one line for each step.
+/// - `BLOOD_SOURCE_TEST_CLOCK` is a file with the milliseconds that the clock is ahead.
+/// - `BLOOD_SOURCE_TEST_PACE` is how many times faster webhooks are tried again.
+namespace bs.testing.server
 
-pub fn main() -> u8 {
-    provide {
-        std.sys.Host, std.os.Libc, std.tasks.PoolTasks, copenssl.Sys, csqlite.Sys, httpd.Sys, httpd.Io.Live,
-        bs.assets.Packed, bs.ops.Disk, bs.link.Users, bs.vcs.Sys,
-        bs.hooks.Pace.Usual,
-    } {
-        let clock = std.sys.Env.var("BLOOD_SOURCE_TEST_CLOCK") ?? ""
-        provide { SetBy(clock), Kinds } {
-            provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { bs.cli.run() }
-        }
-    }
+pub layer Faster(times: i64): bs.hooks.Pace {
+    fn wait(ms: i64) -> i64 { ms / times }
 }
 
 /// A clock that is ahead by what a file says.
-priv layer SetBy(path: str): std.sys.Clock needs { std.sys.Clock, std.sys.Fs } {
+pub layer SetBy(path: str): std.sys.Clock needs { std.sys.Clock, std.sys.Fs } {
     fn wall() -> std.time.Timestamp {
         let ahead = if path == "" { 0 } else { std.num.parse_i64((std.sys.Fs.read_text(path) ?? "0").trim()) ?? 0 }
         std.time.Timestamp { ns: std.sys.Clock.wall().ns + ahead * 1_000_000 }
@@ -30,8 +26,9 @@ priv layer SetBy(path: str): std.sys.Clock needs { std.sys.Clock, std.sys.Fs } {
 /// How many different subjects `test.feed` uses. So few that it often asks for one that runs.
 priv const SUBJECTS: u64 = 3
 
-priv layer Kinds: bs.tasks.More needs { std.sys.Stdio, std.sys.Random, std.sys.Clock, std.sys.Poll, csqlite.Sys } {
+pub layer Kinds(more: bool): bs.tasks.More needs { std.sys.Stdio, std.sys.Random, std.sys.Clock, std.sys.Poll, csqlite.Sys } {
     fn all() -> Vec<bs.tasks.Kind> {
+        if !more { return [] }
         [
             // Commits a new version of something, together with a task for it, until the server stops.
             bs.tasks.Kind { name: "test.feed", lane: .Data, start: .Asked, attempts: 1_000_000 },

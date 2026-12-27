@@ -9,7 +9,7 @@ Needs `blood`, Python and the `openssl` program. BINARY is a built blood-source:
 checks what `serve` says when OpenSSL is missing. provider.py is the provider, and other tests may
 use it too.
 
-BLOOD_SOURCE_OIDC_CLIENT   a built bs.testing.oidc_client to use instead
+BLOOD_SOURCE_TEST_PROGRAMS   the built test_programs to use instead of building it
 """
 
 import concurrent.futures
@@ -36,7 +36,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
 NATIVE = os.path.join(ROOT, "pkg", "copenssl", "native")
 sys.path.insert(0, HERE)
+sys.path.append(os.path.join(ROOT, "tests"))
 
+from programs import helper  # noqa: E402
 from provider import ALGORITHMS, Authority, Provider  # noqa: E402
 
 CALLBACK = "https://git.example.com/-/sign-in/callback?a=b"
@@ -55,13 +57,6 @@ def case(f):
 
 def skip(why):
     SKIPPED.append(why)
-
-
-def build(flags):
-    path = os.path.join(ROOT, "build", "oidc_client" + "".join(flags))
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    subprocess.run(["blood", "build", "bs.testing.oidc_client.main", "-o", path, *flags], cwd=ROOT, check=True)
-    return path
 
 
 class Client:
@@ -648,7 +643,7 @@ def main():
     names = [a for a in sys.argv[1:] if a not in flags]
     if names and os.path.isfile(names[0]):
         BINARY = os.path.abspath(names.pop(0))
-    CLIENT = os.path.abspath(os.environ["BLOOD_SOURCE_OIDC_CLIENT"]) if "BLOOD_SOURCE_OIDC_CLIENT" in os.environ else build(flags)
+    CLIENT = helper("oidc_client", *flags)
     wanted = [f for f in CASES if not names or any(re.search(n, f.__name__) for n in names)]
     if not wanted:
         sys.exit("no case has such a name")

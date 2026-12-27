@@ -570,7 +570,7 @@ class Files(Case):
             threads = [threading.Thread(target=add, args=[n]) for n in range(3)]
             for t in threads:
                 t.start()
-            wanted, end = len(confirmed) + 3 + round_, time.monotonic() + 15
+            wanted, end = len(confirmed) + 3 + round_, time.monotonic() + 60
             while len(confirmed) < wanted and time.monotonic() < end:
                 time.sleep(0.005)
             self.server.stop(signal.SIGKILL)

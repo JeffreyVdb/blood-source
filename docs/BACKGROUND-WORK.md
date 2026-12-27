@@ -117,4 +117,4 @@ Only administrators can use them, with a session or a token with `write:admin`. 
 
 ## Tests
 
-`server/src/tasks/tasks_tests.blood` has the rules, with a clock that the test sets. `tests/tasks/run.py` kills a real server between all steps and at random moments, fills its disk and moves its clock. It uses `server/src/tasks/testing/task_server.blood`: the same program with some more kinds, which `blood-source` does not have. `tests/web/tasks.mjs` has the page, on the server of `tests/web/tasks.py`.
+`server/src/tasks/tasks_tests.blood` has the rules, with a clock that the test sets. `tests/tasks/run.py` kills a real server between all steps and at random moments, fills its disk and moves its clock. It uses `server/src/testing/server.blood`: the same program with some more kinds, which `blood-source` does not have. `tests/web/tasks.mjs` has the page, on the server of `tests/web/tasks.py`.

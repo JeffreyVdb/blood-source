@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """Webhooks with real receivers, the real git and kills at random: tests/hooks/run.py [binary] [name...]
 
-Most tests use a server that waits less between its tries (server/src/hooks/testing/hook_server.blood).
+Most tests use a server that waits less between its tries (server/src/testing/server.blood).
 The binary itself is for what must not be there: that way to wait less. The signatures are checked with
 Python's own HMAC. Python's standard library and git only.
 
-BLOOD_SOURCE_HOOK_SERVER     a built bs.testing.hook_server to use instead of building one
+BLOOD_SOURCE_TEST_PROGRAMS   the built test_programs to use instead of building it
 BLOOD_SOURCE_TEST_SECONDS    how long the server is killed at random, 25 by default
 BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. Its timing cannot be repeated
 """
@@ -34,6 +34,7 @@ from accounts import run as accounts  # noqa: E402
 from git.world import World  # noqa: E402
 from hooks.compare import Ours  # noqa: E402
 from hooks.steps import Play  # noqa: E402
+from programs import helper  # noqa: E402
 from repos.run import SHAPES, differences  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -364,13 +365,14 @@ class Sending(Case):
         _, here = self.tool(w)
         all_of = self.hook(w, r.url("/ok/all"), events=["push", "create", "delete"])
         some = self.hook(w, r.url("/ok/some"), events=["push", "create", "delete"], branch_filter="{v*,release/**}")
-        self.hook(w, r.url("/ok/made"), events=["create"])
+        fresh = self.hook(w, r.url("/ok/made"), events=["create"])
         w.git(None, "tag", "v1", cwd=here)
         self.push(w, here, "main:release/a/b", "main:side", "v1")
         self.settled(w, all_of, 6)
         self.push(w, here, ":side", ":v1")
         self.settled(w, all_of, 9)
         self.settled(w, some, 6)
+        self.settled(w, fresh, 3)
         seen = lambda path: sorted((g.type, g.json["ref"]) for g in r.at(path))  # noqa: E731
         made = [("create", "refs/heads/release/a/b"), ("create", "refs/heads/side"), ("create", "refs/tags/v1")]
         pushed = [("push", "refs/heads/release/a/b"), ("push", "refs/heads/side"), ("push", "refs/tags/v1")]
@@ -1164,15 +1166,6 @@ class Safety(Case):
         self.assertTrue(tried + 60_000 <= due[0][0] <= int(time.time() * 1000) + 60_000, due)
 
 
-def build():
-    path = ROOT / "build" / "hook_server"
-    # A store of its own, so that it can be built beside the other programs.
-    store = ROOT / "build" / "db" / "hook_server"
-    store.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["blood", "--db", store, "build", "bs.testing.hook_server.main", "-o", path], cwd=ROOT, check=True)
-    return path
-
-
 if __name__ == "__main__":
     words = sys.argv[1:]
     if words and words[0].startswith("-"):
@@ -1180,7 +1173,7 @@ if __name__ == "__main__":
     REAL = Path(words[0]).resolve() if words else accounts.BINARY
     if not REAL.is_file():
         sys.exit(f"{REAL} does not exist. Build it first, or name the binary as the first word")
-    faster = Path(os.environ.get("BLOOD_SOURCE_HOOK_SERVER") or build()).resolve()
+    faster = Path(helper("test_server"))
     sys.argv[1:] = [str(faster), *words[1:]]
     print(f"seed {SEED}, {SECONDS:g} seconds of random kills", flush=True)
     accounts.main(__name__)

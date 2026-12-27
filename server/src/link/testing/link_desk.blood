@@ -7,13 +7,7 @@
 /// `OWNER/NAME.git`. Those of the owner `test` are no repositories but ways to behave: see `play`.
 namespace bs.testing.link_desk
 
-pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks, bs.link.Users } {
-        provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { start(std.os.args()) }
-    }
-}
-
-priv fn start(args: Vec<str>) -> u8 needs { bs.link.Host, bs.link.Users, std.sys.Unix, std.sys.Signals, std.sys.Stdio } {
+pub fn enter(args: Vec<str>) -> u8 needs { bs.link.Host, bs.link.Users, std.sys.Unix, std.sys.Signals, std.sys.Stdio } {
     if args.len() < 5 {
         std.sys.Stdio.eprintln("usage: link_desk DATA SOCKET USER KEYS REPOSITORIES [SESSIONS [DRAIN_MS [FIRST_MS [IDLE_MS [WAITING]]]]]")
         return 2

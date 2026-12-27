@@ -1,10 +1,10 @@
-"""Checks that .github/workflows/ci.yml runs every step, external suite and browser test file.
+"""Checks the workflows in .github/workflows: what runs where, how many jobs that takes, and what they may write.
 
-Python's standard library only. Fails if a new tests/*/run.py, tests/web/*.mjs or scripts/check
-step is left unassigned on either architecture.
+docs/CI.md explains the rules. Each of them has a test in tests/scripts. Python's standard library only.
 """
 
 import argparse
+import fnmatch
 import itertools
 import pathlib
 import re
@@ -16,8 +16,24 @@ RUNNERS = {
     "ubuntu-24.04": "linux-x64",
     "ubuntu-24.04-arm": "linux-arm64",
 }
-BOTH_TARGETS = ("linux-x64", "linux-arm64")
+X64, ARM64 = "linux-x64", "linux-arm64"
+
+# As GitHub counts them: each entry of a matrix is a job, and one that is skipped is listed too.
+MOST_IN_CI = 8
+MOST_ON_A_PULL_REQUEST = 10
+MOST_ON_MAIN_ONLY = 4
+
+# These depend on the architecture. The other steps of scripts/check say the same everywhere.
 BOTH_STEPS = {"test", "asan", "ubsan", "tsan", "build", "binary", "smoke", "external"}
+# tests/smoke/run.py in the container of Enterprise Linux 9, which is no step of scripts/check.
+EL9 = "smoke --container"
+# What a pull request has to run on arm64. The rest of arm64 may wait for main.
+ARM64_STEPS = {"build", "binary", "smoke", EL9, "test"}
+ARM64_SUITES = {"httpd", "link", "ssh", "oidc", "store", "ops"}
+# There is no Chrome for Linux on arm64.
+ONLY_X64 = {"web"}
+# The only condition under which a cache may be written.
+ON_MAIN = ("github.event_name == 'push'", "github.ref == 'refs/heads/main'")
 
 
 def strip_comment(line):
@@ -51,6 +67,7 @@ def parse_scalar(text):
 def parse_yaml(text):
     """Parses the YAML subset used in GitHub Actions workflow files."""
     raw = text.splitlines()
+    anchors = {}
     lines = []
     for idx, line in enumerate(raw):
         stripped = strip_comment(line)
@@ -109,9 +126,15 @@ def parse_yaml(text):
                 value, raw_end = read_multiline(raw_idx, indent)
                 out[key] = value
                 pos = skip_until_raw(pos, raw_end)
-            elif rest:
+            elif rest.startswith("*"):
+                if rest[1:] not in anchors:
+                    raise ValueError(f"line {raw_idx + 1}: nothing is called {rest}")
+                out[key] = anchors[rest[1:]]
+            elif rest and not rest.startswith("&"):
                 out[key] = parse_scalar(rest)
             else:
+                if " " in rest:
+                    raise ValueError(f"line {raw_idx + 1}: an anchor is only understood on a line of its own")
                 if pos < len(lines) and lines[pos][0] > indent:
                     val, pos = read_block(pos, lines[pos][0])
                     out[key] = val
@@ -120,6 +143,8 @@ def parse_yaml(text):
                     out[key] = val
                 else:
                     out[key] = None
+                if rest:
+                    anchors[rest[1:]] = out[key]
         return out, pos
 
     def read_list(pos, list_indent):
@@ -192,6 +217,8 @@ def subst(value, ctx):
 
     def repl(match):
         expr = match.group(1).strip()
+        if not re.fullmatch(r"[\w.-]+", expr):
+            return match.group(0)
         if expr.startswith("matrix."):
             return str(ctx["matrix"].get(expr[7:], ""))
         if expr.startswith("env."):
@@ -227,105 +254,216 @@ def parse_command(line, base_env):
     return env, tokens[idx:]
 
 
-def check(root):
-    ci_path = root / ".github" / "workflows" / "ci.yml"
-    if not ci_path.is_file():
-        return [f"missing workflow: {ci_path}"]
-    workflow = parse_yaml(ci_path.read_text(encoding="utf-8"))
-    jobs = workflow.get("jobs")
-    if not isinstance(jobs, dict) or not jobs:
-        return [f"{ci_path}: no jobs found"]
+def triggers(workflow):
+    """The events that start a workflow, each with its filters."""
+    on = workflow.get("on")
+    if isinstance(on, str):
+        on = [on]
+    if isinstance(on, list):
+        return {event: {} for event in on}
+    return {event: filters if isinstance(filters, dict) else {} for event, filters in (on or {}).items()}
 
-    suites = sorted(p.parent.name for p in root.glob("tests/*/run.py") if p.parent.name != "smoke")
-    web_files = sorted(
-        p.name for p in (root / "tests" / "web").glob("*.mjs")
-        if '"node:test"' in p.read_text(encoding="utf-8")
-    ) if (root / "tests" / "web").is_dir() else []
 
-    check_script = root / "scripts" / "check"
-    listed = subprocess.run([str(check_script), "--list"], cwd=root, capture_output=True, text=True, check=True).stdout
-    all_steps = [line.split()[0] for line in listed.splitlines() if line.strip()]
+def as_list(value):
+    return value if isinstance(value, list) else [value]
 
-    problems = []
-    steps_seen = {t: set() for t in BOTH_TARGETS}
-    suites_seen = {t: set() for t in BOTH_TARGETS}
-    web_seen = set()
 
-    workflow_env = workflow.get("env") or {}
-    for job_name, job in jobs.items():
-        if not isinstance(job, dict):
+def on_a_pull_request(events):
+    """Whether its jobs show on a pull request. A push to the branch of one is listed there as well."""
+    if "pull_request" in events or "pull_request_target" in events:
+        return True
+    push = events.get("push")
+    return push is not None and "branches" not in push and "tags" not in push
+
+
+def always_on_main(events):
+    """Whether every push to main starts it."""
+    push = events.get("push")
+    return push is not None and reaches_main(push) and not {"paths", "paths-ignore"} & set(push)
+
+
+def reaches_main(push):
+    if "branches" in push:
+        return any(fnmatch.fnmatchcase("main", pattern) for pattern in as_list(push["branches"]))
+    return "tags" not in push and "branches-ignore" not in push
+
+
+def runners_of(runs_on, ctx):
+    """The machines that `runs-on` can mean, also in `${{ condition && 'one' || 'another' }}`."""
+    value = subst(str(runs_on), ctx)
+    if "${{" not in value:
+        return [value]
+    return re.findall(r"(?:&&|\|\|)\s*'([^']*)'", value) or [value]
+
+
+def cache_problems(where, step):
+    """A pull request that can write a cache can put something into it that other runs use."""
+    uses = str(step.get("uses") or "")
+    action = uses.partition("@")[0].lower()
+    condition = str(step.get("if") or "")
+    if action == "actions/cache":
+        yield f"{where}: actions/cache also writes. Use actions/cache/restore, and actions/cache/save on main"
+    elif action == "actions/cache/save" and ("||" in condition or not all(part in condition.split(" && ") for part in ON_MAIN)):
+        yield f"{where}: this cache can be written outside main. It needs: if: {' && '.join(ON_MAIN)}"
+    elif action.startswith("actions/setup-"):
+        given = step.get("with") or {}
+        if given.get("cache"):
+            yield f"{where}: {action} writes a cache in every run. Leave its `cache` out"
+        if action == "actions/setup-node" and given.get("package-manager-cache") != "false":
+            yield f"{where}: actions/setup-node may write a cache. It needs: package-manager-cache: false"
+
+
+class Seen:
+    """What runs on one architecture after one kind of event."""
+
+    def __init__(self):
+        self.steps, self.suites, self.web, self.sometimes = set(), set(), set(), set()
+
+    def __or__(self, other):
+        both = Seen()
+        for name in vars(both):
+            setattr(both, name, getattr(self, name) | getattr(other, name))
+        return both
+
+
+class Project:
+    def __init__(self, root):
+        self.suites = sorted(p.parent.name for p in root.glob("tests/*/run.py") if p.parent.name != "smoke")
+        self.web_files = sorted(p.name for p in (root / "tests" / "web").glob("*.mjs") if '"node:test"' in p.read_text(encoding="utf-8"))
+        listed = subprocess.run([str(root / "scripts" / "check"), "--list"], cwd=root, capture_output=True, text=True, check=True).stdout
+        self.steps = [line.split()[0] for line in listed.splitlines() if line.strip()]
+
+    def look_at(self, argv, env, target, seen):
+        """Notes what a command runs. Answers what is wrong with it."""
+        prog = argv[0]
+        if prog == "scripts/build":
+            seen.steps.add("build")
+        elif prog == "scripts/check-binary":
+            seen.steps.add("binary")
+        elif prog == "tests/smoke/run.py":
+            seen.steps.add(EL9 if "--container" in argv else "smoke")
+        elif prog == "scripts/check":
+            for name in argv[1:] or self.steps:
+                # With UBSAN_SINCE it only runs when C changed.
+                (seen.sometimes if name == "ubsan" and env.get("UBSAN_SINCE") else seen.steps).add(name)
+                if name == "external":
+                    yield from self.look_at_suites(env, target, seen)
+
+    def look_at_suites(self, env, target, seen):
+        chosen = env.get("EXTERNAL_SUITES", "").split() or self.suites
+        for suite in chosen:
+            if suite in self.suites:
+                seen.suites.add(suite)
+            else:
+                yield f"unknown external suite {suite!r}"
+        if "web" in chosen and target == X64:
+            for name in env.get("WEB_FILES", "").split() or self.web_files:
+                if name in self.web_files:
+                    seen.web.add(name)
+                else:
+                    yield f"unknown web test file {name!r}"
+
+
+def check_job(where, job, project, notes):
+    """Answers what is wrong with a job. `notes` are the Seen for each architecture, or None if it does not always run."""
+    for row in expand_matrix(job.get("strategy")):
+        env = dict(job["workflow_env"])
+        ctx = {"matrix": row, "env": env}
+        for k, v in (job.get("env") or {}).items():
+            env[k] = subst(str(v), ctx)
+        machines = runners_of(job.get("runs-on", ""), ctx)
+        for machine in machines:
+            if machine not in RUNNERS:
+                yield f"{where}: runner {machine!r} is not one of the free {sorted(RUNNERS)}"
+        if len(machines) != 1 or machines[0] not in RUNNERS:
             continue
-        for row in expand_matrix(job.get("strategy")):
-            job_env = {k: subst(str(v), {"matrix": row, "env": workflow_env}) for k, v in workflow_env.items()}
-            for k, v in (job.get("env") or {}).items():
-                job_env[k] = subst(str(v), {"matrix": row, "env": job_env})
-            ctx = {"matrix": row, "env": job_env}
-            runner = subst(str(job.get("runs-on", "")), ctx)
-            target = RUNNERS.get(runner)
-            if not target:
-                problems.append(f"job {job_name}: runner {runner!r} is not one of the free targets {sorted(RUNNERS)}")
+        target = RUNNERS[machines[0]]
+        declared = env.get("TARGET") or row.get("target")
+        if declared and declared != target:
+            yield f"{where}: target {declared!r} does not match runner {machines[0]!r} ({target})"
+        for step in job.get("steps") or []:
+            if not isinstance(step, dict) or "run" not in step:
                 continue
-            declared_target = job_env.get("TARGET") or row.get("target")
-            if declared_target and declared_target != target:
-                problems.append(f"job {job_name}: target {declared_target!r} does not match runner {runner!r} ({target})")
+            # A step that may be left out, or may fail, checks nothing for certain.
+            certain = notes is not None and not any(k in part for k in ("if", "continue-on-error") for part in (job, step))
+            step_env = dict(env)
+            for k, v in (step.get("env") or {}).items():
+                step_env[k] = subst(str(v), {"matrix": row, "env": step_env})
+            for line in split_commands(subst(str(step["run"]), {"matrix": row, "env": step_env})):
+                cmd_env, argv = parse_command(line, step_env)
+                if argv:
+                    for problem in project.look_at(argv, cmd_env, target, notes[target] if certain else Seen()):
+                        yield f"{where} ({target}): {problem}"
 
+
+def missing(project, on_pull_request, everywhere):
+    """What runs nowhere, or not on a pull request."""
+    x64, arm64 = on_pull_request[X64], on_pull_request[ARM64]
+    late = "for a pull request"
+    for step in [*project.steps, EL9]:
+        if step not in x64.steps and not (step == "ubsan" and step in x64.sometimes):
+            yield f"step {step!r} does not run on {X64} {late}"
+    for step in sorted(ARM64_STEPS - arm64.steps):
+        yield f"step {step!r} does not run on {ARM64} {late}"
+    for suite in project.suites:
+        if suite not in x64.suites:
+            yield f"external suite {suite!r} (tests/{suite}/run.py) does not run on {X64} {late}"
+        if suite in ARM64_SUITES and suite not in arm64.suites:
+            yield f"external suite {suite!r} (tests/{suite}/run.py) does not run on {ARM64} {late}"
+    for name in project.web_files:
+        if name not in x64.web:
+            yield f"web test file {name!r} (tests/web/{name}) does not run {late}"
+    for target, seen in everywhere.items():
+        for step in project.steps:
+            if step in BOTH_STEPS and step not in seen.steps:
+                yield f"step {step!r} runs neither {late} nor on main, on {target}"
+        for suite in project.suites:
+            if suite not in seen.suites and not (target == ARM64 and suite in ONLY_X64):
+                yield f"external suite {suite!r} (tests/{suite}/run.py) runs neither {late} nor on main, on {target}"
+
+
+def check(root):
+    directory = root / ".github" / "workflows"
+    if not (directory / "ci.yml").is_file():
+        return [f"missing workflow: {directory / 'ci.yml'}"]
+    project = Project(root)
+    problems, counts = [], {}
+    on_pull_request, on_main = ({t: Seen() for t in (X64, ARM64)} for _ in range(2))
+    for path in sorted([*directory.glob("*.yml"), *directory.glob("*.yaml")]):
+        try:
+            workflow = parse_yaml(path.read_text(encoding="utf-8"))
+        except ValueError as error:
+            problems.append(f"{path.name}: {error}")
+            continue
+        events, jobs = triggers(workflow), workflow.get("jobs")
+        if not events or not isinstance(jobs, dict) or not jobs:
+            problems.append(f"{path.name}: no events or no jobs found")
+            continue
+        count = sum(len(expand_matrix(job.get("strategy"))) for job in jobs.values())
+        if on_a_pull_request(events):
+            counts[path.name] = count
+        elif always_on_main(events) and count > MOST_ON_MAIN_ONLY:
+            problems.append(f"{path.name} has {count} jobs that run only on main. {MOST_ON_MAIN_ONLY} are allowed: put it into one that is there")
+        # A workflow that looks at which files or branches changed does not run for every pull request.
+        always = "pull_request" in events and not events["pull_request"]
+        notes = on_pull_request if always else on_main if always_on_main(events) else None
+        if path.name == "ci.yml" and not (always and always_on_main(events)):
+            problems.append("ci.yml has to run for every pull request and for every push to main")
+        for name, job in jobs.items():
+            where = f"{path.name}, job {name}"
+            problems += check_job(where, {**job, "workflow_env": workflow.get("env") or {}}, project, notes)
             for step in job.get("steps") or []:
-                if not isinstance(step, dict) or "run" not in step:
-                    continue
-                step_env = dict(job_env)
-                for k, v in (step.get("env") or {}).items():
-                    step_env[k] = subst(str(v), {"matrix": row, "env": step_env})
-                run_text = subst(str(step["run"]), {"matrix": row, "env": step_env})
-                for line in split_commands(run_text):
-                    cmd_env, argv = parse_command(line, step_env)
-                    if not argv:
-                        continue
-                    prog = argv[0]
-                    if prog == "scripts/check":
-                        called = argv[1:] or all_steps
-                        for name in called:
-                            steps_seen[target].add(name)
-                            if name == "external":
-                                raw_suites = cmd_env.get("EXTERNAL_SUITES", "").strip()
-                                chosen = raw_suites.split() if raw_suites else list(suites)
-                                for suite in chosen:
-                                    if suite not in suites:
-                                        problems.append(f"job {job_name} ({target}): unknown external suite {suite!r}")
-                                    else:
-                                        suites_seen[target].add(suite)
-                                if "web" in chosen and target == "linux-x64":
-                                    raw_web = cmd_env.get("WEB_FILES", "").strip()
-                                    files = raw_web.split() if raw_web else list(web_files)
-                                    for fname in files:
-                                        if fname not in web_files:
-                                            problems.append(f"job {job_name} ({target}): unknown web test file {fname!r}")
-                                        else:
-                                            web_seen.add(fname)
-                    elif prog == "scripts/build":
-                        steps_seen[target].add("build")
-                    elif prog == "scripts/check-binary":
-                        steps_seen[target].add("binary")
-                    elif prog == "tests/smoke/run.py":
-                        steps_seen[target].add("smoke")
+                problems += cache_problems(where, step)
 
-    for target in BOTH_TARGETS:
-        for suite in suites:
-            if suite not in suites_seen[target]:
-                problems.append(f"external suite {suite!r} (tests/{suite}/run.py) is not assigned to any {target} job in ci.yml")
-    for fname in web_files:
-        if fname not in web_seen:
-            problems.append(f"web test file {fname!r} (tests/web/{fname}) is not assigned to any linux-x64 job in ci.yml")
-    any_target = steps_seen["linux-x64"] | steps_seen["linux-arm64"]
-    for step_name in all_steps:
-        if step_name in BOTH_STEPS:
-            for target in BOTH_TARGETS:
-                if step_name not in steps_seen[target]:
-                    problems.append(f"scripts/check step {step_name!r} is not run on {target} in ci.yml")
-        elif step_name not in any_target:
-            problems.append(f"scripts/check step {step_name!r} is not run in ci.yml")
-
+    if counts.get("ci.yml", 0) > MOST_IN_CI:
+        problems.append(f"ci.yml has {counts['ci.yml']} jobs. {MOST_IN_CI} are allowed: put it into one that is there")
+    total = sum(counts.values())
+    if total > MOST_ON_A_PULL_REQUEST:
+        problems.append(f"a pull request can have {total} jobs ({', '.join(f'{n}: {c}' for n, c in counts.items())}). {MOST_ON_A_PULL_REQUEST} are allowed")
+    problems += missing(project, on_pull_request, {t: on_pull_request[t] | on_main[t] for t in (X64, ARM64)})
+    problems = list(dict.fromkeys(problems))
     if not problems:
-        print(f"ci.yml covers {len(all_steps)} steps, {len(suites)} external suites on both targets, {len(web_files)} web test files")
+        print(f"{total} jobs for a pull request. {len(project.steps)} steps, {len(project.suites)} external suites and {len(project.web_files)} web test files have their place")
     return problems
 
 

@@ -5,21 +5,21 @@ It runs in a container without a network, so nothing listens on this machine and
 involved. The users, the settings and the snippet are those of docs/SSH.md. The server is
 bs.testing.link_desk, which stands in for accounts and repositories.
 
-BLOOD_SOURCE_LINK_DESK_EL9   a built bs.testing.link_desk for glibc 2.34 to use instead of building one
+BLOOD_SOURCE_TEST_PROGRAMS   the built test_programs to use instead of building it. It has to run with glibc 2.34
 """
 
 import hashlib
 import os
-import platform
 import re
 import shutil
 import subprocess
 import sys
-import tempfile
 import time
 import traceback
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from programs import helper  # noqa: E402
 # The same as in .github/workflows/ci.yml.
 EL9 = "quay.io/almalinuxorg/9-minimal@sha256:3e24285c7341003c4448ce0a9c3295e3736bcb1a21c47220b32a87cd3716b621"
 CONTAINERFILE = f"""FROM {EL9}
@@ -217,20 +217,6 @@ TESTS = [
 ]
 
 
-def build_desk(out):
-    """Builds link_desk as scripts/build does it, because the libraries of this machine may be too new."""
-    target = {"x86_64": "linux-x64", "aarch64": "linux-arm64"}[platform.machine()]
-    sysroot = subprocess.run([ROOT + "/scripts/sysroot", target], capture_output=True, text=True, check=True).stdout.strip()
-    with open(out + "/clang", "w", encoding="utf-8") as f:
-        f.write(f'#!/bin/sh\nexec "{shutil.which("clang")}" --sysroot="{sysroot}" "$@"\n')
-    os.chmod(out + "/clang", 0o755)
-    env = {**os.environ, "BLOOD_CC": out + "/clang", "BLOOD_NO_RELR": "1", "BLOOD_CPU": {"linux-x64": "x86-64-v2", "linux-arm64": "generic"}[target]}
-    database = os.path.join(ROOT, "build", "db", "link_desk")
-    os.makedirs(os.path.dirname(database), exist_ok=True)
-    subprocess.run(["blood", "--db", database, "build", "bs.testing.link_desk.main", "-o", out + "/link_desk"], cwd=ROOT, check=True, env=env)
-    return out + "/link_desk"
-
-
 def image():
     """The image with sshd, built once for each version of its description."""
     name = "localhost/blood-source-test-sshd:" + hashlib.sha256(CONTAINERFILE.encode()).hexdigest()[:16]
@@ -251,25 +237,24 @@ def main():
         return
     tests = [t for t in TESTS if len(sys.argv) == 2 or any(word in t.__name__ for word in sys.argv[2:])]
     failed = not tests
-    with tempfile.TemporaryDirectory(prefix="bs-ssh-") as out:
-        desk = os.environ.get("BLOOD_SOURCE_LINK_DESK_EL9") or build_desk(out)
-        started = subprocess.run([ENGINE, "run", "-d", "--rm", "--init", "--network=none", image(), "sleep", "900"], capture_output=True, text=True, check=True)
-        CONTAINER = started.stdout.strip()
-        try:
-            prepare(os.path.abspath(sys.argv[1]), desk)
-            for test in tests:
-                began = time.monotonic()
-                try:
-                    test()
-                    print(f"ok      {test.__name__} ({time.monotonic() - began:.1f} s)", flush=True)
-                except Exception as error:  # every test gets its turn
-                    failed = True
-                    lines = [f.lineno for f in traceback.extract_tb(error.__traceback__) if f.name == test.__name__]
-                    print(f"FAILED  {test.__name__}, line {lines}: {type(error).__name__}: {error}", flush=True)
-            if failed:
-                print(inside("tail -n 25 /tmp/sshd.log /tmp/desk.log", ok=None).stdout)
-        finally:
-            subprocess.run([ENGINE, "kill", CONTAINER], capture_output=True)
+    desk = helper("link_desk")
+    started = subprocess.run([ENGINE, "run", "-d", "--rm", "--init", "--network=none", image(), "sleep", "900"], capture_output=True, text=True, check=True)
+    CONTAINER = started.stdout.strip()
+    try:
+        prepare(os.path.abspath(sys.argv[1]), desk)
+        for test in tests:
+            began = time.monotonic()
+            try:
+                test()
+                print(f"ok      {test.__name__} ({time.monotonic() - began:.1f} s)", flush=True)
+            except Exception as error:  # every test gets its turn
+                failed = True
+                lines = [f.lineno for f in traceback.extract_tb(error.__traceback__) if f.name == test.__name__]
+                print(f"FAILED  {test.__name__}, line {lines}: {type(error).__name__}: {error}", flush=True)
+        if failed:
+            print(inside("tail -n 25 /tmp/sshd.log /tmp/desk.log", ok=None).stdout)
+    finally:
+        subprocess.run([ENGINE, "kill", CONTAINER], capture_output=True)
     sys.exit(1 if failed else 0)
 
 

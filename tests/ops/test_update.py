@@ -10,7 +10,7 @@ import harness as h
 import older
 import ops
 import repos
-from test_kill import killed, side_by_side
+from test_kill import PATIENCE, killed, side_by_side
 
 OLD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "phase1")
 ROWS = 500  # with the filler about 3 MB, so that making the snapshot takes long enough to be killed
@@ -138,7 +138,7 @@ def a_killed_update_is_repaired():
 
         def work(who, rng, end):
             kills = halfway = rounds = 0
-            while time.monotonic() < end:
+            while time.monotonic() < end or (not halfway and time.monotonic() < end + PATIENCE):
                 data = f"{top}/{who}-{rounds}"
                 rounds += 1
                 shutil.copytree(top + "/old", data)

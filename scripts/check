@@ -5,6 +5,9 @@
 #   scripts/check <step>...      only these
 #   scripts/check --list         what the steps are
 #
+# "external" runs every suite in tests/, two at a time where they allow it: scripts/lib/run_suites.py.
+# EXTERNAL_SUITES="git crash" runs only those, WEB_FILES="board.mjs" only those files of tests/web.
+#
 # Set BINARY to test another binary than build/<target>/blood-source.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
@@ -169,6 +172,7 @@ step_web() {
     done
     [ -z "$bad" ] || die "web failed:${bad}"
     "$root/scripts/pack-web"
+    packed_web=--packed-web
 }
 
 # After web, which writes down whose packages are in the bundle.
@@ -203,10 +207,24 @@ run_tests() { # name, options of blood test...
 }
 step_test() { run_tests test; }
 step_asan() { run_tests asan --asan; }
-step_ubsan() { UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 run_tests ubsan --ubsan; }
+step_ubsan() {
+    # It looks at C only. CI names the commit before a pull request here, and leaves the rest to main.
+    if [ -n "${UBSAN_SINCE:-}" ]; then
+        local changed
+        changed=$(git diff --name-only "$UBSAN_SINCE" HEAD -- '*.c' '*.h') || die "cannot compare with $UBSAN_SINCE"
+        if [ -z "$changed" ]; then
+            say "No C changed since $UBSAN_SINCE, so there is nothing new for it to see."
+            return
+        fi
+        say "C changed:" "$changed"
+    fi
+    UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 run_tests ubsan --ubsan
+}
 step_tsan() { run_tests tsan --tsan; }
 
-step_build() { scripts/build --release; }
+packed_web=
+# When web ran just before, its result is what gets packed.
+step_build() { scripts/build --release ${packed_web:+"$packed_web"}; }
 step_binary() {
     need_binary
     scripts/check-binary "$BINARY"
@@ -240,41 +258,18 @@ step_external() {
         esac
         case $suite in
             httpd) need_comp=yes ;;
-            link) if [ -z "${BLOOD_SOURCE_LINK_DESK:-}" ]; then need_comp=yes; need_helpers=yes; fi ;;
-            ssh) if [ -z "${BLOOD_SOURCE_LINK_DESK_EL9:-}" ]; then need_comp=yes; need_helpers=yes; fi ;;
-            store | ops) if [ -z "${BLOOD_SOURCE_STORE_WRITER:-}" ]; then need_comp=yes; need_helpers=yes; fi ;;
-            oidc) if [ -z "${BLOOD_SOURCE_OIDC_CLIENT:-}" ]; then need_comp=yes; need_helpers=yes; fi ;;
-            repositories) if [ -z "${BLOOD_SOURCE_REPOSITORY_WRITER:-}" ]; then need_comp=yes; need_helpers=yes; fi ;;
+            hooks | link | oidc | ops | repositories | ssh | store | tasks) need_helpers=yes ;;
         esac
     done
     if [ "$need_bin" = yes ]; then need_binary; fi
+    # The jobs of CI that did not build it have it from the one that did.
+    if [ "$need_helpers" = yes ] && [ -z "${BLOOD_SOURCE_TEST_PROGRAMS:-}" ]; then
+        need_blood
+        scripts/build-helpers
+        export BLOOD_SOURCE_TEST_PROGRAMS=$build_dir/helpers/test_programs
+    fi
     if [ "$need_comp" = yes ]; then need_blood; fi
-    # When running all external tests without prebuilt helpers, build all four helpers once so
-    # link_desk is not compiled twice and they share one incremental database.
-    if [ -z "${EXTERNAL_SUITES:-}" ] && [ "$need_helpers" = yes ] && [ -x "$root/scripts/build-helpers" ]; then
-        "$root/scripts/build-helpers"
-        export BLOOD_SOURCE_LINK_DESK=${BLOOD_SOURCE_LINK_DESK:-$build_dir/helpers/link_desk}
-        export BLOOD_SOURCE_LINK_DESK_EL9=${BLOOD_SOURCE_LINK_DESK_EL9:-$build_dir/helpers/link_desk}
-        export BLOOD_SOURCE_STORE_WRITER=${BLOOD_SOURCE_STORE_WRITER:-$build_dir/helpers/store_writer}
-        export BLOOD_SOURCE_OIDC_CLIENT=${BLOOD_SOURCE_OIDC_CLIENT:-$build_dir/helpers/oidc_client}
-        export BLOOD_SOURCE_REPOSITORY_WRITER=${BLOOD_SOURCE_REPOSITORY_WRITER:-$build_dir/helpers/repository_writer}
-    fi
-
-    local web_files=()
-    if [ -n "${WEB_FILES:-}" ]; then
-        read -r -a web_files <<< "$WEB_FILES"
-    fi
-    for suite in "${suites[@]}"; do
-        script=tests/$suite/run.py
-        say "--- $script"
-        if [ "$suite" = web ] && [ "${#web_files[@]}" -gt 0 ]; then
-            python3 "$script" "$BINARY" "${web_files[@]}"
-        elif [ -x "$BINARY" ]; then
-            python3 "$script" "$BINARY"
-        else
-            python3 "$script"
-        fi
-    done
+    python3 -I scripts/lib/run_suites.py "$BINARY" "${suites[@]}"
 }
 
 case ${1:-} in
@@ -308,17 +303,28 @@ run_step() { # name
     say "   $1: $((SECONDS - start)) s"
 }
 
-# The four runs of the Blood tests share nothing, so they run side by side.
+# The four runs of the Blood tests share nothing, so they run side by side: all of them where there are
+# processors for that, else two at a time.
 side_by_side() { # names
-    local name bad=
-    local -A jobs=()
+    local name bad='' most=4 running=0
+    if [ "$(nproc)" -lt 8 ]; then most=2; fi
     for name in "$@"; do
-        "$root/scripts/check" "$name" > "$build_dir/check-$name.log" 2>&1 &
-        jobs[$name]=$!
+        rm -f "$build_dir/check-$name.ok"
+        if [ "$running" -ge "$most" ]; then
+            wait -n || true
+            running=$((running - 1))
+        fi
+        say "   $name begins"
+        (
+            "$root/scripts/check" "$name" > "$build_dir/check-$name.log" 2>&1
+            : > "$build_dir/check-$name.ok"
+        ) &
+        running=$((running + 1))
     done
+    wait || true
     for name in "$@"; do
-        wait "${jobs[$name]}" || bad="$bad $name"
         cat "$build_dir/check-$name.log"
+        [ -f "$build_dir/check-$name.ok" ] || bad="$bad $name"
     done
     [ -z "$bad" ] || failed "${bad# }"
 }

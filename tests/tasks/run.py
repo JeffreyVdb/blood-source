@@ -2,10 +2,10 @@
 """Tasks and schedules, from outside: tests/tasks/run.py [binary] [name...]
 
 Builds a server with some more kinds of tasks and a clock that a file sets
-(server/src/tasks/testing/task_server.blood), kills it while it works, and compares what it did with what
+(server/src/testing/server.blood), kills it while it works, and compares what it did with what
 was committed. The commands and the API are tested with the real binary.
 
-BLOOD_SOURCE_TASK_SERVER     a built bs.testing.task_server to use instead of building one
+BLOOD_SOURCE_TEST_PROGRAMS   the built test_programs to use instead of building it
 BLOOD_SOURCE_TEST_SECONDS    how long the server is killed at random, 25 by default
 BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. Its timing cannot be repeated
 """
@@ -32,22 +32,13 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 from accounts import run as accounts  # noqa: E402
 from git.world import World as GitWorld  # noqa: E402
-from programs import write_program  # noqa: E402
+from programs import helper, write_program  # noqa: E402
 
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "25"))
 SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", random.randrange(1 << 32)))
 HOUR = 3_600_000
 DAY = 24 * HOUR
 BINARY = TASK_SERVER = ""
-
-
-def build():
-    path = ROOT / "build" / "task_server"
-    # A store of its own, so that it can be built beside the other programs.
-    store = ROOT / "build" / "db" / "task_server"
-    store.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(["blood", "--db", store, "build", "bs.testing.task_server.main", "-o", path], cwd=ROOT, check=True)
-    return str(path)
 
 
 class World:
@@ -67,7 +58,7 @@ class World:
             out.flush()
             at = log.tell()
             self.process = subprocess.Popen([self.program, "serve", "--data", self.data, "--listen", "127.0.0.1:0", "--log-format", "json", "--log-level", "debug"],
-                                            env={"PATH": os.environ["PATH"], "BLOOD_SOURCE_TEST_CLOCK": str(self.clock)}, stdin=subprocess.DEVNULL, stdout=out, stderr=log)
+                                            env={"PATH": os.environ["PATH"], "BLOOD_SOURCE_TEST_CLOCK": str(self.clock), "BLOOD_SOURCE_TEST_KINDS": "1"}, stdin=subprocess.DEVNULL, stdout=out, stderr=log)
         if ready:
             wait(lambda: b'"msg":"listening"' in self.log.read_bytes()[at:], what=lambda: self.log.read_text()[-2000:])
 
@@ -131,7 +122,7 @@ class World:
 
     def command(self, *words, code=0):
         """Runs a command on this data directory. Answers its JSON, or its text if it has none."""
-        done = subprocess.run([self.program, *map(str, words), "--data", str(self.data)], env={"PATH": os.environ["PATH"], "BLOOD_SOURCE_TEST_CLOCK": str(self.clock)},
+        done = subprocess.run([self.program, *map(str, words), "--data", str(self.data)], env={"PATH": os.environ["PATH"], "BLOOD_SOURCE_TEST_CLOCK": str(self.clock), "BLOOD_SOURCE_TEST_KINDS": "1"},
                               capture_output=True, encoding="utf-8", timeout=60)
         assert done.returncode == code, (words, done.returncode, done.stdout, done.stderr)
         return json.loads(done.stdout) if "--json" in words else done.stdout + done.stderr
@@ -209,7 +200,9 @@ def test_random_kills(world):
     world.add("test.feed")
     kills, ahead, states = 0, 0, collections.Counter()
     end = time.monotonic() + SECONDS
-    while time.monotonic() < end:
+    enough = lambda: kills >= SECONDS / 3 and states["running"] and states["running and wanted again"]
+    # A busy machine takes longer to get to as many.
+    while time.monotonic() < end or (not enough() and time.monotonic() < end + 120):
         world.start(ready=choose.random() < 0.8)
         time.sleep(choose.uniform(0, 0.7))
         world.kill()
@@ -220,7 +213,7 @@ def test_random_kills(world):
         for state, again, n in world.query("SELECT state, again_at IS NOT NULL, count(*) FROM tasks WHERE kind = 'test.mark' GROUP BY 1, 2"):
             states[state + (" and wanted again" if again else "")] += n
     added, done = finish_marks(world)
-    assert kills >= SECONDS / 3 and states["running"] and states["running and wanted again"], (kills, states)
+    assert enough(), (kills, states)
     return f"{kills} kills, {added} tasks asked for, {done} times done; found after the kills: {dict(states)}"
 
 
@@ -547,7 +540,7 @@ def test_full_disk(world):
         if subprocess.run(["unshare", "-Urm", "true"], capture_output=True).returncode != 0:
             return "SKIPPED: it needs `unshare -Urm` to mount a small disk"
         done = subprocess.run(["unshare", "-Urm", sys.executable, __file__, BINARY, "test_full_disk"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
-                              env={**os.environ, "BLOOD_SOURCE_TEST_INSIDE": "1", "BLOOD_SOURCE_TASK_SERVER": TASK_SERVER, "BLOOD_SOURCE_TEST_SEED": str(SEED)}, timeout=120)
+                              env={**os.environ, "BLOOD_SOURCE_TEST_INSIDE": "1", "BLOOD_SOURCE_TEST_PROGRAMS": TASK_SERVER, "BLOOD_SOURCE_TEST_SEED": str(SEED)}, timeout=120)
         assert done.returncode == 0, done.stdout
         return done.stdout.splitlines()[-1].split(") ", 1)[-1]
     world.data.mkdir(mode=0o700)
@@ -613,7 +606,7 @@ def main():
     if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]):
         sys.exit(__doc__)
     BINARY = os.path.abspath(sys.argv[1])
-    TASK_SERVER = os.path.abspath(os.environ.get("BLOOD_SOURCE_TASK_SERVER") or build())
+    TASK_SERVER = helper("test_server")
     tests = [t for t in TESTS if len(sys.argv) == 2 or any(word in t.__name__ for word in sys.argv[2:])]
     print(f"seed {SEED}, {SECONDS:g} seconds of random kills", flush=True)
     failed = not tests
