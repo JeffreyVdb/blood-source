@@ -1,6 +1,6 @@
 # Agents as users
 
-Decided on 2026-12-26: agents interface with Blood Source very easily, and search all repositories the way Zoekt does. The rest of this file is a proposal for how.
+Decided on 2026-12-26: agents interface with Blood Source very easily, and search all repositories the way Zoekt does. [One request for each question](#one-request-for-each-question) and [the command line](#on-the-command-line) are built. The rest of this file is a proposal.
 
 ## Principles
 
@@ -9,6 +9,41 @@ Decided on 2026-12-26: agents interface with Blood Source very easily, and searc
 3. **Small keys.** A token names repositories, rights and an end date. Reading, pushing to branches, opening pull requests, merging and reading secrets are separate rights.
 4. **Answers that fit a context window.** Limits, paging and line ranges everywhere, and a plain statement when something was cut off.
 5. **Errors that say what to do next.**
+
+## One request for each question
+
+Addresses under `/api/blood-source/v1`. `server/src/web/work.blood` answers them, and `tests/agents/run.py` tests them.
+
+| Address | What is in it |
+|---|---|
+| `GET repos/{owner}/{repo}/issues/{index}/brief` | An issue with its comments, what refers to it, and what is open: tasks in the text and merge requests |
+| `GET repos/{owner}/{repo}/pulls/{index}/brief` | A merge request with its checks, reviews, open conversations with the lines of code they are about, files, and in `merge` whether it can be merged, with a sentence for each reason why not, and the files in conflict |
+| `GET waiting` | What waits for whoever asks: `assigned`, `review_asked`, `changes_asked`, `checks_failed`, each with its `total` |
+
+- **Limits:** a text has at most 8000 bytes, a comment 2000, and a conversation 8 lines of code. There are at most 20 conversations and 20 reviews, and 50 checks, files, tasks and references. `full=true` gives the texts whole.
+- **Paging:** `page` and `limit` are for the comments (20, at most 50) and for each group of `waiting` (10, at most 50).
+- **`cut`** has a sentence for everything that was left out. If it is empty, the answer is complete.
+- **Rights** are those of the services behind it. What somebody may not see is not there, neither as a title nor in a count, and a hidden repository answers like one that does not exist. Whoever may not merge learns that and not what the rules are.
+
+## On the command line
+
+`blood-source` is also the client. `issue list`, `show`, `open`, `comment`, `close`, `reopen`, and `mr list`, `show`, `open`, `comment`, `review`, `merge`, `checks`, `diff`, and `waiting` talk to a server over HTTP. They print short text, or with `--json` what the server answered.
+
+```sh
+export BLOOD_SOURCE_URL=https://git.example.com BLOOD_SOURCE_TOKEN_FILE=~/.config/blood-source/token
+blood-source waiting
+blood-source mr show 12
+blood-source mr comment 12 --at src/main.c:40 --body "Why twice?"
+blood-source mr merge 12 --when-ready
+```
+
+- **The token** comes from `BLOOD_SOURCE_TOKEN`, a file or standard input. It is never an argument, because everybody on the machine can read those.
+- **The server** is always named, with `--server` or `BLOOD_SOURCE_URL`, and never guessed from the remote of a clone. Otherwise a foreign clone could make you send your token to its server.
+- **The repository** comes from `--repo`, `BLOOD_SOURCE_REPOSITORY`, or a remote of the current directory that is on that server.
+- **Exit codes** say what happened: see [CONFIGURATION.md](CONFIGURATION.md#exit-codes). Every error says what to do next.
+- **Text from others** cannot drive the terminal: control characters are replaced.
+
+The program uses our own HTTPS client in `pkg/copenssl`, which signing in with a provider already had. It learned plain HTTP and the other methods for this, instead of a second client.
 
 ## Code search
 

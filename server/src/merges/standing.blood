@@ -62,7 +62,7 @@ priv fn standing_of(who: bs.access.Subject, repository: i64, number: i64) -> Sta
 /// The files that both sides changed in the same places.
 pub fn conflicts_of(m: MergeRequest) -> Vec<str> {
     if m.checked_result != .Some("conflict") { return [] }
-    try { std.json.decode<Vec<str>>(m.conflicts)? } catch { _ => [] }
+    (try std.json.decode<Vec<str>>(m.conflicts)).ok() ?? []
 }
 
 /// The open merge requests of `who` with this trouble, the one that changed last first.

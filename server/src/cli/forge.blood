@@ -222,7 +222,8 @@ priv fn send_to(f: Forge, method: copenssl.Method, target: str, body: str, most:
     if reply.status >= 200 && reply.status < 300 {
         return Reply { body: text, total: std.num.parse_i64(reply.header("x-total-count") ?? "") ?? 0 }
     }
-    let said = try { std.json.decode<Refused>(text)? } catch { _ => Refused { code: .None, message: .None } }
+    // A proxy in front of the server may answer in its own way.
+    let said = (try std.json.decode<Refused>(text)).ok() ?? Refused { code: .None, message: .None }
     fail refusal(f, reply.status, said.code ?? "", said.message)
 }
 

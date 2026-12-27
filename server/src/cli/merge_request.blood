@@ -27,7 +27,7 @@ merges it later by itself, as soon as nothing is in the way."#)
     @cli.Command(help: r#"Show the checks of a merge request
 
 The exit code is 0 if all passed or there are none, 3 if one failed, and 8 while
-they run."#)
+they run or one that has to pass is missing."#)
     Checks(NumberArguments),
     @cli.Command(help: "Print the changes of a merge request as a diff")
     Diff(MergeDiffArguments),
@@ -160,9 +160,14 @@ priv fn merge_request(a: MergeRequestArguments) -> Exit needs { Machine } fails 
         .Merge(m) => merge(m)?,
         .Checks(c) => {
             let n = number_in(c.number)?
-            let checks = understood<SeenMergeRequest>(brief(reach_repository(c.far)?, n, "limit=1")?)?.checks
-            if c.output.json { print(std.json.encode(checks))? } else { print(safe(check_words(checks)))? }
-            match checks.state { "failure" => .Found, "pending" => .Waiting, _ => .Fine }
+            let m = understood<SeenMergeRequest>(brief(reach_repository(c.far)?, n, "limit=1")?)?
+            let (checks, missing) = (m.checks, m.merge.checks_missing)
+            // A check that has to pass may not have reported anything yet.
+            let end: Exit = if checks.state == "failure" { .Found } else if checks.state == "pending" || !missing.is_empty() { .Waiting } else { .Fine }
+            if c.output.json { print(std.json.encode(ChecksAnswer { state: checks.state, total: checks.total, items: checks.items, missing }))? } else {
+                print(safe("${check_words(checks)}${listed("Have to pass", missing)}"))?
+            }
+            end
         },
         .Diff(p) => {
             let n = number_in(p.number)?
@@ -280,6 +285,9 @@ priv struct MergeWish {
     merge_when_checks_succeed: bool,
 }
 
+/// Everything that is in the way of merging it.
+priv fn reasons_of(d: Desk, n: i64) -> Vec<SeenReason> needs { Machine } fails { Problem } { understood<SeenMergeRequest>(brief(d, n, "limit=1")?)?.merge.reasons.clone() }
+
 priv fn merge(m: MergeArguments) -> Exit needs { Machine } fails { Problem } {
     let n = number_in(m.number)?
     if m.method is .Some(how) && !(how is "merge" | "rebase" | "rebase-merge" | "squash" | "fast-forward-only") {
@@ -291,7 +299,7 @@ priv fn merge(m: MergeArguments) -> Exit needs { Machine } fails { Problem } {
         p => {
             if p.exit != .NotNow { fail p }
             // The first obstacle is in the answer. Whoever wants to merge needs all of them.
-            let all = try { understood<SeenMergeRequest>(brief(d, n, "limit=1")?)?.merge.reasons.clone() } catch { _ => [] }
+            let all = (try reasons_of(d, n)).ok() ?? []
             fail Problem { what: p.what.clone(), details: [safe(r.message) for r in all if safe(r.message) != p.what], next: "\"blood-source mr show $n\" says more about it.", exit: .NotNow }
         },
     }
@@ -301,3 +309,6 @@ priv fn merge(m: MergeArguments) -> Exit needs { Machine } fails { Problem } {
     answer(Changed { repository: "${d.owner}/${d.name}", number: n, done: if is_merged { "merged" } else { "merges by itself as soon as nothing is in the way" }, url: page_of_merge_request(d, n) }, m.output)?
     if is_merged { .Fine } else { .Waiting }
 }
+
+@derive(std.Json)
+priv struct ChecksAnswer { state: str, total: u64, items: Vec<SeenCheck>, missing: Vec<str> }
