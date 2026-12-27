@@ -72,8 +72,8 @@ priv fn maintain(l: bs.store.Layout, c: Candidate, kind: Kind) -> Option<Report>
 /// After a push, the first page of a large repository is ready before somebody asks. It is only a help,
 /// so a failure is not one of the maintenance.
 priv fn prepare_pages(repo: bs.vcs.Repository, c: Candidate) needs { Parts } {
-    match try bs.browse.prepare(repo, c.storage_key, { => bs.vcs.Engine.is_halted() }) {
-        .Ok(_) | .Err(.Halted) => (),
+    match try bs.browse.prepare(repo, c.storage_key) {
+        .Ok(_) | .Err(.Halted) | .Err(.TooSlow) => (),
         .Err(e) => std.Log.log(.Warn, "maintenance", "could not prepare the pages of a repository", [.Str("repository", title_of(c)), .Str("reason", bs.system.without_hazards(e.what()))]),
     }
 }

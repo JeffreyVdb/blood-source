@@ -91,7 +91,7 @@ priv fn is_directory(repo: Repository, at: ObjectId, dir: TreePath) -> bool need
 }
 
 priv fn whole(repo: Repository, at: ObjectId, dir: TreePath) -> DatedDirectory needs { VersionControl } fails { Error, Absent } {
-    must(VersionControl.date_entries(repo, at, dir, VersionControl.last_commits(repo, at, dir, 20_000)?)?)?
+    must(VersionControl.date_entries(repo, at, dir, VersionControl.last_commits(repo, at, dir, Effort.awaited(20_000))?, Effort.awaited(20_000))?)?
 }
 
 /// What a path is in a tree, with all below it.
@@ -104,10 +104,10 @@ priv fn Tree.state(t: Tree, at: str) -> str {
     all
 }
 
-/// Whether `last` can be the answer for this path in `new`: every commit on some way down to it left the path
-/// as it is, and none of its own parents had it so. It is as good when that way leads to `old`, for which the
-/// answer was given.
-priv fn is_right(s: Story, new: u64, old: u64, last: u64, at: str) -> bool {
+/// Whether `last` is an answer for this path in `new`, by the trees that the history was made of and without
+/// anything that Blood Source or Git found: on some way down to it every commit left the path as it is, and
+/// none of its own parents had it so.
+priv fn is_right(s: Story, new: u64, last: u64, at: str) -> bool {
     let now = s.trees[new].state(at)
     let way: std.Set<u64> = std.Set.new()
     let _ = way.insert(new)
@@ -117,33 +117,32 @@ priv fn is_right(s: Story, new: u64, old: u64, last: u64, at: str) -> bool {
         if !way.contains(n) { continue }
         for p in s.parents[n] { if s.trees[p].state(at) == now { let _ = way.insert(p) } }
     }
-    if way.contains(old) && is_before(s, last, old) { return true }
     way.contains(last) && !s.parents[last].any({ p => s.trees[p].state(at) == now })
 }
 
-/// Continues from `old` to `new` and compares. Answers how many entries name another commit than the
-/// whole search, each of which has to be as right.
-priv fn compare(s: Story, ids: Vec<ObjectId>, repo: Repository, old: u64, new: u64, dir: TreePath) -> u64 needs { VersionControl, std.test.Asserts } fails { Error, Absent } {
-    let c = must(VersionControl.last_commits_since(repo, whole(repo, ids[old], dir)?, ids[new], dir, 20_000)?)?
-    let want = whole(repo, ids[new], dir)?
-    assert c.now.commit == ids[new] && c.now.entries.len() == want.entries.len()
-    let all = named(want)
-    let others: u64 = 0
-    for e in c.now.entries {
-        let w = must(all.lookup(e.name))?
-        assert w.id == e.id && w.kind == e.kind
-        if w.last == e.last { continue }
-        others += 1
+/// Fails for every entry of an answer that is wrong, and if one is missing.
+priv fn check_all(s: Story, ids: Vec<ObjectId>, new: u64, dir: TreePath, d: DatedDirectory, what: str) needs { std.test.Asserts } fails { Absent } {
+    assert d.commit == ids[new]
+    for e in d.entries {
         let last: Option<u64> = .None
         for i in 0..ids.len() { if ids[i] == e.last { last = .Some(i) } }
-        let at = must(dir.join(e.name))?
         // The one name that is no text is written in another way in the history.
-        let name = std.text.from_utf8_lossy(at.bytes()).replace("\u{fffd}", "\\377")
-        if !is_right(s, new, old, must(last)?, name) && VersionControl.last_change(repo, ids[new], at, 20_000)? != .Some(e.last) {
-            std.test.fail_msg("${e.name.lossy()} in $new from $old: ${e.last.hex()} and not ${w.last.hex()}")
-        }
+        let name = std.text.from_utf8_lossy(must(dir.join(e.name))?.bytes()).replace("\u{fffd}", "\\377").replace("\n", "\\012").replace("\"", "\\\"")
+        if !is_right(s, new, must(last)?, name) { std.test.fail_msg("$name in $new, $what: it was not ${last ?? 0}") }
     }
-    others
+}
+
+/// Checks the whole search for `old` and for `new`, and what comes of going on from `old` to `new`.
+priv fn compare(s: Story, ids: Vec<ObjectId>, repo: Repository, old: u64, new: u64, dir: TreePath) needs { VersionControl, std.test.Asserts } fails { Error, Absent } {
+    let from = whole(repo, ids[old], dir)?
+    check_all(s, ids, old, dir, from, "the whole search")?
+    let want = whole(repo, ids[new], dir)?
+    check_all(s, ids, new, dir, want, "the whole search")?
+    // Nothing is the answer where the whole search is the better way.
+    let .Some(c) = VersionControl.last_commits_since(repo, from, ids[new], dir, Effort.awaited(20_000))? else { return }
+    assert c.now.entries.len() == want.entries.len()
+    for i in 0..want.entries.len() { assert c.now.entries[i].name == want.entries[i].name && c.now.entries[i].id == want.entries[i].id && c.now.entries[i].kind == want.entries[i].kind }
+    check_all(s, ids, new, dir, c.now, "going on from $old")?
 }
 
 priv fn tree_of(files: [(str, str)]) -> Tree {
@@ -194,28 +193,27 @@ test "what happened since is added to an earlier answer" {
                 for old in [zero, one, two, three, four, side, merge, last] {
                     for new in [one, two, three, four, side, merge, last] {
                         if !is_before(s, old, new) { continue }
-                        let others = compare(s, ids, repo, old, new, TreePath.top())?
-                        assert others <= 1
-                        if is_directory(repo, ids[old], path("d"))? && is_directory(repo, ids[new], path("d"))? { let _ = compare(s, ids, repo, old, new, path("d"))? }
+                        compare(s, ids, repo, old, new, TreePath.top())?
+                        if is_directory(repo, ids[old], path("d"))? && is_directory(repo, ids[new], path("d"))? { compare(s, ids, repo, old, new, path("d"))? }
                     }
                 }
                 let top = whole(repo, ids[zero], TreePath.top())?
-                let c = must(VersionControl.last_commits_since(repo, top, ids[last], TreePath.top(), 20_000)?)?
-                assert c.between == 7 && c.alone >= 1
+                let c = must(VersionControl.last_commits_since(repo, top, ids[last], TreePath.top(), Effort.awaited(20_000))?)?
+                assert c.between == 7
                 let now = named(c.now)
                 assert must(now.lookup(Text.of("a")))?.last == ids[merge] && must(now.lookup(Text.of("quiet")))?.last == ids[last]
                 assert must(now.lookup(Text.of("gone")))?.last == ids[four] && now.lookup(Text.of("b")) is .None
 
                 // A commit that did not lead to it, one that is not there, and no time.
                 let away = whole(repo, ids[side], TreePath.top())?
-                assert VersionControl.last_commits_since(repo, away, ids[four], TreePath.top(), 20_000)? is .None
-                assert VersionControl.last_commits_since(repo, whole(repo, ids[last], TreePath.top())?, ids[zero], TreePath.top(), 20_000)? is .None
+                assert VersionControl.last_commits_since(repo, away, ids[four], TreePath.top(), Effort.awaited(20_000))? is .None
+                assert VersionControl.last_commits_since(repo, whole(repo, ids[last], TreePath.top())?, ids[zero], TreePath.top(), Effort.awaited(20_000))? is .None
                 let lost = DatedDirectory { commit: if hash is .Sha1 { some_id("1") } else { must(ObjectId.parse("1".repeat(64)))? }, entries: [] }
-                assert VersionControl.last_commits_since(repo, lost, ids[last], TreePath.top(), 20_000)? is .None
-                assert !((try VersionControl.last_commits_since(repo, top, ids[last], TreePath.top(), 0)) is .Ok(.Some(_)))
+                assert VersionControl.last_commits_since(repo, lost, ids[last], TreePath.top(), Effort.awaited(20_000))? is .None
+                assert !((try VersionControl.last_commits_since(repo, top, ids[last], TreePath.top(), Effort.awaited(0))) is .Ok(.Some(_)))
                 // An answer that is not whole cannot be continued.
-                assert VersionControl.date_entries(repo, ids[last], TreePath.top(), LastCommits { found: [], is_cut: true })? is .None
-                assert VersionControl.date_entries(repo, ids[last], TreePath.top(), LastCommits { found: [], is_cut: false })? is .None
+                assert VersionControl.date_entries(repo, ids[last], TreePath.top(), LastCommits { found: [], is_cut: true }, Effort.awaited(20_000))? is .None
+                assert VersionControl.date_entries(repo, ids[last], TreePath.top(), LastCommits { found: [], is_cut: false }, Effort.awaited(20_000))? is .None
             }
         }
     }
@@ -250,10 +248,26 @@ test "what a merge brings back or drops is seen" {
                 let theirs = s.add([first], 20, halves("1", "1", "9"))
                 let more = s.add([theirs], 21, halves("1", "1", "10"))
                 let kept = s.add([ours, more], 22, halves("1", "1", "9"))
+                // The kept answer is for a change. It is taken back, that is dropped by a merge, and then a branch
+                // from before it brings the old state again.
+                let changed = s.add([first], 30, halves("1", "1", "2"))
+                let undone = s.add([changed], 31, halves("1", "1", "1"))
+                let other = s.add([changed], 32, halves("1", "2", "2"))
+                let dropped = s.add([other, undone], 33, halves("1", "2", "2"))
+                let before = s.add([first], 34, halves("2", "1", "1"))
+                let brought = s.add([dropped, before], 35, halves("2", "2", "1"))
+                // Two sides, and a merge that is as nobody had it but the commit before both.
+                let one_side = s.add([first], 40, halves("1", "1", "2"))
+                let other_side = s.add([first], 41, halves("1", "1", "3"))
+                let solved = s.add([one_side, other_side], 42, halves("1", "1", "1"))
                 let ids = s.write(repo)?
+                compare(s, ids, repo, changed, brought, TreePath.top())?
+                for (at, f) in [(brought, first), (solved, solved)] {
+                    assert must(named(whole(repo, ids[at], TreePath.top())?).lookup(Text.of("f")))?.last == ids[f]
+                }
                 for (new, f, sub) in [(back, back, back), (again, again, again), (kept, ours, first)] {
-                    let _ = compare(s, ids, repo, first, new, TreePath.top())?
-                    let c = must(VersionControl.last_commits_since(repo, whole(repo, ids[first], TreePath.top())?, ids[new], TreePath.top(), 20_000)?)?
+                    compare(s, ids, repo, first, new, TreePath.top())?
+                    let c = must(VersionControl.last_commits_since(repo, whole(repo, ids[first], TreePath.top())?, ids[new], TreePath.top(), Effort.awaited(20_000))?)?
                     let now = named(c.now)
                     assert must(now.lookup(Text.of("f")))?.last == ids[f]
                     assert must(now.lookup(Text.of("sub")))?.last == ids[sub]
@@ -278,8 +292,8 @@ test "too much since then is left to the whole search" {
             }
             let ids = s.write(repo)?
             let first = whole(repo, ids[0], TreePath.top())?
-            assert VersionControl.last_commits_since(repo, first, ids[MOST_BETWEEN], TreePath.top(), 20_000)? is .Some(_)
-            assert VersionControl.last_commits_since(repo, first, ids[MOST_BETWEEN + 1], TreePath.top(), 20_000)? is .None
+            assert VersionControl.last_commits_since(repo, first, ids[MOST_BETWEEN], TreePath.top(), Effort.awaited(20_000))? is .Some(_)
+            assert VersionControl.last_commits_since(repo, first, ids[MOST_BETWEEN + 1], TreePath.top(), Effort.awaited(20_000))? is .None
         }
     }
 }
@@ -297,8 +311,12 @@ priv fn roll(mut d: Dice, commits: u64) -> Story {
         }
         let t = if n == 0 { tree_of([("a", "1"), ("d/x", "1")]) } else { s.trees[parents[0]].copy_of() }
         if parents.len() == 2 {
-            // Each file as in one of them, as people solve conflicts.
-            for (name, f) in s.trees[parents[1]].files.entries() { if d.below(2) == 0 { t.put(name, f.mode, f.word) } }
+            // One side goes, or the other, or each file is as in one of them, as people solve conflicts.
+            match d.below(4) {
+                0 => (),
+                1 => { t = s.trees[parents[1]].copy_of() },
+                _ => for (name, f) in s.trees[parents[1]].files.entries() { if d.below(2) == 0 { t.put(name, f.mode, f.word) } },
+            }
         }
         if parents.len() < 2 || d.below(4) == 0 {
             for _ in 0..1 + d.below(3) {
@@ -316,7 +334,7 @@ priv fn roll(mut d: Dice, commits: u64) -> Story {
 
 /// Compares in histories by dice with these numbers.
 priv fn compare_rolled(git: Found, seeds: [u64]) needs { TestMachine, std.sys.Clock, std.test.Asserts } fails { Error, Absent, std.sys.IoError } {
-    let (looked, others): (u64, u64) = (0, 0)
+    let (looked, helped): (u64, u64) = (0, 0)
     for seed in seeds {
         provide { Engine.Of(git), Git } {
             let tmp = std.r#test.TempDir.with_prefix("vcs")?
@@ -332,14 +350,14 @@ priv fn compare_rolled(git: Found, seeds: [u64]) needs { TestMachine, std.sys.Cl
                 for dir in [TreePath.top(), path("d")] {
                     // It can be a file there, or nothing.
                     if !is_directory(repo, ids[old], dir)? || !is_directory(repo, ids[new], dir)? { continue }
-                    others += compare(s, ids, repo, old, new, dir)?
+                    compare(s, ids, repo, old, new, dir)?
                     looked += 1
+                    if VersionControl.last_commits_since(repo, whole(repo, ids[old], dir)?, ids[new], dir, Effort.awaited(20_000))? is .Some(_) { helped += 1 }
                 }
             }
         }
     }
-    // Where two commits made the same change, it can be the other one. That is rare even here.
-    assert looked > 20 && others <= looked / 10
+    assert looked > 20 && helped > looked / 2
 }
 
 test "made histories give the same as the whole search" {

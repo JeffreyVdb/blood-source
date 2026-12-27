@@ -83,8 +83,8 @@ pub enum Slot {
 /// Which Git to use, and the places for its processes. One for the whole server, because it counts them.
 pub shareable service Engine {
     fn found() -> Found;
-    /// Waits for a free place, and answers whether it got one. Then it has to be given back.
-    fn take(slot: Slot) -> bool;
+    /// Waits that long for a free place, and answers whether it got one. Then it has to be given back.
+    fn take(slot: Slot, wait_ms: u64) -> bool;
     fn give_back(slot: Slot);
     /// Ends maintenance that is running, within a moment, and lets none begin. The server is stopping.
     fn halt();
@@ -100,15 +100,15 @@ priv struct Slots {
 }
 
 /// How long a command waits for another one to end before it gives up.
-priv const SLOT_WAIT_MS: i64 = 20_000
+priv const SLOT_WAIT_MS: u64 = 20_000
 
 pub layer Engine.Of(git: Found): Engine {
     let slots: std.sync.Shared<Slots> = new_slots(git)
     defer release_slots(move slots)
 
     fn found() -> Found { git.clone() }
-    fn take(slot: Slot) -> bool {
-        slots.with { all => all.of(slot).acquire_timeout(1, std.time.millis(SLOT_WAIT_MS)) }
+    fn take(slot: Slot, wait_ms: u64) -> bool {
+        slots.with { all => all.of(slot).acquire_timeout(1, std.time.millis(wait_ms.to_i64())) }
     }
     fn give_back(slot: Slot) { slots.with { all => all.of(slot).release(1) } }
     fn halt() { slots.with { all => all.halted.store(true, .Release) } }

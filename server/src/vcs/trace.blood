@@ -1,0 +1,348 @@
+/// Finds the commit that last changed each entry of a directory by following it through the history.
+///
+/// Every entry begins at the commit that is asked about, and goes on to a parent only if it is the same
+/// there. Where it is the same in no parent, that commit made it what it is. So whatever is answered, the
+/// entry stayed as it is on a way from there to here, also where merges dropped one side or brought
+/// something back. That is what `git log -1` answers, which takes the first such parent.
+///
+/// Entries that are at the same commit are in one group and move together, so a long way costs little.
+namespace bs.vcs
+
+/// A commit to go through, and what its entries are compared with.
+priv struct Stage {
+    priv id: ObjectId,
+    /// The parents to go on to, the first one that fits.
+    priv parents: Vec<ObjectId>,
+    /// Parents that are not compared yet. An entry that differs in all of `parents` waits for them in `Trace.later`.
+    priv rest: Vec<ObjectId>,
+}
+
+/// A commit with its tree and its parents, as `git log` lists it.
+priv struct Listed {
+    priv id: ObjectId,
+    priv tree: ObjectId,
+    priv parents: Vec<ObjectId>,
+}
+
+/// No group.
+priv const NOWHERE: u64 = 0xffff_ffff
+
+priv struct Trace {
+    priv path: TreePath,
+    priv entries: Vec<Entry>,
+    /// Where each entry is in `entries`.
+    priv index: std.Map<Text, u64>,
+    priv answers: Vec<Option<ObjectId>>,
+    /// How many have no answer yet.
+    priv left: u64,
+    /// The group of each entry, or [[NOWHERE]] once it has an answer.
+    priv group_of: Vec<u64>,
+    /// Who came to each group. Some have left it since, see `group_of`.
+    priv groups: Vec<Vec<u64>>,
+    /// The group that waits at each commit, by its id.
+    priv at: std.Map<str, u64>,
+    /// Merges whose other parents are still to be compared, and the entries that wait there.
+    priv later: Vec<(Stage, Vec<u64>)>,
+}
+
+pub fn Trace.new(path: TreePath, entries: Vec<Entry>, at: ObjectId) -> Trace {
+    let t = Trace { path: path.clone(), entries: entries.clone(), index: std.Map.new(), answers: [], left: entries.len(), group_of: [], groups: [[]], at: std.Map.new(), later: [] }
+    for i in 0..entries.len() {
+        t.index.insert(entries[i].name.clone(), i)
+        t.answers.push(.None)
+        t.group_of.push(0)
+        t.groups[0].push(i)
+    }
+    if !entries.is_empty() { t.at.insert(at.hex(), 0) }
+    t
+}
+
+/// Lets an entry wait at a place.
+pub fn Trace.place(mut t: Trace, entry: u64, at: str) {
+    let g = t.at.lookup(at) ?? {
+        t.groups.push([])
+        t.at.insert(at.clone(), t.groups.len() - 1)
+        t.groups.len() - 1
+    }
+    t.groups[g].push(entry)
+    t.group_of[entry] = g
+}
+
+/// Takes all entries of a group out of it.
+priv fn empty_group(mut t: Trace, group: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for e in std.mem.replace<Vec<u64>>(mut t.groups[group], []) {
+        if t.group_of[e] != group { continue }
+        t.group_of[e] = NOWHERE
+        out.push(e)
+    }
+    out
+}
+
+/// Moves a whole group to a place. If one is there, the smaller goes into the larger.
+pub fn Trace.move_group(mut t: Trace, group: u64, to: str) {
+    let there = t.at.lookup(to) ?? {
+        t.at.insert(to.clone(), group)
+        return
+    }
+    let (small, large) = if t.groups[group].len() < t.groups[there].len() { (group, there) } else { (there, group) }
+    for e in empty_group(mut t, small) {
+        t.groups[large].push(e)
+        t.group_of[e] = large
+    }
+    t.at.insert(to.clone(), large)
+}
+
+priv fn set_answer(mut t: Trace, entry: u64, id: ObjectId) {
+    if t.answers[entry] is .None { t.left -= 1 }
+    t.answers[entry] = .Some(id)
+    t.group_of[entry] = NOWHERE
+}
+
+/// Which entries differ between a commit and one of its parents.
+priv enum Differing {
+    Nothing,
+    /// The directory is not there in one of them.
+    All,
+    These { entries: std.Set<u64> },
+}
+
+priv fn Differing.has(d: Differing, entry: u64) -> bool {
+    match d { .Nothing => false, .All => true, .These { entries } => entries.contains(entry) }
+}
+
+/// Takes the entries that wait at a commit on to its parents. `differing` is in the order of `s.parents`.
+pub fn Trace.go(mut t: Trace, s: Stage, differing: Vec<Differing>) {
+    let .Some(group) = t.at.lookup(s.id.hex()) else { return }
+    t.at.remove(s.id.hex())
+    let leaving: Vec<u64> = if s.parents.is_empty() { empty_group(mut t, group) } else {
+        match differing[0] {
+            .Nothing => [],
+            .All => empty_group(mut t, group),
+            .These { entries } => {
+                let out: Vec<u64> = []
+                for e in entries.items() {
+                    if t.group_of[e] != group { continue }
+                    t.group_of[e] = NOWHERE
+                    out.push(e)
+                }
+                out
+            },
+        }
+    }
+    if !s.parents.is_empty() && !(differing[0] is .All) { t.move_group(group, s.parents[0].hex()) }
+    let waiting: Vec<u64> = []
+    for e in leaving {
+        let to: Option<u64> = .None
+        for k in 1..s.parents.len() { if to is .None && !differing[k].has(e) { to = .Some(k) } }
+        if to is .Some(k) { t.place(e, s.parents[k].hex()) } else if s.rest.is_empty() { set_answer(mut t, e, s.id) } else { waiting.push(e) }
+    }
+    if !waiting.is_empty() { t.later.push((s.clone(), waiting)) }
+}
+
+/// Lists commits. `from` is what `git log --stdin` takes, a line for each.
+priv fn list_commits(repo: Repository, args: Vec<str>, from: str, effort: Effort) -> Vec<Listed> needs { Machine } fails { Error } {
+    let all: Vec<str> = ["log", "--stdin", "--topo-order", "--format=%H %T %P"]
+    for a in args { all.push(a.clone()) }
+    let said = ask(repo, effort.command(all), std.bytes.of_str(from))?
+    let out: Vec<Listed> = []
+    for line in split_bytes(said, '\n') {
+        if line.is_empty() { continue }
+        let ids: Vec<ObjectId> = []
+        for word in split_bytes(line, ' ') { if !word.is_empty() { ids.push(id_of_digits(word) ?? fail unreadable("log")) } }
+        if ids.len() < 2 { fail unreadable("log") }
+        out.push(Listed { id: ids[0], tree: ids[1], parents: ids[2..ids.len()].to_vec() })
+    }
+    out
+}
+
+priv fn unreadable(command: str) -> Error { .Git { command: command.clone(), code: 0, detail: "the answer cannot be read" } }
+
+/// The tree of the directory in every commit that `steps` name, or `None` where it is not there. `known`
+/// has the trees of whole commits.
+priv fn trees_for(repo: Repository, path: TreePath, steps: [Stage], known: std.Map<ObjectId, ObjectId>, effort: Effort) -> std.Map<ObjectId, Option<ObjectId>> needs { Machine } fails { Error } {
+    let out: std.Map<ObjectId, Option<ObjectId>> = std.Map.new()
+    let asked: Vec<ObjectId> = []
+    let input = std.bytes.Bytes.new()
+    for s in steps {
+        let all = [s.id].to_vec()
+        for p in s.parents { all.push(p) }
+        for id in all {
+            if out.contains(id) { continue }
+            if path.is_top() && known.lookup(id) is .Some(tree) { out.insert(id, .Some(tree)); continue }
+            out.insert(id, .None)
+            asked.push(id)
+            input.push_bytes(name_in(id, path))
+            input.push_byte(0)
+        }
+    }
+    if asked.is_empty() { return out }
+    let t = talk_about(repo, effort.command(["cat-file", "--batch-check", "-Z"]), input.view_of())?
+    for id in asked {
+        match try read_head(mut t) {
+            .Ok(head) => if head is .Some(h) && h.kind is .Tree { out.insert(id, .Some(h.id)) },
+            .Err(e) => {
+                Talk.stop(move t)
+                fail e
+            },
+        }
+    }
+    Talk.end(move t)?
+    out
+}
+
+/// Takes all entries as far as `steps` lead. A commit has to come before its parents.
+priv fn follow(mut t: Trace, repo: Repository, steps: Vec<Stage>, known: std.Map<ObjectId, ObjectId>, effort: Effort) needs { Machine } fails { Error } {
+    let trees = trees_for(repo, t.path, steps, known, effort)?
+    let input = std.bytes.Bytes.new()
+    for s in steps {
+        for p in s.parents { if pair_of(trees, p, s.id) is .Pair(line) { input.push_str(line) } }
+    }
+    // Two trees on a line. Without `-r` it looks at nothing below them.
+    let args: Vec<str> = ["diff-tree", "--stdin", "--raw", "-z", "--no-abbrev", "--no-renames"]
+    let cmd = effort.command(args)
+    cmd.settings = [SMALL_BASES]
+    let talk = talk_about(repo, cmd, input.view_of())?
+    let done = try t.read_steps(mut talk, steps, trees)
+    match done {
+        // The rest is of no interest once all have an answer.
+        .Ok(_) => if t.left == 0 { Talk.stop(move talk) } else { Talk.end(move talk)? },
+        .Err(e) => {
+            Talk.stop(move talk)
+            fail e
+        },
+    }
+}
+
+/// What to ask about the trees of two commits.
+priv enum Pairing { Same, Missing, Pair(str) }
+
+priv fn pair_of(trees: std.Map<ObjectId, Option<ObjectId>>, parent: ObjectId, child: ObjectId) -> Pairing {
+    match (trees.lookup(parent) ?? .None, trees.lookup(child) ?? .None) {
+        (.Some(a), .Some(b)) => if a == b { .Same } else { .Pair("${a.hex()} ${b.hex()}\n") },
+        _ => .Missing,
+    }
+}
+
+pub fn Trace.read_steps(mut t: Trace, mut talk: Talk, steps: Vec<Stage>, trees: std.Map<ObjectId, Option<ObjectId>>) needs { Machine } fails { Error } {
+    for s in steps {
+        let differing: Vec<Differing> = []
+        for p in s.parents {
+            differing.push(match pair_of(trees, p, s.id) {
+                .Same => .Nothing,
+                .Missing => .All,
+                .Pair(line) => .These { entries: read_pair(mut talk, t.index, line)? },
+            })
+        }
+        t.go(s, differing)
+        if t.left == 0 { return }
+    }
+}
+
+/// "<tree> <tree>", then ":<mode> <mode> <id> <id> <letter>" and a name for each difference.
+priv fn read_pair(mut talk: Talk, index: std.Map<Text, u64>, line: str) -> std.Set<u64> needs { Machine } fails { Error } {
+    let out: std.Set<u64> = std.Set.new()
+    let .Some(head) = talk.until('\n')? else { fail talk.broken() }
+    if head != std.bytes.of_str(line[0..line.len() - 1]) { fail talk.broken() }
+    while talk.peek()? == .Some(':') {
+        let _ = talk.until(0)?
+        let name = talk.until(0)? ?? fail talk.broken()
+        if index.lookup(Text.of_bytes(name)) is .Some(i) { let _ = out.insert(i) }
+    }
+    out
+}
+
+/// How many commits are listed at first, and at most. Twice as many each time: whatever changed lately is found
+/// at once, and a long history does not take long for its many beginnings.
+priv const FEWEST_STEPS: u64 = 500
+priv const MOST_STEPS: u64 = 16_000
+
+/// How many single steps are made in branches before long lines are followed again.
+priv const MOST_SINGLE: u64 = 300
+
+/// Goes on until every entry has its answer. Nearly all of them stay on the line of first parents, so that one
+/// is followed first. What differs in a merge came from another parent, mostly from a few commits
+/// further on, so there it goes step by step, for all of them at once.
+priv fn finish(mut t: Trace, repo: Repository, effort: Effort) needs { Machine } fails { Error } {
+    while t.left > 0 {
+        let most = FEWEST_STEPS
+        while !t.at.is_empty() && t.left > 0 {
+            // Each time at least one of the places is passed, so this ends.
+            follow_line(mut t, repo, most, effort)?
+            most = std.num.min(most * 2, MOST_STEPS)
+        }
+        for (s, entries) in std.mem.replace<Vec<(Stage, Vec<u64>)>>(mut t.later, []) { for e in entries { t.place(e, s.id.hex()) } }
+        if t.at.is_empty() { continue }
+        let talk = open_objects_for(repo, effort)?
+        let done = try go_singly(mut t, mut talk)
+        Talk.stop(move talk)
+        done?
+    }
+}
+
+/// Follows first parents from the commits where entries wait.
+priv fn follow_line(mut t: Trace, repo: Repository, most: u64, effort: Effort) needs { Machine } fails { Error } {
+    let from = ""
+    for place in t.at.keys() { from.push("$place\n") }
+    let known: std.Map<ObjectId, ObjectId> = std.Map.new()
+    let steps: Vec<Stage> = []
+    for c in list_commits(repo, ["--first-parent", "--max-count=$most"], from, effort)? {
+        known.insert(c.id, c.tree)
+        let now = std.num.min<u64>(c.parents.len(), 1)
+        steps.push(Stage { id: c.id, parents: c.parents[0..now].to_vec(), rest: c.parents[now..c.parents.len()].to_vec() })
+    }
+    follow(mut t, repo, steps, known, effort)?
+}
+
+/// Takes the entries that wait at each commit to the first parent that has them as they are. One process
+/// answers for all, because it remembers objects that the next ones are made from.
+priv fn go_singly(mut t: Trace, mut talk: Talk) needs { Machine } fails { Error } {
+    for _ in 0..MOST_SINGLE {
+        let places = t.at.keys()
+        if places.is_empty() { return }
+        for place in places { ask_object(mut talk, false, std.bytes.of_str(place)) }
+        flush_questions(mut talk)
+        let commits: Vec<Commit> = []
+        for _ in places {
+            let head = read_head(mut talk)? ?? fail .NotFound
+            let raw = read_body(mut talk, head)?
+            commits.push(commit_of(head.id, raw, false) ?? fail talk.broken())
+        }
+        for c in commits { for p in c.parents { ask_object(mut talk, false, name_in(p, t.path)) } }
+        flush_questions(mut talk)
+        for c in commits {
+            let waiting = if t.at.lookup(c.id.hex()) is .Some(group) { empty_group(mut t, group) } else { [] }
+            t.at.remove(c.id.hex())
+            for p in c.parents {
+                let head = read_head(mut talk)?
+                let raw: Vec<u8> = if head is .Some(h) { read_body(mut talk, h)? } else { [] }
+                let is_tree = head is .Some(h) && h.kind is .Tree
+                let differing: Vec<u64> = []
+                for e in waiting { if is_tree && has_entry(raw, t.entries[e]) { t.place(e, p.hex()) } else { differing.push(e) } }
+                waiting = differing
+            }
+            for e in waiting { set_answer(mut t, e, c.id) }
+        }
+    }
+}
+
+/// Whether a tree as it is stored has exactly this entry.
+priv fn has_entry(raw: [u8], e: Entry) -> bool {
+    let width: u64 = if e.id.hash() is .Sha256 { 32 } else { 20 }
+    let at: u64 = 0
+    while at < raw.len() {
+        let blank = std.bytes.find_byte(raw, at, raw.len(), ' ')
+        let end = std.bytes.find_byte(raw, std.num.min(blank + 1, raw.len()), raw.len(), 0)
+        if end >= raw.len() || raw.len() - end - 1 < width { return false }
+        if raw[blank + 1..end] == e.name.bytes() { return id_of_bytes(raw[end + 1..end + 1 + width]) == .Some(e.id) && entry_kind(raw[at..blank]) == e.kind }
+        at = end + 1 + width
+    }
+    false
+}
+
+/// What has an answer so far.
+priv fn found_by(t: Trace) -> LastCommits {
+    let out = LastCommits { found: [], is_cut: t.left > 0 }
+    for i in 0..t.entries.len() { if t.answers[i] is .Some(id) { out.found.push(LastCommit { name: t.entries[i].name.clone(), commit: id }) } }
+    out
+}

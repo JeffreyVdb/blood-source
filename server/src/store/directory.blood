@@ -44,10 +44,6 @@ pub fn Layout.repository(l: Layout, key: str) -> str requires is_storage_key(key
     std.path.join(std.path.join(l.repositories, key[0..2].clone()), "$key.git")
 }
 
-/// Who last changed what in directories, as files for each repository.
-pub fn Layout.answers(l: Layout) -> str { std.path.join(l.cache, "last-commits") }
-pub fn Layout.answers_of(l: Layout, key: str) -> str requires is_storage_key(key) { std.path.join(l.answers(), key) }
-
 /// Whether `key` is one of `repositories.storage_key`: 32 hexadecimal digits in lower case. What
 /// is not one never becomes part of a path.
 pub fn is_storage_key(key: str) -> bool {

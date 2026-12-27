@@ -6,7 +6,7 @@
 namespace bs.browse
 
 /// The first line of a file. Another form gets another number, and then the old files are replaced.
-priv const FORM: str = "blood-source last commits 1\n"
+priv const FORM: str = "blood-source last commits 2\n"
 
 /// An answer is made anew when it takes this many commits to bring it up to date.
 priv const RENEW_FROM: u64 = 20
@@ -101,67 +101,85 @@ priv fn as_found(d: bs.vcs.DatedDirectory) -> bs.vcs.LastCommits {
     bs.vcs.LastCommits { found: [bs.vcs.LastCommit { name: e.name.clone(), commit: e.last } for e in d.entries], is_cut: false }
 }
 
-/// The commit that the default branch is at.
-priv fn tip_of(git: bs.vcs.Repository) -> Option<bs.vcs.ObjectId> needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
-    let branch = bs.vcs.VersionControl.default_branch(git)? ?? return .None
-    let found = bs.vcs.VersionControl.read_ref(git, branch)? ?? return .None
-    .Some(found.target)
-}
-
 /// The answer from a file if there is a good one, else from the whole search, which is then kept if it
-/// took long. Trouble with a file only means that Git is asked.
-priv fn search_last_commits(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, limit_ms: u64) -> bs.vcs.LastCommits needs { Reading } fails { bs.vcs.Error } {
-    let begin = std.perf.now_ns()
+/// took long. Trouble with a file only means that Git is asked. `renew_from` is how many commits an answer has to
+/// be behind to be written anew.
+priv fn search_last_commits(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, effort: bs.vcs.Effort, renew_from: u64) -> bs.vcs.LastCommits needs { Reading } fails { bs.vcs.Error } {
     let name = answer_name(path)
     let earlier = read_kept(p, name)
     if earlier is .Some((where, known)) && where == path {
         if known.commit == commit { return as_found(known) }
-        match try bs.vcs.VersionControl.last_commits_since(p.git, known, commit, path, limit_ms) {
+        match try bs.vcs.VersionControl.last_commits_since(p.git, known, commit, path, effort) {
             .Ok(.Some(c)) => {
-                if c.between >= RENEW_FROM { keep(p, path, c.now) }
+                if c.between >= renew_from { keep(p, path, c.now, effort) }
                 return as_found(c.now)
             },
-            .Err(.Busy) => fail .Busy,
+            .Err(.TooSlow) => return bs.vcs.LastCommits { found: [], is_cut: true },
+            .Err(e) if e.is_temporary() || e is .NotFound | .WrongKind => fail e,
             .Ok(.None) | .Err(_) => (),
         }
     }
-    let spent = (std.perf.now_ns() - begin) / 1_000_000
-    if spent >= limit_ms && limit_ms > 0 { return bs.vcs.LastCommits { found: [], is_cut: true } }
-    let search = std.perf.now_ns()
-    let found = bs.vcs.VersionControl.last_commits(p.git, commit, path, limit_ms - spent)?
+    // Many can open the same page at once, and one search is enough for all.
+    let search = key_of(p, "search", commit.hex(), path.bytes())
+    match Answers.join(search, effort.until) {
+        .Found { answer } => return answer,
+        .Over => return bs.vcs.LastCommits { found: [], is_cut: true },
+        .Search => (),
+    }
+    let done = try search_all(p, commit, path, effort, earlier is .Some(_))
+    // Whoever has more time goes on by themselves if this was cut.
+    Answers.found(search, match done { .Ok(all) => if all.is_cut { .None } else { .Some(all.clone()) }, .Err(_) => .None })
+    done?
+}
+
+/// The whole search. What took long is kept.
+priv fn search_all(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, effort: bs.vcs.Effort, has_kept: bool) -> bs.vcs.LastCommits needs { Reading } fails { bs.vcs.Error } {
+    let begin = std.perf.now_ns()
+    let found = bs.vcs.VersionControl.last_commits(p.git, commit, path, effort)?
     if found.is_cut { return found }
-    if (std.perf.now_ns() - search) / 1_000_000 >= Answers.slow_ms() {
-        if (try bs.vcs.VersionControl.date_entries(p.git, commit, path, found)) is .Ok(.Some(d)) { keep(p, path, d) }
-    } else if earlier is .Some(_) && is_tip(p, commit) {
+    if (std.perf.now_ns() - begin) / 1_000_000 >= Answers.slow_ms() {
+        // Before anything is made of it, because a directory can have hundreds of thousands of entries.
+        if found.found.len() <= bs.vcs.MOST_DATED && (try bs.vcs.VersionControl.date_entries(p.git, commit, path, found, effort)) is .Ok(.Some(d)) { keep(p, path, d, effort) }
+    } else if has_kept && is_tip(p, commit, effort) {
         // What is there did not help, as after a forced push, and is not needed any more.
-        Answers.remove(p.key, name)
+        Answers.remove(p.key, answer_name(path))
     }
     found
 }
 
-priv fn is_tip(p: Place, commit: bs.vcs.ObjectId) -> bool needs { Reading } { (try tip_of(p.git)) is .Ok(.Some(tip)) && tip == commit }
+priv fn is_tip(p: Place, commit: bs.vcs.ObjectId, effort: bs.vcs.Effort) -> bool needs { Reading } { (try bs.vcs.VersionControl.tip(p.git, effort)) is .Ok(.Some(tip)) && tip == commit }
 
 /// Keeps an answer if it is for the commit that the default branch is at.
-priv fn keep(p: Place, path: bs.vcs.TreePath, d: bs.vcs.DatedDirectory) needs { Reading } {
-    if is_tip(p, d.commit) { Answers.write(p.key, answer_name(path), encode_answer(p.key, path, d)) }
+priv fn keep(p: Place, path: bs.vcs.TreePath, d: bs.vcs.DatedDirectory, effort: bs.vcs.Effort) needs { Reading } {
+    if is_tip(p, d.commit, effort) { Answers.write(p.key, answer_name(path), encode_answer(p.key, path, d)) }
 }
 
 /// Brings the answers that are kept for a repository up to the commit that its default branch is at,
 /// and looks for the first page if there is none for it. Those for directories that are gone go. For the
-/// time after a push, when nobody waits. Stops when `is_over` says so.
-pub fn prepare(git: bs.vcs.Repository, key: str, is_over: () -> bool) needs { Reading } fails { bs.vcs.Error } {
-    let tip = tip_of(git)? ?? return
+/// time after a push, when nobody waits. All of it ends after [[PREPARE_MS]], and when the server stops.
+pub fn prepare(git: bs.vcs.Repository, key: str) needs { Reading } fails { bs.vcs.Error } {
+    prepare_within(git, key, bs.vcs.Effort.aside(PREPARE_MS))?
+}
+
+priv fn prepare_within(git: bs.vcs.Repository, key: str, effort: bs.vcs.Effort) needs { Reading } fails { bs.vcs.Error } {
+    let tip = bs.vcs.VersionControl.tip(git, effort)? ?? return
     let p = Place { git: git.clone(), key: key.clone(), hash: tip.hash() }
-    let until = std.perf.now_ns() + PREPARE_MS * 1_000_000
     let top = bs.vcs.TreePath.top()
     // First what everybody opens.
-    if !is_over() { let _ = last_commits(p, tip, top, PATIENT_MS)? }
+    let _ = search_last_commits(p, tip, top, effort, 1)?
     for name in Answers.names(key) {
-        if is_over() || std.perf.now_ns() >= until { return }
+        if effort.is_over() { return }
         if name == answer_name(top) { continue }
         let .Some((path, known)) = read_kept(p, name) else { Answers.remove(key, name); continue }
         if known.commit == tip { continue }
-        let there = bs.vcs.VersionControl.find(git, tip, path)?
-        if there is .Some(e) && e.kind is .Directory { let _ = last_commits(p, tip, path, PATIENT_MS)? } else { Answers.remove(key, name) }
+        match try search_last_commits(p, tip, path, effort, 1) {
+            // Git finds nothing in a directory that is not there.
+            .Ok(all) => if all.found.is_empty() && !all.is_cut { Answers.remove(key, name) },
+            .Err(.NotFound) | .Err(.WrongKind) => Answers.remove(key, name),
+            .Err(e) => fail e,
+        }
     }
 }
+
+/// Whether anything is kept for a repository, so that [[prepare]] has little to do after a push.
+pub fn is_kept(key: str) -> bool needs { Answers } { !Answers.names(key).is_empty() }

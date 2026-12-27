@@ -16,7 +16,7 @@ priv fn with_repositories(l: bs.store.Layout) needs { std.sys.Fs } fails { std.s
 }
 
 test "answers stay within their limits, and the oldest goes first" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("answers")?
         defer { tmp.close()? }
         let l = bs.store.Layout.new(tmp.path())
@@ -50,7 +50,7 @@ test "answers stay within their limits, and the oldest goes first" {
         for key in keys { std.sys.Fs.make_dir_all(l.repository(key))? }
         provide { Answers.On(l, limits) } {
             for key in keys { for n in 1u64..4 { Answers.write(key, name(n), filled(n, 4096)) } }
-            assert sum_of(all_answers(l)) <= limits.all && Answers.read(keys[7], name(3)) is .Some(_) && Answers.names(KEY).is_empty()
+            assert sum_of(all_answers(l)?) <= limits.all && Answers.read(keys[7], name(3)) is .Some(_) && Answers.names(KEY).is_empty()
             Answers.tidy({ key => key != keys[7] })
             assert Answers.names(keys[7]).is_empty() && !std.sys.Fs.exists(l.answers_of(keys[7]))? && Answers.names(keys[6]).len() == 3
         }
@@ -58,7 +58,7 @@ test "answers stay within their limits, and the oldest goes first" {
 }
 
 test "a link in the place of a directory or file is not followed" {
-    provide { std.sys.Host } {
+    provide { std.sys.Host, std.os.Libc } {
         let tmp = std.r#test.TempDir.with_prefix("answers")?
         defer { tmp.close()? }
         let l = bs.store.Layout.new(tmp.join("data")?)
@@ -82,7 +82,7 @@ test "a link in the place of a directory or file is not followed" {
 }
 
 test "whoever reads while others write gets a whole answer" {
-    provide { std.sys.Host, std.tasks.PoolTasks } {
+    provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("answers")?
         defer { tmp.close()? }
         let l = bs.store.Layout.new(tmp.path())
@@ -182,7 +182,7 @@ test "an answer outlives the process, helps later commits, and never says anythi
                     bad.push(encode_answer("0".repeat(32), top, d))
                     bad.push(encode_answer(key, at("d"), d))
                     let newer = good.clone()
-                    newer[25] = '2'
+                    newer[25] = '9'
                     bad.push(newer)
                     for bytes in bad {
                         std.sys.Fs.write(path, bytes)?
@@ -196,7 +196,7 @@ test "an answer outlives the process, helps later commits, and never says anythi
                     std.sys.Fs.remove(path)?
                     Answers.write(key, name(3), b"nothing of ours".to_vec())
                     assert Answers.names(key).len() == 2
-                    prepare(repo, key, { => false })?
+                    prepare(repo, key)?
                     assert Answers.names(key) == [answer_name(top)] && kept_at(p, top) == .Some(last)
                 }
             }

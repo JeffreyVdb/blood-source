@@ -21,19 +21,31 @@ priv const HAS_LAST_MODIFIED: Version = Version { major: 2, minor: 52 }
 /// takes no longer for `git.git`.
 priv const SMALL_BASES: str = "core.deltaBaseCacheLimit=16m"
 
-/// For the entries of the directory `path` in the commit `at`. Stops after `limit_ms` with what it has.
-priv fn find_last_commits(repo: Repository, at: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits needs { Machine } fails { Error } {
-    // For Git, 0 would be no limit at all.
-    let within_ms = std.num.max<u64>(limit_ms, 1)
-    let begin = now_ns()
+/// For the entries of the directory `path` in the commit `at`. Stops when its time is over with what it has.
+priv fn find_last_commits(repo: Repository, at: ObjectId, path: TreePath, effort: Effort) -> LastCommits needs { Machine } fails { Error } {
     if Engine.found().version.includes(HAS_LAST_MODIFIED) {
-        match try ask_last_modified(repo, at, path, within_ms) {
+        match try ask_last_modified(repo, at, path, effort) {
             // In some histories with merges Git 2.56 stops with "BUG: paths remaining beyond boundary".
             .Err(.Git { .. }) => (),
+            .Err(.TooSlow) => return LastCommits { found: [], is_cut: true },
             other => return other?,
         }
     }
-    walk_last_commits(repo, at, path, std.num.max<u64>(std.u64.saturating_sub(within_ms, (now_ns() - begin) / 1_000_000), 1))?
+    trace_last_commits(repo, at, path, effort)?
+}
+
+/// The same for older versions of Git. Asking them for each path by itself, or for many at once, takes
+/// minutes in a large repository.
+priv fn trace_last_commits(repo: Repository, at: ObjectId, path: TreePath, effort: Effort) -> LastCommits needs { Machine } fails { Error } {
+    let entries = match try entries_for(repo, at, path, effort) {
+        .Err(.TooSlow) => return LastCommits { found: [], is_cut: true },
+        other => other?,
+    }
+    let t = Trace.new(path, entries, at)
+    match try finish(mut t, repo, effort) {
+        .Ok(_) | .Err(.TooSlow) => found_by(t),
+        .Err(e) => fail e,
+    }
 }
 
 priv fn directory_paths(path: TreePath) -> Vec<Vec<u8>> {
@@ -43,14 +55,11 @@ priv fn directory_paths(path: TreePath) -> Vec<Vec<u8>> {
     [dir]
 }
 
-priv fn ask_last_modified(repo: Repository, at: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits needs { Machine } fails { Error } {
-    ask_last_modified_of(repo, at, path, directory_paths(path), limit_ms)?
-}
-
-/// The same for only some entries of the directory, with their whole paths.
-priv fn ask_last_modified_of(repo: Repository, at: ObjectId, path: TreePath, paths: Vec<Vec<u8>>, limit_ms: u64) -> LastCommits needs { Machine } fails { Error } {
-    let args: Vec<str> = ["last-modified", "-z", "--max-depth=0", at.hex()]
-    let t = talk_about(repo, Command { args, paths: paths.clone(), settings: [SMALL_BASES], limit_ms, stoppable: true }, [])?
+priv fn ask_last_modified(repo: Repository, at: ObjectId, path: TreePath, effort: Effort) -> LastCommits needs { Machine } fails { Error } {
+    let cmd = effort.command(["last-modified", "-z", "--max-depth=0", at.hex()])
+    cmd.paths = directory_paths(path)
+    cmd.settings = [SMALL_BASES]
+    let t = talk_about(repo, cmd, [])?
     let out = LastCommits { found: [], is_cut: false }
     let read = try read_last_modified(mut t, path, mut out)
     if read is .Err(e) {
@@ -59,7 +68,12 @@ priv fn ask_last_modified_of(repo: Repository, at: ObjectId, path: TreePath, pat
         out.is_cut = true
         return out
     }
-    Talk.end(move t)?
+    match try Talk.end(move t) {
+        .Ok(_) => (),
+        // It said everything, but it did not end in time, so nobody knows whether that was all.
+        .Err(.TooSlow) => { out.is_cut = true },
+        .Err(e) => fail e,
+    }
     out
 }
 
@@ -81,88 +95,10 @@ priv fn below(dir: TreePath, path: [u8]) -> Option<Text> {
     .Some(Text.of_bytes(path[from..path.len()]))
 }
 
-/// The same for older versions of Git: goes through the history and takes a commit for an entry if
-/// it left it exactly as it is now. One walk for all, because asking for each path by itself, or for
-/// many paths at once, takes minutes in a large repository. Where two branches made the same change,
-/// it can name the other one than `git log` does.
-priv fn walk_last_commits(repo: Repository, at: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits needs { Machine } fails { Error } {
-    let out = LastCommits { found: [], is_cut: false }
-    let missing: std.Map<Text, Entry> = std.Map.new()
-    for e in entries_at(repo, at, path)? { missing.insert(e.name.clone(), e.clone()) }
-    let args: Vec<str> = ["log", "-z", "--raw", "-t", "--no-abbrev", "--no-renames", "--diff-merges=off", "--format=%H", at.hex()]
-    let until = std.u64.saturating_add(now_ns(), ns_of(limit_ms))
-    let t = talk_about(repo, Command { args, paths: directory_paths(path), settings: [SMALL_BASES], limit_ms, stoppable: true }, [])?
-    let read = try read_walk(mut t, path, mut missing, mut out)
-    Talk.stop(move t)
-    if read is .Err(e) && !(e is .TooSlow) { fail e.clone() }
-    find_one_by_one(repo, at, path, missing, until, mut out)?
-    out
-}
-
-/// What only merges changed is not in the walk. That is few, so they can be asked for by themselves.
-priv fn find_one_by_one(repo: Repository, at: ObjectId, dir: TreePath, missing: std.Map<Text, Entry>, until: u64, mut out: LastCommits) needs { Machine } fails { Error } {
-    for name in missing.keys() {
-        let now = now_ns()
-        if now >= until {
-            out.is_cut = true
-            return
-        }
-        let one = dir.join(name) ?? continue
-        let cmd = Command { args: ["rev-list", "--max-count=1", at.hex()], paths: [one.bytes().to_vec()], limit_ms: (until - now) / 1_000_000 + 1, stoppable: true }
-        match try ask(repo, cmd, []) {
-            .Ok(said) => if id_of_digits(split_bytes(said, '\n')[0]) is .Some(id) { out.found.push(LastCommit { name: name.clone(), commit: id }) },
-            .Err(.TooSlow) => { out.is_cut = true },
-            .Err(e) => fail e,
-        }
-    }
-}
-
-priv fn read_walk(mut t: Talk, path: TreePath, mut missing: std.Map<Text, Entry>, mut out: LastCommits) needs { Machine } fails { Error } {
-    let commit: Option<ObjectId> = .None
-    while !missing.is_empty() {
-        let .Some(c) = next_change(mut t, mut commit, path)? else { break }
-        let e = missing.get(c.name) ?? continue
-        if e.id != c.id || e.kind != c.kind { continue }
-        missing.remove(c.name)
-        out.found.push(LastCommit { name: c.name.clone(), commit: c.commit })
-    }
-}
-
-/// What a commit made of an entry.
-priv struct Change {
-    priv commit: ObjectId,
-    priv name: Text,
-    priv kind: EntryKind,
-    priv id: ObjectId,
-}
-
-/// The next change of an entry of `dir` in what `git log -z --raw -t --format=%H` writes. `commit` is the
-/// one that is being read. `None` at the end.
-priv fn next_change(mut t: Talk, mut commit: Option<ObjectId>, dir: TreePath) -> Option<Change> needs { Machine } fails { Error } {
-    loop {
-        let word = t.until(0)? ?? return .None
-        let word = without_newline(word)
-        if word.is_empty() { continue }
-        if word[0] != ':' {
-            commit = .Some(id_of_digits(word) ?? fail t.broken())
-            continue
-        }
-        // ":100644 100644 <old id> <new id> M", then the path. For a merge that is like none of its parents
-        // there is a colon, a mode and an id for each parent: "::100644 100644 100644 <old> <old> <new> MM".
-        let changed = t.until(0)? ?? fail t.broken()
-        let parts = split_bytes(word, ' ')
-        let parents: u64 = 0
-        while parents < word.len() && word[parents] == ':' { parents += 1 }
-        if parts.len() != 2 * parents + 3 { fail t.broken() }
-        let name = below(dir, changed) ?? continue
-        return .Some(Change { commit: commit ?? fail t.broken(), name, kind: entry_kind(parts[parents]), id: id_of_digits(parts[2 * parents + 1]) ?? fail t.broken() })
-    }
-}
-
 /// The commit that last changed one path, which can be a directory. `None` if that takes longer than
 /// `limit_ms`, or if nothing ever was there.
 priv fn find_last_change(repo: Repository, at: ObjectId, path: TreePath, limit_ms: u64) -> Option<ObjectId> needs { Machine } fails { Error } {
-    let cmd = Command { args: ["rev-list", "--max-count=1", at.hex()], paths: paths_of(.Some(path.clone())), limit_ms: std.num.max<u64>(limit_ms, 1) }
+    let cmd = Command { args: ["rev-list", "--max-count=1", at.hex()], paths: paths_of(.Some(path.clone())), limit_ms: std.num.max<u64>(limit_ms, 1), stoppable: true }
     match try ask(repo, cmd, []) {
         .Ok(said) => id_of_digits(split_bytes(said, '\n')[0]),
         .Err(.TooSlow) => .None,
