@@ -2,7 +2,7 @@
 namespace bs.admin
 
 test "an account with a password from the command line can sign in" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let made = run(.CreatePerson { name: "ada", email: .Some("ada@example.com"), is_admin: true, password: .Some("a good long password") }, .None)
         assert made is .Account(a) && a.is_admin && a.email_verified && a.email == Option.Some("ada@example.com")
@@ -23,7 +23,7 @@ test "an account with a password from the command line can sign in" {
 }
 
 test "agents get tokens and keys, organisations do not" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let ada = bs.fixtures.administrator("ada")?
         let _ = bs.fixtures.agent(ada, "bot")?
@@ -43,7 +43,7 @@ test "agents get tokens and keys, organisations do not" {
 }
 
 test "a deleted account is brought back by its name, and by its number if several had it" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let ids: Vec<i64> = []
         for _ in 0..2u64 {
@@ -63,7 +63,7 @@ test "a deleted account is brought back by its name, and by its number if severa
 }
 
 test "an invitation is a link when the address of the server is known" {
-    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, csqlite.Open("", .{ access: .Memory }) } {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let task: Task = .Invite { email: .None, is_admin: false, days: 7 }
         assert run(task, .None) is .Invitation(i) && i.url is .None
@@ -78,4 +78,27 @@ test "a request survives the socket, and nonsense is refused" {
     let back = std.json.decode<Request>(text)?
     assert back.task is .Change { name, change } && name == "ada" && change == .Disable
     assert (try std.json.decode<Request>(r#"{"op":"admin","task":{"Explode":{}}}"#)) is .Err(_)
+}
+
+test "tasks are listed, shown and begun by hand" {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, bs.tasks.Tasks.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        assert run(.ListTasks { state: .None, page: 1 }, .None) is .Tasks { schedules, tasks, total } && schedules.is_empty() && tasks.is_empty() && total == 0
+        let _ = bs.db.run(sql"INSERT INTO tasks (kind, subject, state, due_at, created_at, attempts, last_error, failed_at)
+            VALUES ('hook', '7', 'failed', 5, 5, 3, 'gone', 6), ('hook', '8', 'waiting', 9000000000000, 5, 2, '', NULL), ('hook', '9', 'running', 5, 5, 1, '', NULL)")?
+        let _ = bs.db.run(sql"INSERT INTO schedules (kind, rule, next_at) VALUES ('tidy', '@every 1h', 9000000000000)")?
+        assert run(.ListTasks { state: .None, page: 1 }, .None) is .Tasks { schedules, tasks, total } && total == 3
+            && schedules.len() == 1 && schedules[0].state is .None && [t.subject.clone() for t in tasks] == ["7", "9", "8"]
+        assert run(.ListTasks { state: .Some(.Failed), page: 1 }, .None) is .Tasks { tasks, total, .. } && total == 1 && tasks[0].last_error == "gone"
+        assert run(.ShowTask { id: 1 }, .None) is .OneTask(t) && t.state == "failed" && t.attempts == 3
+        assert run(.RunTask { id: 1 }, .None) is .OneTask(t) && t.state == "waiting" && t.attempts == 0 && t.due_at <= bs.db.now()
+        assert run(.RunTask { id: 2 }, .None) is .OneTask(t) && t.state == "waiting" && t.attempts == 0 && t.due_at <= bs.db.now()
+        // The one that runs keeps its try.
+        assert run(.RunTask { id: 3 }, .None) is .OneTask(t) && t.state == "running" && t.attempts == 1 && t.runs_again
+        assert run(.StartTask { kind: "tidy" }, .None) is .OneTask(t) && t.kind == "tidy" && t.subject == "" && t.state == "waiting"
+        assert bs.db.number(sql"SELECT next_at FROM schedules")? == 9000000000000
+        for wrong in [Task.ShowTask { id: 99 }, Task.RunTask { id: 99 }, Task.StartTask { kind: "hook" }] {
+            assert run(wrong, .None) is .Refused(r) && r.misused
+        }
+    }
 }

@@ -78,4 +78,19 @@ Packing, the index over packs and the commit graph run with `nice 19`, the idle 
 
 ## For people and agents
 
-`blood-source tasks list`, `show`, `run`; `/admin/tasks` in the interface; `/api/blood-source/v1/admin/tasks`; and `GET /api/v1/admin/cron`, `POST /api/v1/admin/cron/{task}` with the names that Forgejo and Gitea use, for the tasks that do something here. Only administrators can use them.
+| | |
+|---|---|
+| `blood-source tasks list [--failed] [--page N]` | What repeats, and the tasks, failed ones first |
+| `blood-source tasks show NUMBER` | Everything about one |
+| `blood-source tasks run NAME\|NUMBER` | Begins it now, with all its tries. The server does it in the background. Without a server, the next one does |
+| `GET /api/blood-source/v1/admin/tasks?state=failed&page=1&limit=30` | `schedules`, `tasks`, `total` of those asked for, and `counts` of all |
+| `GET /api/blood-source/v1/admin/tasks/{id}` | One task |
+| `POST /api/blood-source/v1/admin/tasks/{id}/run` | As `tasks run NUMBER`. The answer is the task |
+| `POST /api/blood-source/v1/admin/schedules/{kind}/run` | As `tasks run NAME` |
+| `GET /api/v1/admin/cron`, `POST /api/v1/admin/cron/{task}` | With the names that Forgejo and Gitea use, for the tasks that do something here |
+
+Only administrators can use them, with a session or a token with `write:admin`. A task that was done is gone; a schedule keeps how often it ran and what became of it the last time. `doctor` names tasks that failed, and those that are more than an hour late while a server runs.
+
+## Tests
+
+`server/src/tasks/tasks_tests.blood` has the rules, with a clock that the test sets. `tests/tasks/run.py` kills a real server between all steps and at random moments, fills its disk and moves its clock. It uses `server/src/tasks/testing/task_server.blood`: the same program with some more kinds, which `blood-source` does not have.

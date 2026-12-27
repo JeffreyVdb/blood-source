@@ -197,7 +197,7 @@ blood-source doctor --backups /srv/backup
 
 It changes nothing and works while the server runs. It looks at the data directory, the free space, the database, the file `installation`, the newest snapshot, files left in `tmp/`, the repositories, Git, and OpenSSL. With `--backups` it also looks for the newest backup and for unfinished ones. The exit code is 3 when it finds a problem.
 
-For repositories it looks for directories that are missing or that nobody uses, refs that differ from what the database says, locks that a crash left, wrong modes and owners, maintenance that fails, and commits that are not counted. `doctor --full` also lets Git read every object, which can take long.
+For repositories it looks for directories that are missing or that nobody uses, refs that differ from what the database says, locks that a crash left, wrong modes and owners, maintenance that fails, and commits that are not counted. It also names tasks of the server that failed for good, and those that are late: `blood-source tasks list` shows them, and `blood-source tasks run NUMBER` tries one again. `doctor --full` also lets Git read every object, which can take long.
 
 It reads the whole database, so it takes a while on a big one.
 
