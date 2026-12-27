@@ -32,7 +32,7 @@ priv fn moved(call: httpd.Call, r: bs.repositories.Repository) -> Refusal {
         if pattern[i] == "{repo}" { parts[i] = r.name.clone() }
     }
     let query = if call.raw_query() == "" { "" } else { "?${call.raw_query()}" }
-    Refusal { status: 307, message: "The repository has another name now.", location: .Some("${std.text.join(parts, "/")}$query") }
+    Refusal { status: 307, code: .RepositoryRenamed, location: .Some("${std.text.join(parts, "/")}$query") }
 }
 
 /// The account that sent the request, for what needs one.

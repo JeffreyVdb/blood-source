@@ -1,4 +1,5 @@
 import { useNavigate } from '@solidjs/router';
+import { isAboutName } from '../../api/client';
 import { change } from '../../api/page';
 import { accountAddress } from '../../app/addresses';
 import { Answered } from '../../app/Answered';
@@ -55,7 +56,7 @@ function Make() {
       navigate(accountAddress(made.username));
     },
     explain: (error) => ({
-      at: /name/i.test(error.message) ? 'name' : 'form',
+      at: isAboutName(error) ? 'name' : 'form',
       text: error.message,
     }),
   });

@@ -1,7 +1,7 @@
 /// The scopes of tokens in Forgejo's words, such as `write:repository`.
 namespace bs.tokens
 
-priv fn areas() -> Vec<(bs.access.Area, str)> {
+pub fn areas() -> Vec<(bs.access.Area, str)> {
     [
         (.Activitypub, "activitypub"), (.Admin, "admin"), (.Issue, "issue"), (.Misc, "misc"), (.Notification, "notification"),
         (.Organization, "organization"), (.Package, "package"), (.Repository, "repository"), (.User, "user"),

@@ -101,7 +101,7 @@ priv fn on_one(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { 
         TRANSFER => {
             let receiver = bs.web.read_json<Receiver>(mut call)?
             if receiver.team_ids is .Some(teams) && !teams.is_empty() {
-                fail bs.web.refuse(422, "Teams cannot be given a repository here. Everybody in the organisation has the rights of their role.")
+                fail bs.web.refuse(422, .NoTeamRepositories)
             }
             let r = bs.web.from_repositories(try bs.repositories.Repositories.transfer(at.who, at.it.id, receiver.new_owner))?
             bs.web.reply_json(mut call, 202, bs.web.show_repository(call, at.who, r)?)?
@@ -169,7 +169,7 @@ priv fn read_sort(sort: str, order: str) -> (bs.repositories.Sort, bool) fails {
     let descending = match order {
         "" | "asc" => false,
         "desc" => true,
-        _ => fail bs.web.refuse(422, "The order can be asc or desc."),
+        _ => fail bs.web.refuse(422, .BadDirection),
     }
     match sort {
         "" => (.Name, false),
@@ -178,7 +178,7 @@ priv fn read_sort(sort: str, order: str) -> (bs.repositories.Sort, bool) fails {
         "created" | "id" | "stars" | "forks" => (.Created, descending),
         "updated" => (.Updated, descending),
         "size" | "git_size" | "lfs_size" => (.Size, descending),
-        _ => fail bs.web.refuse(422, "Repositories can be sorted by alpha, created, updated, size, git_size, lfs_size, stars, forks and id."),
+        _ => fail bs.web.refuse(422, .BadSort),
     }
 }
 
@@ -193,7 +193,7 @@ priv fn read_order(word: str) -> (bs.repositories.Sort, bool) fails { bs.web.Ref
         "leastupdate" => (.Updated, false),
         "size" | "gitsize" | "lfssize" => (.Size, true),
         "reversesize" | "reversegitsize" | "reverselfssize" => (.Size, false),
-        _ => fail bs.web.refuse(422, "This is not one of the documented orders, such as name, newest or recentupdate."),
+        _ => fail bs.web.refuse(422, .BadOrder),
     }
 }
 
@@ -218,7 +218,7 @@ priv fn create(mut call: httpd.Call, me: bs.identify.Caller, owner: Option<str>)
     let new = bs.web.read_json<New>(mut call)?
     refuse_what_is_missing(new)?
     let branch = or_usual(new.default_branch, "main")
-    let format = bs.vcs.hash_named(or_usual(new.object_format_name, "sha1")) ?? fail bs.web.refuse(422, "The object format can be sha1 or sha256.")
+    let format = bs.vcs.hash_named(or_usual(new.object_format_name, "sha1")) ?? fail bs.web.refuse(422, .BadObjectFormat)
     let made = bs.web.from_repositories(try bs.repositories.Repositories.create(me.subject, bs.repositories.New {
         owner: owner.clone(), name: new.name.clone(), description: new.description.clone() ?? "",
         // Who does not say it may not know that it would be public.
@@ -238,10 +238,10 @@ priv fn or_usual(text: Option<str>, usual: str) -> str { if text is .Some(t) && 
 /// that they asked for.
 priv fn refuse_what_is_missing(new: New) fails { bs.web.Refusal } {
     if or_usual(new.gitignores, "") != "" || or_usual(new.license, "") != "" {
-        fail bs.web.refuse(422, "Blood Source has no templates for licences and .gitignore files. Leave them out and add the files afterwards.")
+        fail bs.web.refuse(422, .NoLicenceTemplates)
     }
-    if or_usual(new.issue_labels, "") != "" { fail bs.web.refuse(422, "There are no labels yet. Leave issue_labels out.") }
-    if new.template == .Some(true) { fail bs.web.refuse(422, "There are no template repositories. Leave template out.") }
+    if or_usual(new.issue_labels, "") != "" { fail bs.web.refuse(422, .NoLabels) }
+    if new.template == .Some(true) { fail bs.web.refuse(422, .NoTemplates) }
 }
 
 /// Whoever tries again after a failure finds the name free. What others pushed meanwhile stays, and an
@@ -301,12 +301,12 @@ priv struct Edited {
 
 priv fn read_change(e: Edited) -> bs.repositories.Change fails { bs.web.Refusal } {
     for (wanted, what) in [
-        (e.has_issues, "issues"), (e.has_wiki, "a wiki"), (e.has_pull_requests, "merge requests"), (e.has_projects, "projects"),
-        (e.has_releases, "releases"), (e.has_packages, "packages"), (e.has_actions, "actions"), (e.template, "templates"),
+        (e.has_issues, bs.errors.Feature.Issues), (e.has_wiki, .Wiki), (e.has_pull_requests, .MergeRequests), (e.has_projects, .Projects),
+        (e.has_releases, .Releases), (e.has_packages, .Packages), (e.has_actions, .Actions), (e.template, .Templates),
     ] {
-        if wanted == .Some(true) { fail bs.web.refuse(422, "Blood Source does not have $what yet. Leave the field out.") }
+        if wanted == .Some(true) { fail bs.web.refuse(422, .NotYet { what }) }
     }
-    if or_usual(e.mirror_interval, "") != "" { fail bs.web.refuse(422, "There are no mirrors yet. Leave mirror_interval out.") }
+    if or_usual(e.mirror_interval, "") != "" { fail bs.web.refuse(422, .NoMirrors) }
     bs.repositories.Change {
         name: e.name.clone(), description: e.description.clone(), website: e.website.clone(), is_private: e.private,
         default_branch: e.default_branch.clone(), is_archived: e.archived,

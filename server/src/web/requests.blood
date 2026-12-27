@@ -13,7 +13,7 @@ pub fn read_large_json<T: std.Json>(mut call: httpd.Call, most: u64) -> T needs 
     std.json.decode_bytes<T>(bytes) catch {
         bad => {
             let field = bad.path() ?? ""
-            fail refuse(422, if is_field(field) { "The field $field is missing or has the wrong type." } else { "The body has to be a JSON object with the documented fields." })
+            fail refuse(422, if is_field(field) { .BadField { field: field.clone() } } else { .BadBody })
         },
     }
 }

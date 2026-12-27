@@ -44,7 +44,7 @@ test('connecting asks for the password, says when it is wrong, and goes to the p
     [`POST ${IDENTITIES}`]: (body) => {
       sent.push(body);
       return sent.length === 1
-        ? problem(401, 'The name or the password is wrong.')
+        ? problem(401, 'The name or the password is wrong.', 'wrong-password')
         : Response.json({ address: 'https://id.example/authorize?state=1' });
     },
   });
@@ -67,7 +67,11 @@ test('without a password, an old session leads to signing in again', async () =>
   serve({
     ...page(ways({ password: false })),
     [`POST ${IDENTITIES}`]: () =>
-      problem(403, 'You signed in a while ago. Sign in again, then you can do this.'),
+      problem(
+        403,
+        'You signed in a while ago. Sign in again, then you can do this.',
+        'sign-in-again',
+      ),
   });
   open(PAGE);
   await shows('Connect: Sign in with Example');

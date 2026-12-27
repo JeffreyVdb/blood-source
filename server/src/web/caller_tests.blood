@@ -73,6 +73,43 @@ test "problems become statuses" {
     ]
     for (p, as_forgejo, want) in cases { assert refusal_of(p, as_forgejo).status == want }
     assert refusal_of(.Throttled { seconds: 7 }, true) == Refusal {
-        status: 429, message: "Too many failed attempts. Try again in 7 seconds.", wait: .Some(7),
+        status: 429, code: .Throttled { seconds: 7 }, wait: .Some(7),
+    }
+}
+
+test "failures of the services become statuses and codes" {
+    let name = "refs/heads/<evil>"
+    let from_push: Vec<(bs.pushes.Failure, u16, str)> = [
+        (.NotFound, 404, "not-found"), (.Refused(.Archived), 423, "repository-archived"), (.Refused(.Permission), 403, "no-permission"),
+        (.NotUnderWay, 500, "server-failed"), (.ReservedRef { name: name.clone() }, 403, "ref-reserved"), (.BadRef { name: name.clone() }, 422, "bad-ref-name"),
+        (.TwiceInOne { name: name.clone() }, 422, "ref-changed-twice"), (.BadTarget { name: name.clone() }, 422, "bad-id"), (.Outdated { name: name.clone() }, 409, "outdated"),
+        (.Busy { name: name.clone() }, 503, "ref-busy"), (.OtherFormat { is: .Sha1, sent: .Sha256 }, 409, "other-object-format"),
+        (.Undecided, 409, "object-format-undecided"), (.TooMany, 503, "busy"), (.Git { reason: "<evil>" }, 500, "server-failed"),
+        (.Database(.Busy), 503, "busy"), (.Database(.Decode), 500, "database-failed"),
+    ]
+    for (f, status, code) in from_push { check_refusal(refusal_of_push(f), status, code) }
+
+    let from_repository: Vec<(bs.repositories.Failure, u16, str)> = [
+        (.NotFound, 404, "not-found"), (.Refused(.SignIn), 401, "sign-in-first"), (.BadName(.Empty), 422, "name-missing"),
+        (.NameTaken, 409, "name-taken"), (.TooLong { field: .Description, most: 9 }, 422, "text-too-long"), (.BadWebsite, 422, "bad-website"),
+        (.BadBranch, 422, "bad-branch-name"), (.NoSuchBranch, 422, "default-branch-missing"), (.NoSuchAccount, 404, "no-such-account"),
+        (.BadReceiver, 422, "bad-receiver"), (.BadCollaborator, 422, "bad-collaborator"), (.Storage { reason: "<evil>" }, 500, "server-failed"),
+        (.Database(.Timeout), 503, "busy"),
+    ]
+    for (f, status, code) in from_repository { check_refusal(refusal_of_repository(f), status, code) }
+
+    let from_vcs: Vec<(bs.vcs.Error, u16, str)> = [
+        (.NotFound, 404, "not-found"), (.WrongKind, 422, "wrong-kind"), (.Ambiguous, 422, "ambiguous-id"), (.Unrelated, 422, "no-common-history"),
+        (.Busy, 503, "busy"), (.TooSlow, 503, "took-too-long"), (.TooLarge { max: 1 }, 413, "answer-too-large"),
+        (.Damaged { detail: "<evil>" }, 500, "server-failed"), (.NoRepository { dir: "<evil>" }, 500, "server-failed"),
+    ]
+    for (e, status, code) in from_vcs { check_refusal(refusal_of_git(e), status, code) }
+}
+
+/// Names, directories and what Git says stay out of the answer.
+priv fn check_refusal(r: Refusal, status: u16, code: str) needs { std.test.Asserts } {
+    let reply = std.json.encode(error_reply(r.code))
+    if r.status != status || !reply.contains("\"code\":\"$code\"") || reply.contains("evil") {
+        std.test.fail_msg("not $status $code but ${r.status}: $reply")
     }
 }

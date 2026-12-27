@@ -164,6 +164,10 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 | `repos/{owner}/{repo}/blame?ref=&path=&first=&lines=` | Which commit each range of lines comes from, at most 5000 lines, with the same `complete` |
 | `invitations`, `invitations/{id}` | For administrators: list, create, revoke. The code is shown once |
 
+### Errors
+
+An error has Forgejo's `message` and `url`, and two fields of our own that its clients ignore: `code`, which never changes, and `values` with the facts in the sentence. `server/src/errors/codes.txt` lists them, and [WEB.md](WEB.md#errors) explains them.
+
 ## 3. Actions
 
 Workflows are written as for GitHub Actions and behave as on Forgejo. Forgejo itself aims for ["familiarity instead of compatibility"](https://forgejo.org/docs/latest/user/actions/github-actions/) with GitHub, so where the two differ Forgejo decides. Differences it names:

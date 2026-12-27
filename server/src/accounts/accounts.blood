@@ -259,7 +259,7 @@ priv fn insert_agent(who: bs.access.Subject, person: i64, agent: NewAgent) -> Ac
     let owner = load_managed(who, person)?
     if owner.kind != .Person { fail Problem.WrongKind }
     let has = bs.db.number(sql"SELECT count(*) FROM accounts WHERE owner_id = $person AND deleted_at IS NULL")?
-    if has >= MOST_AGENTS.to_i64() { fail Problem.TooMany { what: "agents", most: MOST_AGENTS } }
+    if has >= MOST_AGENTS.to_i64() { fail Problem.TooMany { what: .Agents, most: MOST_AGENTS } }
     let NewAgent { name, full_name, description } = agent.clone()
     insert(Draft { kind: .Agent, name, full_name, description, owner_id: .Some(person) }, who.account_id())?
 }
@@ -274,9 +274,9 @@ priv fn update_in(who: bs.access.Subject, id: i64, changes: Changes) -> Account 
     require_owner(who, a)?
     let Changes { full_name, description, website, location, is_private } = changes.clone()
     if is_private is .Some(_) && a.kind != .Organisation { fail Problem.WrongKind }
-    if full_name is .Some(text) { check_text("full name", text, MOST_IN_FULL_NAME)? }
-    if description is .Some(text) { check_text("description", text, MOST_IN_DESCRIPTION)? }
-    if location is .Some(text) { check_text("location", text, MOST_IN_LOCATION)? }
+    if full_name is .Some(text) { check_text(.FullName, text, MOST_IN_FULL_NAME)? }
+    if description is .Some(text) { check_text(.Description, text, MOST_IN_DESCRIPTION)? }
+    if location is .Some(text) { check_text(.Location, text, MOST_IN_LOCATION)? }
     if website is .Some(text) { check_website(text)? }
     let _ = bs.db.run(sql"UPDATE accounts SET full_name = COALESCE($full_name, full_name), description = COALESCE($description, description),
         website = COALESCE($website, website), location = COALESCE($location, location),

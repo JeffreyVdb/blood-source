@@ -1,5 +1,6 @@
 import { useNavigate } from '@solidjs/router';
 import { For, Show } from 'solid-js';
+import { badText } from '../../api/client';
 import { change } from '../../api/page';
 import type { PeopleData, PersonLine } from '../../api/shapes-settings';
 import { Avatar } from '../../design/Avatar';
@@ -114,11 +115,12 @@ function Create() {
       saved: 'The account is created.',
       explain: (error) => {
         if (![409, 422].includes(error.status)) return undefined;
-        const field = /email/.test(error.message)
-          ? 'new-email'
-          : /^The full name/.test(error.message)
-            ? 'new-full-name'
-            : 'new-name';
+        const field =
+          error.code === 'bad-email' || error.code === 'email-taken'
+            ? 'new-email'
+            : badText(error) === 'full-name'
+              ? 'new-full-name'
+              : 'new-name';
         return { at: field, text: error.message };
       },
     },

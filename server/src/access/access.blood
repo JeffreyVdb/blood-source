@@ -169,6 +169,16 @@ pub enum Reason {
     Archived,
 }
 
+pub fn Reason.code(r: Reason) -> bs.errors.Code {
+    match r {
+        .SignIn => .SignIn,
+        .Permission => .Permission,
+        .TokenScope { needs } => .TokenScope { needs },
+        .InPerson => .InPerson,
+        .Archived => .Archived,
+    }
+}
+
 /// The answer to every question here.
 @derive(Copy, Eq, Show)
 pub enum Verdict {

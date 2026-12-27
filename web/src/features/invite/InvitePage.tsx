@@ -51,7 +51,7 @@ export default function InvitePage() {
     void ask();
     return () => left.abort();
   });
-  const isBad = () => known().error?.status === 403;
+  const isBad = () => known().error?.code === 'bad-invitation';
 
   return (
     <Front title="Accept your invitation" say="It creates your account on this server.">

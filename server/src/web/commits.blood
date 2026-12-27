@@ -39,7 +39,7 @@ pub fn reply_patch(mut call: httpd.Call, at: bs.web.At, name: str, format: bs.vc
     let kind: str = if format == .Diff { "diff" } else { "patch" }
     // Git leaves merges out of patches, and would answer with an earlier commit instead.
     if format == .Mail && bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [point.commit]))?[0].parents.len() > 1 {
-        fail bs.web.refuse(422, "A merge commit has no patch. Ask for .diff to see what it changed against its first parent.")
+        fail bs.web.refuse(422, .NoMergePatch)
     }
     if bs.web.is_known(mut call, "${point.commit.hex()}-$kind")? { return }
     let content = bs.web.opened(try bs.vcs.VersionControl.open_diff(at.git, .Parent, point.commit, format))?
@@ -53,7 +53,7 @@ priv const MOST_COUNTED_OF_PATH: u64 = 1000
 
 /// What led to a branch, tag or commit, the newest first. `path` leaves out what did not touch it.
 priv fn list(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    if bs.web.from_git(try bs.vcs.VersionControl.is_empty(at.git))? { fail bs.web.refuse(409, "The repository is empty.") }
+    if bs.web.from_git(try bs.vcs.VersionControl.is_empty(at.git))? { fail bs.web.refuse(409, .EmptyRepository) }
     let from = bs.web.find_point(at, call.query("sha") ?? "")?.commit
     let not = call.query("not") ?? ""
     let without: Option<bs.vcs.ObjectId> = if not == "" { .None } else { .Some(bs.web.find_point(at, not)?.commit) }

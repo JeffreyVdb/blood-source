@@ -113,6 +113,25 @@ pub enum Failure {
     Database(sql.Error),
 }
 
+/// What it is called in an answer in JSON, which names no refs.
+pub fn Failure.code(f: Failure) -> bs.errors.Code {
+    match f {
+        .NotFound => .NotFound,
+        .Refused(reason) => reason.code(),
+        .NotUnderWay | .Git { .. } => .Failed,
+        .ReservedRef { .. } => .ReservedRef,
+        .BadRef { .. } => .BadRefName,
+        .TwiceInOne { .. } => .RefTwice,
+        .BadTarget { .. } => .BadId { of: .Target },
+        .Outdated { .. } => .Outdated { what: .Ref },
+        .Busy { .. } => .RefBusy,
+        .OtherFormat { is, sent } => .OtherFormat { is, sent },
+        .Undecided => .Undecided,
+        .TooMany => .Busy { with: .Pushes },
+        .Database(e) => bs.accounts.Problem.Database(e).code(),
+    }
+}
+
 /// What happened and what to do, for whoever pushed.
 pub fn Failure.message(f: Failure) -> str {
     match f {
@@ -125,9 +144,7 @@ pub fn Failure.message(f: Failure) -> str {
         .BadTarget { name } => "The push names no valid object for $name.",
         .Outdated { name } => "$name has changed in the meantime. Fetch and try again.",
         .Busy { name } => "Another push is changing $name. Try again in a moment.",
-        .OtherFormat { is, sent } => "The repository has objects in the format ${is.name()}, and this push has ${sent.name()}. Git cannot mix them. Create another repository for it.",
-        .Undecided => "Another push to this empty repository is under way, in another object format. Try again when it is over.",
-        .TooMany => "The server is busy with other pushes. Try again in a moment.",
+        .OtherFormat { .. } | .Undecided | .TooMany => f.code().message(),
         .Git { .. } => "The server could not work on the repository. Its log says why.",
         .Database(_) => "The database did not answer. Try again.",
     }

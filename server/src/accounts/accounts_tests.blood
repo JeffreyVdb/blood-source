@@ -155,7 +155,7 @@ test "a person has at most 50 agents, and only their own" {
         assert why(try bs.accounts.Accounts.create_agent(bs.fixtures.operator(), helper.id, bs.accounts.NewAgent { name: "x" })) == .Some(.WrongKind)
         assert why(try bs.accounts.Accounts.set_admin(bs.fixtures.operator(), helper.id, true)) == .Some(.WrongKind)
         for i in 2..51u64 { let _ = bs.fixtures.agent(ada, "agent$i")? }
-        assert why(try bs.fixtures.agent(ada, "one-more")) == .Some(.TooMany { what: "agents", most: 50 })
+        assert why(try bs.fixtures.agent(ada, "one-more")) == .Some(.TooMany { what: .Agents, most: 50 })
         assert bs.accounts.Accounts.agents(bs.fixtures.signed_in(ada)?, ada)?.len() == 50
         assert why(try bs.accounts.Accounts.agents(bs.fixtures.signed_in(bob)?, ada)) == .Some(.Refused(.Permission))
         // A deleted one makes room.

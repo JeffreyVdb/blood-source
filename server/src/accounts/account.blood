@@ -120,9 +120,9 @@ pub struct Draft {
 pub fn insert(draft: Draft, by: Option<i64>) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
     let Draft { kind, name, full_name, description, website, location, owner_id, is_admin, is_private } = draft.clone()
     check_name(name)?
-    check_text("full name", full_name, MOST_IN_FULL_NAME)?
-    check_text("description", description, MOST_IN_DESCRIPTION)?
-    check_text("location", location, MOST_IN_LOCATION)?
+    check_text(.FullName, full_name, MOST_IN_FULL_NAME)?
+    check_text(.Description, description, MOST_IN_DESCRIPTION)?
+    check_text(.Location, location, MOST_IN_LOCATION)?
     check_website(website)?
     let key = bs.names.key(name)
     let now = bs.db.now()
@@ -151,7 +151,7 @@ priv fn check_website(website: str) fails { Problem } {
     // Anything else, such as javascript:, would run when somebody clicks on it.
     if !website.starts_with("https://") && !website.starts_with("http://") { fail Problem.BadWebsite }
     let plain = website.len() <= MOST_IN_WEBSITE && !website.contains(" ")
-    if !plain || (try check_text("website", website, MOST_IN_WEBSITE)).is_err() { fail Problem.BadWebsite }
+    if !plain || !is_line(website, MOST_IN_WEBSITE) { fail Problem.BadWebsite }
 }
 
 @derive(std.Json, Copy)

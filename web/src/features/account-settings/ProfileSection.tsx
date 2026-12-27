@@ -1,3 +1,4 @@
+import { badText } from '../../api/client';
 import { change } from '../../api/page';
 import type { ProfileData } from '../../api/shapes-settings';
 import { leaveTo } from '../../app/leave';
@@ -35,13 +36,12 @@ function About(props: { data: ProfileData }) {
     saved: 'Your profile is saved.',
     explain: (error) => {
       if (error.status !== 422) return undefined;
-      const fields: [RegExp, Field][] = [
-        [/^The website/, 'website'],
-        [/^The full name/, 'full-name'],
-        [/^The description/, 'about'],
-        [/^The location/, 'location'],
-      ];
-      const field = fields.find(([words]) => words.test(error.message))?.[1];
+      const fields: Record<string, Field> = {
+        'full-name': 'full-name',
+        description: 'about',
+        location: 'location',
+      };
+      const field = error.code === 'bad-website' ? 'website' : fields[badText(error) ?? ''];
       return { at: field ?? 'form', text: error.message };
     },
   });

@@ -27,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "build" / "blood-source"
 STATUS = "/api/blood-source/v1/status"
+CODES = (ROOT / "server" / "src" / "errors" / "codes.txt").read_text()
 
 
 def run(*words, cwd):
@@ -168,7 +169,9 @@ class Case(unittest.TestCase):
     def is_error(self, reply, status):
         """An error as the API gives it."""
         self.assertEqual((reply.status, reply["Content-Type"]), (status, "application/json"))
-        self.assertEqual(set(reply.json()), {"message", "url"})
+        self.assertEqual(set(reply.json()), {"message", "url", "code", "values"})
+        self.assertIn("\n%s {" % reply.json()["code"], CODES)
+        self.assertIsInstance(reply.json()["values"], dict)
         self.assertTrue(reply.json()["message"])
 
     def tree(self):

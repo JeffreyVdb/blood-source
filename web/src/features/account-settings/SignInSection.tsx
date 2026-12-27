@@ -1,5 +1,6 @@
 import { useLocation } from '@solidjs/router';
 import { createSignal, For, Show } from 'solid-js';
+import type { ApiError } from '../../api/client';
 import { change } from '../../api/page';
 import type { Identity, Session, WaysInData } from '../../api/shapes-settings';
 import { readText } from '../../api/session';
@@ -32,8 +33,7 @@ export default function SignInSection(props: { data: WaysInData }) {
 }
 
 /** What the server says when a session is too old for something that lets somebody in. */
-const isTooOld = (error: { status: number; message: string }) =>
-  error.status === 403 && /^You signed in a while ago/.test(error.message);
+const isTooOld = (error: ApiError) => error.code === 'sign-in-again';
 
 function Provider(props: { data: WaysInData }) {
   const [removing, setRemoving] = createSignal<Identity>();
@@ -139,7 +139,7 @@ function Connect(props: { name: string; password: boolean; another: boolean }) {
       await leaveTo(address);
     },
     explain: (error) => {
-      if (error.status === 401)
+      if (error.code === 'wrong-password')
         return { at: 'connect-password', text: 'This is not your password.' };
       if (isTooOld(error)) setTooOld(true);
       return undefined;
@@ -198,7 +198,7 @@ function Password(props: { data: WaysInData }) {
     adds: true,
     saved: 'The new password is set, and your other sessions have ended.',
     explain: (error) => {
-      if (error.status === 401)
+      if (error.code === 'wrong-password')
         return { at: 'current-password', text: 'This is not your password.' };
       if (error.status === 422) return { at: 'new-password', text: error.message };
       if (isTooOld(error)) setTooOld(true);

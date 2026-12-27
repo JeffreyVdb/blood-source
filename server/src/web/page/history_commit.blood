@@ -233,9 +233,9 @@ priv fn end_of(s: bs.web.page.Shown, raw: [u8]) -> End needs { bs.web.Services }
 
 priv fn point_or_none(s: bs.web.page.Shown, kind: str, raw: [u8]) -> Option<bs.web.page.PointShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     try { .Some(bs.web.page.find_here(s, kind, raw)?.point) } catch {
-        bs.web.Refusal { status, message, wait, location, forget_session, reason } => {
+        bs.web.Refusal { status, code, wait, location, forget_session, reason } => {
             // 422 is for the start of an id that several commits share.
-            if status != 404 && status != 422 { fail bs.web.Refusal { status, message, wait, location, forget_session, reason } }
+            if status != 404 && status != 422 { fail bs.web.Refusal { status, code, wait, location, forget_session, reason } }
             .None
         },
         p => fail p,

@@ -89,10 +89,10 @@ priv struct NewName { new_username: str }
 /// Whoever asks for these believes afterwards that they hold, so they are not just left out.
 priv fn refuse_what_is_missing(password: Option<str>, restricted: Option<bool>, visibility: Option<str>) fails { bs.web.Refusal } {
     if password is .Some(text) && text != "" {
-        fail bs.web.refuse(422, "Administrators cannot set passwords here. Send an invitation, or run \"blood-source admin person set-password\" on the server.")
+        fail bs.web.refuse(422, .NoPasswordByAdministrator)
     }
-    if restricted == .Some(true) { fail bs.web.refuse(422, "Accounts cannot be restricted here. They can be disabled.") }
-    if visibility is .Some(word) && word != "" && word != "public" { fail bs.web.refuse(422, "The profile of an account is always public here.") }
+    if restricted == .Some(true) { fail bs.web.refuse(422, .NoRestricting) }
+    if visibility is .Some(word) && word != "" && word != "public" { fail bs.web.refuse(422, .ProfilePublic) }
 }
 
 priv fn change(who: bs.access.Subject, id: i64, c: Change) -> bs.accounts.Account needs { bs.accounts.Accounts } fails { bs.web.Refusal, bs.accounts.Problem } {

@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from 'solid-js';
+import { badText } from '../../api/client';
 import type { Key } from '../../api/shapes-settings';
 import { FormError, SendButton, TextArea, TextField } from '../../design/Field';
 import { Icon } from '../../design/Icon';
@@ -92,7 +93,7 @@ export function AddKey(props: { account: string }) {
     saved: 'The key is added.',
     explain: (error) =>
       [409, 422].includes(error.status)
-        ? { at: /^The title/.test(error.message) ? 'key-title' : 'key', text: error.message }
+        ? { at: badText(error) === 'title' ? 'key-title' : 'key', text: error.message }
         : undefined,
   });
   return (

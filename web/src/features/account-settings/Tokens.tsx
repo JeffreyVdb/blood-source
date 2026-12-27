@@ -1,5 +1,5 @@
 import { createSignal, createUniqueId, For, onSettled, Show } from 'solid-js';
-import { getJson } from '../../api/client';
+import { badText, getJson } from '../../api/client';
 import { BASE, change } from '../../api/page';
 import { readText } from '../../api/session';
 import type { Token } from '../../api/shapes-settings';
@@ -160,7 +160,13 @@ export function AddToken(props: { account: string; agent?: boolean }) {
       adds: true,
       explain: (error) =>
         [409, 422].includes(error.status)
-          ? { at: /name/.test(error.message) ? 'token-name' : 'form', text: error.message }
+          ? {
+              at:
+                badText(error) === 'token-name' || error.code === 'token-name-taken'
+                  ? 'token-name'
+                  : 'form',
+              text: error.message,
+            }
           : undefined,
     },
   );

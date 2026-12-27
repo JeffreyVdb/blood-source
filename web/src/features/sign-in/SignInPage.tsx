@@ -101,7 +101,7 @@ function PasswordForm(props: { returnTo: string; quiet: boolean }) {
     send: async ({ name, password }) =>
       leaveTo(await signIn(name.trim(), password, props.returnTo)),
     explain: (error) =>
-      error.status === 401
+      error.code === 'wrong-password'
         ? { at: 'password', text: error.message }
         : { at: 'form', text: error.message },
   });

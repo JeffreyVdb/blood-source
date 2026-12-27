@@ -165,7 +165,7 @@ priv fn restore_in(who: bs.access.Subject, id: i64, wanted: Option<str>) -> Rest
     if was.owner_id is .Some(person) {
         if whoever(person)?.is_deleted { fail Problem.PersonDeleted }
         let has = bs.db.number(sql"SELECT count(*) FROM accounts WHERE owner_id = $person AND deleted_at IS NULL")?
-        if has >= MOST_AGENTS.to_i64() { fail Problem.TooMany { what: "agents", most: MOST_AGENTS } }
+        if has >= MOST_AGENTS.to_i64() { fail Problem.TooMany { what: .Agents, most: MOST_AGENTS } }
     }
     let name = wanted ?? was.name.clone()
     if name != was.name { check_name(name)? }

@@ -99,9 +99,9 @@ test "making repositories and the settings of organisations" {
         let _ = page_of(t, t.bob, "/org/acme/settings/nothing", 404)?
 
         let names = "/api/blood-source/v1/check-name"
-        assert expect(t, t.carol, "GET", "$names/repository?owner=acme&name=ONE", "", 200)?.contains("taken")
-        assert expect(t, t.carol, "GET", "$names/repository?name=one", "", 200)?.contains("\"problem\":null")
-        assert expect(t, t.carol, "GET", "$names/repository?name=a%20b", "", 200)?.contains("letters")
+        assert expect(t, t.carol, "GET", "$names/repository?owner=acme&name=ONE", "", 200)?.contains("\"code\":\"name-taken\"")
+        assert expect(t, t.carol, "GET", "$names/repository?name=one", "", 200)?.contains("\"problem\":null,\"code\":null,\"values\":{}")
+        assert expect(t, t.carol, "GET", "$names/repository?name=a%20b", "", 200)?.contains("\"code\":\"name-characters\"")
         let _ = expect(t, t.carol, "GET", "$names/repository?owner=bob&name=vault", "", 403)?
         let _ = expect(t, t.carol, "GET", "$names/repository?owner=hidden&name=x", "", 404)?
         assert expect(t, t.carol, "GET", "$names/account?name=explore", "", 200)?.contains("reserved")

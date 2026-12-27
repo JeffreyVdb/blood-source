@@ -1,5 +1,6 @@
 import { useNavigate } from '@solidjs/router';
 import { For, Show } from 'solid-js';
+import { badText } from '../../api/client';
 import { BASE, change } from '../../api/page';
 import type { AgentsData } from '../../api/shapes-settings';
 import { Avatar } from '../../design/Avatar';
@@ -94,11 +95,12 @@ function Make() {
     saved: 'The agent is made. Now give it a token or a key.',
     explain: (error) => {
       if (![409, 422].includes(error.status)) return undefined;
-      const field = /^The full name/.test(error.message)
-        ? 'agent-full-name'
-        : /^The description/.test(error.message)
-          ? 'agent-about'
-          : 'agent-name';
+      const field =
+        badText(error) === 'full-name'
+          ? 'agent-full-name'
+          : badText(error) === 'description'
+            ? 'agent-about'
+            : 'agent-name';
       return { at: field, text: error.message };
     },
   });

@@ -82,7 +82,7 @@ priv fn archive(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } f
     let name = call.param(2) ?? fail bs.web.missing()
     let (end, format, content_type): (str, bs.vcs.ArchiveFormat, str) = if name.ends_with(".zip") { (".zip", .Zip, "application/zip") }
         else if name.ends_with(".tar.gz") { (".tar.gz", .TarGz, "application/gzip") }
-        else { fail bs.web.refuse(404, "An archive can be a .zip or a .tar.gz.") }
+        else { fail bs.web.refuse(404, .BadArchive) }
     let ref = name[0..name.len() - end.len()].clone()
     let point = bs.web.find_point(at, ref)?
     if bs.web.is_known(mut call, "${point.commit.hex()}-${at.it.name}$end")? { return }

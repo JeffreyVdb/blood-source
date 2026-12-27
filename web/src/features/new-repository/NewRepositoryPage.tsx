@@ -1,5 +1,6 @@
 import { useNavigate } from '@solidjs/router';
 import { createSignal } from 'solid-js';
+import { isAboutName } from '../../api/client';
 import { change } from '../../api/page';
 import type { NewRepositoryData } from '../../api/shapes-people';
 import { accountAddress, repoAddress } from '../../app/addresses';
@@ -66,7 +67,7 @@ function Make(props: { data: NewRepositoryData }) {
       navigate(repoAddress({ owner: values.owner, name: made.name }));
     },
     explain: (error) => ({
-      at: /branch/i.test(error.message) ? 'branch' : /name/i.test(error.message) ? 'name' : 'form',
+      at: error.code === 'bad-branch-name' ? 'branch' : isAboutName(error) ? 'name' : 'form',
       text: error.message,
     }),
   });

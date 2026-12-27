@@ -20,7 +20,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         READY => if bs.system.System.status().ready {
             bs.web.reply_json(mut call, 200, Healthy { status: "ok" })?
         } else {
-            bs.web.reply_error(mut call, 503, "The database is not ready. To see why, look at the server's log: on standard error, or with journalctl under systemd.")?
+            bs.web.reply_error(mut call, 503, .NotReady)?
         },
         STATUS => bs.web.reply_json(mut call, 200, bs.system.System.status())?,
         _ => (),

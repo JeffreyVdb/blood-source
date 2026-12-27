@@ -58,7 +58,8 @@ it('signs in with a password and goes where the server says', async () => {
 it('shows what is wrong at the field, reads it out, and moves there', async () => {
   serve({
     [`GET ${API}/sign-in`]: offers({ provider: null, password: true }),
-    [`POST ${API}/session`]: () => problem(401, 'The name or the password is wrong.'),
+    [`POST ${API}/session`]: () =>
+      problem(401, 'The name or the password is wrong.', 'wrong-password'),
   });
   open('/user/login');
   await shows('Account name');
