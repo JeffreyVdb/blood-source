@@ -423,8 +423,10 @@ priv fn work(jobs: std.sync.Channel<Job>, ssh_user: str, state: std.sync.Shared<
         let done = try answer(stream, asked, ssh_user)
         if done is .Err(.Garbled) { say_last(stream, NOT_UNDERSTOOD) }
         if done is .Err(.Stopping) { say_last(stream, STOPPING) }
+        // Before the connection closes: a client that sees the end may come back at once, and has to find room.
+        if asked is .Session(s) { end_session(state, s.key) }
         close_stream(move stream)
-        if asked is .Session(s) { end_session(state, s.key) } else { let _ = state.with { st => st.others.fetch_sub(1, .SeqCst) } }
+        if !(asked is .Session(_)) { let _ = state.with { st => st.others.fetch_sub(1, .SeqCst) } }
     }
 }
 
