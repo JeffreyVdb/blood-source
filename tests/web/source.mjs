@@ -227,6 +227,14 @@ describe("raw files", { concurrency: 4 }, () => {
         assert.deepEqual([ran, hacked, origin], [null, undefined, "null"]);
       }
     await page.context().close();
+    // What only has the name of an image is not sent as one.
+    const pointer = await fetch(
+      `${address}/ada/album/media/branch/main/photos/large.png`,
+    );
+    assert.equal(
+      pointer.headers.get("content-type"),
+      "text/plain; charset=utf-8",
+    );
   });
 });
 

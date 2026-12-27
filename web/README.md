@@ -28,34 +28,34 @@ New CSS goes into `ui/blood.css`, with an example in `ui/system.html`. What only
 
 ## A page
 
-[docs/WEB.md](../docs/WEB.md#how-to-add-a-page) has the steps for both sides. `grep -rl NotMadePage src/features` lists the pages that are still to be made. `file/FileView.tsx` is there in a plain form, and `HomePage.tsx` and `SourcePage.tsx` say where README and licence go.
+[docs/WEB.md](../docs/WEB.md#how-to-add-a-page) has the steps for both sides. `grep -rl NotMadePage src/features` lists the pages that are still to be made.
 
-| Part                                              | For                                                                                                                                        |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `usePage<T>()`                                    | The answer for the address on the screen, from memory first                                                                                |
-| `<Answered page waiting>`                         | The page, its shape while it takes long, or why there is none                                                                              |
-| `<Page title heading>`, `<Heading>`               | The heading and the title of the window. `heading="hidden"` is for screen readers only, `"own"` if the page has a `<Heading>` in it        |
-| `useRepo()`                                       | `repo()`, `point()` and `findFile()` inside `/{owner}/{repo}`                                                                              |
-| `repoAddress`, `pointAddress`, `commitAddress`, … | Addresses. Don't put them together by hand: names have characters that need encoding                                                       |
-| `change(method, path, body, { forget })`          | Every POST, PUT, PATCH and DELETE. `forget` names the addresses above the pages that may show it, such as `['/ada/engine']`. `['']` is all |
-| `inWords(error)`                                  | What went wrong, for people                                                                                                                |
-| `useActions(() => [...])`                         | Commands of the page. The palette lists them, `keys` makes a shortcut, and the help sheet (`?`) shows it                                   |
+| Part                                              | For                                                                                                                                            |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `usePage<T>()`                                    | The answer for the address on the screen, from memory first                                                                                    |
+| `<Answered page waiting>`                         | The page, its shape while it takes long, or why there is none                                                                                  |
+| `<Page title heading>`, `<Heading>`               | The heading and the title of the window. `heading="hidden"` is for screen readers only, `"own"` if the page has a `<Heading>` in it            |
+| `useRepo()`                                       | `repo()`, `point()` and `findFile()` inside `/{owner}/{repo}`                                                                                  |
+| `repoAddress`, `pointAddress`, `commitAddress`, … | Addresses, and `placeAddress` for a `path` that comes with a `link`. Don't put them together by hand: names have characters that need encoding |
+| `change(method, path, body, { forget })`          | Every POST, PUT, PATCH and DELETE. `forget` names the addresses above the pages that may show it, such as `['/ada/engine']`. `['']` is all     |
+| `inWords(error)`                                  | What went wrong, for people                                                                                                                    |
+| `useActions(() => [...])`                         | Commands of the page. The palette lists them, `keys` makes a shortcut, and the help sheet (`?`) shows it                                       |
 
 ## Shared parts
 
 In `src/design/`. The comment above each says how it behaves.
 
-| Part                                                                                                                       | For                                                                                           |
-| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `<Code code label>`                                                                                                        | `Code` of docs/WEB.md, with line numbers and links to lines                                   |
-| `<Rendered html>`                                                                                                          | Markdown that the server has cleaned. The only place with `innerHTML`, and the linter says so |
-| `<Time at>`, `<Author of>`, `<Avatar account name>`                                                                        | "3 days ago" with the full date, and people                                                   |
-| `<Menu button>`, `<Dialog title onClose>`, `<ConfirmByName name action act>`                                               | What opens above a page. Escape and focus are done. A dialog goes into a `<Show>`             |
-| `<Picker>`                                                                                                                 | A field with a list below, by keyboard                                                        |
-| `<Tabs>`, `<Pages page more>`, `<Empty title>`                                                                             | Parts of something, `?page=`, nothing here yet                                                |
-| `<RowsShape>`, `<CodeShape>`, `<TextShape>`                                                                                | For `waiting`                                                                                 |
-| `<TextField>`, `<TextArea>`, `<SelectField>`, `<Choices>`, `<NameField>`, `<PasswordField>`, `<FormError>`, `<SendButton>` | Forms, with `createForm` below                                                                |
-| `<Icon name>`, `<FileIcon kind>`, `<State name word>`, `<CopyButton text label>`, `toast(words)`                           | A toast says what was done. Errors stay where they happened                                   |
+| Part                                                                                                                       | For                                                                                                                    |
+| -------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| `<Code code label beside>`                                                                                                 | `Code` of docs/WEB.md, with line numbers and links to lines. `beside` puts something next to each block, as blame does |
+| `<Rendered html>`                                                                                                          | Markdown that the server has cleaned. The only place with `innerHTML`, and the linter says so                          |
+| `<Time at>`, `<Author of>`, `<Avatar account name>`                                                                        | "3 days ago" with the full date, and people                                                                            |
+| `<Menu button>`, `<Dialog title onClose>`, `<ConfirmByName name action act>`                                               | What opens above a page. Escape and focus are done. A dialog goes into a `<Show>`                                      |
+| `<Picker>`                                                                                                                 | A field with a list below, by keyboard                                                                                 |
+| `<Tabs>`, `<Pages page more>`, `<Empty title>`                                                                             | Parts of something, `?page=`, nothing here yet                                                                         |
+| `<RowsShape>`, `<CodeShape>`, `<TextShape>`                                                                                | For `waiting`                                                                                                          |
+| `<TextField>`, `<TextArea>`, `<SelectField>`, `<Choices>`, `<NameField>`, `<PasswordField>`, `<FormError>`, `<SendButton>` | Forms, with `createForm` below                                                                                         |
+| `<Icon name>`, `<FileIcon kind>`, `<State name word>`, `<CopyButton text label>`, `toast(words)`                           | A toast says what was done. Errors stay where they happened                                                            |
 
 A form checks, sends once at a time, puts errors at their field and moves the focus there:
 
@@ -79,7 +79,7 @@ const { busy, at, submit } = createForm<'name'>({
 These need the installed Chrome, and a binary with the interface in it (`scripts/build --dev`).
 
 ```sh
-tests/web/run.py build/linux-x64-dev/blood-source     # the tests in tests/web/pages.mjs
+tests/web/run.py build/linux-x64-dev/blood-source     # the tests in tests/web/pages.mjs and source.mjs
 tests/web/shoot.py /ada/engine /ada/engine/branches   # pictures at 1440 and 390, in build/pictures
 tests/web/shoot.py --as bo --press t --press type:pump --width 320 /ada/engine
 ```

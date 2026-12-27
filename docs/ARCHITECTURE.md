@@ -46,7 +46,7 @@ In `server/src/`, one directory per namespace:
 | `bs.repositories` | Finding, listing, creating, changing, deleting and purging repositories, and their directories | 2 |
 | `bs.pushes` | The record of every change of a ref | 2 |
 | `bs.edits` | Changes files without a clone: a commit, and a branch that moves to it | 2 |
-| `bs.browse` | What pages show of a repository, with a bounded cache in memory. It knows nothing of rights: ask only after `repository_at` | 3 |
+| `bs.browse` | What pages show of a repository: directories, files with colours, READMEs, licences, blame. With a bounded cache in memory. It knows nothing of rights: ask only after `repository_at` | 3 |
 | `bs.maintenance` | Packing repositories in the background, and deleting what has expired: old sessions, purged repositories, leftovers | 2 |
 | `bs.activity` | Counting commits by address and day in the background, and answering when an account was active | 3 |
 | `bs.files` | The one place where the content of a file in a repository is read for people, so that large files can come later | 3 |

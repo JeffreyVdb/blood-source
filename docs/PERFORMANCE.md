@@ -8,8 +8,8 @@ What pages cost, how that is measured, and what a check fails on. No number here
 
 | Page | Budget | On 2026-12-27 |
 |---|---|---|
-| Start page | 48 KB | 44.4 KB |
-| First page of a repository | 60 KB | 55.7 KB |
+| Start page | 48 KB | 44.5 KB |
+| First page of a repository | 60 KB | 59.2 KB |
 
 The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The palette, the help sheet, go to file and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
 
@@ -33,22 +33,60 @@ scripts/build && tests/web/measure.py --repository /tmp/git.git build/linux-x64/
 
 | Answer | Cold, median | Cold, worst | Warm, median | Warm, 95% | Size |
 |---|---|---|---|---|---|
-| `home` | 86.8 ms | 87.8 ms | 1.76 ms | 2.20 ms | 49.5 KB |
-| `dir` at the top | 46.8 ms | 47.1 ms | 1.67 ms | 2.23 ms | 49.5 KB |
-| `dir` of `t/` | 50.8 ms | 51.3 ms | 1.85 ms | 2.98 ms | 76.6 KB |
-| `files` | 5.7 ms | 5.9 ms | 0.16 ms | 0.25 ms | 26.5 KB |
-| `files` of 60,000 | 31.5 ms | 33.6 ms | 0.22 ms | 0.39 ms | 248.1 KB |
+| `home` | 89.1 ms | 89.5 ms | 1.47 ms | 2.07 ms | 38.2 KB |
+| `dir` at the top | 47.2 ms | 48.0 ms | 1.58 ms | 2.06 ms | 38.1 KB |
+| `dir` of `t/` | 51.6 ms | 51.7 ms | 1.69 ms | 2.94 ms | 65.2 KB |
+| `files` | 5.4 ms | 6.1 ms | 0.16 ms | 0.29 ms | 26.5 KB |
+| `files` of 60,000 | 28.2 ms | 28.9 ms | 0.24 ms | 0.40 ms | 248.1 KB |
 
 - **Cold** is the first question after a start of the server, 5 times. Its cache is empty, the files are in the memory of the system. Most of it is waiting on purpose: a page gives the last commits and the count of commits 40 ms each, then leaves them out.
 - **Warm** is 300 questions over one connection, with those facts in the cache. The size is with gzip.
-- What was left out is fetched once for each commit: the count in 340 ms, the last commits in 443 ms at the top and 962 ms in `t/`.
+- What was left out is fetched once for each commit: the count in 334 ms, the last commits in 453 ms at the top and 975 ms in `t/`.
 
 | In Chrome, until the files are drawn | Median | Worst |
 |---|---|---|
-| First visit, nothing in the browser | 121 ms | 156 ms |
-| Opened again | 89 ms | 121 ms |
-| A click on `xdiff/` (15 entries), not fetched before | 16 ms | 73 ms |
-| A click on `t/` (1,204 entries), not fetched before | 169 ms | 194 ms |
-| The same after the pointer has rested on it | 128 ms | 147 ms |
+| First visit, nothing in the browser | 72 ms | 123 ms |
+| Opened again | 48 ms | 92 ms |
+| A click on `xdiff/` (15 entries), not fetched before | 18 ms | 62 ms |
+| A click on `t/` (1,204 entries), not fetched before | 28 ms | 70 ms |
+| The same after the pointer has rested on it | 21 ms | 59 ms |
 
-11 times each. A click on `t/` is mostly the browser laying out 1,204 rows. Smaller directories don't have that.
+11 times each. A click on `t/` took 169 ms until its 1,204 rows were made in pieces, and until a row no longer read the answer of the page by itself.
+
+### Files, blame and long directories
+
+The same machine and script; `--only-files` runs only this part, in about a minute. `convert.c` and `diff.c` are from `git.git`, the others from `tests/web/source_example.py`. 7 clicks each.
+
+| Answer | Cold, median | Cold, worst | Warm, median | Warm, 95% | Size |
+|---|---|---|---|---|---|
+| `file` of 2,062 lines, C | 8.1 ms | 8.4 ms | 0.29 ms | 0.44 ms | 19.3 KB |
+| `file` of 50,404 lines, Blood | 28.0 ms | 30.2 ms | 2.91 ms | 3.21 ms | 61.8 KB |
+| `file`, Markdown | 8.9 ms | 9.7 ms | 0.44 ms | 0.64 ms | 3.1 KB |
+| `home` with 60 images in its README | 47.4 ms | 48.5 ms | 0.53 ms | 0.73 ms | 1.6 KB |
+| `blame` of `convert.c` | 74.5 ms | 83.2 ms | 1.34 ms | 1.62 ms | 41.1 KB |
+| `blame` of `diff.c` | 110.6 ms | 111.2 ms | 4.39 ms | 5.44 ms | 171.3 KB |
+| `dir` of 10,000 files | 28.2 ms | 29.5 ms | 5.09 ms | 7.16 ms | 17.7 KB |
+
+- `blame` waits 100 ms at most when cold, then answers without the commits. The patient question took 429 to 638 ms for `diff.c`, once for each commit.
+- Cold `home` with images: 40 ms go into looking at their sizes, on purpose. Those that were not reached have no size until the next visit.
+
+| In Chrome, until it is drawn | Median | Worst |
+|---|---|---|
+| A click on `convert.c` (2,062 lines), not fetched before | 38 ms | 49 ms |
+| The next file in the tree, by keyboard | 8 ms | 10 ms |
+| A click on a file of 50,404 lines, not fetched before | 80 ms | 114 ms |
+| A click on `t/` (1,204 entries), not fetched before | 66 ms | 103 ms |
+| A click on a directory of 10,000 entries, not fetched before | 32 ms | 36 ms |
+| The same, until all 10,000 rows are in the page | 1039 ms | 1052 ms |
+| A click on Blame of `convert.c` | 37 ms | 91 ms |
+
+| Scrolling, 120 frames at 60 Hz | Median frame | 95% | Worst |
+|---|---|---|---|
+| 50,404 lines | 16.7 ms | 16.8 ms | 16.8 ms |
+| 50,404 lines, far in one go | 16.7 ms | 16.7 ms | 16.8 ms |
+| Blame of `diff.c`, 7,853 lines | 16.7 ms | 16.8 ms | 16.8 ms |
+| Blame of `diff.c`, 7,853 lines, far in one go | 16.7 ms | 16.7 ms | 16.8 ms |
+| A directory of 10,000 entries | 16.7 ms | 16.8 ms | 16.8 ms |
+| A directory of 10,000 entries, far in one go | 16.7 ms | 16.7 ms | 16.8 ms |
+
+"Far in one go" is 8,000 pixels a frame, the others 400. No frame was late. `t/` takes longer here than in the table above, which starts from another page. Why was not looked into.
