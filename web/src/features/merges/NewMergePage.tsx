@@ -210,7 +210,7 @@ function Branches(props: { data: NewMergeData }) {
           branch: t.fromBranchNow,
           tag: t.fromBranchNow,
           commit: t.fromBranchNow,
-          other: () => t.fromBranch,
+          other: () => t.fromBranchNow({ name: t.noBranchYet }),
         }}
         only="branch"
         to={({ name }) =>

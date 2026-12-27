@@ -92,9 +92,13 @@ function Merge(props: { data: MergeData }) {
       await changeIn(of, 'PATCH', to, { state });
     });
   };
-  const review = (entry: TimelineEntry) => {
-    const found = () => props.data.talks.reviews.find(({ id }) => id === entry.detail.review);
-    return found() && <ReviewEntry here={here} entry={entry} review={found()!} />;
+  const reviewOf = (entry: TimelineEntry) =>
+    props.data.talks.reviews.find(({ id }) => id === entry.detail.review);
+  const review = {
+    has: (entry: TimelineEntry) => reviewOf(entry) !== undefined,
+    show: (entry: () => TimelineEntry) => (
+      <ReviewEntry here={here} entry={entry()} review={reviewOf(entry())!} />
+    ),
   };
   const waiting = () => waitingIn(props.data.talks);
 

@@ -28,8 +28,15 @@ export function Timeline(props: {
   };
   onQuote?: (said: string) => void;
   people?: Someone[];
-  /** Shows a review with all that it says. Without it, or if it gives nothing, it is a line. */
-  review?: (entry: TimelineEntry) => JSX.Element;
+  /**
+   * Shows a review with all that it says, if `has` finds it. Without this it is a line. `show` runs
+   * once for each and gets the entry as a function: what somebody types in there has to stay when
+   * the data is asked for again.
+   */
+  review?: {
+    has: (entry: TimelineEntry) => boolean;
+    show: (entry: () => TimelineEntry) => JSX.Element;
+  };
 }) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -118,12 +125,19 @@ export function Timeline(props: {
                       when={group()[0]?.text}
                       fallback={
                         <Show
-                          when={group()[0]?.kind === 'review' && props.review?.(group()[0]!)}
+                          when={
+                            group()[0]?.kind === 'review' &&
+                            props.review?.has(group()[0]!) &&
+                            props.review
+                          }
                           fallback={
                             <EventLine group={group()} repo={props.repo} merge={props.merge} />
                           }
                         >
-                          {(review) => review()}
+                          {(review) => {
+                            const entry = () => group()[0]!;
+                            return review().show(entry);
+                          }}
                         </Show>
                       }
                     >

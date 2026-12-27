@@ -33,15 +33,13 @@ function noDialogs(page) {
 function inPages(name, who, run, options = {}) {
   it(name, { timeout: 60_000 }, async () => {
     const pages = await Promise.all(
-      [who]
-        .flat()
-        .map((one) =>
-          openTab(browser, {
-            address,
-            cookie: people[one]?.cookie,
-            ...options,
-          }),
-        ),
+      [who].flat().map((one) =>
+        openTab(browser, {
+          address,
+          cookie: people[one]?.cookie,
+          ...options,
+        }),
+      ),
     );
     pages.forEach(noDialogs);
     try {
@@ -269,7 +267,7 @@ describe("a new one", { concurrency: 4 }, () => {
     await page.locator("textarea[name=body]").fill("For **later**.");
     await page.getByRole("checkbox", { name: /It is a draft/ }).check();
     await button(page, "Choose reviewers").click();
-    await page.getByRole("checkbox", { name: /bo/ }).click();
+    await page.getByRole("checkbox", { name: /Bo Lind/ }).click();
     await page.keyboard.press("Escape");
     await button(page, "Open the merge request").click();
     await page.waitForURL(/\/pulls\/2$/);
@@ -368,8 +366,8 @@ describe("conversations at lines", { concurrency: 4 }, () => {
     // By numbers, for whoever does not see the lines.
     await button(page, "Comment on lines of a.txt").focus();
     await page.keyboard.press("Enter");
-    await page.getByLabel("From line").fill("39");
-    await page.getByLabel("To line").fill("40");
+    await page.getByLabel("From line").filter({ visible: true }).fill("39");
+    await page.getByLabel("To line").filter({ visible: true }).fill("40");
     await page.keyboard.press("Enter");
     await page.getByLabel("Lines 39 to 40: your comment").fill("By numbers");
     await page.keyboard.press("Control+Enter");
@@ -445,9 +443,7 @@ describe("conversations at lines", { concurrency: 4 }, () => {
     );
     await visit(page, at("edit-it"));
     const talk = page.locator(".talk");
-    const menu = talk
-      .locator(".text-card > header > .icon-button, .text-card > header button")
-      .last();
+    const menu = talk.locator(".text-card > header > .icon-button");
     await menu.click();
     await page
       .getByRole("button", { name: /^(Edit|Change)/ })
@@ -709,17 +705,17 @@ describe("one merge request", { concurrency: 4 }, () => {
     async (page) => {
       await visit(page, at("facts"));
       const facts = page.locator(".issue-beside");
-      await facts.getByRole("button", { name: /Labels/ }).click();
+      await button(page, "Choose labels").click();
       await page.getByRole("checkbox", { name: /^bug/ }).click();
       await page.keyboard.press("Escape");
       await facts.locator(".chip", { hasText: "bug" }).waitFor();
       await button(page, "Take it on").click();
       await facts.getByText("Ada Fox").first().waitFor();
-      await facts.getByRole("button", { name: /Milestone/ }).click();
+      await button(page, "Choose a milestone").click();
       await page.getByRole("radio", { name: /0\.3/ }).click();
       await facts.getByRole("link", { name: "0.3" }).waitFor();
       await button(page, "Choose reviewers").click();
-      await page.getByRole("checkbox", { name: /ada/ }).click();
+      await page.getByRole("checkbox", { name: /Ada Fox/ }).click();
       await page.keyboard.press("Escape");
       await facts.getByText("Asked").waitFor();
       const now = await merge("facts");
@@ -779,7 +775,7 @@ describe("settings", { concurrency: 4 }, () => {
       await button(page, "Protect").click();
       await says(page, "Choose somebody below");
       await button(page, "Choose people and teams").first().click();
-      await page.getByRole("checkbox", { name: /bo/ }).click();
+      await page.getByRole("checkbox", { name: /Bo Lind/ }).click();
       await page.keyboard.press("Escape");
       await page.getByLabel("How many approvals does it need?").fill("2");
       await page
