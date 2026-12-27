@@ -27,7 +27,7 @@ RTL_FILE = f"notes/{RIGHT_TO_LEFT}.txt"
 STRANGE_BRANCH = "try/what's-$HOME-&-that;(really)"
 # Each has a merge request 1 from `topic` into `main`, and belongs to one test.
 SIMPLE = [
-    "merge-now", "squash-it", "talk-here", "review-it", "keys-only", "reader", "race", "close-it", "branches",
+    "merge-now", "squash-it", "talk-here", "review-it", "two-windows", "keys-only", "reader", "race", "close-it", "branches",
     "facts", "phone", "new-one", "drafts", "outdated", "protect", "settings", "stale-tab", "edit-it", "switched-off", "restore",
 ]
 

@@ -414,6 +414,41 @@ describe("conversations at lines", { concurrency: 4 }, () => {
     },
   );
 
+  inPages(
+    "do not send unseen what was written in another window",
+    ["ada", "ada"],
+    async (page, other) => {
+      const text = (it) => it.locator(".dialog textarea");
+      const own = `/api/blood-source/v1/repos${at("two-windows")}/pending-review`;
+      const keep = (it, body) =>
+        it.evaluate(
+          ([url, body]) =>
+            fetch(url, {
+              method: "PUT",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ body }),
+            }).then(({ status }) => status),
+          [own, body],
+        );
+      await visit(page, `${at("two-windows")}/files`);
+      await button(page, "Give a review").click();
+      await text(page).fill("From the first window");
+      await visit(other, `${at("two-windows")}/files`);
+      assert.equal(await keep(other, "From the second window"), 200);
+      await button(page, "Send the review").click();
+      await says(page, "This review has changed in another window");
+      await says(page, "From the second window");
+      assert.equal(await text(page).inputValue(), "From the first window");
+      // Whoever has seen both decides.
+      await button(page, "Send the review").click();
+      await page.locator(".dialog").waitFor({ state: "detached" });
+      await visit(other, at("two-windows"));
+      await says(other, "From the first window");
+      // The browser itself says that a request was refused.
+      page.problems = page.problems.filter((it) => !it.includes("409"));
+    },
+  );
+
   inPages("stay readable when their lines are gone", "ada", async (page) => {
     await visit(page, `${at("outdated")}/files`);
     await page
