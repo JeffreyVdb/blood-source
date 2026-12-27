@@ -49,7 +49,7 @@ Blood Source has its defaults. Forgejo and Gitea have their defaults too, except
 |---|---|
 | `forgejo`, `gitea`, `blood-source` | As above. This is what is compared first |
 | `forgejo-durable`, `gitea-durable` | `[git.config] core.fsync = all`, `core.fsyncMethod = fsync`. Blood Source always has Git sync everything to disk that it writes. By default they leave this to Git's own default, which syncs objects but not loose ones, and not refs. All three have Git check what a push brings (`fsckObjects`), Forgejo and Gitea by default too. Only pushes are measured |
-| `blood-source-nocache` | `cache.memory_mb = 0`. Blood Source keeps finished answers in memory, up to 128 MiB, and gives them out again until something is pushed. In this variant each page view is work, as if the page had just changed. Which requests a browser then makes is recorded on such a server. Forgejo and Gitea keep their default cache, which also holds the last commits of directories. Pages, the mixed load and the browser are measured this way too, and the comparison of the two Gits only this way |
+| `blood-source-nocache` | `cache.memory_mb = 0`: **nothing kept in memory**. Blood Source keeps finished answers in memory, up to 128 MiB, and gives them out again until something is pushed. In this variant it does not. **It still keeps one thing in files:** who last changed what in a directory of the default branch, if finding that took 40 ms or more (`cache/last-commits` in its data directory). No setting turns that off. In our pages this helps `home` and `dir`, which are then not as slow as for the very first visitor: see [never opened before](#after-a-push-after-a-restart-and-never-opened-before). Forgejo and Gitea keep all of their default cache, which also holds the last commits of directories. Pages, the mixed load and the browser are measured this way too, and the comparison of the two Gits only this way |
 | `forgejo-nohooks`, `gitea-nohooks` | **An explanation, not a setting that anybody should use.** The Git hooks that both have written (`pre-receive`, `update`, `post-receive`, `proc-receive`) are deleted after the start: in Forgejo from the one directory that `core.hooksPath` names, in Gitea from each repository. They then neither check protected branches nor note a push. Only the 30 small pushes in a row are measured, to see how much of a push is the start of these hooks. Beside it stands how long each program takes to say its version. We saw the hooks as files that the servers wrote, not in their source |
 | `forgejo-lean`, `gitea-lean` | What Blood Source does not have yet is switched off, as far as a documented setting does it: units of repositories (issues, pull requests, wiki, projects, packages, actions, releases), Actions, packages, mirrors, the search index for issues, the OAuth2 provider, API documentation, and the timed tasks for mirrors, packages and Actions. Only start and memory are measured |
 
@@ -100,7 +100,7 @@ These rules are the same for all programs, and nobody decides by looking at the 
 | Memory after load | 3 seconds after the mixed load |
 | CPU for each page, each Git operation | As described above |
 | Disk | Reads and writes of the control group, for Git operations. Size of the repositories and of everything after maintenance. Size of the program and of its download |
-| CPU cycles and instructions | On the laptop, user space only: page views of all pages, also with nothing kept, a clone and small pushes, after the same warm-up as for [pages](#pages). The CPU time of each page is printed beside that of GitHub's x86-64 machines. If one is more than three times the other, `bench/tables` stops |
+| CPU cycles and instructions | On the laptop, user space only: page views of all pages, also with nothing kept in memory, a clone and small pushes, after the same warm-up as for [pages](#pages). The CPU time of each page is printed beside that of GitHub's x86-64 machines. If one is more than three times the other, `bench/tables` stops |
 
 **Memory is always that of the control group**, so of the server, every Git it starts and the page cache that they use, in the parts of `memory.stat`: `anon` (what the processes have allocated; the number that is compared), `file` (page cache, the program file too; the kernel can take most of it back), `kernel`. `memory.peak` includes all.
 
@@ -123,7 +123,8 @@ Seen by somebody who is not signed in.
 | `file-once` | 30 files of `git`, each asked for once and by nobody before |
 | `diff-once` | 30 commits of `git`, the same way |
 
-- **A page view is every request that the browser makes for the page**, except scripts, styles, fonts and pictures, which it keeps. For Forgejo and Gitea that is the HTML and what their scripts fetch afterwards. For us it is an empty HTML shell, who is signed in, and the data. Chrome records which requests these are, for each program on a warm server, and the load generator repeats them one after the other. A browser sends some of ours at the same time, so this is to our disadvantage. For pages that nobody has asked for before, our interface asks a second time if the first answer left out what took long. There that second request is always made, needed or not.
+- **A page view is every request that the browser makes for the page**, except scripts, styles, fonts and pictures, which it keeps. For Forgejo and Gitea that is the HTML and what their scripts fetch afterwards. For us it is an empty HTML shell, who is signed in, and the data. Chrome records which requests these are, for each program on a warm server, and the load generator repeats them one after the other. A browser sends some of ours at the same time, so this is to our disadvantage. **It always counts up to the whole answer:** see below.
+- **Whole answers.** Blood Source leaves out of a page what takes too long, such as last commits: they are `null`, or `complete` is `false`. Its interface then asks the same once more with `?patient=1`. So does whoever measures: by hand, and in the load generator, which looks for this in each answer that is not as long as the whole one. Both requests are in the time. If something is still missing after the second, the benchmark stops. For `file-once` and `diff-once` the second request is always made, needed or not. Forgejo and Gitea leave out last commits too, and what their pages then ask for is counted in the same way
 - **A warm server** has once answered everything that Chrome asks for on a cold one. That matters: Forgejo and Gitea send a large directory without its last commits if they take more than about a second, and let the browser ask for these by themselves. Only then they are in their cache. A trial without that request showed `t/` nine times slower than it is for a real visitor.
 - **Whether it is warm is checked:** after each warm-up, `home` and `t/` must come with all their last commits at the first request, or the benchmark stops.
 - **Server time:** with a warm server, 10 page views to warm up, then 10 over one connection. The same for `blood-source-nocache`, whose Git files are warm too then. The cookie that Forgejo and Gitea give is sent back, as a browser does.
@@ -133,7 +134,7 @@ Seen by somebody who is not signed in.
 
   The last commit of `history-file` is not the same everywhere, because Blood Source leaves out merges. Files, blame and diffs have only the first screen, because Blood Source puts only visible lines into the page. For `diff` the text is the name of a changed file: at 1440 by 900 the first screen of Blood Source has the list of files, but **no changed line yet**, where Forgejo and Gitea show some.
 - **"Largest contentful paint"**, which Chrome defines, is given too, because it is not our definition.
-- **First page after the very first start:** `home` in the browser, right after the first answer of a server that nobody has ever asked for a page. Its caches are empty.
+- **First page after the very first start:** `home` in the browser, right after the first answer of a server that nobody has ever asked for a page. Nothing is in its memory. Blood Source has made the last commits of `home` during its maintenance and kept them in a file, as it does for every repository.
 - Also counted: requests and bytes of a first visit, with everything.
 
 ### Many at once
@@ -142,7 +143,7 @@ Seen by somebody who is not signed in.
 - **Every page once:** the same for 10 seconds with files and commits of `git` in turns, no page twice. Blood Source keeps finished answers in memory, up to 128 MiB by default, and the mixed load above asks for the same pages again and again. That suits us. This one does not.
 - **8 shallow clones** of `git` at the same time, until the last one is done.
 
-### After a push and after a restart
+### After a push, after a restart, and never opened before
 
 What people meet every day: somebody has pushed, and the next one opens the page. Default settings, plain variants only.
 
@@ -150,10 +151,14 @@ What people meet every day: somebody has pushed, and the next one opens the page
 |---|---|
 | **First view after a push** | A server that has answered `home` and `dir` before. One small commit is pushed to `main` of `git` over HTTP, and as soon as `git push` has ended, the page is asked for. 3 times by hand and 2 times in the browser for `home`, then the same for `dir`, each time with another commit. Before each push the server has settled |
 | **First view after a restart** | A server that has answered `home` and `dir` before is stopped and started again with the same data, and the page is asked for right after its first answer: `home` by hand, `home` in the browser, `dir` by hand, `dir` in the browser, with a restart and warm caches before each. The machine is not restarted, so files can still be in the page cache |
+| **Never opened before** | The server is stopped, what it has kept about opened pages is deleted, it is started again, and the page is asked for right after its first answer: `home` by hand, then the same for `dir`. For Blood Source `cache/last-commits` in its data directory is deleted. For Forgejo and Gitea there is nothing to delete: by default they [keep this in the memory of the process](https://forgejo.org/docs/v17.0/admin/config-cheat-sheet/#cache-cache) (`[cache] ADAPTER = memory`), so stopping them empties it. For them this is therefore the same as after a restart, and it is measured again with the same steps |
+
+- **What this means for `home`:** a visitor of Blood Source does not meet "never opened before" there, unless they come within about a minute after the first push, because the maintenance makes that answer. For any other directory the first visitor does.
 
 - **The commit** changes one line of `convert.c` and one of `t/README`, so the first page and `t/` both change. Of the last 2,000 commits of git/git without merges, 610 touch `t/`, and 419 of these something else too. A push that leaves `t/` alone may be easier for a program that notices it. That is not measured.
-- **By hand** the requests depend on the answers, as in a browser. Forgejo and Gitea leave last commits out of a page if finding them takes too long, and their page asks for them by itself. Ours asks once more with `?patient=1`. **Server time** is the sum of all requests, one after the other. "Without what comes later" is that of the page alone.
+- **By hand** the requests depend on the answers, as in a browser. Forgejo and Gitea leave last commits out of a page if finding them takes too long, and their page asks for them by itself. Ours asks once more with `?patient=1` if a last commit is `null` or `complete` is `false`. **Server time** is the sum of all requests, one after the other. "Without what comes later" is that of the page alone.
 - The page has to show the new commit, or the benchmark stops.
+- **At once** means before any later work: within about a minute after a push, Blood Source brings the last commits that it keeps in files up to date. The page is asked for before that. Whoever comes later finds it easier, and that is not measured.
 - The browser and its tab are open before the push. After a restart the browser still has to start, which gives the server about a second.
 - CPU time is that of the push and the view together, until the server has settled.
 
@@ -172,7 +177,7 @@ The client is the same Git. Tokens are used as passwords. Clones are bare, becau
 | `push-first` | All of `git` into a new empty repository |
 | "Each of 30 small pushes in a row" | After these, 30 more pushes over HTTP. CPU time and bytes written of a push come from here |
 
-The part with pushes is also run on the laptop on which cycles are counted, because the time of a push depends on the disk.
+**The time of a push depends on the disk.** Blood Source answers a push only when the disk has confirmed that it is written. The slower the disk, the longer our push takes and the smaller our advantage, and on a slow enough disk there may be none. So how long one confirmed write of 4 KB takes (`fsync`, the median of 200) is measured on each machine and printed beside the pushes. The part with pushes is also run on the laptop on which cycles are counted. Its times stand in a table of their own and are never put together with those of GitHub's machines.
 
 Pushes and fetches take turns, so the CPU time of a `fetch` was not separated from that of its `push`, and no table has it.
 
@@ -201,7 +206,7 @@ Requests and bytes are counted by a small proxy in between, in a pass of its own
 
 ## The few numbers for a chart
 
-Chosen now, whoever wins, always for the plain variants and in this order, and for both architectures: start until the first answer, idle memory (`anon`), memory under load (`anon`), CPU time for `home`, first visit of `home` until the first screen, `clone`, `push-first`, `push`, the first view of `home` and of `dir` after a push and after a restart (server time, and in the browser first screen and complete), server time for `file-once` and `diff-once`, CPU time and server time for `home` and memory under load with `blood-source-nocache`, idle memory of the lean variants, size of the repositories after maintenance. [results/summary.json](results/) has them. One that is too noisy stays in the list, without a number.
+Chosen now, whoever wins, always for the plain variants and in this order, and for both architectures: start until the first answer, idle memory (`anon`), memory under load (`anon`), CPU time for `home`, first visit of `home` until the first screen, `clone`, `push-first`, `push`, the first view of `home` and of `dir` after a push and after a restart (server time, and in the browser first screen and complete), server time for `home` and `dir` never opened before, server time for `file-once` and `diff-once`, CPU time and server time for `home` and memory under load with `blood-source-nocache`, idle memory of the lean variants, size of the repositories after maintenance. [results/summary.json](results/) has them. One that is too noisy stays in the list, without a number.
 
 ## What changed, and whom it favours
 
@@ -217,7 +222,7 @@ Trials gave numbers, and we saw some of them. So nobody has to believe that a ch
 | | `home-many` and `diff-wide` were dropped, `diff` and `home` stayed | Time | Not known: we did not compare their numbers |
 | | Server time of `home` with kept answers left the chart, idle memory of the lean variants came in | A lookup in memory is no fair picture of the work | Forgejo, Gitea |
 | | Servers are warmed with all requests of a first visit | Without them Forgejo and Gitea never filled their cache, and `t/` took them nine times as long as for a visitor | Forgejo, Gitea |
-| After the first run | First view after a push, first view after a restart | Neither kept answers nor "nothing kept" is what people meet every day | Not known before the run. Blood Source was being made faster for this at the same time |
+| After the first run | First view after a push, first view after a restart | Neither kept answers nor "nothing kept in memory" is what people meet every day | Not known before the run. Blood Source was being made faster for this at the same time |
 | | Every visit has a fresh copy of the data | A server that keeps answers on disk would find those of an earlier round | Forgejo, Gitea |
 | | The mixed load shuffles blocks of 20 instead of 200 views at once | Slow servers, which get through some 130 views, were asked for another mix than fast ones | Not known |
 | | A text has to be visible in the window, and `diff` has another text | The old one was below our first screen, so we were timed by something that nobody saw | Not known. Results of `diff` before this do not count |
@@ -227,11 +232,15 @@ Trials gave numbers, and we saw some of them. So nobody has to believe that a ch
 | | Failed and repeated requests stop the benchmark | They went unnoticed | Nobody |
 | | The two versions of Git take turns | They ran one after the other | Nobody |
 | | Cycles are counted on an idle laptop, not on the workstation | The workstation was busy with other work | Nobody |
-| | Warm-up before cycles are counted, a check after every warm-up, and cycles with nothing kept | The part for cycles had left the warm-up out, so the caches of Forgejo and Gitea stayed empty, and `home` cost them some 14 times the CPU time of the part for pages. That was seen in a trial, and no such number was published. No other part had this mistake | Forgejo, Gitea |
+| | Warm-up before cycles are counted, a check after every warm-up, and cycles with nothing kept in memory | The part for cycles had left the warm-up out, so the caches of Forgejo and Gitea stayed empty, and `home` cost them some 14 times the CPU time of the part for pages. That was seen in a trial, and no such number was published. No other part had this mistake | Forgejo, Gitea |
 | | `forgejo-nohooks` and `gitea-nohooks` were added | To say why a small push costs them more, with a measurement. Seen first on the workstation, so we knew what to expect | Nobody: they are in no comparison |
 | | Small pushes are measured on the laptop too, and how long each disk needs to sync 4 KB | Blood Source waits for the disk at each push, so its time depends on the disk. In a trial on the workstation its small pushes were about twice as fast as those of the others, on GitHub about eight times | Forgejo, Gitea |
-| | Refused page views under load are counted and shown instead of stopping the run | In a trial Blood Source refused a page with 503 under load with nothing kept. That is a result, and one that a reader should see | Forgejo, Gitea: it shows a fault of ours |
-| | Memory under load with nothing kept is in the tables and the chart's numbers | It was measured in the first run and left out by mistake. It is more than that of both others | Forgejo, Gitea |
+| | Refused page views under load are counted and shown instead of stopping the run | In a trial Blood Source refused a page with 503 under load with nothing kept in memory. That was a bug, and it was fixed before the second run. Any refused page view is still counted as one, and never asked for again in silence | Forgejo, Gitea |
+| | Memory under load with nothing kept in memory is in the tables and the chart's numbers | It was measured in the first run and left out by mistake. It is more than that of both others | Forgejo, Gitea |
+| | "Nothing kept" is now called "nothing kept in memory" | Since the first run Blood Source keeps last commits in files too, and no setting turns that off. The old name would be wrong | Us: with the files, `home` and `dir` of this variant are faster than in the first run. The next row is there for that reason |
+| | "Never opened before" was added | It is the only state in which nothing helps Blood Source with a directory | Forgejo, Gitea, compared with leaving it out |
+| | The second request with `?patient=1` is made whenever an answer is not whole, also under load | Before, the load generator repeated the requests that Chrome had made once. If an answer came without its last commits under load, nobody asked for them, and the view looked faster than it was | Forgejo, Gitea |
+| | How long a disk needs for one confirmed write stands beside the pushes | Without it, nobody can tell what our times would be on their disk | Forgejo, Gitea |
 
 ## Known differences
 
