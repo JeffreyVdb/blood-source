@@ -213,9 +213,11 @@ test "who has access, and who may know" {
         provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
             let id = Repositories.create(person(1), New { name: "a", owner: .Some("acme") })?.id
             Repositories.set_collaborator(person(1), id, "bot", .Write)?
-            for (name, has) in [("ann", bs.access.Permission.Owner), ("bob", .Write), ("eve", .None), ("bot", .Write), ("root", .Owner)] {
+            for (name, has) in [("ann", bs.access.Permission.Owner), ("bob", .Write), ("eve", .None), ("bot", .Write), ("root", .None)] {
                 assert Repositories.standing(person(1), id, name)?.permission == has
             }
+            // Who runs the server is told to those who run it.
+            assert Repositories.standing(person(1), id, "root")? == Standing { account_id: 6, permission: .None }
             // About oneself everybody may ask who may see the repository at all.
             assert Repositories.standing(person(2), id, "BOB")? == Standing { account_id: 2, permission: .Write }
             assert (try Repositories.standing(person(2), id, "ann")).err() == .Some(Failure.Refused(.Permission))

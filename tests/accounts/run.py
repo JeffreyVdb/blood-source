@@ -325,6 +325,26 @@ class Api(Case):
         link.close()
 
 
+class Names(Case):
+    def test_asking_for_names_has_a_limit(self):
+        for name in ("ada", "bob"):
+            self.admin("person", "create", name)
+        tokens = {name: "token " + self.admin("token", "create", name, "--name", "t", "--scopes", "all").strip() for name in ("ada", "bob")}
+        server = self.serve()
+        make = lambda who, name: server.ask("POST", "/api/v1/orgs", {"username": name}, Authorization=tokens[who])
+        # The count begins anew with each minute of the clock.
+        if (left := 60 - time.time() % 60) < 20:
+            time.sleep(left + 0.1)
+        answers = [make("ada", "bob")[0] for _ in range(60)]
+        self.assertEqual(set(answers), {422})
+        status, said, headers = make("ada", "bob")
+        self.assertEqual((status, said["code"]), (429, "asked-too-often"))
+        self.assertLessEqual(1, int(headers["Retry-After"]) if headers["Retry-After"] else 1)
+        # A name that is free says as much.
+        self.assertEqual(make("ada", "free")[0], 429)
+        self.assertEqual((make("bob", "ada")[0], make("bob", "club")[0]), (422, 201))
+
+
 class Fj(Case):
     """What Forgejo's command line does, and which addresses it needs for that."""
 

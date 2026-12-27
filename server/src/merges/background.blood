@@ -196,7 +196,7 @@ priv fn hold_past(git: bs.vcs.Repository, repository: i64, p: Past, name: str) n
 }
 
 @derive(sql.Row)
-priv struct Order { account_id: i64, method: str, title: str, message: str, delete_branch: bool, created_at: i64 }
+priv struct Order { account_id: i64, token_id: Option<i64>, method: str, title: str, message: str, delete_branch: bool, created_at: i64 }
 
 /// Merges what somebody asked for, if it can be merged now, with the rights that they have now. `host` is that
 /// of this server, for the addresses in commits of accounts without one.
@@ -211,10 +211,14 @@ priv fn merge_asked(issue: i64, host: str) -> Attempt needs { Following } fails 
     // A push by somebody else ends it here.
     catch_up(issue)?
     let m = again(issue)?
-    let .Some(o) = bs.work.first<Order>(sql"SELECT account_id, method, title, message, delete_branch, created_at FROM auto_merges WHERE issue_id = $issue")? else {
+    let .Some(o) = bs.work.first<Order>(sql"SELECT account_id, token_id, method, title, message, delete_branch, created_at FROM auto_merges WHERE issue_id = $issue")? else {
         return .Never { reason: "gone" }
     }
-    let .Some(who) = subject_of(o.account_id)? else { return end_for(m, o.created_at, "rights")? }
+    // Its branch has moved on, and that may not be shown here. Whoever ordered this meant the branch.
+    if head_tip(m)? is .Some(tip) && tip != m.head_commit { return .Waits { missing: .HeadNotFollowed } }
+    let .Some(person) = subject_of(o.account_id)? else { return end_for(m, o.created_at, "rights")? }
+    // With the rights that the token has now, and only as long as it is good.
+    let .Some(who) = with_token(person, o.token_id)? else { return end_for(m, o.created_at, "token")? }
     let method = method_named(o.method) ?? return end_for(m, o.created_at, "method")?
     let sign = bs.accounts.Accounts.signature(o.account_id) catch {
         bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
@@ -238,6 +242,24 @@ priv fn merge_asked(issue: i64, host: str) -> Attempt needs { Following } fails 
         .Err(.NotFound) | .Err(.Refused(_)) => end_for(m, o.created_at, "rights")?,
         .Err(e) => fail e,
     }
+}
+
+/// `who` as they come with the token `token`. `None` if it was revoked or has expired.
+priv fn with_token(who: bs.access.Subject, token: Option<i64>) -> Option<bs.access.Subject> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let (.Some(id), .Known { account, .. }) = (token, who.clone()) else { return .Some(who.clone()) }
+    let came = bs.access.Subject.Known { account: account.clone(), credential: .Token { id, scopes: [], limited: true } }
+    bs.identify.renewed(came, .None) catch {
+        bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
+        e => fail bs.work.Failure.Git { reason: "the token $id cannot be read: $e" },
+    }
+}
+
+/// Ends an order whose token has expired: nothing happens at that moment, so whoever looks at the merge request does it.
+priv fn end_expired(issue: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let old = bs.work.ids(sql"SELECT a.token_id AS id FROM auto_merges a WHERE a.issue_id = $issue AND a.token_id IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM tokens t WHERE t.id = a.token_id AND (t.expires_at IS NULL OR t.expires_at > ${bs.db.now()}))")?
+    if old.is_empty() { return }
+    bs.work.write({ tx => provide { sql.InTx(tx) } { end_orders(sql"a.issue_id = $issue AND a.token_id = ${old[0]}", .None, "token")? } })?
 }
 
 priv fn merge_as(who: bs.access.Subject, m: MergeRequest, method: Method, w: Wish) -> str needs { Parts } fails { bs.work.Failure } {

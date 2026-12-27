@@ -66,12 +66,15 @@ priv struct HeadShape {
     commit: str,
     /// Whether the branch is gone.
     gone: bool,
+    /// Why the merge request does not follow the branch, as a code of the API. Nothing if it does.
+    paused: str,
 }
 
 priv fn head_shape(m: bs.merges.Shown) -> HeadShape {
     HeadShape {
         branch: m.it.head_branch.clone(), owner: if m.head is .Some(r) { .Some(r.owner.clone()) } else { .None }, repository: if m.head is .Some(r) { .Some(r.name.clone()) } else { .None },
         commit: m.it.head_commit.clone(), gone: m.it.head_gone_at is .Some(_) || m.it.head_repository_id is .None,
+        paused: if m.pause_code() is .Some(code) { code.said().code.clone() } else { "" },
     }
 }
 
@@ -229,6 +232,8 @@ priv struct NewPage {
     head_owner: str, head_repository: str, head_branch: str,
     /// Why these two cannot be merged, as a code of the API. Nothing if they can.
     problem: str,
+    /// The branch is in a private repository, and whoever asks can agree that its commits are shown here.
+    needs_sharing: bool,
     /// The open merge request that there is for them already.
     existing: Option<i64>,
     ahead: u64, behind: u64,
@@ -272,8 +277,9 @@ priv fn new_one(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.
     let out = NewPage {
         page: "new-merge-request", repo: s.repo.clone(), may: MayHere { open: true, manage: s.at.may(.WriteRepository) }, from: [place_shape(r) for r in near], into,
         base: if base == "" { s.repo.default_branch.clone() } else { base.clone() }, head: text.clone(),
-        head_owner: head.owner.clone() ?? s.repo.owner.clone(), head_repository: head.name.clone() ?? "", head_branch: head.branch.clone(), problem: "", existing: .None, ahead: 0, behind: 0,
-        commits: [], more: false, title: "", body: "", maintainers_may_edit: bs.web.from_work(try bs.settings.Settings.get(who, s.repo.id))?.maintainers_may_edit, diff: "null",
+        head_owner: head.owner.clone() ?? s.repo.owner.clone(), head_repository: head.name.clone() ?? "", head_branch: head.branch.clone(), problem: "", needs_sharing: false,
+        existing: .None, ahead: 0, behind: 0, commits: [], more: false, title: "", body: "",
+        maintainers_may_edit: bs.web.from_work(try bs.settings.Settings.get(who, s.repo.id))?.maintainers_may_edit, diff: "null",
     }
     if out.head_repository == "" {
         let key = bs.names.key(out.head_owner)
@@ -298,6 +304,9 @@ priv fn weigh(call: httpd.Call, s: bs.web.page.Shown, p: bs.merges.Prospect, mut
     out.existing = p.existing
     let .Some(parted) = p.merge_base else { out.problem = "unrelated"; return }
     if parted == p.head { out.problem = "nothing-to-merge" }
+    if out.problem == "" && p.barrier is .Some(b) {
+        if p.may_share { out.needs_sharing = true } else { out.problem = if b is .NeverPublic { "head-stays-private" } else { "head-private" } }
+    }
     // What is only in a fork is remembered apart, so that nobody finds it by way of this repository.
     let place = s.place.clone()
     place.git = p.git.clone()

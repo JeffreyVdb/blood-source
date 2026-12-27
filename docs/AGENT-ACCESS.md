@@ -17,7 +17,7 @@ Addresses under `/api/blood-source/v1`. `server/src/web/work.blood` answers them
 | Address | What is in it |
 |---|---|
 | `GET repos/{owner}/{repo}/issues/{index}/brief` | An issue with its comments, what refers to it, and what is open: tasks in the text and merge requests |
-| `GET repos/{owner}/{repo}/pulls/{index}/brief` | A merge request with its checks, reviews, open conversations with the lines of code they are about, files, and in `merge` whether it can be merged, with a sentence for each reason why not, and the files in conflict |
+| `GET repos/{owner}/{repo}/pulls/{index}/brief` | A merge request with its checks, reviews, open conversations with the lines of code they are about, files, and in `merge` whether it can be merged, with a sentence for each reason why not, and the files in conflict. `head.paused` has `code` and `message` if it does not follow its branch at the moment, and is null otherwise |
 | `GET waiting` | What waits for whoever asks: `assigned`, `review_asked`, `changes_asked`, `checks_failed`, each with its `total` |
 
 - **Limits:** a text has at most 8000 bytes, a comment 2000, and a conversation 8 lines of code. There are at most 20 conversations and 20 reviews, and 50 checks, files, tasks and references. `full=true` gives the texts whole.

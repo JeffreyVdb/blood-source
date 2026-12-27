@@ -29,6 +29,7 @@ priv struct Letter {
     secret: Option<str>, authorization: Option<str>, is_active: bool, is_past: bool,
     /// Whoever set up the webhook, and for an agent its person.
     owner: i64,
+    account_id: Option<i64>, maker: Option<i64>,
 }
 
 pub bundle Sending = { sql.Db, std.sys.Clock, std.Log, bs.secrets.Vault, copenssl.Sys, Wire, Pace }
@@ -52,13 +53,18 @@ priv fn send_letter(id: i64) -> bs.tasks.Outcome needs { Sending } fails { bs.wo
             hex(h.secret) AS secret, hex(h.authorization) AS authorization, h.is_active,
             (d.event_id IS NOT NULL AND d.event_id <= h.since_event) AS is_past,
             COALESCE((SELECT COALESCE(a.owner_id, a.id) FROM accounts a WHERE a.id = h.created_by), h.account_id,
-                (SELECT r.owner_id FROM repositories r WHERE r.id = h.repository_id), $NOBODY) AS owner
+                (SELECT r.owner_id FROM repositories r WHERE r.id = h.repository_id), $NOBODY) AS owner, h.account_id, h.created_by AS maker
         FROM webhook_deliveries d JOIN webhooks h ON h.id = d.webhook_id JOIN webhook_payloads p ON p.id = d.payload_id WHERE d.id = $id")?
     // The webhook was deleted, and its log with it.
     let .Some(l) = move found else { return .Done }
     if l.state != "waiting" { return .Done }
     // Also if it is on again: then it hears of what came after that.
     if (!l.is_active || l.is_past) && !l.by_person { return give_up(l, "The webhook was switched off before this could be sent.")? }
+    // Usually whoever lost the right has switched it off already. This is for what no transaction noticed.
+    if l.maker is .Some(maker) && !l.by_person && !database(try may_still(maker, home_of(l.repository_id, l.account_id)))? {
+        database(try switch_off(l.hook, l.repository_id, .None))?
+        return give_up(l, "Whoever set up the webhook may no longer administer what it hears of, so it was switched off.")?
+    }
     let .Some(place) = read_url(l.url) else { return give_up(l, "The address of the webhook cannot be used.")? }
     // Tries are counted before they begin. So more than there may be means that the last one ended the server.
     if l.attempts.to_u64() > DISTANCES.len() { return give_up(l, "The server ended while it sent this, and it was tried too often.")? }
@@ -67,6 +73,10 @@ priv fn send_letter(id: i64) -> bs.tasks.Outcome needs { Sending } fails { bs.wo
     let done = try try_once(l, place, mut went)
     Wire.leave(place.host, l.owner, bs.db.now(), went.answered, went.is_quick)
     done?
+}
+
+priv fn database<T>(move r: Result<T, sql.Error>) -> T fails { bs.work.Failure } {
+    match move r { .Ok(value) => value, .Err(e) => fail bs.work.Failure.Database(e) }
 }
 
 /// When to ask for a turn again.

@@ -56,6 +56,11 @@ priv fn check_verdict(m: Merge, me: i64, state: State) needs { sql.Db } fails { 
     if m.closed_at is .Some(_) || m.merged_at is .Some(_) { fail bs.work.Failure.Conflict(.MergeClosed) }
 }
 
+/// Refuses what was written for another base branch than the present one. Empty: its author did not say.
+priv fn check_base(m: Merge, base: str) fails { bs.work.Failure } {
+    if base != "" && base != m.base_branch { fail bs.work.Failure.Conflict(.Outdated { what: .MergeRequest }) }
+}
+
 // Reviews.
 
 /// The pending review of `me`, which is begun if there is none.
@@ -64,8 +69,8 @@ priv fn pending_for(m: Merge, me: i64, commit: str) -> i64 needs { sql.Db, std.s
     let there = bs.work.ids(sql"SELECT id FROM reviews WHERE issue_id = ${m.id} AND author_id = $me AND state = 'pending'")?
     if !there.is_empty() { return there[0] }
     let head = if commit == "" { m.head_commit.clone() } else { commit.clone() }
-    bs.work.insert(sql"INSERT INTO reviews (issue_id, author_id, state, commit_id, created_at, updated_at, is_stale)
-        VALUES (${m.id}, $me, 'pending', $head, $now, $now, ${head != m.head_commit}) RETURNING id")?
+    bs.work.insert(sql"INSERT INTO reviews (issue_id, author_id, state, commit_id, base_branch, created_at, updated_at, is_stale)
+        VALUES (${m.id}, $me, 'pending', $head, ${m.base_branch}, $now, $now, ${head != m.head_commit}) RETURNING id")?
 }
 
 priv fn create_review(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, new: NewReview) -> i64 needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } fails { bs.work.Failure } {
@@ -84,6 +89,7 @@ priv fn create_in(who: bs.access.Subject, of: Of, new: NewReview, at: Compared, 
     let m = open(who, of, .Propose)?
     let me = bs.work.doer(who)?
     check_lock(who, m)?
+    check_base(m, new.base)?
     check_verdict(m, me, new.state)?
     let now = bs.db.now()
     let head = at.head.hex()
@@ -93,8 +99,8 @@ priv fn create_in(who: bs.access.Subject, of: Of, new: NewReview, at: Compared, 
         id
     } else {
         // Written at once. A pending review that is there stays what it is.
-        bs.work.insert(sql"INSERT INTO reviews (issue_id, author_id, state, body, commit_id, created_at, updated_at, submitted_at, is_stale)
-            VALUES (${m.id}, $me, 'comment', ${new.body}, $head, $now, $now, $now, ${head != m.head_commit}) RETURNING id")?
+        bs.work.insert(sql"INSERT INTO reviews (issue_id, author_id, state, body, commit_id, base_branch, created_at, updated_at, submitted_at, is_stale)
+            VALUES (${m.id}, $me, 'comment', ${new.body}, $head, ${m.base_branch}, $now, $now, $now, ${head != m.head_commit}) RETURNING id")?
     }
     for i in 0..places.len() { let _ = insert_comment(m, me, id, at, places[i], new.comments[i].body)? }
     if new.state != .Pending { publish(who, m, me, id, new.state)? }
@@ -150,27 +156,32 @@ priv fn refer(who: bs.access.Subject, m: Merge, review: i64) needs { sql.Db, std
 /// Whether a text could refer to something. If neither the old nor the new one does, nothing has to be looked up again.
 priv fn may_refer(text: str) -> bool { text.contains("#") || text.contains("!") || text.contains("://") }
 
-priv fn submit_pending(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str, seen: Option<Seen>)
+priv fn submit_pending(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str, base: str, seen: Option<Seen>)
     needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } fails { bs.work.Failure }
 {
     let before = open(who, of, .Propose)?
     let looked_at: Option<str> = if commit == "" { .None } else { .Some(compared(git, before, commit)?.head.hex()) }
     if body is .Some(text) { check_text(text, .Review)? }
-    bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { submit_in(who, of, id, state, body, looked_at, seen)? } })?
+    bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { submit_in(who, of, id, state, body, looked_at, base, seen)? } })?
 }
 
-priv fn submit_in(who: bs.access.Subject, of: Of, id: i64, state: State, body: Option<str>, looked_at: Option<str>, seen: Option<Seen>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+priv fn submit_in(who: bs.access.Subject, of: Of, id: i64, state: State, body: Option<str>, looked_at: Option<str>, base: str, seen: Option<Seen>)
+    needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let m = open(who, of, .Propose)?
     let me = bs.work.doer(who)?
     let r = one_review(who, m, id)?
     if r.state != .Pending { fail bs.work.Failure.Conflict(.ReviewSubmitted) }
     check_seen(seen, .Some(r.clone()))?
     check_lock(who, m)?
+    check_base(m, base)?
     check_verdict(m, me, state)?
     if state == .Pending { fail bs.work.Failure.Bad(.BadVerdict) }
     let text = body.clone() ?? r.body.clone()
     let head = looked_at.clone() ?? r.commit_id.clone()
-    let _ = bs.work.run(sql"UPDATE reviews SET body = $text, commit_id = $head, is_stale = ${head != m.head_commit} WHERE id = $id")?
+    // Without a word about the base it stays with the one that it was begun for.
+    if base != "" { let _ = bs.work.run(sql"UPDATE reviews SET base_branch = $base WHERE id = $id")? }
+    let _ = bs.work.run(sql"UPDATE reviews SET body = $text, commit_id = $head,
+        is_stale = ($head <> ${m.head_commit} OR base_branch <> ${m.base_branch}) WHERE id = $id")?
     drop_deleted(id)?
     publish(who, m, me, id, state)?
 }
@@ -303,8 +314,7 @@ pub fn ask_in(who: bs.access.Subject, of: Of, names: Vec<str>, is_asked: bool) -
     let now = bs.db.now()
     for id in ids {
         if is_asked {
-            let reads = if as_subject(id)? is .Some(one) { may(one, m.repository_id, .ReadRepository)? } else { false }
-            if !reads { fail bs.work.Failure.Bad(.BadReviewer) }
+            if !may_name(who, m.repository_id, id)? || !reads(me, m.repository_id, id)? { fail bs.work.Failure.Bad(.BadReviewer) }
             if person_behind(id)? == person_behind(m.author_id)? { fail bs.work.Failure.Bad(.AuthorReviews) }
         }
         let changed = bs.work.run(if is_asked {
@@ -346,8 +356,8 @@ priv fn start_in(who: bs.access.Subject, of: Of, new: NewComment, at: Compared, 
     }
     let now = bs.db.now()
     let head = at.head.hex()
-    let review = bs.work.insert(sql"INSERT INTO reviews (issue_id, author_id, state, commit_id, created_at, updated_at, submitted_at, is_stale)
-        VALUES (${m.id}, $me, 'comment', $head, $now, $now, $now, ${head != m.head_commit}) RETURNING id")?
+    let review = bs.work.insert(sql"INSERT INTO reviews (issue_id, author_id, state, commit_id, base_branch, created_at, updated_at, submitted_at, is_stale)
+        VALUES (${m.id}, $me, 'comment', $head, ${m.base_branch}, $now, $now, $now, ${head != m.head_commit}) RETURNING id")?
     let id = insert_comment(m, me, review, at, place, new.body)?
     // A remark on the side does not answer a request for a review.
     let asked = requested(m.id)?.find({ r => r.account_id == me })

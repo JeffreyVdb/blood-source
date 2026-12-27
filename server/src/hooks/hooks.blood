@@ -35,6 +35,10 @@ pub struct Hook {
     pub events: str,
     pub branch_filter: str,
     pub is_active: bool,
+    /// Why the server switched it off, see [[MAKER]]. `None` if it is on, or if somebody switched it off.
+    pub off_because: Option<str>,
+    /// The name of the account that answers for it: who set it up, or switched it on or changed its address last.
+    pub maker: Option<str>,
     pub created_at: i64,
     pub updated_at: i64,
     /// Of the last delivery that is over: `done`, `failed`, or nothing yet.
@@ -161,7 +165,8 @@ priv fn require_seeing(who: bs.access.Subject, home: Home) needs { sql.Db } fail
 /// The columns of [[Hook]] from `webhooks h`.
 priv fn columns() -> sql.Query {
     sql"h.id, h.repository_id, h.account_id, h.name, h.kind, h.url, h.method, h.content_type, h.secret IS NOT NULL AS has_secret,
-        h.authorization IS NOT NULL AS has_authorization, h.events, h.branch_filter, h.is_active, h.created_at, h.updated_at,
+        h.authorization IS NOT NULL AS has_authorization, h.events, h.branch_filter, h.is_active, h.off_because,
+        (SELECT a.name FROM accounts a WHERE a.id = h.created_by AND a.deleted_at IS NULL) AS maker, h.created_at, h.updated_at,
         COALESCE((SELECT d.state FROM webhook_deliveries d WHERE d.webhook_id = h.id AND d.state <> 'waiting' ORDER BY d.id DESC LIMIT 1), '') AS last_state,
         (SELECT d.finished_at FROM webhook_deliveries d WHERE d.webhook_id = h.id AND d.state <> 'waiting' ORDER BY d.id DESC LIMIT 1) AS last_at"
 }

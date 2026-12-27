@@ -53,6 +53,7 @@ const FRESH: BranchRule = {
   block_on_outdated_branch: false,
   dismiss_stale_approvals: false,
   ignore_stale_approvals: false,
+  ignore_pusher_approvals: false,
   protected_file_patterns: '',
   unprotected_file_patterns: '',
   apply_to_admins: false,
@@ -64,6 +65,7 @@ const SWITCHES = [
   'block_on_outdated_branch',
   'dismiss_stale_approvals',
   'ignore_stale_approvals',
+  'ignore_pusher_approvals',
   'enable_status_check',
   'apply_to_admins',
 ] as const;
@@ -199,6 +201,12 @@ export function RuleForm(props: {
             on={rule().ignore_stale_approvals}
             words={t.ignoreStale}
             hint={t.ignoreStaleHint}
+          />
+          <Tick
+            name="ignore_pusher_approvals"
+            on={rule().ignore_pusher_approvals}
+            words={t.ignorePusher}
+            hint={t.ignorePusherHint}
           />
           <Tick
             name="block_on_outdated_branch"

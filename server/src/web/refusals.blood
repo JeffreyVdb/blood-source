@@ -41,7 +41,7 @@ pub fn status_of(sort: bs.accounts.Sort) -> u16 {
 pub fn refusal_of(p: bs.accounts.Problem, as_forgejo: bool) -> Refusal {
     let sort = p.sort()
     let wait: Option<i64> = match p {
-        .Throttled { seconds } => .Some(seconds),
+        .Throttled { seconds } | .AskedTooOften { seconds } => .Some(seconds),
         _ => if sort == .Later { .Some(1) } else { .None },
     }
     let status = if as_forgejo && sort == .Conflict { 422 } else { status_of(sort) }

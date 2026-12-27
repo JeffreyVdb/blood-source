@@ -23,7 +23,7 @@ import { CommitRows } from '../commits/CommitRows';
 import '../commits/history.css';
 import '../compare/compare.css';
 import { Diff } from '../diff/Diff';
-import { forgejo, getChoices } from '../discussion/api';
+import { getChoices, ours } from '../discussion/api';
 import { Chooser } from '../discussion/Chooser';
 import { optionsOf, personOption } from '../discussion/choices';
 import { createDraft } from '../discussion/draft-form';
@@ -70,6 +70,8 @@ const PROBLEMS: Record<string, string> = {
   'no-base-branch': t.noBase,
   'no-head-branch': t.noHead,
   'not-a-related-fork': t.notAFork,
+  'head-private': t.headPrivate,
+  'head-stays-private': t.headStaysPrivate,
 };
 
 function New(props: { data: NewMergeData }) {
@@ -304,19 +306,25 @@ function Write(props: { data: NewMergeData }) {
       setReviewers(readPeople(fields.reviewers?.[0]));
     },
   });
-  const { busy, at, submit } = createForm<'title' | 'body' | 'draft' | 'maintainers'>({
-    check: ({ title }) => (title.trim() ? undefined : { at: 'title', text: t.enterTitle }),
+  const { busy, at, submit } = createForm<'title' | 'body' | 'draft' | 'maintainers' | 'share'>({
+    check: ({ title, share }) => {
+      if (!title.trim()) return { at: 'title', text: t.enterTitle };
+      return data.needs_sharing && share !== 'on'
+        ? { at: 'share', text: t.haveToShare }
+        : undefined;
+    },
     send: async (values) => {
       const chosen = facts();
       const title = values.title.trim();
       const { number } = await change(
         'POST',
-        `${forgejo(repo)}/pulls`,
+        `${ours(repo)}/pulls`,
         {
           title: values.draft && !title.startsWith(DRAFT) ? DRAFT + title : title,
           body: values.body,
           base: data.base,
           head: data.head,
+          ...(data.needs_sharing ? { share_head: values.share === 'on' } : {}),
           ...(isFork() ? { allow_maintainer_edit: values.maintainers === 'on' } : {}),
           ...(data.may.manage
             ? {
@@ -428,6 +436,32 @@ function Write(props: { data: NewMergeData }) {
               <span class="hint">{t.maintainersAbout({ branch: data.head_branch })}</span>
             </span>
           </label>
+        </Show>
+        <Show when={data.needs_sharing}>
+          <div class="field">
+            <label class="choice">
+              <input
+                type="checkbox"
+                name="share"
+                aria-invalid={at('share') ? 'true' : undefined}
+                aria-describedby="share-note"
+              />
+              <span>
+                <strong>{t.share}</strong>
+                <span class="hint">
+                  {t.shareAbout({ from: `${data.head_owner}/${data.head_repository}` })}
+                </span>
+              </span>
+            </label>
+            <div class="note" id="share-note" role="alert">
+              <Show when={at('share')}>
+                <p class="error">
+                  <Icon name="issue" />
+                  {at('share')}
+                </p>
+              </Show>
+            </div>
+          </div>
         </Show>
         <div class="writing-end">
           <SendButton busy={busy()}>{t.create}</SendButton>

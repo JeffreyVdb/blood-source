@@ -24,7 +24,7 @@ priv fn select() -> sql.Query {
     sql"SELECT i.id, i.repository_id, i.number, i.title, i.body, i.version, i.author_id, i.milestone_id, i.due_at, i.created_at, i.updated_at,
             i.closed_at, i.closed_by, i.locked_at, i.pinned, i.comments, m.base_branch, m.head_repository_id, m.head_branch, m.merge_base, m.head_commit,
             m.head_version, m.head_gone_at, m.is_draft, m.maintainers_may_edit, m.checked_base, m.checked_head, m.checked_result, m.conflicts,
-            m.merged_at, m.merged_by, m.merge_method, m.merge_commit, m.merged_onto,
+            m.merged_at, m.merged_by, m.merge_method, m.merge_commit, m.merged_onto, m.shared_by,
             EXISTS (SELECT 1 FROM merge_intents t WHERE t.issue_id = i.id) AS is_merging
         FROM issues i JOIN merge_requests m ON m.issue_id = i.id"
 }
@@ -116,14 +116,15 @@ priv fn json_or_null(text: Option<str>) -> str { if text is .Some(t) { json(t) }
 priv fn about(m: MergeRequest) -> str { "\"issue\":${m.id},\"number\":${m.number}" }
 
 /// The account that last changed a branch to this. `None` if nobody knows.
-priv fn who_moved(repository: i64, branch: str, target: Option<str>) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
-    let found = bs.work.first<Actor>(sql"SELECT CASE WHEN c.new_target IS $target THEN e.account_id END AS account_id FROM ref_changes c JOIN events e ON e.id = c.event_id
-        WHERE e.repository_id = $repository AND c.name = ${"$BRANCHES$branch"} ORDER BY e.id DESC LIMIT 1")?
-    match found { .Some(a) => a.account_id, .None => .None }
-}
+priv fn who_moved(repository: i64, branch: str, target: Option<str>) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } { giver_of(repository, branch, target)?.account_id }
 
-@derive(Copy, sql.Row)
-priv struct Actor { account_id: Option<i64> }
+/// The same, with the token that they came with.
+priv fn giver_of(repository: i64, branch: str, target: Option<str>) -> Giver needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Giver>(sql"SELECT CASE WHEN c.new_target IS $target THEN e.account_id END AS account_id, p.token_id
+        FROM ref_changes c JOIN events e ON e.id = c.event_id LEFT JOIN pushes p ON p.id = e.push_id
+        WHERE e.repository_id = $repository AND c.name = ${"$BRANCHES$branch"} ORDER BY e.id DESC LIMIT 1")?
+    found ?? Giver { account_id: .None, token_id: .None }
+}
 
 priv fn show_one(who: bs.access.Subject, repository: i64, number: i64) -> Shown needs { Parts } fails { bs.work.Failure } {
     let _ = open_to(who, repository, .ReadRepository)?
@@ -161,7 +162,7 @@ priv fn shown(who: bs.access.Subject, m: MergeRequest) -> Shown needs { sql.Db }
         line_comments: bs.work.number(sql"SELECT count(*) FROM line_comments c JOIN reviews r ON r.id = c.review_id
             WHERE c.issue_id = $id AND c.deleted_at IS NULL AND r.state <> 'pending'")?,
         asked: bs.work.first<Asked>(sql"SELECT account_id, method, title, message, delete_branch, created_at FROM auto_merges WHERE issue_id = $id")?,
-        head, base_tip: tip_of(m.repository_id, m.base_branch)?,
+        head, base_tip: tip_of(m.repository_id, m.base_branch)?, paused: if m.is_open() { paused(m)? } else { .None },
     }
 }
 

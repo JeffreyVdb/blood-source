@@ -1,0 +1,33 @@
+/// What was missing to ask for rights again at the moment when they matter: who agreed to show commits, for which
+/// branch somebody approved, and with what an order was given. docs/ISSUES-AND-MERGE-REQUESTS.md explains each.
+namespace bs.store
+
+priv const M0010: str = r#"
+-- Who agreed that everybody who may read the base may read the commits of a private head. NULL: nobody. Taken back
+-- when the head becomes private.
+ALTER TABLE merge_requests ADD COLUMN shared_by INTEGER REFERENCES accounts (id);
+
+-- The branch that the merge request went into when this was written. A verdict counts for that one only, so
+-- `is_stale` is also 1 when the merge request goes into another one now.
+ALTER TABLE reviews ADD COLUMN base_branch TEXT NOT NULL DEFAULT '';
+-- What it was then is in the timeline. Without a change since, it is what it is now.
+UPDATE reviews SET base_branch = COALESCE(
+    (SELECT t.detail ->> 'from' FROM timeline t WHERE t.issue_id = reviews.issue_id AND t.kind = 'base-changed'
+        AND CASE WHEN reviews.timeline_id IS NULL THEN t.created_at >= COALESCE(reviews.submitted_at, reviews.created_at) ELSE t.id > reviews.timeline_id END
+        ORDER BY t.id LIMIT 1),
+    (SELECT m.base_branch FROM merge_requests m WHERE m.issue_id = reviews.issue_id), '');
+UPDATE reviews SET is_stale = 1 WHERE is_stale = 0
+    AND base_branch <> (SELECT m.base_branch FROM merge_requests m WHERE m.issue_id = reviews.issue_id);
+
+-- The token that the order came with. NULL if somebody gave it in person. Not a reference: that the token is gone
+-- is what ends the order.
+ALTER TABLE auto_merges ADD COLUMN token_id INTEGER;
+
+-- 1: the approval of whoever pushed the newest version does not count.
+ALTER TABLE protected_branches ADD COLUMN ignore_pusher INTEGER NOT NULL DEFAULT 0 CHECK (ignore_pusher IN (0, 1));
+
+-- Why the server switched it off. NULL if it is on, or if somebody switched it off. 'maker': whoever answers for it,
+-- see created_by, may no longer administer what it hears of.
+ALTER TABLE webhooks ADD COLUMN off_because TEXT CHECK (off_because IN ('maker'));
+CREATE INDEX webhooks_by_maker ON webhooks (created_by) WHERE is_active = 1;
+"#

@@ -8,7 +8,8 @@ priv const LOOKUP_MS: u32 = 3000
 priv fn usual() -> Hook {
     Hook {
         id: 0, repository_id: .None, account_id: .None, name: "", kind: "gitea", url: "", method: "POST", content_type: "json", has_secret: false,
-        has_authorization: false, events: "[\"push\"]", branch_filter: "*", is_active: true, created_at: 0, updated_at: 0, last_state: "", last_at: .None,
+        has_authorization: false, events: "[\"push\"]", branch_filter: "*", is_active: true, off_because: .None,
+        maker: .None, created_at: 0, updated_at: 0, last_state: "", last_at: .None,
     }
 }
 
@@ -141,6 +142,11 @@ priv fn change_hook(who: bs.access.Subject, home: Home, id: i64, wish: Wish) -> 
             let authorization = sealed(wish.authorization ?? "", authorization_of(id))?
             let _ = bs.work.run(sql"UPDATE webhooks SET authorization = unhex($authorization) WHERE id = $id")?
         }
+        if (h.is_active && !before.is_active) || h.url != before.url {
+            // Whoever does this decides where everything goes from now on, so they answer for it.
+            let _ = bs.work.run(sql"UPDATE webhooks SET created_by = ${who.account_id()} WHERE id = $id")?
+        }
+        if wish.is_active is .Some(_) { let _ = bs.work.run(sql"UPDATE webhooks SET off_because = NULL WHERE id = $id")? }
         if h.is_active && !before.is_active {
             // What happened while it was off is not sent afterwards.
             let _ = bs.work.run(sql"UPDATE webhooks SET since_event = (SELECT COALESCE(max(id), 0) FROM events) WHERE id = $id")?

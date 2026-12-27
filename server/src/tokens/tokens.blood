@@ -59,8 +59,12 @@ pub layer Tokens.Live: Tokens needs { sql.Db, std.sys.Clock, bs.secrets.Secrets 
         bs.db.Listed { items, total }
     }
     fn delete(who: bs.access.Subject, account: i64, token: i64) fails { bs.accounts.Problem } {
-        let _ = bs.accounts.load_managed(who, account)?
-        if bs.db.run(sql"DELETE FROM tokens WHERE id = $token AND account_id = $account")? == 0 { fail bs.accounts.Problem.NotFound }
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } {
+            let _ = bs.accounts.load_managed(who, account)?
+            if bs.db.run(sql"DELETE FROM tokens WHERE id = $token AND account_id = $account")? == 0 { fail bs.accounts.Problem.NotFound }
+            // What it was to do later does not happen either.
+            bs.merges.end_orders_with(token, who.account_id()) catch { e => fail bs.accounts.of_work(e) }
+        } })?
     }
 }
 
@@ -155,8 +159,14 @@ pub struct Known {
 pub fn find(secret: str) -> Option<Known> needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
     if !secret.starts_with(PREFIX) || secret.len() != PREFIX.len() + 43 { return .None }
     if !secret.is_char_boundary(PREFIX.len()) || !bs.secrets.is_text(secret[PREFIX.len()..secret.len()]) { return .None }
-    let row = bs.db.first<Row>(sql"SELECT ${columns()} FROM tokens WHERE secret_hash = ${bs.secrets.stored(secret)}
-        AND (expires_at IS NULL OR expires_at > ${bs.db.now()})")?
+    valid(sql"secret_hash = ${bs.secrets.stored(secret)}")?
+}
+
+/// The token with this number, if it is still there and has not expired. Asks nobody for permission.
+pub fn with_id(id: i64) -> Option<Known> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } { valid(sql"id = $id")? }
+
+priv fn valid(which: sql.Query) -> Option<Known> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let row = bs.db.first<Row>(sql"SELECT ${columns()} FROM tokens WHERE $which AND (expires_at IS NULL OR expires_at > ${bs.db.now()})")?
     let .Some(r) = move row else { return .None }
     .Some(Known { id: r.id, account: r.account_id, scopes: parse_scopes(r.scopes.split(","))?, is_limited: r.is_limited, last_used_at: r.last_used_at })
 }

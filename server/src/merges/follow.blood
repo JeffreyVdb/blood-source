@@ -16,6 +16,7 @@ priv const SEARCH_MS: u64 = 5_000
 ///
 /// Not in a transaction, and not with the lock of a repository held.
 pub fn catch_up(issue: i64) needs { Parts } fails { bs.work.Failure } {
+    end_expired(issue)?
     for _ in 0..TURNS { if !follow_once(issue)? { return } }
     fail bs.work.Failure.Busy
 }
@@ -30,7 +31,7 @@ priv fn follow_once(issue: i64) -> bool needs { Parts } fails { bs.work.Failure 
     // Another branch that got the name of a merged one later is not that branch.
     if tip is .Some(t) && m.head_gone_at is .Some(_) && (m.is_open() || t == m.head_commit) { note_back(m)? }
     if !m.is_open() { return false }
-    if tip is .Some(t) && t != m.head_commit { follow_push(m, t)?; return true }
+    if tip is .Some(t) && t != m.head_commit && follow_push(m, t)? { return true }
     !look_whether_it_fits(m)?
 }
 
@@ -54,11 +55,12 @@ priv fn note_back(m: MergeRequest) needs { sql.Db, std.sys.Clock } fails { bs.wo
 /// A head that is new, with what Git says about it.
 priv struct NewHead { id: str, by: Option<i64>, is_forced: bool, commits: Option<i64>, merge_base: str }
 
-priv fn follow_push(m: MergeRequest, tip: str) needs { Parts } fails { bs.work.Failure } {
+/// Answers false if the commits may not come here. Then it stays as it is, until somebody allows it again.
+priv fn follow_push(m: MergeRequest, tip: str) -> bool needs { Parts } fails { bs.work.Failure } {
     let git = place_of(m.repository_id)?
     let new = id_of(tip)?
     let from = m.head_repository_id ?? fail bs.work.Failure.Busy
-    if from != m.repository_id { asked(try bs.vcs.VersionControl.fetch(git, place_of(from)?, new))? }
+    if carry(way_in(m, from)?, git, new)? is .Some(_) { return false }
     let old = id_of(m.head_commit)?
     // If the old one is missing, which should not be, the push lost it.
     let is_forced = !((try bs.vcs.VersionControl.is_ancestor(git, old, new)).ok() ?? false)
@@ -69,6 +71,7 @@ priv fn follow_push(m: MergeRequest, tip: str) needs { Parts } fails { bs.work.F
     let base = tip_of(m.repository_id, m.base_branch)?
     let merge_base = if base is .Some(b) { parted_at(m, git, id_of(b)?, new)? } else { m.merge_base.clone() }
     let _ = record_head(m, git, new, NewHead { id: tip.clone(), by: who_moved(from, m.head_branch, .Some(tip.clone()))?, is_forced, commits, merge_base })?
+    true
 }
 
 /// Where the two parted. If the base has all of the head, or they have nothing in common, that is where
@@ -86,6 +89,8 @@ priv fn record_head(m: MergeRequest, git: bs.vcs.Repository, id: bs.vcs.ObjectId
     defer bs.repositories.Locks.leave(m.repository_id)
     let .Some(now) = load(m.id)? else { return false }
     if now.is_merging || !now.is_open() || now.head_version != m.head_version || now.head_commit != m.head_commit { return false }
+    // Asked again: from here on nobody can change who reads this repository. The next look says that it stops.
+    if now.head_repository_id is .Some(from) && admitted(way_in(now, from)?)? is .Some(_) { return false }
     let version = m.head_version + 1
     hold_heads(git, m.number, version, id)?
     bs.work.write(|tx: u64| -> bool { provide { sql.InTx(tx) } {
@@ -97,6 +102,8 @@ priv fn record_head(m: MergeRequest, git: bs.vcs.Repository, id: bs.vcs.ObjectId
             let _ = bs.issues.note(m.id, "pushed", h.by,
                 "{\"old\":${json(m.head_commit)},\"new\":${json(h.id)},\"forced\":${h.is_forced},\"version\":$version,\"commits\":$commits}")?
             bs.work.tell("merge.pushed", m.repository_id, h.by, "{${about(m)},\"old\":${json(m.head_commit)},\"new\":${json(h.id)}}")?
+            // Nobody has approved this one. The places of comments follow later, with the help of Git.
+            bs.reviews.mark_stale(m.id)?
             // Whoever wanted it merged has not seen this.
             let wanted_by = bs.work.ids(sql"SELECT account_id AS id FROM auto_merges WHERE issue_id = ${m.id}")?
             if !wanted_by.is_empty() && h.by != .Some(wanted_by[0]) { let _ = end_asked(m, h.by, "pushed")? }
@@ -145,12 +152,12 @@ priv fn fit_of(m: MergeRequest, git: bs.vcs.Repository, ours: bs.vcs.ObjectId, t
 /// Somebody merged it with their own Git and pushed that.
 priv fn note_found(m: MergeRequest, git: bs.vcs.Repository, base: str, ours: bs.vcs.ObjectId, theirs: bs.vcs.ObjectId) -> bool needs { Parts } fails { bs.work.Failure } {
     let entry = asked(try bs.vcs.VersionControl.entry_of(git, ours, theirs, SEARCH_MS))?
-    let by = who_moved(m.repository_id, m.base_branch, .Some(base.clone()))?
+    let giver = giver_of(m.repository_id, m.base_branch, .Some(base.clone()))?
     // `entry` is where the branch was before it had these commits, or none of them came through a merge.
     let commit = if entry is .Some(_) { first_with(git, ours, theirs, entry)? } else { base.clone() }
     // Changed settings make us forget what was checked, and Git still knows it.
     let onto: Option<str> = if m.checked_base is .Some(b) { .Some(b.clone()) } else if entry is .Some(e) && e != theirs { .Some(e.hex()) } else { .None }
-    note_by_hand(m, Merged { by, method: Method.ByHand.word(), head: m.head_commit.clone(), commit, onto, by_hand: true })?
+    note_by_hand(m, Merged { by: giver.account_id, who: right_now(giver)?, method: Method.ByHand.word(), head: m.head_commit.clone(), commit, onto, by_hand: true }, .None)?
 }
 
 /// The oldest commit on the line of `trunk` after `before`: the one that brought `tip`.
@@ -181,13 +188,25 @@ priv fn line_of(git: bs.vcs.Repository, trunk: bs.vcs.ObjectId, tip: bs.vcs.Obje
     bs.vcs.VersionControl.history(git, bs.vcs.HistoryQuery { from: trunk, without: .Some(tip), first_parent: true, skip, limit: bs.vcs.MAX_COMMITS })?
 }
 
-/// Marks it as merged without moving a branch, unless it changed since `m` was read. Answers whether it did.
-priv fn note_by_hand(m: MergeRequest, d: Merged) -> bool needs { Parts } fails { bs.work.Failure } {
+/// Somebody says that a commit was the merge, and what the rules said to that.
+priv struct Claim { who: bs.access.Subject, ruling: bs.protection.Ruling, by_force: bool }
+
+/// Marks it as merged without moving a branch, unless it changed since `m` was read. Answers whether it did. Without a
+/// claim it is what Git shows: the base has the head.
+priv fn note_by_hand(m: MergeRequest, d: Merged, claim: Option<Claim>) -> bool needs { Parts } fails { bs.work.Failure } {
     bs.repositories.Locks.enter(m.repository_id)
     defer bs.repositories.Locks.leave(m.repository_id)
     bs.work.write(|tx: u64| -> bool { provide { sql.InTx(tx) } {
         let now = again(m.id)?
         let is_same = !now.is_merging && now.is_open() && now.head_commit == m.head_commit && now.base_branch == m.base_branch
+        if is_same && claim is .Some(c) {
+            let r = bs.work.allowed(c.who, m.repository_id, .WriteRepository)?
+            match bs.protection.check_again(c.who, r, m.id, c.ruling, c.by_force)? {
+                .Same => (),
+                .Changed => return false,
+                .Blocked => fail bs.work.Failure.Forbidden(.MergeBlocked),
+            }
+        }
         if is_same { mark_merged(now, d)? }
         is_same
     } })?

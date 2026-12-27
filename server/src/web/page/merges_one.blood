@@ -81,6 +81,9 @@ priv struct MergingShape {
     /// Whether maintainers may push to the branch of a fork. Null if that is not asked.
     maintainers_may_edit: Option<bool>,
     may_let_maintainers: bool,
+    /// Agree that the commits of a private repository are shown here, or take that back.
+    may_share_head: bool,
+    may_unshare_head: bool,
 }
 
 @derive(std.Json)
@@ -169,6 +172,7 @@ priv fn conversation(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs
         deletes_branch: o.settings.delete_branch, may_update: o.may_update, may_rebase: o.settings.allow_update_rebase, update: o.settings.default_update.word(),
         may_delete_branch: o.may_delete_branch, may_restore_branch: o.may_restore_branch, may_delete_after: o.may_delete_after,
         maintainers_may_edit: if is_fork { .Some(m.it.maintainers_may_edit) } else { .None }, may_let_maintainers: is_fork && who.account_id() == .Some(i.author) && s.at.may(.Propose),
+        may_share_head: o.may_share_head, may_unshare_head: o.may_unshare_head,
     }
     let closed: Option<bs.web.page.issues.ClosedShape> = if i.closed_at is .Some(at) {
         .Some(bs.web.page.issues.ClosedShape { at: bs.web.time_text(at), by: crew.person(i.closed_by), reason: .None })

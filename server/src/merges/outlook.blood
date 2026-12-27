@@ -25,6 +25,9 @@ pub struct Outlook {
     pub may_update: bool,
     pub may_delete_branch: bool,
     pub may_restore_branch: bool,
+    /// Whether the subject could agree that the base shows the commits of the private head, or can take that back.
+    pub may_share_head: bool,
+    pub may_unshare_head: bool,
     /// Whether the branch can go with the merge. A rule for the branch can still be against it then.
     pub may_delete_after: bool,
 }
@@ -38,7 +41,8 @@ priv fn look_ahead(who: bs.access.Subject, repository: i64, number: i64) -> Outl
     let settings = bs.settings.of(repository)?
     let out = Outlook {
         obstacles: [], is_override: false, ways: [], checks: bs.statuses.latest(repository, m.head_commit)?, verdicts: bs.reviews.verdicts(m.id)?, settings,
-        has_branch: head_tip(m)? is .Some(_), may_update: false, may_delete_branch: false, may_restore_branch: false, may_delete_after: false,
+        has_branch: head_tip(m)? is .Some(_), may_update: false, may_delete_branch: false, may_restore_branch: false, may_share_head: false, may_unshare_head: false,
+        may_delete_after: false,
     }
     if m.is_open() {
         let git = place_of(repository)?
@@ -51,13 +55,15 @@ priv fn look_ahead(who: bs.access.Subject, repository: i64, number: i64) -> Outl
     if who.account_id() is .None { return out }
     if m.is_open() && out.has_branch && able(who, repository, .Propose)? {
         out.may_update = match try check_pusher(who, m, from) {
-            .Ok(_) => true,
+            .Ok(_) => barred(way_back(who, repository, from))? is .None,
             .Err(.Database(e)) => fail bs.work.Failure.Database(e),
             .Err(_) => false,
         }
     }
     if able(who, from, .WriteRepository)? {
         out.may_restore_branch = !out.has_branch
+        out.may_share_head = m.is_open() && paused(m)? == .Some(.Private)
+        out.may_unshare_head = m.is_open() && m.shared_by is .Some(_)
         let can_go = out.has_branch && !is_default(from, m.head_branch)? && !is_needed(m, from)?
         out.may_delete_branch = can_go && !m.is_open() && head_tip(m)? == .Some(m.head_commit.clone())
         out.may_delete_after = can_go && m.is_open()

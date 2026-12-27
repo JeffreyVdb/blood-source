@@ -208,8 +208,9 @@ priv const ALL: str = "pushes of all"
 
 priv fn marked(name: str, subject: i64) -> bool needs { sql.Db } fails { Failure } { bs.tasks.is_marked(name, subject) catch { e => fail database(e) } }
 
-/// So long the start waits for a repository that ended the server once. Mostly somebody just pulled the plug.
-priv const LONGEST_AT_START_MS: i64 = 1000
+/// So long the start waits for a repository that ended the server once or twice. Mostly somebody just pulled
+/// the plug, or was impatient.
+priv const LONGEST_AT_START_MS: i64 = 4000
 
 /// As [[compare_one]], unless it ended the server before and has to wait or is left out.
 priv fn compare_with_care(repository: i64) -> Compared needs { Parts } fails { Failure } {

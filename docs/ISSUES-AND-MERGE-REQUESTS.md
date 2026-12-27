@@ -33,7 +33,8 @@ Four actions of `bs.access` are new. An archived repository refuses the last thr
 - Merge requests are read with `ReadRepository` at `pulls` and with `ReadIssues` at `issues`, as in Forgejo. Merging, updating a branch and deleting it are `WriteRepository` on the repository of that branch.
 - The author of a merge request may edit, close and reopen it.
 - Deleting an issue needs `AdminRepository`; deleting a comment, its author or `ManageIssues`.
-- A locked issue takes comments only from those who have `ManageIssues`.
+- A locked issue takes comments and reactions only from those who have `ManageIssues`. Everybody can still take back a reaction of their own.
+- **Who can be asked for a review, or assigned**, must not tell who else can read a private repository. Whoever may write there hears it. Everybody else can only name the owner, members that they can see, and people who already said or did something there. All others get the same answer as a name that does not exist. That somebody runs the server is told to administrators of the server only.
 - If a part is off (`has_issues` and so on), its addresses answer 404 to everybody, and its rows stay.
 - **One repository never tells about another.** A list, count or search over several repositories has `bs.access.repositories_with_visible_issues` or `visible_repositories` in its `WHERE`. What names an issue, commit or fork of another repository is left out for whoever may not read that one, also from counts, and never says that something was left out.
 
@@ -101,7 +102,7 @@ A merge request is an issue (`is_merge`) with a row in `merge_requests`.
 
 **Order.** Never is there a row whose commits are missing.
 - A new head: objects first, then in one step of Git `refs/blood-source/heads/…` and `refs/pull/…`, then the rows. After a crash in between there is a ref too many, and the next look goes on from there.
-- Opening: the number is only known with the row. So the objects come first, then a ref under `refs/blood-source/kept/` that keeps them from maintenance, then the rows, then the two refs.
+- Opening: the number is only known with the row. First the rows are written in a transaction that is taken back, so everything that can be refused is refused before Git has anything. Then the objects come, then a ref under `refs/blood-source/kept/` that keeps them from maintenance, then the rows, then the two refs. If the rows are refused after all, because somebody was faster, that ref goes again. Its name is known to this one opening only, so nobody else can need it. If the database itself fails, it stays: the rows may be there.
 - `merge_requests.checked_head` is written last. Whoever finds it different from `head_commit` makes sure of the refs first and lets the reviews follow. After each start all refs are compared once as well.
 
 **Following a branch.** An event says that something happened in a repository, and `bs.merges.follow_repository` brings each merge request there up to date whose head or base branch moved: head, merge base, version, timeline, comments at lines, reviews, conflicts, merges made by hand. What is behind follows from comparing with the table `refs`, so it can be called at any time, and twice. The position in `event_consumers` moves after the work. The function for one merge request, `catch_up`, runs before a merge and before a merge request is shown, so nobody sees or merges an old state while the thread is behind.
@@ -124,11 +125,69 @@ Deleting the branch afterwards is a change of its own. It does not happen to the
 
 **Methods.** `merge` (a merge commit, also if it could be fast-forwarded), `rebase` (each commit again on the base, without a merge commit), `rebase-merge` (that, and a merge commit), `squash` (one commit), `fast-forward-only`, and `manually-merged`, which only notes it. Rebasing makes the commits with `git merge-tree` and `git commit-tree`, one by one, with the author and date of each. Merge commits in between are refused for a rebase. The committer is whoever merges. If the settings say so, changes in the amount of blanks are no conflict (`-X ignore-space-change`, which `git merge-tree` has since 2.43).
 
+**By hand.** `manually-merged` moves nothing, but it closes issues and counts as a merge. So it needs everything that the rule of the branch asks of a merge, except being up to date: the base branch has the commits already. The commit has to be in the base branch, and it has to have the head in it or come after the point where the two branches parted. Anything older was there before the merge request, so it cannot have merged it.
+
+**Closing issues.** A merge closes the issues that its title and text name behind a word such as `closes`, with the rights of whoever merged, as they are at that moment. If it came with a token, that token has to be good for it: with `write:issue`, and for that repository. Otherwise the merge happens and the issue stays open. `pushes.token_id` keeps which token it was, so this also holds when the server dies between Git and the record. A text can keep a reference to an issue that its editor may not read, because removing it would lose something. But only somebody who may read that issue can make the text close it.
+
 `tests/merges/torment.py` kills the server and its Git at random moments of merges, and `tests/merges/full_disk.py` fills the disk page by page. Neither of them proves anything about a power cut.
 
-**Automatically.** `auto_merges` says who wants it and how. `bs.merges.try_auto_merge` merges if it can now, in the name of that account and with its rights at that moment. Otherwise it answers what is missing, or that it cannot work any more. It is tried after each event in the repository, after a start, and now and then. Not only the checks that a rule asks for count: none of the head may be pending or have failed. It ends (`auto-merge-ended`) with a `reason`: `pushed` by somebody else, `base-changed`, `closed`, `cancelled`, `rights`, or `method` if the settings do not allow that any more.
+**Automatically.** `auto_merges` says who wants it and how. `bs.merges.try_auto_merge` merges if it can now, in the name of that account and with its rights at that moment. Otherwise it answers what is missing, or that it cannot work any more. It is tried after each event in the repository, after a start, and now and then. Not only the checks that a rule asks for count: none of the head may be pending or have failed. It ends (`auto-merge-ended`) with a `reason`:
 
-**From a fork.** The commits are fetched from the directory of the fork into that of the base, before the row is written. Whoever opens it needs `ReadRepository` on both. If the fork is private and the base is not, its commits become visible to everybody who may read the base, so the interface says so before.
+| `reason` | What happened |
+|---|---|
+| `pushed` | Somebody else pushed to it |
+| `edited` | Somebody who may not write to the repository changed the title or the text. Both go into the commit and say which issues are closed, and whoever gave the order has not read them |
+| `draft` | It became a draft |
+| `base-changed`, `closed`, `cancelled` | As the words say |
+| `rights` | Whoever gave the order may not merge any more, or their account is disabled |
+| `token` | They gave it with a token, and that is revoked or has ended |
+| `method` | The settings do not allow that way of merging any more |
+| `transferred` | The repository belongs to somebody else now |
+
+An order that came with a token never does more than the token could do at the moment of merging: `auto_merges.token_id` says which one it was, and its scopes and repositories are asked again, also before the branch is deleted. An order that somebody gave in the interface does not end when they sign out, or when their session runs out: closing the browser is no change of mind. It ends when their account is disabled or loses the right.
+
+**From a fork.** The commits are fetched from the directory of the fork into that of the base, before the row is written. Whoever opens it needs `ReadRepository` on both. What else it takes is in the next section.
+
+### Commits between repositories
+
+Commits go from one repository into another when a merge request from a fork is opened, when it follows its branch, when that branch is updated from the base or brought back, and when a fork is synced. All of these call `bs.repositories.pass`, and nothing else may copy. A test looks for that in the source. Making a fork is the only exception, because it makes the second repository.
+
+`pass` asks two questions, each time and with the rights of that moment:
+
+1. **May whoever this is for read the commits where they are?** For following a branch that is the author of the merge request, because it was the author who proposed it.
+2. **Can more people read the other repository?** That means that the source is private and the target is public. Two private repositories count as alike, although different people read them: whoever may read the one can carry a copy into the other by hand. If more people can, somebody who may write to the source must have agreed, and must still be able to write there.
+
+It asks before copying, and again before refs make the commits visible, with the lock of the target or in the transaction that writes the row. Changing who may read a repository needs that lock and a transaction too. The commit is always chosen before the first question, so what is copied is something that could be read when it was asked.
+
+**A merge request that may not follow its branch is paused.** It stays open with the commits that it has, and those can still be reviewed and merged: everybody who may read the base has seen them. The page says why, and the API says it in `head.paused` of the [brief](AGENT-ACCESS.md#one-request-for-each-question):
+
+| Code | Why |
+|---|---|
+| `head-private` | The fork is private and the base is not, and nobody agreed |
+| `head-stays-private` | The commits come from a private original. Nobody here can agree for its owner |
+| `head-unreadable` | The author may not read the fork any more |
+| `head-not-followed` | One of these, for somebody who may not read the fork. They do not learn that there is a private repository |
+
+It goes on by itself as soon as the reason is gone.
+
+**Agreeing.** Whoever may write to the private repository can agree when they open the merge request, or later on its page: `PUT /api/blood-source/v1/repos/{owner}/{repo}/pulls/{index}/shared-head`, and `DELETE` to take it back. `merge_requests.shared_by` says who did. Taking it back stops what comes next. What was shown stays shown. It also ends when the fork is made private, in that same transaction, and when whoever agreed may not write there any more. Each change is an event, `merge.head-shared`.
+
+At `/api/v1`, opening one from a private fork into a public repository is refused with `head-private`. Programs that were written for other servers do not know that there is anything to agree to, so a yes from them would mean nothing. Our own address takes `share_head: true`.
+
+**A base that becomes public later** publishes what was proposed to it, as it publishes everything else it has.
+
+**After the update to migration 0010** nobody has agreed yet. Open merge requests from private forks into public repositories stay open and can be merged. New commits come once somebody agrees.
+
+### What stays readable
+
+Taking something back here does not make it secret again:
+
+- After a **forced push** or a **deleted branch**, the old commits stay for 30 days, and those that a merge request had stay as long as the merge request does. Whoever may read the repository and knows the id can fetch them, and the merge request shows them.
+- **Closing** a merge request, or deleting its fork, changes nothing about its commits in the base.
+- Making a repository **private** does not reach the forks of others, clones, or merge requests that already have its commits.
+- **Editing** an issue, a merge request, a comment or a review keeps the earlier versions, and everybody who may read it can read those. The interface says so where one edits.
+
+If a password got in, change it.
 
 **Maintainers may edit.** If the author allowed it, whoever may write to the base may also push to that one branch of the fork, and update it. `bs.access` stays as it is: `bs.merges.may_push_to_head` decides, and only for this branch. Only the author can change this, and it counts only while the author may write to the fork: nobody gives away a right that they do not have.
 
@@ -138,6 +197,7 @@ Deleting the branch afterwards is a change of its own. It does not happen to the
 - Nobody approves or asks for changes on their own merge request. An agent counts as the person it belongs to, and the other way round: neither approves what the other proposes.
 - The last review with a verdict counts for each account. Whether an approval counts for a protected branch is up to its rule.
 - A push makes reviews of earlier heads stale. The rule says whether that dismisses or ignores them.
+- **A verdict is for one base branch**, the one in `reviews.base_branch`. What somebody approved was the difference to that branch. If the merge request goes into another one, the review is stale, and an approval does not count at all, whatever the rule says. If it goes back, the approval counts again. A wish for changes goes along: another base branch does not answer it.
 - **Comments at lines** keep the commits, lines and the piece of the diff for which they were written. If the lines changed or are gone, the comment is outdated: it stays, with its piece of the diff. The first comment begins a conversation, which can be resolved and taken up again by the author of the merge request, by whoever began it, and by whoever may write.
 - **A place follows from where the comment was written and from the present diff, never from the place before.** `bs.reviews.follow_head` asks `git diff` what happened to the lines between the head of then and the head of now, or for the old side between the two merge bases, and whether the file is still in the diff. So it can run twice or at once, it does not matter which pushes it missed, and when the head goes back to what it was, so do the comments. `line_comments.placed_at` and `placed_base` say for which head and merge base `now_*` is right. Whoever reads conversations runs it first.
 - Any line of a file that the merge request changes can be commented on, also one that the diff only shows when it is opened further. Not in files that are binary or larger than 2 MiB.
@@ -155,6 +215,8 @@ Deleting the branch afterwards is a change of its own. It does not happen to the
 - A protected branch cannot be deleted, and a push cannot force it, unless the rule says so.
 - `applies_to_admins` off means that whoever has `Admin` can merge all the same, and the interface asks before. Pushes follow the rule for everybody.
 - Creating a branch that a pattern protects needs the right to push to it.
+- **The approval of whoever pushed the newest version** can be left out (`ignore_pusher`). Otherwise somebody could add something to the merge request of another and approve it alone. It is off unless somebody switches it on, and an agent counts as its person. If nobody knows who pushed, nobody is left out.
+- **Rules are asked twice.** Git takes a while to say whether files are protected or the branch is up to date. So the transaction that announces the merge reads the rule, the reviews, the checks and the rights once more. If the rule is another one now, everything is asked again.
 - **The API knows the rules of Forgejo and Gitea together.** Who may delete the branch and who may merge past the rule are lists like the others. `apply_to_admins` (Forgejo) and `block_admin_merge_override` (Gitea) are the same switch, and two different values in one request are an error.
 - Pushing, forcing, deleting, merging, approving and merging past the rule each have who may: nobody, whoever may write, or those in a list. Deleting and merging past the rule begin with nobody. Forcing needs the right to push too.
 - A role in a list includes the roles above it. An agent needs to be allowed itself, and its person too.
@@ -171,6 +233,7 @@ Deleting the branch afterwards is a change of its own. It does not happen to the
 - A fork of a private repository is private for ever (`stays_private`), and so are its forks. Being made public is refused.
 - If a public repository becomes private, forks that exist stay as they are: what is in them was public. Nobody sees any more where they come from unless they may read the original.
 - Deleting the original changes nothing in a fork. Purging it ends the link.
+- **A transfer** keeps issues, merge requests and settings, but nothing that rests on trust in the people of the former owner. Roles go from the lists of the rules, because they mean the members of one organisation. A list that becomes empty means nobody, never everybody. Orders to merge automatically end. Authors who let maintainers push to their fork had others in mind, so that is switched off on open merge requests. Webhooks stay, except those in the next section.
 - "Sync" brings a branch of the fork up to the same branch of the original, if that loses nothing. It is a push of whoever asks. If the original is private and the fork public, nothing is copied. If both are private, the fork stays private from then on.
 - While files are copied, `maintenance.lock` is held shared, as by a backup. So nobody deletes a pack or the original in the middle. Copying needs as much free space as the original has, and 100 MB more.
 - Whether the original can be read, and whether it is private, is asked again in the transaction that writes the row.
@@ -182,6 +245,7 @@ Deleting the branch afterwards is a change of its own. It does not happen to the
 - **What is sent** is decided in the transaction that moves the consumer `hooks` in `event_consumers`. It writes the payload into `webhook_payloads`, once for all webhooks that get the same, a row into `webhook_deliveries` for each webhook, and a task `webhook.deliver` for each row. So a crash loses no delivery, and can only send one twice, with the same `X-Gitea-Delivery`.
 - **A payload says what is there when it is made**, which is moments after the event. What was deleted until then comes without its words. Git is asked before the transaction, never in it. If it cannot say what a push brought, the push is sent without its commits.
 - **A webhook hears only of what happens after it was made or switched on again** (`since_event`). Of a push of many refs, the first 100 are told, and the log of the server says so.
+- **A webhook lives as long as its maker may have it.** It tells an address that somebody chose everything that happens. If they lose the right to administer the place, by a change of their role, a transfer, or because their account is disabled or deleted, it is switched off in the same transaction. The settings say why (`off_because`: `maker`), and what still waited is not sent. The same holds for webhooks of organisations, and it is asked again before each delivery. Whoever switches it on again or changes its address answers for it from then on. Getting the right back does not switch it on. Webhooks that the command line made, or whose maker is not known, have nobody to ask about and stay.
 - **Signed** with HMAC-SHA-256 in `X-Hub-Signature-256`, `X-Forgejo-Signature`, `X-Gitea-Signature` and `X-Gogs-Signature`, and with HMAC-SHA-1 in `X-Hub-Signature` for old receivers. Always over the JSON, also when it is sent as a form or in the address.
 - **Tried again** after 1 and 5 minutes, half an hour, 2, 6 and 12 hours if there was no answer or one that is not 2xx. So there are seven tries. Then it counts as failed, and people can repeat it: that is a new delivery with an id of its own that names the first (`repeats`). The log keeps the last 100 for each webhook, for 30 days at most. What waits is never deleted.
 - **Not tried again:** an internal address, a secret that cannot be decrypted, and a webhook that was switched off meanwhile. The log has the reason.
@@ -206,7 +270,7 @@ Whoever administers a repository sets up its webhooks, and sees their log also w
 
 Written in the transaction of the change, with the number of the issue row in `issue`, and `number`:
 
-`issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.undeleted`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, `.comment-undeleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.review-dismissed` (`review`, `dismissed`: true or false), `merge.conversation` (`line`, `resolved`), `merge.draft`, `merge.ready`. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`, which not everybody who reads the original may know of), `protection.changed`, `settings.changed` (`changed`), `webhook.changed`. A comment at a line has `line` instead of `entry`, and the text of a review `review`. `merge.comment-restored` (`line`) says that one came back.
+`issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.undeleted`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, `.comment-undeleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.review-dismissed` (`review`, `dismissed`: true or false), `merge.conversation` (`line`, `resolved`), `merge.draft`, `merge.ready`, `merge.head-shared` (`shared`: true or false). Webhooks do not send the last one. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`, which not everybody who reads the original may know of), `protection.changed`, `settings.changed` (`changed`), `webhook.changed`. A comment at a line has `line` instead of `entry`, and the text of a review `review`. `merge.comment-restored` (`line`) says that one came back.
 
 `.edited` has `from_title` or `from_body` if they changed, and for a merge request `from_base`. Labels, assignees and milestones have `added` and `removed`, as numbers. `.closed` has the `reason`, and `by_issue` if another issue or merge request closed it. `settings.changed` has `changed`, the names of the settings.
 
