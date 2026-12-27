@@ -9,11 +9,14 @@ BLOOD_SOURCE_TEST_SECONDS    how long the server is killed, 12 by default
 BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. Its timing cannot be repeated
 """
 
+import concurrent.futures
+import http.client
 import json
 import os
 import random
 import shutil
 import subprocess
+import sqlite3
 import sys
 import threading
 import time
@@ -30,16 +33,24 @@ MOST = 8 * 1024 * 1024
 
 
 class Case(accounts.Case):
+    # What a Git does before and after some commands, as lines of a shell. `$log` is a file for notes.
+    # Only the whole searches are slow. Both begin with these words.
+    GIT = 'case " $* " in *" last-modified "*|*" --first-parent "*) sleep 0.05 ;; esac'
+    PROCESSES = 0
+
     def setUp(self):
         super().setUp()
         git = self.dir / "slow-git"
-        # Only the whole searches are slow. Both begin with these words.
+        self.log = self.dir / "git-log"
         git.write_text(f"""#!/bin/sh
-case " $* " in *" last-modified "*|*" log -z --raw -t --no-abbrev "*) sleep 0.05 ;; esac
-exec "{shutil.which("git")}" "$@"
+real="{shutil.which("git")}"
+log="{self.log}"
+{self.GIT}
+exec "$real" "$@"
 """)
         git.chmod(0o755)
-        self.w = World(self.dir, people=("ada",), config=f'[git]\nprogram = "{git}"\n[cache]\nmemory_mb = 0\n', ssh=False)
+        config = f'[git]\nprogram = "{git}"\nprocesses = {self.PROCESSES}\n[cache]\nmemory_mb = 0\n'
+        self.w = World(self.dir, people=("ada",), config=config, ssh=False)
         self.addCleanup(self.w.close)
         self.w.start()
         self.number = self.w.create("r", "ada", private=False)["id"]
@@ -127,24 +138,9 @@ class Tests(Case):
             self.said(c)
             self.said(c, "dir-1")
         self.assertEqual(self.files(), [])
-        left = list(range(1500))
-        failed = []
-
-        def visit():
-            while left:
-                try:
-                    n = left.pop()
-                    status, _, _ = self.w.raw("GET", f"{PAGE}/src/branch/main/dir-{n}?patient=1")
-                    assert status == 200
-                except (IndexError, AssertionError) as e:
-                    failed.append(e)
-
-        threads = [threading.Thread(target=visit) for _ in range(12)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-        self.assertEqual([e for e in failed if isinstance(e, AssertionError)], [])
+        with concurrent.futures.ThreadPoolExecutor(12) as pool:
+            answers = list(pool.map(lambda n: self.w.raw("GET", f"{PAGE}/src/branch/main/dir-{n}?patient=1")[0], range(1500)))
+        self.assertEqual(set(answers), {200})
         files = self.files()
         taken = sum((p.stat().st_size + 4095) // 4096 * 4096 for p in files)
         self.assertLessEqual(taken, MOST)
@@ -188,7 +184,6 @@ class Tests(Case):
         self.assertEqual(self.w.query("SELECT count(*) FROM purges"), [(0,)])
 
     def set_purge(self):
-        import sqlite3
         db = sqlite3.connect(self.w.data / "blood-source.db")
         with db:
             db.execute("UPDATE repositories SET purge_after = 1 WHERE deleted_at IS NOT NULL")
@@ -206,47 +201,219 @@ class Tests(Case):
             self.assertNotIn(head, str(body))
 
     def test_killed_while_writing(self):
-        """Readers of two directories and pushes go on while the server is killed. Every answer is right."""
+        """The server is killed while pages are read, their answers written, and commits pushed. Every page is
+        right, and every push that was accepted is there."""
         dice = random.Random(SEED)
         heads = [self.commit("a", "b", "d/x", "d/y")]
         self.push()
-        end, kills, wrong = time.monotonic() + SECONDS, 0, []
-        while time.monotonic() < end:
-            stop = threading.Event()
+        kills, pushes, pages = 0, 0, 0
+        end = time.monotonic() + SECONDS
 
-            def read(path):
-                while not stop.is_set():
-                    # So that each answer is written again.
-                    for file in self.files():
-                        file.unlink(missing_ok=True)
-                    try:
-                        self.said(heads[-1], path)
-                    except (OSError, ValueError):
-                        pass  # it was killed
-                    except Exception as e:  # noqa: BLE001
-                        if not stop.is_set():
-                            wrong.append(e)
-                    except AssertionError as e:
-                        wrong.append(e)
+        def read(path, stop):
+            done = 0
+            while not stop.is_set():
+                # So that each answer is written again.
+                for file in self.files():
+                    file.unlink(missing_ok=True)
+                try:
+                    status, body, _ = self.w.raw("GET", f"{PAGE}/src/commit/{heads[0]}/{path}?patient=1")
+                except (OSError, ValueError, http.client.HTTPException):
+                    continue  # it was killed
+                self.assertEqual(status, 200, body)
+                done += 1
+            return done
 
-            readers = [threading.Thread(target=read, args=(p,)) for p in ("", "d", "", "d")]
-            for r in readers:
-                r.start()
-            time.sleep(dice.uniform(0.05, 0.4))
-            self.w.server.kill()
-            stop.set()
-            for r in readers:
-                r.join()
-            kills += 1
-            self.w.start()
-            self.right(heads[-1])
-            self.right(heads[-1], "d")
-            heads.append(self.commit(dice.choice(["a", "b", "d/x", "d/z", "new"])))
-            self.push()
-            self.right(heads[-1])
-        self.assertEqual(wrong, [], f"seed {SEED}")
+        def write(stop):
+            done = 0
+            while not stop.is_set():
+                head = self.commit(*self.some(dice))
+                if self.try_push():
+                    heads.append(head)
+                    done += 1
+            return done
+
+        with concurrent.futures.ThreadPoolExecutor(5) as pool:
+            while time.monotonic() < end:
+                stop = threading.Event()
+                jobs = [pool.submit(read, path, stop) for path in ("", "d", "", "d")]
+                pushing = pool.submit(write, stop)
+                time.sleep(random.Random(SEED + kills).uniform(0.1, 0.6))
+                self.w.server.kill()
+                stop.set()
+                # What went wrong in a thread comes out here.
+                pages += sum(job.result(60) for job in jobs)
+                pushes += pushing.result(60)
+                kills += 1
+                self.w.start()
+                there = json.loads(self.w.raw("GET", PAGE)[1])["point"]["commit"]
+                self.w.git(None, "merge-base", "--is-ancestor", heads[-1], there, cwd=self.here)
+                self.push()
+                now = self.w.git(None, "rev-parse", "HEAD", cwd=self.here).stdout.strip()
+                for path in ("", "d"):
+                    self.right(now, path)
         self.assertGreater(kills, 5)
-        print(f"        seed {SEED}: {kills} kills", flush=True)
+        self.assertGreater(pushes, 0)
+        self.assertGreater(pages, 0)
+        print(f"        seed {SEED}: {kills} kills, {pages} pages, {pushes} pushes", flush=True)
+
+    def some(self, dice):
+        return dice.sample(["a", "b", "d/x", "d/z", "new"], dice.randint(1, 3))
+
+    def try_push(self):
+        return self.w.git("ada", "push", "-q", "--force", self.w.url("ada/r", "ada", "http"), "HEAD:refs/heads/main", cwd=self.here, ok=None).returncode == 0
+
+    def test_links_lead_nowhere(self):
+        """Tidying, purging and making room never leave the directory, whatever is a link there."""
+        head = self.commit("a", "d/x")
+        self.push()
+        self.right(head)
+        key = self.key()
+        outside = self.dir / "outside"
+        gone = "0" * 32
+        for at in ("cache", "last-commits", key):
+            shutil.rmtree(outside, ignore_errors=True)
+            # As the directories of the answers, for wherever the link points to.
+            theirs = [outside / "last-commits" / gone / "1", outside / gone / ("1" * 32), outside / ("2" * 32), outside / "last-commits" / "unfinished", outside / "unfinished"]
+            for file in theirs:
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.write_text("theirs")
+            self.w.server.stop()
+            for place in (self.answers, self.answers.parent):
+                if place.is_symlink():
+                    place.unlink()
+            shutil.rmtree(self.answers.parent, ignore_errors=True)
+            link = {"cache": self.answers.parent, "last-commits": self.answers, key: self.answers / key}[at]
+            link.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            link.symlink_to(outside)
+            # The start tidies, and pages are asked for, which would be kept.
+            self.w.start()
+            self.right(head)
+            time.sleep(1)
+            self.assertEqual([file for file in theirs if not file.is_file()], [], f"{at} is a link")
+            self.assertEqual(len([p for p in outside.rglob("*") if p.is_file()]), len(theirs), f"{at} is a link")
+        # And while a repository goes for good, with its own directory as the link.
+        self.w.ask("ada", "DELETE", "repos/ada/r", want=204)
+        self.w.server.stop()
+        self.set_purge()
+        self.w.start()
+        end = time.monotonic() + 20
+        while self.w.query("SELECT count(*) FROM repositories") != [(0,)]:
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.05)
+        time.sleep(0.5)
+        self.assertEqual([file for file in theirs if not file.is_file()], [])
+
+
+class Merges(Case):
+    """What merges drop and bring back, with the search of this Git."""
+
+    def tree(self, *parents, **files):
+        """Commits exactly these files, and answers the id."""
+        self.w.git(None, "read-tree", "--empty", cwd=self.here)
+        for name, text in files.items():
+            blob = self.w.git(None, "hash-object", "-w", "--stdin", cwd=self.here, stdin=text).stdout.strip()
+            self.w.git(None, "update-index", "--add", "--cacheinfo", f"100644,{blob},{name}", cwd=self.here)
+        tree = self.w.git(None, "write-tree", cwd=self.here).stdout.strip()
+        words = [word for p in parents for word in ("-p", p)]
+        return self.w.git(None, "commit-tree", tree, *words, "-m", "x", cwd=self.here).stdout.strip()
+
+    def move(self, to):
+        self.w.git(None, "update-ref", "refs/heads/main", to, cwd=self.here)
+        self.push_ref()
+
+    push_ref = Tests.push_ref
+
+    def test_a_change_that_was_dropped_is_not_named(self):
+        root = self.tree(f="1", g="1", h="1")
+        kept = self.tree(root, f="2", g="1", h="1")
+        back = self.tree(kept, f="1", g="1", h="1")
+        other = self.tree(kept, f="2", g="2", h="1")
+        dropped = self.tree(other, back, f="2", g="2", h="1")
+        old = self.tree(root, f="1", g="1", h="2")
+        end = self.tree(dropped, old, f="1", g="2", h="2")
+        self.move(kept)
+        self.assertEqual(self.said(kept), {"f": kept, "g": root, "h": root})
+        self.assertEqual(len(self.files()), 1)
+        self.move(end)
+        self.assertEqual(self.said(end), {"f": root, "g": other, "h": old})
+
+    def test_a_merge_that_is_as_before_both_sides_is_named(self):
+        root = self.tree(f="1", g="1")
+        one = self.tree(root, f="2", g="1")
+        two = self.tree(root, f="3", g="1")
+        merge = self.tree(one, two, f="1", g="1")
+        self.move(merge)
+        for _ in range(2):
+            self.assertEqual(self.said(merge), {"f": merge, "g": root})
+
+
+class MergesWithAnOlderGit(Merges):
+    GIT = f'[ "$*" = version ] && {{ echo "git version 2.43.0"; exit; }}\n{Case.GIT}'
+
+
+class OneProcess(Case):
+    """The only slot for short questions is free while pages are prepared."""
+    PROCESSES = 1
+    GIT = 'case " $* " in *" last-modified "*) echo started >> "$log"; [ -e "$log-slow" ] && sleep 8 ;; esac'
+
+    def test_a_push_does_not_wait_for_preparation(self):
+        self.commit("a", "d/x")
+        self.push()
+        Path(f"{self.log}-slow").touch()
+        # It is due for its first maintenance, which prepares the first page.
+        self.w.server.stop()
+        self.w.start()
+        end = time.monotonic() + 30
+        while not self.log.exists():
+            self.assertLess(time.monotonic(), end, "nothing was prepared")
+            time.sleep(0.05)
+        self.commit("b")
+        begin = time.monotonic()
+        self.push()
+        self.assertLess(time.monotonic() - begin, 5)
+        # Nor does a stop.
+        begin = time.monotonic()
+        self.w.server.stop()
+        self.assertLess(time.monotonic() - begin, 5)
+
+
+class Together(Case):
+    GIT = 'case " $* " in *" last-modified "*|*" --first-parent "*) echo started >> "$log"; sleep 1 ;; esac'
+
+    def test_one_search_is_enough_for_many(self):
+        old = self.commit("a", "d/x")
+        self.commit("a")
+        self.push()
+        # Nothing is kept for an old commit, so each would search by itself.
+        with concurrent.futures.ThreadPoolExecutor(12) as pool:
+            answers = list(pool.map(lambda _: json.dumps(self.said(old), sort_keys=True), range(12)))
+        self.assertEqual(set(answers), {json.dumps({"a": old, "d": old})})
+        self.assertEqual(self.log.read_text().count("started"), 1)
+        # Afterwards it is over, and nobody is given an old answer for something else.
+        self.right(self.w.git(None, "rev-parse", "HEAD", cwd=self.here).stdout.strip())
+
+
+class Lingering(Case):
+    """A Git that says everything at once and then does not end."""
+    GIT = 'case " $* " in *" last-modified "*|*" diff-tree "*|*" --topo-order "*) "$real" "$@"; r=$?; exec >&-; sleep 1; exit $r ;; esac'
+
+    def test_a_page_does_not_fail_for_it(self):
+        head = self.commit("a", "d/x")
+        self.push()
+        for path in ("", f"/src/commit/{head}/d"):
+            status, body, _ = self.w.raw("GET", PAGE + path)
+            self.assertEqual(status, 200, body)
+        self.right(head)
+        # From the kept answer on.
+        head = self.commit("a")
+        self.push()
+        status, body, _ = self.w.raw("GET", PAGE)
+        self.assertEqual(status, 200, body)
+        self.right(head)
+
+
+class LingeringOlderGit(Lingering):
+    GIT = f'[ "$*" = version ] && {{ echo "git version 2.43.0"; exit; }}\n{Lingering.GIT}'
 
 
 if __name__ == "__main__":

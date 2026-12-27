@@ -187,6 +187,37 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
     }
 }
 
+test "kept pages follow a push, without a whole maintenance" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("maintenance")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        provide {
+            bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
+            bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }), NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live, Orders.Live,
+        } {
+            let _ = sql.migrate(bs.store.migrations())?
+            let repo = set_up(l)?
+            let resting: std.Map<i64, u64> = std.Map.new()
+            let ready: std.Map<i64, i64> = std.Map.new()
+            let _ = look(l, mut resting, mut ready, false)
+            let names = bs.browse.Answers.names(KEY)
+            assert names.len() == 1 && sql"SELECT pushes_since FROM maintenance".scalar<i64>()? == 0
+            let first = bs.browse.Answers.read(KEY, names[0])
+
+            // One push is no reason to pack.
+            let two = commit(repo, .Some(must_have(bs.vcs.VersionControl.tip(repo, bs.vcs.Effort.awaited(5000))?)?), "two")?
+            point(repo, "refs/heads/main", .Some(two))?
+            let _ = sql"UPDATE repositories SET pushed_at = pushed_at + 1".exec()?
+            let _ = sql"UPDATE maintenance SET pushes_since = 1".exec()?
+            let _ = look(l, mut resting, mut ready, false)
+            let second = bs.browse.Answers.read(KEY, names[0])
+            assert second is .Some(_) && second != first && sql"SELECT pushes_since FROM maintenance".scalar<i64>()? == 1
+            assert std.text.from_utf8_lossy(second ?? []).contains(two.hex())
+        }
+    }
+}
+
 test "a failure is written down once more each time, and forgotten when it works" {
     provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
         let tmp = std.r#test.TempDir.with_prefix("maintenance")?

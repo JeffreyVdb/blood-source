@@ -81,6 +81,54 @@ test "a link in the place of a directory or file is not followed" {
     }
 }
 
+test "nothing is written where the files cannot be listed" {
+    provide { std.sys.Host, std.os.Libc } {
+        // Root may list everything.
+        if std.os.current_euid() == .Some(0) { return }
+        let tmp = std.r#test.TempDir.with_prefix("answers")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        with_repositories(l)?
+        provide { Answers.On(l, AnswerLimits {}) } {
+            Answers.write(KEY, name(1), filled(1, 10))
+            for closed in [l.answers_of(KEY), l.answers()] {
+                let _ = std.sys.Process.run(std.sys.Command { args: ["300", closed.clone()], ..std.sys.command("chmod") })?
+                Answers.write(KEY, name(2), filled(2, 10))
+                Answers.write(OTHER, name(2), filled(2, 10))
+                let _ = std.sys.Process.run(std.sys.Command { args: ["700", closed.clone()], ..std.sys.command("chmod") })?
+                assert Answers.names(KEY) == [name(1)] && Answers.names(OTHER).is_empty()
+            }
+            Answers.write(KEY, name(2), filled(2, 10))
+            assert Answers.names(KEY).len() == 2
+        }
+    }
+}
+
+test "searches are handed on to those who wait, and to nobody else" {
+    provide { std.sys.Host, std.os.Libc } {
+        let tmp = std.r#test.TempDir.with_prefix("answers")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        let answer = bs.vcs.LastCommits { found: [], is_cut: false }
+        provide { Answers.On(l, AnswerLimits {}) } {
+            let (now, later) = (std.perf.now_ns(), std.perf.now_ns() + 20_000_000_000)
+            assert Answers.join("a", later) is .Search && Answers.join("b", later) is .Search
+            assert Answers.join("a", now) is .Over
+            Answers.found("a", .Some(answer.clone()))
+            // Nobody waited, so the next one searches again.
+            assert Answers.join("a", later) is .Search
+        }
+        // Two wait. The first search comes to nothing, so one of them goes on.
+        let all: Vec<Search> = []
+        assert look_for(mut all, "a", false, false) is .Some(.Search)
+        assert look_for(mut all, "a", false, false) is .None && look_for(mut all, "a", false, false) is .None
+        end_search(mut all, "a", .None)
+        assert look_for(mut all, "a", true, false) is .Some(.Search) && look_for(mut all, "a", true, false) is .None
+        end_search(mut all, "a", .Some(answer))
+        assert look_for(mut all, "a", true, false) is .Some(.Found { .. }) && all.is_empty()
+    }
+}
+
 test "whoever reads while others write gets a whole answer" {
     provide { std.sys.Host, std.os.Libc, std.tasks.PoolTasks } {
         let tmp = std.r#test.TempDir.with_prefix("answers")?

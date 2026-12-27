@@ -1,0 +1,59 @@
+/// One deadline for a piece of work with several processes.
+namespace bs.vcs
+
+test "a deadline covers the wait for a slot, and a server that stops ends it at once" {
+    provide { TestMachine, std.tasks.PoolTasks } {
+        let git = test_git()?
+        git.short = 1
+        git.long = 1
+        provide { Engine.Of(git), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let at = commit_on(repo, .None, 1, "one", [write_file(path("a"), "1")])?
+            let top = TreePath.top()
+            let kept = whole(repo, at, top)?
+            let next = commit_on(repo, .Some(at), 2, "two", [write_file(path("b"), "1")])?
+            // Pages and pushes go on while the long ones are taken, and the other way round.
+            assert Engine.take(.Long, 1000)
+            assert !VersionControl.last_commits(repo, at, top, Effort.awaited(10_000))?.is_cut
+            assert Engine.take(.Short, 1000)
+            Engine.give_back(.Long)
+            assert !VersionControl.last_commits(repo, at, top, Effort.aside(10_000))?.is_cut
+            assert Engine.take(.Long, 1000)
+
+            let begin = now_ns()
+            for effort in [Effort.aside(100), Effort.awaited(100)] {
+                assert VersionControl.last_commits(repo, at, top, effort)?.is_cut
+                assert (try VersionControl.tip(repo, effort)) is .Err(.TooSlow)
+                assert (try VersionControl.last_commits_since(repo, kept, next, top, effort)) is .Err(.TooSlow)
+            }
+            assert now_ns() - begin < 3_000_000_000
+
+            begin = now_ns()
+            let ended = scope {
+                let stop = fork {
+                    std.time.sleep(std.time.millis(100))
+                    Engine.halt()
+                }
+                let ended = try VersionControl.last_commits(repo, at, top, Effort.aside(20_000))
+                std.tasks.Task.join_ok(move stop)
+                ended
+            }
+            assert ended is .Err(.Halted) && now_ns() - begin < 3_000_000_000
+            Engine.give_back(.Short)
+            Engine.give_back(.Long)
+        }
+    }
+}
+
+test "a directory with very many entries is not made into something to keep" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            // Refused by their number, before anything is read: there is no such repository.
+            let id = some_id("1")
+            let found = LastCommits { found: [LastCommit { name: Text.of("$n"), commit: id } for n in 0..MOST_DATED + 1], is_cut: false }
+            assert VersionControl.date_entries(Repository.at("/nowhere"), id, TreePath.top(), found, Effort.awaited(1000))? is .None
+        }
+    }
+}
