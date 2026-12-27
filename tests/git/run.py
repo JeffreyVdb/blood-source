@@ -31,11 +31,11 @@ from git.world import FORMATS, ME, SSHD, WAYS, ZERO, World, processes  # noqa: E
 LARGE = int(os.environ.get("BLOOD_SOURCE_TEST_LARGE_MB", "300")) * 1_000_000
 
 
-def until(what, seconds=20):
-    """Waits until `what()` is true, and answers it."""
+def until(what, seconds=20, state=lambda: ""):
+    """Waits until `what()` is true, and answers it. `state()` says how things are if that takes too long."""
     end = time.monotonic() + seconds
     while not (value := what()):
-        assert time.monotonic() < end, "waited in vain"
+        assert time.monotonic() < end, f"waited in vain {state()}"
         time.sleep(0.02)
     return value
 
@@ -305,7 +305,8 @@ class Formats(Case):
         w.server.stop()
         self.assertEqual(w.server.problems(), [])
         w.start()
-        until(lambda: not self.purges(w))
+        # Each of them is several writes that wait for the disk, which other tests fill meanwhile.
+        until(lambda: not self.purges(w), 90, lambda: (self.purges(w), w.server.lines[-20:]))
         until(lambda: len(self.directories(w)) == left)
 
     def test_a_used_one_keeps_its_format(self):

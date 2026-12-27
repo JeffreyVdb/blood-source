@@ -19,17 +19,26 @@ priv fn clear_rows() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.
     gone
 }
 
-/// Everything that is over. A failure is for the log, and the next time tries again.
-priv fn clean() needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.Repositories } {
+/// Everything that is over. A failure is for the log, and the next time tries again. Answers whether nothing is left.
+priv fn clean() -> bool needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.Repositories } {
+    let all = true
     match try clear_rows() {
         .Ok(gone) => if gone > 0 { std.Log.log(.Info, "maintenance", "deleted what had expired", [.Int("rows", gone)]) },
-        .Err(e) => std.Log.log(.Error, "maintenance", "could not delete what has expired", [.Str("reason", e.message())]),
+        .Err(e) => {
+            all = false
+            std.Log.log(.Error, "maintenance", "could not delete what has expired", [.Str("reason", e.message())])
+        },
     }
     match try bs.repositories.Repositories.purge() {
         .Ok(p) => {
             if p.gone > 0 { std.Log.log(.Info, "maintenance", "removed deleted repositories for good", [.Int("repositories", p.gone.to_i64())]) }
+            if p.waiting > 0 || !p.problems.is_empty() { all = false }
             for reason in p.problems { std.Log.log(.Error, "maintenance", "could not remove a deleted repository", [.Str("reason", reason)]) }
         },
-        .Err(e) => std.Log.log(.Error, "maintenance", "could not remove deleted repositories", [.Str("reason", e.message())]),
+        .Err(e) => {
+            all = false
+            std.Log.log(.Error, "maintenance", "could not remove deleted repositories", [.Str("reason", e.message())])
+        },
     }
+    all
 }
