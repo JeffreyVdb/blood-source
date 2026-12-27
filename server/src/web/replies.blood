@@ -39,9 +39,9 @@ priv fn reply_page(mut call: httpd.Call) needs { httpd.Io, bs.assets.Files } fai
     let a = bs.assets.answer(bs.assets.Ask {
         method: http.method_name(call.method()),
         path: call.raw_path(),
-        accept: call.header("Accept"),
-        accept_encoding: call.header("Accept-Encoding"),
-        if_none_match: call.header("If-None-Match"),
+        accept: call.header_list("Accept"),
+        accept_encoding: call.header_list("Accept-Encoding"),
+        if_none_match: call.header_list("If-None-Match"),
     })
     let headers = http.HeaderBuf.new()
     let length: u64 = 0
