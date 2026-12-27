@@ -48,6 +48,7 @@ In `server/src/`, one directory per namespace:
 | `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
 | `bs.admin` | What the one who runs the server can do to accounts: one function, for the command and for the control socket | 2 |
 | `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the server's side for commands | 2 |
+| `bs.licences` | Which licence a file is, and what that licence allows. Names and bytes in, an answer out: [LICENCES.md](LICENCES.md) | 3 |
 
 ## Rules
 
