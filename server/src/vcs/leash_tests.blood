@@ -16,7 +16,7 @@ priv fn orphan(leash: i32) -> str needs { Machine } fails { Error } {
 
 /// As a kill does it: the descriptors of the server go, and nothing is written down.
 priv fn vanish(move l: Leash) needs { std.sys.Fs, std.os.Libc } {
-    let Leash { fd, copy, .. } = move l
+    let Leash { fd, copy } = move l
     std.sys.close_raw(copy)
     std.sys.Fs.close_quiet(move fd)
 }
@@ -28,7 +28,6 @@ test "a new server ends the processes of the one before it, and theirs" {
             defer { tmp.close()? }
             let path = tmp.join("git.lock")?
             let first = take_leash(path)?
-            assert !first.was_clean()
             let started: Option<str> = try orphan(first.end())
             vanish(move first)
             let pid = started ?? fail Error.NotFound
@@ -38,10 +37,10 @@ test "a new server ends the processes of the one before it, and theirs" {
             let reader = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
             defer std.sys.Fs.close_quiet(move reader)
             let second = take_leash(path)?
-            assert !is_running(pid) && !second.was_clean()
+            assert !is_running(pid)
             second.release()
+            // Nobody holds it now, so this one does not have to wait.
             let third = take_leash(path)?
-            assert third.was_clean()
             third.release()
         }
     }

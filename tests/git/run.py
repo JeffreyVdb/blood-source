@@ -24,7 +24,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
-from git.world import ME, SSHD, WAYS, ZERO, World  # noqa: E402
+from git.world import ME, SSHD, WAYS, ZERO, World, processes  # noqa: E402
 
 LARGE = int(os.environ.get("BLOOD_SOURCE_TEST_LARGE_MB", "300")) * 1_000_000
 
@@ -524,18 +524,6 @@ class Limits(Case):
 def memory(pid):
     """The most memory that a process ever had, in bytes."""
     return int(re.search(r"VmHWM:\s+(\d+) kB", Path(f"/proc/{pid}/status").read_text())[1]) * 1024
-
-
-def processes(world):
-    """The processes of Git that belong to the data directory of a world."""
-    found = []
-    for p in Path("/proc").iterdir():
-        try:
-            if p.name.isdigit() and str(world.data).encode() in (p / "cmdline").read_bytes() + os.readlink(p / "cwd").encode() and (p / "comm").read_text().startswith("git"):
-                found.append(int(p.name))
-        except OSError:
-            pass
-    return found
 
 
 class Trouble(Case):

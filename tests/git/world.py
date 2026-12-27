@@ -141,6 +141,10 @@ class World:
         self.server = Server(self, before, settings)
         return self.server
 
+    def command(self):
+        """How to run the server, for Popen."""
+        return [str(accounts.BINARY), "serve", "--data", str(self.data), "--config", str(self.config), "--listen", "127.0.0.1:0", "--log-format", "json"]
+
     def close(self):
         if self.server and self.server.process.poll() is None:
             self.server.kill()
@@ -266,14 +270,25 @@ class World:
         return refs
 
 
+def processes(world):
+    """The processes of Git that work in the data directory of a world, wherever they come from."""
+    found, data = [], str(world.data)
+    for p in Path("/proc").iterdir():
+        try:
+            if p.name.isdigit() and (p / "comm").read_text().startswith("git") and (data in os.readlink(p / "cwd") or data.encode() in (p / "cmdline").read_bytes()):
+                found.append(int(p.name))
+        except OSError:
+            pass  # it ended meanwhile
+    return found
+
+
 class Server(accounts.Server):
     """`blood-source serve` with the settings of the world."""
 
     def __init__(self, world, before, settings):
         self.lines, self.changed = [], threading.Condition()
         self.process = subprocess.Popen(
-            [*before, str(accounts.BINARY), "serve", "--data", str(world.data), "--config", str(world.config), "--listen", "127.0.0.1:0",
-             "--log-format", "json"],
+            [*before, *world.command()],
             env={"PATH": os.environ["PATH"], **settings}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             encoding="utf-8")
         threading.Thread(target=self._read, daemon=True).start()

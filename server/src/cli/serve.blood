@@ -121,12 +121,10 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
 /// directory.
 priv fn start_with_git(layout: bs.store.Layout) -> bs.vcs.Leash needs { Machine, std.Log } fails { Problem } {
     let leash = bs.vcs.take_leash(layout.leash) catch { e => fail no_leash(e) }
-    if !leash.was_clean() {
-        // Before any Git starts: from then on a lock can be one that is in use.
-        let done = bs.vcs.clear_abandoned(layout.repositories)
-        for path in done.removed { std.Log.log(.Info, "git", "removed what an earlier server left", [.Str("path", bs.system.without_hazards(path))]) }
-        for why in done.problems { std.Log.log(.Error, "git", "could not look for what an earlier server left", [.Str("reason", bs.system.without_hazards(why))]) }
-    }
+    // Before any Git starts: from then on a lock can be one that is in use.
+    let done = bs.vcs.clear_abandoned(layout.repositories)
+    for path in done.removed { std.Log.log(.Info, "git", "removed what a killed Git left", [.Str("path", bs.system.without_hazards(path))]) }
+    for why in done.problems { std.Log.log(.Error, "git", "could not look for what a killed Git left", [.Str("reason", bs.system.without_hazards(why))]) }
     match try write_hook(layout) {
         .Ok(_) => leash,
         .Err(e) => {
