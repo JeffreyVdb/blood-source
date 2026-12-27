@@ -13,10 +13,20 @@ pub struct Effort {
 /// For somebody who waits.
 pub fn Effort.awaited(limit_ms: u64) -> Effort { Effort { until: std.u64.saturating_add(now_ns(), ns_of(limit_ms)), slot: .Short } }
 
-/// For work that nobody waits for. It never takes a slot that a page or the check of a push needs.
-pub fn Effort.aside(limit_ms: u64) -> Effort { Effort { until: std.u64.saturating_add(now_ns(), ns_of(limit_ms)), slot: .Long } }
+/// For work that nobody waits for. It has a slot of its own, so pages and pushes keep all of theirs. Its processes
+/// have to run one after the other.
+pub fn Effort.aside(limit_ms: u64) -> Effort { Effort { until: std.u64.saturating_add(now_ns(), ns_of(limit_ms)), slot: .Aside } }
 
 pub fn Effort.is_over(e: Effort) -> bool { now_ns() >= e.until }
+
+/// How many entries of a directory it may look at. Only somebody who waits gets an answer for more than can be kept.
+priv fn most_entries(e: Effort) -> u64 { if e.slot is .Aside { MOST_DATED } else { std.u64.MAX } }
+
+/// For long work between two answers of a process: fails once the time is over, or when the server stops.
+pub fn Effort.look(e: Effort) needs { Engine } fails { Error } {
+    if Engine.is_halted() { fail .Halted }
+    if e.is_over() { fail .TooSlow }
+}
 
 pub fn Effort.command(e: Effort, args: Vec<str>) -> Command {
     Command { args: args.clone(), slot: e.slot, until: .Some(e.until), stoppable: true }

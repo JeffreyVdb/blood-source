@@ -181,12 +181,28 @@ priv fn entries_at(repo: Repository, root: ObjectId, path: TreePath) -> Vec<Entr
     entries
 }
 
-/// The same as a part of a longer piece of work.
-priv fn entries_for(repo: Repository, root: ObjectId, path: TreePath, effort: Effort) -> Vec<Entry> needs { Machine } fails { Error } {
+/// The same as a part of a longer piece of work. `None` if there are more than `most`, of which no more is read.
+priv fn entries_for(repo: Repository, root: ObjectId, path: TreePath, most: u64, effort: Effort) -> Option<Vec<Entry>> needs { Machine } fails { Error } {
     let t = open_objects_for(repo, effort)?
     defer Talk.stop(move t)
-    let (_, entries) = read_tree(mut t, root, path)?
-    entries
+    ask_object(mut t, false, name_in(root, path))
+    flush_questions(mut t)
+    let .Some(head) = read_head(mut t)? else { fail .NotFound }
+    if !(head.kind is .Tree) { fail .WrongKind }
+    let width: u64 = if head.id.hash() is .Sha256 { 32 } else { 20 }
+    let out: Vec<Entry> = []
+    let left = head.size
+    while left > 0 {
+        if out.len() >= most { return .None }
+        let start = t.until(0)? ?? fail t.broken()
+        let id = id_of_bytes(t.exactly(width)?) ?? fail damaged_tree()
+        let size = start.len() + 1 + width
+        let blank = std.bytes.find_byte(start, 0, start.len(), ' ')
+        if size > left || blank >= start.len() { fail damaged_tree() }
+        left -= size
+        out.push(Entry { name: Text.of_bytes(start[blank + 1..start.len()]), kind: entry_kind(start[0..blank]), id })
+    }
+    .Some(out)
 }
 
 priv fn read_directory(repo: Repository, root: ObjectId, path: TreePath, most: u64) -> Directory needs { Machine } fails { Error } {

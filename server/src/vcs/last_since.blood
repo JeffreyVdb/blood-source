@@ -52,38 +52,34 @@ priv fn continue_last_commits(repo: Repository, earlier: DatedDirectory, at: Obj
         if c.parents.any({ p => leads.contains(p) }) { let _ = leads.insert(c.id) }
     }
     if !leads.contains(at) { return .None }
-    let entries = entries_for(repo, at, path, effort)?
-    if entries.len() > MOST_DATED { return .None }
+    let entries = entries_for(repo, at, path, MOST_DATED, effort)? ?? return .None
 
     let known: std.Map<ObjectId, ObjectId> = std.Map.new()
     let steps: Vec<Stage> = []
     for c in commits {
         known.insert(c.id, c.tree)
-        // Where an entry is the same in several parents, the way to the earlier commit is the short one.
-        let parents = [p for p in c.parents if leads.contains(p)]
-        for p in c.parents { if !leads.contains(p) { parents.push(p) } }
-        steps.push(Stage { id: c.id, parents, rest: [] })
+        steps.push(Stage { id: c.id, parents: c.parents.clone(), rest: [] })
     }
-    let t = Trace.new(path, entries, at)
+    let t = Trace.new(path, move entries, at)
     follow(mut t, repo, steps, known, effort)?
     if t.at.lookup(earlier.commit.hex()) is .Some(group) {
         t.at.remove(earlier.commit.hex())
         let before: std.Map<Text, Dated> = std.Map.new()
         for e in earlier.entries { before.insert(e.name.clone(), e.clone()) }
         for i in empty_group(mut t, group) {
-            let b = before.lookup(entries[i].name) ?? return .None
+            let b = before.lookup(t.entries[i].name) ?? return .None
             // They came here without a change, so anything else is an answer that does not belong to this commit.
-            if b.id != entries[i].id || b.kind != entries[i].kind { return .None }
+            if b.id != t.entries[i].id || b.kind != t.entries[i].kind { return .None }
             set_answer(mut t, i, b.last)
         }
     }
-    // These went by it, on a branch that is older. Git's own search is quicker for them if there is one.
+    // These went by it, to a parent that comes first and did not have it. Git's own search is quicker for them if there is one.
     if t.left > 0 {
         if Engine.found().version.includes(HAS_LAST_MODIFIED) { return .None }
         finish(mut t, repo, effort)?
     }
     let now = DatedDirectory { commit: at, entries: [] }
-    for i in 0..entries.len() { now.entries.push(Dated { name: entries[i].name.clone(), kind: entries[i].kind, id: entries[i].id, last: t.answers[i] ?? return .None }) }
+    for i in 0..t.entries.len() { now.entries.push(Dated { name: t.entries[i].name.clone(), kind: t.entries[i].kind, id: t.entries[i].id, last: t.answers[i] ?? return .None }) }
     .Some(Continued { now, between: commits.len() })
 }
 
@@ -94,6 +90,6 @@ priv fn date_directory(repo: Repository, at: ObjectId, path: TreePath, found: La
     let last: std.Map<Text, ObjectId> = std.Map.new()
     for f in found.found { last.insert(f.name.clone(), f.commit) }
     let out = DatedDirectory { commit: at, entries: [] }
-    for e in entries_for(repo, at, path, effort)? { out.entries.push(Dated { name: e.name.clone(), kind: e.kind, id: e.id, last: last.lookup(e.name)? }) }
+    for e in entries_for(repo, at, path, MOST_DATED, effort)? ?? return .None { out.entries.push(Dated { name: e.name.clone(), kind: e.kind, id: e.id, last: last.lookup(e.name)? }) }
     .Some(out)
 }
