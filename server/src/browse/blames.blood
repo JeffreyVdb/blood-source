@@ -1,0 +1,51 @@
+/// Which commit each line of a file comes from.
+namespace bs.browse
+
+/// Lines next to each other from one commit.
+@derive(Eq, Show, std.Json)
+pub struct BlameRange {
+    pub first: u64,
+    pub lines: u64,
+    pub commit: str,
+    /// Where they began in that commit.
+    pub original: u64,
+    /// The commit before it, and the path that the file had there, encoded for an address. Missing if the
+    /// lines came with the file.
+    @std.Json(omit_empty)
+    pub before: Option<Before> = .None,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Before { pub commit: str, pub link: str }
+
+@derive(Eq, Show, std.Json)
+pub struct Blame {
+    pub ranges: Vec<BlameRange>,
+    /// The time was over before all lines were found. The others are in no range.
+    pub is_cut: bool,
+}
+
+/// How long a page waits for it.
+pub const BLAME_MS: u64 = 100
+
+/// `None` if `limit_ms` was not enough. What a patient caller found is kept, also if it is cut.
+pub fn blame(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, limit_ms: u64) -> Option<Blame> needs { Reading } fails { bs.vcs.Error } {
+    let key = key_of(p, "blame", commit.hex(), path.bytes())
+    if Cache.get(key) is .Some(bytes) {
+        if (try std.json.decode_bytes<Blame>(bytes)) is .Ok(found) { return .Some(found) }
+        if limit_ms <= BLAME_MS { return .None }
+    }
+    let found = bs.vcs.VersionControl.blame(p.git, bs.vcs.BlameQuery { at: commit, path: path.clone(), first: 1, lines: MOST_LINES, limit_ms })?
+    if found.is_cut && limit_ms <= BLAME_MS {
+        took_too_long(key)
+        return .None
+    }
+    let ranges: Vec<BlameRange> = []
+    for r in found.ranges {
+        let before: Option<Before> = if r.before is .Some((id, there)) { .Some(Before { commit: id.hex(), link: encoded(there.bytes()) }) } else { .None }
+        ranges.push(BlameRange { first: r.first, lines: r.lines, commit: r.commit.hex(), original: r.original_first, before })
+    }
+    let out = Blame { ranges, is_cut: found.is_cut }
+    Cache.put(key, std.bytes.of_str(std.json.encode(out)))
+    .Some(out)
+}

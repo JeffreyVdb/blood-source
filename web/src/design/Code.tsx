@@ -1,11 +1,14 @@
 import { useLocation, useNavigate } from '@solidjs/router';
-import { createEffect, createMemo, createSignal, For, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import type { Code as CodeData } from '../api/shapes';
+import type { JSX } from '@solidjs/web';
 import { useActions } from '../app/actions';
 import { CopyButton } from './CopyButton';
 import { Dialog } from './Dialog';
 import { SendButton, TextField } from './Field';
 import { createForm } from '../app/form';
+import { whenNear } from './near';
+import { sizes } from './sizes';
 import {
   blocksOf,
   paintLine,
@@ -18,8 +21,6 @@ import {
 
 /** The height of a line in CSS pixels, as in ui/blood.css. */
 export const LINE = 22;
-/** Colours are there before a block comes onto the screen, also when somebody scrolls fast. */
-const NEAR = '1500px 0px';
 /** Lines above the one that a link points to. */
 const ABOVE = 5;
 
@@ -35,6 +36,8 @@ export function Code(props: {
   code: CodeData;
   /** What it is, for a screen reader: the path of the file. */
   label: string;
+  /** Something beside each block of lines, such as who wrote them. Made when it comes near. */
+  beside?: (block: Block) => JSX.Element;
 }) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -86,7 +89,7 @@ export function Code(props: {
   };
 
   return (
-    <div class="lines-box">
+    <div class={['lines-box', { 'has-beside': props.beside !== undefined }]}>
       <div
         class="lines"
         role="region"
@@ -105,7 +108,9 @@ export function Code(props: {
             />
           )}
         </Show>
-        <For each={blocks()}>{(block) => <Lines block={block} onPick={pick} />}</For>
+        <For each={blocks()}>
+          {(block) => <Lines block={block} onPick={pick} beside={props.beside} />}
+        </For>
       </div>
       <Show when={marked()}>
         {(range) => (
@@ -136,7 +141,14 @@ export function Code(props: {
   );
 }
 
-function Lines(props: { block: Block; onPick: (event: MouseEvent) => void }) {
+function Lines(props: {
+  block: Block;
+  onPick: (event: MouseEvent) => void;
+  beside?: (block: Block) => JSX.Element;
+}) {
+  const [near, setNear] = createSignal(false);
+  let beside: HTMLElement | undefined;
+  onSettled(() => (beside ? whenNear(beside, () => setNear(true)) : undefined));
   const last = () => props.block.first + props.block.lines.length - 1;
   const numbers = () => {
     let text = '';
@@ -145,6 +157,13 @@ function Lines(props: { block: Block; onPick: (event: MouseEvent) => void }) {
   };
   return (
     <div class="block" ref={sizes(() => ({ lines: props.block.lines.length }))}>
+      <Show when={props.beside}>
+        {(content) => (
+          <div class="beside" ref={(element) => (beside = element)}>
+            <Show when={near()}>{content()(props.block)}</Show>
+          </div>
+        )}
+      </Show>
       {/* Not links: 50,000 of them would be slow, and each a stop for the Tab key. */}
       <div
         class="numbers"
@@ -167,16 +186,6 @@ function lineAt(event: MouseEvent): number | undefined {
   return below < 0 ? undefined : first + Math.floor(below / LINE);
 }
 
-/** The styles that depend on the file. Set by script they are fine for the content policy. */
-function sizes(values: () => Record<string, number>) {
-  let element: HTMLElement | undefined;
-  createEffect(values, (now) => {
-    for (const [name, value] of Object.entries(now))
-      element?.style.setProperty(`--${name}`, String(value));
-  });
-  return (it: HTMLElement) => void (element = it);
-}
-
 /** The text of a block: at once without colours, and with them when it comes near the screen. */
 function painted(block: () => Block) {
   let element: HTMLElement | undefined;
@@ -185,33 +194,14 @@ function painted(block: () => Block) {
     const pre = element;
     pre.textContent = `${now.lines.join('\n')}\n`;
     if (!now.marks.some((marks) => marks.length > 0)) return;
-    paintNear(pre, now);
-    return () => observer?.unobserve(pre);
+    return paintNear(pre, now);
   });
   return (it: HTMLElement) => void (element = it);
 }
 
-/** One observer for all blocks: it colours each once, when that comes near the screen. */
-const waiting = new WeakMap<Element, Block>();
-let observer: IntersectionObserver | undefined;
-
-function paintNear(element: HTMLElement, block: Block) {
-  if (typeof IntersectionObserver === 'undefined') return paint(element, block);
-  observer ??= new IntersectionObserver(
-    (seen) => {
-      for (const { isIntersecting, target } of seen) {
-        const block = isIntersecting && waiting.get(target);
-        if (!block) continue;
-        waiting.delete(target);
-        observer?.unobserve(target);
-        paint(target as HTMLElement, block);
-      }
-    },
-    { rootMargin: NEAR },
-  );
-  waiting.set(element, block);
-  observer.observe(element);
-}
+/** Colours a block once, when it comes near the screen. */
+const paintNear = (element: HTMLElement, block: Block) =>
+  whenNear(element, () => paint(element, block));
 
 function paint(element: HTMLElement, block: Block) {
   // Replacing text would drop the selection of somebody who is just marking it. Then later.

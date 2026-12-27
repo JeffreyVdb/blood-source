@@ -13,8 +13,11 @@ const FIELD = 'input:not([type=checkbox], [type=radio]), textarea, select';
 export function Dialog(props: {
   title: string;
   onClose: () => void;
-  /** `top` sits near the upper edge and shows no title: for the palette. */
-  kind?: 'top';
+  /**
+   * `top` sits near the upper edge and shows no title: for the palette. `side` is as high as the
+   * window, at its left edge: for files on a phone.
+   */
+  kind?: 'top' | 'side';
   children: JSX.Element;
 }) {
   const id = createUniqueId();

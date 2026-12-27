@@ -342,6 +342,59 @@ pre.code{padding:var(--s4)}
 .rendered blockquote>*+*{margin-top:var(--s2)}
 .rendered hr{height:1px;border:0;background:var(--line)}
 
+/* Reading source (phase 3): what more than one of its pages needs */
+/* Segments can be links, too, where each has an address */
+.segments a{display:inline-flex;align-items:center;min-height:32px;padding:0 14px;border-radius:var(--r-full);color:var(--ink);font-weight:600;text-decoration:none}
+.segments a:hover{background:var(--hover)}
+.segments a[aria-current]{background:var(--ink);color:var(--sheet)}
+/* Under which licence one may use this */
+.licences{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2)}
+.licence{display:inline-flex;align-items:center;gap:var(--s2);min-height:32px;padding:0 14px 0 10px;border:1.5px solid var(--control-edge);border-radius:var(--r-full);background:var(--sheet);color:var(--ink);font-weight:650;text-decoration:none;overflow-wrap:anywhere}
+a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)}
+.licence.none{border-style:dashed}
+/* A long directory in pieces of 100 rows. One that is far from the screen is not laid out. */
+.tree-piece.far{min-height:calc(var(--rows)*41px);content-visibility:auto;contain-intrinsic-size:auto none auto calc(var(--rows)*41px)}
+.tree-piece+.tree-piece{border-top:1px solid var(--line)}
+/* A window along the left edge, for the files on a phone */
+.dialog.side{width:min(420px,calc(100vw - 40px));height:100dvh;max-height:none;margin:0 auto 0 0;border-radius:0 var(--r-sheet) var(--r-sheet) 0;overflow:hidden}
+.dialog.side .dialog-body{grid-template-rows:auto minmax(0,1fr);height:100%;padding:var(--s3) 0 0}
+.dialog.side .dialog-body>header{padding:0 var(--s5) 0 var(--s4)}
+.dialog.side .files-tree{height:100%}
+/* A README below a long list is laid out when it comes near */
+.readme{content-visibility:auto;contain-intrinsic-size:auto none auto 1200px}
+/* What the server makes of Markdown: the classes are listed in pkg/markdown/src/markdown.blood */
+.readme .markdown{padding:var(--s5) clamp(16px,4vw,48px) var(--s6)}
+.rendered :is(h1,h2,h3,h4,h5,h6):focus,.rendered li:focus{outline:none}
+.rendered .anchor{margin-left:.35em;color:var(--muted);font-weight:450;text-decoration:none;opacity:0}
+.rendered .anchor::before{content:"#"}
+.rendered :is(h1,h2,h3,h4,h5,h6):hover .anchor,.rendered .anchor:focus-visible{opacity:1}
+.rendered .anchor:hover{color:var(--act)}
+.rendered img{display:inline-block;height:auto;vertical-align:middle}
+.rendered .table table{display:table;width:auto;max-width:none}
+.rendered .table th{padding:6px var(--s3);color:inherit;font-size:inherit;white-space:normal}
+.rendered .table td{padding:6px var(--s3)}
+.rendered [align=right]{text-align:right}.rendered [align=center]{text-align:center}
+.rendered .task{list-style:none}
+.rendered .task>input{width:16px;height:16px;margin:0 .4em 0 -1.5em;vertical-align:-2px}
+.rendered i{font-style:normal}
+.rendered em{font-style:italic}
+.rendered .alert{min-height:0;font-size:inherit;line-height:inherit;padding:var(--s3) var(--s4);border:1.5px solid var(--control-edge);border-radius:var(--r-control)}
+.rendered .alert>*+*{margin-top:var(--s2)}
+.rendered .alert-title{font-weight:700}
+.rendered .alert.important{border-color:var(--scarlet)}
+.rendered .alert.warning{border-color:var(--plasma);background:var(--plasma);color:var(--clot)}
+.rendered .alert.caution{border-color:var(--clot);background:var(--clot);color:var(--bone)}
+.rendered .alert.warning a{color:var(--clot)}.rendered .alert.caution a{color:var(--blush)}
+.rendered .alert.caution :not(pre)>code{background:var(--crimson)}.rendered .alert.warning :not(pre)>code{background:var(--paper)}
+.rendered .alert pre{background:var(--paper);color:var(--clot)}
+/* A picture on another host is not loaded, and is a link instead */
+.rendered .remote-image{padding:1px 8px;border:1px dashed var(--control-edge);border-radius:6px;font-size:var(--t-small)}
+.rendered .footnotes{padding-top:var(--s4);border-top:1px solid var(--line);color:var(--muted);font-size:var(--t-small)}
+.rendered sup{line-height:0}
+.rendered :is(.footnote-ref,.footnote-back){padding:0 3px}
+/* A README that is not Markdown */
+.rendered .plain{border:0;padding:0;white-space:pre-wrap;overflow-wrap:anywhere}
+
 /* Nothing here yet: an empty vessel */
 .empty{display:grid;justify-items:start;gap:var(--s3);padding:var(--s6);background:var(--scarlet) url(art/empty.webp) center calc(100% + 90px)/cover no-repeat;color:var(--bone);min-height:300px;align-content:start}
 
@@ -362,6 +415,7 @@ pre.code{padding:var(--s4)}
   .sheet>.last-commit{flex-wrap:wrap;gap:2px var(--s3);padding-block:var(--s3)}
   .last-subject{order:3;flex:1 0 100%}
   .source-tools>:is(.count-link,.crumbs){order:3;flex-basis:100%}
+  .licence{min-height:var(--control)}
   .dialog-body{padding-inline:var(--s4)}
   .toasts{left:var(--s4);max-width:none}
 }

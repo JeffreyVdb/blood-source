@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Opens the interface of the real server in the installed Chrome: `tests/web/run.py BINARY`.
 
-pages.mjs has the tests. There is no Chrome for Linux on arm64, so they are skipped there. Anywhere
+pages.mjs has the tests, and source.mjs those of the pages that show files. There is no Chrome for Linux on arm64, so they are skipped there. Anywhere
 else a missing browser is an error: set CHROME to one that is not in a usual place.
 """
 
@@ -34,7 +34,7 @@ def main():
         w = example.Example(Path(top).resolve(), big=60_000)
         try:
             server = {"address": f"http://{w.server.address}", "people": w.people_for_browsers()}
-            done = subprocess.run(["node", "--test", "--test-reporter=spec", *sys.argv[2:], str(HERE / "pages.mjs")], env={**os.environ, "EXAMPLE": json.dumps(server)}, timeout=300)
+            done = subprocess.run(["node", "--test", "--test-reporter=spec", *sys.argv[2:], str(HERE / "pages.mjs"), str(HERE / "source.mjs")], env={**os.environ, "EXAMPLE": json.dumps(server)}, timeout=300)
             problems = w.server.problems()
         finally:
             w.close()

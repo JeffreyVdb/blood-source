@@ -182,7 +182,7 @@ priv fn modules_of(at: bs.web.At, commit: bs.vcs.ObjectId, entries: Vec<bs.vcs.E
     let .Some(path) = bs.vcs.TreePath.of(".gitmodules") else { return none }
     let .Some(entry) = bs.web.from_git(try bs.vcs.VersionControl.find(at.git, commit, path))? else { return none }
     if !entry.kind.is_file() { return none }
-    read_modules(std.text.from_utf8_lossy(bs.web.from_git(try bs.vcs.VersionControl.read_file(at.git, entry.id, 0, 262_144))?.bytes))
+    read_modules(std.text.from_utf8_lossy(bs.web.from_git(try bs.files.read(at.git, entry.id, 262_144))?.bytes))
 }
 
 /// `path` and `url` of each section. Quotes and escapes of Git's format are rare here and stay as they are.

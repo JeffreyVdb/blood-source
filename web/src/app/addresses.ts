@@ -11,8 +11,8 @@ export function repoAddress(repo: Pick<Repo, 'owner' | 'name'>): string {
   return `/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}`;
 }
 
-/** The pages that show a place in the history. */
-export type View = 'src' | 'commits' | 'blame';
+/** The pages that show a place in the history, and the files as they are. */
+export type View = 'src' | 'commits' | 'blame' | 'raw' | 'media';
 
 export function pointAddress(
   repo: Repo,
@@ -25,6 +25,20 @@ export function pointAddress(
   if (view === 'src' && isHome) return home;
   const below = path ? `/${encodePath(path)}` : '';
   return `${home}/${view}/${point.kind}/${encodePath(point.name)}${below}`;
+}
+
+/**
+ * The same for a path that the server gave together with its `link`. Only a path that is not UTF-8
+ * has one: the text of such a path is not enough to find it again.
+ */
+export function placeAddress(
+  repo: Repo,
+  point: Pick<Point, 'kind' | 'name'>,
+  place: { path: string; link?: string },
+  view: View = 'src',
+): string {
+  if (!place.link) return pointAddress(repo, point, place.path, view);
+  return `${repoAddress(repo)}/${view}/${point.kind}/${encodePath(point.name)}/${place.link}`;
 }
 
 export function commitAddress(repo: Pick<Repo, 'owner' | 'name'>, id: string): string {

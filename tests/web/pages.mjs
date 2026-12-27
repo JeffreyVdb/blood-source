@@ -41,7 +41,7 @@ function listen(page, part = API) {
 
 const focused = (page) =>
   page.evaluate(() => document.activeElement?.textContent?.trim());
-const heading = (page) => page.locator("main h1");
+const heading = (page) => page.locator("main h1").first();
 const path = (page) =>
   page.evaluate(() => decodeURI(location.pathname + location.hash));
 

@@ -26,11 +26,25 @@ interface CommitLine { id; subject; author: Person; authored_at; committer: Pers
 interface Entry { name; link?; kind: 'dir'|'file'|'program'|'link'|'submodule'; id; size?; last?: number }
 interface Tree { entries: Entry[]; total: number; last: CommitLine|null; last_commits: { complete: boolean; commits: CommitLine[] }|null }
 interface Code { lines: string[]; marks: number[][] }
+interface Readme { name; link; html: string|null; images: Image[] }               // null: too large, or not text
+interface Image { src; width?; height?; pointer?: Pointer }                        // src as in the HTML
+interface Pointer { sha256; size: number }                                         // Git LFS has the file, we don't
+interface File { kind: 'file'|'program'|'link'|'submodule'; mode; id; size; what: 'text'|'empty'|'picture'|'binary'|'large'|'pointer'|'link'|'submodule';
+  language; encoding; crlf: boolean; lines: number; open_end: boolean; picture: { format; width: number|null; height: number|null }|null;
+  target: { text; link: string|null; kind; outside: boolean }|null; pointer: Pointer|null; address: string|null; code?: Code }
+interface Range { first; lines; commit: number; original; before?: { commit; link } }
+interface Licence { id; name; osi: boolean; fsf: boolean; about; versions; permitted: Rule[]; required: Rule[]; excluded: Rule[] }  // Rule { words; detail }
 ```
 
-A **`Tree`** has at most 3,000 entries, and `total` says how many there are. `entry.last` is a place in `last_commits.commits`. `last_commits` and `last` are `null` when finding them took too long. `entry.link` is there only for a name that is not UTF-8, and is how its address is written.
+`web/src/api/shapes.ts` and `shapes-source.ts` have them in full.
+
+A **`Tree`** has at most 10,000 entries, and `total` says how many there are. `entry.last` is a place in `last_commits.commits`. `last_commits` and `last` are `null` when finding them took too long. `entry.link` is there only for a name that is not UTF-8, and is how its address is written.
 
 **Code** is text, never HTML. `marks[i]` belongs to `lines[i]` and is flat: start, length, class, start, length, class… Start and length count UTF-16 units, as JavaScript does. The classes are 1 `kw`, 2 `ty`, 3 `at`, 4 `fn`, 5 `st`, 6 `nu`, 7 `co` from DESIGN.md. The interface makes elements out of it with `textContent`, so a file cannot bring markup along. An empty `marks` means plain text.
+
+A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A drawing (SVG) is `text` with a `picture`. Text is UTF-8, UTF-16 or Windows-1252, and `encoding` says which; anything else is `binary`. Files over 5,000,000 bytes or 200,000 lines are `large`. `link` beside a `path` is there only for a path that is not UTF-8, as for an entry. A link's `target.link` is null when it leads out of the repository (`outside`) or to nothing.
+
+**Contents are read with `bs.files.read` and `bs.files.open`**, never from `bs.vcs` directly, because phase 4b swaps pointers of Git LFS for their files there. Until then a pointer is shown as what it is, never as the image that its name promises.
 
 **HTML** comes from the server in one place only: rendered Markdown, cleaned there. The interface puts it into the page through one component, `<Rendered>`, and nowhere else is `innerHTML` allowed (lint).
 
@@ -40,19 +54,19 @@ A **`Tree`** has at most 3,000 entries, and `total` says how many there are. `en
 
 | Address below `/{owner}/{repo}` | `page` | Beside `repo` |
 |---|---|---|
-| (nothing) | `home`, or `empty` | `point`, `Tree`, `commits` (number, or `null` if counting took too long), `readme`\*, `licences`\* |
-| `/src/{branch,tag,commit}/...` | `dir` or `file` | `point`, `path`, and `Tree`, `readme`\*, or `file`\*, `last`\* |
-| `/blame/{branch,tag,commit}/...` | `blame` | `point`, `path`, `file`, `ranges`, `commits` |
-| `/raw/...`, `/media/...`, `/archive/...` | none | Files, sent as the API's `raw` does |
+| (nothing) | `home`, or `empty` | `point`, `Tree`, `commits` (number, or `null` if counting took too long), `readme` (or null), `licences: { known: id[], custom: { path, link }[] }` |
+| `/src/{branch,tag,commit}/...` | `dir` or `file` | `point`, `path`, `link?`, and `Tree`, `readme`, or `file`, `last` (or `null` if it took too long), and for Markdown `html`, `images` |
+| `/blame/{branch,tag,commit}/...` | `blame` | `point`, `path`, `link?`, `file`, `blame: { complete, ranges: Range[], commits: CommitLine[] }`, `null` while the server needs longer |
+| `/raw/...`, `/media/...`, `/archive/...` | none | Files and archives, for browsers: see [untrusted content](#untrusted-content) |
 | `/commits/{branch,tag,commit}/...` | `commits` | `point`, `path`, `commits` with `parents` and `refs`, `next` |
 | `/graph` | `commits` | The same for all branches |
 | `/commit/{id}` | `commit` | `commit`, `diff` |
 | `/compare/{base}...{head}` | `compare` | `base`, `head`, `merge_base`, `ahead`, `behind`, `commits`, `diff` |
 | `/branches`, `/tags` | `branches`, `tags` | a page of them |
-| `/licence` | `licence` | `licences` with summaries and texts |
+| `/licence` | `licence` | `point` or null, `licences: Licence[]`, `files: { path, link, reading: 'known'\|'custom'\|'empty', licences, text, complete }[]` |
 | `/settings/...` | `settings` | what the section shows |
 
-Today only `home`, `empty` and `dir` are complete. What has a \* is still to come, and the other pages answer with `page`, `repo` and, where the address names one, `point` and `path`. Outside repositories `/` is `start`, `/explore/{repos,users,organizations}` is `explore`, `/{name}` is `account` with `account: { name, full_name, kind }`, and the settings are in `server/src/web/page/settings.blood`.
+Today only `home`, `empty`, `dir`, `file`, `blame` and `licence` are complete. The other pages answer with `page`, `repo` and, where the address names one, `point` and `path`. Outside repositories `/` is `start`, `/explore/{repos,users,organizations}` is `explore`, `/{name}` is `account` with `account: { name, full_name, kind }`, and the settings are in `server/src/web/page/settings.blood`.
 
 `/issues`, `/pulls`, `/projects`, `/actions` and `/releases` belong to later phases. Nothing links there yet.
 
@@ -66,6 +80,8 @@ Below `/api/blood-source/v1`:
 | `/repos/{owner}/{repo}/refs?kind=&q=&page=&limit=` | `{ names, more }`: branches or tags with `q` in their name, for the switcher |
 | `/repos/{owner}/{repo}/commit-count?commit=` | What `home` left out as `commits: null` |
 | `/repos/{owner}/{repo}/last-commits?ref=&path=` | What a `Tree` left out as `last_commits: null` |
+| `/repos/{owner}/{repo}/blame-file?ref=&path=` | `{ commit, complete }`. What `blame` left out as `null`: it takes up to 30 s, and then the page has it. `complete` is `false` if that was not enough |
+| `/repos/{owner}/{repo}/licences?ref=` | `{ commit, licences: Licence[], files }`, also for other programs |
 | `/find/repositories?q=` | Repositories by a part of their name, for the palette |
 | `/admin/cache` | Size, hits and misses of the cache, for administrators |
 
@@ -75,7 +91,7 @@ Below `/api/blood-source/v1`:
 
 - Which commit a branch or tag means comes from the table `refs`, not from Git.
 - Everything else about a commit never changes, so it is kept: `bs.browse` has a cache in memory, bounded in bytes, keyed by the repository's storage key, the commit or object, the path and the kind of answer. **Rights are never cached**: `bs.web.repository_at` runs first, for every request.
-- What can take long never holds up a page: the last commit of each entry gets a few tens of milliseconds. If that is not enough, `last_commits` is `null`, and the interface asks `last-commits` and then the page again. That it took too long is remembered, so the next page does not wait for it either. The count of commits works the same way.
+- What can take long never holds up a page: the last commit of each entry gets a few tens of milliseconds. If that is not enough, `last_commits` is `null`, and the interface asks `last-commits` and then the page again. That it took too long is remembered, so the next page does not wait for it either. The count of commits, the last commit of a file and blame (100 ms) work the same way. The sizes of images in Markdown get 40 ms, and those that were not looked at in time have none.
 - JSON over 1 KiB is compressed if the client accepts it. Answers have an `ETag` and `Cache-Control: private, no-cache`, so a repeated question costs a 304.
 - `cache.memory_mb` limits the cache. What was used longest ago goes first.
 
@@ -86,6 +102,9 @@ Below `/api/blood-source/v1`:
 - **Intent.** Pointing at a link for a moment, focusing it, or touching it fetches the page's data and code. Clicking then shows it without a wait.
 - **No spinners for fast answers.** While a page loads, the one before stays. After 200 ms a thin bar shows that something happens; after a second, a placeholder in the shape of the page.
 - **Long files and diffs** are split into blocks of lines. Every block has its text in the document, so searching in the page, selecting and screen readers work. Colours are added to blocks near the screen, and blocks far away cost no layout (`content-visibility`).
+- **Long directories** are made in pieces of 100 rows: what is near the screen at once, the rest while the browser is idle. A piece works out its rows once. A row must not read the answer of the page by itself: thousands of readers would wait for the next answer whenever somebody goes elsewhere, and that made leaving a directory slow.
+- **The file tree** has only the lines near what one sees in the document. The focus stays on the tree, and the file under the arrow keys is fetched before Enter.
+- **Images** in Markdown load when they come near the screen and are decoded beside everything else. Their size is in the answer, so nothing moves when they arrive.
 - **After a change** the interface forgets what it knows about the repository or account, and asks again.
 - **Go to file** and the file tree use one list of all paths of a commit: `/api/blood-source/v1/repos/{owner}/{repo}/files?commit=`.
 
@@ -130,7 +149,8 @@ Everything in a repository is hostile: contents, file names, branch names, commi
 
 - Text goes in as text. There is no `innerHTML` but `<Rendered>`.
 - `raw` and `media` never answer with a type that a browser runs: text is `text/plain`, everything else a download, with `nosniff` and a policy of `sandbox; default-src 'none'`. Images get their real type only when their first bytes prove one of PNG, JPEG, GIF, WebP or AVIF.
-- SVG is shown with `<img>`, which runs no scripts, from an answer with that same policy.
+- These rules are for the web addresses. The API's `raw` never names an image type at all.
+- SVG is shown with `<img>`, which runs no scripts. Only `raw` and `media` of the web addresses send it as `image/svg+xml`, with that same policy and `style-src 'unsafe-inline'` for its own colours. Opened directly it has an origin of its own and runs nothing: `tests/web/source.mjs` tries it.
 - Links in Markdown may be `http`, `https`, `mailto` or relative. Those to other hosts get `rel="nofollow noopener noreferrer"`. Images of other hosts are not loaded: they would tell strangers who reads what. They become links.
 - The content policy of the interface forbids inline scripts, inline styles and other hosts.
 - Changes with a cookie have to come from our own pages: `bs.web.caller` checks `Sec-Fetch-Site` and `Origin`.

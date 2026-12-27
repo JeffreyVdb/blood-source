@@ -12,6 +12,8 @@
   /* syntax */
   --syn-keyword:#a30d22; --syn-type:#17568c; --syn-function:#3a0510; --syn-string:#7f4300; --syn-number:#7f4300; --syn-comment:#75505a;
   --hairline:#e9bdb8; --edge:#a9545f;
+  /* below pictures that other people made */
+  --neutral:#cdcdcd;
 
   /* type */
   --display:"Bagel Fat One",system-ui,sans-serif;

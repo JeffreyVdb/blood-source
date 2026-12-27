@@ -122,9 +122,6 @@ pub struct About {
     priv title_words: str,
 }
 
-/// Whether it is a free or open source licence. The Business Source License, for example, is not.
-pub fn About.is_open(a: About) -> bool { a.osi || a.fsf }
-
 /// The identifier, without "only" or "or later". `Found.spdx` gives the complete one.
 pub fn Licence.id(l: Licence) -> str {
     match l {

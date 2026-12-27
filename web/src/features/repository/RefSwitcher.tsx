@@ -1,12 +1,13 @@
 import { useNavigate } from '@solidjs/router';
 import { createEffect, createMemo, createSignal, Show } from 'solid-js';
 import { getJson } from '../../api/client';
-import { BASE } from '../../api/page';
+import { BASE, fetchPage } from '../../api/page';
 import type { Point, PointKind, Repo } from '../../api/shapes';
 import { useActions } from '../../app/actions';
-import { pointName, repoAddress } from '../../app/addresses';
+import { encodePath, pointName, repoAddress } from '../../app/addresses';
 import { Dialog } from '../../design/Dialog';
 import { Icon } from '../../design/Icon';
+import { toast } from '../../design/toast';
 import { Picker, type Choice, type ChoiceGroup } from '../../design/Picker';
 
 const ICONS = { branch: 'branch', tag: 'tag', commit: 'commit' } as const;
@@ -23,6 +24,8 @@ export function RefSwitcher(props: {
   repo: Repo;
   point: Point;
   to: (point: { kind: PointKind; name: string }) => string;
+  /** Where there is nothing at this path, it leads to the files at the top, and says so. */
+  path?: string;
 }) {
   const [open, setOpen] = createSignal(false);
   useActions(() => [
@@ -65,6 +68,7 @@ function Switcher(props: {
   repo: Repo;
   point: Point;
   to: (point: { kind: PointKind; name: string }) => string;
+  path?: string;
   onClose: () => void;
 }) {
   const navigate = useNavigate();
@@ -100,6 +104,23 @@ function Switcher(props: {
       };
     },
   );
+
+  /** The same path if it exists there. The page is fetched either way. */
+  const go = async (to: string, picked: string) => {
+    const path = props.path;
+    const [kind = '', ...rest] = picked.split('/');
+    const name = rest.join('/');
+    props.onClose();
+    if (path && (await fetchPage(to)).error?.status === 404) {
+      const top = `${repoAddress(props.repo)}/src/${kind}/${encodePath(name)}`;
+      if (!(await fetchPage(top)).error) {
+        navigate(top);
+        toast(`${path} does not exist at ${name}. These are the files there.`);
+        return;
+      }
+    }
+    navigate(to);
+  };
 
   const choice = (kind: PointKind, name: string): Choice => {
     const isHere = props.point.kind === kind && props.point.name === name;
@@ -144,8 +165,7 @@ function Switcher(props: {
         busy={busy()}
         none={<p>No branch or tag has this in its name.</p>}
         onPick={(picked) => {
-          props.onClose();
-          if (picked.to) navigate(picked.to);
+          if (picked.to) void go(picked.to, picked.id);
         }}
       />
     </Dialog>

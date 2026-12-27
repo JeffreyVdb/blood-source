@@ -1,0 +1,37 @@
+/// What our own web interface and other programs ask about the files of a repository, beside its pages.
+namespace bs.web.source
+
+priv const LICENCES: u32 = 1
+priv const BLAME: u32 = 2
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        // `ref` is a branch, a tag or a commit; without it, the default branch.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/licences", id: LICENCES },
+        // Takes the time that a page of blame does not have. The page then has the answer.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/blame-file", id: BLAME },
+    ]
+}
+
+/// Long enough for nearly every file, and short enough that nobody holds a place for minutes.
+priv const PATIENT_MS: u64 = 30_000
+
+/// Which licences the repository offers, and the files that say so.
+@derive(std.Json)
+priv struct Licences { commit: str, licences: Vec<bs.browse.LicenceOffer>, files: Vec<bs.browse.LicenceFile> }
+
+/// `complete` is false if not all lines were found in time.
+@derive(std.Json)
+priv struct Blamed { commit: str, complete: bool }
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    let commit = bs.web.find_point(at, call.query("ref") ?? "")?.commit
+    let place = bs.browse.Place { git: at.git.clone(), key: at.it.storage_key.clone() }
+    if id == LICENCES {
+        let found = bs.web.from_git(try bs.browse.licences(place, commit))?
+        return bs.web.reply_json(mut call, 200, Licences { commit: commit.hex(), licences: found.licences, files: found.files })?
+    }
+    let found = bs.web.from_git(try bs.browse.blame(place, commit, bs.web.path_in_query(call)?, PATIENT_MS))?
+    bs.web.reply_json(mut call, 200, Blamed { commit: commit.hex(), complete: if found is .Some(b) { !b.is_cut } else { false } })?
+}

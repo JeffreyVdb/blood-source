@@ -1,0 +1,265 @@
+/// One file as a page shows it: what it is, and its text with colours if it has one.
+namespace bs.browse
+
+/// A larger file is not read into a page. People can still get it whole.
+pub const MOST_SHOWN: u64 = 5_000_000
+/// A file with more lines is not shown either: each costs the browser something, however short it is.
+pub const MOST_LINES: u64 = 200_000
+/// How much of a picture is read for its kind and size.
+pub const PICTURE_BYTES: u64 = 65_536
+/// Longer addresses of links and submodules are cut.
+priv const MOST_TARGET: u64 = 4096
+
+@derive(std.Json)
+priv struct MaybeEntry { entry: Option<Entry> }
+
+/// What is at `path`, or `None`.
+pub fn entry(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -> Option<Entry> needs { Reading } fails { bs.vcs.Error } {
+    kept<MaybeEntry>(entry_key(p, commit, path), {
+        =>
+        let found = bs.vcs.VersionControl.find(p.git, commit, path)?
+        MaybeEntry { entry: match found {
+            .Some(e) => .Some(Entry { name: e.name.lossy(), link: link_of(e.name), kind: kind_word(e.kind), id: e.id.hex(), size: e.size }),
+            .None => .None,
+        } }
+    })?.entry
+}
+
+priv fn entry_key(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -> str { key_of(p, "entry", commit.hex(), path.bytes()) }
+
+/// Whether `path` is known to be no directory, without asking anybody.
+pub fn is_known_file(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -> bool needs { Reading } {
+    let .Some(bytes) = Cache.get(entry_key(p, commit, path)) else { return false }
+    if (try std.json.decode_bytes<MaybeEntry>(bytes)) is .Ok(known) && known.entry is .Some(e) { e.kind != "dir" } else { false }
+}
+
+/// Where a symbolic link leads.
+@derive(Eq, Show, std.Json)
+pub struct Target {
+    /// What the link says.
+    pub text: str,
+    /// The path in the repository, encoded for an address, if there is something. `None` also for what
+    /// leads out of the repository.
+    pub link: Option<str>,
+    /// What is there: `dir`, `file` and so on. Empty if there is nothing.
+    pub kind: str,
+    /// It leads to a place outside of the repository.
+    pub outside: bool,
+}
+
+/// All about a file but its text. docs/WEB.md calls it `File`.
+@derive(std.Json)
+priv struct Facts {
+    /// `file`, `program`, `link` or `submodule`.
+    kind: str,
+    /// As Git writes it, such as `100644`.
+    mode: str,
+    id: str,
+    size: Option<u64>,
+    /// `text`, `empty`, `picture`, `binary`, `large`, `pointer`, `link` or `submodule`.
+    what: str,
+    /// Such as `Blood`, or empty.
+    language: str,
+    /// Of a text.
+    encoding: str,
+    /// Most lines end with CR LF.
+    crlf: bool,
+    lines: u64,
+    /// The last line has no end, which Git mentions too.
+    open_end: bool,
+    picture: Option<Picture>,
+    target: Option<Target>,
+    /// Of a file in Git LFS. `code` is the text of the pointer then, never a picture or what the name promises.
+    pointer: Option<bs.files.Pointer>,
+    /// Where the submodule comes from, as `.gitmodules` says.
+    address: Option<str>,
+}
+
+priv fn facts_of(e: Entry, what: str) -> Facts {
+    let mode = match e.kind { "program" => "100755", "link" => "120000", "submodule" => "160000", _ => "100644" }
+    Facts {
+        kind: e.kind.clone(), mode, id: e.id.clone(), size: e.size, what: what.clone(), language: "", encoding: "", crlf: false, lines: 0, open_end: false,
+        picture: .None, target: .None, pointer: .None, address: .None,
+    }
+}
+
+/// The file `e` at `path` as JSON, the `File` of docs/WEB.md: [[Facts]], and `code` for a text.
+pub fn file(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, e: Entry) -> Vec<u8> needs { Reading } fails { bs.vcs.Error } {
+    if e.kind == "submodule" {
+        let facts = facts_of(e, "submodule")
+        facts.address = submodule_address(p, commit, path)?
+        return std.bytes.of_str(std.json.encode(facts))
+    }
+    if e.kind == "link" {
+        let facts = facts_of(e, "link")
+        facts.target = .Some(target_of(p, commit, path, e)?)
+        return std.bytes.of_str(std.json.encode(facts))
+    }
+    // The same content under the same name looks the same in every commit.
+    let name = last_name(path)
+    let key = "${key_of(p, "file", e.id, name.bytes())}/${e.kind}"
+    if Cache.get(key) is .Some(bytes) { return bytes }
+    let made = read_content(p, name, e)?
+    Cache.put(key, made)
+    made
+}
+
+pub fn last_name(path: bs.vcs.TreePath) -> bs.vcs.Text { if path.split() is .Some((_, name)) { name } else { bs.vcs.Text.of("") } }
+
+priv fn id_in(e: Entry) -> bs.vcs.ObjectId fails { bs.vcs.Error } { bs.vcs.ObjectId.parse(e.id) ?? fail bs.vcs.Error.NotFound }
+
+priv fn read_content(p: Place, name: bs.vcs.Text, e: Entry) -> Vec<u8> needs { Reading } fails { bs.vcs.Error } {
+    let id = id_in(e)?
+    let size = e.size ?? 0u64
+    if size == 0 { return std.bytes.of_str(std.json.encode(facts_of(e, "empty"))) }
+    let is_large = size > MOST_SHOWN
+    let part = bs.files.read(p.git, id, if is_large { PICTURE_BYTES } else { MOST_SHOWN })?
+    let pointer = part.pointer.clone()
+    if picture_of(part.bytes) is .Some(picture) {
+        let facts = facts_of(e, "picture")
+        facts.picture = .Some(picture)
+        return std.bytes.of_str(std.json.encode(facts))
+    }
+    let title = name.lossy()
+    if is_large {
+        let facts = facts_of(e, if part.is_binary { "binary" } else { "large" })
+        if !part.is_binary { facts.language = highlight.language_of(title, "").title() }
+        return std.bytes.of_str(std.json.encode(facts))
+    }
+    let is_drawing = is_svg(name.bytes(), part.bytes[0..std.num.min(part.bytes.len(), PICTURE_BYTES)])
+    let bs.files.Content { bytes, .. } = move part
+    let .Some(decoded) = decode(move bytes) else { return std.bytes.of_str(std.json.encode(facts_of(e, "binary"))) }
+    let Decoded { text, encoding } = move decoded
+    let facts = facts_of(e, if pointer is .Some(_) { "pointer" } else { "text" })
+    facts.pointer = pointer.clone()
+    facts.encoding = encoding
+    if is_drawing { facts.picture = .Some(Picture { format: "SVG", width: .None, height: .None }) }
+    let language = if pointer is .Some(_) { highlight.language_of("", "") } else { highlight.language_of(title, first_line(text)) }
+    let marked = highlight.highlight(move text, language)
+    facts.language = marked.language.title()
+    // A line feed ends a line. It does not begin one more.
+    facts.lines = marked.len()
+    facts.open_end = true
+    if facts.lines > 1 && marked.line(facts.lines - 1).is_empty() {
+        facts.lines -= 1
+        facts.open_end = false
+    }
+    if facts.lines > MOST_LINES {
+        facts.what = "large"
+        return std.bytes.of_str(std.json.encode(facts))
+    }
+    let returns: u64 = 0
+    for i in 0..facts.lines { if marked.line(i).ends_with("\r") { returns += 1 } }
+    facts.crlf = returns * 2 > facts.lines
+    let code = std.bytes.Bytes.new()
+    marked.write_json(highlight.Lines { from: 0, to: facts.lines }, mut code)
+    with_field(std.bytes.of_str(std.json.encode(facts)), "code", code.view_of())
+}
+
+/// The object `json`, with one more field whose value is written already.
+pub fn with_field(json: [u8], name: str, value: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(json.len() + value.len() + name.len() + 8)
+    out.push_bytes(json[0..json.len() - 1])
+    if json.len() > 2 { out.push_byte(',') }
+    std.json.push_str_with(mut out, name, std.json.PutStrOptions {})
+    out.push_byte(':')
+    out.push_bytes(value)
+    out.push_byte('}')
+    std.bytes.Bytes.into_vec(move out)
+}
+
+priv fn first_line(text: str) -> str {
+    let end = std.bytes.find_byte(text, 0, std.num.min(text.len(), 200), '\n')
+    text[0..text.floor_char_boundary(end)].clone()
+}
+
+/// What `e`, a symbolic link at `path`, leads to. Only the last step is followed: a link to a link is one.
+pub fn target_of(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, e: Entry) -> Target needs { Reading } fails { bs.vcs.Error } {
+    kept<Target>(key_of(p, "target", commit.hex(), path.bytes()), {
+        =>
+        let part = bs.files.read(p.git, id_in(e)?, MOST_TARGET)?
+        let there = place_of_link(path, part.bytes)
+        let target = Target { text: std.text.from_utf8_lossy(part.bytes), link: .None, kind: "", outside: there is .None }
+        if there is .Some(to) {
+            let found: Option<str> = if to.is_top() { .Some("dir") } else if entry(p, commit, to)? is .Some(one) { .Some(one.kind.clone()) } else { .None }
+            if found is .Some(kind) {
+                target.kind = kind
+                target.link = .Some(encoded(to.bytes()))
+            }
+        }
+        target
+    })?
+}
+
+/// The path that the text of a link at `path` means, or `None` if that is not in the repository.
+priv fn place_of_link(path: bs.vcs.TreePath, text: [u8]) -> Option<bs.vcs.TreePath> {
+    if text.is_empty() || text[0] == '/' || text.len() >= MOST_TARGET { return .None }
+    let parts: Vec<Vec<u8>> = []
+    if path.split() is .Some((dir, _)) { for one in split_path(dir.bytes()) { parts.push(one.clone()) } }
+    for one in split_path(text) {
+        if one.view_of() == b"." { continue }
+        if one.view_of() == b".." { if (try parts.pop()).is_err() { return .None } } else { parts.push(one.clone()) }
+    }
+    let joined: Vec<u8> = []
+    for one in parts {
+        if !joined.is_empty() { joined.push('/') }
+        for b in one { joined.push(b) }
+    }
+    bs.vcs.TreePath.parse(joined)
+}
+
+/// The names in a path, without empty ones.
+priv fn split_path(bytes: [u8]) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.bytes.find_byte(bytes, at, bytes.len(), '/')
+        if end > at { out.push(bytes[at..end].to_vec()) }
+        at = end + 1
+    }
+    out
+}
+
+/// A path as it stands in an address: the `/` stay, everything else that needs it gets a `%`.
+pub fn encoded(path: [u8]) -> str {
+    let out = ""
+    let first = true
+    for one in split_path(path) {
+        if !first { out.push("/") }
+        first = false
+        std.url.encode_component_bytes(mut out, one)
+    }
+    out
+}
+
+/// What `.gitmodules` says about where the submodule at `path` comes from.
+priv fn submodule_address(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -> Option<str> needs { Reading } fails { bs.vcs.Error } {
+    let file = bs.vcs.TreePath.of(".gitmodules")?
+    let e = (entry(p, commit, file)?)?
+    if e.kind != "file" { return .None }
+    let part = bs.files.read(p.git, id_in(e)?, PICTURE_BYTES)?
+    address_in_modules(std.text.from_utf8_lossy(part.bytes), path.lossy())
+}
+
+priv fn address_in_modules(text: str, wanted: str) -> Option<str> {
+    let is_it = false
+    let address: Option<str> = .None
+    for line in text.split("\n") {
+        let one = line.trim()
+        if one.starts_with("[") {
+            if is_it && address is .Some(_) { return address }
+            is_it = false
+            address = .None
+            continue
+        }
+        let at = std.bytes.find_byte(one, 0, one.len(), '=')
+        if at == one.len() { continue }
+        let value = one[at + 1..one.len()].clone().trim().clone()
+        match one[0..at].clone().trim().clone() {
+            "path" => { is_it = value == wanted },
+            "url" => { address = .Some(value[0..value.floor_char_boundary(std.num.min(value.len(), MOST_TARGET))].clone()) },
+            _ => (),
+        }
+    }
+    if is_it { address } else { .None }
+}

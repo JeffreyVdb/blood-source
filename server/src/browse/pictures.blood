@@ -1,0 +1,95 @@
+/// Which picture some bytes are. Only the bytes count, never the name of the file: a browser gets the
+/// type from here, so that nobody can pass a page off as a picture.
+namespace bs.browse
+
+@derive(Eq, Show, std.Json)
+pub struct Picture {
+    /// For people, such as `PNG`.
+    pub format: str,
+    /// In pixels, if the beginning of the file says it.
+    pub width: Option<u64>,
+    pub height: Option<u64>,
+}
+
+/// `None` for everything that is not one of the five kinds that every browser shows and that can hold no
+/// script. The first 64 KiB of a file are enough.
+pub fn picture_of(b: [u8]) -> Option<Picture> {
+    if starts(b, 0, b"\x89PNG\r\n\x1a\n") { return .Some(sized("PNG", be32(b, 16), be32(b, 20))) }
+    if starts(b, 0, b"GIF87a") || starts(b, 0, b"GIF89a") { return .Some(sized("GIF", le(b, 6, 2), le(b, 8, 2))) }
+    if starts(b, 0, b"\xff\xd8\xff") {
+        let (width, height) = jpeg_size(b)
+        return .Some(sized("JPEG", width, height))
+    }
+    if starts(b, 0, b"RIFF") && starts(b, 8, b"WEBP") {
+        let (width, height) = webp_size(b)
+        return .Some(sized("WebP", width, height))
+    }
+    if starts(b, 4, b"ftypavif") || starts(b, 4, b"ftypavis") {
+        let (width, height) = avif_size(b)
+        return .Some(sized("AVIF", width, height))
+    }
+    .None
+}
+
+/// What a browser calls it.
+pub fn Picture.content_type(p: Picture) -> str { "image/${std.text.ascii_lower_str(p.format)}" }
+
+/// Whether this is the text of an SVG drawing. It can hold a script, so it may only be sent where none runs.
+pub fn is_svg(name: [u8], start: [u8]) -> bool {
+    let low = std.text.ascii_lower_str(std.text.from_utf8_lossy(name))
+    low.ends_with(".svg") && std.bytes.rfind(start, b"<svg") is .Some(_)
+}
+
+priv fn sized(format: str, width: u64, height: u64) -> Picture {
+    let known = width > 0 && height > 0
+    Picture { format: format.clone(), width: if known { .Some(width) } else { .None }, height: if known { .Some(height) } else { .None } }
+}
+
+priv fn starts(b: [u8], at: u64, with: [u8]) -> bool { b.len() >= at + with.len() && b[at..at + with.len()] == with }
+
+/// 0 behind the end, as for all numbers here.
+priv fn at_or_zero(b: [u8], i: u64) -> u64 { if i < b.len() { b[i].to_u64() } else { 0 } }
+
+priv fn be32(b: [u8], i: u64) -> u64 { (at_or_zero(b, i) << 24) | (at_or_zero(b, i + 1) << 16) | be16(b, i + 2) }
+priv fn be16(b: [u8], i: u64) -> u64 { (at_or_zero(b, i) << 8) | at_or_zero(b, i + 1) }
+priv fn le(b: [u8], i: u64, bytes: u64) -> u64 {
+    let n: u64 = 0
+    for k in 0..bytes { n = n | (at_or_zero(b, i + k) << (8 * k)) }
+    n
+}
+
+/// Goes from one segment to the next until the one that describes the picture.
+priv fn jpeg_size(b: [u8]) -> (u64, u64) {
+    let at: u64 = 2
+    while at + 9 < b.len() {
+        if b[at] != 0xff { return (0, 0) }
+        let kind = b[at + 1]
+        if kind == 0xff { at += 1; continue }
+        if kind >= 0xc0 && kind <= 0xcf && kind != 0xc4 && kind != 0xc8 && kind != 0xcc { return (be16(b, at + 7), be16(b, at + 5)) }
+        at += 2 + be16(b, at + 2)
+    }
+    (0, 0)
+}
+
+priv fn webp_size(b: [u8]) -> (u64, u64) {
+    if starts(b, 12, b"VP8X") { return (le(b, 24, 3) + 1, le(b, 27, 3) + 1) }
+    if starts(b, 12, b"VP8L") {
+        let bits = le(b, 21, 4)
+        return ((bits & 0x3fff) + 1, ((bits >> 14) & 0x3fff) + 1)
+    }
+    if starts(b, 12, b"VP8 ") { return (le(b, 26, 2) & 0x3fff, le(b, 28, 2) & 0x3fff) }
+    (0, 0)
+}
+
+/// The largest of the boxes with a size: the picture can have parts and a small copy of itself. Each has
+/// four letters, four bytes of version, then both numbers.
+priv fn avif_size(b: [u8]) -> (u64, u64) {
+    let best: (u64, u64) = (0, 0)
+    for at in 0..std.num.min(b.len(), 4096) {
+        if b[at] != 'i' || !starts(b, at, b"ispe") { continue }
+        let (width, height) = (be32(b, at + 8), be32(b, at + 12))
+        // Both fit into 32 bits, so the product fits.
+        if width * height > best.0 * best.1 { best = (width, height) }
+    }
+    best
+}

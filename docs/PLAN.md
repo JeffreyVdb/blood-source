@@ -182,3 +182,12 @@ From phase 2:
 - Transfers happen at once, and only to oneself or to an organisation.
 - Topics, forks, stars, watchers and languages are always empty. `editorconfig` has no address.
 - `fj` was tested, but not T3 Code or `gt`, and not `fj repo clone --ssh`.
+
+From phase 3:
+
+*Reading source*
+- The file tree and "Go to file" leave out paths that are not UTF-8. Those files open from their folder.
+- There is no `raw/blob/{id}`.
+- Previews in the grid of pictures are the files themselves, up to 3 MB each and 60 at a time. There are no thumbnails.
+- A file of Git LFS is shown as the pointer that it is in Git, until phase 4b.
+- The links beside the lines of blame are 22 pixels high.
