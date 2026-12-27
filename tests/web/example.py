@@ -5,7 +5,7 @@ Everything is made up. Every name, address and commit is an example, and the sam
 two pictures of a page differ only where the page does. `Example(top)` makes it all in the directory
 `top` and starts the server. With `big`, there is also ada/atlas, which has that many files.
 
-    tests/web/example.py [--big FILES] BINARY
+    tests/web/example.py [--big FILES] [--history] BINARY
 
 runs it until Ctrl+C, to look around in it, or for `npm run dev`.
 """
@@ -22,6 +22,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import World  # noqa: E402
+from web import example_history  # noqa: E402
 
 PEOPLE = {
     "ada": ("Ada Fox", "ada@example.org"),
@@ -190,7 +191,7 @@ REPOSITORIES = [
 class Example(World):
     """The server with everybody and everything. `ada` administers it."""
 
-    def __init__(self, top, big=0, config=""):
+    def __init__(self, top, big=0, config="", history=False):
         super().__init__(top, people=PEOPLE, config=config, ssh=False)
         self.start()
         for name, (full_name, _) in PEOPLE.items():
@@ -205,6 +206,8 @@ class Example(World):
             self.add(owner, name, about, private, commits and commits())
         if big:
             self.add("ada", "atlas", "A large tree of files", False, large(big))
+        if history:
+            example_history.add_to(self)
 
     def sign_in(self, name):
         status, text, headers = self.raw("POST", "/api/blood-source/v1/session", json.dumps({"name": name, "password": accounts.PASSWORD}), Sec_Fetch_Site="same-origin")
@@ -236,13 +239,14 @@ class Example(World):
 def main():
     parse = argparse.ArgumentParser(description="Runs a server with examples until Ctrl+C.")
     parse.add_argument("--big", type=int, default=0, metavar="FILES", help="add ada/atlas, a repository with this many files")
+    parse.add_argument("--history", action="store_true", help="add ada/strange, ada/pictures and ada/long, see example_history.py")
     parse.add_argument("binary", type=Path)
     said = parse.parse_args()
     accounts.BINARY = said.binary.resolve()
     # Whoever ends this wants the server and its data gone too.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     with tempfile.TemporaryDirectory(prefix="blood-source-example-") as top:
-        w = Example(Path(top).resolve(), said.big)
+        w = Example(Path(top).resolve(), said.big, history=said.history)
         try:
             print(json.dumps({"address": f"http://{w.server.address}", "password": accounts.PASSWORD, "people": w.people_for_browsers()}, indent=2), flush=True)
             while w.server.process.poll() is None:

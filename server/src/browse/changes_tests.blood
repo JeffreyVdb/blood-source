@@ -92,10 +92,13 @@ test "histories are kept in pages" {
             assert steps(p, Trail { tips: [tip], path: at("f3"), follow: true }, 0, false)?.steps[0].path == .Some("f3")
             assert kind_at(p, tip, at("f3"))? == "file" && kind_at(p, tip, at("x"))? == ""
 
-            keep_tips(p, [tip, all[1]])
-            assert tips_named(p, name_of([tip, all[1]])) == .Some([tip, all[1]].to_vec()) && tips_named(p, "../x") is .None
             assert relation(p, all[5], tip)? == Relation { merge_base: .Some(all[5].hex()), ahead: 97, behind: 0 }
             assert whole(p, all[0])?.message == "" && whole(p, all[1])?.message == "commit 1\n\nbody"
+
+            bs.vcs.VersionControl.change_refs(p.git, [bs.vcs.RefChange { name: bs.vcs.RefName.branch("old") ?? { return }, before: .Missing, after: .Some(all[1]) }], "test")?
+            let tips = graph_tips(p, 7, .Some(tip), 10)?
+            assert tips.list() == [tip, all[1]].to_vec() && tips.branches == 1 && tips.name == name_of([tip, all[1]])
+            assert tips_named(p, tips.name) == .Some(tips) && tips_named(p, "../x") is .None
         }
     }
 }

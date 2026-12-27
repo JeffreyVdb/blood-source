@@ -153,29 +153,24 @@ priv const MOST_DRAWN: u64 = 1000
 
 /// The history of all branches together.
 priv fn graph(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let version = bs.browse.Refs.version(s.repo.id)?
-    let tips: Vec<bs.vcs.ObjectId> = []
     let main = bs.web.page.default_point(s)?
-    if main is .Some(here) { tips.push(here.commit) }
-    let drawn: u64 = 0
-    for r in bs.web.from_git(try bs.browse.by_date(s.place, version, .Branch))? {
-        if drawn >= MOST_DRAWN { break }
-        drawn += 1
-        if bs.vcs.ObjectId.parse(r.target) is .Some(id) && !tips.contains(id) { tips.push(id) }
-    }
+    let first: Option<bs.vcs.ObjectId> = if main is .Some(here) { .Some(here.commit) } else { .None }
+    let tips = bs.web.from_git(try bs.browse.graph_tips(s.place, bs.browse.Refs.version(s.repo.id)?, first, MOST_DRAWN))?
     let changed = false
-    if call.query("at") is .Some(name) && name != bs.browse.name_of(tips) {
+    if call.query("at") is .Some(name) && name != tips.name {
         if bs.browse.tips_named(s.place, name) is .Some(before) { tips = before } else { changed = true }
     }
     let skip = skip_in(call)
-    let found = if changed || tips.is_empty() { bs.browse.Steps { steps: [], more: false, is_cut: false, is_ordered: true, is_patient: true } } else {
-        bs.web.from_git(try bs.browse.steps(s.place, bs.browse.Trail { tips: tips.clone(), path: bs.vcs.TreePath.top() }, skip, is_patient(call)))?
+    let found = if changed || tips.ids.is_empty() { bs.browse.Steps { steps: [], more: false, is_cut: false, is_ordered: true, is_patient: true } } else {
+        bs.web.from_git(try bs.browse.steps(s.place, bs.browse.Trail { tips: tips.list(), name: tips.name.clone(), path: bs.vcs.TreePath.top() }, skip, is_patient(call)))?
     }
-    if found.more { bs.browse.keep_tips(s.place, tips) }
-    let trunk: Option<Trunk> = if found.is_ordered { trunk_in(s, tips)? } else { .None }
+    // Somebody may have pushed to the default branch since these tips were named. Then it is no longer all of it.
+    let trunk: Option<Trunk> = if first is .Some(id) && found.is_ordered && !changed {
+        .Some(Trunk { name: s.repo.default_branch.clone(), entry: id.hex(), is_tip: tips.ids.starts_with(id.hex()) })
+    } else { .None }
     bs.web.page.reply(mut call, Commits {
         page: "commits", repo: s.repo, point: .None, path: "", link: .None, kind: "dir", commits: rows(call, s, found.steps)?,
-        next: if found.more { .Some(Next { at: bs.browse.name_of(tips), skip: skip + bs.browse.PAGE_COMMITS }) } else { .None },
-        graph: found.is_ordered, trunk, complete: !found.is_cut, changed, branches: drawn,
+        next: if found.more { .Some(Next { at: tips.name.clone(), skip: skip + bs.browse.PAGE_COMMITS }) } else { .None },
+        graph: found.is_ordered, trunk, complete: !found.is_cut, changed, branches: tips.branches,
     })?
 }

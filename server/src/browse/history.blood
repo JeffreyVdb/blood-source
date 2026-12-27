@@ -16,6 +16,8 @@ pub const PATIENT_MS: u64 = 20_000
 /// Which history.
 pub struct Trail {
     pub tips: Vec<bs.vcs.ObjectId>,
+    /// `name_of(tips)`, if somebody worked it out already.
+    pub name: str = "",
     pub without: Option<bs.vcs.ObjectId> = .None,
     pub path: bs.vcs.TreePath,
     /// `path` is a file, whose earlier names count too.
@@ -57,7 +59,7 @@ pub fn name_of(ids: [bs.vcs.ObjectId]) -> str {
 
 /// A page of a history. `skip` is a multiple of [[PAGE_COMMITS]].
 pub fn steps(p: Place, t: Trail, skip: u64, is_patient: bool) -> Steps needs { Reading } fails { bs.vcs.Error } {
-    let start = key_of(p, if t.follow { "file-walk" } else { "walk" }, "${name_of(t.tips)}/${if t.without is .Some(id) { id.hex() } else { "" }}", t.path.bytes())
+    let start = key_of(p, if t.follow { "file-walk" } else { "walk" }, "${if t.name.is_empty() { name_of(t.tips) } else { t.name }}/${if t.without is .Some(id) { id.hex() } else { "" }}", t.path.bytes())
     let key = "$start/$skip"
     let kept: Option<Steps> = .None
     if Cache.get(key) is .Some(bytes) && (try std.json.decode_bytes<Steps>(bytes)) is .Ok(one) { kept = .Some(one) }
@@ -115,21 +117,46 @@ pub fn entry_of(p: Place, trunk: bs.vcs.ObjectId, tip: bs.vcs.ObjectId) -> Optio
     found
 }
 
+/// The branches that a graph begins with.
+@derive(Eq, Show, std.Json)
+pub struct Tips {
+    /// `name_of` their commits. Later pages name it, so that the lanes stay as they are when somebody pushes.
+    pub name: str,
+    /// Their commits, each once, in one text.
+    pub ids: str,
+    /// How many branches they are of.
+    pub branches: u64,
+}
+
+pub fn Tips.list(t: Tips) -> Vec<bs.vcs.ObjectId> { [id for line in t.ids.split(" ") if bs.vcs.ObjectId.parse(line) is .Some(id)] }
+
+/// `first` and the `most` branches that changed last.
+pub fn graph_tips(p: Place, version: i64, first: Option<bs.vcs.ObjectId>, most: u64) -> Tips needs { Reading } fails { bs.vcs.Error } {
+    let key = key_of(p, "graph", "$version", std.bytes.of_str(if first is .Some(id) { id.hex() } else { "" }))
+    let tips = kept<Tips>(key, {
+        =>
+        let seen: std.Set<str> = std.Set.new()
+        let ids: Vec<bs.vcs.ObjectId> = []
+        if first is .Some(id) { let _ = seen.insert(id.hex()); ids.push(id) }
+        let branches: u64 = 0
+        for r in by_date(p, version, .Branch)? {
+            if branches >= most { break }
+            branches += 1
+            if seen.insert(r.target.clone()) && bs.vcs.ObjectId.parse(r.target) is .Some(id) { ids.push(id) }
+        }
+        Tips { name: name_of(ids), ids: std.text.join([id.hex() for id in ids], " "), branches }
+    })?
+    Cache.put(tips_key(p, tips.name), std.bytes.of_str(std.json.encode(tips)))
+    tips
+}
+
 /// The name can be anything that somebody wrote into an address, so it goes where a path would.
 priv fn tips_key(p: Place, name: str) -> str { key_of(p, "tips", "", std.bytes.of_str(name)) }
 
-/// Commits that somebody can come back to by a name, for as long as there is room.
-pub fn keep_tips(p: Place, ids: [bs.vcs.ObjectId]) needs { Cache } {
-    let key = tips_key(p, name_of(ids))
-    if Cache.get(key) is .Some(_) { return }
-    let out = std.bytes.Bytes.new()
-    for id in ids { out.push_str("${id.hex()}\n") }
-    Cache.put(key, out.view_of())
-}
-
-pub fn tips_named(p: Place, name: str) -> Option<Vec<bs.vcs.ObjectId>> needs { Cache } {
+/// Tips of an earlier answer, for as long as there is room.
+pub fn tips_named(p: Place, name: str) -> Option<Tips> needs { Cache } {
     let bytes = Cache.get(tips_key(p, name)) ?? return .None
-    .Some([id for line in std.text.from_utf8_lossy(bytes).split("\n") if bs.vcs.ObjectId.parse(line) is .Some(id)])
+    (try std.json.decode_bytes<Tips>(bytes)).ok()
 }
 
 /// A branch or tag with the commit it leads to.

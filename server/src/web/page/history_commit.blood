@@ -99,7 +99,7 @@ priv fn contact(who: bs.browse.Signature, mut faces: bs.web.page.Faces) -> Conta
 /// `Name <address>`.
 priv fn contact_in(value: str, mut faces: bs.web.page.Faces) -> Option<Contact> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
     if !value.ends_with(">") { return .None }
-    let open = value.find("<") ?? return .None
+    let open = value.rfind("<") ?? return .None
     let email = value[open + 1..value.len() - 1].clone()
     if !email.contains("@") || email.contains("<") || email.contains(" ") { return .None }
     .Some(contact(bs.browse.Signature { name: value[0..open].trim(), email, seconds: 0, zone: 0 }, mut faces)?)

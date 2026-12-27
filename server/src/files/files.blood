@@ -48,7 +48,7 @@ pub fn open(repo: bs.vcs.Repository, file: bs.vcs.ObjectId) -> bs.vcs.Stream nee
 }
 
 /// A pointer is smaller than this, says the specification of Git LFS.
-priv const MOST_POINTER: u64 = 1023
+pub const MOST_POINTER: u64 = 1023
 priv const VERSION: str = "version https://git-lfs.github.com/spec/v1"
 
 /// Reads a pointer: lines of a key and a value, `version` first, with `oid` and `size` once each.
