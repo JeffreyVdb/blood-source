@@ -211,8 +211,8 @@ priv fn write_down(p: Pushed, e: bs.events.Event, said: Vec<Said>, site: str) ne
                 VALUES ($target, $own, ${one.commit}, $closes, ${by.account}, $now) ON CONFLICT DO NOTHING")?
             if !closes || !one.is_default || m.is_merge { continue }
             let doer = by.account ?? continue
-            let who = if m.repository_id == own { by.here.clone() } else { by.elsewhere.clone() }
-            if !may_close(who, Target { id: target, repository_id: m.repository_id, author_id: m.author_id })? { continue }
+            let t = Target { id: target, repository_id: m.repository_id, author_id: m.author_id }
+            if !(if m.repository_id == own { may_close(by.here, t)? } else { may_close(by.elsewhere, t)? }) { continue }
             if was_answered(target, one.commit, e.happened_at)? { continue }
             let detail = std.json.encode(ClosedBy { reason: "done", commit: one.commit.clone(), repository: own })
             let _ = bs.board.close_for_now(target, doer, detail)?

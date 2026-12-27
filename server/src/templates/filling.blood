@@ -1,0 +1,114 @@
+/// The answers to a form as Markdown: a heading for each question, and the answer below it.
+namespace bs.templates
+
+/// Stands where nobody answered.
+priv const NOTHING: str = "_No response_"
+
+priv fn filled(fields: Vec<Field>, answers: Vec<Answer>) -> str fails { bs.work.Failure } {
+    let given: std.Map<str, Vec<str>> = std.Map.new()
+    for a in answers { given.insert(a.id.clone(), a.values.clone()) }
+    let out: Vec<str> = []
+    let question: u64 = 0
+    for f in fields {
+        if f.kind == .Markdown {
+            if f.shown.in_content { out.push(f.value.trim().clone()) }
+            continue
+        }
+        question += 1
+        // What the form does not show has the value of the file.
+        let values: Vec<str> = []
+        if f.shown.in_form { values = given.lookup(f.id) ?? [] } else if f.options.is_empty() { values.push(f.value.clone()) }
+        let said = if f.options.is_empty() { text_answer(f, values, question)? } else { chosen(f, values, question)? }
+        if f.shown.in_content { out.push("### ${f.label}\n\n$said") }
+    }
+    std.text.join(out, "\n\n")
+}
+
+priv fn text_answer(f: Field, values: Vec<str>, question: u64) -> str fails { bs.work.Failure } {
+    if values.len() > 1 { fail bs.work.Failure.Bad(.AnswerNotOffered { question }) }
+    let raw = if values.is_empty() { "" } else { values[0].replace("\r\n", "\n") }
+    let text = if f.kind == .Input { one_line(raw) } else { without_blank_lines(raw) }
+    if text.trim() == "" {
+        if f.is_required && f.shown.in_form { fail bs.work.Failure.Bad(.AnswerMissing { question }) }
+        return NOTHING.clone()
+    }
+    if f.is_number && f.shown.in_form && !is_number(text) { fail bs.work.Failure.Bad(.AnswerNotNumber { question }) }
+    if f.render is .Some(language) { fenced(text, language) } else { text }
+}
+
+priv fn chosen(f: Field, values: Vec<str>, question: u64) -> str fails { bs.work.Failure } {
+    let picked: std.Set<str> = std.Set.new()
+    for v in values {
+        let is_offered = false
+        for o in f.options { if o.label == v && o.shown.in_form { is_offered = true } }
+        if !is_offered || !picked.insert(v.clone()) || (!f.takes_several && picked.len() > 1) { fail bs.work.Failure.Bad(.AnswerNotOffered { question }) }
+    }
+    if f.is_required && f.shown.in_form && picked.is_empty() { fail bs.work.Failure.Bad(.AnswerMissing { question }) }
+    let out: Vec<str> = []
+    for o in f.options {
+        let is_picked = picked.contains(o.label)
+        if f.kind == .Dropdown {
+            if is_picked { out.push(o.label.clone()) }
+            continue
+        }
+        if o.is_required && o.shown.in_form && f.shown.in_form && !is_picked { fail bs.work.Failure.Bad(.AnswerMissing { question }) }
+        if o.shown.in_content { out.push("- [${if is_picked { "x" } else { " " }}] ${o.label}") }
+    }
+    if out.is_empty() { return NOTHING.clone() }
+    std.text.join(out, if f.kind == .Dropdown { ", " } else { "\n" })
+}
+
+/// `-1.5e3`, as a browser takes it in a field for numbers.
+priv fn is_number(text: str) -> bool {
+    let s: [u8] = text
+    let i: u64 = if s.len > 0 && (s[0] == '-' || s[0] == '+') { 1 } else { 0 }
+    let whole = digits(s, i)
+    i += whole
+    let part: u64 = 0
+    if i < s.len && s[i] == '.' {
+        part = digits(s, i + 1)
+        if part == 0 { return false }
+        i += part + 1
+    }
+    if whole + part == 0 { return false }
+    if i < s.len && (s[i] == 'e' || s[i] == 'E') {
+        i += 1
+        if i < s.len && (s[i] == '-' || s[i] == '+') { i += 1 }
+        let power = digits(s, i)
+        if power == 0 { return false }
+        i += power
+    }
+    i == s.len
+}
+
+priv fn digits(s: [u8], from: u64) -> u64 {
+    let n: u64 = 0
+    while from + n < s.len && s[from + n] >= '0' && s[from + n] <= '9' { n += 1 }
+    n
+}
+
+/// Without empty lines around it. Blanks before the first word stay, because they can mean something.
+priv fn without_blank_lines(text: str) -> str {
+    let lines = text.split("\n")
+    let from: u64 = 0
+    let to = lines.len()
+    while from < to && lines[from].trim() == "" { from += 1 }
+    while to > from && lines[to - 1].trim() == "" { to -= 1 }
+    std.text.join(lines[from..to].to_vec(), "\n")
+}
+
+/// The text as code, however many backticks are in it.
+priv fn fenced(text: str, language: str) -> str {
+    let most: u64 = 2
+    let row: u64 = 0
+    for b in std.bytes.of_str(text) {
+        row = if b == '`' { row + 1 } else { 0 }
+        most = std.num.max(most, row)
+    }
+    let fence = std.bytes.Bytes.new()
+    for _ in 0..most + 1 { fence.push_byte('`') }
+    let mark = fence.into_str_lossy()
+    // A word with a backtick would end the line of the fence.
+    let word = language.replace("`", "")
+    "$mark$word\n$text\n$mark"
+}

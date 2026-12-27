@@ -2,6 +2,9 @@ namespace markdown
 
 priv const SITE: str = "https://code.example"
 
+/// As `same`, in this file, where `blood lint` sees that it asserts.
+priv fn expect_same(got: str, want: str) needs { std.test.Asserts } { same(got, want) }
+
 /// What a text refers to, with `+` for what it closes.
 priv fn found(text: str) -> str {
     let out = std.bytes.Bytes.new()
@@ -31,7 +34,7 @@ test "what is a reference" {
         // `md` gives text in pieces.
         ("*#4* **ada/engine#5** ~~!6~~ \\#7 &#35;8 [#9] a_b_#1", "#4 ada/engine#5 !6 #7 #8 #9"),
         ("# Heading #4\n\n- item #5\n\n> quote #6\n\n|a|b|\n|-|-|\n|#7|`#8`|\n\nnote[^1]\n\n[^1]: note #9", "#4 #5 #6 #7 #9"),
-    ] { same(found(text), want) }
+    ] { expect_same(found(text), want) }
 }
 
 test "nothing in code, in links or in images counts" {
@@ -39,7 +42,7 @@ test "nothing in code, in links or in images counts" {
         "`#4`", "``@ada #4``", "```\ncloses #4\n```", "~~~sh\n#4\n~~~", "    #4", "<code>#4</code>", "<pre>\n#4 @ada\n</pre>", "<kbd>#4</kbd>", "<samp>*#4*</samp>",
         "<code><b>#4</b></code>", "[#4](https://b.example)", "[see @ada](x)", "![#4](x.png)", "<!-- #4 -->", "<a href=\"x\">#4</a>", "<img alt=\"#4\" src=\"x\">",
         "https://b.example/#4", "<https://b.example/@ada>", "[x]: #4", "ada@code.example", "<script>#4</script>", "- `closes #4`",
-    ] { same(found(text), "") }
+    ] { expect_same(found(text), "") }
 }
 
 test "words that close" {
@@ -49,25 +52,25 @@ test "words that close" {
         ("closing #4", "#4"), ("closes the #4", "#4"), ("closes *that* #4", "#4"), ("`closes` #4", "#4"), ("closes\n\n#4", "#4"),
         ("closes @ada", "@ada"), ("closes https://code.example/ada/engine/issues/4", "+https://code.example/ada/engine/issues/4"),
         ("closes [that](https://code.example/a)", "+https://code.example/a"), ("closes. https://code.example/a", "https://code.example/a"),
-    ] { same(found(text), want) }
+    ] { expect_same(found(text), want) }
 }
 
 test "addresses of the site" {
-    same(found("https://code.example/a/b <https://code.example/c> [x](https://code.example/d \"t\") https://code.example.org/e https://code.example"),
+    expect_same(found("https://code.example/a/b <https://code.example/c> [x](https://code.example/d \"t\") https://code.example.org/e https://code.example"),
         "https://code.example/a/b https://code.example/c https://code.example/d")
     assert candidates("https://code.example/a #4", "").len() == 1
 }
 
 test "links to references" {
-    same(linked("See #4 & #5.", ["#4"]), "<p>See <a class=\"reference\" href=\"/to\" title=\"A &quot;title&quot;\">#4</a> &amp; #5.</p>\n")
-    same(linked("*@ada*, `@ada`", ["@ada"]), "<p><em><a class=\"mention\" href=\"/to\" title=\"A &quot;title&quot;\">@ada</a></em>, <code>@ada</code></p>\n")
-    same(linked("1234567", ["1234567"]), "<p><a class=\"commit\" href=\"/to\" title=\"A &quot;title&quot;\">1234567</a></p>\n")
-    same(linked("[#4](x) **a#4**", ["#4"]), "<p><a href=\"/o/r/src/branch/main/docs/x\">#4</a> <strong>a#4</strong></p>\n")
+    expect_same(linked("See #4 & #5.", ["#4"]), "<p>See <a class=\"reference\" href=\"/to\" title=\"A &quot;title&quot;\">#4</a> &amp; #5.</p>\n")
+    expect_same(linked("*@ada*, `@ada`", ["@ada"]), "<p><em><a class=\"mention\" href=\"/to\" title=\"A &quot;title&quot;\">@ada</a></em>, <code>@ada</code></p>\n")
+    expect_same(linked("1234567", ["1234567"]), "<p><a class=\"commit\" href=\"/to\" title=\"A &quot;title&quot;\">1234567</a></p>\n")
+    expect_same(linked("[#4](x) **a#4**", ["#4"]), "<p><a href=\"/o/r/src/branch/main/docs/x\">#4</a> <strong>a#4</strong></p>\n")
     // Hostile targets stay in their attributes.
     let targets: std.Map<str, Target> = std.Map.new()
     targets.insert("#4", Target { href: "/\"><script>", title: "<b>\"", text: .Some("x") })
     targets.insert("$SITE/a", Target { href: "/a", text: .Some("ada/<b>#4") })
-    same(render_linked("#4 $SITE/a $SITE/b", docs(), SITE, targets),
+    expect_same(render_linked("#4 $SITE/a $SITE/b", docs(), SITE, targets),
         "<p><a class=\"reference\" href=\"/&quot;&gt;&lt;script&gt;\" title=\"&lt;b&gt;&quot;\">#4</a> <a class=\"reference\" href=\"/a\">ada/&lt;b&gt;#4</a> <a href=\"$SITE/b\" rel=\"nofollow noopener noreferrer\">$SITE/b</a></p>\n")
 }
 
@@ -76,7 +79,7 @@ test "without a target the output is that of a file" {
         "# A #4\n\nText @ada *b* #4<br>c\n\n<table>x #4<tr><td>#5</table>\n\n![a](b.png) ![c](https://d.example/e.png) #6\n\n> [!NOTE]\n> #7",
         "a[^1] #4 b[^2]\n\n[^1]: one #5\n[^2]: two\n\n    more", "- #4\n- b\n\n1. c\n\n   d #5", "<div>#4 <p>x <h2>y #5</h2> z</div>", "<li>#4 <tr>#5", "a  \nb #4\\\nc",
     ]
-    for text in texts { same(render_linked(text, docs(), SITE, std.Map.new()), render(text, docs())) }
+    for text in texts { expect_same(render_linked(text, docs(), SITE, std.Map.new()), render(text, docs())) }
 }
 
 test "at most so many candidates" {
@@ -89,12 +92,12 @@ test "text that is made to be slow" {
     for piece in ["#", "@", "a/b#", "a", "!1", " ", "closes ", "[ ] ", "- [ ] x\n", "`", "0123456789abcdef", "@a", "a-", "*#4", "https://code.example/a "] {
         let text = std.bytes.Bytes.new()
         while text.len() < 65_536 { text.push_str(piece) }
-        let _ = candidates(text.into_str_lossy(), SITE)
+        assert candidates(text.into_str_lossy(), SITE).len() <= MOST_CANDIDATES
     }
 }
 
 test "boxes have numbers" {
-    same(render_linked("- [ ] a\n- [x] b\n\n  1. [X] c\n", docs(), SITE, std.Map.new()).replace("\n", ""),
+    expect_same(render_linked("- [ ] a\n- [x] b\n\n  1. [X] c\n", docs(), SITE, std.Map.new()).replace("\n", ""),
         "<ul><li class=\"task\"><p><input type=\"checkbox\" disabled data-task=\"0\" aria-label=\"Not done\"> a</p></li><li class=\"task\"><p><input type=\"checkbox\" disabled data-task=\"1\" checked aria-label=\"Done\"> b</p><ol><li class=\"task\"><input type=\"checkbox\" disabled data-task=\"2\" checked aria-label=\"Done\"> c</li></ol></li></ul>")
 }
 

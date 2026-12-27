@@ -182,6 +182,10 @@ pub enum Code {
     LastColumn,
     OneBoard,
     NoProjectWorkflows,
+    /// `question` counts what a form asks for, from 1. Text between the questions does not count.
+    AnswerMissing { question: u64 },
+    AnswerNotNumber { question: u64 },
+    AnswerNotOffered { question: u64 },
 }
 
 /// The code, the facts and the sentence. A code never says more than its sentence.
@@ -391,6 +395,9 @@ pub fn Code.said(c: Code) -> Said {
         .LastColumn => said("last-column", "A board needs at least one column."),
         .OneBoard => said("one-board", "A repository has exactly one board. It cannot be renamed, closed or deleted, and there cannot be a second one."),
         .NoProjectWorkflows => said("no-project-workflows", "A board has no workflows here. Closing an issue moves its card to the column for what is done, and the other way round."),
+        .AnswerMissing { question } => said_with("answer-missing", [("question", .Count(question.to_i64()))], "Question $question of the form needs an answer."),
+        .AnswerNotNumber { question } => said_with("answer-not-number", [("question", .Count(question.to_i64()))], "The answer to question $question of the form has to be a number."),
+        .AnswerNotOffered { question } => said_with("answer-not-offered", [("question", .Count(question.to_i64()))], "The form does not offer this answer to question $question."),
     }
 }
 

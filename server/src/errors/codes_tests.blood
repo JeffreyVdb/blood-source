@@ -30,6 +30,7 @@ priv fn samples() -> Vec<Code> {
         .OtherFormat { is: .Sha256, sent: .Sha1 },
         // The board, references and templates
         .BadColor, .CardsNeedColumn, .LastColumn, .OneBoard, .NoProjectWorkflows,
+        .AnswerMissing { question: 2 }, .AnswerNotNumber { question: 2 }, .AnswerNotOffered { question: 2 },
     ]
     for field in [Needed.Content, .Files, .Sha] { all.push(.Missing { field }) }
     for with in [Work.Anything, .Requests, .Pushes] { all.push(.Busy { with }) }

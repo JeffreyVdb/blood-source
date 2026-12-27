@@ -321,7 +321,7 @@ priv fn count_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
 }
 
 priv fn refer_until_halted(db: bs.store.Handle, l: bs.store.Layout, site: str) needs {
-    csqlite.Sys, std.sys.Clock, std.sys.Random, std.Log, bs.vcs.VersionControl, bs.vcs.Engine,
+    csqlite.Sys, std.sys.Clock, std.Log, bs.vcs.VersionControl, bs.vcs.Engine,
 } {
     provide { bs.store.Database(db) } { bs.references.follow_pushes(l, site) }
 }

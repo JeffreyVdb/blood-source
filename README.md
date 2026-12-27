@@ -39,7 +39,7 @@ Open <http://localhost:8000> for the landing page, or <http://localhost:8000/sys
 | | |
 |---|---|
 | `server/` | The program `blood-source` |
-| `pkg/` | SQLite for Blood's `sql`, OpenSSL, the HTTP server, colours for code, and Markdown |
+| `pkg/` | SQLite for Blood's `sql`, OpenSSL, the HTTP server, colours for code, Markdown, and a small part of YAML |
 | `web/`, `locales/` | The web interface, built into the program, and its texts |
 | `tests/`, `scripts/` | Tests against the real program; setup, checks and builds |
 | `ui/` | What ships: tokens, components, fonts, icons, mark, commit graph, pages. No build step. |

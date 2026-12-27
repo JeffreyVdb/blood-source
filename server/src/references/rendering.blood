@@ -92,7 +92,7 @@ priv fn commits_meant(it: bs.repositories.Repository, words: Vec<str>) -> Vec<(s
 priv fn ask_git(git: bs.vcs.Repository, words: Vec<str>) -> Vec<(str, str, str)> needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
     let ids = bs.vcs.VersionControl.find_commits(git, words)?
     let there: Vec<bs.vcs.ObjectId> = []
-    for id in ids { if id is .Some(one) { there.push(one.clone()) } }
+    for id in ids { if id is .Some(one) { there.push(one) } }
     if there.is_empty() { return [] }
     let titles: std.Map<str, str> = std.Map.new()
     for c in bs.vcs.VersionControl.commits(git, there)? { titles.insert(c.id.hex(), c.message.lossy().split("\n")[0].clone()) }

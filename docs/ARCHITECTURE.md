@@ -17,6 +17,7 @@ One process, one binary, one data directory. What to build when is in [PLAN.md](
 | `pkg/httpd/` | HTTP server with blocking handlers and streamed bodies, on the parser and router of Blood's `http`. Knows nothing of Blood Source. |
 | `pkg/highlight/` | Colours for source code in forty languages. [HIGHLIGHTING.md](HIGHLIGHTING.md) says how it was chosen and how to add one. Computes only. Knows nothing of Blood Source. |
 | `pkg/markdown/` | Markdown to HTML that is safe to put into our page, on Blood's `md`. The only place that makes HTML out of what people wrote. Computes only. Knows nothing of Blood Source. |
+| `pkg/smallyaml/` | The part of YAML that people write by hand, for templates of issues. No anchors, aliases or tags, and limits on size and depth. Computes only. Knows nothing of Blood Source. |
 | `server/` | The program: package `blood_source`, namespace `bs`. |
 | `web/` | Web interface: SolidJS and Vite. Its build is packed into the binary. |
 | `ui/` | Design system and landing page: static, no build step. `web/` takes tokens, styles, fonts and icons from here. |

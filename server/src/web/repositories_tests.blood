@@ -149,6 +149,12 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("DELETE /board/cards/{number}", 401, 403, 204, 204),
         ("GET /issues/{number}/mentions", 200, 200, 200, 200),
         ("POST /rendered", 401, 200, 200, 200),
+        ("GET /templates", 200, 200, 200, 200),
+        // The file is no form. What it answers with one is in tests/templates/run.py.
+        ("POST /templates/filled", 401, 404, 404, 404),
+        ("GET /issue_templates", 200, 200, 200, 200),
+        ("GET /issue_config", 200, 200, 200, 200),
+        ("GET /issue_config/validate", 200, 200, 200, 200),
         // The same board, as Gitea's projects.
         ("GET /projects", 200, 200, 200, 200),
         ("POST /projects", 401, 403, 409, 409),
@@ -192,7 +198,7 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 /// Every field that any of them needs.
 priv const REPOSITORY_BODY: str = r#"{"description":"x","new_owner":"acme","permission":"read","new_branch_name":"more","name":"newer","tag_name":"v2","content":"dHdvCg==",
     "sha":"5626abf0f72e58d7a153368ba57db4c673c0e171","files":[{"operation":"create","path":"n","content":""}],
-    "title":"Board","order":[-3,-2,-1],"column":-1,"column_ids":[-3,-2,-1],"column_id":-1,"text":"x"}"#
+    "title":"Board","order":[-3,-2,-1],"column":-1,"column_ids":[-3,-2,-1],"column_id":-1,"text":"x","file":"n","answers":[]}"#
 
 /// The line of the table for `r`. An address that ends with a name with slashes has two routes and one line.
 priv fn line_of(r: Route) -> str {

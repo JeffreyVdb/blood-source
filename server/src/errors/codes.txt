@@ -6,6 +6,9 @@ activity-always-shown {} Activity cannot be hidden here.
 agent-beyond-person {} An agent can only be where its person is a member, and with no higher role.
 already-member {} The account is a member already.
 ambiguous-id {} This short id fits several commits. Write more of it.
+answer-missing {"question":2} Question 2 of the form needs an answer.
+answer-not-number {"question":2} The answer to question 2 of the form has to be a number.
+answer-not-offered {"question":2} The form does not offer this answer to question 2.
 answer-too-large {} The answer would be too large. Ask for less at once.
 bad-archive {} An archive can be a .zip or a .tar.gz.
 bad-authorization {} The Authorization header is not valid. Use "token", "Bearer" or "Basic".

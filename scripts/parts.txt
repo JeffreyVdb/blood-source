@@ -13,6 +13,7 @@ required tests pkg/csqlite/src
 required tests pkg/highlight/src
 required tests pkg/httpd/src
 required tests pkg/markdown/src
+required tests pkg/smallyaml/src
 required file pkg/markdown/spec/README.md
 required file web/package.json
 required file web/package-lock.json
@@ -42,3 +43,4 @@ required file tests/crash/run.py
 required file tests/activity/run.py
 required file tests/board/run.py
 required file tests/references/run.py
+required file tests/templates/run.py
