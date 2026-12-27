@@ -32,12 +32,32 @@ Blood Source takes each setting from the first place that has it:
 | `http.listen` | `BLOOD_SOURCE_HTTP_LISTEN` | `--listen` | `127.0.0.1:3000` | Address and port to listen on. IPv6 goes in brackets: `[::1]:3000`. Port 0 takes any free port |
 | `http.workers` | `BLOOD_SOURCE_HTTP_WORKERS` | `--workers` | `64` | How many requests are answered at the same time, 1 to 4096. The highest number for your machine can be lower, because it depends on the number of processor cores. If yours is too high, the server says so and does not start |
 | `http.drain_seconds` | `BLOOD_SOURCE_HTTP_DRAIN_SECONDS` | `--drain-seconds` | `30` | How long running requests may take to finish on shutdown, 0 to 3600 |
+| `oidc.issuer` | `BLOOD_SOURCE_OIDC_ISSUER` | none | not set | The address of the OpenID Connect provider that people sign in with, exactly as it calls itself. It has to start with `https://` |
+| `oidc.client_id` | `BLOOD_SOURCE_OIDC_CLIENT_ID` | none | not set | The name under which the provider knows this server |
+| `oidc.client_secret` | `BLOOD_SOURCE_OIDC_CLIENT_SECRET` | none | not set | The secret that the provider gave to this server. See [Secrets](#secrets) |
+| `oidc.name` | `BLOOD_SOURCE_OIDC_NAME` | none | `Single sign-on` | What the button for signing in with the provider says |
+| `oidc.ca_file` | `BLOOD_SOURCE_OIDC_CA_FILE` | none | not set | A file with the certificate authorities to trust for the provider, in PEM form. It replaces those of the system. An absolute path |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
 
 `blood-source help settings` shows the same list.
 
 The default address answers on this machine only. To reach the server from elsewhere, put a proxy such as Caddy in front of it. The server speaks HTTP, not HTTPS.
+
+## Signing in with a provider
+
+Set `oidc.issuer`, `oidc.client_id` and `oidc.client_secret` together, or none of them. They also need `public_url`, because the provider sends people back to that address.
+
+```toml
+public_url = "https://git.example.com"
+
+[oidc]
+issuer = "https://id.example.com"
+client_id = "blood-source"
+client_secret_file = "/etc/blood-source/oidc-secret"
+```
+
+The issuer is compared letter by letter, also a slash at its end. You find it as `issuer` in the provider's `/.well-known/openid-configuration`. The provider has to sign its ID tokens with RS256, PS256, ES256 or EdDSA (Ed25519).
 
 ## The file
 
@@ -65,7 +85,7 @@ The name of a variable is `BLOOD_SOURCE_` and the name of the setting in capital
 
 ## Secrets
 
-No setting is a secret yet. When one arrives, it can also be read from a file: add `_file` to its name in the file, or `_FILE` to its variable. Spaces and line breaks at the end of that file are dropped. Giving both the secret and its file is a mistake. No command shows the value of a secret.
+`oidc.client_secret` is a secret. It can also be read from a file: add `_file` to its name in the configuration file, or `_FILE` to its variable. Spaces and line breaks at the end of that file are dropped. Giving both the secret and its file is a mistake. No command shows the value of a secret.
 
 ## Logs
 

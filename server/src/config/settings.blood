@@ -24,6 +24,11 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "http.listen", default: "127.0.0.1:3000", about: "The address and port to listen on. Port 0 takes any free port." },
         Setting { key: "http.workers", default: "64", about: "How many requests are answered at the same time, from 1 to 4096." },
         Setting { key: "http.drain_seconds", default: "30", about: "How long running requests may take to finish on shutdown, from 0 to 3600." },
+        Setting { key: "oidc.issuer", about: "The address of the OpenID Connect provider that people sign in with, exactly as it calls itself." },
+        Setting { key: "oidc.client_id", about: "The name under which the provider knows this server." },
+        Setting { key: "oidc.client_secret", secret: true, about: "The secret that the provider gave to this server." },
+        Setting { key: "oidc.name", default: "Single sign-on", about: "What the button for signing in with the provider says." },
+        Setting { key: "oidc.ca_file", about: "A file with the certificate authorities to trust for the provider, instead of those of the system." },
         Setting { key: "log.level", default: "info", about: "The lowest log level to write: trace, debug, info, warn or error." },
         Setting { key: "log.format", default: "text", about: "How log lines look: text for people, json for machines." },
     ]
@@ -36,6 +41,8 @@ pub struct Config {
     /// Scheme and host, and the port if there is one, without a slash at the end.
     pub public_url: Option<str>,
     pub http: HttpConfig,
+    /// `None` when people do not sign in with a provider.
+    pub oidc: Option<OidcConfig>,
     pub log: LogConfig,
 }
 
@@ -48,6 +55,18 @@ pub struct HttpConfig {
     pub drain_seconds: u64,
 }
 
+/// The OpenID Connect provider. It has no `Show`, because of the secret.
+pub struct OidcConfig {
+    /// Starts with `https://`. It is compared letter by letter, so it stays as it was typed.
+    pub issuer: str,
+    pub client_id: str,
+    pub client_secret: str,
+    /// What the button says.
+    pub name: str,
+    /// An absolute path.
+    pub ca_file: Option<str>,
+}
+
 @derive(Copy)
 pub struct LogConfig {
     pub level: std.log.Level,
@@ -57,14 +76,17 @@ pub struct LogConfig {
 /// Reads every setting. The value after `??` only stands in for one that `r` has just complained
 /// about, so that the rest can still be read; such a configuration is never used.
 priv fn read_config(mut r: Reader) -> Config {
+    let public_url = take(mut r, "public_url", read_public_url) ?? .None
+    let oidc = read_oidc(mut r, public_url is .Some(_))
     let config = Config {
         data: take(mut r, "data", read_path) ?? "",
-        public_url: take(mut r, "public_url", read_public_url) ?? .None,
+        public_url,
         http: HttpConfig {
             listen: take(mut r, "http.listen", read_listen) ?? std.sys.SocketAddr.localhost(0),
             workers: take(mut r, "http.workers", { text => read_number(text, 1, 4096) }) ?? 1,
             drain_seconds: take(mut r, "http.drain_seconds", { text => read_number(text, 0, 3600) }) ?? 0,
         },
+        oidc,
         log: LogConfig {
             level: take(mut r, "log.level", read_level) ?? .Info,
             format: take(mut r, "log.format", read_format) ?? .Text,
@@ -76,3 +98,30 @@ priv fn read_config(mut r: Reader) -> Config {
     settle(mut r, "http.listen", config.http.listen.text())
     config
 }
+
+/// The provider, if there is one. The first three settings belong together, and people have to come
+/// back from the provider to an address that it knows.
+priv fn read_oidc(mut r: Reader, has_public_url: bool) -> Option<OidcConfig> {
+    let before = r.mistakes.len()
+    let missing: Vec<str> = []
+    for key in OIDC_NEEDED { if r.given.any({ g => g.key == key && g.text == "" }) { missing.push(key.clone()) } }
+    let issuer = take(mut r, "oidc.issuer", read_issuer) ?? ""
+    let client_id = take(mut r, "oidc.client_id", { text => read_words(text, 255) }) ?? ""
+    let client_secret = take(mut r, "oidc.client_secret", { text => read_words(text, 4096) }) ?? ""
+    let name = take(mut r, "oidc.name", { text => read_words(text, 60) }) ?? ""
+    let ca_file = take(mut r, "oidc.ca_file", read_ca_file) ?? .None
+    // A secret whose file cannot be read is empty too. That mistake has been noted already.
+    if missing.len() == OIDC_NEEDED.len() || r.mistakes.len() > before { return .None }
+    if !missing.is_empty() {
+        if !r.mistakes.any({ m => m.starts_with("oidc.") }) {
+            r.mistakes.push("${std.text.join(missing, " and ")} must be set too. Signing in with a provider needs oidc.issuer, oidc.client_id and oidc.client_secret.")
+        }
+        return .None
+    }
+    if !has_public_url && !r.mistakes.any({ m => m.starts_with("public_url") }) {
+        r.mistakes.push("public_url must be set too. The provider sends people back to that address after they signed in.")
+    }
+    .Some(OidcConfig { issuer, client_id, client_secret, name, ca_file })
+}
+
+priv const OIDC_NEEDED: [str; 3] = ["oidc.issuer", "oidc.client_id", "oidc.client_secret"]

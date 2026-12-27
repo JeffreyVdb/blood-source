@@ -4,11 +4,7 @@ namespace bs.config
 
 priv fn read_path(text: str) -> Result<str, str> {
     if !text.starts_with("/") { return .Err("Use an absolute path, starting with /.") }
-    for i in 0..text.len() {
-        let b = text.byte(i)
-        if b < 0x20 || b == 0x7f { return .Err("A path cannot hold control characters.") }
-    }
-    if bs.system.without_hazards(text) != text { return .Err("A path cannot hold control characters.") }
+    if has_control(text) { return .Err("A path cannot hold control characters.") }
     let path = std.path.normalize(text)
     if path == "/" { return .Err("Choose a directory of its own, such as /var/lib/blood-source.") }
     .Ok(path)
@@ -28,6 +24,43 @@ priv fn read_public_url(text: str) -> Result<Option<str>, str> {
     if url.host == "" || url.userinfo != "" || url.path != "/" { return .Err(help) }
     if text.contains("?") || text.contains("#") { return .Err(help) }
     .Ok(.Some(url.origin()))
+}
+
+/// Where the provider's description is found. Its secret and its tokens travel there, so only
+/// `https` will do.
+priv fn read_issuer(text: str) -> Result<str, str> {
+    let help = "Write it like https://id.example.com, exactly as the provider does, with a slash at the end or without."
+    if text == "" { return .Ok("") }
+    let url = try { std.url.parse(text)? } catch { std.Malformed { .. } => return .Err(help) }
+    if !text.starts_with("https://") || url.host == "" || url.userinfo != "" || text.len() > 1000 { return .Err(help) }
+    if text.contains("?") || text.contains("#") || text.contains("\\") || !is_visible(text) || text.contains(" ") { return .Err(help) }
+    .Ok(text.clone())
+}
+
+/// A name or a secret, which may be anything on one line.
+priv fn read_words(text: str, most: u64) -> Result<str, str> {
+    if text.len() > most { return .Err("Write no more than $most bytes.") }
+    if has_control(text) || text.trim() != text {
+        return .Err("It cannot start or end with a space or hold control characters.")
+    }
+    .Ok(text.clone())
+}
+
+priv fn read_ca_file(text: str) -> Result<Option<str>, str> {
+    if text == "" { return .Ok(.None) }
+    match read_path(text) { .Ok(path) => .Ok(.Some(path)), .Err(help) => .Err(help) }
+}
+
+/// Whether `text` has characters that end a line or steer a terminal.
+priv fn has_control(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < 0x20 || text.byte(i) == 0x7f { return true } }
+    bs.system.without_hazards(text) != text
+}
+
+/// Letters, digits and signs of ASCII, and the space.
+priv fn is_visible(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < 0x20 || text.byte(i) > 0x7e { return false } }
+    true
 }
 
 priv fn read_number(text: str, least: u64, most: u64) -> Result<u64, str> {
