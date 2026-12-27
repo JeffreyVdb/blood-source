@@ -1,0 +1,39 @@
+/// Work on whole database files.
+namespace csqlite
+
+/// Creates an empty database in WAL mode at `path` and returns once it is on disk. Fails if
+/// something is there already.
+pub fn create(path: str) needs { Sys } fails { Failure } {
+    check_code(Sys.csq_create(path))?
+}
+
+/// Copies the database at `from` to the new file `to` and returns once it is on disk.
+///
+/// The copy shows one moment, also while others write, and they do not have to wait. Works from
+/// another process as well. Fails if `to` exists, and removes what it could not finish.
+pub fn backup(from: str, to: str, wait_ms: u32) needs { Sys } fails { Failure } {
+    check_code(Sys.csq_backup(from, to, wait_ms))?
+}
+
+/// Looks for damage in the database at `path` with `integrity_check` and `foreign_key_check`, and
+/// gives one text for each problem. None means that the file is sound.
+///
+/// Does not change the file. Leaves nothing beside it either, unless there is a `-wal` file with
+/// changes that are not in the database yet.
+pub fn check(path: str, wait_ms: u32) -> Vec<str> needs { Sys } fails { Failure } {
+    let reply: u64 = 0
+    let len: u64 = 0
+    check_code(Sys.csq_check(path, wait_ms, mut reply, mut len))?
+    let bytes = take_reply(reply, len)
+    let r = std.bytes.Reader.new(bytes)
+    let problems: Vec<str> = []
+    while !r.is_empty() {
+        let problem = read_text(mut r) catch { e => fail Failure { code: USAGE, os_error: 0, at: .None, message: "SQLite's answer could not be read: $e" } }
+        problems.push(problem)
+        if problems.len() > MAX_PROBLEMS { break }
+    }
+    problems
+}
+
+/// SQLite stops after 100 of each sort.
+priv const MAX_PROBLEMS: u64 = 201

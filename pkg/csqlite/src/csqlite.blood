@@ -1,7 +1,38 @@
+/// The official SQLite C library behind `sql.Db`.
+///
+/// The layer `Open` opens a file and gives it to code as `sql.Db` and `Control`. `Pool.open` and
+/// `On` do the same in two steps. `create`, `backup` and `check` work on whole files. A program
+/// provides `csqlite.Sys` once, at its root.
+///
+/// One connection writes, and callers take turns in the order they came. The others read, and
+/// never wait for the writer. The C side does the waiting, binding and collecting, so that one
+/// call of `sql.Db` is one call into C and one copy back.
 namespace csqlite
 
+/// The calls into `native/csqlite.c`. Only this package uses them.
 pub shareable extern service Sys {
-    fn version() -> i32 = "csq_version";
+    priv fn csq_version() -> i32 = "csq_version";
+    priv fn csq_last_error(mut out: [i64], mut text: [u8]) -> i64 = "csq_last_error";
+    priv fn csq_open(path: [u8], mode: i32, readers: u32, wait_ms: u32, cache: u32, mut handle: u64) -> i32 = "csq_open";
+    priv fn csq_close(handle: u64) = "csq_close";
+    priv fn csq_health(handle: u64) -> i32 = "csq_health";
+    priv fn csq_settings(handle: u64, mut out: [i64]) -> i64 = "csq_settings";
+    priv fn csq_run(handle: u64, tx: u64, request: [u8], mut reply: u64, mut reply_len: u64) -> i32 = "csq_run";
+    priv fn csq_take(reply: u64, mut out: [u8]) = "csq_take";
+    priv fn csq_script(handle: u64, script: [u8]) -> i32 = "csq_script";
+    priv fn csq_begin(handle: u64, mode: i32, mut id: u64) -> i32 = "csq_begin";
+    priv fn csq_end(handle: u64, id: u64, commit: i32) -> i32 = "csq_end";
+    priv fn csq_create(path: [u8]) -> i32 = "csq_create";
+    priv fn csq_backup(from: [u8], to: [u8], busy_ms: u32) -> i32 = "csq_backup";
+    priv fn csq_check(path: [u8], busy_ms: u32, mut reply: u64, mut reply_len: u64) -> i32 = "csq_check";
 }
 
-pub fn version() -> i32 needs { Sys } { Sys.version() }
+/// SQLite's version as one number, such as 3055000 for 3.55.0.
+pub fn version() -> i32 needs { Sys } { Sys.csq_version() }
+
+/// Copies a reply of the C side and frees it there.
+priv fn take_reply(reply: u64, len: u64) -> std.bytes.Bytes needs { Sys } {
+    let bytes = std.bytes.Bytes.zeroed(len)
+    Sys.csq_take(reply, mut bytes.slice_mut(0, len))
+    bytes
+}
