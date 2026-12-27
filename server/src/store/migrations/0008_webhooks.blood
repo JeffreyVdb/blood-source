@@ -26,6 +26,7 @@ CREATE TABLE webhooks (
 CREATE INDEX webhooks_by_repository ON webhooks (repository_id) WHERE repository_id IS NOT NULL;
 CREATE INDEX webhooks_by_account ON webhooks (account_id) WHERE account_id IS NOT NULL;
 
+-- The log. When a waiting one is due is in `tasks`, kind 'webhook.deliver', with its id as the subject.
 CREATE TABLE webhook_deliveries (
     id             INTEGER PRIMARY KEY AUTOINCREMENT,
     webhook_id     INTEGER NOT NULL REFERENCES webhooks (id) ON DELETE CASCADE,
@@ -38,7 +39,6 @@ CREATE TABLE webhook_deliveries (
     payload        TEXT    NOT NULL,
     state          TEXT    NOT NULL CHECK (state IN ('waiting', 'done', 'failed')),
     attempts       INTEGER NOT NULL DEFAULT 0,
-    next_at        INTEGER,
     created_at     INTEGER NOT NULL,
     finished_at    INTEGER,
     -- The last answer, cut to a few kilobytes, or why there was none.
@@ -46,9 +46,7 @@ CREATE TABLE webhook_deliveries (
     took_ms        INTEGER,
     answer_headers TEXT    NOT NULL DEFAULT '',
     answer_body    TEXT    NOT NULL DEFAULT '',
-    problem        TEXT    NOT NULL DEFAULT '',
-    CHECK ((state = 'waiting') = (next_at IS NOT NULL))
+    problem        TEXT    NOT NULL DEFAULT ''
 ) STRICT;
-CREATE INDEX webhook_deliveries_waiting ON webhook_deliveries (next_at) WHERE state = 'waiting';
 CREATE INDEX webhook_deliveries_by_webhook ON webhook_deliveries (webhook_id, id);
 "#

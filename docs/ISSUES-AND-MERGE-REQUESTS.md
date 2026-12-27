@@ -168,9 +168,4 @@ Written in the transaction of the change, with the number of the issue row in `i
 
 ## Work in the background
 
-There is no general scheduler in this phase. Deliveries of webhooks with their retries, following branches and merging automatically obey four rules, so that they can move to a process of their own later:
-
-- All state is in tables: what is to be done, when it is due, how often it was tried. Nothing depends on what only the memory of `serve` holds. A signal in memory may wake a thread earlier, but work is also found without it.
-- Everything can be done twice without harm. A webhook may arrive twice, with the same delivery id.
-- After `kill -9`, the next start goes on where the tables say.
-- Work that is taken but not finished becomes free again by its time, not because a process remembers it.
+Deliveries of webhooks, following branches and merging automatically are tasks: [BACKGROUND-WORK.md](BACKGROUND-WORK.md). All their state is in tables, everything can be done twice without harm, and nothing depends on what only the memory of `serve` holds. A webhook that is sent twice has the same delivery id.

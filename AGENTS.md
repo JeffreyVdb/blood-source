@@ -11,6 +11,7 @@ Read before you start:
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): where code goes, which rules it follows, how to add a route, service, migration or command
 - [docs/WEB.md](docs/WEB.md) and [web/README.md](web/README.md): before touching the web interface, with the steps for adding a page
 - [docs/ISSUES-AND-MERGE-REQUESTS.md](docs/ISSUES-AND-MERGE-REQUESTS.md): before touching issues, the board, merge requests, protected branches, forks or webhooks
+- [docs/BACKGROUND-WORK.md](docs/BACKGROUND-WORK.md): before touching anything the server does by itself, now or on a schedule
 - [docs/AGENT-ACCESS.md](docs/AGENT-ACCESS.md): before touching search, tokens or MCP
 
 ## Rules
