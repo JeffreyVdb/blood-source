@@ -1,0 +1,81 @@
+/// The one way for commits from one repository into another. Forks, merge requests from forks and updates all go
+/// through [[pass]], so there is one place that says who may read what, and when.
+/// docs/ISSUES-AND-MERGE-REQUESTS.md explains it under "Commits between repositories".
+namespace bs.repositories
+
+/// Commits that are to go from the repository `from` into `to`.
+pub struct Passage {
+    pub from: i64,
+    pub to: i64,
+    /// For whom: they have to be able to read them where they are. `None` if there is nobody any more.
+    pub who: Option<bs.access.Subject>,
+    /// Who agreed that whoever may read `to` reads these commits too. They have to be able to write to `from`, now.
+    pub shared_by: Option<bs.access.Subject> = .None,
+    /// Whoever may push to `from` proposed them for `to`. So `to` keeps the right to become public one day.
+    pub is_proposed: bool = false,
+}
+
+/// Why commits may not go there.
+@derive(Copy, Eq, Show)
+pub enum Barrier {
+    /// Nobody is there any more who may read them.
+    Unreadable,
+    /// More people can read the other repository, and nobody who may write to this one agreed to that.
+    Private,
+    /// They come from a private original, and nobody here can agree for its owner.
+    NeverPublic,
+}
+
+pub enum Stopped { Barred(Barrier), Database(sql.Error) }
+
+@derive(sql.Row, Copy)
+priv struct Sight { is_private: bool, stays_private: bool, fork_of: Option<i64>, is_there: bool }
+
+priv fn sight(id: i64) -> Option<Sight> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT is_private, stays_private, fork_of, deleted_at IS NULL AS is_there FROM repositories WHERE id = $id".query_opt<Sight>()?
+}
+
+/// What stands in the way now, without changing anything: for showing it. To copy, call [[pass]].
+///
+/// "More people" means that `to` is public and `from` is not. Two private repositories with other readers are alike:
+/// whoever may read the one can carry a copy into the other by hand.
+pub fn barrier(p: Passage) -> Option<Barrier> needs { sql.Db } fails { sql.Error } {
+    if p.from == p.to { return .None }
+    let source = sight(p.from)? ?? return .Some(.Unreadable)
+    let target = sight(p.to)? ?? return .Some(.Unreadable)
+    if !source.is_there || !target.is_there { return .Some(.Unreadable) }
+    if !source.is_private { return .None }
+    let may_read = if p.who is .Some(who) && look_up(who, p.from)? is .Some(k) { bs.access.decide(who, .ReadRepository, .Repository(k.facts)) == .Allow } else { false }
+    if !may_read { return .Some(.Unreadable) }
+    if target.is_private { return .None }
+    if source.stays_private && source.fork_of != .Some(p.to) { return .Some(.NeverPublic) }
+    let is_shared = if p.shared_by is .Some(who) && look_up(who, p.from)? is .Some(k) { bs.access.permission(who, k.facts).includes(.Write) } else { false }
+    if is_shared { .None } else { .Some(.Private) }
+}
+
+/// Asks [[barrier]], and sees to it that a private repository which gets the commits of another one never becomes
+/// public with them. Commits that were public when they were read may go, so read which ones first and then ask.
+///
+/// Call it once more right before refs make the commits visible: with the lock of `to` held, or in the transaction that
+/// writes them down. Changing who may read a repository needs both.
+pub fn admit(p: Passage) -> Option<Barrier> needs { sql.Db } fails { sql.Error } {
+    if barrier(p)? is .Some(b) { return .Some(b) }
+    if p.from == p.to { return .None }
+    let source = sight(p.from)? ?? return .Some(.Unreadable)
+    let target = sight(p.to)? ?? return .Some(.Unreadable)
+    if !source.is_private || !target.is_private || target.stays_private { return .None }
+    // Its own original may have them, and what was proposed to it, unless a third repository is behind them.
+    if source.fork_of == .Some(p.to) || (p.is_proposed && !source.stays_private) { return .None }
+    let id = p.to
+    let marked = sql"UPDATE repositories SET stays_private = 1 WHERE id = $id AND is_private = 1".exec()?
+    // It became public a moment ago.
+    if marked == 0 { .Some(.Private) } else { .None }
+}
+
+/// Runs `copy`, which brings the commits, if they may go there. Nothing else may copy between two repositories but
+/// [[create_fork]], which makes the second one.
+pub fn pass<T>(p: Passage, copy: || -> T from { copy } fails E) -> T needs { sql.Db } fails { Stopped, E } {
+    let stops = admit(p) catch { e => fail Stopped.Database(e) }
+    if stops is .Some(b) { fail Stopped.Barred(b) }
+    copy()?
+}

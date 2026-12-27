@@ -65,11 +65,13 @@ pub service People {
     fn candidates(who: bs.access.Subject, text: str, organisation: Option<i64>) -> Vec<Candidate> fails { bs.accounts.Problem };
 }
 
-pub layer People.Live: People needs { sql.Db } {
+pub layer People.Live: People needs { sql.Db, std.sys.Clock } {
     fn pushes(who: bs.access.Subject, most: u64) -> Vec<Push> fails { bs.accounts.Problem } { list_pushes(who, most)? }
     fn check_account_name(who: bs.access.Subject, name: str, account: Option<i64>) fails { bs.accounts.Problem } {
         require_somebody(who)?
         bs.accounts.check_name(name)?
+        bs.accounts.admit_question(who)?
+        bs.accounts.count_question(who)?
         if bs.accounts.load_named(name)? is .Some(a) && account != .Some(a.id) { fail bs.accounts.Problem.NameTaken }
     }
     fn check_repository_name(who: bs.access.Subject, owner: i64, name: str) fails { bs.accounts.Problem } {

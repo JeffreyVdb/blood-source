@@ -50,6 +50,8 @@ pub struct MergeRequest {
     pub merged_onto: Option<str>,
     /// Somebody is merging it at this moment.
     pub is_merging: bool,
+    /// Who agreed that everybody who may read the base reads the commits of a private head.
+    pub shared_by: Option<i64>,
 }
 
 pub fn MergeRequest.is_open(m: MergeRequest) -> bool { m.closed_at is .None && m.merged_at is .None }
@@ -78,6 +80,9 @@ pub struct Shown {
     pub head: Option<bs.repositories.Repository>,
     /// The last commit of the base branch, `None` if that is gone.
     pub base_tip: Option<str>,
+    /// Why the merge request does not follow its branch at the moment. `None` if it does. Tell the reason only to those
+    /// who get to know the head.
+    pub paused: Option<bs.repositories.Barrier>,
 }
 
 /// A branch that is to be merged: `fix`, `ann:fix` or `ann/fork:fix`.
@@ -109,6 +114,9 @@ pub struct New {
     pub due_at: Option<i64> = .None,
     /// Names of those who are asked for a review.
     pub reviewers: Vec<str> = [],
+    /// That everybody who may read the base may read the commits of a private head, now and later. Only whoever may
+    /// write to the head can say so.
+    pub shares_head: bool = false,
 }
 
 /// What to change. `None` leaves something as it is.
@@ -215,6 +223,9 @@ pub struct Prospect {
     pub merge_base: Option<bs.vcs.ObjectId>,
     /// The open merge request for them, if there is one.
     pub existing: Option<i64>,
+    /// Why the commits may not go to the base, unless somebody agrees, and whether whoever asks could do that.
+    pub barrier: Option<bs.repositories.Barrier>,
+    pub may_share: bool,
 }
 
 pub service Merges {
@@ -252,6 +263,9 @@ pub service Merges {
     fn delete_branch(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
     /// Makes the branch again as it was last.
     fn restore_branch(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
+    /// Agrees that everybody who may read the base reads the commits of the private head, or takes that back. For whoever
+    /// may write to the head. What was shown already stays.
+    fn share_head(who: bs.access.Subject, repository: i64, number: i64, agreed: bool) fails { bs.work.Failure };
 }
 
 /// What merging needs. `bs.repositories.Locks` are never held while Git merges.
@@ -277,6 +291,7 @@ pub layer Merges.Live: Merges needs { Parts } {
     }
     fn delete_branch(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } { delete_head(who, repository, number)? }
     fn restore_branch(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } { restore_head(who, repository, number)? }
+    fn share_head(who: bs.access.Subject, repository: i64, number: i64, agreed: bool) fails { bs.work.Failure } { agree(who, repository, number, agreed)? }
 }
 
 /// The marks at the start of a title that make it a draft, in capitals.

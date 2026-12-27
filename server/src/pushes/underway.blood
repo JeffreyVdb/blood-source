@@ -7,6 +7,8 @@ pub struct Running {
     pub push: i64,
     pub repository: i64,
     pub who: bs.access.Subject,
+    /// The SSH key that they came with.
+    pub key: Option<i64> = .None,
     /// What its hook has to present. It is nowhere else than here and with that process.
     pub secret: str,
     /// Its hook has asked. It may do so once.

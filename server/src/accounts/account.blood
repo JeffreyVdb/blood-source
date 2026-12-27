@@ -85,6 +85,22 @@ pub fn load_actor(id: i64) -> Option<Actor> needs { sql.Db } fails { Problem } {
     bs.db.first<Actor>(sql"SELECT a.id, a.name, a.is_admin, a.owner_id FROM accounts a WHERE a.id = $id AND ${acting()}")?
 }
 
+/// The account as if it asked in person now, with the rights that it has now. `None` if it may do nothing any more.
+pub fn subject_of(id: i64) -> Option<bs.access.Subject> needs { sql.Db } fails { Problem } {
+    let .Some(a) = load_actor(id)? else { return .None }
+    .Some(.Known { account: bs.access.Account { id: a.id, is_admin: a.is_admin, belongs_to: a.owner_id }, credential: .Person })
+}
+
+/// The account as [[subject_of]], for what `asker` hears about it. Who administers the server is for administrators to
+/// know, so for anybody else its rights are only those that the account has without that. `None` as `asker` is the server.
+pub fn subject_for(asker: Option<i64>, id: i64) -> Option<bs.access.Subject> needs { sql.Db } fails { Problem } {
+    let found = subject_of(id)? ?? return .None
+    let .Known { account, credential } = found else { return .Some(found) }
+    if !account.is_admin || asker is .None || asker == .Some(id) { return .Some(found) }
+    let is_told = if load_actor(asker ?? 0)? is .Some(a) { a.is_admin } else { false }
+    .Some(.Known { account: bs.access.Account { is_admin: is_told, ..account.clone() }, credential: credential.clone() })
+}
+
 /// `a` as a target of actions, with the ties of `who` if it is an organisation.
 pub fn target_of(who: bs.access.Subject, a: Account) -> bs.access.Target needs { sql.Db } fails { Problem } {
     if a.kind == .Organisation { return .Organisation(bs.organisations.facts(who, a)?) }

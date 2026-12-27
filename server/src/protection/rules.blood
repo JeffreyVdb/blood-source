@@ -58,6 +58,8 @@ pub struct Rule {
     pub approvals: i64,
     pub dismiss_stale: bool,
     pub ignore_stale: bool,
+    /// Whoever pushed the newest version does not approve it.
+    pub ignore_pusher: bool,
     pub block_on_changes: bool,
     pub block_on_requests: bool,
     pub block_on_outdated: bool,
@@ -75,7 +77,7 @@ pub struct Rule {
 @derive(sql.Row)
 priv struct RuleRow {
     id: i64, repository_id: i64, pattern: str, priority: i64, push: Holders, force_push: Holders, deletion: Holders, merge: Holders, approve: Holders, bypass: Holders,
-    approvals: i64, dismiss_stale: bool, ignore_stale: bool, block_on_changes: bool, block_on_requests: bool, block_on_outdated: bool,
+    approvals: i64, dismiss_stale: bool, ignore_stale: bool, ignore_pusher: bool, block_on_changes: bool, block_on_requests: bool, block_on_outdated: bool,
     needs_checks: bool, checks: str, protected_files: str, unprotected_files: str, applies_to_admins: bool, created_at: i64, updated_at: i64,
 }
 
@@ -85,7 +87,7 @@ priv struct ListRow { protection_id: i64, what: str, account_id: Option<i64>, na
 /// All rules of a repository in the order in which they count: names first, then patterns.
 priv fn rules_of(repository: i64) -> Vec<Rule> needs { sql.Db } fails { bs.work.Failure } {
     let rows = bs.work.all<RuleRow>(sql"SELECT id, repository_id, pattern, priority, push, force_push, deletion, merge, approve, bypass, approvals, dismiss_stale,
-            ignore_stale, block_on_changes, block_on_requests, block_on_outdated, needs_checks, checks, protected_files, unprotected_files,
+            ignore_stale, ignore_pusher, block_on_changes, block_on_requests, block_on_outdated, needs_checks, checks, protected_files, unprotected_files,
             applies_to_admins, created_at, updated_at
         FROM protected_branches WHERE repository_id = $repository ORDER BY instr(pattern, '*') > 0, priority, id")?
     if rows.is_empty() { return [] }
@@ -109,10 +111,19 @@ priv fn rule_from(r: RuleRow, listed: [ListRow]) -> Rule {
     Rule {
         id: r.id, repository: r.repository_id, pattern: r.pattern.clone(), priority: r.priority, push: r.push, force_push: r.force_push, deletion: r.deletion,
         merge: r.merge, approve: r.approve, bypass: r.bypass, approvals: r.approvals, dismiss_stale: r.dismiss_stale, ignore_stale: r.ignore_stale,
+        ignore_pusher: r.ignore_pusher,
         block_on_changes: r.block_on_changes, block_on_requests: r.block_on_requests, block_on_outdated: r.block_on_outdated,
         needs_checks: r.needs_checks, checks: std.json.decode<Vec<str>>(r.checks) ?? [], protected_files: r.protected_files.clone(),
         unprotected_files: r.unprotected_files.clone(), applies_to_admins: r.applies_to_admins, created_at: r.created_at, updated_at: r.updated_at, lists,
     }
+}
+
+/// Takes the roles out of all rules of a repository that gets another owner: they meant the people of an organisation,
+/// not whoever has such a role in the next one. A right for which nobody is left is for nobody, and never for everybody.
+pub fn forget_roles(repository: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let which = sql"protection_id IN (SELECT id FROM protected_branches WHERE repository_id = $repository) AND role IS NOT NULL"
+    let _ = bs.work.run(sql"UPDATE protected_branches SET updated_at = ${bs.db.now()} WHERE id IN (SELECT protection_id FROM protected_branch_lists WHERE $which)")?
+    let _ = bs.work.run(sql"DELETE FROM protected_branch_lists WHERE $which")?
 }
 
 /// The rule that counts for a branch, by its short name.

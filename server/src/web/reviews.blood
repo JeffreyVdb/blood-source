@@ -223,15 +223,15 @@ pub struct CommentShape {
     pub pull_request_url: str,
 }
 
-/// Accounts that were looked up for an answer. `None` for one that is not there any more or cannot be shown.
+/// Accounts that were looked up for an answer, as in [[Names]]. `None` for one that is not there any more or cannot be shown.
 priv struct People { priv known: Map<i64, Option<bs.web.UserShape>> }
 
-priv fn People.find(mut p: People, call: httpd.Call, who: bs.access.Subject, id: i64) -> Option<bs.web.UserShape> needs { bs.web.Services } fails { bs.accounts.Problem } {
+priv fn People.find(mut p: People, call: httpd.Call, id: i64) -> Option<bs.web.UserShape> needs { bs.web.Services } fails { bs.accounts.Problem } {
     if p.known.lookup(id) is .Some(found) { return found }
-    let found: Option<bs.web.UserShape> = match try bs.accounts.Accounts.get(who, id) {
-        .Ok(a) => .Some(bs.web.user_shape(a, "", bs.web.site_url(call))),
-        .Err(.NotFound) => .None,
-        .Err(e) => fail e,
+    let found: Option<bs.web.UserShape> = match try bs.issues.Issues.people([id]) {
+        .Ok(all) => if all.get_view(0) is .Some(a) { .Some(bs.web.user_shape(a, "", bs.web.site_url(call))) } else { .None },
+        .Err(.Database(e)) => fail bs.accounts.Problem.Database(e),
+        .Err(_) => .None,
     }
     p.known.insert(id, found.clone())
     found
@@ -247,7 +247,7 @@ priv fn review_shapes(call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, all: V
     let people = People { known: Map.new() }
     let out: Vec<ReviewShape> = []
     for r in all {
-        out.push(review_shape(r, people.find(call, at.who, r.author_id)?, official.contains(r.author_id), url))
+        out.push(review_shape(r, people.find(call, r.author_id)?, official.contains(r.author_id), url))
     }
     out
 }
@@ -275,8 +275,8 @@ priv fn comment_shapes(call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, all: 
     let people = People { known: Map.new() }
     let out: Vec<CommentShape> = []
     for c in all {
-        let resolver: Option<bs.web.UserShape> = if c.resolved_by is .Some(id) { people.find(call, at.who, id)? } else { .None }
-        out.push(comment_shape(c, head, people.find(call, at.who, c.author_id)?, resolver, url))
+        let resolver: Option<bs.web.UserShape> = if c.resolved_by is .Some(id) { people.find(call, id)? } else { .None }
+        out.push(comment_shape(c, head, people.find(call, c.author_id)?, resolver, url))
     }
     out
 }
@@ -332,7 +332,7 @@ priv fn submit(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fa
     let b = bs.web.read_large_json<Submitted>(mut call, MOST_WORDS)?
     // Clients send an empty text for "none", and it must not wipe out what was drafted.
     let body: Option<str> = if (b.body ?? "") == "" { .None } else { b.body.clone() }
-    sent(try bs.reviews.Reviews.submit(at.who, at.git, of, id, read_event(b.event)?, body, "", .None))?
+    sent(try bs.reviews.Reviews.submit(at.who, at.git, of, id, read_event(b.event)?, body, "", "", .None))?
     reply_review(mut call, at, of, id)?
 }
 
@@ -363,7 +363,7 @@ priv fn request_shapes(call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, all: 
     for r in all {
         let time = bs.web.time_text(r.requested_at)
         out.push(ReviewShape {
-            id: REQUESTS + r.account_id, user: people.find(call, at.who, r.account_id)?, team: .None, state: "REQUEST_REVIEW", body: "", commit_id: "", stale: false,
+            id: REQUESTS + r.account_id, user: people.find(call, r.account_id)?, team: .None, state: "REQUEST_REVIEW", body: "", commit_id: "", stale: false,
             official: false, dismissed: false, comments_count: 0, submitted_at: time.clone(), updated_at: time, html_url: url.clone(), pull_request_url: url.clone(),
         })
     }

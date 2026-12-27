@@ -65,6 +65,30 @@ priv fn known(account: i64, move credential: bs.access.Credential, via: Via) -> 
     .Some(Caller { subject: .Known { account: as_account, credential }, account, name: a.name.clone(), via })
 }
 
+/// `who` as they are at this moment, for work that took a while since they came in: `None` if the account is disabled or
+/// gone, or if the token or the SSH key `key` that they came with was revoked or has expired. The rights of the account
+/// and the scopes of the token are the present ones. A session that ended does not matter: what somebody began in
+/// person ends with the account.
+pub fn renewed(who: bs.access.Subject, key: Option<i64>) -> Option<bs.access.Subject> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let .Known { account, credential } = who else { return .Some(who.clone()) }
+    // The operator has no account, and nobody can take their rights away.
+    if who.is_operator() { return .Some(who.clone()) }
+    let now: bs.access.Credential = match credential {
+        .Person => .Person,
+        .SshKey => {
+            if key is .Some(id) { if !(bs.keys.find(id)? is .Some(k) && k.account_id == account.id) { return .None } }
+            .SshKey
+        },
+        .Token { id, .. } => {
+            let .Some(t) = bs.tokens.with_id(id)? else { return .None }
+            if t.account != account.id { return .None }
+            .Token { id, scopes: t.scopes.clone(), limited: t.is_limited }
+        },
+    }
+    let .Some(a) = bs.accounts.load_actor(account.id)? else { return .None }
+    .Some(.Known { account: bs.access.Account { id: a.id, is_admin: a.is_admin, belongs_to: a.owner_id }, credential: now })
+}
+
 priv fn by_session(secret: str) -> Option<Caller> needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
     let .Some(s) = bs.sessions.find(secret)? else { return .None }
     let out = known(s.account_id, .Person, .Session { id: s.id })?

@@ -111,6 +111,8 @@ pub fn edit(who: bs.access.Subject, issue: i64, title: Option<str>, body: Option
     let new_body: str = if body is .Some(b) { b.clone() } else { c.body.clone() }
     check_body(new_body)?
     if new_title == c.title && new_body == c.body { return false }
+    // What it closes is read when it is merged, and somebody has seen what stands there now.
+    if c.is_merge { bs.merges.check_quiet(issue)? }
     let (by, now) = (who.account_id(), bs.db.now())
     let _ = bs.work.run(sql"INSERT INTO revisions (issue_id, title, body, edited_by, edited_at) VALUES ($issue, ${c.title}, ${c.body}, $by, $now)")?
     let _ = bs.work.run(sql"UPDATE issues SET title = $new_title, body = $new_body, version = version + 1, edited_at = $now, updated_at = $now WHERE id = $issue")?
@@ -122,6 +124,7 @@ pub fn edit(who: bs.access.Subject, issue: i64, title: Option<str>, body: Option
     if new_body != c.body { more.push(("from_body", text_value(c.body))) }
     scan_text(who, c, new_title, new_body)?
     tell(c, "edited", by, more)?
+    if c.is_merge { bs.merges.on_edited(who, issue)? }
     true
 }
 
@@ -234,7 +237,7 @@ priv fn set_assignees(c: Core, by: Option<i64>, way: Way, names: Vec<str>) needs
     let added: Vec<i64> = if way == .Remove { [] } else { [id for id in named if !was.contains(id)] }
     let removed: Vec<i64> = match way { .Add => [], .Remove => [id for id in named if was.contains(id)], .Replace => [id for id in was if !named.contains(id)] }
     // Whoever works on it already may stay, whatever became of their rights.
-    for id in added { if !is_writer(id, c.repository_id)? { fail bs.work.Failure.Bad(.NotAssignable) } }
+    for id in added { if !is_writer(by, id, c.repository_id)? { fail bs.work.Failure.Bad(.NotAssignable) } }
     if added.is_empty() && removed.is_empty() { return }
     let now = bs.db.now()
     for id in removed {
