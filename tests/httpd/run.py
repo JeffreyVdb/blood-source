@@ -744,6 +744,8 @@ def main():
     parser.add_argument("--megabytes", type=int, default=1024, help="size of the big bodies")
     parser.add_argument("--seed", type=int, default=random.randrange(1 << 32), help="for the fuzz case")
     OPTIONS = parser.parse_args()
+    # scripts/check gives every run.py the path of blood-source, which is not needed here.
+    OPTIONS.names = [name for name in OPTIONS.names if "/" not in name]
     BINARY = build()
     if OPTIONS.bench:
         return bench()
