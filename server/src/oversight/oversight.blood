@@ -39,7 +39,7 @@ pub struct State {
 }
 
 /// When Git last tidied up a repository.
-@derive(sql.Row, Eq, Show)
+@derive(sql.Row, Copy, Eq, Show)
 pub struct Upkeep {
     pub last_repack_at: Option<i64>,
     pub last_full_at: Option<i64>,

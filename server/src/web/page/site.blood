@@ -137,7 +137,7 @@ priv struct Repositories {
 }
 
 /// `q` is a part of a name, or an owner, `/` and a part of a name. The largest come first.
-priv fn repositories(mut call: httpd.Call, me: bs.identify.Caller) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+priv fn repositories(mut call: httpd.Call, me: bs.identify.Caller) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let q = call.query("q") ?? ""
     let deleted = call.query("state") == .Some("deleted")
     let page = bs.web.wanted_page(call)
@@ -166,7 +166,7 @@ priv fn trouble(t: bs.oversight.Trouble) -> Trouble {
     Trouble { owner: t.owner.clone(), name: t.name.clone(), reason: t.reason.clone(), at: bs.web.time_text(t.at), failures: t.failures }
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 priv struct Counts { people: i64, agents: i64, organisations: i64, disabled: i64, repositories: i64, deleted: i64, bytes: i64, database_bytes: i64 }
 
 @derive(std.Json)

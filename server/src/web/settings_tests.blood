@@ -96,16 +96,13 @@ test "names and email addresses" {
             }
         }
         // A token does not change what lets somebody in, whatever its scopes are.
+        let all = provide { bs.store.Database(t.db), TownServices } {
+            token_of(bs.access.Operator.subject(), (bs.accounts.load_named("bob")? ?? fail bs.accounts.Problem.NotFound).id, "all")?
+        }
         for (method, path, body) in [
             ("POST", "$OWN/identities", "{}"), ("DELETE", "$OWN/identities", r#"{"issuer":"x","subject":"y"}"#), ("PUT", "$OWN/password", ANY_BODY.clone()),
             ("DELETE", "$OWN/sessions", ""), ("POST", "$OWN/accounts/bob/tokens", ANY_BODY.clone()), ("POST", "$OWN/accounts/bob/keys", ANY_BODY.clone()),
         ] {
-            let all = provide { bs.store.Database(t.db), TownServices } {
-                token_of(bs.access.Operator.subject(), (bs.accounts.load_named("bob")? ?? fail bs.accounts.Problem.NotFound).id, "all") catch {
-                    // The name of the token is taken: once is enough.
-                    _ => t.reader.clone(),
-                }
-            }
             let got = send(t, all, method, path, body)?
             assert (path.clone(), got.status) == (path.clone(), 403)
         }
