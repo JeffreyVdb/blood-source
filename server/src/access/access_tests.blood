@@ -62,6 +62,44 @@ priv fn row(who: Subject, r: Repository) -> str {
     out
 }
 
+/// The same for reading issues, taking part, managing issues and proposing changes.
+priv fn issue_row(who: Subject, r: Repository) -> str {
+    let out = ""
+    let actions: Vec<Action> = [.ReadIssues, .Discuss, .ManageIssues, .Propose]
+    for a in actions { out = "$out${letter(decide(who, a, .Repository(r)))}" }
+    out
+}
+
+test "issues and proposals: whoever reads takes part, whoever writes manages" {
+    for t in all_ties() {
+        let who = if t == .SiteAdmin { admin(.Person) } else { person(.Person) }
+        for is_private in [false, true] {
+            let may = expected(t, is_private)
+            let want = if may.starts_with("H") { "HHHH" } else if may.starts_with("++") { "++++" } else { "++-+" }
+            assert (t, is_private, issue_row(who, Repository { is_private, ties: ties(t) })) == (t, is_private, want.clone())
+            let archived = if want == "HHHH" { "HHHH" } else if want == "++++" { "+AAA" } else { "+A-A" }
+            assert (t, issue_row(who, Repository { is_private, is_archived: true, ties: ties(t) })) == (t, archived)
+        }
+    }
+    assert issue_row(.Stranger, Repository { is_private: false }) == "+SSS"
+    assert issue_row(.Stranger, Repository { is_private: true }) == "HHHH"
+    assert issue_row(person(.Person), Repository { is_private: true, is_deleted: true, ties: ties(.Owner) }) == "HHHH"
+}
+
+test "issues have a scope of their own, and proposals that of repositories" {
+    let r = Repository { is_private: true, ties: ties(.Owner) }
+    assert issue_row(person(token(.Issue, false)), r) == "+TTT"
+    assert issue_row(person(token(.Issue, true)), r) == "+++T"
+    assert issue_row(person(token(.Repository, true)), r) == "TTT+"
+    assert issue_row(person(token(.Repository, false)), r) == "TTTT"
+    assert issue_row(person(.SshKey), r) == "PPP+"
+    // The scope cannot tell somebody that a repository exists.
+    assert issue_row(person(token(.Issue, true)), Repository { is_private: true }) == "HHHH"
+    let some = Credential.Token { scopes: [Scope { area: .Issue, write: true }], limited: true }
+    assert issue_row(person(some), r) == "HHHH"
+    assert issue_row(person(some), Repository { in_token: true, ..r }) == "+++T"
+}
+
 /// What the table says for a person with this tie, on a public or private repository.
 priv fn expected(t: Tie, is_private: bool) -> str {
     match t {
@@ -247,6 +285,7 @@ test "the site" {
 test "an action on the wrong kind of target is never allowed" {
     let all: Vec<Action> = [
         .ReadRepository, .WriteRepository, .AdminRepository, .ArchiveRepository, .OwnRepository, .UndeleteRepository,
+        .ReadIssues, .Discuss, .ManageIssues, .Propose,
         .ReadOrganisation, .ReadMembers, .CreateInOrganisation, .AdminOrganisation,
         .ReadAccount, .ReadOwnAccount, .WriteOwnAccount, .ManageCredentials,
         .CreateOrganisation, .ReadSite, .AdminSite,
@@ -260,5 +299,5 @@ test "an action on the wrong kind of target is never allowed" {
         for a in all { if decide(who, a, t) == .Allow { n += 1 } }
         allowed.push(n)
     }
-    assert allowed == [5, 4, 5, 2]
+    assert allowed == [9, 4, 5, 2]
 }

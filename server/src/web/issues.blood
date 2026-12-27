@@ -1,0 +1,6 @@
+/// Issues and their comments: Forgejo's addresses below `/repos/{owner}/{repo}/issues`.
+namespace bs.web.issues
+
+pub fn routes() -> Vec<bs.web.Route> { [] }
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } { () }

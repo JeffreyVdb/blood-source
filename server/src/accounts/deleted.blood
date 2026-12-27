@@ -85,8 +85,14 @@ priv fn origins() -> Vec<Origin> {
         Origin { table: "organisation_members", account: "organisation_id", columns: member },
         Origin { table: "collaborators", account: "account_id", columns: ["repository_id", "account_id", "permission", "created_at"] },
         Origin { table: "account_redirects", account: "account_id", columns: ["name_key", "account_id", "created_at"] },
+        Origin { table: "issue_assignees", account: "account_id", columns: ["issue_id", "account_id", "assigned_at"] },
+        Origin { table: "review_requests", account: "account_id", columns: ["issue_id", "account_id", "requested_by", "requested_at"] },
+        Origin { table: "protected_branch_lists", account: "account_id", columns: ["protection_id", "what", "account_id", "role"] },
     ]
 }
+
+/// Tables whose rows go with something that is not an account, such as a repository or an issue.
+priv fn goes_along() -> Vec<str> { ["token_repositories", "collaborators", "issue_assignees", "review_requests", "protected_branch_lists"] }
 
 /// Every other column that refers to an account, and why it needs nothing. The test wants them all.
 priv fn staying() -> Vec<str> {
@@ -100,6 +106,14 @@ priv fn staying() -> Vec<str> {
         // History, for which the row of the account stays.
         "invitations.created_by", "invitations.accepted_by", "repositories.created_by", "repositories.deleted_by",
         "repository_redirects.owner_id", "pushes.account_id",
+        "issues.author_id", "issues.closed_by", "issues.deleted_by", "timeline.actor_id", "timeline.deleted_by", "revisions.edited_by",
+        "issue_references.actor_id", "reactions.account_id", "merge_requests.merged_by", "reviews.author_id", "reviews.dismissed_by",
+        "review_requests.requested_by", "line_comments.author_id", "line_comments.resolved_by", "line_comments.deleted_by",
+        "commit_statuses.creator_id", "webhooks.created_by",
+        // Nobody merges in the name of an account that is gone: bs.merges asks for its rights first.
+        "auto_merges.account_id",
+        // They belong to an organisation and come back with it. Without it they do nothing.
+        "labels.account_id", "webhooks.account_id",
         // This file.
         "deleted_accounts.account_id", "deleted_accounts.together_with", "deleted_accounts.deleted_by",
     ]
@@ -270,7 +284,7 @@ priv fn bring_rows(id: i64, mut missing: Vec<Missing>) needs { sql.Db, std.sys.C
         match put_back(r, all)? {
             .Done => (),
             // The repository is gone, and would have taken the row along.
-            .Gone if r.origin == "token_repositories" || r.origin == "collaborators" => (),
+            .Gone if goes_along().contains(r.origin) => (),
             .Gone => fail Problem.Database(.ForeignKeyViolation),
             .Taken => match r.origin {
                 "emails" => {

@@ -1,0 +1,33 @@
+/// Protected branches: who may push, and what a merge needs.
+namespace bs.protection
+
+/// Refuses changes of refs that the rules of their branches do not allow. For every way that a ref can
+/// change but a merge: pushes over HTTP and SSH, and the API. `bs.pushes` calls it with its lock held.
+/// `incoming` has the new objects while a hook waits.
+pub fn check_push(who: bs.access.Subject, r: bs.repositories.Repository, git: bs.vcs.Repository, changes: [bs.pushes.Change]) needs { sql.Db } fails { bs.pushes.Failure } { () }
+
+/// Why a merge has to wait, with one line for each reason. Empty if it may happen.
+@derive(Eq, Show)
+pub enum Obstacle {
+    /// `who` is not among those who may merge into this branch.
+    NotAllowed,
+    Approvals { has: i64, needs: i64 },
+    /// Somebody asked for changes.
+    ChangesAsked,
+    /// Somebody who was asked for a review has not given one.
+    ReviewsOpen,
+    /// The base branch has commits that the merge request lacks.
+    Behind,
+    /// Checks that have not passed. Empty: there are none at all, and some are needed.
+    Checks { missing: Vec<str> },
+    ProtectedFiles { paths: Vec<str> },
+}
+
+/// What stands in the way of merging the merge request `issue`. `is_override` is whether `who` could merge
+/// all the same, as an administrator to whom the rules do not apply.
+pub struct Ruling { pub obstacles: Vec<Obstacle>, pub is_override: bool }
+
+/// Asks the rules of the base branch. Conflicts, drafts and the state are for `bs.merges`.
+pub fn check_merge(who: bs.access.Subject, r: bs.repositories.Repository, git: bs.vcs.Repository, issue: i64) -> Ruling needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    Ruling { obstacles: [], is_override: false }
+}

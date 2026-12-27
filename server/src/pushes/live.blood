@@ -140,25 +140,26 @@ priv fn announce(running: Running, quarantine: Option<str>, changes: [Change]) n
     }
     let until = std.sys.Clock.now() + WAIT_MS.to_u64() * 1_000_000
     while true {
-        let .Some(name) = try_announce(running, path, wanted)? else { return }
+        let .Some(name) = try_announce(running, path, quarantine, wanted)? else { return }
         if std.sys.Clock.now() >= until { fail Failure.Busy { name } }
         std.time.sleep(std.time.millis(PAUSE_MS))
     }
 }
 
 /// Writes down what the push is about to do, or answers a ref that it has to wait for.
-priv fn try_announce(running: Running, path: str, wanted: [Change]) -> Option<str> needs { Parts } fails { Failure } {
+priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wanted: [Change]) -> Option<str> needs { Parts } fails { Failure } {
     let (push, repository) = (running.push, running.repository)
     bs.repositories.Locks.enter(repository)
     defer bs.repositories.Locks.leave(repository)
     // It may have ended while this waited, and then nothing may be written for it any more.
     if Underway.find(push) is .None { fail Failure.NotUnderWay }
     // The upload may have taken hours, and rights change.
-    let _ = writable(running.who, repository)?
+    let r = writable(running.who, repository)?
     if blocked(open_pushes(repository)?, push, wanted) is .Some(name) { return .Some(name.clone()) }
     // Records what happened to these refs before, so that the table has their present values.
     let compared = compare(repository, .None)?
     if outdated(compared.refs, wanted) is .Some(name) { fail Failure.Outdated { name: name.clone() } }
+    bs.protection.check_push(running.who, r, bs.vcs.Repository { dir: path.clone(), incoming: quarantine.clone() }, wanted)?
     keep_replaced(path, push, wanted)?
     write({ tx => provide { sql.InTx(tx) } { insert_proposed(push, wanted)? } })?
     .None

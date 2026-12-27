@@ -1,0 +1,6 @@
+/// The board of a repository: its columns, and which card is where.
+namespace bs.board
+
+/// Moves the card of an issue that was closed or opened again, in the same transaction. Does nothing if
+/// it has no card, or the board no column for what is done.
+pub fn follow_state(issue: i64, is_closed: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } { () }

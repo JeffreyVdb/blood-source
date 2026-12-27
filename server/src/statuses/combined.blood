@@ -1,0 +1,23 @@
+/// What the checks of a commit say together.
+namespace bs.statuses
+
+/// The last status of one context.
+@derive(sql.Row, Eq, Show)
+pub struct Status {
+    pub id: i64,
+    pub context: str,
+    /// `pending`, `success`, `error`, `failure`, `warning` or `skipped`.
+    pub state: str,
+    pub description: str,
+    pub target_url: str,
+    pub creator_id: Option<i64>,
+    pub created_at: i64,
+}
+
+/// The last status for each context, by the name of the context. Asks for no rights.
+pub fn latest(repository: i64, commit: str) -> Vec<Status> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.all<Status>(sql"SELECT id, context, state, description, target_url, creator_id, created_at FROM commit_statuses s
+        WHERE repository_id = $repository AND commit_id = $commit
+            AND id = (SELECT max(l.id) FROM commit_statuses l WHERE l.repository_id = s.repository_id AND l.commit_id = s.commit_id AND l.context = s.context)
+        ORDER BY context")?
+}

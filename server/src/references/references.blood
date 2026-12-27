@@ -1,0 +1,18 @@
+/// Which text and which commit speaks of which issue: `#4`, `owner/name#4`, `closes #4`, and addresses of
+/// this server.
+///
+/// What a text says is written down when it is saved. Who sees a reference is decided when somebody looks.
+namespace bs.references
+
+/// Where a text stands.
+pub struct Source {
+    /// The repository of the text.
+    pub repository: i64,
+    pub issue: i64,
+    /// The entry in the timeline. `None` for the text of the issue itself.
+    pub entry: Option<i64>,
+}
+
+/// Brings the references of a text up to date, in the transaction that saves it. Only what `who` may read
+/// becomes a reference. Text that names something else says nothing about it, not even that it is missing.
+pub fn scan(who: bs.access.Subject, from: Source, text: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } { () }

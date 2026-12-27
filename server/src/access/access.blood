@@ -129,6 +129,14 @@ pub enum Action {
     OwnRepository,
     /// See and undo a deletion.
     UndeleteRepository,
+    /// Read issues, comments, labels, milestones and the board. Merge requests too, where they are read as issues.
+    ReadIssues,
+    /// Open an issue, comment, react, and change what one wrote oneself.
+    Discuss,
+    /// Labels, milestones, who works on it, the board, closing, and the words of others.
+    ManageIssues,
+    /// Open a merge request, and review one. Merging is `WriteRepository`.
+    Propose,
 
     ReadOrganisation,
     /// The list of members who did not make themselves public.
@@ -237,16 +245,20 @@ priv fn on_repository(who: Subject, action: Action, r: Repository) -> Verdict {
     }
     if !has.includes(.Read) { return .Hide }
     let needs: Permission = match action {
-        .ReadRepository => .Read,
-        .WriteRepository => .Write,
+        .ReadRepository | .ReadIssues => .Read,
+        // Whoever may read may take part, but nobody does so without a name.
+        .Discuss | .Propose => if who is .Stranger { return .Refuse(.SignIn) } else { .Read },
+        .WriteRepository | .ManageIssues => .Write,
         .AdminRepository => .Admin,
         .ArchiveRepository | .OwnRepository => .Owner,
         _ => return .Refuse(.Permission),
     }
     if !has.includes(needs) { return if who is .Stranger { .Refuse(.SignIn) } else { .Refuse(.Permission) } }
-    let scoped = with_scope(who, .Repository, action != .ReadRepository)
+    let area: Area = match action { .ReadIssues | .Discuss | .ManageIssues => .Issue, _ => .Repository }
+    let reads = action == .ReadRepository || action == .ReadIssues
+    let scoped = with_scope(who, area, !reads)
     if scoped != .Allow { return scoped }
-    if r.is_archived && (action == .WriteRepository || action == .AdminRepository) { return .Refuse(.Archived) }
+    if r.is_archived && !reads && action != .ArchiveRepository && action != .OwnRepository { return .Refuse(.Archived) }
     .Allow
 }
 

@@ -1,0 +1,6 @@
+/// The pages of merge requests.
+namespace bs.web.page.merges
+
+pub fn routes() -> Vec<bs.web.Route> { [] }
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } { () }

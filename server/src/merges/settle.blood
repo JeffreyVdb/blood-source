@@ -1,0 +1,7 @@
+/// The end of a merge, in the transaction that records the change of the base branch.
+namespace bs.merges
+
+/// Finishes the merge that `push` was for, or forgets it if its change did not happen. `bs.pushes` calls it
+/// in the transaction that writes the changes of a push down, so a merge request is merged exactly when the
+/// record says that its branch moved, also after a crash in between.
+pub fn settle(repository: i64, push: i64, changes: [bs.pushes.Change]) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } { () }

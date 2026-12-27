@@ -1,0 +1,54 @@
+/// Webhooks and what was sent. docs/ISSUES-AND-MERGE-REQUESTS.md explains how they are used.
+namespace bs.store
+
+priv const M0008: str = r#"
+-- Of a repository, of an account, or, with neither, of the whole server.
+CREATE TABLE webhooks (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    repository_id  INTEGER REFERENCES repositories (id) ON DELETE CASCADE,
+    account_id     INTEGER REFERENCES accounts (id),
+    kind           TEXT    NOT NULL CHECK (kind IN ('forgejo', 'gitea', 'gogs')),
+    url            TEXT    NOT NULL,
+    method         TEXT    NOT NULL DEFAULT 'POST' CHECK (method IN ('POST', 'GET', 'PUT')),
+    content_type   TEXT    NOT NULL DEFAULT 'json' CHECK (content_type IN ('json', 'form')),
+    -- Encrypted with the key in <data>/secret-key. NULL if there is none.
+    secret         BLOB,
+    authorization  BLOB,
+    -- A JSON array of kinds of events, as Forgejo names them.
+    events         TEXT    NOT NULL,
+    branch_filter  TEXT    NOT NULL DEFAULT '*',
+    is_active      INTEGER NOT NULL DEFAULT 1 CHECK (is_active IN (0, 1)),
+    created_by     INTEGER REFERENCES accounts (id),
+    created_at     INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL,
+    CHECK (repository_id IS NULL OR account_id IS NULL)
+) STRICT;
+CREATE INDEX webhooks_by_repository ON webhooks (repository_id) WHERE repository_id IS NOT NULL;
+CREATE INDEX webhooks_by_account ON webhooks (account_id) WHERE account_id IS NOT NULL;
+
+CREATE TABLE webhook_deliveries (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    webhook_id     INTEGER NOT NULL REFERENCES webhooks (id) ON DELETE CASCADE,
+    -- What it is about. Not a reference. NULL for a test. A repeated one names the first.
+    event_id       INTEGER,
+    repeats        INTEGER REFERENCES webhook_deliveries (id) ON DELETE SET NULL,
+    uuid           TEXT    NOT NULL UNIQUE,
+    -- As Forgejo names it, such as 'pull_request'.
+    event          TEXT    NOT NULL,
+    payload        TEXT    NOT NULL,
+    state          TEXT    NOT NULL CHECK (state IN ('waiting', 'done', 'failed')),
+    attempts       INTEGER NOT NULL DEFAULT 0,
+    next_at        INTEGER,
+    created_at     INTEGER NOT NULL,
+    finished_at    INTEGER,
+    -- The last answer, cut to a few kilobytes, or why there was none.
+    status         INTEGER,
+    took_ms        INTEGER,
+    answer_headers TEXT    NOT NULL DEFAULT '',
+    answer_body    TEXT    NOT NULL DEFAULT '',
+    problem        TEXT    NOT NULL DEFAULT '',
+    CHECK ((state = 'waiting') = (next_at IS NOT NULL))
+) STRICT;
+CREATE INDEX webhook_deliveries_waiting ON webhook_deliveries (next_at) WHERE state = 'waiting';
+CREATE INDEX webhook_deliveries_by_webhook ON webhook_deliveries (webhook_id, id);
+"#

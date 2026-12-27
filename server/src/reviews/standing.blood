@@ -1,0 +1,19 @@
+/// Which reviews count.
+namespace bs.reviews
+
+/// The last review with a verdict of each account that has one, without those that were dismissed.
+@derive(Eq, Show)
+pub struct Verdict {
+    pub account: i64,
+    /// Else it asks for changes.
+    pub approves: bool,
+    /// The head changed since.
+    pub is_stale: bool,
+}
+
+pub fn verdicts(issue: i64) -> Vec<Verdict> needs { sql.Db } fails { bs.work.Failure } { [] }
+
+/// The head of a merge request moved: comments at lines find their place in the new diff or become
+/// outdated, and reviews become stale. `bs.merges` calls it after the new head is recorded, outside of
+/// any transaction. Doing it twice changes nothing.
+pub fn follow_head(git: bs.vcs.Repository, issue: i64) needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } fails { bs.work.Failure } { () }

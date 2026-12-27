@@ -1,0 +1,6 @@
+/// The page of the board.
+namespace bs.web.page.board
+
+pub fn routes() -> Vec<bs.web.Route> { [] }
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } { () }

@@ -1,0 +1,6 @@
+/// The board of a repository, at addresses of our own.
+namespace bs.web.board
+
+pub fn routes() -> Vec<bs.web.Route> { [] }
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } { () }

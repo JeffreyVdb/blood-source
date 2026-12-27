@@ -1,0 +1,164 @@
+# Issues and merge requests: how they work
+
+Decided for phase 4 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where code goes; this file says what the parts promise each other. The tables are in migrations 6 to 8 in `server/src/store/migrations/`, with a comment on each. [GIT-AND-ACCOUNTS.md](GIT-AND-ACCOUNTS.md) explains pushes, on which merging is built.
+
+## Who does what
+
+| Namespace | What |
+|---|---|
+| `bs.work` | What these services share: one `Failure`, and the database in words that fail with it |
+| `bs.issues` | Issues, comments, labels, milestones, assignees, reactions, revisions, lists and searches |
+| `bs.references` | What a text or a commit says about an issue, and which of it somebody may see |
+| `bs.templates` | Templates and forms for new issues and merge requests, read from the repository |
+| `bs.board` | Columns and cards |
+| `bs.merges` | Merge requests: opening, following branches, merging, updating, merging automatically |
+| `bs.reviews` | Reviews, requests for them, comments at lines |
+| `bs.protection` | Protected branches |
+| `bs.statuses` | What checks say about commits |
+| `bs.forks` | Forks |
+| `bs.settings` | What a repository has and how it merges |
+| `bs.hooks` | Webhooks and what they sent |
+
+## Rights
+
+Four actions of `bs.access` are new. An archived repository refuses the last three, and the reading of a hidden one is hidden, as always.
+
+| Action | Needs | Scope of a token | For |
+|---|---|---|---|
+| `ReadIssues` | Read | `read:issue` | Issues, comments, labels, milestones, board |
+| `Discuss` | Read, and an account | `write:issue` | Opening an issue, commenting, reacting, and changing, closing or reopening what one wrote oneself |
+| `ManageIssues` | Write | `write:issue` | Labels, milestones, assignees, the board, pins, locks, and the issues and comments of others |
+| `Propose` | Read, and an account | `write:repository` | Opening a merge request and reviewing one |
+
+- Merge requests are read with `ReadRepository` at `pulls` and with `ReadIssues` at `issues`, as in Forgejo. Merging, updating a branch and deleting it are `WriteRepository` on the repository of that branch.
+- The author of a merge request may edit, close and reopen it.
+- Deleting an issue needs `AdminRepository`; deleting a comment, its author or `ManageIssues`.
+- A locked issue takes comments only from those who have `ManageIssues`.
+- If a part is off (`has_issues` and so on), its addresses answer 404 to everybody, and its rows stay.
+- **One repository never tells about another.** A list, count or search over several repositories has `bs.access.repositories_with_visible_issues` or `visible_repositories` in its `WHERE`. What names an issue, commit or fork of another repository is left out for whoever may not read that one, also from counts, and never says that something was left out.
+
+## Issues
+
+**Numbers.** Issues and merge requests share one count for each repository, in `issue_numbers`. A number is never given again, also not after a deletion.
+
+**Text** is Markdown, at most 65,536 bytes, and a title at most 255 characters on one line. It is stored as it was typed and rendered on the server for whoever looks, by `pkg/markdown`. The result is not cached across people, because what `owner/name#4` links to depends on who looks.
+
+**Editing.** `issues.version`, `timeline.version` and `line_comments.version` go up with each change of the text. A change may name the version it was made from, and gets 409 with the code `outdated` if there is a newer one. So two people never overwrite each other without noticing. The text before goes into `revisions`, which everybody may read who may read the issue. In the API a change without a version overwrites, as in Forgejo, and the revision is there to undo it.
+
+**Deleting** an issue or a comment hides it at once and purges it after 30 days. Until then whoever may delete it can bring it back.
+
+**Closing** has a reason: `done`, `not-planned` or `duplicate`. An issue that is closed by a commit or merge request says by which.
+
+**Timeline.** `timeline` has everything that happened to an issue or merge request, in order. `detail` is JSON:
+
+| `kind` | `detail` |
+|---|---|
+| `comment` | none, the text is in `body` |
+| `closed` | `{"reason"}`, and `"commit"` and `"repository"`, or `"issue"`, if something closed it |
+| `reopened` | |
+| `renamed` | `{"from", "to"}` |
+| `labelled`, `unlabelled` | `{"label": id, "name", "color"}` |
+| `assigned`, `unassigned` | `{"account": id}` |
+| `milestone` | `{"from": id or null, "from_title", "to": id or null, "to_title"}` |
+| `due` | `{"from", "to"}`, milliseconds or null |
+| `locked`, `unlocked`, `pinned`, `unpinned` | `{"reason"}` for the first |
+| `pushed` | `{"old", "new", "forced", "version", "commits": number or null}` |
+| `head-deleted`, `head-restored` | `{"branch", "commit"}` |
+| `base-changed` | `{"from", "to"}` |
+| `draft`, `ready` | |
+| `review` | `{"review": id}` |
+| `review-requested`, `review-unrequested` | `{"account": id}` |
+| `review-dismissed` | `{"review": id, "reason"}` |
+| `merged` | `{"method", "commit", "onto", "by_hand"}` |
+| `auto-merge`, `auto-merge-ended` | `{"method"}`, `{"reason"}` |
+
+References from elsewhere are not in the timeline: they are found in `issue_references` when somebody looks, because each person may see different ones.
+
+**References.** `#4`, `!4` (the same), `owner/name#4` and addresses of this server. Before one of them, `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves` and `resolved` close the issue: when a commit with that sentence reaches the default branch, or when a merge request with it in its title or text is merged into the default branch. It works only within one repository, or if whoever pushed or merged may close the issue in the other one. Nothing in blocks or spans of code counts. `@name` and ids of commits become links too.
+
+**Templates** come from the default branch: `.forgejo/`, `.gitea/`, `.github/` and the top, as Forgejo documents, `issue_template` and `ISSUE_TEMPLATE/*.md`, `.yaml` forms, `config.yaml`, and the template for merge requests. A broken one is named with its mistake to those who may write, and does not get in the way of others.
+
+## Board
+
+- Each repository has one board. Before anybody changes it, it shows three columns that are not stored yet: To do, In progress, Done.
+- Every open issue without a card is in the list "Not on the board", which is not a column. Merge requests can have cards too.
+- **A move names neighbours, not positions.** `{"column", "after": issue or null, "before": issue or null}`. The server places the card in one transaction, against what is there at that moment. If `after` is still in the column, the card goes right behind it. Otherwise, if `before` is, right before it. Otherwise at the end. So two people who move cards at once both succeed, no card is lost, none is there twice, and both see the same order.
+- `place` has gaps of 65,536. If there is no room between two cards, the column is numbered anew in the same transaction.
+- One column can be the one for what is done: closing moves a card there, and moving a card there closes its issue. A merge request cannot be merged or closed that way, so its card just moves. Reopening moves the card to the first column.
+- Deleting a column needs another one for its cards, if it has any.
+
+## Merge requests
+
+A merge request is an issue (`is_merge`) with a row in `merge_requests`.
+
+**The commits stay in the base repository.** `refs/pull/<number>/head` leads to the present head, and `refs/blood-source/heads/<number>/<version>` to each head there was. So nothing is lost if the branch or the fork goes, or if somebody forces a push. Clients see and can fetch the first; the second ones are hidden like all of `refs/blood-source/`. `refs/pull/` is not in the table `refs`: the server alone writes it, and `doctor` and `backup verify` compare it with `merge_requests.head_commit`.
+
+**Order.** Objects first, then `refs/blood-source/heads/…`, then `refs/pull/…`, then the row. After a crash in between there is a ref too many and never a row whose commits are missing. The next look repairs the refs.
+
+**Following a branch.** `bs.merges` reads the events in a thread of its own and brings each merge request up to date whose head or base branch moved: head, merge base, version, timeline, comments at lines, reviews, conflicts, merging automatically, merges made by hand. The same function, `catch_up`, runs before a merge and before a merge request is shown, so nobody sees or merges an old state while the thread is behind.
+
+**Whether it can be merged** is asked of Git, `git merge-tree --write-tree`, which works without files on the disk. The answer is kept in `merge_requests` together with the two commits it is for. It is `clean`, `conflict` with the paths, or `nothing` if there is nothing left to merge.
+
+### Merging is one step
+
+1. Rights, the state, the head that the client saw (`head_commit_id`), drafts, conflicts, and `bs.protection.check_merge`.
+2. The new commits are made. No ref leads to them yet, so a crash here leaves nothing but objects that maintenance clears away.
+3. A push is announced as for every change of a ref ([A push](GIT-AND-ACCOUNTS.md#a-push), step 3). In that same transaction a row goes into `merge_intents`: which merge request, which method, what the branch will be.
+4. Git moves the base branch, only if it is still what it was. That is one step for Git.
+5. The transaction that records this change in `refs`, `events` and `ref_changes` calls `bs.merges.settle`: it marks the merge request as merged, writes the timeline and the event, closes issues, moves cards and deletes the row of `merge_intents`.
+
+So a merge request is merged exactly if the record says that its branch moved. If the server dies between 4 and 5, the comparison at the next start finds the moved branch and the open push, and does 5 then. If Git refused, 5 only deletes the intent. If somebody was faster in step 4, it begins again, three times at most.
+
+Deleting the branch afterwards is a change of its own. It is lost if the server dies in between, and then the branch is still there: that can be repaired with one click.
+
+**Methods.** `merge` (a merge commit, also if it could be fast-forwarded), `rebase` (each commit again on the base, without a merge commit), `rebase-merge` (that, and a merge commit), `squash` (one commit), `fast-forward-only`, and `manually-merged`, which only notes it. Rebasing makes the commits with `git merge-tree` and `git commit-tree`, one by one, with the author and date of each. Merge commits in between are refused for a rebase. The committer is whoever merges.
+
+**Automatically.** `auto_merges` says who wants it and how. The thread tries when a check, a review or the head changes. It merges in the name of that account, with its rights at that moment. A push by somebody else to the head ends it.
+
+**From a fork.** The commits are fetched from the directory of the fork into that of the base, before the row is written. Whoever opens it needs `ReadRepository` on both. If the fork is private and the base is not, its commits become visible to everybody who may read the base, so the interface says so before.
+
+**Maintainers may edit.** If the author allowed it, whoever may write to the base may also push to that one branch of the fork, and update it. `bs.access` stays as it is: `bs.merges.may_push_to_head` decides, and only for this branch.
+
+## Reviews
+
+- A review begins as `pending`, which only its author sees or can count. Submitting makes it a `comment`, `approve` or `changes`.
+- Nobody approves or asks for changes on their own merge request. An agent counts as the person it belongs to, and the other way round: neither approves what the other proposes.
+- The last review with a verdict counts for each account. Whether an approval counts for a protected branch is up to its rule.
+- A push makes reviews of earlier heads stale. The rule says whether that dismisses or ignores them.
+- **Comments at lines** keep the commits, lines and the piece of the diff for which they were written. When the head moves, `git diff` between the old and the new head says where the lines went. If they changed or are gone, the comment is outdated: it stays, with its piece of the diff. The first comment begins a conversation, which can be resolved and taken up again.
+
+## Protected branches
+
+`bs.protection.check_push` runs with the lock of the repository, in the step where every push and every change by the API is announced. So HTTP, SSH, the API and the interface cannot differ. A merge is not a push: `check_merge` has its own rules and runs before.
+
+- The rule for a branch is the one with its exact name, otherwise the pattern with the smallest `priority`. `*` stands for anything but `/`, `**` for anything.
+- A protected branch cannot be deleted, and a push cannot force it unless the rule says so.
+- `applies_to_admins` off means that whoever has `Admin` can merge all the same, and the interface asks before. Pushes follow the rule for everybody.
+- Creating a branch that a pattern protects needs the right to push to it.
+
+## Forks
+
+**A fork is a copy.** Git can share objects between repositories (`objects/info/alternates`), but then packing or deleting the original can take objects away that only the fork still needs, and each of maintenance, purge, backup, restore and transfer would have to know about the other. One mistake there loses data. Disk space is cheaper. Only what branches and tags lead to is copied, not what the original keeps for itself.
+
+- Whoever may read a repository can fork it: to themselves, or to an organisation where they may create repositories. Once for each owner.
+- A fork of a private repository is private for ever (`stays_private`), and so are its forks. Being made public is refused.
+- If a public repository becomes private, forks that exist stay as they are: what is in them was public. Nobody sees any more where they come from unless they may read the original.
+- Deleting the original changes nothing in a fork. Purging it ends the link.
+- "Sync" brings a branch of the fork up to the same branch of the original, if that loses nothing.
+
+## Webhooks
+
+- **What is sent** is decided in the transaction that moves the consumer `hooks` in `event_consumers`: the payload goes into `webhook_deliveries` once for each event and webhook. Then a thread sends it. So a crash loses no delivery, and can only send one twice, with the same `X-Gitea-Delivery`.
+- **Signed** with HMAC-SHA-256 in `X-Hub-Signature-256`, `X-Forgejo-Signature`, `X-Gitea-Signature` and `X-Gogs-Signature`.
+- **Tried again** after 1 and 5 minutes, half an hour, 2, 6 and 12 hours if there was no answer or one that is not 2xx. Then it counts as failed, and people can repeat it. The log keeps the last 100 for each webhook, for 30 days at most.
+- **Internal addresses are refused**: loopback, link-local, private, shared (100.64/10), multicast, reserved, and all of these inside IPv6. The name is looked up once, every address in the answer is checked, and the connection goes to the address that was checked, so DNS that changes its mind in between changes nothing. Redirects are not followed. `webhooks.allowed_hosts` in the configuration names hosts and networks that are allowed all the same.
+- **The payload has only what belongs to the repository of the webhook.** Whoever may set up a webhook may read all of that. A reference from another repository is not in it.
+- **Secrets are encrypted** with AES-256-GCM and the key in `<data>/secret-key`, which the first start makes. The backup has that file. It protects a copy of the database alone, not one of the whole data directory. They are never shown again.
+
+## Events
+
+Written in the transaction of the change, with the number of the issue row in `issue`, and `number`:
+
+`issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.draft`, `merge.ready`. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`), `protection.changed`, `settings.changed`, `webhook.changed`.
+
+`.edited` has `from_title` or `from_body` if they changed. Labels, assignees and milestones have `added` and `removed`, as numbers.
