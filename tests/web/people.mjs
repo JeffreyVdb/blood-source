@@ -70,6 +70,7 @@ const EVERYWHERE = [
   [undefined, "/explore/repos?sort=name&page=2"],
   [undefined, "/explore/users"],
   [undefined, "/explore/organizations"],
+  [undefined, "/licences"],
   ["finn", "/finn"],
   [undefined, "/finn?year=2025"],
   ["gil", "/gil"],
@@ -88,6 +89,32 @@ const EVERYWHERE = [
   ["mariam", "/org/lighthouse/settings"],
   ["finn", "/finn/zenith"],
 ];
+
+describe("licences", () => {
+  inPage("shows whose work is in the program", {}, async (page) => {
+    await visit(page, "/licences");
+    const solid = page.locator("details", { hasText: "solid-js" });
+    await solid.locator("summary").click();
+    await solid.getByText("Copyright (c) 2016-2025 Ryan Carniato").waitFor();
+    for (const name of ["Hanken Grotesk", "Commit Mono", "Unicode data in Blood"])
+      await page.getByText(name, { exact: true }).waitFor();
+    const file = await page.request.get("/licences.txt");
+    assert.equal(file.headers()["content-type"], "text/plain; charset=utf-8");
+    assert.match(await file.text(), /UNICODE LICENSE V3/);
+  });
+
+  inPage("leads there from the shortcuts, and loads it only then", {}, async (page) => {
+    const asked = [];
+    page.on("request", (request) => asked.push(new URL(request.url()).pathname));
+    await visit(page, "/");
+    await page.keyboard.press("?");
+    await page.getByRole("link", { name: "Open-source licences" }).waitFor();
+    assert.ok(!asked.includes("/licences.txt"));
+    await page.getByRole("link", { name: "Open-source licences" }).click();
+    await page.getByRole("heading", { level: 1, name: "Open-source licences" }).waitFor();
+    await page.getByText("SQLite").waitFor();
+  });
+});
 
 describe("pages about people", { concurrency: 6 }, () => {
   for (const [who, path] of EVERYWHERE) {

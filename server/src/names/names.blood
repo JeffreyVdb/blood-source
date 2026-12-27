@@ -88,7 +88,7 @@ priv fn reserved() -> Vec<str> {
     [
         "admin", "api", "app.webmanifest", "assets", "attachments", "avatar", "avatars", "blood-source",
         "brand", "captcha", "commits", "debug", "devtest", "error", "explore", "favicon.ico", "ghost",
-        "healthz", "help", "index.html", "install", "invite", "issues", "login", "logout", "manifest.json",
+        "healthz", "help", "index.html", "install", "invite", "issues", "licences", "licences.txt", "login", "logout", "manifest.json",
         "metrics", "milestones", "new", "notifications", "org", "pulls", "raw", "readyz", "repo", "repo-avatars",
         "robots.txt", "search", "settings", "sitemap.xml", "ssh_info", "stars", "swagger.v1.json", "system",
         "user", "users", "v2",

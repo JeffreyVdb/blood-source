@@ -1,0 +1,189 @@
+#!/usr/bin/env node
+// Makes THIRD-PARTY-NOTICES.md: whose work is in the binary, with every licence in full.
+//
+//   scripts/pack-notices           writes the file
+//   scripts/pack-notices --check   fails when the file is out of date
+//
+// It needs the last `npm run build` in web/, which writes down whose packages are in the bundle, and
+// the pinned Blood. It stops at anything without a licence that docs/PLAN.md, "Other people's work", allows.
+// scripts/pack-web puts the file in the binary.
+import { readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const target = join(root, 'THIRD-PARTY-NOTICES.md');
+
+/** What docs/PLAN.md allows in the binary, by the names of SPDX, and words that only that licence has. */
+const ALLOWED = {
+  'MIT': 'Permission is hereby granted, free of charge',
+  'ISC': 'Permission to use, copy, modify, and/or distribute this software',
+  'BSD-2-Clause': 'Redistribution and use in source and binary forms',
+  'BSD-3-Clause': 'Redistribution and use in source and binary forms',
+  'Apache-2.0': 'Apache License',
+  'OFL-1.1': 'SIL OPEN FONT LICENSE Version 1.1',
+  'Unicode-3.0': 'UNICODE LICENSE V3',
+};
+
+/** The licences in the headings of Blood's own notices. A new one stops the script, so that somebody looks at it. */
+const IN_BLOOD = [
+  'Unicode License V3',
+  'MIT License',
+  'MIT License or Apache License 2.0',
+  'BSD License',
+  'BSD 3-Clause License',
+  'Apache License 2.0',
+  'Apache License 2.0 with LLVM Exceptions or Boost Software License 1.0',
+  'LicenseRef-FDLIBM',
+  'HPND-sell-variant',
+];
+
+const FONTS = [
+  ['Bagel Fat One', 'bagel-fat-one', 'Reduced to the characters that the interface needs.'],
+  ['Hanken Grotesk', 'hanken-grotesk', 'Reduced to the characters that the interface needs.'],
+  ['Commit Mono', 'commit-mono', ''],
+];
+
+function stop(message) {
+  console.error(`pack-notices: ${message}`);
+  process.exit(1);
+}
+
+function read(path, hint) {
+  try {
+    return readFileSync(path, 'utf8').replaceAll('\r\n', '\n');
+  } catch {
+    return stop(`${path} cannot be read. ${hint}`);
+  }
+}
+
+/** A text exactly as it is, whatever it has in it. */
+function quoted(text) {
+  const longest = Math.max(2, ...[...text.matchAll(/`{3,}/g)].map(([marks]) => marks.length));
+  const fence = '`'.repeat(longest + 1);
+  // Blanks at the ends of lines are the only thing that changes: our own checks refuse them.
+  const lines = text.replace(/[ \t\f]+$/gm, '').replace(/^\n+|\n+$/g, '');
+  return `${fence}text\n${lines}\n${fence}\n`;
+}
+
+/** A part of the file. The interface shows one line for each, so the form of the heading matters. */
+function part(name, licence, about, ...texts) {
+  return `## ${name} (${licence})\n\n${about}\n\n${texts.map(quoted).join('\n')}`;
+}
+
+function checked(name, licence, text) {
+  const words = ALLOWED[licence];
+  if (!words) stop(`${name} has the licence ${JSON.stringify(licence)}, which docs/PLAN.md does not allow.`);
+  if (!text.includes(words)) stop(`The licence file of ${name} is not that of ${licence}.`);
+  if (!/copyright/i.test(text)) stop(`The licence file of ${name} names nobody.`);
+  return text;
+}
+
+// The compiler, its library and its packages
+
+const version = read(join(root, 'workspace.blood'), '').match(/toolchain: "([^"]+)"/)?.[1] ?? stop('No toolchain in workspace.blood.');
+const toolchain = join(homedir(), '.blood', 'toolchains', `v${version}`);
+const fromBlood = (file) => read(join(toolchain, file), 'Run scripts/setup.');
+
+const locked = read(join(root, 'package.lock'), '')
+  .split('LockedDep {')
+  .slice(1)
+  .map((dep) => ({ name: dep.match(/name: "([^"]+)"/)?.[1], url: dep.match(/url: "([^"]+)"/)?.[1] }));
+if (locked.length === 0) stop('package.lock names no packages.');
+for (const { name, url } of locked) {
+  if (url !== 'https://github.com/anomalyco/blood.git') {
+    stop(`The Blood package ${name} is from ${url}. Teach scripts/pack-notices where its licence is.`);
+  }
+}
+
+const inBlood = fromBlood('THIRD-PARTY-NOTICES.md');
+const entries = [...inBlood.matchAll(/^## .+ — (.+)$/gm)].map(([, licence]) => licence);
+if (entries.length === 0) stop("Blood's notices have another form than before.");
+for (const licence of entries) {
+  if (!IN_BLOOD.includes(licence)) stop(`Blood ${version} brings something under "${licence}". Look at it, and see docs/PLAN.md.`);
+}
+
+const parts = [
+  part(
+    `Blood ${version}`,
+    'MIT',
+    `The library of the language, and its packages ${locked.map(({ name }) => name).sort().join(', ')}. From https://github.com/anomalyco/blood.`,
+    checked('Blood', 'MIT', fromBlood('LICENSE')),
+  ),
+  part(
+    'What Blood contains from others',
+    'MIT, BSD, Apache-2.0, Unicode and others',
+    'The notices of Blood as it publishes them. They also name parts of Blood that Blood Source does not use.',
+    inBlood,
+  ),
+  part(
+    'Unicode data in Blood',
+    'Unicode-3.0',
+    'Tables of characters, in the library of Blood.',
+    checked('Unicode', 'Unicode-3.0', fromBlood('UNICODE-LICENSE.txt')),
+  ),
+];
+
+// SQLite
+
+const sqlite = read(join(root, 'pkg/csqlite/native/sqlite/README.md'), '').match(/\| Version \| ([\d.]+) \|/)?.[1];
+if (!sqlite) stop('pkg/csqlite/native/sqlite/README.md names no version.');
+parts.push(
+  `## SQLite ${sqlite} (public domain)\n\nThe database. Its authors gave up all rights to it: https://sqlite.org/copyright.html.\n`,
+);
+
+// What the bundle of the interface contains
+
+const shipped = JSON.parse(read(join(root, 'build/shipped-packages.json'), 'Run `npm run build` in web/.'));
+if (!shipped.some(({ name }) => name === 'solid-js')) stop('build/shipped-packages.json does not name Solid, so it cannot be right.');
+for (const { path, name, version: its, licence } of shipped) {
+  const place = join(root, 'web', path);
+  const files = readdirSync(place).filter((file) => /^(licen[cs]e|copying|notice)(\.(md|txt))?$/i.test(file)).sort();
+  if (!files.some((file) => !/^notice/i.test(file))) stop(`${name} has no licence file.`);
+  const texts = files.map((file) => read(join(place, file), ''));
+  // The rest of this file is about packages in the tool itself, which is not shipped.
+  if (name === 'vite') texts[0] = texts[0].split('\n# Licenses of bundled dependencies')[0];
+  checked(name, licence, texts.join('\n'));
+  const helper = name === 'vite' || name === 'rolldown';
+  parts.push(
+    part(
+      `${name} ${its}`,
+      licence,
+      `${helper ? 'A few helper functions that this tool adds to the web interface' : 'Part of the web interface'}. From https://www.npmjs.com/package/${name}.`,
+      ...texts,
+    ),
+  );
+}
+
+// Fonts
+
+const fonts = readdirSync(join(root, 'ui/fonts')).filter((file) => file.endsWith('.woff2'));
+for (const file of fonts) {
+  if (!FONTS.some(([, id]) => `${id}.woff2` === file)) stop(`Whose font is ui/fonts/${file}? Add it to scripts/pack-notices.`);
+}
+for (const [name, id, change] of FONTS) {
+  const text = read(join(root, `ui/fonts/OFL-${id}.txt`), '');
+  parts.push(part(name, 'OFL-1.1', `A font of the web interface. ${change}`.trim(), checked(name, 'OFL-1.1', text)));
+}
+
+const made = `# Third-party notices
+
+<!-- Made by scripts/pack-notices. Do not edit. -->
+
+Blood Source itself is under the MIT licence, see LICENSE. Its binary contains the work of others that is listed here, each with its licence. Git and OpenSSL are programs of the system and not part of it.
+
+${parts.join('\n')}`;
+
+const args = process.argv.slice(2);
+if (args.length > 1 || (args.length === 1 && args[0] !== '--check')) stop('usage: scripts/pack-notices [--check]');
+if (args[0] === '--check') {
+  if (made !== read(target, 'Run scripts/pack-notices.')) {
+    stop('THIRD-PARTY-NOTICES.md is out of date. Run scripts/pack-notices, look at what changed, and commit it.');
+  }
+  console.log(`${parts.length} notices are up to date.`);
+} else {
+  writeFileSync(`${target}.new`, made);
+  renameSync(`${target}.new`, target);
+  console.log(`Wrote ${parts.length} notices.`);
+}

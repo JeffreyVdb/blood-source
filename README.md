@@ -50,4 +50,4 @@ Open <http://localhost:8000> for the landing page, or <http://localhost:8000/sys
 
 After changing a colour: `design/check-colors.py`. After changing the example code: `npm install --no-save shiki && node design/highlight.mjs`.
 
-The fonts are under the SIL Open Font License (`ui/fonts/`). The Blood grammar in `design/syntax/` is MIT, by Anomaly. The examples in `pkg/markdown/spec/` are under CC BY-SA 4.0 and BSD; only tests use them.
+The program contains the work of others: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) says whose, with every licence in full. `blood-source licences` prints it, and the web interface has it at `/licences`. In the repository only, the Blood grammar in `design/syntax/` is MIT, by Anomaly, and the examples in `pkg/markdown/spec/` are under CC BY-SA 4.0 and BSD; only tests use them.

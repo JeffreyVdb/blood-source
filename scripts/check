@@ -22,6 +22,7 @@ steps=(
     "colors      contrast and colour vision"
     "texts       the texts of the interface, in locales/"
     "web         check, test and build of web/"
+    "notices     THIRD-PARTY-NOTICES.md names what is in the binary"
     "test        blood test"
     "asan        blood test with AddressSanitizer"
     "ubsan       blood test with UndefinedBehaviorSanitizer (C only)"
@@ -151,6 +152,9 @@ step_web() {
     done
     build_web
 }
+
+# After web, which writes down whose packages are in the bundle.
+step_notices() { scripts/pack-notices --check; }
 
 run_tests() { # name, options of blood test...
     local name=$1

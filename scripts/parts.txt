@@ -18,6 +18,8 @@ required file web/package.json
 required file web/package-lock.json
 required file scripts/pack-web
 required file scripts/pack-i18n
+required file scripts/pack-notices
+required file THIRD-PARTY-NOTICES.md
 required file locales/en-GB.po
 required file tests/cli/run.py
 required file tests/store/run.py

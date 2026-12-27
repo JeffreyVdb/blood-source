@@ -1,0 +1,23 @@
+namespace bs.cli
+
+@derive(Copy, cli.Command)
+pub struct LicencesArguments {}
+
+/// Whose work is in this binary, and under which licences: THIRD-PARTY-NOTICES.md, which scripts/pack-web
+/// puts beside the web interface.
+priv fn licences() -> Exit needs { Machine } fails { Problem } {
+    provide { bs.assets.Embedded } {
+        let .Some(file) = bs.assets.Files.find("/licences.txt") else {
+            fail Problem { what: "This program was built without its licences.", next: "Read THIRD-PARTY-NOTICES.md in its source." }
+        }
+        let text = std.bytes.Bytes.zeroed(file.plain_len)
+        let have: u64 = 0
+        while have < file.plain_len {
+            let n = bs.assets.Files.read(file.id, .Plain, have, mut text.slice_mut(have, file.plain_len))
+            if n == 0 { break }
+            have += n
+        }
+        print(std.text.from_utf8_lossy(text.view_of()[0..have]).trim())?
+    }
+    .Fine
+}

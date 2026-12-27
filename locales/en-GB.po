@@ -44,6 +44,11 @@ msgctxt "common.keyboardShortcuts"
 msgid "Keyboard shortcuts"
 msgstr ""
 
+#. Title of the page with the licences of the software that Blood Source is made of, and the links to it.
+msgctxt "common.openSourceLicences"
+msgid "Open-source licences"
+msgstr ""
+
 #. Heading above commands and shortcuts that work on every page.
 msgctxt "common.everywhere"
 msgid "Everywhere"
@@ -3131,7 +3136,7 @@ msgstr ""
 
 #. Below “Permitted”.
 msgctxt "licence.mayLaterLicence"
-msgid "Use it under a more open licence after the date in the file"
+msgid "Use it under a more open licence after the date in the file, or four years after that version came out if that is sooner"
 msgstr ""
 
 #. Below “Required”.
@@ -3151,7 +3156,22 @@ msgstr ""
 
 #. Below “Required”.
 msgctxt "licence.mustStateChanges"
+msgid "Say that you changed it"
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustDescribeChanges"
 msgid "Say what you changed"
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustLicenceText"
+msgid "Pass on the licence text"
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustLicenceTextOrLink"
+msgid "Pass on the licence text or a link to it"
 msgstr ""
 
 #. Below “Required”. NOTICE is the name of a file, and stays.
@@ -3171,7 +3191,7 @@ msgstr ""
 
 #. Below “Required”.
 msgctxt "licence.mustSameLicenceFiles"
-msgid "Publish the files you change under the same licence"
+msgid "Publish the source of its files, with your changes, under the same licence"
 msgstr ""
 
 #. After licence.mustSameLicenceFiles. “Them” are the files.
@@ -3181,12 +3201,12 @@ msgstr ""
 
 #. Below “Required”.
 msgctxt "licence.mustSameLicenceLibrary"
-msgid "Publish your changes to the library under the same licence"
+msgid "Publish the source of the library, with your changes, under the same licence"
 msgstr ""
 
 #. After licence.mustSameLicenceLibrary. “It” is the library.
 msgctxt "licence.mustSameLicenceLibraryWhen"
-msgid "If you share it. Programs that only use the library may have another licence."
+msgid "If you share it. Programs that only use the library may have another licence, if people can replace the library in them and that licence allows it."
 msgstr ""
 
 #. Below “Required”.
@@ -3202,6 +3222,11 @@ msgstr ""
 #. Below “Required”. “Source” is source code.
 msgctxt "licence.mustNetworkSource"
 msgid "Offer the source to people who use it over a network"
+msgstr ""
+
+#. After licence.mustNetworkSource, for licences that ask for it only then. “It” is the program.
+msgctxt "licence.mustNetworkSourceWhenChanged"
+msgid "If you changed it."
 msgstr ""
 
 #. Below “Required”. “Source” is source code.
@@ -3236,7 +3261,7 @@ msgstr ""
 
 #. Below “Required”. “Name” and “link” are verbs.
 msgctxt "licence.mustAttribution"
-msgid "Name the authors and link to the licence"
+msgid "Name the authors, keep their notices and link to the licence"
 msgstr ""
 
 #. Below “Required”.
@@ -6912,3 +6937,21 @@ msgid "<time/>, {count} attempt"
 msgid_plural "<time/>, {count} attempts"
 msgstr[0] ""
 msgstr[1] ""
+
+msgctxt "licences.lead"
+msgid "Blood Source contains the work of others. Here is whose, and under which licence."
+msgstr ""
+
+#. <link/> is the words “one text file”, licences.asFile. blood-source licences is a command for a terminal, <command/>.
+msgctxt "licences.elsewhere"
+msgid "All of it is also in <link/>, and <command/> prints it."
+msgstr ""
+
+msgctxt "licences.asFile"
+msgid "one text file"
+msgstr ""
+
+#. For screen readers: the box with the full text of a licence. {name} is such as “solid-js 2.0.6”.
+msgctxt "licences.textOf"
+msgid "Licence of {name}"
+msgstr ""

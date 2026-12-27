@@ -47,6 +47,11 @@ export default function HelpSheet(props: { onClose: () => void }) {
         {t.singleKeys}
       </label>
       <p class="hint">{t.singleKeysHint({ key: keyCaps('mod+k')[0] ?? '' })}</p>
+      <p>
+        <a href="/licences" onClick={() => props.onClose()}>
+          {common.openSourceLicences}
+        </a>
+      </p>
     </Dialog>
   );
 }

@@ -93,6 +93,8 @@ Nobody types this command. Git runs it while the server handles a push."#)
     Hook(HookArguments),
     @cli.Command(help: "Show the version")
     Version(VersionArguments),
+    @cli.Command(help: "Print the licences of the software and fonts in this program")
+    Licences(LicencesArguments),
     @cli.Command(help: "Explain a command, or list the settings")
     Help(HelpArguments),
 }
@@ -117,6 +119,7 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Ssh(a) => ssh(a)?,
         .Hook(a) => hook(a)?,
         .Version(a) => version(a)?,
+        .Licences(_) => licences()?,
         .Help(a) => help(a)?,
     }
 }

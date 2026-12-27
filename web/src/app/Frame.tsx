@@ -79,6 +79,7 @@ export function Frame(props: ParentProps) {
       keys: '?',
       run: () => setOverlay('help'),
     },
+    { words: t.openSourceLicences, group: t.goTo, icon: 'licence', to: '/licences' },
   ]);
 
   return (

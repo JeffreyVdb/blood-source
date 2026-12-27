@@ -53,9 +53,9 @@ This project stands on open source, so it follows the licences of what it uses. 
 
 | In the binary | Licence |
 |---|---|
-| Blood's library and packages, with what they contain from others (Unicode data, Zstandard, libdeflate, Dragonbox and so on; its `THIRD-PARTY-NOTICES.md` names them) | MIT, and those of the parts |
+| Blood's library and packages, with what they contain from others (Unicode data, Zstandard, libdeflate, Dragonbox and so on; its `THIRD-PARTY-NOTICES.md` names them) | MIT, and those of the parts. Two of those are permissive but not in the list above, and were looked at: FDLIBM and HPND-sell-variant |
 | SQLite | Public domain |
-| SolidJS, its router and what they bring along | MIT |
+| SolidJS, its router and what they bring along, and small helpers that Vite and Rolldown add | MIT |
 | Bagel Fat One, Hanken Grotesk, Commit Mono (two of them reduced to fewer characters; none reserves its name) | OFL 1.1 |
 | Start-up code of GCC and glibc, as in every C program | With exceptions that ask nothing of the program |
 

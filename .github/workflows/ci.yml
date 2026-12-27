@@ -46,7 +46,7 @@ jobs:
           key: downloads-checks-${{ runner.arch }}-${{ hashFiles('scripts/*.lock', 'web/package-lock.json') }}
       - run: scripts/ci-prepare
       - run: scripts/setup --tools
-      - run: scripts/check parts format shell workflows vendor lock check lint colors texts web
+      - run: scripts/check parts format shell workflows vendor lock check lint colors texts web notices
 
   tests:
     name: Tests and sanitizers (${{ matrix.target }})

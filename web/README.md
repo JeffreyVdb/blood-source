@@ -12,6 +12,8 @@ npm run build    # writes dist/, and fails when the first page is over its budge
 
 `BLOOD_SOURCE_URL` is `http://127.0.0.1:3000` unless you set it.
 
+`npm run build` also writes down whose packages have code in the bundle. When that changes, `scripts/check notices` fails until `scripts/pack-notices` has made THIRD-PARTY-NOTICES.md again. Look at what is new before you commit it: docs/PLAN.md says which licences are allowed.
+
 To put a build in the binary, run `scripts/pack-web` and build the server again. Without a build, `scripts/pack-web --empty` packs a page that says so. One of the two has to run before `blood build` or `blood test`.
 
 ## Where things are

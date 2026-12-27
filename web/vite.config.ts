@@ -4,6 +4,7 @@ import { defineConfig } from 'vitest/config';
 import { budget } from './build/budget.ts';
 import { early } from './build/early.ts';
 import { fixedFiles } from './build/fixed-files.ts';
+import { shipped } from './build/shipped.ts';
 
 /** The server that `npm run dev` passes /api on to. */
 const server = process.env.BLOOD_SOURCE_URL ?? 'http://127.0.0.1:3000';
@@ -32,6 +33,8 @@ export default defineConfig({
   plugins: [
     solid(),
     fixedFiles(),
+    // Next to web/dist, so that it is not served.
+    shipped(new URL('../build/shipped-packages.json', import.meta.url)),
     early(REPOSITORY),
     budget([
       {
