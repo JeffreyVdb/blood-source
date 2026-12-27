@@ -4,7 +4,7 @@ namespace bs.browse
 @derive(Copy, Eq, Show)
 pub enum RefKind { Branch, Tag }
 
-priv fn RefKind.prefix(k: RefKind) -> str { match k { .Branch => "refs/heads/", .Tag => "refs/tags/" } }
+pub fn RefKind.prefix(k: RefKind) -> str { match k { .Branch => "refs/heads/", .Tag => "refs/tags/" } }
 /// The first text after all that begin with the prefix.
 priv fn RefKind.end(k: RefKind) -> str { match k { .Branch => "refs/heads0", .Tag => "refs/tags0" } }
 pub fn RefKind.word(k: RefKind) -> str { match k { .Branch => "branch", .Tag => "tag" } }
@@ -49,6 +49,10 @@ pub service Refs {
     /// one that exists wins.
     fn split(repository: i64, kind: RefKind, text: [u8]) -> Option<Split> fails { bs.accounts.Problem };
     fn count(repository: i64) -> RefCount fails { bs.accounts.Problem };
+    /// A number that grows whenever a branch or tag changes, for the keys of what follows from them.
+    fn version(repository: i64) -> i64 fails { bs.accounts.Problem };
+    /// The branches that were deleted since then, the last one first, unless there is one of that name again.
+    fn deleted(repository: i64, since: i64, limit: u64) -> Vec<DeletedBranch> fails { bs.accounts.Problem };
     /// In the order of their names. Those that begin with the text come before those that have it elsewhere.
     fn list(repository: i64, query: RefQuery) -> RefList fails { bs.accounts.Problem };
 }
@@ -58,7 +62,34 @@ pub layer Refs.Live: Refs needs { sql.Db } {
     fn count(repository: i64) -> RefCount fails { bs.accounts.Problem } {
         RefCount { branches: count_kind(repository, .Branch)?, tags: count_kind(repository, .Tag)? }
     }
+    // Every change of a ref comes with an event, in the same transaction.
+    fn version(repository: i64) -> i64 fails { bs.accounts.Problem } {
+        bs.db.number(sql"SELECT coalesce(max(id), 0) FROM events WHERE repository_id = $repository")?
+    }
+    fn deleted(repository: i64, since: i64, limit: u64) -> Vec<DeletedBranch> fails { bs.accounts.Problem } { find_deleted(repository, since, limit)? }
     fn list(repository: i64, query: RefQuery) -> RefList fails { bs.accounts.Problem } { list_refs(repository, query)? }
+}
+
+/// A branch that is gone. Its last commit is kept for 30 days: docs/GIT-AND-ACCOUNTS.md.
+@derive(Eq, Show, sql.Row)
+pub struct DeletedBranch {
+    pub name: str,
+    pub target: str,
+    /// Milliseconds since 1970.
+    pub deleted_at: i64,
+}
+
+/// How many of the last events are looked through.
+priv const MOST_EVENTS: i64 = 2000
+
+priv fn find_deleted(repository: i64, since: i64, limit: u64) -> Vec<DeletedBranch> needs { sql.Db } fails { bs.accounts.Problem } {
+    let most = std.num.min<u64>(limit, 1000).to_i64()
+    bs.db.all<DeletedBranch>(sql"SELECT substr(c.name, 12) AS name, c.old_target AS target, e.happened_at AS deleted_at
+        FROM (SELECT id, happened_at FROM events WHERE repository_id = $repository ORDER BY id DESC LIMIT $MOST_EVENTS) e
+        JOIN ref_changes c ON c.event_id = e.id
+        WHERE e.happened_at >= $since AND c.new_target IS NULL AND c.name >= 'refs/heads/' AND c.name < 'refs/heads0'
+            AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.repository_id = $repository AND r.name = c.name)
+        GROUP BY c.name HAVING e.id = max(e.id) ORDER BY e.id DESC LIMIT $most")?
 }
 
 /// Git takes no longer names, because each is also a file.

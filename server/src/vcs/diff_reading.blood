@@ -48,6 +48,7 @@ priv fn read_raw(mut t: Talk) -> FileDiff needs { Machine } fails { Error } {
         kind,
         old: if kind is .Added { .None } else { .Some(old) },
         new: if kind is .Deleted { .None } else { .Some(new) },
+        similarity: if kind is .Renamed { std.num.min<u64>(number_in(parts[4][1..parts[4].len()]) ?? 100, 100) } else { 100 },
         is_binary: false, additions: 0, deletions: 0, hunks: [], is_cut: false,
     }
 }
@@ -157,7 +158,7 @@ priv fn read_hunk(mut t: Talk, first: [u8], limits: DiffLimits, mut kept: Kept, 
         }
         if !(kind is .Added) { old = std.u64.checked_sub(old, 1) ?? fail t.broken() }
         if !(kind is .Deleted) { new = std.u64.checked_sub(new, 1) ?? fail t.broken() }
-        is_kept = in_file + hunk.lines.len() < limits.file_lines && kept.lines < limits.lines && kept.bytes < limits.bytes
+        is_kept = file.additions + file.deletions <= limits.file_changes && in_file + hunk.lines.len() < limits.file_lines && kept.lines < limits.lines && kept.bytes < limits.bytes
         if !is_kept {
             file.is_cut = true
             continue

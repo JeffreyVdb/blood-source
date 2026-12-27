@@ -37,6 +37,7 @@ priv const INSIGHT: u32 = 37
 priv const ACTIVITY: u32 = 38
 priv const FINDING: u32 = 39
 priv const PAGE: u32 = 40
+priv const HISTORY: u32 = 41
 
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000
@@ -127,6 +128,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, ACTIVITY, bs.web.activity.routes())
     add_subject(mut all, FINDING, bs.web.finding.routes())
     add_subject(mut all, PAGE, bs.web.page.routes())
+    add_subject(mut all, HISTORY, bs.web.history.routes())
     all
 }
 
@@ -178,6 +180,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         ACTIVITY => bs.web.activity.handle(mut call, id)?,
         FINDING => bs.web.finding.handle(mut call, id)?,
         PAGE => bs.web.page.handle(mut call, id)?,
+        HISTORY => bs.web.history.handle(mut call, id)?,
         _ => (),
     }
 }

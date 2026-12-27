@@ -17,6 +17,10 @@ pub struct DiffQuery {
     pub base: DiffBase = DiffBase.Parent,
     /// Only this file or directory.
     pub path: Option<TreePath> = .None,
+    /// Another one, for a file that was renamed: without its old path it would seem to be new.
+    pub other_path: Option<TreePath> = .None,
+    /// Takes lines that differ only in blanks for the same. Files without another change are left out.
+    pub ignore_space: bool = false,
     /// Unchanged lines around each change.
     pub context: u64 = 3,
     pub limits: DiffLimits = DiffLimits {},
@@ -33,6 +37,8 @@ pub struct DiffLimits {
     pub lines: u64 = 30_000,
     pub bytes: u64 = 8_388_608,
     pub line_bytes: u64 = 4096,
+    /// A file with more changed lines than this has none of them in the answer.
+    pub file_changes: u64 = 1_000_000_000,
 }
 
 @derive(Copy, Eq, Show)
@@ -60,6 +66,8 @@ pub struct FileDiff {
     pub old: Option<Side>,
     /// `None` if it was deleted.
     pub new: Option<Side>,
+    /// How much of a renamed file stayed the same, in percent. 100 for the others.
+    pub similarity: u64,
     pub is_binary: bool,
     pub additions: u64,
     pub deletions: u64,
@@ -144,8 +152,11 @@ priv fn diff_args(base: Option<ObjectId>, head: ObjectId, more: Vec<str>) -> Vec
 priv fn make_diff(repo: Repository, q: DiffQuery) -> Diff needs { Machine } fails { Error } {
     let base = base_of(repo, q.head, q.base)?
     let context = std.num.min<u64>(q.context, 1000)
-    let args = diff_args(base, q.head, ["--raw", "--numstat", "-z", "-U$context"])
-    let t = talk_about(repo, Command { args, paths: paths_of(q.path), limit_ms: q.limit_ms }, [])?
+    let more: Vec<str> = ["--raw", "--numstat", "-z", "-U$context"]
+    if q.ignore_space { more.push("-w") }
+    let paths = paths_of(q.path)
+    for p in paths_of(q.other_path) { paths.push(p.clone()) }
+    let t = talk_about(repo, Command { args: diff_args(base, q.head, more), paths, limit_ms: q.limit_ms }, [])?
     let out = Diff { base, files: [], total_files: 0, additions: 0, deletions: 0 }
     let whole = try read_diff(mut t, q.limits, mut out)
     if whole is .Ok(true) { Talk.end(move t)? } else { Talk.stop(move t) }

@@ -1,0 +1,82 @@
+/// What the pages of history ask for beside their own answers: more files of a diff, one file of it,
+/// and the lines that it leaves out. And a commit as text, at the addresses that Forgejo has.
+namespace bs.web.history
+
+priv const FILES: u32 = 1
+priv const FILE: u32 = 2
+priv const LINES: u32 = 3
+priv const COMMIT: u32 = 4
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        // `head` and `base` are full ids. Without `base` it is what a first commit brought. `w=1` ignores blanks.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/diff", id: FILES },
+        // `path` is the new one, `old` the one before if that was another.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/diff-file", id: FILE },
+        // `blob` is the id of a file. `path` says its language.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/file-lines", id: LINES },
+        // With `.diff` or `.patch` behind the id. Without them it is a page of the interface.
+        bs.web.Route { method: .Get, path: "/{owner}/{repo}/commit/{id}", id: COMMIT },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id == COMMIT {
+        let name = call.param(2) ?? ""
+        for (end, format) in [(".diff", bs.vcs.PatchFormat.Diff), (".patch", bs.vcs.PatchFormat.Mail)] {
+            if name.len() > end.len() && name.ends_with(end) {
+                let at = bs.web.repository_at(call, .ReadRepository)?
+                return bs.web.commits.reply_patch(mut call, at, name[0..name.len() - end.len()].clone(), format)?
+            }
+        }
+        return bs.web.reply_interface(mut call)?
+    }
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    let place = bs.browse.Place { git: at.git.clone(), key: at.it.storage_key.clone() }
+    match id {
+        FILES => {
+            let from = number_in(call, "from", 0)
+            reply_kept(mut call, bs.web.from_git(try bs.browse.changes(place, query_in(call, at, place)?, from))?)?
+        },
+        FILE => {
+            let old = bs.web.path_named(call, "old")?
+            let found = bs.web.from_git(try bs.browse.change_of(place, query_in(call, at, place)?, path_in(call)?, if old.is_top() { .None } else { .Some(old) }))?
+            reply_kept(mut call, found ?? fail bs.web.missing())?
+        },
+        _ => {
+            let blob = at.object(call.query("blob") ?? "") ?? fail bs.web.refuse(422, "The parameter blob has to be the full id of a file.")
+            let from = number_in(call, "from", 1)
+            reply_kept(mut call, bs.web.from_git(try bs.browse.file_lines(place, blob, path_in(call)?, from, number_in(call, "to", std.u64.saturating_add(from, 100))))?)?
+        },
+    }
+}
+
+/// It follows from ids, so it is the same for ever. Rights can end, so the client has to ask again.
+priv fn reply_kept(mut call: httpd.Call, json: str) needs { httpd.Io, bs.browse.Cache } fails { httpd.Error } { bs.web.page.reply(mut call, Raw { json: json.clone() })? }
+
+/// JSON that is there already.
+@derive(std.Json)
+@std.Json(transparent)
+priv struct Raw {
+    @std.Json(raw)
+    json: str,
+}
+
+priv fn number_in(call: httpd.Call, name: str, usual: u64) -> u64 { std.num.min<u64>(std.num.parse_u64(call.query(name) ?? "") ?? usual, 1_000_000_000) }
+
+priv fn path_in(call: httpd.Call) -> bs.vcs.TreePath fails { bs.web.Refusal } {
+    let path = bs.web.path_in_query(call)?
+    if path.is_top() { fail bs.web.refuse(422, "The parameter path has to name a file.") }
+    path
+}
+
+priv fn query_in(call: httpd.Call, at: bs.web.At, place: bs.browse.Place) -> bs.browse.ChangeQuery needs { bs.web.Services } fails { bs.web.Refusal } {
+    let head = at.object(call.query("head") ?? "") ?? fail bs.web.refuse(422, "The parameter head has to be the full id of a commit.")
+    let text = call.query("base") ?? ""
+    let base: Option<bs.vcs.ObjectId> = if text == "" { .None } else {
+        .Some(at.object(text) ?? fail bs.web.refuse(422, "The parameter base has to be the full id of a commit."))
+    }
+    let commit = bs.web.from_git(try bs.browse.commit_of(place, head))?
+    if base is .Some(id) { base = .Some(bs.web.from_git(try bs.browse.commit_of(place, id))?) }
+    bs.browse.ChangeQuery { head: commit, base, ignore_space: (call.query("w") ?? "") == "1" }
+}

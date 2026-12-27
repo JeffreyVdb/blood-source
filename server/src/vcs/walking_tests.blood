@@ -1,0 +1,113 @@
+/// Walks, and what belongs to a page of commits.
+namespace bs.vcs
+
+priv fn walked(w: Walk) -> Vec<ObjectId> { [n.id for n in w.nodes] }
+
+/// Whether every commit comes before all that it came from.
+priv fn is_in_order(w: Walk) -> bool {
+    let seen: std.Set<str> = std.Set.new()
+    for n in w.nodes {
+        for p in n.parents { if seen.contains(p.hex()) { return false } }
+        let _ = seen.insert(n.id.hex())
+    }
+    true
+}
+
+test "walks go through every shape of history, in pages" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            for hash in [HashKind.Sha1, HashKind.Sha256] {
+                let repo = VersionControl.create(tmp.join("$hash.git")?, branch("main"), hash)?
+                let l = grow(repo)?
+                // A second root, a child that is older than its parent, a commit without a change, and an octopus.
+                let alone = commit_on(repo, .None, 50, "alone", [write_file(path("z"), "z")])?
+                let early = commit_on(repo, .Some(l.last), 0 - 500, "early", [write_file(path("e"), "e")])?
+                let nothing = merge_of(repo, [early], 60)?
+                let octopus = merge_of(repo, [nothing, l.side, alone], 61)?
+                let all = VersionControl.walk(repo, WalkQuery { tips: [octopus] })?
+                assert all.nodes.len() == 9 && !all.more && !all.is_cut && is_in_order(all) && all.nodes[0].parents == [nothing, l.side, alone]
+                assert all.nodes[8].parents.is_empty()
+                // Pages of any size are the same walk.
+                let pieces: Vec<ObjectId> = []
+                for i in 0u64..3 {
+                    let part = VersionControl.walk(repo, WalkQuery { tips: [octopus], skip: i * 4, limit: 4 })?
+                    assert part.more == (i < 2)
+                    for n in part.nodes { pieces.push(n.id) }
+                }
+                assert pieces == walked(all)
+                // Several tips, each commit once.
+                let many = VersionControl.walk(repo, WalkQuery { tips: [l.side, l.two, alone, l.two] })?
+                assert many.nodes.len() == 4 && is_in_order(many)
+                assert walked(VersionControl.walk(repo, WalkQuery { tips: [l.last], without: .Some(l.two) })?) == [l.last, l.merge, l.side]
+                assert VersionControl.walk(repo, WalkQuery { tips: [] })?.nodes.is_empty()
+                assert walked(VersionControl.walk(repo, WalkQuery { tips: [l.last], path: .Some(path("a")), order: .Date })?) == [l.last, l.two, l.one]
+                let file = VersionControl.walk(repo, WalkQuery { tips: [l.last], path: .Some(path("b c")), follow: true, limit: 2 })?
+                assert walked(file) == [l.last, l.two] && file.more && file.nodes[1].path == .Some(path("a"))
+                assert (try VersionControl.walk(repo, WalkQuery { tips: [some_id("1")] })) is .Err(_)
+
+                // Where the line of a branch enters the history of another.
+                assert VersionControl.entry_of(repo, l.last, l.last, 10_000)? == .Some(l.last)
+                assert VersionControl.entry_of(repo, l.last, octopus, 10_000)? == .Some(l.last)
+                assert VersionControl.entry_of(repo, l.last, l.side, 10_000)? == .Some(l.one)
+                assert VersionControl.entry_of(repo, l.last, l.two, 10_000)? == .Some(l.two)
+                assert VersionControl.entry_of(repo, l.last, alone, 10_000)? is .None
+            }
+        }
+    }
+}
+
+test "refs that have a commit, and how far they are" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha256)?
+            let l = grow(repo)?
+            let v1 = must(RefName.tag("v1"))?
+            let tag = VersionControl.write_tag(repo, NewTag { name: v1.clone(), target: l.two, kind: .Commit, tagger: someone(), message: "One\n\nmore" })?
+            VersionControl.change_refs(repo, [
+                point(branch("main"), .Missing, .Some(l.last)), point(branch("side/x"), .Missing, .Some(l.side)), point(v1, .Missing, .Some(tag)),
+            ], "test")?
+            assert VersionControl.holders(repo, l.side, .Branch, 10, 10_000)? == .Some(Holders { names: ["refs/heads/main", "refs/heads/side/x"], more: false })
+            assert VersionControl.holders(repo, l.side, .Branch, 1, 10_000)? == .Some(Holders { names: ["refs/heads/main"], more: true })
+            assert must(VersionControl.holders(repo, l.one, .Tag, 9, 10_000)?)?.names == ["refs/tags/v1"]
+            assert must(VersionControl.holders(repo, l.last, .Tag, 9, 10_000)?)?.names.is_empty()
+            // The second one moved since the caller looked.
+            let far = must(VersionControl.apart(repo, [(branch("side/x"), l.side), (branch("main"), l.two), (branch("nope"), l.two)], l.last, 10_000)?)?
+            assert far == [.Some(AheadBehind { ahead: 0, behind: 3 }), .None, .None]
+
+            let tags = VersionControl.read_tags(repo, [tag, l.one, some_id("1")])?
+            assert must(tags[0])?.message.lossy() == "One\n\nmore\n" && must(tags[0])?.target == l.two && tags[1] is .None && tags[2] is .None
+            let a = must(VersionControl.find(repo, l.last, path("b c"))?)?
+            let x = must(VersionControl.find(repo, l.last, path("d/x"))?)?
+            let read = VersionControl.read_files(repo, [a.id, l.one, x.id, a.id], 100, 15)?
+            assert read[0] is .None
+            assert read[1] is .None && read[2] == .Some(b"x\n".to_vec())
+            assert VersionControl.read_files(repo, [a.id], 3, 100)?[0] is .None && VersionControl.read_files(repo, [], 3, 100)?.is_empty()
+        }
+    }
+}
+
+test "blanks can be ignored, and files with too many changes are only counted" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [
+                write_file(path("a"), "a\n  b\nc\n"), write_file(path("b"), "x\n"), write_file(path("c"), numbers(1, 30)), write_file(path("old"), numbers(40, 60)),
+            ])?
+            let two = commit_on(repo, .Some(one), 1, "two", [
+                update("a", "a\n\tb\nc\n"), update("b", "x \ny\n"), update("c", numbers(50, 90)),
+                .Move { from: path("old"), to: path("new"), content: .Some(std.bytes.of_str("${numbers(40, 60)}more\n")), before: .None },
+            ])?
+            let d = VersionControl.diff(repo, DiffQuery { head: two, ignore_space: true, limits: DiffLimits { file_changes: 20 } })?
+            assert [shape(f) for f in d.files] == ["ChangeKind.Modified b b +1 -0 1", "ChangeKind.Modified c c +40 -29 0 cut", "ChangeKind.Renamed old new +1 -0 1"]
+            assert d.files[2].similarity > 80 && d.files[2].similarity < 100 && d.files[0].similarity == 100
+            let one_file = VersionControl.diff(repo, DiffQuery { head: two, path: .Some(path("new")), other_path: .Some(path("old")) })?
+            assert [shape(f) for f in one_file.files] == ["ChangeKind.Renamed old new +1 -0 1"]
+        }
+    }
+}

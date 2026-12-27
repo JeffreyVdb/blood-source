@@ -1,0 +1,358 @@
+/// Histories in pages, what refs say about commits, and how far branches are from each other.
+///
+/// What refs say changes, so its keys hold the version of the refs: see `Refs.version`.
+namespace bs.browse
+
+/// How many commits a page of a history has.
+pub const PAGE_COMMITS: u64 = 100
+/// How many are asked for at once. The first hundred cost Git nearly as much as the first thousands.
+priv const WALKED_AT_ONCE: u64 = 2000
+/// How long a page waits for its commits, which are most of what it shows.
+priv const WALK_MS: u64 = 1000
+priv const PATH_MS: u64 = 150
+/// How long a patient question may take.
+pub const PATIENT_MS: u64 = 20_000
+
+/// Which history.
+pub struct Trail {
+    pub tips: Vec<bs.vcs.ObjectId>,
+    pub without: Option<bs.vcs.ObjectId> = .None,
+    pub path: bs.vcs.TreePath,
+    /// `path` is a file, whose earlier names count too.
+    pub follow: bool = false,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Step {
+    pub id: str,
+    pub parents: Vec<str>,
+    /// The name of the file here, if it is followed, and how an address says it if it is not UTF-8.
+    @std.Json(omit_empty)
+    pub path: Option<str> = .None,
+    @std.Json(omit_empty)
+    pub link: Option<str> = .None,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Steps {
+    pub steps: Vec<Step>,
+    pub more: bool,
+    /// Not all that belongs here was found in time.
+    pub is_cut: bool,
+    /// No commit comes before one that it led to. Otherwise the order is that of the dates.
+    pub is_ordered: bool,
+    /// Whoever asked had time, so asking again finds no more.
+    pub is_patient: bool,
+}
+
+/// A name for several commits together.
+pub fn name_of(ids: [bs.vcs.ObjectId]) -> str {
+    if ids.len() == 1 { return ids[0].hex() }
+    let all = std.bytes.Bytes.new()
+    for id in ids { all.push_str("${id.hex()}\n") }
+    let hash: [u8; 32] = [0; 32]
+    std.crypto.sha256_into(all.view_of(), mut hash)
+    std.text.to_hex(hash.to_vec())
+}
+
+/// A page of a history. `skip` is a multiple of [[PAGE_COMMITS]].
+pub fn steps(p: Place, t: Trail, skip: u64, is_patient: bool) -> Steps needs { Reading } fails { bs.vcs.Error } {
+    let start = key_of(p, if t.follow { "file-walk" } else { "walk" }, "${name_of(t.tips)}/${if t.without is .Some(id) { id.hex() } else { "" }}", t.path.bytes())
+    let key = "$start/$skip"
+    let kept: Option<Steps> = .None
+    if Cache.get(key) is .Some(bytes) && (try std.json.decode_bytes<Steps>(bytes)) is .Ok(one) { kept = .Some(one) }
+    if kept is .Some(one) && ((!one.is_cut && one.is_ordered) || one.is_patient || !is_patient) { return one }
+
+    // Along a path every commit costs Git a look, so nothing is asked for that nobody wants yet.
+    let along = !t.path.is_top()
+    let count = if along && skip == 0 && !is_patient { PAGE_COMMITS } else { WALKED_AT_ONCE }
+    let path: Option<bs.vcs.TreePath> = if along { .Some(t.path.clone()) } else { .None }
+    let q = bs.vcs.WalkQuery {
+        tips: t.tips.clone(), without: t.without, path, follow: t.follow, order: if along { .Date } else { .Topology }, skip, limit: count,
+        limit_ms: if is_patient { PATIENT_MS } else if along { PATH_MS } else { WALK_MS },
+    }
+    let found = bs.vcs.VersionControl.walk(p.git, q)?
+    let is_ordered = true
+    if found.is_cut && !along {
+        // Nothing yet, because Git sorts first. By date it can begin at once.
+        q.order = .Date
+        q.limit = PAGE_COMMITS
+        q.limit_ms = PATH_MS
+        if found.nodes.len() < PAGE_COMMITS {
+            found = bs.vcs.VersionControl.walk(p.git, q)?
+            is_ordered = false
+        }
+    }
+    let first = Steps { steps: [], more: false, is_cut: false, is_ordered, is_patient }
+    let from: u64 = 0
+    loop {
+        let end = std.num.min(from + PAGE_COMMITS, found.nodes.len())
+        let one = Steps {
+            steps: [step_of(n) for n in found.nodes[from..end]], more: end < found.nodes.len() || found.more,
+            is_cut: found.is_cut && end == found.nodes.len(), is_ordered, is_patient,
+        }
+        Cache.put("$start/${skip + from}", std.bytes.of_str(std.json.encode(one)))
+        if from == 0 { first = one }
+        from = end
+        if from >= found.nodes.len() || end % PAGE_COMMITS != 0 { break }
+    }
+    first
+}
+
+priv fn step_of(n: bs.vcs.Node) -> Step {
+    let path: Option<str> = if n.path is .Some(q) { .Some(q.lossy()) } else { .None }
+    let link: Option<str> = if n.path is .Some(q) { link_of(bs.vcs.Text.of_bytes(q.bytes())) } else { .None }
+    Step { id: n.id.hex(), parents: [q.hex() for q in n.parents], path, link }
+}
+
+/// Where the line of `trunk` begins in the history of `tip`, see `VersionControl.entry_of`.
+pub fn entry_of(p: Place, trunk: bs.vcs.ObjectId, tip: bs.vcs.ObjectId) -> Option<bs.vcs.ObjectId> needs { Reading } fails { bs.vcs.Error } {
+    if trunk == tip { return .Some(trunk) }
+    let key = key_of(p, "entry", "${trunk.hex()}/${tip.hex()}", [])
+    if Cache.get(key) is .Some(bytes) { return bs.vcs.ObjectId.parse(std.text.from_utf8_lossy(bytes)) }
+    let found = bs.vcs.VersionControl.entry_of(p.git, trunk, tip, PAGE_MS)?
+    Cache.put(key, std.bytes.of_str(if found is .Some(id) { id.hex() } else { "" }))
+    found
+}
+
+/// The name can be anything that somebody wrote into an address, so it goes where a path would.
+priv fn tips_key(p: Place, name: str) -> str { key_of(p, "tips", "", std.bytes.of_str(name)) }
+
+/// Commits that somebody can come back to by a name, for as long as there is room.
+pub fn keep_tips(p: Place, ids: [bs.vcs.ObjectId]) needs { Cache } {
+    let key = tips_key(p, name_of(ids))
+    if Cache.get(key) is .Some(_) { return }
+    let out = std.bytes.Bytes.new()
+    for id in ids { out.push_str("${id.hex()}\n") }
+    Cache.put(key, out.view_of())
+}
+
+pub fn tips_named(p: Place, name: str) -> Option<Vec<bs.vcs.ObjectId>> needs { Cache } {
+    let bytes = Cache.get(tips_key(p, name)) ?? return .None
+    .Some([id for line in std.text.from_utf8_lossy(bytes).split("\n") if bs.vcs.ObjectId.parse(line) is .Some(id)])
+}
+
+/// A branch or tag with the commit it leads to.
+@derive(Eq, Show)
+pub struct Dated {
+    pub name: str,
+    /// What the ref holds: for an annotated tag the tag.
+    pub target: str,
+    /// `None` for a tag of something that is no commit.
+    pub commit: Option<str>,
+}
+
+/// More refs than this are not sorted or shown.
+pub const MOST_REFS: u64 = 100_000
+
+/// All branches or tags, those that changed last first. `version` is that of the refs.
+pub fn by_date(p: Place, version: i64, kind: RefKind) -> Vec<Dated> needs { Reading } fails { bs.vcs.Error } {
+    let key = key_of(p, "by-date", "$version/${kind.word()}", [])
+    let text = ""
+    if Cache.get(key) is .Some(bytes) { text = std.text.from_utf8_lossy(bytes) } else {
+        let out = std.bytes.Bytes.new()
+        for r in bs.vcs.VersionControl.list_refs(p.git, bs.vcs.RefQuery { prefix: kind.prefix(), limit: MOST_REFS, newest: true })?.refs {
+            out.push_str("${r.target.hex()} ${if r.commit is .Some(id) { id.hex() } else { "-" }} ${r.name.short()}\n")
+        }
+        Cache.put(key, out.view_of())
+        text = std.text.from_utf8_lossy(out.view_of())
+    }
+    let all: Vec<Dated> = []
+    let from: u64 = 0
+    let bytes: [u8] = text
+    // The name of a ref has no line feed in it.
+    while from < bytes.len() {
+        let end = std.bytes.find_byte(bytes, from, bytes.len(), '\n')
+        let one = std.bytes.find_byte(bytes, from, end, ' ')
+        let two = std.bytes.find_byte(bytes, std.num.min(one + 1, end), end, ' ')
+        if two < end {
+            let commit = text[one + 1..two].clone()
+            all.push(Dated { name: text[two + 1..end].clone(), target: text[from..one].clone(), commit: if commit == "-" { .None } else { .Some(commit) } })
+        }
+        from = end + 1
+    }
+    all
+}
+
+@derive(Eq, Show, std.Json)
+pub struct RefWord { pub kind: str, pub name: str }
+
+/// No commit names more than this. Some repositories have a tag for each build of the same one.
+priv const MOST_NAMES: u64 = 20
+
+/// The branches and tags that lead to each of these commits. `first` comes before all others.
+pub fn names_on(p: Place, version: i64, first: str, wanted: std.Set<str>) -> std.Map<str, Vec<RefWord>> needs { Reading } fails { bs.vcs.Error } {
+    let out: std.Map<str, Vec<RefWord>> = std.Map.new()
+    for kind in [RefKind.Branch, RefKind.Tag] {
+        for r in by_date(p, version, kind)? {
+            let .Some(id) = r.commit.clone() else { continue }
+            if !wanted.contains(id) { continue }
+            let word = RefWord { kind: kind.word(), name: r.name.clone() }
+            let names = out.lookup(id) ?? Vec<RefWord>.new()
+            let is_first = kind is .Branch && r.name == first
+            if names.len() < MOST_NAMES || is_first { names.push(word) }
+            // To the front.
+            if is_first { for i in 1..names.len() { names.swap(0, i) } }
+            out.insert(id, names)
+        }
+    }
+    out
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Holding { pub names: Vec<str>, pub more: bool }
+
+/// The branches or tags that a commit led to, or `None` if they were not found in time.
+pub fn holding(p: Place, version: i64, commit: bs.vcs.ObjectId, kind: RefKind, limit_ms: u64) -> Option<Holding> needs { Reading } fails { bs.vcs.Error } {
+    let key = key_of(p, "holding", "$version/${commit.hex()}/${kind.word()}", [])
+    if Cache.get(key) is .Some(bytes) {
+        if (try std.json.decode_bytes<Holding>(bytes)) is .Ok(found) { return .Some(found) }
+        if limit_ms <= PAGE_MS { return .None }
+    }
+    let named: bs.vcs.RefKind = if kind is .Branch { .Branch } else { .Tag }
+    let .Some(found) = bs.vcs.VersionControl.holders(p.git, commit, named, 50, limit_ms)? else {
+        took_too_long(key)
+        return .None
+    }
+    let start = kind.prefix().len()
+    let out = Holding { names: [n[start..n.len()].clone() for n in found.names if n.len() > start], more: found.more }
+    Cache.put(key, std.bytes.of_str(std.json.encode(out)))
+    .Some(out)
+}
+
+/// How many commits only one of two sides has.
+@derive(Copy, Eq, Show, std.Json)
+pub struct Apart { pub ahead: u64, pub behind: u64 }
+
+/// How far these branches are from `base`, in the same order. `None` for what was not found in time.
+pub fn apart(p: Place, all: [Dated], base: bs.vcs.ObjectId, limit_ms: u64) -> Vec<Option<Apart>> needs { Reading } fails { bs.vcs.Error } {
+    let out: Vec<Option<Apart>> = []
+    let missing: Vec<u64> = []
+    let refs: Vec<(bs.vcs.RefName, bs.vcs.ObjectId)> = []
+    let is_known_slow = false
+    for i in 0..all.len() {
+        let key = key_of(p, "apart", "${base.hex()}/${all[i].target}", [])
+        let kept = Cache.get(key) ?? Vec<u8>.new()
+        if (try std.json.decode_bytes<Apart>(kept)) is .Ok(a) { out.push(.Some(a)); continue }
+        out.push(.None)
+        if Cache.get(key) is .Some(_) { is_known_slow = true }
+        if bs.vcs.RefName.branch(all[i].name) is .Some(name) && bs.vcs.ObjectId.parse(all[i].target) is .Some(id) {
+            missing.push(i)
+            refs.push((name, id))
+        }
+    }
+    if missing.is_empty() || (is_known_slow && limit_ms <= PAGE_MS) { return out }
+    let found = bs.vcs.VersionControl.apart(p.git, refs, base, limit_ms)?
+    for j in 0..missing.len() {
+        let key = key_of(p, "apart", "${base.hex()}/${all[missing[j]].target}", [])
+        let .Some(list) = found else { took_too_long(key); continue }
+        if list[j] is .Some(a) {
+            let one = Apart { ahead: a.ahead, behind: a.behind }
+            Cache.put(key, std.bytes.of_str(std.json.encode(one)))
+            out[missing[j]] = .Some(one)
+        }
+    }
+    out
+}
+
+/// How two commits relate.
+@derive(Eq, Show, std.Json)
+pub struct Relation {
+    /// The newest commit that both have.
+    pub merge_base: Option<str>,
+    pub ahead: u64,
+    pub behind: u64,
+}
+
+pub fn relation(p: Place, base: bs.vcs.ObjectId, head: bs.vcs.ObjectId) -> Relation needs { Reading } fails { bs.vcs.Error } {
+    kept<Relation>(key_of(p, "relation", "${base.hex()}/${head.hex()}", []), {
+        =>
+        let c = bs.vcs.VersionControl.compare(p.git, base, head)?
+        Relation { merge_base: if c.merge_base is .Some(id) { .Some(id.hex()) } else { .None }, ahead: c.distance.ahead, behind: c.distance.behind }
+    })?
+}
+
+/// All that a commit says.
+@derive(Eq, Show, std.Json)
+pub struct Whole {
+    pub line: Line,
+    /// Without the blank lines at its ends.
+    pub message: str,
+    pub is_cut: bool,
+    /// The kind of the signature, or nothing. Nobody has checked it.
+    pub signature: str,
+}
+
+/// Nobody reads more of a message in a page. The rest is in `.patch`.
+pub const LONGEST_MESSAGE: u64 = 65_536
+
+pub fn whole(p: Place, id: bs.vcs.ObjectId) -> Whole needs { Reading } fails { bs.vcs.Error } {
+    kept<Whole>(key_of(p, "whole", id.hex(), []), {
+        =>
+        let c = bs.vcs.VersionControl.commits(p.git, [id])?[0].clone()
+        let (message, is_cut) = shortened(c.message)
+        Whole { line: line_of(c), message, is_cut: is_cut || c.is_cut, signature: signature_kind(c.signature) }
+    })?
+}
+
+/// The text of a message without blank lines around it, and whether it is cut.
+pub fn shortened(message: bs.vcs.Text) -> (str, bool) {
+    let raw = message.bytes()
+    let text = std.text.from_utf8_lossy(raw[0..std.num.min(raw.len(), LONGEST_MESSAGE)])
+    (text.trim(), raw.len() > LONGEST_MESSAGE)
+}
+
+priv fn signature_kind(s: Option<bs.vcs.Text>) -> str {
+    let .Some(text) = s else { return "" }
+    let start = text.lossy()
+    if start.contains("BEGIN SSH SIGNATURE") { return "SSH" }
+    if start.contains("BEGIN SIGNED MESSAGE") || start.contains("BEGIN CERTIFICATE") { return "X.509" }
+    if start.contains("BEGIN PGP") { return "OpenPGP" }
+    "unknown"
+}
+
+/// What an annotated tag says.
+@derive(Eq, Show, std.Json)
+pub struct TagText {
+    pub message: str,
+    pub is_cut: bool,
+    pub signature: str,
+    pub tagger: Option<Signature>,
+}
+
+/// These annotated tags by their ids. What is none is missing.
+pub fn tag_texts(p: Place, ids: [bs.vcs.ObjectId]) -> std.Map<str, TagText> needs { Reading } fails { bs.vcs.Error } {
+    let out: std.Map<str, TagText> = std.Map.new()
+    let missing: Vec<bs.vcs.ObjectId> = []
+    for id in ids {
+        if Cache.get(key_of(p, "tag", id.hex(), [])) is .Some(bytes) && (try std.json.decode_bytes<TagText>(bytes)) is .Ok(t) { out.insert(id.hex(), t) } else { missing.push(id) }
+    }
+    let found = bs.vcs.VersionControl.read_tags(p.git, missing)?
+    for i in 0..found.len() {
+        let .Some(t) = found[i].clone() else { continue }
+        let (message, is_cut) = shortened(t.message)
+        // The signature stands at the end of the message.
+        let at = message.len()
+        let kind = ""
+        for start in ["-----BEGIN PGP SIGNATURE-----", "-----BEGIN SSH SIGNATURE-----", "-----BEGIN SIGNED MESSAGE-----"] {
+            if (try message.find(start)) is .Ok(n) && n < at { at = n; kind = signature_kind(.Some(bs.vcs.Text.of(start))) }
+        }
+        let one = TagText { message: message[0..at].trim(), is_cut: is_cut || t.is_cut, signature: kind, tagger: if t.tagger is .Some(who) { .Some(signature(who)) } else { .None } }
+        Cache.put(key_of(p, "tag", missing[i].hex(), []), std.bytes.of_str(std.json.encode(one)))
+        out.insert(missing[i].hex(), one)
+    }
+    out
+}
+
+/// `file`, `dir`, or nothing if there is nothing at `path`. A submodule is a `file` here: it has one
+/// line of history, like one.
+pub fn kind_at(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -> str needs { Reading } fails { bs.vcs.Error } {
+    kept<Kind>(key_of(p, "kind", commit.hex(), path.bytes()), {
+        =>
+        let found = bs.vcs.VersionControl.find(p.git, commit, path)?
+        Kind { kind: if found is .Some(e) { if e.kind is .Directory { "dir" } else { "file" } } else { "" } }
+    })?.kind
+}
+
+@derive(std.Json)
+priv struct Kind { kind: str }

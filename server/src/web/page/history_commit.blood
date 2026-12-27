@@ -1,0 +1,243 @@
+/// One commit with what it changed, and two commits compared.
+namespace bs.web.page.history
+
+/// Somebody in a commit, with the address that the commit says.
+@derive(std.Json)
+priv struct Contact {
+    @std.Json(flatten)
+    person: bs.web.page.PersonShape,
+    email: str,
+}
+
+/// A line such as `Co-authored-by: Ada <ada@example.org>` at the end of a message.
+@derive(std.Json)
+priv struct Trailer {
+    key: str,
+    value: str,
+    /// If the value is a name with an address.
+    @std.Json(omit_empty)
+    person: Option<Contact>,
+}
+
+@derive(std.Json)
+priv struct Parent { id: str, subject: str }
+
+@derive(std.Json)
+priv struct CommitShape {
+    id: str,
+    subject: str,
+    /// The rest of the message, without its trailers.
+    body: str,
+    /// Whether the message is longer than this.
+    cut: bool,
+    trailers: Vec<Trailer>,
+    author: Contact,
+    authored_at: str,
+    committer: Contact,
+    committed_at: str,
+    parents: Vec<Parent>,
+    /// `OpenPGP`, `SSH`, `X.509`, `unknown`, or nothing. Nobody has checked it.
+    signature: str,
+}
+
+@derive(std.Json)
+priv struct CommitPage {
+    page: str,
+    repo: bs.web.page.RepoShape,
+    point: bs.web.page.PointShape,
+    commit: CommitShape,
+    /// Which branches and tags have it. `None` if finding them took too long for the page.
+    branches: Option<bs.browse.Holding>,
+    tags: Option<bs.browse.Holding>,
+    /// Without lines that differ in blanks only.
+    ignores_space: bool,
+    /// `Diff` of docs/WEB.md, or null if it took too long.
+    @std.Json(raw)
+    diff: str,
+}
+
+priv fn one_commit(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let here = bs.web.page.find_here(s, "commit", std.bytes.of_str(bs.web.word(call, "id")?))?
+    let c = bs.web.from_git(try bs.browse.whole(s.place, here.commit))?
+    let parents = [id for p in c.line.parents if bs.vcs.ObjectId.parse(p) is .Some(id)]
+    let known = bs.web.from_git(try bs.browse.lines_of(s.place, parents))?
+    let faces = bs.web.page.Faces.new(call)
+    let (body, found) = parts_of_message(c.message)
+    let trailers: Vec<Trailer> = []
+    for (key, value) in found { trailers.push(Trailer { key: key.clone(), value: value.clone(), person: contact_in(value, mut faces)? }) }
+    let version = bs.browse.Refs.version(s.repo.id)?
+    let ignores_space = (call.query("w") ?? "") == "1"
+    let query = bs.browse.ChangeQuery { head: here.commit, base: if parents.is_empty() { .None } else { .Some(parents[0]) }, ignore_space: ignores_space }
+    let line = c.line.clone()
+    bs.web.page.reply(mut call, CommitPage {
+        page: "commit", repo: s.repo, point: here.point,
+        commit: CommitShape {
+            id: line.id.clone(), subject: line.subject.clone(), body, cut: c.is_cut, trailers,
+            author: contact(line.author, mut faces)?, authored_at: bs.web.time_there(line.author.seconds, line.author.zone),
+            committer: contact(line.committer, mut faces)?, committed_at: bs.web.time_there(line.committer.seconds, line.committer.zone),
+            parents: [Parent { id: p.hex(), subject: if known.lookup(p.hex()) is .Some(l) { l.subject.clone() } else { "" } } for p in parents], signature: c.signature.clone(),
+        },
+        branches: bs.web.from_git(try bs.browse.holding(s.place, version, here.commit, .Branch, time_for(call)))?,
+        tags: bs.web.from_git(try bs.browse.holding(s.place, version, here.commit, .Tag, time_for(call)))?,
+        ignores_space, diff: changes(s, query)?,
+    })?
+}
+
+/// The diff, or `null` if Git took too long, because the rest of the page is still good.
+priv fn changes(s: bs.web.page.Shown, q: bs.browse.ChangeQuery) -> str needs { bs.web.Services } fails { bs.web.Refusal } {
+    try { bs.browse.changes(s.place, q, 0)? } catch {
+        bs.vcs.Error.TooSlow => "null",
+        bs.vcs.Error.TooLarge { max } => "null",
+        e => fail bs.web.refusal_of_git(e),
+    }
+}
+
+priv fn contact(who: bs.browse.Signature, mut faces: bs.web.page.Faces) -> Contact needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    Contact { person: faces.person(who)?, email: who.email.clone() }
+}
+
+/// `Name <address>`.
+priv fn contact_in(value: str, mut faces: bs.web.page.Faces) -> Option<Contact> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    if !value.ends_with(">") { return .None }
+    let open = value.find("<") ?? return .None
+    let email = value[open + 1..value.len() - 1].clone()
+    if !email.contains("@") || email.contains("<") || email.contains(" ") { return .None }
+    .Some(contact(bs.browse.Signature { name: value[0..open].trim(), email, seconds: 0, zone: 0 }, mut faces)?)
+}
+
+/// The rest of a message after its subject, and the trailers at its end.
+priv fn parts_of_message(message: str) -> (str, Vec<(str, str)>) {
+    let lines = [l.trim_end() for l in message.split("\n")]
+    // The subject is the first paragraph.
+    let from: u64 = 0
+    while from < lines.len() && !lines[from].is_empty() { from += 1 }
+    while from < lines.len() && lines[from].is_empty() { from += 1 }
+    let to = lines.len()
+    let start = to
+    while start > from && !lines[start - 1].is_empty() { start -= 1 }
+    let trailers: Vec<(str, str)> = []
+    for i in start..to {
+        let line = lines[i]
+        let last = trailers.len()
+        // The next line of a long value.
+        if last > 0 && (line.starts_with(" ") || line.starts_with("\t")) { trailers[last - 1].1.push(" ${line.trim()}"); continue }
+        let one = trailer_in(line) ?? { trailers.clear(); break }
+        trailers.push(one)
+    }
+    if !trailers.is_empty() { to = start }
+    (std.text.join(lines[from..to].to_vec(), "\n").trim_end(), trailers)
+}
+
+/// `Key: value`, with a key as Git writes them.
+priv fn trailer_in(line: str) -> Option<(str, str)> {
+    let at = line.find(": ") ?? return .None
+    if at == 0 || at > 60 { return .None }
+    for i in 0..at { if !std.text.is_ascii_alnum(line.byte(i)) && line.byte(i) != '-' { return .None } }
+    // A sentence such as "Note: this" is a trailer for Git too, but a lonely one reads as text.
+    if !line[0..at].contains("-") && !(line[0..at] == "Fixes" || line[0..at] == "Closes" || line[0..at] == "Cc" || line[0..at] == "Link") { return .None }
+    .Some((line[0..at].clone(), line[at + 2..line.len()].trim()))
+}
+
+/// One side of a comparison.
+@derive(std.Json)
+priv struct End {
+    /// As the address says it.
+    text: str,
+    /// `None` if there is no such branch, tag or commit.
+    point: Option<bs.web.page.PointShape>,
+}
+
+@derive(std.Json)
+priv struct ComparePage {
+    page: str,
+    repo: bs.web.page.RepoShape,
+    base: End,
+    head: End,
+    /// Two dots: what differs between the two, instead of what `head` did since it left `base`.
+    direct: bool,
+    /// `None` if they have no commit in common, or one of them is missing.
+    merge_base: Option<str>,
+    ahead: u64,
+    behind: u64,
+    /// What only `head` has, the newest first.
+    commits: Vec<Row>,
+    /// Whether there are more than `commits` has.
+    more: bool,
+    ignores_space: bool,
+    @std.Json(raw)
+    diff: str,
+}
+
+/// How many pages of commits a comparison shows.
+priv const COMPARED_PAGES: u64 = 3
+
+priv fn compare(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (left, right, direct) = ends_of(bs.web.unescape(call.request().param(2) ?? ""))
+    let base = end_of(s, left)?
+    let head = end_of(s, right)?
+    let ignores_space = (call.query("w") ?? "") == "1"
+    let out = ComparePage {
+        page: "compare", repo: s.repo.clone(), base, head, direct, merge_base: .None, ahead: 0, behind: 0, commits: [], more: false, ignores_space, diff: "null",
+    }
+    if out.base.point is .Some(b) && out.head.point is .Some(h) && bs.vcs.ObjectId.parse(b.commit) is .Some(from) && bs.vcs.ObjectId.parse(h.commit) is .Some(to) {
+        let r = bs.web.from_git(try bs.browse.relation(s.place, from, to))?
+        out.merge_base = r.merge_base.clone()
+        out.ahead = r.ahead
+        out.behind = r.behind
+        let steps: Vec<bs.browse.Step> = []
+        for i in 0..COMPARED_PAGES {
+            let trail = bs.browse.Trail { tips: [to], without: .Some(from), path: bs.vcs.TreePath.top() }
+            let found = bs.web.from_git(try bs.browse.steps(s.place, trail, i * bs.browse.PAGE_COMMITS, is_patient(call)))?
+            for t in found.steps { steps.push(t.clone()) }
+            out.more = found.more
+            if !found.more { break }
+        }
+        out.commits = rows(call, s, steps)?
+        let start: Option<bs.vcs.ObjectId> = if direct { .Some(from) } else if r.merge_base is .Some(text) { bs.vcs.ObjectId.parse(text) } else { .None }
+        // Without a common commit there is nothing that `head` could have changed.
+        if start is .Some(id) { out.diff = changes(s, bs.browse.ChangeQuery { head: to, base: .Some(id), ignore_space: ignores_space })? }
+    }
+    bs.web.page.reply(mut call, out)?
+}
+
+/// `base...head` or `base..head`. No name in Git has two dots in a row, so the first ones stand between
+/// the names. Without any dots it is a branch to compare with the default one.
+priv fn ends_of(raw: [u8]) -> (Vec<u8>, Vec<u8>, bool) {
+    for i in 0..raw.len() {
+        if raw[i] != '.' || i + 1 >= raw.len() || raw[i + 1] != '.' { continue }
+        let three = i + 2 < raw.len() && raw[i + 2] == '.'
+        return (raw[0..i].to_vec(), raw[i + (if three { 3 } else { 2 })..raw.len()].to_vec(), !three)
+    }
+    ([], raw.to_vec(), false)
+}
+
+/// What a name means: a full id, a branch, a tag, or the start of an id, in this order. Nothing is the
+/// default branch.
+priv fn end_of(s: bs.web.page.Shown, raw: [u8]) -> End needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    if raw.is_empty() {
+        let here = bs.web.page.default_point(s)?
+        return End { text: s.repo.default_branch.clone(), point: if here is .Some(h) { .Some(h.point) } else { .None } }
+    }
+    let text = std.text.from_utf8_lossy(raw)
+    let is_id = s.at.object(text) is .Some(_)
+    for kind in ["branch", "tag"] {
+        let ref: bs.browse.RefKind = if kind == "branch" { .Branch } else { .Tag }
+        if is_id { break }
+        if bs.browse.Refs.split(s.repo.id, ref, raw)? is .Some(split) && split.rest.is_empty() && split.found.name.len() == raw.len() {
+            return End { text, point: point_or_none(s, kind, raw)? }
+        }
+    }
+    let looks_like_id = raw.len() >= 4 && raw.len() <= 64 && !raw.any({ b => std.enc.hex_nibble(b) is .None })
+    End { text, point: if looks_like_id { point_or_none(s, "commit", raw)? } else { .None } }
+}
+
+priv fn point_or_none(s: bs.web.page.Shown, kind: str, raw: [u8]) -> Option<bs.web.page.PointShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    try { .Some(bs.web.page.find_here(s, kind, raw)?.point) } catch {
+        bs.web.Refusal { status, message, wait, location, forget_session, reason } => {
+            // 422 is for the start of an id that several commits share.
+            if status != 404 && status != 422 { fail bs.web.Refusal { status, message, wait, location, forget_session, reason } }
+            .None
+        },
+        p => fail p,
+    }
+}
