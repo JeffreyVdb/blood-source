@@ -29,6 +29,11 @@ export default function ComparePage() {
 
 const FEW = 10;
 
+const ABOUT = {
+  base: { branch: t.baseBranch, tag: t.baseTag, commit: t.baseCommit, other: t.baseOther },
+  head: { branch: t.headBranch, tag: t.headTag, commit: t.headCommit, other: t.headOther },
+};
+
 function Compare(props: { data: CompareData }) {
   const repo = () => props.data.repo;
   const base = () => nameOf(props.data.base);
@@ -70,6 +75,7 @@ function Compare(props: { data: CompareData }) {
           point={props.data.base.point ?? undefined}
           words={props.data.base.text}
           label={t.base}
+          about={ABOUT.base}
           to={({ name }) => address(name, props.data.head.text)}
         />
         <a class="icon-button swap" href={swapped()} title={t.swap}>
@@ -81,6 +87,7 @@ function Compare(props: { data: CompareData }) {
           point={props.data.head.point ?? undefined}
           words={props.data.head.text}
           label={t.head}
+          about={ABOUT.head}
           keys="e"
           to={({ name }) => address(props.data.base.text, name)}
         />

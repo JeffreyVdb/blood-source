@@ -17,7 +17,6 @@ const SWITCH = {
   tag: t.switchFromTag,
   commit: t.switchFromCommit,
 };
-const CHOICE = { branch: t.choiceOfBranch, tag: t.choiceOfTag, commit: t.choiceOfCommit };
 
 export interface SwitcherProps {
   repo: Repo;
@@ -26,6 +25,8 @@ export interface SwitcherProps {
   words?: string;
   /** For a page with two of them: what this one is for, such as 'Compare with'. */
   label?: string;
+  /** With a `label`: the same with what is chosen, for a screen reader. 'other' if that is not known. */
+  about?: Record<PointKind | 'other', (values: { name: string }) => string>;
   /** The key that opens it, `w` without one. */
   keys?: string;
   to: (point: { kind: PointKind; name: string }) => string;
@@ -41,11 +42,10 @@ export function RefSwitcher(props: SwitcherProps) {
   const [open, setOpen] = createSignal(false);
   /** What it does, for those who cannot see where it stands. */
   const about = () => {
-    const { point, label, words = '' } = props;
-    if (!label) return point ? SWITCH[point.kind]({ name: pointName(point) }) : t.switchFromAll;
-    return point
-      ? CHOICE[point.kind]({ label, name: pointName(point) })
-      : t.choice({ label, name: words });
+    const { point, words = '' } = props;
+    const name = point ? pointName(point) : words;
+    if (props.about) return props.about[point?.kind ?? 'other']({ name });
+    return point ? SWITCH[point.kind]({ name }) : t.switchFromAll;
   };
   onSettled(() => soon(() => void loadSwitch()));
   useActions(() => [

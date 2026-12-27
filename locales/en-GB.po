@@ -2323,26 +2323,6 @@ msgctxt "repository.switchFromAll"
 msgid "Switch from All branches"
 msgstr ""
 
-#. What a button says to a screen reader, where a page has two of them. {label} is what this one is for, such as “Compare with”, and {name} the branch that is chosen.
-msgctxt "repository.choiceOfBranch"
-msgid "{label}: branch {name}"
-msgstr ""
-
-#. The same as repository.choiceOfBranch, for a tag.
-msgctxt "repository.choiceOfTag"
-msgid "{label}: tag {name}"
-msgstr ""
-
-#. The same as repository.choiceOfBranch. {name} is the id of a commit.
-msgctxt "repository.choiceOfCommit"
-msgid "{label}: commit {name}"
-msgstr ""
-
-#. The same as repository.choiceOfBranch, when it is not known what {name} is.
-msgctxt "repository.choice"
-msgid "{label}: {name}"
-msgstr ""
-
 #. A licence with words that are not those of any known one.
 msgctxt "repository.customLicence"
 msgid "Custom licence"
@@ -4143,6 +4123,46 @@ msgstr ""
 #. follows.
 msgctxt "compare.head"
 msgid "Compare this"
+msgstr ""
+
+#. What the button of compare.base says to a screen reader. {name} is the branch that is chosen.
+msgctxt "compare.baseBranch"
+msgid "Compare with: branch {name}"
+msgstr ""
+
+#. The same as compare.baseBranch, for a tag.
+msgctxt "compare.baseTag"
+msgid "Compare with: tag {name}"
+msgstr ""
+
+#. The same as compare.baseBranch. {name} is the id of a commit.
+msgctxt "compare.baseCommit"
+msgid "Compare with: commit {name}"
+msgstr ""
+
+#. The same as compare.baseBranch, when it is not known what {name} is.
+msgctxt "compare.baseOther"
+msgid "Compare with: {name}"
+msgstr ""
+
+#. What the button of compare.head says to a screen reader. {name} is the branch that is chosen.
+msgctxt "compare.headBranch"
+msgid "Compare this: branch {name}"
+msgstr ""
+
+#. The same as compare.headBranch, for a tag.
+msgctxt "compare.headTag"
+msgid "Compare this: tag {name}"
+msgstr ""
+
+#. The same as compare.headBranch. {name} is the id of a commit.
+msgctxt "compare.headCommit"
+msgid "Compare this: commit {name}"
+msgstr ""
+
+#. The same as compare.headBranch, when it is not known what {name} is.
+msgctxt "compare.headOther"
+msgid "Compare this: {name}"
 msgstr ""
 
 #. Name of the two links compare.sinceParted and compare.ends, for screen readers.
