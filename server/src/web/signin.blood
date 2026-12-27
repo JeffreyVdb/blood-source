@@ -377,7 +377,7 @@ priv fn with_password(mut call: httpd.Call) needs { bs.web.Services } fails { ht
 }
 
 /// Answers somebody who just signed in, with the cookie.
-priv fn welcome(mut call: httpd.Call, status: u16, done: bs.signin.SignedIn) needs { bs.web.Services } fails { httpd.Error } {
+pub fn welcome(mut call: httpd.Call, status: u16, done: bs.signin.SignedIn) needs { bs.web.Services } fails { httpd.Error } {
     if done.session is .Some(session) {
         end_session_before(call)
         let _ = call.set_header("Set-Cookie", bs.web.session_cookie(session))

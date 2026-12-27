@@ -65,6 +65,11 @@ priv fn open_objects(repo: Repository) -> Talk needs { Machine } fails { Error }
     talk(repo, Command { args: ["cat-file", "--batch-command", "-Z", "--buffer"] })?
 }
 
+/// As `open_objects`, for a part of a longer piece of work.
+priv fn open_objects_for(repo: Repository, effort: Effort) -> Talk needs { Machine } fails { Error } {
+    talk(repo, effort.command(["cat-file", "--batch-command", "-Z", "--buffer"]))?
+}
+
 /// Asks for the content of `name`, or with `info` only what it is. The answers come after `flush`.
 priv fn ask_object(mut t: Talk, info: bool, name: [u8]) {
     t.ask.push_str(if info { "info " } else { "contents " })
@@ -230,6 +235,30 @@ priv fn entries_of_directory(repo: Repository, root: ObjectId, path: TreePath, m
     let t = open_objects(repo)?
     defer Talk.stop(move t)
     read_entries(mut t, root, path, Wanted { most })?
+}
+
+/// The same as a part of a longer piece of work. `None` if there are more than `most`, of which no more is read.
+priv fn entries_for(repo: Repository, root: ObjectId, path: TreePath, most: u64, effort: Effort) -> Option<Vec<Entry>> needs { Machine } fails { Error } {
+    let t = open_objects_for(repo, effort)?
+    defer Talk.stop(move t)
+    ask_object(mut t, false, name_in(root, path))
+    flush_questions(mut t)
+    let .Some(head) = read_head(mut t)? else { fail .NotFound }
+    if !(head.kind is .Tree) { fail .WrongKind }
+    let width: u64 = if head.id.hash() is .Sha256 { 32 } else { 20 }
+    let out: Vec<Entry> = []
+    let left = head.size
+    while left > 0 {
+        if out.len() >= most { return .None }
+        let start = t.until(0)? ?? fail t.broken()
+        let id = id_of_bytes(t.exactly(width)?) ?? fail damaged_tree()
+        let size = start.len() + 1 + width
+        let blank = std.bytes.find_byte(start, 0, start.len(), ' ')
+        if size > left || blank >= start.len() { fail damaged_tree() }
+        left -= size
+        out.push(Entry { name: Text.of_bytes(start[blank + 1..start.len()]), kind: entry_kind(start[0..blank]), id })
+    }
+    .Some(out)
 }
 
 priv fn read_directory(repo: Repository, root: ObjectId, path: TreePath, most: u64) -> Directory needs { Machine } fails { Error } {

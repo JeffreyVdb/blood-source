@@ -325,7 +325,7 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 | `deleted-repositories/{id}/undelete` | `POST` brings one back. `{"name": "..."}` gives it another name, if its own is taken |
 | `accounts/{username}/activity?year=` | Commits by day, as [GIT-AND-ACCOUNTS.md](GIT-AND-ACCOUNTS.md#activity) describes. Without `year`, the last 53 weeks |
 | `accounts/{username}/activity?day=YYYY-MM-DD` | The repositories of one day |
-| `repos/{owner}/{repo}/last-commits?ref=&path=` | The commit that last changed each entry of a directory. An entry whose name is not UTF-8 has a `link` with its bytes, as an address has them. `complete` is false if 10 seconds were not enough |
+| `repos/{owner}/{repo}/last-commits?ref=&path=` | The commit that last changed each entry of a directory. An entry whose name is not UTF-8 has a `link` with its bytes, as an address has them. `complete` is false if 10 seconds were not enough, or if there are more than 100,000 |
 | `repos/{owner}/{repo}/blame?ref=&path=&first=&lines=` | Which commit each range of lines comes from, at most 5000 lines, with the same `complete` |
 | `repos/{owner}/{repo}/board`, `board/unplaced`, `board/columns`, `board/columns/{column}`, `board/columns/{column}/cards`, `board/cards/{number}` | The board: `server/src/web/board.blood` says what each takes and answers |
 | `repos/{owner}/{repo}/issues/{index}/mentions` | The issues, merge requests and commits that speak of an issue, as far as whoever asks may read them |

@@ -88,7 +88,7 @@ priv fn read_page(mut t: Talk, repo: Repository, query: RefQuery, mut page: RefP
 }
 
 /// A ref, and when what it points to was made.
-priv struct Dated {
+priv struct DatedRef {
     priv ref: RawRef,
     priv name: RefName,
     priv seconds: i64,
@@ -99,7 +99,7 @@ priv struct Dated {
 priv fn newest_refs(repo: Repository, query: RefQuery, dir: str) -> RefPage needs { Machine } fails { Error } {
     let page = RefPage { refs: [], more: false, unreadable: 0 }
     let t = talk_about(repo, Command { args: ["for-each-ref", "$REF_FORMAT%(creator)%00", "--end-of-options", "$dir/"] }, [])?
-    let all: Vec<Dated> = []
+    let all: Vec<DatedRef> = []
     let read = try read_dated(mut t, query.prefix, mut all, mut page)
     if read is .Err(e) {
         Talk.stop(move t)
@@ -117,7 +117,7 @@ priv fn newest_refs(repo: Repository, query: RefQuery, dir: str) -> RefPage need
     page
 }
 
-priv fn read_dated(mut t: Talk, prefix: str, mut all: Vec<Dated>, mut page: RefPage) needs { Machine } fails { Error } {
+priv fn read_dated(mut t: Talk, prefix: str, mut all: Vec<DatedRef>, mut page: RefPage) needs { Machine } fails { Error } {
     loop {
         let .Some((one, creator)) = next_dated(mut t)? else { return }
         let known: Option<RefName> = if (try std.bytes.to_str(one.name)) is .Ok(name) {
@@ -129,7 +129,7 @@ priv fn read_dated(mut t: Talk, prefix: str, mut all: Vec<Dated>, mut page: RefP
             continue
         }
         if all.len() >= MOST_SORTED { fail .TooLarge { max: MOST_SORTED } }
-        all.push(Dated { ref: one, name, seconds: person_of(creator).seconds })
+        all.push(DatedRef { ref: one, name, seconds: person_of(creator).seconds })
     }
 }
 

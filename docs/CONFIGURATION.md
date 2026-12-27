@@ -1,6 +1,6 @@
 # Configuration
 
-Blood Source runs without a configuration file. Every setting has a default that is safe on one machine.
+[INSTALL.md](INSTALL.md) says how to install it. Blood Source runs without a configuration file. Every setting has a default that is safe on one machine.
 
 ## Try it
 
@@ -44,10 +44,10 @@ Blood Source takes each setting from the first place that has it:
 | `ssh.port` | `BLOOD_SOURCE_SSH_PORT` | none | `22` | The port that people are shown in SSH addresses for cloning. It does not change the port on which sshd listens |
 | `ssh.sessions` | `BLOOD_SOURCE_SSH_SESSIONS` | none | `32` | How many people can use Git over SSH at the same time, 1 to 1024. One key gets three quarters of that at most. Each needs two threads, so the highest number depends on the machine, as for `http.workers` |
 | `git.program` | `BLOOD_SOURCE_GIT_PROGRAM` | | `git` | The Git to use: a name that is looked for in `PATH`, or an absolute path. Git 2.43 or newer has to be installed, and the server does not start without it. From 2.52 on, directories of large repositories are shown faster |
-| `git.processes` | `BLOOD_SOURCE_GIT_PROCESSES` | | `0` | How many short Git commands run at the same time, up to 1024. `0` takes twice the number of processor cores, but at least 8 and at most 64. Others wait, and after 20 seconds the server says that it is busy. Clones, pushes and maintenance have a limit of their own: twice this number, but at least 16 |
+| `git.processes` | `BLOOD_SOURCE_GIT_PROCESSES` | | `0` | How many short Git commands run at the same time, up to 1024. `0` takes twice the number of processor cores, but at least 8 and at most 64. Others wait, and after 20 seconds the server says that it is busy. Clones, pushes and maintenance have a limit of their own: twice this number, but at least 16. One more prepares pages after a push |
 | `git.memory_mb` | `BLOOD_SOURCE_GIT_MEMORY_MB` | none | `0` | How many MiB of memory one Git may use for a clone, a push, a fork, maintenance or a backup, 1024 to 1048576. `0` takes a quarter of the memory, but at least 4096 and at most 16384. A first clone of the Linux kernel needed 2,870. Questions for pages have [limits of their own](GIT-AND-ACCOUNTS.md#what-git-may-use) |
 | `git.push_cpu_seconds` | `BLOOD_SOURCE_GIT_PUSH_CPU_SECONDS` | none | `10800` | How many seconds of processor time one push may take, up to 604800. `0` sets no limit. The whole history of the Linux kernel, 12 million objects, took 580 on a fast machine. Whoever pushes is told when it was not enough |
-| `cache.memory_mb` | `BLOOD_SOURCE_CACHE_MEMORY_MB` | none | `128` | How many MiB of memory may hold what pages of repositories show, such as directories and who last changed what, up to 65536. What was used longest ago goes first. `0` keeps nothing, and each page asks Git again |
+| `cache.memory_mb` | `BLOOD_SOURCE_CACHE_MEMORY_MB` | none | `128` | How many MiB of memory may hold what pages of repositories show, such as directories and who last changed what, up to 65536. What was used longest ago goes first. `0` keeps nothing in memory, and each page asks Git again. Up to 64 MiB in `cache/` of the data directory hold what takes Git long, whatever this says |
 | `webhooks.allowed_hosts` | `BLOOD_SOURCE_WEBHOOKS_ALLOWED_HOSTS` | none | `none` | Internal hosts that webhooks may reach all the same: names, `*.example.com` for all names below one, addresses, or prefixes such as `10.1.0.0/16`, with commas between them. See [Webhooks](#webhooks) |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
@@ -139,7 +139,11 @@ Log lines go to standard error, with the time in UTC. If systemd runs the server
 2026-12-27T10:00:00Z INFO  http: request method=GET path=/ada/engine route=/{owner}/{repo} status=200 bytes=5120 ms=3 peer=127.0.0.1:51234 request_id=6f1c
 ```
 
-`serve` logs the address it listens on as `serve: listening address=127.0.0.1:3000`, also when the port was 0. Every answer has an `X-Request-Id` header, and the same id is in the log. Health checks (`/healthz` and `/readyz`) are logged at `debug` only.
+`serve` logs the address it listens on as `serve: listening address=127.0.0.1:3000`, also when the port was 0.
+
+One line comes at every level, also with `log.level = "error"`: while a server has no account, each start writes the link for creating the administrator, as `setup: this server has no account yet; ... url=<address>/setup#<code>`. Without it nobody could use the server. [SIGN-IN.md](SIGN-IN.md#the-first-administrator) says more.
+
+Every answer has an `X-Request-Id` header, and the same id is in the log. Health checks (`/healthz` and `/readyz`) are logged at `debug` only.
 
 With `log.format = "json"` each line is one object with `ts`, `level`, `kind`, `target`, `msg` and `fields`. This setting changes only log lines: when a command fails to start or exits with an error, it prints the reason in plain text.
 

@@ -9,7 +9,7 @@ priv fn shell(script: str, limit_ms: u64) -> Child needs { Machine } fails { Err
     start_child(words.bytes.view_of(), 3, 1, limit_ms, .Short, Engine.found().allowance(.Short))?
 }
 
-priv fn assert_slot() needs { Engine } fails { Error } { if !Engine.take(.Short, 1000) { fail .Busy } }
+priv fn assert_slot() needs { Engine } fails { Error } { if !Engine.take(.Short, SLOT_WAIT_MS) { fail .Busy } }
 
 priv fn is_running(pid: str) -> bool needs { std.sys.Fs } {
     let status = std.sys.Fs.read_text("/proc/$pid/status") catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
@@ -92,7 +92,7 @@ test "nothing of our environment reaches Git, and nothing stays open" {
             assert open_descriptors() == before
             // All places were given back.
             let git = Engine.found()
-            for i in 0..git.short { assert Engine.take(.Short, 1000) }
+            for i in 0..git.short { assert Engine.take(.Short, SLOT_WAIT_MS) }
             for i in 0..git.short { Engine.give_back(.Short) }
         }
     }

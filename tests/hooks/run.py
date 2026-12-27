@@ -360,7 +360,9 @@ class Sending(Case):
             self.assertTrue(want <= two - one < want + 2, (two - one, want))
 
         # A redirect is not followed, and the log says where it would have led.
-        [d] = self.log(w, moved)
+        end = time.monotonic() + 10
+        while not (d := self.log(w, moved)[0])["next_at"]:  # it is tried again as well
+            self.assertLess(time.monotonic(), end)
         self.assertEqual(d["response"]["status"], 302)
         self.assertIn(f"redirect to {r.url('/ok/redirected')}", d["problem"])
         self.assertEqual(r.at("/ok"), [])

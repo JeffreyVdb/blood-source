@@ -483,14 +483,27 @@ test "after damage is found the pool stops writing" {
     }
 }
 
-/// How many locks the kernel holds on the file at `path`, for any process.
-priv fn locks_on(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+/// How many locks this process has on the file at `path`.
+priv fn locks_on(path: str) -> u64 needs { std.sys.Fs, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
     let inode = std.sys.Fs.stat(path)?.inode
+    let pid = std.sys.Process.pid()
     let n: u64 = 0
     for line in std.sys.Fs.read_text("/proc/locks")?.lines() {
-        if line.contains(":$inode ") { n += 1 }
+        // Another disk can have a file with the same number, so the process counts too.
+        if line.contains(":$inode ") && line.contains(" $pid ") { n += 1 }
     }
     n
+}
+
+/// Whether this process has `wanted` locks on the file at `path`. The kernel gives its list in pieces, so a line can
+/// be missing or there twice while other programs lock and unlock. A lock that is lost stays lost, so asking again
+/// hides nothing.
+priv fn has_locks(path: str, wanted: u64) -> bool needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { std.sys.IoError, std.Malformed } {
+    for _ in 0..100 {
+        if locks_on(path)? == wanted { return true }
+        std.time.sleep(std.time.millis(10))
+    }
+    false
 }
 
 @target(os: "linux")
@@ -503,10 +516,9 @@ test "checking a database that this process has open keeps its locks" {
         provide { Open(path, .{ readers: 1 }) } {
             // Closing any descriptor of a file drops every lock that the process has on it. SQLite
             // guards against that. Opening the file past SQLite would break it.
-            let before = locks_on(path)?
-            assert before > 0
+            assert has_locks(path, 1)?
             assert check(path, 1000)? == []
-            assert locks_on(path)? == before
+            assert has_locks(path, 1)?
         }
         assert !std.sys.Fs.exists("$path-shm")?
     }

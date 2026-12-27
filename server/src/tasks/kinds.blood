@@ -47,7 +47,7 @@ pub fn known_kinds() -> Vec<Kind> needs { More } {
 
 /// What the work of all kinds may use.
 pub bundle Tools = {
-    sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store.Bell, bs.repositories.Repositories, bs.maintenance.Orders,
+    sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store.Bell, bs.repositories.Repositories, bs.maintenance.Orders, bs.browse.Answers,
     bs.secrets.Vault, copenssl.Sys, bs.hooks.Wire, bs.hooks.Pace, bs.merges.Following, bs.merges.Host,
 }
 

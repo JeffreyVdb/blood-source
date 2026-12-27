@@ -134,7 +134,7 @@ priv fn below(dir: bs.vcs.TreePath, name: bs.vcs.Text) -> Option<bs.vcs.TreePath
 priv fn last_in(at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, entries: Vec<bs.vcs.Entry>) -> Map<bs.vcs.Text, bs.vcs.Commit> needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
     let wanted: std.Set<bs.vcs.Text> = std.Set.new()
     for e in entries { let _ = wanted.insert(e.name.clone()) }
-    let all = bs.web.from_git(try bs.vcs.VersionControl.last_commits(at.git, commit, path, LOOK_MS))?.found
+    let all = bs.web.from_git(try bs.vcs.VersionControl.last_commits(at.git, commit, path, bs.vcs.Effort.awaited(LOOK_MS)))?.found
     let found = [f.clone() for f in all if wanted.contains(f.name)]
     let commits = bs.web.read_commits(at, [f.commit for f in found])?
     let out: Map<bs.vcs.Text, bs.vcs.Commit> = Map.new()

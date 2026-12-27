@@ -139,7 +139,7 @@ Below `/api/blood-source/v1`:
 | `/repos/{owner}/{repo}/files?commit=` | All paths of a commit, for go to file. At most 100,000, and `complete` is `false` when there are more |
 | `/repos/{owner}/{repo}/refs?kind=&q=&page=&limit=` | `{ names, more }`: branches or tags with `q` in their name, for the switcher |
 | `/repos/{owner}/{repo}/commit-count?commit=` | How many commits led to one, with up to 10 s to count them |
-| `/repos/{owner}/{repo}/last-commits?ref=&path=` | The last commit of each entry of a directory, with up to 10 s to find them. An entry whose name is not UTF-8 has a `link` |
+| `/repos/{owner}/{repo}/last-commits?ref=&path=` | The last commit of each entry of a directory, with up to 10 s to find them, for at most 100,000. An entry whose name is not UTF-8 has a `link` |
 | `/repos/{owner}/{repo}/diff?head=&base=&w=&from=` | The next 1,000 files of a diff, from number `from`. Without `base` it is what a first commit brought |
 | `/repos/{owner}/{repo}/diff-file?head=&base=&w=&path=&old=` | One file of a diff with its hunks. `old` is its name before, if that was another |
 | `/repos/{owner}/{repo}/file-lines?blob=&path=&from=&to=` | Lines of a file with their colours, for what a diff leaves out |
@@ -178,6 +178,12 @@ Beside the pages, for people who are signed in:
 | `/find/accounts?q=&organisation=` | At most 8 people and agents with `q` in their name. Strangers get 401. With `organisation`, for those who may see its members, it says who is in it already |
 | `/check-name/account?name=&account=` | `{ name, problem }`: whether a new account, or this one, can have the name. `problem` is `null` if so |
 | `/check-name/repository?name=&owner=` | The same for a repository, only for those who may create one there |
+
+### Signing in and setting up
+
+`/user/login`, `/invite` and `/setup` have no data at `/page`. They ask the addresses in [SIGN-IN.md](SIGN-IN.md#for-programs).
+
+While a server has never had an account, the HTML of `/` and `/user/login` answers 303 to `/setup`. The browser takes a code behind the `#` along. That asks the database only until there is an account. Then the door in memory (`bs.setup.Door`) is shut, and it costs nothing any more.
 
 ### Issues, labels and milestones
 
@@ -239,7 +245,7 @@ Beside the pages, below `/repos/{owner}/{repo}`:
 - **Images** in Markdown load when they come near the screen and are decoded beside everything else. Their size is in the answer, so nothing moves when they arrive.
 - **After a change** the interface forgets what it knows about the repository or account, and asks again. What lists of others show too, such as a name or a description, makes it forget everything: the start page has it as well. Of two answers for one address, only the one that was asked for last counts.
 - **What comes later can fail.** Where a page says that something is still being looked for, it also says when that failed or took too long, with a button to try again (`<Awaited>`). A directory without its last commits says nothing, because it did not promise any.
-- **Who it is for.** Answers of pages and of `session` have the header `Blood-Source-Account`: the id of the account, or `0` for nobody. A browser has one session for all its tabs, so another tab can sign in as somebody else. The interface compares the header of every answer, asks `session` again when somebody comes back to the tab, and never shows an answer for another account. It loads the page anew, or, if something was typed, leaves it there and says so. Its own changes send the header too, and the server refuses them with 412 and `other-account` if they are meant for somebody else than the session. Programs with a token don't need it. Signing in and accepting an invitation are not refused: they say themselves which account is meant, and end the session that was there.
+- **Who it is for.** Answers of pages and of `session` have the header `Blood-Source-Account`: the id of the account, or `0` for nobody. A browser has one session for all its tabs, so another tab can sign in as somebody else. The interface compares the header of every answer, asks `session` again when somebody comes back to the tab, and never shows an answer for another account. It loads the page anew, or, if something was typed, leaves it there and says so. Its own changes send the header too, and the server refuses them with 412 and `other-account` if they are meant for somebody else than the session. Programs with a token don't need it. Signing in, accepting an invitation and setting the server up are not refused: they say themselves which account is meant, and end the session that was there.
 - **A text that was not sent stays in the browser**, in `localStorage`, for this account and this place only: a comment, a new issue, a change of a text. A failed request keeps it on the page, and coming back later finds it again, with a line that says so and a button to throw it away. Sending removes it. At most 60 are kept, for 90 days. Signing out does not remove them: whoever can read the profile of that browser can read them.
 - **Two people change one text.** Whoever sends second gets 409, sees both texts with their differences, and decides. Nothing is merged by itself.
 - **Go to file** and the file tree use one list of all paths of a commit: `/api/blood-source/v1/repos/{owner}/{repo}/files?commit=`.

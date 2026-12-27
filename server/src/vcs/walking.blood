@@ -67,8 +67,10 @@ priv fn walk_nodes(repo: Repository, q: WalkQuery) -> Walk needs { Machine } fai
         Talk.stop(move t)
         if !(e is .TooSlow) { fail e }
         out.is_cut = true
-    } else {
-        Talk.end(move t)?
+    } else if (try Talk.end(move t)) is .Err(e) {
+        // Git said everything, but was not gone in time. What it said is good, only not known to be all.
+        if !(e is .TooSlow) { fail e }
+        out.is_cut = true
     }
     out.more = out.nodes.len() > q.limit
     out.nodes.truncate(q.limit)

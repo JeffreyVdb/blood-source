@@ -73,7 +73,7 @@ test "last commits agree with asking for each path, with both ways to find them"
                 let l = grow(repo)?
                 let odd = commit_on(repo, .Some(l.last), 5, "odd", [write_file(odd_path(b"d/\xff\n\""), "o"), write_file(path("d/z/deep"), "o")])?
                 for dir in [TreePath.top(), path("d")] {
-                    let ways = [VersionControl.last_commits(repo, odd, dir, 10_000)?, walk_last_commits(repo, odd, dir, 10_000)?]
+                    let ways = [VersionControl.last_commits(repo, odd, dir, Effort.awaited(10_000))?, trace_last_commits(repo, odd, dir, Effort.awaited(10_000))?]
                     for found in ways {
                         assert !found.is_cut && found.found.len() == VersionControl.directory(repo, odd, dir, 100)?.total
                         for one in found.found {

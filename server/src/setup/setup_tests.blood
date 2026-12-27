@@ -1,0 +1,132 @@
+/// The setup of a new server, on a real store. With the real binary, many at once and a kill in the
+/// middle it is in `tests/setup`.
+namespace bs.setup
+
+priv fn why<T>(move r: Result<T, bs.accounts.Problem>) -> Option<bs.accounts.Problem> { match move r { .Ok(_) => .None, .Err(p) => .Some(p) } }
+
+priv fn first(code: str, name: str) -> First { First { code: code.clone(), name: name.clone(), password: "a good long password" } }
+
+priv fn from(address: str) -> bs.sessions.Client { bs.sessions.Client { address: address.clone() } }
+
+test "a code is 24 letters that can be typed in any way" {
+    assert written([0u8; 15]) == "0000-0000-0000-0000-0000-0000"
+    assert written([255u8; 15]) == "ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ"
+    // Each letter stands for its 5 bits.
+    assert written([0x00u8, 0x44, 0x32, 0x14, 0xc7, 0x42, 0x54, 0xb6, 0x35, 0xcf, 0x84, 0x65, 0x3a, 0x56, 0xd7]) == "0123-4567-89AB-CDEF-GHJK-MNPQ"
+    let plain = "0123456789ABCDEFGHJKMNPQ"
+    for same in ["0123-4567-89AB-CDEF-GHJK-MNPQ", "0123456789abcdefghjkmnpq", " o i 2 3 4567 89ab cdef ghjk mnpq\n", "OL23-4567-89AB-CDEF-GHJK-MNPQ"] {
+        assert tidy(same) == .Some(plain.clone())
+    }
+    for wrong in ["", "-", "0123", "0123-4567-89AB-CDEF-GHJK-MNPQR", "0123-4567-89AB-CDEF-GHJK-MNPU", "0123-4567-89AB-CDEF-GHJK-MNPé", "0123/4567/89AB/CDEF/GHJK/MNPQ"] {
+        assert tidy(wrong) == .None
+    }
+}
+
+test "the link leads to an address that can be opened" {
+    assert link(.Some("https://git.example.com"), "127.0.0.1:3000", "X") == "https://git.example.com/setup#X"
+    assert link(.None, "127.0.0.1:3000", "X") == "http://127.0.0.1:3000/setup#X"
+    assert link(.None, "0.0.0.0:80", "X") == "http://localhost:80/setup#X"
+    assert link(.None, "[::]:3000", "X") == "http://localhost:3000/setup#X"
+    assert link(.None, "[::1]:3000", "X") == "http://[::1]:3000/setup#X"
+}
+
+priv const RIGHT: [u8; 3] = [1, 2, 3]
+priv const WRONG: [u8; 3] = [1, 2, 4]
+priv const NOW: i64 = 1_800_000_000_000
+
+priv fn is_wait(k: Knock) -> bool { k is .TooEarly { .. } }
+
+test "wrong codes make their address wait, and no other" {
+    provide { Door.Live } {
+        assert Door.knock(RIGHT, "a", NOW) == .Shut
+        Door.open(RIGHT)
+        for _ in 0..FREE { assert Door.knock(WRONG, "a", NOW) == .Wrong }
+        // The right one is not looked at either, or the wait would limit nothing.
+        assert Door.knock(RIGHT, "a", NOW) == .TooEarly { seconds: 1 }
+        assert Door.knock(RIGHT, "b", NOW) == .Right
+        assert Door.knock(RIGHT, "a", NOW + 1000) == .Right
+        // What has to wait does not make the wait longer.
+        assert Door.knock(WRONG, "a", NOW + 1000) == .Wrong
+        for _ in 0..50 { assert Door.knock(WRONG, "a", NOW + 1000) == .TooEarly { seconds: 2 } }
+        let now = NOW + 1000
+        for _ in 0..20 {
+            now += LONGEST_WAIT * 1000
+            assert Door.knock(WRONG, "a", now) == .Wrong
+        }
+        assert Door.knock(RIGHT, "a", now) == .TooEarly { seconds: LONGEST_WAIT }
+        // A clock that jumps back, and time, both end it.
+        assert Door.knock(RIGHT, "a", now - 3_600_000) == .Right
+    }
+}
+
+test "many strangers cannot lock the owner out" {
+    provide { Door.Live } {
+        Door.open(RIGHT)
+        for n in 0..3000u64 { assert Door.knock(WRONG, "stranger $n", NOW) == .Wrong }
+        assert Door.knock(RIGHT, "owner", NOW) == .Right
+        // One mistake is still free of charge, and then it waits a second.
+        assert Door.knock(WRONG, "owner", NOW) == .Wrong
+        assert Door.knock(RIGHT, "owner", NOW) == .TooEarly { seconds: 1 }
+        assert Door.knock(RIGHT, "owner", NOW + 1000) == .Right
+        assert is_wait(Door.knock(WRONG, "stranger 2999", NOW))
+        // Later the usual number is free again.
+        let later = NOW + FORGET + 1
+        for _ in 0..FREE { assert Door.knock(WRONG, "owner", later) == .Wrong }
+        assert is_wait(Door.knock(WRONG, "owner", later))
+        Door.shut()
+        assert !Door.is_open() && Door.knock(RIGHT, "owner", later) == .Shut
+    }
+}
+
+test "the first administrator, and nobody after" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.secrets.Secrets.Testing, Door.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("setup")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        provide { bs.store.Database(store.handle()), Setup.Live } {
+            assert !Setup.is_open()? && why(try Setup.create(first("", "ada"), from("a"))) == .Some(.SetupClosed)
+            let code = begin()? ?? ""
+            assert code.len() == 29 && Setup.is_open()?
+
+            // A wrong code says the same whatever else is wrong, and no password is hashed for it.
+            bs.secrets.SecretsControl.set_busy(true)
+            for (name, password) in [("ada", "a good long password"), ("setup", "x"), ("", "")] {
+                assert why(try Setup.create(First { code: "0000-$code", name: name.clone(), password: password.clone() }, from("a"))) == .Some(.BadSetupCode)
+            }
+            assert why(try Setup.create(first(code, "ada"), from("a"))) == .Some(.Busy)
+            bs.secrets.SecretsControl.set_busy(false)
+            assert why(try Setup.create(first(code, "setup"), from("a"))) == .Some(.BadName(.Reserved))
+            assert why(try Setup.create(First { code: code.clone(), name: "ada", password: "too short" }, from("a"))) == .Some(.BadPassword)
+            assert bs.db.number(sql"SELECT count(*) FROM accounts")? == 0
+
+            let done = Setup.create(first(std.text.ascii_lower_str(code), "ada"), from("a"))?
+            assert done.is_new && done.session is .Some(_) && done.account.is_admin && done.account.kind == .Person
+            assert !Setup.is_open()? && !Door.is_open()
+            assert why(try Setup.create(first(code, "eve"), from("a"))) == .Some(.SetupClosed)
+            assert begin()? is .None
+
+            // Not even when every account is gone.
+            let _ = bs.db.run(sql"UPDATE accounts SET deleted_at = 1")?
+            assert begin()? is .None && !Setup.is_open()?
+        }
+    }
+}
+
+test "an account from elsewhere closes the setup" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.secrets.Secrets.Testing, Door.Live } {
+        let tmp = std.r#test.TempDir.with_prefix("setup")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        provide { bs.store.Database(store.handle()), Setup.Live } {
+            let code = begin()? ?? ""
+            let _ = bs.db.write(|tx: u64| -> bs.accounts.Account { provide { sql.InTx(tx) } { bs.accounts.insert(bs.accounts.Draft { kind: .Person, name: "bo" }, .None)? } })?
+            // Also for a request that passed the first look, before the account was there.
+            let late = try bs.db.write(|tx: u64| -> bs.signin.SignedIn { provide { sql.InTx(tx) } { create_in(first(code, "eve"), "hash", from("a"))? } })
+            assert why(move late) == .Some(.SetupClosed)
+            assert why(try Setup.create(first(code, "eve"), from("a"))) == .Some(.SetupClosed)
+            assert !Door.is_open() && bs.db.number(sql"SELECT count(*) FROM accounts")? == 1
+        }
+    }
+}

@@ -113,6 +113,8 @@ pub enum Slot {
     File,
     /// It lasts as long as a client takes, or as a large repository needs.
     Long,
+    /// It makes something ready that nobody waits for. There is one place, so that it takes none of the others.
+    Aside,
 }
 
 /// Which Git to use, and the places for its processes. One for the whole server, because it counts them.
@@ -145,6 +147,7 @@ priv struct Slots {
     priv heavy: std.sync.Semaphore,
     priv streams: std.sync.Semaphore,
     priv files: std.sync.Semaphore,
+    priv aside: std.sync.Semaphore,
     /// How many wait for a listing, for a heavy question, and for a diff or an archive.
     priv listing_queue: std.sync.Semaphore,
     priv heavy_queue: std.sync.Semaphore,
@@ -192,13 +195,13 @@ priv fn new_slots(git: Found) -> std.sync.Shared<Slots> {
         streams: std.sync.Semaphore.new(git.streams), files: std.sync.Semaphore.new(git.long),
         listings: std.sync.Semaphore.new(git.listings()), listing_queue: std.sync.Semaphore.new(LISTING_QUEUE),
         heavy_queue: std.sync.Semaphore.new(HEAVY_QUEUE), stream_queue: std.sync.Semaphore.new(STREAM_QUEUE), nothing: std.sync.Semaphore.new(0),
-        halted: std.sync.Atomic.new(false),
+        aside: std.sync.Semaphore.new(1), halted: std.sync.Atomic.new(false),
     })
 }
 priv fn release_slots(move slots: std.sync.Shared<Slots>) { std.sync.Shared.release(move slots) }
 
 priv fn Slots.of(all: Slots, slot: Slot) -> view std.sync.Semaphore from { all } {
-    match slot { .Short => all.short, .Listing => all.listings, .Long => all.long, .Heavy => all.heavy, .Stream => all.streams, .File => all.files }
+    match slot { .Short => all.short, .Listing => all.listings, .Long => all.long, .Heavy => all.heavy, .Stream => all.streams, .File => all.files, .Aside => all.aside }
 }
 
 priv fn Slots.pause(all: Slots) { let _ = all.nothing.acquire_timeout(1, std.time.millis(1)) }
@@ -207,19 +210,30 @@ priv fn Slots.take(all: Slots, slot: Slot, wait_ms: u64) -> bool {
     let wait = std.time.millis(wait_ms.to_i64())
     let now = std.time.millis(0)
     match slot {
-        .Listing => all.listings.acquire_timeout(1, now) || wait_in(all.listing_queue, all.listings, wait),
-        .Heavy => all.heavy.acquire_timeout(1, now) || wait_in(all.heavy_queue, all.heavy, wait),
-        .Stream => all.streams.acquire_timeout(1, now) || wait_in(all.stream_queue, all.streams, wait),
+        .Listing => all.listings.acquire_timeout(1, now) || all.wait_in(all.listing_queue, all.listings, wait_ms),
+        .Heavy => all.heavy.acquire_timeout(1, now) || all.wait_in(all.heavy_queue, all.heavy, wait_ms),
+        .Stream => all.streams.acquire_timeout(1, now) || all.wait_in(all.stream_queue, all.streams, wait_ms),
         _ => all.of(slot).acquire_timeout(1, wait),
     }
 }
 
-/// Waits for `place`, if not too many do already.
-priv fn wait_in(queue: std.sync.Semaphore, place: std.sync.Semaphore, wait: std.time.Duration) -> bool {
+/// Waits for `place`, if not too many do already. Nobody waits any longer once the server stops.
+priv fn Slots.wait_in(all: Slots, queue: std.sync.Semaphore, place: std.sync.Semaphore, wait_ms: u64) -> bool {
     if !queue.acquire_timeout(1, std.time.millis(0)) { return false }
     defer queue.release(1)
-    place.acquire_timeout(1, wait)
+    let until = std.u64.saturating_add(now_ns(), ns_of(wait_ms))
+    while !all.halted.load(.Acquire) {
+        let now = now_ns()
+        if now >= until { return false }
+        let left = std.num.min<u64>((until - now) / 1_000_000 + 1, SLOT_LOOK_MS)
+        if place.acquire_timeout(1, std.time.millis(left.to_i64())) { return true }
+    }
+    false
 }
+
+/// Whether only so many may wait for this kind. Then [[Engine.take]] has to be asked for the whole time at
+/// once, because whoever asks again is behind all others.
+pub fn Slot.has_queue(slot: Slot) -> bool { slot is .Listing | .Heavy | .Stream }
 
 /// How many listings may run at once.
 pub fn Found.listings(git: Found) -> u64 { std.num.max<u64>(git.short / 2, 1) }
@@ -228,7 +242,8 @@ pub fn Found.listings(git: Found) -> u64 { std.num.max<u64>(git.short / 2, 1) }
 pub fn Found.allowance(git: Found, slot: Slot) -> Allowance {
     match slot {
         .Short | .Listing | .File => Allowance { memory: QUESTION_ROOM, score: 800 },
-        .Heavy | .Stream => Allowance { memory: HEAVY_ROOM, score: 900 },
+        // There is only one of the last kind, and nobody misses it.
+        .Heavy | .Stream | .Aside => Allowance { memory: HEAVY_ROOM, score: 900 },
         // Ending one of these costs a client or a night's work more than a page.
         .Long => Allowance { memory: git.large_room, score: 500 },
     }

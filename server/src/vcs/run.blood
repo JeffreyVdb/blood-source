@@ -33,6 +33,8 @@ priv struct Command {
     priv limit_ms: u64 = QUICK_MS,
     /// The most seconds of the processor, for it and for each process that it starts. 0 for no limit.
     priv cpu_s: u64 = 0,
+    /// When it has to be over, on the clock of `now_ns`, with the wait for a slot. For [[Effort]].
+    priv until: Option<u64> = .None,
     priv slot: Slot = Slot.Short,
     /// [[Engine.halt]] ends it. For work that can be done again later.
     priv stoppable: bool = false,
@@ -122,8 +124,7 @@ priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machi
     let slot = slot_of(repo, cmd)
     let may = Engine.found().allowance(slot)
     may.seconds = cmd.cpu_s
-    // Whoever has little time does not spend more than that in the queue.
-    if !Engine.take(slot, if cmd.limit_ms == 0 { SLOT_WAIT_MS } else { cmd.limit_ms }) { fail .Busy }
+    take_slot(cmd, slot)?
     let changed: Option<str> = if repo is .Some(r) && is_change(cmd) { .Some(r.dir.clone()) } else { .None }
     if changed is .Some(dir) { Engine.begin_change(dir) }
     let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, slot, may) catch {
@@ -132,6 +133,7 @@ priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machi
             fail e
         },
     }
+    if cmd.until is .Some(until) { child.until_ns = .Some(until) }
     child.is_change = changed is .Some(_)
     if repo is .Some(r) && (child.is_change || cmd.args[0] == "receive-pack") { child.locks_in = .Some(r.dir.clone()) }
     // If the system refuses, it only runs as any other.

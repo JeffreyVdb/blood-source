@@ -1,0 +1,95 @@
+/// The commit that last changed each entry of a directory, from the answer for an earlier commit.
+///
+/// Only what happened since has to be looked at. After a push that is a moment, where the whole search
+/// takes as long as the history of the entry that nobody has touched for longest.
+namespace bs.vcs
+
+/// An entry of a directory, and the commit that last changed it.
+@derive(Eq, Show)
+pub struct Dated {
+    pub name: Text,
+    pub kind: EntryKind,
+    pub id: ObjectId,
+    pub last: ObjectId,
+}
+
+/// A directory with all of its entries as they were at `commit`.
+@derive(Eq, Show)
+pub struct DatedDirectory {
+    pub commit: ObjectId,
+    pub entries: Vec<Dated>,
+}
+
+/// A [[DatedDirectory]] that was made from an earlier one.
+pub struct Continued {
+    pub now: DatedDirectory,
+    /// How many commits are between the two.
+    pub between: u64,
+}
+
+/// More commits than this are not looked at: the whole search would take about as long.
+priv const MOST_BETWEEN: u64 = 1000
+
+/// A directory with more entries is not continued, and nothing is made of it to be kept.
+pub const MOST_DATED: u64 = 20_000
+
+/// The same for `at`. `None` if `earlier` does not help: its commit did not lead to `at`, or too much
+/// happened since.
+priv fn continue_last_commits(repo: Repository, earlier: DatedDirectory, at: ObjectId, path: TreePath, effort: Effort) -> Option<Continued> needs { Machine } fails { Error } {
+    if earlier.commit == at { return .Some(Continued { now: earlier.clone(), between: 0 }) }
+    let commits = match try list_commits(repo, ["--max-count=${MOST_BETWEEN + 1}"], "${at.hex()}\n^${earlier.commit.hex()}\n", effort) {
+        .Ok(all) => all,
+        // The earlier commit is not there any more.
+        .Err(.Git { .. }) | .Err(.Damaged { .. }) | .Err(.NotFound) => return .None,
+        .Err(e) => fail e,
+    }
+    if commits.len() > MOST_BETWEEN { return .None }
+    // Which of them the earlier commit led to. Parents come after their children.
+    let leads: std.Set<ObjectId> = std.Set.new()
+    let _ = leads.insert(earlier.commit)
+    for k in 0..commits.len() {
+        let c = commits[commits.len() - 1 - k].clone()
+        if c.parents.any({ p => leads.contains(p) }) { let _ = leads.insert(c.id) }
+    }
+    if !leads.contains(at) { return .None }
+    let entries = entries_for(repo, at, path, MOST_DATED, effort)? ?? return .None
+
+    let known: std.Map<ObjectId, ObjectId> = std.Map.new()
+    let steps: Vec<Stage> = []
+    for c in commits {
+        known.insert(c.id, c.tree)
+        steps.push(Stage { id: c.id, parents: c.parents.clone(), rest: [] })
+    }
+    let t = Trace.new(path, move entries, at)
+    follow(mut t, repo, steps, known, effort)?
+    if t.at.lookup(earlier.commit.hex()) is .Some(group) {
+        t.at.remove(earlier.commit.hex())
+        let before: std.Map<Text, Dated> = std.Map.new()
+        for e in earlier.entries { before.insert(e.name.clone(), e.clone()) }
+        for i in empty_group(mut t, group) {
+            let b = before.lookup(t.entries[i].name) ?? return .None
+            // They came here without a change, so anything else is an answer that does not belong to this commit.
+            if b.id != t.entries[i].id || b.kind != t.entries[i].kind { return .None }
+            set_answer(mut t, i, b.last)
+        }
+    }
+    // These went by it, to a parent that comes first and did not have it. Git's own search is quicker for them if there is one.
+    if t.left > 0 {
+        if Engine.found().version.includes(HAS_LAST_MODIFIED) { return .None }
+        finish(mut t, repo, effort)?
+    }
+    let now = DatedDirectory { commit: at, entries: [] }
+    for i in 0..t.entries.len() { now.entries.push(Dated { name: t.entries[i].name.clone(), kind: t.entries[i].kind, id: t.entries[i].id, last: t.answers[i] ?? return .None }) }
+    .Some(Continued { now, between: commits.len() })
+}
+
+/// `found` with what each entry is, for [[continue_last_commits]] later. `None` if it lacks one, or if they are
+/// more than [[MOST_DATED]].
+priv fn date_directory(repo: Repository, at: ObjectId, path: TreePath, found: LastCommits, effort: Effort) -> Option<DatedDirectory> needs { Machine } fails { Error } {
+    if found.is_cut || found.found.len() > MOST_DATED { return .None }
+    let last: std.Map<Text, ObjectId> = std.Map.new()
+    for f in found.found { last.insert(f.name.clone(), f.commit) }
+    let out = DatedDirectory { commit: at, entries: [] }
+    for e in entries_for(repo, at, path, MOST_DATED, effort)? ?? return .None { out.entries.push(Dated { name: e.name.clone(), kind: e.kind, id: e.id, last: last.lookup(e.name)? }) }
+    .Some(out)
+}

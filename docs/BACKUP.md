@@ -52,6 +52,8 @@ The same goes for the file `secret-key`, if it is missing or damaged and webhook
 
 **A backup holds all of the server's data**, and the key for the secrets in it. Only its owner can read it. Keep it that way when you copy it, and encrypt it if it goes to somebody else's machine.
 
+**Before an upgrade** `install.sh` makes backups by itself, in `/var/backups/blood-source`: see [INSTALL.md](INSTALL.md#upgrade-with-the-script). With the container you make one: see [there](INSTALL.md#upgrade-the-container). Neither replaces backups on another disk.
+
 ## Make one every night
 
 Two files for systemd. Change the user and the paths to yours.
@@ -66,7 +68,7 @@ RequiresMountsFor=/srv/backup
 [Service]
 Type=oneshot
 User=blood-source
-ExecStart=/usr/local/bin/blood-source backup /srv/backup --keep 30
+ExecStart=/usr/bin/blood-source backup /srv/backup --keep 30
 ```
 
 `/etc/systemd/system/blood-source-backup.timer`:
@@ -90,7 +92,7 @@ systemctl enable --now blood-source-backup.timer
 Or one line for cron:
 
 ```
-30 3 * * * /usr/local/bin/blood-source backup /srv/backup --keep 30
+30 3 * * * /usr/bin/blood-source backup /srv/backup --keep 30
 ```
 
 The exit code is 0 only when the backup is complete and every repository in it is whole. Let your system tell you when it is not. With systemd, `OnFailure=` can start a unit that sends you a message. cron can mail what the command prints to the address in `MAILTO`.
@@ -141,7 +143,7 @@ The hashes show damage. They do not show who made a backup: somebody who can wri
 
 ## Restore
 
-1. Stop the server.
+1. Stop the server, and keep it from starting at boot until you are done, or it could start on an empty directory: `systemctl disable --now blood-source`.
 2. Move the old data directory away, if there still is one. Do not delete it yet.
 
    ```sh
@@ -155,7 +157,7 @@ The hashes show damage. They do not show who made a backup: somebody who can wri
    sudo -u blood-source blood-source restore /srv/backup/blood-source-20261227T093000123Z
    ```
 
-4. Look for problems, then start the server.
+4. Look for problems, then start the server: `systemctl enable --now blood-source`.
 
    ```sh
    sudo -u blood-source blood-source doctor
@@ -189,6 +191,7 @@ Never put a backup or a snapshot next to an old `-wal` file: the two do not belo
 - The configuration file, `/etc/blood-source/config.toml`. Copy it yourself.
 - `snapshots/`, the copies of the database that the server makes before an update. The backup has the database itself.
 - `tmp/` and `lock`, which Blood Source uses only while it is running.
+- `cache/`, answers that took Git long to find. The server finds them again, and you can delete this directory at any time.
 - Indexes over the packs of repositories, and the logs of refs. The server makes the indexes again.
 - `installation`, a file with the id of the installation. The id is also in the database, and `restore` writes the file again.
 

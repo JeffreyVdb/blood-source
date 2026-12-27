@@ -1,0 +1,62 @@
+/// The setup code as text: easy to read from a log and to type on a phone.
+namespace bs.setup
+
+/// Without I, L, O and U, which look like others or make words. 32 letters, so 5 bits each.
+priv const LETTERS: str = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+/// 120 bits are exactly 24 letters.
+priv const BYTES: u64 = 15
+priv const LENGTH: u64 = 24
+/// How many letters stand between two dashes.
+priv const GROUP: u64 = 4
+
+/// A new code, such as `7KQ2-M9XA-...`.
+priv fn new_code() -> str needs { bs.secrets.Secrets } { written(bs.secrets.Secrets.random(BYTES).view_of()) }
+
+priv fn written(random: [u8]) -> str {
+    let out: str = ""
+    let (kept, bits, count): (u64, u64, u64) = (0, 0, 0)
+    for b in random {
+        kept = kept * 256 + b.to_u64()
+        bits += 8
+        while bits >= 5 {
+            bits -= 5
+            if count > 0 && count % GROUP == 0 { out.push("-") }
+            let letter = (kept >> bits) % 32
+            out.push(LETTERS[letter..letter + 1])
+            count += 1
+        }
+        kept = kept % 32
+    }
+    out
+}
+
+/// What somebody typed, as [[new_code]] writes it but without dashes, or `None` if it is no such
+/// code. Case, dashes and spaces do not matter, and neither do letters that look like a digit.
+priv fn tidy(typed: str) -> Option<str> {
+    let out: str = ""
+    for i in 0..typed.len() {
+        let c = typed.byte(i)
+        if c == '-' || c == ' ' || c == '\t' || c == '\r' || c == '\n' { continue }
+        if out.len() == LENGTH || c >= 0x80 { return .None }
+        let upper = if c >= 'a' && c <= 'z' { c - 32 } else { c }
+        let meant: u8 = if upper == 'O' { '0' } else if upper == 'I' || upper == 'L' { '1' } else { upper }
+        if std.bytes.find_byte(LETTERS, 0, LETTERS.len(), meant) == LETTERS.len() { return .None }
+        out.push_byte(meant)
+    }
+    if out.len() == LENGTH { .Some(out) } else { .None }
+}
+
+/// What [[Door]] keeps of a code. Whatever cannot be one is the hash of nothing, and wrong like others.
+priv fn hash_of(typed: str) -> Vec<u8> needs { bs.secrets.Secrets } { bs.secrets.stored("setup ${tidy(typed) ?? ""}") }
+
+/// The address of the page with the code, for the log. The code stands behind `#`, which browsers keep
+/// to themselves, so it gets into no log of requests. `address` is where the server listens.
+pub fn link(public_url: Option<str>, address: str, code: str) -> str { "${public_url ?? "http://${reachable(address)}"}/setup#$code" }
+
+/// An address to open. "All addresses of this machine" is none, and `localhost` is one of them.
+priv fn reachable(address: str) -> str {
+    for all in ["0.0.0.0:", "[::]:"] {
+        if address.starts_with(all) { return "localhost:${address[all.len()..address.len()]}" }
+    }
+    address.clone()
+}

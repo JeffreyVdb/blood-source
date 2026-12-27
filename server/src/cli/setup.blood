@@ -1,0 +1,24 @@
+/// Tells the one who runs a new server how to create the first administrator.
+namespace bs.cli
+
+/// Writes the link of the setup page to the log, if this server never had an account.
+///
+/// It is a warning, because until somebody did it nobody can use the server. And it is written whatever
+/// `log.level` says: whoever logs errors only would otherwise find a page that asks for a code and no
+/// code. That is why it has an output of its own.
+priv fn offer_setup(db: bs.store.Handle, config: bs.config.Config, address: str) needs { Machine, bs.secrets.Secrets, bs.setup.Door } {
+    let code = provide { bs.store.Database(db) } {
+        bs.setup.begin() catch {
+            e => {
+                std.Log.log(.Error, "setup", "could not find out whether this server has accounts, so the setup page stays closed", [.Str("reason", e.message())])
+                return
+            },
+        }
+    }
+    let .Some(secret) = code else { return }
+    provide { bs.system.LogOutput(.Trace, bs.system.log_shape(config.log.format)) } {
+        std.Log.log(.Warn, "setup", "this server has no account yet; open the address to create the administrator", [
+            .Str("url", bs.setup.link(config.public_url, address, secret)),
+        ])
+    }
+}

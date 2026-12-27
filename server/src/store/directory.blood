@@ -20,6 +20,9 @@ pub struct Layout {
     pub repositories: str,
     /// Every process of Git that the server starts holds a lock on it. See `bs.vcs.Leash`.
     pub leash: str,
+    /// Copies of what can be computed again, see `bs.browse.Answers`. It is made when it is needed, and
+    /// can be missing or go at any time.
+    pub cache: str,
 }
 
 pub fn Layout.new(dir: str) -> Layout {
@@ -34,6 +37,7 @@ pub fn Layout.new(dir: str) -> Layout {
         restoring: std.path.join(dir, "restore-unfinished"),
         repositories: std.path.join(dir, "repositories"),
         leash: std.path.join(dir, "git.lock"),
+        cache: std.path.join(dir, "cache"),
     }
 }
 

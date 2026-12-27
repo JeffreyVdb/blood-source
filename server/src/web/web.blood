@@ -42,6 +42,7 @@ priv const SOURCE: u32 = 41
 priv const HISTORY: u32 = 42
 priv const NAMES: u32 = 43
 priv const ACCOUNT: u32 = 44
+priv const SETUP: u32 = 45
 
 priv const ISSUES: u32 = 50
 priv const LABELS: u32 = 51
@@ -78,9 +79,9 @@ pub bundle Services = {
     bs.identify.Identify, bs.accounts.Accounts, bs.organisations.Organisations, bs.sessions.Sessions, bs.tokens.Tokens,
     bs.keys.Keys, bs.invitations.Invitations, bs.signin.SignIn, bs.oidc.Provider,
     bs.vcs.VersionControl, bs.repositories.Repositories, bs.repositories.Storage, bs.repositories.Places,
-    bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace, bs.browse.Cache, Large, bs.browse.Refs, bs.activity.Activity,
+    bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace, bs.browse.Cache, bs.browse.Answers, Large, bs.browse.Refs, bs.activity.Activity,
     bs.people.People,
-    bs.oversight.Oversight, bs.tasks.Tasks,
+    bs.oversight.Oversight, bs.setup.Setup, bs.tasks.Tasks,
     // Reviews.
     bs.reviews.Reviews,
     bs.protection.Protections, bs.statuses.Statuses, bs.forks.Forks, bs.hooks.Hooks,
@@ -95,7 +96,7 @@ pub bundle Services = {
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
-pub bundle Shared = { std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, Large }
+pub bundle Shared = { std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.browse.Answers, Large, bs.setup.Door }
 
 /// What the web server has to know of the settings.
 pub struct Setup {
@@ -164,6 +165,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, HISTORY, bs.web.history.routes())
     add_subject(mut all, SOURCE, bs.web.source.routes())
     add_subject(mut all, NAMES, bs.web.accountnames.routes())
+    add_subject(mut all, SETUP, bs.web.setup.routes())
     add_subject(mut all, ISSUES, bs.web.issues.routes())
     add_subject(mut all, LABELS, bs.web.labels.routes())
     add_subject(mut all, BOARD, bs.web.board.routes())
@@ -232,6 +234,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         HISTORY => bs.web.history.handle(mut call, id)?,
         SOURCE => bs.web.source.handle(mut call, id)?,
         NAMES => bs.web.accountnames.handle(mut call, id)?,
+        SETUP => bs.web.setup.handle(mut call, id)?,
         ISSUES => bs.web.issues.handle(mut call, id)?,
         LABELS => bs.web.labels.handle(mut call, id)?,
         BOARD => bs.web.board.handle(mut call, id)?,
@@ -292,7 +295,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(setup.data)), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
             bs.people.People.Live,
-            bs.oversight.Oversight.Live, bs.tasks.Tasks.Live,
+            bs.oversight.Oversight.Live, bs.setup.Setup.Live, bs.tasks.Tasks.Live,
             // Reviews.
             bs.reviews.Reviews.Live,
             bs.protection.Protections.Live, bs.statuses.Statuses.Live,

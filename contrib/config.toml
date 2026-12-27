@@ -1,0 +1,12 @@
+# Settings of Blood Source. Everything here is optional: a line that starts with # shows the default or
+# an example. All settings: "blood-source help settings", or docs/CONFIGURATION.md.
+#
+# Check your changes with "blood-source serve --check", then: systemctl restart blood-source
+
+# The address people type, without a path. Set it once a proxy with HTTPS is in front.
+#public_url = "https://git.example.com"
+
+[http]
+# The server speaks HTTP and answers on this machine only. Leave it so, and put a proxy such as Caddy
+# in front: docs/INSTALL.md shows how.
+#listen = "127.0.0.1:3000"

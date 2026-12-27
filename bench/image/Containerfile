@@ -1,0 +1,39 @@
+# The one image in which Blood Source, Forgejo and Gitea are measured. The programs are not in it:
+# they are mounted, each in a container of its own.
+#
+# Git is built from its own release, because no distribution with glibc has the version that Forgejo
+# and Gitea ship in their images. /usr/bin/git is Debian's own, for the comparison with an older one.
+ARG BASE
+FROM ${BASE} AS debian
+ARG SNAPSHOT
+# Packages as they were on one day, so that the image is the same a year from now.
+RUN rm -f /etc/apt/sources.list.d/* && \
+    for part in 'debian/@ trixie' 'debian/@ trixie-updates' 'debian-security/@ trixie-security'; do \
+        echo "deb [check-valid-until=no] http://snapshot.debian.org/archive/$part main" | sed "s/@/$SNAPSHOT/"; \
+    done > /etc/apt/sources.list && \
+    printf 'Acquire::Retries "8";\nAPT::Install-Recommends "false";\n' > /etc/apt/apt.conf.d/90bench
+
+FROM debian AS git
+RUN apt-get update -qq && apt-get install -qq -y ca-certificates curl gcc libc6-dev libcurl4-openssl-dev libexpat1-dev libpcre2-dev libssl-dev make xz-utils zlib1g-dev > /dev/null
+ARG GIT_VERSION
+ARG GIT_SHA256
+COPY cycles.c /src/
+RUN set -e; cd /src; \
+    curl -fsSL --retry 5 -o git.tar.xz "https://mirrors.edge.kernel.org/pub/software/scm/git/git-$GIT_VERSION.tar.xz"; \
+    echo "$GIT_SHA256  git.tar.xz" | sha256sum -c -; \
+    tar xf git.tar.xz --strip-components=1; \
+    make -s -j"$(nproc)" prefix=/usr/local CFLAGS='-O2' NO_GETTEXT=1 NO_PERL=1 NO_PYTHON=1 NO_TCLTK=1 USE_LIBPCRE2=1 INSTALL_SYMLINKS=1 all; \
+    make -s prefix=/usr/local CFLAGS='-O2' NO_GETTEXT=1 NO_PERL=1 NO_PYTHON=1 NO_TCLTK=1 USE_LIBPCRE2=1 INSTALL_SYMLINKS=1 DESTDIR=/out install; \
+    gcc -O2 -Wall -o /out/usr/local/bin/cycles cycles.c
+
+FROM debian
+RUN apt-get update -qq && \
+    apt-get install -qq -y ca-certificates git libcurl4t64 libexpat1 libpcre2-8-0 libssl3t64 openssh-server util-linux zlib1g > /dev/null && \
+    rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_*
+COPY --from=git /out/ /
+# Forgejo and Gitea run as "git", as their documentation says. Blood Source has a user of its own, and
+# people log in as "git" (docs/SSH.md).
+# Without PAM, sshd takes an account with a locked password for a locked account. '*' is neither.
+RUN groupadd -g 1500 git && useradd -u 1500 -g git -m -d /home/git -s /bin/bash git && usermod -p '*' git && \
+    groupadd -g 1501 blood-source && useradd -u 1501 -g blood-source -M -d /var/lib/blood-source -s /usr/sbin/nologin blood-source && \
+    mkdir -p /run/sshd /run/blood-source /state && chown blood-source: /run/blood-source

@@ -1,0 +1,16 @@
+#!/bin/sh
+# Starts sshd in a container of its own, beside the server. Its keys are made once and kept in a volume, because
+# everybody who ever connected would be warned about new ones.
+set -eu
+for type in ed25519 ecdsa rsa; do
+    key=/etc/ssh/keys/ssh_host_${type}_key
+    if [ ! -s "$key.pub" ]; then
+        # Under another name first, so that a stop in between leaves no half of a pair.
+        rm -f "$key.new" "$key.new.pub"
+        ssh-keygen -q -N '' -C '' -t "$type" -f "$key.new"
+        mv "$key.new" "$key"
+        mv "$key.new.pub" "$key.pub"
+    fi
+done
+mkdir -p /run/sshd
+exec /usr/sbin/sshd -D -e

@@ -49,7 +49,10 @@ priv fn find_blame(repo: Repository, q: BlameQuery) -> Blame needs { Machine } f
         out.is_cut = true
     } else {
         let end = try Talk.end(move t)
-        if end is .Err(e) {
+        if end is .Err(.TooSlow) {
+            // Git said everything, but was not gone in time.
+            out.is_cut = true
+        } else if end is .Err(e) {
             // There is no such line. An empty file has none at all, which is fine to ask about.
             if !(e is .Git { detail, .. } && detail.contains("has only ")) { fail e.clone() }
             if q.first > 1 { fail .NotFound }

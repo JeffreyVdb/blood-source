@@ -1,0 +1,234 @@
+# Install, upgrade, remove
+
+**There is no release yet.** The first one comes after an independent security review. Until then `install.sh` says so and changes nothing, and what works today is [a container built from source](#in-a-container), or [building it yourself](../CONTRIBUTING.md#set-up).
+
+| | Good for |
+|---|---|
+| [A container](#in-a-container) | Trying it out, or if you run other things in containers. Nothing but Docker or Podman is needed |
+| [The script](#with-the-script) | A Linux server with systemd. One program, one service, Git over SSH on port 22 |
+
+Whichever you choose, the first start ends with a link that [creates the first administrator](SIGN-IN.md#the-first-administrator). Then set up [HTTPS](#https-with-a-proxy) and [backups](BACKUP.md). Keep backups as private as the server: they hold everything, also `secret-key`, which protects the secrets of webhooks.
+
+## In a container
+
+```sh
+git clone https://github.com/JeffreyVdb/blood-source.git
+cd blood-source
+docker compose up --detach --wait
+docker compose logs blood-source
+```
+
+The first time this builds the program, which takes a few minutes. The log ends with an address such as `http://localhost:3000/setup#P40X-203P-YGJG-7YJA-VDS5-64Y1`: open it and choose a name and a password. With Podman, `podman compose` or `podman-compose` works the same way.
+
+Settings go into a file `.env` beside `compose.yaml`:
+
+| Variable | Default | |
+|---|---|---|
+| `BLOOD_SOURCE_PORT` | `3000` | The port on your machine |
+| `BLOOD_SOURCE_PUBLIC_URL` | `http://localhost:3000` | The address in the browser. Change it together with the port or when a proxy is in front |
+| `BLOOD_SOURCE_BIND` | `127.0.0.1` | The address of your machine on which the ports answer. The server speaks HTTP, so do not open it to a network: use [a proxy](#https-with-a-proxy) |
+| `BLOOD_SOURCE_HTTP_TRUSTED_PROXIES` | `none` | See [below](#a-proxy-in-front-of-the-container) |
+| `COMPOSE_PROFILES=ssh` | not set | Git over SSH |
+| `BLOOD_SOURCE_SSH_PORT` | `2222` | The port for Git over SSH |
+
+All other [settings](CONFIGURATION.md) work too: add their variables under `environment` in a `compose.override.yaml`. One that you may need is `BLOOD_SOURCE_WEBHOOKS_ALLOWED_HOSTS`: webhooks reach no [internal addresses](CONFIGURATION.md#webhooks) unless you name them there.
+
+The server runs as an unprivileged user, on a root file system that it cannot change. The data is in the volume `blood-source_data`. `docker compose down` keeps it. **`docker compose down --volumes` deletes everything.**
+
+### Git over SSH from the container
+
+Put `COMPOSE_PROFILES=ssh` into `.env` and run `docker compose up --detach` again. The flag `--profile ssh` alone is not enough: the server reads the variable, too, and only then accepts SSH. This starts a second container of the same image with an sshd that knows only the user `git`. It asks the server whose key it is, through a socket in a volume that both share, as in [SSH.md](SSH.md). Its host keys are in a volume of their own, so they stay the same after an upgrade.
+
+Like the web address, it answers on this machine only. To offer it to others, change its line under `ports`, or the variable `BLOOD_SOURCE_BIND` if both should be reachable.
+
+On systems where SELinux separates containers from each other, such as Enterprise Linux and Fedora, this was not tested.
+
+### A proxy in front of the container
+
+A proxy passes on the address of each visitor in a header. By default the server ignores that header, so that nobody can fake an address. The price: behind a proxy all visitors look like one, and share the limit on wrong passwords.
+
+If the port is published on `127.0.0.1` only, as it is by default, then only your own machine can connect, and you can trust that network. Ask for it and put it into `.env`:
+
+```sh
+docker network inspect blood-source_default --format '{{(index .IPAM.Config 0).Subnet}}'
+podman network inspect blood-source_default --format '{{(index .Subnets 0).Subnet}}'
+```
+
+```
+BLOOD_SOURCE_HTTP_TRUSTED_PROXIES=172.18.0.0/16
+```
+
+**Never do this when the port is open to others.** Docker and Podman can make strangers look as if they came from that network too, and then they choose their own address.
+
+### Upgrade the container
+
+The new version updates the database when it starts, and the old one refuses it afterwards. So the last step before that is a backup, made with the old version after the server has stopped: then it has everything that anybody pushed. The new version is built before that, while the server still runs.
+
+```sh
+docker tag "$(docker compose images --quiet | head -n 1)" localhost/blood-source:before &&
+git pull &&
+docker compose build &&
+docker compose stop &&
+BLOOD_SOURCE_IMAGE=localhost/blood-source:before docker compose run --rm --no-deps blood-source backup /var/backups/blood-source
+```
+
+The last command prints the name of the backup. Put that name into the first line. This checks the backup, and starts the new version if it is good:
+
+```sh
+backup=blood-source-20261227T093000123Z
+BLOOD_SOURCE_IMAGE=localhost/blood-source:before docker compose run --rm --no-deps blood-source backup verify "/var/backups/blood-source/$backup" &&
+docker compose up --detach --wait --force-recreate
+```
+
+If anything fails before the new version starts, go on with the old one, and nothing is lost: `docker tag localhost/blood-source:before localhost/blood-source`, then `docker compose up --detach --wait --force-recreate`.
+
+The backup is in another volume on the same disk. Copy it to another machine with `docker compose cp blood-source:/var/backups/blood-source ./backups`.
+
+**To go back**, restore the backup into a new volume and start the old version with that. The volume of the new version stays as it is, with whatever was pushed since. The name in the first line is again that of your backup.
+
+```sh
+backup=blood-source-20261227T093000123Z
+docker compose down &&
+docker tag localhost/blood-source:before localhost/blood-source &&
+BLOOD_SOURCE_DATA_VOLUME=blood-source_data-before docker compose run --rm --no-deps blood-source restore "/var/backups/blood-source/$backup" &&
+echo BLOOD_SOURCE_DATA_VOLUME=blood-source_data-before >> .env &&
+docker compose up --detach --wait
+```
+
+From then on the line in `.env` says where the data is, so leave it there. The next upgrade goes as above. If you ever go back a second time, choose another name for the volume.
+
+### The image
+
+It is based on AlmaLinux 9 minimal, pinned by its digest. That has the C library, OpenSSL and a Git that is new enough to show large directories quickly (2.52), its Git needs no Perl, it runs on older processors, and our tests use the same system. With Git and sshd it takes about 60 MB compressed. Debian 13, Fedora 44 and Ubuntu 26.04 with the same packages were 80 to 90 MB when we compared them on 2026-12-27. The packages on top of the base are the newest at the time of the build.
+
+`docker compose exec blood-source blood-source licences` prints the licences of what is in the program. Those of the system are in `/usr/share/licenses`.
+
+Without compose:
+
+```sh
+podman build --tag localhost/blood-source .
+podman run --detach --name blood-source --init --publish 127.0.0.1:3000:3000 \
+    --volume blood-source-data:/var/lib/blood-source localhost/blood-source
+podman logs blood-source
+```
+
+## HTTPS, with a proxy
+
+The server speaks HTTP. Put a proxy in front of it that does HTTPS, on the same machine. With [Caddy](https://caddyserver.com), which gets its certificate by itself, this is the whole `Caddyfile`:
+
+```
+git.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+Tell the server its address, or signing in does not work: `public_url = "https://git.example.com"` in `/etc/blood-source/config.toml`, or `BLOOD_SOURCE_PUBLIC_URL` in `.env` for the container. Then restart it. For a container, read about [trusted proxies](#a-proxy-in-front-of-the-container), too.
+
+Any other proxy has to pass on the `Host` header, set `X-Forwarded-For`, allow bodies as large as your largest push, and wait at least a minute for an answer. [CONFIGURATION.md](CONFIGURATION.md#behind-a-proxy) has the details.
+
+## With the script
+
+***Not yet:** this section describes what happens once there is a release. Today, use [the container](#in-a-container).*
+
+It needs Linux with systemd on x86-64 or arm64, glibc 2.34, Git 2.43 and OpenSSL 3 or newer: Debian 13, Ubuntu 24.04, Enterprise Linux 9 (AlmaLinux, Oracle Linux, Rocky, RHEL), or later ones. Tested are Debian 13, Ubuntu 24.04 and AlmaLinux 9.
+
+```sh
+curl -fsSLO https://raw.githubusercontent.com/JeffreyVdb/blood-source/main/install.sh
+less install.sh
+sudo bash install.sh
+```
+
+It looks at your machine first and says what is missing. Until everything is right, it changes nothing. Then it downloads a release and checks its signature and its SHA-256, installs it, starts it, and prints the link for the first administrator. `sudo bash install.sh --help` lists the options:
+
+- `--public-url https://git.example.com` puts that address into the new configuration file.
+- `--ssh` also sets up Git over SSH with the sshd of the machine, as [SSH.md](SSH.md) describes. It is off by default because it touches the way people log in. It asks sshd about the new settings before they are in place and again afterwards, and takes them back if they are not right. If it is cut short in between, the next run of the script puts them back first, whatever its options are.
+- `--version 1.2.3` installs that release instead of the newest.
+- `--from DIR` takes the files of a release from a directory, for machines without internet. You need `SHA256SUMS`, `SHA256SUMS.sig` and the archive for your machine. They are checked all the same.
+
+| What it makes | |
+|---|---|
+| `/usr/bin/blood-source` | The program. sshd only runs programs in directories that belong to root alone, and `/usr/local` does not on every Debian |
+| `/usr/lib/systemd/system/blood-source.service` | The service, from [contrib/systemd](../contrib/systemd/blood-source.service). Every upgrade replaces it |
+| `/etc/blood-source/config.toml` | Your settings. It is never overwritten. Only `--ssh` adds lines at its end, once |
+| `/var/lib/blood-source` | All data |
+| `/var/backups/blood-source` | Backups from before upgrades |
+| `/usr/lib/blood-source` | After an upgrade: the program from before |
+| The user `blood-source`, and `git` with `--ssh` | |
+
+The signature is made with an Ed25519 key of OpenSSH, whose public half is in the script. A machine in FIPS mode may refuse that kind of key. The script then stops; there is no option to go on without the check.
+
+### Upgrade with the script
+
+Get the new script and run it again, in the same way. It
+
+1. gets and checks the new release, and lets it look at your settings and data without changing them,
+2. makes a backup with the **old** program while the server runs, and checks it with `backup verify`,
+3. stops the server and makes a second backup, so that nothing is missing that was pushed in between,
+4. puts the new program in place in one moment, starts it, and waits until it is ready.
+
+If something goes wrong before step 4, the old version goes on as before. In our tests with small repositories nobody waited longer than a second or two for a push. With large ones the second backup takes longer, because it reads the packs of the first one again.
+
+**The script never deletes a backup.** An upgrade makes two. They share the files that did not change, so each needs little space at first. `--backup-dir DIR` puts them on another disk; the directory above it has to exist, and it cannot be inside the data or the other way round. When you no longer need the old ones, `runuser -u blood-source -- blood-source backup /var/backups/blood-source --keep 5` makes one more and leaves the newest five. Give your nightly backups another directory, or their `--keep` counts and deletes these as well.
+
+If the script is cut short, by a lost connection or a power cut, run it again. It finishes the job, whatever step it was at. Before that, it starts the server if the first run had left it stopped. Only one can run at a time. An older version than the one that is installed is refused.
+
+The script also refuses to go on if the settings do not lead to the data that the running server uses, for example because somebody changed `data` and did not restart. If settings change in the middle of an upgrade, it stops, leaves the server stopped, and says so: with the wrong directory it would start as a new, empty server.
+
+### Going back
+
+If the new version does not become ready, the script changes nothing further. It says where the old program and the backup are, and prints the commands for going back. There are two cases, and if the old program cannot read the data for another reason, it says that instead:
+
+- **The database was not updated yet.** Then the old program simply goes on, and nothing is lost.
+- **It was.** The old program refuses a newer database, so the backup has to be restored. It has everything up to the moment the old server stopped. What people pushed or changed in the new version is not in it, which is why no program should decide this for you. The commands move the data away and do not delete it.
+
+This is the second case. The script prints it with the real names in place of each `…`, so copy it from there and not from here:
+
+```sh
+(
+set -e
+systemctl disable --now blood-source
+install -d -m 700 -o blood-source -g blood-source /var/lib/blood-source.restored-…
+runuser -u blood-source -- /usr/lib/blood-source/previous/…/blood-source restore --data /var/lib/blood-source.restored-… /var/backups/blood-source/blood-source-…
+mv -T /var/lib/blood-source /var/lib/blood-source.moved-away-…
+mv -T /var/lib/blood-source.restored-… /var/lib/blood-source
+install -m 755 /usr/lib/blood-source/previous/…/blood-source /usr/bin/blood-source
+install -m 644 /usr/lib/blood-source/previous/…/blood-source.service /usr/lib/systemd/system/blood-source.service
+systemctl daemon-reload
+systemctl enable --now blood-source
+)
+```
+
+Paste it as one piece. It stops at the first command that fails. Until the last line has run, the server does not start, also not at boot, so it can never start on an empty directory. If the restore fails, your data is still in its place.
+
+### Remove it
+
+```sh
+sudo bash install.sh --uninstall
+```
+
+This removes the program, the service and the settings of sshd. The data, the backups, the configuration and the users stay, and it says where they are. Installing it again finds them. There is no option that deletes data. If you are sure that you want that, it is these places, and it cannot be undone: `/var/lib/blood-source`, `/var/backups/blood-source`, `/etc/blood-source`.
+
+### The service
+
+It takes away from the server everything it does not need: it can write to its data directory only, sees no home directories and no processes of others, has no capabilities, and cannot get any. `systemd-analyze security blood-source` gave 1.3, "OK", on all three systems. It also may not raise priorities or change limits, and gets an error if it tries (`SystemCallErrorNumber=EPERM`). Do not remove that line: the server lowers the priority of Git while it packs, and without it systemd would end the server for that. Pushes with their hooks, SSH, merging, maintenance and backups were tested with it.
+
+- Your own changes: `systemctl edit blood-source`. The script never touches that file.
+- Data somewhere else: set `data` in the configuration file, and give the service the right to write there with `ReadWritePaths=/srv/blood-source`. Set it in the file and not with a variable or an option in the service: otherwise the script refuses to upgrade, because it would not know where the data is.
+- `TasksMax=4096` is there because the server works out from that number how many requests it can answer at the same time, and some systems give a service so few that it would not start.
+- `OOMPolicy=continue` keeps the server running when one Git process gets more memory than there is and the kernel ends it. Otherwise systemd would stop the whole service with it. It is not a guarantee: in 9 of 30 tries on the machines of CI the kernel ended the server too, a few milliseconds later, before the memory of the first process was free. Then `Restart=` starts it again.
+- `MemoryMax=80%` is for the server and all its Gits together, in per cent of the memory of the machine, so that they cannot take it from other programs. If other programs need more than a fifth, set less: `MemoryMax=2G` in `systemctl edit blood-source`. Under load we measured 134 MB with the page cache of the server, and about 900 MB without: [BENCHMARK.md](BENCHMARK.md). Packing a very large repository can take more.
+
+### By hand
+
+Build it, or unpack the archive of a release after checking it, and then do what the script does:
+
+```sh
+useradd --system --user-group --home-dir /var/lib/blood-source --no-create-home --shell /sbin/nologin blood-source
+install -m 755 build/linux-x64/blood-source /usr/bin/blood-source
+install -m 644 contrib/systemd/blood-source.service /usr/lib/systemd/system/blood-source.service
+systemctl daemon-reload
+systemctl enable --now blood-source
+journalctl -u blood-source
+```
+
+To upgrade: `backup` and `backup verify` with the old program, stop the service, `backup` once more, replace the program, start the service. Keep the old program for going back.

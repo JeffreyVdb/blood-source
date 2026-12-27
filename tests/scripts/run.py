@@ -564,5 +564,32 @@ class CommitGreen(Case):
         self.fails(self.ask(), "GitHub did not answer")
 
 
+class Release(Case):
+    def test_a_key_beside_where_one_stands(self):
+        """The path of the key counts from where the script is called, not from the directory it signs."""
+        self.write("install.sh", "SIGNED_FOR=a-test\n")
+        self.write("dist/file", "text\n")
+        self.run_it("ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-f", "key")
+        r = self.run_it("scripts/sign-release", "dist", "key")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue((self.dir / "dist/SHA256SUMS.sig").exists())
+        self.fails(self.run_it("scripts/sign-release", "dist", "no-key"), "no such file")
+
+    def test_a_container_that_never_answers_stops_the_release(self):
+        """Runs the step as it stands in the workflow, with programs that only pretend."""
+        text = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+        step = re.search(r"- name: The container\n +run: \|\n((?: {10}.*\n)+)", text)[1]
+        self.write("dist/x-linux-x64-container.tar.gz", "")
+        self.write("tools/podman", '#!/bin/sh\n[ "$1" != logs ] || echo url=http://localhost:3000/setup#X\n')
+        self.write("tools/sleep", "#!/bin/sh\n")
+        for answers in (True, False):
+            self.write("tools/curl", "#!/bin/sh\nexit " + ("0" if answers else "7") + "\n")
+            for tool in (self.dir / "tools").iterdir():
+                tool.chmod(0o755)
+            # As GitHub calls it for "shell: bash".
+            r = self.run_it("bash", "--noprofile", "--norc", "-eo", "pipefail", "-c", step, PATH=f"{self.dir}/tools:{os.environ['PATH']}", TARGET="linux-x64")
+            self.assertEqual(r.returncode == 0, answers, r.stdout + r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(argv=sys.argv[:1])

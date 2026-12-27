@@ -24,10 +24,12 @@ The occasion: in July 2026 the members of Codeberg voted 358 to 144 to bar proje
 
 "AI accelerated" means two things. Agents are full users who find the forge very easy to work with, above all to search all repositories the way Zoekt does; see [docs/AGENT-ACCESS.md](docs/AGENT-ACCESS.md). And the project itself is built with AI, "100%", and says so. AI features inside the forge, such as a model that reviews pull requests, are not planned.
 
-It is written in Blood, the systems language by Anomalyco that compiles to one native binary. Any claim beyond that (size, memory, speed) is undecided until it can be measured.
+It is written in Blood, the systems language by Anomalyco that compiles to one native binary. What may be said about size, memory and speed is in [docs/BENCHMARK.md](docs/BENCHMARK.md), and nothing beyond it.
+
+**The main difference from Forgejo and Gitea is that agents are users in their own right**: accounts that belong to a person, tokens limited to certain rights, repositories and days. It leads the README. Speed and low use of resources come second.
 
 ## Capabilities and Constraints
-- The design system, the landing page and the server exist. It has accounts, organisations and repositories, serves Git over HTTP and SSH, and makes and restores backups. Browsing repositories, issues, merge requests and CI do not exist yet. [docs/PLAN.md](docs/PLAN.md) says what comes next.
+- The design system, the landing page and the server exist. It has accounts, agents, organisations and repositories, serves Git over HTTP and SSH, shows source, history and diffs in the browser, and makes and restores backups. It installs as a container built from source; the script and the release workflow are ready, but nothing is released. Issues, merge requests and CI do not exist yet. [docs/PLAN.md](docs/PLAN.md) says what comes next.
 - Blood code is highlighted from the first release: in files, diffs, blame and search results. Use the grammar that the language maintains itself (MIT; TextMate and tree-sitter, in `editors/` of anomalyco/blood), so that new syntax arrives with it. On 2026-12-26 GitHub did not colour `.blood` files; its support was an open pull request, github-linguist/linguist#8427. Check that before repeating it.
 - Issues, pull requests and CI are part of the product. Federation, mirroring, packages and wikis are undecided, and the order of building is in [docs/PLAN.md](docs/PLAN.md).
 - CI resembles GitHub Actions and is functionally compatible with Forgejo Actions, with a runner of its own. Existing workflow files run unchanged.
@@ -41,7 +43,9 @@ It is written in Blood, the systems language by Anomalyco that compiles to one n
 - The look: "Donor poster". The icon: a round red cell with a branching vein. Both decided on 2026-12-26.
 
 ## Evidence on Hand
-None: no screenshots, users, benchmarks or testimonials exist. Do not invent them. Demonstration repositories in artwork are labelled as examples.
+- Pictures of the real program with example repositories, in `docs/screenshots/`. `design/readme/pictures.py` makes them again.
+- A benchmark against Forgejo and Gitea, with raw data: [docs/BENCHMARK.md](docs/BENCHMARK.md).
+- No users and no testimonials. Do not invent them. Demonstration repositories in artwork are labelled as examples.
 
 ## Product Principles
 1. Git first: whoever knows Git finds what they expect, under the name they expect.

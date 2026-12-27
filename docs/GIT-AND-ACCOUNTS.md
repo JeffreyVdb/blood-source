@@ -234,6 +234,7 @@ What a repository holds decides how much memory Git needs, and it can be far mor
 | Stream | Archives, `.diff`, `.patch`, files over 48 MiB | 1.5 GiB | Half of the memory, 4 to 24 |
 | File | Other files | 256 MiB | As many as long ones |
 | Long | Clones, pushes, forks, maintenance, backups | `git.memory_mb` | Twice `git.processes`, at least 16 |
+| Aside | What prepares pages after a push, first to go when memory runs out | 1.5 GiB | One |
 
 - **The limit counts what a process writes** (`RLIMIT_DATA`), not the packs that it maps. Those can be larger than the memory, and the system takes them back when it needs room. So a large repository does not fail for its size. [The measurements](PERFORMANCE.md#memory-of-git).
 - **What is still too much** is answered with 413 by the API, and pages say that a comparison is too large. Webhooks are sent without the list of files then. Nothing is tried again and again.

@@ -17,6 +17,8 @@ pub shareable service VersionControl {
     /// The branch that a clone checks out. It does not need to exist. `None` if there is none.
     fn default_branch(repo: Repository) -> Option<RefName> fails { Error };
     fn set_default_branch(repo: Repository, branch: RefName) fails { Error };
+    /// The commit that the default branch is at, or `None` if it has none.
+    fn tip(repo: Repository, effort: Effort) -> Option<ObjectId> fails { Error };
     /// Whether it has neither a branch nor a tag.
     fn is_empty(repo: Repository) -> bool fails { Error };
 
@@ -48,8 +50,12 @@ pub shareable service VersionControl {
     fn paths(repo: Repository, commit: ObjectId, most: u64) -> PathPage fails { Error };
     /// What is at `path`, or `None`.
     fn find(repo: Repository, commit: ObjectId, path: TreePath) -> Option<Entry> fails { Error };
-    /// The commit that last changed each entry of a directory. Stops after `limit_ms` with what it has.
-    fn last_commits(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits fails { Error };
+    /// The commit that last changed each entry of a directory. Stops with what it has when its time is over.
+    fn last_commits(repo: Repository, commit: ObjectId, path: TreePath, effort: Effort) -> LastCommits fails { Error };
+    /// The same from the answer for an earlier commit, which is quick if little happened since. `None` if it does not help.
+    fn last_commits_since(repo: Repository, earlier: DatedDirectory, commit: ObjectId, path: TreePath, effort: Effort) -> Option<Continued> fails { Error };
+    /// Makes of an answer what the question above takes. `None` if it is not complete, or too large.
+    fn date_entries(repo: Repository, commit: ObjectId, path: TreePath, found: LastCommits, effort: Effort) -> Option<DatedDirectory> fails { Error };
     /// The commit that last changed what is at `path`, or `None` if it was not found within `limit_ms`.
     fn last_change(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> Option<ObjectId> fails { Error };
     /// Size and kind of the file with this id, and at most `most` bytes starting at `from`.
@@ -198,6 +204,7 @@ pub shareable service VersionControl {
 pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn create(dir: str, default_branch: RefName, hash: HashKind) -> Repository fails { Error } { make_repository(dir, default_branch, hash)? }
     fn default_branch(repo: Repository) -> Option<RefName> fails { Error } { read_default_branch(repo)? }
+    fn tip(repo: Repository, effort: Effort) -> Option<ObjectId> fails { Error } { in_room(repo, { r => try tip_of_head(r, effort) })? }
     fn set_default_branch(repo: Repository, branch: RefName) fails { Error } { write_default_branch(repo, branch)? }
     fn is_empty(repo: Repository) -> bool fails { Error } { has_no_refs(repo)? }
 
@@ -221,8 +228,14 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn list_tree(repo: Repository, root: ObjectId, query: TreeQuery) -> TreePage fails { Error } { in_room(repo, { r => try page_of_tree(r, root, query) })? }
     fn paths(repo: Repository, commit: ObjectId, most: u64) -> PathPage fails { Error } { in_room(repo, { r => try list_paths(r, commit, most) })? }
     fn find(repo: Repository, commit: ObjectId, path: TreePath) -> Option<Entry> fails { Error } { in_room(repo, { r => try find_entry(r, commit, path) })? }
-    fn last_commits(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits fails { Error } {
-        in_room(repo, { r => try find_last_commits(r, commit, path, limit_ms) })?
+    fn last_commits(repo: Repository, commit: ObjectId, path: TreePath, effort: Effort) -> LastCommits fails { Error } {
+        in_room(repo, { r => try find_last_commits(r, commit, path, effort) })?
+    }
+    fn last_commits_since(repo: Repository, earlier: DatedDirectory, commit: ObjectId, path: TreePath, effort: Effort) -> Option<Continued> fails { Error } {
+        in_room(repo, { r => try continue_last_commits(r, earlier, commit, path, effort) })?
+    }
+    fn date_entries(repo: Repository, commit: ObjectId, path: TreePath, found: LastCommits, effort: Effort) -> Option<DatedDirectory> fails { Error } {
+        in_room(repo, { r => try date_directory(r, commit, path, found, effort) })?
     }
     fn last_change(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> Option<ObjectId> fails { Error } {
         in_room(repo, { r => try find_last_change(r, commit, path, limit_ms) })?
