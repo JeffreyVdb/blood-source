@@ -145,15 +145,13 @@ describe("commits", { concurrency: 5 }, () => {
       const ids = await page.locator(".commit-id").allTextContents();
       assert.equal(new Set(ids).size, ids.length);
       // All rows are as high as the drawing beside them says.
-      const heights = await page
-        .locator(".commit-block")
-        .evaluateAll((all) =>
-          all.map((b) => [
-            b.offsetHeight,
-            b.querySelectorAll(".commit-row").length,
-          ]),
-        );
-      for (const [height, count] of heights) assert.equal(height, count * 44);
+      // Blocks draw their rows when they come near, so the last ones may need a moment.
+      await page.waitForFunction(() =>
+        [...document.querySelectorAll(".commit-block")].every(
+          (b) =>
+            b.offsetHeight === b.querySelectorAll(".commit-row").length * 44,
+        ),
+      );
       const before = await rows(page).count();
       await rows(page).last().locator(".commit-subject").click();
       await page.locator(".commit-title").waitFor();
