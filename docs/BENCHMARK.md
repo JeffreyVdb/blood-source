@@ -43,7 +43,7 @@ The most important first. Numbers are medians, x86-64 / arm64.
 3. **The slowest pages of that load:** with nothing kept in memory, 1% of the page views take longer than <!--n load/mixed/p99_ms blood-source-nocache-->6.2 / 3.3 s<!--/-->. That is worse than both others on arm64 (<!--n load/mixed/p99_ms forgejo arm64-->2.6 s<!--/--> and <!--n load/mixed/p99_ms gitea arm64-->2.6 s<!--/-->), and no clear difference on x86-64. For one in four views on x86-64 and one in five on arm64, the first answer was not whole, and Blood Source had to be asked again. The median and 95% are better than those of both others.
 4. **A README with 24 pictures, when the answer is not in memory:** <!--n page/home-images/server_ms blood-source-nocache-->44 / 45 ms<!--/-->, against <!--n page/home-images/server_ms forgejo-->23 / 30 ms<!--/--> for Forgejo and <!--n page/home-images/server_ms gitea-->9.0 / 10 ms<!--/--> for Gitea. Blood Source looks up the size of each picture, so that the page does not jump.
 5. **Work for agents.** Finding a file by its name and reading its beginning through the API costs <!--n agents/find-and-read/tokens blood-source x86-64-->539,879<!--/--> tokens, against <!--n agents/find-and-read/tokens forgejo x86-64-->298,306<!--/--> with Forgejo and <!--n agents/find-and-read/tokens gitea x86-64-->298,315<!--/--> with Gitea. That has two causes: our API gives the tree of files in pages of up to 10,000 entries and theirs in pages of 1,000, so an agent there can stop as soon as it has found the file, and ours cannot give a part of a file. **With Git instead of the API the same task costs <!--n agents/find-and-read-git/tokens blood-source x86-64-->520<!--/--> tokens with all three.** Reading the difference between two branches costs <!--n agents/branch-and-diff/tokens blood-source x86-64-->2,568<!--/--> tokens and 10 requests, against <!--n agents/branch-and-diff/tokens forgejo x86-64-->861<!--/--> and <!--n agents/branch-and-diff/tokens gitea x86-64-->854<!--/--> tokens and 8 requests: our API cannot give it in one answer. To create a merge request, read it, comment on it and merge it costs about as many tokens with all three through the API. With the command line programs it costs <!--n agents/command-line-merge-request/tokens blood-source x86-64-->212<!--/--> tokens, against <!--n agents/command-line-merge-request/tokens forgejo x86-64-->140<!--/--> and <!--n agents/command-line-merge-request/tokens gitea x86-64-->173<!--/-->.
-6. **Small pushes are faster because of what the others do beside Git.** Without their hooks, pushes to Forgejo and Gitea take <!--n git/push-row/ms forgejo-nohooks-->44 / 37 ms<!--/--> and <!--n git/push-row/ms gitea-nohooks-->36 / 30 ms<!--/-->, and to Blood Source <!--n git/push-row/ms blood-source-->47 / 40 ms<!--/-->. [More about this](#why-a-small-push-costs-what-it-costs). Blood Source also writes more for each: <!--n git/push-row/written_bytes blood-source-->137 / 137 KB<!--/-->, against <!--n git/push-row/written_bytes forgejo-->26 / 26 KB<!--/--> for Forgejo and <!--n git/push-row/written_bytes gitea-->30 / 30 KB<!--/--> for Gitea, also when Git syncs everything there. In the second run it was 98 KB: Blood Source now notes more about each push.
+6. **Small pushes are faster because of what the others do beside Git.** Without their hooks, pushes to Forgejo and Gitea take <!--n git/push-row/ms forgejo-nohooks-->44 / 37 ms<!--/--> and <!--n git/push-row/ms gitea-nohooks-->36 / 30 ms<!--/-->, and to Blood Source <!--n git/push-row/ms blood-source-->47 / 40 ms<!--/-->. On a slower disk Blood Source falls further behind that: 95 ms, against 58 and 41 ms. [More about this](#why-a-small-push-costs-what-it-costs). Blood Source also writes more for each: <!--n git/push-row/written_bytes blood-source-->137 / 137 KB<!--/-->, against <!--n git/push-row/written_bytes forgejo-->26 / 26 KB<!--/--> for Forgejo and <!--n git/push-row/written_bytes gitea-->30 / 30 KB<!--/--> for Gitea, also when Git syncs everything there. In the second run it was 98 KB: Blood Source now notes more about each push.
 7. **Work after a push.** After the first push of git/git, Blood Source puts packs in order. 90 seconds later it has used <!--n later/push-first-later/cpu_ms blood-source-->89 / 56 s<!--/--> of CPU time, <!--n later/push-first/cpu_ms blood-source-->77 / 42 s<!--/--> before that. That is more than Forgejo (<!--n git/push-first/cpu_ms forgejo-->86 / 48 s<!--/-->) and Gitea (<!--n git/push-first/cpu_ms gitea-->85 / 47 s<!--/-->), which do not do this work by default. This was seen once, not five times.
 8. **Clones over SSH** cost the server <!--n git/clone-ssh/cpu_ms blood-source-->1.5 / 2.4 s<!--/--> of CPU time, against <!--n git/clone-ssh/cpu_ms forgejo-->1.5 / 1.8 s<!--/--> for Forgejo and <!--n git/clone-ssh/cpu_ms gitea-->1.5 / 1.8 s<!--/--> for Gitea. On x86-64 that is too small to count as a difference. The time of the clone is the same.
 9. **Kernel memory** at idle is <!--n idle/kernel blood-source-->3.9 / 3.6 MB<!--/-->, against <!--n idle/kernel forgejo-->1.2 / 1.2 MB<!--/--> and <!--n idle/kernel gitea-->1.2 / 1.1 MB<!--/-->.
@@ -124,6 +124,7 @@ Every row of the tables on this page in which Blood Source is worse than one of 
 | Tokens | `private-token` | worse than Forgejo | x86-64 and arm64 |
 | Tokens | `errors` | worse than Gitea | x86-64 and arm64 |
 | Tokens | `command-line-merge-request` | worse than both | x86-64 and arm64 |
+| Cycles, nothing kept in memory | `home-images` | worse than Gitea | x86-64 |
 <!-- end -->
 
 </details>
@@ -190,6 +191,11 @@ Every row of the tables on this page in which Blood Source is worse than one of 
 | Tokens | `errors` | no clear difference to Forgejo | x86-64 and arm64 |
 | Tokens | `merge-request` | no clear difference | x86-64 and arm64 |
 | Tokens | `command-line-create` | no clear difference to Forgejo | arm64 |
+| Cycles | `clone` | no clear difference | x86-64 |
+| Cycles | `shallow` | no clear difference | x86-64 |
+| Cycles, nothing kept in memory | `home-images` | no clear difference to Forgejo | x86-64 |
+| Instructions | `clone` | no clear difference | x86-64 |
+| Instructions | `shallow` | no clear difference | x86-64 |
 <!-- end -->
 
 </details>
@@ -925,6 +931,7 @@ The client is the same Git 2.54.1, on processors of its own, over the network of
 |---|---|
 | x86-64 | 0.26 ms |
 | arm64 | 0.22 ms |
+| x86-64, the laptop | 4.56 ms |
 <!-- end -->
 
 CPU time and bytes of a small push come from 30 pushes in a row, which nobody fetched. In the table above pushes and fetches take turns, so the CPU time of a fetch was not separated and is not given.
@@ -989,11 +996,18 @@ Blood Source sets both for Git. Forgejo and Gitea leave this to Git's default, w
 
 ### On another disk
 
-How long a small push takes depends on the disk, for Blood Source more than for the others: it waits until everything is written. So the same pushes are also measured on a laptop with an SSD of its own:
+How long a small push takes depends on the disk, for Blood Source more than for the others: it waits until everything is written. So the same pushes are also measured on a laptop with an Intel Core i7-10750H, whose SSD needs 4.6 ms for a confirmed write of 4 KB, some 18 times as long as the disk of the x86-64 machine above:
 
 <!-- table push-by-hand -->
-Not measured yet.
+| On the laptop | Blood Source | Forgejo | Forgejo, `core.fsync=all` | Gitea | Gitea, `core.fsync=all` |
+|---|---|---|---|---|---|
+| `push`: time | **92.2 ms** (90.7 ms – 93.3 ms) | **411 ms** (405 ms – 421 ms) | **449 ms** (447 ms – 462 ms) | **373 ms** (371 ms – 375 ms) | **399 ms** (397 ms – 403 ms) |
+| each of 30 small pushes in a row: time | **95.3 ms** (92.5 ms – 97.4 ms) | **408 ms** (404 ms – 421 ms) | **452 ms** (447 ms – 459 ms) | **373 ms** (371 ms – 374 ms) | **398 ms** (394 ms – 399 ms) |
 <!-- end -->
+
+**The advantage is about half as large there.** A push to Blood Source takes 92 ms, against 411 ms with Forgejo and 373 ms with Gitea: some 4 times as fast, not 8 times. The laptop also has another processor, so not all of that comes from the disk. On a disk that is slower still, less is left.
+
+**Beside the hooks, Blood Source is clearly slower there.** With the hooks taken away, as explained in the next section, each of 30 pushes in a row takes 58 ms with Forgejo and 41 ms with Gitea, against 95 ms with Blood Source. Without them the two others wait less for the disk than Blood Source, and the disk is what costs time here.
 
 ### Why a small push costs what it costs
 
@@ -1010,7 +1024,7 @@ This is an explanation, **not a setting that anybody should use**. For each push
 | The program says its version | arm64 | **1.05 ms** (1.02 ms – 1.09 ms) | **66.0 ms** (65.3 ms – 67.3 ms) |  | **57.3 ms** (57.2 ms – 59.0 ms) |  |
 <!-- end -->
 
-**The hooks explain essentially the whole difference.** Without them, a push takes <!--n git/push-row/ms forgejo-nohooks-->44 / 37 ms<!--/--> with Forgejo and <!--n git/push-row/ms gitea-nohooks-->36 / 30 ms<!--/--> with Gitea. Blood Source, with its hook, takes <!--n git/push-row/ms blood-source-->47 / 40 ms<!--/-->: slower than Gitea then, and than Forgejo on arm64. On x86-64 the difference to Forgejo is too small to count. It also uses more CPU time than both. What costs so much is mostly to start a large program several times: to say its version, it needs <!--n program/version_ms forgejo-->91 / 66 ms<!--/--> and <!--n program/version_ms gitea-->78 / 57 ms<!--/-->, ours <!--n program/version_ms blood-source-->1.3 / 1.0 ms<!--/-->.
+**The hooks explain essentially the whole difference.** Without them, a push takes <!--n git/push-row/ms forgejo-nohooks-->44 / 37 ms<!--/--> with Forgejo and <!--n git/push-row/ms gitea-nohooks-->36 / 30 ms<!--/--> with Gitea. Blood Source, with its hook, takes <!--n git/push-row/ms blood-source-->47 / 40 ms<!--/-->: slower than Gitea then, and than Forgejo on arm64. On x86-64 the difference to Forgejo is too small to count. On the laptop with the slower disk Blood Source is clearly [slower than both](#on-another-disk). It also uses more CPU time than both. What costs so much is mostly to start a large program several times: to say its version, it needs <!--n program/version_ms forgejo-->91 / 66 ms<!--/--> and <!--n program/version_ms gitea-->78 / 57 ms<!--/-->, ours <!--n program/version_ms blood-source-->1.3 / 1.0 ms<!--/-->.
 
 Not everything that is left is comparable either. After a push Forgejo and Gitea have more to do than Blood Source: CI, mirrors, the activity of people. All three have protected branches, issues that a commit can close, and webhooks. No repository here has a protected branch or a webhook: Blood Source looks whether there is a rule and notes the event, and nothing is sent.
 
@@ -1154,26 +1168,128 @@ What the servers say when something is wrong:
 
 ## CPU cycles and instructions
 
-GitHub's machines do not allow this. It is done on a laptop that has nothing else to do, so its numbers stand in no row with those of the other tables.
+GitHub's machines do not allow this. It is done on a laptop with an Intel Core i7-10750H that has nothing else to do, so its numbers stand in no row with those of the other tables.
+
+**These numbers make Blood Source look better than its CPU time does.** Only what programs do themselves is counted, not what the kernel does for them, such as starting a Git, reading files and sending the answer. Where the program itself does little, as in ours, the kernel is most of the work. An example is `home-small` with nothing kept in memory: 8.4 against 20.1 million cycles with Gitea, but 9.5 against 11.5 ms of CPU time on the same laptop. For each of 30 small pushes in a row it is 28 against 955 million cycles, but 35 against 488 ms. So use the CPU time to compare the programs, and the cycles to see what they do themselves.
+
+Clones of git/git cost all three the same, because Git does that work. With nothing kept in memory, `home-images` costs Blood Source more cycles than Gitea and about as many as Forgejo, but more CPU time than both: 50 ms, against 27 and 16 ms.
 
 <!-- table cycles -->
-Not measured.
+Intel(R) Core(TM) i7-10750H CPU @ 2.60GHz, 7.3.6, commit `3e498a0d2`, 2026-12-27, 5 rounds:
+
+| Cycles |  | Blood Source | Forgejo | Gitea | Blood Source is |
+|---|---|---|---|---|---|
+| `home` | x86-64 | **9.69 M** (9.58 M – 9.79 M) | **318 M** (317 M – 325 M) | **476 M** (472 M – 481 M) | better than both |
+| `home-small` | x86-64 | **0.98 M** (0.92 M – 0.99 M) | **44.4 M** (35.1 M – 44.9 M) | **20.1 M** (20.0 M – 20.4 M) | better than both |
+| `home-images` | x86-64 | **1.83 M** (1.81 M – 1.94 M) | **37.5 M** (37.2 M – 46.1 M) | **31.1 M** (22.5 M – 32.9 M) | better than both |
+| `dir` | x86-64 | **14.0 M** (13.8 M – 14.1 M) | **576 M** (569 M – 583 M) | **1,181 M** (1,166 M – 1,187 M) | better than both |
+| `dir-many` | x86-64 | **21.7 M** (21.6 M – 24.5 M) | **2,093 M** (2,085 M – 2,121 M) | **1,566 M** (1,559 M – 1,569 M) | better than both |
+| `file` | x86-64 | **2.50 M** (2.50 M – 2.53 M) | **609 M** (596 M – 615 M) | **960 M** (959 M – 965 M) | better than both |
+| `history` | x86-64 | **3.17 M** (3.16 M – 3.23 M) | **146 M** (139 M – 149 M) | **97.3 M** (96.3 M – 98.3 M) | better than both |
+| `history-file` | x86-64 | **3.00 M** (2.93 M – 3.11 M) | **1,340 M** (1,335 M – 1,344 M) | **1,305 M** (1,303 M – 1,306 M) | better than both |
+| `diff` | x86-64 | **1.91 M** (1.88 M – 1.94 M) | **165 M** (160 M – 175 M) | **176 M** (175 M – 179 M) | better than both |
+| `blame` | x86-64 | **8.25 M** (8.08 M – 8.36 M) | **2,660 M** (2,657 M – 2,667 M) | **2,727 M** (2,721 M – 2,732 M) | better than both |
+| `file-once` | x86-64 | **24.8 M** (24.8 M – 24.9 M) | **231 M** (226 M – 232 M) | **580 M** (575 M – 583 M) | better than both |
+| `diff-once` | x86-64 | **28.8 M** (28.8 M – 28.8 M) | **161 M** (159 M – 167 M) | **269 M** (268 M – 269 M) | better than both |
+| `clone` | x86-64 | **3,964 M** (3,917 M – 3,996 M) | **4,275 M** (4,257 M – 4,279 M) | **4,255 M** (4,244 M – 4,259 M) | no clear difference |
+| `shallow` | x86-64 | **8,895 M** (8,850 M – 8,932 M) | **8,873 M** (8,820 M – 8,953 M) | **8,895 M** (8,869 M – 8,921 M) | no clear difference |
+| `clone-small` | x86-64 | **8.02 M** (8.01 M – 8.05 M) | **16.3 M** (16.2 M – 16.5 M) | **15.5 M** (15.4 M – 15.6 M) | better than both |
+| each of 30 small pushes in a row, until settled | x86-64 | **27.8 M** (27.6 M – 28.3 M) | **1,071 M** (1,068 M – 1,078 M) | **955 M** (950 M – 959 M) | better than both |
 <!-- end -->
 
 With a Blood Source that keeps no answers in memory:
 
 <!-- table cycles-nocache -->
-Not measured.
+Intel(R) Core(TM) i7-10750H CPU @ 2.60GHz, 7.3.6, commit `3e498a0d2`, 2026-12-27, 5 rounds:
+
+| Cycles, nothing kept in memory |  | Blood Source | Forgejo | Gitea | Blood Source is |
+|---|---|---|---|---|---|
+| `home` | x86-64 | **62.2 M** (62.0 M – 62.2 M) | **318 M** (317 M – 325 M) | **476 M** (472 M – 481 M) | better than both |
+| `home-small` | x86-64 | **8.37 M** (8.33 M – 8.46 M) | **44.4 M** (35.1 M – 44.9 M) | **20.1 M** (20.0 M – 20.4 M) | better than both |
+| `home-images` | x86-64 | **45.1 M** (45.0 M – 45.3 M) | **37.5 M** (37.2 M – 46.1 M) | **31.1 M** (22.5 M – 32.9 M) | no clear difference to Forgejo, worse than Gitea |
+| `dir` | x86-64 | **76.9 M** (76.8 M – 77.0 M) | **576 M** (569 M – 583 M) | **1,181 M** (1,166 M – 1,187 M) | better than both |
+| `dir-many` | x86-64 | **87.0 M** (86.7 M – 87.1 M) | **2,093 M** (2,085 M – 2,121 M) | **1,566 M** (1,559 M – 1,569 M) | better than both |
+| `file` | x86-64 | **36.7 M** (36.6 M – 36.8 M) | **609 M** (596 M – 615 M) | **960 M** (959 M – 965 M) | better than both |
+| `history` | x86-64 | **68.5 M** (68.4 M – 69.4 M) | **146 M** (139 M – 149 M) | **97.3 M** (96.3 M – 98.3 M) | better than both |
+| `history-file` | x86-64 | **193 M** (193 M – 194 M) | **1,340 M** (1,335 M – 1,344 M) | **1,305 M** (1,303 M – 1,306 M) | better than both |
+| `diff` | x86-64 | **18.7 M** (18.7 M – 18.8 M) | **165 M** (160 M – 175 M) | **176 M** (175 M – 179 M) | better than both |
+| `blame` | x86-64 | **583 M** (583 M – 586 M) | **2,660 M** (2,657 M – 2,667 M) | **2,727 M** (2,721 M – 2,732 M) | better than both |
 <!-- end -->
 
-Does this fit the rest? The CPU time of the same page views on both machines. The last column should be about the same everywhere:
+Does this fit the rest? The CPU time of the same page views on both machines. If only the speed of the processor mattered, the last column would be the same everywhere. It goes from 1.04 to 2.26, for all three programs, and most often lies between 1.3 and 1.8. So a ratio between two programs on one machine can be quite different on another:
 
 <!-- table cycles-check -->
-Not measured.
+| CPU time for a page view |  | Laptop | GitHub, x86-64 | Laptop / GitHub |
+|---|---|---|---|---|
+| `home` | Blood Source | 4.29 ms | 2.55 ms | 1.68 |
+| `home` | Forgejo | 175 ms | 122 ms | 1.43 |
+| `home` | Gitea | 205 ms | 118 ms | 1.74 |
+| `home` | Blood Source, nothing kept in memory | 35.1 ms | 23.9 ms | 1.47 |
+| `home-small` | Blood Source | 0.63 ms | 0.46 ms | 1.38 |
+| `home-small` | Forgejo | 29.6 ms | 24.2 ms | 1.22 |
+| `home-small` | Gitea | 11.5 ms | 11.1 ms | 1.04 |
+| `home-small` | Blood Source, nothing kept in memory | 9.53 ms | 9.11 ms | 1.05 |
+| `home-images` | Blood Source | 1.09 ms | 0.64 ms | 1.71 |
+| `home-images` | Forgejo | 26.7 ms | 22.7 ms | 1.17 |
+| `home-images` | Gitea | 16.0 ms | 12.0 ms | 1.33 |
+| `home-images` | Blood Source, nothing kept in memory | 50.0 ms | 47.0 ms | 1.06 |
+| `dir` | Blood Source | 6.14 ms | 3.38 ms | 1.82 |
+| `dir` | Forgejo | 280 ms | 180 ms | 1.56 |
+| `dir` | Gitea | 490 ms | 294 ms | 1.67 |
+| `dir` | Blood Source, nothing kept in memory | 39.4 ms | 25.2 ms | 1.57 |
+| `dir-many` | Blood Source | 9.34 ms | 5.19 ms | 1.80 |
+| `dir-many` | Forgejo | 1.07 s | 687 ms | 1.56 |
+| `dir-many` | Gitea | 633 ms | 347 ms | 1.82 |
+| `dir-many` | Blood Source, nothing kept in memory | 43.9 ms | 27.2 ms | 1.62 |
+| `file` | Blood Source | 1.23 ms | 0.63 ms | 1.95 |
+| `file` | Forgejo | 252 ms | 148 ms | 1.71 |
+| `file` | Gitea | 385 ms | 211 ms | 1.83 |
+| `file` | Blood Source, nothing kept in memory | 24.4 ms | 18.6 ms | 1.31 |
+| `history` | Blood Source | 1.50 ms | 0.88 ms | 1.69 |
+| `history` | Forgejo | 83.4 ms | 62.3 ms | 1.34 |
+| `history` | Gitea | 46.8 ms | 30.4 ms | 1.54 |
+| `history` | Blood Source, nothing kept in memory | 34.5 ms | 24.7 ms | 1.40 |
+| `history-file` | Blood Source | 1.45 ms | 0.87 ms | 1.67 |
+| `history-file` | Forgejo | 609 ms | 410 ms | 1.48 |
+| `history-file` | Gitea | 577 ms | 394 ms | 1.46 |
+| `history-file` | Blood Source, nothing kept in memory | 102 ms | 73.6 ms | 1.39 |
+| `diff` | Blood Source | 0.97 ms | 0.63 ms | 1.54 |
+| `diff` | Forgejo | 82.9 ms | 56.6 ms | 1.46 |
+| `diff` | Gitea | 80.1 ms | 48.5 ms | 1.65 |
+| `diff` | Blood Source, nothing kept in memory | 16.1 ms | 13.9 ms | 1.15 |
+| `blame` | Blood Source | 3.62 ms | 1.60 ms | 2.26 |
+| `blame` | Forgejo | 1.12 s | 650 ms | 1.72 |
+| `blame` | Gitea | 1.15 s | 674 ms | 1.70 |
+| `blame` | Blood Source, nothing kept in memory | 292 ms | 244 ms | 1.20 |
+| `file-once` | Blood Source | 16.4 ms | 11.8 ms | 1.39 |
+| `file-once` | Forgejo | 114 ms | 70.3 ms | 1.62 |
+| `file-once` | Gitea | 248 ms | 152 ms | 1.63 |
+| `diff-once` | Blood Source | 20.6 ms | 19.2 ms | 1.07 |
+| `diff-once` | Forgejo | 81.3 ms | 58.8 ms | 1.38 |
+| `diff-once` | Gitea | 116 ms | 57.7 ms | 2.02 |
 <!-- end -->
 
 <!-- table instructions -->
-Not measured.
+Intel(R) Core(TM) i7-10750H CPU @ 2.60GHz, 7.3.6, commit `3e498a0d2`, 2026-12-27, 5 rounds:
+
+| Instructions |  | Blood Source | Forgejo | Gitea | Blood Source is |
+|---|---|---|---|---|---|
+| `home` | x86-64 | **24.5 M** (24.5 M – 24.5 M) | **475 M** (474 M – 486 M) | **722 M** (719 M – 724 M) | better than both |
+| `home-small` | x86-64 | **1.33 M** (1.32 M – 1.33 M) | **51.5 M** (38.8 M – 52.4 M) | **25.7 M** (25.6 M – 25.7 M) | better than both |
+| `home-images` | x86-64 | **3.11 M** (3.10 M – 3.11 M) | too noisy | **43.1 M** (28.0 M – 43.8 M) | better than Gitea |
+| `dir` | x86-64 | **36.5 M** (36.5 M – 36.5 M) | **1,012 M** (1,006 M – 1,018 M) | **1,847 M** (1,830 M – 1,849 M) | better than both |
+| `dir-many` | x86-64 | **65.0 M** (65.0 M – 65.0 M) | **3,586 M** (3,583 M – 3,596 M) | **2,560 M** (2,558 M – 2,564 M) | better than both |
+| `file` | x86-64 | **5.65 M** (5.65 M – 5.66 M) | **1,200 M** (1,189 M – 1,211 M) | **1,636 M** (1,635 M – 1,638 M) | better than both |
+| `history` | x86-64 | **6.23 M** (6.23 M – 6.25 M) | **235 M** (223 M – 237 M) | **196 M** (196 M – 196 M) | better than both |
+| `history-file` | x86-64 | **5.72 M** (5.71 M – 5.74 M) | **2,171 M** (2,159 M – 2,172 M) | **2,160 M** (2,159 M – 2,160 M) | better than both |
+| `diff` | x86-64 | **3.04 M** (3.04 M – 3.05 M) | **265 M** (263 M – 278 M) | **285 M** (275 M – 286 M) | better than both |
+| `blame` | x86-64 | **22.4 M** (22.4 M – 22.5 M) | **5,135 M** (5,126 M – 5,141 M) | **4,823 M** (4,814 M – 4,830 M) | better than both |
+| `file-once` | x86-64 | **36.7 M** (36.7 M – 36.7 M) | **491 M** (485 M – 491 M) | **961 M** (956 M – 966 M) | better than both |
+| `diff-once` | x86-64 | **41.1 M** (41.1 M – 41.1 M) | **313 M** (313 M – 319 M) | **465 M** (462 M – 466 M) | better than both |
+| `clone` | x86-64 | **10,400 M** (10,399 M – 10,402 M) | **10,463 M** (10,460 M – 10,465 M) | **10,459 M** (10,458 M – 10,460 M) | no clear difference |
+| `shallow` | x86-64 | **10,243 M** (10,238 M – 10,245 M) | **10,253 M** (10,232 M – 10,255 M) | **10,248 M** (10,238 M – 10,250 M) | no clear difference |
+| `clone-small` | x86-64 | **10.2 M** (10.2 M – 10.2 M) | **18.5 M** (18.2 M – 18.6 M) | **17.2 M** (17.1 M – 17.2 M) | better than both |
+| each of 30 small pushes in a row, until settled | x86-64 | **21.8 M** (21.8 M – 21.8 M) | **1,783 M** (1,781 M – 1,791 M) | **1,475 M** (1,469 M – 1,478 M) | better than both |
 <!-- end -->
 
 ## Machines, versions and settings
@@ -1187,6 +1303,8 @@ Not measured.
 | agents | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:31 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
 | browser | AMD EPYC 7763 64-Core Processor | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:29 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
 | browser | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:30 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
+| cycles | Intel(R) Core(TM) i7-10750H CPU @ 2.60GHz | 12, 31.2 GiB | 7.3.6 | 2026-12-27 17:46 UTC | by hand | `3e498a0d2` | 0 |
+| push | Intel(R) Core(TM) i7-10750H CPU @ 2.60GHz | 12, 31.2 GiB | 7.3.6 | 2026-12-27 17:26 UTC | by hand | `3e498a0d2` | 0 |
 | clone | Intel(R) Xeon(R) 6975P-C | 4, 15.3 GiB | 7.0.0-1018-aws | 2026-12-27 17:28 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
 | clone | Neoverse-N2 | 4, 15.6 GiB | 7.0.0-1020-azure | 2026-12-27 17:29 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |
 | old-git, new-git | Intel(R) Xeon(R) 6975P-C | 4, 15.3 GiB | 7.0.0-1018-aws | 2026-12-27 17:30 UTC | [52144798179](https://github.com/JeffreyVdb/blood-source/actions/runs/52144798179) | `3e498a0d2` | 0 |

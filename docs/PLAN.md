@@ -427,6 +427,7 @@ From phase 3b:
 - A start after the page cache was emptied sometimes takes about 500 ms instead of 50. Nobody has looked into it.
 - Phase 4 made the server heavier: idle memory went from 5.5 to 6.9 MB, and what a small push writes from 98 to 137 KB.
 - An agent that finds and reads a file through the API needs 540,000 tokens, against 298,000 with the others, and more requests to compare branches. The API should give a part of a file, and a comparison in one answer. With Git it is 520 for all.
+- A push waits longer for a slow disk than theirs do without their hooks: 95 ms each in a row on a laptop's disk, against 58 (Forgejo) and 41 (Gitea). With their hooks, as they come, they take about four times as long as ours there.
 - Pushes to repositories with protected branches or webhooks were not measured.
 
 *The first administrator*
