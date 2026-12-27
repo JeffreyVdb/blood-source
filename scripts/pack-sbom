@@ -1,0 +1,66 @@
+#!/usr/bin/env python3
+"""Writes what is in the binary as SPDX 2.3, for programs that look for known weaknesses.
+
+    scripts/pack-sbom FILE
+
+It is made from THIRD-PARTY-NOTICES.md, which scripts/check compares with the packages that are really in the
+build. Git, OpenSSL and the C library are parts of the system the server runs on, so they are not in it.
+"""
+
+import datetime
+import hashlib
+import json
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def field(file, name):
+    return re.search(rf'^\s*{name}: "([^"]+)"', (ROOT / file).read_text(encoding="utf-8"), re.M)[1]
+
+
+def package(number, name, version, licence, comment=None, **more):
+    return {
+        "SPDXID": f"SPDXRef-{number}", "name": name, "versionInfo": version, "downloadLocation": "NOASSERTION", "filesAnalyzed": False,
+        "licenseConcluded": licence, "licenseDeclared": licence, "copyrightText": "NOASSERTION", **({"comment": comment} if comment else {}), **more,
+    }
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit(__doc__)
+    notices = (ROOT / "THIRD-PARTY-NOTICES.md").read_text(encoding="utf-8")
+    version = field("server/package.blood", "version")
+    seconds = int(subprocess.run(["git", "-C", ROOT, "log", "-1", "--format=%ct"], capture_output=True, text=True).stdout or 0)
+    packages = [package(0, "blood-source", version, "MIT")]
+    npm = {p["name"] for p in json.loads((ROOT / "build" / "shipped-packages.json").read_text())}
+    for name, of, licence in re.findall(r"^## (.+?) (\d\S*) \((.+)\)$", notices, re.M):
+        more = {}
+        if name in npm:
+            more["externalRefs"] = [{"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": f"pkg:npm/{name.replace('@', '%40')}@{of}"}]
+        free = licence == "public domain"
+        packages.append(package(len(packages), name, of, "NOASSERTION" if free else licence, "In the public domain." if free else None, **more))
+    names = {p["name"] for p in packages}
+    if missing := (npm | {"Blood", "SQLite"}) - names:
+        sys.exit(f"THIRD-PARTY-NOTICES.md does not name {', '.join(sorted(missing))} as expected")
+    next(p for p in packages if p["name"] == "Blood")["comment"] = (
+        "Its library and packages, as far as they are used. They contain work of others without a version of their own. "
+        "THIRD-PARTY-NOTICES.md names all of that, also what is not used here.")
+    content = json.dumps(packages, sort_keys=True).encode()
+    document = {
+        "spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT", "name": f"blood-source-{version}",
+        "documentNamespace": f"https://github.com/JeffreyVdb/blood-source/sbom/{version}-{hashlib.sha256(content).hexdigest()[:16]}",
+        "creationInfo": {"created": datetime.datetime.fromtimestamp(seconds, datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"), "creators": ["Tool: scripts/pack-sbom"]},
+        "packages": packages,
+        "relationships": [{"spdxElementId": "SPDXRef-DOCUMENT", "relationshipType": "DESCRIBES", "relatedSpdxElement": "SPDXRef-0"}]
+        + [{"spdxElementId": "SPDXRef-0", "relationshipType": "CONTAINS", "relatedSpdxElement": p["SPDXID"]} for p in packages[1:]],
+    }
+    Path(sys.argv[1]).write_text(json.dumps(document, indent=1, ensure_ascii=False) + "\n", encoding="utf-8")
+    print(f"{sys.argv[1]}: {len(packages)} packages")
+
+
+if __name__ == "__main__":
+    main()
