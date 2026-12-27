@@ -37,11 +37,11 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         EMAILS => bs.web.reply_json(mut call, 200, email_shapes(bs.accounts.Accounts.emails(who, me.account)?, me))?,
         ADD_EMAILS => {
             let wanted = bs.web.read_json<Addresses>(mut call)?.emails
-            bs.web.reply_json(mut call, 201, email_shapes(add_emails(me, wanted)?, me))?
+            bs.web.reply_json(mut call, 201, email_shapes(bs.accounts.Accounts.add_emails(me.subject, me.account, wanted)?, me))?
         },
         REMOVE_EMAILS => {
             let wanted = bs.web.read_json<Addresses>(mut call)?.emails
-            remove_emails(me, wanted)?
+            bs.accounts.Accounts.remove_emails(me.subject, me.account, wanted)?
             bs.web.reply_nothing(mut call)?
         },
         ORGANISATIONS => bs.web.users.reply_organisations(mut call, who, me.account)?,
@@ -111,37 +111,4 @@ priv fn email_shapes(all: Vec<bs.accounts.Email>, me: bs.identify.Caller) -> Vec
         })
     }
     out
-}
-
-/// Adds all or none, as far as that can be known before.
-priv fn add_emails(me: bs.identify.Caller, wanted: Vec<str>) -> Vec<bs.accounts.Email> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
-    let keys: Vec<str> = []
-    for e in bs.accounts.Accounts.emails(me.subject, me.account)? { keys.push(bs.accounts.email_key(e.address)) }
-    for address in wanted {
-        bs.accounts.check_email(address)?
-        let key = bs.accounts.email_key(address)
-        if keys.contains(key) { fail bs.accounts.Problem.EmailTaken }
-        keys.push(key)
-    }
-    if keys.len() > bs.accounts.MOST_EMAILS { fail bs.accounts.Problem.TooMany { what: "email addresses", most: bs.accounts.MOST_EMAILS } }
-    let out: Vec<bs.accounts.Email> = []
-    for address in wanted { out.push(bs.accounts.Accounts.add_email(me.subject, me.account, address)?) }
-    out
-}
-
-/// Removes all or none. The main address goes last, because it can only go when it is alone.
-priv fn remove_emails(me: bs.identify.Caller, wanted: Vec<str>) needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
-    let all = bs.accounts.Accounts.emails(me.subject, me.account)?
-    let ids: Vec<i64> = []
-    let primary: Option<i64> = .None
-    for address in wanted {
-        let key = bs.accounts.email_key(address)
-        let .Some(e) = all.find({ e => bs.accounts.email_key(e.address) == key }) else { fail bs.accounts.Problem.NotFound }
-        if e.is_primary { primary = .Some(e.id) } else if !ids.contains(e.id) { ids.push(e.id) }
-    }
-    if primary is .Some(id) {
-        if ids.len() + 1 < all.len() { fail bs.accounts.Problem.PrimaryEmail }
-        ids.push(id)
-    }
-    for id in ids { bs.accounts.Accounts.remove_email(me.subject, me.account, id)? }
 }

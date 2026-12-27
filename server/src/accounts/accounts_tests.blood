@@ -281,6 +281,15 @@ test "only an administrator confirms an address, and one account has it" {
         bs.accounts.Accounts.remove_email(me, ada, first.id)?
         bs.accounts.Accounts.remove_email(me, ada, second.id)?
         assert bs.accounts.Accounts.emails(me, ada)?.is_empty()
+        // Several at once: all or none.
+        assert why(try bs.accounts.Accounts.add_emails(me, ada, ["c@example.org", "d@example.org", "C@example.org"])) == .Some(.EmailTaken)
+        assert bs.accounts.Accounts.emails(me, ada)?.is_empty()
+        assert bs.accounts.Accounts.add_emails(me, ada, ["c@example.org", "d@example.org", "e@example.org"])?.len() == 3
+        assert why(try bs.accounts.Accounts.remove_emails(me, ada, ["d@example.org", "none@example.org"])) == .Some(.NotFound)
+        assert why(try bs.accounts.Accounts.remove_emails(me, ada, ["c@example.org", "d@example.org"])) == .Some(.PrimaryEmail)
+        assert bs.accounts.Accounts.emails(me, ada)?.len() == 3
+        bs.accounts.Accounts.remove_emails(me, ada, ["c@example.org", "D@example.org", "e@example.org"])?
+        assert bs.accounts.Accounts.emails(me, ada)?.is_empty()
         // Addresses are nobody else's business.
         for who in [bs.access.Subject.Stranger, bs.fixtures.signed_in(ada)?, bs.fixtures.with_token(bob, ["read:repository"])?] {
             assert why(try bs.accounts.Accounts.emails(who, bob)) is .Some(.Refused(_))

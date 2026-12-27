@@ -16,6 +16,7 @@ import json
 import os
 import shutil
 import signal
+import sqlite3
 import subprocess
 import sys
 import tarfile
@@ -182,6 +183,20 @@ class Repositories(Case):
         author = self.ask(None, "GET", "repos/bob/tool/commits", shape=["Commit"])[0]
         self.assertEqual((author["commit"]["author"]["email"], author["author"]["login"]), ("bob@example.com", "bob"))
 
+    def test_a_first_commit_that_fails(self):
+        """Nothing is left in the way of another try."""
+        database = sqlite3.connect(self.data / "blood-source.db", timeout=30)
+        try:
+            database.execute("CREATE TRIGGER no_pushes BEFORE INSERT ON pushes BEGIN SELECT RAISE(ABORT, 'broken for a test'); END")
+            database.commit()
+            self.ask("bob", "POST", "user/repos", {"name": "tool", "auto_init": True}, 500)
+            self.ask("bob", "GET", "repos/bob/tool", want=404)
+            database.execute("DROP TRIGGER no_pushes")
+            database.commit()
+        finally:
+            database.close()
+        self.assertFalse(self.create(auto_init=True)["empty"])
+
     def test_lists_and_search(self):
         self.ask("bob", "POST", "orgs", {"username": "acme"}, 201)
         self.ask("bob", "POST", "orgs/acme/repos", {"name": "engine", "private": False, "description": "Steam"}, 201, "Repository")
@@ -337,13 +352,19 @@ class Files(Case):
         self.ask("bob", "POST", f"{one}/contents", {"files": [
             {"operation": "create", "path": "x/3", "content": ""}, {"operation": "delete", "path": "x/1", "sha": "1" * 40}]}, 409)
         self.ask(None, "GET", f"{one}/contents/x/3", want=404)
+        # Two steps for one file: both answers say what it is in the end.
+        step = hashlib.sha1(b"blob 3\0one").hexdigest()
+        twice = self.ask("bob", "POST", f"{one}/contents", {"files": [
+            {"operation": "create", "path": "x/4", "content": b64("one")},
+            {"operation": "update", "path": "x/4", "content": b64("three"), "sha": step}]}, 201, "FilesResponse")["files"]
+        self.assertEqual([(f["size"], base64.b64decode(f["content"])) for f in twice], [(5, b"three")] * 2)
         gone = self.ask("bob", "DELETE", f"{one}/contents/x/1", {"sha": many["files"][0]["sha"]}, 200, "FileDeleteResponse")
         self.assertIsNone(gone["content"])
         for bad in ["../x", ".git/config", "a//b", "x/2/y"]:
             self.ask("bob", "POST", f"{one}/contents", {"files": [{"operation": "create", "path": bad, "content": ""}]}, 422)
 
         where = self.directory()
-        self.assertEqual(git(where, "fsck", "--strict"), "")
+        self.assertEqual(git(where, "fsck", "--strict", "--no-dangling"), "")
         self.assertEqual(git(where, "log", "-1", "--format=%an <%ae>", "main"), "bob <bob@example.com>")
 
     def test_an_account_without_a_confirmed_address(self):
@@ -521,6 +542,11 @@ class Refs(Case):
         packed = self.raw(None, "GET", f"/api/v1/{one}/archive/main.tar.gz")
         self.assertIn(f"{folder}/README.md", tarfile.open(fileobj=io.BytesIO(packed[1])).getnames())
         self.assertEqual(self.raw(None, "GET", f"/api/v1/{one}/archive/v1.zip", If_None_Match=zipped[2]["ETag"])[0], 304)
+        # The folder in it has the name of the repository.
+        self.ask("bob", "PATCH", one, {"name": "gadget"})
+        renamed = self.raw(None, "GET", "/api/v1/repos/bob/gadget/archive/v1.zip", If_None_Match=zipped[2]["ETag"])
+        self.assertIn("gadget/README.md", zipfile.ZipFile(io.BytesIO(renamed[1])).namelist())
+        self.ask("bob", "PATCH", "repos/bob/gadget", {"name": "tool"})
         self.ask(None, "GET", f"{one}/archive/v9.zip", want=404)
         self.ask(None, "GET", f"{one}/archive/main.rar", want=404)
 
@@ -590,6 +616,12 @@ class History(Case):
         diff = self.raw(None, "GET", f"/api/v1/{one}/git/commits/{self.side}.diff")
         self.assertIn(b"-two\n+TWO\n", diff[1])
         self.assertTrue(self.raw(None, "GET", f"/api/v1/{one}/git/commits/{self.side}.patch")[1].startswith(b"From " + self.side.encode()))
+        self.ask(None, "GET", f"{one}/git/commits/{self.head}.patch", want=422)
+        self.assertIn(b"TWO", self.raw(None, "GET", f"/api/v1/{one}/git/commits/{self.head}.diff")[1])
+        # A tag of a file is no tag of a commit, on any page.
+        for page, names in [(1, ["v1"]), (2, [])]:
+            self.assertEqual([t["name"] for t in self.ask(None, "GET", f"{one}/tags?limit=1&page={page}")], names)
+            self.assertEqual(self.headers["X-Total-Count"], "1")
         self.ask(None, "GET", f"{one}/git/commits/{'0' * 40}", want=404)
 
     def test_comparing(self):

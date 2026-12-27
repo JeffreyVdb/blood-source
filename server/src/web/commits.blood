@@ -37,6 +37,10 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
 priv fn reply_patch(mut call: httpd.Call, at: bs.web.At, name: str, format: bs.vcs.PatchFormat) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let point = bs.web.find_point(at, name)?
     let kind: str = if format == .Diff { "diff" } else { "patch" }
+    // Git leaves merges out of patches, and would answer with an earlier commit instead.
+    if format == .Mail && bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [point.commit]))?[0].parents.len() > 1 {
+        fail bs.web.refuse(422, "A merge commit has no patch. Ask for .diff to see what it changed in its first parent.")
+    }
     if bs.web.is_known(mut call, "${point.commit.hex()}-$kind")? { return }
     let content = bs.web.opened(try bs.vcs.VersionControl.open_diff(at.git, .Parent, point.commit, format))?
     bs.web.reply_stream(mut call, move content, bs.web.Sent { content_type: "text/plain; charset=utf-8" })?

@@ -254,7 +254,12 @@ priv fn write_readme(call: httpd.Call, me: bs.identify.Caller, r: bs.repositorie
         branch: r.default_branch.clone(), edits: [bs.vcs.Edit.Create { path, content: std.bytes.of_str(text), kind: .File }],
         author: person.clone(), committer: person, message: "Initial commit",
     })
-    if done is .Err(p) { fail bs.web.broken("the repository was created, but not its README: $p") }
+    if done is .Err(p) {
+        // Whoever tries again finds the name free. The empty repository can be undeleted, like any other.
+        let undone = try bs.repositories.Repositories.delete(me.subject, r.id)
+        let rest: str = if undone is .Err(e) { ", and the empty repository stays: $e" } else { "" }
+        fail bs.web.broken("cannot write the README of a new repository: $p$rest")
+    }
 }
 
 @derive(std.Json)

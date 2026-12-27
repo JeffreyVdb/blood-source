@@ -383,7 +383,12 @@ priv fn reply_done(mut call: httpd.Call, id: u32, at: bs.web.At, done: bs.edits.
         if s.edit is .Delete { .. } { files.push(.None); continue }
         // Another step of the same request can have removed it again.
         match bs.web.from_git(try bs.vcs.VersionControl.find(at.git, done.commit, s.path))? {
-            .Some(e) => files.push(.Some(after(place, s, e, c))),
+            // What the last step for this path left, so that content, size and sha belong together.
+            .Some(e) => {
+                let last = steps.len() - 1
+                while steps[last].path != s.path { last -= 1 }
+                files.push(.Some(after(place, steps[last], e, c)))
+            },
             .None => files.push(.None),
         }
     }

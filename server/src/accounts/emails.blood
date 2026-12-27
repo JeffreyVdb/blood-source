@@ -94,6 +94,26 @@ priv fn remove_email_in(who: bs.access.Subject, account: i64, id: i64) needs { s
     fail Problem.NotFound
 }
 
+priv fn add_emails_in(who: bs.access.Subject, account: i64, addresses: Vec<str>) -> Vec<Email> needs { sql.Db, std.sys.Clock } fails { Problem } {
+    require_addresses(who, account)?
+    let out: Vec<Email> = []
+    for address in addresses { out.push(insert_email(account, address, false)?) }
+    out
+}
+
+priv fn remove_emails_in(who: bs.access.Subject, account: i64, addresses: Vec<str>) needs { sql.Db } fails { Problem } {
+    require_addresses(who, account)?
+    let main: Option<i64> = .None
+    let all = list_emails(account)?
+    for address in addresses {
+        let key = email_key(address)
+        let .Some(e) = all.find({ e => email_key(e.address) == key }) else { fail Problem.NotFound }
+        // It goes last, because it can only go when it is alone.
+        if e.is_primary { main = .Some(e.id) } else { let _ = bs.db.run(sql"DELETE FROM emails WHERE id = ${e.id}")? }
+    }
+    if main is .Some(id) { remove_email_in(who, account, id)? }
+}
+
 priv fn set_primary_email_in(who: bs.access.Subject, account: i64, id: i64) needs { sql.Db } fails { Problem } {
     require_addresses(who, account)?
     // One after the other: only one may be the main address at any time.

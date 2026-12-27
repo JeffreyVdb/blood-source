@@ -55,7 +55,7 @@ priv fn archive(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } f
         else { fail bs.web.refuse(404, "An archive can be a .zip or a .tar.gz.") }
     let ref = name[0..name.len() - end.len()].clone()
     let point = bs.web.find_point(at, ref)?
-    if bs.web.is_known(mut call, "${point.commit.hex()}-${at.it.id}$end")? { return }
+    if bs.web.is_known(mut call, "${point.commit.hex()}-${at.it.name}$end")? { return }
     let content = bs.web.opened(try bs.vcs.VersionControl.open_archive(at.git, point.commit, format, at.it.name))?
     let file = "${at.it.name}-${ref.replace("/", "-")}$end"
     bs.web.reply_stream(mut call, move content, bs.web.Sent { content_type, disposition: bs.web.disposition("attachment", std.bytes.of_str(file)) })?

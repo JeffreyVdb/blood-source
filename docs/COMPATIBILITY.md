@@ -133,6 +133,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | `git/refs` | At most 5000, with `X-Total-Count`. `refs/blood-source/` is not in it |
 | Signatures | Always `verified: false`. If there is one, `reason` says that nobody checked it |
 | Commits | `author` and `committer` are the accounts with this confirmed address, or null. `stats` and `files` are null when they took too long: 10 seconds for one answer. More than 100,000 commits, or 1,000 for a `path`, are not counted: then the headers with totals are missing, and `X-HasMore` and `next` are there |
+| A commit as `.diff` or `.patch` | The changes against the first parent. A merge has no `.patch`: 422 |
 | Comparing | At most 250 commits, `total_commits` counts all. `base...head` starts where the two parted, `base..head` compares them directly |
 | `git/trees` | `per_page` up to 10,000. By name, or by the id of a commit or directory |
 | Files in JSON | At most 6,000,000 bytes, so that the answer stays under 8 MiB: 413 beyond that, for `contents` and `git/blobs`. `raw` sends files of any size |

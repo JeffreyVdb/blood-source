@@ -86,6 +86,10 @@ pub service Accounts {
     fn emails(who: bs.access.Subject, id: i64) -> Vec<Email> fails { Problem };
     fn add_email(who: bs.access.Subject, id: i64, address: str) -> Email fails { Problem };
     fn remove_email(who: bs.access.Subject, id: i64, email: i64) fails { Problem };
+    /// Adds all of them or none.
+    fn add_emails(who: bs.access.Subject, id: i64, addresses: Vec<str>) -> Vec<Email> fails { Problem };
+    /// Removes all of them or none. The main address can only go with all others.
+    fn remove_emails(who: bs.access.Subject, id: i64, addresses: Vec<str>) fails { Problem };
     fn set_primary_email(who: bs.access.Subject, id: i64, email: i64) fails { Problem };
     /// For administrators, who vouch for it.
     fn verify_email(who: bs.access.Subject, id: i64, email: i64) fails { Problem };
@@ -145,6 +149,12 @@ pub layer Accounts.Live: Accounts needs { sql.Db, std.sys.Clock } {
     }
     fn remove_email(who: bs.access.Subject, id: i64, email: i64) fails { Problem } {
         bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { remove_email_in(who, id, email)? } })?
+    }
+    fn add_emails(who: bs.access.Subject, id: i64, addresses: Vec<str>) -> Vec<Email> fails { Problem } {
+        bs.db.write(|tx: u64| -> Vec<Email> { provide { sql.InTx(tx) } { add_emails_in(who, id, addresses)? } })?
+    }
+    fn remove_emails(who: bs.access.Subject, id: i64, addresses: Vec<str>) fails { Problem } {
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { remove_emails_in(who, id, addresses)? } })?
     }
     fn set_primary_email(who: bs.access.Subject, id: i64, email: i64) fails { Problem } {
         bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { set_primary_email_in(who, id, email)? } })?

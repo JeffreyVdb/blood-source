@@ -85,12 +85,14 @@ priv fn change(at: bs.web.At, changes: Vec<bs.pushes.Change>) needs { bs.pushes.
 /// How many refs a list goes through. More than this is no repository that people work in.
 priv const MOST_REFS: u64 = 100_000
 
-/// One page of the branches or tags, the newest first, and how many there are.
+/// One page of the branches or tags of commits, the newest first, and how many there are. A tag of a
+/// file or a directory is left out, because the shapes of the API cannot say that.
 priv fn page_of(mut call: httpd.Call, at: bs.web.At, prefix: str) -> Vec<bs.vcs.Ref> needs { bs.web.Services } fails { bs.web.Refusal } {
     let page = bs.web.wanted_page(call)
     let all = bs.web.from_git(try bs.vcs.VersionControl.list_refs(at.git, bs.vcs.RefQuery { prefix: prefix.clone(), limit: MOST_REFS, newest: true }))?
-    bs.web.set_page_headers(mut call, page, all.refs.len().to_i64())
-    bs.web.on_page(all.refs, page)
+    let shown = [r.clone() for r in all.refs if r.commit is .Some(_)]
+    bs.web.set_page_headers(mut call, page, shown.len().to_i64())
+    bs.web.on_page(shown, page)
 }
 
 /// `Branch`. Protecting branches comes later, so everybody who may write may push to all of them.
@@ -228,7 +230,7 @@ priv fn tag_with(at: bs.web.At, r: bs.vcs.Ref, c: bs.vcs.Commit, site: str) -> T
 }
 
 priv fn list_tags(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
-    let refs = [r.clone() for r in page_of(mut call, at, "refs/tags/")? if r.commit is .Some(_)]
+    let refs = page_of(mut call, at, "refs/tags/")?
     let ids: Vec<bs.vcs.ObjectId> = []
     for r in refs { if r.commit is .Some(id) { ids.push(id) } }
     let commits = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, ids))?
