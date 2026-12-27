@@ -1,0 +1,146 @@
+/// What the pages about people ask beside accounts, organisations and repositories: what was pushed
+/// lately, whether a name can be had, and whom somebody means with a few letters.
+///
+/// It keeps nothing of its own. Every list has the conditions of [[bs.access]] in its query.
+namespace bs.people
+
+/// A push, as everybody who may see its repository may see it.
+@derive(Eq, Show)
+pub struct Push {
+    pub id: i64,
+    pub owner: str,
+    pub repository: str,
+    pub is_private: bool,
+    /// Who pushed. `None` when nobody knows, and for an account that was deleted.
+    pub account: Option<str>,
+    pub is_agent: bool,
+    /// In milliseconds since 1970.
+    pub happened_at: i64,
+    /// The first few in the order of their names.
+    pub changes: Vec<Change>,
+    /// How many refs it changed in all.
+    pub total: i64,
+}
+
+/// One branch or tag of a push.
+@derive(sql.Row, Eq, Show)
+pub struct Change {
+    /// In full, such as `refs/heads/main`.
+    pub name: str,
+    pub old_target: Option<str>,
+    pub new_target: Option<str>,
+    pub is_forced: bool,
+}
+
+/// Somebody that one can add to something.
+@derive(sql.Row, Eq, Show)
+pub struct Candidate {
+    pub name: str,
+    pub full_name: str,
+    /// For an agent, the name of the person it belongs to.
+    pub agent_of: Option<str>,
+    /// Whether the account is in the organisation already that was asked about.
+    pub is_member: bool,
+}
+
+pub const MOST_PUSHES: u64 = 20
+pub const MOST_CANDIDATES: u64 = 8
+/// How many refs of a push are named.
+pub const MOST_CHANGES: u64 = 3
+
+pub service People {
+    /// The latest pushes to repositories that are public or that `who` has a part in, the latest
+    /// first, at most [[MOST_PUSHES]]. An administrator may see more than that, and finds it in the
+    /// repositories: here it would bury their own.
+    fn pushes(who: bs.access.Subject, most: u64) -> Vec<Push> fails { bs.accounts.Problem };
+    /// Fails with what is wrong with `name` for a new account, or for another name of `account`.
+    /// For people who are signed in: making an account tells them the same.
+    fn check_account_name(who: bs.access.Subject, name: str, account: Option<i64>) fails { bs.accounts.Problem };
+    /// The same for a new repository of `owner`, for those who may create one there.
+    fn check_repository_name(who: bs.access.Subject, owner: i64, name: str) fails { bs.accounts.Problem };
+    /// People and agents with `text` in their name, those that begin with it first. For people who
+    /// are signed in. Disabled ones are left out.
+    fn candidates(who: bs.access.Subject, text: str, organisation: Option<i64>) -> Vec<Candidate> fails { bs.accounts.Problem };
+}
+
+pub layer People.Live: People needs { sql.Db } {
+    fn pushes(who: bs.access.Subject, most: u64) -> Vec<Push> fails { bs.accounts.Problem } { list_pushes(who, most)? }
+    fn check_account_name(who: bs.access.Subject, name: str, account: Option<i64>) fails { bs.accounts.Problem } {
+        require_somebody(who)?
+        bs.accounts.check_name(name)?
+        if bs.accounts.load_named(name)? is .Some(a) && account != .Some(a.id) { fail bs.accounts.Problem.NameTaken }
+    }
+    fn check_repository_name(who: bs.access.Subject, owner: i64, name: str) fails { bs.accounts.Problem } {
+        require_creating(who, bs.accounts.load(owner)?)?
+        bs.names.check_repository(name) catch { e => fail bs.accounts.Problem.BadName(e) }
+        let key = bs.names.key(name)
+        let taken = bs.db.number(sql"SELECT count(*) FROM repositories WHERE owner_id = $owner AND name_key = $key AND deleted_at IS NULL")?
+        if taken > 0 { fail bs.accounts.Problem.NameTaken }
+    }
+    fn candidates(who: bs.access.Subject, text: str, organisation: Option<i64>) -> Vec<Candidate> fails { bs.accounts.Problem } {
+        list_candidates(who, text, organisation)?
+    }
+}
+
+priv fn require_somebody(who: bs.access.Subject) fails { bs.accounts.Problem } {
+    if who is .Stranger { fail bs.accounts.Problem.Refused(.SignIn) }
+    bs.accounts.require(who, .ReadAccount, .Account { id: 0, belongs_to: .None })?
+}
+
+/// As `bs.repositories` decides about creating one.
+priv fn require_creating(who: bs.access.Subject, owner: bs.accounts.Account) needs { sql.Db } fails { bs.accounts.Problem } {
+    let target = bs.accounts.target_of(who, owner)?
+    if owner.kind == .Organisation { return bs.accounts.require(who, .CreateInOrganisation, target)? }
+    bs.accounts.require_or_admin(who, .WriteOwnAccount, target)?
+}
+
+@derive(sql.Row)
+priv struct PushRow {
+    id: i64, owner: str, repository: str, is_private: bool, account: Option<str>, is_agent: bool, happened_at: i64, total: i64,
+}
+
+/// The latest pushes are all in the repositories that were pushed to last, and there are no more of
+/// those than of these. So a few repositories are enough, and the whole record is never read.
+priv fn list_pushes(who: bs.access.Subject, most: u64) -> Vec<Push> needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.accounts.require(who, .ReadRepository, .Repository(bs.access.Repository { is_private: false }))?
+    let limit = std.num.clamp<u64>(most, 1, MOST_PUSHES)
+    let near = sql"(r.is_private = 0 OR ${bs.access.tied_repositories(who)})"
+    let rows = bs.db.all<PushRow>(sql"WITH latest AS (
+            SELECT r.id, r.owner_id, r.name, r.is_private FROM repositories r
+            WHERE r.pushed_at IS NOT NULL AND ${bs.access.visible_repositories(who)} AND $near
+            ORDER BY r.pushed_at DESC, r.id DESC LIMIT $limit)
+        SELECT e.id, o.name AS owner, l.name AS repository, l.is_private, a.name AS account, COALESCE(a.kind = 'agent', FALSE) AS is_agent, e.happened_at,
+            (SELECT count(*) FROM ref_changes c WHERE c.event_id = e.id) AS total
+        FROM latest l CROSS JOIN events e ON e.repository_id = l.id AND e.id IN (
+            SELECT p.id FROM events p WHERE p.repository_id = l.id AND p.kind = 'push' ORDER BY p.id DESC LIMIT $limit)
+        JOIN accounts o ON o.id = l.owner_id
+        LEFT JOIN accounts a ON a.id = e.account_id AND a.deleted_at IS NULL
+        ORDER BY e.id DESC LIMIT $limit")?
+    let out: Vec<Push> = []
+    for r in rows {
+        let changes = bs.db.all<Change>(sql"SELECT name, old_target, new_target, is_forced FROM ref_changes WHERE event_id = ${r.id} ORDER BY name LIMIT $MOST_CHANGES")?
+        out.push(Push {
+            id: r.id, owner: r.owner.clone(), repository: r.repository.clone(), is_private: r.is_private, account: r.account.clone(),
+            is_agent: r.is_agent, happened_at: r.happened_at, changes, total: r.total,
+        })
+    }
+    out
+}
+
+priv fn list_candidates(who: bs.access.Subject, text: str, organisation: Option<i64>) -> Vec<Candidate> needs { sql.Db } fails { bs.accounts.Problem } {
+    require_somebody(who)?
+    if organisation is .Some(id) {
+        // Who is in it already is for its members only.
+        let o = bs.accounts.load(id)?
+        if o.kind != .Organisation { fail bs.accounts.Problem.NotFound }
+        bs.accounts.require(who, .ReadMembers, bs.accounts.target_of(who, o)?)?
+    }
+    let part = bs.db.containing(std.text.ascii_lower_str(text.trim()))
+    let start = part[1..part.len()].clone()
+    let inside = organisation ?? 0
+    bs.db.all<Candidate>(sql"SELECT a.name, a.full_name, p.name AS agent_of,
+            EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = $inside AND m.account_id = a.id) AS is_member
+        FROM accounts a LEFT JOIN accounts p ON p.id = a.owner_id
+        WHERE ${bs.accounts.acting()} AND (a.name_key LIKE $part ESCAPE '\\' OR lower(a.full_name) LIKE $part ESCAPE '\\')
+        ORDER BY a.name_key LIKE $start ESCAPE '\\' DESC, a.name_key LIMIT $MOST_CANDIDATES")?
+}

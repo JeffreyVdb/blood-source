@@ -1,0 +1,96 @@
+/// On a database in memory: who gets which pushes, names and suggestions.
+namespace bs.people
+
+/// A push of `account` to `repository`, as `bs.pushes` records it.
+priv fn pushed(repository: i64, account: i64, names: Vec<str>) needs { bs.fixtures.World } fails { bs.accounts.Problem, sql.Error } {
+    bs.fixtures.pass(1)
+    let event = bs.events.record("push", .Some(repository), .Some(account), .None, "{}")?
+    for name in names {
+        let _ = bs.db.run(sql"INSERT INTO ref_changes (event_id, name, old_target, new_target, is_forced) VALUES ($event, $name, NULL, 'a', 0)")?
+    }
+    let _ = bs.db.run(sql"UPDATE repositories SET pushed_at = ${bs.db.now()} WHERE id = $repository")?
+}
+
+priv fn seen(who: bs.access.Subject) -> str needs { People } fails { bs.accounts.Problem } {
+    std.text.join([p.repository.clone() for p in People.pushes(who, 20)?], " ")
+}
+
+test "pushes show to those who may read the repository, and administrators are not buried" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), People.Live } {
+        bs.fixtures.prepare()?
+        let root = bs.fixtures.administrator("root")?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let bot = bs.fixtures.agent(ada, "bot")?
+        let open = bs.fixtures.repository(ada, "open", false)?
+        let shut = bs.fixtures.repository(ada, "shut", true)?
+        let own = bs.fixtures.repository(root, "own", true)?
+        let _ = bs.fixtures.repository(ada, "never", false)?
+        pushed(open, ada, ["refs/heads/main"])?
+        pushed(shut, bot, ["refs/heads/a", "refs/heads/b", "refs/heads/c", "refs/tags/v1"])?
+        pushed(own, root, ["refs/heads/main"])?
+        pushed(open, bob, ["refs/heads/other"])?
+
+        assert seen(.Stranger)? == "open open"
+        assert seen(bs.fixtures.signed_in(bob)?)? == "open open"
+        assert seen(bs.fixtures.signed_in(ada)?)? == "open shut open"
+        assert seen(bs.fixtures.signed_in(root)?)? == "open own open"
+        assert (try People.pushes(bs.fixtures.with_token(ada, ["read:user"])?, 5)).is_err()
+
+        let all = People.pushes(bs.fixtures.signed_in(ada)?, 2)?
+        assert all.len() == 2
+        assert (all[1].account.clone(), all[1].is_agent, all[1].total, all[1].changes.len()) == (Option.Some("bot"), true, 4i64, MOST_CHANGES)
+
+        // It disappears with the repository.
+        let _ = bs.db.run(sql"UPDATE repositories SET deleted_at = 1, purge_after = 2 WHERE id = $open")?
+        assert seen(.Stranger)? == "" && seen(bs.fixtures.signed_in(ada)?)? == "shut"
+    }
+}
+
+test "names are checked for people who could take them" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), People.Live } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let club = bs.fixtures.organisation(ada, "club", true)?
+        let _ = bs.fixtures.repository(ada, "secret", true)?
+        let (a, b) = (bs.fixtures.signed_in(ada)?, bs.fixtures.signed_in(bob)?)
+
+        People.check_account_name(a, "eve", .None)?
+        People.check_account_name(a, "Club", .Some(club))?
+        assert (try People.check_account_name(b, "ADA", .None)).err() == .Some(.NameTaken)
+        assert (try People.check_account_name(b, "explore", .None)).err() == .Some(.BadName(.Reserved))
+        assert (try People.check_account_name(.Stranger, "ada", .None)).err() == .Some(.Refused(.SignIn))
+
+        People.check_repository_name(a, ada, "other")?
+        assert (try People.check_repository_name(a, ada, "Secret")).err() == .Some(.NameTaken)
+        assert (try People.check_repository_name(a, ada, "x.git")).err() == .Some(.BadName(.Ending))
+        // Whether it exists is not for others, and neither is the organisation.
+        assert (try People.check_repository_name(b, ada, "secret")).err() == .Some(.Refused(.Permission))
+        assert (try People.check_repository_name(b, ada, "other")).err() == .Some(.Refused(.Permission))
+        assert (try People.check_repository_name(b, club, "x")).err() == .Some(.NotFound)
+    }
+}
+
+test "suggestions name people and agents who can act" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }), People.Live } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let _ = bs.fixtures.person("mad")?
+        let _ = bs.fixtures.agent(ada, "adabot")?
+        let gone = bs.fixtures.person("adam")?
+        let club = bs.fixtures.organisation(ada, "ad-club", true)?
+        let _ = bs.db.run(sql"UPDATE accounts SET disabled_at = 1 WHERE id = $gone")?
+        let (a, b) = (bs.fixtures.signed_in(ada)?, bs.fixtures.signed_in(bob)?)
+
+        let found = People.candidates(a, " AD", .Some(club))?
+        // Those that begin with it come first. The organisation is nobody to add.
+        assert [c.name.clone() for c in found] == ["ada", "adabot", "mad"]
+        assert found[0].is_member && !found[1].is_member && found[1].agent_of == .Some("ada")
+        assert People.candidates(a, "%", .None)?.is_empty()
+        assert !People.candidates(b, "ada", .None)?[0].is_member
+        assert (try People.candidates(b, "ada", .Some(club))).err() == .Some(.NotFound)
+        assert (try People.candidates(.Stranger, "ada", .None)).err() == .Some(.Refused(.SignIn))
+    }
+}

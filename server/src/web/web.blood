@@ -37,6 +37,7 @@ priv const INSIGHT: u32 = 37
 priv const ACTIVITY: u32 = 38
 priv const FINDING: u32 = 39
 priv const PAGE: u32 = 40
+priv const NAMES: u32 = 43
 
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000
@@ -60,6 +61,7 @@ pub bundle Services = {
     bs.keys.Keys, bs.invitations.Invitations, bs.signin.SignIn, bs.oidc.Provider,
     bs.vcs.VersionControl, bs.repositories.Repositories, bs.repositories.Storage, bs.repositories.Places,
     bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace, bs.browse.Cache, bs.browse.Refs, bs.activity.Activity,
+    bs.people.People,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
@@ -127,6 +129,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, ACTIVITY, bs.web.activity.routes())
     add_subject(mut all, FINDING, bs.web.finding.routes())
     add_subject(mut all, PAGE, bs.web.page.routes())
+    add_subject(mut all, NAMES, bs.web.accountnames.routes())
     all
 }
 
@@ -178,6 +181,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         ACTIVITY => bs.web.activity.handle(mut call, id)?,
         FINDING => bs.web.finding.handle(mut call, id)?,
         PAGE => bs.web.page.handle(mut call, id)?,
+        NAMES => bs.web.accountnames.handle(mut call, id)?,
         _ => (),
     }
 }
@@ -224,6 +228,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
             bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(setup.data)), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
+            bs.people.People.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

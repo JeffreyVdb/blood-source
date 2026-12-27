@@ -1,0 +1,130 @@
+/// The page of a person, an agent or an organisation.
+namespace bs.web.page.people
+
+/// `disabled` is told to those only who may know it, see [[bs.accounts.Account]].
+@derive(std.Json)
+priv struct AccountShape {
+    name: str,
+    full_name: str,
+    kind: str,
+    description: str,
+    website: str,
+    location: str,
+    private: bool,
+    agent_of: Option<str>,
+    disabled: bool,
+    created_at: str,
+}
+
+priv fn account_shape(who: bs.access.Subject, a: bs.accounts.Account) -> AccountShape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    AccountShape {
+        name: a.name.clone(), full_name: a.full_name.clone(), kind: a.kind.word(), description: a.description.clone(), website: a.website.clone(),
+        location: a.location.clone(), private: a.is_private, agent_of: person_of(who, a)?, disabled: a.disabled_at is .Some(_),
+        created_at: bs.web.time_text(a.created_at),
+    }
+}
+
+@derive(std.Json)
+priv struct MemberLine { name: str, full_name: str, agent: bool, role: str, public: bool, since: str }
+
+@derive(std.Json)
+priv struct MemberList { items: Vec<MemberLine>, total: i64, page: u64, more: bool }
+
+priv fn member_line(m: bs.organisations.Member) -> MemberLine {
+    MemberLine {
+        name: m.name.clone(), full_name: m.full_name.clone(), agent: m.kind == .Agent, role: m.role.word(), public: m.is_public,
+        since: bs.web.time_text(m.created_at),
+    }
+}
+
+/// What whoever asks may do here, for showing. The services decide.
+@derive(std.Json)
+priv struct May {
+    /// It is their own account.
+    own: bool,
+    /// Their role in the organisation.
+    role: Option<str>,
+    /// Whether everybody may see that they are a member.
+    public: bool,
+    create: bool,
+    settings: bool,
+}
+
+/// `days` of docs/GIT-AND-ACCOUNTS.md#activity.
+@derive(std.Json)
+priv struct ActivityShape {
+    from: str, to: str, year: Option<i64>, days: Vec<bs.activity.Day>, total: i64, longest_streak: Option<bs.activity.Streak>, years: Vec<i64>,
+}
+
+/// `activity` is `None` for an organisation: with many repositories, counting takes longer than a page
+/// should. The interface asks for it afterwards.
+@derive(std.Json)
+priv struct AccountPage {
+    page: str,
+    account: AccountShape,
+    may: May,
+    q: str,
+    sort: str,
+    repositories: RepoList,
+    organisations: Vec<OrganisationLine>,
+    members: Option<MemberList>,
+    activity: Option<ActivityShape>,
+}
+
+/// How many members the page of an organisation shows. The settings have them all.
+priv const MEMBERS_SHOWN: u64 = 20
+
+priv fn account(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let asker = bs.web.who_asks(call)?
+    let who = asker.subject()
+    let a = bs.web.account_at(call, who, "owner")?
+    let q = wanted_text(call)
+    let (sort, by, descending) = sorted_by(call.query("sort") ?? "")
+    let repositories = list_repositories(call, who, q, bs.repositories.Filter { owner_id: .Some(a.id), sort: by, descending })?
+    let me: i64 = if asker.caller is .Some(c) { c.account } else { 0 }
+    let out = AccountPage {
+        page: "account", account: account_shape(who, a)?, may: May { own: me == a.id, role: .None, public: false, create: me == a.id, settings: me == a.id },
+        q, sort, repositories, organisations: [], members: .None, activity: .None,
+    }
+    if a.kind == .Organisation {
+        let found = bs.organisations.Organisations.members(who, a.id, bs.organisations.MemberFilter {}, bs.db.Page { limit: MEMBERS_SHOWN })?
+        let shown = found.items.len().to_i64()
+        out.members = .Some(MemberList { items: [member_line(m) for m in found.items], total: found.total, page: 1, more: found.total > shown })
+        out.may = may_in(who, a, me)?
+    } else {
+        let theirs = bs.organisations.Organisations.of_account(who, a.id, bs.db.Page {})?
+        out.organisations = [organisation_line(m) for m in theirs.items]
+        out.activity = .Some(activity_of(call, who, a.id)?)
+    }
+    bs.web.page.reply(mut call, out)?
+}
+
+/// What `who`, with the number `me`, may do in an organisation.
+priv fn may_in(who: bs.access.Subject, o: bs.accounts.Account, me: i64) -> May needs { bs.web.Services } fails { bs.accounts.Problem } {
+    let membership: Option<bs.organisations.Member> = .None
+    let of_person: Option<bs.access.Role> = .None
+    if me > 0 {
+        membership = bs.web.orgs.find_member(who, o.id, me, false)?
+        if who is .Known { account, .. } && account.belongs_to is .Some(person) {
+            if bs.web.orgs.find_member(who, o.id, person, false)? is .Some(p) { of_person = .Some(p.role) }
+        }
+    }
+    let role: Option<bs.access.Role> = if membership is .Some(m) { .Some(m.role) } else { .None }
+    let target = bs.access.Target.Organisation(bs.access.Organisation { is_private: o.is_private, role, person_role: of_person })
+    May {
+        own: false, role: if role is .Some(r) { .Some(r.word()) } else { .None }, public: if membership is .Some(m) { m.is_public } else { false },
+        create: bs.accounts.may(who, .CreateInOrganisation, target), settings: bs.accounts.may(who, .AdminOrganisation, target),
+    }
+}
+
+/// The last 53 weeks, or the `year` of the address. A year that makes no sense is taken as none.
+priv fn activity_of(call: httpd.Call, who: bs.access.Subject, id: i64) -> ActivityShape needs { bs.web.Services } fails { bs.accounts.Problem } {
+    let asked = std.num.parse_i64(call.query("year") ?? "") ?? 0
+    let year: Option<i64> = if asked >= bs.activity.FIRST_YEAR && asked <= bs.activity.LAST_YEAR { .Some(asked) } else { .None }
+    let noreply = bs.web.noreply_address("", bs.web.site_url(call))
+    let found = bs.activity.Activity.overview(who, id, noreply, if year is .Some(n) { .Year(n) } else { .Recent })?
+    ActivityShape {
+        from: found.from.clone(), to: found.to.clone(), year, days: found.days.clone(), total: found.total,
+        longest_streak: found.longest_streak.clone(), years: found.years.clone(),
+    }
+}
