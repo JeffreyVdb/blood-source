@@ -11,6 +11,7 @@ import random
 import shutil
 import signal
 import sqlite3
+import stat
 import subprocess
 import sys
 import tempfile
@@ -51,7 +52,7 @@ class Writer:
         for raw in self.process.stdout:
             # A line without its end was cut off by the kill. It proves nothing.
             if raw.endswith(b"\n"):
-                self.lines.append(raw.decode().rstrip("\n"))
+                self.lines.append(raw.decode(errors="replace").rstrip("\n"))
 
     def wait_for(self, wanted, seconds=20):
         """Wait until `wanted(lines)` is true. Fail if the program ends or time runs out."""
@@ -140,6 +141,28 @@ def digest(path):
 def snapshots(directory):
     path = os.path.join(directory, "snapshots")
     return sorted(os.path.join(path, name) for name in os.listdir(path)) if os.path.isdir(path) else []
+
+
+def state(top):
+    """Every path below `top` with its mode, size, time and content."""
+    out = {}
+    for path, dirs, files in os.walk(top):
+        for name in dirs + files:
+            full = os.path.join(path, name)
+            st = os.lstat(full)
+            out[os.path.relpath(full, top)] = (st.st_mode, st.st_mtime_ns, stat.S_ISREG(st.st_mode) and digest(full))
+    return out
+
+
+def instance(directory):
+    """The id of the installation in the database, and the one in the file `installation`."""
+    with copy_of(directory) as db:
+        inside = db.execute("SELECT id FROM instance").fetchone()[0]
+    try:
+        with open(directory + "/installation") as f:
+            return inside, f.readline().removeprefix("instance ").rstrip("\n")
+    except FileNotFoundError:
+        return inside, None
 
 
 class Skipped(Exception):

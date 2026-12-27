@@ -22,6 +22,25 @@ def check_migrated(data):
         assert db.execute("SELECT count(*) FROM instance").fetchone() == (1,)
 
 
+def version_of(data):
+    """The version that the next start finds: 0 without a database or without tables."""
+    if not os.path.exists(h.database(data)):
+        return 0
+    with h.copy_of(data) as db:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'schema_migrations'").fetchone():
+            return 0
+        return db.execute("SELECT coalesce(max(version), 0) FROM schema_migrations").fetchone()[0]
+
+
+def check_new_snapshots(data, had, version):
+    """A start makes one snapshot at most, of the version from before it, or none of an empty database."""
+    new = sorted(set(h.snapshots(data)) - set(had))
+    assert len(new) <= (1 if version > 0 else 0), (new, version)
+    for path in new:
+        assert path.endswith(f"-v{version}.db"), (path, version)
+    return len(new)
+
+
 def check_snapshots(data):
     for path in h.snapshots(data):
         version = int(re.search(r"-v(\d+)\.db$", path)[1])
@@ -50,14 +69,20 @@ def kill_and_repeat(prepare):
             n += 1
             before = prepare(data)
             for _ in range(random.randint(1, 3)):
+                had, version = h.snapshots(data), version_of(data)
                 w = h.Writer("open", data, "slow")
                 time.sleep(random.random() * full * (0.1 if random.random() < 0.3 else 1.0))
                 w.kill()
                 kills += 1
                 hits += not any(line.startswith("open") for line in w.lines)
                 assert not any(line.startswith("refused") for line in w.lines), w.lines
+                check_new_snapshots(data, had, version)
+            had, version = h.snapshots(data), version_of(data)
             status, lines = h.run("open", data, "slow")
             assert status == 0, lines
+            made = check_new_snapshots(data, had, version)
+            assert made == (0 < version < 2 + SLOW), "an update without a snapshot, or one without an update"
+            assert len(set(h.instance(data))) == 1, h.instance(data)
             check_migrated(data)
             copies += check_snapshots(data)
             assert os.listdir(data + "/tmp") == []
