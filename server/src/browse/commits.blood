@@ -155,13 +155,26 @@ pub struct LastCommits {
 /// How long a page may wait for what takes long in large repositories.
 pub const PAGE_MS: u64 = 40
 
+/// Kept in place of what was not found within `PAGE_MS`, so that not every question for the page
+/// tries again in vain. Whoever has more time still looks.
+priv fn took_too_long(key: str) needs { Cache } {
+    // Unless somebody with more time has found it meanwhile.
+    if Cache.get(key) is .None { Cache.put(key, []) }
+}
+
 /// Who last changed each entry of a directory, or `None` if `limit_ms` was not enough. What a patient
 /// caller found is kept, also if it is cut, so that a page asks for it once.
 pub fn last_commits(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, limit_ms: u64) -> Option<LastCommits> needs { Reading } fails { bs.vcs.Error } {
     let key = key_of(p, "last", commit.hex(), path.bytes())
-    if Cache.get(key) is .Some(bytes) && (try std.json.decode_bytes<LastCommits>(bytes)) is .Ok(found) { return .Some(found) }
+    if Cache.get(key) is .Some(bytes) {
+        if (try std.json.decode_bytes<LastCommits>(bytes)) is .Ok(found) { return .Some(found) }
+        if limit_ms <= PAGE_MS { return .None }
+    }
     let found = bs.vcs.VersionControl.last_commits(p.git, commit, path, limit_ms)?
-    if found.is_cut && limit_ms <= PAGE_MS { return .None }
+    if found.is_cut && limit_ms <= PAGE_MS {
+        took_too_long(key)
+        return .None
+    }
     let out = LastCommits { found: [Touched { name: f.name.lossy(), commit: f.commit.hex() } for f in found.found], is_cut: found.is_cut }
     Cache.put(key, std.bytes.of_str(std.json.encode(out)))
     .Some(out)
@@ -172,17 +185,17 @@ pub fn last_change(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, lim
     // Nearly always that commit itself, and an empty commit is worth showing too.
     if path.is_top() { return .Some(commit) }
     let key = key_of(p, "change", commit.hex(), path.bytes())
-    if Cache.get(key) is .Some(bytes) { return bs.vcs.ObjectId.parse(std.text.from_utf8_lossy(bytes)) }
+    if Cache.get(key) is .Some(bytes) && (!bytes.is_empty() || limit_ms <= PAGE_MS) { return bs.vcs.ObjectId.parse(std.text.from_utf8_lossy(bytes)) }
     let found = bs.vcs.VersionControl.last_change(p.git, commit, path, limit_ms)?
-    if found is .Some(id) { Cache.put(key, std.bytes.of_str(id.hex())) }
+    if found is .Some(id) { Cache.put(key, std.bytes.of_str(id.hex())) } else { took_too_long(key) }
     found
 }
 
 /// How many commits led to `commit`, or `None` if they were not counted in time.
 pub fn count_commits(p: Place, commit: bs.vcs.ObjectId, limit_ms: u64) -> Option<u64> needs { Reading } fails { bs.vcs.Error } {
     let key = key_of(p, "count", commit.hex(), [])
-    if Cache.get(key) is .Some(bytes) { return (try std.num.parse_u64(std.text.from_utf8_lossy(bytes))).ok() }
+    if Cache.get(key) is .Some(bytes) && (!bytes.is_empty() || limit_ms <= PAGE_MS) { return (try std.num.parse_u64(std.text.from_utf8_lossy(bytes))).ok() }
     let found = bs.vcs.VersionControl.count_all(p.git, commit, limit_ms)?
-    if found is .Some(n) { Cache.put(key, std.bytes.of_str("$n")) }
+    if found is .Some(n) { Cache.put(key, std.bytes.of_str("$n")) } else { took_too_long(key) }
     found
 }

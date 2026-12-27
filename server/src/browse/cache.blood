@@ -89,9 +89,11 @@ priv fn Shelf.get(mut s: Shelf, key: str) -> Option<Vec<u8>> {
 priv fn Shelf.put(mut s: Shelf, key: str, value: [u8]) {
     let need = weight(key, value)
     if need > s.state.limit / 8 { return }
-    // Two threads can have worked out the same. It is the same, so the first stays.
-    if s.places.contains(key) { return }
-    while s.state.bytes + need > s.state.limit && s.oldest != NONE { s.drop_oldest() }
+    if s.places.lookup_str(key) is .Some(before) { s.drop(before) }
+    while s.state.bytes + need > s.state.limit && s.oldest != NONE {
+        s.drop(s.oldest)
+        s.state.dropped += 1
+    }
     let slot = Slot { key: key.clone(), value: value.to_vec(), newer: NONE, older: NONE }
     let at = if (try s.empty.pop()) is .Ok(free) {
         s.slots[free] = slot
@@ -106,13 +108,12 @@ priv fn Shelf.put(mut s: Shelf, key: str, value: [u8]) {
     s.state.entries += 1
 }
 
-priv fn Shelf.drop_oldest(mut s: Shelf) {
-    let at = s.oldest
+/// Forgets what is in a slot.
+priv fn Shelf.drop(mut s: Shelf, at: u64) {
     s.unlink(at)
     let key = s.slots[at].key.clone()
     s.state.bytes = std.u64.saturating_sub(s.state.bytes, weight(key, s.slots[at].value))
     s.state.entries -= 1
-    s.state.dropped += 1
     s.places.remove(key)
     s.slots[at] = Slot { key: "", value: [], newer: NONE, older: NONE }
     s.empty.push(at)

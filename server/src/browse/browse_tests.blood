@@ -14,9 +14,10 @@ test "what was used longest ago goes first" {
         assert Cache.get("key-1") is .None && Cache.get("key-0") is .Some(_) && Cache.get("key-8") is .Some(_)
         let s = Cache.state()
         assert s.entries == 8 && s.dropped == 1 && s.hits == 3 && s.misses == 1 && s.bytes <= s.limit
-        // The same again changes nothing.
-        Cache.put("key-8", [1u8; 100])
-        assert (Cache.get("key-8") ?? [])[0] == 7 && Cache.state().entries == 8
+        // A new value takes the place of the old one, and pushes nothing out.
+        Cache.put("key-8", [1u8; 50])
+        assert (Cache.get("key-8") ?? []) == [1u8; 50].to_vec()
+        assert Cache.state().entries == 8 && Cache.state().bytes == one * 8 - 50 && Cache.state().dropped == 1
     }
 }
 
