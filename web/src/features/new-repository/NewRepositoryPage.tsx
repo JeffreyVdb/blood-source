@@ -3,10 +3,10 @@ import { createSignal } from 'solid-js';
 import * as common from '#texts/common';
 import * as fields from '#texts/fields';
 import * as t from '#texts/new-repository';
-import { isAboutName } from '../../api/client';
+import { badText, isAboutName } from '../../api/client';
 import { change } from '../../api/page';
 import type { NewRepositoryData } from '../../api/shapes-people';
-import { accountAddress, repoAddress } from '../../app/addresses';
+import { repoAddress } from '../../app/addresses';
 import { Answered } from '../../app/Answered';
 import { createNameCheck } from '../../app/check-name';
 import { createForm } from '../../app/form';
@@ -67,14 +67,21 @@ function Make(props: { data: NewRepositoryData }) {
           object_format_name: values.format,
         },
         {
-          forget: ['/', '/explore', accountAddress(values.owner)],
+          forget: [''],
           read: (json) => json as { name: string },
         },
       );
       navigate(repoAddress({ owner: values.owner, name: made.name }));
     },
     explain: (error) => ({
-      at: error.code === 'bad-branch-name' ? 'branch' : isAboutName(error) ? 'name' : 'form',
+      at:
+        error.code === 'bad-branch-name'
+          ? 'branch'
+          : isAboutName(error)
+            ? 'name'
+            : badText(error) === 'description'
+              ? 'description'
+              : 'form',
       text: error.message,
     }),
   });

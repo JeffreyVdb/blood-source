@@ -4,7 +4,7 @@ import * as settings from '#texts/settings';
 import { change } from '../../api/page';
 import type { Repo } from '../../api/shapes';
 import type { Collaborator, CollaboratorsData, Role } from '../../api/shapes-settings';
-import { accountAddress, repoAddress } from '../../app/addresses';
+import { accountAddress } from '../../app/addresses';
 import { AccountField } from '../../design/AccountField';
 import { Avatar } from '../../design/Avatar';
 import { FormError, SelectField, SendButton } from '../../design/Field';
@@ -29,7 +29,7 @@ const setRole = (repo: Repo, name: string, permission: Role) =>
     `${repoApi(repo)}/collaborators/${encodeURIComponent(name)}`,
     { permission },
     {
-      forget: [repoAddress(repo)],
+      forget: [''],
     },
   );
 
@@ -204,5 +204,5 @@ function List(props: { data: CollaboratorsData }) {
 
 const removeOne = (repo: Repo, name: string) =>
   change('DELETE', `${repoApi(repo)}/collaborators/${encodeURIComponent(name)}`, undefined, {
-    forget: [repoAddress(repo)],
+    forget: [''],
   });

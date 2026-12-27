@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
+  askAgain,
   change,
   fetchPage,
   forget,
@@ -123,4 +124,59 @@ it('keeps a page whose subject is gone until it leaves the screen', async () => 
   await fetchPage('/org/a');
   await fetchPage('/');
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+/** An answer that comes when the test says so. */
+function later() {
+  let come: (response: Response) => void = () => {};
+  fetch.mockReturnValueOnce(new Promise((resolve) => (come = resolve)));
+  return (response: Response) => come(response);
+}
+
+it('takes nothing from an answer that comes too late, not its ETag either', async () => {
+  const entry = openPage('/a/b');
+  entry.shown = 1;
+  await entry.ask();
+  const old = later();
+  const first = entry.askNow();
+  fetch.mockImplementation(async () => answer({ page: 'new' }, '"new"'));
+  await entry.askNow();
+  old(answer({ page: 'old' }, '"old"'));
+  await first;
+  // The server goes back to what it said before. That is no answer that is there already.
+  fetch.mockImplementation(async () => answer({ page: 'old' }, '"old"'));
+  await entry.askNow();
+  expect(entry.peek().data).toEqual({ page: 'old' });
+});
+
+it('does not take a page to another address because of an answer that comes too late', async () => {
+  const entry = openPage('/ada/old');
+  await entry.ask();
+  const old = later();
+  const first = entry.askNow();
+  await entry.askNow();
+  const response = answer({ page: 'x', of: 'before' });
+  Object.defineProperties(response, {
+    redirected: { value: true },
+    url: { value: 'http://localhost/api/blood-source/v1/page/ada/new' },
+  });
+  old(response);
+  await first;
+  expect(entry.peek().moved).toBeUndefined();
+  fetch.mockClear();
+  const there = await fetchPage('/ada/new');
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(there.data).toEqual({ page: 'x' });
+});
+
+it('tries again after an answer that is not from the server, and keeps the page meanwhile', async () => {
+  const entry = openPage('/a/b');
+  entry.shown = 1;
+  await entry.ask();
+  fetch.mockImplementationOnce(async () => new Response('<h1>Proxy</h1>'));
+  await entry.askNow();
+  expect(entry.peek()).toMatchObject({ data: { page: 'x' }, error: { kind: 'format' } });
+  askAgain();
+  await entry.ask();
+  expect(entry.peek().error).toBeUndefined();
 });

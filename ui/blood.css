@@ -479,6 +479,7 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
 .heat-table tbody th{padding-block:10px;border-top:1px solid var(--line);color:var(--ink);font-size:1rem}
 .heat.small .heat-weekdays{grid-auto-rows:14px;font-size:.75rem;line-height:14px}
 .heat-day{max-width:640px}
+.heat-day h3 .muted{display:inline-block;margin-inline-start:var(--s2)}
 /* Kept free while the numbers of an organisation are on their way */
 .heat-place{min-height:260px}
 @media (max-width:900px){.beside{grid-template-columns:minmax(0,1fr)}}

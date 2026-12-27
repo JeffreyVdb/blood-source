@@ -8,7 +8,9 @@ export type ApiErrorKind =
   /** The server answered with an error status. */
   | 'status'
   /** The answer is not what the interface expects, such as a page from a proxy. */
-  | 'format';
+  | 'format'
+  /** The browser is signed in as another account than the one that this page shows. */
+  | 'account';
 
 /** The facts in a message, such as `{ what: 'agents', most: 50 }`. */
 export type Values = Readonly<Record<string, string | number>>;
@@ -43,6 +45,24 @@ interface Options<T> {
   signal?: AbortSignal;
   /** Milliseconds until the server counts as unreachable. */
   timeout?: number;
+  /** The server may do it only for the account that this page shows. */
+  mine?: boolean;
+}
+
+/** The header in which answers about pages say for whom they are: an id, or `0` for nobody. */
+const FOR_WHOM = 'Blood-Source-Account';
+/** The account of this page. It is that of the first answer, and only a new load changes it. */
+let shown: string | undefined;
+let onOther: (error: ApiError) => void = () => {};
+
+/** `then` hears of each answer that is for somebody else. Such an answer never reaches a page. */
+export function watchAccount(then: typeof onOther) {
+  onOther = then;
+}
+
+/** For tests: as after a load of the page. */
+export function forgetAccount() {
+  shown = undefined;
 }
 
 /**
@@ -79,7 +99,7 @@ export async function askWhole<T>(
   init: RequestInit,
   options: Options<T>,
 ): Promise<{ value: T; response: Response; size: number }> {
-  const { read, signal, timeout = 10_000 } = options;
+  const { read, signal, timeout = 10_000, mine } = options;
   const limit = AbortSignal.timeout(timeout);
 
   let response: Response;
@@ -87,7 +107,11 @@ export async function askWhole<T>(
   try {
     response = await fetch(path, {
       ...init,
-      headers: { Accept: 'application/json', ...init.headers },
+      headers: {
+        Accept: 'application/json',
+        ...init.headers,
+        ...(mine && shown ? { [FOR_WHOM]: shown } : {}),
+      },
       signal: signal ? AbortSignal.any([signal, limit]) : limit,
     });
     text = await response.text();
@@ -99,7 +123,15 @@ export async function askWhole<T>(
     });
   }
 
+  const whom = response.headers?.get(FOR_WHOM);
+  if (whom && whom !== (shown ??= whom)) {
+    const error = await otherAccount(response.status);
+    onOther(error);
+    throw error;
+  }
+
   const json = parse(text);
+  if (codeOf(json) === OTHER) throw await otherAccount(response.status);
   if (!response.ok) {
     const [code, values] = [codeOf(json), valuesOf(json)];
     const said = await wordsFor(code, values, messageOf(json) ?? response.statusText);
@@ -115,6 +147,10 @@ export async function askWhole<T>(
     });
   }
 }
+
+const OTHER = 'other-account';
+const otherAccount = async (status: number) =>
+  new ApiError('account', await wordsFor(OTHER, {}, t.otherAnswer), status, { code: OTHER });
 
 function parse(text: string): unknown {
   try {

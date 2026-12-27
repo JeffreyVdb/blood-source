@@ -7,6 +7,7 @@ import type { CompareData, CompareSide } from '../../api/shapes-history';
 import { commitAddress, encodePath, pointName, repoAddress, shortId } from '../../app/addresses';
 import { useActions } from '../../app/actions';
 import { Answered } from '../../app/Answered';
+import { Awaited } from '../../app/Awaited';
 import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
@@ -45,7 +46,7 @@ function Compare(props: { data: CompareData }) {
   const isApart = () => isKnown() && !props.data.merge_base && !props.data.direct;
   const isSame = () => props.data.base.point?.commit === props.data.head.point?.commit;
   const swapped = () => address(props.data.head.text, props.data.base.text);
-  usePatience(() => isKnown() && !isApart() && !isSame() && props.data.diff === null);
+  const later = usePatience(() => isKnown() && !isApart() && !isSame() && props.data.diff === null);
   const [all, setAll] = createSignal(false);
   const names = {
     head: () => <strong>{head()}</strong>,
@@ -175,7 +176,7 @@ function Compare(props: { data: CompareData }) {
               when={props.data.diff}
               fallback={
                 <p class="muted" role="status">
-                  {changes.finding}
+                  <Awaited later={later}>{changes.finding}</Awaited>
                 </p>
               }
             >

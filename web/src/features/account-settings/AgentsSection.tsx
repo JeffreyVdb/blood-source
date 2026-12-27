@@ -71,20 +71,19 @@ function Make() {
   >({
     check: (values) =>
       values['agent-name'].trim() ? undefined : { at: 'agent-name', text: t.enterAgentName },
-    send: async (values) => {
-      const name = values['agent-name'].trim();
-      await change(
+    send: (values) =>
+      change(
         'POST',
         `${BASE}/agents`,
         {
-          name,
+          name: values['agent-name'].trim(),
           full_name: values['agent-full-name'].trim(),
           description: values['agent-about'].trim(),
         },
-        { forget: [HERE] },
-      );
-      navigate(`${HERE}/agents/${encodeURIComponent(name)}`);
-    },
+        { forget: [''] },
+      ),
+    leaves: (values) =>
+      navigate(`${HERE}/agents/${encodeURIComponent(values['agent-name'].trim())}`),
     saved: t.agentMade,
     explain: (error) => {
       if (![409, 422].includes(error.status)) return undefined;

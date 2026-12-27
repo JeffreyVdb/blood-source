@@ -2,12 +2,13 @@ import * as t from '#texts/commit';
 import * as commits from '#texts/commits';
 import * as changes from '#texts/diff';
 import { createMemo, For, Show } from 'solid-js';
-import { usePatience } from '../../api/patient';
+import { usePatience, type Later } from '../../api/patient';
 import type { Repo } from '../../api/shapes';
 import type { CommitData, Names, Signer } from '../../api/shapes-history';
 import { commitAddress, pointAddress, repoAddress, shortId } from '../../app/addresses';
 import { useActions } from '../../app/actions';
 import { Answered } from '../../app/Answered';
+import { Awaited } from '../../app/Awaited';
 import { Heading, Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { Author } from '../../design/Avatar';
@@ -34,7 +35,7 @@ export default function CommitPage() {
 
 function Commit(props: { data: CommitData }) {
   const commit = () => props.data.commit;
-  usePatience(
+  const later = usePatience(
     () => props.data.diff === null || props.data.branches === null || props.data.tags === null,
   );
   const files = () => pointAddress(props.data.repo, { kind: 'commit', name: commit().id });
@@ -158,8 +159,8 @@ function Commit(props: { data: CommitData }) {
               </For>
             </dd>
           </div>
-          <Holders repo={props.data.repo} kind="branch" of={props.data.branches} />
-          <Holders repo={props.data.repo} kind="tag" of={props.data.tags} />
+          <Holders repo={props.data.repo} kind="branch" of={props.data.branches} later={later} />
+          <Holders repo={props.data.repo} kind="tag" of={props.data.tags} later={later} />
           <Show when={commit().signature}>
             {(kind) => (
               <div>
@@ -177,7 +178,7 @@ function Commit(props: { data: CommitData }) {
         when={props.data.diff}
         fallback={
           <p class="muted" role="status">
-            {changes.finding}
+            <Awaited later={later}>{changes.finding}</Awaited>
           </p>
         }
       >
@@ -223,14 +224,21 @@ function Person(props: { of: Signer }) {
 
 const SHOWN = 6;
 
-function Holders(props: { repo: Repo; kind: 'branch' | 'tag'; of: Names | null }) {
+function Holders(props: { repo: Repo; kind: 'branch' | 'tag'; of: Names | null; later: Later }) {
   const names = createMemo(() => props.of?.names ?? []);
   return (
     <Show when={props.of === null || names().length > 0}>
       <div>
         <dt>{props.kind === 'branch' ? t.branchesWithIt : t.tagsWithIt}</dt>
         <dd class="holders">
-          <Show when={props.of} fallback={<span class="muted">{t.looking}</span>}>
+          <Show
+            when={props.of}
+            fallback={
+              <span class="muted">
+                <Awaited later={props.later}>{t.looking}</Awaited>
+              </span>
+            }
+          >
             <For each={names().slice(0, SHOWN)}>
               {(name) => <RefLabel repo={props.repo} of={{ kind: props.kind, name }} />}
             </For>

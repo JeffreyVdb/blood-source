@@ -31,7 +31,7 @@ export function signIn(name: string, password: string, returnTo: string): Promis
 }
 
 export function signOut(): Promise<void> {
-  return sendJson('DELETE', SESSION, undefined, { read: () => undefined });
+  return sendJson('DELETE', SESSION, undefined, { read: () => undefined, mine: true });
 }
 
 function readPerson(json: unknown): Person {

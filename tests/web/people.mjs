@@ -239,7 +239,12 @@ describe("heat map", { concurrency: 4 }, () => {
       await panel.getByRole("link", { name: "finn/logbook" }).waitFor();
       assert.match(await page.evaluate(() => location.hash), /^#day-/);
       const words = await panel.locator("h3").textContent();
-      assert.ok(words.startsWith(label.split(" in ")[0]), `${words} ${label}`);
+      // "Friday 13 November 2026: 31 commits in 3 repositories" has the day and its commits.
+      const [date, commits] = label.split(" in ")[0].split(": ");
+      assert.ok(
+        words.startsWith(date) && words.includes(` ${commits} `),
+        `${words} ${label}`,
+      );
       await checkAxe(page);
       await page.getByRole("button", { name: "Close the day" }).click();
       await panel.waitFor({ state: "detached" });

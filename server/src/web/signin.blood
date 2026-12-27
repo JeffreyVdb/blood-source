@@ -355,6 +355,7 @@ priv fn offer(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Erro
 priv struct WhoReply { name: str, full_name: str, is_admin: bool }
 
 priv fn who(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    bs.web.say_for_whom(mut call)
     let caller = bs.web.signed_in(call)?
     let a = bs.accounts.Accounts.get(caller.subject, caller.account)?
     bs.web.reply_json(mut call, 200, WhoReply { name: a.name, full_name: a.full_name, is_admin: a.is_admin })?
@@ -403,8 +404,12 @@ priv fn sign_out(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.E
         let asker = bs.web.who_asks(call)?
         if asker.caller is .Some(c) && asker.session() is .Some(id) { .Some((c.subject.clone(), c.account, id)) } else { .None }
     } catch {
-        // The session had ended already.
-        bs.web.Refusal { .. } => .None,
+        bs.web.Refusal { status, code, .. } => {
+            // Somebody else signed in here, who did not ask for this.
+            if code == .OtherAccount { fail bs.web.refuse(status, code) }
+            // The session had ended already.
+            .None
+        },
         // If the database does not answer, the session goes on, and nobody may think otherwise.
         p => fail p,
     }

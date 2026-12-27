@@ -7,7 +7,7 @@ import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { RowsShape } from '../../design/Shape';
 import { Entries } from './Entries';
-import { useLater } from './later';
+import { useTreeLater } from './later';
 import { Readme } from './Markdown';
 import { SourceTools } from './SourceTools';
 import './source.css';
@@ -33,7 +33,7 @@ const asDir = (data: DirAnswer | FileAnswer) => (data.page === 'dir' ? data : un
 const asFile = (data: DirAnswer | FileAnswer) => (data.page === 'file' ? data : undefined);
 
 function Directory(props: { data: DirAnswer }) {
-  useLater(() => props.data);
+  useTreeLater(() => props.data);
   const title = () => {
     const { path } = props.data;
     const point = pointName(props.data.point);

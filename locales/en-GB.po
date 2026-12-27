@@ -6912,3 +6912,13 @@ msgid "<time/>, {count} attempt"
 msgid_plural "<time/>, {count} attempts"
 msgstr[0] ""
 msgstr[1] ""
+
+#. Another tab of the same browser signed in as somebody else, or out, since this page was drawn.
+msgctxt "errors.other-account"
+msgid "This browser is signed in as another account now. Load the page again to go on as that one."
+msgstr ""
+
+#. In place of something that the server was still looking for. A button to try again follows.
+msgctxt "later.tookTooLong"
+msgid "This took too long."
+msgstr ""

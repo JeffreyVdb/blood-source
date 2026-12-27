@@ -3,6 +3,10 @@
 /// neither a cookie nor the password of an account opens anything there.
 namespace bs.web
 
+/// The number of an account. In an answer it says for whom that is, and `0` is nobody. In a change it
+/// says for whom the page was drawn that sends it.
+pub const FOR_WHOM: str = "Blood-Source-Account"
+
 /// Who sent a request, once what they sent was checked.
 @derive(Eq, Show)
 pub struct Asker {
@@ -50,6 +54,9 @@ pub fn who_asks(call: httpd.Call) -> Asker needs { Services } fails { Refusal, b
     let .Some(caller) = bs.identify.Identify.caller(.Session { secret })? else {
         fail Refusal { status: 401, code: .SessionEnded, forget_session: true }
     }
+    // Another tab signed in as somebody else since the page was drawn. What is in it was not meant
+    // for this account.
+    if is_change(call) && call.header(FOR_WHOM) is .Some(meant) && meant != "${caller.account}" { fail refuse(412, .OtherAccount) }
     Asker { caller: .Some(caller), client }
 }
 
@@ -57,6 +64,21 @@ pub fn who_asks(call: httpd.Call) -> Asker needs { Services } fails { Refusal, b
 pub fn signed_in(call: httpd.Call) -> bs.identify.Caller needs { Services } fails { Refusal, bs.accounts.Problem } {
     let asker = who_asks(call)?
     if asker.caller is .Some(c) { c.clone() } else { fail bs.accounts.Problem.Refused(.SignIn) }
+}
+
+/// Says in the answer for whom it is, also if it is an error or a 304. A page notices by it that its
+/// browser is signed in as somebody else now. Nobody is named by 0, because a browser keeps the headers
+/// that a 304 leaves out.
+pub fn say_for_whom(mut call: httpd.Call) needs { Services } {
+    let known: Option<i64> = try {
+        let asker = who_asks(call)?
+        .Some(if asker.caller is .Some(c) { c.account } else { 0 })
+    } catch {
+        Refusal { code, .. } => if code == .SessionEnded { .Some(0) } else { .None },
+        // The database did not answer. That says nothing about who it is.
+        _ => .None,
+    }
+    if known is .Some(account) { let _ = call.set_header(FOR_WHOM, "$account") }
 }
 
 /// The program that sent the request.

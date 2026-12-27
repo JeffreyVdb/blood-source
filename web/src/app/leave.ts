@@ -7,3 +7,6 @@ export function leaveTo(address: string): Promise<never> {
   window.location.assign(address);
   return new Promise(() => {});
 }
+
+/** Loads this page anew, when it is about another account than the one that is signed in now. */
+export const loadAnew = () => window.location.reload();

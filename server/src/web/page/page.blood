@@ -38,6 +38,7 @@ priv fn add(mut all: Vec<bs.web.Route>, file: u32, move routes: Vec<bs.web.Route
 pub fn page_at(path: str, id: u32) -> bs.web.Route { bs.web.Route { method: .Get, path: path.clone(), id } }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    bs.web.say_for_whom(mut call)
     match id / IDS {
         BROWSE => bs.web.page.browse.handle(mut call, id % IDS)?,
         HISTORY => bs.web.page.history.handle(mut call, id % IDS)?,

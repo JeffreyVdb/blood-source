@@ -6,6 +6,7 @@ import * as fields from '#texts/fields';
 import { BASE, change, forgetOnLeaving } from '../../api/page';
 import type { Email, PersonData } from '../../api/shapes-settings';
 import { accountAddress } from '../../app/addresses';
+import { leaveTo } from '../../app/leave';
 import { Avatar } from '../../design/Avatar';
 import { ConfirmByName } from '../../design/ConfirmByName';
 import { FormError, SendButton, TextField } from '../../design/Field';
@@ -138,9 +139,9 @@ function Emails(props: { data: PersonData }) {
   );
 }
 
-/** Changes the account, and forgets what the administration knows of it. */
+/** Changes the account. A disabled one looks different to administrators everywhere. */
 const changePerson = (name: string, body: object) =>
-  change('PATCH', userApi(name), body, { forget: [ADMIN] });
+  change('PATCH', userApi(name), body, { forget: [''] });
 
 function Role(props: { data: PersonData }) {
   const [asking, setAsking] = createSignal(false);
@@ -190,16 +191,20 @@ function Rename(props: { data: PersonData }) {
       if (name === props.data.person.name) return { at: 'new-username', text: t.sameAccountName };
       return undefined;
     },
-    send: async (values) => {
-      const name = values['new-username'].trim();
-      await change(
+    send: (values) =>
+      change(
         'POST',
         `${userApi(props.data.person.name)}/rename`,
-        { new_username: name },
+        { new_username: values['new-username'].trim() },
         { forget: [] },
-      );
+      ),
+    leaves: (values) => {
+      const address = personAddress(values['new-username'].trim());
+      // The name in the bar is one's own.
+      if (props.data.me) return leaveTo(address);
       forgetOnLeaving();
-      navigate(personAddress(name), { replace: true });
+      navigate(address, { replace: true });
+      return undefined;
     },
     saved: t.renamed,
     explain: belongsTo('new-username'),

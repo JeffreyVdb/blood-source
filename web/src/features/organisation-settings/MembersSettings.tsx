@@ -20,7 +20,6 @@ import { Time } from '../../design/Time';
 import { toast } from '../../design/toast';
 import { LeaveOrganisation } from '../account/LeaveOrganisation';
 import { ROLES } from '../account/roles';
-import { pagesOf } from './addresses';
 
 const memberPath = (organisation: string, name: string) =>
   `/api/blood-source/v1/organisations/${encodeURIComponent(organisation)}/members/${encodeURIComponent(name)}`;
@@ -48,7 +47,7 @@ export function MembersSettings(props: {
         memberPath(organisation(), member.name),
         { role },
         {
-          forget: [...pagesOf(organisation()), accountAddress(member.name)],
+          forget: [''],
         },
       );
       toast(NOW[role]({ name: member.name }));
@@ -140,12 +139,13 @@ function AddMember(props: { organisation: string }) {
         memberPath(props.organisation, name),
         { role: values.role },
         {
-          forget: [...pagesOf(props.organisation), accountAddress(name)],
+          forget: [''],
         },
       );
       toast(t.isIn({ name, organisation: props.organisation }));
       const field = document.querySelector<HTMLInputElement>('#member');
-      if (field) field.value = '';
+      // Not when the next name is in it already.
+      if (field?.value.trim() === name) field.value = '';
     },
     explain: (error) => ({
       at: 'member',
@@ -176,7 +176,7 @@ function Remove(props: { organisation: string; member: Member; onClose: () => vo
   const { busy, at, submit } = createForm<never>({
     send: async () => {
       await change('DELETE', memberPath(props.organisation, props.member.name), undefined, {
-        forget: [...pagesOf(props.organisation), accountAddress(props.member.name)],
+        forget: [''],
       });
       toast(t.removed({ name: props.member.name }));
       props.onClose();

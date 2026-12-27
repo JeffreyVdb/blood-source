@@ -20,8 +20,8 @@ interface Props {
 export const mayChange = (repo: Repo) => repo.permission !== 'read' && !repo.archived;
 
 const api = (repo: Repo, rest: string) => `/api/v1/repos${repoAddress(repo)}/${rest}`;
-/** The whole repository: its head counts branches, and its commits show their names. */
-const after = (repo: Repo) => ({ forget: [repoAddress(repo)] });
+/** The head of the repository counts branches, commits show their names, and lists the last push. */
+const after = { forget: [''] };
 
 function Buttons(props: ParentProps<{ busy: boolean; onClose: () => void }>) {
   return (
@@ -52,7 +52,7 @@ export function NewBranch(props: Props & { from?: string }) {
     },
     send: async ({ name, from }) => {
       const body = { new_branch_name: name.trim(), old_ref_name: from.trim() };
-      await change('POST', api(props.repo, 'branches'), body, after(props.repo));
+      await change('POST', api(props.repo, 'branches'), body, after);
       toast(t.created({ branch: name.trim() }));
       props.onClose();
     },
@@ -87,7 +87,7 @@ export function RenameBranch(props: Props & { name: string }) {
     },
     send: async ({ name }) => {
       const address = api(props.repo, `branches/${encodeURIComponent(props.name)}`);
-      await change('PATCH', address, { name: name.trim() }, after(props.repo));
+      await change('PATCH', address, { name: name.trim() }, after);
       toast(t.renamed({ from: props.name, to: name.trim() }));
       props.onClose();
     },
@@ -121,7 +121,7 @@ export function DeleteRef(
     send: async () => {
       const list = isBranch() ? 'branches' : 'tags';
       const address = api(props.repo, `${list}/${encodeURIComponent(props.name)}`);
-      await change('DELETE', address, undefined, after(props.repo));
+      await change('DELETE', address, undefined, after);
       toast(
         isBranch() ? t.deletedBranch({ branch: props.name }) : tags.deleted({ tag: props.name }),
       );
@@ -164,7 +164,7 @@ export function NewTag(props: Props) {
     },
     send: async ({ name, target, message }) => {
       const body = { tag_name: name.trim(), target: target.trim(), message: message.trim() };
-      await change('POST', api(props.repo, 'tags'), body, after(props.repo));
+      await change('POST', api(props.repo, 'tags'), body, after);
       toast(tags.created({ tag: name.trim() }));
       props.onClose();
     },
@@ -202,5 +202,5 @@ export const bringBack = (repo: Repo, name: string, commit: string) =>
     'POST',
     api(repo, 'branches'),
     { new_branch_name: name, old_ref_name: commit },
-    after(repo),
+    after,
   ).then(() => toast(t.broughtBack({ branch: name })));

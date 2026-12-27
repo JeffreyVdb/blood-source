@@ -2,14 +2,13 @@ import { useNavigate } from '@solidjs/router';
 import * as common from '#texts/common';
 import * as fields from '#texts/fields';
 import * as t from '#texts/new-organisation';
-import { isAboutName } from '../../api/client';
+import { badText, isAboutName } from '../../api/client';
 import { change } from '../../api/page';
 import { accountAddress } from '../../app/addresses';
 import { Answered } from '../../app/Answered';
 import { createNameCheck } from '../../app/check-name';
 import { createForm } from '../../app/form';
 import { Page } from '../../app/Page';
-import { useSession } from '../../app/session';
 import { usePage } from '../../app/use-page';
 import { Choices, FormError, NameField, SendButton, TextField } from '../../design/Field';
 import { TextShape } from '../../design/Shape';
@@ -31,14 +30,16 @@ export default function NewOrganisationPage() {
   );
 }
 
+type Field = 'name' | 'full_name' | 'description' | 'visibility';
+/** The fields of what the server calls so. */
+const TEXTS: Record<string, Field> = { 'full-name': 'full_name', description: 'description' };
+
 function Make() {
   const navigate = useNavigate();
-  const { session } = useSession();
   const { verdict, check } = createNameCheck('account');
-  const { busy, at, submit } = createForm<'name' | 'full_name' | 'description' | 'visibility'>({
+  const { busy, at, submit } = createForm<Field>({
     check: ({ name }) => (name.trim() ? undefined : { at: 'name', text: fields.enterName }),
     send: async ({ name, full_name, description, visibility }) => {
-      const me = session().person;
       const made = await change(
         'POST',
         '/api/v1/orgs',
@@ -49,14 +50,14 @@ function Make() {
           visibility,
         },
         {
-          forget: ['/', '/explore', '/repo/create', ...(me ? [accountAddress(me.name)] : [])],
+          forget: [''],
           read: (json) => json as { username: string },
         },
       );
       navigate(accountAddress(made.username));
     },
     explain: (error) => ({
-      at: isAboutName(error) ? 'name' : 'form',
+      at: isAboutName(error) ? 'name' : (TEXTS[badText(error) ?? ''] ?? 'form'),
       text: error.message,
     }),
   });

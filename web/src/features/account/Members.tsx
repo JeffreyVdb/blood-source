@@ -76,7 +76,7 @@ function Mine(props: { organisation: string; may: May }) {
         isPublic ? 'PUT' : 'DELETE',
         `/api/v1/orgs/${encodeURIComponent(props.organisation)}/public_members/${encodeURIComponent(me)}`,
         undefined,
-        { forget: [accountAddress(props.organisation), accountAddress(me)] },
+        { forget: [''] },
       );
       toast(isPublic ? t.nowPublic : t.nowHidden);
     } catch (error) {

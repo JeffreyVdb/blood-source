@@ -1,15 +1,13 @@
 import { change } from '../../api/page';
 import type { Repo } from '../../api/shapes';
-import { accountAddress, repoAddress } from '../../app/addresses';
+import { repoAddress } from '../../app/addresses';
 
 /** The address of a repository in the API of Forgejo. */
 export const repoApi = (repo: Repo) => `/api/v1/repos${repoAddress(repo)}`;
 
-/** Changes something about a repository, and forgets the pages that may show it. */
+/** Changes something about a repository. Every list of repositories may show it. */
 export const changeRepo = (repo: Repo, body: object) =>
-  change('PATCH', repoApi(repo), body, {
-    forget: [accountAddress(repo.owner), '/explore', '/user/settings', '/admin'],
-  });
+  change('PATCH', repoApi(repo), body, { forget: [''] });
 
 /** For a change after which the page has another address. */
 export const changeAndMove = (repo: Repo, body: object) =>

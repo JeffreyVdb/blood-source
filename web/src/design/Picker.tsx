@@ -9,6 +9,7 @@ import {
   Show,
 } from 'solid-js';
 import { usePreloadRoute } from '@solidjs/router';
+import * as t from '#texts/common';
 import { Icon } from './Icon';
 
 /** Something to pick: where it leads, or what it does. */
@@ -42,7 +43,9 @@ export function Picker(props: {
   onPick: (choice: Choice) => void;
   /** What stands there when nothing fits. */
   none: JSX.Element;
-  /** An answer is on its way. The list from before stays. */
+  /** Why the search failed, and a way to try again. It stands there also when something fits. */
+  failed?: { wrong: () => string | undefined; again: () => void };
+  /** An answer is on its way. The list from before stays, and Enter waits for the new one. */
   busy?: boolean;
 }) {
   const id = createUniqueId();
@@ -59,6 +62,8 @@ export function Picker(props: {
     return Math.max(0, found);
   });
   const current = () => flat()[at()];
+  /** Somebody went to it with the arrow keys since typing. */
+  const isChosen = () => marked()?.text === props.text && marked()?.id === current()?.id;
 
   onSettled(() => field?.focus());
   const rest = () => ({ choice: current(), moved: marked() !== undefined });
@@ -76,6 +81,22 @@ export function Picker(props: {
     const next = all[(to + all.length) % all.length];
     if (next) setMarked({ text: props.text, id: next.id });
   };
+  const take = (choice: Choice, isAside: boolean) => {
+    if (isAside && choice.to) window.open(choice.to, '_blank', 'noopener');
+    else props.onPick(choice);
+  };
+  // Enter came before the answer to what was typed. Until then the list is about other words.
+  let early: { text: string; isAside: boolean } | undefined;
+  createEffect(
+    () => ({ busy: props.busy, text: props.text, choice: current() }),
+    ({ busy, text, choice }) => {
+      if (early?.text !== text) early = undefined;
+      if (busy || !early) return;
+      const { isAside } = early;
+      early = undefined;
+      if (choice) take(choice, isAside);
+    },
+  );
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.isComposing) return;
     const steps: Record<string, number> = {
@@ -88,12 +109,13 @@ export function Picker(props: {
     const choice = current();
     if (step !== undefined) {
       event.preventDefault();
+      early = undefined;
       go(step);
-    } else if (event.key === 'Enter' && choice) {
+    } else if (event.key === 'Enter') {
       event.preventDefault();
-      if ((event.ctrlKey || event.metaKey) && choice.to)
-        window.open(choice.to, '_blank', 'noopener');
-      else props.onPick(choice);
+      const isAside = event.ctrlKey || event.metaKey;
+      if (props.busy && !isChosen()) early = { text: props.text, isAside };
+      else if (choice) take(choice, isAside);
     }
   };
 
@@ -168,7 +190,19 @@ export function Picker(props: {
       </div>
       {/* Beside the list, because a list may only hold choices. */}
       <div role="status" class="picker-none">
-        <Show when={flat().length === 0 && !props.busy}>{props.none}</Show>
+        <Show
+          when={props.failed?.wrong()}
+          fallback={<Show when={flat().length === 0 && !props.busy}>{props.none}</Show>}
+        >
+          {(wrong) => (
+            <p>
+              {wrong()}{' '}
+              <button class="as-link" type="button" onClick={() => props.failed?.again()}>
+                {t.tryAgain}
+              </button>
+            </p>
+          )}
+        </Show>
       </div>
     </div>
   );

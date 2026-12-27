@@ -34,6 +34,9 @@ export function Problem(props: { error: ApiError }) {
           <p>{t.checkProxy({ address: (words) => <code>{words}</code> })}</p>
         </div>
       </Match>
+      <Match when={props.error.kind === 'account'}>
+        <p>{props.error.message}</p>
+      </Match>
     </Switch>
   );
 }
