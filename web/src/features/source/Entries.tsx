@@ -27,6 +27,11 @@ export function Entries(props: { tree: Tree; path: string }) {
         {(last) => <LastCommit tree={props.tree} commit={last()} />}
       </Show>
       <table>
+        <colgroup>
+          <col class="tree-name" />
+          <col class="tree-commit" />
+          <col class="tree-time" />
+        </colgroup>
         <thead class="sr">
           <tr>
             <th scope="col">Name</th>

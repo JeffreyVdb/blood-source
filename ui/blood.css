@@ -236,7 +236,7 @@ textarea.input{line-height:1.5;resize:vertical}
 .pages{display:flex;align-items:center;justify-content:center;gap:var(--s4)}
 
 /* A working page: everything below the bar */
-.page{display:grid;align-content:start;gap:var(--s4);max-width:1180px;margin:auto;padding:var(--s6) clamp(16px,4vw,40px) var(--s8)}
+.page{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:var(--s4);max-width:1180px;margin:auto;padding:var(--s6) clamp(16px,4vw,40px) var(--s8)}
 .page:focus,h1:focus,h2:focus{outline:none}
 .choices{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3) var(--s5)}
 .address{overflow-wrap:anywhere}
@@ -338,7 +338,7 @@ pre.code{padding:var(--s4)}
 .rendered :not(pre)>code{padding:2px 5px;border-radius:5px;background:var(--hover)}
 .rendered table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse}
 .rendered :is(th,td){padding:6px var(--s3);border:1px solid var(--line);text-align:left}
-.rendered blockquote{margin:0;padding:var(--s3) var(--s4);border-radius:var(--r-control);background:var(--hover)}
+.rendered blockquote{margin-inline:0;margin-bottom:0;padding:var(--s3) var(--s4);border-radius:var(--r-control);background:var(--hover)}
 .rendered blockquote>*+*{margin-top:var(--s2)}
 .rendered hr{height:1px;border:0;background:var(--line)}
 

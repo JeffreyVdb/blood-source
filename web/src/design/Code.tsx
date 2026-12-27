@@ -214,9 +214,12 @@ function paintNear(element: HTMLElement, block: Block) {
 }
 
 function paint(element: HTMLElement, block: Block) {
-  // Replacing text would drop the selection of somebody who is just marking it.
+  // Replacing text would drop the selection of somebody who is just marking it. Then later.
   const selection = document.getSelection();
-  if (selection && !selection.isCollapsed && selection.containsNode(element, true)) return;
+  if (selection && !selection.isCollapsed && selection.containsNode(element, true)) {
+    setTimeout(() => element.isConnected && paintNear(element, block), 2000);
+    return;
+  }
   const all = document.createDocumentFragment();
   block.lines.forEach((line, at) => {
     paintLine(all, line, block.marks[at]);
