@@ -210,7 +210,7 @@ def merge_request(a):
 
 def tool(a, script):
     """Runs a script with the command lines at hand, signed in, and keeps what it prints."""
-    home = f"/work/agent/home-{a.port}"
+    home = f"/work/agent/home-{a.name}"
     done = podman("exec", "-i", "bs3b-bench-client", "sh", "-s", input=f"""set -e; export HOME={home} NO_COLOR=1 PATH=/tools:$PATH; cd {home}; HOST=http://127.0.0.1:{a.port}
 {script}""", ok=False)
     assert done.returncode == 0, (a.server.variant, (done.stdout + done.stderr).replace(a.token, "…")[-2000:])
@@ -219,7 +219,7 @@ def tool(a, script):
 
 def before_command_line(a):
     sign_in = f"echo {a.token} | gt auth login --host $HOST --with-token --credential-store file" if a.server.program == GITEA else f"fj -H $HOST auth add-token {a.token}"
-    podman("exec", "-i", "bs3b-bench-client", "sh", "-s", input=f"""set -e; H=/work/agent/home-{a.port}; mkdir -p $H; cd $H; export HOME=$H
+    podman("exec", "-i", "bs3b-bench-client", "sh", "-s", input=f"""set -e; H=/work/agent/home-{a.name}; mkdir -p $H; cd $H; export HOME=$H
 git config --global user.name Ada; git config --global user.email ada@example.org; git config --global credential.helper store
 git config --global push.autoSetupRemote true; git config --global --add safe.directory '*'
 echo "http://ada:{a.token}@127.0.0.1%3a{a.port}" > .git-credentials
