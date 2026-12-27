@@ -69,6 +69,13 @@ const relativeDay = later(() => new Intl.RelativeTimeFormat(LANGUAGE, { numeric:
 export const distance = (count: number, unit: Intl.RelativeTimeFormatUnit) =>
   (unit === 'day' ? relativeDay() : relative()).format(count, unit);
 
+const all = later(() => new Intl.ListFormat(LANGUAGE));
+/** 'ISC, MIT and Zlib', in a sentence. */
+export const listInWords = (names: string[]) => all().format(names);
+const units = later(() => new Intl.ListFormat(LANGUAGE, { type: 'unit', style: 'short' }));
+/** 'ISC, MIT, Zlib', for names that stand alone. */
+export const list = (names: string[]) => units().format(names);
+
 const plurals = later(() => new Intl.PluralRules(LANGUAGE));
 /** Which plural form a number takes. Only for the modules that scripts/pack-i18n makes. */
 export const form = (count: number) => plurals().select(count);

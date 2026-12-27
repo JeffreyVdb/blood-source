@@ -1,3 +1,4 @@
+import * as t from '#texts/source';
 import type { CommitLine, Repo } from '../../api/shapes';
 import { commitAddress, shortId } from '../../app/addresses';
 import { Author } from '../../design/Avatar';
@@ -13,8 +14,7 @@ export function LastCommitLine(props: { repo: Repo; commit: CommitLine }) {
         {props.commit.subject}
       </a>
       <span class="last-when">
-        <a class="last-id" href={address()}>
-          <span class="sr">Commit </span>
+        <a class="last-id" href={address()} aria-label={t.commit({ id: shortId(props.commit.id) })}>
           <code>{shortId(props.commit.id)}</code>
         </a>
         <Time at={props.commit.committed_at} />

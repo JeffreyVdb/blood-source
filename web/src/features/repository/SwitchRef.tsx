@@ -1,4 +1,6 @@
 import { useNavigate } from '@solidjs/router';
+import * as repository from '#texts/repository';
+import * as t from '#texts/repository-switch';
 import { createEffect, createMemo, createSignal } from 'solid-js';
 import { getJson } from '../../api/client';
 import { BASE, fetchPage } from '../../api/page';
@@ -14,6 +16,11 @@ const TYPING_MS = 70;
 const SHOWN = 30;
 /** The start of an id: at least as long as Git asks for. */
 const ID = /^[0-9a-f]{4,64}$/i;
+
+const TITLES = {
+  branch: { all: repository.branches, first: t.firstBranches },
+  tag: { all: repository.tags, first: t.firstTags },
+};
 
 interface Names {
   names: string[];
@@ -67,7 +74,7 @@ export default function SwitchRef(props: SwitcherProps & { onClose: () => void }
       const top = `${repoAddress(props.repo)}/src/${kind}/${encodePath(name)}`;
       if (!(await fetchPage(top)).error) {
         navigate(top);
-        toast(`${path} does not exist at ${name}. These are the files there.`);
+        toast(t.notThere({ path, name }));
         return;
       }
     }
@@ -83,43 +90,39 @@ export default function SwitchRef(props: SwitcherProps & { onClose: () => void }
         <>
           <Icon name={isHere ? 'check' : ICONS[kind]} />
           <span class="picker-words">
-            {kind === 'commit' ? `Commit ${name}` : name}
-            {isHere ? <span class="sr"> (here)</span> : null}
+            {kind === 'commit' ? t.commit({ id: name }) : name}
+            {isHere ? <span class="sr"> {t.here}</span> : null}
           </span>
           {kind === 'branch' && name === props.repo.default_branch ? (
-            <span class="label">Default</span>
+            <span class="label">{t.isDefault}</span>
           ) : null}
         </>
       ),
     };
   };
-  const group = (title: string, kind: 'branch' | 'tag'): ChoiceGroup => {
+  const group = (kind: 'branch' | 'tag'): ChoiceGroup => {
     const { names, more } = found()?.[kind] ?? NONE;
     return {
-      name: more ? `${title} (the first ${names.length}: type to find others)` : title,
+      name: more ? TITLES[kind].first({ count: names.length }) : TITLES[kind].all,
       choices: names.map((name) => choice(kind, name)),
     };
   };
   const groups = createMemo(() => {
     const now = text().trim();
     const id = ID.test(now) ? [choice('commit', now.toLowerCase())] : [];
-    return [group('Branches', 'branch'), group('Tags', 'tag'), { name: 'Commits', choices: id }];
+    return [group('branch'), group('tag'), { name: repository.commits, choices: id }];
   });
 
   return (
-    <Dialog
-      title={props.label ?? 'Switch branch or tag'}
-      kind="top"
-      onClose={() => props.onClose()}
-    >
+    <Dialog title={props.label ?? repository.switchRef} kind="top" onClose={() => props.onClose()}>
       <Picker
-        label={props.label ?? 'Switch branch or tag'}
-        placeholder="A branch, a tag or the id of a commit"
+        label={props.label ?? repository.switchRef}
+        placeholder={t.placeholder}
         text={text()}
         onText={setText}
         groups={groups()}
         busy={busy()}
-        none={<p>No branch or tag has this in its name.</p>}
+        none={<p>{t.none}</p>}
         onPick={(picked) => {
           if (picked.to) void go(picked.to, picked.id);
         }}

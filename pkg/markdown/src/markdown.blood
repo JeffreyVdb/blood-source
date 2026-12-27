@@ -4,7 +4,8 @@
 /// a list of elements and attributes and escapes everything else. HTML in the text takes the same way.
 /// docs/HIGHLIGHTING.md describes the limits and what is deliberately different from GitHub.
 ///
-/// Classes in the output, for the style sheet. There are no others, and no `style`:
+/// Classes in the output, for the style sheet. There are no others, and no `style`. The few English words
+/// here are put into another language by `web/src/design/Rendered.tsx`, which finds them by these classes:
 ///
 ///     code        <pre class="code"><code><i class="kw">fn</i> <i class="fn">main</i>()</code></pre>
 ///                 kw ty at fn st nu co, as in files. Code in a line is a plain <code>.

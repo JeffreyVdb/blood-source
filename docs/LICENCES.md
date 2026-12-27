@@ -13,7 +13,7 @@ It never guesses. A text is a licence only if every word of it is there, in the 
    - `Custom { contains }`: something in it is not known. `contains` names the licences whose complete text or notice, or whose SPDX line, is in the file as well. Show them as "contains the text of", never as the licence of the project.
 3. `together` puts the answers for several files into one list, each licence once.
 
-`Found.spdx()` is the identifier and `Found.link()` the page of SPDX. `Licence.about()` has the name, what is permitted, required and excluded, and whether the OSI or the FSF accept the licence. The Business Source License, the Server Side Public License and the Elastic License are accepted by neither, so `is_open()` is false for them.
+`Found.spdx()` is the identifier and `Found.link()` the page of SPDX. `Licence.about()` has the name, what is permitted, required and excluded as rules with a `code()`, and whether the OSI or the FSF accept the licence. The Business Source License, the Server Side Public License and the Elastic License are accepted by neither, so `is_open()` is false for them.
 
 At most 256 KiB of a file are read. A longer file is custom, because nobody looked at the rest.
 
@@ -42,7 +42,7 @@ So MIT with the Commons Clause, with "not" inserted, or with "Not for commercial
 
 ### GNU licences: "only" or "or later"
 
-The text is the same for both, so it cannot tell. Then `said` is `Unsaid`, and the identifier has no ending: `GPL-3.0`. SPDX calls that form [outdated](https://spdx.org/licenses/GPL-3.0.html) and defines it as "only". We use it anyway, because either of the new identifiers would claim something that nobody wrote. `Said.words()` has a sentence for the page.
+The text is the same for both, so it cannot tell. Then `said` is `Unsaid`, and the identifier has no ending: `GPL-3.0`. SPDX calls that form [outdated](https://spdx.org/licenses/GPL-3.0.html) and defines it as "only". We use it anyway, because either of the new identifiers would claim something that nobody wrote. `Said.code()` is what answers call it, and the interface has a sentence for each.
 
 `GPL-3.0-only` or `GPL-3.0-or-later` is the answer if the file has the notice of the licence, an SPDX line, or is named like that, as in `LICENSES/GPL-3.0-or-later.txt`. The example of a notice at the end of the GPL itself does not count. If one place says "only" and another "or later", `said` is `Both`, and the identifier has no ending either. In an SPDX line, `GPL-2.0` means "only", because there the definition of SPDX applies.
 
@@ -71,13 +71,13 @@ That is not clear enough to put the texts into a repository under MIT. The texts
 
 - The repository and the binary have **hashes and numbers of words only**, about 29 KB.
 - The tests need the texts. `scripts/setup` downloads them into `build/downloads/licences` and checks them against `scripts/licences.lock`. They are never packed.
-- The summaries in `about.blood` were written for this project from the texts of the licences.
+- The summaries in `about.blood`, and the words for their rules in `locales/en-GB.po`, were written for this project from the texts of the licences.
 
 ## How to add a licence
 
 1. Add its identifier and the name of SPDX's file to `TEXTS` in `scripts/pack-licences`, and its variant to `VARIANTS`.
 2. Run `scripts/pack-licences`. It downloads the templates of the version in `LIST` and writes `fingerprints.blood`. `--show` (after a directory that has the templates) prints how they were understood.
-3. In `about.blood`, add the variant to `Licence` and `LICENCES`, its identifier to `Licence.id`, and its summary to `Licence.about`. Read the licence itself for that. Use the phrases that are there, and add one only if none fits. `title_words` are the words that its titles have.
+3. In `about.blood`, add the variant to `Licence` and `LICENCES`, its identifier to `Licence.id`, and its summary to `Licence.about`. Read the licence itself for that. Use the rules that are there, and add one only if none fits: with a code in `about.blood`, its words in `locales/en-GB.po`, and a line in `web/src/features/licence/rules.ts`. A test fails if the interface has no words for a code. `title_words` are the words that its titles have.
 4. Add its text to `scripts/licences.lock` and run `scripts/setup`.
 5. Run the tests. They try every licence with changes that must not matter and changes that must. The number of licences is in a test too.
 

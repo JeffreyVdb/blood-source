@@ -104,22 +104,18 @@ export interface BlameAnswer extends AtFile {
   blame: { complete: boolean; ranges: BlameRange[]; commits: CommitLine[] } | null;
 }
 
-export interface LicenceRule {
-  words: string;
-  /** When it applies. Empty when that is always. */
-  detail: string;
-}
-
 export interface Licence {
   id: string;
   name: string;
   osi: boolean;
   fsf: boolean;
   about: string;
+  /** Whether later versions count too, as a code. Empty where that is no question. */
   versions: string;
-  permitted: LicenceRule[];
-  required: LicenceRule[];
-  excluded: LicenceRule[];
+  /** Codes. The words are in features/licence/rules.ts. */
+  permitted: string[];
+  required: string[];
+  excluded: string[];
 }
 
 export interface LicenceAnswer extends OfRepo {

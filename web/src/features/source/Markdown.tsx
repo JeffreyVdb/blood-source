@@ -1,4 +1,5 @@
 import { useLocation } from '@solidjs/router';
+import * as t from '#texts/source';
 import { createEffect, Show } from 'solid-js';
 import type { Point, Repo } from '../../api/shapes';
 import type { Image, Readme as ReadmeData } from '../../api/shapes-source';
@@ -51,7 +52,7 @@ export function Markdown(props: { html: string; images?: Image[] }) {
         element.addEventListener(
           'error',
           ({ target }) => {
-            if (target instanceof HTMLImageElement) putLink(target, "can't be shown");
+            if (target instanceof HTMLImageElement) putLink(target, BROKEN);
           },
           true,
         );
@@ -69,7 +70,7 @@ function prepare(box: HTMLElement, images: Image[]) {
     const image = known.get(img.getAttribute('src') ?? '');
     if (!image) continue;
     const { width, height, pointer } = image;
-    if (pointer) putLink(img, 'stored with Git LFS');
+    if (pointer) putLink(img, IN_LFS);
     else if (width && height) {
       // Whoever wrote a size meant it. The shape is enough to keep the place then.
       if (!img.hasAttribute('width') && !img.hasAttribute('height')) {
@@ -95,12 +96,19 @@ function reachable(box: HTMLElement): (() => void) | undefined {
   return () => observer.disconnect();
 }
 
+interface Why {
+  about: (v: { alt: string }) => string;
+  withoutWords: string;
+}
+const BROKEN: Why = { about: t.imageBroken, withoutWords: t.imageBrokenWithoutWords };
+const IN_LFS: Why = { about: t.imageInLfs, withoutWords: t.imageInLfsWithoutWords };
+
 /** In place of an image that there is none of: what it was, and the way to its file. */
-function putLink(img: HTMLImageElement, why: string) {
+function putLink(img: HTMLImageElement, why: Why) {
   const inLink = img.closest('a') !== null;
   const words = document.createElement(inLink ? 'span' : 'a');
   words.className = 'remote-image';
-  words.textContent = `Image: ${img.alt || 'no description'} (${why})`;
+  words.textContent = img.alt ? why.about({ alt: img.alt }) : why.withoutWords;
   const [, before, rest] =
     /^(\/[^/]+\/[^/]+\/)media(\/.*)$/.exec(img.getAttribute('src') ?? '') ?? [];
   if (words instanceof HTMLAnchorElement && before && rest) words.href = `${before}src${rest}`;
@@ -149,7 +157,7 @@ export function Readme(props: { repo: Repo; point: Point; readme: ReadmeData | n
               when={readme().html}
               fallback={
                 <p class="panel">
-                  It can't be shown here. <a href={link()}>Open the file</a>
+                  {t.readmeNotShown({ link: (words) => <a href={link()}>{words}</a> })}
                 </p>
               }
             >

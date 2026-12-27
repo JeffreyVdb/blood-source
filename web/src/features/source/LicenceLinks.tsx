@@ -1,7 +1,10 @@
+import * as repository from '#texts/repository';
+import * as t from '#texts/source';
 import { For, Show } from 'solid-js';
 import type { Point, Repo } from '../../api/shapes';
 import type { LicenceNames } from '../../api/shapes-source';
 import { encodePath, repoAddress } from '../../app/addresses';
+import { list } from '../../app/language';
 import { Icon } from '../../design/Icon';
 
 /**
@@ -16,12 +19,13 @@ export function LicenceLinks(props: { repo: Repo; point: Point; licences: Licenc
   return (
     <div class="licences">
       <Show when={known().length > 0}>
-        <a class="licence" href={`${repoAddress(props.repo)}/licence`}>
+        <a
+          class="licence"
+          href={`${repoAddress(props.repo)}/licence`}
+          aria-label={(known().length > 1 ? t.licences : t.licence)({ names: list(known()) })}
+        >
           <Icon name="licence" />
-          <span>
-            <span class="sr">{known().length > 1 ? 'Licences: ' : 'Licence: '}</span>
-            {known().join(', ')}
-          </span>
+          <span>{list(known())}</span>
         </a>
       </Show>
       <For each={custom().slice(0, 3)}>
@@ -29,27 +33,23 @@ export function LicenceLinks(props: { repo: Repo; point: Point; licences: Licenc
           <a
             class="licence"
             title={file.path}
+            aria-label={custom().length > 1 ? t.customLicenceIn({ path: file.path }) : undefined}
             href={`${repoAddress(props.repo)}/src/${props.point.kind}/${encodePath(props.point.name)}/${file.link}`}
           >
             <Icon name="licence" />
-            <span>
-              Custom licence
-              <Show when={custom().length > 1}>
-                <span class="sr"> in {file.path}</span>
-              </Show>
-            </span>
+            <span>{repository.customLicence}</span>
           </a>
         )}
       </For>
       <Show when={custom().length > 3}>
-        <a href={`${repoAddress(props.repo)}/licence`}>All licences</a>
+        <a href={`${repoAddress(props.repo)}/licence`}>{t.allLicences}</a>
       </Show>
       <Show when={known().length + custom().length === 0 && mayWrite()}>
         <span class="licence none">
           <Icon name="licence" />
-          No licence
+          {t.noLicence}
         </span>
-        <span class="licence-hint muted small">Only those who can push see this.</span>
+        <span class="licence-hint muted small">{t.onlyWritersSee}</span>
       </Show>
     </div>
   );

@@ -127,14 +127,14 @@ pub fn Found.spdx(f: Found) -> str {
 /// The page of SPDX about it.
 pub fn Found.link(f: Found) -> str { "https://spdx.org/licenses/${f.spdx()}.html" }
 
-/// A sentence for people about later versions, or "" where the question does not arise.
-pub fn Said.words(s: Said) -> str {
+/// What answers call it, or "" where the question does not arise. A code never changes.
+pub fn Said.code(s: Said) -> str {
     match s {
         .Fixed => "",
-        .Unsaid => "The file does not say whether later versions of this licence may be used too.",
-        .Only => "Only this version of the licence counts.",
-        .OrLater => "Later versions of this licence may be used too.",
-        .Both => "One place says that later versions of this licence may be used too, and another says that they may not.",
+        .Unsaid => "unsaid",
+        .Only => "only",
+        .OrLater => "or-later",
+        .Both => "both",
     }
 }
 

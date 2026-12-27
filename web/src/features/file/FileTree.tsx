@@ -1,5 +1,6 @@
 import { useNavigate } from '@solidjs/router';
-import { number } from '../../app/language';
+import * as t from '#texts/file';
+import * as repository from '#texts/repository';
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
 import { inWords } from '../../api/client';
 import { fetchPage } from '../../api/page';
@@ -15,6 +16,8 @@ const ROW = 30;
 const TALL_ROW = 44;
 /** Lines that are there above and below what one sees. */
 const MORE = 12;
+/** The server sends no more: docs/WEB.md. */
+const MOST_FILES = 100_000;
 const TYPING_MS = 600;
 /** Somebody who holds an arrow key down passes many files. */
 const STAY_MS = 90;
@@ -181,7 +184,7 @@ export function FileTree(props: {
       <div
         class={['files-tree', { tall: props.tall }]}
         role="tree"
-        aria-label="Files"
+        aria-label={repository.files}
         aria-busy={tree() ? undefined : 'true'}
         aria-activedescendant={activeRow() ? `${id}-${activeRow()?.at}` : undefined}
         tabindex="0"
@@ -218,7 +221,7 @@ export function FileTree(props: {
         </div>
       </div>
       <Show when={isCut()}>
-        <p class="files-note">Only the first {number(100_000)} files are here.</p>
+        <p class="files-note">{t.treeIsCut({ count: MOST_FILES })}</p>
       </Show>
     </Show>
   );

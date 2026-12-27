@@ -1,5 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { number } from '../../app/language';
+import * as t from '#texts/file';
 import { Show } from 'solid-js';
 import type { AtFile, FileFacts } from '../../api/shapes-source';
 import { placeAddress } from '../../app/addresses';
@@ -34,7 +34,7 @@ export function FileHead(props: {
   const isBlob = () => file().kind === 'file' || file().kind === 'program';
   const name = () => props.at.path.slice(props.at.path.lastIndexOf('/') + 1);
   const copy = async (text: string, words: string) =>
-    toast((await copyText(text)) ? words : 'The browser did not allow copying.');
+    toast((await copyText(text)) ? words : t.notCopied);
   return (
     <div class="file-head">
       <Facts file={file()} />
@@ -51,26 +51,26 @@ export function FileHead(props: {
             )}
           >
             <Icon name={props.view === 'blame' ? 'file' : 'blame'} />
-            {props.view === 'blame' ? 'File' : 'Blame'}
+            {props.view === 'blame' ? t.toFile : t.toBlame}
           </a>
         </Show>
         <a class="tool" href={placeAddress(props.at.repo, props.at.point, props.at, 'commits')}>
           <Icon name="history" />
-          History
+          {t.history}
         </a>
         <Show when={isBlob()}>
           <a class="tool" href={rawAddress(props.at)} rel="external">
-            Raw
+            {t.raw}
           </a>
           <Show when={hasText()}>
-            <CopyButton label="Copy the contents" text={textOf(file())} />
+            <CopyButton label={t.copyContents} text={textOf(file())} />
           </Show>
           <a
             class="icon-button"
             href={rawAddress(props.at)}
             download={name()}
-            aria-label="Download"
-            title="Download"
+            aria-label={t.download}
+            title={t.download}
           >
             <Icon name="download" />
           </a>
@@ -79,7 +79,7 @@ export function FileHead(props: {
           class="icon-button"
           kind="list"
           align="end"
-          label="More about this file"
+          label={t.more}
           button={<Icon name="more" />}
         >
           {(close) => (
@@ -88,11 +88,11 @@ export function FileHead(props: {
                 type="button"
                 onClick={() => {
                   close();
-                  void copy(props.at.path, 'The path is copied.');
+                  void copy(props.at.path, t.pathIsCopied);
                 }}
               >
                 <Icon name="copy" />
-                Copy the path
+                {t.copyPath}
               </button>
               <button
                 type="button"
@@ -100,11 +100,11 @@ export function FileHead(props: {
                   close();
                   const lines = window.location.hash;
                   const address = lastingAddress(props.at, props.view) + lines;
-                  void copy(window.location.origin + address, 'The permanent link is copied.');
+                  void copy(window.location.origin + address, t.linkIsCopied);
                 }}
               >
                 <Icon name="link" />
-                Copy a permanent link
+                {t.copyLink}
               </button>
             </>
           )}
@@ -115,7 +115,6 @@ export function FileHead(props: {
 }
 
 function Facts(props: { file: FileFacts }) {
-  const lines = () => props.file.lines;
   const isText = () => props.file.what === 'text';
   return (
     <ul class="file-facts">
@@ -125,26 +124,24 @@ function Facts(props: { file: FileFacts }) {
         </li>
       </Show>
       <Show when={isText()}>
-        <li class="num">
-          {number(lines())} {lines() === 1 ? 'line' : 'lines'}
-        </li>
+        <li class="num">{t.lines({ count: props.file.lines })}</li>
       </Show>
       <Show when={props.file.kind !== 'submodule' && props.file.kind !== 'link'}>
-        <li class="num" title={`${number(props.file.size)} bytes`}>
+        <li class="num" title={t.bytes({ count: props.file.size })}>
           {sizeInWords(props.file.size)}
         </li>
       </Show>
       <Show when={props.file.kind === 'program'}>
-        <li title={`Mode ${props.file.mode} in Git`}>Program</li>
+        <li title={t.mode({ mode: props.file.mode })}>{t.program}</li>
       </Show>
       <Show when={isText() && props.file.encoding !== 'UTF-8'}>
         <li>{props.file.encoding}</li>
       </Show>
       <Show when={isText() && props.file.crlf}>
-        <li>Windows line ends</li>
+        <li>{t.crlf}</li>
       </Show>
       <Show when={isText() && props.file.open_end}>
-        <li>No line break at the end</li>
+        <li>{t.openEnd}</li>
       </Show>
     </ul>
   );

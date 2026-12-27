@@ -33,10 +33,19 @@ interface File { kind: 'file'|'program'|'link'|'submodule'; mode; id; size; what
   language; encoding; crlf: boolean; lines: number; open_end: boolean; picture: { format; width: number|null; height: number|null }|null;
   target: { text; link: string|null; kind; outside: boolean }|null; pointer: Pointer|null; address: string|null; code?: Code }
 interface Range { first; lines; commit: number; original; before?: { commit; link } }
-interface Licence { id; name; osi: boolean; fsf: boolean; about; versions; permitted: Rule[]; required: Rule[]; excluded: Rule[] }  // Rule { words; detail }
+interface Licence { id; name; osi: boolean; fsf: boolean; about; versions; permitted: string[]; required: string[]; excluded: string[] }  // codes, see below
 ```
 
 `web/src/api/shapes.ts` and `shapes-source.ts` have them in full.
+
+What a licence means comes as codes, because answers have no language. The interface has the words, in `web/src/features/licence/rules.ts`. A code never gets another meaning, and new ones can be added.
+
+| Field | Codes |
+|---|---|
+| `permitted` | `commercial`, `change`, `share`, `private`, `patents`, `in-others`, `later-licence` |
+| `required` | `notice`, `notice-in-source`, `state-changes`, `notice-file`, `same-licence`, `same-licence-files`, `same-licence-library`, `same-licence-source`, `share-alike`, `network-source`, `service-source`, `share-or-rename`, `rename`, `attribution`, `no-claim`, `send-changes`, `protect-others`, `buy-for-more` |
+| `excluded` | `warranty`, `liability`, `trademarks`, `patents`, `endorsement`, `production`, `service`, `licence-keys`, `sell-alone` |
+| `versions` | `unsaid`, `only`, `or-later`, `both`: whether later versions of a GNU licence count too. Empty for all other licences |
 
 A **`Tree`** has at most 10,000 entries, and `total` says how many there are. `entry.last` is a place in `last_commits.commits`. `last_commits` and `last` are `null` when finding them took too long. `entry.link` is there only for a name that is not UTF-8, and is how its address is written.
 

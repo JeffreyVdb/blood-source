@@ -1,38 +1,43 @@
 import type { JSX } from '@solidjs/web';
+import * as repository from '#texts/repository';
+import * as t from '#texts/licence';
 import { For, Match, Show, Switch } from 'solid-js';
 import type { Point, Repo } from '../../api/shapes';
-import type { Licence, LicenceAnswer, LicenceRule } from '../../api/shapes-source';
+import type { Licence, LicenceAnswer } from '../../api/shapes-source';
 import { Answered } from '../../app/Answered';
 import { placeAddress, pointName } from '../../app/addresses';
+import { list, listInWords } from '../../app/language';
 import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { CopyButton } from '../../design/CopyButton';
 import { Icon, type IconName } from '../../design/Icon';
 import { TextShape } from '../../design/Shape';
+import { ruleOf, VERSIONS } from './rules';
 import './licence.css';
 
 /** `/{owner}/{repo}/licence`: what one may do with this, in short, and the full text below. */
 export default function LicencePage() {
   const page = usePage<LicenceAnswer>();
   return (
-    <Answered page={page()} waiting={<TextShape title="Licence" />}>
+    <Answered page={page()} waiting={<TextShape title={t.title} />}>
       {(data) => (
-        <Page title={data().licences.length > 1 ? 'Licences' : 'Licence'}>
-          <Show when={data().files.length > 0} fallback={<None repo={data().repo} />}>
-            <p class="lead prose">{inShort(data())}</p>
-            <For each={data().licences}>{(licence) => <Summary licence={licence} />}</For>
-            <Show when={data().licences.length > 0}>
-              <p class="prose muted">
-                These lists are a short form, and not legal advice. What counts is the text itself.
-              </p>
-            </Show>
-            <Show when={data().point}>
-              {(point) => (
+        <Page title={data().licences.length > 1 ? t.titleOfSeveral : t.title}>
+          <Show
+            when={data().files.length > 0 ? data().point : null}
+            fallback={<None repo={data().repo} />}
+          >
+            {(point) => (
+              <>
+                <p class="lead prose">{inShort(data(), point())}</p>
+                <For each={data().licences}>{(licence) => <Summary licence={licence} />}</For>
+                <Show when={data().licences.length > 0}>
+                  <p class="prose muted">{t.noAdvice}</p>
+                </Show>
                 <For each={data().files}>
                   {(file) => <Text file={file} repo={data().repo} point={point()} />}
                 </For>
-              )}
-            </Show>
+              </>
+            )}
           </Show>
         </Page>
       )}
@@ -40,34 +45,21 @@ export default function LicencePage() {
   );
 }
 
-function inShort({ licences, files, point }: LicenceAnswer): string {
+/** Each of them is a sentence. */
+function inShort({ licences, files }: LicenceAnswer, at: Point): string {
+  const point = pointName(at);
   const custom = files.filter((file) => file.reading === 'custom').length;
-  const where = point ? ` at ${pointName(point)}` : '';
-  const parts: string[] = [];
-  if (licences.length > 0) {
-    const names = licences.map((licence) => licence.name);
-    const last = names.pop();
-    parts.push(`Found${where}: ${names.length > 0 ? `${names.join(', ')} and ${last}` : last}.`);
-  }
-  if (custom > 0)
-    parts.push(
-      custom === 1
-        ? 'One file has terms of its own. Read them below.'
-        : `${custom} files have terms of their own. Read them below.`,
-    );
-  if (parts.length === 0) parts.push(`The licence file${where} is empty.`);
-  return parts.join(' ');
+  const all: string[] = [];
+  if (licences.length > 0)
+    all.push(t.found({ point, names: listInWords(licences.map((licence) => licence.name)) }));
+  if (custom > 0) all.push(t.customFiles({ count: custom }));
+  return all.length > 0 ? all.join(' ') : t.onlyEmpty({ point });
 }
 
 function None(props: { repo: Repo }) {
   return (
     <div class="sheet panel">
-      <p class="prose">
-        No licence file was found on the default branch.{' '}
-        {props.repo.permission === 'read'
-          ? 'Ask the owner what you may do with this.'
-          : 'Add a file named LICENSE at the top of the repository to say what others may do with it.'}
-      </p>
+      <p class="prose">{props.repo.permission === 'read' ? t.noneToReader : t.noneToWriter}</p>
     </div>
   );
 }
@@ -80,28 +72,28 @@ function Summary(props: { licence: Licence }) {
         <h2 class="title">{props.licence.name}</h2>
         <span class="licence-marks">
           <Show when={props.licence.osi}>
-            <span class="label" title="Accepted by the Open Source Initiative">
-              Open source
+            <span class="label" title={t.openSourceWhy}>
+              {t.openSource}
             </span>
           </Show>
           <Show when={props.licence.fsf}>
-            <span class="label" title="Accepted by the Free Software Foundation">
-              Free software
+            <span class="label" title={t.freeSoftwareWhy}>
+              {t.freeSoftware}
             </span>
           </Show>
         </span>
       </header>
       <div class="licence-rules">
-        <Rules title="Permitted" kind="may" icon="check" rules={props.licence.permitted} />
-        <Rules title="Required" kind="must" icon="issue" rules={props.licence.required} />
-        <Rules title="Excluded" kind="not" icon="close" rules={props.licence.excluded} />
+        <Rules title={t.permitted} kind="may" icon="check" codes={props.licence.permitted} />
+        <Rules title={t.required} kind="must" icon="issue" codes={props.licence.required} />
+        <Rules title={t.excluded} kind="not" icon="close" codes={props.licence.excluded} />
       </div>
-      <Show when={props.licence.versions}>
-        <p class="panel licence-more">{props.licence.versions}</p>
+      <Show when={VERSIONS[props.licence.versions]}>
+        <p class="panel licence-more">{VERSIONS[props.licence.versions]}</p>
       </Show>
       <p class="panel licence-more">
         <a href={props.licence.about} rel="nofollow noopener noreferrer external">
-          {props.licence.id} at SPDX
+          {t.atSpdx({ id: props.licence.id })}
         </a>
       </p>
     </section>
@@ -112,14 +104,15 @@ function Rules(props: {
   title: string;
   kind: 'may' | 'must' | 'not';
   icon: IconName;
-  rules: LicenceRule[];
+  codes: string[];
 }): JSX.Element {
+  const rules = () => props.codes.map((code) => ruleOf(props.kind, code));
   return (
     <div class={['rules', props.kind]}>
       <h3>{props.title}</h3>
-      <Show when={props.rules.length > 0} fallback={<p class="muted">Nothing</p>}>
+      <Show when={rules().length > 0} fallback={<p class="muted">{t.nothing}</p>}>
         <ul>
-          <For each={props.rules}>
+          <For each={rules()}>
             {(rule) => (
               <li>
                 <span class="rule-mark">
@@ -151,25 +144,25 @@ function Text(props: { file: LicenceAnswer['files'][number]; repo: Repo; point: 
         </a>
         <span class="muted licence-reading">
           <Switch>
-            <Match when={props.file.reading === 'empty'}>Empty</Match>
+            <Match when={props.file.reading === 'empty'}>{t.isEmpty}</Match>
             <Match when={props.file.reading === 'custom'}>
               {props.file.licences.length > 0
-                ? `${props.file.licences.join(', ')} with other words added`
-                : 'Custom licence'}
+                ? t.withMore({ names: list(props.file.licences) })
+                : repository.customLicence}
             </Match>
-            <Match when={props.file.reading === 'known'}>{props.file.licences.join(', ')}</Match>
+            <Match when={props.file.reading === 'known'}>{list(props.file.licences)}</Match>
           </Switch>
         </span>
-        <CopyButton text={props.file.text} label={`Copy the text of ${props.file.path}`} />
+        <CopyButton text={props.file.text} label={t.copyText({ path: props.file.path })} />
       </header>
-      <Show when={props.file.text} fallback={<p class="panel">This file is empty.</p>}>
-        <pre class="licence-text" tabindex="0" aria-label={`The text of ${props.file.path}`}>
+      <Show when={props.file.text} fallback={<p class="panel">{t.fileIsEmpty}</p>}>
+        <pre class="licence-text" tabindex="0" aria-label={t.textOf({ path: props.file.path })}>
           {props.file.text}
         </pre>
       </Show>
       <Show when={!props.file.complete}>
         <p class="panel licence-more">
-          This is only the beginning. <a href={link()}>Open the file</a>
+          {t.isCut({ link: (words) => <a href={link()}>{words}</a> })}
         </p>
       </Show>
     </section>

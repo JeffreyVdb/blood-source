@@ -2295,4 +2295,1153 @@ msgstr ""
 
 msgctxt "errors.year-or-day"
 msgid "Ask for a year or for a day, not for both."
+
+#. A tab of a repository, and the list of files beside a file. A noun.
+msgctxt "repository.files"
+msgid "Files"
+msgstr ""
+
+#. A tab of a repository, a link to its history, and a heading above commits. A noun.
+msgctxt "repository.commits"
+msgid "Commits"
+msgstr ""
+
+#. A tab of a repository, and a heading above its branches. A noun.
+msgctxt "repository.branches"
+msgid "Branches"
+msgstr ""
+
+#. A tab of a repository, and a heading above its tags: names for versions in Git.
+msgctxt "repository.tags"
+msgid "Tags"
+msgstr ""
+
+#. A tab of a repository.
+msgctxt "repository.settings"
+msgid "Settings"
+msgstr ""
+
+#. A small label beside the name of a repository that only some people can see.
+msgctxt "repository.isPrivate"
+msgid "Private"
+msgstr ""
+
+#. A small label beside the name of a repository. Nobody can change it any more.
+msgctxt "repository.archived"
+msgid "Archived: read only"
+msgstr ""
+
+#. On a button, in the list of commands, and the title of the search that it opens. “Go” is a verb: do it.
+msgctxt "repository.goToFile"
+msgid "Go to file"
+msgstr ""
+
+#. In the list of commands, and the title of the list that it opens. “Switch” is a verb.
+msgctxt "repository.switchRef"
+msgid "Switch branch or tag"
+msgstr ""
+
+#. What a button does that shows only the {name} of a branch. “Switch” is a verb: go from this branch to another one.
+msgctxt "repository.switchFromBranch"
+msgid "Switch from branch {name}"
+msgstr ""
+
+#. The same as repository.switchFromBranch, for a tag.
+msgctxt "repository.switchFromTag"
+msgid "Switch from tag {name}"
+msgstr ""
+
+#. The same as repository.switchFromBranch. {name} is the id of a commit.
+msgctxt "repository.switchFromCommit"
+msgid "Switch from commit {name}"
+msgstr ""
+
+#. The same as repository.switchFromBranch, on the page with the commits of all branches. “All branches” stands on the button.
+msgctxt "repository.switchFromAll"
+msgid "Switch from All branches"
+msgstr ""
+
+#. What a button says to a screen reader, where a page has two of them. {label} is what this one is for, such as “Compare with”, and {name} the branch that is chosen.
+msgctxt "repository.choiceOfBranch"
+msgid "{label}: branch {name}"
+msgstr ""
+
+#. The same as repository.choiceOfBranch, for a tag.
+msgctxt "repository.choiceOfTag"
+msgid "{label}: tag {name}"
+msgstr ""
+
+#. The same as repository.choiceOfBranch. {name} is the id of a commit.
+msgctxt "repository.choiceOfCommit"
+msgid "{label}: commit {name}"
+msgstr ""
+
+#. The same as repository.choiceOfBranch, when it is not known what {name} is.
+msgctxt "repository.choice"
+msgid "{label}: {name}"
+msgstr ""
+
+#. A licence with words that are not those of any known one.
+msgctxt "repository.customLicence"
+msgid "Custom licence"
+msgstr ""
+
+#. What two buttons are for: HTTPS and SSH. For screen readers.
+msgctxt "repository-clone.cloneWith"
+msgid "Clone with"
+msgstr ""
+
+#. The name of the field with the address of the repository. For screen readers.
+msgctxt "repository-clone.address"
+msgid "Address to clone"
+msgstr ""
+
+#. On a button.
+msgctxt "repository-clone.copyAddress"
+msgid "Copy the address"
+msgstr ""
+
+#. Below the address. {command} is “git clone”.
+msgctxt "repository-clone.inTerminal"
+msgid "In a terminal: <command/> and this address."
+msgstr ""
+
+#. A heading above a command. “Clone” is a verb.
+msgctxt "repository-clone.faster"
+msgid "Clone faster"
+msgstr ""
+
+#. The name of the field with the command. For screen readers.
+msgctxt "repository-clone.fasterCommand"
+msgid "Command for a faster clone"
+msgstr ""
+
+#. On a button.
+msgctxt "repository-clone.copyCommand"
+msgid "Copy the command"
+msgstr ""
+
+#. Below the command.
+msgctxt "repository-clone.fasterHint"
+msgid "Helps with a long history or many images. Git fetches the files of old versions when you need them, so you need a connection then."
+msgstr ""
+
+#. Heading of the first page of a new repository.
+msgctxt "repository-empty.title"
+msgid "No commits yet"
+msgstr ""
+
+#. For people who may push. “The first one” is the first commit.
+msgctxt "repository-empty.pushFirst"
+msgid "Push the first one from your computer. This page shows it as soon as it is here."
+msgstr ""
+
+#. For people who may only read.
+msgctxt "repository-empty.nothingYet"
+msgid "There is nothing to see until somebody pushes."
+msgstr ""
+
+#. Below an address with HTTPS. The link leads to the settings of the account.
+msgctxt "repository-empty.needsToken"
+msgid "Git asks for a password: give it an access token. <link>Make a token</link>"
+msgstr ""
+
+#. Below an address with SSH. The link leads to the settings of the account.
+msgctxt "repository-empty.needsKey"
+msgid "Git needs an SSH key that belongs to your account. <link>Add a key</link>"
+msgstr ""
+
+#. A heading above commands: for somebody who begins.
+msgctxt "repository-empty.newProject"
+msgid "A new project"
+msgstr ""
+
+#. Below repository-empty.newProject: where to run the commands.
+msgctxt "repository-empty.newProjectAbout"
+msgid "In an empty directory, or in one with files that are not in Git yet."
+msgstr ""
+
+#. The name of a block of commands. For screen readers.
+msgctxt "repository-empty.newProjectCommands"
+msgid "Commands: A new project"
+msgstr ""
+
+#. On a button.
+msgctxt "repository-empty.copyNewProject"
+msgid "Copy the commands: A new project"
+msgstr ""
+
+#. A heading above commands: for somebody who has a repository on their computer already.
+msgctxt "repository-empty.existing"
+msgid "A repository you have"
+msgstr ""
+
+#. Below repository-empty.existing: what the commands do.
+msgctxt "repository-empty.existingAbout"
+msgid "All its branches and tags come along."
+msgstr ""
+
+#. The name of a block of commands. For screen readers.
+msgctxt "repository-empty.existingCommands"
+msgid "Commands: A repository you have"
+msgstr ""
+
+#. On a button.
+msgctxt "repository-empty.copyExisting"
+msgid "Copy the commands: A repository you have"
+msgstr ""
+
+#. A heading. There are commits, but none at the branch that is shown first.
+msgctxt "repository-empty.noDefault"
+msgid "The default branch does not exist"
+msgstr ""
+
+#. Below repository-empty.noDefault. {branch} is the name of the default branch.
+msgctxt "repository-empty.noDefaultAbout"
+msgid "It is <branch/>, and nobody has pushed it yet. <link>See the branches there are</link>"
+msgstr ""
+
+#. Title of the search for a file by its path. {point} is the name of a branch or tag, or the id of a commit.
+msgctxt "repository-find.titleAt"
+msgid "Go to file at {point}"
+msgstr ""
+
+#. In the empty field: what to type.
+msgctxt "repository-find.placeholder"
+msgid "Some letters of a path"
+msgstr ""
+
+#. A heading above the files that were found, when a commit has so many that only a part is searched.
+msgctxt "repository-find.isCut"
+msgid "Only the first files of this large tree"
+msgstr ""
+
+#. In place of the files.
+msgctxt "repository-find.none"
+msgid "No path has these letters in this order."
+msgstr ""
+
+#. In place of the files, when nobody has pushed the default branch.
+msgctxt "repository-find.noFiles"
+msgid "The default branch has no files."
+msgstr ""
+
+#. In the empty field: what to type.
+msgctxt "repository-switch.placeholder"
+msgid "A branch, a tag or the id of a commit"
+msgstr ""
+
+#. A heading above {count} branches, when there are more. “Type” is a verb.
+msgctxt "repository-switch.firstBranches"
+msgid "Branches (the first {count}: type to find others)"
+msgid_plural "Branches (the first {count}: type to find others)"
+msgstr[0] ""
+msgstr[1] ""
+
+#. A heading above {count} tags, when there are more. “Type” is a verb.
+msgctxt "repository-switch.firstTags"
+msgid "Tags (the first {count}: type to find others)"
+msgid_plural "Tags (the first {count}: type to find others)"
+msgstr[0] ""
+msgstr[1] ""
+
+#. One of the choices. {id} is what somebody typed, the beginning of the id of a commit.
+msgctxt "repository-switch.commit"
+msgid "Commit {id}"
+msgstr ""
+
+#. For screen readers, after the name of the branch or tag that the page shows already.
+msgctxt "repository-switch.here"
+msgid "(here)"
+msgstr ""
+
+#. A small label beside the name of the default branch.
+msgctxt "repository-switch.isDefault"
+msgid "Default"
+msgstr ""
+
+#. In place of the branches and tags.
+msgctxt "repository-switch.none"
+msgid "No branch or tag has this in its name."
+msgstr ""
+
+#. A short message, after switching to {name}, a branch, tag or commit without the file or directory {path}.
+msgctxt "repository-switch.notThere"
+msgid "{path} does not exist at {name}. These are the files there."
+msgstr ""
+
+#. Title of the page of a file or directory. {point} is the name of a branch or tag, or the id of a commit.
+msgctxt "source.titleOfPath"
+msgid "{path} at {point}"
+msgstr ""
+
+#. Title of the page with the files at the top of a repository. {point} is as in source.titleOfPath.
+msgctxt "source.titleOfTop"
+msgid "Files at {point}"
+msgstr ""
+
+#. A link to the history, on the first page of a repository.
+msgctxt "source.commits"
+msgid "<number>{count}</number> commit"
+msgid_plural "<number>{count}</number> commits"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On the button that shows the address of a repository for Git. A verb, as in “git clone”.
+msgctxt "source.clone"
+msgid "Clone"
+msgstr ""
+
+#. The name of a link for screen readers. {names} is the identifier of a licence, such as MIT.
+msgctxt "source.licence"
+msgid "Licence: {names}"
+msgstr ""
+
+#. The name of a link for screen readers. {names} are the identifiers of two or more licences, such as “ISC, MIT”.
+msgctxt "source.licences"
+msgid "Licences: {names}"
+msgstr ""
+
+#. The name of a link for screen readers, when several files have a licence that is not a known one. {path} is the file.
+msgctxt "source.customLicenceIn"
+msgid "Custom licence in {path}"
+msgstr ""
+
+#. A link, after the first three licences.
+msgctxt "source.allLicences"
+msgid "All licences"
+msgstr ""
+
+#. Where the licence would stand.
+msgctxt "source.noLicence"
+msgid "No licence"
+msgstr ""
+
+#. After source.noLicence. “This” is that sentence. “Push” is what one does with Git.
+msgctxt "source.onlyWritersSee"
+msgid "Only those who can push see this."
+msgstr ""
+
+#. What a choice is for: a list or pictures, a preview or the source. For screen readers.
+msgctxt "source.showAs"
+msgid "Show as"
+msgstr ""
+
+#. A choice: the files of a directory as a list. A noun.
+msgctxt "source.asList"
+msgid "List"
+msgstr ""
+
+#. A choice: the files of a directory as small pictures. A noun.
+msgctxt "source.asPictures"
+msgid "Pictures"
+msgstr ""
+
+#. Heading of a column with the names of files and directories. For screen readers.
+msgctxt "source.name"
+msgid "Name"
+msgstr ""
+
+#. Heading of a column: the commit that changed a file last. For screen readers.
+msgctxt "source.lastCommit"
+msgid "Last commit"
+msgstr ""
+
+#. Heading of a column: when a file was changed last. For screen readers.
+msgctxt "source.when"
+msgid "When"
+msgstr ""
+
+#. A link to the directory that this one is in. For screen readers.
+msgctxt "source.above"
+msgid "The directory above"
+msgstr ""
+
+#. The name of a part of a long list of files and directories. {from} and {to} are places in the list. For screen readers.
+msgctxt "source.entries"
+msgid "Entries {from} to {to}"
+msgstr ""
+
+#. Below a very long list of files and directories. {count} is how many there are, and {shown} how many of them the list has. The key is T.
+msgctxt "source.isCut"
+msgid "This is the first {shown} of {count} entry. Press <key/> to find any other by its name."
+msgid_plural "These are the first {shown} of {count} entries. Press <key/> to find any other by its name."
+msgstr[0] ""
+msgstr[1] ""
+
+#. The name of a link for screen readers. {id} is the short id of a commit.
+msgctxt "source.commit"
+msgid "Commit {id}"
+msgstr ""
+
+#. In place of an image in a README. {alt} is what its author says about it.
+msgctxt "source.imageBroken"
+msgid "Image: {alt} (can’t be shown)"
+msgstr ""
+
+#. In place of an image in a README, when its author says nothing about it.
+msgctxt "source.imageBrokenWithoutWords"
+msgid "Image: no description (can’t be shown)"
+msgstr ""
+
+#. In place of an image in a README, when the repository does not have the file itself. {alt} is as in source.imageBroken.
+msgctxt "source.imageInLfs"
+msgid "Image: {alt} (stored with Git LFS)"
+msgstr ""
+
+#. The same as source.imageInLfs, when its author says nothing about it.
+msgctxt "source.imageInLfsWithoutWords"
+msgid "Image: no description (stored with Git LFS)"
+msgstr ""
+
+#. In place of a README that is too large, or not text.
+msgctxt "source.readmeNotShown"
+msgid "It can’t be shown here. <link>Open the file</link>"
+msgstr ""
+
+#. Below the pictures of a directory. {count} is how many there are, and {shown} how many of them the page has.
+msgctxt "source-pictures.isCut"
+msgid "{shown} of {count} picture."
+msgid_plural "{shown} of {count} pictures."
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button, after source-pictures.isCut.
+msgctxt "source-pictures.more"
+msgid "Show more"
+msgstr ""
+
+#. Below the name of a picture that could not be loaded. {size} is the size of the file, such as “3.4 MB”.
+msgctxt "source-pictures.noPreview"
+msgid "{size}, no preview"
+msgstr ""
+
+#. A heading in the list of commands.
+msgctxt "file.thisFile"
+msgid "This file"
+msgstr ""
+
+#. On a button and in the list of commands: shows the list of all files beside this one.
+msgctxt "file.showFiles"
+msgid "Show the files"
+msgstr ""
+
+#. The opposite of file.showFiles.
+msgctxt "file.hideFiles"
+msgid "Hide the files"
+msgstr ""
+
+#. In the list of commands. “Blame” is what Git calls it, and stays.
+msgctxt "file.showBlame"
+msgid "Who changed what (blame)"
+msgstr ""
+
+#. In the list of commands: changes the address of the page, so that it always leads to the file as it is now.
+msgctxt "file.lastingLink"
+msgid "Permanent link to this commit"
+msgstr ""
+
+#. A short message, after file.lastingLink. {id} is the short id of a commit.
+msgctxt "file.addressStays"
+msgid "The address now stays with commit {id}."
+msgstr ""
+
+#. Above a file, until its last commit is known.
+msgctxt "file.lookingForLast"
+msgid "Looking for the last commit…"
+msgstr ""
+
+#. Below the list of all files, when a commit has more.
+msgctxt "file.treeIsCut"
+msgid "Only the first {count} file is here."
+msgid_plural "Only the first {count} files are here."
+msgstr[0] ""
+msgstr[1] ""
+
+#. How long a file is.
+msgctxt "file.lines"
+msgid "{count} line"
+msgid_plural "{count} lines"
+msgstr[0] ""
+msgstr[1] ""
+
+#. How large a file is, exactly. Shown when the pointer rests on its size.
+msgctxt "file.bytes"
+msgid "{count} byte"
+msgid_plural "{count} bytes"
+msgstr[0] ""
+msgstr[1] ""
+
+#. What a file is: one that can be run. A noun.
+msgctxt "file.program"
+msgid "Program"
+msgstr ""
+
+#. Shown when the pointer rests on file.program. {mode} is the number that Git has for it, 100755.
+msgctxt "file.mode"
+msgid "Mode {mode} in Git"
+msgstr ""
+
+#. What is special about a file: its lines end as on Windows, with two characters.
+msgctxt "file.crlf"
+msgid "Windows line ends"
+msgstr ""
+
+#. What is special about a file: its last line does not end as the others do.
+msgctxt "file.openEnd"
+msgid "No line break at the end"
+msgstr ""
+
+#. A link from the page with who wrote each line, back to the file. A noun.
+msgctxt "file.toFile"
+msgid "File"
+msgstr ""
+
+#. A link to the page with who wrote each line. What Git calls it. A noun.
+msgctxt "file.toBlame"
+msgid "Blame"
+msgstr ""
+
+#. A link to the commits that changed this file.
+msgctxt "file.history"
+msgid "History"
+msgstr ""
+
+#. A link to the file as it is, without anything around it. An adjective.
+msgctxt "file.raw"
+msgid "Raw"
+msgstr ""
+
+#. On a button.
+msgctxt "file.copyContents"
+msgid "Copy the contents"
+msgstr ""
+
+#. On a button. A verb.
+msgctxt "file.download"
+msgid "Download"
+msgstr ""
+
+#. On a button with three dots, which opens a menu. For screen readers.
+msgctxt "file.more"
+msgid "More about this file"
+msgstr ""
+
+#. In a menu.
+msgctxt "file.copyPath"
+msgid "Copy the path"
+msgstr ""
+
+#. A short message, after file.copyPath.
+msgctxt "file.pathIsCopied"
+msgid "The path is copied."
+msgstr ""
+
+#. In a menu. The link always leads to the file as it is now.
+msgctxt "file.copyLink"
+msgid "Copy a permanent link"
+msgstr ""
+
+#. A short message, after file.copyLink.
+msgctxt "file.linkIsCopied"
+msgid "The permanent link is copied."
+msgstr ""
+
+#. A short message, when copying did not work.
+msgctxt "file.notCopied"
+msgid "The browser did not allow copying."
+msgstr ""
+
+#. A choice beside file.asSource: a drawing as one sees it. A noun.
+msgctxt "file.asPicture"
+msgid "Picture"
+msgstr ""
+
+#. A choice beside file.asSource: a text with its headings and links. A noun.
+msgctxt "file.asPreview"
+msgid "Preview"
+msgstr ""
+
+#. A choice: the file as it was written. A noun.
+msgctxt "file.asSource"
+msgid "Source"
+msgstr ""
+
+#. In place of a file. Git LFS keeps large files outside the repository.
+msgctxt "file.inLfs"
+msgid "<strong>Stored with Git LFS.</strong> Blood Source does not have the file itself."
+msgstr ""
+
+#. Before the size of a file.
+msgctxt "file.size"
+msgid "Size"
+msgstr ""
+
+#. On a button, beside the SHA-256 of a file.
+msgctxt "file.copyHash"
+msgid "Copy the hash"
+msgstr ""
+
+#. Above the few lines that the repository has instead of a file. “Its” is the file.
+msgctxt "file.pointer"
+msgid "This is the pointer that the repository has in its place:"
+msgstr ""
+
+#. In place of a picture.
+msgctxt "file.pictureNotShown"
+msgid "The browser can’t show this picture."
+msgstr ""
+
+#. Below a picture. {format} is such as PNG, {width} and {height} are numbers. A sign such as “px” is fine, too.
+msgctxt "file.pictureSize"
+msgid "{format}, {width} × {height} pixels"
+msgstr ""
+
+#. In place of what is in the file.
+msgctxt "file.isEmpty"
+msgid "This file is empty."
+msgstr ""
+
+#. In place of what is in the file, above file.download.
+msgctxt "file.isBinary"
+msgid "This file is not text, so it can’t be shown here."
+msgstr ""
+
+#. In place of what is in the file, above file.download. {size} is such as “3.4 MB”.
+msgctxt "file.isLarge"
+msgid "This file is too large to show here: {size}."
+msgstr ""
+
+#. In place of what is in the file. {target} is the path to which it leads.
+msgctxt "file.isLink"
+msgid "This is a symbolic link to <target/>."
+msgstr ""
+
+#. After file.isLink. “That” is the path.
+msgctxt "file.linkLeadsOutside"
+msgid "That is outside this repository."
+msgstr ""
+
+#. After file.isLink. “That” is the path.
+msgctxt "file.linkLeadsNowhere"
+msgid "There is nothing at that path."
+msgstr ""
+
+#. In place of what is in the file. “Submodule” is what Git calls it.
+msgctxt "file.isSubmodule"
+msgid "This is a submodule: another repository, at one of its commits."
+msgstr ""
+
+#. Before the id of the commit of a submodule. A noun.
+msgctxt "file.commit"
+msgid "Commit"
+msgstr ""
+
+#. On a button, beside the id of a commit.
+msgctxt "file.copyCommit"
+msgid "Copy the id of the commit"
+msgstr ""
+
+#. Before the address of the repository of a submodule.
+msgctxt "file.repository"
+msgid "Repository"
+msgstr ""
+
+#. On a button, beside the address of a repository.
+msgctxt "file.copyRepository"
+msgid "Copy the address of the repository"
+msgstr ""
+
+#. In place of the address of a repository. .gitmodules is a file, and its name stays.
+msgctxt "file.notNamed"
+msgid "Not named in .gitmodules"
+msgstr ""
+
+#. Heading of the page while it is loading. What Git calls it: who wrote each line. A noun.
+msgctxt "blame.title"
+msgid "Blame"
+msgstr ""
+
+#. Title of the page. {path} is a file, and {point} the name of a branch or tag, or the id of a commit.
+msgctxt "blame.titleOf"
+msgid "Blame of {path} at {point}"
+msgstr ""
+
+#. In the list of commands.
+msgctxt "blame.back"
+msgid "Back to the file"
+msgstr ""
+
+#. In place of the lines, for a picture or a program.
+msgctxt "blame.onlyText"
+msgid "Only text has lines that somebody wrote. <link>Open the file</link>"
+msgstr ""
+
+#. Above the file, until it is known who wrote its lines.
+msgctxt "blame.looking"
+msgid "Looking through the history for who changed what. You can read on meanwhile."
+msgstr ""
+
+#. Above the file.
+msgctxt "blame.isCut"
+msgid "The history of this file is too long to go through all of it. Lines without a commit are older than what was read."
+msgstr ""
+
+#. What the list of colours means, from “Under a month” to “Older”. For screen readers.
+msgctxt "blame.ages"
+msgid "Age of the lines"
+msgstr ""
+
+#. Beside a colour: how old a line is. Less than a month.
+msgctxt "blame.underMonth"
+msgid "Under a month"
+msgstr ""
+
+#. Beside a colour: how old a line is. Less than 6 months.
+msgctxt "blame.underHalfYear"
+msgid "Under 6 months"
+msgstr ""
+
+#. Beside a colour: how old a line is. Less than a year.
+msgctxt "blame.underYear"
+msgid "Under a year"
+msgstr ""
+
+#. Beside a colour: how old a line is. Less than 3 years.
+msgctxt "blame.underThreeYears"
+msgid "Under 3 years"
+msgstr ""
+
+#. Beside a colour: how old a line is. 3 years or more.
+msgctxt "blame.older"
+msgid "Older"
+msgstr ""
+
+#. In place of the commit of a line that is older than the part of the history that was read: see blame.isCut.
+msgctxt "blame.notRead"
+msgid "Older"
+msgstr ""
+
+#. Shown when the pointer rests on a link, which leads to who wrote the lines before this commit changed them.
+msgctxt "blame.before"
+msgid "Blame before this change"
+msgstr ""
+
+#. The same as blame.before, for screen readers. {line} is the number of a line.
+msgctxt "blame.beforeAt"
+msgid "Blame before this change, line {line}"
+msgstr ""
+
+#. Title of the page, for one licence or none.
+msgctxt "licence.title"
+msgid "Licence"
+msgstr ""
+
+#. Title of the page, for two or more licences.
+msgctxt "licence.titleOfSeveral"
+msgid "Licences"
+msgstr ""
+
+#. Above the licences. {names} is such as “ISC License and MIT License”, and {point} the name of the default branch.
+msgctxt "licence.found"
+msgid "Found at {point}: {names}."
+msgstr ""
+
+#. After licence.found, or alone. “Terms” are the conditions of a licence.
+msgctxt "licence.customFiles"
+msgid "One file has terms of its own. Read them below."
+msgid_plural "{count} files have terms of their own. Read them below."
+msgstr[0] ""
+msgstr[1] ""
+
+#. In place of licence.found. {point} is the name of the default branch.
+msgctxt "licence.onlyEmpty"
+msgid "The licence file at {point} is empty."
+msgstr ""
+
+#. Below the lists of what licences permit, require and exclude.
+msgctxt "licence.noAdvice"
+msgid "These lists are a short form, and not legal advice. What counts is the text itself."
+msgstr ""
+
+#. For people who may only read the repository.
+msgctxt "licence.noneToReader"
+msgid "No licence file was found on the default branch. Ask the owner what you may do with this."
+msgstr ""
+
+#. For people who can add one. LICENSE is the name of a file, and stays.
+msgctxt "licence.noneToWriter"
+msgid "No licence file was found on the default branch. Add a file named LICENSE at the top of the repository to say what others may do with it."
+msgstr ""
+
+#. A small label beside the name of a licence.
+msgctxt "licence.openSource"
+msgid "Open source"
+msgstr ""
+
+#. Shown when the pointer rests on licence.openSource.
+msgctxt "licence.openSourceWhy"
+msgid "Accepted by the Open Source Initiative"
+msgstr ""
+
+#. A small label beside the name of a licence. Free as in freedom.
+msgctxt "licence.freeSoftware"
+msgid "Free software"
+msgstr ""
+
+#. Shown when the pointer rests on licence.freeSoftware.
+msgctxt "licence.freeSoftwareWhy"
+msgid "Accepted by the Free Software Foundation"
+msgstr ""
+
+#. Heading above what a licence allows.
+msgctxt "licence.permitted"
+msgid "Permitted"
+msgstr ""
+
+#. Heading above what a licence asks for.
+msgctxt "licence.required"
+msgid "Required"
+msgstr ""
+
+#. Heading above what a licence does not give.
+msgctxt "licence.excluded"
+msgid "Excluded"
+msgstr ""
+
+#. Below one of the three headings, when the list is empty.
+msgctxt "licence.nothing"
+msgid "Nothing"
+msgstr ""
+
+#. A link. {id} is the identifier of a licence, such as MIT. SPDX is a list of licences, and its name stays.
+msgctxt "licence.atSpdx"
+msgid "{id} at SPDX"
+msgstr ""
+
+#. Below the lists of a GNU licence.
+msgctxt "licence.versionsUnsaid"
+msgid "The file does not say whether later versions of this licence may be used too."
+msgstr ""
+
+#. Below the lists of a GNU licence.
+msgctxt "licence.versionsOnly"
+msgid "Only this version of the licence counts."
+msgstr ""
+
+#. Below the lists of a GNU licence.
+msgctxt "licence.versionsOrLater"
+msgid "Later versions of this licence may be used too."
+msgstr ""
+
+#. Below the lists of a GNU licence. “Place” is a place in the files.
+msgctxt "licence.versionsBoth"
+msgid "One place says that later versions of this licence may be used too, and another says that they may not."
+msgstr ""
+
+#. Beside the name of a file: there is nothing in it. An adjective.
+msgctxt "licence.isEmpty"
+msgid "Empty"
+msgstr ""
+
+#. Beside the name of a file. {names} are the identifiers of licences whose text is in it.
+msgctxt "licence.withMore"
+msgid "{names} with other words added"
+msgstr ""
+
+#. On a button. {path} is a file.
+msgctxt "licence.copyText"
+msgid "Copy the text of {path}"
+msgstr ""
+
+#. The name of the text of a licence, for screen readers. {path} is a file.
+msgctxt "licence.textOf"
+msgid "The text of {path}"
+msgstr ""
+
+#. In place of the text of a licence.
+msgctxt "licence.fileIsEmpty"
+msgid "This file is empty."
+msgstr ""
+
+#. Below the text of a very long file.
+msgctxt "licence.isCut"
+msgid "This is only the beginning. <link>Open the file</link>"
+msgstr ""
+
+#. Below “Permitted”.
+msgctxt "licence.mayCommercial"
+msgid "Commercial use"
+msgstr ""
+
+#. Below “Permitted”. “It” is what the licence is for, a program or a work.
+msgctxt "licence.mayChange"
+msgid "Change it"
+msgstr ""
+
+#. Below “Permitted”.
+msgctxt "licence.mayShare"
+msgid "Share it"
+msgstr ""
+
+#. Below “Permitted”.
+msgctxt "licence.mayPrivate"
+msgid "Use it privately"
+msgstr ""
+
+#. Below “Permitted”. The contributors are those who wrote it, and “it” needs the patents.
+msgctxt "licence.mayPatents"
+msgid "Use the contributors’ patents that it needs"
+msgstr ""
+
+#. Below “Permitted”, for a library.
+msgctxt "licence.mayInOthers"
+msgid "Use it in programs under other licences"
+msgstr ""
+
+#. Below “Permitted”.
+msgctxt "licence.mayLaterLicence"
+msgid "Use it under a more open licence after the date in the file"
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustNotice"
+msgid "Keep the copyright notice and the licence text"
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustNoticeInSource"
+msgid "Keep the notices in the source code"
+msgstr ""
+
+#. After licence.mustNoticeInSource.
+msgctxt "licence.mustNoticeInSourceWhen"
+msgid "Programs in compiled form need not show them, or only have to say where the source is."
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustStateChanges"
+msgid "Say what you changed"
+msgstr ""
+
+#. Below “Required”. NOTICE is the name of a file, and stays.
+msgctxt "licence.mustNoticeFile"
+msgid "Pass on the NOTICE file, if there is one"
+msgstr ""
+
+#. Below “Required”. “Source” is source code.
+msgctxt "licence.mustSameLicence"
+msgid "Publish your source under the same licence"
+msgstr ""
+
+#. After licence.mustSameLicence.
+msgctxt "licence.mustSameLicenceWhen"
+msgid "If you share the program or something made from it."
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustSameLicenceFiles"
+msgid "Publish the files you change under the same licence"
+msgstr ""
+
+#. After licence.mustSameLicenceFiles. “Them” are the files.
+msgctxt "licence.mustSameLicenceFilesWhen"
+msgid "If you share them. Files of your own may have another licence."
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustSameLicenceLibrary"
+msgid "Publish your changes to the library under the same licence"
+msgstr ""
+
+#. After licence.mustSameLicenceLibrary. “It” is the library.
+msgctxt "licence.mustSameLicenceLibraryWhen"
+msgid "If you share it. Programs that only use the library may have another licence."
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustSameLicenceSource"
+msgid "Share source code only under the same licence"
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustShareAlike"
+msgid "Share changed versions only under the same licence"
+msgstr ""
+
+#. Below “Required”. “Source” is source code.
+msgctxt "licence.mustNetworkSource"
+msgid "Offer the source to people who use it over a network"
+msgstr ""
+
+#. Below “Required”. “Source” is source code.
+msgctxt "licence.mustServiceSource"
+msgid "Publish the source of everything that runs your service"
+msgstr ""
+
+#. After licence.mustServiceSource.
+msgctxt "licence.mustServiceSourceWhen"
+msgid "If you offer the program to others as a service."
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustShareOrRename"
+msgid "Make your changed version freely available, or give it another name"
+msgstr ""
+
+#. After licence.mustShareOrRename. “Ways” to fulfil it.
+msgctxt "licence.mustShareOrRenameWhen"
+msgid "The licence names further ways."
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustRename"
+msgid "Give changed versions another name"
+msgstr ""
+
+#. After licence.mustRename.
+msgctxt "licence.mustRenameWhen"
+msgid "If the authors reserved the name."
+msgstr ""
+
+#. Below “Required”. “Name” and “link” are verbs.
+msgctxt "licence.mustAttribution"
+msgid "Name the authors and link to the licence"
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustNoClaim"
+msgid "Do not say that you wrote the original"
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustSendChanges"
+msgid "Offer your changes to the maintainers"
+msgstr ""
+
+#. After licence.mustSendChanges. “Ways” to fulfil it.
+msgctxt "licence.mustSendChangesWhen"
+msgid "The licence names other ways too, such as publishing the source."
+msgstr ""
+
+#. Below “Required”. “Claims” are legal ones.
+msgctxt "licence.mustProtectOthers"
+msgid "Protect the contributors from claims about your commercial product"
+msgstr ""
+
+#. Below “Required”.
+msgctxt "licence.mustBuyForMore"
+msgid "Buy a licence for every use that the file does not allow"
+msgstr ""
+
+#. Below “Excluded”.
+msgctxt "licence.notWarranty"
+msgid "No warranty"
+msgstr ""
+
+#. Below “Excluded”.
+msgctxt "licence.notLiability"
+msgid "The authors do not pay for damage"
+msgstr ""
+
+#. Below “Excluded”.
+msgctxt "licence.notTrademarks"
+msgid "No right to names, logos and trademarks"
+msgstr ""
+
+#. Below “Excluded”.
+msgctxt "licence.notPatents"
+msgid "No right to patents"
+msgstr ""
+
+#. Below “Excluded”.
+msgctxt "licence.notEndorsement"
+msgid "No advertising with the names of the authors"
+msgstr ""
+
+#. Below “Excluded”. “In production” is real use, not a test.
+msgctxt "licence.notProduction"
+msgid "No use in production, unless the file allows it"
+msgstr ""
+
+#. Below “Excluded”.
+msgctxt "licence.notService"
+msgid "Do not offer it to others as a service"
+msgstr ""
+
+#. Below “Excluded”. A key that somebody buys, to use more of a program.
+msgctxt "licence.notLicenceKeys"
+msgid "Do not remove or get around licence keys"
+msgstr ""
+
+#. Below “Excluded”, for fonts.
+msgctxt "licence.notSellAlone"
+msgid "Do not sell it on its own"
+msgstr ""
+
+# Words that stand in a rendered README or another Markdown file.
+
+#. For screen readers: the link next to a heading. {section} is the heading.
+msgctxt "rendered.linkToSection"
+msgid "Link to this section: {section}"
+msgstr ""
+
+#. For screen readers: a table that can be scrolled.
+msgctxt "rendered.table"
+msgid "Table"
+msgstr ""
+
+#. For screen readers: a box of a list of tasks that is ticked.
+msgctxt "rendered.done"
+msgid "Done"
+msgstr ""
+
+#. For screen readers: a box of a list of tasks that is not ticked.
+msgctxt "rendered.notDone"
+msgid "Not done"
+msgstr ""
+
+#. The title of a highlighted box, as are the next four.
+msgctxt "rendered.note"
+msgid "Note"
+msgstr ""
+
+msgctxt "rendered.tip"
+msgid "Tip"
+msgstr ""
+
+msgctxt "rendered.important"
+msgid "Important"
+msgstr ""
+
+msgctxt "rendered.warning"
+msgid "Warning"
+msgstr ""
+
+msgctxt "rendered.caution"
+msgid "Caution"
+msgstr ""
+
+#. A link to a picture on another site, which is not loaded. {about} is its description.
+msgctxt "rendered.image"
+msgid "Image: {about}"
+msgstr ""
+
+#. The same without a description. {host} is a name such as example.org.
+msgctxt "rendered.imageFrom"
+msgid "Image from {host}"
+msgstr ""
+
+#. For screen readers: {number} is the number of the footnote.
+msgctxt "rendered.footnote"
+msgid "Footnote {number}"
+msgstr ""
+
+msgctxt "rendered.footnotes"
+msgid "Footnotes"
+msgstr ""
+
+#. For screen readers: from a footnote back to the text. {number} is a number such as 1, or 1-2.
+msgctxt "rendered.backToReference"
+msgid "Back to reference {number}"
 msgstr ""

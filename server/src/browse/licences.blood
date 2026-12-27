@@ -6,11 +6,8 @@ priv const MOST_LICENCE_FILES: u64 = 60
 /// `bs.licences` reads no more, but wants to know that there is more.
 pub const LICENCE_BYTES: u64 = 262_145
 
-/// A rule of a licence. `detail` says when it applies, or is empty.
-@derive(Eq, Show, std.Json)
-pub struct Rule { pub words: str, pub detail: str }
-
-/// A licence that the repository offers, and what it means.
+/// A licence that the repository offers, and what it means: codes, for which the interface has the words.
+/// docs/WEB.md lists them.
 @derive(Eq, Show, std.Json)
 pub struct LicenceOffer {
     /// The identifier of SPDX, such as `MIT`.
@@ -21,11 +18,11 @@ pub struct LicenceOffer {
     pub fsf: bool,
     /// The page of SPDX about it.
     pub about: str,
-    /// About later versions, for the licences where that is a question.
+    /// Whether later versions count too: `unsaid`, `only`, `or-later` or `both`. Empty where that is no question.
     pub versions: str,
-    pub permitted: Vec<Rule>,
-    pub required: Vec<Rule>,
-    pub excluded: Vec<Rule>,
+    pub permitted: Vec<str>,
+    pub required: Vec<str>,
+    pub excluded: Vec<str>,
 }
 
 /// A file that says something about licences.
@@ -83,9 +80,9 @@ priv fn find_licences(p: Place, commit: bs.vcs.ObjectId) -> Licences needs { Rea
 priv fn offer_of(f: bs.licences.Found) -> LicenceOffer {
     let about = f.licence.about()
     LicenceOffer {
-        id: f.spdx(), name: about.name.clone(), osi: about.osi, fsf: about.fsf, about: f.link(), versions: f.said.words(),
-        permitted: [Rule { words: x.words(), detail: "" } for x in about.permitted], required: [Rule { words: x.words(), detail: x.detail() } for x in about.required],
-        excluded: [Rule { words: x.words(), detail: "" } for x in about.excluded],
+        id: f.spdx(), name: about.name.clone(), osi: about.osi, fsf: about.fsf, about: f.link(), versions: f.said.code(),
+        permitted: [x.code() for x in about.permitted], required: [x.code() for x in about.required],
+        excluded: [x.code() for x in about.excluded],
     }
 }
 

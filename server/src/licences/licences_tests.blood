@@ -220,7 +220,7 @@ test "a GNU licence only says which versions count if the file does" {
             ("COPYING", "SPDX-License-Identifier: GPL-3.0-only\n\n$notice", "GPL-3.0"),
         ] { std.test.assert_eq(name, show(read(name, text)), want) }
         let .Known(found) = read("COPYING", gpl) else { return assert false }
-        assert found[0].said == .Unsaid && found[0].said.words() != ""
+        assert found[0].said == .Unsaid && found[0].said.code() != ""
         assert found[0].link() == "https://spdx.org/licenses/GPL-3.0.html"
     }
 }
@@ -285,7 +285,7 @@ test "nothing settles a contradiction between only and or later" {
         }
         // Neither does the name of the file.
         match read("GPL-3.0-only.txt", "SPDX-License-Identifier: GPL-3.0-only OR GPL-3.0-or-later") {
-            .Known(found) => { assert found.len() == 1 && found[0].said == .Both && found[0].said.words() != "" },
+            .Known(found) => { assert found.len() == 1 && found[0].said == .Both && found[0].said.code() != "" },
             _ => { assert false },
         }
     }
@@ -305,15 +305,12 @@ test "files that may be a licence" {
     assert is_licence_directory("LICENSES") && is_licence_directory("Licenses") && !is_licence_directory("LICENSE")
 }
 
-test "every licence has a summary in plain words" {
+test "every licence has a summary" {
     let names: Set<str> = Set.new()
     for l in LICENCES {
         let a = l.about()
         assert a.id == l.id() && a.name != "" && names.insert(a.id.clone())
         assert !a.permitted.is_empty()
-        for p in a.permitted { assert p.words() != "" }
-        for c in a.required { assert c.words() != "" && !c.detail().contains("license") }
-        for x in a.excluded { assert x.words() != "" }
         assert from_spdx(l.id()) is .Some(f) && f.licence == l
         assert (a.osi || a.fsf) == !(l is .Busl11 | .Sspl1 | .Elastic2)
         let fingerprints: u64 = 0
@@ -322,6 +319,31 @@ test "every licence has a summary in plain words" {
     }
     assert LICENCES.len() == 36
     assert Licence.Mit.about().required.len() == 1 && Licence.Unlicense.about().required.is_empty()
+}
+
+/// The interface has words for each of them, and other programs may know them too.
+test "the codes of rules stay as they are" {
+    let permitted: Set<str> = Set.new()
+    let required: Set<str> = Set.new()
+    let excluded: Set<str> = Set.new()
+    for l in LICENCES {
+        let a = l.about()
+        for x in a.permitted { permitted.insert(x.code()) }
+        for x in a.required { required.insert(x.code()) }
+        for x in a.excluded { excluded.insert(x.code()) }
+    }
+    std.test.assert_eq("permitted", in_order(permitted), "change commercial in-others later-licence patents private share")
+    std.test.assert_eq("required", in_order(required),
+        "attribution buy-for-more network-source no-claim notice notice-file notice-in-source protect-others rename same-licence same-licence-files same-licence-library same-licence-source send-changes service-source share-alike share-or-rename state-changes")
+    std.test.assert_eq("excluded", in_order(excluded), "endorsement liability licence-keys patents production sell-alone service trademarks warranty")
+    assert [s.code() for s in [Said.Fixed, Said.Unsaid, Said.Only, Said.OrLater, Said.Both]] == ["", "unsaid", "only", "or-later", "both"]
+}
+
+priv fn in_order(codes: Set<str>) -> str {
+    let all: Vec<str> = []
+    for c in codes.items_view() { all.push(c.clone()) }
+    all.sort()
+    std.text.join(all, " ")
 }
 
 test "nothing in a file stops the process" (seed: u64) {

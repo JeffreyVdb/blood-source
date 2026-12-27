@@ -1,3 +1,5 @@
+import * as t from '#texts/blame';
+import * as file from '#texts/file';
 import { createMemo, For, Match, Show, Switch } from 'solid-js';
 import type { CommitLine, Repo } from '../../api/shapes';
 import type { BlameAnswer, BlameRange } from '../../api/shapes-source';
@@ -24,9 +26,12 @@ import './blame.css';
 export default function BlamePage() {
   const page = usePage<BlameAnswer>();
   return (
-    <Answered page={page()} waiting={<CodeShape title="Blame" />}>
+    <Answered page={page()} waiting={<CodeShape title={t.title} />}>
       {(data) => (
-        <Page title={`Blame of ${data().path} at ${pointName(data().point)}`} heading="own">
+        <Page
+          title={t.titleOf({ path: data().path, point: pointName(data().point) })}
+          heading="own"
+        >
           <Blame data={data()} />
         </Page>
       )}
@@ -38,7 +43,7 @@ function Blame(props: { data: BlameAnswer }) {
   useBlameLater(() => props.data);
   const address = () => placeAddress(props.data.repo, props.data.point, props.data);
   useActions(() => [
-    { words: 'Back to the file', group: 'This file', icon: 'file', keys: 'b', to: address() },
+    { words: t.back, group: file.thisFile, icon: 'file', keys: 'b', to: address() },
   ]);
   const code = () => props.data.file.code;
   const pieces = createMemo(() => piecesOf(props.data.blame?.ranges ?? []));
@@ -52,9 +57,7 @@ function Blame(props: { data: BlameAnswer }) {
           when={code()}
           fallback={
             <p class="file-other">
-              <span>
-                Only text has lines that somebody wrote. <a href={address()}>Open the file</a>
-              </span>
+              <span>{t.onlyText({ link: (words) => <a href={address()}>{words}</a> })}</span>
             </p>
           }
         >
@@ -67,14 +70,11 @@ function Blame(props: { data: BlameAnswer }) {
                       <span class="blame-busy">
                         <Icon name="wait" />
                       </span>
-                      Looking through the history for who changed what. You can read on meanwhile.
+                      {t.looking}
                     </p>
                   </Match>
                   <Match when={props.data.blame?.complete === false}>
-                    <p>
-                      The history of this file is too long to go through all of it. Lines without a
-                      commit are older than what was read.
-                    </p>
+                    <p>{t.isCut}</p>
                   </Match>
                 </Switch>
                 <Ages />
@@ -109,7 +109,7 @@ function Blame(props: { data: BlameAnswer }) {
 /** What the strips mean. */
 function Ages() {
   return (
-    <ul class="ages" aria-label="Age of the lines">
+    <ul class="ages" aria-label={t.ages}>
       <For each={AGES}>
         {(words, step) => (
           <li>
@@ -137,7 +137,7 @@ function Piece(props: {
       class={['piece', { start: props.isStart, tall: props.lines > 1 }]}
       ref={sizes(() => ({ first: props.first, lines: props.lines }))}
     >
-      <Show when={props.commit} fallback={<span class="piece-words muted">Older</span>}>
+      <Show when={props.commit} fallback={<span class="piece-words muted">{t.notRead}</span>}>
         {(commit) => (
           <>
             <a
@@ -156,8 +156,8 @@ function Piece(props: {
                 <a
                   class="piece-before"
                   href={`${repoAddress(props.repo)}/blame/commit/${before().commit}/${before().link}#L${props.range.original}`}
-                  aria-label={`Blame before this change, line ${props.range.first}`}
-                  title="Blame before this change"
+                  aria-label={t.beforeAt({ line: `${props.range.first}` })}
+                  title={t.before}
                 >
                   <Icon name="history" />
                 </a>
