@@ -461,11 +461,15 @@ def the_service_does_all_its_work():
         assert world.push(name)
     world.git("clone", "-q", world.url("engine"), WORK / "cloned", cwd="/")
     shutil.rmtree(WORK / "cloned")
+    merging_and_webhooks_work(world)
     owner(PROGRAM, "maintenance", "run", "--full")
     owner(PROGRAM, "activity", "rebuild")
     run("install", "-d", "-m", "700", "-o", "blood-source", BACKUPS)
     made = json.loads(owner(PROGRAM, "backup", BACKUPS, "--json").stdout)
     owner(PROGRAM, "backup", "verify", made["path"])
+    # Without this file, nobody can read the secrets of webhooks after a restore.
+    kept = list(Path(made["path"]).rglob("secret-key"))
+    assert [k.read_bytes() for k in kept] == [(DATA / "secret-key").read_bytes()] and kept[0].stat().st_mode & 0o077 == 0
     world.check()
     log = run("journalctl", "-u", "blood-source", "--no-pager", "-o", "cat").stdout
     bad = [line for line in log.splitlines() if re.search(r" (ERROR|WARN) |[Pp]ermission denied|not permitted", line) and " setup: " not in line]
@@ -477,6 +481,28 @@ def the_service_does_all_its_work():
     status = Path(f"/proc/{pid}/status").read_text()
     assert "CapBnd:\t0000000000000000" in status and "NoNewPrivs:\t1" in status and "Seccomp:\t2" in status
     return world
+
+
+def merging_and_webhooks_work(world):
+    """A merge request that is merged, and a webhook whose secret is encrypted with the key beside the database."""
+    def ask(path, body, wanted=(200, 201)):
+        status, text = served("/api/v1/repos/ada/engine/" + path, world.tokens["ada"], body)
+        assert status in wanted, (path, status, text)
+        return json.loads(text) if text else None
+
+    # Beside main, because the world knows where that has to be.
+    ask("branches", {"new_branch_name": "release", "old_ref_name": "main"})
+    ask("contents/merged.txt", {"content": "bWVyZ2VkCg==", "message": "Add a file", "branch": "release", "new_branch": "topic"})
+    issue = ask("issues", {"title": "A file is missing"})["number"]
+    number = ask("pulls", {"head": "topic", "base": "release", "title": "Add a file", "body": f"Closes #{issue}"})["number"]
+    ask(f"pulls/{number}/merge", {"Do": "merge"})
+    status, text = served("/api/v1/repos/ada/engine/raw/merged.txt?ref=release", world.tokens["ada"])
+    assert (status, text) == (200, "merged\n"), (status, text)
+    secret = "a secret of a webhook"
+    ask("hooks", {"type": "forgejo", "active": False, "events": ["push"], "config": {"url": "https://example.org/hook", "content_type": "json", "secret": secret}})
+    key = DATA / "secret-key"
+    assert (key.stat().st_mode & 0o777, key.owner()) == (0o600, "blood-source")
+    assert not any(secret.encode() in f.read_bytes() for f in DATA.glob("blood-source.db*"))
 
 
 def uninstalling_keeps_the_data(world):
@@ -544,6 +570,8 @@ def the_upgrade_with_people_pushing():
     assert list((DATA / "snapshots").iterdir())
     kept = list(OWN.glob("previous/*/blood-source"))
     assert [k.read_bytes() for k in kept] == [(RELEASES / "old.bin").read_bytes()] and not (OWN / "upgrade").exists()
+    merging_and_webhooks_work(world)
+    world.check()
     return world
 
 

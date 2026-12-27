@@ -7,7 +7,7 @@
 | [A container](#in-a-container) | Trying it out, or if you run other things in containers. Nothing but Docker or Podman is needed |
 | [The script](#with-the-script) | A Linux server with systemd. One program, one service, Git over SSH on port 22 |
 
-Whichever you choose, the first start ends with a link that [creates the first administrator](SIGN-IN.md#the-first-administrator). Then set up [HTTPS](#https-with-a-proxy) and [backups](BACKUP.md).
+Whichever you choose, the first start ends with a link that [creates the first administrator](SIGN-IN.md#the-first-administrator). Then set up [HTTPS](#https-with-a-proxy) and [backups](BACKUP.md). Keep backups as private as the server: they hold everything, also `secret-key`, which protects the secrets of webhooks.
 
 ## In a container
 
@@ -31,7 +31,7 @@ Settings go into a file `.env` beside `compose.yaml`:
 | `COMPOSE_PROFILES=ssh` | not set | Git over SSH |
 | `BLOOD_SOURCE_SSH_PORT` | `2222` | The port for Git over SSH |
 
-All other [settings](CONFIGURATION.md) work too: add their variables under `environment` in a `compose.override.yaml`.
+All other [settings](CONFIGURATION.md) work too: add their variables under `environment` in a `compose.override.yaml`. One that you may need is `BLOOD_SOURCE_WEBHOOKS_ALLOWED_HOSTS`: webhooks reach no [internal addresses](CONFIGURATION.md#webhooks) unless you name them there.
 
 The server runs as an unprivileged user, on a root file system that it cannot change. The data is in the volume `blood-source_data`. `docker compose down` keeps it. **`docker compose down --volumes` deletes everything.**
 
@@ -210,7 +210,7 @@ This removes the program, the service and the settings of sshd. The data, the ba
 
 ### The service
 
-It takes away from the server everything it does not need: it can write to its data directory only, sees no home directories and no processes of others, has no capabilities, and cannot get any. `systemd-analyze security blood-source` gave 1.3, "OK", on all three systems. Pushes with their hooks, SSH, maintenance and backups were tested with it.
+It takes away from the server everything it does not need: it can write to its data directory only, sees no home directories and no processes of others, has no capabilities, and cannot get any. `systemd-analyze security blood-source` gave 1.3, "OK", on all three systems. It also may not raise priorities or change limits, and gets an error if it tries (`SystemCallErrorNumber=EPERM`). Do not remove that line: the server lowers the priority of Git while it packs, and without it systemd would end the server for that. Pushes with their hooks, SSH, merging, maintenance and backups were tested with it.
 
 - Your own changes: `systemctl edit blood-source`. The script never touches that file.
 - Data somewhere else: set `data` in the configuration file, and give the service the right to write there with `ReadWritePaths=/srv/blood-source`. Set it in the file and not with a variable or an option in the service: otherwise the script refuses to upgrade, because it would not know where the data is.
