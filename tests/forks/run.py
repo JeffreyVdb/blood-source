@@ -202,7 +202,7 @@ class Copies(Case):
                 job = pool.submit(fork)
                 if n % 2:
                     # From before the copy to after the answer.
-                    time.sleep(random.uniform(0, 1.6) * usual)
+                    time.sleep(random.uniform(0, 3) * usual)
                 else:
                     # Soon after the copy began, however busy this machine is.
                     late = time.monotonic() + 30
