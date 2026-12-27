@@ -76,9 +76,26 @@ Seen in the same way on 2026-12-27. `tests/repos/run.py` runs these commands, un
 | `repo watch-status`, `watch` | `GET R/subscription`, `PUT` | It says that you are not subscribed. Watching fails with 405 |
 | `repo star-status`, `star` | `GET user/starred/{owner}/{repo}`, `GET R`, `PUT` | It says that you have not starred it. Starring fails with 404 |
 | `repo migrate` | `POST repos/migrate` | No: 404. Seen once by hand |
-| `repo units`, `repo labels` | not looked at | No |
+| `repo units` | not looked at | No |
 | `tag create`, `list`, `view`, `delete` | `POST R/tags`, `GET R/tags`, `GET R/tags/{tag}`, `DELETE R/tags/{tag}` | Yes |
 | `org repo list`, `user repos [NAME]` | `GET orgs/{org}/repos`, `GET user/repos`, `GET users/{name}/repos` | Yes |
+
+### What fj 0.7.0 calls for issues
+
+Seen in the same way on 2026-12-27. `tests/issues/run.py` runs these commands.
+
+| Command | Requests under `/api/v1` | Works |
+|---|---|---|
+| `issue create` | `GET R/issue_templates`, `GET R/issue_config`, then `POST R/issues`, also with `--no-template` | Not before these two addresses are there: fj stops at their 404 |
+| `issue search` | `GET R/issues` | Yes |
+| `issue view`, `view assignees` | `GET R/issues/{n}`, and `GET R` for the first | Yes |
+| `issue view comments` | `GET R/issues/{n}/comments` | Yes |
+| `issue comment` | `POST R/issues/{n}/comments` | Yes |
+| `issue edit title`, `body`, `close`, `assign`, `unassign` | `PATCH R/issues/{n}`. `close --with-msg` comments first | Yes |
+| `issue edit comment` | `GET R/issues/{n}/comments`, `PATCH R/issues/comments/{id}`. fj counts the comments from 0 | Yes |
+| `issue edit labels` | `GET R/labels`, `GET orgs/{owner}/labels`, `POST R/issues/{n}/labels`, `DELETE R/issues/{n}/labels/{name}` | Yes. For a person the second one is 404, and fj goes on |
+| `issue edit milestone` | `GET R/milestones`, `PATCH R/issues/{n}` | Yes |
+| `repo labels view`, `create`, `milestone search`, `create` | `R/labels`, `R/milestones` | Yes |
 
 fj shows our sentence for the statuses that the API description names for an address. For others it shows only the number.
 
@@ -119,8 +136,8 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 |---|---|
 | Creating | Private unless `private: false` is sent. `gitignores`, `license`, `issue_labels` and `template: true` are refused with 422. `auto_init` makes a README |
 | Object format | `object_format_name` is `sha1`, as without it, or `sha256`; anything else is 422. Every id of a repository in SHA-256 has 64 digits, and 40 digits are only the beginning of one. The first push to an empty repository can change its format, see [Object formats](GIT-AND-ACCOUNTS.md#object-formats) |
-| Changing | `has_wiki: true` and the like, `template: true` and `mirror_interval` are refused, because there is none of that yet. Settings for merging are ignored |
-| What a repository has | `has_issues`, `has_wiki`, `has_pull_requests`, `has_releases`, `has_packages`, `has_projects`, `has_actions` and all `allow_*` are false until they exist |
+| Changing | `has_wiki: true` and the like, `template: true` and `mirror_interval` are refused, because there is none of that yet. The settings are in [a table of their own](#settings-of-a-repository-where-blood-source-differs) |
+| What a repository has | `has_wiki`, `has_releases`, `has_packages` and `has_actions` are false until they exist |
 | `size` | In KiB, as last measured |
 | Transferring | Happens at once, with 202. The receiver is yourself or an organisation in which you may create repositories. `transfer/accept` and `reject` do not exist, and `team_ids` is refused |
 | Deleting | Hides it for 30 days, see below |
@@ -148,6 +165,40 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Names that are not UTF-8 | In JSON with U+FFFD for each wrong byte. The addresses in the answer have the real bytes (`caf%E9.txt`) and work |
 | Commits that no branch leads to | Can be read by their id by whoever may read the repository, as long as Git has them |
 
+### Settings of a repository: where Blood Source differs
+
+`PATCH R` takes the fields of Forgejo and of Gitea. All of them are checked before anything is changed. The settings for merging are kept and shown, and merging has to follow them.
+
+| Area | Difference |
+|---|---|
+| Parts | `has_issues`, `has_pull_requests` and `has_projects` can be turned off. Then the addresses of that part are 404 for everybody, and nothing is deleted |
+| What cannot be turned on | Tracking of time, dependencies and other trackers: 422 |
+| What cannot be set differently | `has_code: false`, `allow_merge_update: false`, `projects_mode` other than `repo`, `squash_merge_commit_message`, and limits on who may open issues or merge requests: 422 |
+| Fields that never change | `allow_merge_update` and `has_code` are true, `projects_mode` is `repo`, both `*_creation_restriction` are `reader`, `default_target_branch` and `squash_merge_commit_message` are empty, everything in `internal_tracker` is false, `external_tracker` is null, `mirror_last_sync_at` is the year 1, and the fields about the wiki are empty |
+| `licenses` | Null, which means that nobody looked: finding them needs Git. Our own address `licences` has them |
+
+### Issues: where Blood Source differs
+
+`tests/repos/shapes.json` also has the fields of issues, comments, labels, milestones, reactions and timelines, those of Forgejo and those of Gitea together. `tests/issues/run.py` compares our answers with them. `gt` has not been tried yet.
+
+| Area | Difference |
+|---|---|
+| Merge requests | Are in the lists and addresses of issues too, as in Forgejo. `type=issues` and `type=pulls` keep them apart |
+| Editing | `content_version` in a `PATCH` names the version that was read. If there is a newer one, the answer is 409 and nothing changes. Without it, the last one wins, and the earlier text is in the revisions |
+| Deleting | Needs administration of the repository. Hides the issue for 30 days, see below |
+| Limits | A title has at most 255 characters, a text 65,536 bytes, a label's name 50 characters. An issue has at most 100 labels. A colour has 3 or 6 digits |
+| Labels | Those of an organisation are changed by its owners only |
+| Unknown words in a search | In one repository, labels and milestones that do not exist are ignored. Across repositories they find nothing, because ignoring them would tell whether a hidden repository has them. An unknown `state` means open, an unknown `sort` or `type` is 422 |
+| Search | `q` finds issues that have all words somewhere in the title, the text or a comment, as parts of words too. At most 8 words count. `team` is ignored |
+| Comments of one issue | All of them, at most 1000, unless `page` or `limit` is given |
+| Taking back a reaction | 200 without a body, as Forgejo describes it. Gitea describes 204 |
+| Locking | The reason may be called `lock_reason` or `reason` |
+| Due dates | Kept to the day. After the year 2261 they are refused |
+| Timeline | `ref_comment` is always null. What Forgejo has no word for keeps ours in `type`: `draft`, `ready`, `head-restored`. References from other issues are not in it |
+| Accounts that are gone | Look like the user `Ghost` with the id -1 |
+| Files, dependencies, blocks, tracked times, subscriptions | Reading gives an empty list, and `subscriptions/check` says that you are not subscribed. Changing is refused with 422 |
+| Fields that never have anything | Issues: `assets`, `projects`, `ref`, `time_estimate`, `original_author`, `original_author_id`. Comments: `assets`, `original_author`, `original_author_id`. Timelines: `tracked_time`, `dependent_issue`, `assignee_team`, `resolve_doer` and the ids of projects |
+
 What Forgejo has no address for is under `/api/blood-source/v1`:
 
 | Path | What |
@@ -162,6 +213,10 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 | `accounts/{username}/activity?day=YYYY-MM-DD` | The repositories of one day |
 | `repos/{owner}/{repo}/last-commits?ref=&path=` | The commit that last changed each entry of a directory. An entry whose name is not UTF-8 has a `link` with its bytes, as an address has them. `complete` is false if 10 seconds were not enough |
 | `repos/{owner}/{repo}/blame?ref=&path=&first=&lines=` | Which commit each range of lines comes from, at most 5000 lines, with the same `complete` |
+| `repos/{owner}/{repo}/issues/{n}`, `.../issues/comments/{id}` | `GET` and `PATCH` one, with its version and the reason for closing. `PATCH` takes `content_version`, and for issues `close_reason`: `done`, `not-planned` or `duplicate` |
+| the same with `/revisions` | The earlier texts, for everybody who may read the issue |
+| the same with `/undelete` | `POST` brings it back within 30 days |
+| `repos/{owner}/{repo}/deleted-issues`, `.../issues/{n}/deleted-comments` | What you may bring back |
 | `invitations`, `invitations/{id}` | For administrators: list, create, revoke. The code is shown once |
 
 ### Errors

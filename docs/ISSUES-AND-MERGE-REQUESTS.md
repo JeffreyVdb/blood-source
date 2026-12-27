@@ -49,6 +49,8 @@ Four actions of `bs.access` are new. An archived repository refuses the last thr
 
 **Closing** has a reason: `done`, `not-planned` or `duplicate`. An issue that is closed by a commit or merge request says by which.
 
+**Changing from another service.** Whoever has a transaction open calls the functions of `bs.issues` that are not in its service: `begin`, `edit`, `close`, `reopen`, `note`. They write the timeline and the event, move the card and read the references. They do not ask about rights, the caller does. Only `begin` asks whether somebody may set labels, assignees, a milestone or a date. Deleting a label or a milestone is noted in each issue that had it.
+
 **Timeline.** `timeline` has everything that happened to an issue or merge request, in order. `detail` is JSON:
 
 | `kind` | `detail` |
@@ -159,6 +161,6 @@ Deleting the branch afterwards is a change of its own. It is lost if the server 
 
 Written in the transaction of the change, with the number of the issue row in `issue`, and `number`:
 
-`issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.draft`, `merge.ready`. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`), `protection.changed`, `settings.changed`, `webhook.changed`.
+`issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.undeleted`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, `.comment-undeleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.draft`, `merge.ready`. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`), `protection.changed`, `settings.changed`, `webhook.changed`.
 
-`.edited` has `from_title` or `from_body` if they changed. Labels, assignees and milestones have `added` and `removed`, as numbers.
+`.edited` has `from_title` or `from_body` if they changed. Labels, assignees and milestones have `added` and `removed`, as numbers. `.closed` has the `reason`, and `by_issue` if another issue or merge request closed it. `settings.changed` has `changed`, the names of the settings.
