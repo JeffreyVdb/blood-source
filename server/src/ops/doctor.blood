@@ -219,7 +219,7 @@ priv fn check_identity(l: bs.store.Layout) -> Vec<Finding> needs { std.sys.Fs, c
     let name = "installation"
     let written = bs.store.identity(l.root) catch { e => return [refused_by_store(name, e)] }
     // Without a database that can be read, `check_open_database` has said all there is to say.
-    let contents = read_contents(l.database) catch { _ => return [] }
+    let contents = read_contents(l.database) catch { csqlite.Failure { .. } => return [] }
     match written {
         .Of(id) => if id == contents.instance {
             [ok(name, "The database belongs to this installation, $id.")]

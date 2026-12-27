@@ -42,10 +42,10 @@ priv fn is_backup_name(name: str) -> bool {
 /// Whether the directory at `path` is a complete backup of `instance` and holds nothing else. Does
 /// not read the files, except for the manifest: `backup verify` does.
 priv fn is_whole(path: str, instance: str) -> bool needs { std.sys.Fs } {
-    let tree = walk(path) catch { _ => return false }
+    let tree = walk(path) catch { std.sys.IoError { .. } => return false }
     let Tree { files, problems } = move tree
     if !problems.is_empty() { return false }
-    let m = read_manifest(path, files) catch { _ => return false }
+    let m = read_manifest(path, files) catch { Unusable { .. } => return false }
     if m.instance != instance { return false }
     files.retain({ f => f.path != MANIFEST && f.path != MANIFEST_SUM })
     let listed = m.files.clone()

@@ -515,7 +515,7 @@ test "checking a database that this process has open keeps its locks" {
 /// Runs statements that take minutes in the transaction `id`, one after another in one batch.
 priv fn run_long(pool: Handle, id: u64) -> bool needs { Sys } {
     let long = "WITH RECURSIVE c(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM c WHERE i < 100000000000) SELECT count(*) FROM c"
-    let op = sql.BatchOp { kind: .Query, sql: long.clone(), params: [], stmt_id: 0 }
+    let op = sql.BatchOp { kind: .Query, sql: long, params: [], stmt_id: 0 }
     provide { On(pool) } { (try sql.Db.run_batch(.In(id), [op.clone(), op])).is_err() }
 }
 

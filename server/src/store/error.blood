@@ -99,7 +99,7 @@ pub fn Error.next(e: Error) -> str {
         .SnapshotFailed { reason, .. } => match reason {
             .Copy(f) => advise_failure(f),
             .Damaged { .. } => DAMAGED,
-            .System(e) => advise_system(e),
+            .System(io) => advise_system(io),
         },
         .MigrationFailed { reason, snapshot, .. } => {
             let copy = match snapshot { .Some(s) => " A copy from before is in $s.", .None => "" }
