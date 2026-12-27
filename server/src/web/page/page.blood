@@ -52,7 +52,11 @@ priv const KEEP_FROM: u64 = 16_384
 
 /// Answers with the data of a page. The client gets it only if it does not have the same already.
 pub fn reply<T: std.Json>(mut call: httpd.Call, data: T) needs { httpd.Io, bs.browse.Cache } fails { httpd.Error } {
-    let body = std.bytes.of_str(std.json.encode(data))
+    reply_encoded(mut call, std.bytes.of_str(std.json.encode(data)))?
+}
+
+/// The same for JSON that is written already.
+pub fn reply_encoded(mut call: httpd.Call, move body: Vec<u8>) needs { httpd.Io, bs.browse.Cache } fails { httpd.Error } {
     let hash: [u8; 32] = [0; 32]
     std.crypto.sha256_into(body, mut hash)
     let tag = std.text.to_hex(hash[0..16].to_vec())

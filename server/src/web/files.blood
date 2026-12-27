@@ -21,10 +21,14 @@ pub struct Sent {
     pub content_type: str,
     /// `Content-Disposition`, or empty.
     pub disposition: str = "",
+    /// `Content-Security-Policy`.
+    pub policy: str = NOTHING_RUNS,
 }
 
 /// No scripts, no forms, an origin of its own, and in no frame.
 priv const NOTHING_RUNS: str = "default-src 'none'; sandbox; frame-ancestors 'none'"
+/// The same for a drawing, which brings its own colours along.
+pub const NOTHING_RUNS_IN_SVG: str = "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'"
 priv const PIECE_BYTES: u64 = 65_536
 
 /// As [[from_git]] for a stream, which has to be closed.
@@ -43,7 +47,7 @@ pub fn reply_stream(mut call: httpd.Call, move content: bs.vcs.Stream, how: Sent
 priv fn send_pieces(mut call: httpd.Call, mut content: bs.vcs.Stream, how: Sent) needs { httpd.Io, bs.vcs.VersionControl, std.Log } fails { httpd.Error } {
     let headers = http.HeaderBuf.new()
     let _ = headers.set("Content-Type", how.content_type)
-    let _ = headers.set("Content-Security-Policy", NOTHING_RUNS)
+    let _ = headers.set("Content-Security-Policy", how.policy)
     if how.disposition != "" { let _ = headers.set("Content-Disposition", how.disposition) }
     if content.size() is .Some(size) { call.start_sized(200, headers, size)? } else { call.start(200, headers)? }
     if call.method() is .Head { return }

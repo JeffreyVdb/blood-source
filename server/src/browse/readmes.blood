@@ -1,0 +1,94 @@
+/// Markdown in a repository, and the README of a directory.
+namespace bs.browse
+
+/// A longer README is only linked to.
+pub const MOST_README: u64 = 1_048_576
+/// How many symbolic links are followed from one to the next.
+priv const MOST_STEPS: u64 = 5
+
+/// What links and images of Markdown begin with, such as `/ada/engine/src/branch/main/`. They have the name
+/// of the repository in them, so they are a part of the key in the cache.
+pub struct Base { pub links: str, pub images: str }
+
+@derive(std.Json)
+priv struct Html { html: str }
+
+/// The file `id`, which is Markdown in the directory `folder`, as HTML that is safe to put into our page.
+/// `None` if it is too large or no text.
+pub fn rendered(p: Place, base: Base, folder: bs.vcs.TreePath, id: bs.vcs.ObjectId, is_markdown: bool) -> Option<str> needs { Reading } fails { bs.vcs.Error } {
+    let key = "${key_of(p, if is_markdown { "markdown" } else { "plain" }, id.hex(), folder.bytes())} ${base.links}"
+    if Cache.get(key) is .Some(bytes) { return .Some(std.text.from_utf8_lossy(bytes)) }
+    let part = bs.vcs.VersionControl.read_file(p.git, id, 0, MOST_README)?
+    if part.size > MOST_README { return .None }
+    let bs.vcs.FilePart { bytes, .. } = move part
+    let Decoded { text, .. } = decode(move bytes)?
+    let html = if is_markdown { markdown.render(text, markdown.Place { links: base.links.clone(), images: base.images.clone(), folder: folder.lossy() }) } else { markdown.plain_readme(text) }
+    Cache.put(key, std.bytes.of_str(html))
+    .Some(html)
+}
+
+/// The README of a directory.
+pub struct Readme {
+    pub name: str,
+    /// The path of the file, for an address.
+    pub link: str,
+    /// `None` if it is too large to show, or no text.
+    pub html: Option<str>,
+}
+
+@derive(std.Json)
+priv struct Picked { name: str, link: str, folder: str, id: str, is_markdown: bool }
+@derive(std.Json)
+priv struct MaybePicked { readme: Option<Picked> }
+
+/// The README of the directory `dir` at `path`, or `None`.
+pub fn readme(p: Place, base: Base, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, dir: Directory) -> Option<Readme> needs { Reading } fails { bs.vcs.Error } {
+    let found = kept<MaybePicked>(key_of(p, "readme", commit.hex(), path.bytes()), { => MaybePicked { readme: pick(p, commit, path, dir)? } })?
+    let one = found.readme?
+    let id = bs.vcs.ObjectId.parse(one.id)?
+    let folder = bs.vcs.TreePath.parse(std.bytes.of_str(one.folder)) ?? bs.vcs.TreePath.top()
+    .Some(Readme { name: one.name.clone(), link: one.link.clone(), html: rendered(p, base, folder, id, one.is_markdown)? })
+}
+
+priv fn pick(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, dir: Directory) -> Option<Picked> needs { Reading } fails { bs.vcs.Error } {
+    // Every name of a README is short.
+    let files = [e.clone() for e in dir.entries if e.name.len() <= 32 && (e.kind == "file" || e.kind == "program" || e.kind == "link")]
+    let names = [e.name.clone() for e in files]
+    let picked = markdown.pick_readme(names)?
+    let e = files[picked.index].clone()
+    let at = path.join(bs.vcs.Text.of(e.name))?
+    let (at, e) = (follow(p, commit, at, e)?)?
+    let folder = if at.split() is .Some((above, _)) { above } else { bs.vcs.TreePath.top() }
+    .Some(Picked { name: e.name.clone(), link: encoded(at.bytes()), folder: folder.lossy(), id: e.id.clone(), is_markdown: picked.is_markdown })
+}
+
+/// The file at the end of the symbolic links that begin with `e`, and where it is. `None` if there is none.
+pub fn follow(p: Place, commit: bs.vcs.ObjectId, at: bs.vcs.TreePath, e: Entry) -> Option<(bs.vcs.TreePath, Entry)> needs { Reading } fails { bs.vcs.Error } {
+    let (at, e) = (at.clone(), e.clone())
+    for _ in 0..MOST_STEPS {
+        if e.kind == "file" || e.kind == "program" { return .Some((at, e)) }
+        if e.kind != "link" { return .None }
+        let to = target_of(p, commit, at, e)?.link?
+        let next = bs.vcs.TreePath.parse(decoded(to))?
+        let there = (entry(p, commit, next)?)?
+        at = next
+        e = there
+    }
+    .None
+}
+
+/// The bytes that [[encoded]] made `text` of.
+priv fn decoded(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '%' && i + 2 < text.len() && std.enc.hex_nibble(text.byte(i + 1)) is .Some(high) && std.enc.hex_nibble(text.byte(i + 2)) is .Some(low) {
+            out.push(high * 16 + low)
+            i += 3
+        } else {
+            out.push(text.byte(i))
+            i += 1
+        }
+    }
+    out
+}
