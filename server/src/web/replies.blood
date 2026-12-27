@@ -26,8 +26,8 @@ pub fn reply_error(mut call: httpd.Call, status: u16, message: str) needs { http
 priv fn reply_failure(mut call: httpd.Call, e: httpd.Error) needs { httpd.Io } fails { httpd.Error } {
     if call.has_reply() { fail e }
     match e {
-        .BodyTooLarge { max } => reply_error(mut call, 413, "The body is longer than the $max bytes that this address takes.")?,
-        .BadBody => reply_error(mut call, 400, "The body is not in valid chunks.")?,
+        .BodyTooLarge { max } => reply_error(mut call, 413, "The request body is larger than the $max-byte limit.")?,
+        .BadBody => reply_error(mut call, 400, "The request body uses invalid chunked encoding.")?,
         .TooSlow => reply_error(mut call, 408, "The request took too long to arrive.")?,
         .Stopping => reply_error(mut call, 503, "The server is stopping.")?,
         .ClientGone | .Misuse => fail e,

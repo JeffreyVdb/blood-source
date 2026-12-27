@@ -15,7 +15,8 @@ namespace bs.cli
   blood-source serve --data ./blood-source-data
 
 Run it as a service:
-  1. Put your settings in /etc/blood-source/config.toml
+  1. If you want other settings than the defaults, create the directory
+     /etc/blood-source and write them into config.toml there
      ("blood-source help settings" lists them)
   2. blood-source serve --check     shows the settings and where each came from
   3. blood-source serve
@@ -24,7 +25,7 @@ Look after it:
   blood-source doctor               looks for problems
   blood-source backup /srv/backup   copies everything while the server runs
 
-Exit codes: 0 fine, 1 failed, 2 used wrongly, 3 doctor or verify found problems.
+Exit codes: 0 fine, 1 failed, 2 used wrongly, 3 doctor or backup verify found problems.
 "blood-source help COMMAND" says more about one command."#
 )
 pub struct Arguments {
@@ -35,9 +36,9 @@ pub struct Arguments {
 /// The options that every command takes, before or after its name.
 @derive(cli.Command)
 pub struct Globals {
-    @cli.Command(value_name: "FILE", section: "Everywhere", help: "Read settings from FILE [default: /etc/blood-source/config.toml]")
+    @cli.Command(value_name: "FILE", section: "Global Options", help: "Read settings from FILE [default: /etc/blood-source/config.toml]")
     pub config: Option<str>,
-    @cli.Command(value_name: "DIR", section: "Everywhere", help: "Keep everything in DIR [default: /var/lib/blood-source]")
+    @cli.Command(value_name: "DIR", section: "Global Options", help: "Keep everything in DIR [default: /var/lib/blood-source]")
     pub data: Option<str>,
 }
 
@@ -46,16 +47,16 @@ pub struct Globals {
 pub enum Command {
     @cli.Command(help: r#"Start the server
 
-It listens on 127.0.0.1:3000 until you choose otherwise. It speaks HTTP, so put
-a proxy such as Caddy in front for HTTPS. On its first start it creates the data
-directory. After an upgrade it copies the database into snapshots/, then brings
-it up to date. Stop it with Ctrl+C or SIGTERM."#)
+It listens on 127.0.0.1:3000 by default. It speaks HTTP, so put a proxy such as
+Caddy in front for HTTPS. On its first start it creates the data directory. After
+an upgrade it makes a snapshot of the database in snapshots/, then brings the
+database up to date. Stop it with Ctrl+C or SIGTERM."#)
     Serve(ServeArguments),
     @cli.Command(help: r#"Bring the database up to date with this version
 
 "serve" does this by itself when it starts. Use this command to do it at a time
-you choose, with the server stopped. The database is copied into snapshots/
-first."#)
+you choose, with the server stopped. It makes a snapshot of the database in
+snapshots/ first."#)
     Migrate(MigrateArguments),
     @cli.Command(help: r#"Look for problems and explain them
 
@@ -120,7 +121,7 @@ pub fn configure(globals: Globals, move flags: Vec<bs.config.Flag>) -> bs.config
         bs.config.Invalid { mistakes } => fail Problem {
             what: if mistakes.len() == 1 { "The configuration has a mistake." } else { "The configuration has ${mistakes.len()} mistakes." },
             details: mistakes.clone(),
-            next: "Correct it and run the command again. \"blood-source help settings\" explains every setting.",
+            next: "Correct it and run the command again. \"blood-source help settings\" explains the configuration file and every setting.",
             exit: .Misused,
         },
     }

@@ -6,10 +6,12 @@ import os
 import shutil
 import sqlite3
 import stat
+import subprocess
 import time
 
 import harness as h
 import ops
+from test_durability import build_shim
 
 
 def beside_a_busy_server():
@@ -94,6 +96,23 @@ def a_damaged_database_makes_no_backup():
             f.write(b"\xa5" * 4096 * 20)
         assert "damaged" in ops.run("backup", top + "/b", "--data", data, code=1)
         assert os.listdir(top + "/b") == []
+
+
+def a_name_that_is_not_synced_is_a_failure():
+    """The backup is complete, but a power cut could lose it. Scripts have to hear of that too."""
+    with h.scratch() as top:
+        data, there = top + "/data", top + "/b"
+        ops.filled(data, 1)
+        os.mkdir(there)
+        env = {"PATH": os.environ["PATH"], **build_shim(top), "SHIM_FAIL": top + "/fail", "SHIM_FAIL_END": there}
+        with open(top + "/fail", "w"):
+            pass
+        done = subprocess.run(ops.command("backup", there, "--data", data), capture_output=True, text=True, env=env, timeout=60)
+        assert not os.path.exists(top + "/fail"), "no sync of the directory was tried"
+        made = ops.finished(there)
+        assert done.returncode == 1 and not done.stdout and len(made) == 1, done
+        assert f"The backup {made[0]} is complete, but" in done.stderr and "make another backup" in done.stderr, done
+        assert "No backup was made" not in done.stderr and ops.answer("backup", "verify", made[0])["ok"], done
 
 
 def no_backup_that_could_not_be_restored():
@@ -192,4 +211,4 @@ def keep_deletes_only_old_complete_backups():
 
 if __name__ == "__main__":
     h.main([beside_a_busy_server, only_the_owner_can_read_it, places_that_are_refused, a_damaged_database_makes_no_backup,
-            no_backup_that_could_not_be_restored, keep_deletes_only_old_complete_backups])
+            a_name_that_is_not_synced_is_a_failure, no_backup_that_could_not_be_restored, keep_deletes_only_old_complete_backups])

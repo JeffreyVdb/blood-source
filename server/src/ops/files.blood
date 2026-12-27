@@ -108,7 +108,7 @@ priv fn walk(top: str) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
             }
         }
         for name in found.invalid {
-            problems.push("${bs.system.quoted(std.path.OsPath.from_bytes(name).to_str_lossy())} has a name that is not text in UTF-8.")
+            problems.push("${bs.system.quoted(std.path.OsPath.from_bytes(name).to_str_lossy())} has a name that is not valid UTF-8.")
         }
     }
     files.sort_by({ (a: Found, b: Found) -> Ordering => a.path.cmp(b.path) })
@@ -131,6 +131,7 @@ priv fn is_inside(path: str, dir: str) -> bool needs { std.sys.Fs } fails { std.
 
 /// A size for people: `512 bytes`, `1.4 MB`.
 pub fn size_text(bytes: u64) -> str {
+    if bytes == 1 { return "1 byte" }
     if bytes < 1000 { return "$bytes bytes" }
     let units = ["kB", "MB", "GB", "TB", "PB", "EB"]
     let unit: u64 = 0

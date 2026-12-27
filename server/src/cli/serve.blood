@@ -100,7 +100,7 @@ priv fn not_started(e: httpd.StartError) -> Problem {
             exit: .Misused,
         },
         .BadWorkers { requested, limit } => Problem {
-            what: "This process cannot answer $requested requests at the same time. It can answer $limit.",
+            what: "On this machine the server can answer at most $limit requests at the same time, not $requested.",
             next: "Choose a smaller number for http.workers.",
             exit: .Misused,
         },
@@ -111,7 +111,7 @@ priv fn not_started(e: httpd.StartError) -> Problem {
         },
         .System { kind } => Problem {
             what: "The system refused what a server needs: ${kind.message()}.",
-            next: "Check how many files and processes this user may have, then start the server again.",
+            next: "Check the limits of this user: \"ulimit -n\" shows how many files may be open, \"ulimit -u\" how many processes may run. For a systemd service they are LimitNOFILE and LimitNPROC. Then start the server again.",
         },
     }
 }

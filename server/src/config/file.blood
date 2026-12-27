@@ -13,6 +13,8 @@ priv struct FileEntry {
     text: Option<str>,
     /// Written as a table, which is right for `http` and wrong for `http.listen`.
     table: bool = false,
+    /// Written as a list of tables, `[[http]]`, which is never right.
+    list: bool = false,
 }
 
 /// Every setting written in `source`, in order, or the mistake that makes it no TOML.
@@ -25,7 +27,7 @@ priv fn file_entries(source: str) -> Vec<FileEntry> fails { toml.Error } {
         let line = line_of(bytes, section.header_keys)
         // `[[name]]` starts a list of tables, and no setting is a list.
         if section.kind is .ArrayTable {
-            out.push(FileEntry { key: key_text(table), line, text: .None })
+            out.push(FileEntry { key: key_text(table), line, text: .None, list: true })
             continue
         }
         let before = out.len()
@@ -113,9 +115,9 @@ priv fn read_small_file(path: str) -> str needs { std.sys.Fs } fails { Unreadabl
             .NotFound => fail .Missing,
             .Denied | .NotPermitted => fail .Because("cannot be read: permission denied. Run the command as the user of the server, or with sudo."),
             .IsDir => fail .Because("is a directory. Name the file in it."),
-            _ => fail .Because("cannot be read."),
+            _ => fail .Because("cannot be read. Check the path and the disk it is on."),
         },
     }
-    if bytes.len() > MAX_FILE { fail .Because("is larger than 1 MiB, so it is no configuration.") }
-    bytes.to_str() ?? fail .Because("is not text in UTF-8.")
+    if bytes.len() > MAX_FILE { fail .Because("is larger than 1 MiB, the limit for this file.") }
+    bytes.to_str() ?? fail .Because("is not valid UTF-8 text.")
 }

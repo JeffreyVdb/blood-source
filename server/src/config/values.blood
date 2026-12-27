@@ -3,7 +3,7 @@
 namespace bs.config
 
 priv fn read_path(text: str) -> Result<str, str> {
-    if !text.starts_with("/") { return .Err("Write the full path, from /.") }
+    if !text.starts_with("/") { return .Err("Use an absolute path, starting with /.") }
     for i in 0..text.len() {
         let b = text.byte(i)
         if b < 0x20 || b == 0x7f { return .Err("A path cannot hold control characters.") }
@@ -15,7 +15,7 @@ priv fn read_path(text: str) -> Result<str, str> {
 }
 
 priv fn read_listen(text: str) -> Result<std.sys.SocketAddr, str> {
-    let address = std.sys.SocketAddr.parse(text) ?? return .Err("Write an address and a port, such as 127.0.0.1:3000, 0.0.0.0:3000 for every network, or [::1]:3000.")
+    let address = std.sys.SocketAddr.parse(text) ?? return .Err("Write an address and a port, such as 127.0.0.1:3000, 0.0.0.0:3000 for all network interfaces, or [::1]:3000.")
     .Ok(address)
 }
 

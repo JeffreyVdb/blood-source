@@ -62,7 +62,7 @@ priv fn add_subject(mut all: Vec<Route>, subject: u32, move routes: Vec<Route>) 
 priv fn answer_unknown(mut call: httpd.Call) needs { Services } fails { httpd.Error } {
     if call.request().match_status == 405 {
         let _ = call.set_header("Allow", call.request().allow.clone())
-        reply_error(mut call, 405, "This address does not take this method.")?
+        reply_error(mut call, 405, "This HTTP method is not allowed for this address.")?
     } else if is_api(call.raw_path()) {
         reply_error(mut call, 404, "There is nothing at this address.")?
     } else {
@@ -110,7 +110,7 @@ priv fn release_flag(move flag: std.sync.Shared<std.sync.Atomic<u32>>) { std.syn
 
 /// Said once, because it does not go away before a restart.
 priv fn log_stop(reason: str) needs { std.Log } {
-    std.Log.log(.Error, "store", "the database stopped writing after an error, so that nothing is lost; check the disk, then restart the server", [
+    std.Log.log(.Error, "store", "the database stopped accepting writes after an error to prevent data loss; check the disk, then restart the server", [
         .Str("reason", reason),
     ])
 }

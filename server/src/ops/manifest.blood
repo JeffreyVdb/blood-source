@@ -95,10 +95,10 @@ priv fn read_manifest(dir: str, found: Vec<Found>) -> Manifest needs { std.sys.F
     // The form comes first: a newer manifest may look different in everything else.
     let any = std.json.decode_bytes<AnyManifest>(bytes) catch { _ => fail Unusable { why: "$MANIFEST is not the manifest of a backup." } }
     if any.format != FORMAT {
-        fail Unusable { why: "The backup has format ${any.format}, and this program knows format $FORMAT. Use a newer Blood Source." }
+        fail Unusable { why: "The backup has format ${any.format}, and this program knows format $FORMAT. Use a newer version of Blood Source." }
     }
     std.json.decode_bytes<Manifest>(bytes) catch {
-        e => fail Unusable { why: "$MANIFEST is not complete: ${bs.system.without_hazards("$e")}." },
+        e => fail Unusable { why: "$MANIFEST is not valid: ${bs.system.without_hazards("$e")}." },
     }
 }
 
@@ -106,7 +106,7 @@ priv fn read_manifest(dir: str, found: Vec<Found>) -> Manifest needs { std.sys.F
 priv fn check_statements(m: Manifest, mut problems: Vec<str>) {
     let known = newest_known()
     if m.schema > known {
-        problems.push("The backup is newer than this program: its database has version ${m.schema}, and this program knows versions up to $known. Use a newer Blood Source.")
+        problems.push("The backup is newer than this program: its database has version ${m.schema}, and this program knows versions up to $known. Use a newer version of Blood Source.")
     }
     if (try std.time.parse_rfc3339(m.created)).is_err() { problems.push("The manifest has no valid time.") }
     for part in parts() { check_part_list(part, m.files, mut problems) }
@@ -136,7 +136,7 @@ priv fn compare_files(dir: str, listed: Vec<File>, found: Vec<Found>, mut proble
             problems.push("The manifest names $name twice.")
             continue
         }
-        if part_of(f.path) is .None { problems.push("The manifest names $name, which belongs to no part of a backup that this program knows.") }
+        if part_of(f.path) is .None { problems.push("The manifest names $name, which does not belong to any backup part this program knows.") }
         while next < found.len() && found[next].path < f.path {
             problems.push(not_listed(found[next]))
             next += 1
@@ -152,7 +152,7 @@ priv fn compare_files(dir: str, listed: Vec<File>, found: Vec<Found>, mut proble
             continue
         }
         match try digest(std.path.join(dir, f.path)) {
-            .Ok(d) => if d.sha256 != f.sha256 || d.size != f.size { problems.push("$name was changed: its hash is another one than when the backup was made.") },
+            .Ok(d) => if d.sha256 != f.sha256 || d.size != f.size { problems.push("$name was changed: its hash does not match the manifest.") },
             .Err(e) => problems.push("$name cannot be read: ${e.kind}."),
         }
     }

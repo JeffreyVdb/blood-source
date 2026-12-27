@@ -32,7 +32,7 @@ need python3 python3 python
 need node "nodejs (22+)" nodejs
 need npm npm npm
 if [ "${#missing[@]}" -gt 0 ]; then
-    printf 'These programs are needed and missing:\n' >&2
+    printf 'Missing required programs:\n' >&2
     printf '%s\n' "${missing[@]}" >&2
     exit 1
 fi

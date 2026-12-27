@@ -93,7 +93,7 @@ function literal(bytes) {
 
 const args = process.argv.slice(2);
 const empty = args.length === 1 && args[0] === '--empty';
-if (args.length > 0 && !empty) stop('It takes no arguments except --empty.');
+if (args.length > 0 && !empty) stop('usage: scripts/pack-web [--empty]');
 
 const files = empty ? [['/index.html', Buffer.from(NOT_BUILT)]] : builtFiles();
 const data = [];

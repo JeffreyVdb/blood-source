@@ -37,7 +37,7 @@ for name in sorted(set(filter(None, names))):
     try:
         text = data.decode()
     except UnicodeDecodeError as error:
-        report(name, data[:error.start].count(b"\n") + 1, "not UTF-8 (add the file type to BINARY if it is no text)")
+        report(name, data[:error.start].count(b"\n") + 1, "not valid UTF-8 (add the extension to BINARY if it is not a text file)")
         continue
     if not text:
         continue

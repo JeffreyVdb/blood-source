@@ -51,7 +51,7 @@ it('shows that it is checking, then the version and state of the server', async 
 it('says when the build did not record its commit', async () => {
   fetch.mockImplementation(json({ ...ready, commit: '' }));
   open('/');
-  await shows('Not recorded');
+  await shows('Unknown');
 });
 
 it('says when the server is not ready', async () => {
@@ -65,13 +65,13 @@ it('says so when the database does not answer at all', async () => {
   fetch.mockImplementation(json({ ...ready, ready: false, schema: null }));
   open('/');
   await shows('The server is not ready.');
-  expect(text()).toContain('Unknown');
+  expect(text()).toContain('Unavailable');
 });
 
 it('says when the server does not answer, and checks again only on request', async () => {
   fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
   open('/');
-  await shows('The server does not answer.');
+  await shows('The server is not responding.');
   expect(fetch).toHaveBeenCalledTimes(1);
 
   fetch.mockImplementation(json(ready));
@@ -80,14 +80,14 @@ it('says when the server does not answer, and checks again only on request', asy
   button?.click();
   await shows('Ready');
   expect(document.activeElement?.getAttribute('aria-label')).toBe('Status');
-  expect(text()).not.toContain('does not answer');
+  expect(text()).not.toContain('not responding');
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
 it('leaves the focus where the person has moved it during a check', async () => {
   fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
   open('/');
-  await shows('The server does not answer.');
+  await shows('The server is not responding.');
 
   let respond: (response: Response) => void = () => {};
   fetch.mockReturnValue(new Promise((resolve) => (respond = resolve)));
@@ -108,7 +108,7 @@ it('leaves the focus where the person has moved it during a check', async () => 
 it('moves the focus to the status when nothing has it', async () => {
   fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
   open('/');
-  await shows('The server does not answer.');
+  await shows('The server is not responding.');
   fetch.mockImplementation(json(ready));
   // Some browsers don't focus a button that is clicked.
   document.querySelector<HTMLButtonElement>('main button')?.click();
@@ -119,7 +119,14 @@ it('moves the focus to the status when nothing has it', async () => {
 it('shows the error of the server', async () => {
   fetch.mockImplementation(json({ message: 'Too busy' }, 503));
   open('/');
-  await shows('It said: 503 Too busy');
+  await shows('HTTP 503: Too busy');
+});
+
+it('shows only the status when the error has no message', async () => {
+  fetch.mockImplementation(json({}, 503));
+  open('/');
+  await shows('HTTP 503');
+  expect(text()).not.toContain('503:');
 });
 
 it('answers any other address with a page of its own', async () => {

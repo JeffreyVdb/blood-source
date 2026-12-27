@@ -178,7 +178,7 @@ class Configuration(Case):
     def test_files_that_cannot_be_used(self):
         self.assertIn("does not exist", self.misused("doctor", "--config", "nowhere.toml"))
         self.assertIn("is a directory", self.misused("doctor", "--config", "."))
-        self.assertIn("not TOML", self.misused("doctor", "--config", self.write("data = \n")))
+        self.assertIn("invalid TOML", self.misused("doctor", "--config", self.write("data = \n")))
         if os.geteuid() != 0:
             path = self.write("")
             os.chmod(path, 0)

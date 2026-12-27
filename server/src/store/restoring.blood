@@ -94,7 +94,7 @@ priv fn make_marker(l: Layout) needs { std.sys.Fs } fails { Error } {
     try {
         // Nothing of the backup is there yet, so the directory may go back to what it was.
         errdefer drop_marker(l)
-        write_new(l.restoring, "A restore into this directory began. This file goes away when it is complete.\n")?
+        write_new(l.restoring, "A restore into this directory has begun. Blood Source deletes this file when the restore is complete.\n")?
         sync_dir(l.root)?
     } catch {
         e => fail system("begin a restore into ${l.root}", e),

@@ -194,5 +194,5 @@ priv fn apply(db: csqlite.Handle, l: Layout, known: [sql.Migration], pending: [V
 priv fn full_failure(e: sql.Error) -> csqlite.Failure needs { csqlite.Control } {
     let last = csqlite.Control.last_failure()
     if last.to_sql() == e { return last }
-    csqlite.Failure { code: 0, os_error: 0, at: .None, message: "refused with $e" }
+    csqlite.Failure { code: 0, os_error: 0, at: .None, message: "the database layer reported $e" }
 }
