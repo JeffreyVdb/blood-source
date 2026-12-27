@@ -1,0 +1,125 @@
+/// The routes, and requests in memory on a real store. What needs sockets is in `tests/server`.
+namespace bs.web
+
+/// What clashes in `routes`, in words that name the addresses, or `None`. The router itself only
+/// says that something does.
+priv fn clash(routes: [Route]) -> Option<str> {
+    for i in 0..routes.len() {
+        let r = routes[i]
+        let name = "${http.method_name(r.method)} ${r.path}"
+        if r.id % IDS == 0 { return .Some("$name has an id outside its subject") }
+        for before in routes[0..i] {
+            if before.id == r.id { return .Some("$name has the id of ${http.method_name(before.method)} ${before.path}, ${r.id % IDS}") }
+        }
+        let b = http.RouterBuilder.new()
+        let refused = try {
+            for one in routes[0..i + 1] { b.add(one.method, one.path, one.id, one.policy)? }
+            let _ = b.compile()?
+        }
+        if refused is .Err(why) { return .Some("$name clashes with an address before it: $why") }
+    }
+    .None
+}
+
+priv fn route(path: str, id: u32) -> Route { Route { method: .Get, path: path.clone(), id } }
+
+test "no two addresses clash" {
+    let all = all_routes()
+    let found = clash(all)
+    if found is .Some(what) { std.test.fail_msg(what) }
+    assert found is .None
+}
+
+test "a clash names the addresses" {
+    assert clash([route("/a", 1001), route("/b", 1001)]) == Option.Some("GET /b has the id of GET /a, 1")
+    assert (clash([route("/x/{a}", 1001), route("/x/{b}", 1002)]) ?? "").starts_with("GET /x/{b} clashes with")
+    assert clash([route("/a", 2000)]) == Option.Some("GET /a has an id outside its subject")
+}
+
+test "the id of a route stays within its subject" {
+    for r in bs.web.server.routes() { assert r.id > 0 && r.id < IDS }
+}
+
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null }
+
+/// The checks run on a fresh store, because `Site` needs one.
+priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs { httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random } fails { http.RouteConflict } {
+    provide { Site(db) } { r.send()? }
+}
+
+test "answers on a real store" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+
+        let r = ask(httpd.Request.get("/api/blood-source/v1/status"), db)?
+        assert r.status == 200 && r.header("Content-Type") == Option.Some("application/json")
+        let status = std.json.decode<bs.system.Status>(r.text())?
+        assert status.ready && status.schema == Option.Some(bs.store.migrations().len().to_i64())
+        assert r.header("Cache-Control") == Option.Some("no-store")
+        assert r.header("X-Content-Type-Options") == Option.Some("nosniff")
+        assert (r.header("Content-Security-Policy") ?? "").starts_with("default-src 'none'")
+
+        for path in ["/healthz", "/readyz"] { assert ask(httpd.Request.get(path), db)?.text() == "{\"status\":\"ok\"}" }
+
+        // The id is ours, whatever the client says.
+        let id = ask(httpd.Request.get("/healthz").with_header("X-Request-Id", "mine"), db)?.header("X-Request-Id") ?? ""
+        assert id.len() == 32 && id != (r.header("X-Request-Id") ?? "")
+
+        let wrong = ask(httpd.Request.post("/healthz", b"x"), db)?
+        assert wrong.status == 405 && (wrong.header("Allow") ?? "").contains("GET")
+        assert std.json.decode<ErrorReply>(wrong.text())?.message.len() > 0
+        for path in ["/api", "/api/", "/api/v1/nothing", "/api/../assets"] {
+            let none = ask(httpd.Request.get(path), db)?
+            assert none.status == 404 && std.json.decode<ErrorReply>(none.text())?.message.len() > 0
+        }
+        assert ask(httpd.Request.new("HEAD", "/readyz"), db)?.body.len() == 0
+    }
+}
+
+/// A site whose handlers fail before they answer.
+priv layer Failing: httpd.Site needs { httpd.Io } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Post, "/read", 1, http.RoutePolicy { max_body: .Some(3) })?
+    }
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        let read = try call.read_all(100)
+        if read is .Err(e) { reply_failure(mut call, e)? }
+    }
+}
+
+test "a handler that fails answers with an error in JSON" {
+    provide { httpd.Io.Memory, Failing } {
+        let r = httpd.Request.post("/read", b"12345").send()?
+        assert r.status == 413
+        assert std.json.decode<ErrorReply>(r.text())?.message == "The body is longer than the 3 bytes that this address takes."
+        assert httpd.Request.post("/read", b"12345").leaving_after(0).send()?.status == 0
+    }
+}
+
+priv layer Down: bs.system.System {
+    fn status() -> bs.system.Status { bs.system.Status { version: "1", commit: "a", ready: false, schema: .None } }
+}
+
+/// The routes of `bs.web` with a database that does not answer.
+priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        for r in all_routes() { b.add(r.method, r.path, r.id, r.policy)? }
+    }
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        provide { Down, bs.assets.Embedded } { answer(mut call)? }
+    }
+}
+
+test "without a database the process is healthy and not ready" {
+    provide { httpd.Io.Memory, bs.assets.Packed, std.Log.Null, SiteDown } {
+        assert httpd.Request.get("/healthz").send()?.status == 200
+        let r = httpd.Request.get("/readyz").send()?
+        assert r.status == 503 && std.json.decode<ErrorReply>(r.text())?.url == API_HELP
+        let status = httpd.Request.get("/api/blood-source/v1/status").send()?
+        assert status.status == 200 && status.text().contains("\"ready\":false,\"schema\":null")
+    }
+}

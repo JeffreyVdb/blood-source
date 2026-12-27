@@ -108,6 +108,10 @@ pub fn Stopper.stop(s: Stopper) {
     let _ = s.control.with { c => c.stage.compare_exchange(RUNNING, DRAINING, .SeqCst, .SeqCst) }
 }
 
+/// The most [[Config.workers]] that this process can have. A quarter of its threads stays free for
+/// what handlers start themselves.
+pub fn most_workers() -> u64 needs { std.tasks.Tasks } { std.num.max<u64>(1, std.tasks.Tasks.carrier_limit() / 4 * 3) }
+
 /// Answers connections on `listener` with the [[Site]] that is provided, until SIGINT, SIGTERM or
 /// `stopper`. Then it stops accepting, closes idle connections and returns once the running
 /// requests are done.
@@ -126,8 +130,7 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
     let port: Option<std.os.Fd> = .Some(move listen_fd)
     defer close_port(move port)
 
-    // A quarter of the threads stays free for what handlers start themselves.
-    let limit = std.num.max<u64>(1, std.tasks.Tasks.carrier_limit() / 4 * 3)
+    let limit = most_workers()
     if config.workers == 0 || config.workers > limit { fail .BadWorkers { requested: config.workers, limit } }
     let builder = http.RouterBuilder.new()
     let router = try {

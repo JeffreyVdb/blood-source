@@ -1,0 +1,32 @@
+/// Addresses about the server itself.
+namespace bs.web.server
+
+priv const HEALTH: u32 = 1
+priv const READY: u32 = 2
+priv const STATUS: u32 = 3
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/healthz", id: HEALTH },
+        bs.web.Route { method: .Get, path: "/readyz", id: READY },
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/status", id: STATUS },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error } {
+    match id {
+        // Without the database: a process that answers must not be restarted because of a disk.
+        HEALTH => bs.web.reply_json(mut call, 200, Healthy { status: "ok" })?,
+        READY => if bs.system.System.status().ready {
+            bs.web.reply_json(mut call, 200, Healthy { status: "ok" })?
+        } else {
+            bs.web.reply_error(mut call, 503, "The database is not ready. The server's log says why.")?
+        },
+        STATUS => bs.web.reply_json(mut call, 200, bs.system.System.status())?,
+        _ => (),
+    }
+}
+
+/// The answer of `/healthz` and `/readyz`.
+@derive(std.Json)
+priv struct Healthy { status: str }

@@ -11,7 +11,7 @@ pub struct Status {
     pub version: str,
     /// The commit this program was built from.
     pub commit: str,
-    /// Whether the database answers.
+    /// Whether the database answers and still takes changes.
     pub ready: bool,
     /// The newest migration in the database. `None` when the database does not answer, 0 when it
     /// is empty.
@@ -27,7 +27,7 @@ pub service System {
 
 /// [[System]] on the database. The reason why a database does not answer goes to the log only,
 /// because everybody may ask for the status.
-pub layer System.Live: System needs { sql.Db, std.Log } {
+pub layer System.Live: System needs { sql.Db, bs.store.Writer, std.Log } {
     fn status() -> Status {
         let schema = try {
             Option.Some(newest_migration()?)
@@ -41,7 +41,7 @@ pub layer System.Live: System needs { sql.Db, std.Log } {
         Status {
             version: bs.build_info.VERSION,
             commit: bs.build_info.COMMIT,
-            ready: schema.is_some(),
+            ready: schema.is_some() && bs.store.Writer.stopped() is .None,
             schema,
         }
     }

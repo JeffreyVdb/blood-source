@@ -133,11 +133,29 @@ pub fn Store.status(s: Store) -> Status needs { csqlite.Sys } fails { Error } {
 /// The versions of the database in `dir`, without a lock and without changing anything. Also
 /// answers for a database that this program refuses to open: see `Status.problem`.
 pub fn status(dir: str) -> Status needs { std.sys.Fs, csqlite.Sys } fails { Error } {
-    read_status(Layout.new(dir), .Read, migrations())?
+    // Not `.Read`, which can leave files behind when no server runs.
+    read_status(Layout.new(dir), .Inspect, migrations())?
 }
 
 /// The error after which the database stopped writing, or `None` while it writes.
 pub fn Handle.stopped_by(h: Handle) -> Option<csqlite.Failure> needs { csqlite.Sys } { h.pool.stopped_by() }
+
+/// Whether the database still takes changes. It stops after an I/O error, because what a failed
+/// write left behind is not known. Reading goes on, and opening the store again is the way back.
+pub service Writer {
+    /// Why it stopped, in a sentence, or `None` while it writes.
+    fn stopped() -> Option<str>;
+}
+
+/// [[Writer]] on an open store.
+pub layer WriterOf(h: Handle): Writer needs { csqlite.Sys } {
+    fn stopped() -> Option<str> {
+        match h.stopped_by() {
+            .Some(failure) => .Some(explain_failure(failure)),
+            .None => .None,
+        }
+    }
+}
 
 /// All that SQLite said about the last failure on this thread. Ask right after an `sql.Error`.
 pub fn Handle.last_failure(h: Handle) -> csqlite.Failure needs { csqlite.Sys } {

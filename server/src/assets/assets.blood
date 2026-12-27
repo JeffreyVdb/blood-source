@@ -32,8 +32,8 @@ pub service Files {
     fn read(id: u64, form: Form, at: u64, mut out: [u8]) -> u64
 }
 
-/// The C functions of `embedded.c`. Provide it together with `Embedded`.
-pub extern service Packed {
+/// The C functions of `embedded.c`, which only read constants. Provide it together with `Embedded`.
+pub shareable extern service Packed {
     fn find(path: [u8]) -> u64 = "bs_web_find"
     fn count() -> u64 = "bs_web_count"
     fn immutable(id: u64) -> u8 = "bs_web_immutable"
