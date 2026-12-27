@@ -43,6 +43,8 @@ enum {
     CSQ_OS = 10007           /* a system call outside SQLite failed */
 };
 
+/* How many tables, and other sorts of news, a pool can tell apart. */
+enum { MAX_WATCHED = 16 };
 enum { KIND_EXEC = 0, KIND_QUERY = 1, KIND_RETURNING = 2 };
 enum { VAL_NULL = 0, VAL_INT = 1, VAL_REAL = 2, VAL_TEXT = 3, VAL_BYTES = 4 };
 enum { OPEN_WRITE = 0, OPEN_CREATE = 1, OPEN_READ = 2, OPEN_INSPECT = 3, OPEN_MEMORY = 4 };
@@ -85,6 +87,7 @@ struct conn {
     int running;    /* a thread is using the transaction right now */
     int ending;     /* a thread is ending the transaction, so nobody else gets in: one of
                      * ENDING_* */
+    unsigned touched; /* the watched tables that the open transaction changed, a bit for each */
     struct cached *cache;
     unsigned cached;
     uint64_t clock;
@@ -115,6 +118,12 @@ struct pool {
     unsigned cache_cap;
     uint64_t next_tx;
     struct failure failed; /* code is 0 while the pool may write */
+    /* The bell: how often each sort of news came. It has a lock of its own, so that nobody who waits
+     * for news is in the way of a statement. */
+    pthread_mutex_t bell_lock;
+    pthread_cond_t bell;
+    uint64_t rung[MAX_WATCHED];
+    char *watched[MAX_WATCHED]; /* set before the pool is shared, and never changed */
 };
 
 struct buf {
@@ -347,10 +356,38 @@ static struct conn *acquire(struct pool *p, int writer) {
     return c;
 }
 
-/* Hand the connection to whoever waited longest, so that nobody starves. */
+/* Count news of these sorts, and wake everybody who waits for news. */
+static void ring(struct pool *p, unsigned sorts) {
+    pthread_mutex_lock(&p->bell_lock);
+    for (unsigned i = 0; i < MAX_WATCHED; i++) {
+        if (sorts & 1U << i) p->rung[i]++;
+    }
+    pthread_cond_broadcast(&p->bell);
+    pthread_mutex_unlock(&p->bell_lock);
+}
+
+/* SQLite calls this for each row that the writer changes. */
+static void on_change(void *arg, int what, const char *db, const char *table, sqlite3_int64 row) {
+    struct conn *c = arg;
+    (void)what, (void)db, (void)row;
+    for (unsigned i = 0; i < MAX_WATCHED; i++) {
+        if (c->pool->watched[i] && !strcmp(c->pool->watched[i], table)) c->touched |= 1U << i;
+    }
+}
+
+/* What was rolled back is no news. */
+static void on_rollback(void *arg) { ((struct conn *)arg)->touched = 0; }
+
+/* Hand the connection to whoever waited longest, so that nobody starves.
+ *
+ * Every transaction that writes ends here, after its commit, so this is the
+ * one place where the bell rings. By then the connection belongs to somebody
+ * else, and whoever wakes up can have it. */
 static void release(struct conn *c) {
     struct pool *p = c->pool;
     struct line *l = c->writer ? &p->writers : &p->readers;
+    unsigned touched = c->touched;
+    c->touched = 0;
     pthread_mutex_lock(&p->lock);
     c->tx = 0;
     c->tx_reads = c->tx_dead = c->running = c->ending = 0;
@@ -365,6 +402,7 @@ static void release(struct conn *c) {
         l->free = c;
     }
     pthread_mutex_unlock(&p->lock);
+    if (touched) ring(p, touched);
 }
 
 /* The connection of transaction `id`, once no other thread runs a statement
@@ -908,6 +946,43 @@ int csq_end(uint64_t handle, uint64_t id, int32_t commit) {
     return rc;
 }
 
+/* ---- the bell ----------------------------------------------------------- */
+
+/* From now on, commits that change `table` are news of sort `sort`. Only right
+ * after opening, before other threads have the pool. */
+int csq_watch(uint64_t handle, uint32_t sort, const uint8_t *table, size_t len) {
+    struct pool *p = (struct pool *)(uintptr_t)handle;
+    if (sort >= MAX_WATCHED || p->watched[sort] || len == 0 || memchr(table, 0, len)) {
+        return fail_with(CSQ_USAGE, 0, "this sort of news cannot be watched");
+    }
+    p->watched[sort] = strndup((const char *)table, len);
+    return p->watched[sort] ? SQLITE_OK : fail_with(SQLITE_NOMEM, 0, "out of memory");
+}
+
+void csq_ring(uint64_t handle, uint32_t sorts) { ring((struct pool *)(uintptr_t)handle, sorts); }
+
+static uint64_t count_news(struct pool *p, uint32_t sorts) {
+    uint64_t n = 0;
+    for (unsigned i = 0; i < MAX_WATCHED; i++) {
+        if (sorts & 1U << i) n += p->rung[i];
+    }
+    return n;
+}
+
+/* How much news of these sorts there was, once that is no longer `seen` or
+ * after `wait_ms`. */
+uint64_t csq_listen(uint64_t handle, uint32_t sorts, uint64_t seen, uint32_t wait_ms) {
+    struct pool *p = (struct pool *)(uintptr_t)handle;
+    struct timespec until = deadline_in(wait_ms);
+    pthread_mutex_lock(&p->bell_lock);
+    while (count_news(p, sorts) == seen && wait_ms) {
+        if (pthread_cond_timedwait(&p->bell, &p->bell_lock, &until) == ETIMEDOUT) break;
+    }
+    uint64_t n = count_news(p, sorts);
+    pthread_mutex_unlock(&p->bell_lock);
+    return n;
+}
+
 /* ---- opening and closing ----------------------------------------------- */
 
 /* SQLite's own hook drops the result of the checkpoint, and with it a failed
@@ -980,6 +1055,10 @@ static int configure(struct conn *c, int mode, unsigned busy_ms) {
     /* Reads the file, so that a file that is no database fails here. */
     if ((rc = ask(c, "SELECT count(*) FROM sqlite_schema", NULL, NULL, 0))) return rc;
     if (c->writer && mode != OPEN_MEMORY) sqlite3_wal_hook(c->db, after_commit, c);
+    if (c->writer) {
+        sqlite3_update_hook(c->db, on_change, c);
+        sqlite3_rollback_hook(c->db, on_rollback, c);
+    }
     sqlite3_set_authorizer(c->db, authorize, c);
     return SQLITE_OK;
 }
@@ -1098,6 +1177,9 @@ static void free_pool(struct pool *p) {
         if (keep_log) sqlite3_db_config(c->db, SQLITE_DBCONFIG_NO_CKPT_ON_CLOSE, 1, NULL);
         sqlite3_close_v2(c->db);
     }
+    for (unsigned i = 0; i < MAX_WATCHED; i++) free(p->watched[i]);
+    pthread_cond_destroy(&p->bell);
+    pthread_mutex_destroy(&p->bell_lock);
     pthread_cond_destroy(&p->tx_idle);
     pthread_mutex_destroy(&p->lock);
     free(p->conns);
@@ -1139,6 +1221,8 @@ int csq_open(const uint8_t *path, size_t path_len, int32_t mode, uint32_t reader
     }
     pthread_mutex_init(&p->lock, NULL);
     cond_init(&p->tx_idle);
+    pthread_mutex_init(&p->bell_lock, NULL);
+    cond_init(&p->bell);
     p->count = count;
     p->reader_count = readers;
     p->has_writer = has_writer;
