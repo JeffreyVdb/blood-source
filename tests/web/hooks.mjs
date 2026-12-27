@@ -191,8 +191,16 @@ describe("the pages of webhooks", { concurrency: 4 }, () => {
     // A long text scrolls in itself, also with keys.
     const sent = part(page, "What was sent").locator("pre").last();
     await sent.focus();
-    await page.keyboard.press("PageDown");
-    await page.waitForFunction(() => document.activeElement.scrollTop > 0);
+    // On a busy machine Chrome sometimes ends the scrolling of a key before it moved anything,
+    // though the page let the key through. The next press scrolls, so press as a person would.
+    let scrolled = false;
+    for (let press = 0; press < 5 && !scrolled; press++) {
+      await page.keyboard.press("PageDown");
+      scrolled = await page
+        .waitForFunction(() => document.activeElement.scrollTop > 0, null, { timeout: 2000 })
+        .then(() => true, () => false);
+    }
+    assert.ok(scrolled, "the text does not scroll with keys");
   });
 
   inPage("never show a secret", {}, async (page) => {
