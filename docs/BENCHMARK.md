@@ -6,7 +6,7 @@ Measured on 2026-12-27 on GitHub's standard machines, x86-64 and arm64, in [one 
 - **Raw results** are in [bench/results](../bench/results), this run in `2026-12-27-2`. No round was left out, and no visit had to be repeated. [bench/tables](../bench/tables) makes every table of this page from them, so no number in a table was typed by hand.
 - **How to read the tables:** the median of 5 rounds, in brackets the smallest and the largest. Two programs count as different only if these ranges do not overlap and the medians are at least 10% apart. A value whose middle half spreads over more than 25% of the median is "too noisy" and not printed. "–" means not measured or not possible.
 
-Forgejo and Gitea are mature projects that do far more than Blood Source. Blood Source has no issues, no merge requests, no CI, no packages and no wiki yet, and nobody has run it for years. Please read [what this does not show](#what-this-does-not-show) before you quote a number.
+Forgejo and Gitea are mature projects that do far more than Blood Source. Blood Source has no CI, no packages, no wiki, no large files (Git LFS), no mirrors and no releases with files yet, and nobody has run it for years. Please read [what this does not show](#what-this-does-not-show) before you quote a number.
 
 ## In short
 
@@ -214,7 +214,7 @@ Every row of the tables on this page in which Blood Source is worse than one of 
 
 **On x86-64, four of the five starts of Blood Source took 471 to 598 ms and one 53 ms.** Before each start the page cache is emptied, so whatever is needed comes from the disk. On arm64 all five took 29 to 32 ms. In the first run, with another x86-64 machine, all five took 28 to 30 ms, and there two starts of `blood-source-nocache` on arm64 took about 500 ms. So this is not new and not limited to one kind of processor. We think of the disk of the machine, but have not looked into it. Do not count on 30 ms after the machine itself was started.
 
-Forgejo and Gitea contain much that Blood Source does not have: issues, CI, packages, mirrors and more. How much of the difference comes from that was not measured. [Switching it off](#with-what-we-do-not-have-switched-off) made no clear difference.
+Forgejo and Gitea contain much that Blood Source does not have: CI, packages, a wiki, mirrors and more. How much of the difference comes from that was not measured. [Switching it off](#with-what-we-do-not-have-switched-off) made no clear difference.
 
 ### Memory
 
@@ -243,7 +243,7 @@ All numbers are those of the control group: the server, every Git it starts, and
 | Highest of all, everything together | arm64 | **411 MB** (409 MB – 415 MB) | **849 MB** (834 MB – 855 MB) | **873 MB** (862 MB – 963 MB) | better than both |
 <!-- end -->
 
-With nothing kept in memory, nearly every page is work, and many Gits run at once. Then Blood Source needs **more** memory than the two others. The last commits of `home` and `dir`, 5 of 20 page views, still come from files that it keeps on disk. In the first run, before it kept these files, it was 705 / 704 MB, so they did not make it less. Why it is more now, we do not know: more page views get through, and the machines were others. The files themselves are in the page cache, not in the allocated memory:
+With nothing kept in memory, nearly every page is work, and many Gits run at once. Then Blood Source needs **more** memory than the two others. The last commits of `home` and `dir`, 5 of 20 page views, still come from files that it keeps on disk. Most of the memory is not that of the server but that of Git: on another machine, `git log` for the history of one file (`history-file`) held 0.8 to 0.9 of 1.0 to 1.1 GB, in up to eight processes at once with some 120 MB each. The server itself had 0.13 to 0.25 GB. The files themselves are in the page cache, not in the allocated memory:
 
 <!-- table memory-nocache -->
 | Memory, nothing kept in memory |  | Blood Source | Forgejo | Gitea | Blood Source is |
@@ -258,7 +258,7 @@ With nothing kept in memory, nearly every page is work, and many Gits run at onc
 
 ### With what we do not have switched off
 
-A fairer look at start and memory: "lean" is Forgejo and Gitea without issues, pull requests, wiki, projects, packages, Actions, releases, mirrors and the OAuth2 provider, as far as a documented setting switches them off. Their code is still in the program. No row differs clearly from the normal settings.
+A fairer look at start and memory: "lean" is Forgejo and Gitea without wiki, packages, Actions, releases, mirrors and the OAuth2 provider, as far as a documented setting switches them off. Their code is still in the program. No row differs clearly from the normal settings.
 
 <!-- table lean -->
 | Start until the first answer | Blood Source | Forgejo | Forgejo, lean | Gitea | Gitea, lean |
@@ -1019,7 +1019,7 @@ This is an explanation, **not a setting that anybody should use**. For each push
 
 **The hooks explain essentially the whole difference.** Without them, a push takes <!--n git/push-row/ms forgejo-nohooks-->43 / 39 ms<!--/--> with Forgejo and <!--n git/push-row/ms gitea-nohooks-->34 / 33 ms<!--/--> with Gitea. Blood Source, with its hook, takes <!--n git/push-row/ms blood-source-->47 / 42 ms<!--/-->: no clear difference to Forgejo then, and slower than Gitea. What costs so much is mostly to start a large program several times: to say its version, it needs <!--n program/version_ms forgejo-->89 / 67 ms<!--/--> and <!--n program/version_ms gitea-->76 / 60 ms<!--/-->, ours <!--n program/version_ms blood-source-->1.2 / 1.0 ms<!--/-->.
 
-Not everything that is left is comparable either. After a push Forgejo and Gitea have more to do than Blood Source: issues that a commit mentions, CI, the activity of people. Blood Source will need more for a push too when it gets merge requests and issues, from phase 4 on. Then this has to be measured again.
+Not everything that is left is comparable either. After a push Forgejo and Gitea have more to do than Blood Source: CI, mirrors, the activity of people. All three have protected branches, issues that a commit can close, and webhooks. No repository here has a protected branch or a webhook: Blood Source looks whether there is a rule and notes the event, and nothing is sent.
 
 ### What comes later
 
@@ -1227,7 +1227,8 @@ It needs rootless Podman, Node.js, Chromium, a C compiler, and `tiktoken` for th
 
 ## What this does not show
 
-- **Everything that Blood Source does not do.** A forge with issues, reviews and CI has more to load, to check and to store. Some of the differences in memory, start-up time and CPU time may shrink when Blood Source gets these.
+- **Everything that Blood Source does not do.** A forge with CI, packages, a wiki and mirrors has more to load, to check and to store. Some of the differences in memory, start-up time and CPU time may shrink when Blood Source gets these.
+- **Issues, boards and merge requests in use.** Blood Source has them, but the repositories here have none, except in the tasks for agents. The page that compares two branches was not measured either, and no push had to pass a protected branch or call a webhook.
 - **Large servers.** One account, four repositories, one machine with 2 processors for the server. Nothing here says how any of the three behaves with thousands of repositories or users, or with PostgreSQL or MySQL, which Forgejo and Gitea support and Blood Source does not.
 - **People who are signed in.** All pages were seen by a stranger.
 - **A real network, and other disks.** With a real network, bytes and the number of requests matter more, and the time of the server less.
