@@ -1,0 +1,816 @@
+"""The part of tests/install that runs as root inside a system: inside.py GROUP RELEASES
+
+It installs, breaks and removes Blood Source on the machine it runs on. run.py starts it in containers
+that are thrown away, and on a machine of GitHub. Never run it on a machine that you need.
+"""
+
+import contextlib
+import http.server
+import json
+import os
+import pwd
+import random
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import traceback
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+RELEASES = Path(sys.argv[2]) if len(sys.argv) > 2 else None
+INSTALL = RELEASES / "install.sh" if RELEASES else None
+PROGRAM = Path("/usr/bin/blood-source")
+DATA = Path("/var/lib/blood-source")
+BACKUPS = Path("/var/backups/blood-source")
+CONFIG = Path("/etc/blood-source/config.toml")
+OWN = Path("/usr/lib/blood-source")
+UNIT = Path("/usr/lib/systemd/system/blood-source.service")
+WEB = "http://127.0.0.1:3000"
+# Where the script can be stopped, in this order.
+FRESH_STEPS = ["fetched", "staged", "user", "config", "unit", "swapped", "started", "ready"]
+UPGRADE_STEPS = ["fetched", "staged", "backup", "verified", "kept", "stopped", "stopped-backup", "unit", "swapped", "started", "ready"]
+WORK = Path("/tmp/install-test")
+CLIENT = {
+    "PATH": os.environ["PATH"], "HOME": str(WORK), "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C.UTF-8",
+    "GIT_AUTHOR_NAME": "Ada", "GIT_AUTHOR_EMAIL": "ada@example.org", "GIT_COMMITTER_NAME": "Ada", "GIT_COMMITTER_EMAIL": "ada@example.org",
+}
+
+
+def run(*words, ok=True, **more):
+    """Runs a program. `ok=None` takes any exit code. Answers the result, with both outputs together."""
+    r = subprocess.run([str(w) for w in words], stdin=None if "input" in more else subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                       encoding="utf-8", errors="replace", timeout=300, **more)
+    assert ok is None or (r.returncode == 0) == ok, f"{words} ended with {r.returncode}:\n{r.stdout[-4000:]}"
+    return r
+
+
+def words(release, *more):
+    return ["bash", str(INSTALL), "--from", str(RELEASES / release), "--test-key", str(RELEASES / "key.pub"), *more]
+
+
+def install(release="new", *more, ok=True):
+    return run(*words(release, *more), ok=ok).stdout
+
+
+def owner(*command, **more):
+    return run("runuser", "-u", "blood-source", "--", *command, cwd="/", **more)
+
+
+def served(path="/readyz", token=None, body=None, method=None):
+    """Status and text of an answer, or None if nobody answers."""
+    request = urllib.request.Request(WEB + path, method=method, data=None if body is None else json.dumps(body).encode())
+    if token:
+        request.add_header("Authorization", "token " + token)
+    try:
+        with urllib.request.urlopen(request, timeout=10) as answer:
+            return answer.status, answer.read().decode()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode()
+    except OSError:
+        return None, ""
+
+
+def unit(name):
+    return run("systemctl", "show", "-p", name, "--value", "blood-source").stdout.strip()
+
+
+def commit_of(program=PROGRAM):
+    return json.loads(run(program, "version", "--json").stdout)["commit"]
+
+
+def is_new():
+    return PROGRAM.read_bytes() == (RELEASES / "new.bin").read_bytes()
+
+
+def fingerprint():
+    """Every file where the script could leave something. Of directories the names count, not the times."""
+    found = {}
+    for top in ("/etc", "/usr/bin", "/usr/sbin", "/usr/lib/systemd", str(OWN), "/var/backups", "/var/lib", "/tmp", "/run/blood-source"):
+        for where, dirs, files in os.walk(top):
+            dirs[:] = [d for d in dirs if f"{where}/{d}" not in ("/var/lib/systemd", str(WORK), str(DATA))]
+            for name in files + dirs:
+                path = f"{where}/{name}"
+                with contextlib.suppress(FileNotFoundError):
+                    s = os.lstat(path)
+                    found[path] = (s.st_mode, s.st_uid, s.st_gid) + ((s.st_size, s.st_mtime_ns, s.st_ino) if name in files else ())
+    return found
+
+
+def unchanged(before):
+    after = fingerprint()
+    changed = sorted(p for p in before.keys() | after.keys() if before.get(p) != after.get(p))
+    # What systemd and others do by themselves meanwhile.
+    changed = [p for p in changed if not p.startswith(("/tmp/systemd-private", "/var/lib/private", "/tmp/snap", "/var/lib/dbus", "/var/lib/waagent"))]
+    assert not changed, f"something changed: {changed[:20]}"
+
+
+# --- People and their repositories ---
+
+
+class World:
+    """An account with repositories, and what was acknowledged to somebody who pushes to them."""
+
+    def __init__(self):
+        self.tokens, self.acknowledged, self.open, self.count = {}, {}, {}, 0
+        for name in ("ada", "bob"):
+            admin("person", "create", name, *(["--admin"] if name == "ada" else []), "--email", f"{name}@example.org", "--password-stdin", input="a good long password")
+            self.tokens[name] = admin("token", "create", name, "--name", "t", "--scopes", "all").strip().splitlines()[-1]
+        for name, private in (("engine", True), ("notes", True), ("site", False)):
+            status, text = served("/api/v1/user/repos", self.tokens["ada"], {"name": name, "private": private})
+            assert status == 201, (status, text)
+        shutil.rmtree(WORK / "clone", ignore_errors=True)
+        self.git("init", "-q", "-b", "main", WORK / "clone", cwd="/")
+        (WORK / "clone" / "file").write_bytes(random.Random(1).randbytes(200_000))
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "First")
+        for name in ("engine", "notes", "site"):
+            assert self.push(name)
+        self.about = self.look()
+
+    def git(self, *command, cwd=None, ok=True):
+        return run("git", *command, cwd=cwd or WORK / "clone", env=CLIENT, ok=ok)
+
+    def url(self, name, who="ada"):
+        return f"http://x:{self.tokens[who]}@127.0.0.1:3000/ada/{name}"
+
+    def push(self, name):
+        """Pushes a new commit. True if Git was told that it worked; otherwise nobody knows."""
+        self.count += 1
+        ref = f"refs/heads/{'main' if name not in self.acknowledged else f'b{self.count % 5}'}"
+        tree = self.git("write-tree").stdout.strip()
+        new = self.git("commit-tree", "-p", "HEAD", "-m", f"Commit {self.count}", tree).stdout.strip()
+        self.open[name, ref] = new
+        if self.git("push", "-q", "--force", self.url(name), f"{new}:{ref}", ok=None).returncode != 0:
+            return False
+        self.acknowledged.setdefault(name, {})[ref] = new
+        del self.open[name, ref]
+        return True
+
+    def look(self):
+        """What people see of accounts and repositories, without what changes with every push."""
+        seen = {}
+        for path in ("/api/v1/users/ada", "/api/v1/users/bob", "/api/v1/repos/ada/engine", "/api/v1/repos/ada/notes", "/api/v1/repos/ada/site"):
+            for who in ("ada", "bob", None):
+                status, text = served(path, self.tokens.get(who))
+                answer = json.loads(text) if status == 200 else {}
+                kept = ("id", "login", "email", "is_admin", "created", "full_name", "private", "default_branch", "object_format_name", "created_at", "clone_url", "permissions")
+                seen[path, who] = (status, {k: answer[k] for k in kept if k in answer})
+        assert seen["/api/v1/repos/ada/engine", None][0] == seen["/api/v1/repos/ada/engine", "bob"][0] == 404, "a private repository is not private"
+        assert seen["/api/v1/repos/ada/site", None][0] == 200
+        return seen
+
+    def check(self):
+        """Everything that was acknowledged is there, and nothing is damaged."""
+        now = self.look()
+        assert now == self.about, [(k, now[k], self.about[k]) for k in now if now[k] != self.about[k]]
+        said = owner(PROGRAM, "doctor", "--full", ok=None)
+        assert said.returncode == 0 and "PROBLEM" not in said.stdout, said.stdout
+        # The directories are not named after the repositories. The first commit on main tells which is which.
+        places = {owner("git", "-C", p, "rev-parse", "refs/heads/main").stdout.strip(): p for p in (DATA / "repositories").glob("*/*.git")}
+        for name, refs in self.acknowledged.items():
+            place = places[refs["refs/heads/main"]]
+            owner("git", "-C", place, "fsck", "--full", "--no-dangling")
+            there = dict(reversed(line.split()) for line in owner("git", "-C", place, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads").stdout.splitlines())
+            for ref, new in refs.items():
+                assert there.get(ref) in (new, self.open.get((name, ref))), f"{ref} of {name} is {there.get(ref)}, and {new} was acknowledged"
+            cloned = dict(reversed(line.split()) for line in self.git("ls-remote", self.url(name), "refs/heads/*").stdout.splitlines())
+            assert cloned == there
+
+
+def admin(*command, **more):
+    return owner(PROGRAM, "admin", *command, **more).stdout
+
+
+class Pushing:
+    """Pushes all the time while something else happens, and notes for how long nobody answered."""
+
+    def __init__(self, world):
+        self.world, self.stop, self.told, self.longest, self.failed = world, threading.Event(), 0, 0.0, None
+
+    def __enter__(self):
+        self.thread = threading.Thread(target=self.work)
+        self.thread.start()
+        return self
+
+    def work(self):
+        last = time.monotonic()
+        try:
+            while not self.stop.is_set():
+                if self.world.push(random.choice(("engine", "notes", "site"))):
+                    self.told += 1
+                    self.longest = max(self.longest, time.monotonic() - last)
+                    last = time.monotonic()
+                else:
+                    time.sleep(0.05)
+        except Exception as e:  # shown by whoever waits for this
+            self.failed = e
+
+    def __exit__(self, *_):
+        self.stop.set()
+        self.thread.join()
+        if self.failed:
+            raise self.failed
+
+
+# --- Stopping the script in the middle ---
+
+
+class Paused:
+    """The script, stopped when it got to a step. It stays there until it is killed or goes on."""
+
+    def __init__(self, step, release="new", *more):
+        self.out = open(WORK / "paused.log", "w+", encoding="utf-8")
+        self.process = subprocess.Popen(words(release, "--test-pause-at", step, *more), stdin=subprocess.DEVNULL, stdout=self.out, stderr=subprocess.STDOUT)
+        end = time.monotonic() + 60
+        while time.monotonic() < end:
+            state = Path(f"/proc/{self.process.pid}/stat").read_text().rsplit(")", 1)[1].split()[0]
+            if state == "T":
+                return
+            assert state != "Z", f"it ended before {step}: {Path(self.out.name).read_text()}"
+            time.sleep(0.02)
+        raise AssertionError(f"it never got to {step}")
+
+    def kill(self):
+        self.process.kill()
+        self.process.wait()
+        self.out.close()
+
+    def go_on(self):
+        self.process.send_signal(signal.SIGCONT)
+        self.process.wait()
+        self.out.close()
+        return self.process.returncode
+
+
+def kill_server():
+    pid = int(unit("MainPID"))
+    if pid:
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(pid, signal.SIGKILL)
+
+
+def wipe():
+    """Back to a machine that never had it. Only the tests do this; the script has no such option."""
+    if PROGRAM.exists() or UNIT.exists():
+        run("bash", INSTALL, "--uninstall")
+    for path in (DATA, BACKUPS, CONFIG.parent, OWN):
+        shutil.rmtree(path, ignore_errors=True)
+    for name in ("blood-source", "git"):
+        # A session of SSH that just ended can still be there for a moment.
+        wait_until(lambda: run("userdel", name, ok=None).returncode in (0, 6))
+
+
+class OldState:
+    """An installation of the old version with people and pushes, that can be brought back."""
+
+    def __init__(self):
+        install("old")
+        self.world = World()
+        run("systemctl", "stop", "blood-source")
+        run("cp", "-a", DATA, WORK / "saved")
+
+    def bring_back(self):
+        run("systemctl", "stop", "blood-source")
+        for path in (DATA, BACKUPS, OWN):
+            shutil.rmtree(path, ignore_errors=True)
+        run("cp", "-a", WORK / "saved", DATA)
+        run("install", "-m", "755", RELEASES / "old.bin", PROGRAM)
+        run("systemctl", "reset-failed", "blood-source", ok=None)
+        run("systemctl", "start", "blood-source")
+        wait_until(lambda: served()[0] == 200)
+        self.world.acknowledged = {k: {"refs/heads/main": v["refs/heads/main"]} for k, v in self.world.acknowledged.items()}
+        self.world.open = {}
+
+
+def wait_until(true, seconds=20):
+    end = time.monotonic() + seconds
+    while not true():
+        assert time.monotonic() < end, "waited in vain. " + run("journalctl", "-u", "blood-source", "-n", "20", "--no-pager", "-o", "cat").stdout
+        time.sleep(0.05)
+
+
+# --- The tests ---
+
+
+def it_refuses_what_is_wrong_and_changes_nothing():
+    before = fingerprint()
+    for release, reason in {
+        "no-signature": "has no file SHA256SUMS.sig", "wrong-signer": "signature of this release is wrong", "wrong-purpose": "signature of this release is wrong",
+        "changed-sums": "signature of this release is wrong", "damaged": "is damaged", "wrong-sum": "is damaged", "cut-short": "is damaged",
+        "missing": "has no file blood-source-", "other-machine": "has nothing for", "other-processor": "is for another processor", "not-running": "does not run on this machine",
+    }.items():
+        said = install(release, ok=False)
+        assert reason in said and "Nothing was changed." in said, (release, said)
+        unchanged(before)
+    # Without a key of its own the script knows of no release, whatever it is given.
+    said = run("bash", INSTALL, "--from", RELEASES / "new", ok=False).stdout
+    assert "There is no release of Blood Source yet" in said and "Nothing was changed." in said, said
+    said = run("bash", INSTALL, ok=False).stdout
+    assert "There is no release of Blood Source yet" in said, said
+    said = install("new", "--version", "0.7.0", ok=False)
+    assert "has nothing for" in said and "in version 0.7.0" in said, said
+    unchanged(before)
+
+
+def it_refuses_a_machine_that_is_too_old():
+    # /usr/sbin comes before /usr/bin in the script, so these take the place of the real ones there.
+    fakes = {
+        "getconf": ("echo glibc 2.31", "needs glibc 2.34 or later. This system has 2.31"),
+        "git": ("echo git version 2.39.5", "needs Git 2.43 or later. This is 2.39.5"),
+        "ldconfig": ("echo libssl.so.1.1", "OpenSSL 3 is missing"),
+        "uname": ("echo Linux riscv64", "This is Linux riscv64"),
+    }
+    for name, (script, reason) in fakes.items():
+        path = Path("/usr/sbin") / name
+        real = path.with_name("real-" + name)
+        if path.exists() or path.is_symlink():
+            path.rename(real)
+        path.write_text(f"#!/bin/sh\n{script}\n")
+        path.chmod(0o755)
+        try:
+            before = fingerprint()
+            said = install(ok=False)
+            assert reason in said, (name, said)
+            unchanged(before)
+        finally:
+            path.unlink()
+            if real.exists() or real.is_symlink():
+                real.rename(path)
+
+
+def half_a_script_does_nothing():
+    whole = INSTALL.read_bytes()
+    before = fingerprint()
+    cuts = [len(whole) - n for n in (2, 3, 8, 12, 20)] + random.Random(3).sample(range(len(whole)), 25)
+    for cut in cuts:
+        half = WORK / "half.sh"
+        half.write_bytes(whole[:cut])
+        said = run("bash", half, "--from", RELEASES / "new", "--test-key", RELEASES / "key.pub", ok=None).stdout
+        assert "==>" not in said, (cut, said)
+    unchanged(before)
+    said = run("sh", "-c", f"exec sh {INSTALL}", ok=None).stdout
+    if os.path.realpath("/bin/sh").endswith("dash"):
+        assert "Run it as: sudo bash install.sh" in said, said
+
+
+class Releases(http.server.BaseHTTPRequestHandler):
+    """Answers as GitHub does for a project with releases, or without."""
+    newest = None
+
+    def do_HEAD(self):
+        self.do_GET()
+
+    def do_GET(self):
+        if self.path == "/releases/latest":
+            self.send_response(302)
+            self.send_header("Location", f"http://127.0.0.1:8099/releases/tag/v{self.newest}" if self.newest else "http://127.0.0.1:8099/releases")
+            self.end_headers()
+            return
+        found = re.fullmatch(r"/releases/download/v([^/]+)/([^/]+)", self.path)
+        file = RELEASES / f"web-{found[1]}" / found[2] if found else None
+        if file and not file.exists():
+            self.send_error(404)
+            return
+        data = file.read_bytes() if file else b"a page"
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        # One release breaks off in the middle of the file.
+        self.wfile.write(data[:len(data) // 2] if file and found[1] == "0.0.8" and file.name.endswith(".gz") else data)
+
+    def log_message(self, *_):
+        pass
+
+
+def it_downloads_the_newest_release():
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 8099), Releases)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    download = ["bash", INSTALL, "--test-source", "http://127.0.0.1:8099", "--test-key", RELEASES / "key.pub"]
+    try:
+        before = fingerprint()
+        assert "There is no release of Blood Source yet" in run(*download, ok=False).stdout
+        assert "Could not download SHA256SUMS of version 0.7.0" in run(*download, "--version", "v0.7.0", ok=False).stdout
+        said = run(*download, "--version", "0.0.8", ok=False).stdout
+        assert "Could not download blood-source-0.0.8" in said, said
+        unchanged(before)
+        # Signed files of another version, under the address of this one.
+        assert "has nothing for" in run(*download, "--version", "0.0.7", ok=False).stdout
+        unchanged(before)
+        Releases.newest = "0.1.0"
+        run(*download)
+        assert is_new() and served()[0] == 200
+    finally:
+        server.shutdown()
+        wipe()
+
+
+def a_fresh_install():
+    began = time.monotonic()
+    said = install("new", "--public-url", "https://git.example.com")
+    took = time.monotonic() - began
+    print(f"        from nothing to ready in {took:.1f} s")
+    assert took < 60, took
+    assert served()[0] == 200 and "Blood Source 0.1.0 runs at http://127.0.0.1:3000" in said and "ssh -L 3000:127.0.0.1:3000" in said, said
+    assert 'public_url = "https://git.example.com"' in CONFIG.read_text()
+    who = pwd.getpwnam("blood-source")
+    assert (DATA.stat().st_uid, DATA.stat().st_mode & 0o7777) == (who.pw_uid, 0o700)
+    assert (PROGRAM.stat().st_uid, PROGRAM.stat().st_mode & 0o7777) == (0, 0o755)
+    assert (CONFIG.stat().st_uid, CONFIG.stat().st_gid, CONFIG.stat().st_mode & 0o7777) == (0, who.pw_gid, 0o640)
+    assert unit("UnitFileState") == "enabled" and unit("FragmentPath") == str(UNIT)
+    assert not list(Path("/usr/bin").glob(".blood*")) and not list(Path("/tmp").glob("blood-source-install*")) and not OWN.exists()
+    shown = run("systemd-analyze", "security", "--no-pager", "blood-source").stdout.strip().splitlines()[-1]
+    print("        systemd-analyze security:", shown.lstrip("→ "))
+
+
+def installing_twice_changes_nothing():
+    CONFIG.write_text(CONFIG.read_text() + "# a line of the owner\n")
+    before, pid = fingerprint(), unit("MainPID")
+    install()
+    unchanged(before)
+    assert unit("MainPID") == pid, "the server was restarted for nothing"
+    assert not BACKUPS.exists()
+
+
+def the_service_does_all_its_work():
+    """Hooks, sockets, maintenance and backup work with everything that the unit takes away."""
+    world = World()
+    for name in ("engine", "engine", "notes"):
+        assert world.push(name)
+    world.git("clone", "-q", world.url("engine"), WORK / "cloned", cwd="/")
+    shutil.rmtree(WORK / "cloned")
+    owner(PROGRAM, "maintenance", "run", "--full")
+    owner(PROGRAM, "activity", "rebuild")
+    run("install", "-d", "-m", "700", "-o", "blood-source", BACKUPS)
+    made = json.loads(owner(PROGRAM, "backup", BACKUPS, "--json").stdout)
+    owner(PROGRAM, "backup", "verify", made["path"])
+    world.check()
+    log = run("journalctl", "-u", "blood-source", "--no-pager", "-o", "cat").stdout
+    bad = [line for line in log.splitlines() if re.search(r" (ERROR|WARN) |[Pp]ermission denied|not permitted", line) and " setup: " not in line]
+    assert not bad, bad[:10]
+    # It really is locked in: what it starts cannot write elsewhere.
+    pid = unit("MainPID")
+    for path in ("/etc/x", "/usr/bin/x", "/home/x", "/var/lib/x"):
+        run("nsenter", "--target", pid, "--mount", "--", "touch", path, ok=False)
+    status = Path(f"/proc/{pid}/status").read_text()
+    assert "CapBnd:\t0000000000000000" in status and "NoNewPrivs:\t1" in status and "Seccomp:\t2" in status
+    return world
+
+
+def uninstalling_keeps_the_data(world):
+    run("systemctl", "stop", "blood-source")
+    before = {p: p.stat().st_mtime_ns for p in DATA.rglob("*") if p.is_file()}
+    said = run("bash", INSTALL, "--uninstall").stdout
+    assert str(DATA) in said and str(BACKUPS) in said and "/etc/blood-source" in said, said
+    assert not PROGRAM.exists() and not UNIT.exists() and not OWN.exists() and served()[0] is None
+    assert unit("LoadState") == "not-found" and not Path("/etc/systemd/system/multi-user.target.wants/blood-source.service").is_symlink()
+    assert before == {p: p.stat().st_mtime_ns for p in DATA.rglob("*") if p.is_file()}
+    assert "a line of the owner" in CONFIG.read_text() and list(BACKUPS.iterdir())
+    run("bash", INSTALL, "--uninstall")  # once more does no harm
+    install()
+    world.check()
+
+
+def fresh():
+    a_fresh_install()
+    installing_twice_changes_nothing()
+    uninstalling_keeps_the_data(the_service_does_all_its_work())
+    wipe()
+
+
+def a_killed_first_install_is_finished_by_the_next():
+    for step in FRESH_STEPS:
+        Paused(step).kill()
+        install()
+        assert is_new() and served()[0] == 200 and unit("UnitFileState") == "enabled", step
+        assert not list(Path("/usr/bin").glob(".blood*")), step
+        wipe()
+
+
+def data_without_a_program_is_backed_up_and_taken_over():
+    """Removed with the old version, installed again with the new one."""
+    install("old")
+    world = World()
+    run("bash", INSTALL, "--uninstall")
+    said = install()
+    assert "There is data in /var/lib/blood-source but no program" in said, said
+    assert len(list(BACKUPS.glob("blood-source-*Z"))) == 2
+    world.check()
+    wipe()
+
+
+def the_upgrade_with_people_pushing():
+    install("old")
+    world = World()
+    with Pushing(world) as pushing:
+        wait_until(lambda: pushing.told > 3)
+        before = pushing.told
+        began = time.monotonic()
+        said = install()
+        took = time.monotonic() - began
+        after = pushing.told
+        wait_until(lambda: pushing.told > after + 3)
+    print(f"        {took:.1f} s, {pushing.told} pushes acknowledged, {after - before} of them during it, longest wait for one {pushing.longest:.1f} s")
+    assert is_new(), said
+    world.check()
+    made = sorted(BACKUPS.glob("blood-source-*Z"))
+    assert len(made) == 2 and all(str(m) in said for m in made), (made, said)
+    for one in made:
+        owner(PROGRAM, "backup", "verify", one)
+    # Before the update the server makes a snapshot of its own.
+    assert list((DATA / "snapshots").iterdir())
+    kept = list(OWN.glob("previous/*/blood-source"))
+    assert [k.read_bytes() for k in kept] == [(RELEASES / "old.bin").read_bytes()] and not (OWN / "upgrade").exists()
+    return world
+
+
+def no_way_back_by_accident(world):
+    """An older version is refused, by its number and by the database."""
+    before, pid = fingerprint(), unit("MainPID")
+    said = install("older", ok=False)
+    assert "Version 0.1.0 is installed, and this is the older version 0.0.9" in said, said
+    said = install("old", ok=False)
+    assert "is newer than this program" in said and "Nothing was changed." in said, said
+    unchanged(before)
+    assert unit("MainPID") == pid
+    world.check()
+
+
+def one_at_a_time():
+    """Two at once: the second waits, gives up and changes nothing. Here the first one holds still."""
+    first = Paused("fetched")
+    try:
+        said = install(ok=False)
+        assert "Another install.sh is running" in said, said
+    finally:
+        assert first.go_on() == 0
+
+
+def upgrade():
+    world = the_upgrade_with_people_pushing()
+    no_way_back_by_accident(world)
+    wipe()
+
+
+def a_backup_that_fails_stops_the_upgrade():
+    old = OldState()
+    old.bring_back()
+    small = WORK / "small"
+    small.mkdir()
+    for size, reason in ((200_000, "There is no good backup"), (20_000_000, "The second backup failed")):
+        run("mount", "-t", "tmpfs", "-o", f"size={size},mode=700,uid={pwd.getpwnam('blood-source').pw_uid}", "tmpfs", small)
+        try:
+            pid = unit("MainPID")
+            if size == 200_000:
+                said = install("new", "--backup-dir", small, ok=False)
+            else:
+                # The disk fills up after the first backup, when the server has just stopped.
+                paused = Paused("stopped", "new", "--backup-dir", str(small))
+                run("sh", "-c", f"cat /dev/zero > {small}/full", ok=None)
+                assert paused.go_on() != 0
+                said = (WORK / "paused.log").read_text()
+            assert reason in said and "nothing was upgraded" in said, said
+            assert PROGRAM.read_bytes() == (RELEASES / "old.bin").read_bytes()
+            wait_until(lambda: served()[0] == 200)
+            assert (unit("MainPID") == pid) == (size == 200_000), "restarted for nothing, or not at all"
+            assert old.world.push("engine")
+            old.world.check()
+        finally:
+            run("umount", small)
+    said = install("new", "--backup-dir", small / "not-mounted" / "x", ok=False)
+    assert "Could not create" in said, said
+    # With enough room it goes through.
+    install()
+    assert is_new()
+    old.world.check()
+
+
+def commands_to_go_back(said):
+    lines = said[said.index("To go back:"):said.index("To try the new version again")].splitlines()[1:]
+    commands = [line.strip() for line in lines if line.startswith("  ")]
+    assert commands[0] == "systemctl stop blood-source" and commands[-1] == "systemctl start blood-source", commands
+    return commands
+
+
+def a_new_version_that_does_not_start_can_be_undone():
+    """The commands that the script prints are run as they stand there, from the home of root."""
+    old = OldState()
+    for release, reason in (("broken-early", "has not changed the database"), ("broken-late", "has already updated the database")):
+        old.bring_back()
+        assert old.world.push("notes")
+        said = install(release, "--wait", "20", ok=False)
+        assert "is not ready" in said and reason in said, said
+        # Installing the old version over it is no way back once the database is updated.
+        for command in commands_to_go_back(said):
+            run("bash", "-c", command, cwd="/root")
+        wait_until(lambda: served()[0] == 200)
+        assert PROGRAM.read_bytes() == (RELEASES / "old.bin").read_bytes()
+        old.world.check()
+        assert bool(list(DATA.parent.glob("blood-source.moved-away-*"))) == (release == "broken-late")
+        # After that, or straight from the broken version, a good one goes in.
+        install()
+        assert is_new()
+        old.world.check()
+    old.bring_back()
+    install("broken-late", "--wait", "20", ok=False)
+    install("fixed")
+    assert served()[0] == 200
+    old.world.check()
+    for path in DATA.parent.glob("blood-source.moved-away-*"):
+        shutil.rmtree(path)
+
+
+def failures():
+    a_backup_that_fails_stops_the_upgrade()
+    wipe()
+    shutil.rmtree(WORK / "saved")
+    a_new_version_that_does_not_start_can_be_undone()
+
+
+def killed_at(old, step, server_too):
+    old.bring_back()
+    assert old.world.push("engine") and old.world.push("notes")
+    paused = Paused(step)
+    # Somebody pushes until the very end, if the server still runs.
+    old.world.push("engine")
+    if server_too:
+        kill_server()
+    paused.kill()
+    said = install()
+    assert is_new() and served()[0] == 200, said
+    old.world.check()
+    assert not (OWN / "upgrade").exists() and not list(Path("/usr/bin").glob(".blood*"))
+    assert old.world.push("site")
+
+
+def killed_script():
+    old = OldState()
+    for step in UPGRADE_STEPS:
+        killed_at(old, step, server_too=False)
+
+
+def killed_both():
+    old = OldState()
+    for step in UPGRADE_STEPS:
+        killed_at(old, step, server_too=True)
+
+
+def killed_anywhere():
+    """At a random moment, with everything the script started, while somebody pushes. Then once more."""
+    seed = int(os.environ.get("BLOOD_SOURCE_TEST_SEED") or random.randrange(1 << 32))
+    print(f"        BLOOD_SOURCE_TEST_SEED={seed}")
+    rng = random.Random(seed)
+    old = OldState()
+    old.bring_back()
+    began = time.monotonic()
+    install()
+    whole = time.monotonic() - began
+    for _ in range(10):
+        old.bring_back()
+        with Pushing(old.world):
+            for _ in range(2):
+                process = subprocess.Popen(words("new"), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(rng.uniform(0, whole))
+                with contextlib.suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGKILL)
+                process.wait()
+                if rng.random() < 0.5:
+                    kill_server()
+            install()
+        assert is_new() and served()[0] == 200
+        old.world.check()
+
+
+def git_over_ssh():
+    snippet = Path("/etc/ssh/sshd_config.d/40-blood-source.conf")
+    service = "sshd" if run("systemctl", "show", "-p", "LoadState", "--value", "sshd").stdout.strip() == "loaded" else "ssh"
+    run("ssh-keygen", "-A")
+    run("systemctl", "start", service)
+    others = "sshd -T -C user=root,host=localhost,addr=127.0.0.1"
+    before = run("sh", "-c", others).stdout
+
+    # A mistake that is there already is not ours to hide.
+    bad = Path("/etc/ssh/sshd_config.d/10-bad.conf")
+    bad.write_text("NoSuchSetting yes\n")
+    said = install("new", "--ssh", ok=False)
+    assert "have a mistake already" in said and not snippet.exists() and served()[0] == 200, said
+    bad.unlink()
+    # One that appears only with our file: it goes again, and sshd is as before.
+    first = Paused("snippet", "new", "--ssh")
+    snippet.write_text("NoSuchSetting yes\n")
+    assert first.go_on() != 0
+    said = (WORK / "paused.log").read_text()
+    assert "so they were removed again" in said and not snippet.exists(), said
+    run("sshd", "-t")
+    # A file that sshd does not read would do nothing.
+    main = Path("/etc/ssh/sshd_config")
+    text = main.read_text()
+    main.write_text(re.sub(r"(?m)^Include.*", "", text))
+    said = install("new", "--ssh", ok=False)
+    assert "sshd does not read" in said and not snippet.exists(), said
+    main.write_text(text)
+
+    said = install("new", "--ssh")
+    assert snippet.exists() and 'socket = "/run/blood-source/ssh.sock"' in CONFIG.read_text(), said
+    assert run("sh", "-c", others).stdout == before, "it changed something for others"
+    install("new", "--ssh")
+    assert CONFIG.read_text().count("[ssh]") == 1
+    world = World()
+    run("ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-f", WORK / "key")
+    shutil.copy(WORK / "key.pub", "/run/key.pub")
+    os.chmod("/run/key.pub", 0o644)
+    admin("key", "add", "ada", "/run/key.pub")
+    CLIENT["GIT_SSH_COMMAND"] = f"ssh -F none -i {WORK}/key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR"
+    world.git("clone", "-q", "git@127.0.0.1:ada/engine", WORK / "over-ssh", cwd="/")
+    world.git("push", "-q", "git@127.0.0.1:ada/engine", "HEAD:refs/heads/over-ssh")
+    world.check()
+
+    run("bash", INSTALL, "--uninstall")
+    assert not snippet.exists() and run("sh", "-c", others).stdout == before
+    run("sshd", "-t")
+    # Its settings still name the socket and the user git, so both have to be there.
+    install()
+    world.check()
+    wipe()
+    # Somebody else's user git stays as it is.
+    run("useradd", "--system", "--home-dir", "/srv/other-forge", "--shell", "/bin/bash", "git")
+    said = install("new", "--ssh", ok=False)
+    assert "has a user git already" in said and not snippet.exists() and served()[0] == 200, said
+
+
+def settings_that_the_script_cannot_see_stop_it():
+    """If the data were elsewhere without the script knowing, there would be an upgrade without a backup."""
+    install("old")
+    drop = Path("/etc/systemd/system/blood-source.service.d")
+    drop.mkdir()
+    for text in ("[Service]\nEnvironment=BLOOD_SOURCE_DATA=/var/lib/blood-source\n", f"[Service]\nEnvironmentFile={WORK}/env\n",
+                 "[Service]\nExecStart=\nExecStart=/usr/bin/blood-source serve --data /srv\n", "[Service]\nUser=nobody\n"):
+        (WORK / "env").write_text("BLOOD_SOURCE_CONFIG=/etc/other.toml\n")
+        (drop / "own.conf").write_text(text)
+        run("systemctl", "daemon-reload")
+        before = fingerprint()
+        said = install(ok=False)
+        assert "Nothing was changed." in said, said
+        unchanged(before)
+    shutil.rmtree(drop)
+    run("systemctl", "daemon-reload")
+    # Settings that the new version refuses are found before anything stops.
+    text = CONFIG.read_text()
+    CONFIG.write_text(text + "[no]\nsuch = 1\n")
+    said = install(ok=False)
+    assert "does not accept the settings" in said and "Nothing was changed." in said and served()[0] == 200, said
+    CONFIG.write_text(text)
+    # Data elsewhere, named in the file, is found and backed up.
+    run("systemctl", "stop", "blood-source")
+    shutil.move(DATA, "/srv/blood-source")
+    CONFIG.write_text('data = "/srv/blood-source"\n' + text)
+    drop.mkdir()
+    (drop / "own.conf").write_text("[Service]\nReadWritePaths=/srv/blood-source\n")
+    run("systemctl", "daemon-reload")
+    said = install()
+    assert "/var/backups/blood-source/blood-source-" in said and served()[0] == 200 and is_new(), said
+    shutil.rmtree(drop)
+    shutil.rmtree("/srv/blood-source")
+    wipe()
+
+
+GROUPS = {
+    "refusals": [it_refuses_what_is_wrong_and_changes_nothing, it_refuses_a_machine_that_is_too_old, half_a_script_does_nothing, it_downloads_the_newest_release],
+    "fresh": [fresh, a_killed_first_install_is_finished_by_the_next, data_without_a_program_is_backed_up_and_taken_over],
+    "upgrade": [upgrade, settings_that_the_script_cannot_see_stop_it],
+    "two-at-once": [one_at_a_time],
+    "failures": [failures],
+    "killed-script": [killed_script],
+    "killed-both": [killed_both],
+    "killed-anywhere": [killed_anywhere],
+    "ssh": [git_over_ssh],
+}
+# What runs on the machine of GitHub itself, one after the other.
+GROUPS["machine"] = [fresh, upgrade]
+
+
+def main():
+    failed = False
+    WORK.mkdir(mode=0o755, exist_ok=True)
+    for test in GROUPS[sys.argv[1]]:
+        began = time.monotonic()
+        try:
+            test()
+            print(f"ok      {test.__name__} ({time.monotonic() - began:.1f} s)", flush=True)
+        except Exception:  # what comes after it depends on it
+            traceback.print_exc()
+            print(f"FAILED  {test.__name__}", flush=True)
+            print(run("journalctl", "-u", "blood-source", "-n", "30", "--no-pager", "-o", "cat", ok=None).stdout)
+            failed = True
+            break
+    sys.exit(failed)
+
+
+if __name__ == "__main__":
+    main()

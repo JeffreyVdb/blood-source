@@ -40,3 +40,6 @@ required file tests/git/run.py
 required file tests/web/run.py
 required file tests/crash/run.py
 required file tests/activity/run.py
+required file tests/install/run.py
+required file install.sh
+required file contrib/systemd/blood-source.service
