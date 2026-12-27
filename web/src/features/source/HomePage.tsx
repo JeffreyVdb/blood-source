@@ -1,6 +1,7 @@
 import * as repository from '#texts/repository';
 import * as t from '#texts/source';
 import { createMemo, lazy, Match, Show, Switch } from 'solid-js';
+import { usePatience } from '../../api/patient';
 import type { EmptyData } from '../../api/shapes';
 import type { HomeAnswer } from '../../api/shapes-source';
 import { Answered } from '../../app/Answered';
@@ -11,7 +12,6 @@ import { Icon } from '../../design/Icon';
 import { RowsShape } from '../../design/Shape';
 import { CloneMenu } from '../repository/CloneMenu';
 import { Entries } from './Entries';
-import { useLater } from './later';
 import { LicenceLinks } from './LicenceLinks';
 import { Readme } from './Markdown';
 import { SourceTools } from './SourceTools';
@@ -41,7 +41,10 @@ export default function HomePage() {
 const asHome = (data: HomeAnswer | EmptyData) => (data.page === 'home' ? data : undefined);
 
 function Home(props: { data: HomeAnswer }) {
-  useLater(() => props.data);
+  usePatience(
+    () => props.data,
+    ({ last, last_commits, commits }) => !last || !last_commits || commits === null,
+  );
   const commits = createMemo(() => props.data.commits);
   return (
     <>

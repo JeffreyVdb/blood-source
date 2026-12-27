@@ -75,7 +75,7 @@ def measure(w, repository, old, new, binary):
     following = json.loads(link.getresponse().read())["next"]
     print("\n| Answer | Cold | Whole, cold | Warm, median | Warm, 95% | Size |\n|---|---|---|---|---|---|")
     row(w, "`commits`, page 1", tip, True)
-    row(w, "`commits`, after 60,000", f"{tip}?at={following['at']}&skip=60000", True)
+    row(w, "`commits`, after 60,000", f"{tip}?at={following['at']}&skip=60000&order=graph", True)
     row(w, "`/graph`, page 1", f"{here}/graph", True)
     row(w, "`commits` of `Makefile`", f"{tip}/Makefile", True)
     row(w, "`commits` of `xdiff/`", f"{tip}/xdiff", True)

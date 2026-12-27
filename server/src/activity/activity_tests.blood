@@ -257,7 +257,11 @@ test "an account has the commits of its confirmed addresses and of those on this
             assert seen(.Recent)?.total == 32 && seen(.Recent)?.to == day_text(day_number(now))
             assert Activity.on_day(.Stranger, 1, "@noreply.here", day_number(now + 2))?.total == 0
             note("ada@example.org", day_number(now + 1), 100)?
-            assert seen(.Recent)?.total == 132 && seen(.Recent)?.to == day_text(day_number(now + 1))
+            // Then the 53 weeks begin a day later too.
+            note("ada@example.org", day_number(now - 370), 1000)?
+            note("ada@example.org", day_number(now - 369), 1)?
+            let recent = seen(.Recent)?
+            assert recent.total == 133 && recent.from == day_text(day_number(now - 369)) && recent.to == day_text(day_number(now + 1))
 
             let day = Activity.on_day(.Stranger, 1, "@noreply.here", day_number(now))?
             assert day == OneDay {

@@ -118,7 +118,6 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 
         ("GET /last-commits", 200, 200, 200, 200),
         ("GET /blame", 200, 200, 200, 200),
-        ("GET /blame-file", 200, 200, 200, 200),
         ("GET /licences", 200, 200, 200, 200),
 
         // Without `commit`. What they answer with it is in tests/web/run.py.
@@ -186,7 +185,7 @@ priv fn address_in(name: str, r: Route) -> str {
     // The first route takes the slashes only written like this, and the second one only as they are.
     let written = if last.starts_with("{") { value.replace("/", "%2F") } else { value }
     let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
-    if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" || last == "blame-file" { "$path?path=dir/a.txt" } else { path }
+    if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }
 }
 
 priv fn is_reading(r: Route) -> bool { r.method is .Get }

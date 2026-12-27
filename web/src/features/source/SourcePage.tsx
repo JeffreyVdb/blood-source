@@ -1,5 +1,6 @@
 import * as t from '#texts/source';
 import { lazy, Match, Switch } from 'solid-js';
+import { usePatience } from '../../api/patient';
 import type { DirAnswer, FileAnswer } from '../../api/shapes-source';
 import { Answered } from '../../app/Answered';
 import { pointName } from '../../app/addresses';
@@ -7,7 +8,6 @@ import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { RowsShape } from '../../design/Shape';
 import { Entries } from './Entries';
-import { useLater } from './later';
 import { Readme } from './Markdown';
 import { SourceTools } from './SourceTools';
 import './source.css';
@@ -33,7 +33,10 @@ const asDir = (data: DirAnswer | FileAnswer) => (data.page === 'dir' ? data : un
 const asFile = (data: DirAnswer | FileAnswer) => (data.page === 'file' ? data : undefined);
 
 function Directory(props: { data: DirAnswer }) {
-  useLater(() => props.data);
+  usePatience(
+    () => props.data,
+    ({ last, last_commits }) => !last || !last_commits,
+  );
   const title = () => {
     const { path } = props.data;
     const point = pointName(props.data.point);

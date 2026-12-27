@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import {
   change,
+  entryWith,
   fetchPage,
   forget,
   forgetOnLeaving,
@@ -123,4 +124,67 @@ it('keeps a page whose subject is gone until it leaves the screen', async () => 
   await fetchPage('/org/a');
   await fetchPage('/');
   expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+/** A server that finds something only with patience, and has no room to keep it. */
+function forgetful(plain: object, patient: object) {
+  fetch.mockImplementation(async (path) =>
+    path.endsWith('patient=1') ? answer(patient, '"p"') : answer(plain, '"1"'),
+  );
+}
+
+it('takes the patient answer itself as the page, and asks once', async () => {
+  forgetful({ page: 'x', last: null }, { page: 'x', last: 'found' });
+  const entry = openPage('/a/b?q=1');
+  await entry.ask();
+  await Promise.all([entry.askPatiently(), entry.askPatiently()]);
+  expect(asked()).toEqual(['/page/a/b?q=1', '/page/a/b?q=1&patient=1']);
+  expect(entry.peek()).toEqual({ data: { page: 'x', last: 'found' }, final: true });
+  // The plain answer is still the same, so what was found stays.
+  vi.advanceTimersByTime(5000);
+  await entry.ask();
+  expect(entry.peek().data).toEqual({ page: 'x', last: 'found' });
+  await entry.askPatiently();
+  expect(asked()).toHaveLength(3);
+});
+
+it('does not ask again when patience found nothing either', async () => {
+  forgetful({ page: 'x', last: null }, { page: 'x', last: null });
+  const entry = openPage('/a/b');
+  const before = (await entry.ask()).data;
+  await entry.askPatiently();
+  await entry.askPatiently();
+  expect(asked()).toHaveLength(2);
+  expect(entry.peek().final).toBe(true);
+  expect(entry.peek().data).toBe(before);
+  expect(entryWith(before as object)).toBe(entry);
+});
+
+it('does not put a patient answer in the place of a newer page', async () => {
+  let old: (response: Response) => void = () => {};
+  fetch.mockImplementationOnce(async () => answer({ page: 'x', last: null }, '"0"'));
+  const entry = openPage('/a/b');
+  entry.shown = 1;
+  await entry.ask();
+  fetch.mockReturnValueOnce(new Promise((resolve) => (old = resolve)));
+  const patient = entry.askPatiently();
+  forgetful({ page: 'new', last: null }, { page: 'new', last: 'found' });
+  await forget('/a');
+  // The new page lacks it too, and does not wait for the question about the old one.
+  await entry.askPatiently();
+  old(answer({ page: 'x', last: 'old' }));
+  await patient;
+  expect(entry.peek().data).toEqual({ page: 'new', last: 'found' });
+});
+
+it('keeps the page when the patient question fails, and lets another visit ask again', async () => {
+  forgetful({ page: 'x', last: null }, {});
+  const entry = openPage('/a/b');
+  await entry.ask();
+  fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  await entry.askPatiently();
+  expect(entry.peek()).toEqual({ data: { page: 'x', last: null } });
+  forgetful({ page: 'x', last: null }, { page: 'x', last: 'found' });
+  await entry.askPatiently();
+  expect(entry.peek().data).toEqual({ page: 'x', last: 'found' });
 });

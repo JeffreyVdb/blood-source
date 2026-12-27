@@ -9,7 +9,7 @@ Decided for phase 3 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 - Opening a page takes one question, not five. What a page shows first is all in that answer.
 - Any link can be fetched before it is clicked, because its address says what to ask.
 - The server can tell the browser to fetch the data together with the page, by a `Link: <...>; rel=preload; as=fetch` header, before any script runs.
-- The status of the page is known: 404 for what does not exist, also for what one may not see. The HTML has the same status.
+- The status of the page is known: 404 for what does not exist, also for what one may not see. The HTML is 404 too for an account or a repository that does not exist or that one may not see, and for `/admin`. For something missing in a repository that one may see, such as a branch, a file or a commit, the HTML answers 200 and only its data 404: finding out would take a question to Git before the first byte of the page.
 - After a rename the data answers 307. The interface follows, and corrects the address in the browser.
 
 These answers are for our own interface and can change with it. Programs use `/api/v1` and the other addresses of `/api/blood-source/v1`. Changes (create, rename, delete and so on) use those too, not `/page`.
@@ -82,16 +82,16 @@ The pages outside repositories are [below](#people-organisations-and-exploring),
 
 The shapes are in [`shapes-history.ts`](../web/src/api/shapes-history.ts), each field with what it means. What they promise:
 
-- **`?patient=1`.** These pages look 40 ms for what can take long: names of the branches and tags that have a commit, a large diff, an order for the graph. What is not there by then is `null`, or `complete` is `false`. The interface then asks once more with `patient=1`, which may take 20 seconds and keeps what it finds, and shows the page again.
-- **`commits`** has 100 commits and `next: { at, skip }`, or `null` at the end. The next page is the same address with `?at=&skip=`. `at` stands for the tips that the list began with, so a push in between moves nothing. When they are gone, `changed` is `true` and the list has to begin again.
+- **What takes long** is `null` at first, or `complete` is `false`: see [`?patient=1`](#fast-answers). A `diff` that is still `null` then takes more than 20 seconds or is too large, and the page says so.
+- **`commits`** has 100 commits and `next: { at, skip, order }`, or `null` at the end. The next page is the same address with `?at=&skip=&order=`. `order` is `graph` or `date`, and a list stays in the one it began with: in the other one, commits would be missing or come twice. If the graph takes too long for the first page, the list begins by date, and the patient answer brings the graph. `at` stands for the tips that the list began with, so a push in between moves nothing. When they are gone, `changed` is `true` and the list has to begin again.
 - With `graph: true` no parent comes before its child, whatever the dates say. `parents`, `refs` and `trunk`, the place of the default branch, are what the interface needs to draw. The server knows no lanes. `/graph` takes the 1,000 branches that changed last, and `branches` says how many it took.
 - The history of a path has no graph and is in the order of dates. That of a file follows its renames: `path` in a commit is what it was called then.
 - **`commit`**: everything of the message that is longer than 64 KB is cut, and `cut` says so. `signature` names the kind of a signature. Nobody has checked it, and the page has to say that.
 - **`diff`** has the first 1,000 changed files of `total`. The `state` of each is `here` if its `hunks` are complete, `large` or `later` if they have to be asked for, `cut` if it is too large to be shown at all. A merge is compared with its first parent. `?w=1` ignores blanks.
 - `hunks` have `signs`, `lines`, `marks` as in `Code`, and `words`, the changed parts of each line as start and length. Colours come from the whole file, so a comment that began far above is right.
 - A file in Git LFS has `lfs: true` and the size of the real file. Its pointer is an ordinary file with hunks.
-- **`compare`** answers 200 also for names that do not exist: `point` is then `null` on that side. `merge_base` is `null` if there is no common history. With `...` it shows what `head` brought since the two parted, with `..` the difference between the two. Links of ours always have both names.
-- **`branches`** and **`tags`** have 50 to a page, `?page=` and `?q=`. The default branch is first, then the last change decides. `apart` is `null` for the default branch and when counting took too long. `deleted` lists branches of the last 30 days, only for those who may write.
+- **`compare`** has at most 300 `commits`, and `complete` is `false` if finding them took too long. It answers 200 also for names that do not exist: `point` is then `null` on that side. `merge_base` is `null` if there is no common history. With `...` it shows what `head` brought since the two parted, with `..` the difference between the two. Links of ours always have both names.
+- **`branches`** and **`tags`** have 50 to a page, `?page=` and `?q=`. The default branch is first, then the last change decides. `apart` is `null` for the default branch and when counting took too long. `deleted` lists branches of the last 30 days, only for those who may write and on the first page: 20 to a page of their own, `?deleted=`, with `deleted_number` and `deleted_more`. `?q=` searches them too.
 
 ### Addresses beside the pages
 
@@ -101,12 +101,11 @@ Below `/api/blood-source/v1`:
 |---|---|
 | `/repos/{owner}/{repo}/files?commit=` | All paths of a commit, for go to file. At most 100,000, and `complete` is `false` when there are more |
 | `/repos/{owner}/{repo}/refs?kind=&q=&page=&limit=` | `{ names, more }`: branches or tags with `q` in their name, for the switcher |
-| `/repos/{owner}/{repo}/commit-count?commit=` | What `home` left out as `commits: null` |
-| `/repos/{owner}/{repo}/last-commits?ref=&path=` | What a `Tree` left out as `last_commits: null` |
+| `/repos/{owner}/{repo}/commit-count?commit=` | How many commits led to one, with up to 10 s to count them |
+| `/repos/{owner}/{repo}/last-commits?ref=&path=` | The last commit of each entry of a directory, with up to 10 s to find them. An entry whose name is not UTF-8 has a `link` |
 | `/repos/{owner}/{repo}/diff?head=&base=&w=&from=` | The next 1,000 files of a diff, from number `from`. Without `base` it is what a first commit brought |
 | `/repos/{owner}/{repo}/diff-file?head=&base=&w=&path=&old=` | One file of a diff with its hunks. `old` is its name before, if that was another |
 | `/repos/{owner}/{repo}/file-lines?blob=&path=&from=&to=` | Lines of a file with their colours, for what a diff leaves out |
-| `/repos/{owner}/{repo}/blame-file?ref=&path=` | `{ commit, complete }`. What `blame` left out as `null`: it takes up to 30 s, and then the page has it. `complete` is `false` if that was not enough |
 | `/repos/{owner}/{repo}/licences?ref=` | `{ commit, licences: Licence[], files }`, also for other programs |
 | `/find/repositories?q=` | Repositories by a part of their name, for the palette |
 | `/admin/cache` | Size, hits and misses of the cache, for administrators |
@@ -147,7 +146,18 @@ Beside the pages, for people who are signed in:
 
 - Which commit a branch or tag means comes from the table `refs`, not from Git.
 - Everything else about a commit never changes, so it is kept: `bs.browse` has a cache in memory, bounded in bytes, keyed by the repository's storage key, the commit or object, the path and the kind of answer. **Rights are never cached**: `bs.web.repository_at` runs first, for every request.
-- What can take long never holds up a page: the last commit of each entry gets a few tens of milliseconds. If that is not enough, `last_commits` is `null`, and the interface asks `last-commits` and then the page again. That it took too long is remembered, so the next page does not wait for it either. The count of commits, the last commit of a file and blame (100 ms) work the same way. The sizes of images in Markdown get 40 ms, and those that were not looked at in time have none.
+- **What can take long does not hold up a page.** Each such thing gets a short time, and then it is `null`, or `complete` is `false`. The page is shown without it, and the interface asks for the same address once more with **`?patient=1`**. That answer waits, and it is the page: the interface puts it in the place of the first. It does not ask a third time, so nothing depends on whether the cache has room for what was found, or whether there is a cache at all.
+
+  | What | At first | With `patient=1` |
+  |---|---|---|
+  | Last commits of a directory and of a file, count of commits, branches and tags that have a commit, how far branches are apart | 40 ms each | 20 s |
+  | Blame | 100 ms | 30 s |
+  | Commits of a list | 150 ms for the graph, then 150 ms by date | 20 s |
+  | Diff of a commit or a comparison | 200 ms, see [PERFORMANCE.md](PERFORMANCE.md#commits-diffs-branches-and-tags) | 20 s |
+  | Sizes of images in Markdown | 40 ms for all, and those not reached have none | the same |
+
+- That something took too long is remembered while there is room, so the next page does not wait for it either.
+- How far the two sides of a comparison are apart has no such limit: the page is nothing without it.
 - JSON over 1 KiB is compressed if the client accepts it. Answers have an `ETag` and `Cache-Control: private, no-cache`, so a repeated question costs a 304.
 - `cache.memory_mb` limits the cache. What was used longest ago goes first.
 

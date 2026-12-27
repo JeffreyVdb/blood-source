@@ -66,3 +66,15 @@ priv fn put_char(mut out: std.bytes.Bytes, c: u32) {
     }
     out.push_byte((0x80 | (c & 0x3f)).to_u8())
 }
+
+/// The start of a text that was cut at some byte: without the first bytes of a character whose rest is gone.
+pub fn whole_characters(b: [u8]) -> [u8] {
+    let n = b.len()
+    for back in 1..std.num.min<u64>(n, 3) + 1 {
+        let c = b[n - back]
+        if c >= 0x80 && c < 0xc0 { continue }
+        let size: u64 = if c >= 0xf0 { 4 } else if c >= 0xe0 { 3 } else if c >= 0xc0 { 2 } else { 1 }
+        return if size > back { b[0..n - back] } else { b }
+    }
+    b
+}

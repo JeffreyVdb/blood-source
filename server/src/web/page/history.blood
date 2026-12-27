@@ -33,12 +33,6 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     }
 }
 
-/// Whether the page asks again for what an earlier answer left out, and waits for it.
-priv fn is_patient(call: httpd.Call) -> bool { (call.query("patient") ?? "") == "1" }
-
-/// How long this answer may look for something that is not needed at once.
-priv fn time_for(call: httpd.Call) -> u64 { if is_patient(call) { bs.browse.PATIENT_MS } else { bs.browse.PAGE_MS } }
-
 /// A commit in a list, with what the graph and the names beside it need.
 @derive(std.Json)
 priv struct Row {
@@ -72,9 +66,20 @@ priv fn rows(call: httpd.Call, s: bs.web.page.Shown, steps: [bs.browse.Step]) ->
     out
 }
 
-/// Where the next page of a list begins: the address with `?at=` and `&skip=`.
+/// Where the next page of a list begins: the address with `?at=`, `&skip=` and `&order=`. The order is
+/// `graph` or `date`. The next page has to keep it, or commits would be missing or come twice.
 @derive(std.Json)
-priv struct Next { at: str, skip: u64 }
+priv struct Next { at: str, skip: u64, order: str }
+
+priv fn next_of(found: bs.browse.Steps, at: str, skip: u64) -> Option<Next> {
+    if !found.more { return .None }
+    .Some(Next { at: at.clone(), skip: skip + bs.browse.PAGE_COMMITS, order: if found.is_ordered { "graph" } else { "date" } })
+}
+
+/// The order that the page before had. `None` for the first page.
+priv fn order_in(call: httpd.Call) -> Option<bs.browse.Order> {
+    match call.query("order") ?? "" { "graph" => .Some(.Graph), "date" => .Some(.Date), _ => .None }
+}
 
 /// The default branch in a graph.
 @derive(std.Json)
@@ -130,14 +135,14 @@ priv fn commits(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.
     let kind: str = if is_top { "dir" } else { bs.web.from_git(try bs.browse.kind_at(s.place, tip, here.path))? }
     let follow = kind == "file"
     let skip = skip_in(call)
-    let found = bs.web.from_git(try bs.browse.steps(s.place, bs.browse.Trail { tips: [tip], path: here.path.clone(), follow }, skip, is_patient(call)))?
+    let found = bs.web.from_git(try bs.browse.steps(s.place, bs.browse.Trail { tips: [tip], path: here.path.clone(), follow }, skip, order_in(call), bs.web.page.is_patient(call)))?
     // Nothing ever was at this path.
     if kind == "" && found.steps.is_empty() && !found.is_cut && skip == 0 { fail bs.web.missing() }
     let graph = is_top && found.is_ordered
     let trunk: Option<Trunk> = if graph { trunk_in(s, [tip])? } else { .None }
     bs.web.page.reply(mut call, Commits {
         page: "commits", repo: s.repo, point: .Some(here.point), path: here.path.lossy(), link: bs.browse.link_of(bs.vcs.Text.of_bytes(here.path.bytes())), kind,
-        commits: rows(call, s, found.steps)?, next: if found.more { .Some(Next { at: tip.hex(), skip: skip + bs.browse.PAGE_COMMITS }) } else { .None },
+        commits: rows(call, s, found.steps)?, next: next_of(found, tip.hex(), skip),
         graph, trunk, complete: !found.is_cut, changed: false, branches: 0,
     })?
 }
@@ -164,7 +169,7 @@ priv fn graph(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Se
     }
     let skip = skip_in(call)
     let found = if changed || tips.ids.is_empty() { bs.browse.Steps { steps: [], more: false, is_cut: false, is_ordered: true, is_patient: true } } else {
-        bs.web.from_git(try bs.browse.steps(s.place, bs.browse.Trail { tips: tips.list(), name: tips.name.clone(), path: bs.vcs.TreePath.top() }, skip, is_patient(call)))?
+        bs.web.from_git(try bs.browse.steps(s.place, bs.browse.Trail { tips: tips.list(), name: tips.name.clone(), path: bs.vcs.TreePath.top() }, skip, order_in(call), bs.web.page.is_patient(call)))?
     }
     // Somebody may have pushed to the default branch since these tips were named. Then it is no longer all of it.
     let trunk: Option<Trunk> = if first is .Some(id) && found.is_ordered && !changed {
@@ -172,7 +177,7 @@ priv fn graph(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Se
     } else { .None }
     bs.web.page.reply(mut call, Commits {
         page: "commits", repo: s.repo, point: .None, path: "", link: .None, kind: "dir", commits: rows(call, s, found.steps)?,
-        next: if found.more { .Some(Next { at: tips.name.clone(), skip: skip + bs.browse.PAGE_COMMITS }) } else { .None },
+        next: next_of(found, tips.name, skip),
         graph: found.is_ordered, trunk, complete: !found.is_cut, changed, branches: tips.branches,
     })?
 }

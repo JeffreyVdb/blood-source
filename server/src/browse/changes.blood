@@ -25,6 +25,8 @@ priv const LONGEST_LINE: u64 = 4096
 priv const COLOURED: u64 = 1_048_576
 priv const COLOURED_ALL: u64 = 16_777_216
 priv const DIFF_MS: u64 = 20_000
+/// How long a page waits for its diff at first. docs/PERFORMANCE.md has what diffs take.
+pub const DIFF_FIRST_MS: u64 = 200
 
 @derive(std.Json)
 priv struct SideShape {
@@ -99,15 +101,23 @@ priv fn change_key(p: Place, kind: str, q: ChangeQuery, more: [u8]) -> str {
 
 priv fn base_for(q: ChangeQuery) -> bs.vcs.DiffBase { if q.base is .Some(id) { .Commit(id) } else { .Parent } }
 
-/// The files from number `from` on, as JSON. Only the first answer has lines.
-pub fn changes(p: Place, q: ChangeQuery, from: u64) -> str needs { Reading } fails { bs.vcs.Error } {
+/// The files from number `from` on, as JSON. Only the first answer has lines. `None` if `limit_ms` was not
+/// enough. That is remembered, so that the next page does not wait for it either.
+pub fn changes(p: Place, q: ChangeQuery, from: u64, limit_ms: u64) -> Option<str> needs { Reading } fails { bs.vcs.Error } {
     let key = change_key(p, "diff", q, std.bytes.of_str("$from"))
-    if Cache.get(key) is .Some(bytes) { return std.text.from_utf8_lossy(bytes) }
+    if Cache.get(key) is .Some(bytes) {
+        if !bytes.is_empty() { return .Some(std.text.from_utf8_lossy(bytes)) }
+        if limit_ms <= DIFF_FIRST_MS { return .None }
+    }
     let limits = bs.vcs.DiffLimits {
         files: std.num.min<u64>(from, 1_000_000) + MOST_FILES, file_lines: 4 * LARGE, lines: if from == 0 { FIRST_LINES } else { 0 }, bytes: FIRST_BYTES,
         line_bytes: LONGEST_LINE, file_changes: LARGE,
     }
-    let d = bs.vcs.VersionControl.diff(p.git, bs.vcs.DiffQuery { head: q.head, base: base_for(q), ignore_space: q.ignore_space, limits, limit_ms: DIFF_MS })?
+    let d = match try bs.vcs.VersionControl.diff(p.git, bs.vcs.DiffQuery { head: q.head, base: base_for(q), ignore_space: q.ignore_space, limits, limit_ms }) {
+        .Ok(d) => d,
+        .Err(.TooSlow) => { took_too_long(key); return .None },
+        .Err(e) => fail e,
+    }
     let files = d.files[std.num.min(from, d.files.len())..d.files.len()].to_vec()
     // A file is there as a whole or not at all.
     for i in 0..files.len() { if files[i].is_cut { files[i].hunks = [] } }
@@ -116,7 +126,7 @@ pub fn changes(p: Place, q: ChangeQuery, from: u64) -> str needs { Reading } fai
         files: drawn(p, files, false)?,
     })
     Cache.put(key, std.bytes.of_str(out))
-    out
+    .Some(out)
 }
 
 /// One file with all its lines, or `None` if it did not change. `other` is its old path, if it was renamed.
@@ -155,9 +165,9 @@ priv fn with_pointer(s: Option<SideShape>, texts: [Option<bs.files.Content>], pl
     .Some(one)
 }
 
-priv fn with_size(s: Option<SideShape>, sizes: [Option<u64>], small: [Option<bs.files.Content>], mut at: u64) -> Option<SideShape> {
+priv fn with_size(s: Option<SideShape>, is_binary: bool, sizes: [Option<u64>], small: [Option<bs.files.Content>], mut at: u64) -> Option<SideShape> {
     let one = s.clone() ?? return .None
-    one.size = sizes[at]
+    if is_binary { one.size = sizes[at] }
     if small[at] is .Some(c) && c.pointer is .Some(p) {
         one.size = .Some(p.size)
         one.lfs = .Some(true)
@@ -166,21 +176,24 @@ priv fn with_size(s: Option<SideShape>, sizes: [Option<u64>], small: [Option<bs.
     .Some(one)
 }
 
-/// The sizes of binary files, which have nothing else to show.
+/// The sizes of binary files, which have nothing else to show, and the facts of Git LFS for all files
+/// without hunks: one that was only renamed is still a pointer.
 priv fn add_sizes(p: Place, mut files: Vec<FileShape>) needs { Reading } fails { bs.vcs.Error } {
     let ids: Vec<bs.vcs.ObjectId> = []
     for f in files {
-        if !f.binary { continue }
+        if !f.binary && !f.hunks.is_empty() { continue }
         for s in [f.old.clone(), f.new.clone()] { if s is .Some(one) && bs.vcs.ObjectId.parse(one.id) is .Some(id) { ids.push(id) } }
     }
+    if ids.is_empty() { return }
     let sizes = bs.vcs.VersionControl.sizes(p.git, ids)?
     // A picture can take the place of a pointer, or the other way round. Only what is small can be one.
-    let small = bs.files.read_all(p.git, ids, bs.files.MOST_POINTER, COLOURED)?
+    let small = bs.files.read_all(p.git, ids, bs.files.MOST_POINTER, ids.len() * bs.files.MOST_POINTER)?
     let at: u64 = 0
     for i in 0..files.len() {
-        if !files[i].binary { continue }
-        files[i].old = with_size(files[i].old, sizes, small, mut at)
-        files[i].new = with_size(files[i].new, sizes, small, mut at)
+        if !files[i].binary && !files[i].hunks.is_empty() { continue }
+        let is_binary = files[i].binary
+        files[i].old = with_size(files[i].old, is_binary, sizes, small, mut at)
+        files[i].new = with_size(files[i].new, is_binary, sizes, small, mut at)
     }
 }
 
@@ -246,19 +259,18 @@ priv fn marked(side: Option<bs.vcs.Side>, hunks: [bs.vcs.Hunk], texts: [Option<b
 }
 
 priv fn language_in(path: bs.vcs.TreePath, text: str) -> highlight.Language {
-    let end = std.bytes.find_byte(std.bytes.of_str(text[0..std.text.floor_char_boundary(text, std.num.min<u64>(text.len(), 200))]), 0, std.num.min<u64>(text.len(), 200), '\n')
-    highlight.language_of(path.lossy(), text[0..std.text.floor_char_boundary(text, end)].clone())
+    highlight.language_of(path.lossy(), first_line(text))
 }
 
 priv fn hunk_shape(h: bs.vcs.Hunk, old: Option<highlight.Marked>, new: Option<highlight.Marked>, mut work: u64) -> HunkShape {
-    let out = HunkShape { old: h.old_start, new: h.new_start, section: h.section.lossy(), signs: "", lines: [], marks: [], words: [], unended: [], cut: [] }
+    let out = HunkShape { old: h.old_start, new: h.new_start, section: std.text.from_utf8_lossy(whole_characters(h.section.bytes())), signs: "", lines: [], marks: [], words: [], unended: [], cut: [] }
     // Counted from 0. An empty side starts at the line before it.
     let (old_at, new_at) = (std.u64.saturating_sub(h.old_start, 1), std.u64.saturating_sub(h.new_start, 1))
     let any = false
     for i in 0..h.lines.len() {
         let l = h.lines[i]
         out.signs.push(match l.kind { .Same => " ", .Added => "+", .Deleted => "-" })
-        out.lines.push(l.text.lossy())
+        out.lines.push(if l.is_cut { std.text.from_utf8_lossy(whole_characters(l.text.bytes())) } else { l.text.lossy() })
         if l.is_unended { out.unended.push(i) }
         if l.is_cut { out.cut.push(i) }
         let marks: Vec<u32> = if l.is_cut { [] } else if l.kind is .Deleted { marks_at(old, old_at) } else { marks_at(new, new_at) }

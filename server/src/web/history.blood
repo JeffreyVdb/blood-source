@@ -32,11 +32,12 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         return bs.web.reply_interface(mut call)?
     }
     let at = bs.web.repository_at(call, .ReadRepository)?
-    let place = bs.browse.Place { git: at.git.clone(), key: at.it.storage_key.clone() }
+    let place = at.place()
     match id {
         FILES => {
             let from = number_in(call, "from", 0)
-            reply_kept(mut call, bs.web.from_git(try bs.browse.changes(place, query_in(call, at, place)?, from))?)?
+            let found = bs.web.from_git(try bs.browse.changes(place, query_in(call, at, place)?, from, bs.browse.PATIENT_MS))?
+            reply_kept(mut call, found ?? fail bs.web.refusal_of_git(.TooSlow))?
         },
         FILE => {
             let old = bs.web.path_named(call, "old")?

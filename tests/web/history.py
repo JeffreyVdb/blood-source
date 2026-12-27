@@ -123,11 +123,12 @@ def check_pages(w):
     for _ in range(5):
         answer = page(w, address + query)
         seen += [c["id"] for c in answer["commits"]]
-        query = f"?at={answer['next']['at']}&skip={answer['next']['skip']}"
+        query = "?at={at}&skip={skip}&order={order}".format(**answer["next"])
     assert len(seen) == len(set(seen)) == 500, len(seen)
     branches = page(w, "/ada/long/branches?page=9")
     assert (branches["total"], branches["items"][-1]["apart"] is not None) == (401, True) or branches["total"] > 400, branches["total"]
-    assert page(w, "/ada/long/branches")["items"][0]["name"] == "main"
+    first = page(w, "/ada/long/branches")["items"][0]
+    assert first["name"] == "main" and first["apart"] is None, first
 
 
 def change(w, method, path, body=None):

@@ -1,6 +1,7 @@
 import * as t from '#texts/blame';
 import * as linesTexts from '#texts/lines';
 import { createMemo, For, Match, Show, Switch } from 'solid-js';
+import { usePatience } from '../../api/patient';
 import type { CommitLine, Repo } from '../../api/shapes';
 import type { BlameAnswer, BlameRange } from '../../api/shapes-source';
 import { useActions } from '../../app/actions';
@@ -16,7 +17,6 @@ import { sizes } from '../../design/sizes';
 import { Time } from '../../design/Time';
 import { FileHead } from '../file/FileHead';
 import { AGES, ageOf } from '../file/words';
-import { useBlameLater } from '../source/later';
 import { SourceTools } from '../source/SourceTools';
 import { piecesOf } from './pieces';
 import '../file/file.css';
@@ -40,7 +40,10 @@ export default function BlamePage() {
 }
 
 function Blame(props: { data: BlameAnswer }) {
-  useBlameLater(() => props.data);
+  const isOver = usePatience(
+    () => props.data,
+    ({ blame }) => !blame,
+  );
   const address = () => placeAddress(props.data.repo, props.data.point, props.data);
   useActions(() => [
     { words: t.back, group: linesTexts.thisFile, icon: 'file', keys: 'b', to: address() },
@@ -65,7 +68,7 @@ function Blame(props: { data: BlameAnswer }) {
             <>
               <div class="blame-head" role="status">
                 <Switch>
-                  <Match when={props.data.blame === null}>
+                  <Match when={props.data.blame === null && !isOver()}>
                     <p>
                       <span class="blame-busy">
                         <Icon name="wait" />
@@ -73,7 +76,7 @@ function Blame(props: { data: BlameAnswer }) {
                       {t.looking}
                     </p>
                   </Match>
-                  <Match when={props.data.blame?.complete === false}>
+                  <Match when={!props.data.blame?.complete}>
                     <p>{t.isCut}</p>
                   </Match>
                 </Switch>

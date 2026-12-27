@@ -6912,3 +6912,18 @@ msgid "<time/>, {count} attempt"
 msgid_plural "<time/>, {count} attempts"
 msgstr[0] ""
 msgstr[1] ""
+
+#. In place of what a commit or a comparison changed, when the server could not find it in time, or it is too large.
+msgctxt "diff.notFound"
+msgid "There are too many changes to show here."
+msgstr ""
+
+#. The same for a commit. <text> is a link to the changes as plain text.
+msgctxt "diff.notFoundText"
+msgid "There are too many changes to show here. <text>Open them as text</text>"
+msgstr ""
+
+#. For screen readers: the links to more pages of deleted branches. The branches themselves have some too, see branches.pages.
+msgctxt "branches.deletedPages"
+msgid "Pages of deleted branches"
+msgstr ""

@@ -84,6 +84,20 @@ test "the table says where a branch ends" {
             assert Refs.split(1, .Branch, b"\xff/main")? is .None
             assert Refs.split(1, .Branch, std.bytes.of_str("a/".repeat(100_000)))? is .None
 
+            // Git takes a name of any number of parts.
+            let deep = "p/".repeat(200)
+            put_ref(1, "refs/heads/${deep}end", "t")?
+            put_ref(1, "refs/heads/${deep}end-of-another", "t")?
+            for (text, rest) in [("${deep}end", ""), ("${deep}end/lib/a", "lib/a")] {
+                let s = Refs.split(1, .Branch, std.bytes.of_str(text))? ?? { std.test.fail_msg(text); return }
+                assert s.found.name == "${deep}end" && s.rest == std.bytes.of_str(rest)
+            }
+            assert Refs.split(1, .Branch, std.bytes.of_str("${deep}en"))? is .None && Refs.split(1, .Branch, std.bytes.of_str(deep))? is .None
+            // What lies between in the order of names is no hindrance: `-` and `.` come before `/`.
+            for name in ["dev", "dev-1", "dev.x"] { put_ref(3, "refs/heads/$name", "t")? }
+            assert (Refs.split(3, .Branch, b"dev/x")? ?? { return }).found.name == "dev"
+            let _ = bs.db.run(sql"DELETE FROM refs WHERE repository_id = 3 OR name LIKE 'refs/heads/p/%'")?
+
             assert Refs.count(1)? == RefCount { branches: 4, tags: 2 } && Refs.count(3)? == RefCount { branches: 0, tags: 0 }
             let all = Refs.list(1, RefQuery { kind: .Branch, first: "main" })?
             assert [r.name.clone() for r in all.items] == ["main", "100%", "feature/x", "feature/y/z"] && !all.more
@@ -108,4 +122,47 @@ test "the subject of a message" {
 test "names that are not UTF-8 have a link" {
     assert link_of(bs.vcs.Text.of("a b")) is .None
     assert link_of(bs.vcs.Text.of_bytes(b"caf\xe9")) == Option.Some("caf%E9")
+}
+
+test "every branch that was deleted lately can be found" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        let _ = sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES (1, 'person', 'Ada', 'ada', 1, 1)".exec()?
+        for id in [1i64, 2] {
+            let key = "$id".repeat(32)
+            let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at) VALUES ($id, $key, 1, $key, $key, 0, 'main', 1, 1)".exec()?
+        }
+        let day_ms: i64 = 86_400_000
+        provide { Refs.Live } {
+            let event: i64 = 0
+            let target = "a".repeat(40)
+            for n in 0i64..45 {
+                let name = "refs/heads/old/$n"
+                event = bs.events.record("push", .Some(1), .None, .None, "{}")?
+                let _ = sql"UPDATE events SET happened_at = ${(100 - 45 + n) * day_ms} WHERE id = $event".exec()?
+                let _ = sql"INSERT INTO ref_changes (event_id, name, old_target, is_forced) VALUES ($event, $name, $target, 0)".exec()?
+            }
+            // Thousands of pushes since then, here and elsewhere.
+            let _ = sql"WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6000) INSERT INTO events (kind, repository_id, happened_at, detail)
+                SELECT 'push', 1 + i % 2, ${100 * day_ms}, '{}' FROM n".exec()?
+            let names: Vec<str> = []
+            let skip: u64 = 0
+            loop {
+                let found = Refs.deleted(1, DeletedQuery { since: 70 * day_ms, skip })?
+                for d in found.items { names.push(d.name.clone()) }
+                skip += 20
+                if !found.more { break }
+            }
+            assert names == ["old/${44 - n}" for n in 0i64..30] && skip == 40
+            assert [d.name.clone() for d in Refs.deleted(1, DeletedQuery { since: 70 * day_ms, text: "LD/2" })?.items] == ["old/29", "old/28", "old/27", "old/26", "old/25", "old/24", "old/23", "old/22", "old/21", "old/20"].to_vec()
+            assert Refs.deleted(1, DeletedQuery { since: 0, text: "%" })?.items.is_empty() && Refs.deleted(2, DeletedQuery { since: 0 })?.items.is_empty()
+            // Deleted twice, it is there once, as it was at last. One that is there again is not.
+            event = bs.events.record("push", .Some(1), .None, .None, "{}")?
+            let _ = sql"INSERT INTO ref_changes (event_id, name, old_target, is_forced) VALUES ($event, 'refs/heads/old/40', ${"b".repeat(40)}, 0)".exec()?
+            let twice = Refs.deleted(1, DeletedQuery { since: 0, text: "old/40" })?.items
+            assert twice.len() == 1 && twice[0].target == "b".repeat(40)
+            put_ref(1, "refs/heads/old/40", "t")?
+            assert Refs.deleted(1, DeletedQuery { since: 0, text: "old/40" })?.items.is_empty()
+        }
+    }
 }
