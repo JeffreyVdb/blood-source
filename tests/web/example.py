@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import World  # noqa: E402
 from web import example_history  # noqa: E402
+from web import example_issues  # noqa: E402
 from web import source_example  # noqa: E402
 from web import example_people  # noqa: E402
 from web import example_settings  # noqa: E402
@@ -214,6 +215,7 @@ class Example(World):
         def people_and_settings():
             example_people.add(self, sys.modules[__name__])
             example_settings.add(self)
+            example_issues.add(self, sys.modules[__name__])
 
         with ThreadPoolExecutor(4) as pool:
             jobs = [pool.submit(lambda o=o, n=n, a=a, p=p, c=c: self.add(o, n, a, p, c and c())) for o, n, a, p, c in REPOSITORIES]

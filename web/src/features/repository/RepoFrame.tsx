@@ -87,6 +87,16 @@ export default function RepoFrame(props: RouteSectionProps) {
         },
       );
     }
+    if (now.has.issues) {
+      list.push({
+        words: t.issues,
+        icon: 'issue',
+        to: `${at}/issues`,
+        count: now.open.issues,
+        current: /^\/(issues|labels|milestones?)(\/|$)/.test(rest),
+        keys: 'g i',
+      });
+    }
     if (now.has.board) {
       list.push({
         words: t.board,

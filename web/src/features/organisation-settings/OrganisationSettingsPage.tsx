@@ -1,4 +1,4 @@
-import { Match, Switch } from 'solid-js';
+import { lazy, Match, Switch } from 'solid-js';
 import * as common from '#texts/common';
 import * as t from '#texts/organisation-settings';
 import type { OrganisationSettingsData } from '../../api/shapes-people';
@@ -14,9 +14,12 @@ import { MembersSettings } from './MembersSettings';
 import { Profile } from './Profile';
 import './settings.css';
 
+const Labels = lazy(() => import('./Labels'));
+
 const SECTIONS = [
   { section: 'profile', words: t.profile, to: '' },
   { section: 'members', words: t.members, to: '/members' },
+  { section: 'labels', words: t.labels, to: '/labels' },
   { section: 'deleted', words: t.deleted, to: '/deleted' },
   { section: 'danger', words: t.danger, to: '/danger' },
 ] as const;
@@ -49,6 +52,9 @@ export default function OrganisationSettingsPage() {
             </Match>
             <Match when={data().members}>
               {(members) => <MembersSettings data={data()} members={members()} />}
+            </Match>
+            <Match when={data().labels}>
+              {(labels) => <Labels organisation={data().account.name} labels={labels()} />}
             </Match>
             <Match when={data().deleted}>
               {(deleted) => <Deleted organisation={data().account.name} deleted={deleted()} />}

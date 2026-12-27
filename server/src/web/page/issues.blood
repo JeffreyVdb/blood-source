@@ -195,8 +195,8 @@ pub struct FilterShape {
     mentions: Option<bs.web.page.PersonShape>,
     /// `labels`, `milestone` and `assignee`, if only issues without them are wanted.
     without: Vec<str>,
-    /// Whether the address asks for a label, a milestone or somebody that is not there. Then the list is empty.
-    unknown: bool,
+    /// The labels, milestones and people that the address asks for and that are not there. With any, the list is empty.
+    pub unknown: Vec<str>,
 }
 
 /// What somebody may do with issues here.
@@ -217,7 +217,7 @@ priv struct ListPage {
 }
 
 /// Somebody whom the address names, and whether there is such an account. That people exist is no secret.
-pub fn person_named(call: httpd.Call, name: str, mut unknown: bool) -> Option<bs.accounts.Account> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+pub fn person_named(call: httpd.Call, name: str, mut unknown: Vec<str>) -> Option<bs.accounts.Account> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
     let word = call.query(name) ?? ""
     if word == "" { return .None }
     match try bs.accounts.Accounts.find(.Stranger, word) {
@@ -225,7 +225,7 @@ pub fn person_named(call: httpd.Call, name: str, mut unknown: bool) -> Option<bs
         .Err(.NotFound) => (),
         .Err(e) => fail e,
     }
-    unknown = true
+    unknown.push(word.clone())
     .None
 }
 
@@ -257,7 +257,7 @@ pub fn asked_for(call: httpd.Call, at: bs.web.At, is_merge: bool) -> Asked needs
     let (who, id) = (at.who.clone(), at.it.id)
     let (word, sort) = wanted_sort(call)
     let page = page_wanted(call)
-    let unknown = false
+    let unknown: Vec<str> = []
     let without: Vec<str> = []
     let f = bs.issues.Filter { repository: .Some(id), is_merge: .Some(is_merge), state: bs.web.read_state(call), text: wanted_text(call), sort, page }
 
@@ -272,7 +272,7 @@ pub fn asked_for(call: httpd.Call, at: bs.web.At, is_merge: bool) -> Asked needs
             if usable.find({ l => "${l.id}" == n }) is .Some(l) {
                 f.with_labels.push(l.id)
                 labels.push(label_line(l))
-            } else { unknown = true }
+            } else { unknown.push(n.clone()) }
         }
     }
     let milestone: Option<MilestoneLine> = .None
@@ -287,7 +287,7 @@ pub fn asked_for(call: httpd.Call, at: bs.web.At, is_merge: bool) -> Asked needs
                 f.in_milestone = .Some(m.id)
                 milestone = .Some(milestone_line(m))
             },
-            .Err(.NotFound) => unknown = true,
+            .Err(.NotFound) => unknown.push(which.clone()),
             .Err(e) => fail bs.web.refusal_of_work(e),
         },
     }
@@ -301,7 +301,7 @@ pub fn asked_for(call: httpd.Call, at: bs.web.At, is_merge: bool) -> Asked needs
     f.assignee = id_of(assignee)
     f.author = id_of(author)
     f.mentioned = id_of(mentions)
-    let is_plain = !unknown && f.text == "" && named.is_empty() && without.is_empty() && milestone is .None && f.assignee is .None && f.author is .None && f.mentioned is .None
+    let is_plain = unknown.is_empty() && f.text == "" && named.is_empty() && without.is_empty() && milestone is .None && f.assignee is .None && f.author is .None && f.mentioned is .None
     let shape = FilterShape {
         q: f.text.clone(), state: wanted_state(call), sort: word, labels, milestone, author: shape_of(author), assignee: shape_of(assignee), mentions: shape_of(mentions),
         without, unknown,
@@ -311,7 +311,7 @@ pub fn asked_for(call: httpd.Call, at: bs.web.At, is_merge: bool) -> Asked needs
 
 /// What a filter finds. Nothing, if it asks for something that is not there.
 pub fn survey(who: bs.access.Subject, a: Asked) -> bs.issues.Survey needs { bs.issues.Issues } fails { bs.web.Refusal } {
-    if a.shape.unknown { return bs.issues.Survey { items: [], total: 0, open: 0, closed: 0 } }
+    if !a.shape.unknown.is_empty() { return bs.issues.Survey { items: [], total: 0, open: 0, closed: 0 } }
     bs.web.from_work(try bs.issues.Issues.survey(who, a.f))?
 }
 

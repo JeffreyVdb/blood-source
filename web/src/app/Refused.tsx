@@ -46,7 +46,7 @@ export function NothingHere() {
   );
 }
 
-function SignInLink(props: { words: string }) {
+export function SignInLink(props: { words: string }) {
   const location = useLocation();
   const back = () => encodeURIComponent(location.pathname + location.search);
   return <a href={`/user/login?redirect_to=${back()}`}>{props.words}</a>;

@@ -278,7 +278,8 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PAGE /issues", 200, 200, 200, 200),
         ("PAGE /issues/new", 401, 200, 200, 200),
         ("PAGE /issues/deleted", 401, 403, 403, 200),
-        ("PAGE /issues/{index}", 200, 200, 200, 200),
+        // Number 1 is a merge request, so this leads there. The page of an issue is in issue_pages_tests.blood.
+        ("PAGE /issues/{index}", 307, 307, 307, 307),
         ("PAGE /labels", 200, 200, 200, 200),
         ("PAGE /milestones", 200, 200, 200, 200),
         ("PAGE /settings", 401, 403, 403, 200),

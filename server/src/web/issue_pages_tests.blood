@@ -15,17 +15,17 @@ test "the page of an issue says what somebody may do, and nothing that they may 
         defer bs.store.Store.close(move store)
         let v = settle_village(store.handle(), tmp.join("data")?)?
         let t = v.town.clone()
-        // Issue 1 of each is there already, without a comment.
-        let one = "/bob/vault/issues/1"
+        // Issue 2 of each is there already, without a comment. Number 1 is a merge request.
+        let one = "/bob/vault/issues/2"
         for who in [stranger(), t.carol.clone(), t.bot.clone(), v.narrow.clone()] {
-            for path in ["/issues", "/issues/1", "/issues/new", "/issues/deleted", "/labels", "/milestones"] {
+            for path in ["/issues", "/issues/2", "/issues/new", "/issues/deleted", "/labels", "/milestones"] {
                 assert page_of(t, who, "/bob/vault$path", 404)? == page_of(t, who, "/bob/nothing$path", 404)?
             }
         }
-        let _ = expect(t, v.dave, "POST", "$VAULT/issues/1/comments", r#"{"body":"From <b>Dave</b> <script>x</script>"}"#, 201)?
-        let _ = expect(t, t.bob, "POST", "$VAULT/issues/1/comments", r#"{"body":"From Bob"}"#, 201)?
-        for word in ["heart", "eyes"] { let _ = expect(t, v.dave, "POST", "$VAULT/issues/1/reactions", "{\"content\":\"$word\"}", 201)? }
-        let _ = expect(t, t.bob, "POST", "$VAULT/issues/1/reactions", r#"{"content":"heart"}"#, 201)?
+        let _ = expect(t, v.dave, "POST", "$VAULT/issues/2/comments", r#"{"body":"From <b>Dave</b> <script>x</script>"}"#, 201)?
+        let _ = expect(t, t.bob, "POST", "$VAULT/issues/2/comments", r#"{"body":"From Bob"}"#, 201)?
+        for word in ["heart", "eyes"] { let _ = expect(t, v.dave, "POST", "$VAULT/issues/2/reactions", "{\"content\":\"$word\"}", 201)? }
+        let _ = expect(t, t.bob, "POST", "$VAULT/issues/2/reactions", r#"{"content":"heart"}"#, 201)?
 
         let for_dave = page_of(t, v.dave, one, 200)?
         assert field(for_dave, "page") == "issue" && for_dave.contains(r#""may":{"comment":true,"react":true,"change":false,"manage":false,"delete":false}"#)
@@ -36,24 +36,24 @@ test "the page of an issue says what somebody may do, and nothing that they may 
         assert for_erin.contains(r#""may":{"comment":true,"react":true,"change":true,"manage":true,"delete":false}"#) && !for_erin.contains(r#""body":null"#)
         assert for_erin.contains(r#""content":"heart","count":2,"mine":false"#)
         assert page_of(t, t.bob, one, 200)?.contains(r#""delete":true}"#)
-        assert page_of(t, stranger(), "/bob/square/issues/1", 200)?.contains(r#""may":{"comment":false,"react":false,"change":false,"manage":false,"delete":false}"#)
+        assert page_of(t, stranger(), "/bob/square/issues/2", 200)?.contains(r#""may":{"comment":false,"react":false,"change":false,"manage":false,"delete":false}"#)
 
         // A locked conversation is for writers.
-        let _ = expect(t, t.bob, "PUT", "$VAULT/issues/1/lock", r#"{"lock_reason":"Too hot"}"#, 204)?
+        let _ = expect(t, t.bob, "PUT", "$VAULT/issues/2/lock", r#"{"lock_reason":"Too hot"}"#, 204)?
         assert page_of(t, v.dave, one, 200)?.contains(r#""comment":false,"react":true"#) && field(page_of(t, v.dave, one, 200)?, "locked") == "Too hot"
         assert page_of(t, v.erin, one, 200)?.contains(r#""comment":true"#)
 
         // What speaks of it from where Dave may not look, he does not hear of.
         let _ = expect(t, t.bob, "POST", "/api/v1/user/repos", r#"{"name":"secret","private":true}"#, 201)?
-        let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/secret/issues", r#"{"title":"Hush","body":"See bob/vault#1"}"#, 201)?
+        let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/secret/issues", r#"{"title":"Hush","body":"See bob/vault#2"}"#, 201)?
         assert page_of(t, t.bob, one, 200)?.contains("Hush") && !page_of(t, v.dave, one, 200)?.contains("Hush")
         assert !page_of(t, v.dave, one, 200)?.contains("\"referenced\"")
 
         // Deleted is gone for everybody, and named to those who can bring it back.
-        let _ = expect(t, t.bob, "DELETE", "$VAULT/issues/1", "", 204)?
+        let _ = expect(t, t.bob, "DELETE", "$VAULT/issues/2", "", 204)?
         assert page_of(t, v.erin, one, 404)? == page_of(t, v.erin, "/bob/vault/issues/77", 404)?
         assert field(page_of(t, t.bob, "/bob/vault/issues", 200)?, "deleted") == "1" && field(page_of(t, v.erin, "/bob/vault/issues", 200)?, "deleted") == "0"
-        assert page_of(t, t.bob, "/bob/vault/issues/deleted", 200)?.contains("\"number\":1")
+        assert page_of(t, t.bob, "/bob/vault/issues/deleted", 200)?.contains("\"number\":2")
         for path in ["/issues/x", "/issues/-1", "/issues/99999999999999999999", "/issues/0"] { let _ = page_of(t, t.bob, "/bob/vault$path", 404)? }
     }
 }
@@ -71,12 +71,12 @@ test "a list of issues is what its address says" {
         let (bug, late) = (labels[0].id, labels[1].id)
         let _ = expect(t, t.bob, "POST", "$VAULT/milestones", r#"{"title":"one"}"#, 201)?
         let milestone = field(expect(t, t.bob, "GET", "$VAULT/milestones/one", "", 200)?, "id")
-        // Numbers 2 to 5.
+        // Numbers 3 to 6.
         let _ = expect(t, t.bob, "POST", "$VAULT/issues", "{\"title\":\"Both\",\"labels\":[$bug,$late],\"milestone\":$milestone,\"assignees\":[\"erin\"]}", 201)?
         let _ = expect(t, t.bob, "POST", "$VAULT/issues", "{\"title\":\"Only a bug\",\"labels\":[$bug],\"closed\":true}", 201)?
         let _ = expect(t, v.dave, "POST", "$VAULT/issues", r#"{"title":"By Dave","body":"What does @erin say?"}"#, 201)?
         let _ = expect(t, t.bob, "POST", "$VAULT/issues", r#"{"title":"Pinned"}"#, 201)?
-        let _ = expect(t, t.bob, "POST", "$VAULT/issues/5/pin", "", 204)?
+        let _ = expect(t, t.bob, "POST", "$VAULT/issues/6/pin", "", 204)?
 
         let all = page_of(t, v.dave, "/bob/vault/issues", 200)?
         assert field(all, "total") == "4" && all.contains(r#""open":4,"closed":1"#) && times(all, "\"title\":\"Pinned\"") == 2
@@ -91,7 +91,7 @@ test "a list of issues is what its address says" {
         ] {
             let got = page_of(t, v.dave, "/bob/vault/issues?$query", 200)?
             if field(got, "total") != total || !got.contains("\"open\":$open,\"closed\":$closed,\"list\"") { std.test.fail_msg("$query: $got") }
-            assert got.contains("\"unknown\":true") == (total == "0")
+            assert got.contains("\"unknown\":[]") == (total != "0")
         }
         assert page_of(t, v.dave, "/bob/vault/issues?q=pinned", 200)?.contains("\"pinned\":[]")
 
@@ -103,8 +103,8 @@ test "a list of issues is what its address says" {
         let for_dave = expect(t, v.dave, "GET", "$OWN_VAULT/issue-choices", "", 200)?
         assert for_dave.contains("\"writers\":[]") && for_dave.contains("late, very") && for_dave.contains("\"assignees\":[{\"name\":\"erin\"")
         assert expect(t, v.erin, "GET", "$OWN_VAULT/issue-choices", "", 200)?.contains("\"writers\":[{")
-        assert expect(t, v.dave, "GET", "$OWN_VAULT/find-issues?q=bug", "", 200)? == r#"{"issues":[{"number":3,"title":"Only a bug","merge":false,"state":"closed"}]}"#
-        assert field(expect(t, v.dave, "GET", "$OWN_VAULT/find-issues?q=4", "", 200)?, "number") == "4" && times(expect(t, v.dave, "GET", "$OWN_VAULT/find-issues", "", 200)?, "number") == 5
+        assert expect(t, v.dave, "GET", "$OWN_VAULT/find-issues?q=bug", "", 200)? == r#"{"issues":[{"number":4,"title":"Only a bug","merge":false,"state":"closed"}]}"#
+        assert field(expect(t, v.dave, "GET", "$OWN_VAULT/find-issues?q=4", "", 200)?, "number") == "4" && times(expect(t, v.dave, "GET", "$OWN_VAULT/find-issues", "", 200)?, "number") == 6
 
         // The page for a new one takes labels, milestone and people from the address of whoever may choose them.
         let query = "/bob/vault/issues/new?labels=BUG,$late,nothing&milestone=one&assignees=erin,carol"
@@ -128,14 +128,14 @@ test "a long timeline comes in parts, and any comment is found" {
         defer bs.store.Store.close(move store)
         let v = settle_village(store.handle(), tmp.join("data")?)?
         let t = v.town.clone()
-        for i in 0..130 { let _ = expect(t, t.bob, "POST", "$VAULT/issues/1/comments", "{\"body\":\"Number $i.\"}", 201)? }
-        let one = "/bob/vault/issues/1"
+        for i in 0..130 { let _ = expect(t, t.bob, "POST", "$VAULT/issues/2/comments", "{\"body\":\"Number $i.\"}", 201)? }
+        let one = "/bob/vault/issues/2"
         let usual = page_of(t, v.dave, one, 200)?
         assert usual.contains("\"total\":130,\"size\":50,\"parts\":[{\"part\":1,") && usual.contains("{\"part\":3,") && !usual.contains("{\"part\":2,")
         assert usual.contains("Number 0.") && usual.contains("Number 49.") && !usual.contains("Number 50.") && !usual.contains("Number 99.") && usual.contains("Number 100.") && usual.contains("Number 129.")
         let more = page_of(t, v.dave, "$one?parts=2,2,9,-1,x,3", 200)?
         assert times(more, "\"part\":") == 3 && more.contains("Number 77.")
-        let comments = (try std.json.decode<Vec<Numbered>>(expect(t, v.dave, "GET", "$VAULT/issues/1/comments", "", 200)?)).ok() ?? []
+        let comments = (try std.json.decode<Vec<Numbered>>(expect(t, v.dave, "GET", "$VAULT/issues/2/comments", "", 200)?)).ok() ?? []
         for (at, is_there) in [(0u64, false), (49, false), (50, true), (99, true), (100, false)] {
             assert page_of(t, v.dave, "$one?comment=${comments[at].id}", 200)?.contains("{\"part\":2,") == is_there
         }
@@ -180,7 +180,7 @@ test "a box in a text is ticked where it was seen, or not at all" {
         // The first one is in code, so it is none.
         let text = r#""```\n- [ ] code\n```\n\n- [ ] one\n- [ ] two""#
         let _ = expect(t, v.dave, "POST", "$VAULT/issues", "{\"title\":\"List\",\"body\":$text}", 201)?
-        let place = "$OWN_VAULT/issues/2/tick"
+        let place = "$OWN_VAULT/issues/3/tick"
         let _ = expect(t, stranger(), "POST", place, r#"{"task":1,"done":true,"content_version":1}"#, 404)?
         let after = expect(t, v.dave, "POST", place, r#"{"task":1,"done":true,"content_version":1}"#, 200)?
         assert after.contains(r#"- [ ] code\n```\n\n- [ ] one\n- [x] two"#) && field(after, "version") == "2"
@@ -189,8 +189,8 @@ test "a box in a text is ticked where it was seen, or not at all" {
             assert expect(t, v.dave, "POST", place, body, 409)?.contains("\"code\":\"outdated\"")
         }
         let _ = expect(t, v.erin, "POST", place, r#"{"task":0,"done":true,"content_version":2}"#, 200)?
-        let _ = expect(t, t.bob, "POST", "$VAULT/issues/1/comments", r#"{"body":"- [x] his"}"#, 201)?
-        let comments = (try std.json.decode<Vec<Numbered>>(expect(t, t.bob, "GET", "$VAULT/issues/1/comments", "", 200)?)).ok() ?? []
+        let _ = expect(t, t.bob, "POST", "$VAULT/issues/2/comments", r#"{"body":"- [x] his"}"#, 201)?
+        let comments = (try std.json.decode<Vec<Numbered>>(expect(t, t.bob, "GET", "$VAULT/issues/2/comments", "", 200)?)).ok() ?? []
         let theirs = "$OWN_VAULT/issues/comments/${comments[0].id}/tick"
         let _ = expect(t, v.dave, "POST", theirs, r#"{"task":0,"done":false,"content_version":1}"#, 403)?
         assert expect(t, t.bob, "POST", theirs, r#"{"task":0,"done":false,"content_version":1}"#, 200)?.contains("- [ ] his")
