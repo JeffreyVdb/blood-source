@@ -124,6 +124,16 @@ priv fn count_history(repo: Repository, from: ObjectId, without: Option<ObjectId
     Count { number: std.num.min(n, most), is_more: n > most }
 }
 
+/// As `count_history` for all commits, for somebody who would rather not know than wait.
+priv fn count_in_time(repo: Repository, from: ObjectId, limit_ms: u64) -> Option<u64> needs { Machine } fails { Error } {
+    let cmd = Command { args: ["rev-list", "--count", from.hex()], limit_ms: std.num.max<u64>(limit_ms, 1) }
+    match try ask(repo, cmd, []) {
+        .Ok(said) => number_in(split_bytes(said, '\n')[0]),
+        .Err(.TooSlow) => .None,
+        .Err(e) => fail e,
+    }
+}
+
 priv fn compare_commits(repo: Repository, base: ObjectId, head: ObjectId) -> Comparison needs { Machine } fails { Error } {
     let merge_base = find_merge_base(repo, base, head)?
     let said = ask(repo, Command { args: ["rev-list", "--count", "--left-right", "${head.hex()}...${base.hex()}"] }, [])?

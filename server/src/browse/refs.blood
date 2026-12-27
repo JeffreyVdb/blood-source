@@ -1,0 +1,111 @@
+/// Branches and tags, from the table `refs`. No Git runs for them.
+namespace bs.browse
+
+@derive(Copy, Eq, Show)
+pub enum RefKind { Branch, Tag }
+
+priv fn RefKind.prefix(k: RefKind) -> str { match k { .Branch => "refs/heads/", .Tag => "refs/tags/" } }
+/// The first text after all that begin with the prefix.
+priv fn RefKind.end(k: RefKind) -> str { match k { .Branch => "refs/heads0", .Tag => "refs/tags0" } }
+pub fn RefKind.word(k: RefKind) -> str { match k { .Branch => "branch", .Tag => "tag" } }
+
+@derive(Eq, Show)
+pub struct NamedRef {
+    /// Without `refs/heads/` or `refs/tags/`.
+    pub name: str,
+    /// What it leads to: a commit, or for an annotated tag the tag. [[commit_of]] goes on from there.
+    pub target: str,
+}
+
+/// A name and what came after it.
+@derive(Eq, Show)
+pub struct Split {
+    pub found: NamedRef,
+    pub rest: Vec<u8>,
+}
+
+@derive(Copy, Eq, Show)
+pub struct RefCount { pub branches: i64, pub tags: i64 }
+
+@derive(Eq, Show)
+pub struct RefQuery {
+    pub kind: RefKind,
+    /// Any part of the name, in capitals or not.
+    pub text: str = "",
+    /// Comes before all others if it fits.
+    pub first: str = "",
+    pub skip: u64 = 0,
+    pub limit: u64 = 50,
+}
+
+@derive(Eq, Show)
+pub struct RefList {
+    pub items: Vec<NamedRef>,
+    pub more: bool,
+}
+
+pub service Refs {
+    /// What `text` from an address begins with, where nothing says how long the name is. The longest
+    /// one that exists wins.
+    fn split(repository: i64, kind: RefKind, text: [u8]) -> Option<Split> fails { bs.accounts.Problem };
+    fn count(repository: i64) -> RefCount fails { bs.accounts.Problem };
+    /// In the order of their names. Those that begin with the text come before those that have it elsewhere.
+    fn list(repository: i64, query: RefQuery) -> RefList fails { bs.accounts.Problem };
+}
+
+pub layer Refs.Live: Refs needs { sql.Db } {
+    fn split(repository: i64, kind: RefKind, text: [u8]) -> Option<Split> fails { bs.accounts.Problem } { split_ref(repository, kind, text)? }
+    fn count(repository: i64) -> RefCount fails { bs.accounts.Problem } {
+        RefCount { branches: count_kind(repository, .Branch)?, tags: count_kind(repository, .Tag)? }
+    }
+    fn list(repository: i64, query: RefQuery) -> RefList fails { bs.accounts.Problem } { list_refs(repository, query)? }
+}
+
+/// Git takes no longer names, because each is also a file.
+priv const LONGEST_NAME: u64 = 4096
+/// How many `/` a name may have. More than anybody uses, and each costs a look into the table.
+priv const MOST_PARTS: u64 = 64
+
+@derive(sql.Row)
+priv struct TargetRow { target: str }
+
+@derive(sql.Row)
+priv struct RefRow { name: str, target: str }
+
+priv fn split_ref(repository: i64, kind: RefKind, text: [u8]) -> Option<Split> needs { sql.Db } fails { bs.accounts.Problem } {
+    let ends: Vec<u64> = []
+    for i in 0..std.num.min(text.len(), LONGEST_NAME) { if text[i] == '/' && ends.len() < MOST_PARTS { ends.push(i) } }
+    if text.len() <= LONGEST_NAME && ends.len() < MOST_PARTS { ends.push(text.len()) }
+    while (try ends.pop()) is .Ok(end) {
+        if end == 0 { continue }
+        let name = std.text.from_utf8_slice(text[0..end]) catch { std.Malformed => continue }
+        let full = "${kind.prefix()}$name"
+        let row = bs.db.first<TargetRow>(sql"SELECT target FROM refs WHERE repository_id = $repository AND name = $full")?
+        if row is .Some(r) {
+            let rest = text[std.num.min(end + 1, text.len())..text.len()].to_vec()
+            return .Some(Split { found: NamedRef { name, target: r.target.clone() }, rest })
+        }
+    }
+    .None
+}
+
+priv fn count_kind(repository: i64, kind: RefKind) -> i64 needs { sql.Db } fails { bs.accounts.Problem } {
+    let (from, to) = (kind.prefix(), kind.end())
+    bs.db.number(sql"SELECT count(*) FROM refs WHERE repository_id = $repository AND name >= $from AND name < $to")?
+}
+
+priv fn list_refs(repository: i64, q: RefQuery) -> RefList needs { sql.Db } fails { bs.accounts.Problem } {
+    let (from, to) = (q.kind.prefix(), q.kind.end())
+    let after = from.len().to_i64() + 1
+    let limit = std.num.clamp<u64>(q.limit, 1, 100)
+    let (rows, skip) = (limit.to_i64() + 1, std.num.min<u64>(q.skip, 1_000_000_000).to_i64())
+    let part = bs.db.containing(q.text)
+    let start = part[1..part.len()].clone()
+    let first = q.first.clone()
+    let found = bs.db.all<RefRow>(sql"SELECT substr(name, $after) AS name, target FROM refs
+        WHERE repository_id = $repository AND name >= $from AND name < $to AND substr(name, $after) LIKE $part ESCAPE '\\'
+        ORDER BY substr(name, $after) = $first DESC, substr(name, $after) LIKE $start ESCAPE '\\' DESC, name LIMIT $rows OFFSET $skip")?
+    let more = found.len() > limit
+    found.truncate(limit)
+    RefList { items: [NamedRef { name: r.name.clone(), target: r.target.clone() } for r in found], more }
+}

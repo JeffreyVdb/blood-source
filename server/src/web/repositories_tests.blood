@@ -114,6 +114,26 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 
         ("GET /last-commits", 200, 200, 200, 200),
         ("GET /blame", 200, 200, 200, 200),
+
+        // Without `commit`. What they answer with it is in tests/web/run.py.
+        ("GET /files", 422, 422, 422, 422),
+        ("GET /commit-count", 422, 422, 422, 422),
+        ("GET /refs", 200, 200, 200, 200),
+
+        // Pages of the interface.
+        ("PAGE ", 200, 200, 200, 200),
+        ("PAGE /src/{kind}/{rest}", 200, 200, 200, 200),
+        ("PAGE /blame/{kind}/{rest}", 200, 200, 200, 200),
+        ("PAGE /licence", 200, 200, 200, 200),
+        ("PAGE /commits/{kind}/{rest}", 200, 200, 200, 200),
+        ("PAGE /graph", 200, 200, 200, 200),
+        // The id is that of a file.
+        ("PAGE /commit/{id}", 404, 404, 404, 404),
+        ("PAGE /compare/{range}", 200, 200, 200, 200),
+        ("PAGE /branches", 200, 200, 200, 200),
+        ("PAGE /tags", 200, 200, 200, 200),
+        ("PAGE /settings", 401, 403, 403, 200),
+        ("PAGE /settings/{section}", 401, 403, 403, 200),
     ]
 }
 
@@ -127,7 +147,12 @@ priv fn line_of(r: Route) -> str {
     let rest = parts[1].clone()
     let star = std.bytes.find_byte(rest, 0, rest.len(), '*')
     if star < rest.len() { rest = "${rest[0..star]}{${rest[star + 1..rest.len()]}}" }
-    "${http.method_name(r.method)} $rest"
+    "${if r.path.starts_with(bs.web.page.BASE) { "PAGE" } else { http.method_name(r.method) }} $rest"
+}
+
+/// Whether the address is about one repository, and not about its Git, which has a table in tests/git.
+priv fn is_about_repository(r: Route) -> bool {
+    r.path.contains("/repos/{owner}/{repo}") || r.path.starts_with("${bs.web.page.BASE}/{owner}/{repo}")
 }
 
 /// The address of `r` in the repository `bob/$name`.
@@ -139,13 +164,17 @@ priv fn address_in(name: str, r: Route) -> str {
         "{ref}" | "*ref" => "heads/side",
         "{basehead}" | "*basehead" => "main...side/x",
         "{filepath}" | "*filepath" => if r.method is .Post { "dir/new" } else { "dir/a.txt" },
+        "*rest" => "side/x",
+        "*range" => "main...side/x",
+        "{id}" => FILE.clone(),
+        "{section}" => "collaborators",
         "{archive}" | "*archive" => "side/x.zip",
         "{sha}" | "*sha" => if r.path.contains("/trees/") || r.path.contains("/commits/") { "side/x" } else { FILE.clone() },
         _ => last.clone(),
     }
     // The first route takes the slashes only written like this, and the second one only as they are.
     let written = if last.starts_with("{") { value.replace("/", "%2F") } else { value }
-    let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave")
+    let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
     if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }
 }
 
@@ -162,7 +191,7 @@ test "every address of a repository has a decision about everybody" {
 
         let table = repository_decisions()
         let wrong: Vec<str> = []
-        let ours = [r.clone() for r in all_routes() if r.path.contains("/repos/{owner}/{repo}")]
+        let ours = [r.clone() for r in all_routes() if is_about_repository(r)]
         for r in ours {
             let name = line_of(r)
             let method = http.method_name(r.method)
@@ -206,7 +235,7 @@ priv fn try_changes(db: bs.store.Handle, data: str, as_admin: bool) needs { Mach
     let wrong: Vec<str> = []
     let n: u64 = 0
     for r in all_routes() {
-        if !r.path.contains("/repos/{owner}/{repo}") || is_reading(r) { continue }
+        if !is_about_repository(r) || is_reading(r) { continue }
         let name = line_of(r)
         let .Some((_, _, _, for_writer, for_admin)) = repository_decisions().find({ d => d.0 == name }) else { continue }
         let (who, want) = if as_admin { (t.ada.clone(), for_admin) } else { (v.erin.clone(), for_writer) }

@@ -31,10 +31,12 @@ priv struct Entry { name: str, sha: str }
 priv struct Last { commit: str, entries: Vec<Entry>, commits: Vec<bs.web.CommitShape>, complete: bool }
 
 priv fn last(mut call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let found = bs.web.from_git(try bs.vcs.VersionControl.last_commits(at.git, commit, path, LOOK_MS))?
-    let commits = show(call, at, [f.commit for f in found.found])?
+    // The next page that shows this directory finds it in the cache.
+    let place = bs.browse.Place { git: at.git.clone(), key: at.it.storage_key.clone() }
+    let found = bs.web.from_git(try bs.browse.last_commits(place, commit, path, LOOK_MS))? ?? bs.browse.LastCommits { found: [], is_cut: true }
+    let commits = show(call, at, [id for f in found.found if bs.vcs.ObjectId.parse(f.commit) is .Some(id)])?
     bs.web.reply_json(mut call, 200, Last {
-        commit: commit.hex(), entries: [Entry { name: f.name.lossy(), sha: f.commit.hex() } for f in found.found], commits, complete: !found.is_cut,
+        commit: commit.hex(), entries: [Entry { name: f.name.clone(), sha: f.commit.clone() } for f in found.found], commits, complete: !found.is_cut,
     })?
 }
 

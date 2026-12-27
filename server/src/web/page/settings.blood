@@ -1,0 +1,52 @@
+/// The pages that change something: settings of repositories, accounts, organisations and the site, and
+/// making new ones. So far they check who may see them, and say what they are.
+namespace bs.web.page.settings
+
+priv const REPOSITORY: u32 = 1
+priv const REPOSITORY_SECTION: u32 = 2
+priv const USER: u32 = 3
+priv const USER_SECTION: u32 = 4
+priv const ORGANISATION: u32 = 5
+priv const ORGANISATION_SECTION: u32 = 6
+priv const SITE: u32 = 7
+priv const SITE_SECTION: u32 = 8
+priv const NEW_REPOSITORY: u32 = 9
+priv const NEW_ORGANISATION: u32 = 10
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.page.page_at("/{owner}/{repo}/settings", REPOSITORY),
+        bs.web.page.page_at("/{owner}/{repo}/settings/{section}", REPOSITORY_SECTION),
+        bs.web.page.page_at("/user/settings", USER),
+        bs.web.page.page_at("/user/settings/{section}", USER_SECTION),
+        bs.web.page.page_at("/org/{org}/settings", ORGANISATION),
+        bs.web.page.page_at("/org/{org}/settings/{section}", ORGANISATION_SECTION),
+        bs.web.page.page_at("/admin", SITE),
+        bs.web.page.page_at("/admin/{section}", SITE_SECTION),
+        bs.web.page.page_at("/repo/create", NEW_REPOSITORY),
+        bs.web.page.page_at("/org/create", NEW_ORGANISATION),
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id == REPOSITORY || id == REPOSITORY_SECTION {
+        let s = bs.web.page.show(call, .AdminRepository)?
+        return bs.web.page.reply(mut call, bs.web.page.Bare { page: "settings", repo: s.repo })?
+    }
+    let who = bs.web.signed_in(call)?.subject.clone()
+    let page = match id {
+        USER | USER_SECTION => "account-settings",
+        ORGANISATION | ORGANISATION_SECTION => {
+            // Whether somebody may change it, the service that answers for the settings says.
+            let _ = bs.web.organisation_at(call, who, "org")?
+            "organisation-settings"
+        },
+        SITE | SITE_SECTION => {
+            bs.accounts.require(who, .AdminSite, .Site)?
+            "admin"
+        },
+        NEW_REPOSITORY => "new-repository",
+        _ => "new-organisation",
+    }
+    bs.web.page.reply(mut call, bs.web.page.Name { page })?
+}

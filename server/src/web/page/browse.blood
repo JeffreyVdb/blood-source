@@ -1,0 +1,139 @@
+/// The pages that show files: the start of a repository, directories, files, blame and licences.
+namespace bs.web.page.browse
+
+priv const HOME: u32 = 1
+priv const SOURCE: u32 = 2
+priv const BLAME: u32 = 3
+priv const LICENCE: u32 = 4
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.page.page_at("/{owner}/{repo}", HOME),
+        bs.web.page.page_at("/{owner}/{repo}/src/{kind}/*rest", SOURCE),
+        bs.web.page.page_at("/{owner}/{repo}/blame/{kind}/*rest", BLAME),
+        bs.web.page.page_at("/{owner}/{repo}/licence", LICENCE),
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let s = bs.web.page.show(call, .ReadRepository)?
+    match id {
+        HOME => home(mut call, move s)?,
+        SOURCE => source(mut call, move s)?,
+        // Still to come: `file`, `ranges` and `commits`.
+        BLAME => {
+            let here = bs.web.page.point_in(call, s)?
+            bs.web.page.reply(mut call, bs.web.page.Bare { page: "blame", repo: s.repo, point: .Some(here.point), path: .Some(here.path.lossy()) })?
+        },
+        // Still to come: `licences`.
+        LICENCE => bs.web.page.reply(mut call, bs.web.page.Bare { page: "licence", repo: s.repo })?,
+        _ => (),
+    }
+}
+
+@derive(std.Json)
+priv struct EntryShape {
+    name: str,
+    /// Only for a name that is not UTF-8: how its address is written.
+    @std.Json(omit_empty)
+    link: Option<str>,
+    kind: str,
+    id: str,
+    @std.Json(omit_empty)
+    size: Option<u64>,
+    /// Where in `last_commits.commits` the commit is that last changed it.
+    @std.Json(omit_empty)
+    last: Option<u64>,
+}
+
+/// Each commit once, because many entries can have the same.
+@derive(std.Json)
+priv struct LastCommits { complete: bool, commits: Vec<bs.web.page.CommitLine> }
+
+/// A directory as `home` and `dir` show it.
+priv struct Listed {
+    entries: Vec<EntryShape>,
+    total: u64,
+    last: Option<bs.web.page.CommitLine>,
+    /// `None` if it takes longer than a page can wait. Then the interface asks for it by itself.
+    last_commits: Option<LastCommits>,
+}
+
+priv fn list(call: httpd.Call, s: bs.web.page.Shown, here: bs.web.page.Here, dir: bs.browse.Directory) -> Listed needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let faces = bs.web.page.Faces.new(call)
+    let touched = bs.web.from_git(try bs.browse.last_commits(s.place, here.commit, here.path, bs.browse.PAGE_MS))?
+    let change = bs.web.from_git(try bs.browse.last_change(s.place, here.commit, here.path, bs.browse.PAGE_MS))?
+    let ids: Vec<bs.vcs.ObjectId> = []
+    if change is .Some(id) { ids.push(id) }
+    if touched is .Some(all) { for t in all.found { if bs.vcs.ObjectId.parse(t.commit) is .Some(id) { ids.push(id) } } }
+    let lines = bs.web.from_git(try bs.browse.lines_of(s.place, ids))?
+
+    let last: Option<bs.web.page.CommitLine> = .None
+    if change is .Some(id) && lines.lookup(id.hex()) is .Some(l) { last = .Some(faces.line(l)?) }
+    let places: std.Map<str, u64> = std.Map.new()
+    let last_commits: Option<LastCommits> = .None
+    if touched is .Some(all) {
+        let commits: Vec<bs.web.page.CommitLine> = []
+        let numbers: std.Map<str, u64> = std.Map.new()
+        for t in all.found {
+            if !numbers.contains(t.commit) {
+                let .Some(l) = lines.lookup(t.commit) else { continue }
+                numbers.insert(t.commit.clone(), commits.len())
+                commits.push(faces.line(l)?)
+            }
+            places.insert(t.name.clone(), numbers.lookup(t.commit) ?? 0)
+        }
+        last_commits = .Some(LastCommits { complete: !all.is_cut, commits })
+    }
+    let entries: Vec<EntryShape> = []
+    for e in dir.entries { entries.push(EntryShape { name: e.name.clone(), link: e.link.clone(), kind: e.kind.clone(), id: e.id.clone(), size: e.size, last: places.lookup(e.name) }) }
+    Listed { entries, total: dir.total, last, last_commits }
+}
+
+@derive(std.Json)
+priv struct Home {
+    page: str,
+    repo: bs.web.page.RepoShape,
+    point: bs.web.page.PointShape,
+    entries: Vec<EntryShape>,
+    total: u64,
+    last: Option<bs.web.page.CommitLine>,
+    last_commits: Option<LastCommits>,
+    /// `None` if counting them takes longer than a page can wait.
+    commits: Option<u64>,
+}
+
+priv fn home(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let .Some(here) = bs.web.page.default_point(s)? else {
+        // Nobody has pushed anything, or not to the default branch.
+        return bs.web.page.reply(mut call, bs.web.page.Bare { page: "empty", repo: s.repo })?
+    }
+    let dir = bs.web.from_git(try bs.browse.directory(s.place, here.commit, here.path))?
+    let Listed { entries, total, last, last_commits } = list(call, s, here, dir)?
+    let commits = bs.web.from_git(try bs.browse.count_commits(s.place, here.commit, bs.browse.PAGE_MS))?
+    bs.web.page.reply(mut call, Home { page: "home", repo: s.repo, point: here.point, entries, total, last, last_commits, commits })?
+}
+
+@derive(std.Json)
+priv struct Dir {
+    page: str,
+    repo: bs.web.page.RepoShape,
+    point: bs.web.page.PointShape,
+    path: str,
+    entries: Vec<EntryShape>,
+    total: u64,
+    last: Option<bs.web.page.CommitLine>,
+    last_commits: Option<LastCommits>,
+}
+
+/// A directory or a file.
+priv fn source(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let here = bs.web.page.point_in(call, s)?
+    let found = try bs.browse.directory(s.place, here.commit, here.path)
+    // Still to come for a file: `file` and `last`.
+    if found is .Err(e) && e is .WrongKind {
+        return bs.web.page.reply(mut call, bs.web.page.Bare { page: "file", repo: s.repo, point: .Some(here.point), path: .Some(here.path.lossy()) })?
+    }
+    let Listed { entries, total, last, last_commits } = list(call, s, here, bs.web.from_git(found)?)?
+    bs.web.page.reply(mut call, Dir { page: "dir", repo: s.repo, point: here.point, path: here.path.lossy(), entries, total, last, last_commits })?
+}

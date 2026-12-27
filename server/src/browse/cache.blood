@@ -1,0 +1,144 @@
+/// What pages of repositories show, fast. Everything here is either in the table `refs` or follows
+/// from the id of a commit, and then it never changes and is kept in memory: see [[Cache]].
+///
+/// Nothing here decides who may see something. Whoever calls it has the repository from
+/// `bs.repositories`, which decided, for this very request.
+namespace bs.browse
+
+/// Answers that never change, in a bounded piece of memory. The whole server shares one.
+///
+/// A key begins with the storage key of the repository, which is never used again, or it is the
+/// hash of the content itself. It names a commit or object by its full id. So nothing has ever to be
+/// taken out because it is wrong, and rights are not in here: they are asked for before the cache is.
+pub shareable service Cache {
+    fn get(key: str) -> Option<Vec<u8>>;
+    /// Keeps `value`, and forgets what was used longest ago if there is no room. What is larger
+    /// than an eighth of the whole is not kept.
+    fn put(key: str, value: [u8]);
+    fn state() -> CacheState;
+}
+
+/// How the cache is doing since the server started.
+@derive(Copy, Eq, Show, std.Json)
+pub struct CacheState {
+    pub entries: u64 = 0,
+    pub bytes: u64 = 0,
+    /// The most bytes it may have.
+    pub limit: u64 = 0,
+    pub hits: u64 = 0,
+    pub misses: u64 = 0,
+    /// How many had to go to make room.
+    pub dropped: u64 = 0,
+}
+
+/// At most `limit` bytes, with what it takes to keep them. 0 keeps nothing.
+pub layer Cache.Live(limit: u64): Cache {
+    let shelf: std.sync.Shared<std.sync.Mutex<Shelf>> = new_shelf(limit)
+    defer drop_shelf(move shelf)
+
+    fn get(key: str) -> Option<Vec<u8>> { shelf.with_mutex({ mut s => s.get(key) }) }
+    fn put(key: str, value: [u8]) { shelf.with_mutex({ mut s => s.put(key, value) }) }
+    fn state() -> CacheState { shelf.with_mutex({ mut s => s.state }) }
+}
+
+// A layer can only call plain functions for its own state, not generic ones.
+priv fn new_shelf(limit: u64) -> std.sync.Shared<std.sync.Mutex<Shelf>> { std.sync.Shared.new_mutex<Shelf>(Shelf.new(limit)) }
+priv fn drop_shelf(move shelf: std.sync.Shared<std.sync.Mutex<Shelf>>) { std.sync.Shared.release_mutex(move shelf) }
+
+/// No slot.
+priv const NONE: u64 = 0xffff_ffff
+/// About what an entry takes besides its key and value.
+priv const BESIDE: u64 = 160
+
+priv struct Slot {
+    priv key: str,
+    priv value: Vec<u8>,
+    /// The slots used right after and right before this one.
+    priv newer: u64,
+    priv older: u64,
+}
+
+/// The entries in the order in which they were last used, as a chain through `slots`.
+priv struct Shelf {
+    priv places: std.Map<str, u64>,
+    priv slots: Vec<Slot>,
+    /// Slots that nothing is in.
+    priv empty: Vec<u64>,
+    priv newest: u64,
+    priv oldest: u64,
+    priv state: CacheState,
+}
+
+priv fn Shelf.new(limit: u64) -> Shelf {
+    Shelf { places: std.Map.new(), slots: [], empty: [], newest: NONE, oldest: NONE, state: CacheState { limit } }
+}
+
+priv fn weight(key: str, value: [u8]) -> u64 { std.u64.saturating_add(std.u64.saturating_add(key.len() * 2, value.len()), BESIDE) }
+
+priv fn Shelf.get(mut s: Shelf, key: str) -> Option<Vec<u8>> {
+    let .Some(at) = s.places.lookup_str(key) else {
+        s.state.misses += 1
+        return .None
+    }
+    s.state.hits += 1
+    s.unlink(at)
+    s.link(at)
+    .Some(s.slots[at].value.clone())
+}
+
+priv fn Shelf.put(mut s: Shelf, key: str, value: [u8]) {
+    let need = weight(key, value)
+    if need > s.state.limit / 8 { return }
+    // Two threads can have worked out the same. It is the same, so the first stays.
+    if s.places.contains(key) { return }
+    while s.state.bytes + need > s.state.limit && s.oldest != NONE { s.drop_oldest() }
+    let slot = Slot { key: key.clone(), value: value.to_vec(), newer: NONE, older: NONE }
+    let at = if (try s.empty.pop()) is .Ok(free) {
+        s.slots[free] = slot
+        free
+    } else {
+        s.slots.push(slot)
+        s.slots.len() - 1
+    }
+    s.places.insert(key.clone(), at)
+    s.link(at)
+    s.state.bytes += need
+    s.state.entries += 1
+}
+
+priv fn Shelf.drop_oldest(mut s: Shelf) {
+    let at = s.oldest
+    s.unlink(at)
+    let key = s.slots[at].key.clone()
+    s.state.bytes = std.u64.saturating_sub(s.state.bytes, weight(key, s.slots[at].value))
+    s.state.entries -= 1
+    s.state.dropped += 1
+    s.places.remove(key)
+    s.slots[at] = Slot { key: "", value: [], newer: NONE, older: NONE }
+    s.empty.push(at)
+}
+
+/// Takes the slot out of the chain.
+priv fn Shelf.unlink(mut s: Shelf, at: u64) {
+    let (newer, older) = (s.slots[at].newer, s.slots[at].older)
+    if newer == NONE { s.newest = older } else { s.slots[newer].older = older }
+    if older == NONE { s.oldest = newer } else { s.slots[older].newer = newer }
+}
+
+/// Puts the slot at the new end of the chain.
+priv fn Shelf.link(mut s: Shelf, at: u64) {
+    s.slots[at].newer = NONE
+    s.slots[at].older = s.newest
+    if s.newest != NONE { s.slots[s.newest].newer = at }
+    s.newest = at
+    if s.oldest == NONE { s.oldest = at }
+}
+
+/// What `make` answers as JSON, from the cache if it is there. A value that cannot be read, as
+/// after a change of its form, cannot happen: the cache does not outlive the process.
+pub fn kept<T: std.Json>(key: str, make: () -> T from { make } fails E) -> T needs { Cache } fails E {
+    if Cache.get(key) is .Some(bytes) && (try std.json.decode_bytes<T>(bytes)) is .Ok(value) { return value }
+    let value = make()?
+    Cache.put(key, std.bytes.of_str(std.json.encode(value)))
+    value
+}

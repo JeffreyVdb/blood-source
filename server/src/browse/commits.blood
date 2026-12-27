@@ -1,0 +1,188 @@
+/// Commits, and the directories in them. All of it is kept in [[Cache]].
+namespace bs.browse
+
+/// A repository whose content is asked for.
+pub struct Place {
+    pub git: bs.vcs.Repository,
+    /// `Repository.storage_key`: what all keys in the cache begin with.
+    pub key: str,
+}
+
+/// What reading a repository needs.
+pub bundle Reading = { Cache, bs.vcs.VersionControl }
+
+priv fn key_of(p: Place, kind: str, id: str, path: [u8]) -> str {
+    let key = "${p.key}/$kind/$id/"
+    std.url.encode_component_bytes(mut key, path)
+    key
+}
+
+@derive(std.Json)
+priv struct Word { text: str }
+
+/// The commit that an id leads to, through annotated tags. Fails as `VersionControl.resolve` does.
+pub fn commit_of(p: Place, id: bs.vcs.ObjectId) -> bs.vcs.ObjectId needs { Reading } fails { bs.vcs.Error } {
+    let found = kept<Word>(key_of(p, "commit", id.hex(), []), { => Word { text: bs.vcs.VersionControl.resolve(p.git, .Commit(id.hex()))?.hex() } })?
+    bs.vcs.ObjectId.parse(found.text) ?? fail bs.vcs.Error.NotFound
+}
+
+/// Who did something, as a commit says.
+@derive(Eq, Show, std.Json)
+pub struct Signature { pub name: str, pub email: str, pub seconds: i64, pub zone: i32 }
+
+/// A commit in a line of a list.
+@derive(Eq, Show, std.Json)
+pub struct Line {
+    pub id: str,
+    pub subject: str,
+    pub author: Signature,
+    pub committer: Signature,
+    pub parents: Vec<str>,
+}
+
+/// No line of a list shows more, and a message can be a megabyte.
+priv const LONGEST_SUBJECT: u64 = 500
+
+/// The first paragraph of a message in one line, as Git makes a subject of it.
+pub fn subject_of(message: bs.vcs.Text) -> str {
+    let raw = message.bytes()
+    let from: u64 = 0
+    while from < raw.len() && (raw[from] == '\n' || raw[from] == '\r' || raw[from] == ' ') { from += 1 }
+    let text = std.text.from_utf8_lossy(raw[from..std.num.min(raw.len(), from + 4 * LONGEST_SUBJECT)])
+    let out = ""
+    for line in text.split("\n") {
+        let one = line.trim()
+        if one.is_empty() { break }
+        if !out.is_empty() { out.push(" ") }
+        out.push(one)
+    }
+    if out.len() > LONGEST_SUBJECT { return "${out[0..std.text.floor_char_boundary(out, LONGEST_SUBJECT)]}…" }
+    out
+}
+
+priv fn signature(p: bs.vcs.Person) -> Signature { Signature { name: p.name.lossy(), email: p.email.lossy(), seconds: p.seconds, zone: p.zone } }
+
+pub fn line_of(c: bs.vcs.Commit) -> Line {
+    Line { id: c.id.hex(), subject: subject_of(c.message), author: signature(c.author), committer: signature(c.committer), parents: [q.hex() for q in c.parents] }
+}
+
+/// The lines of these commits, by their ids. Git is asked once for all that are not kept yet.
+pub fn lines_of(p: Place, ids: [bs.vcs.ObjectId]) -> std.Map<str, Line> needs { Reading } fails { bs.vcs.Error } {
+    let out: std.Map<str, Line> = std.Map.new()
+    let missing: std.Map<str, bs.vcs.ObjectId> = std.Map.new()
+    for id in ids {
+        let hex = id.hex()
+        if out.contains(hex) || missing.contains(hex) { continue }
+        if Cache.get(key_of(p, "line", hex, [])) is .Some(bytes) && (try std.json.decode_bytes<Line>(bytes)) is .Ok(line) { out.insert(hex, line) } else { missing.insert(hex, id) }
+    }
+    let asked = [id for (_, id) in missing.entries()]
+    let from: u64 = 0
+    while from < asked.len() {
+        let end = std.num.min(from + bs.vcs.MAX_COMMITS, asked.len())
+        for c in bs.vcs.VersionControl.commits(p.git, asked[from..end].to_vec())? {
+            let line = line_of(c)
+            Cache.put(key_of(p, "line", line.id, []), std.bytes.of_str(std.json.encode(line)))
+            out.insert(line.id.clone(), line)
+        }
+        from = end
+    }
+    out
+}
+
+/// One entry of a directory.
+@derive(Eq, Show, std.Json)
+pub struct Entry {
+    pub name: str,
+    /// For addresses, if the name is not UTF-8: its bytes, with `%` where needed.
+    @std.Json(omit_empty)
+    pub link: Option<str> = .None,
+    /// `dir`, `file`, `program`, `link` or `submodule`.
+    pub kind: str,
+    pub id: str,
+    @std.Json(omit_empty)
+    pub size: Option<u64> = .None,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Directory {
+    /// Directories first, then by name.
+    pub entries: Vec<Entry>,
+    /// More than `entries` has, if there are too many to show.
+    pub total: u64,
+}
+
+/// More entries than this are not shown.
+pub const MOST_ENTRIES: u64 = 3000
+
+pub fn kind_word(k: bs.vcs.EntryKind) -> str {
+    match k { .Directory => "dir", .File => "file", .Program => "program", .Link => "link", .Submodule => "submodule" }
+}
+
+/// How the bytes of a name are written in an address, if its text does not say.
+pub fn link_of(name: bs.vcs.Text) -> Option<str> {
+    if (try std.text.from_utf8_slice(name.bytes())) is .Ok(_) { return .None }
+    let out = ""
+    std.url.encode_component_bytes(mut out, name.bytes())
+    .Some(out)
+}
+
+/// Fails with `WrongKind` if there is a file at `path`.
+pub fn directory(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -> Directory needs { Reading } fails { bs.vcs.Error } {
+    kept<Directory>(key_of(p, "dir", commit.hex(), path.bytes()), {
+        =>
+        let found = bs.vcs.VersionControl.directory(p.git, commit, path, MOST_ENTRIES)?
+        let entries: Vec<Entry> = []
+        for folders in [true, false] {
+            for e in found.entries {
+                if (e.kind is .Directory) == folders { entries.push(Entry { name: e.name.lossy(), link: link_of(e.name), kind: kind_word(e.kind), id: e.id.hex(), size: e.size }) }
+            }
+        }
+        Directory { entries, total: found.total }
+    })?
+}
+
+/// The commit that last changed an entry.
+@derive(Eq, Show, std.Json)
+pub struct Touched { pub name: str, pub commit: str }
+
+@derive(Eq, Show, std.Json)
+pub struct LastCommits {
+    pub found: Vec<Touched>,
+    /// Not all were found in time.
+    pub is_cut: bool,
+}
+
+/// How long a page may wait for what takes long in large repositories.
+pub const PAGE_MS: u64 = 40
+
+/// Who last changed each entry of a directory, or `None` if `limit_ms` was not enough. What a patient
+/// caller found is kept, also if it is cut, so that a page asks for it once.
+pub fn last_commits(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, limit_ms: u64) -> Option<LastCommits> needs { Reading } fails { bs.vcs.Error } {
+    let key = key_of(p, "last", commit.hex(), path.bytes())
+    if Cache.get(key) is .Some(bytes) && (try std.json.decode_bytes<LastCommits>(bytes)) is .Ok(found) { return .Some(found) }
+    let found = bs.vcs.VersionControl.last_commits(p.git, commit, path, limit_ms)?
+    if found.is_cut && limit_ms <= PAGE_MS { return .None }
+    let out = LastCommits { found: [Touched { name: f.name.lossy(), commit: f.commit.hex() } for f in found.found], is_cut: found.is_cut }
+    Cache.put(key, std.bytes.of_str(std.json.encode(out)))
+    .Some(out)
+}
+
+/// The commit that last changed `path`, or `None` if it was not found in time.
+pub fn last_change(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, limit_ms: u64) -> Option<bs.vcs.ObjectId> needs { Reading } fails { bs.vcs.Error } {
+    // Nearly always that commit itself, and an empty commit is worth showing too.
+    if path.is_top() { return .Some(commit) }
+    let key = key_of(p, "change", commit.hex(), path.bytes())
+    if Cache.get(key) is .Some(bytes) { return bs.vcs.ObjectId.parse(std.text.from_utf8_lossy(bytes)) }
+    let found = bs.vcs.VersionControl.last_change(p.git, commit, path, limit_ms)?
+    if found is .Some(id) { Cache.put(key, std.bytes.of_str(id.hex())) }
+    found
+}
+
+/// How many commits led to `commit`, or `None` if they were not counted in time.
+pub fn count_commits(p: Place, commit: bs.vcs.ObjectId, limit_ms: u64) -> Option<u64> needs { Reading } fails { bs.vcs.Error } {
+    let key = key_of(p, "count", commit.hex(), [])
+    if Cache.get(key) is .Some(bytes) { return (try std.num.parse_u64(std.text.from_utf8_lossy(bytes))).ok() }
+    let found = bs.vcs.VersionControl.count_all(p.git, commit, limit_ms)?
+    if found is .Some(n) { Cache.put(key, std.bytes.of_str("$n")) }
+    found
+}

@@ -121,3 +121,14 @@ priv fn read_walk(mut t: Talk, path: TreePath, mut missing: std.Map<Text, Object
         out.found.push(LastCommit { name, commit: commit ?? fail t.broken() })
     }
 }
+
+/// The commit that last changed one path, which can be a directory. `None` if that takes longer than
+/// `limit_ms`, or if nothing ever was there.
+priv fn find_last_change(repo: Repository, at: ObjectId, path: TreePath, limit_ms: u64) -> Option<ObjectId> needs { Machine } fails { Error } {
+    let cmd = Command { args: ["rev-list", "--max-count=1", at.hex()], paths: paths_of(.Some(path.clone())), limit_ms: std.num.max<u64>(limit_ms, 1) }
+    match try ask(repo, cmd, []) {
+        .Ok(said) => id_of_digits(split_bytes(said, '\n')[0]),
+        .Err(.TooSlow) => .None,
+        .Err(e) => fail e,
+    }
+}
