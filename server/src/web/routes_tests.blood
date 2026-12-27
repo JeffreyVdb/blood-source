@@ -111,6 +111,18 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("DELETE /api/blood-source/v1/sessions", 401, 200),
         ("DELETE /api/blood-source/v1/sessions/{id}", 401, 404),
 
+        // Signing in. Without a provider, its addresses lead back to the page that says so.
+        ("GET /user/oauth2/oidc", 303, 303),
+        ("GET /user/oauth2/oidc/callback", 303, 303),
+        ("GET /api/blood-source/v1/sign-in", 200, 200),
+        ("POST /api/blood-source/v1/sign-in", 409, 409),
+        ("GET /api/blood-source/v1/session", 401, 200),
+        ("POST /api/blood-source/v1/session", 401, 401),
+        ("DELETE /api/blood-source/v1/session", 204, 204),
+        ("POST /api/blood-source/v1/invitation", 403, 403),
+        ("POST /api/blood-source/v1/invitation/accept", 403, 403),
+        ("PUT /api/blood-source/v1/password", 401, 204),
+
         // Of another account.
         ("GET /api/v1/users/{username}/orgs", 200, 200),
         ("GET /api/v1/users/{username}/keys", 401, 403),
@@ -162,7 +174,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
 }
 
 /// Every field that any address needs: the others ignore what they do not know.
-priv const ANY_BODY: str = r#"{"name":"new-one","username":"new-two","new_name":"new-three","new_username":"new-four","title":"t","role":"reader",
+priv const ANY_BODY: str = r#"{"name":"new-one","username":"new-two","new_name":"new-three","new_username":"new-four","title":"t","role":"reader","password":"a good long password","code":"x",
     "scopes":["read:user"],"emails":["new@example.com"],"key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"}"#
 
 test "every address has a decision about strangers and unrelated people" {
@@ -186,7 +198,9 @@ test "every address has a decision about strangers and unrelated people" {
             let id = if r.path.contains("/teams/") { "${hidden}1" } else { "999" }
             let path = r.path.replace("{username}", "bob").replace("{org}", "hidden").replace("{id}", id).replace("{token}", "999")
             let body = match r.method { .Get => "", _ => ANY_BODY.clone() }
-            for (whose, who, want) in [("a stranger", stranger(), for_stranger), ("Carol", t.carol.clone(), for_carol)] {
+            // Signed in anew for each, because some of them sign her out.
+            let carol = provide { bs.store.Database(t.db) } { session_of((bs.accounts.load_named("carol")? ?? fail bs.accounts.Problem.NotFound).id)? }
+            for (whose, who, want) in [("a stranger", stranger(), for_stranger), ("Carol", carol, for_carol)] {
                 let got = send(t, who, http.method_name(r.method), path, body)?
                 if got.status != want { wrong.push("$name answers ${got.status} to $whose, not $want: ${got.text()}") }
             }
