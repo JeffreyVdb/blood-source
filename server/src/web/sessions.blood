@@ -36,7 +36,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
 priv struct Ended { ended: i64 }
 
 @derive(std.Json)
-priv struct Shape {
+pub struct Shape {
     id: i64,
     user_agent: str,
     address: str,
@@ -47,7 +47,7 @@ priv struct Shape {
     current: bool,
 }
 
-priv fn shape(s: bs.sessions.Session, current: Option<i64>) -> Shape {
+pub fn shape(s: bs.sessions.Session, current: Option<i64>) -> Shape {
     Shape {
         id: s.id, user_agent: s.user_agent.clone(), address: s.address.clone(), created_at: bs.web.time_text(s.created_at),
         last_seen_at: bs.web.time_text(s.last_seen_at), expires_at: bs.web.time_text(s.expires_at), current: current == .Some(s.id),

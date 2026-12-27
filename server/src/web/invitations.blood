@@ -44,7 +44,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
 priv struct New { email: Option<str>, is_admin: Option<bool>, days: Option<i64> }
 
 @derive(std.Json)
-priv struct Shape {
+pub struct Shape {
     id: i64,
     /// The only address that may accept it.
     email: Option<str>,
@@ -61,7 +61,7 @@ priv struct Shape {
     url: Option<str>,
 }
 
-priv fn shape(who: bs.access.Subject, i: bs.invitations.Invitation, code: Option<str>, url: Option<str>) -> Shape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+pub fn shape(who: bs.access.Subject, i: bs.invitations.Invitation, code: Option<str>, url: Option<str>) -> Shape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
     Shape {
         id: i.id, email: i.email.clone(), is_admin: i.is_admin, created_by: name_of(who, i.created_by)?, created_at: bs.web.time_text(i.created_at),
         expires_at: bs.web.time_text(i.expires_at), revoked_at: bs.web.time_or_none(i.revoked_at), accepted_at: bs.web.time_or_none(i.accepted_at),

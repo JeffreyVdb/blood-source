@@ -26,7 +26,7 @@ priv fn condition(who: bs.access.Subject, f: Filter) -> sql.Query {
     if f.owner_id is .Some(id) { q = sql"$q AND r.owner_id = $id" }
     if f.is_own { q = sql"$q AND ${bs.access.tied_repositories(who)}" }
     if !f.text.is_empty() {
-        let pattern = "%${bs.names.key(f.text).replace("!", "!!").replace("%", "!%").replace("_", "!_")}%"
+        let pattern = pattern_for(f.text)
         let also = if f.in_description { sql" OR r.description LIKE $pattern ESCAPE '!'" } else { sql"" }
         q = sql"$q AND (r.name_key LIKE $pattern ESCAPE '!'$also)"
     }
@@ -34,6 +34,9 @@ priv fn condition(who: bs.access.Subject, f: Filter) -> sql.Query {
     if f.is_archived is .Some(yes) { q = sql"$q AND (r.archived_at IS NOT NULL) = $yes" }
     q
 }
+
+/// For `LIKE` with `ESCAPE '!'`: names that have `text` in them.
+priv fn pattern_for(text: str) -> str { "%${bs.names.key(text).replace("!", "!!").replace("%", "!%").replace("_", "!_")}%" }
 
 /// The words come from here, never from outside.
 priv fn order(f: Filter) -> sql.Query {

@@ -86,7 +86,7 @@ test "a person comes back with everything, and with the agents" {
         let _ = Accounts.add_email(me, ada, "second@example.org")?
         connect(ada, "https://id.example.org", "42")?
         let _ = Accounts.rename(me, ada, "Countess")?
-        bs.signin.SignIn.set_password(me, ada, bs.signin.PasswordChange { password: "a good long password" })?
+        bs.signin.SignIn.set_password(bs.fixtures.operator(), ada, bs.signin.PasswordChange { password: "a good long password" })?
         let _ = bs.keys.Keys.add(me, ada, .None, HOLLOW)?
         let all = bs.tokens.Tokens.create(me, ada, bs.tokens.NewToken { name: "all", scopes: ["all"] })?.secret.clone()
         let few = bs.tokens.Tokens.create(me, bot, bs.tokens.NewToken { name: "few", scopes: ["read:repository"], repositories: .Some([engine]) })?.secret.clone()

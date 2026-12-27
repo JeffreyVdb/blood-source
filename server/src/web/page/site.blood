@@ -1,0 +1,196 @@
+/// The pages for administrators of the site: `/admin`. Everybody else gets what a missing page gives.
+namespace bs.web.page.site
+
+priv const PAGE: str = "admin"
+
+/// Who asks, if they administer the site. Nobody else learns that there is anything here.
+priv fn administrator(call: httpd.Call) -> bs.identify.Caller needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let .Some(caller) = bs.web.who_asks(call)?.caller else { fail bs.web.missing() }
+    if !bs.accounts.may(caller.subject, .AdminSite, .Site) { fail bs.web.missing() }
+    caller
+}
+
+pub fn reply_section(mut call: httpd.Call, section: str) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = administrator(call)?
+    match section {
+        "people" => people(mut call, me)?,
+        "invitations" => invitations(mut call, me)?,
+        "repositories" => repositories(mut call, me)?,
+        "server" => server(mut call, me)?,
+        _ => fail bs.web.missing(),
+    }
+}
+
+@derive(std.Json)
+priv struct Line {
+    name: str,
+    full_name: str,
+    agent: bool,
+    admin: bool,
+    disabled: bool,
+    created_at: str,
+}
+
+priv fn line(a: bs.accounts.Account) -> Line {
+    Line {
+        name: a.name.clone(), full_name: a.full_name.clone(), agent: a.kind is .Agent, admin: a.is_admin, disabled: a.disabled_at is .Some(_),
+        created_at: bs.web.time_text(a.created_at),
+    }
+}
+
+@derive(std.Json)
+priv struct People {
+    page: str, section: str,
+    /// What was asked for, as the server understood it.
+    q: str, state: str,
+    people: Vec<Line>, total: i64, at: u64, size: u64,
+}
+
+/// `q` is a part of a name, and `state` is `administrators`, `disabled` or `agents`.
+priv fn people(mut call: httpd.Call, me: bs.identify.Caller) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let q = call.query("q") ?? ""
+    let page = bs.web.wanted_page(call)
+    let filter = bs.accounts.Filter { text: q.clone(), no_organisations: true }
+    let state = match call.query("state") ?? "" {
+        "administrators" => {
+            filter.standing = .Some(.Administrator)
+            "administrators"
+        },
+        "disabled" => {
+            filter.standing = .Some(.Disabled)
+            "disabled"
+        },
+        "agents" => {
+            filter.kind = .Some(.Agent)
+            "agents"
+        },
+        _ => "",
+    }
+    let found = bs.accounts.Accounts.list(me.subject, filter, page)?
+    bs.web.page.reply(mut call, People {
+        page: PAGE, section: "people", q, state, people: [line(a) for a in found.items], total: found.total, at: page.page, size: page.size(),
+    })?
+}
+
+@derive(std.Json)
+priv struct Person {
+    page: str, section: str,
+    /// Whether it is the administrator who looks.
+    me: bool,
+    person: Line,
+    /// Whose agent it is.
+    belongs_to: Option<str>,
+    emails: Vec<bs.web.page.own.EmailShape>,
+    agents: Vec<str>,
+    /// How many repositories it owns, without deleted ones.
+    repositories: i64,
+}
+
+pub fn reply_person(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = administrator(call)?
+    let found = bs.web.account_at(call, me.subject, "username")?
+    if found.kind == .Organisation { fail bs.web.missing() }
+    let belongs_to: Option<str> = if found.owner_id is .Some(id) { .Some(bs.accounts.Accounts.get(me.subject, id)?.name.clone()) } else { .None }
+    let emails = [bs.web.page.own.email_shape(e) for e in bs.accounts.Accounts.emails(me.subject, found.id)?]
+    let agents = [a.name.clone() for a in agents_of(me, found.id)?]
+    let owned = bs.web.from_repositories(try bs.repositories.Repositories.list(me.subject, bs.repositories.Filter { owner_id: .Some(found.id), limit: 1 }))?
+    bs.web.page.reply(mut call, Person {
+        page: PAGE, section: "person", me: found.id == me.account, person: line(found), belongs_to, emails, agents, repositories: owned.total,
+    })?
+}
+
+/// The service shows the agents of a person to that person only. Administrators see every account in the
+/// list of all, so they are picked from there.
+priv fn agents_of(me: bs.identify.Caller, person: i64) -> Vec<bs.accounts.Account> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let out: Vec<bs.accounts.Account> = []
+    let page = bs.db.Page { limit: bs.db.MOST_ON_PAGE }
+    let found = bs.accounts.Accounts.list(me.subject, bs.accounts.Filter { kind: .Some(.Agent), owner: .Some(person) }, page)?
+    for a in found.items { out.push(a.clone()) }
+    out
+}
+
+@derive(std.Json)
+priv struct Invitations {
+    page: str, section: str,
+    invitations: Vec<bs.web.invitations.Shape>, total: i64, at: u64, size: u64,
+}
+
+priv fn invitations(mut call: httpd.Call, me: bs.identify.Caller) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let page = bs.web.wanted_page(call)
+    let found = bs.invitations.Invitations.list(me.subject, page)?
+    let out: Vec<bs.web.invitations.Shape> = []
+    for i in found.items { out.push(bs.web.invitations.shape(me.subject, i, .None, .None)?) }
+    bs.web.page.reply(mut call, Invitations { page: PAGE, section: "invitations", invitations: out, total: found.total, at: page.page, size: page.size() })?
+}
+
+@derive(std.Json)
+priv struct RepositoryLine {
+    id: i64, owner: str, name: str, private: bool, archived: bool, size: i64, pushed_at: Option<str>, deleted_at: Option<str>, purge_after: Option<str>,
+}
+
+@derive(std.Json)
+priv struct Repositories {
+    page: str, section: str, q: str,
+    /// Whether these are the deleted ones.
+    deleted: bool,
+    repositories: Vec<RepositoryLine>, total: i64, at: u64, size: u64,
+}
+
+/// `q` is a part of a name, or an owner, `/` and a part of a name. The largest come first.
+priv fn repositories(mut call: httpd.Call, me: bs.identify.Caller) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let q = call.query("q") ?? ""
+    let deleted = call.query("state") == .Some("deleted")
+    let page = bs.web.wanted_page(call)
+    let found = bs.web.from_repositories(try {
+        if deleted { bs.repositories.Repositories.all_deleted(me.subject, q, page.page, page.size())? } else {
+            let slash = std.bytes.find_byte(q, 0, q.len(), '/')
+            let owner: Option<str> = if slash < q.len() { .Some(q[0..slash].clone()) } else { .None }
+            let text = if slash < q.len() { q[slash + 1..q.len()].clone() } else { q.clone() }
+            bs.repositories.Repositories.list(me.subject, bs.repositories.Filter { owner, text, sort: .Size, descending: true, page: page.page, limit: page.size() })?
+        }
+    })?
+    let lines = [
+        RepositoryLine {
+            id: r.id, owner: r.owner.clone(), name: r.name.clone(), private: r.is_private, archived: r.archived_at is .Some(_), size: r.size,
+            pushed_at: bs.web.time_or_none(r.pushed_at), deleted_at: bs.web.time_or_none(r.deleted_at), purge_after: bs.web.time_or_none(r.purge_after),
+        }
+        for r in found.items
+    ]
+    bs.web.page.reply(mut call, Repositories { page: PAGE, section: "repositories", q, deleted, repositories: lines, total: found.total, at: page.page, size: page.size() })?
+}
+
+@derive(std.Json)
+priv struct Trouble { owner: str, name: str, reason: str, at: str, failures: i64 }
+
+priv fn trouble(t: bs.oversight.Trouble) -> Trouble {
+    Trouble { owner: t.owner.clone(), name: t.name.clone(), reason: t.reason.clone(), at: bs.web.time_text(t.at), failures: t.failures }
+}
+
+@derive(std.Json)
+priv struct Counts { people: i64, agents: i64, organisations: i64, disabled: i64, repositories: i64, deleted: i64, bytes: i64, database_bytes: i64 }
+
+@derive(std.Json)
+priv struct Server {
+    page: str, section: str,
+    status: bs.system.Status,
+    /// `null` if `public_url` is not set.
+    public_url: Option<str>,
+    provider: Option<str>,
+    counts: Counts,
+    maintenance: Vec<Trouble>,
+    counting: Vec<Trouble>,
+    cache: bs.browse.CacheState,
+}
+
+priv fn server(mut call: httpd.Call, me: bs.identify.Caller) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let s = bs.oversight.Oversight.state(me.subject)?
+    let c = s.counts
+    bs.web.page.reply(mut call, Server {
+        page: PAGE, section: "server", status: bs.system.System.status(), public_url: bs.web.Front.public_url(), provider: bs.oidc.Provider.button(),
+        counts: Counts {
+            people: c.people, agents: c.agents, organisations: c.organisations, disabled: c.disabled, repositories: c.repositories, deleted: c.deleted,
+            bytes: c.bytes, database_bytes: c.database_bytes,
+        },
+        maintenance: [trouble(t) for t in s.maintenance], counting: [trouble(t) for t in s.counting], cache: bs.browse.Cache.state(),
+    })?
+}

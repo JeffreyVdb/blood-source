@@ -15,6 +15,8 @@ priv const SIGN_OUT: u32 = 7
 priv const LOOK_UP: u32 = 8
 priv const ACCEPT: u32 = 9
 priv const PASSWORD: u32 = 10
+priv const CONNECT: u32 = 11
+priv const DISCONNECT: u32 = 12
 
 /// Forgejo has the name of the provider in these addresses. There is one provider here, so its name
 /// is fixed, and what the button says can change without a change at the provider.
@@ -24,8 +26,14 @@ priv const CALLBACK_PATH: str = "/user/oauth2/oidc/callback"
 /// The page with the ways to sign in.
 priv const PAGE: str = "/user/login"
 
-/// The cookie that ties a sign-in at the provider to the browser that began it.
-priv const AWAY: str = "blood_source_sign_in"
+/// Where somebody connects the provider to their account.
+priv const OWN_PAGE: str = "/user/settings/sign-in"
+
+/// The cookies that tie a sign-in at the provider to the browser that began it. Each sign-in has one
+/// of its own, so that two in one browser do not get in each other's way.
+priv const AWAY: str = "blood_source_sign_in_"
+/// How many sign-ins one browser can have under way. Beginning one more forgets the others.
+priv const MOST_AWAY: u64 = 5
 /// As long as `bs.signin` keeps such a sign-in.
 priv const AWAY_SECONDS: u64 = 600
 
@@ -41,6 +49,8 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Post, path: "/api/blood-source/v1/invitation", id: LOOK_UP },
         bs.web.Route { method: .Post, path: "/api/blood-source/v1/invitation/accept", id: ACCEPT },
         bs.web.Route { method: .Put, path: "/api/blood-source/v1/password", id: PASSWORD },
+        bs.web.Route { method: .Post, path: "/api/blood-source/v1/identities", id: CONNECT },
+        bs.web.Route { method: .Delete, path: "/api/blood-source/v1/identities", id: DISCONNECT },
     ]
 }
 
@@ -56,6 +66,8 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         LOOK_UP => look_up(mut call)?,
         ACCEPT => accept(mut call)?,
         PASSWORD => change_password(mut call)?,
+        CONNECT => connect(mut call)?,
+        DISCONNECT => disconnect(mut call)?,
         _ => (),
     }
 }
@@ -67,6 +79,8 @@ priv struct Stop {
     /// For the sign-in page, which has a sentence for each: `web/src/features/sign-in/reasons.ts`.
     code: str,
     return_to: str,
+    /// The page that says it.
+    page: str = PAGE,
 }
 
 priv fn stop(code: str) -> Stop { Stop { code: code.clone(), return_to: "/" } }
@@ -82,6 +96,7 @@ priv fn stop_for(p: bs.accounts.Problem) -> Stop needs { std.Log } {
         .BadInvitation => "bad-invitation",
         .InvitationForEmail => "other-email",
         .Disabled => "disabled",
+        .IdentityTaken => "identity-taken",
         _ => if p.sort() == .Later { "busy" } else { "failed" },
     })
 }
@@ -96,16 +111,35 @@ priv fn stop_at_provider(f: bs.oidc.Failure) -> Stop {
     })
 }
 
-/// The address at the provider for a sign-in that begins now, and the value of its cookie.
-priv struct Away { address: str, cookie: str }
+/// The address at the provider for a sign-in that begins now, and its cookies.
+priv struct Away { address: str, cookies: Vec<str> }
 
-priv fn begin(how: bs.signin.Begin) -> Away needs { bs.web.Services } fails { bs.accounts.Problem, bs.oidc.Failure } {
-    let .Some(redirect_uri) = callback_address() else {
-        fail bs.oidc.Failure { kind: .Off, why: "There is no provider, or public_url is not set." }
-    }
-    let b = bs.signin.SignIn.begin(.Stranger, how)?
-    let address = bs.oidc.Provider.start(bs.oidc.Start { redirect_uri, state: b.state, nonce: b.nonce, verifier: b.verifier })?
-    Away { address, cookie: bs.web.cookie_line(AWAY, b.browser, AWAY_SECONDS) }
+/// Begins a sign-in, or fails if there is no provider. Nothing is written down in that case.
+priv fn begin(call: httpd.Call, how: bs.signin.Begin) -> Away needs { bs.web.Services } fails { bs.accounts.Problem, bs.oidc.Failure } {
+    let _ = needed_callback()?
+    send_away(call, bs.signin.SignIn.begin(how)?)?
+}
+
+priv fn send_away(call: httpd.Call, b: bs.signin.Begun) -> Away needs { bs.web.Services } fails { bs.oidc.Failure } {
+    let address = bs.oidc.Provider.start(bs.oidc.Start { redirect_uri: needed_callback()?, state: b.state.clone(), nonce: b.nonce.clone(), verifier: b.verifier.clone() })?
+    // Whoever goes away again and again never comes back for the first ones. Without an end, their
+    // cookies would make every request too large.
+    let old = bs.web.cookies_like(call, AWAY)
+    let cookies: Vec<str> = if old.len() >= MOST_AWAY { [bs.web.cookie_line(name, "", 0) for name in old] } else { [] }
+    cookies.push(bs.web.cookie_line(away_cookie(b.state), b.browser, AWAY_SECONDS))
+    Away { address, cookies }
+}
+
+/// The name of the cookie for the sign-in with this state. The state itself is a secret until it was
+/// used, and names of cookies end up in more places than their values.
+priv fn away_cookie(state: str) -> str {
+    let hash: [u8; 32] = [0; 32]
+    std.crypto.sha256_into(std.bytes.of_str(state), mut hash)
+    "$AWAY${std.text.to_hex(hash[0..8].to_vec())}"
+}
+
+priv fn needed_callback() -> str needs { bs.web.Services } fails { bs.oidc.Failure } {
+    callback_address() ?? fail bs.oidc.Failure { kind: .Off, why: "There is no provider, or public_url is not set." }
 }
 
 /// Where the provider sends people back to. `None` without a provider.
@@ -117,14 +151,14 @@ priv fn callback_address() -> Option<str> needs { bs.web.Services } {
 /// The button of the sign-in page is a link to this.
 priv fn begin_by_link(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error } {
     let return_to = landing(call.query("redirect_to") ?? "/")
-    match try begin_or_stop(bs.signin.Begin { return_to: return_to.clone() }) {
-        .Ok(away) => go(mut call, away.address, [away.cookie])?,
+    match try begin_or_stop(call, bs.signin.Begin { return_to: return_to.clone() }) {
+        .Ok(away) => go(mut call, away.address, away.cookies)?,
         .Err(s) => go(mut call, page_for(Stop { code: s.code, return_to }), [])?,
     }
 }
 
-priv fn begin_or_stop(how: bs.signin.Begin) -> Away needs { bs.web.Services } fails { Stop } {
-    try { begin(how)? } catch {
+priv fn begin_or_stop(call: httpd.Call, how: bs.signin.Begin) -> Away needs { bs.web.Services } fails { Stop } {
+    try { begin(call, how)? } catch {
         bs.oidc.Failure { kind, why } => fail stop_at_provider(bs.oidc.Failure { kind, why }),
         p => fail stop_for(p),
     }
@@ -141,12 +175,57 @@ priv fn begin_by_script(mut call: httpd.Call) needs { bs.web.Services } fails { 
     bs.web.require_this_site(call)?
     let body = bs.web.read_json<BeginBody>(mut call)?
     let how = bs.signin.Begin { return_to: landing(body.return_to ?? "/"), invitation: body.invitation.clone() }
-    let away = try { begin(how)? } catch {
+    let away = try { begin(call, how)? } catch {
         bs.oidc.Failure { kind, .. } => fail provider_refusal(kind),
         p => fail p,
     }
-    let _ = call.set_header("Set-Cookie", away.cookie)
-    bs.web.reply_json(mut call, 200, BegunReply { address: away.address })?
+    reply_away(mut call, away)?
+}
+
+priv fn reply_away(mut call: httpd.Call, away: Away) needs { bs.web.Services } fails { httpd.Error } {
+    // Not `reply_json`: there can be several cookies, and `set_header` keeps one line for each name.
+    let body = std.json.encode(BegunReply { address: away.address.clone() })
+    let headers = http.HeaderBuf.new()
+    let _ = headers.push("Content-Type", "application/json")
+    for line in away.cookies { let _ = headers.push("Set-Cookie", line) }
+    call.start_sized(200, headers, body.len())?
+    call.write(std.bytes.of_str(body))?
+    call.finish()?
+}
+
+@derive(std.Json)
+priv struct ConnectBody { password: Option<str> }
+
+/// Connects the provider to the account of whoever is signed in. `who_asks` lets a request with a
+/// cookie through only from a page of this server.
+priv fn connect(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let asker = bs.web.who_asks(call)?
+    let .Some(caller) = asker.caller else { fail bs.accounts.Problem.Refused(.SignIn) }
+    bs.accounts.require(caller.subject, .ManageCredentials, .Account { id: caller.account, belongs_to: .None })?
+    let password = bs.web.read_json<ConnectBody>(mut call)?.password.clone()
+    let away = try {
+        let _ = needed_callback()?
+        send_away(call, bs.signin.SignIn.begin_connecting(asker.subject(), OWN_PAGE, proof_of(asker, password))?)?
+    } catch {
+        bs.oidc.Failure { kind, .. } => fail provider_refusal(kind),
+        p => fail p,
+    }
+    reply_away(mut call, away)?
+}
+
+priv fn proof_of(asker: bs.web.Asker, password: Option<str>) -> bs.signin.Proof {
+    bs.signin.Proof { session: asker.session(), password: password.clone(), address: asker.client.address.clone() }
+}
+
+@derive(std.Json)
+priv struct DisconnectBody { issuer: str, subject: str, password: Option<str> }
+
+priv fn disconnect(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let asker = bs.web.who_asks(call)?
+    let .Some(caller) = asker.caller else { fail bs.accounts.Problem.Refused(.SignIn) }
+    let body = bs.web.read_json<DisconnectBody>(mut call)?
+    bs.signin.SignIn.disconnect(caller.subject, caller.account, body.issuer, body.subject, proof_of(asker, body.password))?
+    bs.web.reply_nothing(mut call)?
 }
 
 priv fn provider_refusal(kind: bs.oidc.Kind) -> bs.web.Refusal {
@@ -161,7 +240,7 @@ priv fn provider_refusal(kind: bs.oidc.Kind) -> bs.web.Refusal {
 
 /// The provider sent somebody back.
 priv fn come_back(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error } {
-    let forget = bs.web.cookie_line(AWAY, "", 0)
+    let forget = bs.web.cookie_line(away_cookie(call.query("state") ?? ""), "", 0)
     match try finish(call) {
         .Ok(done) => {
             let cookies: Vec<str> = [forget.clone()]
@@ -176,16 +255,26 @@ priv fn come_back(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.
 }
 
 priv fn finish(call: httpd.Call) -> bs.signin.SignedIn needs { bs.web.Services } fails { Stop } {
-    let browser = bs.web.read_cookie(call, AWAY) ?? ""
-    let returned = bs.signin.SignIn.resume(call.query("state") ?? "", browser) catch { p => fail stop_for(p) }
-    let person = ask_provider(call, returned) catch { s => fail Stop { code: s.code, return_to: returned.return_to.clone() } }
+    let state = call.query("state") ?? ""
+    let browser = bs.web.read_cookie(call, away_cookie(state)) ?? ""
+    let returned = bs.signin.SignIn.resume(state, browser) catch { p => fail stop_for(p) }
+    let page = if returned.is_connecting() { OWN_PAGE } else { PAGE }
+    // Whoever was signed in to connect something returns to the settings, which say what went wrong.
+    let return_to = if returned.is_connecting() { "/" } else { returned.return_to.clone() }
+    let person = ask_provider(call, returned) catch { s => fail Stop { code: s.code, return_to: return_to.clone(), page: page.clone() } }
     let claims = bs.signin.Claims {
         issuer: person.issuer, subject: person.subject, email: person.email, email_verified: person.email_verified,
         name: person.name, preferred_username: person.preferred_username,
     }
-    bs.signin.SignIn.finish(returned, claims, bs.web.client_of(call)) catch {
-        p => fail Stop { code: stop_for(p).code, return_to: returned.return_to.clone() },
+    bs.signin.SignIn.finish(returned, claims, bs.web.client_of(call), session_now(call)) catch {
+        p => fail Stop { code: stop_for(p).code, return_to, page },
     }
+}
+
+/// The session that the browser has at this moment, if any.
+priv fn session_now(call: httpd.Call) -> Option<i64> needs { bs.web.Services } {
+    let known: Option<bs.web.Asker> = try bs.web.who_asks(call)
+    if known is .Some(asker) { asker.session() } else { .None }
 }
 
 /// Who came back. Nothing of the database is open here, because the provider may take long.
@@ -200,7 +289,7 @@ priv fn ask_provider(call: httpd.Call, returned: bs.signin.Returned) -> bs.oidc.
 
 /// The sign-in page with a sentence about `s`.
 priv fn page_for(s: Stop) -> str {
-    let out = "$PAGE?error=${s.code}"
+    let out = "${s.page}?error=${s.code}"
     if s.return_to != "/" {
         out.push("&redirect_to=")
         std.url.encode_component(mut out, s.return_to)

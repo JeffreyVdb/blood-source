@@ -30,6 +30,24 @@ priv fn list_deleted(who: bs.access.Subject, owner: str) -> Vec<Repository> need
     out
 }
 
+/// `text` is a part of the name of the repository or of its owner.
+priv fn list_all_deleted(who: bs.access.Subject, text: str, page: u64, most: u64) -> Listing needs { sql.Db } fails { Failure } {
+    require(bs.access.decide(who, .AdminSite, .Site))?
+    let pattern = pattern_for(text)
+    let wanted = sql"r.deleted_at IS NOT NULL AND (r.name_key LIKE $pattern ESCAPE '!' OR o.name_key LIKE $pattern ESCAPE '!')"
+    let total = sql"SELECT count(*) FROM repositories r JOIN accounts o ON o.id = r.owner_id WHERE $wanted".scalar<i64>() catch {
+        e => fail Failure.Database(e),
+    }
+    let limit = std.num.clamp(most, 1, MOST_ON_PAGE)
+    let skip = (std.num.clamp(page, 1, 1_000_000_000) - 1) * limit
+    let rows = sql"${select(who)} WHERE $wanted ORDER BY r.deleted_at DESC, r.id DESC LIMIT $limit OFFSET $skip".query_as<Row>() catch {
+        e => fail Failure.Database(e),
+    }
+    let items: Vec<Repository> = []
+    for row in move rows { items.push(know(who, move row).repository.clone()) }
+    Listing { items, total }
+}
+
 priv fn bring_back(who: bs.access.Subject, id: i64, wanted: Option<str>) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
     let r = allowed(who, id, .UndeleteRepository)?
     let name = wanted ?? r.name.clone()
