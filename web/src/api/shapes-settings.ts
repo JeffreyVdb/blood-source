@@ -253,6 +253,55 @@ export interface Trouble {
   failures: number;
 }
 
+/** Something that the server does again and again, or that an administrator can start. */
+export interface Schedule {
+  kind: string;
+  /** `@every 1h`, or five fields as in cron, in UTC. `null` if only people start it. */
+  rule: string | null;
+  next_at: string | null;
+  last_finished_at: string | null;
+  last_result: 'done' | 'failed' | null;
+  last_error: string | null;
+  /** Of its task, if there is one now. */
+  state: TaskState | null;
+}
+
+export type TaskState = 'waiting' | 'running' | 'failed';
+
+export interface Task {
+  id: number;
+  kind: string;
+  state: TaskState;
+  due_at: string;
+  /** It runs, and somebody asked for it once more. */
+  runs_again: boolean;
+  /** Tries so far, with the one that is under way. */
+  attempts: number;
+  /** Of the last try that did not work. */
+  last_error: string | null;
+  started_at: string | null;
+  failed_at: string | null;
+}
+
+/** The repository that a task is about, and the merge request, if it is about one. */
+export interface TaskPlace {
+  task: number;
+  owner: string;
+  name: string;
+  number: number | null;
+}
+
+export interface TasksData extends Listed {
+  section: 'tasks';
+  state: '' | TaskState;
+  schedules: Schedule[];
+  /** Failed ones first, then those that run, then by when they are due. */
+  tasks: Task[];
+  places: TaskPlace[];
+  /** Of all tasks, whatever `state` says. */
+  counts: Record<TaskState, number>;
+}
+
 export interface ServerData extends OfSite {
   section: 'server';
   status: { version: string; commit: string; ready: boolean; schema: number };
@@ -283,7 +332,7 @@ export interface ServerData extends OfSite {
 }
 
 export type Administration =
-  PeopleData | PersonData | InvitationsData | RepositoriesData | ServerData;
+  PeopleData | PersonData | InvitationsData | RepositoriesData | TasksData | ServerData;
 
 export type MergeMethod = 'merge' | 'rebase' | 'rebase-merge' | 'squash' | 'fast-forward-only';
 

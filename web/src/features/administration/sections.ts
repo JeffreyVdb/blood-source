@@ -26,6 +26,11 @@ export const SECTIONS: Section[] = [
     component: sectionPage(lazy(() => import('./RepositoriesSection'))),
   },
   {
+    name: 'tasks',
+    words: t.backgroundWork,
+    component: sectionPage(lazy(() => import('./TasksSection'))),
+  },
+  {
     name: 'server',
     words: t.server,
     component: sectionPage(lazy(() => import('./ServerSection'))),

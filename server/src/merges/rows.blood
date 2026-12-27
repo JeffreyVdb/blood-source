@@ -194,6 +194,7 @@ priv fn list_some(who: bs.access.Subject, repository: i64, f: Filter) -> bs.db.L
         AND ($state = 'all' OR ($state = 'open') = (i.closed_at IS NULL)) AND (${f.milestone} IS NULL OR i.milestone_id = ${f.milestone})
         AND ($author IS NULL OR i.author_id IN (SELECT id FROM accounts WHERE name_key = $author AND deleted_at IS NULL))
         AND (${f.base} IS NULL OR m.base_branch = ${f.base}) AND (NOT ${f.is_pinned} OR i.pinned IS NOT NULL) AND $head
+        AND (${f.merge_commit} IS NULL OR (m.merge_commit = ${f.merge_commit} AND m.merged_at IS NOT NULL))
         AND NOT EXISTS (SELECT 1 FROM json_each($labels) w WHERE NOT EXISTS
             (SELECT 1 FROM issue_labels l WHERE l.issue_id = i.id AND l.label_id = w.value))"
     let total = bs.work.number(sql"SELECT count(*) FROM issues i JOIN merge_requests m ON m.issue_id = i.id WHERE $wanted")?

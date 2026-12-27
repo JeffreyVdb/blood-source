@@ -111,7 +111,7 @@ class Person:
         if self.rng.random() < 0.15:
             body["merge_when_checks_succeed"] = True
         status, said = self.ask("POST", f"pulls/{pull.number}/merge", body, fine=(405, 409, 503))
-        if status == 200:
+        if status in (200, 201):
             pull.told = method
             self.t.counts[f"merged by {method}"] += 1
         elif status == 405:

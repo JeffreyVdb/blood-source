@@ -25,7 +25,14 @@ Look after it:
   blood-source doctor               looks for problems
   blood-source backup /srv/backup   copies the server's data while it runs
 
+Work with issues and merge requests, from any machine:
+  export BLOOD_SOURCE_URL=https://git.example.com BLOOD_SOURCE_TOKEN=...
+  blood-source waiting              shows what waits for you
+  blood-source mr show 7            says what keeps !7 from being merged
+
 Exit codes: 0 fine, 1 failed, 2 used wrongly, 3 done, but with problems found.
+When a server is asked, also: 4 not there, 5 not allowed, 6 not possible at the
+moment, 7 no answer, 8 something has to happen first.
 "blood-source help COMMAND" says more about one command."#
 )
 pub struct Arguments {
@@ -85,6 +92,23 @@ not."#)
     Activity(ActivityArguments),
     @cli.Command(help: "See what the server does by itself, and start it now")
     Tasks(TasksArguments),
+    @cli.Command(help: r#"Work with issues on a server
+
+It runs on any machine, and asks the server over HTTP. Set BLOOD_SOURCE_URL to its
+address and BLOOD_SOURCE_TOKEN to a token of your account. In a clone, the
+repository is known."#)
+    Issue(IssueArguments),
+    @cli.Command(help: r#"Work with merge requests on a server
+
+It runs on any machine, and asks the server over HTTP. Set BLOOD_SOURCE_URL to its
+address and BLOOD_SOURCE_TOKEN to a token of your account. In a clone, the
+repository is known."#)
+    Mr(MergeRequestArguments),
+    @cli.Command(help: r#"Show what waits for you on a server
+
+Issues and merge requests assigned to you, reviews that others want from you, and
+your merge requests with changes asked for or failed checks."#)
+    Waiting(WaitingArguments),
     @cli.Command(help: r#"Answer sshd, for Git over SSH
 
 Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
@@ -120,6 +144,9 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Maintenance(a) => maintenance(globals, a)?,
         .Activity(a) => activity(globals, a)?,
         .Tasks(a) => tasks(globals, a)?,
+        .Issue(a) => issue(a)?,
+        .Mr(a) => merge_request(a)?,
+        .Waiting(a) => waiting(a)?,
         .Ssh(a) => ssh(a)?,
         .Hook(a) => hook(a)?,
         .Version(a) => version(a)?,

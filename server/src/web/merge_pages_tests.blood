@@ -64,7 +64,7 @@ test "the page of a merge request says what stands in the way and who may do wha
 
         // It merges by itself as soon as it can, and can be told not to.
         let _ = expect(t, t.bob, "DELETE", "/api/v1/repos/bob/vault/branch_protections/main", "", 204)?
-        let _ = expect(t, v.erin, "POST", "$VAULT_PULLS/1/merge", r#"{"Do":"squash","merge_when_checks_succeed":true}"#, 200)?
+        let _ = expect(t, v.erin, "POST", "$VAULT_PULLS/1/merge", r#"{"Do":"squash","merge_when_checks_succeed":true}"#, 201)?
         assert page_of(t, v.erin, one, 200)?.contains(r#""account":"erin","agent":false},"method":"squash""#)
         let _ = expect(t, v.erin, "DELETE", "$VAULT_PULLS/1/merge", "", 204)?
         let _ = expect(t, v.erin, "POST", "$VAULT_PULLS/1/merge", r#"{"Do":"merge"}"#, 200)?

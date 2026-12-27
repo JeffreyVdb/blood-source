@@ -11404,3 +11404,315 @@ msgstr ""
 msgctxt "errors.secret-key-unusable"
 msgid "The server cannot keep secrets, because its key for them is missing or damaged. Whoever runs it finds the reason with blood-source doctor."
 msgstr ""
+
+#. In the list of sections, and heading: what the server does by itself, such as cleaning up.
+msgctxt "administration.backgroundWork"
+msgid "Background work"
+msgstr ""
+
+#. Heading above the list of tasks.
+msgctxt "background-work.tasks"
+msgid "Tasks"
+msgstr ""
+
+#. Below the heading background-work.tasks.
+msgctxt "background-work.tasksAbout"
+msgid "What the server has to do and nobody waits for, such as sending webhooks. A task that is done leaves this list."
+msgstr ""
+
+#. In a dark box above the list, when something needs attention.
+msgctxt "background-work.someFailed"
+msgid "{count} task failed. The server does not try it again by itself. Correct the cause, then run it again."
+msgid_plural "{count} tasks failed. The server does not try them again by itself. Correct the cause, then run them again."
+msgstr[0] ""
+msgstr[1] ""
+
+#. A link after background-work.someFailed: to the list of only those that failed.
+msgctxt "background-work.showFailed"
+msgid "Show what failed"
+msgstr ""
+
+#. For screen readers: the name of the choices background-work.all, failed, running and waiting.
+msgctxt "background-work.whichTasks"
+msgid "Which tasks"
+msgstr ""
+
+#. One of the choices for background-work.whichTasks, before a number.
+msgctxt "background-work.all"
+msgid "All"
+msgstr ""
+
+#. One of the choices for background-work.whichTasks, before a number: tasks that failed.
+msgctxt "background-work.failed"
+msgid "Failed"
+msgstr ""
+
+#. One of the choices for background-work.whichTasks, before a number: tasks that the server is doing now.
+msgctxt "background-work.running"
+msgid "Running"
+msgstr ""
+
+#. One of the choices for background-work.whichTasks, before a number: tasks that wait.
+msgctxt "background-work.waiting"
+msgid "Waiting"
+msgstr ""
+
+#. In place of the list, with a tick: there are no tasks at all.
+msgctxt "background-work.nothingWaits"
+msgid "Nothing waits. The server has done everything there was to do."
+msgstr ""
+
+#. In place of the list.
+msgctxt "background-work.nothingFailed"
+msgid "No task failed."
+msgstr ""
+
+#. In place of the list.
+msgctxt "background-work.nothingRuns"
+msgid "No task is running now."
+msgstr ""
+
+#. In place of the list, when tasks run or failed but none waits.
+msgctxt "background-work.noneWaits"
+msgid "No task is waiting."
+msgstr ""
+
+#. In place of the list, on a page after the last one.
+msgctxt "background-work.pastTheEnd"
+msgid "There are no more tasks."
+msgstr ""
+
+#. State of one task, with an icon.
+msgctxt "background-work.taskFailed"
+msgid "Failed"
+msgstr ""
+
+#. State of one task, with an icon: the server is doing it now.
+msgctxt "background-work.taskRuns"
+msgid "Running"
+msgstr ""
+
+#. State of one task, with an icon.
+msgctxt "background-work.taskWaits"
+msgid "Waiting"
+msgstr ""
+
+#. After background-work.taskFailed. {count} is how often it was tried, <time/> is such as “3 days ago”.
+msgctxt "background-work.failedAfter"
+msgid "{count} try, given up <time/>"
+msgid_plural "{count} tries, given up <time/>"
+msgstr[0] ""
+msgstr[1] ""
+
+#. After background-work.taskRuns. {number} is 1 for the first try. <time/> is such as “3 minutes ago”.
+msgctxt "background-work.runsSince"
+msgid "Try number {number}, started <time/>"
+msgstr ""
+
+#. After background-work.taskRuns, when somebody asked for the same task once more meanwhile.
+msgctxt "background-work.runsAgain"
+msgid "Runs once more afterwards."
+msgstr ""
+
+#. After background-work.taskWaits, about a task that was not tried yet. <time/> is such as “in 3 minutes”.
+msgctxt "background-work.firstTry"
+msgid "First try <time/>"
+msgstr ""
+
+#. After background-work.taskWaits, about a task that was not tried yet and whose time has come.
+msgctxt "background-work.firstTryNow"
+msgid "First try as soon as it is its turn"
+msgstr ""
+
+#. After background-work.taskWaits. {count} is how often it was tried, <time/> is such as “in 3 minutes”.
+msgctxt "background-work.nextTry"
+msgid "{count} try so far, next one <time/>"
+msgid_plural "{count} tries so far, next one <time/>"
+msgstr[0] ""
+msgstr[1] ""
+
+#. After background-work.taskWaits. {count} is how often it was tried. The time of the next try has come.
+msgctxt "background-work.nextTryNow"
+msgid "{count} try so far, next one as soon as it is its turn"
+msgid_plural "{count} tries so far, next one as soon as it is its turn"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Before the reason why a task or something that repeats failed. <reason/> is a message of Git or of the server, in English.
+msgctxt "background-work.because"
+msgid "Reason: <reason/>"
+msgstr ""
+
+#. Before the reason why the try before failed. The task is tried again. <reason/> is a message of Git or of the server, in English.
+msgctxt "background-work.lastTime"
+msgid "The last try failed: <reason/>"
+msgstr ""
+
+#. What a task is about. {number} is the number of the task, <repository/> is such as “ada/engine”, as a link.
+msgctxt "background-work.aboutRepository"
+msgid "Task {number}, for <repository/>"
+msgstr ""
+
+#. What a task is about. {number} is the number of the task, <merge/> is a merge request, such as “ada/engine#12”, as a link.
+msgctxt "background-work.aboutMerge"
+msgid "Task {number}, for the merge request <merge/>"
+msgstr ""
+
+#. {number} is the number of a task, for the command line.
+msgctxt "background-work.number"
+msgid "Task {number}"
+msgstr ""
+
+#. On a button: a failed task begins again. Screen readers say the name of the task after it.
+msgctxt "background-work.runAgain"
+msgid "Run again"
+msgstr ""
+
+#. On a button: a task, or something that repeats, begins at once. Screen readers say the name of the task after it.
+msgctxt "background-work.runNow"
+msgid "Run now"
+msgstr ""
+
+#. Said for a moment after background-work.runNow or runAgain was pressed.
+msgctxt "background-work.begins"
+msgid "It begins as soon as it is its turn."
+msgstr ""
+
+#. Heading above the list of what the server does again and again.
+msgctxt "background-work.repeats"
+msgid "What repeats"
+msgstr ""
+
+#. Below the heading background-work.repeats.
+msgctxt "background-work.repeatsAbout"
+msgid "The server does these by itself. Running one now does not change when it runs next."
+msgstr ""
+
+#. In place of the list.
+msgctxt "background-work.nothingRepeats"
+msgid "Nothing repeats on this server."
+msgstr ""
+
+#. How often something is done.
+msgctxt "background-work.everyMinutes"
+msgid "Every minute"
+msgid_plural "Every {count} minutes"
+msgstr[0] ""
+msgstr[1] ""
+
+#. How often something is done.
+msgctxt "background-work.everyHours"
+msgid "Every hour"
+msgid_plural "Every {count} hours"
+msgstr[0] ""
+msgstr[1] ""
+
+#. How often something is done. <rule/> is a rule as in cron, such as “30 2 * * *”.
+msgctxt "background-work.byRule"
+msgid "By the rule <rule/>, in UTC"
+msgstr ""
+
+#. In place of how often something is done.
+msgctxt "background-work.byHand"
+msgid "Only when somebody starts it"
+msgstr ""
+
+#. After how often something is done, such as “Every hour”. <time/> is such as “in 3 minutes”.
+msgctxt "background-work.nextRun"
+msgid "Next run <time/>"
+msgstr ""
+
+#. After how often something is done, such as “Every hour”. Its time has come.
+msgctxt "background-work.nextRunNow"
+msgid "Next run as soon as it is its turn"
+msgstr ""
+
+#. State of something that repeats, with a tick.
+msgctxt "background-work.worked"
+msgid "Worked"
+msgstr ""
+
+#. State of something that repeats, with a cross.
+msgctxt "background-work.didNotWork"
+msgid "Failed"
+msgstr ""
+
+#. After background-work.worked or didNotWork. <time/> is such as “3 minutes ago”.
+msgctxt "background-work.lastRun"
+msgid "Last run <time/>"
+msgstr ""
+
+#. State of something that repeats.
+msgctxt "background-work.neverRan"
+msgid "Has not run yet"
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.cleanup"
+msgid "Clean up"
+msgstr ""
+
+#. Below background-work.cleanup: what that does and why.
+msgctxt "background-work.cleanupAbout"
+msgid "Deletes for good what has expired: old sign-ins, and repositories and accounts that were deleted long enough ago."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.packAll"
+msgid "Pack all repositories"
+msgstr ""
+
+#. Below background-work.packAll: what that does and why.
+msgctxt "background-work.packAllAbout"
+msgid "Git packs the objects of every repository, so that they take less room and are read faster. The server packs each repository by itself when it needs it, so this is only for when you want it now."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.sweep"
+msgid "Look for unfinished merges"
+msgstr ""
+
+#. Below background-work.sweep: what that does and why.
+msgctxt "background-work.sweepAbout"
+msgid "Finds merge requests whose merge was cut short, for example by a full disk, and those that can merge by themselves by now."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.hold"
+msgid "Check the commits of merge requests"
+msgstr ""
+
+#. Below background-work.hold: what that does and why.
+msgctxt "background-work.holdAbout"
+msgid "Makes sure after a start of the server that Git keeps the commits of every merge request in a repository."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.follow"
+msgid "Update merge requests"
+msgstr ""
+
+#. Below background-work.follow: what that does and why.
+msgctxt "background-work.followAbout"
+msgid "Brings the merge requests of a repository up to date after something was pushed or merged."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.auto"
+msgid "Merge when ready"
+msgstr ""
+
+#. Below background-work.auto: what that does and why.
+msgctxt "background-work.autoAbout"
+msgid "Merges a merge request for which somebody chose to merge as soon as everything is ready."
+msgstr ""
+
+#. What the server does, as the name of a task. A verb.
+msgctxt "background-work.webhook"
+msgid "Send a webhook"
+msgstr ""
+
+#. Below background-work.webhook: what that does and why.
+msgctxt "background-work.webhookAbout"
+msgid "Tells another server that something happened here. If it does not answer, the server tries again later."
+msgstr ""

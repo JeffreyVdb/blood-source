@@ -1,0 +1,35 @@
+namespace bs.web.work
+
+test "the boxes of a text" {
+    let text = "Do:\n- [ ] one\n  * [x] two\n1. [ ] three\n12) [X] four\n- [] no\n- [ ]no\n-[ ] no\n```\n- [ ] code\n~~~\n```\n+ [ ] five\n[ ] no\n3.\n"
+    let (open, done) = tasks_in(text)
+    assert open == ["one", "three", "five"] && done == 2
+    let (none, zero) = tasks_in("")
+    assert none.is_empty() && zero == 0
+    // A block that never ends has everything in it.
+    assert tasks_in("~~~\n- [ ] x").0.is_empty()
+    // A long one is cut between letters.
+    let long = "- [ ] ${"é".repeat(300)}"
+    assert tasks_in(long).0 == ["${"é".repeat(100)}…"]
+}
+
+test "only the last lines of a hunk are shown" {
+    assert code_above("@@ -1 +1 @@\n a\n-b") == " a\n-b"
+    assert code_above("") == "" && code_above("@@ -1 +1 @@") == ""
+    let lines = std.text.join([" $n" for n in 1..20], "\n")
+    assert code_above("@@ -1 +1 @@\n$lines") == std.text.join([" $n" for n in 12..20], "\n")
+}
+
+test "what was cut off is said, unless all was asked for" {
+    let c = Cutter { is_full: false, notes: [] }
+    assert body(mut c, "The text", "short", 5) == "short" && c.notes.is_empty()
+    assert body(mut c, "The text", "longer", 5) == "longe…"
+    assert c.notes == ["The text has 6 bytes, and only the first 5 are here. Ask with full=true for all of it."]
+    let all = Cutter { is_full: true, notes: [] }
+    assert body(mut all, "The text", "longer", 5) == "longer" && all.notes.is_empty()
+}
+
+test "how many pages there are" {
+    let p = bs.db.Page { page: 1, limit: 20 }
+    for (total, want) in [(0i64, 1u64), (20, 1), (21, 2), (-1, 1)] { assert pages(total, p) == want }
+}

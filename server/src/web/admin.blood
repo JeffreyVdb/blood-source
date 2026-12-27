@@ -1,4 +1,4 @@
-/// `/api/v1/admin/users`: people and agents, for administrators of the site.
+/// `/api/v1/admin/users` and `/api/v1/admin/orgs`: all accounts, for administrators of the site.
 ///
 /// An administrator creates accounts and shuts them out, but never gets into them: setting a
 /// password or a key for somebody else is for the one who runs the server.
@@ -9,6 +9,7 @@ priv const CREATE: u32 = 2
 priv const CHANGE: u32 = 3
 priv const DELETE: u32 = 4
 priv const RENAME: u32 = 5
+priv const ORGANISATIONS: u32 = 6
 
 pub fn routes() -> Vec<bs.web.Route> {
     [
@@ -17,6 +18,7 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Patch, path: "/api/v1/admin/users/{username}", id: CHANGE },
         bs.web.Route { method: .Delete, path: "/api/v1/admin/users/{username}", id: DELETE },
         bs.web.Route { method: .Post, path: "/api/v1/admin/users/{username}/rename", id: RENAME },
+        bs.web.Route { method: .Get, path: "/api/v1/admin/orgs", id: ORGANISATIONS },
     ]
 }
 
@@ -32,6 +34,12 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             let out: Vec<bs.web.UserShape> = []
             for a in found.items { out.push(bs.web.show_user(call, who, a)?) }
             bs.web.reply_json(mut call, 200, out)?
+        },
+        ORGANISATIONS => {
+            let page = bs.web.wanted_page(call)
+            let found = bs.accounts.Accounts.list(who, bs.accounts.Filter { kind: .Some(.Organisation) }, page)?
+            bs.web.set_page_headers(mut call, page, found.total)
+            bs.web.reply_json(mut call, 200, [bs.web.organisation_shape(a) for a in found.items])?
         },
         CREATE => {
             let new = bs.web.read_json<New>(mut call)?

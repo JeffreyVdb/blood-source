@@ -38,6 +38,21 @@ COMMANDS = {
     "admin restore": ["somebody"],
     "admin token create": ["somebody", "--name", "x", "--scopes", "all"],
     "admin key add": ["somebody", "somewhere"],
+    "waiting": [],
+    "issue list": [],
+    "issue show": ["1"],
+    "issue open": ["--title", "x"],
+    "issue comment": ["1", "--body", "x"],
+    "issue close": ["1"],
+    "issue reopen": ["1"],
+    "mr list": [],
+    "mr show": ["1"],
+    "mr open": ["--title", "x"],
+    "mr comment": ["1", "--body", "x"],
+    "mr review": ["1", "--approve"],
+    "mr merge": ["1"],
+    "mr checks": ["1"],
+    "mr diff": ["1"],
 }
 
 

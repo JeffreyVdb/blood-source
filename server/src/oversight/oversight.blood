@@ -47,11 +47,25 @@ pub struct Upkeep {
     pub last_error_at: Option<i64>,
 }
 
+/// The repository that a task of `bs.tasks` is about.
+@derive(sql.Row, Eq, Show, std.Json)
+pub struct Place {
+    /// The number of the task.
+    pub task: i64,
+    pub owner: str,
+    pub name: str,
+    /// Of the merge request, if it is about one.
+    pub number: Option<i64>,
+}
+
 pub const MOST_TROUBLES: u64 = 20
 
 pub service Oversight {
     /// For administrators.
     fn state(who: bs.access.Subject) -> State fails { bs.accounts.Problem };
+    /// Where these tasks belong, for administrators. Those that belong to no repository, or to one that is
+    /// deleted, are left out.
+    fn places(who: bs.access.Subject, tasks: [i64]) -> Vec<Place> fails { bs.accounts.Problem };
     /// For whoever administers the repository. The caller has found it for them, so this asks only for the
     /// number. `None` if nothing was done yet.
     fn upkeep(repository: i64) -> Option<Upkeep> fails { bs.accounts.Problem };
@@ -61,6 +75,10 @@ pub layer Oversight.Live: Oversight needs { sql.Db } {
     fn state(who: bs.access.Subject) -> State fails { bs.accounts.Problem } {
         bs.accounts.require(who, .AdminSite, .Site)?
         State { counts: count()?, maintenance: troubles("maintenance")?, counting: troubles("commit_count_work")? }
+    }
+    fn places(who: bs.access.Subject, tasks: [i64]) -> Vec<Place> fails { bs.accounts.Problem } {
+        bs.accounts.require(who, .AdminSite, .Site)?
+        find_places(tasks)?
     }
     fn upkeep(repository: i64) -> Option<Upkeep> fails { bs.accounts.Problem } {
         bs.db.first<Upkeep>(sql"SELECT last_repack_at, last_full_at, last_error_at FROM maintenance WHERE repository_id = $repository")?
@@ -85,4 +103,18 @@ priv fn troubles(table: str) -> Vec<Trouble> needs { sql.Db } fails { bs.account
     bs.db.all<Trouble>(sql"SELECT a.name AS owner, r.name AS name, t.last_error AS reason, COALESCE(t.last_error_at, 0) AS at, t.failures AS failures
         FROM ${sql.unsafe_raw(table)} t JOIN repositories r ON r.id = t.repository_id JOIN accounts a ON a.id = r.owner_id
         WHERE t.last_error IS NOT NULL AND r.deleted_at IS NULL ORDER BY t.last_error_at DESC, r.id LIMIT ${MOST_TROUBLES}")?
+}
+
+/// What the subject of a task means depends on its kind: a repository, a merge request, or a delivery of a
+/// webhook. Of a webhook this tells only the repository, not where it leads.
+priv fn find_places(tasks: [i64]) -> Vec<Place> needs { sql.Db } fails { bs.accounts.Problem } {
+    let ids = "[${std.text.join(["$id" for id in tasks], ",")}]"
+    bs.db.all<Place>(sql"SELECT t.id AS task, a.name AS owner, r.name AS name, i.number AS number
+        FROM (SELECT id, kind, CAST(subject AS INTEGER) AS subject FROM tasks WHERE id IN (SELECT value FROM json_each($ids))) t
+        LEFT JOIN issues i ON t.kind = ${bs.merges.AUTO} AND i.id = t.subject AND i.deleted_at IS NULL
+        LEFT JOIN webhook_deliveries d ON t.kind = ${bs.tasks.WEBHOOK} AND d.id = t.subject
+        LEFT JOIN webhooks h ON h.id = d.webhook_id
+        JOIN repositories r ON r.deleted_at IS NULL
+            AND r.id = CASE WHEN t.kind IN (${bs.merges.HOLD}, ${bs.merges.FOLLOW}) THEN t.subject ELSE COALESCE(i.repository_id, h.repository_id) END
+        JOIN accounts a ON a.id = r.owner_id ORDER BY t.id")?
 }
