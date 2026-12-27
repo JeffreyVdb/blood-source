@@ -97,7 +97,9 @@ test "names and email addresses" {
         }
         // A token does not change what lets somebody in, whatever its scopes are.
         let all = provide { bs.store.Database(t.db), TownServices } {
-            token_of(bs.access.Operator.subject(), (bs.accounts.load_named("bob")? ?? fail bs.accounts.Problem.NotFound).id, "all")?
+            let bob = bs.accounts.load_named("bob")? ?? fail bs.accounts.Problem.NotFound
+            let made = bs.tokens.Tokens.create(bs.access.Operator.subject(), bob.id, bs.tokens.NewToken { name: "everything", scopes: ["all"] })?
+            Who { header: "Authorization", value: "token ${made.secret}" }
         }
         for (method, path, body) in [
             ("POST", "$OWN/identities", "{}"), ("DELETE", "$OWN/identities", r#"{"issuer":"x","subject":"y"}"#), ("PUT", "$OWN/password", ANY_BODY.clone()),
