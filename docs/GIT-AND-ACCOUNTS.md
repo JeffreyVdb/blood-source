@@ -231,6 +231,7 @@ Such a commit has the full name of the account, or its name, and its main email 
 
 `<data>/repositories/<k[0..2]>/<k>.git`, `k` being 32 random hexadecimal digits from `repositories.storage_key`. Renaming and transferring change only the database.
 
+- **Fork:** as creating, with the branches and tags of the original fetched in `tmp`, while `maintenance.lock` is held shared. The refs and the event are in the same transaction as the row. See [Forks](ISSUES-AND-MERGE-REQUESTS.md#forks).
 - **Create:** make it in `<data>/tmp`, sync, move it to its place, then commit the row. A crash leaves a directory in `tmp`, which the next start deletes, or one in its place that nobody refers to; `doctor` names that one. If the row is refused, the directory goes the way of a purge.
 - **Redirects:** earlier names of owners and repositories lead to the present ones, for those who may read the repository. For others there is nothing. Whatever takes a name ends its redirect.
 - **Delete:** sets `deleted_at` and `purge_after` (30 days). Undelete clears them. Purging commits a row in `purges` together with the deletion of the repository's row, then removes the directory, then the row in `purges`. If a backup holds `maintenance.lock`, the directory waits for the next time.

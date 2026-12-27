@@ -72,7 +72,7 @@ Seen in the same way on 2026-12-27. `tests/repos/run.py` runs these commands, un
 | `repo delete` | `DELETE R` | Yes. It can be undone for 30 days |
 | `repo browse` | none | It opens `/{owner}/{repo}`, where the web interface has no page yet |
 | `repo clone` | `GET R`, then Git from `clone_url` | Over HTTP: public ones yes, private ones if git has the token in a credential helper, because fj does not pass its own on to Git. Not tried with `--ssh` |
-| `repo fork` | `POST R/forks` | No. The answer is 422 with a sentence, which fj shows |
+| `repo fork` | `POST R/forks` | Yes. Forking one's own repository, or the same one again, is refused with a sentence |
 | `repo watch-status`, `watch` | `GET R/subscription`, `PUT` | It says that you are not subscribed. Watching fails with 405 |
 | `repo star-status`, `star` | `GET user/starred/{owner}/{repo}`, `GET R`, `PUT` | It says that you have not starred it. Starring fails with 404 |
 | `repo migrate` | `POST repos/migrate` | No: 404. Seen once by hand |
@@ -126,17 +126,22 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Deleting | Hides it for 30 days, see below |
 | An earlier name | 307 to the same address with the new name, for all methods and only for those who may read it. Not 301, because another repository can take the name |
 | Archived | Changes are refused with 423 |
-| Search | `uid` finds only what the account owns. That somebody helps elsewhere is not told. Nothing is a fork, mirror, template, starred, or has a topic |
+| Search | `uid` finds only what the account owns. That somebody helps elsewhere is not told. Nothing is a mirror, template, starred, or has a topic. `mode=fork` finds forks and `mode=source` everything else, as far as you may know that something is a fork |
 | Collaborators | Only administrators of the repository see the list. Others can ask for their own `permission` |
 | `assignees` | The people and agents who may write, for those who may write themselves |
-| `forks`, `stargazers`, `subscribers`, `topics`, `languages` | Empty. `languages` is an empty object, because nobody counts them yet |
-| Branches | Never `protected`. `POST` and `PATCH` check whether another name is in the way: 409, and 422 when renaming. Renaming the default branch makes the new one the default |
+| `stargazers`, `subscribers`, `topics`, `languages` | Empty. `languages` is an empty object, because nobody counts them yet |
+| Branches | `user_can_push` and `user_can_merge` say what the rule allows whoever asks, without what a merge request needs besides. `effective_branch_protection_name` is only for those who may write. `POST` and `PATCH` check whether another name is in the way: 409, and 422 when renaming. Renaming the default branch makes the new one the default |
 | Tags | One that points to a file or directory is only in `git/refs` |
 | `git/refs`, `branches`, `tags` | Beyond 100,000 refs nothing is counted or listed, and the total is missing. `git/refs` has at most 5000 in one answer, with `X-Total-Count`. `refs/blood-source/` is not in it |
 | Signatures | Always `verified: false`. If there is one, `reason` says that nobody checked it |
 | Commits | `author` and `committer` are the accounts with this confirmed address, or null. `stats` and `files` are null when they took too long: 10 seconds for one answer. More than 100,000 commits, or 1,000 for a `path`, are not counted: then the headers with totals are missing, and `X-HasMore` and `next` are there |
 | A commit as `.diff` or `.patch`, also at `/{owner}/{repo}/commit/{id}.diff` | The changes against the first parent. A merge has no `.patch`: 422 |
 | Comparing | At most 250 commits, `total_commits` counts all. `base...head` starts where the two parted, `base..head` compares them directly |
+| Forks | 202 when the copy is complete. One for each owner, 409 for another; one's own repository cannot be forked, 422. A fork of a private repository is private for ever: `private: false` is 422. `fork`, `parent` and `forks_count` count only what you may read, so a fork of a repository that is hidden from you looks like any other. The `parent` of a `parent` is null |
+| `sync_fork`, `merge-upstream` | Both do the same: move a branch of the fork to where the original has it, only if that loses nothing, or create it. It is a push of whoever asks, so the rules of the fork hold. If the fork has commits of its own there, `sync_fork` answers 400 and `merge-upstream` 409, also with `ff_only: false`: merge with Git and push. `merge_type` is `fast-forward` or `up-to-date`. A repository that is no fork, or whose original is hidden from you, answers 400 |
+| `branch_protections` | The fields of Forgejo and of Gitea. `apply_to_admins` and `block_admin_merge_override` are one switch, and two different values are 422. What is not enforced cannot be switched on: `require_signed_commits`, `push_whitelist_deploy_keys`, `force_push_allowlist_deploy_keys`, `block_on_codeowner_reviews`, `require_merge_queue` and `merge_queue` are refused with 422, and nothing is stored. The rules are for administrators of the repository. Teams are the roles of the organisation, and one that is listed includes those above it. An `id` is there besides, for `branch_protections/priority` |
+| Patterns of branches and files | `*` is anything but `/`, `**` anything. `?`, brackets, braces and backslashes are refused with 422 rather than read in another way than expected |
+| `statuses/{sha}`, `commits/{ref}/status`, `commits/{ref}/statuses` | Reporting needs the full id of a commit that is in the repository. `target_url` has to begin with `http://` or `https://`. For each commit there are at most 1000 contexts (422), and the last 100 reports of each: older ones go. A warning or a skipped check does not stop a merge |
 | `git/trees` | `per_page` up to 10,000. By name, or by the id of a commit or directory |
 | Files in JSON | At most 6,000,000 bytes, so that the answer stays under 8 MiB: 413 beyond that, for `contents` and `git/blobs`. `raw` sends files of any size |
 | `contents` of a directory | At most 5000 entries, with `X-Total-Count`. `last_commit_sha` is null for what was not found within 5 seconds |

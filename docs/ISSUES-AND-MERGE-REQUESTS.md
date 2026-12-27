@@ -135,6 +135,12 @@ Deleting the branch afterwards is a change of its own. It is lost if the server 
 - A protected branch cannot be deleted, and a push cannot force it unless the rule says so.
 - `applies_to_admins` off means that whoever has `Admin` can merge all the same, and the interface asks before. Pushes follow the rule for everybody.
 - Creating a branch that a pattern protects needs the right to push to it.
+- Pushing, forcing, deleting, merging, approving and merging past the rule each have who may: nobody, whoever may write, or those in a list. Deleting and merging past the rule begin with nobody. Forcing needs the right to push too.
+- A role in a list includes the roles above it. An agent needs to be allowed itself, and its person too.
+- **Protected files** cannot be changed by a push, whoever pushes. **Unprotected files** can be changed also by those who may not push, if the push changes nothing else and neither creates nor forces the branch. What counts is the difference between before and after, for a new branch the one from where it left the default branch.
+- Renaming a branch deletes one name and creates another, and both rules hold. Making another branch the default changes no branch.
+- A switch for something that is not enforced is refused by its name. A rule that seems to protect and does not is worse than none.
+- **Checks of commits**: the last 100 reports for each commit and context stay, for at most 1000 contexts of a commit. Older ones are deleted when a new one comes.
 
 ## Forks
 
@@ -144,7 +150,9 @@ Deleting the branch afterwards is a change of its own. It is lost if the server 
 - A fork of a private repository is private for ever (`stays_private`), and so are its forks. Being made public is refused.
 - If a public repository becomes private, forks that exist stay as they are: what is in them was public. Nobody sees any more where they come from unless they may read the original.
 - Deleting the original changes nothing in a fork. Purging it ends the link.
-- "Sync" brings a branch of the fork up to the same branch of the original, if that loses nothing.
+- "Sync" brings a branch of the fork up to the same branch of the original, if that loses nothing. It is a push of whoever asks. If the original is private and the fork public, nothing is copied. If both are private, the fork stays private from then on.
+- While files are copied, `maintenance.lock` is held shared, as by a backup. So nobody deletes a pack or the original in the middle. Copying needs as much free space as the original has, and 100 MB more.
+- Whether the original can be read, and whether it is private, is asked again in the transaction that writes the row.
 
 ## Webhooks
 
@@ -159,6 +167,6 @@ Deleting the branch afterwards is a change of its own. It is lost if the server 
 
 Written in the transaction of the change, with the number of the issue row in `issue`, and `number`:
 
-`issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.draft`, `merge.ready`. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`), `protection.changed`, `settings.changed`, `webhook.changed`.
+`issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.draft`, `merge.ready`. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`, which not everybody who reads the original may know of), `protection.changed`, `settings.changed`, `webhook.changed`.
 
 `.edited` has `from_title` or `from_body` if they changed. Labels, assignees and milestones have `added` and `removed`, as numbers.

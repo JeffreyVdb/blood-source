@@ -131,6 +131,10 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /branch_protections", 401, 403, 403, 200),
         ("POST /branch_protections", 401, 403, 403, 422),
         ("POST /branch_protections/priority", 401, 403, 403, 422),
+        // A rule can have this name. There is none.
+        ("GET /branch_protections/priority", 401, 403, 403, 404),
+        ("PATCH /branch_protections/priority", 401, 403, 403, 404),
+        ("DELETE /branch_protections/priority", 401, 403, 403, 404),
         ("GET /branch_protections/{name}", 401, 403, 403, 404),
         ("PATCH /branch_protections/{name}", 401, 403, 403, 404),
         ("DELETE /branch_protections/{name}", 401, 403, 403, 404),

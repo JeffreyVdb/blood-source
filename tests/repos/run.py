@@ -36,7 +36,8 @@ GIT = {"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_CONFIG_GLOBAL": 
        "GIT_AUTHOR_NAME": "Zoë", "GIT_AUTHOR_EMAIL": "zoe@example.org", "GIT_COMMITTER_NAME": "Zoë", "GIT_COMMITTER_EMAIL": "zoe@example.org",
        "GIT_AUTHOR_DATE": "1700000000 +0130", "GIT_COMMITTER_DATE": "1700000000 +0130"}
 # Forgejo sends it too, although its description does not say so.
-NOT_DESCRIBED = {"User.username"}
+# `id` is what the address for the order of rules takes.
+NOT_DESCRIBED = {"User.username", "BranchProtection.id"}
 
 
 def b64(data):
@@ -367,7 +368,7 @@ class Repositories(Case):
             self.assertEqual(self.ask(None, "GET", f"{one}/{path}"), [])
             self.assertEqual(self.headers["X-Total-Count"], "0")
         self.ask("bob", "GET", f"{one}/subscription", want=404)
-        self.assertIn("fork", self.ask("carol", "POST", f"{one}/forks", {}, 422)["message"])
+        self.ask("carol", "GET", f"{one}/sync_fork", want=400)
 
 
 class Files(Case):
@@ -935,7 +936,12 @@ class Fj(Case):
     def test_what_does_not_work_yet(self):
         self.create()
         one = "repos/bob/tool"
-        self.runs("repo", "fork", "bob/tool", "--name", "f", asks=[("POST", f"{one}/forks", 422)], says="cannot fork yet", code=1)
+        # It is his own.
+        self.runs("repo", "fork", "bob/tool", "--name", "f", asks=[("POST", f"{one}/forks", 422)], says="belong to somebody else", code=1)
+        self.create("gear", "carol", auto_init=True)
+        self.runs("repo", "fork", "carol/gear", "--name", "f", asks=[("POST", "repos/carol/gear/forks", 202)])
+        self.assertEqual(self.ask("bob", "GET", "repos/bob/f")["parent"]["full_name"], "carol/gear")
+        self.runs("repo", "fork", "carol/gear", asks=[("POST", "repos/carol/gear/forks", 409)], code=1)
         self.runs("repo", "edit", "bob/tool", "--template", "true", asks=[("PATCH", one, 422)], says="templates", code=1)
         self.runs("repo", "watch-status", "bob/tool", asks=[("GET", f"{one}/subscription", 404)], says="not subscribed")
         self.runs("repo", "star-status", "bob/tool", asks=[("GET", "user/starred/bob/tool", 404), ("GET", one, 200)], says="not starred")

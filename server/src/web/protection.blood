@@ -10,6 +10,8 @@ priv const REORDER: u32 = 3
 priv const GET: u32 = 4
 priv const CHANGE: u32 = 5
 priv const DELETE: u32 = 6
+// A rule can be called "priority" like the address for the order. Its ids are this much larger.
+priv const PRIORITY: u32 = 10
 
 pub fn routes() -> Vec<bs.web.Route> {
     let base = "/api/v1/repos/{owner}/{repo}/branch_protections"
@@ -17,6 +19,9 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Get, path: base.clone(), id: LIST },
         bs.web.Route { method: .Post, path: base.clone(), id: CREATE },
         bs.web.Route { method: .Post, path: "$base/priority", id: REORDER },
+        bs.web.Route { method: .Get, path: "$base/priority", id: GET + PRIORITY },
+        bs.web.Route { method: .Patch, path: "$base/priority", id: CHANGE + PRIORITY },
+        bs.web.Route { method: .Delete, path: "$base/priority", id: DELETE + PRIORITY },
     ]
     for (method, id) in [(http.Method.Get, GET), (.Patch, CHANGE), (.Delete, DELETE)] {
         for r in bs.web.wide_routes(method, base, "name", id, .None) { all.push(r.clone()) }
@@ -27,7 +32,7 @@ pub fn routes() -> Vec<bs.web.Route> {
 pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     // The service asks for more, and lets administrators look also while the repository is archived.
     let at = bs.web.repository_at(call, .ReadRepository)?
-    let id = bs.web.plain_id(wide_id)
+    let id = bs.web.plain_id(wide_id) % PRIORITY
     // Before the body is read: whoever may not do it hears that, and not what is wrong with the body.
     if id != LIST && id != GET { let _ = bs.web.repository_at(call, .AdminRepository)? }
     match id {
@@ -47,22 +52,22 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
             bs.web.from_work(try bs.protection.Protections.reorder(at.who, at.it.id, order.ids))?
             bs.web.reply_nothing(mut call)?
         },
-        GET => bs.web.reply_json(mut call, 200, shape_of(bs.web.from_work(try bs.protection.Protections.get(at.who, at.it.id, name_at(call)?))?))?,
+        GET => bs.web.reply_json(mut call, 200, shape_of(bs.web.from_work(try bs.protection.Protections.get(at.who, at.it.id, name_at(call)))?))?,
         CHANGE => {
-            let name = name_at(call)?
+            let name = name_at(call)
             // 404 before anything is said about the body.
             let _ = bs.web.from_work(try bs.protection.Protections.get(at.who, at.it.id, name))?
             let body = bs.web.read_json<RuleBody>(mut call)?
             bs.web.reply_json(mut call, 200, shape_of(bs.web.from_work(try bs.protection.Protections.change(at.who, at.it.id, name, wish_of(body)?))?))?
         },
         _ => {
-            bs.web.from_work(try bs.protection.Protections.delete(at.who, at.it.id, name_at(call)?))?
+            bs.web.from_work(try bs.protection.Protections.delete(at.who, at.it.id, name_at(call)))?
             bs.web.reply_nothing(mut call)?
         },
     }
 }
 
-priv fn name_at(call: httpd.Call) -> str fails { bs.web.Refusal } { (call.param(2) ?? fail bs.web.missing()).clone() }
+priv fn name_at(call: httpd.Call) -> str { (call.param(2) ?? "priority").clone() }
 
 /// `UpdateBranchProtectionPriories` of Gitea.
 @derive(std.Json)
