@@ -24,6 +24,9 @@ pub shareable service VersionControl {
 
     fn list_refs(repo: Repository, query: RefQuery) -> RefPage fails { Error };
     fn read_ref(repo: Repository, name: RefName) -> Option<Ref> fails { Error };
+    /// Every ref with what it points to, except those of the server itself. Fails rather than leaving
+    /// one out, because for `bs.pushes` a ref that is missing here was deleted.
+    fn all_refs(repo: Repository) -> AllRefs fails { Error };
     /// For each ref how many commits only it has, and how many only `base`. `None` for one that is gone.
     fn ahead_behind(repo: Repository, names: Vec<RefName>, base: ObjectId) -> Vec<Option<AheadBehind>> fails { Error };
     /// All of the changes or none, each only if the ref is what it should be before. No hook runs.
@@ -62,6 +65,8 @@ pub shareable service VersionControl {
     fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error };
     /// Whether `old` led to `new`: moving a branch from one to the other loses nothing.
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error };
+    /// As `is_ancestor` for any objects. False if one is no commit, also a tag of one, or is missing.
+    fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error };
 
     // Changes.
 
@@ -117,7 +122,7 @@ pub shareable service VersionControl {
     fn fsck(repo: Repository, kind: FsckKind) -> Vec<Finding> fails { Error };
     /// All refs in the form of `packed-refs`, also those of the server itself. Git reads one after
     /// the other, so this can mix two moments.
-    fn all_refs(repo: Repository) -> Vec<u8> fails { Error };
+    fn packed_refs(repo: Repository) -> Vec<u8> fails { Error };
     /// Whether any ref leads to this object. `false` if it is missing.
     fn is_reachable(repo: Repository, id: ObjectId) -> bool fails { Error };
 }
@@ -131,6 +136,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
 
     fn list_refs(repo: Repository, query: RefQuery) -> RefPage fails { Error } { page_of_refs(repo, query)? }
     fn read_ref(repo: Repository, name: RefName) -> Option<Ref> fails { Error } { one_ref(repo, name)? }
+    fn all_refs(repo: Repository) -> AllRefs fails { Error } { read_all_refs(repo)? }
     fn ahead_behind(repo: Repository, names: Vec<RefName>, base: ObjectId) -> Vec<Option<AheadBehind>> fails { Error } {
         distances(repo, names, base)?
     }
@@ -164,6 +170,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn compare(repo: Repository, base: ObjectId, head: ObjectId) -> Comparison fails { Error } { compare_commits(repo, base, head)? }
     fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error } { find_merge_base(repo, a, b)? }
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error } { leads_to(repo, old, new)? }
+    fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error } { both_lead_to(repo, old, new)? }
 
     fn diff(repo: Repository, query: DiffQuery) -> Diff fails { Error } { make_diff(repo, query)? }
     fn open_diff(repo: Repository, base: DiffBase, head: ObjectId, format: PatchFormat) -> Stream fails { Error } {
@@ -199,6 +206,6 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn count_objects(repo: Repository) -> ObjectCount fails { Error } { measure_objects(repo)? }
     fn remove_stale(repo: Repository, older_than_s: u64) -> Vec<str> fails { Error } { remove_leftovers(repo, older_than_s)? }
     fn fsck(repo: Repository, kind: FsckKind) -> Vec<Finding> fails { Error } { check_repository(repo, kind)? }
-    fn all_refs(repo: Repository) -> Vec<u8> fails { Error } { list_all_refs(repo)? }
+    fn packed_refs(repo: Repository) -> Vec<u8> fails { Error } { list_packed_refs(repo)? }
     fn is_reachable(repo: Repository, id: ObjectId) -> bool fails { Error } { is_led_to(repo, id)? }
 }

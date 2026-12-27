@@ -29,6 +29,14 @@ pub struct RefPage {
     pub unreadable: u64,
 }
 
+/// All refs of a repository, see [[VersionControl.all_refs]].
+@derive(Eq, Show)
+pub struct AllRefs {
+    /// The full name of what `HEAD` names, or nothing if it names no branch.
+    pub head: str,
+    pub targets: Map<str, str>,
+}
+
 /// How many commits only one of two sides has.
 @derive(Copy, Eq, Show)
 pub struct AheadBehind {
@@ -155,7 +163,7 @@ priv fn pair_in(text: [u8], b: u8) -> Option<AheadBehind> {
 
 /// All refs, also those of the server itself, as Git writes them into `packed-refs`: one per line, in
 /// the order of their names. Fails with `Damaged` if one of them cannot be read.
-priv fn list_all_refs(repo: Repository) -> Vec<u8> needs { Machine } fails { Error } {
+priv fn list_packed_refs(repo: Repository) -> Vec<u8> needs { Machine } fails { Error } {
     let cmd = Command { args: ["for-each-ref", "--format=%(objectname) %(refname)"], slot: .Long, limit_ms: LONG_MS }
     let done = attempt(repo, cmd, [], MOST_REFS)?
     if done.cut { fail .TooLarge { max: MOST_REFS } }
@@ -173,7 +181,7 @@ priv const MOST_REFS: u64 = 1_073_741_824
 priv fn tips_of(repo: Repository) -> Vec<str> needs { Machine } fails { Error } {
     let seen: std.Set<str> = std.Set.new()
     let out: Vec<str> = []
-    for line in split_bytes(list_all_refs(repo)?, '\n') {
+    for line in split_bytes(list_packed_refs(repo)?, '\n') {
         let id = id_of_digits(split_bytes(line, ' ')[0]) ?? continue
         if seen.insert(id.hex()) { out.push(id.hex()) }
     }
@@ -186,4 +194,24 @@ priv fn is_led_to(repo: Repository, id: ObjectId) -> bool needs { Machine } fail
     let done = attempt(repo, cmd, [], MOST_OUTPUT)?
     // Git fails if the object is missing. If something else is wrong, nobody can rely on it either.
     done.code == 0 && done.output.is_empty()
+}
+
+priv fn read_all_refs(repo: Repository) -> AllRefs needs { Machine } fails { Error } {
+    // Without the kinds, so that Git does not open every object.
+    let cmd = Command { args: ["for-each-ref", "--exclude=refs/blood-source/", "--format=%(objectname) %(refname)"] }
+    let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    if done.cut { fail .TooLarge { max: MOST_OUTPUT } }
+    if done.code != 0 { fail failure_of(repo, cmd, done) }
+    // It passes over a ref that it cannot read, says so, and still ends well.
+    if !done.errors.is_empty() { fail .Damaged { detail: detail_of(done.errors) } }
+    let targets: Map<str, str> = Map.new()
+    for line in split_bytes(done.output, '\n') {
+        let at = std.bytes.find_byte(line, 0, line.len(), ' ')
+        if at == line.len() { continue }
+        let name = std.bytes.to_str(line[at + 1..line.len()]) ?? fail .Damaged { detail: "a ref has a name that is not UTF-8" }
+        let target = id_of_digits(line[0..at]) ?? fail .Damaged { detail: "a ref points to nothing" }
+        targets.insert(name, target.hex())
+    }
+    let head = read_default_branch(repo)?
+    AllRefs { head: match head { .Some(branch) => branch.full(), .None => "" }, targets }
 }

@@ -1,0 +1,17 @@
+/// What repositories need of Git, from `bs.vcs`.
+namespace bs.repositories
+
+pub layer Git.Real: Git needs { bs.vcs.VersionControl } {
+    fn init(path: str, branch: str) fails { StorageFailed } {
+        let first = branch_of(branch)?
+        let _ = bs.vcs.VersionControl.create(path, first, .Sha1) catch { e => fail StorageFailed { reason: "$e" } }
+    }
+    fn set_head(path: str, branch: str) fails { StorageFailed } {
+        let name = branch_of(branch)?
+        bs.vcs.VersionControl.set_default_branch(bs.vcs.Repository.at(path), name) catch { e => fail StorageFailed { reason: "$e" } }
+    }
+}
+
+priv fn branch_of(name: str) -> bs.vcs.RefName fails { StorageFailed } {
+    bs.vcs.RefName.branch(name) ?? fail StorageFailed { reason: "${bs.system.quoted(name)} cannot be a branch." }
+}

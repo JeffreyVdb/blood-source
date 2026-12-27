@@ -50,7 +50,10 @@ test "the id of a route stays within its subject" {
     for r in bs.web.signin.routes() { assert r.id > 0 && r.id < IDS }
 }
 
-bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.secrets.Secrets.Testing }
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.secrets.Secrets.Testing, bs.vcs.Sys }
+
+/// For [[bs.vcs.Engine.Of]] in tests of routes. It is not looked at before something needs Git.
+pub fn usual_git() -> bs.vcs.Found { bs.vcs.Found { program: "/usr/bin/git", version: bs.vcs.OLDEST, short: 4, long: 4 } }
 
 /// A server without an identity provider.
 pub layer NoProvider: bs.oidc.Provider {
@@ -61,9 +64,9 @@ pub layer NoProvider: bs.oidc.Provider {
 
 /// The checks run on a fresh store, because `Site` needs one.
 priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets,
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
 } fails { http.RouteConflict } {
-    provide { NoProvider, Site(db, Setup {}) } { r.send()? }
+    provide { NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, Site(db, Setup {}) } { r.send()? }
 }
 
 test "answers on a real store" {
@@ -134,7 +137,7 @@ priv layer NoDatabase: sql.Db {
 }
 
 /// The routes of `bs.web` with a database that does not answer.
-priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std.sys.Clock, bs.secrets.Secrets } {
+priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std.sys.Clock, bs.secrets.Secrets, Shared } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for r in all_routes() { b.add(r.method, r.path, r.id, r.policy)? }
     }
@@ -143,12 +146,14 @@ priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std
             Down, NoDatabase, NoProvider, bs.assets.Embedded, FrontOf(Setup {}),
             bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
             bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
+            bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new("/")), bs.repositories.Repositories.Live,
+            bs.pushes.Git.Real, bs.pushes.Pushes.Live,
         } { answer(mut call)? }
     }
 }
 
 test "without a database the process is healthy and not ready" {
-    provide { httpd.Io.Memory, bs.assets.Packed, std.Log.Null, std.sys.Clock.Test, bs.secrets.Secrets.Testing, SiteDown } {
+    provide { TestMachine, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, SiteDown } {
         assert httpd.Request.get("/healthz").send()?.status == 200
         let r = httpd.Request.get("/readyz").send()?
         assert r.status == 503 && std.json.decode<ErrorReply>(r.text())?.url == API_HELP
