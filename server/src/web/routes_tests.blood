@@ -119,6 +119,11 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/blood-source/v1/page/repo/create", 401, 200),
         ("GET /api/blood-source/v1/page/org/create", 401, 200),
 
+        // Gitea's projects of organisations and accounts. There are none.
+        ("GET /api/v1/orgs/{org}/projects", 404, 404),
+        ("GET /api/v1/user/projects", 401, 200),
+        ("GET /api/v1/users/{username}/projects", 200, 200),
+
         // Git. A session counts for nothing here. The table of who may do what is in `tests/git`.
         ("GET /{owner}/{repo}/info/refs", 403, 403),
         ("POST /{owner}/{repo}/git-upload-pack", 401, 401),

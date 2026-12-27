@@ -1,0 +1,202 @@
+/// The columns of a board.
+namespace bs.board
+
+pub const MOST_COLUMNS: u64 = 50
+priv const MOST_IN_NAME: u64 = 50
+/// The highest limit that a column can have.
+pub const MOST_LIMIT: i64 = 100_000
+
+/// What a board has before anybody changes it.
+priv fn usual_columns() -> Vec<Column> {
+    [
+        Column { id: -1, name: "To do", color: "", is_done: false, most: .None, cards: 0, created_at: .None },
+        Column { id: -2, name: "In progress", color: "", is_done: false, most: .None, cards: 0, created_at: .None },
+        Column { id: -3, name: "Done", color: "", is_done: true, most: .None, cards: 0, created_at: .None },
+    ]
+}
+
+@derive(sql.Row)
+priv struct ColumnRow { id: i64, name: str, color: str, is_done: bool, most: Option<i64>, cards: i64, created_at: i64 }
+
+/// The columns that are stored, from left to right, with the number of cards that people see.
+priv fn stored_columns(repository: i64, has: Has) -> Vec<Column> needs { sql.Db } fails { bs.work.Failure } {
+    let rows = bs.work.all<ColumnRow>(sql"SELECT b.id, b.name, b.color, b.is_done, b.most, b.created_at,
+            (SELECT COUNT(*) FROM board_cards c JOIN issues i ON i.id = c.issue_id WHERE c.column_id = b.id AND ${is_shown(has)}) AS cards
+        FROM board_columns b WHERE b.repository_id = $repository ORDER BY b.place, b.id")?
+    [Column { id: r.id, name: r.name.clone(), color: r.color.clone(), is_done: r.is_done, most: r.most, cards: r.cards, created_at: .Some(r.created_at) } for r in rows]
+}
+
+priv fn columns_of(repository: i64, has: Has) -> Vec<Column> needs { sql.Db } fails { bs.work.Failure } {
+    let stored = stored_columns(repository, has)?
+    if stored.is_empty() { usual_columns() } else { stored }
+}
+
+/// Writes the usual columns down if the board has none yet. Every change begins with this.
+priv fn store_columns(repository: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM board_columns WHERE repository_id = $repository)")? == 1 { return }
+    let now = bs.db.now()
+    let place: i64 = 0
+    for c in usual_columns() {
+        place += 1
+        let _ = bs.work.run(sql"INSERT INTO board_columns (repository_id, name, place, is_done, created_at)
+            VALUES ($repository, ${c.name}, $place, ${c.is_done}, $now)")?
+    }
+}
+
+@derive(Copy, sql.Row)
+priv struct Found { id: i64, is_done: bool }
+
+/// The stored column that a client means. A number below 0 is one of the usual columns, from before they were
+/// stored: it means the one with its name, so that two people who both make the first change both succeed.
+priv fn found_column(repository: i64, id: i64) -> Option<Found> needs { sql.Db } fails { bs.work.Failure } {
+    if usual_columns().find({ c => c.id == id }) is .Some(usual) {
+        return bs.work.first<Found>(sql"SELECT id, is_done FROM board_columns
+            WHERE repository_id = $repository AND name = ${usual.name} AND is_done = ${usual.is_done} ORDER BY id LIMIT 1")?
+    }
+    bs.work.first<Found>(sql"SELECT id, is_done FROM board_columns WHERE repository_id = $repository AND id = $id")?
+}
+
+priv fn one_column(repository: i64, id: i64) -> Column needs { sql.Db } fails { bs.work.Failure } {
+    stored_columns(repository, parts_of(repository)?)?.find({ c => c.id == id }) ?? fail bs.work.Failure.NotFound
+}
+
+/// For a change: checks the rights, and makes sure that there are columns.
+priv fn begin_change(who: bs.access.Subject, repository: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ManageIssues)?
+    let _ = parts_of(repository)?
+    store_columns(repository)?
+}
+
+priv fn checked_name(name: str) -> str fails { bs.work.Failure } {
+    let trimmed = name.trim()
+    let is_fine = try bs.accounts.check_text(.ColumnName, trimmed, MOST_IN_NAME)
+    if trimmed.is_empty() || is_fine.is_err() { fail bs.work.Failure.Bad(.BadText { what: .ColumnName, most: MOST_IN_NAME }) }
+    trimmed.clone()
+}
+
+priv fn checked_color(color: str) -> str fails { bs.work.Failure } {
+    let digits = std.text.ascii_lower_str(if color.starts_with("#") { color[1..color.len()].clone() } else { color.clone() })
+    if color == "" { return "" }
+    if digits.len() != 6 { fail bs.work.Failure.Bad(.BadColor) }
+    for b in std.bytes.of_str(digits) { if std.enc.hex_nibble(b) is .None { fail bs.work.Failure.Bad(.BadColor) } }
+    digits.clone()
+}
+
+priv fn checked_limit(most: Option<i64>) -> Option<i64> fails { bs.work.Failure } {
+    let .Some(n) = most else { return .None }
+    if n < 0 || n > MOST_LIMIT { fail bs.work.Failure.Bad(.BadField { field: "limit" }) }
+    if n == 0 { .None } else { .Some(n) }
+}
+
+/// Before another column becomes the one for what is done: there is one at most.
+priv fn clear_done(repository: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"UPDATE board_columns SET is_done = 0 WHERE repository_id = $repository AND is_done = 1")?
+}
+
+/// A new column stands at the right.
+priv fn insert_column(who: bs.access.Subject, repository: i64, new: NewColumn) -> Column needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    begin_change(who, repository)?
+    let (name, color, most) = (checked_name(new.name)?, checked_color(new.color)?, checked_limit(new.most)?)
+    if bs.work.number(sql"SELECT COUNT(*) FROM board_columns WHERE repository_id = $repository")? >= MOST_COLUMNS.to_i64() {
+        fail bs.work.Failure.Conflict(.TooMany { what: .BoardColumns, most: MOST_COLUMNS })
+    }
+    if new.is_done { clear_done(repository)? }
+    let now = bs.db.now()
+    let id = bs.work.insert(sql"INSERT INTO board_columns (repository_id, name, color, place, is_done, most, created_at)
+        SELECT $repository, $name, $color, COALESCE(MAX(place), 0) + 1, ${new.is_done}, $most, $now FROM board_columns WHERE repository_id = $repository
+        RETURNING id")?
+    one_column(repository, id)?
+}
+
+/// Making a column the one for what is done closes nothing, and the other way round opens nothing: only
+/// moving a card does.
+priv fn update_column(who: bs.access.Subject, repository: i64, column: i64, change: ColumnChange) -> Column needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    begin_change(who, repository)?
+    let id = (found_column(repository, column)? ?? fail bs.work.Failure.NotFound).id
+    if change.name is .Some(text) {
+        let name = checked_name(text)?
+        let _ = bs.work.run(sql"UPDATE board_columns SET name = $name WHERE id = $id")?
+    }
+    if change.color is .Some(text) {
+        let color = checked_color(text)?
+        let _ = bs.work.run(sql"UPDATE board_columns SET color = $color WHERE id = $id")?
+    }
+    if change.most is .Some(n) {
+        let most = checked_limit(.Some(n))?
+        let _ = bs.work.run(sql"UPDATE board_columns SET most = $most WHERE id = $id")?
+    }
+    if change.is_done is .Some(is_done) {
+        if is_done { clear_done(repository)? }
+        let _ = bs.work.run(sql"UPDATE board_columns SET is_done = $is_done WHERE id = $id")?
+    }
+    if change.position is .Some(n) {
+        let others = bs.work.ids(sql"SELECT id FROM board_columns WHERE repository_id = $repository AND id <> $id ORDER BY place, id")?
+        let order: Vec<i64> = []
+        for other in others {
+            if order.len().to_i64() == std.num.max(n, 0) { order.push(id) }
+            order.push(other)
+        }
+        if order.len() == others.len() { order.push(id) }
+        number_columns(order)?
+    }
+    one_column(repository, id)?
+}
+
+/// Writes the order down.
+priv fn number_columns(ids: Vec<i64>) needs { sql.Db } fails { bs.work.Failure } {
+    let place: i64 = 0
+    for id in ids {
+        place += 1
+        let _ = bs.work.run(sql"UPDATE board_columns SET place = $place WHERE id = $id")?
+    }
+}
+
+priv fn sort_columns(who: bs.access.Subject, repository: i64, order: Vec<i64>) -> Vec<Column> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    begin_change(who, repository)?
+    let wanted: std.Set<i64> = std.Set.new()
+    // More than there can be would only take time.
+    if order.len() > MOST_COLUMNS { fail bs.work.Failure.Conflict(.Outdated { what: .Board }) }
+    for given in order {
+        let one = found_column(repository, given)? ?? fail bs.work.Failure.Conflict(.Outdated { what: .Board })
+        if !wanted.insert(one.id) { fail bs.work.Failure.Bad(.BadField { field: "order" }) }
+    }
+    // Somebody else added one meanwhile.
+    if bs.work.number(sql"SELECT COUNT(*) FROM board_columns WHERE repository_id = $repository")? != wanted.len().to_i64() {
+        fail bs.work.Failure.Conflict(.Outdated { what: .Board })
+    }
+    number_columns([id for id in wanted.items_view()])?
+    stored_columns(repository, parts_of(repository)?)?
+}
+
+priv fn drop_column(who: bs.access.Subject, repository: i64, column: i64, receiver: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    begin_change(who, repository)?
+    let id = (found_column(repository, column)? ?? fail bs.work.Failure.NotFound).id
+    let others = bs.work.all<Found>(sql"SELECT id, is_done FROM board_columns WHERE repository_id = $repository AND id <> $id ORDER BY is_done, place, id")?
+    // Without any column the board would look as if nobody had ever changed it.
+    if others.is_empty() { fail bs.work.Failure.Conflict(.LastColumn) }
+    let to = others[0]
+    if receiver is .Some(given) {
+        let chosen = found_column(repository, given)? ?? fail bs.work.Failure.Conflict(.Outdated { what: .Board })
+        if chosen.id == id { fail bs.work.Failure.Bad(.CardsNeedColumn) }
+        to = chosen
+    } else if bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM board_cards c JOIN issues i ON i.id = c.issue_id
+            WHERE c.column_id = $id AND ${is_shown(parts_of(repository)?)})")? == 1 {
+        fail bs.work.Failure.Conflict(.CardsNeedColumn)
+    }
+    // Those that nobody sees move too, because deleting the column would delete them: cards of deleted issues,
+    // which can come back, and of a part that is off.
+    let (target, now) = (to.id, bs.db.now())
+    if bs.work.number(sql"SELECT COALESCE(MAX(place), 0) FROM board_cards WHERE column_id = $target")? > LAST_PLACE { number_anew(target)? }
+    let _ = bs.work.run(sql"UPDATE board_cards SET column_id = $target, place = r.new_place, moved_at = $now FROM
+        (SELECT issue_id AS id, (SELECT COALESCE(MAX(place), 0) FROM board_cards WHERE column_id = $target)
+            + $GAP * ROW_NUMBER() OVER (ORDER BY place) AS new_place FROM board_cards WHERE column_id = $id) r
+        WHERE board_cards.issue_id = r.id")?
+    let _ = bs.work.run(sql"DELETE FROM board_columns WHERE id = $id")?
+    if to.is_done {
+        let by = bs.work.doer(who)?
+        for issue in bs.work.ids(sql"SELECT i.id FROM board_cards c JOIN issues i ON i.id = c.issue_id
+                WHERE c.column_id = $target AND i.is_merge = 0 AND i.closed_at IS NULL AND i.deleted_at IS NULL")? {
+            let _ = close_for_now(issue, by, "{\"reason\":\"done\"}")?
+        }
+    }
+}

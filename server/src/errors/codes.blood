@@ -175,6 +175,13 @@ pub enum Code {
     NulInMessage,
     BadDate,
     EarlyDate,
+
+    // The board, references and templates
+    BadColor,
+    CardsNeedColumn,
+    LastColumn,
+    OneBoard,
+    NoProjectWorkflows,
 }
 
 /// The code, the facts and the sentence. A code never says more than its sentence.
@@ -377,6 +384,13 @@ pub fn Code.said(c: Code) -> Said {
         .NulInMessage => said("nul-in-message", "A message cannot hold a NUL."),
         .BadDate => said("bad-date", "A date has to look like 2026-01-31T12:00:00Z."),
         .EarlyDate => said("date-too-early", "A date cannot be before 1970."),
+
+        // The board, references and templates
+        .BadColor => said("bad-color", "A colour has six hexadecimal digits, such as 1d76db."),
+        .CardsNeedColumn => said("cards-need-column", "The column still has cards. Choose another column for them."),
+        .LastColumn => said("last-column", "A board needs at least one column."),
+        .OneBoard => said("one-board", "A repository has exactly one board. It cannot be renamed, closed or deleted, and there cannot be a second one."),
+        .NoProjectWorkflows => said("no-project-workflows", "A board has no workflows here. Closing an issue moves its card to the column for what is done, and the other way round."),
     }
 }
 

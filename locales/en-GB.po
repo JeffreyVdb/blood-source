@@ -2273,6 +2273,34 @@ msgctxt "repository.files"
 msgid "Files"
 msgstr ""
 
+# The board, references and templates.
+
+msgctxt "errors.bad-color"
+msgid "A colour has six hexadecimal digits, such as 1d76db."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-text.column-name"
+msgid "The name of a column has more than {most} characters, or characters that cannot be shown."
+msgstr ""
+
+msgctxt "errors.cards-need-column"
+msgid "The column still has cards. Choose another column for them."
+msgstr ""
+
+msgctxt "errors.last-column"
+msgid "A board needs at least one column."
+msgstr ""
+
+msgctxt "errors.outdated.board"
+msgid "The board has changed in the meantime. Look at it again and retry."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.board-columns"
+msgid "There can be at most {most} columns."
+msgstr ""
+
 #. A tab of a repository, a link to its history, and a heading above commits. A noun.
 msgctxt "repository.commits"
 msgid "Commits"

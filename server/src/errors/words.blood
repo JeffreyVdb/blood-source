@@ -4,18 +4,28 @@ namespace bs.errors
 
 /// What there can be too many of.
 @derive(Copy, Eq, Show)
-pub enum Things { Agents, EmailAddresses }
+pub enum Things {
+    Agents, EmailAddresses,
+    // The board
+    BoardColumns,
+}
 
 pub fn Things.term(t: Things) -> Term {
     match t {
         .Agents => term("agents", "agents"),
         .EmailAddresses => term("email-addresses", "email addresses"),
+        // The board
+        .BoardColumns => term("board-columns", "columns"),
     }
 }
 
 /// A text that people write.
 @derive(Copy, Eq, Show)
-pub enum Text { FullName, Description, Location, Website, KeyTitle, TokenName }
+pub enum Text {
+    FullName, Description, Location, Website, KeyTitle, TokenName,
+    // The board
+    ColumnName,
+}
 
 pub fn Text.term(t: Text) -> Term {
     match t {
@@ -25,6 +35,8 @@ pub fn Text.term(t: Text) -> Term {
         .Website => term("website", "website"),
         .KeyTitle => term("title", "title"),
         .TokenName => term("token-name", "name of a token"),
+        // The board
+        .ColumnName => term("column-name", "name of a column"),
     }
 }
 
@@ -109,12 +121,18 @@ pub fn Needed.term(n: Needed) -> Term {
 
 /// What others changed in the meantime. The English is the start of the sentence.
 @derive(Copy, Eq, Show)
-pub enum Changed { Ref, Branch, File }
+pub enum Changed {
+    Ref, Branch, File,
+    // The board
+    Board,
+}
 
 pub fn Changed.term(c: Changed) -> Term {
     match c {
         .Ref => term("ref", "The branch or tag has changed in the meantime."),
         .Branch => term("branch", "Others changed the branch at the same time."),
         .File => term("file", "The file has changed: its sha is another one now."),
+        // The board
+        .Board => term("board", "The board has changed in the meantime."),
     }
 }

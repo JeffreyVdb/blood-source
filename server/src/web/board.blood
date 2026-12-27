@@ -1,6 +1,179 @@
-/// The board of a repository, at addresses of our own.
+/// The board of a repository, at addresses of our own. [[project_routes]] has Gitea's for the same board.
+///
+///     GET    .../board?limit=            every column with its first cards, and how many issues have no card
+///     GET    .../board/unplaced          open issues without a card: ?q=, ?type=issues|pulls|all, ?page=, ?limit=
+///     GET    .../board/columns/{id}/cards?after=&limit=    the cards behind an issue
+///     POST   .../board/columns           {"name", "color", "done", "limit"}
+///     PUT    .../board/columns           {"order": [every id]}
+///     PATCH  .../board/columns/{id}      the fields of POST. A limit of 0 is none
+///     DELETE .../board/columns/{id}?to=  `to` gets the cards
+///     PUT    .../board/cards/{number}    {"column", "after", "before"}, the last two being issues or null
+///     DELETE .../board/cards/{number}
 namespace bs.web.board
 
-pub fn routes() -> Vec<bs.web.Route> { [] }
+priv const SHOW: u32 = 1
+priv const UNPLACED: u32 = 2
+priv const CARDS: u32 = 3
+priv const ADD: u32 = 4
+priv const ORDER: u32 = 5
+priv const CHANGE: u32 = 6
+priv const DROP: u32 = 7
+priv const MOVE: u32 = 8
+priv const REMOVE: u32 = 9
 
-pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } { () }
+pub fn routes() -> Vec<bs.web.Route> {
+    let base = "/api/blood-source/v1/repos/{owner}/{repo}/board"
+    let all: Vec<bs.web.Route> = [
+        bs.web.Route { method: .Get, path: base.clone(), id: SHOW },
+        bs.web.Route { method: .Get, path: "$base/unplaced", id: UNPLACED },
+        bs.web.Route { method: .Get, path: "$base/columns/{column}/cards", id: CARDS },
+        bs.web.Route { method: .Post, path: "$base/columns", id: ADD },
+        bs.web.Route { method: .Put, path: "$base/columns", id: ORDER },
+        bs.web.Route { method: .Patch, path: "$base/columns/{column}", id: CHANGE },
+        bs.web.Route { method: .Delete, path: "$base/columns/{column}", id: DROP },
+        bs.web.Route { method: .Put, path: "$base/cards/{number}", id: MOVE },
+        bs.web.Route { method: .Delete, path: "$base/cards/{number}", id: REMOVE },
+    ]
+    for r in project_routes() { all.push(r.clone()) }
+    all
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id >= FIRST_OF_PROJECTS {
+        handle_project(mut call, id)?
+        return
+    }
+    let reads = id == SHOW || id == UNPLACED || id == CARDS
+    let at = bs.web.repository_at(call, if reads { .ReadIssues } else { .ManageIssues })?
+    match id {
+        SHOW => show(mut call, at)?,
+        UNPLACED => unplaced(mut call, at)?,
+        CARDS => {
+            let after = wanted_number(call, "after")?
+            let found = bs.web.from_work(try bs.board.Board.cards(at.who, at.it.id, bs.web.number(call, "column")?, after, wanted_cards(call)))?
+            bs.web.reply_json(mut call, 200, CardsShape { cards: [card_shape(c) for c in found.items], more: found.more })?
+        },
+        ADD => {
+            let sent = bs.web.read_json<ColumnSent>(mut call)?
+            let new = bs.board.NewColumn {
+                name: sent.name.clone() ?? "", color: sent.color.clone() ?? "", is_done: sent.done ?? false, most: sent.limit,
+            }
+            bs.web.reply_json(mut call, 201, column_shape(bs.web.from_work(try bs.board.Board.add_column(at.who, at.it.id, new))?))?
+        },
+        ORDER => {
+            let order = bs.web.read_json<OrderSent>(mut call)?.order
+            let all = bs.web.from_work(try bs.board.Board.order_columns(at.who, at.it.id, order))?
+            bs.web.reply_json(mut call, 200, [column_shape(c) for c in all])?
+        },
+        CHANGE => {
+            let sent = bs.web.read_json<ColumnSent>(mut call)?
+            let change = bs.board.ColumnChange { name: sent.name.clone(), color: sent.color.clone(), is_done: sent.done, most: sent.limit }
+            let column = bs.web.number(call, "column")?
+            bs.web.reply_json(mut call, 200, column_shape(bs.web.from_work(try bs.board.Board.change_column(at.who, at.it.id, column, change))?))?
+        },
+        DROP => {
+            let to = wanted_number(call, "to")?
+            bs.web.from_work(try bs.board.Board.delete_column(at.who, at.it.id, bs.web.number(call, "column")?, to))?
+            bs.web.reply_nothing(mut call)?
+        },
+        MOVE => {
+            let sent = bs.web.read_json<MoveSent>(mut call)?
+            let to = bs.board.Move { column: sent.column, after: sent.after, before: sent.before }
+            let p = bs.web.from_work(try bs.board.Board.place(at.who, at.it.id, .Number(bs.web.number(call, "number")?), to))?
+            let state = if p.is_closed { "closed" } else { "open" }
+            bs.web.reply_json(mut call, 200, MovedShape { number: p.number, column: p.column, after: p.after, before: p.before, state })?
+        },
+        REMOVE => {
+            bs.web.from_work(try bs.board.Board.remove(at.who, at.it.id, .Number(bs.web.number(call, "number")?), .None))?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => (),
+    }
+}
+
+@derive(std.Json)
+priv struct ColumnSent { name: Option<str>, color: Option<str>, done: Option<bool>, limit: Option<i64> }
+@derive(std.Json)
+priv struct OrderSent { order: Vec<i64> }
+@derive(Copy, std.Json)
+priv struct MoveSent { column: i64, after: Option<i64>, before: Option<i64> }
+
+@derive(std.Json)
+pub struct ColumnShape { pub id: i64, pub name: str, pub color: str, pub done: bool, pub limit: Option<i64>, pub count: i64 }
+
+@derive(std.Json)
+pub struct LabelShape { pub name: str, pub color: str }
+
+@derive(std.Json)
+pub struct CardShape {
+    pub number: i64,
+    pub title: str,
+    /// `issue` or `merge`.
+    pub kind: str,
+    /// `open`, `closed`, or `merged`.
+    pub state: str,
+    pub reason: Option<str>,
+    pub draft: bool,
+    pub comments: i64,
+    pub labels: Vec<LabelShape>,
+    pub assignees: Vec<str>,
+    pub milestone: Option<str>,
+    pub due: Option<str>,
+    pub updated: str,
+}
+
+@derive(std.Json)
+priv struct FilledShape { id: i64, name: str, color: str, done: bool, limit: Option<i64>, count: i64, cards: Vec<CardShape>, more: bool }
+/// `unplaced` counts issues only. `stored` is false as long as nobody has changed the board.
+@derive(std.Json)
+priv struct BoardShape { columns: Vec<FilledShape>, unplaced: i64, stored: bool, editable: bool }
+@derive(std.Json)
+priv struct CardsShape { cards: Vec<CardShape>, more: bool }
+@derive(std.Json)
+priv struct MovedShape { number: i64, column: i64, after: Option<i64>, before: Option<i64>, state: str }
+
+pub fn column_shape(c: bs.board.Column) -> ColumnShape {
+    ColumnShape { id: c.id, name: c.name.clone(), color: c.color.clone(), done: c.is_done, limit: c.most, count: c.cards }
+}
+
+pub fn card_shape(c: bs.board.Card) -> CardShape {
+    CardShape {
+        number: c.number, title: c.title.clone(), kind: if c.is_merge { "merge" } else { "issue" },
+        state: if c.is_merged { "merged" } else if c.is_closed { "closed" } else { "open" }, reason: c.close_reason.clone(), draft: c.is_draft,
+        comments: c.comments, labels: [LabelShape { name: l.name.clone(), color: l.color.clone() } for l in c.labels], assignees: c.assignees.clone(),
+        milestone: c.milestone.clone(), due: bs.web.time_or_none(c.due_at), updated: bs.web.time_text(c.updated_at),
+    }
+}
+
+priv fn wanted_number(call: httpd.Call, name: str) -> Option<i64> fails { bs.web.Refusal } {
+    let .Some(text) = call.query(name) else { return .None }
+    .Some(std.num.parse_i64(text) ?? fail bs.web.refuse(422, .BadField { field: name.clone() }))
+}
+
+/// How many cards of a column go into one answer.
+priv const USUAL_CARDS: u64 = 30
+priv const MOST_CARDS: u64 = 100
+priv fn wanted_cards(call: httpd.Call) -> u64 { std.num.clamp(std.num.parse_u64(call.query("limit") ?? "") ?? USUAL_CARDS, 1, MOST_CARDS) }
+
+priv fn show(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let found = bs.web.from_work(try bs.board.Board.show(at.who, at.it.id, wanted_cards(call)))?
+    let columns: Vec<FilledShape> = []
+    for (c, some) in found.columns {
+        columns.push(FilledShape {
+            id: c.id, name: c.name.clone(), color: c.color.clone(), done: c.is_done, limit: c.most, count: c.cards,
+            cards: [card_shape(one) for one in some.items], more: some.more,
+        })
+    }
+    let stored = columns.any({ c => c.id > 0 })
+    // For showing only. Each change is decided by itself.
+    let editable = at.it.permission.includes(.Write) && at.it.archived_at is .None
+    bs.web.reply_json(mut call, 200, BoardShape { columns, unplaced: found.unplaced, stored, editable })?
+}
+
+priv fn unplaced(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let kind: bs.board.Unplaced = match call.query("type") ?? "" { "pulls" => .Merges, "all" => .Both, _ => .Issues }
+    let page = bs.web.wanted_page(call)
+    let found = bs.web.from_work(try bs.board.Board.unplaced(at.who, at.it.id, kind, call.query("q") ?? "", page))?
+    bs.web.set_page_headers(mut call, page, found.total)
+    bs.web.reply_json(mut call, 200, [card_shape(c) for c in found.items])?
+}

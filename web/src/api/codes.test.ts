@@ -28,6 +28,7 @@ const ONLY_PROGRAMS = new Set(
   no-team-repositories no-template-repositories not-base64 not-there-yet nothing-changed
   nul-in-message object-format-undecided other-object-format path-missing
   profile-always-public ref-changed-twice several-authorizations token-scope-missing
+  no-project-workflows one-board
   `.match(/\S+/g),
 );
 
