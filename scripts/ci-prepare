@@ -8,15 +8,31 @@ set -euo pipefail
 
 as_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
 
+# GitHub's Ubuntu 24.04 images ship clang-18 and lld-18; link the unversioned names to skip apt.
+if ! have clang && have clang-18; then
+    as_root ln -sfn "$(command -v clang-18)" /usr/local/bin/clang
+fi
+if ! have ld.lld && have ld.lld-18; then
+    as_root ln -sfn "$(command -v ld.lld-18)" /usr/local/bin/ld.lld
+fi
+if ! have lld && have lld-18; then
+    as_root ln -sfn "$(command -v lld-18)" /usr/local/bin/lld
+fi
+
 packages=()
 for package in binutils clang curl git libclang-rt-18-dev lld openssh-client openssh-server podman python3 xz-utils; do
+    case $package in
+        clang) if have clang; then continue; fi ;;
+        lld) if have ld.lld; then continue; fi ;;
+    esac
     dpkg-query --show --showformat='${Status}' "$package" 2>/dev/null | grep -c '^install ok' >/dev/null ||
         packages+=("$package")
 done
 if [ "${#packages[@]}" -gt 0 ]; then
     say "Installing ${packages[*]}"
     as_root apt-get update --quiet=2
-    as_root env DEBIAN_FRONTEND=noninteractive apt-get install --quiet=2 --yes --no-install-recommends "${packages[@]}"
+    as_root env DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l \
+        apt-get install --quiet=2 --yes --no-install-recommends "${packages[@]}"
 fi
 
 # Tests of a full disk mount a small file system in a user namespace, which Ubuntu 24.04 forbids.

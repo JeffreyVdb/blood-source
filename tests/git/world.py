@@ -96,14 +96,14 @@ MaxStartups 500
 class World:
     """A data directory, its server and its people. `people` get a token and an SSH key each."""
 
-    def __init__(self, top, people=("ada", "bob"), config="", ssh=True):
+    def __init__(self, top, people=("ada", "bob"), config="", ssh=True, passwords=False):
         self.top = Path(top)
         self.data, self.home, self.work = self.top / "data", self.top / "home", self.top / "work"
         self.home.mkdir()
         self.work.mkdir()
         run = self.top / "run"
         run.mkdir()
-        self.server, self.sshd, self.tokens = None, None, {}
+        self.server, self.sshd, self.tokens, self.passwords = None, None, {}, passwords
         self.config = self.top / "config.toml"
         port = 22
         if ssh:
@@ -121,9 +121,12 @@ class World:
         assert not ok or r.returncode == 0, (words, r.stderr)
         return r.stdout.strip()
 
-    def add_person(self, name):
-        self.admin("person", "create", name, *(["--admin"] if not self.tokens else []), "--email", f"{name}@example.org", "--password-stdin",
-                   stdin=accounts.PASSWORD)
+    def add_person(self, name, password=None):
+        words = ["person", "create", name, *(["--admin"] if not self.tokens else []), "--email", f"{name}@example.org"]
+        if self.passwords if password is None else password:
+            self.admin(*words, "--password-stdin", stdin=accounts.PASSWORD)
+        else:
+            self.admin(*words)
         self.tokens[name] = self.admin("token", "create", name, "--name", "t", "--scopes", "all")
         self.add_key(name)
 

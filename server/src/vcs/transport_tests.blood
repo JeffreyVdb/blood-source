@@ -144,8 +144,13 @@ test "a real client clones, pushes with our hooks only, and asks for an archive"
             assert said.code == 1 && std.text.from_utf8_lossy(said.errors).contains("not today") && refused.code == 0
             assert VersionControl.read_ref(repo, branch("new/x"))? is .Some(_)
 
-            let (_, tar) = with_client(dir, ["archive", "--remote=x:r", "--format=zip", "main", "more"], repo, .Archive, ExchangeOptions {})?
-            assert tar.code == 0 && tar.output.view_of()[0..2] == b"PK"
+            // Write the archive to a file: with_client reads the client's stdout only after serve_one ends,
+            // so a 900 KB archive on stdout would fill the pipe and wait for the 20 s idle timeout.
+            let archive = "$dir/archive.zip"
+            let (archived, tar) = with_client(dir, ["archive", "--remote=x:r", "--format=zip", "-o", archive.clone(), "main", "more"], repo, .Archive, ExchangeOptions {})?
+            assert archived.code == 0 && !archived.is_peer_gone && tar.code == 0
+            let zip = std.sys.Fs.read(archive)?
+            assert zip.len() > 900_000 && zip.view_of()[0..2] == b"PK"
         }
     }
 }

@@ -1,8 +1,15 @@
 // The pages that show files, on ada/showcase and its neighbours from source_example.py.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { after, before, describe, it } from "node:test";
-import { axePath, DESKTOP, launch, openTab, PHONE, visit } from "./browser.mjs";
+import {
+  axeSource,
+  contextPool,
+  DESKTOP,
+  launch,
+  openTab,
+  PHONE,
+  visit,
+} from "./browser.mjs";
 
 const { address, people } = JSON.parse(process.env.EXAMPLE);
 const NARROW = { width: 320, height: 640 };
@@ -70,28 +77,50 @@ const LOOKS = [
 ];
 
 describe("pages of files", { concurrency: 6 }, () => {
-  for (const [who, address] of LOOKS) {
+  let pool;
+  before(() => (pool = contextPool(browser, { address })));
+  after(() => pool.close());
+  for (const [who, target] of LOOKS) {
     for (const [name, size] of [
       ["desktop", DESKTOP],
       ["phone", PHONE],
       ["a narrow phone", NARROW],
     ]) {
       const touch = size !== DESKTOP;
-      inPage(`${address} on ${name}`, { who, size, touch }, async (page) => {
-        await visit(page, address);
-        const [inner, wide] = await page.evaluate(() => [
-          innerWidth,
-          document.documentElement.scrollWidth,
-        ]);
-        assert.ok(wide <= inner, `${wide} pixels wide in a window of ${inner}`);
-        await page.evaluate(await readFile(axePath, "utf8"));
-        const found = await page.evaluate(() =>
-          window.axe.run(document, { resultTypes: ["violations"] }),
-        );
-        const words = found.violations.map(
-          (v) => `${v.id}: ${v.nodes.map((n) => n.html).join(" | ")}`,
-        );
-        assert.deepEqual(words, []);
+      it(`${target} on ${name}`, { timeout: 60_000 }, async () => {
+        const page = await pool.open({
+          cookie: people[who]?.cookie,
+          size,
+          touch,
+        });
+        const strangers = [];
+        page.on("request", (request) => {
+          if (!request.url().startsWith(address)) strangers.push(request.url());
+        });
+        try {
+          await visit(page, target);
+          const [inner, wide] = await page.evaluate(() => [
+            innerWidth,
+            document.documentElement.scrollWidth,
+          ]);
+          assert.ok(
+            wide <= inner,
+            `${wide} pixels wide in a window of ${inner}`,
+          );
+          await page.evaluate(axeSource);
+          const found = await page.evaluate(() =>
+            window.axe.run(document, { resultTypes: ["violations"] }),
+          );
+          const words = found.violations.map(
+            (v) => `${v.id}: ${v.nodes.map((n) => n.html).join(" | ")}`,
+          );
+          assert.deepEqual(words, []);
+          assert.equal(await page.evaluate(() => window.hacked), undefined);
+          assert.deepEqual(strangers, []);
+          assert.deepEqual(page.problems, []);
+        } finally {
+          await page.close();
+        }
       });
     }
   }

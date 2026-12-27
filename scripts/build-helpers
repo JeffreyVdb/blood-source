@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# Builds the helper programs used by external tests against scripts/sysroot, so link_desk works on
+# both the host and Enterprise Linux 9 and all four share one incremental database.
+#
+#   scripts/build-helpers [--target linux-x64|linux-arm64] [--dir DIR]
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+usage="usage: scripts/build-helpers [--target linux-x64|linux-arm64] [--dir DIR]"
+target=$(host_target)
+out_dir=$build_dir/helpers
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --target)
+            [ "$#" -ge 2 ] || die "$usage"
+            target=$2
+            shift
+            ;;
+        --dir)
+            [ "$#" -ge 2 ] || die "$usage"
+            out_dir=$2
+            shift
+            ;;
+        *) die "$usage" ;;
+    esac
+    shift
+done
+
+case $target in
+    linux-x64) cpu=x86-64-v2 ;;
+    linux-arm64) cpu=generic ;;
+    *) die "unknown target $target. $usage" ;;
+esac
+
+use_blood
+write_build_info
+# server/src/assets/embedded.c includes web.inc, though none of the test helpers serves the web UI.
+if [ ! -f "$root/server/generated/web.inc" ]; then
+    "$root/scripts/pack-web" --empty
+fi
+sysroot=$("$root/scripts/sysroot" "$target")
+
+mkdir -p "$build_dir/cc/$target" "$build_dir/db" "$out_dir"
+cat > "$build_dir/cc/$target/clang.$$" <<END
+#!/bin/sh
+exec "$(command -v clang)" --sysroot="$sysroot" "\$@"
+END
+chmod +x "$build_dir/cc/$target/clang.$$"
+mv "$build_dir/cc/$target/clang.$$" "$build_dir/cc/$target/clang"
+
+unset BLOOD_LTO BLOOD_PGO_USE BLOOD_PGO_GENERATE BLOOD_KEEP_SYMS BLOOD_EMIT_RELOCS
+export BLOOD_NO_RELR=1 BLOOD_CC="$build_dir/cc/$target/clang" BLOOD_CPU=$cpu
+cd "$root"
+for spec in \
+    "link_desk:bs.testing.link_desk.main" \
+    "store_writer:bs.testing.store_writer.main" \
+    "oidc_client:bs.testing.oidc_client.main" \
+    "repository_writer:bs.testing.repository_writer.main"; do
+    name=${spec%%:*}
+    entry=${spec#*:}
+    blood --frozen --db "$build_dir/db/helpers-$target" build --target "$target" "$entry" -o "$out_dir/$name"
+    say "$out_dir/$name ($(stat -c %s "$out_dir/$name") bytes)"
+done

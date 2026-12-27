@@ -1,18 +1,28 @@
 #!/usr/bin/env bash
 # Makes a fresh clone ready to work on. Run it again at any time.
 #
-#   scripts/setup [--tools]
+#   scripts/setup [--tools] [--no-web | --web-only]
 #
 # --tools also fetches the checkers for shell scripts and workflows into build/tools.
+# --no-web skips installing and building web/ (for steps that build web/ afterwards or not at all).
+# --web-only only installs web/ packages (for browser tests against an already-built binary).
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
 
+usage="usage: scripts/setup [--tools] [--no-web | --web-only]"
 tools=no
-case ${1:-} in
-    '') ;;
-    --tools) tools=yes ;;
-    *) die "usage: scripts/setup [--tools]" ;;
-esac
+web=yes
+web_only=no
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --tools) tools=yes ;;
+        --no-web) web=no ;;
+        --web-only) web_only=yes ;;
+        *) die "$usage" ;;
+    esac
+    shift
+done
+[ "$web_only" = no ] || [ "$web" = yes ] || die "$usage"
 
 # --- Programs ---
 
@@ -20,6 +30,34 @@ missing=()
 need() { # program, Ubuntu package, Arch package
     have "$1" || missing+=("$(printf '  %-10s Ubuntu: apt install %-14s Arch: pacman -S %s' "$1" "$2" "$3")")
 }
+check_node() {
+    # shellcheck disable=SC2016 # ${...} is for JavaScript
+    node -e '
+        const wanted = require(process.argv[1]).engines?.node ?? "";
+        const least = wanted.match(/^>=\s*(\d+)\.?(\d*)\.?(\d*)$/)?.slice(1).map(Number) ?? [];
+        const have = process.versions.node.split(".").map(Number);
+        const at = least.findIndex((n, i) => n !== have[i]);
+        if (at >= 0 && have[at] < least[at]) {
+            console.error(`error: web/ needs Node ${wanted}, this is ${process.versions.node}. ` +
+                "The package of Ubuntu 24.04 is too old: see https://nodejs.org/en/download.");
+            process.exit(1);
+        }' "$root/web/package.json"
+}
+
+if [ "$web_only" = yes ]; then
+    need node "nodejs (22+)" nodejs
+    need npm npm npm
+    if [ "${#missing[@]}" -gt 0 ]; then
+        printf 'Missing required programs:\n' >&2
+        printf '%s\n' "${missing[@]}" >&2
+        exit 1
+    fi
+    check_node
+    install_web
+    say "Ready."
+    exit 0
+fi
+
 need git git git
 need curl curl curl
 need tar tar tar
@@ -29,32 +67,29 @@ need ld.lld lld lld
 need ar binutils binutils
 need readelf binutils binutils
 need python3 python3 python
-need node "nodejs (22+)" nodejs
-need npm npm npm
+if [ "$web" = yes ]; then
+    need node "nodejs (22+)" nodejs
+    need npm npm npm
+fi
 if [ "${#missing[@]}" -gt 0 ]; then
     printf 'Missing required programs:\n' >&2
     printf '%s\n' "${missing[@]}" >&2
     exit 1
 fi
-# shellcheck disable=SC2016 # ${...} is for JavaScript
-node -e '
-    const wanted = require(process.argv[1]).engines?.node ?? "";
-    const least = wanted.match(/^>=\s*(\d+)\.?(\d*)\.?(\d*)$/)?.slice(1).map(Number) ?? [];
-    const have = process.versions.node.split(".").map(Number);
-    const at = least.findIndex((n, i) => n !== have[i]);
-    if (at >= 0 && have[at] < least[at]) {
-        console.error(`error: web/ needs Node ${wanted}, this is ${process.versions.node}. ` +
-            "The package of Ubuntu 24.04 is too old: see https://nodejs.org/en/download.");
-        process.exit(1);
-    }' "$root/web/package.json"
+if [ "$web" = yes ]; then check_node; fi
 clang_major=$(clang -dumpversion | cut -d. -f1)
 [ "$clang_major" -ge 16 ] || die "Blood needs Clang 16 or later, this is $clang_major"
+probes=()
 for s in address thread undefined; do
-    if ! echo 'int main(void){return 0;}' | clang -fsanitize="$s" -x c - -o "$build_dir/.probe" 2>/dev/null; then
-        warn "Clang cannot link with -fsanitize=$s, which scripts/check needs. Ubuntu: apt install libclang-rt-$clang_major-dev. Arch: pacman -S compiler-rt."
-    fi
-    rm -f "$build_dir/.probe"
+    (
+        if ! echo 'int main(void){return 0;}' | clang -fsanitize="$s" -x c - -o "$build_dir/.probe-$s" 2>/dev/null; then
+            warn "Clang cannot link with -fsanitize=$s, which scripts/check needs. Ubuntu: apt install libclang-rt-$clang_major-dev. Arch: pacman -S compiler-rt."
+        fi
+        rm -f "$build_dir/.probe-$s"
+    ) &
+    probes+=("$!")
 done
+for job in "${probes[@]}"; do wait "$job"; done
 
 # --- Compiler ---
 
@@ -88,22 +123,27 @@ list_tag=$(sed -n 's/.* at the tag \(v[0-9.]*\)\..*/\1/p' "$root/scripts/licence
 licences=https://raw.githubusercontent.com/spdx/license-list-data/$list_tag
 # GitHub refuses some of many small requests at times. The hashes make any source as good as another.
 licences_mirror=https://cdn.jsdelivr.net/gh/spdx/license-list-data@$list_tag
-jobs=()
-while read -r sum path; do
-    fetch "$sum" "$build_dir/downloads/licences/$(basename "$path")" "$licences/$path" "$licences_mirror/$path" &
-    jobs+=("$!")
-    if [ "${#jobs[@]}" -eq 10 ]; then
-        for job in "${jobs[@]}"; do wait "$job"; done
-        jobs=()
-    fi
-done < <(grep -v '^#' "$root/scripts/licences.lock")
-for job in "${jobs[@]}"; do wait "$job"; done
+# Fast path when all cached licence files already match their expected SHA-256.
+if ! awk -v dir="$build_dir/downloads/licences" '!/^#/ && NF == 2 {
+    n = split($2, parts, "/"); printf "%s  %s/%s\n", $1, dir, parts[n]
+}' "$root/scripts/licences.lock" | sha256sum --check --status 2>/dev/null; then
+    jobs=()
+    while read -r sum path; do
+        fetch "$sum" "$build_dir/downloads/licences/$(basename "$path")" "$licences/$path" "$licences_mirror/$path" &
+        jobs+=("$!")
+        if [ "${#jobs[@]}" -eq 10 ]; then
+            for job in "${jobs[@]}"; do wait "$job"; done
+            jobs=()
+        fi
+    done < <(grep -v '^#' "$root/scripts/licences.lock")
+    for job in "${jobs[@]}"; do wait "$job"; done
+fi
 
 # --- Packages and generated files ---
 
 (cd "$root" && blood pkg fetch)
 write_build_info
-build_web
+if [ "$web" = yes ]; then build_web; fi
 
 # --- Checkers ---
 
