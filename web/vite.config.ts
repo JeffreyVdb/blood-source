@@ -49,6 +49,7 @@ export default defineConfig({
     proxy: {
       '/api': server,
       '/user/oauth2': server,
+      '/licences.txt': server,
       // Files as they are.
       '^/[^/]+/[^/]+/(raw|media|archive)/': server,
     },

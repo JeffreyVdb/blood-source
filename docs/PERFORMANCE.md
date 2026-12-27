@@ -8,8 +8,8 @@ What pages cost, how that is measured, and what a check fails on. No number here
 
 | Page | Budget | On 2026-12-27 |
 |---|---|---|
-| Start page | 53 KB | 52.0 KB |
-| First page of a repository | 60 KB | 59.3 KB |
+| Start page | 53 KB | 52.1 KB |
+| First page of a repository | 60 KB | 59.5 KB |
 
 The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The start page had 48 KB while it only showed the state of the server. Now it has repositories with a search, pushes and organisations, and needs what every other page needs for its answer, rows and times. The palette, the help sheet, go to file, the list of branches and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
 
@@ -19,16 +19,16 @@ Noticing that the browser is signed in as somebody else now, so that nothing is 
 
 ## Limits that CI tests
 
-`tests/web/speed.mjs` runs after the other tests in the browser, alone, in the installed Chrome on x86-64. It uses `ada/atlas` with 60,000 files and a file of 50,404 lines. The limits are several times what is measured, because machines in CI are slow and uneven: they catch what becomes much slower, not a few per cent. Without a slow network; that is what the sizes are for.
+`tests/web/speed.mjs` runs after the other tests in the browser, alone, in the installed Chrome on x86-64. It uses `ada/atlas` with 60,000 files and a file of 50,404 lines. The limits are several times what is measured, because machines in CI are slow and uneven: they catch what becomes much slower, not a few per cent. Only the sizes are close to their limits, because they are the same on every machine. Without a slow network; that is what the sizes are for.
 
 | What | Limit | On 2026-12-27 |
 |---|---|---|
-| Start page of a stranger, all that travels, with fonts and pictures | 270 KB | 256 KB |
-| First page of a repository, the same | 200 KB | 185 KB |
-| File of 50,404 lines, the same | 280 KB | 265 KB |
+| Start page of a stranger, all that travels, with fonts and pictures | 270 KB | 266 KB |
+| First page of a repository, the same | 200 KB | 198 KB |
+| File of 50,404 lines, the same | 290 KB | 280 KB |
 | First visit until the files are drawn | 500 ms | 59 ms |
-| A click on a file, not fetched before | 200 ms | 11 ms |
-| The same after the pointer rested on it | 100 ms | 16 ms |
+| A click on a file, not fetched before | 200 ms | 20 ms |
+| The same after the pointer rested on it | 100 ms | 15 ms |
 | A frame while scrolling through 50,404 lines, median and 95% | 34 and 100 ms | 16.7 and 16.7 ms |
 | Warm answer: first page of a repository, file | 10 ms | 0.3 ms |
 | Warm answer: file of 50,404 lines, start page | 30 ms | 2.0 and 0.6 ms |

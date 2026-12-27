@@ -132,7 +132,7 @@ not-there-yet {"what":"wiki"} Blood Source does not have a wiki yet. Leave the f
 nothing-changed {} The files are like this already, so there is nothing to commit.
 nul-in-message {} A message cannot hold a NUL.
 object-format-undecided {} Another push to this empty repository is under way, in another object format. Try again when it is over.
-other-account {} This browser is signed in as another account now. Load the page again to go on as that one.
+other-account {} This browser is now signed in as another account. Reload the page to go on as that one.
 other-object-format {"repository":"sha1","push":"sha256"} The repository has objects in the format sha1, and this push has sha256. Git cannot mix them. Create another repository for it.
 other-object-format {"repository":"sha256","push":"sha1"} The repository has objects in the format sha256, and this push has sha1. Git cannot mix them. Create another repository for it.
 other-site {} This request did not come from a page of this server. If it did, check that public_url in the settings is the address in the browser.

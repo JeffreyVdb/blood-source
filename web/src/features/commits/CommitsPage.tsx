@@ -3,11 +3,12 @@ import * as common from '#texts/common';
 import * as t from '#texts/commits';
 import { createEffect, createMemo, For, onSettled, Show } from 'solid-js';
 import { forget, pageAddress } from '../../api/page';
-import { usePatience } from '../../api/patient';
+import { usePatience, type Later } from '../../api/patient';
 import type { CommitsData } from '../../api/shapes-history';
 import { pointAddress, pointName, repoAddress } from '../../app/addresses';
 import { useActions } from '../../app/actions';
 import { Answered } from '../../app/Answered';
+import { Awaited } from '../../app/Awaited';
 import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
@@ -38,7 +39,7 @@ function Commits(props: { data: CommitsData }) {
     if (path) return t.titleOfPath({ path });
     return point ? t.titleAt({ point: pointName(point) }) : t.titleOfAll;
   };
-  usePatience(
+  const later = usePatience(
     () => props.data,
     ({ complete, path, graph }) => !complete || (!path && !graph),
   );
@@ -92,7 +93,7 @@ function Commits(props: { data: CommitsData }) {
       <Show when={props.data.path} fallback={<CommitList repo={props.data.repo} list={list()} />}>
         <Days data={props.data} list={list()} />
       </Show>
-      <More list={list()} />
+      <More list={list()} lacks={!props.data.complete} later={later} />
     </Page>
   );
 }
@@ -115,7 +116,7 @@ function Days(props: { data: CommitsData; list: Loaded }) {
 }
 
 /** Adds commits before somebody gets to the end, and says when there is no more or it failed. */
-function More(props: { list: Loaded }) {
+function More(props: { list: Loaded; lacks: boolean; later: Later }) {
   const location = useLocation();
   let end: HTMLElement | undefined;
   let isNear = false;
@@ -169,7 +170,14 @@ function More(props: { list: Loaded }) {
           {t.more}
         </button>
       </Show>
-      <Show when={state() === 'end' && props.list.count() > 20}>
+      <Show when={state() === 'end' && props.lacks}>
+        <p class="muted small" role="status">
+          <Awaited later={props.later}>{t.finding}</Awaited>
+        </p>
+      </Show>
+      <Show
+        when={state() === 'end' && !props.lacks && (props.list.cut() || props.list.count() > 20)}
+      >
         <p class="muted small">
           {props.list.cut() ? t.noTime : t.end({ count: props.list.count() })}
         </p>

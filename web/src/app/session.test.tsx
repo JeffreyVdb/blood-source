@@ -26,7 +26,11 @@ beforeEach(() => {
   sent = [];
   const fetch = serve({
     'GET /api/blood-source/v1/session': () =>
-      asWhom({ name: who.name, full_name: '', is_admin: false }),
+      who.name
+        ? asWhom({ name: who.name, full_name: '', is_admin: false })
+        : Response.json({ message: '' }, { status: 401, headers: { [FOR_WHOM]: who.id } }),
+    'GET /api/blood-source/v1/sign-in': () =>
+      Response.json({ password: true, providers: [], provider: null }),
     [PAGE]: () => asWhom(page),
     'POST /api/v1/user/repos': () => problem(412, 'Somebody else', 'other-account'),
   });
@@ -72,7 +76,7 @@ it('keeps what was typed, says why, and sends it only for whom it was meant', as
   field('Name').value = 'pump';
   who = { id: '2', name: 'bo' };
   comeBack();
-  await shows('This browser is signed in as another account now.');
+  await shows('This browser is now signed in as another account.');
   expect(loadAnew).not.toHaveBeenCalled();
   expect(field('Name').value).toBe('pump');
 
@@ -80,4 +84,26 @@ it('keeps what was typed, says why, and sends it only for whom it was meant', as
   await vi.waitFor(() => expect(text().match(/signed in as another account/g)).toHaveLength(2));
   expect(sent.map((headers) => headers.get(FOR_WHOM))).toEqual(['1']);
   expect(field('Name').value).toBe('pump');
+});
+
+it('keeps what was only chosen too', async () => {
+  open('/repo/create');
+  await vi.waitFor(() => expect(account()).toBe('Account: ada'));
+  await shows('Create repository');
+  const other = document.querySelector<HTMLInputElement>('form [type=radio]:not(:checked)');
+  other?.click();
+  who = { id: '2', name: 'bo' };
+  comeBack();
+  await shows('This browser is now signed in as another account.');
+  expect(loadAnew).not.toHaveBeenCalled();
+});
+
+it('loads a page anew that nobody could say it on', async () => {
+  who = { id: '0', name: '' };
+  open('/user/login');
+  await vi.waitFor(() => expect(document.querySelector('form')).toBeTruthy());
+  document.querySelector<HTMLInputElement>('form input')!.value = 'ada';
+  who = { id: '2', name: 'bo' };
+  comeBack();
+  await vi.waitFor(() => expect(loadAnew).toHaveBeenCalled());
 });

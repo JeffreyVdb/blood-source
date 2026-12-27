@@ -108,7 +108,9 @@ export class PageEntry {
     if (this.now.data !== data) return;
     if (answer instanceof ApiError) return this.set({ ...this.now, late: answer });
     this.size = answer.size;
-    // The ETag stays that of the plain answer: as long as that is the same, this one is as good.
+    // The ETag stays that of the plain answer: as long as that is the same, this one is as good. Not if
+    // a push came in between, because the plain answer can become what it was before.
+    if (version(answer.value) !== version(data)) this.etag = null;
     this.set({ ...this.now, data: share(data, answer.value), final: true });
     tidy();
   }
@@ -189,6 +191,12 @@ export class PageEntry {
     const address = url.pathname.slice(base.length) + url.search;
     return url.pathname.startsWith(`${base}/`) && address !== this.address ? address : undefined;
   }
+}
+
+/** Which commits a page is about. A page that got what it lacked is still about the same ones. */
+function version(page: object): string {
+  const { point, base, head, next } = page as Record<string, { at?: unknown } | null | undefined>;
+  return JSON.stringify([point, base, head, next?.at]);
 }
 
 function readPage(json: unknown): object {
@@ -279,9 +287,11 @@ export function askAgain(): void {
   }
 }
 
-/** Something is wrong with all that is on the screen. */
-export function doubtShown(error: ApiError): void {
-  for (const entry of entries.values()) if (entry.shown > 0) entry.doubt(error);
+/** Something is wrong with all that is on the screen. Gives whether there is a page that says so. */
+export function doubtShown(error: ApiError): boolean {
+  const shown = [...entries.values()].filter((entry) => entry.shown > 0);
+  for (const entry of shown) entry.doubt(error);
+  return shown.length > 0;
 }
 
 /**

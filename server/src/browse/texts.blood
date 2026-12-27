@@ -31,6 +31,26 @@ pub fn decode(move bytes: Vec<u8>) -> Option<Decoded> {
     .Some(Decoded { text: std.text.from_windows_1252(bytes), encoding: "Windows-1252" })
 }
 
+/// How much of the beginning of a text is left without a character that was cut in two. Half of one would
+/// make a whole text look like another encoding, or like none.
+pub fn whole_letters(b: [u8]) -> u64 {
+    let n = b.len()
+    if n >= 2 && ((b[0] == 0xff && b[1] == 0xfe) || (b[0] == 0xfe && b[1] == 0xff)) {
+        let even = n - n % 2
+        let last = if even >= 4 { unit_at(b, even - 2, b[0] == 0xfe) } else { 0 }
+        return if last >= 0xd800 && last <= 0xdbff { even - 2 } else { even }
+    }
+    // Where the last character begins, and how long it says that it is.
+    let at = n
+    while at > 0 && n - at < 4 {
+        at -= 1
+        if b[at] < 0x80 || b[at] >= 0xc0 { break }
+    }
+    if at == n || b[at] < 0xc0 { return n }
+    let long: u64 = if b[at] >= 0xf0 { 4 } else if b[at] >= 0xe0 { 3 } else { 2 }
+    if n - at < long { at } else { n }
+}
+
 /// `None` if halves of characters stand alone, or there is an odd byte.
 priv fn from_utf16(b: [u8], big: bool) -> Option<str> {
     if b.len() % 2 != 0 { return .None }

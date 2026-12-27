@@ -798,9 +798,9 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
-## Bagel Fat One (OFL-1.1)
+## Bagel Fat One 1.000 (OFL-1.1)
 
-A font of the web interface. Reduced to the characters that the interface needs.
+A font of the web interface, from https://github.com/JAMO-TYPEFACE/BagelFat. Reduced to the characters that the interface needs.
 
 ```text
 Copyright 2022 The Bagel Fat Project Authors (https://github.com/JAMO-TYPEFACE/BagelFat)
@@ -898,9 +898,9 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
-## Hanken Grotesk (OFL-1.1)
+## Hanken Grotesk 3.013 (OFL-1.1)
 
-A font of the web interface. Reduced to the characters that the interface needs.
+A font of the web interface, from https://github.com/marcologous/hanken-grotesk. Reduced to the characters that the interface needs.
 
 ```text
 Copyright 2021 The Hanken Grotesk Project Authors (https://github.com/marcologous/hanken-grotesk)
@@ -999,9 +999,9 @@ FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 OTHER DEALINGS IN THE FONT SOFTWARE.
 ```
 
-## Commit Mono (OFL-1.1)
+## Commit Mono 1.143 (OFL-1.1)
 
-A font of the web interface.
+A font of the web interface, from https://commitmono.com.
 
 ```text
 Copyright (c) 2023 Eigil Nikolajsen (eigi0088@gmail.com)

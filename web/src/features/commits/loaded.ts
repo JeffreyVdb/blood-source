@@ -8,11 +8,15 @@ import { Lanes } from './lanes';
  * The commits of a page with all that were added below. They belong to the answer about the page:
  * as long as that is the same, somebody who comes back finds the list as long as it was.
  */
-const known = new WeakMap<readonly CommitRow[], Loaded>();
+const known = new WeakMap<readonly CommitRow[], { loaded: Loaded; of: string }>();
 
 export function loadedFor(page: CommitsData): Loaded {
-  const loaded = known.get(page.commits) ?? new Loaded(page);
-  known.set(page.commits, loaded);
+  // The first commits can be the same while what follows them is not.
+  const of = JSON.stringify([page.next, page.complete, page.graph, page.trunk, page.path]);
+  const before = known.get(page.commits);
+  if (before?.of === of) return before.loaded;
+  const loaded = new Loaded(page);
+  known.set(page.commits, { loaded, of });
   return loaded;
 }
 

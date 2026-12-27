@@ -174,6 +174,11 @@ function Compare(props: { data: CompareData }) {
               </Show>
             </section>
           </Show>
+          <Show when={!props.data.complete}>
+            <p class="muted" role="status">
+              <Awaited later={later}>{commits.finding}</Awaited>
+            </p>
+          </Show>
           <Show when={!isApart()}>
             <Show
               when={props.data.diff}

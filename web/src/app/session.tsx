@@ -13,8 +13,18 @@ const SessionContext = createContext<{ session: () => SessionState }>();
 
 // Not what is only there to be copied, such as the address for Git.
 const TEXTS = ':is(input:not([type=checkbox], [type=radio]), textarea):not([readonly], [hidden])';
-/** Whether something was typed here that a new load would throw away. */
+/** What somebody chose in a form. Its fields don't say what they were before. */
+const chosen = new Set<Element>();
+const choose = ({ target }: Event) => {
+  if (
+    target instanceof Element &&
+    target.matches('form :is([type=checkbox], [type=radio], select)')
+  )
+    chosen.add(target);
+};
+/** Whether something was typed or chosen here that a new load would throw away. */
 const hasTyped = () =>
+  [...chosen].some((field) => field.isConnected) ||
   [...document.querySelectorAll<HTMLInputElement>(TEXTS)].some(
     (field) => field.value !== field.defaultValue,
   );
@@ -34,7 +44,9 @@ export function SessionProvider(props: ParentProps) {
   onSettled(() => {
     const left = new AbortController();
     const { signal } = left;
-    watchAccount((error) => (hasTyped() ? doubtShown(error) : loadAnew()));
+    // Signing in has no page of the server that could say so, and nothing in it belongs to an account.
+    watchAccount((error) => (hasTyped() && doubtShown(error)) || loadAnew());
+    document.addEventListener('change', choose, { signal });
     let isAsking = false;
     const ask = async () => {
       if (isAsking) return;

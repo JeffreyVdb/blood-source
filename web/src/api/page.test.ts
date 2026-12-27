@@ -204,6 +204,19 @@ it('takes the patient answer itself as the page, and asks once', async () => {
   expect(asked()).toHaveLength(3);
 });
 
+it('does not keep a patient answer about other commits when the plain one is as before', async () => {
+  const at = (commit: string, last: string | null) => ({ page: 'x', point: { commit }, last });
+  forgetful(at('a', null), at('b', 'found'));
+  const entry = openPage('/a/b');
+  await entry.ask();
+  await entry.askPatiently();
+  expect(entry.peek().data).toEqual(at('b', 'found'));
+  // The branch is back where it was, and so is the ETag.
+  vi.advanceTimersByTime(5000);
+  await entry.ask();
+  expect(entry.peek().data).toEqual(at('a', null));
+});
+
 it('does not ask again when patience found nothing either', async () => {
   forgetful({ page: 'x', last: null }, { page: 'x', last: null });
   const entry = openPage('/a/b');

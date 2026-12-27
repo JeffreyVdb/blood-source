@@ -2,7 +2,7 @@
 
 A self-hosted Git forge written in [Blood](https://github.com/anomalyco/blood), to replace Forgejo. Built with AI, all of it.
 
-**It is not finished.** You can create accounts, organisations and repositories, clone, fetch and push over HTTP and SSH, and read everything in the web interface: files with colours, rendered READMEs, licences, blame, history with its graph, diffs, comparisons, branches and tags. There are no issues, merge requests or CI yet: see [the plan](docs/PLAN.md).
+**It is not finished.** You can create accounts, organisations and repositories, clone, fetch and push over HTTP and SSH, and read everything in the web interface: code with syntax highlighting, rendered READMEs, licences, blame, history with its graph, diffs, comparisons, branches and tags. There are no issues, merge requests or CI yet: see [the plan](docs/PLAN.md).
 
 ![A repository in Blood Source: its files with their last commits, and its licence](docs/screenshots/repository.png)
 
@@ -24,7 +24,7 @@ Sign in, choose New, and push something to the address that the empty repository
 tests/web/example.py build/linux-x64/blood-source
 ```
 
-It prints its address and a password that fits every account in it, such as `ada`. `Ctrl K` goes anywhere, and `?` shows the other keys.
+It prints its address and a password that works for every example account, such as `ada`. `Ctrl K` goes anywhere, and `?` shows the other keys.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) lists what you need to build it, [docs/CONFIGURATION.md](docs/CONFIGURATION.md) lists the settings, [docs/SIGN-IN.md](docs/SIGN-IN.md) explains how people sign in, [docs/SSH.md](docs/SSH.md) sets up Git over SSH, and [docs/BACKUP.md](docs/BACKUP.md) explains backups.
 

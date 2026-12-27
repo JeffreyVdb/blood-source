@@ -152,7 +152,7 @@ Beside the pages, for people who are signed in:
   |---|---|---|
   | Last commits of a directory and of a file, count of commits, branches and tags that have a commit, how far branches are apart | 40 ms each | 20 s |
   | Blame | 100 ms | 30 s |
-  | Commits of a list | 150 ms for the graph, then 150 ms by date | 20 s |
+  | Commits of a list | 150 ms for the graph, then 150 ms by date if there is nothing yet | 20 s for the graph, then 20 s by date |
   | Diff of a commit or a comparison | 200 ms, see [PERFORMANCE.md](PERFORMANCE.md#commits-diffs-branches-and-tags) | 20 s |
   | Sizes of images in Markdown | 40 ms for all, and those not reached have none | the same |
 
@@ -175,7 +175,7 @@ Beside the pages, for people who are signed in:
 - **Images** in Markdown load when they come near the screen and are decoded beside everything else. Their size is in the answer, so nothing moves when they arrive.
 - **After a change** the interface forgets what it knows about the repository or account, and asks again. What lists of others show too, such as a name or a description, makes it forget everything: the start page has it as well. Of two answers for one address, only the one that was asked for last counts.
 - **What comes later can fail.** Where a page says that something is still being looked for, it also says when that failed or took too long, with a button to try again (`<Awaited>`). A directory without its last commits says nothing, because it did not promise any.
-- **Who it is for.** Answers of pages and of `session` have the header `Blood-Source-Account`: the id of the account, or `0` for nobody. A browser has one session for all its tabs, so another tab can sign in as somebody else. The interface compares the header of every answer, asks `session` again when somebody comes back to the tab, and never shows an answer for another account. It loads the page anew, or, if something was typed, leaves it there and says so. Its own changes send the header too, and the server refuses them with 412 and `other-account` if they are meant for somebody else than the session. Programs with a token don't need it.
+- **Who it is for.** Answers of pages and of `session` have the header `Blood-Source-Account`: the id of the account, or `0` for nobody. A browser has one session for all its tabs, so another tab can sign in as somebody else. The interface compares the header of every answer, asks `session` again when somebody comes back to the tab, and never shows an answer for another account. It loads the page anew, or, if something was typed, leaves it there and says so. Its own changes send the header too, and the server refuses them with 412 and `other-account` if they are meant for somebody else than the session. Programs with a token don't need it. Signing in and accepting an invitation are not refused: they say themselves which account is meant, and end the session that was there.
 - **Go to file** and the file tree use one list of all paths of a commit: `/api/blood-source/v1/repos/{owner}/{repo}/files?commit=`.
 
 ## How to add a page

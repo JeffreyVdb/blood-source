@@ -1,9 +1,9 @@
 /// The licences of a repository, as `bs.licences` reads its files.
 namespace bs.browse
 
-/// More files are not looked at. Only `LICENSES/` could have so many.
 /// So many are read. The others are listed as custom licences, because nobody looked at them.
 pub const MOST_LICENCE_FILES: u64 = 60
+/// More are not listed either. Only `LICENSES/` could have so many.
 priv const MOST_LISTED: u64 = 100
 /// `bs.licences` reads no more, but wants to know that there is more.
 pub const LICENCE_BYTES: u64 = 262_145
@@ -97,10 +97,6 @@ pub fn licence_text(p: Place, f: LicenceFile) -> (str, bool) needs { Reading } f
     let part = bs.files.read(p.git, bs.vcs.ObjectId.parse(f.id) ?? fail bs.vcs.Error.NotFound, LICENCE_BYTES)?
     let is_cut = part.size > part.bytes.len()
     let bs.files.Content { bytes, .. } = move part
-    // The cut can go through a letter of UTF-8. Half of one would make the whole text look like another encoding.
-    let end = bytes.len()
-    while is_cut && end > 0 && end + 3 > bytes.len() && bytes[end - 1] >= 0x80 && bytes[end - 1] < 0xC0 { end -= 1 }
-    if is_cut && end > 0 && bytes[end - 1] >= 0xC0 { end -= 1 }
-    let bytes = bytes[0..end].to_vec()
+    let bytes = if is_cut { bytes[0..whole_letters(bytes)].to_vec() } else { bytes }
     (if decode(move bytes) is .Some(d) { d.text.clone() } else { "" }, is_cut)
 }

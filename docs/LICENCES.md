@@ -15,7 +15,7 @@ It never guesses. A text is a licence only if every word of it is there, in the 
 
 `Found.spdx()` is the identifier and `Found.link()` the page of SPDX. `Licence.about()` has the name, what is permitted, required and excluded as rules with a `code()`, and whether the OSI or the FSF accept the licence. The Business Source License, the Server Side Public License and the Elastic License are accepted by neither, so `is_open()` is false for them.
 
-At most 256 KiB of a file are read. A longer file is custom, because nobody looked at the rest. For the same reason, all after the first 60 files of a repository are listed as custom.
+At most 256 KiB of a file are read. A longer file is custom, because nobody looked at the rest. For the same reason, licence files after the first 60 of a repository are listed as custom, and at most 100 are listed.
 
 ## How it decides
 
@@ -29,7 +29,7 @@ There is no measure of likeness and no threshold. A quick hash finds the place, 
 
 - a title, made only of words such as "the", "licensed under" and words from the names of the licences that were found. "Apache License" above the text of MIT is not harmless
 - a copyright notice without any word about rights, conditions or use
-- a line with `SPDX-License-Identifier`, with nothing but the signs of a comment before it
+- a line with `SPDX-License-Identifier`, with nothing but comment characters before it
 - the parameters of the Business Source License. They change what is allowed, which is why its summary refers to the file
 
 So MIT with the Commons Clause, with "not" inserted, or with "Not for commercial use" below it is custom. So is a file that explains in sentences of its own which part has which licence. That is on purpose.

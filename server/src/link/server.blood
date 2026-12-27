@@ -423,10 +423,15 @@ priv fn work(jobs: std.sync.Channel<Job>, ssh_user: str, state: std.sync.Shared<
         let done = try answer(stream, asked, ssh_user)
         if done is .Err(.Garbled) { say_last(stream, NOT_UNDERSTOOD) }
         if done is .Err(.Stopping) { say_last(stream, STOPPING) }
-        // Before the connection closes: a client that sees the end may come back at once, and has to find room.
-        if asked is .Session(s) { end_session(state, s.key) }
+        // First off the count, then the exit code: a client ends when it has that, may come back at once, and
+        // has to find room. Until its connection is closed it counts as another one, so nothing stops before.
+        if asked is .Session(s) {
+            let _ = state.with { st => st.others.fetch_add(1, .SeqCst) }
+            end_session(state, s.key)
+            if done is .Ok(.Some(code)) { let _ = try send_frame(stream, .Exit, [code]) }
+        }
         close_stream(move stream)
-        if !(asked is .Session(_)) { let _ = state.with { st => st.others.fetch_sub(1, .SeqCst) } }
+        let _ = state.with { st => st.others.fetch_sub(1, .SeqCst) }
     }
 }
 
@@ -435,16 +440,18 @@ priv fn say_last(s: Stream, sentence: str) needs { Wire } {
     let _ = std.sys.Net.send_from(s.fd, encode(.Refused, std.bytes.of_str(sentence)), 0) ?? 0
 }
 
-priv fn answer(stream: Stream, asked: Asked, ssh_user: str) needs { Desk, Wire, std.Log } fails { Lost } {
+/// The exit code of a session is still to be sent.
+priv fn answer(stream: Stream, asked: Asked, ssh_user: str) -> Option<u8> needs { Desk, Wire, std.Log } fails { Lost } {
     match asked {
         .Keys(k) => answer_keys(stream, k, ssh_user)?,
-        .Session(s) => answer_session(stream, s)?,
+        .Session(s) => return .Some(answer_session(stream, s)?),
         .Hook(h) => answer_hook(stream, h)?,
         .Admin { text } => match try Admin.answer(text) {
             .Ok(said) => if said.len() <= MOST { send_frame(stream, .Answer, std.bytes.of_str(said))? } else { refuse(stream, "The answer is too long.")? },
             .Err(e) => refuse(stream, e.message)?,
         },
     }
+    .None
 }
 
 priv fn refuse(stream: Stream, sentence: str) needs { Wire } fails { Lost } { send_frame(stream, .Refused, std.bytes.of_str(sentence))? }
@@ -464,7 +471,7 @@ priv fn answer_keys(stream: Stream, k: KeysRequest, ssh_user: str) needs { Keys,
     }
 }
 
-priv fn answer_session(stream: Stream, s: SessionRequest) needs { Sessions, Wire, std.Log } fails { Lost } {
+priv fn answer_session(stream: Stream, s: SessionRequest) -> u8 needs { Sessions, Wire, std.Log } fails { Lost } {
     let began = std.sys.Clock.now()
     let address = client_address(s.connection)
     let done = try run_command(stream, s, address)
@@ -477,7 +484,7 @@ priv fn answer_session(stream: Stream, s: SessionRequest) needs { Sessions, Wire
         .Uint("ms", ms),
         .Str("peer", address),
     ])
-    send_frame(stream, .Exit, [done?])?
+    done?
 }
 
 /// A word for the log.

@@ -105,16 +105,19 @@ pub fn write_html(text: str, language: Language, mut out: std.bytes.Bytes) {
         settle(mut w, s)
     }
     let done: u64 = 0
-    // The end of the line that the last piece begins on, and whether that line is short enough for marks.
+    // The end of the last line that was looked at, and whether that line is short enough for marks.
     let line_end: u64 = 0
-    let shown = true
+    let is_short = true
     for p in w.pieces {
         let from = piece_start(p)
         let to = from + piece_len(p)
-        while from >= line_end && line_end < s.len {
-            let begin = line_end
-            line_end = std.num.min(std.bytes.find_byte(s, begin, s.len, '\n') + 1, s.len)
-            shown = line_end - begin <= MOST_LINE
+        // A comment can go over many lines, and each of them counts.
+        let shown = from >= line_end || is_short
+        while to > line_end && line_end < s.len {
+            let feed = std.bytes.find_byte(s, line_end, s.len, '\n')
+            is_short = feed - line_end <= MOST_LINE
+            line_end = std.num.min(feed + 1, s.len)
+            if from < line_end && !is_short { shown = false }
         }
         if !shown { continue }
         write_escaped(s[done..from], mut out)

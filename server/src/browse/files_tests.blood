@@ -34,6 +34,15 @@ test "text in several encodings" {
     }
 }
 
+test "a text that is cut keeps whole characters" {
+    let cases: Vec<(Vec<u8>, u64)> = [
+        (b"ab".to_vec(), 2), (b"a\xc3".to_vec(), 1), (b"a\xc3\xa9".to_vec(), 3), (b"a\xe2\x82".to_vec(), 1), (b"a\xe2\x82\xac".to_vec(), 4),
+        (b"a\xf0\x9f\x98".to_vec(), 1), (b"a\xf0\x9f\x98\x80".to_vec(), 5), (b"\x80\x80\x80\x80\x80".to_vec(), 5),
+        (b"\xff\xfea\0b".to_vec(), 4), (b"\xff\xfea\0\x3d\xd8".to_vec(), 4), (b"\xfe\xff\0a\xd8\x3d\xde".to_vec(), 4), (b"\xff\xfe".to_vec(), 2),
+    ]
+    for (bytes, whole) in cases { assert whole_letters(bytes) == whole }
+}
+
 priv fn place(path: str, text: [u8]) -> str {
     if place_of_link(bs.vcs.TreePath.of(path) ?? return "?", text) is .Some(p) { "/${p.lossy()}" } else { "" }
 }

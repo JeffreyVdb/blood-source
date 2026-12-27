@@ -96,7 +96,7 @@ describe("licences", () => {
     const solid = page.locator("details", { hasText: "solid-js" });
     await solid.locator("summary").click();
     await solid.getByText("Copyright (c) 2016-2025 Ryan Carniato").waitFor();
-    for (const name of ["Hanken Grotesk", "Commit Mono", "Unicode data in Blood"])
+    for (const name of ["Hanken Grotesk 3.013", "Commit Mono 1.143", "Unicode data in Blood"])
       await page.getByText(name, { exact: true }).waitFor();
     const file = await page.request.get("/licences.txt");
     assert.equal(file.headers()["content-type"], "text/plain; charset=utf-8");
@@ -273,7 +273,7 @@ describe("heat map", { concurrency: 4 }, () => {
         `${words} ${label}`,
       );
       await checkAxe(page);
-      await page.getByRole("button", { name: "Close the list of this day" }).click();
+      await page.getByRole("button", { name: "Close this day’s list" }).click();
       await panel.waitFor({ state: "detached" });
       await day.focus();
       await page.keyboard.press("Enter");

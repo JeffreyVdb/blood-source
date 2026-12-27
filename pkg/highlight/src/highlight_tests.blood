@@ -204,6 +204,13 @@ test "limits" {
     let out = std.bytes.Bytes.new()
     write_html("1\n$long\n1", .C, mut out)
     assert (out.to_str() ?? "") == "<i class=\"nu\">1</i>\n$long\n<i class=\"nu\">1</i>"
+    // A comment over many lines is left without marks if one of them is too long. A line of the greatest length is not.
+    let around = std.bytes.Bytes.new()
+    write_html("/* a\n$long\nb */\n1", .C, mut around)
+    assert (around.to_str() ?? "") == "/* a\n$long\nb */\n<i class=\"nu\">1</i>"
+    let just = std.bytes.Bytes.new()
+    write_html("1${std.text.repeat(" ", MOST_LINE - 1)}\n", .C, mut just)
+    assert (just.to_str() ?? "").starts_with("<i ")
     let large = std.text.repeat("1\n", MOST_TEXT / 2 + 1)
     assert highlight(large.clone(), .C).marks(0).len == 0
 }

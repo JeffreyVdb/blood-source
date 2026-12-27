@@ -367,23 +367,27 @@ test "purging follows no links and spares what is in use" {
         add_accounts()?
         provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
             let precious = tmp.join("precious")?
-            std.sys.Fs.make_dir_all(std.path.join(precious, "cccccccccccccccccccccccccccccccc.git"))?
+            std.sys.Fs.make_dir_all(precious)?
             std.sys.write_text(std.path.join(precious, "file"), "x")?
             let r = Repositories.create(person(1), named("a"))?
+            // Its key is random, and its directory cannot be the one that is a link.
+            let shelf = if r.storage_key.starts_with("cc") { "dd" } else { "cc" }
+            let outside = shelf.repeat(16)
+            std.sys.Fs.make_dir_all(std.path.join(precious, "$outside.git"))?
             let keys: Vec<str> = [
                 // Gone already, a link itself, one with a link inside, and one in a directory that is a link.
                 "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "abababababababababababababababab", "acacacacacacacacacacacacacacacac",
-                "cccccccccccccccccccccccccccccccc", "../../precious/xxxxxxxxxxxxxxxxx", r.storage_key.clone(),
+                outside.clone(), "../../precious/xxxxxxxxxxxxxxxxx", r.storage_key.clone(),
             ]
             for key in keys { let _ = sql"INSERT INTO purges (storage_key, created_at) VALUES ($key, 1)".exec()? }
-            for shelf in ["ab", "ac"] { std.sys.Fs.make_dir_all(std.path.join(l.repositories, shelf))? }
+            for one in ["ab", "ac"] { std.sys.Fs.make_dir_all(std.path.join(l.repositories, one))? }
             std.sys.Fs.symlink(precious, l.repository(keys[1]))?
             std.sys.Fs.make_dir_all(l.repository(keys[2]))?
             std.sys.Fs.symlink(precious, std.path.join(l.repository(keys[2]), "link"))?
-            std.sys.Fs.symlink(precious, std.path.join(l.repositories, "cc"))?
+            std.sys.Fs.symlink(precious, std.path.join(l.repositories, shelf))?
             let done = Repositories.purge()?
             assert (done.gone, done.waiting, done.problems.len()) == (3u64, 0u64, 3u64)
-            assert std.sys.Fs.exists(std.path.join(precious, "file"))? && std.sys.Fs.exists(std.path.join(precious, "cccccccccccccccccccccccccccccccc.git"))?
+            assert std.sys.Fs.exists(std.path.join(precious, "file"))? && std.sys.Fs.exists(std.path.join(precious, "$outside.git"))?
             assert std.sys.Fs.exists(l.repository(r.storage_key))? && !std.sys.Fs.exists(l.repository(keys[2]))?
         }
     }

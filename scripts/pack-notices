@@ -40,9 +40,9 @@ const IN_BLOOD = [
 ];
 
 const FONTS = [
-  ['Bagel Fat One', 'bagel-fat-one', 'Reduced to the characters that the interface needs.'],
-  ['Hanken Grotesk', 'hanken-grotesk', 'Reduced to the characters that the interface needs.'],
-  ['Commit Mono', 'commit-mono', ''],
+  ['Bagel Fat One 1.000', 'bagel-fat-one', 'https://github.com/JAMO-TYPEFACE/BagelFat', 'Reduced to the characters that the interface needs.'],
+  ['Hanken Grotesk 3.013', 'hanken-grotesk', 'https://github.com/marcologous/hanken-grotesk', 'Reduced to the characters that the interface needs.'],
+  ['Commit Mono 1.143', 'commit-mono', 'https://commitmono.com', ''],
 ];
 
 function stop(message) {
@@ -162,9 +162,9 @@ const fonts = readdirSync(join(root, 'ui/fonts')).filter((file) => file.endsWith
 for (const file of fonts) {
   if (!FONTS.some(([, id]) => `${id}.woff2` === file)) stop(`Whose font is ui/fonts/${file}? Add it to scripts/pack-notices.`);
 }
-for (const [name, id, change] of FONTS) {
+for (const [name, id, from, change] of FONTS) {
   const text = read(join(root, `ui/fonts/OFL-${id}.txt`), '');
-  parts.push(part(name, 'OFL-1.1', `A font of the web interface. ${change}`.trim(), checked(name, 'OFL-1.1', text)));
+  parts.push(part(name, 'OFL-1.1', `A font of the web interface, from ${from}. ${change}`.trim(), checked(name, 'OFL-1.1', text)));
 }
 
 const made = `# Third-party notices

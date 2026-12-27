@@ -177,11 +177,13 @@ priv fn with_size(s: Option<SideShape>, is_binary: bool, sizes: [Option<u64>], s
 }
 
 /// The sizes of binary files, which have nothing else to show, and the facts of Git LFS for all files
-/// without hunks: one that was only renamed is still a pointer.
-priv fn add_sizes(p: Place, mut files: Vec<FileShape>) needs { Reading } fails { bs.vcs.Error } {
+/// whose text was not `read`: one that was only renamed is still a pointer, and so is one that comes after
+/// more text than gets colours.
+priv fn add_sizes(p: Place, mut files: Vec<FileShape>, read: [bool]) needs { Reading } fails { bs.vcs.Error } {
     let ids: Vec<bs.vcs.ObjectId> = []
-    for f in files {
-        if !f.binary && !f.hunks.is_empty() { continue }
+    for i in 0..files.len() {
+        if read[i] { continue }
+        let f = files[i].clone()
         for s in [f.old.clone(), f.new.clone()] { if s is .Some(one) && bs.vcs.ObjectId.parse(one.id) is .Some(id) { ids.push(id) } }
     }
     if ids.is_empty() { return }
@@ -190,7 +192,7 @@ priv fn add_sizes(p: Place, mut files: Vec<FileShape>) needs { Reading } fails {
     let small = bs.files.read_all(p.git, ids, bs.files.MOST_POINTER, ids.len() * bs.files.MOST_POINTER)?
     let at: u64 = 0
     for i in 0..files.len() {
-        if !files[i].binary && !files[i].hunks.is_empty() { continue }
+        if read[i] { continue }
         let is_binary = files[i].binary
         files[i].old = with_size(files[i].old, is_binary, sizes, small, mut at)
         files[i].new = with_size(files[i].new, is_binary, sizes, small, mut at)
@@ -213,6 +215,7 @@ priv fn drawn(p: Place, files: [bs.vcs.FileDiff], is_alone: bool) -> Vec<FileSha
     let texts = bs.files.read_all(p.git, ids, COLOURED, COLOURED_ALL)?
     let work = WORK
     let out: Vec<FileShape> = []
+    let read: Vec<bool> = []
     for f in files {
         let state: str = if !f.is_cut { "here" } else if is_alone { "cut" } else if f.additions + f.deletions > LARGE { "large" } else { "later" }
         let one = FileShape {
@@ -232,10 +235,17 @@ priv fn drawn(p: Place, files: [bs.vcs.FileDiff], is_alone: bool) -> Vec<FileSha
             }
             for h in f.hunks { one.hunks.push(hunk_shape(h, old, new, mut work)) }
         }
+        read.push(!f.is_binary && !f.hunks.is_empty() && was_read(f.old, texts, places) && was_read(f.new, texts, places))
         out.push(one)
     }
-    add_sizes(p, mut out)?
+    add_sizes(p, mut out, read)?
     out
+}
+
+priv fn was_read(side: Option<bs.vcs.Side>, texts: [Option<bs.files.Content>], places: std.Map<str, u64>) -> bool {
+    let .Some(s) = side else { return true }
+    if s.kind is .Submodule { return true }
+    if places.lookup(s.id.hex()) is .Some(at) { texts[at] is .Some(_) } else { false }
 }
 
 /// Without the empty line behind the last line feed.

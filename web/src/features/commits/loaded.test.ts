@@ -32,3 +32,10 @@ it('goes on in the order that the list began with, and says when the time was ov
   expect(list.rows.map((row) => row.id)).toEqual(['a', 'b', 'c']);
   expect([list.more, list.cut()]).toEqual([false, true]);
 });
+
+it('begins again when the first commits are the same but not what follows them', () => {
+  const first = page(['a', 'b'], { next: { at: 'a', skip: 100, order: 'date' } });
+  const list = loadedFor(first);
+  expect(loadedFor({ ...first })).toBe(list);
+  expect(loadedFor({ ...first, next: { at: 'c', skip: 100, order: 'date' } })).not.toBe(list);
+});

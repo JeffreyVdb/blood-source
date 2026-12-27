@@ -80,7 +80,7 @@ pub fn steps(p: Place, t: Trail, skip: u64, order: Option<Order>, is_patient: bo
 
 priv fn steps_in(p: Place, t: Trail, skip: u64, order: Order, is_patient: bool) -> Steps needs { Reading } fails { bs.vcs.Error } {
     let along = !t.path.is_top()
-    let is_ordered = along || order == .Graph
+    let is_ordered = !along && order == .Graph
     let kind: str = if t.follow { "file-walk" } else if is_ordered { "walk" } else { "walk-by-date" }
     let start = key_of(p, kind, "${if t.name.is_empty() { name_of(t.tips) } else { t.name }}/${if t.without is .Some(id) { id.hex() } else { "" }}", t.path.bytes())
     if Cache.get("$start/$skip") is .Some(bytes) && (try std.json.decode_bytes<Steps>(bytes)) is .Ok(one) {

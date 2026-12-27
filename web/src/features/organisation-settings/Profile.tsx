@@ -4,9 +4,8 @@ import * as settingsTexts from '#texts/settings';
 import { badText } from '../../api/client';
 import { change } from '../../api/page';
 import type { Account } from '../../api/shapes-people';
-import { createForm } from '../../app/form';
 import { Choices, FormError, SendButton, TextArea, TextField } from '../../design/Field';
-import { toast } from '../../design/toast';
+import { createSettingsForm } from '../settings/form';
 import { VISIBILITIES } from './visibility';
 
 type Field = 'full_name' | 'description' | 'website' | 'location' | 'visibility';
@@ -19,24 +18,23 @@ const TEXTS: Record<string, Field> = {
 
 /** What an organisation says about itself, and who sees it. */
 export function Profile(props: { account: Account }) {
-  const { busy, at, submit } = createForm<Field>({
+  const { busy, at, submit, keep } = createSettingsForm<Field>({
     check: ({ website }) =>
       website.trim() && !/^https?:\/\/\S+$/i.test(website.trim())
         ? { at: 'website', text: t.beginWith }
         : undefined,
-    send: async (values) => {
-      await change('PATCH', `/api/v1/orgs/${encodeURIComponent(props.account.name)}`, values, {
+    send: (values) =>
+      change('PATCH', `/api/v1/orgs/${encodeURIComponent(props.account.name)}`, values, {
         forget: [''],
-      });
-      toast(t.saved);
-    },
+      }),
+    saved: t.saved,
     explain: (error) => ({
       at: error.code === 'bad-website' ? 'website' : (TEXTS[badText(error) ?? ''] ?? 'form'),
       text: error.message,
     }),
   });
   return (
-    <form class="form settings-form" onSubmit={submit} novalidate>
+    <form class="form settings-form" ref={keep} onSubmit={submit} novalidate>
       <FormError text={at('form')} />
       <TextField
         name="full_name"

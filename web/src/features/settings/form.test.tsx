@@ -30,6 +30,7 @@ beforeEach(() => {
         admin: false,
         provider: null,
       }),
+    'POST /api/blood-source/v1/accounts/ada/rename': underway,
     'PATCH /api/v1/user/settings': underway,
     'POST /api/v1/user/emails': underway,
   });
@@ -90,4 +91,17 @@ it('asks before somebody leaves while it saves, and keeps the text when that fai
   await shows('Too busy');
   expect(window.location.pathname).toBe(HERE);
   expect(field('Full name').value).toBe('Ada L.');
+});
+
+it('lets nobody type on in a form whose page is left when it worked', async () => {
+  open(HERE);
+  await shows('Account name');
+  type('Account name', 'ada-l');
+  send('Account name');
+  expect(field('Account name').form?.hasAttribute('inert')).toBe(true);
+  answer(problem(503, 'Too busy'));
+  await shows('Too busy');
+  expect(field('Account name').form?.hasAttribute('inert')).toBe(false);
+  expect(document.activeElement).toBe(field('Account name'));
+  expect(hasUnsaved()).toBe(true);
 });

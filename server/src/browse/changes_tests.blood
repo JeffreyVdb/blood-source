@@ -205,6 +205,27 @@ test "a pointer that only moved still stands for a large file" {
     }
 }
 
+test "a pointer behind more text than gets colours is still one" {
+    provide { TestMachine } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000) } {
+            let tmp = std.r#test.TempDir.with_prefix("browse")?
+            defer { tmp.close()? }
+            let repo = bs.vcs.VersionControl.create(tmp.join("r.git")?, bs.vcs.RefName.branch("main") ?? { return }, .Sha1)?
+            let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize "
+            let text = "0123456789\n".repeat(90_000)
+            let (before, after): (Vec<bs.vcs.Edit>, Vec<bs.vcs.Edit>) = ([put("z.psd", "${pointer}123\n")], [change("z.psd", "${pointer}4567\n")])
+            for i in 0..10 { before.push(put("f$i", "$i\n$text")); after.push(change("f$i", "new $i\n$text")) }
+            let one = made(repo, .None, "one", before)?
+            let two = made(repo, .Some(one), "two", after)?
+            let d = std.json.decode<DiffShape>(shown(Place { git: repo, key: "k", hash: .Sha1 }, ChangeQuery { head: two, base: .Some(one) }, 0)?)?
+            assert d.files.len() == 11
+            let last = d.files[10].clone()
+            let (old, new) = (last.old ?? { return }, last.new ?? { return })
+            assert !last.hunks.is_empty() && old.lfs == .Some(true) && old.size == .Some(123) && new.lfs == .Some(true) && new.size == .Some(4567)
+        }
+    }
+}
+
 test "only an id in the format of the repository names a commit for good" {
     provide { TestMachine } {
         provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000) } {

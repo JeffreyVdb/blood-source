@@ -11,7 +11,10 @@ type Options<Field extends string> = Parameters<typeof createForm<Field>>[0] & {
    * fields don't know. Nothing is emptied when somebody typed on in the meantime.
    */
   adds?: boolean | (() => void);
-  /** Goes elsewhere after it worked. Nobody is asked about this form then. */
+  /**
+   * Goes elsewhere after it worked. Nobody is asked about this form then, and nobody can type on while
+   * it is sent: that would be lost.
+   */
   leaves?: (values: Values<Field>) => unknown;
 };
 
@@ -40,7 +43,13 @@ export function createSettingsForm<Field extends string>(options: Options<Field>
     send: async (values) => {
       const sent = form && contents(form);
       typed = undefined;
-      await options.send(values);
+      const open = options.leaves && form && hold(form);
+      try {
+        await options.send(values);
+      } catch (error) {
+        open?.();
+        throw error;
+      }
       if (typed && contents(typed) !== sent) {
         // Somebody typed on while this was under way. That is still to be sent.
         if (form) pickAgain(form, typed);
@@ -54,6 +63,7 @@ export function createSettingsForm<Field extends string>(options: Options<Field>
       if (options.saved) toast(options.saved);
       isLeaving = options.leaves !== undefined;
       await options.leaves?.(values);
+      open?.();
     },
   });
 
@@ -79,6 +89,16 @@ export function createSettingsForm<Field extends string>(options: Options<Field>
   kept.add(me);
   onCleanup(() => kept.delete(me));
   return { busy, at, submit, keep };
+}
+
+/** Nothing in the form can be used until the function that this gives was called. */
+function hold(form: HTMLFormElement): () => void {
+  const active = document.activeElement;
+  form.toggleAttribute('inert', true);
+  return () => {
+    form.toggleAttribute('inert', false);
+    if (active instanceof HTMLElement && form.contains(active)) active.focus();
+  };
 }
 
 const contents = (from: HTMLFormElement | FormData) =>

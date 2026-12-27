@@ -360,7 +360,7 @@ describe("a commit", { concurrency: 6 }, () => {
   inPage("blanks are ignored when somebody asks for it", {}, async (page) => {
     await visit(page, at("strange", "Only blanks"));
     await file(page, "src/valve.blood").locator("pre ins").first().waitFor();
-    await page.getByRole("button", { name: "Ignore spaces" }).click();
+    await page.getByRole("button", { name: "Ignore spaces and tabs" }).click();
     await page.getByText("Only spaces or tabs changed.").waitFor();
     assert.match(page.url(), /\?w=1$/);
   });

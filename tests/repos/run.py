@@ -14,6 +14,7 @@ import http.client
 import io
 import json
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -303,6 +304,59 @@ class Repositories(Case):
         self.tokens["narrow"] = self.admin("token", "create", "bob", "--name", "r", "--scopes", "read:repository").strip()
         self.ask("narrow", "GET", one)
         self.write("no", "x", who="narrow", want=403)
+
+    def test_the_web_interface_tells_nobody_of_a_private_repository(self):
+        """What a page answers to somebody without access is what it answers about a repository that does not
+        exist, also after somebody with access has filled the caches. And no list, count or search changes."""
+        def answer(who, path):
+            status, text, headers = self.raw(who, "GET", path)
+            kept = {k: v for k, v in headers.items() if k not in ("Date", "X-Request-Id")}
+            return status, text.decode(errors="replace"), kept
+
+        self.create("open")
+        self.write("README.md", "# Open", repo="bob/open")
+        base = "/api/blood-source/v1"
+        everywhere = [f"{base}/page/", f"{base}/page/bob", f"{base}/page/explore", f"{base}/page/explore?q=hidden", f"{base}/find/repositories?q=hidden",
+                      f"{base}/accounts/bob/activity", "/api/v1/repos/search?q=hidden", "/api/v1/users/bob/repos", "/api/v1/users/bob/heatmap"]
+
+        def wait_for(count):
+            end = time.monotonic() + 30
+            while sum(day["contributions"] for day in json.loads(answer("bob", "/api/v1/users/bob/heatmap")[1])) != count:
+                self.assertLess(time.monotonic(), end, "the commits are not counted")
+                time.sleep(0.1)
+
+        wait_for(1)
+        lasting = lambda text: re.sub(r'"\d{4}-\d\d-\d\dT[^"]*"', "TIME", text)
+        others = [None, "carol"]
+        before = {(who, path): answer(who, path) for who in others for path in everywhere}
+
+        self.create("hidden", private=True)
+        commit = self.write("README.md", "# Hidden", repo="bob/hidden")["commit"]["sha"]
+        wait_for(2)
+        for (who, path), was in before.items():
+            now = answer(who, path)
+            self.assertEqual((now[0], lasting(now[1])), (was[0], lasting(was[1])), f"{path} for {who}")
+            self.assertNotIn("bob/hidden", now[1], path)
+
+        blob = self.blob(b"# Hidden")
+        page = f"{base}/page/bob/hidden"
+        below = ["", "/src/branch/main", "/src/branch/main/README.md", "/blame/branch/main/README.md", "/licence", "/commits/branch/main", "/commits/branch/main/README.md",
+                 "/graph", f"/commit/{commit}", "/compare/main...main", "/branches", "/tags"]
+        paths = [page + one + more for one in below for more in ("", "?patient=1")]
+        paths += [f"{page}/settings", f"{page}/settings/access"]
+        paths += [f"{base}/repos/bob/hidden/{one}" for one in (
+            "blame?ref=main&path=README.md", f"commit-count?commit={commit}", f"diff?head={commit}", f"diff-file?head={commit}&path=README.md",
+            f"file-lines?blob={blob}&path=README.md&from=1&count=3", "files?ref=main", "last-commits?ref=main", "licences", "refs")]
+        paths += ["/bob/hidden/raw/branch/main/README.md", "/bob/hidden/media/branch/main/README.md", "/bob/hidden/archive/main.zip", "/bob/hidden.git/info/refs?service=git-upload-pack"]
+        seen = 0
+        for path in paths:
+            seen += answer("bob", path)[0] == 200
+            for who in others:
+                hidden, never = answer(who, path), answer(who, path.replace("bob/hidden", "bob/absent"))
+                self.assertIn(hidden[0], (401, 404), f"{path} for {who}")
+                self.assertEqual((hidden[0], hidden[1].replace("hidden", "absent"), hidden[2]), never, f"{path} for {who}")
+        # Otherwise the addresses here are wrong, and this shows nothing.
+        self.assertGreater(seen, len(paths) - 9)
 
     def test_what_cannot_be_there_yet(self):
         self.create()

@@ -68,12 +68,12 @@ describe("another tab signs in as somebody else", { concurrency: 4 }, () => {
     await visit(page, "/user/settings");
     await field(page, "Place").fill("Elsewhere");
     await become(page, "noura");
-    await says(page, "This browser is signed in as another account now.");
+    await says(page, "This browser is now signed in as another account.");
     assert.equal(await field(page, "Place").inputValue(), "Elsewhere");
     await button(page, "Save").click();
     await page
       .locator("form")
-      .getByText("This browser is signed in as another account now.")
+      .getByText("This browser is now signed in as another account.")
       .waitFor();
     const theirs = await page.request.get("/api/v1/users/noura");
     assert.notEqual((await theirs.json()).location, "Elsewhere");

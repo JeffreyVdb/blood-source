@@ -1279,7 +1279,7 @@ msgstr ""
 
 #. On the button that closes the list of the repositories of a day. A verb.
 msgctxt "heat-map.closeDay"
-msgid "Close the list of this day"
+msgid "Close this day’s list"
 msgstr ""
 
 #. On the button that chooses the period, and in its menu.
@@ -1764,6 +1764,11 @@ msgid_plural "These are all {count} commits."
 msgstr[0] ""
 msgstr[1] ""
 
+#. In the place of commits that the server is still looking for.
+msgctxt "commits.finding"
+msgid "Finding the commits takes a while. They appear here when it is done."
+msgstr ""
+
 #. At the end of the list, when the server stopped looking.
 msgctxt "commits.noTime"
 msgid "This took too long, so older commits are missing here."
@@ -1852,7 +1857,7 @@ msgid "The object format can be sha1 or sha256."
 msgstr ""
 
 msgctxt "errors.bad-password"
-msgid "Use at least 12 characters. The password can also be too long: 1,024 bytes are the most."
+msgid "Use at least 12 characters, and at most 1,024 bytes."
 msgstr ""
 
 msgctxt "errors.bad-path"
@@ -3206,7 +3211,7 @@ msgstr ""
 
 #. After licence.mustSameLicenceLibrary. “It” is the library.
 msgctxt "licence.mustSameLicenceLibraryWhen"
-msgid "If you share it. Programs that only use the library may have another licence, if people can replace the library in them and that licence allows it."
+msgid "If you share it. Programs that only use the library may have another licence, if people can replace the library in them and the licence of the program allows it."
 msgstr ""
 
 #. Below “Required”.
@@ -3636,7 +3641,7 @@ msgstr[1] ""
 
 #. On a button that is on or off: whether changes of spaces and tabs are left out.
 msgctxt "diff.ignoreBlanks"
-msgid "Ignore spaces"
+msgid "Ignore spaces and tabs"
 msgstr ""
 
 #. Name of the two buttons diff.oneColumn and diff.sideBySide, for screen readers.
@@ -4203,7 +4208,7 @@ msgstr ""
 #. When the pointer rests on compare.sinceParted. The side is that of compare.head, which is at the
 #. left in a language that is written from right to left.
 msgctxt "compare.sinceParted.title"
-msgid "What changed on the branch that is compared, since the two split"
+msgid "What changed on the compared side since the two split"
 msgstr ""
 
 #. On a link: compares the files of both sides as they are.
@@ -4288,7 +4293,7 @@ msgstr ""
 #. In the place of the changes. “It” is {base}. Both are names of branches or tags, or ids of
 #. commits.
 msgctxt "compare.nothingNew"
-msgid "{base} has every commit of {head} already. Swap the two sides to see what {base} has on top."
+msgid "{base} already has every commit of {head}. Swap the two sides to see the commits that only {base} has."
 msgstr ""
 
 #. In the place of the changes.
@@ -6217,7 +6222,7 @@ msgstr ""
 
 #. In the dialog. “Deleted repositories” is account-settings.deleted.
 msgctxt "repository-settings.deleteQuestionAbout"
-msgid "Nobody can read it, clone it or push to it from then on. For 30 days its owner can restore it in the settings, under “Deleted repositories”."
+msgid "Nobody can read it, clone it or push to it from then on. For 30 days its owner can restore it under “Deleted repositories”, in the settings of the account or organisation."
 msgstr ""
 
 msgctxt "repository-settings.deleted"
@@ -6532,7 +6537,7 @@ msgstr ""
 
 #. In the dialog.
 msgctxt "administration.deleteQuestionAbout"
-msgid "The account is signed out everywhere, its tokens and SSH keys stop working, and its agents are deleted too. You can restore it for 30 days."
+msgid "The account is signed out everywhere, its tokens and SSH keys stop working, and its agents are deleted too. Commits stay, and whoever runs the server can restore the account for 30 days."
 msgstr ""
 
 #. {name} is an account.
@@ -6785,7 +6790,7 @@ msgstr ""
 
 #. About administration.state.
 msgctxt "administration.stateFailed"
-msgid "The database is read-only. The server’s log says why."
+msgid "The database cannot save changes. The server’s log says why."
 msgstr ""
 
 #. Name of a fact, before a number such as 0.1.0.
@@ -6958,7 +6963,7 @@ msgstr ""
 
 #. Another tab of the same browser signed in as somebody else, or out, since this page was drawn.
 msgctxt "errors.other-account"
-msgid "This browser is signed in as another account now. Load the page again to go on as that one."
+msgid "This browser is now signed in as another account. Reload the page to go on as that one."
 msgstr ""
 
 #. In place of something that the server was still looking for. A button to try again follows.

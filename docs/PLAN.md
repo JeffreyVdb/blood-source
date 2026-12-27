@@ -287,12 +287,15 @@ From phase 3:
 - A file of Git LFS is shown as the pointer that it is in Git, until phase 4b.
 - The links beside the lines of blame are 22 pixels high.
 - READMEs have no emoji codes, mentions, formulas or Mermaid diagrams.
+- Of more than 100 licence files, only 100 are listed, and those after the first 60 are not read.
 - A licence file that begins with a line of the project's own name can be a "Custom licence".
 - Licences are in our own API only, not in the one that is like Forgejo's.
 
 *History and diffs*
 - The graph of all branches takes the 1,000 that changed last. It was not tried with 10,000 branches.
 - A comparison has no `.diff` to download.
+- `/{owner}/{repo}/commits` without a branch is no address. Every link has one.
+- The patient answer for the graph of all branches cannot tell that a branch moved meanwhile if all commits fit on one page. The next change shows the right one.
 - Right after a first push, before the maintenance about a minute later, the first page of a long history took 364 ms.
 
 *People and settings*
@@ -302,5 +305,8 @@ From phase 3:
 - If a provider does not say when somebody signed in, "Sign in again" before a dangerous step proves less.
 
 *Everywhere*
+- Nobody independent compared who may see what with the documents: the reviewer declined in both rounds. A test of ours asks every address of a private repository as somebody without access and compares it with one that does not exist, and compares lists, counts and searches before and after there is one. A look at security from outside is still to come.
+- The JavaScript of the first pages is close to its budget, 52.1 of 53 KB and 59.5 of 60 KB, and so are all bytes of a first visit. What phase 4 adds has to load with its own pages.
+- Two tabs with different accounts were tested, but not real focus between two windows, nor the browser's back button after the account changed.
 - Tested in Chrome only, by machine and by eye. Not in Firefox or Safari, not on a real phone, and not with a real screen reader. The tests in the browser run on x86-64 only.
 - English is the only language, and there is no way to choose one yet.
