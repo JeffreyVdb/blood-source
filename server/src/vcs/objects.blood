@@ -146,7 +146,8 @@ priv fn read_tree(mut t: Talk, root: ObjectId, path: TreePath) -> (ObjectId, Vec
     let .Some(head) = read_head(mut t)? else { fail .NotFound }
     if !(head.kind is .Tree) { fail .WrongKind }
     let raw = read_body(mut t, head)?
-    (head.id, entries_of(raw, root.hash())?)
+    // Not that of `root`: 40 digits can also be the start of a longer id.
+    (head.id, entries_of(raw, head.id.hash())?)
 }
 
 /// Fills in the sizes of files and links.

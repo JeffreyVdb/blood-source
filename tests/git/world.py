@@ -25,6 +25,7 @@ from accounts import run as accounts  # noqa: E402
 
 ME = getpass.getuser()
 WAYS = ("http", "ssh")
+FORMATS = ("sha1", "sha256")
 SSHD = shutil.which("sshd", path=os.environ["PATH"] + ":/usr/sbin:/usr/local/sbin:/sbin")
 SSH = ("ssh -F none -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "
        "-o IdentitiesOnly=yes -o IdentityAgent=none")
@@ -192,10 +193,10 @@ class World:
         return subprocess.Popen(["git", *map(str, words)], cwd=cwd or self.work, env=self.env(who, **more), stdin=subprocess.DEVNULL,
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", start_new_session=True)
 
-    def make(self, name="work", commits=1, size=0):
+    def make(self, name="work", commits=1, size=0, format="sha1"):
         """A new repository with some commits on `main`."""
         where = self.work / name
-        self.git(None, "init", "-q", "-b", "main", where)
+        self.git(None, "init", "-q", "-b", "main", f"--object-format={format}", where)
         for n in range(commits):
             self.commit(where, f"commit {n}", size)
         return where
@@ -240,6 +241,15 @@ class World:
             shutil.copytree(where, copy)
             return copy
         return where
+
+    def format(self, repository):
+        """The object format of a repository, in which the table, the disk and all ids agree."""
+        [(name,)] = self.query("SELECT object_format FROM repositories WHERE id = ?", repository)
+        there = self.git(None, f"--git-dir={self.readable(repository)}", "rev-parse", "--show-object-format").stdout.strip()
+        assert there == name, f"the table says {name}, and the directory is {there}"
+        length = {"sha1": 40, "sha256": 64}[name]
+        assert {len(target) for target in self.refs(repository).values()} <= {length}
+        return name
 
     def refs(self, repository):
         """The refs that people see, as Git has them."""

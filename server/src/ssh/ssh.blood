@@ -167,6 +167,8 @@ priv fn push(asked: bs.link.Session, who: bs.access.Subject, r: bs.repositories.
     let done = bs.pushes.receive(incoming, mut talk, { mut t, turn, mut bytes => t.act(stream, turn, mut bytes) }) catch {
         bs.pushes.Failure.NotFound => fail no(NO_REPOSITORY),
         bs.pushes.Failure.Refused(reason) => fail no(bs.repositories.explain(reason)),
+        bs.pushes.Failure.OtherFormat { is, sent } => fail no(bs.pushes.Failure.OtherFormat { is, sent }.message()),
+        bs.pushes.Failure.Undecided => fail no(bs.pushes.Failure.Undecided.message()),
         e => fail failed("a push did not begin", e.message(), "$e"),
     }
     if done is .Unknown { reason } {
@@ -222,6 +224,10 @@ priv fn Talking.take_turn(mut t: Talking, stream: bs.link.Stream, turn: bs.vcs.T
             if stream.is_ending() { fail bs.link.Lost.Stopping }
             // Before the end of its input, reading tells whether it is there.
             if t.has_ended && stream.watch(0) is .Some(lost) { fail lost }
+            .Nothing
+        },
+        .Wait => {
+            stream.await_input()?
             .Nothing
         },
     }

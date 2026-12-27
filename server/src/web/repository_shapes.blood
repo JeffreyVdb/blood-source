@@ -123,7 +123,7 @@ pub fn repository_shape(r: bs.repositories.Repository, owner: UserShape, site: s
         has_releases: false, has_packages: false, has_actions: false, ignore_whitespace_conflicts: false, allow_merge_commits: false,
         allow_rebase: false, allow_rebase_explicit: false, allow_squash_merge: false, allow_fast_forward_only_merge: false,
         allow_rebase_update: false, default_delete_branch_after_merge: false, default_merge_style: "merge", default_allow_maintainer_edit: false,
-        default_update_style: "merge", avatar_url: "", internal: false, mirror_interval: "", object_format_name: "sha1",
+        default_update_style: "merge", avatar_url: "", internal: false, mirror_interval: "", object_format_name: r.object_format.name(),
         mirror_updated: NEVER.clone(), repo_transfer: .None, topics: [],
     }
 }

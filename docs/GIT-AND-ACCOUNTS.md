@@ -166,6 +166,28 @@ A killed server leaves its `git receive-pack` behind, which could still move ref
 
 Do not run Git commands that write in a data directory while a server starts there: it would take their locks for abandoned ones.
 
+## Object formats
+
+Git names objects by SHA-1 (40 digits) or SHA-256 (64 digits). A repository has one of the two for good, and Git exchanges nothing between them. `repositories.object_format` says which. Repositories from before migration 3 are `sha1`, and so is a new one, unless `object_format_name` says `sha256`.
+
+**The first push may be in either format.** Otherwise somebody with a repository in SHA-256 creates one here, pushes, and reads that "the receiving end does not support this repository's hash algorithm". So a repository to which nothing was ever pushed offers a push both formats, and takes that of the push:
+
+1. Git's first answer to a push names what the server can do. In that of an untouched repository, the server adds the other `object-format`. Over HTTP this is the answer to `info/refs`; over SSH the server writes it before it starts Git. The ids in it are in the present format, which is the first one named, as the protocol wants it.
+2. The first line of the client says which one it uses. The server reads it before it starts Git or records the push. If it is the present format, all goes on as in [A push](#a-push).
+3. If not, then with the repository's lock, after the rights were checked: no push is under way, nothing was ever pushed, and neither Git nor the database has a ref, also none of the server's own.
+4. A new empty directory in the other format is made under a new `storage_key`, as for a new repository.
+5. In one transaction, `repositories` gets the new key and format, the old key goes into `purges`, and the event `repository.updated` names `object_format`.
+6. The push begins in the new directory, and is recorded as always.
+
+After a crash before step 5, the repository is as it was, and `doctor` names the directory that nobody uses. After one later, it is an empty repository in the new format, which takes the next push. The old directory, in which there is nothing, goes with the next hourly purge or the next start, not at once, because a backup may be reading it.
+
+- A repository that was ever pushed to keeps its format, also when its branches were all deleted, because the server still has what they led to. Pushing the other format to it fails in `git` itself, with the sentence above. **What to do:** push to a new repository.
+- If two first pushes in different formats come at once, one of them is refused with a sentence that says why (over HTTP with 409), and changes nothing.
+- A fetch or clone never sees two formats. A clone of an empty repository gets the present one.
+- Pushing the shortened history of a shallow clone into an empty repository is refused, as Git does by default: "shallow update not allowed".
+
+Tried with Git 2.43.0 and 2.56.1 as clients, over HTTP and SSH, with protocol 0, 1 and 2, in both directions. `tests/git/run.py` does it with the Git that is installed, and kills the server between the steps.
+
 ## Git over HTTP
 
 `server/src/web/git.blood`. The addresses are `/{owner}/{repo}/info/refs`, `/git-upload-pack` and `/git-receive-pack`, with and without `.git`.

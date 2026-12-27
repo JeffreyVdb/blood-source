@@ -9,9 +9,9 @@ pub struct StorageFailed {
 
 /// What repositories need of Git.
 pub service Git {
-    /// Makes a bare repository in the empty directory `path`, with `HEAD` at `refs/heads/<branch>`
-    /// and no hooks in it. Does not have to be durable: [[Storage]] syncs it.
-    fn init(path: str, branch: str) fails { StorageFailed };
+    /// Makes a bare repository in the empty directory `path`, with `HEAD` at `refs/heads/<branch>`,
+    /// objects in this format, and no hooks in it. Does not have to be durable: [[Storage]] syncs it.
+    fn init(path: str, branch: str, format: bs.vcs.HashKind) fails { StorageFailed };
     /// Points `HEAD` to `refs/heads/<branch>`, whether that exists or not. Durable when it returns.
     fn set_head(path: str, branch: str) fails { StorageFailed };
 }
@@ -30,7 +30,7 @@ pub service Storage {
     fn path(key: str) -> str fails { StorageFailed };
     /// Makes an empty repository in its place. Whoever sees it there sees all of it, also after a
     /// power cut.
-    fn create(key: str, branch: str) fails { StorageFailed };
+    fn create(key: str, branch: str, format: bs.vcs.HashKind) fails { StorageFailed };
     fn set_head(key: str, branch: str) fails { StorageFailed };
     /// Deletes the directory for good, if it is there. Only for keys in the table `purges`.
     fn remove(key: str) -> Removal fails { StorageFailed };
@@ -42,10 +42,10 @@ priv const PRIVATE_FILE: u32 = 384 // 0600
 /// The directories in the data directory with this layout.
 pub layer Storage.On(layout: bs.store.Layout): Storage needs { std.sys.Fs, Git } {
     fn path(key: str) -> str fails { StorageFailed } { place(layout, key)? }
-    fn create(key: str, branch: str) fails { StorageFailed } {
+    fn create(key: str, branch: str, format: bs.vcs.HashKind) fails { StorageFailed } {
         let to = place(layout, key)?
         let fresh = std.path.join(layout.tmp, "$key.git")
-        make_fresh(fresh, branch)?
+        make_fresh(fresh, branch, format)?
         // From here on it is ours, and nobody else knows of it.
         errdefer discard(fresh)
         put_in_place(layout, fresh, to) catch { e => fail refused("create $to", e) }
@@ -65,11 +65,11 @@ priv fn place(l: bs.store.Layout, key: str) -> str fails { StorageFailed } {
     l.repository(key)
 }
 
-priv fn make_fresh(path: str, branch: str) needs { std.sys.Fs, Git } fails { StorageFailed } {
+priv fn make_fresh(path: str, branch: str, format: bs.vcs.HashKind) needs { std.sys.Fs, Git } fails { StorageFailed } {
     // Fails if there is one already, which then is not ours to touch.
     std.sys.Fs.create_dir_mode(path, PRIVATE) catch { e => fail refused("create $path", e) }
     errdefer discard(path)
-    Git.init(path, branch)?
+    Git.init(path, branch, format)?
     sync_tree(path) catch { e => fail refused("write $path", e) }
 }
 

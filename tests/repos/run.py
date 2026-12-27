@@ -72,6 +72,8 @@ def differences(value, shape, where=""):
 
 
 class Case(accounts.Case):
+    FORMAT = "sha1"
+
     def setUp(self):
         super().setUp()
         self.tokens = {}
@@ -107,7 +109,17 @@ class Case(accounts.Case):
         return value
 
     def create(self, name="tool", who="bob", **more):
-        return self.ask(who, "POST", "user/repos", {"name": name, "private": False, **more}, 201, "Repository")
+        made = self.ask(who, "POST", "user/repos", {"name": name, "private": False, "object_format_name": self.FORMAT, **more}, 201, "Repository")
+        self.assertEqual(made["object_format_name"], more.get("object_format_name", self.FORMAT))
+        return made
+
+    def blob(self, content):
+        """The id that Git gives a file with this content."""
+        return hashlib.new(self.FORMAT, b"blob %d\0" % len(content) + content).hexdigest()
+
+    def no_id(self, digit="0"):
+        """An id of the right length that nothing has."""
+        return digit * len(self.blob(b""))
 
     def write(self, path, text, who="bob", repo="bob/tool", want=201, **more):
         return self.ask(who, "POST", f"repos/{repo}/contents/{path}", {"content": b64(text), **more}, want, "FileResponse" if want == 201 else None)
@@ -139,7 +151,7 @@ class Repositories(Case):
         self.assertEqual((made["html_url"], made["clone_url"]), (f"{site}/bob/tool", f"{site}/bob/tool.git"))
         self.assertEqual(made["ssh_url"], "git@127.0.0.1:bob/tool.git")
         for body, want in [({"name": "TOOL"}, 409), ({"name": "a/b"}, 422), ({}, 422), ({"name": "x", "license": "MIT"}, 422),
-                           ({"name": "x", "template": True}, 422), ({"name": "x", "object_format_name": "sha256"}, 422),
+                           ({"name": "x", "template": True}, 422), ({"name": "x", "object_format_name": "sha512"}, 422),
                            ({"name": "x", "gitignores": "Go"}, 422)]:
             self.ask("bob", "POST", "user/repos", body, want)
 
@@ -320,7 +332,7 @@ class Files(Case):
 
         self.write("docs/a%20file.txt", "x", want=422)
         self.ask("bob", "PUT", path, {"content": b64("two\n")}, 422)
-        self.ask("bob", "PUT", path, {"content": b64("two\n"), "sha": "0" * 40}, 409)
+        self.ask("bob", "PUT", path, {"content": b64("two\n"), "sha": self.no_id()}, 409)
         self.ask("bob", "PUT", path, {"content": "%%%", "sha": sha}, 422)
         self.ask("bob", "PUT", path, {"content": b64("one\n"), "sha": sha}, 422)
         second = self.ask("bob", "PUT", path, {
@@ -350,10 +362,10 @@ class Files(Case):
         self.assertEqual([f["path"] for f in many["files"]], ["x/1", "docs/a file.txt", "x/2"])
         # All or none.
         self.ask("bob", "POST", f"{one}/contents", {"files": [
-            {"operation": "create", "path": "x/3", "content": ""}, {"operation": "delete", "path": "x/1", "sha": "1" * 40}]}, 409)
+            {"operation": "create", "path": "x/3", "content": ""}, {"operation": "delete", "path": "x/1", "sha": self.no_id("1")}]}, 409)
         self.ask(None, "GET", f"{one}/contents/x/3", want=404)
         # Two steps for one file: both answers say what it is in the end.
-        step = hashlib.sha1(b"blob 3\0one").hexdigest()
+        step = self.blob(b"one")
         twice = self.ask("bob", "POST", f"{one}/contents", {"files": [
             {"operation": "create", "path": "x/4", "content": b64("one")},
             {"operation": "update", "path": "x/4", "content": b64("three"), "sha": step}]}, 201, "FilesResponse")["files"]
@@ -433,7 +445,7 @@ class Files(Case):
         where = self.directory()
         there = {line.split("\t")[1]: line.split()[2] for line in git(where, "ls-tree", "main").splitlines()}
         for name, text in confirmed.items():
-            self.assertEqual(there.get(name), hashlib.sha1(b"blob %d\0" % len(text) + text).hexdigest(), name)
+            self.assertEqual(there.get(name), self.blob(text), name)
         self.assertEqual(git(where, "fsck", "--strict", "--no-dangling"), "")
         # And the repository still takes changes.
         self.write("after", "x")
@@ -566,7 +578,7 @@ class History(Case):
         self.one = "repos/bob/tool"
         work = self.dir / "work"
         work.mkdir()
-        git(work, "init", "-q", "-b", "main")
+        git(work, "init", "-q", "-b", "main", f"--object-format={self.FORMAT}")
         (work / "dir").mkdir()
         # Empty, as a submodule is that nobody has fetched.
         (work / "lib").mkdir()
@@ -577,7 +589,7 @@ class History(Case):
         (work / os.fsdecode(b"caf\xe9.txt")).write_bytes(b"caf\xe9\n")
         (work / ".gitmodules").write_text('[submodule "lib"]\n\tpath = lib\n\turl = https://example.com/lib.git\n')
         git(work, "add", "-A")
-        git(work, "update-index", "--add", "--cacheinfo", "160000," + "ab" * 20 + ",lib")
+        git(work, "update-index", "--add", "--cacheinfo", "160000," + self.no_id("a") + ",lib")
         git(work, "commit", "-q", "-m", "First\n\nWith a body")
         self.first = git(work, "rev-parse", "HEAD")
         git(work, "switch", "-q", "-c", "side")
@@ -628,7 +640,7 @@ class History(Case):
         for page, names in [(1, ["v1"]), (2, [])]:
             self.assertEqual([t["name"] for t in self.ask(None, "GET", f"{one}/tags?limit=1&page={page}")], names)
             self.assertEqual(self.headers["X-Total-Count"], "1")
-        self.ask(None, "GET", f"{one}/git/commits/{'0' * 40}", want=404)
+        self.ask(None, "GET", f"{one}/git/commits/{self.no_id()}", want=404)
 
     def test_comparing(self):
         one = self.one
@@ -657,7 +669,7 @@ class History(Case):
         self.assertEqual((base64.b64decode(blob["content"]), blob["size"]), (b"one\nTWO\n", 8))
         self.assertEqual(len(self.ask(None, "GET", f"{one}/git/blobs?shas={file['sha']},{file['sha']}", shape=["GitBlob"])), 2)
         self.ask(None, "GET", f"{one}/git/blobs/xyz", want=400)
-        self.ask(None, "GET", f"{one}/git/blobs/{'0' * 40}", want=404)
+        self.ask(None, "GET", f"{one}/git/blobs/{self.no_id()}", want=404)
         # The answers have addresses in them, so they are other ones after a renaming.
         for path in (f"git/blobs/{file['sha']}", "git/trees/main"):
             tag = self.raw(None, "GET", f"/api/v1/{one}/{path}")[2]["ETag"]
@@ -702,6 +714,52 @@ class History(Case):
         self.assertEqual([(r["first"], r["lines"], r["sha"]) for r in blame["ranges"]], [(1, 1, self.first), (2, 1, self.side)])
         self.assertEqual(len(blame["commits"]), 2)
         self.assertEqual(self.raw(None, "GET", f"{ours}/blame?path=dir")[0], 422)
+
+
+class FilesInSha256(Files):
+    FORMAT = "sha256"
+
+
+class RefsInSha256(Refs):
+    FORMAT = "sha256"
+
+
+class HistoryInSha256(History):
+    """The same, and what is different about longer ids."""
+
+    FORMAT = "sha256"
+
+    def test_ids(self):
+        one, blob = self.one, git(self.work, "rev-parse", "main:dir/a.txt")
+        self.assertEqual((len(self.head), len(blob)), (64, 64))
+        self.assertEqual(self.ask(None, "GET", one)["object_format_name"], "sha256")
+        # Any part of an id that Git takes, also one that is as long as a whole one of SHA-1.
+        for size in (7, 39, 40, 41, 63, 64):
+            self.assertEqual(self.ask(None, "GET", f"{one}/git/commits/{self.side[:size]}")["sha"], self.side, size)
+            self.assertEqual(self.ask(None, "GET", f"{one}/commits?sha={self.side[:size]}")[0]["sha"], self.side, size)
+            self.assertEqual(self.ask(None, "GET", f"{one}/contents/dir/a.txt?ref={self.side[:size]}")["sha"], blob, size)
+        for no in (self.side + "0", "0" * 40, "0" * 64, "0" * 65):
+            self.ask(None, "GET", f"{one}/git/commits/{no}", want=404)
+        self.assertEqual(self.ask(None, "GET", f"{one}/compare/{self.first}...{self.side}")["total_commits"], 1)
+        blame = json.loads(self.raw(None, "GET", f"/api/blood-source/v1/repos/bob/tool/blame?path=dir/a.txt&ref={self.head}")[1])
+        self.assertEqual([r["sha"] for r in blame["ranges"]], [self.first, self.side])
+        for name in (self.side, self.side[:40]):
+            status, packed, _ = self.raw(None, "GET", f"/api/v1/{one}/archive/{name}.tar.gz")
+            self.assertEqual(status, 200)
+            self.assertEqual(tarfile.open(fileobj=io.BytesIO(packed)).extractfile("tool/dir/a.txt").read(), b"one\nTWO\n")
+        # A whole id of the other format names nothing, and is no mistake of the server.
+        path = f"{one}/contents/dir/a.txt"
+        self.assertIn(self.raw("bob", "PUT", f"/api/v1/{path}", {"content": b64("x"), "sha": blob[:40]})[0], (409, 422))
+        self.assertEqual(self.ask(None, "GET", path)["sha"], blob)
+
+    def test_beside_the_other_format(self):
+        """Each repository answers with its own ids."""
+        self.ask("bob", "POST", "user/repos", {"name": "short", "private": False, "auto_init": True}, 201)
+        short = self.ask(None, "GET", "repos/bob/short/commits")[0]["sha"]
+        self.assertEqual((len(short), self.ask(None, "GET", "repos/bob/short")["object_format_name"]), (40, "sha1"))
+        self.ask(None, "GET", f"repos/bob/short/git/commits/{self.head}", want=404)
+        self.ask(None, "GET", f"{self.one}/git/commits/{short}", want=404)
+        self.assertEqual([(r["name"], r["object_format_name"]) for r in self.ask(None, "GET", "users/bob/repos")], [("short", "sha1"), ("tool", "sha256")])
 
 
 class Fj(Case):

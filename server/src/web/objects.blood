@@ -21,7 +21,7 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
     match bs.web.plain_id(wide_id) {
         TREE => tree(mut call, at)?,
         BLOB => {
-            let id = id_of(call.param(2) ?? "")?
+            let id = id_of(at, call.param(2) ?? "")?
             if bs.web.is_known(mut call, tag_of(call, at, id.hex()))? { return }
             bs.web.reply_json(mut call, 200, blob(at, id, bs.web.site_url(call))?)?
         },
@@ -37,7 +37,7 @@ priv fn tag_of(call: httpd.Call, at: bs.web.At, what: str) -> str needs { bs.web
 }
 
 /// 400 is what the description says for an id that cannot be one.
-priv fn id_of(text: str) -> bs.vcs.ObjectId fails { bs.web.Refusal } { bs.vcs.ObjectId.parse(text.trim()) ?? fail bs.web.refuse(400, "This is not the full id of an object.") }
+priv fn id_of(at: bs.web.At, text: str) -> bs.vcs.ObjectId fails { bs.web.Refusal } { at.object(text.trim()) ?? fail bs.web.refuse(400, "This is not the full id of an object.") }
 
 /// `GitEntry`.
 @derive(std.Json)
@@ -53,7 +53,7 @@ priv const USUAL_IN_TREE: u64 = 1000
 /// the commit or directory it was asked for.
 priv fn tree(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let name = call.param(2) ?? fail bs.web.missing()
-    let root = match bs.vcs.ObjectId.parse(name) { .Some(id) => id, .None => bs.web.find_point(at, name)?.commit }
+    let root = match at.object(name) { .Some(id) => id, .None => bs.web.find_point(at, name)?.commit }
     let page = std.num.clamp(std.num.parse_u64(call.query("page") ?? "") ?? 1, 1, 1_000_000)
     let limit = std.num.min(std.num.parse_u64(call.query("per_page") ?? "") ?? USUAL_IN_TREE, bs.vcs.MAX_IN_TREE)
     if limit == 0 { limit = USUAL_IN_TREE }
@@ -101,7 +101,7 @@ priv fn blobs(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fai
     let out: Vec<Blob> = []
     let bytes: u64 = 0
     for text in wanted {
-        let one = blob(at, id_of(text)?, site)?
+        let one = blob(at, id_of(at, text)?, site)?
         bytes += one.size
         if bytes > bs.web.MOST_IN_JSON { fail bs.web.too_large_for_json() }
         out.push(move one)
@@ -127,7 +127,7 @@ priv struct AnnotatedTag {
 }
 
 priv fn tag(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
-    let id = id_of(call.param(2) ?? "")?
+    let id = id_of(at, call.param(2) ?? "")?
     let t = match try bs.vcs.VersionControl.read_tag(at.git, id) {
         .Ok(t) => t,
         .Err(.WrongKind) => fail bs.web.refuse(400, "This is no annotated tag. A tag without a message of its own is only a name for a commit."),

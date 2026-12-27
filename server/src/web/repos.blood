@@ -218,11 +218,12 @@ priv fn create(mut call: httpd.Call, me: bs.identify.Caller, owner: Option<str>)
     let new = bs.web.read_json<New>(mut call)?
     refuse_what_is_missing(new)?
     let branch = or_usual(new.default_branch, "main")
+    let format = bs.vcs.hash_named(or_usual(new.object_format_name, "sha1")) ?? fail bs.web.refuse(422, "The object format can be sha1 or sha256.")
     let made = bs.web.from_repositories(try bs.repositories.Repositories.create(me.subject, bs.repositories.New {
         owner: owner.clone(), name: new.name.clone(), description: new.description.clone() ?? "",
         // Who does not say it may not know that it would be public.
         is_private: new.private ?? true,
-        default_branch: branch.clone(),
+        default_branch: branch.clone(), object_format: format,
     }))?
     if new.auto_init == .Some(true) {
         begin_with_readme(call, me, made)?
@@ -241,7 +242,6 @@ priv fn refuse_what_is_missing(new: New) fails { bs.web.Refusal } {
     }
     if or_usual(new.issue_labels, "") != "" { fail bs.web.refuse(422, "There are no labels yet. Leave issue_labels out.") }
     if new.template == .Some(true) { fail bs.web.refuse(422, "There are no template repositories. Leave template out.") }
-    if or_usual(new.object_format_name, "sha1") != "sha1" { fail bs.web.refuse(422, "The only object format is sha1.") }
 }
 
 /// Whoever tries again after a failure finds the name free. What others pushed meanwhile stays, and an

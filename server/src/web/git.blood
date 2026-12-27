@@ -135,7 +135,8 @@ priv fn show_refs(mut call: httpd.Call) needs { bs.web.Services } fails { No, ht
         // Before 2010, git read the files of a repository one by one.
         .None => fail no(403, "This server speaks only the smart HTTP protocol of Git. Use git 1.6.6 or newer."),
     }
-    let found = find(call, who_asks(call)?, what)?
+    let who = who_asks(call)?
+    let found = find(call, who, what)?
     if found.moved {
         // git follows this, and uses the new address for the rest, also for a push.
         let r = found.repository
@@ -145,6 +146,12 @@ priv fn show_refs(mut call: httpd.Call) needs { bs.web.Services } fails { No, ht
         }
     }
     let protocol = protocol_of(call)
+    if what is .Push && offer_for_push(call, who, found.repository.id, protocol)? is .Some(offer) {
+        call.start(200, typed("application/x-git-receive-pack-advertisement"))?
+        call.write(std.bytes.of_str(bs.vcs.advertisement_start(what, protocol)))?
+        call.write(offer)?
+        return
+    }
     let path = path_of(call, found.repository)?
     let refs = bs.vcs.VersionControl.advertise(bs.vcs.Repository.at(path), what, bs.vcs.ExchangeOptions { protocol: protocol.clone(), stateless: true }) catch {
         e => fail git_failed(call, e),
@@ -157,6 +164,23 @@ priv fn show_refs(mut call: httpd.Call) needs { bs.web.Services } fails { No, ht
     bs.vcs.VersionControl.close(move refs)
     if first is .Err(e) { fail git_failed(call, e) }
     if sent is .Err(e) { fail e }
+}
+
+/// The answer for a push to a repository that takes either object format, or `None`.
+priv fn offer_for_push(call: httpd.Call, who: bs.access.Subject, repository: i64, protocol: Option<str>) -> Option<std.bytes.Bytes> needs { bs.web.Services } fails { No } {
+    let undecided = bs.pushes.Pushes.undecided(who, repository) catch { e => fail not_begun(call, who, e) }
+    let .Some(path) = undecided else { return .None }
+    .Some(bs.vcs.offer_formats(bs.vcs.Repository.at(path), protocol) catch { e => fail git_failed(call, e) })
+}
+
+/// Why a push did not begin.
+priv fn not_begun(call: httpd.Call, who: bs.access.Subject, e: bs.pushes.Failure) -> No needs { std.Log } {
+    match e {
+        .NotFound => hidden(who),
+        .Refused(reason) => no(403, bs.repositories.explain(reason)),
+        .OtherFormat { .. } | .Undecided => no(409, e.message()),
+        _ => failed(call, e.message(), 503, "$e"),
+    }
 }
 
 priv const PIECE: u64 = 65_536
@@ -219,9 +243,7 @@ priv fn push(mut call: httpd.Call) needs { bs.web.Services } fails { No, httpd.E
         who: who.clone(), repository: found.repository.id, via: .Http, protocol: protocol_of(call), stateless: true, pump: bs.vcs.PumpOptions { idle_ms: WAIT_MS },
     }
     let done = bs.pushes.receive(incoming, mut exchange, { mut x, turn, mut bytes => x.act(mut call, turn, mut bytes) }) catch {
-        bs.pushes.Failure.NotFound => fail hidden(who),
-        bs.pushes.Failure.Refused(reason) => fail no(403, bs.repositories.explain(reason)),
-        e => fail failed(call, e.message(), 503, "$e"),
+        e => fail not_begun(call, who, e),
     }
     match done {
         .Answered { code, errors } => {
@@ -256,7 +278,7 @@ pub fn Exchanging.act(mut x: Exchanging, mut call: httpd.Call, turn: bs.vcs.Turn
     match turn {
         .Read => x.read(mut call, mut bytes),
         .Write => if x.write(mut call, mut bytes) { .Some } else { .Gone },
-        .Look => if call.is_client_gone() { .Gone } else { .Nothing },
+        .Look | .Wait => if call.is_client_gone() { .Gone } else { .Nothing },
     }
 }
 

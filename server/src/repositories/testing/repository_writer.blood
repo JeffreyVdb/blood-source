@@ -55,7 +55,9 @@ priv fn git(args: [str], input: str) -> str needs { std.sys.Process } fails { bs
 
 /// Git for the services. It does not sync: a kill does not lose what the system has.
 priv layer PlainGit: bs.repositories.Git, bs.pushes.Git needs { std.sys.Process } {
-    fn init(path: str, branch: str) fails { bs.repositories.StorageFailed } { stored(["init", "-q", "--bare", "--template=", "-b", branch.clone(), path.clone()])? }
+    fn init(path: str, branch: str, format: bs.vcs.HashKind) fails { bs.repositories.StorageFailed } {
+        stored(["init", "-q", "--bare", "--template=", "--object-format=${format.name()}", "-b", branch.clone(), path.clone()])?
+    }
     fn set_head(path: str, branch: str) fails { bs.repositories.StorageFailed } { stored(["-C", path.clone(), "symbolic-ref", "HEAD", "refs/heads/$branch"])? }
     fn refs(path: str) -> bs.pushes.Refs fails { bs.pushes.GitFailed } {
         let targets: Map<str, str> = Map.new()
@@ -74,14 +76,16 @@ priv layer PlainGit: bs.repositories.Git, bs.pushes.Git needs { std.sys.Process 
         for k in refs { lines.push("create ${k.name} ${k.target}\n") }
         let _ = git(["-C", path.clone(), "update-ref", "--stdin"], lines)?
     }
+    fn has_refs(path: str) -> bool fails { bs.pushes.GitFailed } { git(["-C", path.clone(), "for-each-ref"], "")? != "" }
     fn change(path: str, changes: [bs.pushes.Change]) fails { bs.pushes.GitFailed } {
         let lines = ""
-        for c in changes { lines.push("update ${c.name} ${c.new ?? NOTHING} ${c.old ?? NOTHING}\n") }
+        for c in changes { lines.push("update ${c.name} ${c.new ?? nothing_like(c.old)} ${c.old ?? nothing_like(c.new)}\n") }
         let _ = git(["-C", path.clone(), "update-ref", "--stdin"], lines)?
     }
 }
 
-priv const NOTHING: str = "0000000000000000000000000000000000000000"
+/// The zeros that stand for no object, as many as `id` has digits.
+priv fn nothing_like(id: Option<str>) -> str { "0".repeat((id ?? "").len()) }
 
 priv fn stored(args: [str]) needs { std.sys.Process } fails { bs.repositories.StorageFailed } {
     let _ = git(args, "") catch { bs.pushes.GitFailed { reason } => fail bs.repositories.StorageFailed { reason } }
@@ -137,6 +141,13 @@ priv fn round(l: bs.store.Layout, mut rng: std.rand.Rng) needs { sql.Db, std.sys
     let ann = bs.access.Subject.Known { account: bs.access.Account { id: ANN, is_admin: false, belongs_to: .None }, credential: .Person }
     let r = bs.repositories.Repositories.create(ann, bs.repositories.New { name: "r${rng.next()}" }) catch { e => fail Trouble { what: "create $e" } }
     say("C ${r.id}")
+    if rng.below(2) == 0 {
+        // As the first push from a repository with SHA-256 does it. That it changes nothing else does not matter.
+        let begun = bs.pushes.Pushes.begin(ann, r.id, .Http, .Some(.Sha256)) catch { e => fail Trouble { what: "begin $e" } }
+        say("A ${r.id}")
+        let _ = bs.pushes.Pushes.finish(begun.push) catch { e => fail Trouble { what: "finish $e" } }
+        r = bs.repositories.Repositories.get(ann, r.id, .ReadRepository) catch { e => fail Trouble { what: "get $e" } }
+    }
     let path = l.repository(r.storage_key)
     let now: Map<str, str> = Map.new()
     for n in 0u64..3 {

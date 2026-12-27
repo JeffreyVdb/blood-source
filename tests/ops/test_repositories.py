@@ -18,11 +18,11 @@ from test_kill import killed
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
-def with_data(test, names=("one", "two"), commits=3):
+def with_data(test, names=("one", "two"), commits=3, format=None):
     with h.scratch() as top:
         data = top + "/data"
         repos.installation(data)
-        there = [repos.Repository(data, name, commits) for name in names]
+        there = [repos.Repository(data, name, commits, format) for name in names] if format else repos.mixed(data, names, commits)
         os.mkdir(top + "/b")
         return test(top, data, there)
 
@@ -170,7 +170,8 @@ def packs_are_stored_once():
     return with_data(test)
 
 
-def damage_is_found():
+@repos.in_each_format
+def damage_is_found(format):
     def test(top, data, there):
         r = there[0]
         repos.git("-C", r.path, "hash-object", "-w", "--stdin", stdin="loose")
@@ -201,7 +202,7 @@ def damage_is_found():
                 tried += 1
         return f"{tried} times"
 
-    return with_data(test, ("one",))
+    return with_data(test, ("one",), format=format)
 
 
 def with_manifest(path, change):
@@ -226,7 +227,8 @@ def with_manifest(path, change):
         f.write(f"{hashlib.sha256(text.encode()).hexdigest()}  manifest.json\n")
 
 
-def verify_asks_git_and_the_database():
+@repos.in_each_format
+def verify_asks_git_and_the_database(format):
     def test(top, data, there):
         r = there[0]
         good = backup(top, data)["path"]
@@ -257,7 +259,7 @@ def verify_asks_git_and_the_database():
         path = backup(top, data)["path"]
         assert ops.answer("backup", "verify", path)["ok"] and r.table()["refs/heads/main"] != newer
 
-    return with_data(test, ("one",))
+    return with_data(test, ("one",), format=format)
 
 
 def a_damaged_repository_does_not_keep_the_others_out():
@@ -292,7 +294,8 @@ def a_damaged_repository_does_not_keep_the_others_out():
     return with_data(test)
 
 
-def damage_since_the_last_backup():
+@repos.in_each_format
+def damage_since_the_last_backup(format):
     """Every way in which only the objects changed: the older backup may be the last whole one."""
 
     def lose_an_index(r):
@@ -344,10 +347,11 @@ def damage_since_the_last_backup():
             shutil.rmtree(r.path)
             shutil.copytree(f"{whole['path']}/{r.below}", r.path)
 
-    return with_data(test, ("one", "two", "three", "four"))
+    return with_data(test, ("one", "two", "three", "four"), format=format)
 
 
-def what_a_push_replaced_is_missed():
+@repos.in_each_format
+def what_a_push_replaced_is_missed(format):
     """Git finds nothing wrong if a ref of the server is gone with its objects. The database remembers the push."""
 
     def test(top, data, there):
@@ -374,7 +378,7 @@ def what_a_push_replaced_is_missed():
         made = backup(top, data, "--keep", "1")
         assert not made["damaged"] and made["deleted"], made
 
-    return with_data(test, ("one",))
+    return with_data(test, ("one",), format=format)
 
 
 def many_blemishes_are_no_damage():

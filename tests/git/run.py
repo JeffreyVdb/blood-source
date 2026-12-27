@@ -15,6 +15,7 @@ import os
 import re
 import signal
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -24,7 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
-from git.world import ME, SSHD, WAYS, ZERO, World, processes  # noqa: E402
+from git.world import FORMATS, ME, SSHD, WAYS, ZERO, World, processes  # noqa: E402
 
 LARGE = int(os.environ.get("BLOOD_SOURCE_TEST_LARGE_MB", "300")) * 1_000_000
 
@@ -60,20 +61,27 @@ class Exchange(Case):
     """What people do every day, over both ways."""
 
     def test_clone_fetch_and_push(self):
+        self.clone_fetch_and_push("sha1")
+
+    def test_clone_fetch_and_push_in_sha256(self):
+        self.clone_fetch_and_push("sha256")
+
+    def clone_fetch_and_push(self, format):
         w = self.world()
         for way in WAYS:
             for version in ("0", "1", "2"):
                 with self.subTest(way=way, version=version):
                     name = f"{way}{version}"
                     v = ("-c", f"protocol.version={version}")
-                    r = w.create(name)["id"]
+                    r = w.create(name, object_format_name=format)["id"]
                     url = w.url(f"bob/{name}.git", "bob", way)
                     # An empty one can be cloned, and has the right first branch.
                     said = w.git("bob", *v, "clone", url, f"{name}-empty").stderr
                     self.assertIn("empty repository", said)
                     if version == "2":
                         self.assertEqual(w.git(None, "symbolic-ref", "HEAD", cwd=w.work / f"{name}-empty").stdout, "refs/heads/main\n")
-                    here = w.make(name, commits=3, size=100_000)
+                        self.assertEqual(w.git(None, "rev-parse", "--show-object-format", cwd=w.work / f"{name}-empty").stdout, f"{format}\n")
+                    here = w.make(name, commits=3, size=100_000, format=format)
                     w.git(None, "tag", "-a", "v1", "-m", "One", cwd=here)
                     w.git("bob", *v, "push", "-q", url, "main", "v1", cwd=here)
                     # Without ".git" as well.
@@ -87,16 +95,23 @@ class Exchange(Case):
                     w.git("bob", *v, "pull", "-q", "--ff-only", url, "main", cwd=here)
                     self.assertEqual(w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip(), new)
                     self.assertEqual(w.check(r)["refs/heads/main"], new)
+                    self.assertEqual(w.format(r), format)
         w.server.stop()
         self.assertEqual(w.server.problems(), [])
 
     def test_kinds_of_pushes(self):
+        self.kinds_of_pushes("sha1")
+
+    def test_kinds_of_pushes_in_sha256(self):
+        self.kinds_of_pushes("sha256")
+
+    def kinds_of_pushes(self, format):
         w = self.world()
         for way in WAYS:
             with self.subTest(way=way):
-                r = w.create(way)["id"]
+                r = w.create(way, object_format_name=format)["id"]
                 url = w.url(f"bob/{way}.git", "bob", way)
-                here = w.make(way)
+                here = w.make(way, format=format)
                 first = w.commit(here, "one")
 
                 def push(*words, ok=True):
@@ -151,9 +166,15 @@ class Exchange(Case):
                         self.assertIn(f"ref: refs/heads/{default}\tHEAD", w.git("bob", "ls-remote", "--symref", url, "HEAD").stdout)
 
     def test_parts_of_a_repository(self):
+        self.parts_of_a_repository("sha1")
+
+    def test_parts_of_a_repository_in_sha256(self):
+        self.parts_of_a_repository("sha256")
+
+    def parts_of_a_repository(self, format):
         w = self.world()
-        here = w.make(commits=20, size=20_000)
-        r = w.create("deep")["id"]
+        here = w.make(commits=20, size=20_000, format=format)
+        r = w.create("deep", object_format_name=format)["id"]
         w.git("bob", "push", "-q", w.url("bob/deep", "bob", "http"), "main", cwd=here)
         w.check(r)
         for way in WAYS:
@@ -238,6 +259,163 @@ class Exchange(Case):
         # A new repository takes the name.
         w.create("before")
         self.assertIn("empty", w.git("bob", "clone", old["http"], "taken").stderr)
+
+
+class Formats(Case):
+    """A repository to which nothing was ever pushed takes the object format of the first push."""
+
+    def directories(self, w):
+        return {p.name for p in (w.data / "repositories").glob("*/*.git")}
+
+    def purges(self, w):
+        return [f"{key}.git" for (key,) in w.query("SELECT storage_key FROM purges")]
+
+    def test_the_first_push_chooses(self):
+        w = self.world()
+        left = 0
+        for is_, comes in (("sha1", "sha256"), ("sha256", "sha1")):
+            # More than git sends over HTTP in one piece. Before that it asks with an empty request, which decides nothing.
+            here = w.make(comes, commits=3, size=1_500_000, format=comes)
+            w.git(None, "tag", "-a", "v1", "-m", "One", cwd=here)
+            for way in WAYS:
+                for version in ("0", "1", "2"):
+                    with self.subTest(comes=comes, way=way, version=version):
+                        name = f"{comes}-{way}{version}"
+                        v = ("-c", f"protocol.version={version}")
+                        r = w.create(name, object_format_name=is_)["id"]
+                        url, old = w.url(f"bob/{name}", "bob", way), w.directory(r).name
+                        w.git("bob", *v, "push", url, "main", "v1", cwd=here)
+                        left += 1
+                        self.assertEqual(sorted(w.check(r)), ["refs/heads/main", "refs/tags/v1"])
+                        self.assertEqual(w.format(r), comes)
+                        self.assertEqual(w.ask("bob", "GET", f"repos/bob/{name}")["object_format_name"], comes)
+                        self.assertEqual(w.query("SELECT p.state, a.name, p.via FROM pushes p JOIN accounts a ON a.id = account_id WHERE repository_id = ?", r),
+                                         [("done", "bob", way)])
+                        # The directory from before has nothing in it, and goes as that of a deleted repository does.
+                        self.assertNotEqual(w.directory(r).name, old)
+                        self.assertIn(old, self.purges(w))
+                        w.git("bob", *v, "clone", "-q", url, f"{name}-clone")
+                        there = w.work / f"{name}-clone"
+                        self.assertEqual((here / "blob").read_bytes(), (there / "blob").read_bytes())
+                        new = w.commit(there, "more")
+                        w.git("bob", *v, "push", "-q", cwd=there)
+                        self.assertEqual(w.check(r)["refs/heads/main"], new)
+        self.assertEqual(len(self.purges(w)), left)
+        w.server.stop()
+        self.assertEqual(w.server.problems(), [])
+        w.start()
+        until(lambda: not self.purges(w))
+        until(lambda: len(self.directories(w)) == left)
+
+    def test_a_used_one_keeps_its_format(self):
+        """Also if every ref is gone again, because what was deleted is kept for a while."""
+        w = self.world()
+        for is_, other in (FORMATS, FORMATS[::-1]):
+            here, wrong = w.make(is_, format=is_), w.make(f"wrong-{is_}", format=other)
+            for way in WAYS:
+                for state in ("full", "emptied", "refused"):
+                    with self.subTest(is_=is_, way=way, state=state):
+                        r = w.create(f"{is_}-{way}-{state}", object_format_name=is_)["id"]
+                        url = w.url(f"bob/{is_}-{way}-{state}", "bob", way)
+                        if state == "refused":
+                            # This push changed nothing, so the repository is as new.
+                            w.git("bob", "push", url, "main:refs/pull/1/head", cwd=here, ok=False)
+                            w.git("bob", "push", "-q", url, "main", cwd=wrong)
+                            self.assertEqual((w.format(r), len(w.check(r))), (other, 1))
+                            continue
+                        w.git("bob", "push", "-q", url, "main:refs/tags/x", cwd=here)
+                        if state == "emptied":
+                            w.git("bob", "push", "-q", url, ":refs/tags/x", cwd=here)
+                        before, where = w.check(r), w.directory(r)
+                        said = w.git("bob", "push", url, "main", cwd=wrong, ok=False).stderr
+                        self.assertIn("does not support this repository's hash algorithm", said)
+                        self.assertEqual((w.check(r), w.directory(r), w.format(r)), (before, where, is_))
+                        w.git("bob", "push", "-q", url, "main", cwd=here)
+                        w.check(r)
+        self.assertEqual(w.server.problems(), [])
+
+    def test_who_may_not_push_changes_nothing(self):
+        w = self.world(people=("ada", "bob", "eve"))
+        r = w.create("tool", private=False)["id"]
+        here, before = w.make(format="sha256"), w.directory(r)
+        for way in WAYS:
+            w.git("eve", "push", w.url("bob/tool", "eve", way), "main", cwd=here, ok=False)
+        w.ask("bob", "PATCH", "repos/bob/tool", {"archived": True})
+        for way in WAYS:
+            self.assertIn("archived", w.git("bob", "push", w.url("bob/tool", "bob", way), "main", cwd=here, ok=False).stderr)
+        self.assertEqual((w.format(r), w.directory(r), self.purges(w), w.query("SELECT count(*) FROM pushes")), ("sha1", before, [], [(0,)]))
+
+    def test_many_first_pushes(self):
+        """In both formats at once. One format wins, whoever is told yes is in it, and nobody else is."""
+        w = self.world()
+        made = [w.make(f"p{n}", format=FORMATS[n % 2]) for n in range(8)]
+        won = set()
+        for turn in range(6):
+            r = w.create(f"r{turn}", object_format_name=FORMATS[turn % 2])["id"]
+
+            def push(n):
+                url = w.url(f"bob/r{turn}", "bob", WAYS[n // 2 % 2])
+                return w.git("bob", "push", url, f"main:refs/heads/b{n}", cwd=made[n], ok=None).returncode == 0
+
+            with concurrent.futures.ThreadPoolExecutor(8) as pool:
+                told = [n for n, yes in enumerate(pool.map(push, range(8))) if yes]
+            self.assertTrue(told)
+            self.assertEqual(sorted(w.check(r)), [f"refs/heads/b{n}" for n in told])
+            [n] = {n % 2 for n in told}
+            self.assertEqual(w.format(r), FORMATS[n])
+            won.add(FORMATS[n])
+        print(f"        won: {sorted(won)}", flush=True)
+        self.assertEqual([line for line in w.server.problems() if line["level"].lower() == "error"], [])
+
+    def test_a_kill_between_the_steps(self):
+        """The server dies when the other directory is half made, when it is there and the table does not know it, and
+        when the table knows it and Git has not begun."""
+        for way in WAYS:
+            for stage in ("init", "table", "receive"):
+                with self.subTest(way=way, stage=stage):
+                    self.kill_at(way, stage)
+
+    def kill_at(self, way, stage):
+        w = self.world(start=False)
+        there, slow, go = w.top / "there", w.top / "git", w.top / "on"
+        words = {"init": "init", "table": "init", "receive": "receive-pack"}[stage]
+        # What Git is asked for shows how far the server is. `on` arms it.
+        slow.write_text(f'#!/bin/sh\ncase " $* " in *--advertise-refs* | *info-refs*) ;; *" {words} "*) if [ -e {go} ]; then touch {there}; sleep {1 if stage == "table" else 30}; fi;; esac\nexec git "$@"\n')
+        slow.chmod(0o755)
+        with w.config.open("a") as f:
+            f.write(f'\n[git]\nprogram = "{slow}"\n')
+        w.start()
+        r = w.create("tool")["id"]
+        here, old = w.make(format="sha256"), w.directory(r)
+        go.touch()
+        job = w.start_git("bob", "push", w.url("bob/tool", "bob", way), "main", cwd=here)
+        until(there.exists)
+        if stage == "table":
+            # Nobody else can write to the database now, so it stops right before that.
+            lock = sqlite3.connect(w.data / "blood-source.db", timeout=20, isolation_level=None)
+            lock.execute("BEGIN IMMEDIATE")
+            until(lambda: len(self.directories(w)) == 2)
+            time.sleep(0.2)
+        w.server.kill()
+        if stage == "table":
+            lock.close()
+        self.assertNotEqual(job.wait(30), 0)
+        job.stdout.close()
+        # Before the next start: either all of it, or nothing that anybody can see.
+        moved = stage == "receive"
+        self.assertEqual(w.format(r), "sha256" if moved else "sha1")
+        self.assertEqual(w.directory(r) != old, moved)
+        self.assertEqual(self.purges(w), [old.name] if moved else [])
+        go.unlink()
+        w.start()
+        self.assertEqual(w.check(r), {})
+        self.assertEqual(os.listdir(w.data / "tmp"), [])
+        self.assertEqual(w.query("SELECT count(*) FROM pushes WHERE state = 'open'"), [(0,)])
+        w.git("bob", "push", "-q", w.url("bob/tool", "bob", way), "main", cwd=here)
+        self.assertEqual((w.format(r), len(w.check(r))), ("sha256", 1))
+        if moved:
+            until(lambda: not self.purges(w) and not old.exists())
+        w.server.stop()
 
 
 class Rights(Case):
@@ -624,8 +802,19 @@ class Trouble(Case):
         for way in WAYS:
             r = w.create(way)["id"]
             url = w.url(f"bob/{way}", "bob", way)
-            here = w.make(way)
+            here = w.make(way, format="sha256")
+            # Without room for another directory, the repository stays as it is, and takes the next push.
+            with (w.data / "filler").open("wb", buffering=0) as f:
+                try:
+                    while True:
+                        f.write(bytes(4096))
+                except OSError:
+                    pass
+            w.git("bob", "push", "-q", url, "main", cwd=here, ok=False)
+            (w.data / "filler").unlink()
+            self.assertEqual((w.format(r), w.refs(r)), ("sha1", {}))
             w.git("bob", "push", "-q", url, "main", cwd=here)
+            self.assertEqual(w.format(r), "sha256")
             done[r] = w.refs(r)
             w.commit(here, "too much", size=70_000_000)
             w.git("bob", "push", "-q", url, "main", cwd=here, ok=False)
@@ -681,7 +870,8 @@ class Backup(Case):
 
     def test_beside_pushes_and_back(self):
         w = self.world()
-        places = [(n, WAYS[n % 2], w.create(f"tool{n}")["id"], w.make(f"work{n}")) for n in range(4)]
+        # Each way with each format.
+        places = [(n, WAYS[n % 2], w.create(f"tool{n}", object_format_name=FORMATS[n // 2])["id"], w.make(f"work{n}", format=FORMATS[n // 2])) for n in range(4)]
         told = {n: [] for n, *_ in places}
         stop = threading.Event()
 

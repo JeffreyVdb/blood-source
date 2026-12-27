@@ -54,6 +54,34 @@ test "a file is copied with its hash, and never over another" {
     }
 }
 
+test "a pack ends with the hash of its own format" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("ops")?
+        defer { tmp.close()? }
+        // More than one piece, and an end that lies in two of them.
+        for size in [1u64, 5, 65_530, 200_000] {
+            let content = Vec.filled<u8>(size, 7)
+            let short = std.crypto.Sha1.new()
+            short.update(content)
+            let (one, two) = (tmp.join("pack-${"1".repeat(40)}.pack")?, tmp.join("pack-${"1".repeat(64)}.idx")?)
+            for (path, hash) in [(one.clone(), short.finish().to_vec()), (two.clone(), std.crypto.sha256(content).to_vec())] {
+                let whole = std.bytes.Bytes.new()
+                whole.push_bytes(content)
+                whole.push_bytes(hash)
+                std.sys.Fs.write(path, whole.into_vec())?
+                assert has_true_end(path)?
+            }
+            // Each under the name of the other, and with one more byte.
+            std.sys.Fs.rename(one, tmp.join("x")?)?
+            std.sys.Fs.rename(two, one)?
+            std.sys.Fs.rename(tmp.join("x")?, two)?
+            assert !has_true_end(one)? && !has_true_end(two)?
+        }
+        std.sys.Fs.write(tmp.join("pack-1.pack")?, b"short")?
+        assert !has_true_end(tmp.join("pack-1.pack")?)?
+    }
+}
+
 test "free space is what the system says" {
     provide { TestMachine } {
         assert free_space("/")? > 0

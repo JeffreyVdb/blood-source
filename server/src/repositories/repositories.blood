@@ -18,6 +18,8 @@ pub struct Repository {
     pub website: str,
     pub is_private: bool,
     pub default_branch: str,
+    /// Which hash names its objects. Fixed as soon as something was pushed.
+    pub object_format: bs.vcs.HashKind,
     pub created_at: i64,
     pub updated_at: i64,
     pub pushed_at: Option<i64>,
@@ -89,6 +91,7 @@ pub struct New {
     pub website: str = "",
     pub is_private: bool = true,
     pub default_branch: str = "main",
+    pub object_format: bs.vcs.HashKind = bs.vcs.HashKind.Sha1,
 }
 
 /// What to change. `None` leaves something as it is.
