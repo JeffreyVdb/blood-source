@@ -404,8 +404,10 @@ def agents(what, show):
     def make(r):
         out = compare(r, [(f"agents/{t}/{what}", CODE(t)) for t in AGENT], show, first=what[0].upper() + what[1:] if what != "ms" else "Time")
         lines = []
+        # Until phase 4 there were no merge requests.
+        before = not any(key[1].startswith("agents/merge-request/") and key[2] == OURS for key in r.values)
         for line in out.split("\n"):
-            if "merge-request`" in line:
+            if "merge-request`" in line and before:
                 line = line.replace("| – |", "| not yet |", 1)
             elif "command-line-history`" in line:
                 line = line.replace("| – | – |", "| no command | no command |", 1)

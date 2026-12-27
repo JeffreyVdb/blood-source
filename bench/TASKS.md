@@ -51,9 +51,9 @@ Blood Source has its defaults. Forgejo and Gitea have their defaults too, except
 | `forgejo-durable`, `gitea-durable` | `[git.config] core.fsync = all`, `core.fsyncMethod = fsync`. Blood Source always has Git sync everything to disk that it writes. By default they leave this to Git's own default, which syncs objects but not loose ones, and not refs. All three have Git check what a push brings (`fsckObjects`), Forgejo and Gitea by default too. Only pushes are measured |
 | `blood-source-nocache` | `cache.memory_mb = 0`: **nothing kept in memory**. Blood Source keeps finished answers in memory, up to 128 MiB, and gives them out again until something is pushed. In this variant it does not. **It still keeps one thing in files:** who last changed what in a directory of the default branch, if finding that took 40 ms or more (`cache/last-commits` in its data directory). No setting turns that off. In our pages this helps `home` and `dir`, which are then not as slow as for the very first visitor: see [never opened before](#after-a-push-after-a-restart-and-never-opened-before). Forgejo and Gitea keep all of their default cache, which also holds the last commits of directories. Pages, the mixed load and the browser are measured this way too, and the comparison of the two Gits only this way |
 | `forgejo-nohooks`, `gitea-nohooks` | **An explanation, not a setting that anybody should use.** The Git hooks that both have written (`pre-receive`, `update`, `post-receive`, `proc-receive`) are deleted after the start: in Forgejo from the one directory that `core.hooksPath` names, in Gitea from each repository. They then neither check protected branches nor note a push. Only the 30 small pushes in a row are measured, to see how much of a push is the start of these hooks. Beside it stands how long each program takes to say its version. We saw the hooks as files that the servers wrote, not in their source |
-| `forgejo-lean`, `gitea-lean` | What Blood Source does not have yet is switched off, as far as a documented setting does it: units of repositories (issues, pull requests, wiki, projects, packages, actions, releases), Actions, packages, mirrors, the search index for issues, the OAuth2 provider, API documentation, and the timed tasks for mirrors, packages and Actions. Only start and memory are measured |
+| `forgejo-lean`, `gitea-lean` | What Blood Source does not have yet is switched off, as far as a documented setting does it: units of repositories (wiki, packages, actions, releases, and links to an issue tracker or wiki elsewhere), Actions, packages, mirrors, the search index for issues beside the database, the OAuth2 provider, API documentation, and the timed tasks for mirrors, packages and Actions. Only start and memory are measured |
 
-Issues, merge requests, Actions, packages, a wiki and much more are in Forgejo and Gitea and not in Blood Source. They may explain a part of the differences in memory and start-up time, also when nobody uses them. How large that part is, nobody measured. The lean variants show only what the settings can switch off.
+Blood Source has issues, boards, merge requests with reviews, protected branches, forks, webhooks and scheduled tasks since its phase 4. **It still lacks** CI (Actions), packages, a wiki, large files (Git LFS), mirrors, releases with files, deploy keys, protected tags, templates, topics, stars, most notifications, and search in code. Forgejo and Gitea have all of these, except that their search in the code of all repositories is off by default. They may explain a part of the differences in memory and start-up time, also when nobody uses them. How large that part is, nobody measured. The lean variants show only what the settings can switch off.
 
 ## Repositories
 
@@ -177,7 +177,7 @@ The client is the same Git. Tokens are used as passwords. Clones are bare, becau
 | `push-first` | All of `git` into a new empty repository |
 | "Each of 30 small pushes in a row" | After these, 30 more pushes over HTTP. CPU time and bytes written of a push come from here |
 
-**The time of a push depends on the disk.** Blood Source answers a push only when the disk has confirmed that it is written. The slower the disk, the longer our push takes and the smaller our advantage, and on a slow enough disk there may be none. So how long one confirmed write of 4 KB takes (`fsync`, the median of 200) is measured on each machine and printed beside the pushes. The part with pushes is also run on the laptop on which cycles are counted. Its times stand in a table of their own and are never put together with those of GitHub's machines.
+**The time of a push depends on the disk.** Blood Source answers a push only when the disk has confirmed that it is written. The slower the disk, the longer our push takes and the smaller our advantage, and on a slow enough disk there may be none. So how long one confirmed write of 4 KB takes (`fsync`, the median of 200) is measured on each machine and printed beside the pushes. **What a push has to pass.** All three have protected branches and webhooks. No repository here has a protected branch or a webhook, so Blood Source looks whether there is a rule and notes the event, and nothing is sent to anybody. Pushes with rules and webhooks set up are not measured. The part with pushes is also run on the laptop on which cycles are counted. Its times stand in a table of their own and are never put together with those of GitHub's machines.
 
 Pushes and fetches take turns, so the CPU time of a `fetch` was not separated from that of its `push`, and no table has it.
 
@@ -195,12 +195,14 @@ What an agent does through the API and the command line. Counted: requests, byte
 | `file-history` | The last 10 commits that changed `convert.c`: id, author, date and message, and nothing more if it can be left out |
 | `private-token` | With a token that may only read, and if possible only this one repository: read a file of a private repository; try to change one; ask for another private repository |
 | `errors` | A file that does not exist, a branch that does not exist, a wrong token, a new repository with a name that is taken. Do status and answer say what is wrong? The answers are printed as they are |
-| `merge-request` | Create one from a branch, read its diff, comment on a line, merge. **Blood Source cannot do this yet** (phase 4), so its cells say "not yet" |
+| `merge-request` | Create one from a branch, read its diff, comment on a line, merge |
 | `command-line` | `branch-and-diff`, `file-history` and `merge-request` with the command line of each project: `fj` 0.7.0 for Forgejo and for Blood Source, `gt` 2.3.0 for Gitea. Counted is what they print. Where one has no command for a step, it says so |
 
 What agents may do differs, as of 2026-12-27. Forgejo and Blood Source can limit a token to certain repositories, Gitea only to kinds of rights. No token of Forgejo or Gitea can be given an end date through their APIs. Gitea has accounts for bots, which an administrator makes (`gitea admin user create --user-type bot`), and an official [MCP server](https://gitea.com/gitea/gitea-mcp), which is a program of its own. It is not measured, because Blood Source has none yet and Forgejo has none of its own.
 
 Requests and bytes are counted by a small proxy in between, in a pass of its own. Time is measured without it, on a server that was just started and has empty caches, for all three alike.
+
+**Not measured:** the page that compares two branches. `git` has only one branch, and a page of its own would need new data for all three.
 
 **Planned, not measured:** find out why a CI run failed, and search the code of all repositories (phases 5 to 7).
 
@@ -241,6 +243,9 @@ Trials gave numbers, and we saw some of them. So nobody has to believe that a ch
 | | "Never opened before" was added | It is the only state in which nothing helps Blood Source with a directory | Forgejo, Gitea, compared with leaving it out |
 | | The second request with `?patient=1` is made whenever an answer is not whole, also under load | Before, the load generator repeated the requests that Chrome had made once. If an answer came without its last commits under load, nobody asked for them, and the view looked faster than it was | Forgejo, Gitea |
 | | How long a disk needs for one confirmed write stands beside the pushes | Without it, nobody can tell what our times would be on their disk | Forgejo, Gitea |
+| After the [second run](https://github.com/JeffreyVdb/blood-source/actions/runs/52133330130) | A third run, with the server that has issues, boards, merge requests, forks, webhooks and scheduled tasks | They came into Blood Source while the second run was made. Numbers of a server without them would stand beside a list of features that has them. The tasks and the versions of Forgejo and Gitea are the same | Nobody by intent. It may make Blood Source slower |
+| | `merge-request` is measured for Blood Source too, by API and by command line | It could not do this before | Nobody |
+| | The lean variants keep issues, pull requests and projects | They are what Blood Source does not have, and it has these now | Us, a little: less is switched off |
 
 ## Known differences
 

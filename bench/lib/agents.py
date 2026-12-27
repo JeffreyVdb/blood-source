@@ -189,7 +189,7 @@ def errors(a):
 def before_merge_request(a):
     new_repository(a, a.name)
     branch(a, a.name)
-    # Both note new branches a moment after the push.
+    # Forgejo and Gitea note new branches a moment after the push.
     time.sleep(2)
 
 
@@ -270,10 +270,10 @@ TASKS = [
     ("file-history", None, file_history, (OURS, *BOTH)),
     ("private-token", before_private_token, private_token, (OURS, *BOTH)),
     ("errors", before_errors, errors, (OURS, *BOTH)),
-    ("merge-request", before_merge_request, merge_request, BOTH),
+    ("merge-request", before_merge_request, merge_request, (OURS, *BOTH)),
     ("command-line-create", before_command_line, by_command_line("create"), (OURS, *BOTH)),
     ("command-line-history", before_command_line, by_command_line("history"), (GITEA,)),
-    ("command-line-merge-request", before_cli_merge_request, by_command_line("merge-request"), BOTH),
+    ("command-line-merge-request", before_cli_merge_request, by_command_line("merge-request"), (OURS, *BOTH)),
 ]
 
 
