@@ -39,14 +39,20 @@ What cost us time:
 - A layer that provides another package's service can only be built where that service is already in `needs`, except in `main` and tests.
 - `sql.Db` and `linear` values cannot be shared with other threads. Pass a `Copy` handle and `provide { bs.store.Database(handle) }` in the thread.
 - `std.Log.Null` has to be named in `provide` when a layer itself needs `std.Log`.
-- A layer cannot bind a `let` after a `defer` that borrows the owner.
+- A layer cannot bind a `let` after a `defer` that borrows the owner, and its `let` needs a type.
+- A `shareable` service can only need services that are `shareable` too.
 
 **Language**
 - `priv fn T.method` is visible in its file only, a plain `priv fn` in its whole namespace.
 - Closures that capture something cannot be stored in a variable.
 - `let xs = [...]` is a fixed-size array. Write `let xs: Vec<T> = [...]` if it has to grow.
 - `try` over two error types gives an `Option`, and the error is lost. Use `try { } catch { }`.
-- Method names that a trait also has, such as `.read`, can be ambiguous in dot calls.
+- Method names that a trait also has, such as `.read`, can be ambiguous in dot calls. A method named `copy` is refused.
+- `if f { x => .. } == 0` does not parse. Bind the result first.
+- The parameters of a closure cannot name its failure (`fails E`).
+- `errdefer` that consumes a `linear` value clashes with consuming it later. In tests, give linear values back with `defer`.
+- "Address in use" is `IoKind.Other { code }` with `std.os.EADDRINUSE`.
+- `accept_nonblocking` still waits unless the listener itself is non-blocking.
 
 **HTTP**
 - Two routes cannot share an id, and `RouteConflict` does not say which ones clash.
@@ -57,5 +63,6 @@ What cost us time:
 - Large `b"..."` constants make `blood check` take minutes. Embed bytes through C, as `scripts/pack-web` does.
 - C sources have to lie inside their package, and symlinked packages are refused.
 - Two `blood build`s at once in one checkout fail with "superseded by a newer owner". `blood test` runs side by side if each has its own `--db`.
+- `blood test` stops a test after 30 seconds, so a busy machine looks like a broken test. Run it alone before you believe it. Without any tests it fails.
 - `blood check` does not notice a missing C include. Build or test does.
 - Linking on a new distribution gives binaries that glibc 2.34 cannot load. Use `scripts/build`, which links against a pinned sysroot.

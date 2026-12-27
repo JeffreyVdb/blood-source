@@ -46,7 +46,7 @@ These rules outrank features and dates. A change that breaks one does not merge.
 
 Every phase ends with a working program, its tests, and up-to-date documentation.
 
-1. **Foundation.** Package layout, pinned Blood version, SQLite binding and `sql.Db` adapter, migrations with snapshots, configuration, HTTP server, structured logs, health, `doctor`, graceful shutdown, backup and restore of what exists, embedded web shell, cross-build for arm64. CI on GitHub for pull requests: format, lint, tests, sanitizers, both builds. `CONTRIBUTING.md`, `SECURITY.md`, templates.
+1. **Foundation.** Done on 2026-12-27; see [what it decided](#decided-in-phase-1). Package layout, pinned Blood version, SQLite binding and `sql.Db` adapter, migrations with snapshots, configuration, HTTP server, structured logs, health, `doctor`, graceful shutdown, backup and restore of what exists, embedded web shell, cross-build for arm64. CI on GitHub for pull requests: format, lint, tests, sanitizers, both builds. `CONTRIBUTING.md`, `SECURITY.md`, templates.
 2. **Git and accounts.** Version control interface and Git implementation. Accounts, OpenID Connect, invitations, sessions, tokens, SSH keys. Organisations. Public and private repositories. Push, fetch and clone over SSH and HTTPS. Maintenance and repacking. Backup of repositories. Crash tests.
 3. **Web interface.** Sign-in, repository lists and creation, source browser with rendered README, licence and highlighted code including Blood (see below), history with the commit graph, diffs, blame, branches, tags, profile with commit heat map, settings, keyboard navigation and command palette. Performance budget, tested in CI.
 4. **Issues and merge requests.** Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks.
@@ -55,6 +55,16 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 6. **Logs, easy runners, agents.** Log store, live streaming, search in logs, failed-step summaries, `blood-source` commands made for agents, adding a runner with one command, finding machines through Tailscale. The project's own CI moves over.
 7. **Code search and MCP.** What [AGENT-ACCESS.md](AGENT-ACCESS.md) describes: Zoekt's query language over a trigram index, and an MCP server.
 8. **Release.** Whole-system review for security, data safety, speed and accessibility. Install and upgrade guides, signed release builds, Forgejo import if it fits.
+
+### Decided in phase 1
+
+- **HTTP server.** Our own, in `pkg/httpd`, on top of the parser, router and encoders of Blood's `http`. Blood's server keeps a whole request body in memory and limits long replies, which does not suit pushes.
+- **SQLite** 3.55.0, vendored in `pkg/csqlite`. `scripts/check vendor` compares it with the published hashes.
+- **Format check.** Blood 0.0.24 has no formatter, so `scripts/check format` looks at tabs, blanks and line length. Replace it when `blood fmt` exists.
+- **Builds** link against a pinned Debian 11 sysroot, for x86-64-v2 and armv8-a. CI checks which glibc symbols a binary needs.
+- **Addresses.** `/api/v1/` is for the Forgejo-compatible API, `/api/blood-source/v1/` for our own. `/healthz`, `/readyz`, `/assets/` and `/brand/` are taken too. Everything else belongs to the web interface. Phase 2 has to refuse account names that clash with these.
+- **Lost databases.** The file `installation` in the data directory keeps the server from starting with an empty database where there once was one.
+- **Old backups** are deleted only on request, with `backup --keep N`.
 
 ### Reading source (phase 3)
 
@@ -87,4 +97,13 @@ Interface work uses the `impeccable` skill.
 
 ## Known gaps
 
-None recorded yet.
+From phase 1:
+
+- If syncing the log fails during a commit, the commit reports an error and the database stops writing. SQLite may still bring that commit back at the next start. So an error there means "not known", not "did not happen".
+- Tests kill the process and make system calls fail. None of them cuts the power.
+- There is only one migration so far. Updates from one version to the next are tested with migrations made for the tests, not with two real versions of the server.
+- `http.workers` cannot go above what the runtime allows, about 380 on a machine with 32 cores. The server refuses to start with more.
+- Clients that send just fast enough can occupy all workers. Put a proxy in front that takes in whole requests.
+- An unknown web address answers 200 with the web interface, which then says that there is no such page.
+- The web shell was tested in Chrome only.
+- The arm64 build runs its tests on GitHub's arm64 machines and was started in Oracle Linux 9 under emulation, not yet on the server it is meant for.

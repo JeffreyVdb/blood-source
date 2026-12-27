@@ -2,21 +2,35 @@
 
 A self-hosted Git forge written in [Blood](https://github.com/anomalyco/blood), to replace Forgejo. Built with AI, all of it.
 
-**There is no server yet.** This repository holds the design system and the landing page.
+**It cannot host repositories yet.** The server starts, keeps a database, makes and restores backups, and shows a page with its status. Git and accounts come next: see [the plan](docs/PLAN.md).
+
+```sh
+scripts/setup
+scripts/build
+build/linux-x64/blood-source serve --data ./data
+```
+
+Then open <http://localhost:3000>. [CONTRIBUTING.md](CONTRIBUTING.md) says what you need for that, [docs/CONFIGURATION.md](docs/CONFIGURATION.md) lists the settings, and [docs/BACKUP.md](docs/BACKUP.md) explains backups.
+
+The design system needs no build:
 
 ```sh
 python3 -m http.server --directory ui
 ```
 
-Then open <http://localhost:8000> for the landing page, or <http://localhost:8000/system.html> for every component.
+Open <http://localhost:8000> for the landing page, or <http://localhost:8000/system.html> for every component.
 
 | | |
 |---|---|
+| `server/` | The program `blood-source` |
+| `pkg/` | SQLite for Blood's `sql`, and the HTTP server |
+| `web/` | The web interface, built into the program |
+| `tests/`, `scripts/` | Tests against the real program; setup, checks and builds |
 | `ui/` | What ships: tokens, components, fonts, icons, mark, commit graph, pages. No build step. |
 | `design/` | What makes it: scripts for the mark, artery and code colours, the colour check, original art |
 | [PRODUCT.md](PRODUCT.md) | What it is and for whom |
 | [DESIGN.md](DESIGN.md) | How it looks, and why |
-| [docs/](docs/) | Plans for compatibility with Forgejo and for access by agents |
+| [docs/](docs/) | Architecture, configuration, backups, and plans |
 
 After changing a colour: `design/check-colors.py`. After changing the example code: `npm install --no-save shiki && node design/highlight.mjs`.
 
