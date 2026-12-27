@@ -222,16 +222,18 @@ priv fn check_open_database(l: bs.store.Layout) -> Vec<Finding> needs { Machine 
 
 /// The file `installation` and the database have to name the same installation. Otherwise somebody put
 /// a database here that belongs to other data.
-priv fn check_identity(l: bs.store.Layout) -> Vec<Finding> needs { std.sys.Fs, csqlite.Sys } {
+priv fn check_identity(l: bs.store.Layout) -> Vec<Finding> needs { std.sys.Fs, std.os.Libc, csqlite.Sys } {
     let name = "installation"
     let written = bs.store.identity(l.root) catch { e => return [refused_by_store(name, e)] }
+    // SQLite must not open a database that another directory shares.
+    if (try bs.store.check_database_files(l.root)).is_err() { return [] }
     // Without a database that can be read, `check_open_database` has said all there is to say.
     let contents = read_contents(l.database) catch { csqlite.Failure { .. } => return [] }
     match written {
         .Of(id) => if id == contents.instance {
             [ok(name, "The database belongs to this installation, $id.")]
         } else {
-            [problem(name, "The database belongs to the installation ${bs.system.quoted(contents.instance)}, but ${l.identity} names $id.", "Somebody put another database here. Stop the server and look for the right one. If this one is right, move ${l.identity} away: the server writes it again.")]
+            [problem(name, "The database belongs to installation ${bs.system.quoted(contents.instance)}, but ${l.identity} names ${bs.system.quoted(id)}.", "Stop the server and find out which database belongs here. If it is this one, move ${l.identity} away and start the server: it writes the file again.")]
         },
         .Missing => [note(name, "${l.identity} is missing. With this file, the server notices when the database is missing.", "Start the server: it writes the file.")],
         .Unreadable => [problem(name, "${l.identity} is damaged.", "Stop the server and move the file away. The server writes it again.")],

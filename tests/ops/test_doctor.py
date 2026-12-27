@@ -162,7 +162,7 @@ def the_installation():
         inside, written = h.instance(data)
         assert inside == written and findings(data)["installation"][0][0] == "ok"
         shutil.copyfile(h.database(other), h.database(data))
-        problem(findings(data, code=3), "installation", f"names {inside}")
+        problem(findings(data, code=3), "installation", f'names "{inside}"')
         os.remove(data + "/installation")
         assert findings(data)["installation"][0][0] == "note"
         with open(data + "/installation", "w") as f:

@@ -82,8 +82,10 @@ blood-source backup /srv/backup --keep 30
 ```
 
 - It deletes only after the new backup is complete. If the new backup fails, all old ones stay.
-- It counts and deletes only complete backups of the same installation. Such a backup has a name that `backup` gives, a valid manifest, and exactly the files in that manifest. `--keep` does not check the content of those files, so run `backup verify` from time to time.
+- It counts and deletes only complete backups of the same installation that this version could restore. Such a backup has a name that `backup` gives, a manifest that `backup verify` accepts, and exactly the files in that manifest. `--keep` does not check the content of those files, so run `backup verify` from time to time.
 - Everything else in the directory stays, including `.partial` directories and links.
+- Several backups can run into the same directory at the same time. They take turns to finish. If a backup appears while another one is being made, it counts, but the other one does not delete it. So for a while there can be more than 30.
+- For this, `backup` keeps the empty file `.blood-source-backup.lock` in the directory. Leave it there. If a backup cannot lock it within 20 seconds, or if the file system has no locks, the new backup is kept, nothing is deleted, and a warning says so.
 - It lists the backups it deleted. If it cannot delete one, it prints a warning. The new backup is still complete, and the exit code is 0.
 
 Do not use a shell line with `ls` and `rm` for this. An unusual file name can make it delete the wrong files.
@@ -104,7 +106,7 @@ The hashes show damage. They do not show who made a backup: somebody who can wri
 
 ## If a backup is refused
 
-`blood-source backup` refuses a database that is damaged, or that this program could not restore. Then there is no complete backup, but you may still want a copy of what is there:
+`blood-source backup` refuses a database that is damaged, that this program could not restore, that has another hard link, or that does not belong to the installation that the file `installation` names. Then there is no complete backup, but you may still want a copy of what is there:
 
 1. Stop the server. A copy made while the server writes can be damaged.
 2. Copy the whole data directory, with every file in it. The `-wal` file next to the database can hold the last changes.

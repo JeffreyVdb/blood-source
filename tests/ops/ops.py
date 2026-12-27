@@ -58,9 +58,12 @@ def server(data, prefix, threads=4):
     return w
 
 
+LOCK = ".blood-source-backup.lock"
+
+
 def finished(directory):
     """The backups that have their final name."""
-    return sorted(os.path.join(directory, n) for n in os.listdir(directory) if not n.endswith(".partial"))
+    return sorted(os.path.join(directory, n) for n in os.listdir(directory) if not n.endswith(".partial") and n != LOCK)
 
 
 def partial(directory):

@@ -42,9 +42,11 @@ priv fn refuse_unusable(copy: str, from: bs.store.Layout) needs { Machine } fail
     let nothing = "No backup was made."
     let problem = bs.store.problem_of(copy, from.database) catch { e => fail from_store(e, nothing) }
     if problem is .Some(e) {
+        // Not `Error.next` for a newer one: it says to restore a backup, which is no way to make one.
+        let advice = if e is .Newer { .. } { "Make the backup with the version of Blood Source that last updated this database." } else { e.next() }
         fail Error {
-            what: "This program could not restore a backup of this database. ${e.what()}",
-            next: "$nothing ${e.next()} To keep a raw copy in an emergency, stop the server and copy the whole directory ${from.root}.",
+            what: "This version of Blood Source could not restore a backup of this database, so it makes none. ${e.what()}",
+            next: "$nothing $advice To keep a raw copy in an emergency, stop the server and copy the whole directory ${from.root}.",
         }
     }
 }

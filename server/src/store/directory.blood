@@ -133,6 +133,51 @@ pub fn check_inside(dir: str) needs { std.sys.Fs, std.os.Libc } fails { Error } 
     }
 }
 
+/// Refuses a database that is not a file of this data directory alone: a link, a file with a second
+/// name, or one of another user. The same goes for the files that SQLite keeps beside it. The lock is
+/// in the directory, so two directories with one database would have two locks, and SQLite would write
+/// two logs for it. Files that are missing are fine. Changes nothing.
+///
+/// It never opens the files: closing one would drop the locks that SQLite holds on it in this process.
+pub fn check_database_files(dir: str) needs { std.sys.Fs, std.os.Libc } fails { Error } {
+    let l = Layout.new(dir)
+    try {
+        if !std.sys.Fs.exists(l.root)? { return }
+        let fd = std.sys.Fs.open(l.root, .ReadNonBlock)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let owner = owner_of(fd, l.root)?
+        let paths: Vec<str> = [l.database.clone()]
+        for end in BESIDE { paths.push("${l.database}$end") }
+        for path in paths {
+            if bad_file(path, owner)? is .Some(reason) { fail Error.BadDatabaseFile { path: path.clone(), reason } }
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail system("look at the database ${l.database}", std.sys.IoError { kind, path }),
+        e => fail e,
+    }
+}
+
+priv fn bad_file(path: str, user: u32) -> Option<BadFile> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    for _ in 0..3 {
+        if !std.sys.Fs.exists(path)? { return .None }
+        let raw = match try std.os.lstat(path) {
+            .Ok(found) => found,
+            // A server that stops deletes its log.
+            .Err(e) => if e.code == std.os.ENOENT { return .None } else { fail std.sys.io_of(e.code, path) },
+        }
+        let st = std.sys.stat_meta(raw)
+        if st.kind is .Symlink { return .Some(.SymbolicLink) }
+        if !(st.kind is .File) { return .Some(.NotAFile) }
+        // Without a name it was deleted while we looked.
+        if st.nlink == 0 { continue }
+        if st.nlink > 1 { return .Some(.ManyNames) }
+        let owner = std.sys.stat_uid(raw)
+        return if owner == user { .None } else { .Some(.Owner { owner, user }) }
+    }
+    // The system does not say how many names it has, so it cannot be told that there is only one.
+    .Some(.ManyNames)
+}
+
 /// Whether this program makes files of this name in `tmp`. Nothing else there is ever deleted.
 pub fn is_temporary(name: str) -> bool {
     for ours in [NEW_DATABASE, NEW_SNAPSHOT, NEW_IDENTITY] {
@@ -207,10 +252,14 @@ priv fn refuse_strangers(l: Layout) needs { std.sys.Fs, std.os.Libc } fails { Er
 priv fn find_stranger(l: Layout) -> Option<str> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     let ours: Vec<str> = [l.tmp.clone(), l.snapshots.clone(), l.database.clone()]
     for end in BESIDE { ours.push("${l.database}$end") }
-    if is_own_lock(l)? { ours.push(l.lock.clone()) }
+    let lock = lock_file(l)?
+    if !(lock is .Foreign) { ours.push(l.lock.clone()) }
     if first_entry(l.root, { name => !ours.contains(std.path.join(l.root, name)) })? is .Some(name) { return .Some(name.clone()) }
     if std.sys.Fs.exists(l.tmp)? {
-        if first_entry(l.tmp, { name => !is_temporary(name) })? is .Some(name) { return .Some("tmp/$name") }
+        // The names alone prove nothing: anybody can have a tmp/new.db. Only a start that has signed the
+        // lock makes files there, and then they are deleted.
+        let begun = lock is .Signed
+        if first_entry(l.tmp, { name => !begun || !is_temporary(name) })? is .Some(name) { return .Some("tmp/$name") }
     }
     if std.sys.Fs.exists(l.snapshots)? {
         if first_entry(l.snapshots, { _ => true })? is .Some(name) { return .Some("snapshots/$name") }

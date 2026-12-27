@@ -6,7 +6,11 @@ namespace bs.ops
 /// Deletes backups in `target` until `keep` complete ones of the installation `instance` are left,
 /// with the one at `made`, which always stays. Returns the paths of the deleted ones. A failure is a
 /// note: the new backup is good all the same.
-priv fn delete_older(target: str, made: str, instance: str, keep: u64, mut notes: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+///
+/// Only for the holder of the lock of `target`. `before` has the names that were there when this backup
+/// began. A backup that appeared since then counts, but stays: somebody has only just made it, and its
+/// name can be older than ours although its data is newer.
+priv fn delete_older(target: str, made: str, instance: str, keep: u64, before: Vec<str>, mut notes: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
     let deleted: Vec<str> = []
     let doing = "look for older backups in $target"
     let entries = std.sys.Fs.list(target) catch {
@@ -17,13 +21,17 @@ priv fn delete_older(target: str, made: str, instance: str, keep: u64, mut notes
     }
     // In order of their names, which begin with the time.
     let older: Vec<str> = []
+    let whole: u64 = 0
     for entry in entries {
         let path = std.path.join(target, entry.name)
-        if path != made && entry.kind is .Dir && is_backup_name(entry.name) && is_whole(path, instance) { older.push(path) }
+        if path != made && entry.kind is .Dir && is_backup_name(entry.name) && is_whole(path, instance) {
+            whole += 1
+            if before.contains(entry.name) { older.push(path) }
+        }
     }
     let stay = std.num.max(keep, 1) - 1
-    if older.len() <= stay { return deleted }
-    for i in 0..older.len() - stay {
+    if whole <= stay { return deleted }
+    for i in 0..std.num.min(whole - stay, older.len()) {
         let path = older[i]
         let doing_this = "delete the old backup $path"
         match try delete_backup(target, path) {
@@ -39,22 +47,12 @@ priv fn is_backup_name(name: str) -> bool {
     name.starts_with(BACKUP_NAME) && bs.store.is_stamp(name[BACKUP_NAME.len()..name.len()])
 }
 
-/// Whether the directory at `path` is a complete backup of `instance` and holds nothing else. Does
-/// not read the files, except for the manifest: `backup verify` does.
+/// Whether the directory at `path` is a complete backup of `instance` that this program could restore,
+/// and holds nothing else. Asks what `backup verify` asks, but does not read the files, except for the
+/// manifest.
 priv fn is_whole(path: str, instance: str) -> bool needs { std.sys.Fs } {
-    let tree = walk(path) catch { std.sys.IoError { .. } => return false }
-    let Tree { files, problems } = move tree
-    if !problems.is_empty() { return false }
-    let m = read_manifest(path, files) catch { Unusable { .. } => return false }
-    if m.instance != instance { return false }
-    files.retain({ f => f.path != MANIFEST && f.path != MANIFEST_SUM })
-    let listed = m.files.clone()
-    listed.sort_by({ (a: File, b: File) -> Ordering => a.path.cmp(b.path) })
-    if listed.len() != files.len() { return false }
-    for i in 0..files.len() {
-        if files[i].path != listed[i].path || files[i].size != listed[i].size { return false }
-    }
-    true
+    let Inspected { manifest, problems } = inspect(path, false) catch { Error { .. } => return false }
+    problems.is_empty() && manifest is .Some(m) && m.instance == instance
 }
 
 /// Takes away the name of a complete backup first, so that half of one never has it.

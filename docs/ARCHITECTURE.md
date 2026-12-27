@@ -61,15 +61,22 @@ Only the holder of `lock` writes. Another process may open the database for read
 
 **A start that refuses a directory changes nothing in it.** It checks everything before it writes, so when an error says "Nothing was changed.", that is true for the whole directory. The order is:
 
-1. The directory, `tmp/` and `snapshots/` must belong to the user of the server, and neither the group nor others may write to them.
-2. The directory must be empty or have our database. If the database is gone, or if there are only files of another program, the start is refused.
-3. Only then is a missing `lock` created. It has to be an ordinary file of this user without a second name, and a link in its place is not followed. Its content is written only when step 4 is done.
-4. With the lock held, everything is checked again. The database has to be ours and not newer than the program.
-5. Now `tmp/` is cleaned up, and the database is created or updated.
+1. The directory and the parts of it that we use belong to us, and neither the group nor others may write to them.
+2. The database and the files beside it (`-wal`, `-shm`, `-journal`) are ordinary files of ours, and none of them has another hard link. See below.
+3. The directory is empty, or has our database or a trace of it. Files of somebody else without a database are refused. Files in `tmp/` are ours only if `lock` has our two lines in it: the name `tmp/new.db` alone proves nothing.
+4. The file `installation`, if there is one, names the same installation as the database.
+5. Only then is a missing `lock` created. It has to be an ordinary file of ours without another hard link, and a symbolic link in its place is not followed. Its content is written after flock has succeeded.
+6. Under the lock everything is looked at again, and the database has to be ours and not newer than the program.
+7. `lock` is written and synced. From here on, files in `tmp/` are known to be ours, also after a crash. One write replaces the old text, so the proof is never missing in between.
+8. Now `tmp/` is tidied, and the database is created or updated.
 
-**A lost database is not replaced by an empty one.** `installation` holds the same id as the database, and it is on disk when the first start is done. If the database is missing, but `installation`, a `-wal` file or a snapshot is there, the start fails and says what to do. If the first start is cut short after it created the database, the next start writes `installation`. A backup does not contain the file, because `restore` writes it again. `doctor` compares the two ids.
+**One database, one directory.** The lock belongs to the directory. If a database had a second name in another data directory, by a hard link or a symbolic one, two servers would each hold a lock and write a log of their own for the same file, and acknowledged changes would be lost. So everything that opens a database in a data directory refuses such a file first: `serve`, `migrate`, `migrate --status`, `backup` and `doctor`. The data directory itself may be a symbolic link, because the lock is then the same file under both names. A bind mount of the database file alone is not noticed.
 
-**A power cut must not lose the name of a file either.** Missing parent directories are created one at a time, and the parent of each is synced. SQLite creates its log and ignores it when the sync of the directory then fails. So `pkg/csqlite` syncs the directory again when it opens a database for writing, and does not open the database if that fails.
+**A lost database is not replaced by an empty one.** `installation` holds the same id as the database and is durable after the first start. If it is there, or a `-wal` file or a snapshot, and the database is not, the start fails and says what to do. If the first start is cut short after it created the database, the next start writes `installation`. A backup does not contain the file, because `restore` writes it again.
+
+**A database of another installation is refused.** If `installation` names another id than the database, somebody mixed up two data directories. `serve` and `migrate` then stop before they clean up, copy or migrate anything, and `migrate --status`, `backup` and `doctor` report it. A damaged `installation` is refused as well. The server does not write it again from the database, because that would hide such a mix-up. Only `backup` goes on then, with a warning: the database is sound, and a backup is better than none.
+
+**New files and directories survive a power cut.** Missing parent directories are created one at a time, and the parent of each is synced. SQLite creates its log and ignores it when the sync of the directory then fails. So `pkg/csqlite` syncs the directory again when it opens a database for writing, and does not open the database if that fails.
 
 `restore` takes the lock, checks again that the directory is empty, and then writes `restore-unfinished` before any data. So if a start and a restore begin at the same moment, only one of them continues.
 

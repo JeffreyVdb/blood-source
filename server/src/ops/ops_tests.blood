@@ -90,7 +90,7 @@ test "a backup is made, verified and restored" {
         assert made.schema == newest_known() && made.files == 1 && made.notes == []
         let checked = verify(made.path, .None)?
         assert checked.ok && checked.problems == [] && checked.bytes == made.bytes
-        assert std.sys.Fs.list(tmp.join("backups")?)?.len() == 1
+        assert [e.name.clone() for e in std.sys.Fs.list(tmp.join("backups")?)?] == [TARGET_LOCK, made.path[made.path.len() - 32..made.path.len()].clone()]
         let done = restore(made.path, tmp.join("new")?)?
         assert done.bytes == made.bytes
         start(tmp.join("new")?)?

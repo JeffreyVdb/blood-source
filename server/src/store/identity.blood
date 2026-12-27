@@ -29,6 +29,29 @@ pub fn identity(dir: str) -> Identity needs { std.sys.Fs } fails { Error } {
     }
 }
 
+/// Refuses the database with the id `instance` if the file in `dir` names another one. Then somebody
+/// mixed up two installations, and whatever is done next could be done to the wrong data.
+///
+/// A file that cannot be read is refused too. Writing it again from the database would hide exactly
+/// such a mix-up. Only a missing file is fine: a first start can be cut off before it writes that.
+pub fn check_instance(dir: str, instance: str) needs { std.sys.Fs } fails { Error } {
+    let l = Layout.new(dir)
+    match identity(dir)? {
+        .Missing => (),
+        .Of(id) => if id != instance {
+            fail Error.OtherInstallation { path: l.database.clone(), found: instance.clone(), identity: l.identity.clone(), named: id.clone() }
+        },
+        .Unreadable => fail Error.BadIdentity { path: l.identity.clone() },
+    }
+}
+
+/// `check_instance` for a database that is not open, and that this program knows.
+priv fn refuse_mismatch(l: Layout, access: csqlite.Access) needs { std.sys.Fs, csqlite.Sys } fails { Error } {
+    let pool = open_pool(l, access, .{ readers: 1 })?
+    defer csqlite.Pool.close(move pool)
+    check_instance(l.root, read_instance(pool.handle(), l)?)?
+}
+
 priv fn parse_identity(text: str) -> Identity {
     for line in text.lines() {
         if !line.starts_with("instance ") { return .Unreadable }
