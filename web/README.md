@@ -12,7 +12,7 @@ npm run build    # writes dist/, and fails when the first page is over its budge
 
 `BLOOD_SOURCE_URL` is `http://127.0.0.1:3000` unless you set it.
 
-To put a build in the binary, run `scripts/pack-web` and build the server again. Without a build, `scripts/pack-web --empty` packs a page that says so. One of the two has to run before `blood check`.
+To put a build in the binary, run `scripts/pack-web` and build the server again. Without a build, `scripts/pack-web --empty` packs a page that says so. One of the two has to run before `blood build` or `blood test`.
 
 ## Where things are
 
