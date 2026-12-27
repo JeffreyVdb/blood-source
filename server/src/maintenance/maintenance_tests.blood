@@ -156,9 +156,9 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
                     assert waits.result == .Postponed && has(repo, gone) && sql"SELECT failures FROM maintenance".scalar<i64>()? == 0
                     // Neither does a deleted repository go, and that is not put off for a whole hour.
                     let _ = sql"INSERT INTO purges (storage_key, created_at) VALUES ('01000000000000000000000000000000', 1)".exec()?
-                    assert !clean() && sql"SELECT count(*) FROM purges".scalar<i64>()? == 1
+                    assert clean() == Left { waiting: true, problem: .None } && sql"SELECT count(*) FROM purges".scalar<i64>()? == 1
                 }
-                assert clean() && sql"SELECT count(*) FROM purges".scalar<i64>()? == 0
+                assert clean() == Left { waiting: false, problem: .None } && sql"SELECT count(*) FROM purges".scalar<i64>()? == 0
                 // A push is under way, and then it makes a ref for what was about to go.
                 drop_kept(repo, bs.db.now() - KEEP_DAYS * DAY)?
                 let replaced = bs.vcs.VersionControl.repack_all(repo, (bs.db.now() - KEEP_DAYS * DAY) / 1000)?

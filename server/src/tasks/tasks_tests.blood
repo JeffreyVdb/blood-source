@@ -1,0 +1,252 @@
+/// The list of tasks and the schedules, with a clock that the test sets. What a kill leaves is tested in
+/// `tests/tasks`.
+namespace bs.tasks
+
+priv const T0: i64 = 1_766_836_800_000 // 2025-12-27 12:00 UTC
+priv const HOUR: i64 = 60 * bs.db.MINUTE
+priv const DAY: i64 = bs.db.DAY
+
+/// A clock that stands still at a time in milliseconds.
+priv layer Set(at: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: at.with({ a => a.load(.Acquire) }).to_i64() * 1_000_000 } }
+    ..
+}
+
+priv fn clock() -> std.sync.Shared<std.sync.Atomic<u64>> { std.sync.Shared.new_atomic<u64>(T0.to_u64()) }
+priv fn set(at: std.sync.Shared<std.sync.Atomic<u64>>, ms: i64) { at.with({ a => a.store(ms.to_u64(), .Release) }) }
+
+priv fn some_kinds() -> Vec<Kind> {
+    [
+        Kind { name: "hook", lane: .Network, start: .Asked, attempts: 3 },
+        Kind { name: "follow", lane: .Data, start: .Asked },
+        Kind { name: "tidy", lane: .Data, start: .Every("@every 1h"), attempts: 2 },
+        Kind { name: "nightly", lane: .Data, start: .Every("30 2 * * *"), other_name: "their_name" },
+        Kind { name: "all", lane: .Heavy, start: .ByHand },
+    ]
+}
+
+@derive(sql.Row, Eq, Show)
+priv struct Row { state: str, due_at: i64, again_at: Option<i64>, attempts: i64, step: str, last_error: str }
+
+priv fn row(kind: str, subject: str) -> Option<Row> needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.db.first<Row>(sql"SELECT state, due_at, again_at, attempts, step, last_error FROM tasks WHERE kind = $kind AND subject = $subject")?
+}
+
+priv fn due_of(kind: str, subject: str) -> i64 needs { sql.Db } fails { bs.accounts.Problem } {
+    if row(kind, subject)? is .Some(r) { r.due_at } else { -1 }
+}
+
+@derive(Copy, Show)
+priv struct Absent {}
+
+priv fn must_take(kinds: [Kind]) -> Work needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem, Absent } {
+    match take(kinds)? { .Begun(w) => w.clone(), _ => fail Absent {} }
+}
+
+priv fn finds_nothing(kinds: [Kind]) -> bool needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } { take(kinds)? is .Nothing }
+
+test "a task is done once, in the order in which it was due, and each lane sees its own" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let at = clock()
+        defer std.sync.Shared.release_atomic(move at)
+        provide { Set(at) } {
+            let _ = sql.migrate(bs.store.migrations())?
+            let all = some_kinds()
+            let (network, data) = ([all[0].clone()], [all[1].clone(), all[2].clone()])
+            add("follow", "2", T0 - 1)?
+            add("follow", "1", T0)?
+            add("tidy", "", T0 - 5)?
+            add("follow", "later", T0 + 5000)?
+            assert finds_nothing(network)?
+            let first = must_take(data)?
+            assert first.kind == "tidy" && first.subject == "" && first.attempt == 1 && first.step == ""
+            assert must_take(data)?.subject == "2" && must_take(data)?.subject == "1"
+            assert take(data)? is .Due(due) && due == T0 + 5000
+            set(at, T0 + 5000)
+            assert must_take(data)?.subject == "later" && finds_nothing(data)?
+            assert settle(first, 2, .Done)? == .Some(.Gone) && row("tidy", "")? is .None
+            // Somebody took it away in the meantime.
+            assert settle(first, 2, .Done)? is .None
+        }
+    }
+}
+
+test "asking again counts for one that waits, one that runs and one that failed" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let at = clock()
+        defer std.sync.Shared.release_atomic(move at)
+        provide { Set(at) } {
+            let _ = sql.migrate(bs.store.migrations())?
+            let hooks = [some_kinds()[0].clone()]
+            // One that waits: the earlier time.
+            add("hook", "7", T0 + 100)?
+            add("hook", "7", T0 + 900)?
+            assert due_of("hook", "7")? == T0 + 100
+            add("hook", "7", T0)?
+            let w = must_take(hooks)?
+            save_step(w, "half")?
+            // One that runs: once more afterwards, at the earliest time that was asked for.
+            add("hook", "7", T0 + 50)?
+            add("hook", "7", T0 + 20)?
+            add("hook", "7", T0 + 70)?
+            assert finds_nothing(hooks)?
+            assert row("hook", "7")? == .Some(Row { state: "running", due_at: T0, again_at: .Some(T0 + 20), attempts: 1, step: "half", last_error: "" })
+            assert settle(w, 3, .Done)? is .Some(.Wait { .. })
+            assert row("hook", "7")? == .Some(Row { state: "waiting", due_at: T0 + 20, again_at: .None, attempts: 0, step: "", last_error: "" })
+            // One that failed: all its tries again.
+            set(at, T0 + 20)
+            assert settle(must_take(hooks)?, 3, .Failed { reason: "gone" })? == .Some(.Fail { reason: "gone" })
+            assert row("hook", "7")? == .Some(Row { state: "failed", due_at: T0 + 20, again_at: .None, attempts: 1, step: "", last_error: "gone" })
+            assert finds_nothing(hooks)?
+            add("hook", "7", T0 + 30)?
+            assert row("hook", "7")? == .Some(Row { state: "waiting", due_at: T0 + 30, again_at: .None, attempts: 0, step: "", last_error: "gone" })
+        }
+    }
+}
+
+test "a task that does not work is tried so often, and one that was put off keeps its tries" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let at = clock()
+        defer std.sync.Shared.release_atomic(move at)
+        provide { Set(at) } {
+            let _ = sql.migrate(bs.store.migrations())?
+            let hooks = [some_kinds()[0].clone()]
+            add("hook", "1", T0)?
+            for n in [1i64, 2i64] {
+                let w = must_take(hooks)?
+                assert w.attempt == n && next_try(w, 1000) == bs.db.now() + n * 1000
+                save_step(w, "step $n")?
+                assert settle(w, 3, .Again { at: next_try(w, 1000), reason: "no answer" })? is .Some(.Wait { fresh: false, .. })
+                assert take(hooks)? is .Due(due) && due == bs.db.now() + n * 1000
+                set(at, bs.db.now() + n * 1000)
+            }
+            let third = must_take(hooks)?
+            assert third.attempt == 3 && third.step == "step 2"
+            // Asking for a time that has passed is a pause of a second, not a race.
+            assert settle(third, 3, .Later { at: 0 })? is .Some(.Wait { .. })
+            assert due_of("hook", "1")? == bs.db.now() + 1000
+            set(at, bs.db.now() + 1000)
+            let last = must_take(hooks)?
+            assert last.attempt == 3 && last.step == "step 2"
+            assert settle(last, 3, .Again { at: 0, reason: "no answer" })? == .Some(.Fail { reason: "no answer" })
+            // What was asked for during the last try is not lost with it.
+            add("hook", "2", T0)?
+            let other = must_take(hooks)?
+            add("hook", "2", bs.db.now() + 7)?
+            assert settle(other, 1, .Again { at: 0, reason: "no" })? == .Some(.Wait { due: bs.db.now() + 7, fresh: true, reason: "no" })
+        }
+    }
+}
+
+test "a start puts back what was running, and gives up after so many tries" {
+    provide { std.sys.Host, csqlite.Sys, std.Log.Null, csqlite.Open("", .{ access: .Memory }) } {
+        let at = clock()
+        defer std.sync.Shared.release_atomic(move at)
+        provide { Set(at) } {
+            let _ = sql.migrate(bs.store.migrations())?
+            let all = some_kinds()
+            let hooks = [all[0].clone()]
+            add("hook", "1", T0)?
+            for n in [1i64, 2i64, 3i64] {
+                let w = must_take(hooks)?
+                assert w.attempt == n
+                begin(all)?
+            }
+            assert finds_nothing(hooks)?
+            assert row("hook", "1")? == .Some(Row { state: "failed", due_at: T0, again_at: .None, attempts: 3, step: "", last_error: CUT_SHORT })
+            // A kind that this version does not know stays there, for the one that does.
+            add("unknown", "1", T0)?
+            begin(all)?
+            assert row("unknown", "1")? is .Some(r) && r.state == "waiting"
+        }
+    }
+}
+
+test "what repeats runs when it is due, and once if it was missed" {
+    provide { std.sys.Host, csqlite.Sys, std.Log.Null, csqlite.Open("", .{ access: .Memory }) } {
+        let at = clock()
+        defer std.sync.Shared.release_atomic(move at)
+        provide { Set(at) } {
+            let _ = sql.migrate(bs.store.migrations())?
+            let all = some_kinds()
+            let data = [k.clone() for k in all if k.lane == .Data]
+            begin(all)?
+            // Three rows: one runs at once, one at half past two, and one only if somebody says so.
+            assert sql"SELECT count(*) FROM schedules".scalar<i64>()? == 3
+            assert make_due()? == .Some(T0 + HOUR) && must_take(data)?.kind == "tidy" && finds_nothing(data)?
+            begin(all)?
+            assert settle(must_take(data)?, 2, .Done)? == .Some(.Gone)
+            // The same rules at the next start change nothing.
+            begin(all)?
+            assert make_due()? == .Some(T0 + HOUR) && finds_nothing(data)?
+            // Off for ten days: each runs once.
+            set(at, T0 + 10 * DAY)
+            begin(all)?
+            assert make_due()? == .Some(T0 + 10 * DAY + HOUR)
+            assert sql"SELECT count(*) FROM tasks".scalar<i64>()? == 2
+            let (a, b) = (must_take(data)?, must_take(data)?)
+            assert a.kind != b.kind && finds_nothing(data)? && make_due()? == .Some(T0 + 10 * DAY + HOUR)
+            assert settle(if a.kind == "tidy" { a } else { b }, 2, .Failed { reason: "broken" })? is .Some(.Fail { .. })
+            // The one that was cut short was a run too.
+            assert sql"SELECT runs FROM schedules WHERE kind = 'tidy'".scalar<i64>()? == 3
+            assert sql"SELECT last_result FROM schedules WHERE kind = 'tidy'".scalar<str>()? == "failed"
+            // The next hour gives it another chance.
+            set(at, T0 + 10 * DAY + HOUR)
+            let _ = make_due()?
+            assert must_take(data)?.kind == "tidy"
+            // A kind without its rule, or with another one.
+            let fewer = [Kind { name: "tidy", lane: .Data, start: .Every("0 0 * * *") }]
+            begin(fewer)?
+            assert sql"SELECT count(*) FROM schedules".scalar<i64>()? == 1
+            assert make_due()? == .Some(T0 + 10 * DAY + 12 * HOUR)
+        }
+    }
+}
+
+test "a clock that was wrong makes nothing wait for years" {
+    provide { std.sys.Host, csqlite.Sys, std.Log.Null, csqlite.Open("", .{ access: .Memory }) } {
+        let at = clock()
+        defer std.sync.Shared.release_atomic(move at)
+        provide { Set(at) } {
+            let _ = sql.migrate(bs.store.migrations())?
+            let all = some_kinds()
+            let wrong = T0 + 400 * DAY
+            set(at, wrong)
+            begin(all)?
+            let _ = make_due()?
+            add("follow", "1", wrong + 5000)?
+            add("follow", "2", wrong - 1)?
+            set(at, T0)
+            add("follow", "3", T0 + 9 * DAY)?
+            mend_times()?
+            assert due_of("follow", "1")? == T0 + 5000 && due_of("follow", "2")? == T0 && due_of("follow", "3")? == T0 + 9 * DAY
+            assert make_due()? == .Some(T0 + HOUR)
+            // Nothing that is right is moved.
+            set(at, T0 + 1000)
+            mend_times()?
+            assert due_of("follow", "1")? == T0 + 5000 && make_due()? == .Some(T0 + HOUR)
+        }
+    }
+}
+
+/// Minutes from noon on a Saturday to the next time of a rule.
+priv fn after(text: str) -> i64 { if read_rule(text) is .Some(r) { (r.after(T0) - T0) / bs.db.MINUTE } else { -1 } }
+
+test "rules" {
+    assert read_rule("@every 1h") == .Some(.Every(HOUR)) && read_rule("@every 1h30m5s") == .Some(.Every(HOUR + 30 * bs.db.MINUTE + 5000))
+    for text in ["", "@every", "@every ", "@every 0s", "@every 1", "@every h", "@every 5d", "@every -1h", "@every 9999999999h", "@every 999999999h", "* * * *", "61 * * * *", "* * * * * *", "0 0 30 2 *"] {
+        assert read_rule(text) is .None
+    }
+    assert after("0 12 * * *") == 24 * 60 && after("30 2 * * *") == 14 * 60 + 30 && after("*/15 * * * *") == 15
+    assert after("0 0 * * 1") == 36 * 60 && after("0 0 1 1 *") == (4 * 24 + 12) * 60
+}
+
+test "every kind of this program has a name, a rule that can be read, and work" {
+    provide { More.None } {
+        let seen: std.Set<str> = std.Set.new()
+        for k in known_kinds() {
+            assert !k.name.is_empty() && seen.insert(k.name.clone()) && k.attempts > 0
+            if k.start is .Every(rule) { assert read_rule(rule) is .Some(_) }
+        }
+    }
+}

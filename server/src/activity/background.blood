@@ -1,52 +1,47 @@
 /// The thread of the server that counts, and the same for a command without a server.
 namespace bs.activity
 
-/// How long the thread sleeps when there is nothing to do. A push is counted this much later at most.
-priv const PAUSE_MS: i64 = 250
-
 /// How often to compare all repositories with their counts, besides the events.
 priv const COMPARE_NS: u64 = 60_000_000_000
 
 /// After a failure: twice as long each time, at most a day.
 priv const RETRY_MS: i64 = bs.db.MINUTE
 
-/// Keeps the counts up to date until [[bs.vcs.Engine.halt]].
+/// What rings for this thread.
+priv const NEWS: u32 = bs.store.NEW_EVENTS | bs.store.NEW_COUNTS
+
+/// Keeps the counts up to date until [[bs.vcs.Engine.halt]] and the bell. It sleeps until something
+/// happens or somebody wants a repository counted.
 ///
 /// Events say what was pushed. New commits are added at once. Everything else shows in a comparison of
 /// what was counted with what the default branches lead to now, and is counted anew.
-pub fn follow_repositories(l: bs.store.Layout) needs { Parts } {
+pub fn follow_repositories(l: bs.store.Layout) needs { Parts, bs.store.Bell } {
     let compare_at: u64 = 0
     let rubbish = true
     while !bs.vcs.Engine.is_halted() {
+        // Before looking, so that what comes meanwhile ends the wait.
+        let seen = bs.store.Bell.heard(NEWS)
         let busy = try {
             if follow(l)? { compare_at = 0 }
+            let more = false
             if std.sys.Clock.now() >= compare_at || is_somebody_waiting()? {
                 rubbish = true
-                let more = catch_up(l)? > 0
+                more = catch_up(l)? > 0
                 if !more { compare_at = std.sys.Clock.now() + COMPARE_NS }
-                more
-            } else if rubbish {
-                rubbish = clear_some()?
-                rubbish
-            } else {
-                false
             }
+            // Nothing rings for what a new count replaced, so it goes before the next sleep.
+            if !more && rubbish { rubbish = clear_some()? }
+            more || rubbish
         } catch {
             p => {
                 // The database has to be repaired first, or the disk is full.
                 std.Log.log(.Error, "activity", "could not keep the counts of commits", [.Str("reason", p.message())])
-                rest(COMPARE_NS)
-                false
+                bs.store.Bell.wait(0, bs.store.Bell.heard(0), bs.store.LONGEST_MS)
+                true
             },
         }
-        if !busy { std.time.sleep(std.time.millis(PAUSE_MS)) }
+        if !busy { bs.store.Bell.wait(NEWS, seen, (std.u64.saturating_sub(compare_at, std.sys.Clock.now()) / 1_000_000).to_i64()) }
     }
-}
-
-/// Sleeps, but not when the server stops.
-priv fn rest(ns: u64) needs { bs.vcs.Engine, std.sys.Clock } {
-    let until = std.sys.Clock.now() + ns
-    while !bs.vcs.Engine.is_halted() && std.sys.Clock.now() < until { std.time.sleep(std.time.millis(PAUSE_MS)) }
 }
 
 /// How many events are read at once.

@@ -19,26 +19,29 @@ priv fn clear_rows() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.
     gone
 }
 
-/// Everything that is over. A failure is for the log, and the next time tries again. Answers whether nothing is left.
-priv fn clean() -> bool needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.Repositories } {
-    let all = true
+/// What [[clean]] could not delete.
+@derive(Eq, Show)
+priv struct Left {
+    /// Something is in the way, such as a backup.
+    waiting: bool,
+    /// What went wrong.
+    problem: Option<str>,
+}
+
+/// Everything that is over. What fails does not keep the rest from being deleted.
+priv fn clean() -> Left needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.Repositories } {
+    let left = Left { waiting: false, problem: .None }
     match try clear_rows() {
         .Ok(gone) => if gone > 0 { std.Log.log(.Info, "maintenance", "deleted what had expired", [.Int("rows", gone)]) },
-        .Err(e) => {
-            all = false
-            std.Log.log(.Error, "maintenance", "could not delete what has expired", [.Str("reason", e.message())])
-        },
+        .Err(e) => { left.problem = .Some("Could not delete what has expired. ${e.message()}") },
     }
     match try bs.repositories.Repositories.purge() {
         .Ok(p) => {
             if p.gone > 0 { std.Log.log(.Info, "maintenance", "removed deleted repositories for good", [.Int("repositories", p.gone.to_i64())]) }
-            if p.waiting > 0 || !p.problems.is_empty() { all = false }
-            for reason in p.problems { std.Log.log(.Error, "maintenance", "could not remove a deleted repository", [.Str("reason", reason)]) }
+            left.waiting = p.waiting > 0
+            for reason in p.problems { left.problem = .Some("Could not remove a deleted repository. $reason") }
         },
-        .Err(e) => {
-            all = false
-            std.Log.log(.Error, "maintenance", "could not remove deleted repositories", [.Str("reason", e.message())])
-        },
+        .Err(e) => { left.problem = .Some("Could not remove deleted repositories. ${e.message()}") },
     }
-    all
+    left
 }

@@ -1,0 +1,129 @@
+/// The threads that do the work. Each lane has some of its own, and one more thread looks after the
+/// schedules. They sleep until the bell rings or something is due.
+namespace bs.tasks
+
+/// How many threads a lane has.
+///
+/// - Network: 4. They only wait, so they cost nothing, and three slow receivers still leave one free.
+/// - Data: 2. SQLite lets one write at a time, so more would not be quicker. The second one is there so
+///   that merging does not wait for a long clean-up.
+/// - Heavy: 1. Git uses several cores by itself, and two at once would need the memory twice.
+pub fn Lane.threads(l: Lane) -> u64 {
+    match l { .Network => 4, .Data => 2, .Heavy => 1 }
+}
+
+/// How many threads have to call [[keep]].
+pub fn threads(kinds: [Kind]) -> u64 { posts(kinds).len() }
+
+/// What each thread does: the first one looks after the schedules, the others belong to a lane. A lane
+/// without kinds has none.
+priv fn posts(kinds: [Kind]) -> Vec<Option<Lane>> {
+    let out: Vec<Option<Lane>> = [.None]
+    let all: [Lane; 3] = [.Network, .Data, .Heavy]
+    for lane in all {
+        if kinds.any({ k => k.lane == lane }) { for _ in 0..lane.threads() { out.push(.Some(lane)) } }
+    }
+    out
+}
+
+/// What the threads work with.
+pub bundle Keeping = { sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store.Bell, Kinds }
+
+/// The work of the thread with this number, below [[threads]], until [[bs.vcs.Engine.halt]] and the bell.
+/// Call [[begin]] before the first.
+pub fn keep(thread: u64) needs { Keeping } {
+    let all = posts(Kinds.all())
+    let post = all.get_view(thread) ?? return
+    if post is .Some(lane) { keep_lane([k.clone() for k in Kinds.all() if k.lane == lane]) } else { keep_schedule() }
+}
+
+/// How long to wait when the database does not work, for example because the disk is full.
+priv const BROKEN_MS: i64 = 10_000
+
+priv fn keep_schedule() needs { Keeping } {
+    let broken = false
+    let before = (std.sys.Clock.now(), bs.db.now())
+    while !bs.vcs.Engine.is_halted() {
+        let seen = bs.store.Bell.heard(0)
+        let wait = try {
+            let (ran, now) = (std.sys.Clock.now(), bs.db.now())
+            let passed = ((ran - before.0) / 1_000_000).to_i64()
+            // The clock went back, compared with one that nobody can set.
+            if now - before.1 < passed - 1000 { mend_times()? }
+            before = (ran, now)
+            let next = make_due()?
+            broken = false
+            if next is .Some(at) { at - bs.db.now() } else { bs.store.LONGEST_MS }
+        } catch {
+            e => {
+                if !broken { log_broken("look at the schedules", e) }
+                broken = true
+                BROKEN_MS
+            },
+        }
+        bs.store.Bell.wait(0, seen, wait)
+    }
+}
+
+priv fn keep_lane(kinds: Vec<Kind>) needs { Keeping } {
+    let broken = false
+    while !bs.vcs.Engine.is_halted() {
+        // Before looking, so that a task which comes meanwhile ends the wait.
+        let seen = bs.store.Bell.heard(bs.store.NEW_TASKS)
+        let wait = match try take(kinds) {
+            .Ok(.Begun(w)) => {
+                broken = false
+                do_one(kinds, w)
+                continue
+            },
+            .Ok(.Due(at)) => at - bs.db.now(),
+            .Ok(.Nothing) => bs.store.LONGEST_MS,
+            .Err(e) => {
+                if !broken { log_broken("look for tasks", e) }
+                broken = true
+                rest(BROKEN_MS)
+                continue
+            },
+        }
+        broken = false
+        bs.store.Bell.wait(bs.store.NEW_TASKS, seen, wait)
+    }
+}
+
+/// Sleeps, but not when the server stops.
+priv fn rest(ms: i64) needs { bs.store.Bell } { bs.store.Bell.wait(0, bs.store.Bell.heard(0), ms) }
+
+priv fn do_one(kinds: [Kind], w: Work) needs { Keeping } {
+    let most = USUAL_ATTEMPTS
+    for k in kinds { if k.name == w.kind { most = k.attempts } }
+    let begin = std.sys.Clock.now()
+    let outcome = Kinds.work(w)
+    let ms = ((std.sys.Clock.now() - begin) / 1_000_000).to_i64()
+    let about: Vec<std.log.Field> = [.Str("kind", w.kind), .Str("subject", w.subject), .Int("attempt", w.attempt), .Int("milliseconds", ms)]
+    let broken = false
+    loop {
+        match try settle(w, most, outcome) {
+            .Ok(.Some(.Fail { reason })) => return log_failed(w, reason),
+            .Ok(_) => break,
+            .Err(e) => {
+                if !broken { log_broken("write down what became of a task", e) }
+                broken = true
+                // The next start does it again. That is why everything can happen twice.
+                if bs.vcs.Engine.is_halted() { return }
+                rest(BROKEN_MS)
+            },
+        }
+    }
+    match outcome {
+        .Again { reason, .. } => {
+            about.push(.Str("reason", bs.system.without_hazards(reason)))
+            std.Log.log(.Warn, "tasks", "a task did not work and is tried again", about)
+        },
+        _ => std.Log.log(.Debug, "tasks", if outcome == .Done { "did a task" } else { "put off a task" }, about),
+    }
+}
+
+priv fn log_broken(doing: str, p: bs.accounts.Problem) needs { std.Log } {
+    let reason = p.message()
+    std.Log.log(.Error, "tasks", "could not $doing", [.Str("reason", reason), .Str("next", "It is tried again until it works.")])
+}

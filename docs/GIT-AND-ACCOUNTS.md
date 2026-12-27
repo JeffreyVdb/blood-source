@@ -256,14 +256,14 @@ Each ref costs a sync of its own. On a busy laptop disk a change took 20 to 200 
 
 ## Maintenance
 
-One thread of the server (`bs.maintenance`) does it, one repository at a time. It looks once a minute for what is due:
+One thread of the server (`bs.maintenance`) does it, one repository at a time. It looks once a minute for what is due, and at once when somebody orders something:
 
 | When | What |
 |---|---|
 | The first push, then after 50 pushes, or a day after the last time if anything was pushed | **Quick:** new objects go into one pack, and small packs become one, so that each pack has at least twice as many objects as the next. Index over all packs with a bitmap, commit graph with changed paths |
 | A week after the last full one, if anything was pushed. After a month without a push, if there are kept refs or objects that no ref leads to | **Full:** everything into one pack, and what nobody needs goes |
 | After a start | Quick, for repositories without an index over their packs. A backup leaves it out, so that is each one after a restore |
-| Every hour | Sessions and sign-ins that ended, invitations that were accepted or ended 30 days ago, old wrong passwords, what was kept of accounts deleted 30 days ago, deleted repositories whose 30 days are over |
+| Every hour, by the task `cleanup` ([BACKGROUND-WORK.md](BACKGROUND-WORK.md)) | Sessions and sign-ins that ended, invitations that were accepted or ended 30 days ago, old wrong passwords, what was kept of accounts deleted 30 days ago, deleted repositories whose 30 days are over |
 
 `blood-source maintenance run [OWNER/NAME] [--full]` puts an order on the list of that thread and waits. Without a server it does the same itself, with the server's lock.
 
@@ -301,7 +301,7 @@ One thread of the server (`bs.maintenance`) does it, one repository at a time. I
 
 None of them refers to an account. All of it is derived from the repositories.
 
-**How it counts.** One thread looks for new events four times a second.
+**How it counts.** One thread sleeps until an event is committed.
 
 - **A push that moves the default branch forward** adds its commits. The counts, the commit up to which they go, and the position in `event_consumers` change in one transaction. Git has ended by then.
 - **Everything else** is found by comparison: is the commit of the tally the one of the default branch? If not, and it is not an ancestor either, the repository is counted anew. That covers forced pushes, another default branch, a restored repository, one that was never counted, and a database from before migration 4. The comparison runs at the start, once a minute, and when an event says that it is needed.
