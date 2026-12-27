@@ -1,0 +1,33 @@
+/// The cookie that keeps somebody signed in.
+namespace bs.web
+
+/// Without `__Host-`, for servers that people reach without HTTPS.
+priv const SESSION: str = "blood_source"
+
+/// The name of a cookie here. With HTTPS, `__Host-` makes the browser take it from this very host
+/// only, so another server under the same domain cannot plant one.
+pub fn cookie_name(name: str) -> str needs { Front } { if is_https() { "__Host-$name" } else { name.clone() } }
+
+/// The cookie `name`, as [[cookie_line]] set it.
+pub fn read_cookie(call: httpd.Call, name: str) -> Option<str> needs { Front } {
+    let all = call.header("Cookie")?
+    http.Cookie.get(all, cookie_name(name))
+}
+
+/// The value of a `Set-Cookie` line. With 0 seconds the browser forgets the cookie. `value` has to
+/// be without spaces, quotes and the like, as random text in base64url is; anything else is
+/// answered with an empty line, which sets nothing.
+pub fn cookie_line(name: str, value: str, seconds: u64) -> str needs { Front } {
+    http.Cookie.format(cookie_name(name), value, http.CookieOptions {
+        path: "/", max_age: .Some(seconds), same_site: .Lax, secure: is_https(), http_only: true,
+    }) ?? ""
+}
+
+/// Signs the browser in. The server ends the session earlier when nobody uses it.
+pub fn session_cookie(session: bs.sessions.Started) -> str needs { Front } {
+    cookie_line(SESSION, session.secret, (bs.sessions.LONGEST / 1000).to_u64())
+}
+
+pub fn ended_session_cookie() -> str needs { Front } { cookie_line(SESSION, "", 0) }
+
+priv fn is_https() -> bool needs { Front } { (Front.public_url() ?? "").starts_with("https://") }

@@ -83,3 +83,29 @@ priv fn read_format(text: str) -> Result<bs.system.LogFormat, str> {
         _ => .Err("Write text or json."),
     }
 }
+
+/// The path goes into a line for sshd, inside quotes and through a shell, so only characters that mean
+/// nothing there are allowed. `bs.link` checks that again before it writes the line.
+priv fn read_socket(text: str) -> Result<Option<str>, str> {
+    if text == "" { return .Ok(.None) }
+    let help = "Use an absolute path of letters, digits and the marks / . _ - only, such as /run/blood-source/ssh.sock."
+    if !text.starts_with("/") || text.ends_with("/") || !bs.link.is_harmless(text) { return .Err(help) }
+    let path = std.path.normalize(text)
+    if (std.path.parent(path) ?? "/") == "/" { return .Err("Put the socket into a directory of its own, such as /run/blood-source/ssh.sock.") }
+    .Ok(.Some(path))
+}
+
+priv fn read_user(text: str) -> Result<str, str> {
+    if text == "root" { return .Err("Use a user that does nothing else, such as git.") }
+    if text == "" || text.len() > 32 || text.starts_with("-") || text.contains("/") || !bs.link.is_harmless(text) {
+        return .Err("Write the name of a user of this machine, such as git.")
+    }
+    .Ok(text.clone())
+}
+
+priv fn read_host(text: str) -> Result<Option<str>, str> {
+    if text == "" { return .Ok(.None) }
+    let bare = text.replace(":", "").replace("[", "").replace("]", "")
+    if bare == "" || text.starts_with("-") || text.contains("/") || !bs.link.is_harmless(bare) { return .Err("Write a host name, such as git.example.com.") }
+    .Ok(.Some(text.clone()))
+}

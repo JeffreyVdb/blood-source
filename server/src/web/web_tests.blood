@@ -40,11 +40,13 @@ test "the id of a route stays within its subject" {
     for r in bs.web.server.routes() { assert r.id > 0 && r.id < IDS }
 }
 
-bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null }
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.secrets.Secrets.Testing }
 
 /// The checks run on a fresh store, because `Site` needs one.
-priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs { httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random } fails { http.RouteConflict } {
-    provide { Site(db, "") } { r.send()? }
+priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs {
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets,
+} fails { http.RouteConflict } {
+    provide { Site(db, Setup {}) } { r.send()? }
 }
 
 test "answers on a real store" {
@@ -104,18 +106,32 @@ priv layer Down: bs.system.System {
     fn status() -> bs.system.Status { bs.system.Status { version: "1", commit: "a", ready: false, schema: .None } }
 }
 
+priv layer NoDatabase: sql.Db {
+    fn dialect() -> sql.Dialect { .Sqlite }
+    fn run(_tx: sql.TxScope, _kind: sql.BatchKind, _s: str, _params: [sql.Val], _id: u64) -> sql.BatchOut fails { sql.Error } { fail sql.Error.Busy }
+    fn run_batch(_tx: sql.TxScope, _ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { fail sql.Error.Busy }
+    fn exec_script(_s: str) fails { sql.Error } { fail sql.Error.Busy }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { fail sql.Error.Busy }
+    fn commit(_id: u64) fails { sql.Error } { fail sql.Error.Busy }
+    fn rollback(_id: u64) fails { sql.Error } { fail sql.Error.Busy }
+}
+
 /// The routes of `bs.web` with a database that does not answer.
-priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log } {
+priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std.sys.Clock, bs.secrets.Secrets } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for r in all_routes() { b.add(r.method, r.path, r.id, r.policy)? }
     }
     fn handle(mut call: httpd.Call) fails { httpd.Error } {
-        provide { Down, bs.assets.Embedded } { answer(mut call)? }
+        provide {
+            Down, NoDatabase, bs.assets.Embedded, FrontOf(Setup {}),
+            bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
+            bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
+        } { answer(mut call)? }
     }
 }
 
 test "without a database the process is healthy and not ready" {
-    provide { httpd.Io.Memory, bs.assets.Packed, std.Log.Null, SiteDown } {
+    provide { httpd.Io.Memory, bs.assets.Packed, std.Log.Null, std.sys.Clock.Test, bs.secrets.Secrets.Testing, SiteDown } {
         assert httpd.Request.get("/healthz").send()?.status == 200
         let r = httpd.Request.get("/readyz").send()?
         assert r.status == 503 && std.json.decode<ErrorReply>(r.text())?.url == API_HELP

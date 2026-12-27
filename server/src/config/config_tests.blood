@@ -173,6 +173,21 @@ test "numbers have limits" {
     assert read_number("10", 1, 10) == Result<u64, str>.Ok(10)
 }
 
+test "what sshd reads has harmless characters only" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        let ssh = load(Input {})?.config.ssh
+        assert ssh.socket is .None && ssh.host is .None && ssh.user == "git" && ssh.port == 22 && ssh.sessions == 32
+        let set: Vec<Flag> = [flag("ssh.socket", "/run/blood-source/ssh.sock"), flag("ssh.user", "forge"), flag("ssh.host", "ssh.example.com"), flag("ssh.port", "2222")]
+        let other = load(Input { flags: set })?.config.ssh
+        assert other.socket == .Some("/run/blood-source/ssh.sock") && other.user == "forge" && other.host == .Some("ssh.example.com") && other.port == 2222
+        for (key, bad) in [
+            ("ssh.socket", "ssh.sock"), ("ssh.socket", "/ssh.sock"), ("ssh.socket", "/run/a b/ssh.sock"), ("ssh.socket", "/run/a\"b/ssh.sock"), ("ssh.socket", "/run/$(a)/ssh.sock"),
+            ("ssh.user", "root"), ("ssh.user", "a b"), ("ssh.user", "-a"), ("ssh.host", "a b"), ("ssh.host", "https://a"), ("ssh.host", "a/b"),
+            ("ssh.port", "0"), ("ssh.port", "65536"), ("ssh.sessions", "0"), ("ssh.sessions", "1025"),
+        ] { assert mistakes(Input { flags: [flag(key, bad)] }).contains(key) }
+    }
+}
+
 test "the data directory is made absolute" {
     assert read_path("/a/../b") == Result<str, str>.Ok("/b")
     assert read_path("/a//b/") == Result<str, str>.Ok("/a/b")
@@ -257,4 +272,23 @@ test "the provider is reached over https only" {
     }
     assert read_ca_file("ca.pem").is_err() && read_ca_file("") == Result<Option<str>, str>.Ok(.None)
     assert read_words("a\nb", 9).is_err() && read_words(" a", 9).is_err() && read_words("abc", 2).is_err()
+}
+
+test "networks have the addresses that begin alike" {
+    let cases: Vec<(str, str, bool)> = [
+        ("10.0.0.0/8", "10.255.0.1", true), ("10.0.0.0/8", "11.0.0.1", false), ("192.0.2.128/25", "192.0.2.200", true),
+        ("192.0.2.128/25", "192.0.2.5", false), ("192.0.2.1", "192.0.2.1", true), ("192.0.2.1", "192.0.2.2", false),
+        ("0.0.0.0/0", "203.0.113.1", true), ("0.0.0.0/0", "2001:db8::1", false), ("::/0", "203.0.113.1", true),
+        ("10.0.0.0/8", "::ffff:10.0.0.1", true), ("fd00::/8", "fdab::1", true), ("fd00::/8", "fe80::1", false),
+    ]
+    for (network, address, want) in cases {
+        let .Some(n) = read_network(network) else { std.test.fail_msg(network); return }
+        assert n.contains(std.sys.IpAddr.parse(address)?) == want
+    }
+    for bad in ["", "10.0.0.0/33", "::1/129", "10.0.0.0/", "10.0.0.0/8/8", "10.0.0.0/-1", "localhost", "10.0.0"] { assert read_network(bad) is .None }
+    assert plain_address(std.sys.IpAddr.parse("::ffff:192.0.2.1")?) == "192.0.2.1"
+    assert plain_address(std.sys.IpAddr.parse("2001:db8::1")?) == "2001:db8::1"
+    assert read_networks("127.0.0.1, ::1") is .Ok(two) && two.len() == 2
+    assert read_networks("none") is .Ok(none) && none.is_empty()
+    assert read_networks("127.0.0.1,") is .Err(_)
 }

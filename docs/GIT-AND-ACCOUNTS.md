@@ -53,7 +53,7 @@ With OpenID Connect, `bs.signin` does everything but talk to the provider: `begi
 
 An invitation is valid for 7 days, at most 30, and is used once. It ends with the rights of the administrator who made it. One for an email address can only be accepted by a sign-in that confirms this address, not with a password, because nothing else here proves whose an address is.
 
-Failed passwords are counted per account name and per address (per /64 with IPv6), in the table `sign_in_failures`. After 10 for a name or 30 for an address, the next attempt has to wait, from 1 second up to 60. The count of a name does not matter at an address where the account has a session, so others cannot keep somebody out there. After 15 minutes without a failure it is forgotten. If the server does not know the real address of its clients, because a proxy hides it, they all share one count.
+Failed passwords are counted per account name and per address (per /64 with IPv6), in the table `sign_in_failures`. After 10 for a name or 30 for an address, the next attempt has to wait, from 1 second up to 60. The count of a name does not matter at an address where the account has a session, so others cannot keep somebody out there. After 15 minutes without a failure it is forgotten. The address comes from `X-Forwarded-For` only if the connection comes from one of `http.trusted_proxies`. If a proxy is not among them, all its clients share one count.
 
 A session ends 30 days after its last use, and after 90 days in any case. Changing a password needs the old one and ends the other sessions.
 
@@ -78,6 +78,17 @@ Tokens look like `bs_pat_` and 43 characters (base64url). Clients send `Authoriz
 
 Only one process opens the data directory, so other commands ask it. Two sockets, one protocol (`bs.link`): frames with one byte of type, four bytes of length (big endian, at most 1 MiB), then the content. The first frame is a JSON request with an `op`.
 
+| Type | Name | From | Content |
+|---|---|---|---|
+| 1 | Request | client | JSON: `keys`, `session`, `hook` or `admin` |
+| 2 | Answer | server | JSON, and the end |
+| 3 | Refused | server | A sentence for people, and the end |
+| 4, 5 | Input, InputEnd | client | Bytes for standard input, or for a hook the lines that Git gave it. They are not in the request, because a push of many refs has more than 1 MiB of them |
+| 6, 7 | Output, Errors | server | Bytes for standard output and standard error |
+| 8 | Exit | server | One byte: the exit code, and the end |
+
+A connection that ends without one of the ends was cut: the outcome is unknown. A `hook` request names the push, its secret and Git's quarantine directory, which the server needs to look at objects that are not in the repository yet.
+
 | Socket | Who | What |
 |---|---|---|
 | `<data>/control.sock`, mode 0600 | The user of the server, root | Hooks of Git, `blood-source admin ...` |
@@ -87,7 +98,7 @@ When no server runs, `blood-source admin` takes the lock and does the work itsel
 
 ## SSH
 
-sshd runs `blood-source ssh keys --socket S %u %t %k` as `AuthorizedKeysCommandUser`. It answers with one line, or none:
+sshd runs `blood-source ssh keys --socket S %u %t %k` as `AuthorizedKeysCommandUser`. It answers with one line, or none, and only for `ssh.user`, so a mistake in sshd's configuration opens no other account:
 
 ```
 restrict,command="/usr/bin/blood-source ssh session --socket S --key 12" ssh-ed25519 AAAA...

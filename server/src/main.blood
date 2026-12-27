@@ -5,7 +5,7 @@ namespace bs
 pub fn main() -> u8 {
     provide {
         std.sys.Host, std.os.Libc, std.tasks.PoolTasks, copenssl.Sys, csqlite.Sys, httpd.Sys, httpd.Io.Live,
-        bs.assets.Packed, bs.ops.Disk,
+        bs.assets.Packed, bs.ops.Disk, bs.link.Users,
     } {
         provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { bs.cli.run() }
     }
