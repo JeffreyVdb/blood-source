@@ -125,7 +125,7 @@ priv fn serve_all(
     let served = scope {
         let link = fork {
             // The parts that know keys, repositories and accounts take the place of these.
-            provide { bs.link.NoKeys, bs.link.NoSessions, bs.link.NoHooks, bs.link.NoAdmin } {
+            provide { bs.link.NoKeys, bs.link.NoSessions, bs.link.NoHooks, bs.admin.ToServer(db, config.public_url) } {
                 bs.link.serve(entry)
             }
         }

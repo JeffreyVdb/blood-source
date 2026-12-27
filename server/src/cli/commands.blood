@@ -18,7 +18,8 @@ Run it as a service:
   1. To change settings, create /etc/blood-source/config.toml
      ("blood-source help settings" lists them)
   2. blood-source serve --check     shows the settings and where each came from
-  3. blood-source serve
+  3. blood-source admin person create NAME --admin --password-stdin
+  4. blood-source serve
 
 Look after it:
   blood-source doctor               looks for problems
@@ -73,6 +74,11 @@ them."#)
 The server must be stopped. A directory that is not empty is refused, so nothing
 is ever overwritten. Name another one with --data."#)
     Restore(RestoreArguments),
+    @cli.Command(help: r#"Manage accounts, from the machine of the server
+
+Run it as the user of the server or as root. It works whether the server runs or
+not."#)
+    Admin(AdminArguments),
     @cli.Command(help: r#"Answer sshd, for Git over SSH
 
 Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
@@ -101,6 +107,7 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Doctor(a) => doctor(globals, a)?,
         .Backup(a) => backup(globals, a)?,
         .Restore(a) => restore(globals, a)?,
+        .Admin(a) => admin(globals, a)?,
         .Ssh(a) => ssh(a)?,
         .Hook(a) => hook(a)?,
         .Version(a) => version(a)?,

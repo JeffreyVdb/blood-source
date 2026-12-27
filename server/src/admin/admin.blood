@@ -1,0 +1,252 @@
+/// What the one who runs the server can do to accounts: `blood-source admin`.
+///
+/// Every task goes through [[run]], as [[bs.access.Operator]]. The command calls it itself when no
+/// server runs. Otherwise it sends the same request over the control socket, and [[ToServer]] calls
+/// it. So the two never differ, and only one process writes to the database.
+namespace bs.admin
+
+/// The JSON object that goes over the control socket. It may hold a password: never log it.
+@derive(std.Json)
+pub struct Request {
+    /// Always [[OP]]. The control socket reads it.
+    pub op: str,
+    pub task: Task,
+}
+
+pub const OP: str = "admin"
+
+@derive(std.Json)
+pub enum Task {
+    CreatePerson { name: str, email: Option<str>, is_admin: bool, password: Option<str> },
+    /// People and agents, in the order of their names.
+    ListPeople { page: u64 },
+    Change { name: str, change: Change },
+    SetPassword { name: str, password: str },
+    VerifyEmail { name: str, address: str },
+    Invite { email: Option<str>, is_admin: bool, days: i64 },
+    CreateToken { name: str, title: str, scopes: Vec<str>, days: Option<i64> },
+    AddKey { name: str, title: Option<str>, key: str },
+}
+
+@derive(std.Json, Copy, Eq, Show)
+pub enum Change { Disable, Enable, SetAdmin, UnsetAdmin }
+
+@derive(std.Json)
+pub enum Answer {
+    Account(Account),
+    People { people: Vec<Account>, total: i64 },
+    Invitation(Invitation),
+    Token(Token),
+    Key(Key),
+    /// It was not done.
+    Refused(Refused),
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Account {
+    pub id: i64,
+    pub name: str,
+    pub full_name: str,
+    /// `person` or `agent`.
+    pub kind: str,
+    /// The main address.
+    pub email: Option<str>,
+    pub email_verified: bool,
+    pub is_admin: bool,
+    pub disabled: bool,
+    pub created_at: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Invitation {
+    pub id: i64,
+    pub code: str,
+    /// `None` when the settings have no `public_url`.
+    pub url: Option<str>,
+    pub email: Option<str>,
+    pub is_admin: bool,
+    pub expires_at: str,
+}
+
+@derive(std.Json)
+pub struct Token {
+    pub id: i64,
+    pub name: str,
+    pub scopes: Vec<str>,
+    pub expires_at: Option<str>,
+    pub token: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Key {
+    pub id: i64,
+    pub title: str,
+    pub fingerprint: str,
+}
+
+@derive(std.Json, Eq, Show)
+pub struct Refused {
+    pub what: str,
+    pub next: str,
+    /// Trying again does not help, because what was asked for is wrong.
+    pub misused: bool,
+}
+
+/// What [[run]] works with.
+pub bundle Needs = {
+    sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.access.Operator, bs.accounts.Accounts, bs.signin.SignIn, bs.tokens.Tokens, bs.keys.Keys,
+    bs.invitations.Invitations,
+}
+
+/// Its services, on an open store.
+pub bundle Local = {
+    bs.access.Operator.Local, bs.accounts.Accounts.Live, bs.signin.SignIn.Live, bs.tokens.Tokens.Live, bs.keys.Keys.Live,
+    bs.invitations.Invitations.Live,
+}
+
+/// Does one task. `site` is `public_url`, for links.
+pub fn run(task: Task, site: Option<str>) -> Answer needs { Needs } {
+    let who = bs.access.Operator.subject()
+    try { do_task(who, task, site)? } catch {
+        Refused { what, next, misused } => .Refused(Refused { what, next, misused }),
+        p => .Refused(explain(p)),
+    }
+}
+
+/// [[run]] for the control socket of a server.
+pub layer ToServer(db: bs.store.Handle, site: Option<str>): bs.link.Admin needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets } {
+    fn answer(request: str) -> str fails { bs.link.NotNow } {
+        // An older or newer command may ask for what this server does not know.
+        let asked = std.json.decode<Request>(request) catch {
+            _ => fail bs.link.NotNow { message: "The server does not know this request. Restart it if Blood Source was just updated." },
+        }
+        provide { bs.store.Database(db), Local } { std.json.encode(run(asked.task, site)) }
+    }
+}
+
+priv fn do_task(who: bs.access.Subject, task: Task, site: Option<str>) -> Answer needs { Needs } fails { Refused, bs.accounts.Problem } {
+    match task {
+        .CreatePerson { name, email, is_admin, password } => {
+            let person = bs.accounts.NewPerson { name: name.clone(), email: email.clone(), is_admin }
+            .Account(show(who, create_person(who, person, password)?)?)
+        },
+        .ListPeople { page } => {
+            let found = bs.accounts.Accounts.list(who, bs.accounts.Filter { no_organisations: true }, bs.db.Page { page })?
+            let people: Vec<Account> = []
+            for a in found.items { people.push(show(who, a)?) }
+            .People { people, total: found.total }
+        },
+        .Change { name, change } => {
+            let id = account_called(who, name)?.id
+            let a = match change {
+                .Disable => bs.accounts.Accounts.disable(who, id)?,
+                .Enable => bs.accounts.Accounts.enable(who, id)?,
+                .SetAdmin => bs.accounts.Accounts.set_admin(who, id, true)?,
+                .UnsetAdmin => bs.accounts.Accounts.set_admin(who, id, false)?,
+            }
+            .Account(show(who, a)?)
+        },
+        .SetPassword { name, password } => {
+            let a = account_called(who, name)?
+            bs.signin.SignIn.set_password(who, a.id, bs.signin.PasswordChange { password: password.clone() })?
+            .Account(show(who, a)?)
+        },
+        .VerifyEmail { name, address } => {
+            let a = account_called(who, name)?
+            let key = bs.accounts.email_key(address)
+            let .Some(e) = bs.accounts.Accounts.emails(who, a.id)?.find({ e => bs.accounts.email_key(e.address) == key }) else {
+                fail Refused {
+                    what: "The account ${a.name} does not have this email address.", next: "\"blood-source admin person list\" shows the main address of everybody.",
+                    misused: true,
+                }
+            }
+            bs.accounts.Accounts.verify_email(who, a.id, e.id)?
+            .Account(show(who, a)?)
+        },
+        .Invite { email, is_admin, days } => {
+            let made = bs.invitations.Invitations.create(who, bs.invitations.NewInvitation { email: email.clone(), is_admin, days })?
+            .Invitation(Invitation {
+                id: made.invitation.id, code: made.code.clone(), email: made.invitation.email.clone(), is_admin: made.invitation.is_admin,
+                url: if site is .Some(at) { .Some(bs.invitations.link(at, made.code)) } else { .None }, expires_at: time_text(made.invitation.expires_at),
+            })
+        },
+        .CreateToken { name, title, scopes, days } => {
+            let a = account_called(who, name)?
+            let made = bs.tokens.Tokens.create(who, a.id, bs.tokens.NewToken {
+                name: title.clone(), scopes: scopes.clone(), expires_at: bs.tokens.end_after(days)?,
+            })?
+            .Token(Token {
+                id: made.token.id, name: made.token.name.clone(), scopes: bs.tokens.scope_names(made.token.scopes),
+                expires_at: if made.token.expires_at is .Some(at) { .Some(time_text(at)) } else { .None }, token: made.secret.clone(),
+            })
+        },
+        .AddKey { name, title, key } => {
+            let a = account_called(who, name)?
+            let k = bs.keys.Keys.add(who, a.id, title, key)?
+            .Key(Key { id: k.id, title: k.title.clone(), fingerprint: k.fingerprint.clone() })
+        },
+    }
+}
+
+/// The person and the password, or nothing: somebody without the password that was asked for would
+/// be found only when they cannot sign in.
+priv fn create_person(who: bs.access.Subject, person: bs.accounts.NewPerson, password: Option<str>) -> bs.accounts.Account needs { Needs } fails { bs.accounts.Problem } {
+    let .Some(text) = password else { return bs.accounts.Accounts.create_person(who, person)? }
+    let hash = bs.signin.hash_password(text)?
+    bs.accounts.require(who, .AdminSite, .Site)?
+    bs.db.write(|tx: u64| -> bs.accounts.Account {
+        provide { sql.InTx(tx) } {
+            let made = bs.accounts.insert_person(who, person)?
+            bs.signin.store_password(made.id, hash)?
+            made
+        }
+    })?
+}
+
+/// By the name of today. Under an earlier name, somebody else may be meant.
+priv fn account_called(who: bs.access.Subject, name: str) -> bs.accounts.Account needs { bs.accounts.Accounts } fails { Refused, bs.accounts.Problem } {
+    let nobody = Refused { what: "There is no such account.", next: "\"blood-source admin person list\" shows them all.", misused: true }
+    let found = match try bs.accounts.Accounts.find(who, name) {
+        .Ok(f) => f,
+        .Err(.NotFound) => fail nobody,
+        .Err(p) => fail p,
+    }
+    if found.renamed {
+        fail Refused { what: "This account is called ${found.account.name} now.", next: "Run the command again with that name.", misused: true }
+    }
+    found.account.clone()
+}
+
+priv fn show(who: bs.access.Subject, a: bs.accounts.Account) -> Account needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    // Again, because a task may have changed it.
+    let now = bs.accounts.Accounts.get(who, a.id)?
+    let email: Option<str> = .None
+    let verified = false
+    if now.kind != .Organisation {
+        if bs.accounts.Accounts.emails(who, a.id)?.get_view(0) is .Some(first) {
+            email = .Some(first.address.clone())
+            verified = first.verified_at is .Some(_)
+        }
+    }
+    Account {
+        id: now.id, name: now.name.clone(), full_name: now.full_name.clone(), kind: now.kind.word(), email, email_verified: verified,
+        is_admin: now.is_admin, disabled: now.disabled_at is .Some(_), created_at: time_text(now.created_at),
+    }
+}
+
+priv fn time_text(ms: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: ms / 1000 * 1_000_000_000 }) }
+
+priv fn explain(p: bs.accounts.Problem) -> Refused {
+    let sort = p.sort()
+    let next: str = match p {
+        .BadScope { .. } => "Scopes are read: or write: and one of repository, issue, user, organization, admin, misc, notification, package. \"all\" is everything.",
+        .TokenNameTaken => "Choose another name with --name.",
+        .LastAdministrator => "\"blood-source admin person set-admin NAME\" does that.",
+        _ => match sort {
+            .Later => "Run the command again in a moment.",
+            .Broken => "\"blood-source doctor\" looks for problems with the database and the disk.",
+            _ => "Nothing was changed. Correct it, then run the command again.",
+        },
+    }
+    Refused { what: p.message(), next, misused: sort != .Later && sort != .Broken }
+}
