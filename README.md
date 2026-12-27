@@ -2,7 +2,9 @@
 
 A self-hosted Git forge written in [Blood](https://github.com/anomalyco/blood), to replace Forgejo. Built with AI, all of it.
 
-**It is not finished.** You can create accounts and repositories, and clone, fetch and push over HTTP and SSH. You cannot browse repositories in the web interface yet, and there are no issues, merge requests or CI: see [the plan](docs/PLAN.md).
+**It is not finished.** You can create accounts, organisations and repositories, clone, fetch and push over HTTP and SSH, and read everything in the web interface: files with colours, rendered READMEs, licences, blame, history with its graph, diffs, comparisons, branches and tags. There are no issues, merge requests or CI yet: see [the plan](docs/PLAN.md).
+
+![A repository in Blood Source: its files with their last commits, and its licence](docs/screenshots/repository.png)
 
 ```sh
 scripts/setup
@@ -15,6 +17,14 @@ Then open <http://localhost:3000>. To create the first account, run this in anot
 ```sh
 build/linux-x64/blood-source admin person create ada --admin --password-stdin --data ./data
 ```
+
+Sign in, choose New, and push something to the address that the empty repository shows. Or look around in examples, which are gone when you press Ctrl+C:
+
+```sh
+tests/web/example.py build/linux-x64/blood-source
+```
+
+It prints its address and a password that fits every account in it, such as `ada`. `Ctrl K` goes anywhere, and `?` shows the other keys.
 
 [CONTRIBUTING.md](CONTRIBUTING.md) lists what you need to build it, [docs/CONFIGURATION.md](docs/CONFIGURATION.md) lists the settings, [docs/SIGN-IN.md](docs/SIGN-IN.md) explains how people sign in, [docs/SSH.md](docs/SSH.md) sets up Git over SSH, and [docs/BACKUP.md](docs/BACKUP.md) explains backups.
 
@@ -30,7 +40,7 @@ Open <http://localhost:8000> for the landing page, or <http://localhost:8000/sys
 |---|---|
 | `server/` | The program `blood-source` |
 | `pkg/` | SQLite for Blood's `sql`, OpenSSL, the HTTP server, colours for code, and Markdown |
-| `web/` | The web interface, built into the program |
+| `web/`, `locales/` | The web interface, built into the program, and its texts |
 | `tests/`, `scripts/` | Tests against the real program; setup, checks and builds |
 | `ui/` | What ships: tokens, components, fonts, icons, mark, commit graph, pages. No build step. |
 | `design/` | What makes it: scripts for the mark, artery and code colours, the colour check, original art |
