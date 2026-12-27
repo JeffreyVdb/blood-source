@@ -12,7 +12,7 @@ namespace bs.maintenance
 /// What the work needs.
 pub bundle Parts = {
     sql.Db, bs.vcs.VersionControl, bs.vcs.Engine, bs.repositories.Storage, bs.repositories.Locks, bs.pushes.Underway,
-    std.sys.Fs, std.sys.Clock, std.Log, bs.ops.Disk,
+    std.sys.Fs, std.sys.Clock, std.Log, bs.ops.Disk, bs.browse.Reading,
 }
 
 /// Why a repository was not maintained.
@@ -54,7 +54,7 @@ priv fn maintain(l: bs.store.Layout, c: Candidate, kind: Kind) -> Option<Report>
     let done = try work(l, repo, c, kind, mut report)
     report.milliseconds = (std.sys.Clock.now() - begin) / 1_000_000
     match done {
-        .Ok(_) => (),
+        .Ok(_) => prepare_pages(repo, c),
         .Err(.Stopping) => return .None,
         .Err(.Later { reason }) => { report.result = .Postponed; report.reason = reason.clone() },
         .Err(.Broken { reason }) => { report.result = .Failed; report.reason = reason.clone() },
@@ -67,6 +67,15 @@ priv fn maintain(l: bs.store.Layout, c: Candidate, kind: Kind) -> Option<Report>
         },
     }
     .Some(report)
+}
+
+/// After a push, the first page of a large repository is ready before somebody asks. It is only a help,
+/// so a failure is not one of the maintenance.
+priv fn prepare_pages(repo: bs.vcs.Repository, c: Candidate) needs { Parts } {
+    match try bs.browse.prepare(repo, c.storage_key) {
+        .Ok(_) | .Err(.Halted) | .Err(.TooSlow) => (),
+        .Err(e) => std.Log.log(.Warn, "maintenance", "could not prepare the pages of a repository", [.Str("repository", title_of(c)), .Str("reason", bs.system.without_hazards(e.what()))]),
+    }
 }
 
 priv fn work(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind: Kind, mut report: Report) needs { Parts } fails { Trouble } {

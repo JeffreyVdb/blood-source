@@ -30,6 +30,14 @@ priv fn read_default_branch(repo: Repository) -> Option<RefName> needs { Machine
     RefName.parse(std.text.from_utf8_lossy(done.output).trim())
 }
 
+priv fn tip_of_head(repo: Repository, effort: Effort) -> Option<ObjectId> needs { Machine } fails { Error } {
+    let cmd = effort.command(["rev-parse", "--verify", "--quiet", "HEAD^{commit}"])
+    let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    if done.code == 1 { return .None }
+    if done.code != 0 { fail failure_of(repo, cmd, done) }
+    id_of_digits(split_bytes(done.output, '\n')[0])
+}
+
 priv fn write_default_branch(repo: Repository, branch: RefName) needs { Machine } fails { Error } {
     if !(branch.kind() is .Branch) { fail invalid("The default branch has to be a branch.") }
     let _ = ask(repo, Command { args: ["symbolic-ref", "-m", "default branch", "HEAD", branch.full()] }, [])?

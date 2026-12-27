@@ -279,7 +279,7 @@ pub fn Code.said(c: Code) -> Said {
         // Signing in, tokens and keys
         .BadInvitation => said("bad-invitation", "This invitation is not valid. It may have expired or been used. Ask for a new one."),
         .BadSetupCode => said("bad-setup-code", "This is not the setup code. The log of the server has it, and every start of the server makes a new one."),
-        .SetupClosed => said("setup-closed", "This server is set up already."),
+        .SetupClosed => said("setup-closed", "This server is already set up."),
         .InvitationForEmail => said("invitation-for-email", "This invitation is for one email address. Sign in through the identity provider with that address."),
         .NeedsInvitation => said("needs-invitation", "There is no account for this sign-in. You need an invitation to create one."),
         .BadExpiry { most } => said_with("bad-expiry", [("most", .Count(most))], "It can be valid for 1 to $most days."),

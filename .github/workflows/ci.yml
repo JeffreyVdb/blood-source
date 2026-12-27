@@ -453,7 +453,7 @@ jobs:
     timeout-minutes: 15
     env:
       TARGET: linux-arm64
-      EXTERNAL_SUITES: accounts activity cli install oidc repos scripts server setup signin web
+      EXTERNAL_SUITES: accounts activity answers cli install oidc repos scripts server setup signin web
       BLOOD_SOURCE_OIDC_CLIENT: ${{ github.workspace }}/build/helpers/oidc_client
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -580,7 +580,7 @@ jobs:
     timeout-minutes: 15
     env:
       TARGET: linux-x64
-      EXTERNAL_SUITES: accounts activity cli install oidc repos scripts server setup signin
+      EXTERNAL_SUITES: accounts activity answers cli install oidc repos scripts server setup signin
       BLOOD_SOURCE_OIDC_CLIENT: ${{ github.workspace }}/build/helpers/oidc_client
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

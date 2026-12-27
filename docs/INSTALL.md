@@ -18,7 +18,7 @@ docker compose up --detach --wait
 docker compose logs blood-source
 ```
 
-The first time this builds the program, which takes a few minutes. The log ends with an address such as `http://localhost:3000/setup#P40X-203P-YGJG-7YJA-VDS5-64Y1`: open it and choose a name and a password. With Podman, `podman compose` or `podman-compose` takes the same words.
+The first time this builds the program, which takes a few minutes. The log ends with an address such as `http://localhost:3000/setup#P40X-203P-YGJG-7YJA-VDS5-64Y1`: open it and choose a name and a password. With Podman, `podman compose` or `podman-compose` works the same way.
 
 Settings go into a file `.env` beside `compose.yaml`:
 
@@ -33,11 +33,11 @@ Settings go into a file `.env` beside `compose.yaml`:
 
 All other [settings](CONFIGURATION.md) work too: add their variables under `environment` in a `compose.override.yaml`.
 
-The server runs as an ordinary user without any rights, on a root file system that it cannot change. The data is in the volume `blood-source_data`. `docker compose down` keeps it. **`docker compose down --volumes` deletes everything.**
+The server runs as an unprivileged user, on a root file system that it cannot change. The data is in the volume `blood-source_data`. `docker compose down` keeps it. **`docker compose down --volumes` deletes everything.**
 
 ### Git over SSH from the container
 
-Put `COMPOSE_PROFILES=ssh` into `.env` and run `docker compose up --detach` again. The flag `--profile ssh` alone is not enough, because the server has to know as well. This starts a second container of the same image with an sshd that knows only the user `git`. It asks the server whose key it is, through a socket in a volume that both share, as in [SSH.md](SSH.md). Its host keys are in a volume of their own, so they stay the same after an upgrade.
+Put `COMPOSE_PROFILES=ssh` into `.env` and run `docker compose up --detach` again. The flag `--profile ssh` alone is not enough: the server reads the variable, too, and only then accepts SSH. This starts a second container of the same image with an sshd that knows only the user `git`. It asks the server whose key it is, through a socket in a volume that both share, as in [SSH.md](SSH.md). Its host keys are in a volume of their own, so they stay the same after an upgrade.
 
 Like the web address, it answers on this machine only. To offer it to others, change its line under `ports`, or the variable `BLOOD_SOURCE_BIND` if both should be reachable.
 
@@ -45,7 +45,7 @@ On systems where SELinux separates containers from each other, such as Enterpris
 
 ### A proxy in front of the container
 
-Every connection to a container seems to come from its own network, also those of a proxy on the same machine. By default the server believes nobody who says "I am asking for somebody else", so nobody can fake an address. The price: behind a proxy all people look like one, and share the limit on wrong passwords.
+A proxy passes on the address of each visitor in a header. By default the server ignores that header, so that nobody can fake an address. The price: behind a proxy all visitors look like one, and share the limit on wrong passwords.
 
 If the port is published on `127.0.0.1` only, as it is by default, then only your own machine can connect, and you can trust that network. Ask for it and put it into `.env`:
 
@@ -72,10 +72,11 @@ docker compose stop &&
 BLOOD_SOURCE_IMAGE=localhost/blood-source:before docker compose run --rm --no-deps blood-source backup /var/backups/blood-source
 ```
 
-The last command prints the name of the backup. Check it, and start the new version if it is good:
+The last command prints the name of the backup. Put that name into the first line. This checks the backup, and starts the new version if it is good:
 
 ```sh
-BLOOD_SOURCE_IMAGE=localhost/blood-source:before docker compose run --rm --no-deps blood-source backup verify /var/backups/blood-source/blood-source-20261227T093000123Z &&
+backup=blood-source-20261227T093000123Z
+BLOOD_SOURCE_IMAGE=localhost/blood-source:before docker compose run --rm --no-deps blood-source backup verify "/var/backups/blood-source/$backup" &&
 docker compose up --detach --wait --force-recreate
 ```
 
@@ -83,12 +84,13 @@ If anything fails before the new version starts, go on with the old one, and not
 
 The backup is in another volume on the same disk. Copy it to another machine with `docker compose cp blood-source:/var/backups/blood-source ./backups`.
 
-**To go back**, restore the backup into a new volume and start the old version with that. The volume of the new version stays as it is, with whatever was pushed since.
+**To go back**, restore the backup into a new volume and start the old version with that. The volume of the new version stays as it is, with whatever was pushed since. The name in the first line is again that of your backup.
 
 ```sh
+backup=blood-source-20261227T093000123Z
 docker compose down &&
 docker tag localhost/blood-source:before localhost/blood-source &&
-BLOOD_SOURCE_DATA_VOLUME=blood-source_data-before docker compose run --rm --no-deps blood-source restore /var/backups/blood-source/blood-source-20261227T093000123Z &&
+BLOOD_SOURCE_DATA_VOLUME=blood-source_data-before docker compose run --rm --no-deps blood-source restore "/var/backups/blood-source/$backup" &&
 echo BLOOD_SOURCE_DATA_VOLUME=blood-source_data-before >> .env &&
 docker compose up --detach --wait
 ```
@@ -110,9 +112,23 @@ podman run --detach --name blood-source --init --publish 127.0.0.1:3000:3000 \
 podman logs blood-source
 ```
 
+## HTTPS, with a proxy
+
+The server speaks HTTP. Put a proxy in front of it that does HTTPS, on the same machine. With [Caddy](https://caddyserver.com), which gets its certificate by itself, this is the whole `Caddyfile`:
+
+```
+git.example.com {
+    reverse_proxy 127.0.0.1:3000
+}
+```
+
+Tell the server its address, or signing in does not work: `public_url = "https://git.example.com"` in `/etc/blood-source/config.toml`, or `BLOOD_SOURCE_PUBLIC_URL` in `.env` for the container. Then restart it. For a container, read about [trusted proxies](#a-proxy-in-front-of-the-container), too.
+
+Any other proxy has to pass on the `Host` header, set `X-Forwarded-For`, allow bodies as large as your largest push, and wait at least a minute for an answer. [CONFIGURATION.md](CONFIGURATION.md#behind-a-proxy) has the details.
+
 ## With the script
 
-*This section describes what happens once there is a release.*
+***Not yet:** this section describes what happens once there is a release. Today, use [the container](#in-a-container).*
 
 It needs Linux with systemd on x86-64 or arm64, glibc 2.34, Git 2.43 and OpenSSL 3 or newer: Debian 13, Ubuntu 24.04, Enterprise Linux 9 (AlmaLinux, Oracle Linux, Rocky, RHEL), or later ones. Tested are Debian 13, Ubuntu 24.04 and AlmaLinux 9.
 
@@ -165,7 +181,7 @@ If the new version does not become ready, the script changes nothing further. It
 - **The database was not updated yet.** Then the old program simply goes on, and nothing is lost.
 - **It was.** The old program refuses a newer database, so the backup has to be restored. It has everything up to the moment the old server stopped. What people pushed or changed in the new version is not in it, which is why no program should decide this for you. The commands move the data away and do not delete it.
 
-This is the second case, with the names that the script fills in:
+This is the second case. The script prints it with the real names in place of each `…`, so copy it from there and not from here:
 
 ```sh
 (
@@ -215,17 +231,3 @@ journalctl -u blood-source
 ```
 
 To upgrade: `backup` and `backup verify` with the old program, stop the service, `backup` once more, replace the program, start the service. Keep the old program for going back.
-
-## HTTPS, with a proxy
-
-The server speaks HTTP. Put a proxy in front of it that does HTTPS, on the same machine. With [Caddy](https://caddyserver.com), which gets its certificate by itself, this is the whole `Caddyfile`:
-
-```
-git.example.com {
-    reverse_proxy 127.0.0.1:3000
-}
-```
-
-Tell the server its address, or signing in does not work: `public_url = "https://git.example.com"` in `/etc/blood-source/config.toml`, or `BLOOD_SOURCE_PUBLIC_URL` in `.env` for the container. Then restart it. For a container, read about [trusted proxies](#a-proxy-in-front-of-the-container), too.
-
-With another proxy, see that it passes on the `Host` header, sets `X-Forwarded-For`, allows bodies as large as your largest push, and waits at least a minute for an answer. [CONFIGURATION.md](CONFIGURATION.md#behind-a-proxy) has the details.

@@ -1,0 +1,185 @@
+/// Who last changed each entry of a directory, from the answer that is kept for an earlier commit.
+///
+/// Kept is only what a page cannot wait for, and only for the commit that the default branch is at. So
+/// there is one answer for each directory, the newest that anybody asked for. Whoever browses old commits
+/// or other branches uses it if it helps, and changes nothing.
+namespace bs.browse
+
+/// The first line of a file. Another form gets another number, and then the old files are replaced.
+priv const FORM: str = "blood-source last commits 2\n"
+
+/// An answer is made anew when it takes this many commits to bring it up to date.
+priv const RENEW_FROM: u64 = 20
+
+/// How long [[prepare]] may take for one repository.
+priv const PREPARE_MS: u64 = 60_000
+
+priv fn answer_name(path: bs.vcs.TreePath) -> str {
+    let hash: [u8; 32] = [0; 32]
+    std.crypto.sha256_into(path.bytes(), mut hash)
+    std.text.to_hex(hash[0..16].to_vec())
+}
+
+priv fn letter_of(k: bs.vcs.EntryKind) -> u8 { match k { .Directory => 'd', .File => 'f', .Program => 'p', .Link => 'l', .Submodule => 's' } }
+priv fn kind_with(letter: [u8]) -> Option<bs.vcs.EntryKind> {
+    if letter.len() != 1 { return .None }
+    match letter[0] { 'd' => .Some(.Directory), 'f' => .Some(.File), 'p' => .Some(.Program), 'l' => .Some(.Link), 's' => .Some(.Submodule), _ => .None }
+}
+
+/// The form, the hash of all that follows, then what it is about, and `<last commit> <kind> <id> <name>` for
+/// each entry. Every piece ends with a NUL, which no name has in it.
+priv fn encode_answer(key: str, path: bs.vcs.TreePath, d: bs.vcs.DatedDirectory) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    for piece in [std.bytes.of_str(key), std.bytes.of_str(d.commit.hex()), path.bytes().to_vec()] {
+        body.push_bytes(piece)
+        body.push_byte(0)
+    }
+    for e in d.entries {
+        body.push_bytes(std.bytes.of_str(e.last.hex()))
+        body.push_byte(' ')
+        body.push_byte(letter_of(e.kind))
+        body.push_byte(' ')
+        body.push_bytes(std.bytes.of_str(e.id.hex()))
+        body.push_byte(' ')
+        body.push_bytes(e.name.bytes())
+        body.push_byte(0)
+    }
+    let hash: [u8; 32] = [0; 32]
+    std.crypto.sha256_into(body.view_of(), mut hash)
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(std.bytes.of_str("$FORM${std.text.to_hex(hash.to_vec())}\n"))
+    out.push_bytes(body.view_of())
+    out.into_vec()
+}
+
+/// `None` for anything that [[encode_answer]] did not write for this repository.
+priv fn decode_answer(raw: [u8], p: Place) -> Option<(bs.vcs.TreePath, bs.vcs.DatedDirectory)> {
+    let start = FORM.len() + 65
+    if raw.len() < start || raw[0..FORM.len()] != std.bytes.of_str(FORM) || raw[start - 1] != '\n' || raw[raw.len() - 1] != 0 { return .None }
+    let body = raw[start..raw.len()]
+    let hash: [u8; 32] = [0; 32]
+    std.crypto.sha256_into(body, mut hash)
+    if raw[FORM.len()..start - 1] != std.bytes.of_str(std.text.to_hex(hash.to_vec())) { return .None }
+    let at: u64 = 0
+    let head: Vec<Vec<u8>> = []
+    while head.len() < 3 {
+        if at >= body.len() { return .None }
+        let end = std.bytes.find_byte(body, at, body.len(), 0)
+        head.push(body[at..end].to_vec())
+        at = end + 1
+    }
+    if head[0] != std.bytes.of_str(p.key) { return .None }
+    let commit = id_said(head[1], p)?
+    let path = bs.vcs.TreePath.parse(head[2])?
+    let out = bs.vcs.DatedDirectory { commit, entries: [] }
+    let digits = commit.hex().len()
+    // Two ids, a letter, and three blanks.
+    let before = 2 * digits + 4
+    while at < body.len() {
+        let end = std.bytes.find_byte(body, at, body.len(), 0)
+        let line = body[at..end]
+        if line.len() <= before { return .None }
+        out.entries.push(bs.vcs.Dated {
+            last: id_said(line[0..digits], p)?, kind: kind_with(line[digits + 1..digits + 2])?, id: id_said(line[digits + 3..before - 1], p)?,
+            name: bs.vcs.Text.of_bytes(line[before..line.len()]),
+        })
+        at = end + 1
+    }
+    .Some((path, out))
+}
+
+priv fn id_said(digits: [u8], p: Place) -> Option<bs.vcs.ObjectId> {
+    let id = bs.vcs.ObjectId.parse(std.text.from_utf8_lossy(digits))?
+    if id.hash() == p.hash { .Some(id) } else { .None }
+}
+
+priv fn read_kept(p: Place, name: str) -> Option<(bs.vcs.TreePath, bs.vcs.DatedDirectory)> needs { Answers } {
+    decode_answer(Answers.read(p.key, name)?, p)
+}
+
+priv fn as_found(d: bs.vcs.DatedDirectory) -> bs.vcs.LastCommits {
+    bs.vcs.LastCommits { found: [bs.vcs.LastCommit { name: e.name.clone(), commit: e.last } for e in d.entries], is_cut: false }
+}
+
+/// The answer from a file if there is a good one, else from the whole search, which is then kept if it
+/// took long. Trouble with a file only means that Git is asked. `renew_from` is how many commits an answer has to
+/// be behind to be written anew.
+priv fn search_last_commits(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, effort: bs.vcs.Effort, renew_from: u64) -> bs.vcs.LastCommits needs { Reading } fails { bs.vcs.Error } {
+    let name = answer_name(path)
+    let earlier = read_kept(p, name)
+    if earlier is .Some((where, known)) && where == path {
+        if known.commit == commit { return as_found(known) }
+        match try bs.vcs.VersionControl.last_commits_since(p.git, known, commit, path, effort) {
+            .Ok(.Some(c)) => {
+                if c.between >= renew_from { keep(p, path, c.now, effort) }
+                return as_found(c.now)
+            },
+            .Err(.TooSlow) => return bs.vcs.LastCommits { found: [], is_cut: true },
+            .Err(e) if e.is_temporary() || e is .NotFound | .WrongKind => fail e,
+            .Ok(.None) | .Err(_) => (),
+        }
+    }
+    // Many can open the same page at once, and one search is enough for all.
+    let search = key_of(p, "search", commit.hex(), path.bytes())
+    match Answers.join(search, effort.until) {
+        .Found { answer } => return answer,
+        .Over => return bs.vcs.LastCommits { found: [], is_cut: true },
+        .Search => (),
+    }
+    let done = try search_all(p, commit, path, effort, earlier is .Some(_))
+    // Whoever has more time goes on by themselves if this was cut.
+    Answers.found(search, match done { .Ok(all) => if all.is_cut { .None } else { .Some(all.clone()) }, .Err(_) => .None })
+    done?
+}
+
+/// The whole search. What took long is kept.
+priv fn search_all(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, effort: bs.vcs.Effort, has_kept: bool) -> bs.vcs.LastCommits needs { Reading } fails { bs.vcs.Error } {
+    let begin = std.perf.now_ns()
+    let found = bs.vcs.VersionControl.last_commits(p.git, commit, path, effort)?
+    if found.is_cut { return found }
+    if (std.perf.now_ns() - begin) / 1_000_000 >= Answers.slow_ms() {
+        // Before anything is made of it, because a directory can have hundreds of thousands of entries.
+        if found.found.len() <= bs.vcs.MOST_DATED && (try bs.vcs.VersionControl.date_entries(p.git, commit, path, found, effort)) is .Ok(.Some(d)) { keep(p, path, d, effort) }
+    } else if has_kept && is_tip(p, commit, effort) {
+        // What is there did not help, as after a forced push, and is not needed any more.
+        Answers.remove(p.key, answer_name(path))
+    }
+    found
+}
+
+priv fn is_tip(p: Place, commit: bs.vcs.ObjectId, effort: bs.vcs.Effort) -> bool needs { Reading } { (try bs.vcs.VersionControl.tip(p.git, effort)) is .Ok(.Some(tip)) && tip == commit }
+
+/// Keeps an answer if it is for the commit that the default branch is at.
+priv fn keep(p: Place, path: bs.vcs.TreePath, d: bs.vcs.DatedDirectory, effort: bs.vcs.Effort) needs { Reading } {
+    if is_tip(p, d.commit, effort) { Answers.write(p.key, answer_name(path), encode_answer(p.key, path, d)) }
+}
+
+/// Brings the answers that are kept for a repository up to the commit that its default branch is at,
+/// and looks for the first page if there is none for it. Those for directories that are gone go. For the
+/// time after a push, when nobody waits. All of it ends after [[PREPARE_MS]], and when the server stops.
+pub fn prepare(git: bs.vcs.Repository, key: str) needs { Reading } fails { bs.vcs.Error } {
+    prepare_within(git, key, bs.vcs.Effort.aside(PREPARE_MS))?
+}
+
+priv fn prepare_within(git: bs.vcs.Repository, key: str, effort: bs.vcs.Effort) needs { Reading } fails { bs.vcs.Error } {
+    let tip = bs.vcs.VersionControl.tip(git, effort)? ?? return
+    let p = Place { git: git.clone(), key: key.clone(), hash: tip.hash() }
+    let top = bs.vcs.TreePath.top()
+    // First what everybody opens.
+    let _ = search_last_commits(p, tip, top, effort, 1)?
+    for name in Answers.names(key) {
+        if effort.is_over() { return }
+        if name == answer_name(top) { continue }
+        let .Some((path, known)) = read_kept(p, name) else { Answers.remove(key, name); continue }
+        if known.commit == tip { continue }
+        match try search_last_commits(p, tip, path, effort, 1) {
+            // Git finds nothing in a directory that is not there.
+            .Ok(all) => if all.found.is_empty() && !all.is_cut { Answers.remove(key, name) },
+            .Err(.NotFound) | .Err(.WrongKind) => Answers.remove(key, name),
+            .Err(e) => fail e,
+        }
+    }
+}
+
+/// Whether anything is kept for a repository, so that [[prepare]] has little to do after a push.
+pub fn is_kept(key: str) -> bool needs { Answers } { !Answers.names(key).is_empty() }

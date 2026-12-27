@@ -131,7 +131,7 @@ describe("a new server", { concurrency: 1 }, () => {
 
   it("whoever comes too late hears so", { timeout: 60_000 }, async () => {
     await late.getByRole("button", { name: "Create administrator" }).click();
-    await late.getByText("This server is set up already.").waitFor();
+    await late.getByText("This server is already set up.").waitFor();
     assert.equal(await late.locator("form").count(), 0);
     await checkLooks(late);
     assert.deepEqual(late.problems, []);

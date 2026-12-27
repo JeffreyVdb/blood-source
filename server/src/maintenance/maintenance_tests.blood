@@ -120,7 +120,8 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
         let l = bs.store.Layout.new(tmp.path())
         provide { Ahead(days) } {
             provide {
-                bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+                bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
+                bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }),
                 NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live,
             } {
                 let _ = sql.migrate(bs.store.migrations())?
@@ -129,6 +130,8 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
                 assert named(.Some("ann/A"))? == [1] && named(.None)? == [1] && named(.Some("ann/b"))?.is_empty() && named(.Some("ann"))?.is_empty()
                 let first = must_have(maintain(l, c, .Quick))?
                 assert first.result == .Done && first.packs_after == 1 && first.repository == "Ann/A"
+                // The first page is ready before anybody asks for it.
+                assert bs.browse.Answers.names(c.storage_key).len() == 1
                 assert sql"SELECT pushes_since FROM maintenance".scalar<i64>()? == 0 && sql"SELECT size FROM repositories".scalar<i64>()? > 0
 
                 // A push replaces a commit, and its ref keeps it. Another object never got a ref.
@@ -156,9 +159,12 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
                     assert waits.result == .Postponed && has(repo, gone) && sql"SELECT failures FROM maintenance".scalar<i64>()? == 0
                     // Neither does a deleted repository go, and that is not put off for a whole hour.
                     let _ = sql"INSERT INTO purges (storage_key, created_at) VALUES ('01000000000000000000000000000000', 1)".exec()?
-                    assert !clean() && sql"SELECT count(*) FROM purges".scalar<i64>()? == 1
+                    for key in ["01000000000000000000000000000000", "02000000000000000000000000000000"] { std.sys.Fs.make_dir_all("${l.answers()}/$key")? }
+                    assert !clean(l) && sql"SELECT count(*) FROM purges".scalar<i64>()? == 1
                 }
-                assert clean() && sql"SELECT count(*) FROM purges".scalar<i64>()? == 0
+                assert clean(l) && sql"SELECT count(*) FROM purges".scalar<i64>()? == 0
+                // What is kept beside repositories goes with them. That of the one that is there stays.
+                assert [e.name.clone() for e in std.sys.Fs.list(l.answers())?] == [c.storage_key.clone()].to_vec()
                 // A push is under way, and then it makes a ref for what was about to go.
                 drop_kept(repo, bs.db.now() - KEEP_DAYS * DAY)?
                 let replaced = bs.vcs.VersionControl.repack_all(repo, (bs.db.now() - KEEP_DAYS * DAY) / 1000)?
@@ -181,13 +187,44 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
     }
 }
 
+test "kept pages follow a push, without a whole maintenance" {
+    provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("maintenance")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        provide {
+            bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0),
+            bs.browse.Answers.On(l, bs.browse.AnswerLimits { slow_ms: 0 }), NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live, Orders.Live,
+        } {
+            let _ = sql.migrate(bs.store.migrations())?
+            let repo = set_up(l)?
+            let resting: std.Map<i64, u64> = std.Map.new()
+            let ready: std.Map<i64, i64> = std.Map.new()
+            let _ = look(l, mut resting, mut ready, false)
+            let names = bs.browse.Answers.names(KEY)
+            assert names.len() == 1 && sql"SELECT pushes_since FROM maintenance".scalar<i64>()? == 0
+            let first = bs.browse.Answers.read(KEY, names[0])
+
+            // One push is no reason to pack.
+            let two = commit(repo, .Some(must_have(bs.vcs.VersionControl.tip(repo, bs.vcs.Effort.awaited(5000))?)?), "two")?
+            point(repo, "refs/heads/main", .Some(two))?
+            let _ = sql"UPDATE repositories SET pushed_at = pushed_at + 1".exec()?
+            let _ = sql"UPDATE maintenance SET pushes_since = 1".exec()?
+            let _ = look(l, mut resting, mut ready, false)
+            let second = bs.browse.Answers.read(KEY, names[0])
+            assert second is .Some(_) && second != first && sql"SELECT pushes_since FROM maintenance".scalar<i64>()? == 1
+            assert std.text.from_utf8_lossy(second ?? []).contains(two.hex())
+        }
+    }
+}
+
 test "a failure is written down once more each time, and forgotten when it works" {
     provide { TestMachine, csqlite.Open("", .{ access: .Memory }) } {
         let tmp = std.r#test.TempDir.with_prefix("maintenance")?
         defer { tmp.close()? }
         let l = bs.store.Layout.new(tmp.path())
         provide {
-            bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+            bs.vcs.Engine.Of(bs.vcs.find_git(bs.vcs.EngineOptions {})?), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(0), bs.browse.Answers.Nowhere,
             NoSecrets, bs.repositories.Git.Real, bs.repositories.Storage.On(l),
         } {
             let _ = sql.migrate(bs.store.migrations())?

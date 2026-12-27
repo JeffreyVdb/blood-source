@@ -1,10 +1,24 @@
 # Installs, upgrades and removes Blood Source with install.sh on fresh systems, and runs the container.
-# Each architecture on a machine of its own, as in ci.yml.
+# One job for each architecture, on a machine of its own. A pull request runs them only if it changes how
+# Blood Source is installed, upgraded or backed up. On main, more paths count.
 name: Install
 
 on:
   pull_request:
-    paths: &paths
+    paths:
+      - install.sh
+      - compose.yaml
+      - Containerfile
+      - .dockerignore
+      - contrib/**
+      - tests/install/**
+      - scripts/pack-release
+      - scripts/sign-release
+      - server/src/ops/**
+      - .github/workflows/install.yml
+  push:
+    branches: [main]
+    paths:
       - install.sh
       - compose.yaml
       - Containerfile
@@ -27,9 +41,6 @@ on:
       - server/src/ops/**
       - server/src/store/**
       - .github/workflows/install.yml
-  push:
-    branches: [main]
-    paths: *paths
 
 permissions:
   contents: read
@@ -43,13 +54,13 @@ defaults:
     shell: bash
 
 jobs:
-  build:
-    name: Build ${{ matrix.target }}, new and old
+  install:
+    name: Install on ${{ matrix.target }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix: &matrix
+      matrix:
         include:
           - target: linux-x64
             runner: ubuntu-24.04
@@ -91,33 +102,6 @@ jobs:
           mkdir binaries
           cp "build/$TARGET/blood-source" binaries/new
           cp old-binary/blood-source binaries/old
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: install-${{ matrix.target }}
-          path: binaries
-          if-no-files-found: error
-          retention-days: 2
-
-  systems:
-    name: install.sh on ${{ matrix.target }}
-    needs: build
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix: *matrix
-    env:
-      TARGET: ${{ matrix.target }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: install-${{ matrix.target }}
-          path: binaries
-      - run: chmod +x binaries/new binaries/old
-      - run: scripts/ci-prepare
       - name: Debian 13, Ubuntu 24.04 and AlmaLinux 9, in containers with systemd
         run: tests/install/run.py binaries/new --old binaries/old --system debian --system ubuntu --system alma
       - name: This machine
@@ -125,19 +109,6 @@ jobs:
       - name: What the kernel ended when memory ran out
         if: always()
         run: sudo dmesg | grep -iE 'oom-kill|killed process|oom_reaper' | tail -n 60 || true
-
-  container:
-    name: Container on ${{ matrix.target }}
-    needs: build
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
-    strategy:
-      fail-fast: false
-      matrix: *matrix
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
       - name: From source, as docs/INSTALL.md says
         run: |
           time docker compose up --detach --wait
@@ -146,10 +117,6 @@ jobs:
           docker compose down --volumes
           docker image ls localhost/blood-source
           echo "compressed: $(docker save localhost/blood-source | gzip | wc -c) bytes"
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: install-${{ matrix.target }}
-          path: binaries
       - name: Upgrade from the old version
         run: |
           mkdir old

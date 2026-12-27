@@ -18,6 +18,8 @@ priv const POSTPONED_MS: u64 = 600_000
 pub fn keep_house(l: bs.store.Layout) needs { House } {
     // When each repository that was postponed may be looked at again.
     let resting: std.Map<i64, u64> = std.Map.new()
+    // The time of the push for which the pages of each repository are ready.
+    let ready: std.Map<i64, i64> = std.Map.new()
     let look_at: u64 = 0
     let clean_at: u64 = 0
     let first = true
@@ -28,11 +30,11 @@ pub fn keep_house(l: bs.store.Layout) needs { House } {
         }
         let now = std.sys.Clock.now()
         if now >= clean_at {
-            let wait = if clean() { CLEAN_MS } else { CLEAN_AGAIN_MS }
+            let wait = if clean(l) { CLEAN_MS } else { CLEAN_AGAIN_MS }
             clean_at = std.sys.Clock.now() + wait * 1_000_000
         }
         if now >= look_at {
-            let more = look(l, mut resting, first)
+            let more = look(l, mut resting, mut ready, first)
             first = first && more
             look_at = if more { 0 } else { std.sys.Clock.now() + LOOK_MS * 1_000_000 }
             continue
@@ -42,7 +44,7 @@ pub fn keep_house(l: bs.store.Layout) needs { House } {
 }
 
 /// Does what is due, until an order comes. Answers whether one did.
-priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, first: bool) -> bool needs { House } {
+priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, mut ready: std.Map<i64, i64>, first: bool) -> bool needs { House } {
     let all = candidates(.None) catch {
         e => {
             std.Log.log(.Error, "maintenance", "could not look for repositories to maintain", [.Str("reason", bs.accounts.Problem.Database(e).message())])
@@ -56,7 +58,10 @@ priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, first: bool) ->
             if std.sys.Clock.now() < until { continue }
             let _ = resting.remove(c.id)
         }
-        let .Some(kind) = kind_now(l, c, first) else { continue }
+        let .Some(kind) = kind_now(l, c, first) else {
+            prepare_after_push(l, c, mut ready)
+            continue
+        }
         let .Some(r) = maintain(l, c, kind) else { continue }
         match r.result {
             .Done => log_done(r),
@@ -69,6 +74,15 @@ priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, first: bool) ->
         }
     }
     false
+}
+
+/// After a push, the pages that are kept for a repository are brought up to date, which takes some milliseconds.
+/// Pushes since the last look are one. A repository without any is left to its maintenance.
+priv fn prepare_after_push(l: bs.store.Layout, c: Candidate, mut ready: std.Map<i64, i64>) needs { House } {
+    let .Some(at) = c.pushed_at else { return }
+    if ready.lookup(c.id) == .Some(at) { return }
+    let _ = ready.insert(c.id, at)
+    if bs.browse.is_kept(c.storage_key) { prepare_pages(bs.vcs.Repository.at(l.repository(c.storage_key)), c) }
 }
 
 /// What to do with a repository, if anything. After a start, one without its indexes gets them: a

@@ -1,0 +1,24 @@
+/// Where the kept answers are, and when that place can be trusted.
+namespace bs.store
+
+/// Who last changed what in directories, as files for each repository.
+pub fn Layout.answers(l: Layout) -> str { std.path.join(l.cache, "last-commits") }
+pub fn Layout.answers_of(l: Layout, key: str) -> str requires is_storage_key(key) { std.path.join(l.answers(), key) }
+
+/// Whether the directory with all answers is there, or with `key` the one of a repository. Files in it are
+/// deleted, so each directory on the way has to be a real one of ours: a symbolic link would lead to files of
+/// somebody else. Fails if one of them is something else.
+pub fn Layout.has_answers(l: Layout, key: Option<str>) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let way: Vec<str> = [l.cache.clone(), l.answers()]
+    if key is .Some(k) && is_storage_key(k) { way.push(l.answers_of(k)) }
+    for path in way {
+        // It does not follow links.
+        let st = std.sys.Fs.stat(path) catch { e => if e.kind is .NotFound { return false } else { fail e } }
+        if !(st.kind is .Dir) { fail std.sys.io(.NotDir, path) }
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let owner = owner_of(fd, path)?
+        if owner != (std.os.current_euid() ?? owner) || std.sys.Fs.stat_fd(fd)?.mode.to_u32() & OTHERS_WRITE != 0 { fail std.sys.io(.Denied, path) }
+    }
+    true
+}
