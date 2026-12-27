@@ -129,7 +129,8 @@ pub layer Accounts.Live: Accounts needs { sql.Db, std.sys.Clock } {
         bs.db.write(|tx: u64| -> Account { provide { sql.InTx(tx) } { insert_person(who, person)? } })?
     }
     fn create_agent(who: bs.access.Subject, person: i64, agent: NewAgent) -> Account fails { Problem } {
-        bs.db.write(|tx: u64| -> Account { provide { sql.InTx(tx) } { insert_agent(who, person, agent)? } })?
+        admit_question(who)?
+        answered(who, try bs.db.write(|tx: u64| -> Account { provide { sql.InTx(tx) } { insert_agent(who, person, agent)? } }))?
     }
     fn agents(who: bs.access.Subject, person: i64) -> Vec<Account> fails { Problem } {
         require(who, .ReadOwnAccount, target_of(who, load(person)?)?)?
@@ -139,7 +140,8 @@ pub layer Accounts.Live: Accounts needs { sql.Db, std.sys.Clock } {
         bs.db.write(|tx: u64| -> Account { provide { sql.InTx(tx) } { update_in(who, id, changes)? } })?
     }
     fn rename(who: bs.access.Subject, id: i64, name: str) -> Account fails { Problem } {
-        bs.db.write(|tx: u64| -> Account { provide { sql.InTx(tx) } { rename_in(who, id, name)? } })?
+        admit_question(who)?
+        answered(who, try bs.db.write(|tx: u64| -> Account { provide { sql.InTx(tx) } { rename_in(who, id, name)? } }))?
     }
     fn set_admin(who: bs.access.Subject, id: i64, is_admin: bool) -> Account fails { Problem } {
         require(who, .AdminSite, .Site)?
@@ -311,10 +313,21 @@ priv fn set_admin_in(who: bs.access.Subject, id: i64, is_admin: bool) -> Account
     if a.kind != .Person { fail Problem.WrongKind }
     if a.is_admin == is_admin { return a }
     let _ = bs.db.run(sql"UPDATE accounts SET is_admin = $is_admin, updated_at = ${bs.db.now()} WHERE id = $id")?
-    if !is_admin { keep_an_administrator()? }
+    if !is_admin {
+        keep_an_administrator()?
+        look_after_hooks(who, id)?
+    }
     record(if is_admin { "account.made_admin" } else { "account.unmade_admin" }, who.account_id(), id)?
     load(id)?
 }
+
+/// What the account and its agents set up ends with the rights that it takes.
+priv fn look_after_hooks(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    bs.hooks.check_makers(.MadeBy(id), who.account_id()) catch { e => fail Problem.Database(e) }
+}
+
+/// Only the database can fail where this is used.
+pub fn of_work(e: bs.work.Failure) -> Problem { if e is .Database(d) { .Database(d) } else { .Database(.Internal) } }
 
 priv fn disable_in(who: bs.access.Subject, id: i64) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
     let a = load(id)?
@@ -327,6 +340,9 @@ priv fn disable_in(who: bs.access.Subject, id: i64) -> Account needs { sql.Db, s
         bs.organisations.keep_an_owner(o)?
     }
     if a.is_admin { keep_an_administrator()? }
+    look_after_hooks(who, id)?
+    // Nothing merges in the name of somebody who may not come in.
+    bs.merges.end_orders_of(id, who.account_id()) catch { e => fail of_work(e) }
     record("account.disabled", who.account_id(), id)?
     load(id)?
 }
@@ -364,5 +380,7 @@ priv fn delete_in(who: bs.access.Subject, id: i64) needs { sql.Db, std.sys.Clock
     let gone = bs.db.ids(sql"SELECT id FROM accounts WHERE id IN $theirs ORDER BY id")?
     let _ = bs.db.run(sql"UPDATE accounts SET deleted_at = $now, updated_at = $now WHERE id IN $theirs")?
     if a.is_admin { keep_an_administrator()? }
+    look_after_hooks(who, id)?
+    bs.merges.end_orders_of(id, who.account_id()) catch { e => fail of_work(e) }
     for g in gone { record("account.deleted", who.account_id(), g)? }
 }

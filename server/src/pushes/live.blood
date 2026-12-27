@@ -81,6 +81,16 @@ priv fn owned(who: bs.access.Subject, repository: i64) -> bs.repositories.Reposi
     }
 }
 
+/// Who pushes, as they are now. The upload may have taken hours, and meanwhile an account can be disabled, a token or a
+/// key revoked, and any right taken away.
+priv fn still(running: Running) -> bs.access.Subject needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let now = bs.identify.renewed(running.who, running.key) catch {
+        bs.accounts.Problem.Database(e) => fail database(e),
+        e => fail Failure.Git { reason: "could not look up who pushes: $e" },
+    }
+    now ?? fail Failure.Refused(.SignIn)
+}
+
 priv fn path_of(key: str) -> str needs { bs.repositories.Storage } fails { Failure } {
     bs.repositories.Storage.path(key) catch { bs.repositories.StorageFailed { reason } => fail Failure.Git { reason } }
 }
@@ -129,7 +139,7 @@ priv fn begin_push(who: bs.access.Subject, repository: i64, via: Via, format: Op
     let (way, key): (str, Option<i64>) = match via { .Ssh { key } => ("ssh", .Some(key)), .Http => ("http", .None), .Api => ("api", .None) }
     let row = sql"INSERT INTO pushes (repository_id, account_id, via, ssh_key_id, token_id, started_at, state)
         VALUES ($repository, $by, $way, $key, $token, $at, 'open') RETURNING id".returning_one<Id>() catch { e => fail database(e) }
-    Underway.add(Running { push: row.id, repository, who: who.clone(), secret: secret.clone() })
+    Underway.add(Running { push: row.id, repository, who: who.clone(), key, secret: secret.clone() })
     Begun { push: row.id, secret, path }
 }
 
@@ -154,7 +164,7 @@ priv fn check(changes: [Change]) -> Vec<Change> fails { Failure } {
 
 priv fn announce(running: Running, quarantine: Option<str>, changes: [Change], merge: Option<Merge>) needs { Parts } fails { Failure } {
     let wanted = check(changes)?
-    let path = path_of(writable(running.who, running.repository, .Some(wanted.clone()))?.storage_key)?
+    let path = path_of(writable(still(running)?, running.repository, .Some(wanted.clone()))?.storage_key)?
     // This can take a while in a long history, so nobody waits for it.
     for i in 0..wanted.len() {
         if wanted[i].old is .Some(old) && wanted[i].new is .Some(new) {
@@ -177,25 +187,43 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
     defer bs.repositories.Locks.leave(repository)
     // It may have ended while this waited, and then nothing may be written for it any more.
     if Underway.find(push) is .None { fail Failure.NotUnderWay }
-    // The upload may have taken hours, and rights change.
-    let r = if merge is .Some(_) { owned(running.who, repository)? } else { writable(running.who, repository, .Some(wanted.to_vec()))? }
+    let who = still(running)?
+    let r = if merge is .Some(_) { owned(who, repository)? } else { writable(who, repository, .Some(wanted.to_vec()))? }
     if blocked(open_pushes(repository)?, push, wanted) is .Some(name) { return .Some(name.clone()) }
     // Records what happened to these refs before, so that the table has their present values.
     let compared = compare(repository, .None)?
     if outdated(compared.refs, wanted) is .Some(name) { fail Failure.Outdated { name: name.clone() } }
+    let ruling: Option<bs.protection.Ruling> = .None
     match merge {
-        .None => bs.protection.check_push(running.who, r, bs.vcs.Repository { dir: path.clone(), incoming: quarantine.clone() }, wanted)?,
+        .None => bs.protection.check_push(who, r, bs.vcs.Repository { dir: path.clone(), incoming: quarantine.clone() }, wanted)?,
         .Some(m) => {
-            let ruling = Git.rule(running.who, r, path, m.issue) catch { GitFailed { reason } => fail Failure.Git { reason } }
-            if !ruling.obstacles.is_empty() && !(m.by_force && ruling.is_override) { fail Failure.MergeBlocked }
+            let said = Git.rule(who, r, path, m.issue) catch { GitFailed { reason } => fail Failure.Git { reason } }
+            if !said.obstacles.is_empty() && !(m.by_force && said.is_override) { fail Failure.MergeBlocked }
+            ruling = .Some(said)
         },
     }
     keep_replaced(path, push, wanted)?
     write({ tx => provide { sql.InTx(tx) } {
+        if merge is .Some(m) && ruling is .Some(said) { still_allowed(running, m, said)? }
         insert_proposed(push, wanted)?
         if merge is .Some(m) { insert_merge(repository, push, wanted, m)? }
     } })?
     .None
+}
+
+/// Git took a while to say whether the rules allow the merge, and who may do it, what the rules say, or who approved
+/// can be another thing now.
+priv fn still_allowed(running: Running, m: Merge, said: bs.protection.Ruling) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let who = still(running)?
+    let r = owned(who, running.repository)?
+    match try bs.protection.check_again(who, r, m.issue, said, m.by_force) {
+        .Ok(.Same) => (),
+        .Ok(.Changed) => fail Failure.MergeChanged,
+        .Ok(.Blocked) => fail Failure.MergeBlocked,
+        .Err(.Database(e)) => fail database(e),
+        .Err(.NotFound) => fail Failure.MergeChanged,
+        .Err(e) => fail Failure.Git { reason: "the rules of a branch could not be read: $e" },
+    }
 }
 
 /// Names what the push deletes or replaces, so that it can be brought back for a while.

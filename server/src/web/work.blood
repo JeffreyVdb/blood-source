@@ -303,6 +303,8 @@ priv struct HeadShape {
     commit: str,
     /// The branch was deleted. Its commits are still here.
     gone: bool,
+    /// Why new commits of the branch do not get here. `null` if they do.
+    paused: Option<Reason>,
 }
 
 @derive(std.Json)
@@ -437,7 +439,7 @@ priv fn show_merge_request(mut call: httpd.Call) needs { bs.web.Services } fails
         base: m.base_branch.clone(),
         head: HeadShape {
             branch: m.head_branch.clone(), repository: if s.head is .Some(r) { .Some("${r.owner}/${r.name}") } else { .None }, commit: m.head_commit.clone(),
-            gone: m.head_gone_at is .Some(_),
+            gone: m.head_gone_at is .Some(_), paused: if s.pause_code() is .Some(c) { .Some(Reason { code: c.said().code.clone(), message: c.said().message.clone() }) } else { .None },
         },
         labels: [l.name.clone() for l in s.labels], milestone: if s.milestone is .Some(one) { .Some(one.title.clone()) } else { .None }, assignees: named(names, s.assignees),
         created_at: bs.web.time_text(m.created_at), updated_at: bs.web.time_text(m.updated_at), version: m.version, body: text, changed: count(at, m)?, merge, checks,

@@ -19,7 +19,7 @@ priv const BROKEN_AGAIN_MS: i64 = bs.db.MINUTE
 priv struct Letter {
     id: i64, uuid: str, event: str, payload: str, state: str, attempts: i64, by_person: bool,
     hook: i64, repository_id: Option<i64>, account_kind: Option<str>, kind: str, url: str, method: str, content_type: str,
-    secret: Option<str>, authorization: Option<str>, is_active: bool, is_past: bool,
+    secret: Option<str>, authorization: Option<str>, is_active: bool, is_past: bool, account_id: Option<i64>, maker: Option<i64>,
 }
 
 pub bundle Sending = { sql.Db, std.sys.Clock, std.Log, bs.secrets.Vault, copenssl.Sys, Wire, Pace }
@@ -41,19 +41,28 @@ priv fn send_letter(id: i64) -> bs.tasks.Outcome needs { Sending } fails { bs.wo
     let found = bs.work.first<Letter>(sql"SELECT d.id, d.uuid, d.event, p.content AS payload, d.state, d.attempts, (d.event_id IS NULL OR d.repeats IS NOT NULL) AS by_person,
             h.id AS hook, h.repository_id, (SELECT a.kind FROM accounts a WHERE a.id = h.account_id) AS account_kind, h.kind, h.url, h.method, h.content_type,
             hex(h.secret) AS secret, hex(h.authorization) AS authorization, h.is_active,
-            (d.event_id IS NOT NULL AND d.event_id <= h.since_event) AS is_past
+            (d.event_id IS NOT NULL AND d.event_id <= h.since_event) AS is_past, h.account_id, h.created_by AS maker
         FROM webhook_deliveries d JOIN webhooks h ON h.id = d.webhook_id JOIN webhook_payloads p ON p.id = d.payload_id WHERE d.id = $id")?
     // The webhook was deleted, and its log with it.
     let .Some(l) = move found else { return .Done }
     if l.state != "waiting" { return .Done }
     // Also if it is on again: then it hears of what came after that.
     if (!l.is_active || l.is_past) && !l.by_person { return give_up(l, "The webhook was switched off before this could be sent.")? }
+    // Usually whoever lost the right has switched it off already. This is for what no transaction noticed.
+    if l.maker is .Some(maker) && !l.by_person && !database(try may_still(maker, home_of(l.repository_id, l.account_id)))? {
+        database(try switch_off(l.hook, l.repository_id, .None))?
+        return give_up(l, "Whoever set up the webhook may no longer administer what it hears of, so it was switched off.")?
+    }
     let .Some(place) = read_url(l.url) else { return give_up(l, "The address of the webhook cannot be used.")? }
     if !Wire.enter(place.host, bs.db.now(), l.by_person && l.attempts == 0) { return .Later { at: bs.db.now() + TURN_MS } }
     let answered = true
     let done = try try_once(l, place, mut answered)
     Wire.leave(place.host, bs.db.now(), answered)
     done?
+}
+
+priv fn database<T>(move r: Result<T, sql.Error>) -> T fails { bs.work.Failure } {
+    match move r { .Ok(value) => value, .Err(e) => fail bs.work.Failure.Database(e) }
 }
 
 /// `answered` becomes false if the host did not.

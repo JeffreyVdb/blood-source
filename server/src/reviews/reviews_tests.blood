@@ -100,7 +100,7 @@ test "nobody else learns of a pending review" {
                 assert (try Reviews.merge_of(who, s.repository, line)).err() == .Some(bs.work.Failure.NotFound)
             }
             for who in [s.ada.clone(), s.owner.clone(), s.eve.clone(), s.bob_bot.clone()] {
-                assert (try Reviews.submit(who, s.git, s.of, id, .Comment, .None, "", .None)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.submit(who, s.git, s.of, id, .Comment, .None, "", "", .None)).err() == .Some(bs.work.Failure.NotFound)
                 assert (try Reviews.discard(who, s.of, id, .None)).err() == .Some(bs.work.Failure.NotFound)
                 assert (try Reviews.rewrite(who, s.of, id, NewText { body: "x" })).err() == .Some(bs.work.Failure.NotFound)
                 assert (try Reviews.dismiss(who, s.of, id, "", false)).err() == .Some(bs.work.Failure.NotFound)
@@ -117,13 +117,13 @@ test "nobody else learns of a pending review" {
             // One of the comments goes again before it is submitted, and then everybody has the rest at once.
             Reviews.delete(s.bob, s.of, answer)?
             bs.fixtures.pass(3600)
-            Reviews.submit(s.bob, s.git, s.of, id, .Changes, .None, "", .None)?
+            Reviews.submit(s.bob, s.git, s.of, id, .Changes, .None, "", "", .None)?
             let r = Reviews.get(bs.access.Subject.Stranger, s.of, id)?
             assert r.state == .Changes && r.comments == 3 && r.body == "Still secret." && r.submitted_at == .Some(bs.db.now())
             assert Reviews.comments(s.eve, s.git, s.of, id)?.all({ c => c.created_at == bs.db.now() && !c.is_pending })
             assert Reviews.talks(s.eve, s.git, s.of)?.comments.len() == 3
             assert comments_counted(s.of)? == 3 && [1u64 for k in bs.fixtures.events()? if k == "merge.reviewed"].len() == 1
-            assert (try Reviews.submit(s.bob, s.git, s.of, id, .Approve, .None, "", .None)).err() == .Some(bs.work.Failure.Conflict(.ReviewSubmitted))
+            assert (try Reviews.submit(s.bob, s.git, s.of, id, .Approve, .None, "", "", .None)).err() == .Some(bs.work.Failure.Conflict(.ReviewSubmitted))
             assert (try Reviews.discard(s.bob, s.of, id, .None)).err() == .Some(bs.work.Failure.Forbidden(.ReviewStays))
 
             // What is thrown away leaves nothing.
@@ -151,7 +151,7 @@ test "nobody approves their own work, and the last verdict of each counts" {
                 let _ = Reviews.create(who, s.git, s.of, verdict(.Comment))?
                 // Also not in two steps.
                 let id = Reviews.create(who, s.git, s.of, NewReview { state: .Pending, body: "x" })?
-                assert (try Reviews.submit(who, s.git, s.of, id, .Approve, .None, "", .None)).err() == .Some(own.clone())
+                assert (try Reviews.submit(who, s.git, s.of, id, .Approve, .None, "", "", .None)).err() == .Some(own.clone())
             }
             // The other way round: what an agent proposes, its person does not approve, and neither does another agent of theirs.
             let of_bot = merge_request(s.repository, me(s.ada_bot), s.base, s.head)?
@@ -164,8 +164,8 @@ test "nobody approves their own work, and the last verdict of each counts" {
             let first = Reviews.create(s.bob, s.git, s.of, NewReview { state: .Approve })?
             let _ = Reviews.create(s.bob, s.git, s.of, verdict(.Comment))?
             let _ = Reviews.create(s.bob_bot, s.git, s.of, verdict(.Changes))?
-            let yes = Verdict { account: me(s.bob), approves: true, is_stale: false }
-            let no = Verdict { account: me(s.bob_bot), approves: false, is_stale: false }
+            let yes = Verdict { account: me(s.bob), approves: true, is_stale: false, is_elsewhere: false }
+            let no = Verdict { account: me(s.bob_bot), approves: false, is_stale: false, is_elsewhere: false }
             assert verdicts(issue)? == [yes, no]
             let last = Reviews.create(s.bob, s.git, s.of, verdict(.Changes))?
             assert verdicts(issue)? == [no, Verdict { approves: false, ..yes }]
@@ -395,7 +395,7 @@ test "only lines of the diff can be commented on" {
 
             // What was looked at too long ago is not written over what is true now.
             let issue = issue_of(s.of)?
-            let old = Head { merge_base: s.base.clone(), head_commit: s.head.clone(), head_version: 1 }
+            let old = Head { merge_base: s.base.clone(), head_commit: s.head.clone(), head_version: 1, base_branch: "main" }
             let lost = Lost { id: late.id, path: "a.txt", side: "new", base_commit: s.base.clone(), head_commit: s.head.clone(), first_line: 3, last_line: 3 }
             assert !write_places(issue, old, [lost], [.None])? && Reviews.comment(s.eve, s.of, late.id)?.now() is .Some(_)
         }

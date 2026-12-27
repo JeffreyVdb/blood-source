@@ -107,6 +107,8 @@ priv fn change_base(m: MergeRequest, by: i64, to: Moved) needs { sql.Db, std.sys
     }
     let _ = bs.work.run(sql"UPDATE merge_requests SET base_branch = ${to.base}, merge_base = ${to.merge_base}, checked_base = NULL, checked_head = NULL,
         checked_result = NULL, conflicts = '[]' WHERE issue_id = ${m.id}")?
+    // What was said was said about the other branch.
+    bs.reviews.mark_stale(m.id)?
     let _ = bs.issues.note(m.id, "base-changed", .Some(by), "{\"from\":${json(m.base_branch)},\"to\":${json(to.base)}}")?
     // Whoever wanted it merged wanted it in the other branch.
     end_asked(m, .Some(by), "base-changed")?
@@ -116,6 +118,8 @@ priv fn change_base(m: MergeRequest, by: i64, to: Moved) needs { sql.Db, std.sys
 priv fn change_draft(m: MergeRequest, by: i64, wanted: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     if m.merged_at is .Some(_) { fail bs.work.Failure.Bad(.MergeRequestMerged) }
     let _ = bs.work.run(sql"UPDATE merge_requests SET is_draft = $wanted WHERE issue_id = ${m.id}")?
+    // Nobody merges a draft. Whoever wants it merged later says so again, once they have seen what became of it.
+    if wanted { let _ = end_asked(m, .Some(by), "draft")? }
     let word = if wanted { "draft" } else { "ready" }
     let _ = bs.issues.note(m.id, word, .Some(by), "{}")?
     bs.work.tell("merge.$word", m.repository_id, .Some(by), "{${about(m)}}")?
@@ -124,6 +128,14 @@ priv fn change_draft(m: MergeRequest, by: i64, wanted: bool) needs { sql.Db, std
 /// What `bs.issues.close` leaves to this, in its transaction: nobody waits for the merge any more.
 pub fn on_closed(issue: i64, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     if load(issue)? is .Some(m) { let _ = end_asked(m, by, "closed")? }
+}
+
+/// What `bs.issues.edit` leaves to this, in its transaction. Title and text say what the commit is called and which issues
+/// the merge closes, and that happens with the rights of whoever asked for it. So they have to ask again, unless the
+/// change came from somebody who could have asked for it themselves.
+pub fn on_edited(who: bs.access.Subject, issue: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let .Some(m) = load(issue)? else { return }
+    if !able(who, m.repository_id, .WriteRepository)? { let _ = end_asked(m, who.account_id(), "edited")? }
 }
 
 /// Fails if this one cannot be opened again. For `bs.issues.reopen`. It can when its branch is gone: the commits
@@ -144,6 +156,33 @@ priv fn end_asked(m: MergeRequest, by: Option<i64>, reason: str) -> bool needs {
     let gone = bs.work.run(sql"DELETE FROM auto_merges WHERE issue_id = ${m.id}")?
     if gone > 0 { let _ = bs.issues.note(m.id, "auto-merge-ended", by, "{\"reason\":${json(reason)}}")? }
     gone > 0
+}
+
+/// Ends the orders that came with the token `token`, in the transaction that revokes it.
+pub fn end_orders_with(token: i64, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    end_orders(sql"a.token_id = $token", by, "token")?
+}
+
+/// Ends all orders of a repository that gets another owner, in the transaction that gives it away. Merge requests that
+/// come from a fork lose the permission to push there: their authors gave it to other people.
+pub fn on_transferred(repository: i64, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    end_orders(sql"a.issue_id IN (SELECT id FROM issues WHERE repository_id = $repository AND is_merge = 1)", by, "transferred")?
+    // Also closed ones, which can be opened again.
+    let _ = bs.work.run(sql"UPDATE merge_requests SET maintainers_may_edit = 0 WHERE maintainers_may_edit = 1 AND merged_at IS NULL
+        AND head_repository_id IS NOT (SELECT i.repository_id FROM issues i WHERE i.id = issue_id)
+        AND (head_repository_id = $repository OR issue_id IN (SELECT id FROM issues WHERE repository_id = $repository AND is_merge = 1))")?
+}
+
+/// Ends the orders of an account and its agents, in the transaction that keeps them out.
+pub fn end_orders_of(account: i64, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    end_orders(sql"a.account_id IN (SELECT id FROM accounts WHERE id = $account OR owner_id = $account)", by, "rights")?
+}
+
+/// One that is being merged at this moment is too late to stop. If that does not work, the next try ends it.
+priv fn end_orders(which: sql.Query, by: Option<i64>, reason: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    for issue in bs.work.ids(sql"SELECT a.issue_id AS id FROM auto_merges a WHERE $which AND NOT EXISTS (SELECT 1 FROM merge_intents t WHERE t.issue_id = a.issue_id) ORDER BY a.issue_id")? {
+        let _ = end_asked(even_deleted(issue)?, by, reason)?
+    }
 }
 
 priv fn cancel_asked(who: bs.access.Subject, repository: i64, number: i64) needs { Parts } fails { bs.work.Failure } {

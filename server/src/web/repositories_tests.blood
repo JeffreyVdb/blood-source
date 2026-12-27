@@ -136,6 +136,9 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("POST /pulls/{index}/merge", 401, 403, 200, 200),
         ("DELETE /pulls/{index}/merge", 401, 403, 404, 404),
         ("POST /pulls/{index}/update", 401, 403, 200, 200),
+        // The branch is in this repository, so nobody has to agree to anything.
+        ("PUT /pulls/{index}/shared-head", 401, 403, 204, 204),
+        ("DELETE /pulls/{index}/shared-head", 401, 403, 204, 204),
         ("DELETE /pulls/{index}/branch", 401, 403, 204, 204),
         ("POST /pulls/{index}/branch", 401, 403, 409, 409),
 

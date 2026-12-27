@@ -1,0 +1,66 @@
+/// Webhooks whose maker may no longer have them. A webhook tells an address that somebody chose everything that happens,
+/// so it lives only as long as they may still choose. Whoever administers the place can switch it on again, and answers
+/// for it from then on.
+namespace bs.hooks
+
+/// Why the server switched a webhook off, in `webhooks.off_because`.
+pub const MAKER: str = "maker"
+
+/// Which webhooks to look at.
+@derive(Copy, Eq, Show)
+pub enum Those {
+    /// All of one place, after it got another owner.
+    At(Home),
+    /// All that an account or its agents answer for, after it lost a right.
+    MadeBy(i64),
+}
+
+@derive(sql.Row, Copy)
+priv struct Made { id: i64, repository_id: Option<i64>, account_id: Option<i64>, maker: i64 }
+
+priv fn home_of(repository: Option<i64>, account: Option<i64>) -> Home {
+    if repository is .Some(r) { .Repository(r) } else if account is .Some(a) { .Account(a) } else { .Server }
+}
+
+/// Switches those off whose maker may no longer administer their place. In the transaction that takes a right away, so
+/// that nothing which happens afterwards reaches them. `by` is who did that. One that the command line made has no maker,
+/// and stays.
+pub fn check_makers(which: Those, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let where = match which {
+        .At(home) => at(home),
+        .MadeBy(account) => sql"h.created_by IN (SELECT id FROM accounts WHERE id = $account OR owner_id = $account)",
+    }
+    for h in sql"SELECT h.id, h.repository_id, h.account_id, h.created_by AS maker FROM webhooks h
+        WHERE h.is_active = 1 AND h.created_by IS NOT NULL AND $where ORDER BY h.id".query_as<Made>()?
+    {
+        if !may_still(h.maker, home_of(h.repository_id, h.account_id))? { switch_off(h.id, h.repository_id, by)? }
+    }
+}
+
+priv fn switch_off(id: i64, repository: Option<i64>, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let changed = sql"UPDATE webhooks SET is_active = 0, off_because = $MAKER, updated_at = ${bs.db.now()} WHERE id = $id AND is_active = 1".exec()?
+    if changed > 0 { let _ = bs.events.record("webhook.changed", repository, by, .None, std.json.encode(SwitchedOff { webhook: id, off_because: MAKER }))? }
+}
+
+@derive(std.Json)
+priv struct SwitchedOff { webhook: i64, off_because: str }
+
+/// Whether the account could set up a webhook at `home` now. An archived or deleted repository can come back, so that is
+/// no reason.
+priv fn may_still(maker: i64, home: Home) -> bool needs { sql.Db } fails { sql.Error } {
+    let who = match try bs.accounts.subject_of(maker) {
+        .Ok(.Some(found)) => found.clone(),
+        .Err(.Database(e)) => fail e,
+        _ => return false,
+    }
+    match home {
+        .Repository(id) => if bs.repositories.look_up(who, id)? is .Some(k) { bs.access.permission(who, k.facts).includes(.Admin) } else { false },
+        .Account(_) | .Server => match try require_managing(who, home) {
+            .Ok(_) => true,
+            .Err(.Database(e)) => fail e,
+            // The organisation is deleted, and nothing happens in it.
+            .Err(.NotFound) => true,
+            .Err(_) => false,
+        },
+    }
+}

@@ -147,6 +147,8 @@ priv fn react_in(who: bs.access.Subject, repository: i64, on: On, content: str) 
     p.require(.Discuss)?
     let me = bs.work.doer(who)?
     if !REACTIONS.any({ r => r == content }) { fail bs.work.Failure.Forbidden(.BadReaction) }
+    let is_locked = bs.work.number(sql"SELECT locked_at IS NOT NULL FROM issues WHERE id = $issue")? == 1
+    if is_locked && !p.may(.ManageIssues) { fail bs.work.Failure.Forbidden(.ConversationLocked) }
     let mine = sql"SELECT id, account_id, content, created_at FROM reactions WHERE ${reactions_to(issue, entry)} AND account_id = $me AND content = $content"
     if bs.work.first<Reaction>(mine)? is .Some(there) { return (there.clone(), false) }
     let now = bs.db.now()

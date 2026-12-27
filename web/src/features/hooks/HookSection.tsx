@@ -52,7 +52,13 @@ function One(props: { data: HooksData; hook: Hook; place: Place }) {
           <span class="muted">{wantedInWords(props.hook.events)}</span>
         </p>
         <Show when={!props.hook.is_active}>
-          <p class="notice">{t.isOff}</p>
+          <p class="notice">
+            {props.hook.off_because === 'maker'
+              ? props.hook.maker
+                ? t.offForMaker({ name: props.hook.maker })
+                : t.offForSomebody
+              : t.isOff}
+          </p>
         </Show>
         <FormError text={act.error()} />
         <Show when={!props.place.isArchived}>

@@ -232,7 +232,10 @@ function sentence(group: TimelineEntry[], repo: Repo, merge: boolean): JSX.Eleme
     case 'auto-merge':
       return t.autoMerge(by);
     case 'auto-merge-ended':
-      return t.autoMergeEnded(by);
+      if (detail.reason === 'edited') return t.autoMergeEndedByEdit(by);
+      return detail.reason === 'token'
+        ? t.autoMergeEndedByToken({ time: by.time })
+        : t.autoMergeEnded(by);
     default:
       // A newer server may know more than this interface.
       return t.somethingElse(by);

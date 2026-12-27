@@ -1,0 +1,56 @@
+/// How often somebody may ask whether a name is taken.
+///
+/// Names of accounts are no secret, not even those of private organisations: whoever wants one has to hear that it is
+/// taken. But nobody has to go through a whole dictionary. docs/GIT-AND-ACCOUNTS.md says it under "Names are not secret".
+namespace bs.accounts
+
+/// In one minute, for a person together with their agents. More than anybody types.
+pub const MOST_QUESTIONS: i64 = 60
+
+/// Its row in `sign_in_failures`, which forgets by itself. What is counted there has hashes of 32 bytes, and no hash
+/// looks like this.
+priv fn questions_of(person: i64) -> Vec<u8> {
+    let digits = "$person"
+    let key = "asked for names "
+    for _ in digits.len()..16 { key.push("0") }
+    key.push(digits)
+    std.bytes.of_str(key)
+}
+
+@derive(sql.Row, Copy)
+priv struct Questions { count: i64 }
+
+/// Whose questions they are. Nobody counts those of the operator.
+priv fn asker(who: bs.access.Subject) -> Option<i64> {
+    match who { .Known { account, .. } if !who.is_operator() => .Some(account.belongs_to ?? account.id), _ => .None }
+}
+
+/// Fails with `AskedTooOften` if `who` has asked enough for this minute.
+pub fn admit_question(who: bs.access.Subject) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let person = asker(who) ?? return
+    let now = bs.db.now()
+    let begin = now - now % bs.db.MINUTE
+    let .Some(q) = bs.db.first<Questions>(sql"SELECT count FROM sign_in_failures WHERE key_hash = ${questions_of(person)} AND last_at = $begin")? else { return }
+    if q.count >= MOST_QUESTIONS { fail Problem.AskedTooOften { seconds: (begin + bs.db.MINUTE - now + 999) / 1000 } }
+}
+
+/// Counts an answer. Not in the transaction of what was refused: that is taken back.
+pub fn count_question(who: bs.access.Subject) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let person = asker(who) ?? return
+    let now = bs.db.now()
+    let begin = now - now % bs.db.MINUTE
+    let _ = bs.db.run(sql"INSERT INTO sign_in_failures (key_hash, count, last_at) VALUES (${questions_of(person)}, 1, $begin)
+        ON CONFLICT (key_hash) DO UPDATE SET count = CASE WHEN last_at = excluded.last_at THEN count + 1 ELSE 1 END, last_at = excluded.last_at")?
+}
+
+/// What came of giving an account a name. That a name is taken is an answer like any other. Before it, the caller asks
+/// [[admit_question]].
+pub fn answered<T>(who: bs.access.Subject, move made: Result<T, Problem>) -> T needs { sql.Db, std.sys.Clock } fails { Problem } {
+    match move made {
+        .Ok(it) => it,
+        .Err(e) => {
+            if e is .NameTaken { count_question(who)? }
+            fail e
+        },
+    }
+}

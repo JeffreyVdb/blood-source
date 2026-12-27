@@ -1,0 +1,89 @@
+/// What `bs.repositories.pass` asks when commits go between a merge request and its fork.
+namespace bs.merges
+
+/// The way of new commits from the fork `from` into the base: for the author, who opened it, as long as they may read them.
+priv fn way_in(m: MergeRequest, from: i64) -> bs.repositories.Passage needs { sql.Db } fails { bs.work.Failure } {
+    let shared_by: Option<bs.access.Subject> = if m.shared_by is .Some(id) { subject_of(id)? } else { .None }
+    bs.repositories.Passage { from, to: m.repository_id, who: subject_of(m.author_id)?, shared_by, is_proposed: true }
+}
+
+/// The way of commits of the base into the fork `into`.
+priv fn way_back(who: bs.access.Subject, repository: i64, into: i64) -> bs.repositories.Passage {
+    bs.repositories.Passage { from: repository, to: into, who: .Some(who.clone()) }
+}
+
+/// Brings `commit` and all before it into `git`, the files of the second repository. Answers what is in the way if they
+/// may not go there.
+priv fn carry(p: bs.repositories.Passage, git: bs.vcs.Repository, commit: bs.vcs.ObjectId) -> Option<bs.repositories.Barrier> needs { Parts } fails { bs.work.Failure } {
+    if p.from == p.to { return .None }
+    let source = place_of(p.from)?
+    bs.repositories.pass(p, || asked(try bs.vcs.VersionControl.fetch(git, source, commit))?) catch {
+        bs.repositories.Stopped.Barred(b) => return .Some(b),
+        bs.repositories.Stopped.Database(e) => fail bs.work.Failure.Database(e),
+        e => fail e,
+    }
+    .None
+}
+
+priv fn admitted(p: bs.repositories.Passage) -> Option<bs.repositories.Barrier> needs { sql.Db } fails { bs.work.Failure } {
+    bs.repositories.admit(p) catch { e => fail bs.work.Failure.Database(e) }
+}
+
+priv fn barred(p: bs.repositories.Passage) -> Option<bs.repositories.Barrier> needs { sql.Db } fails { bs.work.Failure } {
+    bs.repositories.barrier(p) catch { e => fail bs.work.Failure.Database(e) }
+}
+
+/// Why it does not follow its branch at the moment, whether or not that has moved.
+priv fn paused(m: MergeRequest) -> Option<bs.repositories.Barrier> needs { sql.Db } fails { bs.work.Failure } {
+    let from = m.head_repository_id ?? return .None
+    // Without a branch there is nothing to follow.
+    if from == m.repository_id || m.head_gone_at is .Some(_) { return .None }
+    barred(way_in(m, from)?)?
+}
+
+/// Why it does not follow its branch, as far as whoever asked may know that: nobody learns from it that a repository
+/// which they may not read is private.
+pub fn Shown.pause_code(s: Shown) -> Option<bs.errors.Code> {
+    let b = s.paused ?? return .None
+    if s.head is .None { return .Some(.HeadNotFollowed) }
+    .Some(match b { .Unreadable => .HeadUnreadable, .Private => .HeadPrivate, .NeverPublic => .HeadStaysPrivate })
+}
+
+/// Why a merge request from a private repository is not opened.
+priv fn kept_out(b: bs.repositories.Barrier) -> bs.work.Failure {
+    match b {
+        // The same as for a repository that is not there.
+        .Unreadable => .Bad(.NotARelatedFork),
+        .Private => .Forbidden(.HeadPrivate),
+        .NeverPublic => .Forbidden(.HeadStaysPrivate),
+    }
+}
+
+priv fn agree(who: bs.access.Subject, repository: i64, number: i64, agreed: bool) needs { Parts } fails { bs.work.Failure } {
+    let _ = open_to(who, repository, .ReadRepository)?
+    let by = bs.work.doer(who)?
+    let m = numbered(repository, number)?
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let now = again(m.id)?
+        if now.merged_at is .Some(_) { fail bs.work.Failure.Bad(.MergeRequestMerged) }
+        let from = now.head_repository_id ?? fail bs.work.Failure.Conflict(.MergeHeadGone)
+        // That there is a repository which they may not read is nothing to tell them.
+        let _ = bs.work.allowed(who, from, .WriteRepository) catch {
+            bs.work.Failure.NotFound => fail bs.work.Failure.Refused(.Permission),
+            e => fail e,
+        }
+        let shared_by: Option<i64> = .None
+        if agreed {
+            match barred(bs.repositories.Passage { shared_by: .None, ..way_in(now, from)? })? {
+                .Some(.NeverPublic) => fail bs.work.Failure.Forbidden(.HeadStaysPrivate),
+                .Some(.Private) => { shared_by = .Some(by) },
+                // Nobody has to agree to anything, or that would not help.
+                .Some(.Unreadable) | .None => (),
+            }
+        }
+        if (now.shared_by is .Some(_)) == (shared_by is .Some(_)) { return }
+        let _ = bs.work.run(sql"UPDATE merge_requests SET shared_by = $shared_by WHERE issue_id = ${now.id}")?
+        bs.work.tell("merge.head-shared", now.repository_id, .Some(by), "{${about(now)},\"shared\":${shared_by is .Some(_)}}")?
+    } })?
+    let _ = fresh(again(m.id)?)?
+}

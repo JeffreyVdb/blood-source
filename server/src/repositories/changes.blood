@@ -160,6 +160,10 @@ priv fn settings_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, 
     let at = now()
     let _ = run(sql"UPDATE repositories SET description = $description, website = $website, default_branch = $branch,
         is_private = $is_private, updated_at = $at WHERE id = $id")?
+    // Whoever agreed to show its commits elsewhere agreed for a public repository, or before somebody thought better of it.
+    if is_private && !before.is_private {
+        let _ = run(sql"UPDATE merge_requests SET shared_by = NULL WHERE head_repository_id = $id AND merged_at IS NULL AND shared_by IS NOT NULL")?
+    }
     note("updated", id, who, std.json.encode(Changed { changed, is_private }))?
     (before, seen(who, id)?)
 }
@@ -241,7 +245,20 @@ priv fn transfer_in(who: bs.access.Subject, id: i64, receiver: str) -> Repositor
     let to = owner.id
     // Whoever owns it needs no permission besides.
     let _ = run(sql"DELETE FROM collaborators WHERE repository_id = $id AND account_id = $to")?
-    move_to(who, before, to, before.name, "transferred")?
+    let after = move_to(who, before, to, before.name, "transferred")?
+    look_after_hooks(who, .At(.Repository(id)))?
+    for_owner(try bs.protection.forget_roles(id))?
+    for_owner(try bs.merges.on_transferred(id, doer(who)))?
+    after
+}
+
+/// What belongs to a repository besides its row fails in the words of `bs.work`. Only the database can fail here.
+priv fn for_owner(move r: Result<(), bs.work.Failure>) fails { Failure } {
+    match move r {
+        .Ok(_) => (),
+        .Err(.Database(e)) => fail Failure.Database(e),
+        .Err(_) => fail Failure.NotFound,
+    }
 }
 
 /// Gives the repository another owner or name, and lets the old one lead to it.
@@ -281,6 +298,7 @@ priv fn give(who: bs.access.Subject, id: i64, account: str, grant: Grant) needs 
     let changed = run(sql"INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES ($id, $account_id, $permission, $at)
         ON CONFLICT (repository_id, account_id) DO UPDATE SET permission = excluded.permission WHERE collaborators.permission <> excluded.permission")?
     if changed > 0 { note("collaborator", id, who, std.json.encode(Given { account: account_id, permission: .Some(permission.clone()) }))? }
+    look_after_hooks(who, .MadeBy(account_id))?
 }
 
 priv fn take_away(who: bs.access.Subject, id: i64, account: str) needs { sql.Db, std.sys.Clock } fails { Failure } {
@@ -293,27 +311,32 @@ priv fn take_away(who: bs.access.Subject, id: i64, account: str) needs { sql.Db,
     let account_id = them.id
     let gone = run(sql"DELETE FROM collaborators WHERE repository_id = $id AND account_id = $account_id")?
     if gone > 0 { note("collaborator", id, who, std.json.encode(Given { account: account_id, permission: .None }))? }
+    look_after_hooks(who, .MadeBy(account_id))?
 }
 
-/// Who an account is, to ask about it instead of about whoever sent the request.
-@derive(sql.Row, Copy)
-priv struct Person { id: i64, is_admin: bool, belongs_to: Option<i64> }
+/// Whoever may no longer administer something has no webhooks there.
+priv fn look_after_hooks(who: bs.access.Subject, those: bs.hooks.Those) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    bs.hooks.check_makers(those, doer(who)) catch { e => fail Failure.Database(e) }
+}
 
 priv fn find_standing(who: bs.access.Subject, id: i64, account: str) -> Standing needs { sql.Db } fails { Failure } {
     let _ = allowed(who, id, .ReadRepository)?
     let key = bs.names.key(account)
-    let row = sql"SELECT a.id, a.is_admin, a.owner_id AS belongs_to FROM accounts a WHERE a.name_key = $key AND a.deleted_at IS NULL
-        AND a.kind <> 'organisation'".query_opt<Person>() catch { e => fail Failure.Database(e) }
-    let is_self = row is .Some(p) && doer(who) == .Some(p.id)
+    let found = sql"SELECT a.id FROM accounts a WHERE a.name_key = $key AND a.deleted_at IS NULL AND a.kind <> 'organisation'".scalar_opt<i64>() catch { e => fail Failure.Database(e) }
+    let is_self = found is .Some(them) && doer(who) == .Some(them)
     if !is_self {
         let _ = allowed(who, id, .AdminRepository) catch {
             Failure.Refused(.Archived) => allowed(who, id, .ReadRepository)?,
             e => fail e,
         }
     }
-    let .Some(p) = row else { fail Failure.NoSuchAccount }
-    let them = bs.access.Subject.Known { account: bs.access.Account { id: p.id, is_admin: p.is_admin, belongs_to: p.belongs_to }, credential: .Person }
-    Standing { account_id: p.id, permission: seen(them, id)?.permission }
+    let account_id = found ?? fail Failure.NoSuchAccount
+    let now = bs.accounts.subject_for(doer(who), account_id) catch {
+        bs.accounts.Problem.Database(e) => fail Failure.Database(e),
+        _ => fail Failure.NoSuchAccount,
+    }
+    // Whoever is disabled stands where a stranger does.
+    Standing { account_id, permission: seen(now ?? .Stranger, id)?.permission }
 }
 
 @derive(sql.Row, Copy)

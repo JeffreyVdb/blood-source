@@ -16,7 +16,7 @@ priv fn merge_one(who: bs.access.Subject, repository: i64, number: i64, w: Wish)
     let by = bs.work.doer(who)?
     let m = numbered(repository, number)?
     let method = w.method ?? method_named(bs.settings.of(repository)?.default_method.word()) ?? .Merge
-    if method == .ByHand { return .Merged { commit: merge_by_hand(m, by, w)? } }
+    if method == .ByHand { return .Merged { commit: merge_by_hand(who, m, by, w)? } }
     match try merge_now(who, m, method, w) {
         .Ok(commit) => .Merged { commit },
         .Err(.Forbidden(code)) => {
@@ -40,9 +40,10 @@ priv fn ask(who: bs.access.Subject, by: i64, issue: i64, method: Method, w: Wish
         let _ = open_to(who, m.repository_id, .WriteRepository)?
         check_state(m, w.head)?
         let now = bs.db.now()
+        let token: Option<i64> = if who is .Known { credential: .Token { id, .. }, .. } { .Some(id) } else { .None }
         let is_deleting = w.delete_branch ?? bs.settings.of(m.repository_id)?.delete_branch
-        let written = bs.work.run(sql"INSERT INTO auto_merges (issue_id, account_id, method, title, message, delete_branch, created_at)
-            VALUES ($issue, $by, ${method.word()}, ${w.title}, ${w.message}, $is_deleting, $now) ON CONFLICT (issue_id) DO NOTHING")?
+        let written = bs.work.run(sql"INSERT INTO auto_merges (issue_id, account_id, method, title, message, delete_branch, created_at, token_id)
+            VALUES ($issue, $by, ${method.word()}, ${w.title}, ${w.message}, $is_deleting, $now, $token) ON CONFLICT (issue_id) DO NOTHING")?
         if written != 1 { fail bs.work.Failure.Conflict(.MergeAsked) }
         // The last check may have passed since the merge was tried.
         add(AUTO, issue)?
@@ -249,8 +250,9 @@ priv fn squash_body(commits: [bs.vcs.Step]) -> str {
     std.text.join(parts, "\n\n")
 }
 
-/// Only notes that somebody merged it with their own Git. Moves nothing.
-priv fn merge_by_hand(m: MergeRequest, by: i64, w: Wish) -> str needs { Parts } fails { bs.work.Failure } {
+/// Only notes that somebody merged it with their own Git. Moves nothing, and still needs everything that the rules ask of a
+/// merge: it counts as one, and closes issues. Only being behind cannot matter, because the base has the merge already.
+priv fn merge_by_hand(who: bs.access.Subject, m: MergeRequest, by: i64, w: Wish) -> str needs { Parts } fails { bs.work.Failure } {
     if !bs.settings.of(m.repository_id)?.allow_by_hand { fail bs.work.Failure.Forbidden(.MergeMethodOff) }
     await_merge(m)?
     catch_up(m.id)?
@@ -265,7 +267,20 @@ priv fn merge_by_hand(m: MergeRequest, by: i64, w: Wish) -> str needs { Parts } 
         .Err(e) => asked<bool>(.Err(e))?,
     }
     if !is_there { fail bs.work.Failure.Forbidden(.NotInBase) }
-    let d = Merged { by: .Some(by), method: Method.ByHand.word(), head: now.head_commit.clone(), commit: commit.hex(), onto: .None, by_hand: true }
-    if !note_by_hand(now, d)? { fail changed_meanwhile() }
+    if !is_from_here(git, now, commit)? { fail bs.work.Failure.Forbidden(.CommitTooOld) }
+    let r = bs.work.allowed(who, m.repository_id, .WriteRepository)?
+    let ruling = bs.protection.check_merge(who, r, git, m.id)?
+    ruling.obstacles.retain({ o => o != bs.protection.Obstacle.Behind })
+    if !ruling.obstacles.is_empty() && !(w.by_force && ruling.is_override) { fail bs.work.Failure.Forbidden(code_of(ruling.obstacles[0])) }
+    let d = Merged { by: .Some(by), who: .Some(who.clone()), method: Method.ByHand.word(), head: now.head_commit.clone(), commit: commit.hex(), onto: .None, by_hand: true }
+    if !note_by_hand(now, d, .Some(Claim { who: who.clone(), ruling, by_force: w.by_force }))? { fail changed_meanwhile() }
     commit.hex()
+}
+
+/// Whether `commit` can be the one that merged it: it has the head, or it came after the branches parted, as when somebody
+/// squashed the commits. Anything older was there before the merge request.
+priv fn is_from_here(git: bs.vcs.Repository, m: MergeRequest, commit: bs.vcs.ObjectId) -> bool needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
+    if asked(try bs.vcs.VersionControl.is_ancestor(git, id_of(m.head_commit)?, commit))? { return true }
+    let parted = id_of(m.merge_base)?
+    commit != parted && asked(try bs.vcs.VersionControl.is_ancestor(git, parted, commit))?
 }

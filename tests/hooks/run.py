@@ -437,6 +437,93 @@ class Sending(Case):
         self.assertEqual((len(r.at("/ok/on")), w.query("SELECT count(*) FROM tasks WHERE kind = 'webhook.deliver'")), (1, [(0,)]))
 
 
+class Makers(Case):
+    """A webhook tells what its maker may hear, for as long as they may."""
+
+    def off(self, w, hook, where=OURS, who="bob"):
+        status, text, _ = w.raw("GET", where, Authorization="token " + w.tokens[who])
+        self.assertEqual(status, 200, text)
+        [one] = [h for h in json.loads(text) if h["id"] == hook]
+        return one["is_active"], one.get("off_because"), one.get("maker")
+
+    def test_removed(self):
+        w, r = self.world(people=("ada", "bob", "carol")), self.receiver()
+        _, here = self.tool(w)
+        w.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "admin"}, 204)
+        hers, his = self.hook(w, r.url("/ok/hers"), who="carol"), self.hook(w, r.url("/ok/his"))
+        w.commit(here)
+        self.push(w, here)
+        r.wait(1, "/ok/hers")
+        w.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "write"}, 204)
+        self.assertEqual((self.off(w, hers), self.off(w, his)), ((False, "maker", "carol"), (True, None, "bob")))
+        w.commit(here)
+        self.push(w, here)
+        r.wait(2, "/ok/his")
+        self.drained(w)
+        self.assertEqual(len(r.at("/ok/hers")), 1)
+        # Bob answers for it from now on.
+        w.ask("bob", "PATCH", f"{HOOKS}/{hers}", {"active": True}, 200)
+        self.assertEqual(self.off(w, hers), (True, None, "bob"))
+        w.commit(here)
+        self.push(w, here)
+        r.wait(2, "/ok/hers")
+
+    def test_what_still_waits(self):
+        """Nothing is sent after the right is gone, also not what was to be sent before."""
+        w, r = self.world(people=("ada", "bob", "carol")), self.receiver()
+        _, here = self.tool(w)
+        w.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "admin"}, 204)
+        hers = self.hook(w, r.url("/status/500/hers"), who="carol")
+        w.commit(here)
+        self.push(w, here)
+        r.wait(1, "/status/500/hers")
+        w.admin("person", "disable", "carol")
+        [d] = self.settled(w, hers)
+        sent = len(r.at("/status/500/hers"))
+        self.assertEqual((d["state"], self.off(w, hers)[:2]), ("failed", (False, "maker")))
+        time.sleep(1)
+        self.assertEqual(len(r.at("/status/500/hers")), sent)
+
+    def test_who_shows_commits_is_not_sent(self):
+        """The line that a private fork shows its commits, or does not any more, stays on the page."""
+        w, r = self.world(people=("ada", "bob", "carol")), self.receiver()
+        self.tool(w)
+        w.ask("bob", "PATCH", ONE, {"private": False})
+        w.ask("carol", "POST", f"{ONE}/forks", {"name": "fork"}, 202)
+        give_up = time.monotonic() + 20
+        while w.ask("carol", "GET", "repos/carol/fork")["empty"] and time.monotonic() < give_up:
+            time.sleep(0.05)
+        w.ask("carol", "POST", "repos/carol/fork/contents/new.txt", {"content": "MQ==", "branch": "main", "new_branch": "fix", "message": "one"}, 201)
+        number = w.ask("carol", "POST", f"{ONE}/pulls", {"title": "From elsewhere", "base": "main", "head": "carol:fix"}, 201)["number"]
+        w.ask("carol", "PATCH", "repos/carol/fork", {"private": True})
+        self.hook(w, r.url("/ok"), events=["pull_request"])
+        for method in ("PUT", "DELETE"):
+            status, text, _ = w.raw(method, f"/api/blood-source/v1/{ONE}/pulls/{number}/shared-head", None, Authorization="token " + w.tokens["carol"])
+            self.assertEqual(status, 204, text)
+        w.ask("bob", "PATCH", f"{ONE}/pulls/{number}", {"title": "Another title"}, 201)
+        r.wait(1, "/ok")
+        self.assertEqual([g.json["action"] for g in r.at("/ok")], ["edited"])
+
+    def test_transferred_and_organisations(self):
+        w, r = self.world(people=("ada", "bob", "carol")), self.receiver()
+        self.tool(w)
+        for who, name in (("bob", "acme"), ("bob", "guild")):
+            w.ask(who, "POST", "orgs", {"username": name}, 201)
+        teams = {t["name"]: t["id"] for t in w.ask("bob", "GET", "orgs/acme/teams")}
+        w.ask("bob", "PUT", f"teams/{teams['Owners']}/members/carol", None, 204)
+        w.ask("bob", "POST", "orgs/acme/repos", {"name": "one"}, 201)
+        there = "/api/blood-source/v1/repos/{}/one/hooks"
+        hers, his = (self.hook(w, r.url(f"/ok/{who}"), "repos/acme/one/hooks", who=who, events=["repository"]) for who in ("carol", "bob"))
+        whole = self.hook(w, r.url("/ok/whole"), "orgs/acme/hooks", who="carol", events=["repository"])
+        # Whoever administers the new place too keeps theirs.
+        w.ask("bob", "POST", "repos/acme/one/transfer", {"new_owner": "guild"}, 202)
+        self.assertEqual((self.off(w, hers, there.format("guild")), self.off(w, his, there.format("guild"))), ((False, "maker", "carol"), (True, None, "bob")))
+        # And that of an organisation ends with the role of whoever made it.
+        self.assertTrue(w.ask("bob", "GET", f"orgs/acme/hooks/{whole}")["active"])
+        w.ask("bob", "DELETE", f"teams/{teams['Owners']}/members/carol", None, 204)
+        self.assertFalse(w.ask("bob", "GET", f"orgs/acme/hooks/{whole}")["active"])
+
+
 class Guard(Case):
     def test_refuses_internal_addresses(self):
         w = self.world(config="")

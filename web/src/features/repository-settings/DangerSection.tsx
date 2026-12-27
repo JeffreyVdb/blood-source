@@ -161,6 +161,8 @@ function Transfer(props: { data: DangerData }) {
             onClose={() => setTo(undefined)}
           >
             <p>{t.transferQuestionAbout({ name: receiver })}</p>
+            <p>{t.transferWhatStays}</p>
+            <p>{t.transferWhatEnds}</p>
             <p>{t.transferBack}</p>
           </ConfirmByName>
         )}

@@ -2288,6 +2288,26 @@ msgctxt "errors.original-private"
 msgid "The original is private and this fork is public. Everybody would see the new commits, so nothing was copied."
 msgstr ""
 
+msgctxt "errors.head-private"
+msgid "The branch is in a private repository, and more people can read this one. Somebody who may write to the branch has to agree that they see its commits."
+msgstr ""
+
+msgctxt "errors.head-stays-private"
+msgid "The branch is in a fork of a private repository, so its commits cannot go to one that is public."
+msgstr ""
+
+msgctxt "errors.head-unreadable"
+msgid "Whoever opened the merge request may not read its branch any more, so the merge request does not follow it."
+msgstr ""
+
+msgctxt "errors.head-not-followed"
+msgid "The merge request does not follow its branch at the moment, because of who may read the two repositories."
+msgstr ""
+
+msgctxt "errors.base-private"
+msgid "The base is private, and more people can read the repository of the branch. They would see its commits, so nothing was copied."
+msgstr ""
+
 msgctxt "errors.other-site"
 msgid "This request did not come from a page of this server. If it did, check that public_url in the settings is the address in the browser."
 msgstr ""
@@ -2440,6 +2460,13 @@ msgstr ""
 msgctxt "errors.too-many-attempts"
 msgid "Too many failed attempts. Try again in {count} second."
 msgid_plural "Too many failed attempts. Try again in {count} seconds."
+msgstr[0] ""
+msgstr[1] ""
+
+#. {count} is a number of seconds.
+msgctxt "errors.asked-too-often"
+msgid "You have tried many names. Try again in {count} second."
+msgid_plural "You have tried many names. Try again in {count} seconds."
 msgstr[0] ""
 msgstr[1] ""
 
@@ -6493,6 +6520,16 @@ msgid "From then on, {name} decides about it. Collaborators keep their roles, an
 msgstr ""
 
 #. In the dialog.
+msgctxt "repository-settings.transferWhatStays"
+msgid "Its webhooks stay, and go on telling the same addresses what happens here. One whose maker may not administer the repository any more is switched off until somebody switches it on again."
+msgstr ""
+
+#. In the dialog.
+msgctxt "repository-settings.transferWhatEnds"
+msgid "Merge requests that wait to merge by themselves have to be told again. Rules for branches forget the roles of the old organisation. A list that is empty then lets nobody through until you change it."
+msgstr ""
+
+#. In the dialog.
 msgctxt "repository-settings.transferBack"
 msgid "Taking it back needs somebody who may give it away there."
 msgstr ""
@@ -7598,6 +7635,11 @@ msgctxt "discussion.writeSomething"
 msgid "Write something first."
 msgstr ""
 
+#. Below the field in which somebody changes a text that others could read already.
+msgctxt "discussion.staysVisible"
+msgid "Whoever can read this can still see the earlier text. If it had a password or a token in it, replace that too."
+msgstr ""
+
 #. Below an issue, for somebody who is not signed in.
 msgctxt "discussion.signInToComment"
 msgid "<link>Sign in</link> to comment."
@@ -8082,6 +8124,16 @@ msgstr ""
 #. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. The server no longer waits to merge.
 msgctxt "events.autoMergeEnded"
 msgid "Merging by itself was turned off by <person/> <time/>"
+msgstr ""
+
+#. In the timeline of a merge request. <time/> is how long ago. The server no longer waits to merge, because the token that asked for it was revoked or has expired.
+msgctxt "events.autoMergeEndedByToken"
+msgid "Merging by itself was turned off <time/>, because the token that asked for it is no longer valid"
+msgstr ""
+
+#. In the timeline of a merge request. <person/> did it, <time/> is how long ago. Somebody has to ask for the merge again.
+msgctxt "events.autoMergeEndedByEdit"
+msgid "<person/> changed the title or the text, so this no longer merges by itself <time/>"
 msgstr ""
 
 #. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. The interface does not know what it was.
@@ -9834,6 +9886,10 @@ msgctxt "errors.not-in-base"
 msgid "This commit is not in the base branch."
 msgstr ""
 
+msgctxt "errors.commit-too-old"
+msgid "This commit was there before the merge request. Give the one with which it was merged."
+msgstr ""
+
 msgctxt "errors.nothing-to-merge"
 msgid "The base branch has all of these changes already."
 msgstr ""
@@ -10081,6 +10137,16 @@ msgctxt "new-merge.notAFork"
 msgid "The branch to merge has to be in this repository or in a fork of it."
 msgstr ""
 
+#. Instead of the form.
+msgctxt "new-merge.headPrivate"
+msgid "The branch is in a private repository, and more people can read this one. Somebody who may write to the branch can open the merge request, and agree that its commits are shown here."
+msgstr ""
+
+#. Instead of the form.
+msgctxt "new-merge.headStaysPrivate"
+msgid "The branch is in a fork of a private repository, so its commits cannot go to one that is public."
+msgstr ""
+
 msgctxt "new-merge.cannot"
 msgid "These two branches cannot be merged."
 msgstr ""
@@ -10148,6 +10214,21 @@ msgstr ""
 
 msgctxt "new-merge.maintainersAbout"
 msgid "Those who may write to this repository can then push to the branch {branch} of your fork, too, until this is merged or closed."
+msgstr ""
+
+#. Beside a box to tick. The branch is in a private repository, and this one is public.
+msgctxt "new-merge.share"
+msgid "Show the commits to everybody"
+msgstr ""
+
+#. Below “Show the commits to everybody”. {from} is the owner and name of a repository.
+msgctxt "new-merge.shareAbout"
+msgid "{from} is private, and this repository is not. Everybody can read the commits of the branch here, also those that you push later, and what was before them. That cannot be undone."
+msgstr ""
+
+#. An error at the box “Show the commits to everybody”.
+msgctxt "new-merge.haveToShare"
+msgid "Without this the merge request cannot be opened."
 msgstr ""
 
 msgctxt "new-merge.create"
@@ -10740,6 +10821,43 @@ msgctxt "merging.solveAbout"
 msgid "Merge the other branch into yours on your computer, decide in each file what is right, commit, and push:"
 msgstr ""
 
+#. The merge request does not follow its branch at the moment, and whoever reads this may not know why.
+msgctxt "merging.paused"
+msgid "New commits of the branch do not appear here at the moment, because of who may read the two repositories."
+msgstr ""
+
+msgctxt "merging.pausedPrivate"
+msgid "New commits of the branch do not appear here, because its repository is private and more people can read this one."
+msgstr ""
+
+msgctxt "merging.pausedForGood"
+msgid "New commits of the branch do not appear here. The branch is in a fork of a private repository, and this one is public."
+msgstr ""
+
+msgctxt "merging.pausedUnreadable"
+msgid "New commits of the branch do not appear here, because whoever opened this may not read the branch any more."
+msgstr ""
+
+#. On a button.
+msgctxt "merging.shareHead"
+msgid "Show new commits"
+msgstr ""
+
+#. Beside the button “Show new commits”.
+msgctxt "merging.shareHeadAbout"
+msgid "Then everybody who can read this repository sees the commits of <branch/>, also those that come later."
+msgstr ""
+
+#. Somebody pressed “Show new commits”.
+msgctxt "merging.isShared"
+msgid "The branch is in a private repository, and somebody who may write to it agreed that its commits are shown here."
+msgstr ""
+
+#. On a button.
+msgctxt "merging.unshareHead"
+msgid "Stop showing new commits"
+msgstr ""
+
 msgctxt "merging.protectedFiles"
 msgid "It changes {count} file that nobody may change:"
 msgid_plural "It changes {count} files that nobody may change:"
@@ -11328,6 +11446,16 @@ msgstr ""
 
 msgctxt "branch-rules.ignoreStaleHint"
 msgid "They stay, and count again if the branch goes back to those commits."
+msgstr ""
+
+#. A setting of a protected branch.
+msgctxt "branch-rules.ignorePusher"
+msgid "Do not count the approval of whoever pushed last"
+msgstr ""
+
+#. Below “Do not count the approval of whoever pushed last”.
+msgctxt "branch-rules.ignorePusherHint"
+msgid "Somebody else has to have looked at the newest commits. An agent counts as the person it belongs to."
 msgstr ""
 
 msgctxt "branch-rules.checks"
@@ -12141,6 +12269,16 @@ msgstr ""
 #. Above the list of what it sent.
 msgctxt "hooks.isOff"
 msgid "This webhook is switched off. It sends only tests, and what you repeat."
+msgstr ""
+
+#. Above the list of what a webhook sent. {name} is an account.
+msgctxt "hooks.offForMaker"
+msgid "The server switched this webhook off, because {name}, who set it up, may not administer this place any more. Check where it sends to before you switch it on again. After that you answer for it."
+msgstr ""
+
+#. Above the list of what a webhook sent. The account of whoever set it up is gone.
+msgctxt "hooks.offForSomebody"
+msgid "The server switched this webhook off, because whoever set it up may not administer this place any more. Check where it sends to before you switch it on again. After that you answer for it."
 msgstr ""
 
 #. A button.

@@ -146,7 +146,7 @@ priv fn is_there(git: bs.vcs.Repository, commit: bs.vcs.ObjectId) -> bool needs 
 // Finding them again.
 
 @derive(sql.Row)
-priv struct Head { priv merge_base: str, priv head_commit: str, priv head_version: i64 }
+priv struct Head { priv merge_base: str, priv head_commit: str, priv head_version: i64, priv base_branch: str }
 
 /// The first comment of a conversation whose place is not known for the present diff.
 @derive(sql.Row)
@@ -161,7 +161,7 @@ priv struct Lost {
 }
 
 /// The head of a merge request moved, or its merge base: comments at lines find their place in the new diff or become
-/// outdated, and reviews of another commit are stale. `bs.merges` calls it after the new head is recorded, outside of
+/// outdated, and reviews of another commit or for another base branch are stale. `bs.merges` calls it after the new head is recorded, outside of
 /// any transaction.
 ///
 /// A place follows from where the comment was written and from the present diff, never from the place before. So doing
@@ -170,10 +170,10 @@ priv struct Lost {
 pub fn follow_head(git: bs.vcs.Repository, issue: i64) needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } fails { bs.work.Failure } {
     // If the head keeps moving, whoever moved it comes here too.
     for _ in 0..3 {
-        let h = bs.work.first<Head>(sql"SELECT merge_base, head_commit, head_version FROM merge_requests WHERE issue_id = $issue")? ?? return
+        let h = bs.work.first<Head>(sql"SELECT merge_base, head_commit, head_version, base_branch FROM merge_requests WHERE issue_id = $issue")? ?? return
         let lost = bs.work.all<Lost>(sql"SELECT id, path, side, base_commit, head_commit, first_line, last_line FROM line_comments
             WHERE issue_id = $issue AND thread_id IS NULL AND (placed_at <> ${h.head_version} OR placed_base <> ${h.merge_base})")?
-        let others = bs.work.number(sql"SELECT count(*) FROM reviews WHERE issue_id = $issue AND is_stale <> (commit_id <> ${h.head_commit})")?
+        let others = bs.work.number(sql"SELECT count(*) FROM reviews WHERE issue_id = $issue AND is_stale <> (commit_id <> ${h.head_commit} OR base_branch <> ${h.base_branch})")?
         if lost.is_empty() && others == 0 { return }
         let places = find_places(git, Compared { base: known_id(h.merge_base)?, head: known_id(h.head_commit)? }, lost)?
         let is_written = bs.work.write(|tx: u64| -> bool { provide { sql.InTx(tx) } { write_places(issue, h, lost, places)? } })?
@@ -184,7 +184,7 @@ pub fn follow_head(git: bs.vcs.Repository, issue: i64) needs { sql.Db, std.sys.C
 /// `false` if the head or the merge base is another one by now.
 priv fn write_places(issue: i64, h: Head, lost: [Lost], places: [Option<Spot>]) -> bool needs { sql.Db } fails { bs.work.Failure } {
     let same = bs.work.number(sql"SELECT count(*) FROM merge_requests WHERE issue_id = $issue AND head_version = ${h.head_version}
-        AND head_commit = ${h.head_commit} AND merge_base = ${h.merge_base}")?
+        AND head_commit = ${h.head_commit} AND merge_base = ${h.merge_base} AND base_branch = ${h.base_branch}")?
     if same == 0 { return false }
     for i in 0..lost.len() {
         let (path, first, last): (Option<str>, Option<i64>, Option<i64>) = match places[i] {
@@ -194,8 +194,16 @@ priv fn write_places(issue: i64, h: Head, lost: [Lost], places: [Option<Spot>]) 
         let _ = bs.work.run(sql"UPDATE line_comments SET now_path = $path, now_first = $first, now_last = $last,
             placed_at = ${h.head_version}, placed_base = ${h.merge_base} WHERE id = ${lost[i].id}")?
     }
-    let _ = bs.work.run(sql"UPDATE reviews SET is_stale = (commit_id <> ${h.head_commit}) WHERE issue_id = $issue AND is_stale <> (commit_id <> ${h.head_commit})")?
+    mark_stale(issue)?
     true
+}
+
+/// Marks the reviews of another head, or for another base branch, and unmarks the others. In the transaction that
+/// changes either of them, because an approval must not count for what it does not mean, not even for a moment.
+pub fn mark_stale(issue: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"UPDATE reviews SET is_stale = is_other FROM (SELECT r.id AS other_id, (r.commit_id <> m.head_commit OR r.base_branch <> m.base_branch) AS is_other
+            FROM reviews r JOIN merge_requests m ON m.issue_id = r.issue_id WHERE r.issue_id = $issue)
+        WHERE id = other_id AND is_stale <> is_other")?
 }
 
 /// Lines in one file of a commit.
