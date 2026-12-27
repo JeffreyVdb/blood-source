@@ -29,6 +29,7 @@
 ///                   <a class="footnote-back" href="#user-content-fnref-1"
 ///                   aria-label="Back to reference 1">↩</a></p></li></ol></section>
 ///     plain       <pre class="plain">...</pre>, from `plain_readme`.
+/// How it goes through the events follows Blood's own `pkg/md/render_html.blood` (MIT, Copyright (c) 2026 Anomaly).
 namespace markdown
 
 /// A longer text is shown as plain text.

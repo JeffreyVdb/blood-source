@@ -43,7 +43,7 @@ What a licence means comes as codes, because answers have no language. The inter
 | Field | Codes |
 |---|---|
 | `permitted` | `commercial`, `change`, `share`, `private`, `patents`, `in-others`, `later-licence` |
-| `required` | `notice`, `notice-in-source`, `state-changes`, `notice-file`, `same-licence`, `same-licence-files`, `same-licence-library`, `same-licence-source`, `share-alike`, `network-source`, `service-source`, `share-or-rename`, `rename`, `attribution`, `no-claim`, `send-changes`, `protect-others`, `buy-for-more` |
+| `required` | `notice`, `notice-in-source`, `state-changes`, `notice-file`, `same-licence`, `same-licence-files`, `same-licence-library`, `same-licence-source`, `share-alike`, `network-source`, `service-source`, `share-or-rename`, `rename`, `attribution`, `no-claim`, `send-changes`, `protect-others`, `buy-for-more`, `licence-text`, `licence-text-or-link`, `describe-changes`, `changed-network-source` |
 | `excluded` | `warranty`, `liability`, `trademarks`, `patents`, `endorsement`, `production`, `service`, `licence-keys`, `sell-alone` |
 | `versions` | `unsaid`, `only`, `or-later`, `both`: whether later versions of a GNU licence count too. Empty for all other licences |
 

@@ -45,7 +45,8 @@ pub fn Permission.code(x: Permission) -> str {
 pub enum Condition {
     Notice, NoticeInSource, StateChanges, NoticeFile, SameLicence, SameLicenceFiles, SameLicenceLibrary,
     SameLicenceSource, ShareAlike, NetworkSource, ServiceSource, ShareOrRename, Rename, Attribution,
-    NoClaim, SendChanges, ProtectOthers, BuyForMore,
+    NoClaim, SendChanges, ProtectOthers, BuyForMore, LicenceText, LicenceTextOrLink, DescribeChanges,
+    ChangedNetworkSource,
 }
 
 /// What answers call it. A code never changes, and never gets another meaning.
@@ -69,6 +70,10 @@ pub fn Condition.code(x: Condition) -> str {
         .SendChanges => "send-changes",
         .ProtectOthers => "protect-others",
         .BuyForMore => "buy-for-more",
+        .LicenceText => "licence-text",
+        .LicenceTextOrLink => "licence-text-or-link",
+        .DescribeChanges => "describe-changes",
+        .ChangedNetworkSource => "changed-network-source",
     }
 }
 
@@ -171,7 +176,7 @@ pub fn Licence.about(l: Licence) -> About {
             osi: true,
             fsf: true,
             permitted: [.Commercial, .Change, .Share, .Private, .Patents],
-            required: [.Notice, .StateChanges, .SameLicence, .NetworkSource],
+            required: [.Notice, .StateChanges, .SameLicence, .ChangedNetworkSource],
             excluded: [.Warranty, .Liability],
             title_words: " gnu affero general public agpl agplv3 v3 3 0 19 november 2007 ",
         },
@@ -191,7 +196,7 @@ pub fn Licence.about(l: Licence) -> About {
             osi: true,
             fsf: true,
             permitted: [.Commercial, .Change, .Share, .Private, .Patents],
-            required: [.Notice, .StateChanges, .ShareOrRename],
+            required: [.NoticeInSource, .DescribeChanges, .ShareOrRename],
             excluded: [.Trademarks, .Warranty, .Liability],
             title_words: " artistic 2 0 perl foundation ",
         },
@@ -201,7 +206,7 @@ pub fn Licence.about(l: Licence) -> About {
             osi: true,
             fsf: false,
             permitted: [.Commercial, .Change, .Share, .Private, .Patents],
-            required: [.Notice],
+            required: [.LicenceTextOrLink],
             excluded: [.Warranty, .Liability],
             title_words: " blue oak model 1 0 0 blueoak council ",
         },
@@ -251,7 +256,7 @@ pub fn Licence.about(l: Licence) -> About {
             osi: false,
             fsf: false,
             permitted: [.Change, .Share, .Private, .LaterLicence],
-            required: [.Notice, .BuyForMore],
+            required: [.LicenceText, .BuyForMore, .ShareAlike],
             excluded: [.Production, .Trademarks, .Warranty],
             title_words: " business bsl busl 1 1 mariadb corporation ab trademark parameters ",
         },
@@ -302,7 +307,7 @@ pub fn Licence.about(l: Licence) -> About {
             fsf: true,
             permitted: [.Commercial, .Change, .Share, .Private, .Patents],
             required: [.Notice, .SameLicenceFiles, .ProtectOthers],
-            excluded: [.Warranty, .Liability],
+            excluded: [.Trademarks, .Warranty, .Liability],
             title_words: " eclipse public v 2 0 epl v2 ",
         },
         .Eupl12 => About {
@@ -451,8 +456,8 @@ pub fn Licence.about(l: Licence) -> About {
             osi: true,
             fsf: true,
             permitted: [.Commercial, .Change, .Share, .Private],
-            required: [.Notice, .StateChanges],
-            excluded: [.Trademarks, .Warranty, .Liability],
+            required: [.Notice, .DescribeChanges],
+            excluded: [.Trademarks, .Endorsement, .Warranty, .Liability],
             title_words: " python foundation psf 2 0 1 ",
         },
         .Ruby => About {
@@ -461,7 +466,7 @@ pub fn Licence.about(l: Licence) -> About {
             osi: false,
             fsf: true,
             permitted: [.Commercial, .Change, .Share, .Private],
-            required: [.Notice, .ShareOrRename],
+            required: [.NoticeInSource, .ShareOrRename],
             excluded: [.Warranty],
             title_words: " ruby 日本語 rdoc ref copying ja ",
         },
@@ -491,7 +496,7 @@ pub fn Licence.about(l: Licence) -> About {
             osi: false,
             fsf: true,
             permitted: [.Commercial, .Change, .Share, .Private],
-            required: [.Notice, .StateChanges, .SendChanges],
+            required: [.LicenceText, .StateChanges, .SendChanges],
             excluded: [],
             title_words: " vim ",
         },

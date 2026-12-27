@@ -20,7 +20,10 @@ export const RULES: Record<'may' | 'must' | 'not', Record<string, Rule>> = {
   must: {
     notice: { words: t.mustNotice },
     'notice-in-source': { words: t.mustNoticeInSource, detail: t.mustNoticeInSourceWhen },
+    'licence-text': { words: t.mustLicenceText },
+    'licence-text-or-link': { words: t.mustLicenceTextOrLink },
     'state-changes': { words: t.mustStateChanges },
+    'describe-changes': { words: t.mustDescribeChanges },
     'notice-file': { words: t.mustNoticeFile },
     'same-licence': { words: t.mustSameLicence, detail: t.mustSameLicenceWhen },
     'same-licence-files': { words: t.mustSameLicenceFiles, detail: t.mustSameLicenceFilesWhen },
@@ -31,6 +34,10 @@ export const RULES: Record<'may' | 'must' | 'not', Record<string, Rule>> = {
     'same-licence-source': { words: t.mustSameLicenceSource },
     'share-alike': { words: t.mustShareAlike },
     'network-source': { words: t.mustNetworkSource },
+    'changed-network-source': {
+      words: t.mustNetworkSource,
+      detail: t.mustNetworkSourceWhenChanged,
+    },
     'service-source': { words: t.mustServiceSource, detail: t.mustServiceSourceWhen },
     'share-or-rename': { words: t.mustShareOrRename, detail: t.mustShareOrRenameWhen },
     rename: { words: t.mustRename, detail: t.mustRenameWhen },

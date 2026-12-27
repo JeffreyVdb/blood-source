@@ -63,15 +63,17 @@ Looked up on 2026-12-27. This is what we found, not legal advice.
 | Source | Terms | What we use |
 |---|---|---|
 | [spdx/license-list-data](https://github.com/spdx/license-list-data) v3.29.0 | No licence file. Its README refers to the next one | Templates and notices, only to compute hashes |
-| [spdx/license-list-XML](https://github.com/spdx/license-list-XML) | No licence file. The maintainers wrote that they are fine with CC0 "to the extent anything here is copyrightable" ([#1044](https://github.com/spdx/license-list-XML/issues/1044), [#986](https://github.com/spdx/license-list-XML/issues/986)), but both issues were closed and the repository still does not say so | The list of words with two spellings, as facts |
+| [spdx/license-list-XML](https://github.com/spdx/license-list-XML) | No licence file. The maintainers wrote that they are fine with CC0 "to the extent anything here is copyrightable" ([#1044](https://github.com/spdx/license-list-XML/issues/1044), [#986](https://github.com/spdx/license-list-XML/issues/986)), but both issues were closed and the repository still does not say so | Nothing. Our list of words with two spellings has those that occur in the texts we recognise |
 | [spdx.org](https://spdx.org/licenses/) | Refers to the [terms of the Linux Foundation](https://www.linuxfoundation.org/legal/terms): CC BY 3.0 unless stated otherwise | Names, identifiers, and what OSI and FSF say, as facts |
-| [choosealicense.com](https://github.com/github/choosealicense.com#license) | Content CC BY 3.0, code MIT | Nothing |
+| [Matching guidelines of SPDX](https://spdx.github.io/spdx-spec/v3.0.1/annexes/license-matching-guidelines-and-templates/) | CC BY 3.0 | What does not count when texts are compared, in our own words and code. "Owner" for "holder" is from there |
+| [choosealicense.com](https://github.com/github/choosealicense.com#license) | Content CC BY 3.0, code MIT | The idea of three lists with fixed rules, such as commercial use or stating changes, and that some rules hold for files or a library only. No sentence of it, and no list of which rule belongs to which licence |
+| [BLAKE3](https://github.com/BLAKE3-team/BLAKE3) | CC0 1.0 or Apache 2.0 | `scripts/pack-licences` has the algorithm in Python, for one block at a time. It is not shipped: the binary uses that of Blood |
 
 That is not clear enough to put the texts into a repository under MIT. The texts themselves also belong to their authors. So:
 
 - The repository and the binary have **hashes and numbers of words only**, about 29 KB.
 - The tests need the texts. `scripts/setup` downloads them into `build/downloads/licences` and checks them against `scripts/licences.lock`. They are never packed.
-- The summaries in `about.blood`, and the words for their rules in `locales/en-GB.po`, were written for this project from the texts of the licences.
+- The summaries in `about.blood`, and the words for their rules in `locales/en-GB.po`, were written for this project. On 2026-12-27 all 36 were compared with the texts of the licences, and eight were corrected.
 
 ## How to add a licence
 

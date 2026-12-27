@@ -1,7 +1,11 @@
 // Drawing primitives for blood-source artwork: tapered vessels and cells, as SVG strings. No dependencies.
 const r = (n) => Math.round(n * 10) / 10;
 
-/** Deterministic random numbers, so every build draws the same picture. */
+/**
+ * Deterministic random numbers, so every build draws the same picture. This is mulberry32 by Tommy
+ * Ettinger, who gave it to the public domain (CC0 1.0), in the form in which it is known in JavaScript:
+ * https://gist.github.com/tommyettinger/46a874533244883189143505d203312c
+ */
 export function rng(seed) {
   return () => {
     seed = (seed + 0x6d2b79f5) | 0;

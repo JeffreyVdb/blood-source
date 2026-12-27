@@ -133,17 +133,17 @@ PATCHES = {
 
 # --- Words. server/src/licences/words.blood does the same. ---
 
+# Words in the texts of these licences that the British and the American spelling write differently, and three
+# from the matching guidelines of SPDX: "owner" is "holder", in one and in many, and https is http.
 SAME = dict(pair.split(":") for pair in """
-acknowledgement:acknowledgment analogue:analog analyse:analyze artefact:artifact authorisation:authorization
-authorised:authorized authorises:authorizes authorising:authorizing calibre:caliber cancelled:canceled
-catalogue:catalog categorise:categorize centre:center emphasised:emphasized favour:favor favourite:favorite
-fulfil:fulfill fulfilment:fulfillment https:http initialise:initialize judgement:judgment labelling:labeling
-labour:labor licencable:licensable licence:license licenced:licensed licencee:licensee licencees:licensees
-licences:licenses licencing:licensing licencor:licensor licencors:licensors maximise:maximize
-merchantibility:merchantability modelled:modeled modelling:modeling offence:offense optimise:optimize
-organisation:organization organisations:organizations organise:organize owner:holder owners:holders practise:practice
-programme:program realise:realize recognise:recognize relicence:relicense relicenced:relicensed
-relicencing:relicensing signalling:signaling unauthorised:unauthorized utilisation:utilization whilst:while wilful:willful wilfull:willful
+acknowledgement:acknowledgment analyse:analyze authorisation:authorization authorise:authorize
+authorised:authorized authorises:authorizes authorising:authorizing categorised:categorized
+characterised:characterized defence:defense favour:favor fulfil:fulfill https:http judgement:judgment
+labelled:labeled licencable:licensable licence:license licenced:licensed licencee:licensee licencees:licensees
+licences:licenses licencing:licensing licencor:licensor licencors:licensors organisation:organization
+organisations:organizations owner:holder owners:holders practise:practice programme:program
+recognise:recognize recognised:recognized relicencing:relicensing unauthorised:unauthorized
+utilisation:utilization utilise:utilize whilst:while wilful:willful
 """.split())
 SPLIT = {
     "noncommercial": "non commercial", "nonexclusive": "non exclusive", "noninfringement": "non infringement",
@@ -191,6 +191,7 @@ def fold(run):
     return total
 
 
+# BLAKE3, after its specification: https://github.com/BLAKE3-team/BLAKE3-specs (CC0 1.0).
 IV = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
 MIX = [(0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15), (0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14)]
 ORDER = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8]

@@ -1,4 +1,5 @@
 /// The tables for the languages that `code.blood` reads: words, comments, strings and a few habits.
+/// The words of Blood itself are those of its own `pkg/syntax` (MIT, Copyright (c) 2026 Anomaly).
 namespace highlight
 
 // What a word is. 1 to 7 are the classes; these say more than a class.

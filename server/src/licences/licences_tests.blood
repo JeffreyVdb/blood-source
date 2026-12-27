@@ -348,7 +348,7 @@ test "the codes of rules stay as they are" {
     }
     std.test.assert_eq("permitted", in_order(permitted), "change commercial in-others later-licence patents private share")
     std.test.assert_eq("required", in_order(required),
-        "attribution buy-for-more network-source no-claim notice notice-file notice-in-source protect-others rename same-licence same-licence-files same-licence-library same-licence-source send-changes service-source share-alike share-or-rename state-changes")
+        "attribution buy-for-more changed-network-source describe-changes licence-text licence-text-or-link network-source no-claim notice notice-file notice-in-source protect-others rename same-licence same-licence-files same-licence-library same-licence-source send-changes service-source share-alike share-or-rename state-changes")
     std.test.assert_eq("excluded", in_order(excluded), "endorsement liability licence-keys patents production sell-alone service trademarks warranty")
     assert [s.code() for s in [Said.Fixed, Said.Unsaid, Said.Only, Said.OrLater, Said.Both]] == ["", "unsaid", "only", "or-later", "both"]
 }
