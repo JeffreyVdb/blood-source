@@ -1,0 +1,509 @@
+{
+  "date": "2026-12-27",
+  "rules": "bench/TASKS.md",
+  "versions": {
+    "forgejo": "17.0.5",
+    "gitea": "28.5.0",
+    "fj": "0.7.0",
+    "gt": "2.3.0",
+    "git": "2.54.1",
+    "older_git": "2.47.3",
+    "blood-source": "blood-source 0.1.0 (commit 166f4ef3ca30)"
+  },
+  "numbers": {
+    "start_ms": {
+      "unit": "ms",
+      "amd64": {
+        "blood-source": {
+          "median": 29.408,
+          "min": 28.583,
+          "max": 29.725
+        },
+        "forgejo": {
+          "median": 329.396,
+          "min": 307.821,
+          "max": 408.68
+        },
+        "gitea": {
+          "median": 311.551,
+          "min": 309.346,
+          "max": 342.794
+        }
+      },
+      "arm64": {
+        "blood-source": {
+          "median": 52.888,
+          "min": 48.487,
+          "max": 55.369
+        },
+        "forgejo": {
+          "median": 420.966,
+          "min": 401.816,
+          "max": 461.156
+        },
+        "gitea": {
+          "median": 395.319,
+          "min": 390.839,
+          "max": 418.739
+        }
+      }
+    },
+    "idle_memory_bytes": {
+      "unit": "bytes",
+      "amd64": {
+        "blood-source": {
+          "median": 5300224,
+          "min": 5263360,
+          "max": 5361664
+        },
+        "forgejo": {
+          "median": 100335616,
+          "min": 99463168,
+          "max": 106332160
+        },
+        "gitea": {
+          "median": 94740480,
+          "min": 93241344,
+          "max": 101314560
+        }
+      },
+      "arm64": {
+        "blood-source": {
+          "median": 5300224,
+          "min": 5287936,
+          "max": 5349376
+        },
+        "forgejo": {
+          "median": 105181184,
+          "min": 103780352,
+          "max": 116695040
+        },
+        "gitea": {
+          "median": 95141888,
+          "min": 93040640,
+          "max": 98738176
+        }
+      }
+    },
+    "load_memory_bytes": {
+      "unit": "bytes",
+      "amd64": {
+        "blood-source": {
+          "median": 94916608,
+          "min": 92827648,
+          "max": 96112640
+        },
+        "forgejo": {
+          "median": 443453440,
+          "min": 345112576,
+          "max": 518729728
+        },
+        "gitea": {
+          "median": 429182976,
+          "min": 366440448,
+          "max": 479281152
+        }
+      },
+      "arm64": {
+        "blood-source": {
+          "median": 96530432,
+          "min": 94031872,
+          "max": 97320960
+        },
+        "forgejo": {
+          "median": 382607360,
+          "min": 336670720,
+          "max": 490967040
+        },
+        "gitea": {
+          "median": 358739968,
+          "min": 325120000,
+          "max": 474095616
+        }
+      }
+    },
+    "home_cpu_ms": {
+      "unit": "ms",
+      "amd64": {
+        "blood-source": {
+          "median": 1.909,
+          "min": 1.879,
+          "max": 1.99
+        },
+        "forgejo": {
+          "median": 93.223,
+          "min": 86.118,
+          "max": 102.499
+        },
+        "gitea": {
+          "median": 98.231,
+          "min": 97.698,
+          "max": 100.069
+        }
+      },
+      "arm64": {
+        "blood-source": {
+          "median": 2.158,
+          "min": 2.083,
+          "max": 2.214
+        },
+        "forgejo": {
+          "median": 138.82,
+          "min": 133.437,
+          "max": 140.467
+        },
+        "gitea": {
+          "median": 118.748,
+          "min": 117.822,
+          "max": 121.317
+        }
+      }
+    },
+    "home_first_visit_ms": {
+      "unit": "ms",
+      "amd64": {
+        "blood-source": {
+          "median": 179.8,
+          "min": 177.2,
+          "max": 209
+        },
+        "forgejo": {
+          "median": 154.6,
+          "min": 138.2,
+          "max": 202.6
+        },
+        "gitea": {
+          "median": 171.6,
+          "min": 144.5,
+          "max": 175.2
+        }
+      },
+      "arm64": {
+        "blood-source": {
+          "median": 276.4,
+          "min": 263.9,
+          "max": 296.1
+        },
+        "forgejo": {
+          "median": 232.3,
+          "min": 224.3,
+          "max": 235.2
+        },
+        "gitea": {
+          "median": 203.9,
+          "min": 193.6,
+          "max": 227.7
+        }
+      }
+    },
+    "clone_ms": {
+      "unit": "ms",
+      "amd64": {
+        "blood-source": {
+          "median": 18969.259,
+          "min": 18352.677,
+          "max": 19099.124
+        },
+        "forgejo": {
+          "median": 18697.805,
+          "min": 18620.682,
+          "max": 19223.954
+        },
+        "gitea": {
+          "median": 19300.51,
+          "min": 18771.915,
+          "max": 19520.965
+        }
+      },
+      "arm64": {
+        "blood-source": {
+          "median": 18075.605,
+          "min": 18049.319,
+          "max": 18142.633
+        },
+        "forgejo": {
+          "median": 18051.611,
+          "min": 18043.82,
+          "max": 18099.667
+        },
+        "gitea": {
+          "median": 18069.327,
+          "min": 18011.023,
+          "max": 18173.832
+        }
+      }
+    },
+    "push_first_ms": {
+      "unit": "ms",
+      "amd64": {
+        "blood-source": {
+          "median": 34017.526,
+          "min": 33679.273,
+          "max": 34306.524
+        },
+        "forgejo": {
+          "median": 34378.626,
+          "min": 34233.268,
+          "max": 34592.929
+        },
+        "gitea": {
+          "median": 34406.179,
+          "min": 34182.089,
+          "max": 34506.351
+        }
+      },
+      "arm64": {
+        "blood-source": {
+          "median": 30948.417,
+          "min": 30712.238,
+          "max": 31175.669
+        },
+        "forgejo": {
+          "median": 31177.097,
+          "min": 30796.157,
+          "max": 31420.192
+        },
+        "gitea": {
+          "median": 31040.822,
+          "min": 30808.07,
+          "max": 31155.186
+        }
+      }
+    },
+    "push_ms": {
+      "unit": "ms",
+      "amd64": {
+        "blood-source": {
+          "median": 43.069,
+          "min": 41.901,
+          "max": 45.351
+        },
+        "forgejo": {
+          "median": 356.762,
+          "min": 353.562,
+          "max": 364.075
+        },
+        "gitea": {
+          "median": 333.235,
+          "min": 325.19,
+          "max": 338.02
+        }
+      },
+      "arm64": {
+        "blood-source": {
+          "median": 40.535,
+          "min": 39.172,
+          "max": 41.932
+        },
+        "forgejo": {
+          "median": 285.435,
+          "min": 283.599,
+          "max": 290.56
+        },
+        "gitea": {
+          "median": 256.968,
+          "min": 252.144,
+          "max": 259.74
+        }
+      }
+    },
+    "file_once_server_ms": {
+      "unit": "ms",
+      "amd64": {
+        "blood-source": {
+          "median": 9.014,
+          "min": 8.789,
+          "max": 10.146
+        },
+        "forgejo": {
+          "median": 50.038,
+          "min": 49.226,
+          "max": 59.063
+        },
+        "gitea": {
+          "median": 96.479,
+          "min": 93.825,
+          "max": 98.468
+        }
+      },
+      "arm64": {
+        "blood-source": {
+          "median": 10.739,
+          "min": 10.06,
+          "max": 10.97
+        },
+        "forgejo": {
+          "median": 63.244,
+          "min": 58.325,
+          "max": 68.111
+        },
+        "gitea": {
+          "median": 112.132,
+          "min": 107.139,
+          "max": 113.472
+        }
+      }
+    },
+    "diff_once_server_ms": {
+      "unit": "ms",
+      "amd64": {
+        "blood-source": {
+          "median": 13.139,
+          "min": 12.597,
+          "max": 15.021
+        },
+        "forgejo": {
+          "median": 46.083,
+          "min": 41.236,
+          "max": 48.411
+        },
+        "gitea": {
+          "median": 33.806,
+          "min": 33.438,
+          "max": 35.755
+        }
+      },
+      "arm64": {
+        "blood-source": {
+          "median": 15.079,
+          "min": 14.903,
+          "max": 15.348
+        },
+        "forgejo": {
+          "median": 58.143,
+          "min": 52.17,
+          "max": 58.724
+        },
+        "gitea": {
+          "median": 41.845,
+          "min": 40.571,
+          "max": 44.483
+        }
+      }
+    },
+    "home_cpu_nocache_ms": {
+      "unit": "ms",
+      "amd64": {
+        "blood-source": {
+          "median": 378.427,
+          "min": 376.596,
+          "max": 412.456
+        },
+        "forgejo": {
+          "median": 93.223,
+          "min": 86.118,
+          "max": 102.499
+        },
+        "gitea": {
+          "median": 98.231,
+          "min": 97.698,
+          "max": 100.069
+        }
+      },
+      "arm64": {
+        "blood-source": {
+          "median": 485.133,
+          "min": 479.687,
+          "max": 492.509
+        },
+        "forgejo": {
+          "median": 138.82,
+          "min": 133.437,
+          "max": 140.467
+        },
+        "gitea": {
+          "median": 118.748,
+          "min": 117.822,
+          "max": 121.317
+        }
+      }
+    },
+    "home_server_nocache_ms": {
+      "unit": "ms",
+      "amd64": {
+        "blood-source": {
+          "median": 370.991,
+          "min": 365.721,
+          "max": 405.524
+        },
+        "forgejo": {
+          "median": 79.891,
+          "min": 76.053,
+          "max": 84.478
+        },
+        "gitea": {
+          "median": 70.645,
+          "min": 69.215,
+          "max": 72.447
+        }
+      },
+      "arm64": {
+        "blood-source": {
+          "median": 480.568,
+          "min": 475.374,
+          "max": 486.808
+        },
+        "forgejo": {
+          "median": 123.225,
+          "min": 120.784,
+          "max": 125.805
+        },
+        "gitea": {
+          "median": 93.534,
+          "min": 92.177,
+          "max": 96.154
+        }
+      }
+    },
+    "idle_memory_lean_bytes": {
+      "unit": "bytes",
+      "amd64": {
+        "blood-source": {
+          "median": 5300224,
+          "min": 5263360,
+          "max": 5361664
+        },
+        "forgejo": {
+          "median": 103731200,
+          "min": 100605952,
+          "max": 105013248
+        },
+        "gitea": {
+          "median": 92897280,
+          "min": 90578944,
+          "max": 95387648
+        }
+      },
+      "arm64": {
+        "blood-source": {
+          "median": 5300224,
+          "min": 5287936,
+          "max": 5349376
+        },
+        "forgejo": {
+          "median": 101462016,
+          "min": 96612352,
+          "max": 104919040
+        },
+        "gitea": {
+          "median": 94240768,
+          "min": 91992064,
+          "max": 101064704
+        }
+      }
+    },
+    "repositories_bytes": {
+      "unit": "bytes",
+      "amd64": {
+        "blood-source": 413937921,
+        "forgejo": 398207226,
+        "gitea": 398322522
+      },
+      "arm64": {
+        "blood-source": 415730611,
+        "forgejo": 399999916,
+        "gitea": 400115212
+      }
+    }
+  }
+}
