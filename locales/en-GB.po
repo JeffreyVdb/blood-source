@@ -2461,6 +2461,7 @@ msgstr ""
 
 msgctxt "errors.year-or-day"
 msgid "Ask for a year or for a day, not for both."
+msgstr ""
 
 #. A tab of a repository, and the list of files beside a file. A noun.
 msgctxt "repository.files"

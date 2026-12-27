@@ -123,7 +123,8 @@ priv fn do_one(kinds: [Kind], w: Work) needs { Keeping } {
     }
 }
 
+/// Only a warning: the store has said as an error what is wrong with the database.
 priv fn log_broken(doing: str, p: bs.accounts.Problem) needs { std.Log } {
     let reason = p.message()
-    std.Log.log(.Error, "tasks", "could not $doing", [.Str("reason", reason), .Str("next", "It is tried again until it works.")])
+    std.Log.log(.Warn, "tasks", "could not $doing", [.Str("reason", reason), .Str("next", "It is tried again until it works.")])
 }

@@ -1,0 +1,134 @@
+/// What the server does by itself, for administrators: tasks, schedules, and starting them now. Our own
+/// addresses, and those of Forgejo and Gitea for what they call cron.
+namespace bs.web.tasks
+
+priv const LIST: u32 = 1
+priv const RUN: u32 = 2
+priv const START: u32 = 3
+priv const CRON: u32 = 4
+priv const RUN_CRON: u32 = 5
+priv const SHOW: u32 = 6
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        // `state` is `waiting`, `running` or `failed`; `page` and `limit` are about the tasks.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/admin/tasks", id: LIST },
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/admin/tasks/{id}", id: SHOW },
+        // One that waits is due now, one that failed gets all its tries again.
+        bs.web.Route { method: .Post, path: "/api/blood-source/v1/admin/tasks/{id}/run", id: RUN },
+        bs.web.Route { method: .Post, path: "/api/blood-source/v1/admin/schedules/{kind}/run", id: START },
+        bs.web.Route { method: .Get, path: "/api/v1/admin/cron", id: CRON },
+        bs.web.Route { method: .Post, path: "/api/v1/admin/cron/{task}", id: RUN_CRON },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = bs.web.signed_in(call)?.subject.clone()
+    // Before anything else, so that an address says nothing about what there is.
+    bs.accounts.require(who, .AdminSite, .Site)?
+    match id {
+        LIST => {
+            let word = call.query("state") ?? ""
+            let state = bs.tasks.State.parse(word)
+            if state is .None && word != "" { fail bs.web.refuse(422, .BadField { field: "state" }) }
+            let page = bs.web.wanted_page(call)
+            let found = bs.tasks.Tasks.list(who, state, page)?
+            bs.web.set_page_headers(mut call, page, found.total)
+            bs.web.reply_json(mut call, 200, Overview {
+                schedules: [show_schedule(s) for s in bs.tasks.Tasks.schedules(who)?], tasks: [show_task(t) for t in found.items],
+                total: found.total, counts: bs.tasks.Tasks.totals(who)?,
+            })?
+        },
+        SHOW => bs.web.reply_json(mut call, 200, show_task(bs.tasks.Tasks.get(who, bs.web.number(call, "id")?)?))?,
+        RUN => bs.web.reply_json(mut call, 200, show_task(bs.tasks.Tasks.run(who, bs.web.number(call, "id")?)?))?,
+        START => bs.web.reply_json(mut call, 200, show_task(bs.tasks.Tasks.start(who, bs.web.word(call, "kind")?)?))?,
+        CRON => {
+            let page = bs.web.wanted_page(call)
+            let all = [show_cron(s) for s in bs.tasks.Tasks.schedules(who)? if s.other_name is .Some(_)]
+            bs.web.set_page_headers(mut call, page, all.len().to_i64())
+            let from = std.num.min<u64>(page.offset(), all.len())
+            bs.web.reply_json(mut call, 200, all[from..std.num.min<u64>(from + page.size(), all.len())].to_vec())?
+        },
+        RUN_CRON => {
+            let name = bs.web.word(call, "task")?
+            let found = bs.tasks.Tasks.schedules(who)?.find({ s => (s.other_name ?? "") == name })
+            let .Some(s) = found else { fail bs.web.missing() }
+            let _ = bs.tasks.Tasks.start(who, s.kind)?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => (),
+    }
+}
+
+@derive(std.Json)
+priv struct Overview {
+    schedules: Vec<Schedule>,
+    tasks: Vec<Task>,
+    /// How many tasks there are in the state that was asked for, on all pages.
+    total: i64,
+    /// Of all tasks, whatever was asked for.
+    counts: bs.tasks.Totals,
+}
+
+/// [[bs.tasks.ScheduleState]] with times as texts.
+@derive(std.Json)
+priv struct Schedule {
+    kind: str,
+    rule: Option<str>,
+    other_name: Option<str>,
+    next_at: Option<str>,
+    runs: i64,
+    last_started_at: Option<str>,
+    last_finished_at: Option<str>,
+    last_result: Option<str>,
+    last_error: Option<str>,
+    state: Option<str>,
+}
+
+@derive(std.Json)
+priv struct Task {
+    id: i64,
+    kind: str,
+    subject: str,
+    state: str,
+    due_at: str,
+    runs_again: bool,
+    attempts: i64,
+    step: Option<str>,
+    last_error: Option<str>,
+    created_at: str,
+    started_at: Option<str>,
+    failed_at: Option<str>,
+}
+
+priv fn show_schedule(s: bs.tasks.ScheduleState) -> Schedule {
+    Schedule {
+        kind: s.kind.clone(), rule: s.rule.clone(), other_name: s.other_name.clone(), next_at: bs.web.time_or_none(s.next_at), runs: s.runs,
+        last_started_at: bs.web.time_or_none(s.last_started_at), last_finished_at: bs.web.time_or_none(s.last_finished_at),
+        last_result: s.last_result.clone(), last_error: some(s.last_error), state: s.state.clone(),
+    }
+}
+
+priv fn show_task(t: bs.tasks.TaskState) -> Task {
+    Task {
+        id: t.id, kind: t.kind.clone(), subject: t.subject.clone(), state: t.state.clone(), due_at: bs.web.time_text(t.due_at),
+        runs_again: t.runs_again, attempts: t.attempts, step: some(t.step), last_error: some(t.last_error), created_at: bs.web.time_text(t.created_at),
+        started_at: bs.web.time_or_none(t.started_at), failed_at: bs.web.time_or_none(t.failed_at),
+    }
+}
+
+priv fn some(text: str) -> Option<str> { if text == "" { .None } else { .Some(text.clone()) } }
+
+/// As Forgejo and Gitea describe it.
+@derive(std.Json)
+priv struct Cron { name: str, schedule: str, next: str, prev: str, exec_times: i64 }
+
+/// What Go writes for no time. Clients read a time here, so it cannot be left out.
+priv const NEVER: str = "0001-01-01T00:00:00Z"
+
+priv fn show_cron(s: bs.tasks.ScheduleState) -> Cron {
+    Cron {
+        name: s.other_name.clone() ?? "", schedule: s.rule.clone() ?? "", next: bs.web.time_or_none(s.next_at) ?? NEVER,
+        prev: bs.web.time_or_none(s.last_started_at) ?? NEVER, exec_times: s.runs,
+    }
+}

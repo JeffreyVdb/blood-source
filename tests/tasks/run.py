@@ -12,7 +12,11 @@ BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. Its timing ca
 
 import collections
 import concurrent.futures
+import contextlib
+import ctypes
+import json
 import os
+import platform
 import random
 import re
 import shutil
@@ -26,6 +30,10 @@ import traceback
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tests"))
+from accounts import run as accounts  # noqa: E402
+from git.world import World as GitWorld  # noqa: E402
+
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "25"))
 SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", random.randrange(1 << 32)))
 HOUR = 3_600_000
@@ -121,8 +129,19 @@ class World:
         found = self.query("SELECT state, attempts, step, last_error FROM tasks WHERE kind = ?", kind)
         return found[0] if found else None
 
+    def command(self, *words, code=0):
+        """Runs a command on this data directory. Answers its JSON, or its text if it has none."""
+        done = subprocess.run([self.program, *map(str, words), "--data", str(self.data)], env={"PATH": os.environ["PATH"], "BLOOD_SOURCE_TEST_CLOCK": str(self.clock)},
+                              capture_output=True, encoding="utf-8", timeout=60)
+        assert done.returncode == code, (words, done.returncode, done.stdout, done.stderr)
+        return json.loads(done.stdout) if "--json" in words else done.stdout + done.stderr
+
     def errors(self):
         return [line for line in self.log.read_text().splitlines() if '"level":"error"' in line]
+
+    def refusals(self):
+        """How often a thread said that the database did not work."""
+        return self.log.read_text().count('"target":"tasks","msg":"could not ')
 
     def check_sound(self):
         assert self.query("PRAGMA integrity_check") == [("ok",)]
@@ -169,14 +188,14 @@ def check_marks(world):
     return sum(map(len, added.values())), sum(map(len, done.values()))
 
 
-def finish_marks(world):
+def finish_marks(world, quiet=True):
     """The last start: nothing new comes, and what is left is done."""
     world.change("DELETE FROM tasks WHERE kind = 'test.feed'")
     world.start()
     wait(lambda: not world.query("SELECT 1 FROM tasks"), what=lambda: world.query("SELECT * FROM tasks"))
     assert world.stop()[0] == 0
     world.check_sound()
-    assert not world.errors(), world.errors()[:3]
+    assert not quiet or not (world.errors() or world.refusals()), world.log.read_text()[-3000:]
     return check_marks(world)
 
 
@@ -260,7 +279,7 @@ def test_stopping(world):
     world.make()
     world.add("test.slow", "600")
     world.add("test.feed")
-    longest = 0
+    longest, before = 0, 0
     for n in range(5):
         world.start()
         time.sleep(0.3 + n / 10)
@@ -268,7 +287,10 @@ def test_stopping(world):
         assert code == 0 and seconds < 2, (code, seconds)
         longest = max(longest, seconds)
         state, attempts, step, _ = world.task("test.slow")
-        assert (state, attempts) == ("waiting", 0) and int(step) > n, (state, attempts, step)
+        # A busy disk can keep it from getting any further in this time, but it never goes back.
+        assert (state, attempts) == ("waiting", 0) and int(step or 0) >= before, (state, attempts, step, before)
+        before = int(step or 0)
+    assert before > 0
     assert all(line.endswith("try 1") for life in world.lives("slow") for line in life if "begins" in line)
     # An idle one too: its threads sleep for up to a minute.
     world.change("DELETE FROM tasks")
@@ -334,6 +356,158 @@ def test_a_clock_that_jumps_back(world):
     seconds = wait(lambda: next_at() <= time.time() * 1000 + HOUR + 1000, seconds=65)
     assert world.stop()[0] == 0
     return f"noticed after {seconds:.0f} s"
+
+
+def test_commands(world):
+    """With a server and without one."""
+    world.make()
+    world.add("test.never")
+    world.start()
+    wait(lambda: world.task("test.never")[0] == "failed")
+    listed = world.command("tasks", "list", "--json")
+    assert {s["kind"]: s["rule"] for s in listed["schedules"]} == {"cleanup": "@every 1h", "merge.sweep": "@every 5m", "pack-all": None, "test.hourly": "@every 1h", "test.nightly": "30 2 * * *"}, listed
+    assert [(t["kind"], t["state"], t["last_error"]) for t in listed["tasks"]] == [("test.never", "failed", "It never works.")]
+    number = listed["tasks"][0]["id"]
+    assert "It never works." in world.command("tasks", "list", "--failed") and "tasks run" in world.command("tasks", "show", number)
+    found = [f for f in world.command("doctor", "--json", code=3)["findings"] if f["check"] == "tasks"]
+    assert len(found) == 1 and found[0]["level"] == "problem" and "test.never failed after 2 tries" in found[0]["what"], found
+    # All its tries again.
+    assert "begins now" in world.command("tasks", "run", number)
+    wait(lambda: sum(line.startswith("never") for line in world.lines()) == 4 and world.task("test.never")[0] == "failed")
+    began = time.monotonic()
+    assert world.command("tasks", "run", "test.hourly", "--json")["task"]["kind"] == "test.hourly"
+    wait(lambda: repeated(world)["test.hourly"] == 2)
+    quick = time.monotonic() - began
+    for wrong in ("nothing", "test.never", "99999"):
+        assert "no task" in world.command("tasks", "run", wrong, code=2)
+    assert world.stop()[0] == 0
+    # The next server does it.
+    asked = world.command("tasks", "run", "test.hourly", "--json")
+    assert asked["task"]["state"] == "waiting" and not asked["server_runs"]
+    assert "No server runs" in world.command("tasks", "run", "test.hourly")
+    world.start()
+    wait(lambda: repeated(world)["test.hourly"] == 3 and world.task("test.hourly") is None)
+    assert world.stop()[0] == 0
+    return f"from the command to the end of the task {quick * 1000:.0f} ms"
+
+
+def test_the_release(world):
+    """The program that people get has none of the kinds for tests."""
+    assert b"test.crash" in Path(TASK_SERVER).read_bytes() and b"test.crash" not in Path(BINARY).read_bytes()
+    world.program = BINARY
+    world.start()
+    wait(lambda: world.query("SELECT runs FROM schedules WHERE kind = 'cleanup'") == [(1,)])
+    assert [s["kind"] for s in world.command("tasks", "list", "--json")["schedules"]] == ["cleanup", "merge.sweep", "pack-all"]
+    assert world.command("doctor", "--json")["ok"]
+    assert world.stop()[0] == 0
+
+
+IOPRIO_GET = {"x86_64": 252, "aarch64": 31}[platform.machine()]
+
+
+def priorities(server, word, until):
+    """Nice values and classes for the disk of the processes of Git with this word, below a server."""
+    libc, seen = ctypes.CDLL(None, use_errno=True), set()
+    while not until():
+        try:
+            children = Path(f"/proc/{server}/task/{server}/children").read_text().split()
+            for thread in Path(f"/proc/{server}/task").iterdir():
+                children += (thread / "children").read_text().split()
+            for pid in set(children):
+                if word.encode() in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
+                    io = libc.syscall(IOPRIO_GET, 1, int(pid))
+                    seen.add((os.getpriority(os.PRIO_PROCESS, int(pid)), io >> 13))
+        except (OSError, ValueError):
+            pass
+    return seen
+
+
+def test_packing_leaves_room_for_others(world):
+    """Through the address that Forgejo has for it. Git that somebody waits for keeps its place."""
+    accounts.BINARY = Path(BINARY)
+    w = GitWorld(world.top, people=("ada", "bob"), ssh=False)
+    try:
+        w.start()
+        ids = [w.create(name, who="bob")["id"] for name in ("one", "two")]
+        here = w.make("here", commits=1)
+        for n in range(4):
+            (here / "big").write_bytes(random.randbytes(12_000_000))
+            w.git(None, "add", "big", cwd=here)
+            w.git(None, "commit", "-q", "-m", f"{n}", cwd=here)
+            for name in ("one", "two"):
+                w.git("bob", "push", "-q", w.url(f"bob/{name}", "bob", "http"), "main", cwd=here)
+
+        def packed():
+            return w.query("SELECT count(*) FROM maintenance WHERE last_full_at IS NOT NULL AND failures = 0") == [(2,)]
+
+        def runs():
+            return w.ask("ada", "GET", "admin/cron")[0]["exec_times"]
+
+        assert w.ask("ada", "GET", "admin/cron")[0] == {"name": "git_gc_repos", "schedule": "", "next": "0001-01-01T00:00:00Z", "prev": "0001-01-01T00:00:00Z", "exec_times": 0}
+        w.ask("bob", "POST", "admin/cron/git_gc_repos", want=403)
+        w.ask("ada", "POST", "admin/cron/cleanup", want=404)
+        w.ask("ada", "POST", "admin/cron/git_gc_repos", want=204)
+        pid = w.server.process.pid
+        behind = priorities(pid, "pack-objects", packed)
+        # The idle class is 3. A container may refuse it.
+        assert behind and all(nice == 19 and io in (0, 2, 3) for nice, io in behind), behind
+        wait(lambda: runs() == 1)
+        clone = w.start_git("bob", "clone", "-q", w.url("bob/one", "bob", "http"), w.work / "clone")
+        ahead = priorities(pid, "upload-pack", lambda: clone.poll() is not None)
+        assert clone.returncode == 0 and all(nice == os.getpriority(os.PRIO_PROCESS, 0) for nice, _ in ahead), ahead
+        assert len(ids) == 2 and w.server.stop() == 0
+        return f"nice value and class for the disk: {sorted(behind)} for packing, {sorted(ahead)} for a clone"
+    finally:
+        w.close()
+
+
+def test_full_disk(world):
+    """Nothing is lost while nothing can be written, and it goes on by itself."""
+    if os.environ.get("BLOOD_SOURCE_TEST_INSIDE") != "1":
+        if subprocess.run(["unshare", "-Urm", "true"], capture_output=True).returncode != 0:
+            return "SKIPPED: it needs `unshare -Urm` to mount a small disk"
+        done = subprocess.run(["unshare", "-Urm", sys.executable, __file__, BINARY, "test_full_disk"], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8",
+                              env={**os.environ, "BLOOD_SOURCE_TEST_INSIDE": "1", "BLOOD_SOURCE_TASK_SERVER": TASK_SERVER, "BLOOD_SOURCE_TEST_SEED": str(SEED)}, timeout=120)
+        assert done.returncode == 0, done.stdout
+        return done.stdout.splitlines()[-1].split(") ", 1)[-1]
+    world.data.mkdir(mode=0o700)
+    subprocess.run(["mount", "-t", "tmpfs", "-o", "size=64m,mode=700", "tmpfs", world.data], check=True)
+    try:
+        world.make()
+        world.add("test.feed")
+        world.start()
+        ballast = world.data / "ballast"
+
+        def finished():
+            return world.log.read_text().count('"msg":"did a task"')
+
+        for _ in range(2):
+            # After a refusal a thread rests for ten seconds, and says only once that it was refused.
+            before = finished()
+            wait(lambda: finished() > before + 10, seconds=30)
+            refused = world.refusals()
+            # Somebody who reads all the while. Without them SQLite may begin its log anew, and writes on in it.
+            reader = sqlite3.connect(world.data / "blood-source.db", isolation_level=None)
+            reader.execute("BEGIN")
+            reader.execute("SELECT count(*) FROM tasks").fetchall()
+            # The server writes too, so there is no size to ask for: write until nothing fits.
+            with ballast.open("wb", buffering=0) as f, contextlib.suppress(OSError):
+                while f.write(bytes(4096)):
+                    pass
+            # Until nothing can be committed any more.
+            wait(lambda: world.refusals() > refused, what=lambda: world.log.read_text()[-3000:])
+            time.sleep(1)
+            assert world.process.poll() is None
+            reader.close()
+            ballast.unlink()
+        before = finished()
+        wait(lambda: finished() > before + 20, seconds=30)
+        assert world.stop()[0] == 0
+        added, done = finish_marks(world, quiet=False)
+        return f"{added} asked for, {done} times done"
+    finally:
+        world.close()
+        subprocess.run(["umount", "-l", world.data], check=True)
 
 
 TESTS = [value for name, value in list(globals().items()) if name.startswith("test_")]

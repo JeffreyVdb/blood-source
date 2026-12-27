@@ -746,6 +746,7 @@ def deleted_for_good(w):
     w.start()
     wait(lambda: refs() == left)
     p.ask("GET", "pulls/1", want=404)
+    subprocess.run([*git, "update-ref", "-d", "refs/pull/99/head"], check=True)
     p.check()
 
 

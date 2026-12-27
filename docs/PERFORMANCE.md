@@ -186,3 +186,55 @@ tests/web/measure.py --only-history --repository /tmp/git.git build/linux-x64/bl
 | The comparison above, 600 pixels a frame | 16.7 ms | 16.8 ms | 33 ms |
 
 7 clicks each, and 300 frames each. 16.7 ms is every frame of a screen with 60 a second.
+
+## Pages while a repository is packed
+
+On 2026-12-27, the same machine, which others used as well. [Why Git for maintenance steps back](BACKGROUND-WORK.md#priority-of-git). Server and Git run on two cores, one thread of each. Four readers on other cores ask for one commit of `git.git` after the other with `?patient=1`, 5 ms apart, each commit once, so that every page needs Git. Meanwhile a clone of `rust` with 353,000 commits and 1.2 GB is packed as a whole. Two rounds each, taking turns; the seconds are the median of both.
+
+```sh
+tests/tasks/measure_repack.py --pages /tmp/git.git --packed /tmp/rust.git BEFORE AFTER
+```
+
+| | Before | With `nice 19`, idle class and limits |
+|---|---|---|
+| Pages, nothing else runs, median and 99% | 27.7 ms, 90.3 ms | 22.7 ms, 63.1 ms |
+| Pages during the repack, median and 99% | 32.5 ms, 86.7 ms | 26.1 ms, 79.0 ms |
+| Pages asked for during the repack | 10,008 | 18,358 |
+| Full repack beside the pages | 49.8 s | 77.4 s |
+| Full repack alone | 24.1 s | 25.8 s |
+
+- **No clear gain for the pages.** Without a repack both should be equally quick, and they differ by as much as during one. A repack makes the median 17% slower before and 15% after.
+- **The repack does give way:** it takes about half as long again beside readers, and about the same alone.
+- **Short calls of Git gain more.** Four loops of `git diff-tree -p`, without the server, on the same cores beside `git pack-objects --no-reuse-delta`: 1.4 ms in the median and 8.5 ms for 99% with nothing else, 3.8 and 21.4 ms beside it at normal priority, 2.4 and 15.8 ms with `nice 19`. One run of 7 seconds each.
+- **Two threads of one core do not count as two cores.** There packing slows the others down whatever its priority is: 4.1 ms against 3.9 ms in the median of the same loops. The script refuses such a pair.
+- **The idle class had no part in this.** The disk has the I/O scheduler `none`, which does not look at it.
+- Git sees all 32 processors here, so the server allowed it four threads on the two cores, and two before.
+
+The limits are for the memory. `git pack-objects` alone, once each, on all cores:
+
+| | Time | Its own memory |
+|---|---|---|
+| `git.git` with `--no-reuse-delta`, 32 threads | 17.3 s | 1,196 MiB |
+| The same, 4 threads | 21.0 s | 703 MiB |
+| 40 versions of a file of 30 MB, no limit | 11.5 s | 1,428 MiB |
+| The same, 4 threads | 11.2 s | 1,418 MiB |
+| The same, 4 threads and 256 MiB each | 10.1 s | 631 MiB |
+| The same, 4 threads and 100 MiB each | 8.1 s | 401 MiB |
+| The same, 4 threads and 64 MiB each | 7.6 s | 239 MB, but the pack grows from 62.5 to 83.9 MiB |
+
+The server uses 128 MiB, a little above the smallest that kept the pack as small. That value itself was not measured. `rust` needs 911 MiB with any of these limits, because Git keeps a list of all objects.
+
+## A server with nothing to do
+
+An empty data directory, nobody connected, 60 seconds after ten to settle. Before, threads looked for work several times a second. Now they sleep until a commit rings or something is due.
+
+```sh
+tests/tasks/measure_idle.py --seconds 60 BEFORE AFTER
+```
+
+| | Before | After |
+|---|---|---|
+| Times that a thread went to sleep | 1,091, 18.2 a second | 145, 2.4 a second |
+| Processor time | 37 to 41 ms | 2.9 ms |
+
+120 of the 145 are two threads that wait for connections: Blood's library ends each such wait after a second.

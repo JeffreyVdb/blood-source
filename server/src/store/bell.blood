@@ -32,6 +32,7 @@ pub shareable service Bell {
     /// looking for work: then what comes while you look ends the next [[Bell.wait]] at once.
     fn heard(news: u32) -> u64;
     /// Sleeps until it has rung for `news` since it was `seen` times, or for `ms`, or for a minute.
+    /// Not at all once the server stops.
     fn wait(news: u32, seen: u64, ms: i64);
     /// For news that is not in the database.
     fn ring(news: u32);
@@ -40,6 +41,8 @@ pub shareable service Bell {
 pub layer BellOf(h: Handle): Bell needs { csqlite.Sys } {
     fn heard(news: u32) -> u64 { h.pool.heard(news | STOPPING) }
     fn wait(news: u32, seen: u64, ms: i64) {
+        // Whoever asked for `seen` just after the server began to stop would sleep through it.
+        if h.pool.heard(STOPPING) > 0 { return }
         let _ = h.pool.listen(news | STOPPING, seen, std.num.clamp<i64>(ms, 1, LONGEST_MS).to_u32())
     }
     fn ring(news: u32) { h.pool.ring(news) }
