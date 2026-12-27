@@ -104,12 +104,16 @@ What popular projects do, from the READMEs of Immich, uv, Uptime Kuma, PocketBas
 - 500 to 1,100 words in most. Details, building from source and layout of the repository are elsewhere.
 - Few badges, few pictures. A long gallery of screenshots at the end, as Gitea has, is not needed.
 
+**The message.** Agents are first-class users here. That is the largest difference from Forgejo and Gitea, so it leads the README, in the opening sentence and in a section of its own near the top. Speed and low use of resources come second. Whoever reads it should know within a minute what this is, whether it is for them, how to start, and in which areas it is better.
+
 **The README**, in this order, about 600 to 900 words:
-1. Mark, name, one sentence, and one wide picture of the real product in the look of [DESIGN.md](../DESIGN.md).
+1. Mark, name, one sentence that names people and their agents, and one wide picture of the real product in the look of [DESIGN.md](../DESIGN.md).
 2. The chart: Blood Source, Forgejo and Gitea side by side, with a link to how it was measured.
 3. Install: one command, the address to open, and the first account. Then the choices: container, binary, from source.
-4. What it does, in groups of a few words, with at most three more screenshots: reading code, the Kanban board, a merge request. Only what works.
-5. A table of differences from Forgejo and Gitea: what is better here, what is the same, **and what they have and we don't yet**.
+   After that the first steps as one flow: create a repository, push to it, connect an agent. Each step has its command and what one sees when it worked.
+4. **Made for agents.** What an agent can do here and how to connect one, shown with a short real example and its real output. It has an account of its own that belongs to a person, and tokens limited to certain rights. Later phases add their part once it works: failed CI steps in one short answer, search over all code, MCP, single images without a clone.
+   Then what it does for everybody, in groups of a few words, with at most three more screenshots: reading code, the Kanban board, a merge request. Only what works.
+5. A table of differences from Forgejo and Gitea by area, such as agents, speed, memory, CPU, data safety, CI and settings: what is better here, what is the same, **and what they have and we don't yet**.
 6. Works with your tools: `git`, `fj`, `gt`, T3 Code, existing workflows. Only what was tested.
 7. An honest status: young, written in a pre-alpha language, built with AI, how data is protected.
 8. Links to documentation, contributing, licence. What is in the README today about layout and development moves to CONTRIBUTING.md.
@@ -124,7 +128,9 @@ Each later phase updates the README when a feature really works.
 
 **Benchmark.** Numbers are only printed when anybody can repeat them:
 - Current stable Forgejo and Gitea in their official builds and with their recommended settings, SQLite, the same machine, the same limits, the same repositories (small, `git/git`, many files, many images). They get the same care as ours: warm caches, indexes built.
-- Measured: memory when idle and under load, start until the first answer, size of the download, pages of the repository, a file, history and a diff (server time, and in the browser until drawn), clone, fetch and push over HTTP and SSH, many at once, and disk space after maintenance.
+- **Resources:** memory when idle, under load and at its peak; CPU time and CPU cycles for each request and each Git operation, with the Git processes that the server starts counted in; reading from and writing to disk; size on disk. Cycles come from `perf` where the machine allows it, otherwise CPU time from the control group. GitHub's machines may not give cycles, so those are measured on a machine of our own, and it says which.
+- **Work for agents:** the same tasks on all three, by API and command line: find and read a file, open and review a merge request, and later find out why a run failed and search all code. Counted: requests, bytes, tokens of the answers, and time. The tasks are fixed before anything is measured, so that they are not chosen to suit us.
+- **Speed:** start until the first answer, size of the download, pages of the repository, a file, history and a diff (server time, and in the browser until drawn), clone, fetch and push over HTTP and SSH, many at once, and disk space after maintenance.
 - Several runs in changing order, median and spread, exact versions and dates. One script, a workflow on GitHub's x86-64 and arm64 machines, and `docs/BENCHMARK.md` with everything, **including where we are slower**.
 - The README says why something is quicker only if the cause was measured too. Where there is no difference, it says so. Clone and push are mostly Git's own work in all three.
 - Names of other projects are used factually and with respect. Differences are dated, because they age.
