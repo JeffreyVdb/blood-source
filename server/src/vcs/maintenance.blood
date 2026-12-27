@@ -271,8 +271,25 @@ priv fn clear_unfinished(repo: Repository) needs { std.sys.Fs } fails { Error } 
 /// anew, without commits that no ref leads to any more: they may be about to go.
 priv fn graph_commits(repo: Repository, fresh: bool) needs { Machine } fails { Error } {
     let split = if fresh { "--split=replace" } else { "--split" }
-    long(repo, ["commit-graph", "write", "--reachable", "--changed-paths", split, "--no-progress"])?
+    let written = try long(repo, ["commit-graph", "write", "--reachable", "--changed-paths", split, "--no-progress"])
+    // On a full disk Git can remove an old graph and still report success with the old chain
+    // in place. Unlink just the chain: readers can walk the commits, and Git can build it anew.
+    let dir = "${repo.dir}/objects/info/commit-graphs"
+    let chain = "$dir/commit-graph-chain"
+    try {
+        if std.sys.Fs.exists(chain)? && !whole_chain(dir, std.sys.Fs.read(chain)?)? { std.sys.Fs.remove(chain)? }
+    } catch { e => fail system("check the commit graph chain", e) }
     sync_objects(repo)?
+    written?
+}
+
+priv fn whole_chain(dir: str, bytes: [u8]) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if bytes.is_empty() || bytes[bytes.len() - 1] != '\n' { return false }
+    for line in split_bytes(bytes[0..bytes.len() - 1], '\n') {
+        let id = id_of_digits(line) ?? return false
+        if !std.sys.Fs.exists("$dir/graph-${id.hex()}.graph")? { return false }
+    }
+    true
 }
 
 /// For what holds a lock: see [[slow]].
