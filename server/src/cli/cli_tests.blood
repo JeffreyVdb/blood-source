@@ -11,7 +11,17 @@ test "an answer is words or one line of JSON" {
         assert std.sys.Stdio.Capture.stdout_text()? == "{\"version\":\"1\",\"commit\":\"\\\"c\\\"\"}\n"
         std.sys.Stdio.Capture.clear_stdout()
         answer(VersionAnswer { version: "1", commit: "c" }, Output { json: false })?
-        assert std.sys.Stdio.Capture.stdout_text()? == "${version_line()}\n"
+        assert std.sys.Stdio.Capture.stdout_text()? == "blood-source 1 (commit c)\n"
+    }
+}
+
+test "a commit that the build did not know is empty for programs and said to people" {
+    provide { std.sys.Stdio.Capture } {
+        answer(VersionAnswer { version: "1", commit: "" }, Output { json: false })?
+        assert std.sys.Stdio.Capture.stdout_text()? == "blood-source 1 (unknown commit)\n"
+        std.sys.Stdio.Capture.clear_stdout()
+        answer(VersionAnswer { version: "1", commit: "" }, Output { json: true })?
+        assert std.sys.Stdio.Capture.stdout_text()? == "{\"version\":\"1\",\"commit\":\"\"}\n"
     }
 }
 

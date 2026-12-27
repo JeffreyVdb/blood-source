@@ -29,28 +29,24 @@ need ld.lld lld lld
 need ar binutils binutils
 need readelf binutils binutils
 need python3 python3 python
-if [ -f "$root/web/package.json" ]; then
-    need node "nodejs (22+)" nodejs
-    need npm npm npm
-fi
+need node "nodejs (22+)" nodejs
+need npm npm npm
 if [ "${#missing[@]}" -gt 0 ]; then
     printf 'These programs are needed and missing:\n' >&2
     printf '%s\n' "${missing[@]}" >&2
     exit 1
 fi
-if [ -f "$root/web/package.json" ]; then
-    # shellcheck disable=SC2016 # ${...} is for JavaScript
-    node -e '
-        const wanted = require(process.argv[1]).engines?.node ?? "";
-        const least = wanted.match(/^>=\s*(\d+)\.?(\d*)\.?(\d*)$/)?.slice(1).map(Number) ?? [];
-        const have = process.versions.node.split(".").map(Number);
-        const at = least.findIndex((n, i) => n !== have[i]);
-        if (at >= 0 && have[at] < least[at]) {
-            console.error(`error: web/ needs Node ${wanted}, this is ${process.versions.node}. ` +
-                "The package of Ubuntu 24.04 is too old: see https://nodejs.org/en/download.");
-            process.exit(1);
-        }' "$root/web/package.json"
-fi
+# shellcheck disable=SC2016 # ${...} is for JavaScript
+node -e '
+    const wanted = require(process.argv[1]).engines?.node ?? "";
+    const least = wanted.match(/^>=\s*(\d+)\.?(\d*)\.?(\d*)$/)?.slice(1).map(Number) ?? [];
+    const have = process.versions.node.split(".").map(Number);
+    const at = least.findIndex((n, i) => n !== have[i]);
+    if (at >= 0 && have[at] < least[at]) {
+        console.error(`error: web/ needs Node ${wanted}, this is ${process.versions.node}. ` +
+            "The package of Ubuntu 24.04 is too old: see https://nodejs.org/en/download.");
+        process.exit(1);
+    }' "$root/web/package.json"
 clang_major=$(clang -dumpversion | cut -d. -f1)
 [ "$clang_major" -ge 16 ] || die "Blood needs Clang 16 or later, this is $clang_major"
 for s in address thread undefined; do

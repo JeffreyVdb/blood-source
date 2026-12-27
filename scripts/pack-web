@@ -107,17 +107,18 @@ files.forEach(([path, plain], id) => {
 
   // Vite puts a hash of the content into every name in assets/, and nothing else goes there.
   const immutable = path.startsWith('/assets/') ? 1 : 0;
-  const hash = createHash('sha256').update(plain).digest('hex').slice(0, 32);
   const forms = [plain, gzip(plain), brotli(plain)].map((form, i) =>
     i === 0 || form.length < plain.length * WORTH_IT ? form : undefined,
   );
   const cells = forms.map((form, i) => {
-    if (!form) return '{0, 0}';
+    if (!form) return '{0, 0, ""}';
     total[i] += form.length;
     data.push(`static const unsigned char web_${id}_${i}[] =\n${literal(form)};`);
-    return `{web_${id}_${i}, ${form.length}}`;
+    // Of these very bytes: another compressor can pack the same file differently.
+    const hash = createHash('sha256').update(form).digest('hex').slice(0, 32);
+    return `{web_${id}_${i}, ${form.length}, "${hash}"}`;
   });
-  table.push(`  {"${path}", "${type}", "${hash}", ${immutable}, {${cells.join(', ')}}},`);
+  table.push(`  {"${path}", "${type}", ${immutable}, {${cells.join(', ')}}},`);
 });
 
 mkdirSync(dirname(target), { recursive: true });

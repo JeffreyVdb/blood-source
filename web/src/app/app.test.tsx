@@ -84,6 +84,38 @@ it('says when the server does not answer, and checks again only on request', asy
   expect(fetch).toHaveBeenCalledTimes(2);
 });
 
+it('leaves the focus where the person has moved it during a check', async () => {
+  fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  open('/');
+  await shows('The server does not answer.');
+
+  let respond: (response: Response) => void = () => {};
+  fetch.mockReturnValue(new Promise((resolve) => (respond = resolve)));
+  const button = document.querySelector<HTMLButtonElement>('main button');
+  button?.focus();
+  button?.click();
+  await shows('Checking');
+  const elsewhere = document.querySelector('a');
+  elsewhere?.focus();
+  expect(document.activeElement).toBe(elsewhere);
+  respond(Response.json(ready));
+  await shows('Ready');
+  // The focus would move only after the answer shows.
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(document.activeElement).toBe(elsewhere);
+});
+
+it('moves the focus to the status when nothing has it', async () => {
+  fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  open('/');
+  await shows('The server does not answer.');
+  fetch.mockImplementation(json(ready));
+  // Some browsers don't focus a button that is clicked.
+  document.querySelector<HTMLButtonElement>('main button')?.click();
+  await shows('Ready');
+  await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('Status'));
+});
+
 it('shows the error of the server', async () => {
   fetch.mockImplementation(json({ message: 'Too busy' }, 503));
   open('/');

@@ -9,7 +9,7 @@ namespace bs.system
 @derive(Eq, Show, std.Json)
 pub struct Status {
     pub version: str,
-    /// The commit this program was built from.
+    /// The commit this program was built from. Empty when the build did not know it.
     pub commit: str,
     /// Whether the database answers and still takes changes.
     pub ready: bool,

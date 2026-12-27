@@ -64,12 +64,13 @@ use_blood() {
     export PATH="$dir:$PATH"
 }
 
-# Writes the version and commit that the program reports. The file is not in Git.
+# Writes the version and commit that the program reports. Outside a clone the commit is empty, which
+# is how the program, its API and the web interface say that nobody knows it. The file is not in Git.
 write_build_info() {
     local version commit new
     version=$(manifest_field "$root/server/package.blood" version)
-    commit=$(git -C "$root" rev-parse --short=12 HEAD 2>/dev/null) || commit=unknown
-    if [ "$commit" != unknown ] && [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then
+    commit=$(git -C "$root" rev-parse --short=12 HEAD 2>/dev/null) || commit=
+    if [ -n "$commit" ] && [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then
         commit=$commit-dirty
     fi
     new=$(
@@ -92,7 +93,7 @@ END
 # Installs the web interface's packages, unless those of this lock file are there already.
 install_web() {
     local sum
-    [ -f "$root/web/package.json" ] || return 0
+    [ -f "$root/web/package.json" ] || die "web/package.json is missing"
     have npm || die "npm is needed for web/. Run scripts/setup for help."
     sum=$(sha256sum < "$root/web/package-lock.json")
     if [ "$(cat "$root/web/node_modules/.blood-source-lock" 2>/dev/null)" != "$sum" ]; then
@@ -104,10 +105,8 @@ install_web() {
 
 # Builds the web interface and packs it for the server.
 build_web() {
-    [ -f "$root/web/package.json" ] || return 0
     install_web
     (cd "$root/web" && npm run build)
-    [ -x "$root/scripts/pack-web" ] || die "web/ is there but scripts/pack-web is not, so the binary would lack the web interface"
     "$root/scripts/pack-web"
 }
 
