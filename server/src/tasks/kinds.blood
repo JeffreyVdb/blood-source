@@ -1,0 +1,67 @@
+/// Every kind of task, in one place.
+///
+/// To add one:
+///
+/// 1. A name below, and a line in [[own_kinds]].
+/// 2. A line in [[do_own]] that calls the work. The work is a function beside the code of its subject,
+///    takes the [[Work]] and answers an [[Outcome]]. What it needs goes into [[Tools]].
+/// 3. Whoever needs it done calls `bs.tasks.add(bs.tasks.NAME, "$id", bs.db.now())` in the transaction of
+///    the change. A kind that repeats is added by its schedule.
+///
+/// The work has to bear being done twice. It holds no transaction open while it waits for Git or for
+/// another server. If it takes longer than a second, it looks at `bs.vcs.Engine.is_halted()` now and
+/// then, and answers `.Later { at: bs.db.now() }` when the server stops.
+namespace bs.tasks
+
+/// Deletes what has expired: old sessions and sign-ins, repositories and accounts whose time is over.
+pub const CLEANUP: str = "cleanup"
+/// Packs every repository as a whole. Each is packed by itself when it is due, so nobody has to start this.
+pub const PACK_ALL: str = "pack-all"
+
+priv fn own_kinds() -> Vec<Kind> {
+    [
+        Kind { name: CLEANUP.clone(), lane: .Data, start: .Every("@every 1h") },
+        Kind { name: PACK_ALL.clone(), lane: .Heavy, start: .ByHand, other_name: "git_gc_repos" },
+    ]
+}
+
+/// All of them, also those of a program for tests.
+pub fn known_kinds() -> Vec<Kind> needs { More } {
+    let out = own_kinds()
+    for k in More.all() { out.push(k.clone()) }
+    out
+}
+
+/// What the work of all kinds may use.
+pub bundle Tools = {
+    sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store.Bell, bs.repositories.Repositories, bs.maintenance.Orders,
+}
+
+priv fn do_own(w: Work) -> Option<Outcome> needs { Tools } {
+    if w.kind == CLEANUP { return .Some(bs.maintenance.clean_up(w)) }
+    if w.kind == PACK_ALL { return .Some(bs.maintenance.pack_everything(w)) }
+    .None
+}
+
+/// The kinds, and what does them.
+pub service Kinds {
+    fn all() -> Vec<Kind>;
+    fn work(w: Work) -> Outcome;
+}
+
+pub layer Kinds.Live(db: bs.store.Handle): Kinds needs { Tools, More } {
+    fn all() -> Vec<Kind> { known_kinds() }
+    fn work(w: Work) -> Outcome { do_own(w) ?? More.work(w, db) }
+}
+
+/// Kinds that only a program for tests has: see `testing/task_server.blood`. In `blood-source` it is
+/// always [[More.None]].
+pub shareable service More {
+    fn all() -> Vec<Kind>;
+    fn work(w: Work, db: bs.store.Handle) -> Outcome;
+}
+
+pub layer More.None: More {
+    fn all() -> Vec<Kind> { [] }
+    fn work(w: Work, _: bs.store.Handle) -> Outcome { .Failed { reason: "This version does not know this kind of task." } }
+}

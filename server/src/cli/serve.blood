@@ -106,7 +106,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     let served = provide {
         bs.secrets.Secrets.Live, bs.oidc.Provider.Live(config.oidc),
         bs.vcs.Engine.Of(git), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.maintenance.Orders.Live,
-        bs.browse.Cache.Live(config.cache.memory_mb * 1_048_576),
+        bs.store.BellOf(store.handle()), bs.maintenance.Orders.Ringing, bs.browse.Cache.Live(config.cache.memory_mb * 1_048_576),
     } {
         try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config)
     }
@@ -219,8 +219,11 @@ priv fn serve_all(
     stopper: httpd.Stopper,
     limits: httpd.Config,
     config: bs.config.Config,
-) needs { Machine, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders } fails { Problem } {
-    let repaired = try repair(db, config.data)
+) needs { Machine, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell } fails { Problem } {
+    let repaired = try {
+        repair(db, config.data)?
+        begin_tasks(db)?
+    }
     if repaired is .Err(e) {
         httpd.Listener.close(move listener)
         close_doors(move doors)
@@ -257,11 +260,14 @@ priv fn serve_all(
         let comparing = fork { compare_all(db, config.data, comparing_ends) }
         let house = fork { maintain_until_halted(db, bs.store.Layout.new(config.data)) }
         let counter = fork { count_until_halted(db, bs.store.Layout.new(config.data)) }
+        let keepers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for i in 0..bs.tasks.threads(bs.tasks.known_kinds()) { keepers.push_linear(fork { keep_until_halted(i, db, bs.store.Layout.new(config.data)) }) }
         let served = provide { bs.web.Site(db, setup) } { try httpd.serve(move listener, stopper, limits) }
         stopper.stop()
         stop.cancel()
         // It can go on where it was at the next start, so nobody waits for it.
         bs.vcs.Engine.halt()
+        bs.store.Bell.ring(bs.store.STOPPING)
         std.tasks.Task.join_ok(move comparing)
         finish.tell()
         // Sessions may take a while to finish. A second signal ends the process at once, as before.
@@ -271,6 +277,7 @@ priv fn serve_all(
         std.tasks.Task.join_ok(move link)
         std.tasks.Task.join_ok(move house)
         std.tasks.Task.join_ok(move counter)
+        for t in move keepers { std.tasks.Task.join_ok(move t) }
         served
     }
     bs.link.end(move entry)
@@ -329,16 +336,35 @@ priv fn log_repaired(what: str, done: bs.pushes.Repaired) needs { std.Log } {
 
 /// The thread that maintains repositories.
 priv fn maintain_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
-    csqlite.Sys, std.sys.Clock, std.Log, bs.ops.Disk, bs.secrets.Secrets, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders,
+    csqlite.Sys, std.sys.Clock, std.Log, bs.ops.Disk, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell,
 } {
-    provide { bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live } {
-        bs.maintenance.keep_house(l)
+    provide { bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l) } { bs.maintenance.keep_house(l) }
+}
+
+/// What the work of tasks needs, in one place for [[begin_tasks]] and the threads.
+priv bundle TaskMachine = {
+    csqlite.Sys, std.sys.Clock, std.Log, bs.secrets.Secrets, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders, bs.store.Bell, bs.tasks.More,
+}
+
+/// One of the threads that do tasks.
+priv fn keep_until_halted(thread: u64, db: bs.store.Handle, l: bs.store.Layout) needs { TaskMachine } {
+    provide {
+        bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live, bs.tasks.Kinds.Live(db),
+    } { bs.tasks.keep(thread) }
+}
+
+/// Puts back the tasks that were running when the last server ended. Before any thread takes one.
+priv fn begin_tasks(db: bs.store.Handle) needs { csqlite.Sys, std.sys.Clock, std.Log, bs.tasks.More } fails { Problem } {
+    provide { bs.store.Database(db) } {
+        bs.tasks.begin(bs.tasks.known_kinds()) catch {
+            p => fail Problem { what: "The list of tasks could not be brought up to date. ${p.message()}", next: "Correct this, then start the server again." },
+        }
     }
 }
 
 /// The thread that counts commits for the activity of accounts.
 priv fn count_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
-    csqlite.Sys, std.sys.Clock, std.sys.Random, std.Log, bs.vcs.VersionControl, bs.vcs.Engine,
+    csqlite.Sys, std.sys.Clock, std.sys.Random, std.Log, bs.vcs.VersionControl, bs.vcs.Engine, bs.store.Bell,
 } {
     provide { bs.store.Database(db) } { bs.activity.follow_repositories(l) }
 }
@@ -347,8 +373,8 @@ priv fn count_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
 /// settings does not update the database.
 priv fn open_ssh(config: bs.config.Config) -> Vec<bs.link.Door> needs { Machine } fails { Problem } {
     let doors = Vec.new_linear<bs.link.Door>()
-    // One for maintenance, and one that counts commits.
-    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 2
+    // One for maintenance, one that counts commits, and those that do tasks.
+    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 2 + bs.tasks.threads(bs.tasks.known_kinds())
     let most = std.tasks.Tasks.carrier_limit()
     if need > most {
         close_doors(move doors)

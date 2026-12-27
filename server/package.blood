@@ -10,6 +10,8 @@ Package {
         Dep { name: "markdown", caps: [] }
         Dep { name: "httpd", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
+        // Reads cron rules.
+        Dep { name: "schedule", source: .Blood, caps: [.Clock] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "toml", source: .Blood, caps: [] }
