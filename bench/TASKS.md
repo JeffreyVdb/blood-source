@@ -49,7 +49,7 @@ Blood Source has its defaults. Forgejo and Gitea have their defaults too, except
 |---|---|
 | `forgejo`, `gitea`, `blood-source` | As above. This is what is compared first |
 | `forgejo-durable`, `gitea-durable` | `[git.config] core.fsync = all`, `core.fsyncMethod = fsync`, `receive.fsckObjects = true`. Blood Source always has Git sync everything to disk and check what a push brings. By default they leave this to Git's own defaults, which sync less and check less. Only pushes are measured |
-| `forgejo-lean`, `gitea-lean` | What Blood Source does not have yet is switched off, as far as a documented setting does it: units of repositories (issues, pull requests, wiki, projects, packages, actions, releases), Actions, packages, mirrors, the search index for issues, the OAuth2 provider, API documentation, timed tasks. Only start and memory are measured |
+| `forgejo-lean`, `gitea-lean` | What Blood Source does not have yet is switched off, as far as a documented setting does it: units of repositories (issues, pull requests, wiki, projects, packages, actions, releases), Actions, packages, mirrors, the search index for issues, the OAuth2 provider, API documentation, and the timed tasks for mirrors, packages and Actions. Only start and memory are measured |
 
 Issues, merge requests, Actions, packages, a wiki and much more are in Forgejo and Gitea and not in Blood Source. They cost memory and start-up time, also when nobody uses them. Every table of memory or start-up time says so.
 
@@ -116,12 +116,14 @@ Seen by somebody who is not signed in.
 | `dir-many` | `all/` in `many`, 5,000 entries |
 | `file` | `convert.c`, 2,062 lines, with colours |
 | `history` | The newest commits of `git` |
-| `history-file` | Those that changed `Makefile` |
+| `history-file` | Those that changed `Makefile`, 50 of them |
 | `diff` | Commit `7ae23630c3ed`: 4 files, 81 lines |
 | `diff-wide` | Commit `014c454799db`: 24 files, 138 lines |
 | `blame` | `convert.c` |
+| `file-once` | 100 files of `git`, each asked for once and by nobody before |
+| `diff-once` | 100 commits of `git`, the same way |
 
-- **A page view is every request that the browser makes for the page**, except scripts, styles, fonts and pictures, which it keeps. For Forgejo and Gitea that is the HTML and what their scripts fetch afterwards. For us it is an empty HTML shell, who is signed in, and the data. Chrome records which requests these are, for each program on a warm server, and the load generator repeats them one after the other. Our browser sends some of ours at the same time, so this is to our disadvantage.
+- **A page view is every request that the browser makes for the page**, except scripts, styles, fonts and pictures, which it keeps. For Forgejo and Gitea that is the HTML and what their scripts fetch afterwards. For us it is an empty HTML shell, who is signed in, and the data. Chrome records which requests these are, for each program on a warm server, and the load generator repeats them one after the other. A browser sends some of ours at the same time, so this is to our disadvantage. For pages that nobody has asked for before, our interface asks a second time if the first answer left out what took long. There that second request is always made, needed or not.
 - **Server time:** 10 page views to warm up, then 40 over one connection. The cookie that Forgejo and Gitea give is sent back, as a browser does.
 - **In the browser**, each time in a new profile, 1440 by 900: from the start of the navigation until the content is drawn, once with an empty cache (**first visit**) and once again (**again**). Two moments: **first screen**, when a given text of the first screen is in the page and the next frame has been drawn, and **complete**, when also the last entry is there and, in directories, its last commit. The texts are the same for all. Files, blame and diffs have only the first screen, because Blood Source puts only visible lines into the page. "Largest contentful paint", which Chrome defines, is given too, because it is not our definition.
 - **First page after a start:** `home` in the browser, right after the first answer of the server, once in each visit. Its caches are empty.
@@ -130,6 +132,7 @@ Seen by somebody who is not signed in.
 ### Many at once
 
 - **Mixed load:** 16 connections for 30 seconds, each asking for one page view after the other. In 20 views: 4 `home`, 4 `home-small`, 4 `file`, 2 `history`, 2 `diff`, 1 each of `dir`, `history-file`, `blame`, `home-images`, shuffled with a fixed seed. Page views per second, and the median, 95% and 99% of their times.
+- **Every page once:** the same for 30 seconds with files and commits of `git` in turns, no page twice. Blood Source keeps finished answers in memory, up to 128 MB by default, and the mixed load above asks for the same pages again and again. That suits us. This one does not.
 - **8 shallow clones** of `git` at the same time, until the last one is done.
 
 ### Git
@@ -176,6 +179,7 @@ Chosen now, whoever wins, always for the plain variants and in this order, and f
 What we saw while preparing, and what it means:
 
 - **Our pages are drawn by the browser**, theirs by the server. Less work on the server is more work in the browser. That is why both are measured, and why a page view is all requests.
+- **The history of one file** leaves out merges in Blood Source. Forgejo and Gitea list them. So `history-file` is not quite the same work.
 - **Pages do not show exactly the same.** Forgejo and Gitea show the languages of a repository, stars, watchers, forks, and a search field; Gitea shows a file tree in directories. Blood Source shows a graph beside the history, and a file tree beside files.
 - **They show up to 1,000 entries of a file tree for each API request**, we up to 10,000. Which costs an agent more depends on where the file is.
 - **Reading a part of a file** works in their API (`Range`), and not in ours.

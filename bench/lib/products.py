@@ -4,8 +4,6 @@ Every setting that is not the default of its program has a reason in bench/TASKS
 """
 
 import json
-import re
-import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,6 +20,9 @@ COMMON = {
     "security": {"INSTALL_LOCK": "true"},
     "service": {"DISABLE_REGISTRATION": "true"},
     "cron.update_checker": {"ENABLED": "false"},
+    # Only so that the maintenance of git/git is not cut off after 60 seconds.
+    "cron.git_gc_repos": {"TIMEOUT": "15m"},
+    "git.timeout": {"GC": "900"},
 }
 # Git syncs everything it writes, and checks what a push brings, as Blood Source always does.
 DURABLE = {"git.config": {"core.fsync": "all", "core.fsyncMethod": "fsync", "receive.fsckObjects": "true"}}
@@ -34,8 +35,9 @@ LEAN = {
     "indexer": {"ISSUE_INDEXER_TYPE": "db"},
     "oauth2": {"ENABLED": "false"},
     "api": {"ENABLE_SWAGGER": "false"},
-    "webfinger": {},
-    "cron": {"ENABLED": "false"},
+    "cron.update_mirrors": {"ENABLED": "false"},
+    "cron.cleanup_packages": {"ENABLED": "false"},
+    "cron.cleanup_actions": {"ENABLED": "false"},
 }
 VARIANTS = {
     OURS: (OURS, []),
@@ -49,14 +51,11 @@ VARIANTS = {
 PLAIN = [OURS, FORGEJO, GITEA]
 
 
-def ini(program, extra, secrets, ports):
+def ini(extra, secrets, ports):
     merged = {}
     for part in [COMMON, *extra, secrets]:
         for section, values in part.items():
             merged.setdefault(section, {}).update(values)
-    if program == GITEA:
-        # Forgejo's default. Gitea's documentation recommends it when writes wait for each other.
-        merged["database"]["SQLITE_JOURNAL_MODE"] = "WAL"
     lines = []
     for section, values in merged.items():
         if values:
