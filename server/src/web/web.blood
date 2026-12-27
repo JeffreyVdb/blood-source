@@ -13,6 +13,17 @@ namespace bs.web
 // The number of each subject. The id of a route is this number times `IDS`, plus its own.
 priv const SERVER: u32 = 1
 priv const SIGNIN: u32 = 20
+priv const INSTANCE: u32 = 2
+priv const USER: u32 = 3
+priv const USERS: u32 = 4
+priv const KEYS: u32 = 5
+priv const TOKENS: u32 = 6
+priv const ORGS: u32 = 7
+priv const TEAMS: u32 = 8
+priv const ADMIN: u32 = 9
+priv const AGENTS: u32 = 10
+priv const INVITATIONS: u32 = 11
+priv const SESSIONS: u32 = 12
 
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000
@@ -67,6 +78,17 @@ priv fn all_routes() -> Vec<Route> {
     let all: Vec<Route> = []
     add_subject(mut all, SERVER, bs.web.server.routes())
     add_subject(mut all, SIGNIN, bs.web.signin.routes())
+    add_subject(mut all, INSTANCE, bs.web.instance.routes())
+    add_subject(mut all, USER, bs.web.user.routes())
+    add_subject(mut all, USERS, bs.web.users.routes())
+    add_subject(mut all, KEYS, bs.web.keys.routes())
+    add_subject(mut all, TOKENS, bs.web.tokens.routes())
+    add_subject(mut all, ORGS, bs.web.orgs.routes())
+    add_subject(mut all, TEAMS, bs.web.teams.routes())
+    add_subject(mut all, ADMIN, bs.web.admin.routes())
+    add_subject(mut all, AGENTS, bs.web.agents.routes())
+    add_subject(mut all, INVITATIONS, bs.web.invitations.routes())
+    add_subject(mut all, SESSIONS, bs.web.sessions.routes())
     all
 }
 
@@ -94,6 +116,17 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
     match subject {
         SERVER => bs.web.server.handle(mut call, id)?,
         SIGNIN => bs.web.signin.handle(mut call, id)?,
+        INSTANCE => bs.web.instance.handle(mut call, id)?,
+        USER => bs.web.user.handle(mut call, id)?,
+        USERS => bs.web.users.handle(mut call, id)?,
+        KEYS => bs.web.keys.handle(mut call, id)?,
+        TOKENS => bs.web.tokens.handle(mut call, id)?,
+        ORGS => bs.web.orgs.handle(mut call, id)?,
+        TEAMS => bs.web.teams.handle(mut call, id)?,
+        ADMIN => bs.web.admin.handle(mut call, id)?,
+        AGENTS => bs.web.agents.handle(mut call, id)?,
+        INVITATIONS => bs.web.invitations.handle(mut call, id)?,
+        SESSIONS => bs.web.sessions.handle(mut call, id)?,
         _ => (),
     }
 }

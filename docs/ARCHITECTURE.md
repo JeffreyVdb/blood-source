@@ -44,6 +44,7 @@ In `server/src/`, one directory per namespace:
 | `bs.repositories` | Finding, listing, creating, changing, deleting and purging repositories, and their directories | 2 |
 | `bs.pushes` | The record of every change of a ref | 2 |
 | `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
+| `bs.admin` | What the one who runs the server can do to accounts: one function, for the command and for the control socket | 2 |
 | `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the other end for commands | 2 |
 
 ## Rules
@@ -105,13 +106,15 @@ After an I/O error or damage in the file the database stops writing until the ne
 
 ## How to add something
 
-**A route.** In the file of its subject, `server/src/web/<subject>.blood`: a constant for its id, a line in `routes()`, an arm in `handle`. The handler reads the request, calls a service and ends with `bs.web.reply_json` or `bs.web.reply_error`. HEAD, 405, 404, the request id, security headers and the access log come by themselves. A new subject is such a file with a namespace of its own, a number in `web.blood`, and a line each in `all_routes` and `answer`. The test "no two addresses clash" names both addresses when two have the same id or pattern.
+**A route.** In the file of its subject, `server/src/web/<subject>.blood`: a constant for its id, a line in `routes()`, an arm in `handle`. The handler asks who sent the request with `bs.web.who_asks`, or `bs.web.signed_in` if strangers get nothing. Then it reads the request, calls a service with that subject and ends with `bs.web.reply_json`. What cannot be done it fails with, as a `Refusal` or the `Problem` of the service, and `bs.web` turns that into status and message. Lists use `wanted_page` and `set_page_headers`. HEAD, 405, 404, the request id, security headers and the access log come by themselves. A new subject is such a file with a namespace of its own, a number in `web.blood`, and a line each in `all_routes` and `dispatch`. The test "no two addresses clash" names both addresses when two have the same id or pattern. Another test walks over all addresses as a stranger and as somebody unrelated: it fails until `decisions()` in `routes_tests.blood` says what they get.
 
 **A service.** `server/src/<subject>/`: a `service` with plain types and named failures, and a layer `<Service>.Live` that `needs { sql.Db }`. `server/src/system/system.blood` is the example. Then name the service in `bs.web.Services` and provide its layer in `bs.web.Site`, the only place that does so. `sql.Db` cannot cross threads, which is why `Site` holds a `bs.store.Handle` and each request provides its own.
 
 **A migration.** `server/src/store/migrations/<version>_<name>.blood`, a line in `migrations()`, and the line in `migrations.lock` that the test asks for. A merged one never changes.
 
 **An answer on a local socket.** `bs.link` reads and checks what was asked and calls one of the services `Keys`, `Sessions`, `Hooks` and `Admin` in `server/src/link/requests.blood`. `bs.cli.serve` provides their layers, in one place. `bs.testing.link_desk` has simple ones for tests.
+
+**A task of `blood-source admin`.** A variant in `bs.admin.Task`, its arm in `do_task`, and its arguments in `server/src/cli/admin.blood`. The command sends it to the server that runs, or does it itself when none does.
 
 **A command.** A file in `server/src/cli/` with its arguments and one function, a variant in `Command` and an arm in `dispatch`. It ends with an `Exit` or fails with a `Problem`, which says what happened and what to do next. What it needs of the machine goes into `Machine` and `main`.
 

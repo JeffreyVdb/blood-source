@@ -15,6 +15,8 @@ pub struct Filter {
     /// Part of a name or full name.
     pub text: str = "",
     pub kind: Option<Kind> = .None,
+    /// Only people and agents.
+    pub no_organisations: bool = false,
 }
 
 @derive(Eq, Show)
@@ -166,11 +168,15 @@ priv fn find_account(who: bs.access.Subject, name: str) -> Found needs { sql.Db 
 }
 
 priv fn list_accounts(who: bs.access.Subject, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Account> needs { sql.Db } fails { Problem } {
-    require(who, .ReadAccount, .Account { id: 0, belongs_to: .None })?
+    // Whoever asks for organisations only needs the right to read those.
+    if filter.kind == .Some(.Organisation) {
+        require(who, .ReadOrganisation, .Organisation(bs.access.Organisation { is_private: false }))?
+    } else { require(who, .ReadAccount, .Account { id: 0, belongs_to: .None })? }
     let v = viewer(who)
     let kind: Option<str> = if filter.kind is .Some(k) { .Some(k.word()) } else { .None }
     let pattern = bs.db.containing(std.text.ascii_lower_str(filter.text))
     let wanted = sql"a.deleted_at IS NULL AND ($kind IS NULL OR a.kind = $kind)
+        AND (NOT ${filter.no_organisations} OR a.kind <> 'organisation')
         AND (a.name_key LIKE $pattern ESCAPE '\\' OR lower(a.full_name) LIKE $pattern ESCAPE '\\')
         AND (${v.sees_all} OR a.disabled_at IS NULL)
         AND (${v.sees_all} OR a.is_private = 0
@@ -183,7 +189,8 @@ priv fn list_accounts(who: bs.access.Subject, filter: Filter, page: bs.db.Page) 
     bs.db.Listed { items, total }
 }
 
-priv fn insert_person(who: bs.access.Subject, person: NewPerson) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
+/// In a transaction of the caller, who has checked `who`.
+pub fn insert_person(who: bs.access.Subject, person: NewPerson) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
     let made = insert(Draft { kind: .Person, name: person.name.clone(), full_name: person.full_name.clone(), is_admin: person.is_admin }, who.account_id())?
     if person.email is .Some(address) { let _ = insert_email(made.id, address, true)? }
     made

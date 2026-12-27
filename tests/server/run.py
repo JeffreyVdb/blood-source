@@ -339,7 +339,7 @@ class Answers(Case):
 
     def test_unknown_addresses(self):
         server = self.serve()
-        for path in ("/api", "/api/", "/api/v1/user", "/api/blood-source/v1/statu", STATUS + "/", "/api/v1/%2e%2e/x"):
+        for path in ("/api", "/api/", "/api/v1/nothing", "/api/blood-source/v1/statu", STATUS + "/", "/api/v1/%2e%2e/x"):
             for method in ("GET", "POST"):
                 self.is_error(server.ask(path, method, headers={"Accept": "text/html"}), 404)
         self.assertEqual(server.ask("/assets/none.js", headers={"Accept": "text/html"}).status, 404)

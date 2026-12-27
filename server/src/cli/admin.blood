@@ -1,0 +1,349 @@
+/// `blood-source admin`: accounts, from the machine that the server runs on. What it does is in
+/// `bs.admin`. This file reads arguments, and finds out who does the work.
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum AdminArguments {
+    @cli.Command(help: "Create, list and change people")
+    Person(AdminPersonArguments),
+    @cli.Command(help: r#"Invite somebody to create an account
+
+It prints a link to send, or only the code if public_url is not in the settings.
+Whoever has it can use it once."#)
+    Invite(AdminInviteArguments),
+    @cli.Command(help: "Create access tokens")
+    Token(AdminTokenArguments),
+    @cli.Command(help: "Add SSH keys")
+    Key(AdminKeyArguments),
+}
+
+@derive(cli.Command)
+pub enum AdminPersonArguments {
+    @cli.Command(help: r#"Create an account for a person
+
+Without a password, the person signs in through the identity provider, or after
+"admin person set-password"."#)
+    Create(AdminCreateArguments),
+    @cli.Command(help: "List people and agents")
+    List(Output),
+    @cli.Command(help: r#"Shut somebody out at once, with all their agents
+
+Nothing is deleted. "admin person enable" lets them in again."#)
+    Disable(AdminNameArguments),
+    @cli.Command(help: "Let a disabled account in again")
+    Enable(AdminNameArguments),
+    @cli.Command(help: "Make a person an administrator of the site")
+    SetAdmin(AdminNameArguments),
+    @cli.Command(help: "Make an administrator an ordinary person")
+    UnsetAdmin(AdminNameArguments),
+    @cli.Command(help: r#"Set the password of a person, and sign them out everywhere
+
+The password is never an argument, because other users of the machine can see
+those. Use --password-file or --password-stdin."#)
+    SetPassword(AdminPasswordArguments),
+    @cli.Command(help: "Confirm that an email address belongs to a person")
+    VerifyEmail(AdminEmailArguments),
+}
+
+@derive(cli.Command)
+pub struct AdminCreateArguments {
+    @cli.Command(positional: true, value_name: "NAME", help: "The name of the account")
+    pub name: str,
+    @cli.Command(value_name: "EMAIL", help: "Their email address. It counts as confirmed")
+    pub email: Option<str>,
+    @cli.Command(help: "Make them an administrator of the site")
+    pub admin: bool,
+    @cli.Command(value_name: "FILE", help: "Read the password from the first line of FILE")
+    pub password_file: Option<str>,
+    @cli.Command(help: "Read the password from standard input")
+    pub password_stdin: bool,
+    pub output: Output,
+}
+
+@derive(cli.Command)
+pub struct AdminNameArguments {
+    @cli.Command(positional: true, value_name: "NAME", help: "The name of the account")
+    pub name: str,
+    pub output: Output,
+}
+
+@derive(cli.Command)
+pub struct AdminPasswordArguments {
+    @cli.Command(positional: true, value_name: "NAME", help: "The name of the account")
+    pub name: str,
+    @cli.Command(value_name: "FILE", help: "Read the password from the first line of FILE")
+    pub password_file: Option<str>,
+    @cli.Command(help: "Read the password from standard input")
+    pub password_stdin: bool,
+    pub output: Output,
+}
+
+@derive(cli.Command)
+pub struct AdminEmailArguments {
+    @cli.Command(positional: true, value_name: "NAME", help: "The name of the account")
+    pub name: str,
+    @cli.Command(positional: true, value_name: "EMAIL", help: "An address that the account has")
+    pub email: str,
+    pub output: Output,
+}
+
+@derive(cli.Command)
+pub struct AdminInviteArguments {
+    @cli.Command(value_name: "EMAIL", help: "Only for who signs in through the identity provider with this address")
+    pub email: Option<str>,
+    @cli.Command(help: "Make them an administrator of the site")
+    pub admin: bool,
+    @cli.Command(value_name: "N", help: "How long the invitation is valid, up to 30 days [default: 7]")
+    pub days: Option<i64>,
+    pub output: Output,
+}
+
+@derive(cli.Command)
+pub enum AdminTokenArguments {
+    @cli.Command(help: r#"Create an access token for a person or an agent
+
+Standard output gets the token and nothing else. It is shown this once."#)
+    Create(AdminNewTokenArguments),
+}
+
+@derive(cli.Command)
+pub struct AdminNewTokenArguments {
+    @cli.Command(positional: true, value_name: "NAME", help: "The name of the account")
+    pub account: str,
+    @cli.Command(value_name: "TEXT", help: "What the token is called in lists")
+    pub name: str,
+    @cli.Command(value_name: "SCOPES", help: "What it may do, such as read:user,write:repository, or all")
+    pub scopes: str,
+    @cli.Command(value_name: "N", help: "End it after N days [default: never]")
+    pub days: Option<i64>,
+    pub output: Output,
+}
+
+@derive(cli.Command)
+pub enum AdminKeyArguments {
+    @cli.Command(help: "Add an SSH key to a person or an agent")
+    Add(AdminAddKeyArguments),
+}
+
+@derive(cli.Command)
+pub struct AdminAddKeyArguments {
+    @cli.Command(positional: true, value_name: "NAME", help: "The name of the account")
+    pub name: str,
+    @cli.Command(positional: true, value_name: "FILE", help: "The public key, such as id_ed25519.pub")
+    pub file: str,
+    @cli.Command(value_name: "TEXT", help: "What the key is called in lists [default: the comment in the key]")
+    pub title: Option<str>,
+    pub output: Output,
+}
+
+priv fn admin(globals: Globals, a: AdminArguments) -> Exit needs { Machine } fails { Problem } {
+    match a {
+        .Person(p) => admin_person(globals, p)?,
+        .Invite(i) => admin_one(globals, .Invite { email: i.email.clone(), is_admin: i.admin, days: i.days ?? 7 }, i.output)?,
+        .Token(.Create(t)) => {
+            let scopes = [s.trim().clone() for s in t.scopes.split(",")]
+            admin_one(globals, .CreateToken { name: t.account.clone(), title: t.name.clone(), scopes, days: t.days }, t.output)?
+        },
+        .Key(.Add(k)) => {
+            let key = read_small(k.file, "key")?
+            // A mistake that would put the wrong half onto the server.
+            if key.contains("PRIVATE KEY") {
+                fail Problem { what: "This file holds a private key. It was not used.", next: "Give the file beside it that ends in .pub.", exit: .Misused }
+            }
+            admin_one(globals, .AddKey { name: k.name.clone(), title: k.title.clone(), key: key.trim().clone() }, k.output)?
+        },
+    }
+}
+
+priv fn admin_person(globals: Globals, a: AdminPersonArguments) -> Exit needs { Machine } fails { Problem } {
+    match a {
+        .Create(c) => {
+            let password = read_password(c.password_file, c.password_stdin)?
+            admin_one(globals, .CreatePerson { name: c.name.clone(), email: c.email.clone(), is_admin: c.admin, password }, c.output)?
+        },
+        .List(output) => admin_list(globals, output)?,
+        .Disable(n) => admin_one(globals, .Change { name: n.name.clone(), change: .Disable }, n.output)?,
+        .Enable(n) => admin_one(globals, .Change { name: n.name.clone(), change: .Enable }, n.output)?,
+        .SetAdmin(n) => admin_one(globals, .Change { name: n.name.clone(), change: .SetAdmin }, n.output)?,
+        .UnsetAdmin(n) => admin_one(globals, .Change { name: n.name.clone(), change: .UnsetAdmin }, n.output)?,
+        .SetPassword(p) => {
+            let .Some(password) = read_password(p.password_file, p.password_stdin)? else {
+                fail Problem { what: "There is no password.", next: "Give it with --password-file FILE or --password-stdin.", exit: .Misused }
+            }
+            admin_one(globals, .SetPassword { name: p.name.clone(), password }, p.output)?
+        },
+        .VerifyEmail(v) => admin_one(globals, .VerifyEmail { name: v.name.clone(), address: v.email.clone() }, v.output)?,
+    }
+}
+
+/// Does one task and prints the answer.
+priv fn admin_one(globals: Globals, task: bs.admin.Task, output: Output) -> Exit needs { Machine } fails { Problem } {
+    let config = configure(globals, [])?.config
+    match ask_or_do(config, task)? {
+        .Account(a) => answer(a, output)?,
+        .Invitation(i) => answer(i, output)?,
+        .Token(t) => answer(t, output)?,
+        .Key(k) => answer(k, output)?,
+        _ => fail no_sense(),
+    }
+    .Fine
+}
+
+/// All pages, because an answer over the socket has a largest size.
+priv fn admin_list(globals: Globals, output: Output) -> Exit needs { Machine } fails { Problem } {
+    let config = configure(globals, [])?.config
+    let all = AdminPeople { people: [] }
+    let page: u64 = 1
+    loop {
+        let found = ask_or_do(config, .ListPeople { page })?
+        if found is .People { people, total } {
+            for p in people { all.people.push(p.clone()) }
+            if people.is_empty() || all.people.len().to_i64() >= total { break }
+        } else { fail no_sense() }
+        page += 1
+    }
+    answer(all, output)?
+    .Fine
+}
+
+priv fn no_sense() -> Problem {
+    Problem {
+        what: "The answer of the server makes no sense to this program. The task may have been done.",
+        next: "If Blood Source was just updated, restart the server. Then look with \"blood-source admin person list\".",
+    }
+}
+
+/// Lets the server do it if one runs, because only one process may write to the database. Otherwise
+/// this process does it.
+priv fn ask_or_do(config: bs.config.Config, task: bs.admin.Task) -> bs.admin.Answer needs { Machine } fails { Problem } {
+    let request = std.json.encode(bs.admin.Request { op: bs.admin.OP.clone(), task: task.clone() })
+    let done = match try bs.link.ask_admin(bs.link.control_socket(config.data), request) {
+        .Ok(text) => std.json.decode<bs.admin.Answer>(text) catch { _ => fail no_sense() },
+        .Err(.NotRunning { .. }) => do_here(config, task)?,
+        .Err(e) => fail not_asked(e, config.data),
+    }
+    if done is .Refused(r) { fail Problem { what: r.what.clone(), next: r.next.clone(), exit: if r.misused { .Misused } else { .Failed } } }
+    done
+}
+
+priv fn not_asked(e: bs.link.CallError, data: str) -> Problem {
+    match e {
+        .NoAccess { .. } => Problem {
+            what: "This user may not administer the server with the data in $data.",
+            next: "Run the command as the user of the server, such as with \"sudo -u blood-source\", or as root.",
+        },
+        .CutOff => Problem {
+            what: "The server stopped before it answered. What was asked may or may not have been done.",
+            next: "Look with \"blood-source admin person list\" before you try again.",
+        },
+        _ => Problem { what: e.message(), next: "The log of the server says more." },
+    }
+}
+
+priv fn do_here(config: bs.config.Config, task: bs.admin.Task) -> bs.admin.Answer needs { Machine } fails { Problem } {
+    let _ = copenssl.load() catch { e => fail no_openssl(e) }
+    // A mistyped directory should not become a new installation, unless there is something to put into it.
+    if !(task is .CreatePerson { .. }) && !(task is .Invite { .. }) {
+        bs.store.check_source(config.data) catch { e => fail store_refused(e) }
+    }
+    let store = bs.store.open(config.data, .{ readers: 1 }) catch { e => fail store_refused(e) }
+    let done = provide { bs.secrets.Secrets.Live, bs.store.Database(store.handle()) } {
+        provide { bs.admin.Local } { bs.admin.run(task, config.public_url) }
+    }
+    let is_new = store.migrated().from == 0
+    bs.store.Store.close(move store)
+    if is_new {
+        let owner = if std.os.current_euid() == .Some(0) { " It belongs to root, so the server has to run as root too, or it needs another owner." } else { "" }
+        warn("There was no database in ${config.data}, so a new one was created.$owner")
+    }
+    done
+}
+
+/// The password from where the options say. One line end after it does not count.
+priv fn read_password(file: Option<str>, from_stdin: bool) -> Option<str> needs { Machine } fails { Problem } {
+    if file is .Some(_) && from_stdin {
+        fail Problem { what: "--password-file and --password-stdin cannot go together.", next: "Choose one of them.", exit: .Misused }
+    }
+    let text = if file is .Some(path) { read_small(path, "password")? } else if from_stdin {
+        let bytes = std.sys.Stdio.read_all_bytes(MOST_SMALL) catch {
+            _ => fail Problem { what: "The password could not be read from standard input.", next: "Write one line to it.", exit: .Misused },
+        }
+        small_text(bytes.view_of(), "password")?
+    } else { return .None }
+    let line = if text.ends_with("\r\n") { text[0..text.len() - 2].clone() } else if text.ends_with("\n") { text[0..text.len() - 1].clone() } else { text }
+    if line.contains("\n") {
+        fail Problem { what: "The password has more than one line.", next: "Write only the password there.", exit: .Misused }
+    }
+    .Some(line)
+}
+
+/// More than any key or password.
+priv const MOST_SMALL: u64 = 65_536
+
+/// The text of a file, which may also be a pipe.
+priv fn read_small(path: str, what: str) -> str needs { Machine } fails { Problem } {
+    let bytes = std.bytes.Bytes.new()
+    try {
+        let fd = std.sys.Fs.open(path, .Read)?
+        defer std.sys.Fs.close_quiet(move fd)
+        while bytes.len() <= MOST_SMALL {
+            if std.sys.Fs.read_some_max(fd, mut bytes, 4096)? == 0 { break }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail Problem {
+            what: "The $what could not be read from $path: ${kind.message()}.", next: "Check the name and the rights of the file.", exit: .Misused,
+        },
+    }
+    if bytes.len() > MOST_SMALL { fail Problem { what: "The file $path is too large for a $what.", next: "Check that it is the right file.", exit: .Misused } }
+    small_text(bytes.view_of(), what)?
+}
+
+priv fn small_text(bytes: [u8], what: str) -> str fails { Problem } {
+    let text = std.bytes.to_str(bytes) catch { _ => fail Problem { what: "The $what is not text in UTF-8.", next: "Check that it is the right file.", exit: .Misused } }
+    text.clone()
+}
+
+@derive(std.Json)
+priv struct AdminPeople { people: Vec<bs.admin.Account> }
+
+impl Answer for AdminPeople {
+    fn words(a: Self) -> str {
+        if a.people.is_empty() { return "There are no accounts yet. Create one with \"blood-source admin person create NAME --admin\"." }
+        let rows: Vec<Vec<str>> = [["NAME", "KIND", "EMAIL", "NOTES"]]
+        for p in a.people {
+            let notes: Vec<str> = []
+            if p.is_admin { notes.push("administrator") }
+            if p.disabled { notes.push("disabled") }
+            if p.email is .Some(_) && !p.email_verified { notes.push("email not confirmed") }
+            rows.push([p.name.clone(), p.kind.clone(), p.email.clone() ?? "-", std.text.join(notes, ", ")])
+        }
+        columns(rows)
+    }
+}
+
+impl Answer for bs.admin.Account {
+    fn words(a: Self) -> str {
+        let out = "${a.name} is ${if a.disabled { "a disabled" } else { "an active" }} ${if a.is_admin { "administrator" } else { a.kind.clone() }}."
+        if a.email is .Some(address) { out.push(" The email address $address is ${if a.email_verified { "confirmed" } else { "not confirmed" }}.") }
+        out
+    }
+}
+
+impl Answer for bs.admin.Invitation {
+    fn words(a: Self) -> str {
+        let whom = if a.email is .Some(address) { "Only who signs in with $address can use it, once" } else { "Whoever has it can use it once" }
+        let what = if a.is_admin { ", and becomes an administrator" } else { "" }
+        let until = "$whom$what. It is valid until ${a.expires_at}."
+        if a.url is .Some(link) { "$link\n\n$until" } else {
+            "${a.code}\n\n$until\nThis is only the code: set public_url in the settings to get a link."
+        }
+    }
+}
+
+impl Answer for bs.admin.Token {
+    fn words(a: Self) -> str { a.token.clone() }
+}
+
+impl Answer for bs.admin.Key {
+    fn words(a: Self) -> str { "Added the key ${a.title} with the fingerprint ${a.fingerprint}." }
+}
