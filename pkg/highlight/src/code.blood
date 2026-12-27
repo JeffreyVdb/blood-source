@@ -1,0 +1,813 @@
+/// The lexer for programming languages. One loop reads all of them, by the tables of `rules.blood`.
+///
+/// It reads each byte a fixed number of times. Whatever looks ahead either consumes what it saw,
+/// stops after a few bytes, or remembers that it failed, so that no input takes quadratic time.
+namespace highlight
+
+/// Something that was left open to read code, such as a string with `${`.
+@derive(Copy)
+priv struct Frame {
+    /// The quote in `Rules.quotes`, or `IN_JSX`.
+    priv quote: Quote
+    priv jsx: bool = false
+    /// JSX: how many elements are open, and whether the hole is inside a tag.
+    priv level: u64 = 0
+    priv in_tag: bool = false
+    priv closing: bool = false
+    /// Open braces of the code around the string.
+    priv braces: u64
+}
+
+@derive(Copy)
+priv struct Heredoc { priv from: u64, priv to: u64, priv end: u64 }
+
+/// More strings inside strings than this are read as text.
+priv const DEEPEST: u64 = 48
+priv const MOST_HEREDOCS: u64 = 8
+
+/// Where a string or JSX goes on, and whether it stopped to let code be read.
+@derive(Copy)
+priv struct Went { priv to: u64, priv hole: bool }
+
+/// Reads `s` from `from`. With `php` it stops at `?>` and answers where; otherwise it reads to the end.
+priv fn lex_code(mut w: Sink, s: [u8], from: u64, r: Rules, php: bool) -> u64 {
+    let n = s.len
+    let i = from
+    // Whether something that has a value came last, so that `/` divides and `<` compares.
+    let value = false
+    // What the word before says about the next name: 0, DEFINES, NAMES_TYPE or CREATES.
+    let next: u64 = 0
+    let fresh = true
+    // Whether a keyword came last: in `for x in all {`, `all` is a name.
+    let headed = false
+    let braces: u64 = 0
+    let frames: Vec<Frame> = []
+    let waiting: Vec<Heredoc> = []
+    let no_regex_before: u64 = 0
+    let went = Went { to: 0, hole: false }
+    while i < n {
+        let c = s[i]
+        let k = r.kind[c.to_u64()]
+        if (k & SPACE) != 0 {
+            i += 1
+            if c == '\n' {
+                fresh = true
+                // A hole in a string of one line ends with the line, so that one mistake does not colour the rest.
+                while frames.len() > 0 && !frames[frames.len() - 1].jsx && !frames[frames.len() - 1].quote.lines {
+                    braces = frames[frames.len() - 1].braces
+                    frames.truncate(frames.len() - 1)
+                }
+                if waiting.len() > 0 { i = read_heredocs(mut w, s, i, mut waiting) }
+            }
+            continue
+        }
+        if (k & SPECIAL) != 0 {
+            if starts(s, i, r.line) && !(r.language is .Haskell && is_haskell_operator(s, i)) || starts(s, i, r.line2) && !(at(s, i + 1) == '[' && r.sharp is .Attribute) {
+                if r.language is .Lua && at(s, i + 2) == '[' {
+                    let end = long_bracket(s, i + 2)
+                    if end > 0 { put(mut w, i, end, CO); i = end; continue }
+                }
+                let end = line_end(s, i)
+                if php { end = std.num.min(end, find(s[0..end], i, "?>")) }
+                put(mut w, i, end, CO)
+                i = end
+                continue
+            }
+            if starts(s, i, r.open) {
+                let end = comment_end(s, i, r)
+                put(mut w, i, end, CO)
+                i = end
+                continue
+            }
+            let hit = for q in r.quotes {
+                if starts(s, i, q.open) && !(q.block && !opens_block(s, i)) {
+                    went = read_string(mut w, s, i, i + q.open.len(), q, frames.len() < DEEPEST)
+                    if went.hole { frames.push(Frame { quote: q, braces }); braces = 0 }
+                    value = !went.hole
+                    if r.keys && value && at(s, skip_blanks(s, went.to)) == ':' { recolour_last(mut w, i, AT) }
+                    i = went.to
+                    break true
+                }
+            } else { false }
+            if hit { next = 0; fresh = false; continue }
+            if c == '\'' && !(r.tick is .Plain) {
+                let end = character_end(s, i)
+                if end > 0 { put(mut w, i, end, ST); i = end }
+                else if r.tick is .Lifetime && is_word(at(s, i + 1)) {
+                    let end = word_end(s, i + 1)
+                    put(mut w, i, end, TY)
+                    i = end
+                } else { i += 1 }
+                value = true
+                continue
+            }
+            if c == '#' && !(r.sharp is .None) {
+                if r.sharp is .Attribute && (at(s, i + 1) == '[' || (at(s, i + 1) == '!' && at(s, i + 2) == '[')) {
+                    let end = attribute_end(s, i)
+                    put(mut w, i, end, AT)
+                    i = end
+                    value = false
+                    continue
+                }
+                if (r.sharp is .Directive && fresh) || (r.sharp is .Anywhere && is_letter(at(s, i + 1))) {
+                    i = directive(mut w, s, i)
+                    value = false
+                    continue
+                }
+            }
+            if c == '@' && r.attributes && is_word(at(s, i + 1)) {
+                let end = word_end(s, i + 1)
+                while at(s, end) == '.' && is_word(at(s, end + 1)) { end = word_end(s, end + 1) }
+                put(mut w, i, end, if r.language is .Zig { FN } else { AT })
+                i = end
+                value = false
+                next = 0
+                continue
+            }
+            if c == '/' && r.regex && !value && i >= no_regex_before {
+                let end = regex_end(s, i, r.language is .Ruby)
+                if end > 0 { put(mut w, i, end, ST); i = end; value = true; continue }
+                no_regex_before = line_end(s, i)
+            }
+            if c == '<' && r.jsx && !value && begins_jsx(s, i) {
+                went = read_jsx(mut w, s, i, Frame { quote: double(), jsx: true, braces: 0 }, mut frames)
+                if went.hole { frames[frames.len() - 1].braces = braces; braces = 0 }
+                value = !went.hole
+                i = went.to
+                continue
+            }
+            if c == '$' && r.language is .Sql {
+                let end = dollar_quote_end(s, i)
+                if end > 0 { put(mut w, i, end, ST); i = end; value = true; continue }
+            }
+        }
+        if (k & STARTS) != 0 {
+            let start = i
+            i += 1
+            while i < n && (r.kind[s[i].to_u64()] & GOES_ON) != 0 { i += 1 }
+            if i - start <= 3 && !(r.prefix is .None) {
+                let c1 = at(s, i)
+                if c1 == '"' || c1 == '\'' || c1 == '#' {
+                    let p = prefixed(mut w, s, start, i, r, frames.len() < DEEPEST)
+                    if p.went.to > 0 {
+                        if p.went.hole { frames.push(Frame { quote: p.quote, braces }); braces = 0 }
+                        value = !p.went.hole
+                        i = p.went.to
+                        next = 0
+                        fresh = false
+                        continue
+                    }
+                }
+            }
+            if r.language is .Php && c == '$' { value = true; next = 0; fresh = false; continue }
+            if r.language is .Ruby && (at(s, i) == '?' || at(s, i) == '!') && at(s, i + 1) != '=' { i += 1 }
+            let member = start > from && s[start - 1] == '.' && !(start > from + 1 && s[start - 2] == '.')
+                || start > from + 1 && s[start - 1] == '>' && s[start - 2] == '-'
+            let what = if member && !(r.language is .Json) { 0u64 } else { look_up(r, s, start, i) }
+            let c1 = at(s, i)
+            if what == SOFT { what = if next == 0 && makes_keyword(s, i, headed) { KW } else { 0 } }
+            if what >= DEFINES || what == KW {
+                if r.keys || (c1 == ':' && at(s, i + 1) != ':' && what != ITSELF && is_key_language(r.language)) {
+                    // `default:` is a keyword, and `class: "x"` a name.
+                    if s[start] != 'd' || !starts(s, start, "default") { value = true; next = 0; fresh = false; continue }
+                }
+                put(mut w, start, i, KW)
+                next = if what == DEFINES || what == NAMES_TYPE || what == CREATES { what } else { 0 }
+                value = what == ITSELF
+                headed = true
+                fresh = false
+                continue
+            } else if what != 0 {
+                put(mut w, start, i, what)
+                value = true
+                if next != DEFINES || c1 != '.' { next = 0 }
+            } else {
+                let class = name_class(s, start, i, r, next, fresh)
+                put(mut w, start, i, class)
+                value = true
+                if c1 != '.' { next = 0 }
+                if r.language is .Rust && class == FN && c1 == '!' { put(mut w, i, i + 1, FN); i += 1 }
+            }
+            headed = false
+            fresh = false
+            continue
+        }
+        headed = false
+        fresh = false
+        if (k & DIGIT) != 0 {
+            let end = number_end(s, i, r.prefix is .Cpp)
+            put(mut w, i, end, NU)
+            i = end
+            value = true
+            next = 0
+            continue
+        }
+        if c == '{' { braces += 1; value = false; next = 0; i += 1; continue }
+        if c == '}' {
+            i += 1
+            value = false
+            next = 0
+            if braces > 0 { braces -= 1 } else if frames.len() > 0 && !closes_round(frames) {
+                let f = frames[frames.len() - 1]
+                frames.truncate(frames.len() - 1)
+                braces = f.braces
+                if f.jsx {
+                    went = read_jsx(mut w, s, i, f, mut frames)
+                    if went.hole { frames[frames.len() - 1].braces = braces; braces = 0 }
+                } else {
+                    went = read_string(mut w, s, i - 1, i, f.quote, true)
+                    if went.hole { frames.push(f); braces = 0 }
+                }
+                value = !went.hole
+                i = went.to
+            }
+            continue
+        }
+        // Swift's `\(` counts round brackets instead.
+        if closes_round(frames) {
+            if c == '(' { braces += 1 }
+            if c == ')' {
+                if braces > 0 { braces -= 1 } else {
+                    let f = frames[frames.len() - 1]
+                    frames.truncate(frames.len() - 1)
+                    braces = f.braces
+                    went = read_string(mut w, s, i, i + 1, f.quote, true)
+                    if went.hole { frames.push(f); braces = 0 }
+                    value = !went.hole
+                    i = went.to
+                    continue
+                }
+            }
+        }
+        if php && c == '?' && at(s, i + 1) == '>' { return i }
+        if c == '<' && at(s, i + 1) == '<' && waiting.len() < MOST_HEREDOCS {
+            let h = heredoc_at(s, i, r.language, value)
+            if h.to > 0 {
+                put(mut w, i, h.end, ST)
+                waiting.push(h)
+                i = h.end
+                value = true
+                continue
+            }
+        }
+        if r.language is .Lua && c == '[' {
+            let end = long_bracket(s, i)
+            if end > 0 { put(mut w, i, end, ST); i = end; value = true; continue }
+        }
+        if r.language is .Ruby {
+            let end = ruby_literal(mut w, s, i, value)
+            if end > 0 { i = end; value = true; continue }
+        }
+        if r.language is .Zig && c == '\\' && at(s, i + 1) == '\\' {
+            let end = line_end(s, i)
+            put(mut w, i, end, ST)
+            i = end
+            continue
+        }
+        // `=begin` in Ruby and the bodies of macros aside, everything else is an operator or a bracket.
+        value = c == ')' || c == ']'
+        if c != '*' && c != '&' && c != '.' { next = 0 }
+        i += 1
+    }
+    n
+}
+
+priv fn closes_round(frames: Vec<Frame>) -> bool {
+    frames.len() > 0 && !frames[frames.len() - 1].jsx && frames[frames.len() - 1].quote.hole is .Swift
+}
+
+/// Languages where `name:` is a key or an argument, so that a keyword there is only a name.
+priv fn is_key_language(l: Language) -> bool { l is .JavaScript | .TypeScript | .Tsx | .Swift | .Ruby | .Blood | .Dart | .Hcl }
+
+/// A soft keyword is one if a word, a string or an opening bracket stands behind it.
+/// Behind another keyword a brace belongs to that one: `match race {`.
+priv fn makes_keyword(s: [u8], i: u64, headed: bool) -> bool {
+    if !is_blank(at(s, i)) { return false }
+    let c = at(s, skip_blanks(s, i))
+    if c == '{' && headed { return false }
+    if c == '"' || c == '!' && at(s, skip_blanks(s, i) + 1) != '=' || c == '{' || c == '[' || c == '@' || c == '$' || c == '\'' || c == '`' { return true }
+    is_word(c)
+}
+
+/// The class of a name that no list has.
+priv fn name_class(s: [u8], start: u64, end: u64, r: Rules, next: u64, fresh: bool) -> u64 {
+    let c = s[start]
+    let c1 = at(s, end)
+    let capital = r.capitals && c >= 'A' && c <= 'Z'
+    if next == DEFINES { return if c1 == '.' && capital { TY } else if c1 == '.' { 0 } else { FN } }
+    if next == NAMES_TYPE || (next == CREATES && c1 != '.') { return TY }
+    if r.language is .Haskell && fresh && !capital && (start == 0 || s[start - 1] == '\n') { return FN }
+    let calls = c1 == '(' || (r.angle_calls && (c1 == '<' || (c1 == ':' && at(s, end + 1) == ':' && at(s, end + 2) == '<')) && angles_call(s, end))
+    if r.language is .CSharp && capital && start > 0 && s[start - 1] == '[' { return TY }
+    if calls { return if capital && !r.capital_calls { TY } else { FN } }
+    if r.language is .Rust && c1 == '!' && (at(s, end + 1) == '(' || at(s, end + 1) == '[' || at(s, end + 1) == '{' || is_blank(at(s, end + 1))) { return FN }
+    if capital { return if is_constant(s, start, end) { NU } else { TY } }
+    if r.t_types && end - start > 2 && s[end - 1] == 't' && s[end - 2] == '_' { return TY }
+    if r.keys && at(s, skip_blanks(s, end)) == ':' { return AT }
+    0
+}
+
+/// `MAX_SIZE`, but not `T` or `Io`.
+priv fn is_constant(s: [u8], start: u64, end: u64) -> bool {
+    if end - start < 2 { return false }
+    for i in start..end { if s[i] >= 'a' && s[i] <= 'z' || s[i] >= 0x80 { return false } }
+    true
+}
+
+/// Whether `<A, B>(` stands at `i`. It gives up after 64 bytes.
+priv fn angles_call(s: [u8], i: u64) -> bool {
+    let k = if at(s, i) == ':' { i + 2 } else { i }
+    let most = std.num.min(s.len, k + 64)
+    let depth: u64 = 0
+    while k < most {
+        let c = s[k]
+        if c == '<' { depth += 1 }
+        else if c == '>' {
+            if depth <= 1 { return at(s, k + 1) == '(' }
+            depth -= 1
+        } else if !(is_word(c) || c == ' ' || c == ',' || c == '.' || c == '[' || c == ']' || c == '?' || c == ':' || c == '\'' || c == '*' || c == '&' && at(s, k + 1) != '&') {
+            return false
+        }
+        k += 1
+    }
+    false
+}
+
+priv fn word_end(s: [u8], i: u64) -> u64 {
+    let k = i
+    while k < s.len && is_word(s[k]) { k += 1 }
+    k
+}
+
+/// Digits, letters and `_`, a point before a digit, and a sign behind an exponent.
+priv fn number_end(s: [u8], i: u64, ticks: bool) -> u64 {
+    let hex = s[i] == '0' && (at(s, i + 1) == 'x' || at(s, i + 1) == 'X')
+    let k = i + 1
+    while k < s.len {
+        let c = s[k]
+        if is_word(c) && c < 0x80 { k += 1; continue }
+        if c == '.' && is_digit(at(s, k + 1)) { k += 1; continue }
+        if (c == '+' || c == '-') && is_digit(at(s, k + 1)) {
+            let e = lower(s[k - 1])
+            if (e == 'e' && !hex) || (e == 'p' && hex) { k += 1; continue }
+        }
+        if ticks && c == '\'' && is_word(at(s, k + 1)) { k += 1; continue }
+        break
+    }
+    k
+}
+
+priv fn comment_end(s: [u8], i: u64, r: Rules) -> u64 {
+    if !r.nested { return after(s, i + r.open.len(), r.close) }
+    let depth: u64 = 1
+    let k = i + r.open.len()
+    while k < s.len {
+        if starts(s, k, r.close) {
+            k += r.close.len()
+            depth -= 1
+            if depth == 0 { return k }
+        } else if starts(s, k, r.open) { depth += 1; k += r.open.len() } else { k += 1 }
+    }
+    s.len
+}
+
+/// Changes the class of the last piece if it begins at `from`.
+priv fn recolour_last(mut w: Sink, from: u64, class: u64) {
+    let last = w.pieces.len()
+    if last == 0 { return }
+    let p = w.pieces[last - 1]
+    if piece_start(p) == from { w.pieces[last - 1] = (p - piece_class(p)) + class }
+}
+
+/// Reads a string whose text goes on at `i`. `from` is where its colour begins: at the quote, or at the
+/// brace that closed a hole.
+priv fn read_string(mut w: Sink, s: [u8], from: u64, i: u64, q: Quote, may_open: bool) -> Went {
+    let n = s.len
+    let start = from
+    let k = i
+    let close: [u8] = q.close
+    let first = close[0]
+    let nix = first == '\'' && close.len == 2
+    while k < n {
+        let c = s[k]
+        if c == first && starts(s, k, q.close) {
+            if nix && (at(s, k + 2) == '$' || at(s, k + 2) == '\'' || at(s, k + 2) == '\\') { k += 3; continue }
+            if q.twice && starts(s, k + close.len, q.close) { k += close.len * 2; continue }
+            if !q.block || begins_line(s, k) {
+                put(mut w, start, k + close.len, ST)
+                return Went { to: k + close.len, hole: false }
+            }
+            k += close.len
+            continue
+        }
+        if c == '\n' && !q.lines { break }
+        if c == '\\' && q.escape {
+            if q.hole is .Swift && at(s, k + 1) == '(' && may_open {
+                put(mut w, start, k + 2, ST)
+                return Went { to: k + 2, hole: true }
+            }
+            k = std.num.min(k + 2, n)
+            continue
+        }
+        if q.hole is .None { k += 1; continue }
+        let c1 = at(s, k + 1)
+        let open: u64 = 0
+        let name: u64 = 0
+        match q.hole {
+            .Dollar => {
+                if c == '$' {
+                    if c1 == '$' { k += 2; continue }
+                    if c1 == '{' { open = k + 2 } else if is_word(c1) && !is_digit(c1) { name = k + 1 }
+                }
+            },
+            .DollarBrace => { if c == '$' && c1 == '{' { open = k + 2 } },
+            .Hash => { if c == '#' && c1 == '{' { open = k + 2 } },
+            .Brace => {
+                if c == '{' && c1 == '{' { k += 2; continue }
+                if c == '{' { open = k + 1 }
+            },
+            .Php => {
+                if c == '$' && c1 == '{' { open = k + 2 }
+                else if c == '{' && c1 == '$' { open = k + 1 }
+                else if c == '$' && is_word(c1) && !is_digit(c1) { name = k }
+            },
+            _ => (),
+        }
+        if open > 0 && may_open {
+            put(mut w, start, open, ST)
+            return Went { to: open, hole: true }
+        }
+        if name > 0 {
+            put(mut w, start, name, ST)
+            k = word_end(s, k + 1)
+            start = k
+            continue
+        }
+        k += 1
+    }
+    put(mut w, start, k, ST)
+    Went { to: k, hole: false }
+}
+
+/// Whether only blanks stand between the start of the line and `i`.
+priv fn begins_line(s: [u8], i: u64) -> bool {
+    let k = i
+    while k > 0 && is_blank(s[k - 1]) { k -= 1 }
+    k == 0 || s[k - 1] == '\n'
+}
+
+/// Blood's `"""` opens a block only at the end of its line.
+priv fn opens_block(s: [u8], i: u64) -> bool {
+    let k = skip_blanks(s, i + 3)
+    k >= s.len || s[k] == '\n' || s[k] == '\r'
+}
+
+/// Behind `'a'` or `'\n'`, or 0.
+priv fn character_end(s: [u8], i: u64) -> u64 {
+    if at(s, i + 1) == '\\' {
+        let k = i + 3
+        while k < s.len && k < i + 14 && s[k] != '\n' {
+            if s[k] == '\'' { return k + 1 }
+            k += 1
+        }
+        return 0
+    }
+    let c = at(s, i + 1)
+    if c == '\'' || c == '\n' || c == 0 { return 0 }
+    let size: u64 = if c < 0x80 { 1 } else if c < 0xe0 { 2 } else if c < 0xf0 { 3 } else { 4 }
+    if at(s, i + 1 + size) == '\'' { i + 2 + size } else { 0 }
+}
+
+/// Behind the `]` that closes `#[`. Strings inside may have brackets.
+priv fn attribute_end(s: [u8], i: u64) -> u64 {
+    let depth: u64 = 0
+    let k = i
+    while k < s.len {
+        let c = s[k]
+        if c == '[' { depth += 1 }
+        if c == ']' {
+            if depth <= 1 { return k + 1 }
+            depth -= 1
+        }
+        if c == '"' {
+            k += 1
+            while k < s.len && s[k] != '"' { k += if s[k] == '\\' { 2 } else { 1 } }
+        }
+        k += 1
+    }
+    s.len
+}
+
+/// `#include <x.h>` and other lines for the preprocessor. What stands behind the word is code again.
+priv fn directive(mut w: Sink, s: [u8], i: u64) -> u64 {
+    let k = word_end(s, skip_blanks(s, i + 1))
+    put(mut w, i, k, KW)
+    let open = skip_blanks(s, k)
+    if at(s, open) == '<' {
+        // No path is longer, and a line without end must not be searched again and again.
+        let end = std.num.min(s.len, open + 300)
+        let close = std.bytes.find_byte(s, open, end, '>')
+        if close < std.bytes.find_byte(s, open, end, '\n') {
+            put(mut w, open, close + 1, ST)
+            return close + 1
+        }
+    }
+    k
+}
+
+/// Behind a regular expression and its flags, or 0 if none ends on this line.
+/// Ruby's may go over lines; they get 4 KiB.
+priv fn regex_end(s: [u8], i: u64, lines: bool) -> u64 {
+    let k = i + 1
+    let class = false
+    let over = lines && (at(s, k) == '\n' || at(s, k) == '(')
+    let most = if over { std.num.min(s.len, k + 4096) } else { s.len }
+    while k < most && (over || s[k] != '\n') {
+        let c = s[k]
+        if c == '\\' { k += 2; continue }
+        if c == '[' { class = true }
+        if c == ']' { class = false }
+        if c == '/' && !class {
+            k += 1
+            while k < s.len && is_letter(s[k]) { k += 1 }
+            return k
+        }
+        k += 1
+    }
+    0
+}
+
+/// `-->` and `--|` are operators, `-- |` and `--` comments.
+priv fn is_haskell_operator(s: [u8], i: u64) -> bool {
+    let k = i
+    while at(s, k) == '-' && k < i + 200 { k += 1 }
+    let c = at(s, k)
+    let marks: [u8] = "!#$$%&*+./<=>?@\\^|~:"
+    for m in marks { if m == c { return true } }
+    false
+}
+
+/// Behind `$$...$$` or `$tag$...$tag$`, or 0. One that is not closed goes to the end.
+priv fn dollar_quote_end(s: [u8], i: u64) -> u64 {
+    let k = i + 1
+    while k < s.len && k < i + 64 && is_word(s[k]) { k += 1 }
+    if at(s, k) != '$' || is_digit(at(s, i + 1)) { return 0 }
+    let tag = s[i..k + 1]
+    let end = std.bytes.find(s, k + 1, s.len, tag)
+    if end >= s.len { s.len } else { end + tag.len }
+}
+
+/// Behind `[[...]]` or `[=[...]=]`, or 0 if none begins at `i`.
+priv fn long_bracket(s: [u8], i: u64) -> u64 {
+    let k = i + 1
+    while at(s, k) == '=' && k < i + 64 { k += 1 }
+    if at(s, k) != '[' { return 0 }
+    let level = k - i - 1
+    let p = k + 1
+    while p < s.len {
+        p = std.bytes.find_byte(s, p, s.len, ']')
+        if p >= s.len { return s.len }
+        let e = p + 1
+        while at(s, e) == '=' && e - p <= level { e += 1 }
+        if e - p - 1 == level && at(s, e) == ']' { return e + 1 }
+        p = e
+    }
+    s.len
+}
+
+/// What `prefixed` found. `to` is 0 if the letters are a name.
+@derive(Copy)
+priv struct Prefixed { priv went: Went, priv quote: Quote }
+
+/// Strings with letters in front: `s[start..i]` are the letters, and at `i` stands a quote or `#`.
+priv fn prefixed(mut w: Sink, s: [u8], start: u64, i: u64, r: Rules, may_open: bool) -> Prefixed {
+    let none = Prefixed { went: Went { to: 0, hole: false }, quote: double() }
+    let c = s[i]
+    let size = i - start
+    let is_double = c == '"'
+    match r.prefix {
+        .Python => {
+            if c == '#' || size > 2 { return none }
+            let formatted = false
+            for k in start..i {
+                let l = lower(s[k])
+                if l == 'f' || l == 't' { formatted = true } else if l != 'r' && l != 'b' && l != 'u' { return none }
+            }
+            let hole: Hole = if formatted { .Brace } else { .None }
+            let q = if starts(s, i, "\"\"\"") { Quote { open: "\"\"\"", close: "\"\"\"", lines: true, hole } }
+                else if starts(s, i, "'''") { Quote { open: "'''", close: "'''", lines: true, hole } }
+                else if is_double { Quote { hole, ..double() } } else { Quote { hole, ..single() } }
+            Prefixed { went: read_string(mut w, s, start, i + q.open.len(), q, may_open), quote: q }
+        },
+        .Dart => {
+            if size != 1 || s[start] != 'r' || c == '#' { return none }
+            let q = if starts(s, i, "\"\"\"") { Quote { open: "\"\"\"", close: "\"\"\"", lines: true, escape: false } }
+                else if starts(s, i, "'''") { Quote { open: "'''", close: "'''", lines: true, escape: false } }
+                else if is_double { Quote { escape: false, ..double() } } else { Quote { escape: false, ..single() } }
+            Prefixed { went: read_string(mut w, s, start, i + q.open.len(), q, false), quote: q }
+        },
+        .Rust | .Blood => {
+            let raw = s[i - 1] == 'r' && (size == 1 || (size == 2 && r.prefix is .Rust && (s[start] == 'b' || s[start] == 'c')))
+            if raw && c != '\'' {
+                let k = i
+                while at(s, k) == '#' { k += 1 }
+                if at(s, k) == '"' {
+                    let end = raw_end(s, k + 1, k - i)
+                    put(mut w, start, end, ST)
+                    return Prefixed { went: Went { to: end, hole: false }, quote: double() }
+                }
+                // `r#type` is a name.
+                if k == i + 1 && size == 1 && is_word(at(s, k)) {
+                    let end = word_end(s, k)
+                    if at(s, end) == '(' { put(mut w, start, end, FN) }
+                    return Prefixed { went: Went { to: end, hole: false }, quote: double() }
+                }
+                return none
+            }
+            if size != 1 || c == '#' || (s[start] != 'b' && s[start] != 'c') { return none }
+            if is_double { return Prefixed { went: read_string(mut w, s, start, i + 1, Quote { lines: r.prefix is .Rust, ..double() }, false), quote: double() } }
+            let end = character_end(s, i)
+            if end == 0 { return none }
+            put(mut w, start, end, ST)
+            Prefixed { went: Went { to: end, hole: false }, quote: double() }
+        },
+        .Cpp => {
+            if c == '#' { return none }
+            let raw = s[i - 1] == 'R'
+            let rest = if raw { size - 1 } else { size }
+            if rest > 0 && !(rest == 1 && (s[start] == 'L' || s[start] == 'u' || s[start] == 'U')) && !(rest == 2 && s[start] == 'u' && s[start + 1] == '8') { return none }
+            if !raw || !is_double {
+                return Prefixed { went: read_string(mut w, s, start, i + 1, if is_double { double() } else { single() }, false), quote: double() }
+            }
+            let open = i + 1
+            while open < s.len && open < i + 20 && s[open] != '(' && s[open] != '\n' { open += 1 }
+            if at(s, open) != '(' { return none }
+            let mark = std.bytes.Bytes.with_capacity(20)
+            mark.push_byte(')')
+            mark.push_bytes(s[i + 1..open])
+            mark.push_byte('"')
+            let found = std.bytes.find(s, open, s.len, mark.view_of())
+            let end = std.num.min(s.len, found + mark.len())
+            put(mut w, start, end, ST)
+            Prefixed { went: Went { to: end, hole: false }, quote: double() }
+        },
+        .None => none,
+    }
+}
+
+/// Behind the quote with `sharps` times `#` that ends a raw string, or the end.
+priv fn raw_end(s: [u8], i: u64, sharps: u64) -> u64 {
+    let k = i
+    while k < s.len {
+        k = std.bytes.find_byte(s, k, s.len, '"')
+        if k >= s.len { return s.len }
+        let e = k + 1
+        while e - k - 1 < sharps && at(s, e) == '#' { e += 1 }
+        if e - k - 1 == sharps { return e }
+        k = e
+    }
+    s.len
+}
+
+/// `<<~SQL` in Ruby and `<<<'HTML'` in PHP. `to` is 0 if it is something else.
+priv fn heredoc_at(s: [u8], i: u64, l: Language, value: bool) -> Heredoc {
+    let none = Heredoc { from: 0, to: 0, end: 0 }
+    let k = i + 2
+    if l is .Php {
+        if at(s, k) != '<' { return none }
+        k = skip_blanks(s, k + 1)
+    } else if l is .Ruby {
+        if at(s, k) == '~' || at(s, k) == '-' { k += 1 } else if value || !(at(s, k) >= 'A' && at(s, k) <= 'Z') { return none }
+    } else { return none }
+    let quote = at(s, k)
+    let quoted = quote == '"' || quote == '\''
+    if quoted { k += 1 }
+    let end = word_end(s, k)
+    if end == k || is_digit(s[k]) || (quoted && at(s, end) != quote) { return none }
+    Heredoc { from: k, to: end, end: if quoted { end + 1 } else { end } }
+}
+
+/// Reads the texts that were announced on the line before `i`, and answers behind the last end mark.
+priv fn read_heredocs(mut w: Sink, s: [u8], i: u64, mut waiting: Vec<Heredoc>) -> u64 {
+    let k = i
+    for h in waiting {
+        let name = s[h.from..h.to]
+        let start = k
+        let found = false
+        while k < s.len {
+            let first = skip_blanks(s, k)
+            let end = first + name.len
+            if end <= s.len && std.bytes.eq(s[first..end], name) && !is_word(at(s, end)) {
+                put(mut w, start, end, ST)
+                k = end
+                found = true
+                break
+            }
+            k = std.num.min(s.len, line_end(s, first) + 1)
+        }
+        if !found { put(mut w, start, s.len, ST); k = s.len; break }
+    }
+    waiting.clear()
+    k
+}
+
+/// `:name`, `%w[a b]` and `=begin`. Answers 0 if none begins at `i`.
+priv fn ruby_literal(mut w: Sink, s: [u8], i: u64, value: bool) -> u64 {
+    let c = s[i]
+    let c1 = at(s, i + 1)
+    // `$'` and `$"` are variables.
+    if c == '$' && (c1 == '\'' || c1 == '"' || c1 == '`' || c1 == '/') { return i + 2 }
+    if c == ':' && is_word(c1) && !is_digit(c1) && (i == 0 || (s[i - 1] != ':' && !is_word(s[i - 1]))) {
+        let end = word_end(s, i + 1)
+        put(mut w, i, end, NU)
+        return end
+    }
+    if c == '=' && starts(s, i, "=begin") && (i == 0 || s[i - 1] == '\n') {
+        let end = line_end(s, after(s, i, "\n=end"))
+        put(mut w, i, end, CO)
+        return end
+    }
+    if c == '%' {
+        let k = i + 1
+        let list = c1 == 'w' || c1 == 'W' || c1 == 'i' || c1 == 'I' || c1 == 'q' || c1 == 'Q'
+        if list || c1 == 'r' || c1 == 'x' || c1 == 's' { k += 1 }
+        let open = at(s, k)
+        let bracket = open == '(' || open == '[' || open == '{' || open == '<'
+        if !bracket && (value || !(open == '|' || open == '!' || open == '/')) { return 0 }
+        if value && !list { return 0 }
+        let close = if open == '(' { 41u8 } else if open == '[' { ']' } else if open == '{' { '}' } else if open == '<' { '>' } else { open }
+        let depth: u64 = 0
+        while k < s.len {
+            let d = s[k]
+            if d == '\\' { k += 2; continue }
+            if d == close && (bracket || depth > 0) {
+                if depth <= 1 { k += 1; break }
+                depth -= 1
+            } else if d == open { depth += 1 }
+            k += 1
+        }
+        let end = std.num.min(k, s.len)
+        put(mut w, i, end, ST)
+        return end
+    }
+    0
+}
+
+/// Whether the `<` at `i` begins an element. `<T,>` and `<T extends X>` are types.
+priv fn begins_jsx(s: [u8], i: u64) -> bool {
+    if at(s, i + 1) == '>' { return true }
+    if !is_word(at(s, i + 1)) || is_digit(at(s, i + 1)) { return false }
+    let end = tag_name_end(s, i + 1)
+    let c = at(s, end)
+    if c == '>' || c == '/' { return true }
+    is_space(c) && !starts(s, skip_blanks(s, end), "extends ")
+}
+
+/// Names of elements and attributes, such as `xlink:href`, `data-x` and `Menu.Item`.
+priv fn tag_name_end(s: [u8], i: u64) -> u64 {
+    let k = i
+    while k < s.len && (is_word(s[k]) || s[k] == '-' || s[k] == ':' || s[k] == '.') { k += 1 }
+    k
+}
+
+/// Reads elements from `i` until the outermost one is closed or `{` lets code in.
+priv fn read_jsx(mut w: Sink, s: [u8], i: u64, f: Frame, mut frames: Vec<Frame>) -> Went {
+    let level = f.level
+    let in_tag = f.in_tag
+    let closing = f.closing
+    let may_open = frames.len() < DEEPEST
+    let k = i
+    while k < s.len {
+        let c = s[k]
+        if c == '{' && may_open {
+            frames.push(Frame { quote: f.quote, jsx: true, level, in_tag, closing, braces: 0 })
+            return Went { to: k + 1, hole: true }
+        }
+        if !in_tag {
+            if c != '<' { k += 1; continue }
+            closing = at(s, k + 1) == '/'
+            let name = if closing { k + 2 } else { k + 1 }
+            let end = tag_name_end(s, name)
+            if end == name && at(s, end) != '>' { k += 1; continue }
+            if end > name { put(mut w, name, end, if s[name] >= 'A' && s[name] <= 'Z' { TY } else { KW }) }
+            in_tag = true
+            k = end
+            continue
+        }
+        if c == '"' || c == '\'' {
+            let end = std.num.min(s.len, std.bytes.find_byte(s, k + 1, s.len, c) + 1)
+            put(mut w, k, end, ST)
+            k = end
+        } else if c == '>' || (c == '/' && at(s, k + 1) == '>') {
+            k += if c == '>' { 1 } else { 2 }
+            in_tag = false
+            if closing { level = if level > 0 { level - 1 } else { 0 } } else if c == '>' { level += 1 }
+            if level == 0 { return Went { to: k, hole: false } }
+        } else if is_word(c) {
+            let end = tag_name_end(s, k)
+            put(mut w, k, end, AT)
+            k = end
+        } else { k += 1 }
+    }
+    Went { to: s.len, hole: false }
+}

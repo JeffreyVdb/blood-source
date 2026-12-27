@@ -1,0 +1,361 @@
+/// Settings and data that are read line by line: YAML, TOML, INI, and patches.
+namespace highlight
+
+/// `true`, `null`, numbers and dates. Everything else without quotes is text and stays plain.
+priv fn is_value_word(s: [u8], from: u64, to: u64) -> bool {
+    if to <= from || to - from > 40 { return false }
+    let words: Vec<str> = ["true", "false", "null", "yes", "no", "on", "off", "~", "inf", "nan"]
+    for word in words { if word.len() == to - from && starts_any_case(s, from, word) { return true } }
+    let first = if s[from] == '-' || s[from] == '+' { from + 1 } else { from }
+    if !is_digit(at(s, first)) && !(at(s, first) == '.' && is_digit(at(s, first + 1))) { return false }
+    let hex = at(s, first) == '0' && lower(at(s, first + 1)) == 'x'
+    for i in first..to {
+        let c = lower(s[i])
+        let fits = is_digit(c) || c == '.' || c == '_' || c == ':' || c == '-' || c == '+' || c == 'e' || c == 'x' || c == 't' || c == 'z' || c == 'o'
+            || hex && c >= 'a' && c <= 'f'
+        if !fits { return false }
+    }
+    true
+}
+
+/// The end of a quoted text that may go over lines. `''` in single quotes is a quote.
+priv fn quoted_end(s: [u8], i: u64) -> u64 {
+    let q = s[i]
+    let k = i + 1
+    while k < s.len {
+        if s[k] == '\\' && q == '"' { k += 2; continue }
+        if s[k] == q {
+            if q == '\'' && at(s, k + 1) == q { k += 2; continue }
+            return k + 1
+        }
+        k += 1
+    }
+    s.len
+}
+
+priv fn lex_yaml(mut w: Sink, s: [u8], from: u64) {
+    let i = from
+    while i < s.len {
+        let end = line_end(s, i)
+        let k = i
+        while at(s, k) == ' ' { k += 1 }
+        let indent = k - i
+        if starts(s, k, "---") || starts(s, k, "...") {
+            if indent == 0 && (k + 3 >= end || is_space(s[k + 3])) { put(mut w, k, k + 3, KW); i = yaml_value(mut w, s, k + 3, 0); continue }
+        }
+        if at(s, k) == '%' && indent == 0 { put(mut w, k, end, KW); i = end + 1; continue }
+        // Items in items: `- - a`.
+        while at(s, k) == '-' && (k + 1 >= end || is_blank(s[k + 1])) {
+            put(mut w, k, k + 1, KW)
+            k += 1
+            while at(s, k) == ' ' { k += 1 }
+            if k < end { indent = k - i }
+        }
+        let colon = yaml_colon(s, k, end)
+        if colon > k { put(mut w, k, colon, AT); k = colon + 1 }
+        i = yaml_value(mut w, s, k, indent)
+    }
+}
+
+/// The colon that makes a key of what stands before it, or 0.
+priv fn yaml_colon(s: [u8], i: u64, end: u64) -> u64 {
+    let c = at(s, i)
+    if i >= end || c == '#' || c == '[' || c == '{' || c == '|' || c == '>' || c == '&' || c == '!' { return 0 }
+    if c == '"' || c == '\'' {
+        let k = i + 1
+        while k < end && s[k] != c { k += if s[k] == '\\' { 2 } else { 1 } }
+        let after_it = skip_blanks(s, k + 1)
+        return if after_it < end && s[after_it] == ':' && (after_it + 1 >= end || is_space(s[after_it + 1])) { after_it } else { 0 }
+    }
+    for k in i..end {
+        if s[k] == ':' && (k + 1 >= end || is_space(s[k + 1])) { return k }
+        if s[k] == '#' && is_blank(s[k - 1]) { return 0 }
+    }
+    0
+}
+
+/// Reads a value to the end of its line, or of the lines it takes. Answers where the next line begins.
+priv fn yaml_value(mut w: Sink, s: [u8], from: u64, indent: u64) -> u64 {
+    let i = from
+    let begins = true
+    while i < s.len && s[i] != '\n' {
+        let c = s[i]
+        if is_space(c) || c == ',' || c == '[' || c == ']' || c == '{' || c == '}' { i += 1; begins = true; continue }
+        if c == '#' && (i == from || is_blank(s[i - 1])) { let end = line_end(s, i); put(mut w, i, end, CO); i = end; continue }
+        if !begins { i += 1; continue }
+        if c == '"' || c == '\'' {
+            let end = quoted_end(s, i)
+            put(mut w, i, end, if at(s, end) == ':' { AT } else { ST })
+            i = end
+            continue
+        }
+        if (c == '|' || c == '>') && yaml_block_head(s, i) {
+            put(mut w, i, i + 1, KW)
+            let line = line_end(s, i)
+            let note = std.bytes.find_byte(s, i, line, '#')
+            put(mut w, note, line, CO)
+            let end = yaml_block_end(s, line + 1, indent)
+            put(mut w, line + 1, end, ST)
+            return end
+        }
+        let end = i
+        while end < s.len && !is_space(s[end]) && s[end] != ',' && s[end] != ']' && s[end] != '}' && !(s[end] == ':' && is_space(at(s, end + 1))) { end += 1 }
+        if end == i { i += 1; continue }
+        if c == '&' || c == '*' || c == '!' { put(mut w, i, end, TY) }
+        else if at(s, end) == ':' { put(mut w, i, end, AT) }
+        else if is_value_word(s, i, end) && yaml_stands_alone(s, end) { put(mut w, i, end, NU) }
+        else { begins = false }
+        i = end
+    }
+    i + 1
+}
+
+/// "10 apples" is text, "10 # apples" a number.
+priv fn yaml_stands_alone(s: [u8], i: u64) -> bool {
+    let c = at(s, skip_blanks(s, i))
+    c == 0 || c == '\n' || c == '\r' || c == '#' || c == ',' || c == ']' || c == '}'
+}
+
+/// `|`, `>-` or `|2`, with nothing but a comment behind it.
+priv fn yaml_block_head(s: [u8], i: u64) -> bool {
+    let k = i + 1
+    while at(s, k) == '-' || at(s, k) == '+' || is_digit(at(s, k)) { k += 1 }
+    let c = at(s, skip_blanks(s, k))
+    c == 0 || c == '\n' || c == '\r' || c == '#'
+}
+
+/// The lines from `i` that are empty or further in than `indent`.
+priv fn yaml_block_end(s: [u8], i: u64, indent: u64) -> u64 {
+    let k = std.num.min(i, s.len)
+    while k < s.len {
+        let c = k
+        while at(s, c) == ' ' { c += 1 }
+        if c < s.len && s[c] != '\n' && s[c] != '\r' && c - k <= indent && !(indent == 0 && c > k) { return k }
+        k = std.num.min(s.len, line_end(s, c) + 1)
+    }
+    s.len
+}
+
+/// TOML, INI, `.properties` and their relatives.
+priv fn lex_settings(mut w: Sink, s: [u8], from: u64, toml: bool) {
+    let i = from
+    // Open brackets of a list that goes over lines. Its lines have no keys.
+    let depth: u64 = 0
+    while i < s.len {
+        let end = line_end(s, i)
+        let k = skip_blanks(s, i)
+        let c = at(s, k)
+        if c == '#' || (!toml && (c == ';' || c == '!')) { put(mut w, k, end, CO); i = end + 1; continue }
+        if depth == 0 && c == '[' {
+            let close = std.bytes.find_byte(s, k, end, ']')
+            while at(s, close) == ']' { close += 1 }
+            put(mut w, k, std.num.min(close, end), TY)
+            i = std.num.min(close, end)
+            let note = std.bytes.find_byte(s, i, end, '#')
+            put(mut w, note, end, CO)
+            i = end + 1
+            continue
+        }
+        if depth == 0 {
+            let p = k
+            while p < end && s[p] != '=' && !(s[p] == ':' && !toml) {
+                if toml && (s[p] == '"' || s[p] == '\'') { p = std.num.min(end, std.bytes.find_byte(s, p + 1, s.len, s[p])) }
+                if p < end { p += 1 }
+            }
+            if p < end {
+                let last = p
+                while last > k && is_blank(s[last - 1]) { last -= 1 }
+                put(mut w, k, last, AT)
+                k = p + 1
+            }
+        }
+        if toml { i = toml_value(mut w, s, k, mut depth) } else {
+            let first = skip_blanks(s, k)
+            let last = end
+            while last > first && is_space(s[last - 1]) { last -= 1 }
+            if last > first && (s[first] == '"' || s[first] == '\'') && s[last - 1] == s[first] { put(mut w, first, last, ST) }
+            else if is_value_word(s, first, last) { put(mut w, first, last, NU) }
+            i = end + 1
+        }
+    }
+}
+
+/// Reads to the end of the line, further if a text of several lines is open.
+priv fn toml_value(mut w: Sink, s: [u8], from: u64, mut depth: u64) -> u64 {
+    let i = from
+    while i < s.len && s[i] != '\n' {
+        let c = s[i]
+        if c == '#' { let end = line_end(s, i); put(mut w, i, end, CO); i = end; continue }
+        if c == '"' || c == '\'' {
+            let triple = if c == '"' { "\"\"\"" } else { "'''" }
+            let end = i
+            if starts(s, i, triple) { end = after(s, i + 3, triple) } else {
+                end = i + 1
+                while end < s.len && s[end] != c && s[end] != '\n' { end += if s[end] == '\\' && c == '"' { 2 } else { 1 } }
+                end = std.num.min(end + 1, s.len)
+            }
+            put(mut w, i, end, if at(s, skip_blanks(s, end)) == '=' { AT } else { ST })
+            i = end
+            continue
+        }
+        if c == '[' || c == '{' { depth += 1; i += 1; continue }
+        if c == ']' || c == '}' { if depth > 0 { depth -= 1 }; i += 1; continue }
+        let end = i
+        while end < s.len && !is_space(s[end]) && s[end] != ',' && s[end] != ']' && s[end] != '}' && s[end] != '=' && s[end] != '#' { end += 1 }
+        if end == i { i += 1; continue }
+        if at(s, skip_blanks(s, end)) == '=' { put(mut w, i, end, AT) } else if is_value_word(s, i, end) { put(mut w, i, end, NU) }
+        i = end
+    }
+    i + 1
+}
+
+/// Added lines look like strings and removed ones like keywords: the classes have no better pair, and
+/// the signs in front say the same without colour.
+priv fn lex_diff(mut w: Sink, s: [u8], from: u64) {
+    let i = from
+    // Lines left of the hunk, so that a removed "-- x" is not taken for the head of a file.
+    let old: u64 = 0
+    let new: u64 = 0
+    while i < s.len {
+        let end = line_end(s, i)
+        let c = s[i]
+        if old == 0 && new == 0 {
+            if starts(s, i, "@@") {
+                let close = after(s[0..end], i + 2, "@@")
+                put(mut w, i, close, TY)
+                let sizes = hunk_size(s[i..close])
+                old = sizes.0
+                new = sizes.1
+            } else if starts(s, i, "diff ") || starts(s, i, "index ") || starts(s, i, "--- ") || starts(s, i, "+++ ") || starts(s, i, "new file") || starts(s, i, "deleted file")
+                || starts(s, i, "similarity ") || starts(s, i, "rename ") || starts(s, i, "Index: ") || starts(s, i, "old mode") || starts(s, i, "new mode") { put(mut w, i, end, CO) }
+            else if c == '+' { put(mut w, i, end, ST) } else if c == '-' { put(mut w, i, end, KW) }
+        } else {
+            if c == '+' { put(mut w, i, end, ST) } else if c == '-' { put(mut w, i, end, KW) }
+            if c != '+' && c != '\\' && old > 0 { old -= 1 }
+            if c != '-' && c != '\\' && new > 0 { new -= 1 }
+        }
+        i = end + 1
+    }
+}
+
+/// The two counts of `@@ -1,5 +1,6 @@`. One that is missing is 1.
+priv fn hunk_size(head: [u8]) -> (u64, u64) {
+    let sizes: [u64; 2] = [0, 0]
+    let which: u64 = 0
+    let i: u64 = 2
+    while i < head.len && which < 2 {
+        if head[i] != '-' && head[i] != '+' { i += 1; continue }
+        i += 1
+        while is_digit(at(head, i)) { i += 1 }
+        let count: u64 = 1
+        if at(head, i) == ',' {
+            i += 1
+            count = 0
+            while is_digit(at(head, i)) { count = std.num.min(count * 10 + (head[i] - '0').to_u64(), 1_000_000_000); i += 1 }
+        }
+        sizes[which] = count
+        which += 1
+    }
+    (sizes[0], sizes[1])
+}
+
+/// The source of a Markdown page. `depth` keeps a block of Markdown in Markdown from going on forever.
+priv fn lex_markdown(mut w: Sink, s: [u8], from: u64, depth: u64) {
+    let i = from
+    if starts(s, i, "---\n") {
+        let end = find(s, i + 3, "\n---")
+        if end < s.len { lex_yaml(mut w, s[0..end + 4], i); i = end + 4 }
+    }
+    while i < s.len {
+        let end = line_end(s, i)
+        let k = skip_blanks(s, i)
+        // Quotes and items may stand before anything else.
+        while k < end {
+            let c = s[k]
+            let item = (c == '-' || c == '*' || c == '+') && is_blank(at(s, k + 1))
+            if c == '>' || item { put(mut w, k, k + 1, KW); k = skip_blanks(s, k + 1); continue }
+            let digits = k
+            while is_digit(at(s, digits)) && digits < k + 9 { digits += 1 }
+            if digits > k && (at(s, digits) == '.' || at(s, digits) == ')') && is_blank(at(s, digits + 1)) {
+                put(mut w, k, digits + 1, KW)
+                k = skip_blanks(s, digits + 1)
+                continue
+            }
+            break
+        }
+        let c = at(s, k)
+        if (c == '`' || c == '~') && at(s, k + 1) == c && at(s, k + 2) == c {
+            let run = k
+            while at(s, run) == c { run += 1 }
+            let info = s[std.num.min(run, end)..end]
+            if !(c == '`' && std.bytes.find_byte(info, 0, info.len, '`') < info.len) {
+                put(mut w, k, run, KW)
+                put(mut w, run, end, TY)
+                let body = std.num.min(end + 1, s.len)
+                let close = fence_end(s, body, c, run - k)
+                if depth == 0 && close > body && w.blocks < MOST_BLOCKS {
+                    w.blocks += 1
+                    lex(mut w, s, body, close, language_of_fence(std.text.from_utf8_lossy(info)), depth + 1)
+                }
+                let last = line_end(s, close)
+                put(mut w, close, last, KW)
+                i = std.num.max(last, end) + 1
+                continue
+            }
+        }
+        if c == '#' {
+            let marks = k
+            while at(s, marks) == '#' { marks += 1 }
+            if marks - k <= 6 && (marks >= end || is_blank(s[marks])) { put(mut w, k, end, FN); i = end + 1; continue }
+        }
+        if starts(s, k, "<!--") { let close = after(s, k, "-->"); put(mut w, k, close, CO); i = close; continue }
+        markdown_line(mut w, s, k, end)
+        i = end + 1
+    }
+}
+
+/// The line that closes a fence, or the end.
+priv fn fence_end(s: [u8], i: u64, mark: u8, size: u64) -> u64 {
+    let k = i
+    while k < s.len {
+        let p = skip_blanks(s, k)
+        while at(s, p) == '>' { p = skip_blanks(s, p + 1) }
+        let run = p
+        while at(s, run) == mark { run += 1 }
+        if run - p >= size && skip_blanks(s, run) >= line_end(s, run) { return k }
+        k = std.num.min(s.len, line_end(s, p) + 1)
+    }
+    s.len
+}
+
+/// Code between backticks and the addresses of links.
+priv fn markdown_line(mut w: Sink, s: [u8], from: u64, end: u64) {
+    let i = from
+    // Searches that found nothing. A line gets a few and no more.
+    let failed: u64 = 0
+    while i < end {
+        let c = s[i]
+        if c == '\\' { i += 2; continue }
+        if c == '`' {
+            let run = i
+            while run < end && s[run] == '`' { run += 1 }
+            let k = run
+            let close: u64 = 0
+            while k < end && failed < 16 {
+                k = std.bytes.find_byte(s, k, end, '`')
+                let e = k
+                while e < end && s[e] == '`' { e += 1 }
+                if k < end && e - k == run - i { close = e; break }
+                k = e
+            }
+            if close > 0 { put(mut w, i, close, ST); i = close } else { failed += 1; i = run }
+            continue
+        }
+        if c == ']' && at(s, i + 1) == '(' && failed < 16 {
+            let close = std.bytes.find_byte(s, i, end, ')')
+            if close < end { put(mut w, i + 2, close, ST); i = close + 1; continue }
+            failed += 1
+        }
+        i += 1
+    }
+}
