@@ -18,6 +18,10 @@ pub shareable service Site {
     /// fails gets the status that [[Error]] names.
     fn handle(mut call: Call) fails { Error }
 
+    /// Whom a request counts for when places are given out: an address, or a name for everybody behind
+    /// one. A site behind a proxy finds the client's address in the headers. Must not block.
+    fn who(call: Call) -> str { peer_text(call) }
+
     /// Runs once, when requests will be answered and signals stop the server in an orderly way. Say
     /// here that the server is up: a signal that comes earlier ends the process at once.
     fn started() {}
@@ -45,10 +49,34 @@ pub struct Done {
     pub error: Option<Error>,
 }
 
+/// Which threads run a handler. Every request begins in the short lane, and goes to another with
+/// [[Call.move_to]]. A lane that is full holds up no other.
+@derive(Copy, Eq, Show)
+pub enum Lane {
+    /// The body is there and the reply fits into memory, so the client can be as slow as it likes.
+    Short,
+    /// Both ways, for as long as it takes.
+    Exchange,
+    /// A long reply.
+    Download,
+}
+
 /// The limits of a server. Times are in milliseconds.
 pub struct Config {
-    /// Threads that answer requests, and so the most requests at once. A long stream keeps one.
-    pub workers: u64 = 128,
+    /// Threads that answer requests in [[Lane.Short]], and so the most of those at once. They never wait
+    /// for a client, unless a handler reads more of a body than [[Call.arrived]] or leaves a client more
+    /// than `max_behind` bytes to take.
+    pub workers: u64 = 64,
+    /// The same for the other two lanes, where one request keeps a thread as long as its client takes.
+    pub exchanges: u64 = 32,
+    pub downloads: u64 = 16,
+    /// A request that waited longer than this for a place in a lane is answered with 503.
+    pub place_ms: u64 = 60_000,
+    /// How far a client may be behind with its reply before a handler in [[Lane.Short]] has to wait.
+    pub max_behind: u64 = 16_777_216,
+    /// How many bytes of bodies and replies may be kept in all for clients that are slow. Beyond that,
+    /// whoever has the most loses the largest.
+    pub max_held: u64 = 268_435_456,
     /// Open connections, idle ones included. At the limit, new ones wait in the kernel's queue.
     pub max_connections: u64 = 8192,
     /// Requests that wait for a worker. More are answered with 503.

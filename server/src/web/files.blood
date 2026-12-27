@@ -31,6 +31,16 @@ priv const NOTHING_RUNS: str = "default-src 'none'; sandbox; frame-ancestors 'no
 pub const NOTHING_RUNS_IN_SVG: str = "default-src 'none'; style-src 'unsafe-inline'; sandbox; frame-ancestors 'none'"
 priv const PIECE_BYTES: u64 = 65_536
 
+/// The largest file that a worker for pages sends. The server can keep this much for a client that is slow
+/// to take it.
+priv const MOST_AT_ONCE: u64 = 1_048_576
+
+/// Goes on among the downloads if this can be long. Before anything is opened.
+pub fn leave_pages(mut call: httpd.Call, size: Option<u64>) fails { httpd.Error } {
+    if call.method() is .Head || (size ?? std.u64.MAX) <= MOST_AT_ONCE { return }
+    call.move_to(.Download)?
+}
+
 /// As [[from_git]] for a stream, which has to be closed.
 pub fn opened(move r: Result<bs.vcs.Stream, bs.vcs.Error>) -> bs.vcs.Stream fails { Refusal } {
     match move r { .Ok(s) => s, .Err(e) => fail refusal_of_git(e) }

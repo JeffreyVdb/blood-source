@@ -27,6 +27,22 @@ priv enum Progress {
     Cut,
 }
 
+/// Where a connection stands between two turns of a worker.
+@derive(Copy, Eq, Show)
+priv enum Stage {
+    /// Between requests, or in the middle of a head.
+    Head,
+    /// The head was read. Its body is gathered before a handler begins, so that a client that sends it
+    /// slowly holds no worker.
+    Body,
+    /// A handler can begin, in `lane`.
+    Ready,
+    /// The handler is done. The client has to take the rest of the reply.
+    Reply,
+    /// The reply is sent. What is left of the body is dropped.
+    Drain,
+}
+
 /// The parts of [[Config]] that a request needs.
 @derive(Copy)
 priv struct CallLimits {
@@ -34,6 +50,7 @@ priv struct CallLimits {
     priv max_drain: u64,
     priv body_ms: u64,
     priv write_ms: u64,
+    priv max_behind: u64,
 }
 
 /// One request and its reply. The handler borrows it from the server. Everything that reads from
@@ -51,6 +68,14 @@ pub linear struct Call {
     priv head_ns: Option<u64> = .None,
     /// The one empty line that may come before a request line has been skipped.
     priv skipped: bool = false,
+    /// Whom it counts for when places are given out, from [[Site.who]]. Until the first request, the
+    /// address that is connected.
+    priv who: str = "",
+    /// When the poller queued it for a worker.
+    priv queued_ns: u64 = 0,
+    priv stage: Stage = Stage.Head,
+    /// Where its handler runs.
+    priv lane: Lane = Lane.Short,
     // What follows is set anew for each request.
     priv req: http.Request,
     priv serial: u64 = 0,
@@ -67,8 +92,19 @@ pub linear struct Call {
     priv keep: bool = false,
     /// Some of the reply has left, so it can't be replaced by another.
     priv wired: bool = false,
-    /// Bytes for the wire that are not sent yet.
+    /// Bytes for the wire that are not sent yet: `out[out_at..]`.
     priv out: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv out_at: u64 = 0,
+    /// How many were written since the last flush.
+    priv fresh: u64 = 0,
+    /// For finding the end of a chunked body while it is gathered.
+    priv gather: Gather = Gather {},
+    /// The route takes a body of any length, so only its beginning is gathered.
+    priv is_pipe: bool = false,
+    /// [[Call.move_to]] was called: the handler begins again elsewhere.
+    priv moving: bool = false,
+    /// What [[Site.finished]] hears once the client has the whole reply.
+    priv owed: Option<Done> = .None,
     /// Body bytes that are not in a chunk yet.
     priv unframed: std.bytes.Bytes = std.bytes.Bytes.new(),
 }
@@ -77,6 +113,20 @@ pub linear struct Call {
 priv const OUT_BYTES: u64 = 65_536
 /// How much is read from a socket at once when the caller doesn't say.
 priv const IN_BYTES: u64 = 65_536
+
+/// How far the search for the end of a chunked body is, counted from the end of the head.
+@derive(Copy)
+priv struct Gather {
+    priv decoder: http.ChunkedDecoder = http.ChunkedDecoder.new(),
+    priv seen: u64 = 0,
+    priv count: u64 = 0,
+}
+
+/// How much of a body of any length arrives before its handler begins.
+priv const FIRST_BYTES: u64 = 65_536
+/// How much of a reply the server keeps for a client that is slow to take it, before a handler in one of
+/// the lanes with places waits for it. For [[Lane.Short]] it is [[Config.max_behind]].
+priv const KEPT_IN_LANES: u64 = 1_048_576
 
 /// A request with nothing in it, for replies to what could not be parsed.
 priv fn blank_request() -> http.Request {
@@ -209,11 +259,40 @@ priv fn decode(raw: str) -> Option<str> {
 /// before the server could ask.
 pub fn Call.peer(c: Call) -> Option<std.sys.SocketAddr> { c.peer }
 
+priv fn peer_text(c: Call) -> str { if c.peer is .Some(p) { "${p.ip()}" } else { "" } }
+
 /// A number that no other request of this process has.
 pub fn Call.serial(c: Call) -> u64 { c.serial }
 
 /// Whether the server has been told to stop. A handler with a long stream should then end it.
 pub fn Call.is_stopping(c: Call) -> bool { link_is_stopping(c.link) }
+
+/// What has arrived of the body and was not read yet, still compressed or in chunks if it came so. A
+/// body with a length is there as a whole, unless its route takes any length: then it can be more than
+/// this.
+pub fn Call.arrived(c: Call) -> [u8] { c.rest.view_range(c.at, c.rest.len()) }
+
+/// Whether the whole body has arrived.
+pub fn Call.has_whole_body(c: Call) -> bool {
+    match c.body {
+        .Read => true,
+        .Length { left } => c.rest.len() - c.at >= left,
+        .Chunked { .. } => c.gather.decoder.is_done(),
+        .Broken => false,
+    }
+}
+
+/// Goes on in another lane. Call it with `?` before anything of the body was read or of the reply was
+/// written: the handler ends here and begins again once the lane has a place, so it should have done
+/// little until then. In that lane this does nothing.
+pub fn Call.move_to(mut c: Call, lane: Lane) fails { Error } {
+    // A request in a test has no lanes.
+    if c.lane == lane || c.link.fd is .None { return }
+    if c.received > 0 || c.reply != .None { fail .Misuse }
+    c.lane = lane
+    c.moving = true
+    fail .Elsewhere
+}
 
 // The body
 
@@ -267,7 +346,7 @@ priv fn Call.read_some(mut c: Call, mut into: std.bytes.Bytes, max: u64) -> u64 
         .Broken => fail .ClientGone,
         .Length { left } => {
             if left > room { fail .BodyTooLarge { max: limit } }
-            c.send_continue()?
+            send_continue(mut c)?
             let n = c.take(mut into, std.num.min(max, left))?
             if n == 0 { fail .ClientGone }
             let after = left - n
@@ -275,7 +354,7 @@ priv fn Call.read_some(mut c: Call, mut into: std.bytes.Bytes, max: u64) -> u64 
             n
         },
         .Chunked { decoder } => {
-            c.send_continue()?
+            send_continue(mut c)?
             c.read_chunked(decoder, mut into, max, room, limit)?
         },
     }
@@ -325,7 +404,7 @@ priv fn Call.take(mut c: Call, mut into: std.bytes.Bytes, max: u64) -> u64 needs
     n
 }
 
-priv fn Call.send_continue(mut c: Call) needs { Io } fails { Error } {
+priv fn send_continue(mut c: Call) needs { Io } fails { Error } {
     if !c.expects { return }
     c.expects = false
     // A client that didn't wait has no use for it, and once some of the final reply has left it must
@@ -408,8 +487,7 @@ pub fn Call.write(mut c: Call, bytes: [u8]) needs { Io } fails { Error } {
     let chunked = c.reply is .Chunked
     let at: u64 = 0
     while at < n {
-        let held = if chunked { c.unframed.len() } else { c.out.len() }
-        let take = std.num.min(n - at, std.num.max<u64>(1, std.u64.saturating_sub(OUT_BYTES, held)))
+        let take = std.num.min(n - at, std.num.max<u64>(1, std.u64.saturating_sub(OUT_BYTES, c.fresh)))
         if chunked {
             c.unframed.push_bytes(bytes[at..at + take])
         } else {
@@ -417,25 +495,44 @@ pub fn Call.write(mut c: Call, bytes: [u8]) needs { Io } fails { Error } {
         }
         at += take
         c.sent = std.u64.saturating_add(c.sent, take)
-        if held + take >= OUT_BYTES { c.flush()? }
+        c.fresh += take
+        if c.fresh >= OUT_BYTES { c.flush()? }
     }
 }
 
-/// Sends everything written so far.
+/// Sends everything written so far. If the client is slow to take it, the server keeps some of it and
+/// goes on.
 pub fn Call.flush(mut c: Call) needs { Io } fails { Error } {
     if c.reply is .None | .Cut { fail .Misuse }
+    c.fresh = 0
     if c.unframed.len() > 0 {
         http.encode_chunk(mut c.out, c.unframed)
         c.unframed.clear()
     }
     if c.out.len() == 0 { return }
     c.wired = true
-    match (try link_send(mut c.link, c.out)) {
-        .Ok(_) => c.out.clear(),
-        .Err(e) => {
-            cut(mut c)
-            fail e
-        },
+    if (try send_out(mut c, if c.lane is .Short { c.limits.max_behind } else { KEPT_IN_LANES })) is .Err(e) {
+        cut(mut c)
+        fail e
+    }
+}
+
+/// Sends what the client takes, and waits for it only while more than `behind` bytes are left.
+priv fn send_out(mut c: Call, behind: u64) needs { Io } fails { Error } {
+    while c.out_at < c.out.len() {
+        let n = Io.try_send(mut c.link, c.out, c.out_at)?
+        if n > 0 {
+            c.out_at += n
+            link_sent(mut c.link, n)
+            continue
+        }
+        if c.out.len() - c.out_at <= behind { break }
+        link_wait(mut c.link, .Write)?
+    }
+    // Moving the rest to the front only now and then keeps the cost of a long reply even.
+    if c.out_at * 2 >= c.out.len() {
+        c.out.consume(c.out_at)
+        c.out_at = 0
     }
 }
 
@@ -481,6 +578,10 @@ pub enum Paused {
 pub fn Call.pause(mut c: Call, ms: u64) -> Paused needs { Io } {
     let until = std.u64.saturating_add(Io.now_ns(c.link), ms_to_ns(ms))
     loop {
+        if c.wired && (try send_out(mut c, std.u64.MAX)) is .Err(_) {
+            c.link.ended = true
+            break .ClientGone
+        }
         if link_is_stopping(c.link) { break .Stopping }
         let now = Io.now_ns(c.link)
         if now >= until { break .Elapsed }
@@ -498,6 +599,8 @@ priv fn cut(mut c: Call) {
     c.reply = .Cut
     c.keep = false
     c.out.clear()
+    c.out_at = 0
+    c.fresh = 0
     c.unframed.clear()
 }
 

@@ -195,6 +195,7 @@ priv fn answer(mut call: httpd.Call) needs { Services } fails { httpd.Error } {
         httpd.Error.Stopping => fail httpd.Error.Stopping,
         httpd.Error.ClientGone => fail httpd.Error.ClientGone,
         httpd.Error.Misuse => fail httpd.Error.Misuse,
+        httpd.Error.Elsewhere => fail httpd.Error.Elsewhere,
         p => reply_problem(mut call, p)?,
     }
     if !call.has_reply() { reply_error(mut call, 500, .NoAnswer)? }
@@ -312,6 +313,10 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     }
 
     fn begin(mut call: httpd.Call) { set_common_headers(mut call) }
+
+    fn who(call: httpd.Call) -> str {
+        provide { FrontOf(setup) } { bs.signin.customer(client_of(call).address) }
+    }
 
     fn finished(call: httpd.Call, done: httpd.Done) {
         log_request(call, done)

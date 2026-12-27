@@ -22,7 +22,9 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "data", default: "/var/lib/blood-source", about: "The directory that holds everything Blood Source keeps." },
         Setting { key: "public_url", about: "The address people type to reach this server, such as https://git.example.com, without a path." },
         Setting { key: "http.listen", default: "127.0.0.1:3000", about: "The address and port to listen on. Port 0 takes any free port." },
-        Setting { key: "http.workers", default: "64", about: "How many requests are answered at the same time, from 1 to 4096." },
+        Setting { key: "http.workers", default: "64", about: "How many requests for pages and the API are answered at the same time, from 1 to 4096." },
+        Setting { key: "http.exchanges", default: "0", about: "How many fetches, clones and pushes over HTTP run at the same time, up to 1024. 0 chooses by the number of processor cores." },
+        Setting { key: "http.downloads", default: "16", about: "How many archives, patches and large files are sent at the same time, from 1 to 1024." },
         Setting { key: "http.drain_seconds", default: "30", about: "How long running requests may take to finish on shutdown, from 0 to 3600." },
         Setting { key: "http.trusted_proxies", default: "127.0.0.0/8, ::1", about: "The proxies that may say in X-Forwarded-For who the client is: addresses or prefixes with commas between them, or none." },
         Setting { key: "oidc.issuer", about: "The address of the OpenID Connect provider that people sign in with, exactly as it calls itself." },
@@ -63,8 +65,12 @@ pub struct Config {
 
 pub struct HttpConfig {
     pub listen: std.sys.SocketAddr,
-    /// Requests answered at the same time.
+    /// Requests for pages and the API that are answered at the same time.
     pub workers: u64,
+    /// Fetches and pushes at the same time, or 0 to choose by the number of cores.
+    pub exchanges: u64,
+    /// Archives, patches and large files at the same time.
+    pub downloads: u64,
     /// How long running requests may take to finish on shutdown.
     pub drain_seconds: u64,
     /// Only what these say in `X-Forwarded-For` counts.
@@ -125,6 +131,8 @@ priv fn read_config(mut r: Reader) -> Config {
         http: HttpConfig {
             listen: take(mut r, "http.listen", read_listen) ?? std.sys.SocketAddr.localhost(0),
             workers: take(mut r, "http.workers", { text => read_number(text, 1, 4096) }) ?? 1,
+            exchanges: take(mut r, "http.exchanges", { text => read_number(text, 0, 1024) }) ?? 1,
+            downloads: take(mut r, "http.downloads", { text => read_number(text, 1, 1024) }) ?? 1,
             drain_seconds: take(mut r, "http.drain_seconds", { text => read_number(text, 0, 3600) }) ?? 0,
             trusted_proxies: take(mut r, "http.trusted_proxies", read_networks) ?? [],
         },

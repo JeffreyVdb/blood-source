@@ -21,6 +21,9 @@ pub struct EngineOptions {
     pub program: str = "git",
     /// How many short commands run at once. 0 chooses by the number of cores.
     pub processes: u64 = 0,
+    /// How many commands clients can have going that last as long as they take: a place for each of them, so
+    /// that nobody waits here for somebody else's slow line. Whoever lets clients in counts them.
+    pub clients: u64 = 16,
 }
 
 /// Why this machine's Git cannot be used.
@@ -129,8 +132,8 @@ priv fn Slots.of(all: Slots, slot: Slot) -> view std.sync.Semaphore from { all }
 pub fn find_git(options: EngineOptions) -> Found needs { Host, std.sys.Env } fails { EngineProblem } {
     let program = find_program(options.program)?
     let short = if options.processes > 0 { options.processes } else { std.num.clamp<u64>(cores() * 2, 8, 64) }
-    // Most of their time the long ones wait for the network.
-    let found = Found { program, version: OLDEST, short, long: std.num.max<u64>(short * 2, 16) }
+    // Most of their time the long ones wait for the network. Some more, for what the server does by itself.
+    let found = Found { program, version: OLDEST, short, long: options.clients + std.num.max<u64>(short, 8) }
     found.version = provide { Engine.Of(found.clone()) } { ask_version(found.program)? }
     found
 }

@@ -384,6 +384,7 @@ priv fn reply_patch(mut call: httpd.Call, at: bs.web.At, name: str, format: bs.v
     let m = one(at, number_in(name)?)?.it
     let kind: str = if format == .Diff { "diff" } else { "patch" }
     if bs.web.is_known(mut call, "${m.merge_base}-${m.head_commit}-$kind")? { return }
+    bs.web.leave_pages(mut call, .None)?
     let content = bs.web.opened(try bs.vcs.VersionControl.open_diff(at.git, .Commit(id_of(m.merge_base)?), id_of(m.head_commit)?, format))?
     bs.web.reply_stream(mut call, move content, bs.web.Sent { content_type: "text/plain; charset=utf-8" })?
 }

@@ -26,6 +26,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from programs import write_program  # noqa: E402
+from git import measure_slow  # noqa: E402
 from git.world import FORMATS, ME, SSHD, WAYS, ZERO, World, processes  # noqa: E402
 
 LARGE = int(os.environ.get("BLOOD_SOURCE_TEST_LARGE_MB", "300")) * 1_000_000
@@ -714,6 +715,48 @@ class Limits(Case):
             out, _ = job.communicate(timeout=60)
             self.assertEqual(job.returncode, 0, (way, out))
 
+    def test_slow_clients_keep_nobody_waiting(self):
+        """More of them than there are threads, of every kind, all from one address and without an account."""
+        w = self.world()
+        w.create("pub", private=False)
+        here = w.make(size=8_000_000)
+        w.git("bob", "push", "-q", w.url("bob/pub", "bob", "http"), "main", cwd=here)
+        (here / "big.bin").write_bytes(os.urandom(8_000_000))
+        w.commit(here)
+        w.git("bob", "push", "-q", w.url("bob/pub", "bob", "http"), "main", cwd=here)
+        commit = w.git(None, "rev-parse", "main", cwd=here).stdout.strip()
+        address, asks = w.server.address, measure_slow.requests(commit)
+        # Somebody with a slow line, who began before them: some 200 KB a second.
+        line = socket.socket()
+        line.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+        line.settimeout(20)
+        line.connect((address.split(":")[0], int(address.split(":")[1])))
+        line.sendall(asks["clone"].replace(b"\r\n\r\n", b"\r\nConnection: close\r\n\r\n", 1))
+        crowd = []
+        for kind, ask in asks.items():
+            crowd += measure_slow.slow(address, ask, 100, 1)
+            for path in ("/healthz", "/api/blood-source/v1/page/bob/pub"):
+                began = time.monotonic()
+                self.assertTrue(measure_slow.get(address, path), (kind, path))
+                self.assertLess(time.monotonic() - began, 3, (kind, path))
+        got = w.git(None, "ls-remote", w.url("bob/pub", None, "http"), timeout=10).stdout
+        self.assertIn(commit, got)
+        # What needs a place gets one too, also from the address that has the most of them.
+        end = time.monotonic() + 15
+        clone = w.start_git("bob", "clone", "-q", w.url("bob/pub", "bob", "http"), "fresh")
+        got = 0
+        while time.monotonic() < end or clone.poll() is None:
+            got += len(line.recv(20_000))
+            time.sleep(0.1)
+            self.assertLess(time.monotonic(), end + 25)
+        self.assertEqual(clone.returncode, 0, clone.communicate())
+        w.git(None, "fsck", "--strict", cwd=w.work / "fresh")
+        while piece := line.recv(1 << 20):
+            got += len(piece)
+        self.assertGreater(got, 16_000_000)
+        for s in (line, *crowd):
+            s.close()
+
 
 def memory(pid):
     """The most memory that a process ever had, in bytes."""
@@ -968,6 +1011,7 @@ if __name__ == "__main__":
         sys.exit("These tests need sshd: install openssh-server.")
     accounts.main(__name__, first=(
         "Limits.test_a_client_that_pauses",
+        "Limits.test_slow_clients_keep_nobody_waiting",
         "Limits.test_a_git_that_takes_its_time",
         "Limits.test_a_large_file",
         "Trouble.test_a_server_that_stops",
