@@ -102,7 +102,12 @@ pub struct RepoShape {
     pub branches: i64,
     pub tags: i64,
     pub pushed_at: Option<str>,
+    pub has: PartsShape,
 }
+
+/// Which parts a repository has. Without one there is no link to it, and its addresses answer 404.
+@derive(std.Json)
+pub struct PartsShape { pub issues: bool, pub merge_requests: bool, pub board: bool }
 
 /// `Point` of docs/WEB.md: a commit, and what the address calls it.
 @derive(std.Json)
@@ -142,12 +147,14 @@ pub fn show(call: httpd.Call, action: bs.access.Action) -> Shown needs { bs.web.
     let at = bs.web.repository_at(call, action)?
     let r = at.it.clone()
     let count = bs.browse.Refs.count(r.id)?
+    let has = bs.web.from_work(try bs.board.Board.parts(r.id))?
     let site = bs.web.site_url(call)
     let repo = RepoShape {
         id: r.id, owner: r.owner.clone(), owner_kind: owner_kind(at.who, r.owner_id)?, name: r.name.clone(), description: r.description.clone(),
         website: r.website.clone(), private: r.is_private, archived: r.archived_at is .Some(_), empty: r.is_empty, default_branch: r.default_branch.clone(),
         object_format: r.object_format.name(), permission: permission_word(r.permission), clone_http: "${bs.web.page_url(site, r)}.git", clone_ssh: bs.web.ssh_url(site, r),
         branches: count.branches, tags: count.tags, pushed_at: if r.pushed_at is .Some(ms) { .Some(bs.web.time_text(ms)) } else { .None },
+        has: PartsShape { issues: has.issues, merge_requests: has.merges, board: has.board },
     }
     Shown { place: at.place(), repo, at }
 }

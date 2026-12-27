@@ -1,0 +1,11 @@
+/* Issues and merge requests, wherever they are listed. People choose the colours, so words never stand on them */
+.swatch{flex:none;width:12px;height:12px;border:1px solid var(--control-edge);border-radius:53% 47% 58% 42%/46% 57% 43% 54%}
+.issue-labels{display:flex;flex-wrap:wrap;align-items:center;gap:4px}
+.issue-label{gap:6px;max-width:100%;min-height:22px;padding-inline:7px 9px;font-size:.75rem}
+.issue-label>:last-child{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.issue-open{display:inline-flex;color:var(--muted)}
+.avatars{display:inline-flex;align-items:center}
+.avatars>.cell+.cell{margin-inline-start:-6px}
+.avatars-more{margin-inline-start:4px;font-size:.8125rem;font-weight:600}
+.due{display:inline-flex;align-items:center;gap:4px;white-space:nowrap}
+.due.over{padding-inline:6px 8px;border-radius:var(--r-full);background:var(--plasma);color:var(--clot);font-weight:600}

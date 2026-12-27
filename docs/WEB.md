@@ -72,11 +72,15 @@ A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A
 | `/compare/{base}...{head}` | `compare` | the same |
 | `/branches`, `/tags` | `branches`, `tags` | the same |
 | `/licence` | `licence` | `point` or null, `licences: Licence[]`, `files: { path, link, reading: 'known'\|'custom'\|'empty', licences, text, complete }[]` |
+| `/board` | `board` | `columns`, `unplaced`, `stored`, `editable`: see [The board](#the-board) |
+| `/projects`, `/projects/...` | none | 307 to `/board`, as Forgejo's addresses of projects |
 | `/settings/...` | `settings` | `section`, `sections`, and what the section shows: see [Settings](#settings-and-administration) |
 
 The pages outside repositories are [below](#people-organisations-and-exploring), and settings and administration have [their own part](#settings-and-administration).
 
-`/issues`, `/pulls`, `/projects`, `/actions` and `/releases` belong to later phases. Nothing links there yet.
+`repo.has` says which parts a repository has: `issues`, `merge_requests`, `board`. The tab of the board is there only with `board`, and the address answers 404 without it.
+
+`/issues`, `/pulls`, `/actions` and `/releases` belong to later work. The cards of the board link to `/issues/{number}` and `/pulls/{number}` already.
 
 ### Commits, diffs, branches and tags
 
@@ -92,6 +96,16 @@ The shapes are in [`shapes-history.ts`](../web/src/api/shapes-history.ts), each 
 - A file in Git LFS has `lfs: true` and the size of the real file. Its pointer is an ordinary file with hunks.
 - **`compare`** has at most 300 `commits`, and `complete` is `false` if finding them took too long. It answers 200 also for names that do not exist: `point` is then `null` on that side. `merge_base` is `null` if there is no common history. With `...` it shows what `head` brought since the two parted, with `..` the difference between the two. Links of ours always have both names.
 - **`branches`** and **`tags`** have 50 to a page, `?page=` and `?q=`. The default branch is first, then the last change decides. `apart` is `null` for the default branch and when counting took too long. `deleted` lists branches of the last 30 days, only for those who may write and on the first page: 20 to a page of their own, `?deleted=`, with `deleted_number` and `deleted_more`. `?q=` searches them too.
+
+### The board
+
+The shapes are in [`shapes-board.ts`](../web/src/api/shapes-board.ts). A page has the first 30 cards of each column, and `version`, which changes with everything that happens to a card of the column. What is further down, and "Not on the board", come from the addresses of the board in [COMPATIBILITY.md](COMPATIBILITY.md) as somebody scrolls.
+
+- **The truth is what the server last said.** One's own moves lie above it as a list and are made again on every new answer (`features/board/model.ts`). So others' changes come in without undoing one's own, and a move that the server refuses goes back by being taken out of that list. `moves.ts` does what a move does, without a screen or a server, and by the same rules as the server.
+- **Others' changes are asked for**: after each change of one's own, when the window gets the focus or can be seen again, and every 20 seconds while it can be seen. An unchanged page is a 304. There is no open connection for each reader.
+- A new answer does not move what one looks at: lists are keyed by number, so elements, focus and scroll positions stay. A column that somebody scrolled down is loaded again as far as it was, and only if its `version` is another.
+- Moves are sent one after the other, in the order in which they were made.
+- `drag.ts` knows pointers and nothing of the board. A mouse drags once it has moved 5 pixels. A finger scrolls, unless it rests for 350 ms first or begins at the grip.
 
 ### Addresses beside the pages
 

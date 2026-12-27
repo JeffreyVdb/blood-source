@@ -8,6 +8,8 @@
 <link rel="icon" href="brand/favicon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="tokens.css">
 <link rel="stylesheet" href="blood.css">
+<link rel="stylesheet" href="issues.css">
+<link rel="stylesheet" href="heat.css">
 <style>
 main{max-width:1180px;margin:auto;padding:40px clamp(16px,4vw,40px) 96px}
 main>section{margin-top:72px}
@@ -66,6 +68,11 @@ main>.page-title{margin-bottom:12px}
 <li><svg class="icon" aria-hidden="true"><use href="icons.svg#pull"/></svg><a href="#lists">Read refs without a lock</a><span class="agent"><svg class="icon" aria-hidden="true"><use href="icons.svg#agent"/></svg>agent for Ada</span><span class="state end"><svg aria-hidden="true"><use href="icons.svg#passed"/></svg>Passed</span></li>
 <li><svg class="icon" aria-hidden="true"><use href="icons.svg#pull"/></svg><a href="#lists">Stream pack files</a><span class="label">performance</span><span class="state end"><svg aria-hidden="true"><use href="icons.svg#failed"/></svg>Failed</span></li>
 <li><svg class="icon" aria-hidden="true"><use href="icons.svg#pull"/></svg><a href="#lists">Keep long lines in view</a><span class="state end"><svg aria-hidden="true"><use href="icons.svg#running"/></svg>Running</span></li></ul></div></section>
+
+<section id="issues"><h2 class="title">Issues in lists</h2><p class="prose">These are in <code>issues.css</code>, which only pages with issues load. People choose the colours of labels and columns, so no word ever stands on one: the colour is a <code>.swatch</code> beside it.</p>
+<div class="line" style="margin-top:20px"><span class="issue-labels"><span class="label issue-label"><span class="swatch" style="background:#cf0f27"></span><span>bug</span></span><span class="label issue-label"><span class="swatch" style="background:#17568c"></span><span>wish</span></span><span class="muted small">2 more</span></span>
+<span class="avatars"><span class="cell shape-1 ink-2" data-initials="A" aria-hidden="true"></span><span class="cell shape-3 ink-0" data-initials="B" aria-hidden="true"></span><span class="avatars-more">+1</span></span>
+<span class="due"><svg class="icon" aria-hidden="true"><use href="icons.svg#calendar"/></svg>Due 3 May</span><span class="due over"><svg class="icon" aria-hidden="true"><use href="icons.svg#calendar"/></svg>Overdue since 24 April</span></div></section>
 
 <section id="page"><h2 class="title">Working page</h2>
 <p class="prose">A page starts with a skip link, <code>.skip.button.on-scarlet</code>, and the bar. In its middle stands <code>.bar-search</code>, which opens the palette, and at its end <code>.bar-end</code> with menus. Its content is in <code>.page</code>. Put the main action and the links beside it in <code>.choices</code>, and facts about one thing in <code>.facts</code>.</p>

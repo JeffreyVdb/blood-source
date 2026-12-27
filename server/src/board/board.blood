@@ -19,6 +19,9 @@ pub struct Column {
     pub cards: i64,
     /// Nothing for one that is not stored.
     pub created_at: Option<i64>,
+    /// When a card last came here or its issue last changed. 0 without cards. Together with `cards` it says
+    /// whether somebody who has read the cards needs to read them again.
+    pub changed_at: i64 = 0,
 }
 
 @derive(Eq, Show)
@@ -124,6 +127,9 @@ pub service Board {
     /// The cards of a column by page.
     fn page(who: bs.access.Subject, repository: i64, column: i64, page: bs.db.Page) -> bs.db.Listed<Card> fails { bs.work.Failure };
     fn totals(who: bs.access.Subject, repository: i64) -> Totals fails { bs.work.Failure };
+    /// Which parts the repository has, for its navigation. Asks for no rights: whoever calls it has shown the
+    /// repository already.
+    fn parts(repository: i64) -> Has fails { bs.work.Failure };
     /// Which of these issues have a card. None if the repository has no board.
     fn with_cards(who: bs.access.Subject, repository: i64, issues: Vec<i64>) -> Vec<i64> fails { bs.work.Failure };
 
@@ -161,6 +167,7 @@ pub layer Board.Live: Board needs { sql.Db, std.sys.Clock } {
     fn totals(who: bs.access.Subject, repository: i64) -> Totals fails { bs.work.Failure } {
         read({ tx => provide { sql.InTx(tx) } { count_cards(who, repository)? } })?
     }
+    fn parts(repository: i64) -> Has fails { bs.work.Failure } { has_parts(repository)? }
     fn with_cards(who: bs.access.Subject, repository: i64, issues: Vec<i64>) -> Vec<i64> fails { bs.work.Failure } { list_with_cards(who, repository, issues)? }
     fn place(who: bs.access.Subject, repository: i64, issue: Which, to: Move) -> Placed fails { bs.work.Failure } {
         bs.work.write({ tx => provide { sql.InTx(tx) } { place_card(who, repository, issue, to)? } })?
@@ -212,14 +219,18 @@ priv struct Standing { column_id: i64, repository_id: i64, is_done: bool }
 priv struct Number { n: i64 }
 
 /// What of the board a repository has. Its rows stay if a part is off, and nobody sees them.
-@derive(Copy, sql.Row)
-priv struct Has { board: bool, issues: bool, merges: bool }
+@derive(Copy, Eq, Show, sql.Row)
+pub struct Has { pub board: bool, pub issues: bool, pub merges: bool }
+
+priv fn has_parts(repository: i64) -> Has needs { sql.Db } fails { bs.work.Failure } {
+    let usual = Has { board: true, issues: true, merges: true }
+    bs.work.first<Has>(sql"SELECT has_board AS board, has_issues AS issues, has_merge_requests AS merges
+        FROM repository_settings WHERE repository_id = $repository")? ?? usual
+}
 
 /// Fails as if there were nothing if the repository has no board.
 priv fn parts_of(repository: i64) -> Has needs { sql.Db } fails { bs.work.Failure } {
-    let usual = Has { board: true, issues: true, merges: true }
-    let has = bs.work.first<Has>(sql"SELECT has_board AS board, has_issues AS issues, has_merge_requests AS merges
-        FROM repository_settings WHERE repository_id = $repository")? ?? usual
+    let has = has_parts(repository)?
     if !has.board { fail bs.work.Failure.NotFound }
     has
 }

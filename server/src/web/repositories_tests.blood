@@ -265,6 +265,10 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PAGE /compare/{range}", 200, 200, 200, 200),
         ("PAGE /branches", 200, 200, 200, 200),
         ("PAGE /tags", 200, 200, 200, 200),
+        ("PAGE /board", 200, 200, 200, 200),
+        // They lead to the board, for whoever may read it.
+        ("PAGE /projects", 307, 307, 307, 307),
+        ("PAGE /projects/{rest}", 307, 307, 307, 307),
         ("PAGE /settings", 401, 403, 403, 200),
         ("PAGE /settings/{section}", 401, 403, 403, 200),
     ]

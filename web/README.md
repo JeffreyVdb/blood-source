@@ -26,7 +26,7 @@ To put a build in the binary, run `scripts/pack-web` and build the server again.
 | `src/features/` | One directory for each subject, with its pages, loaded when somebody opens them   |
 | `build/`        | Vite plugins: files with a fixed name, early code, and the budget                 |
 
-New CSS goes into `ui/blood.css`, with an example in `ui/system.html`. What only one page uses goes beside the page, as `source/source.css`.
+New CSS goes into `ui/blood.css`, with an example in `ui/system.html`. What only one page uses goes beside the page, as `source/source.css`. `ui/issues.css` and `ui/heat.css` are apart, because the first pages show no issues and no heat map.
 
 ## A page
 
@@ -67,6 +67,8 @@ In `src/design/`. The comment above each says how it behaves.
 | `whenNear(element, then)`, `isPhone()`, `usePatience(lacks)`                                                               | Work for what is near the screen, narrow windows, and what an answer left out                                                                            |
 | `useLater(address)`, `<Awaited>`                                                                                           | What a page left out for lack of time: asks for it, then for the page again, and says so if that fails                                                   |
 | `createSearch(...)`                                                                                                        | The search behind a `<Picker>`: only the last answer counts, and a failure is not an empty list                                                          |
+| `<IssueLabels labels most>`, `<IssueLabel>`, `<IssueState of isUsual>`, `<DueDate at isOpen>`, `<AvatarRow names most>`    | What issues and merge requests look like in any list. In `IssueParts.tsx`, with `ui/issues.css`                                                          |
+| `<Swatch color>`                                                                                                           | A colour that somebody has chosen, beside the words it belongs to                                                                                        |
 | `<Icon name>`, `<FileIcon kind>`, `<State name word>`, `<CopyButton text label>`, `toast(words)`                           | A toast says what was done. Errors stay where they happened                                                                                              |
 
 A form checks, sends once at a time, puts errors at their field and moves the focus there. What somebody types while it is being sent stays, and leaving before it is saved asks first. If a form leads elsewhere by itself when it is done, it does so in `leaves`:

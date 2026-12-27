@@ -87,6 +87,15 @@ export default function RepoFrame(props: RouteSectionProps) {
         },
       );
     }
+    if (now.has.board) {
+      list.push({
+        words: t.board,
+        icon: 'board',
+        to: `${at}/board`,
+        current: /^\/(board|projects)(\/|$)/.test(rest),
+        keys: 'g o',
+      });
+    }
     if (now.permission === 'admin' || now.permission === 'owner') {
       list.push({
         words: t.settings,

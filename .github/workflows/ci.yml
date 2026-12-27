@@ -697,6 +697,8 @@ jobs:
             files: source.mjs lasting.mjs
           - name: people
             files: people.mjs
+          - name: board
+            files: board.mjs
           - name: pages, speed
             files: pages.mjs speed.mjs
     env:
