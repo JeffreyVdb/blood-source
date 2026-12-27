@@ -3,8 +3,7 @@ namespace bs
 
 /// The program. It gives the capabilities of the machine to `bs.cli` and does nothing else.
 pub fn main() -> u8 {
-    provide { std.sys.Host, csqlite.Sys } {
-        std.sys.Stdio.eprintln("blood-source (SQLite ${csqlite.version()})")
+    provide { std.sys.Host } {
+        provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { bs.cli.run() }
     }
-    0
 }

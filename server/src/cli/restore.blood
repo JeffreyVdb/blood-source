@@ -1,0 +1,17 @@
+namespace bs.cli
+
+@derive(cli.Command)
+pub struct RestoreArguments {
+    @cli.Command(positional: true, value_name: "BACKUP", help: "The backup to restore. The data directory must be empty")
+    pub backup: str,
+}
+
+priv fn restore(globals: Globals, a: RestoreArguments) -> Exit needs { Machine } fails { Problem } {
+    restore_backup(configure(globals, [])?.config, a.backup)?
+}
+
+/// Fills the data directory of `config` from the backup at `path`, and refuses one that is not
+/// empty.
+priv fn restore_backup(_config: bs.config.Config, _path: str) -> Exit needs { Machine } fails { Problem } {
+    fail not_built_yet("restore")
+}

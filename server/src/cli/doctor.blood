@@ -1,0 +1,15 @@
+namespace bs.cli
+
+@derive(Copy, cli.Command)
+pub struct DoctorArguments {
+    pub output: Output,
+}
+
+priv fn doctor(globals: Globals, a: DoctorArguments) -> Exit needs { Machine } fails { Problem } {
+    examine(configure(globals, [])?.config, a.output)?
+}
+
+/// Looks for problems in the data directory and answers with them: `.Found` if there are any.
+priv fn examine(_config: bs.config.Config, _output: Output) -> Exit needs { Machine } fails { Problem } {
+    fail not_built_yet("doctor")
+}

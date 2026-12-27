@@ -1,0 +1,63 @@
+/// How a command ends: its exit code and, when it did not work, what a person should know.
+namespace bs.cli
+
+/// The exit codes, for every command. `docs/CONFIGURATION.md` and `blood-source help` list them.
+@derive(Copy, Eq, Show)
+pub enum Exit {
+    Fine,
+    /// It could not be done.
+    Failed,
+    /// The command line or the configuration is wrong. Trying again does not help.
+    Misused,
+    /// `doctor` or `backup verify` did its work and found problems.
+    Found,
+}
+
+/// The number the shell sees.
+pub fn Exit.code(e: Exit) -> u8 {
+    match e {
+        .Fine => 0,
+        .Failed => 1,
+        .Misused => 2,
+        .Found => 3,
+    }
+}
+
+/// Why a command stopped.
+pub struct Problem {
+    /// What happened, in one sentence.
+    pub what: str,
+    /// More of it, one sentence each, such as every mistake in a configuration.
+    pub details: Vec<str> = [],
+    /// What to do now.
+    pub next: str,
+    pub exit: Exit = .Failed,
+}
+
+/// The problem of a command that exists in the help but not yet in the program.
+pub fn not_built_yet(command: str) -> Problem {
+    Problem {
+        what: "\"blood-source $command\" is not built yet. Nothing was done.",
+        next: "Follow the project for a version that has it.",
+    }
+}
+
+/// Writes `p` to standard error.
+priv fn print_problem(p: Problem) needs { std.sys.Env, std.sys.Stdio } {
+    let text = mark("error:", "31")
+    text.push(" ${p.what}")
+    for detail in p.details { text.push("\n  $detail") }
+    text.push("\n\n${p.next}")
+    std.sys.Stdio.eprintln(text)
+}
+
+/// Writes a sentence that does not stop the command to standard error.
+pub fn warn(sentence: str) needs { std.sys.Env, std.sys.Stdio } {
+    let text = mark("warning:", "33")
+    std.sys.Stdio.eprintln("$text $sentence")
+}
+
+/// `word` in bold and colour `sgr` on a terminal. The word says it all without the colour.
+priv fn mark(word: str, sgr: str) -> str needs { std.sys.Env, std.sys.Stdio } {
+    if bs.system.colours(2) { "\u{1b}[1;${sgr}m$word\u{1b}[0m" } else { word.clone() }
+}

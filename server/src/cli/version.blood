@@ -1,0 +1,27 @@
+namespace bs.cli
+
+@derive(Copy, cli.Command)
+pub struct VersionArguments {
+    pub output: Output,
+}
+
+/// The answer of `version`.
+@derive(std.Json)
+priv struct VersionAnswer {
+    version: str,
+    commit: str,
+}
+
+impl Answer for VersionAnswer {
+    fn words(_a: Self) -> str { version_line() }
+}
+
+/// What `version` and `--version` say.
+priv fn version_line() -> str {
+    "blood-source ${bs.build_info.VERSION} (commit ${bs.build_info.COMMIT})"
+}
+
+priv fn version(a: VersionArguments) -> Exit needs { Machine } fails { Problem } {
+    answer(VersionAnswer { version: bs.build_info.VERSION, commit: bs.build_info.COMMIT }, a.output)?
+    .Fine
+}

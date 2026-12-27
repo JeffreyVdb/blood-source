@@ -1,0 +1,22 @@
+namespace bs.cli
+
+@derive(Copy, cli.Command)
+pub struct MigrateArguments {
+    @cli.Command(help: "Show what would be done, and change nothing")
+    pub status: bool,
+    pub output: Output,
+}
+
+/// `serve` migrates by itself. This command is for people who want to do it at a time they choose.
+priv fn migrate(globals: Globals, a: MigrateArguments) -> Exit needs { Machine } fails { Problem } {
+    let config = configure(globals, [])?.config
+    if a.status { migration_status(config, a.output)? } else { apply_migrations(config, a.output)? }
+}
+
+priv fn migration_status(_config: bs.config.Config, _output: Output) -> Exit needs { Machine } fails { Problem } {
+    fail not_built_yet("migrate --status")
+}
+
+priv fn apply_migrations(_config: bs.config.Config, _output: Output) -> Exit needs { Machine } fails { Problem } {
+    fail not_built_yet("migrate")
+}
