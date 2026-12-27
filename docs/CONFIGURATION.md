@@ -123,7 +123,7 @@ Colours appear on a terminal only. Set `NO_COLOR=1` to turn them off.
 |---|---|
 | 0 | Fine |
 | 1 | It failed |
-| 2 | Used wrongly: an unknown command or option, or a mistake in the configuration. Trying again does not help |
+| 2 | Used wrongly: an unknown command or option, a mistake in the configuration, or something that `admin` refuses, such as a name that is taken. Trying again does not help |
 | 3 | `doctor` or `backup verify` did its work and found problems |
 
-Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore` and `serve --check` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.
+Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.

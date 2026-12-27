@@ -27,7 +27,7 @@ Decided for phase 2 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 - An archived repository takes no changes except unarchiving, transferring and deleting.
 - A disabled account, an agent of a disabled person, and an expired token or session are nobody at all: 401.
 
-Tokens, passwords, SSH keys, sessions and identities can be changed with a session, a password or the command line, never with a token.
+Tokens, passwords, SSH keys, sessions and identities can be changed with a session, a password or the command line, never with a token. A token with `read:user` can list the SSH keys of its account.
 
 **The one who runs the server** is `bs.access.Operator.subject()`: an administrator without an account, who may also manage what lets others in. It is a service, and only the command line and the socket of the server's user provide it. A route that wanted it would not compile. Site administrators do not have that right: they cannot make tokens for others or set their passwords.
 
@@ -94,7 +94,9 @@ A connection that ends without one of the ends was cut: the outcome is unknown. 
 | `<data>/control.sock`, mode 0600 | The user of the server, root | Hooks of Git, `blood-source admin ...` |
 | `ssh.socket`, mode 0666 in a directory of its own | Checked by `SO_PEERCRED`: root, the server's user, `ssh.user` | `keys` and `session` |
 
-When no server runs, `blood-source admin` takes the lock and does the work itself, with the same function.
+When no server runs, `blood-source admin` takes the lock and does the work itself, with the same function, `bs.admin.run`. If it finds no database, only `admin person create` and `admin invite` make a new one, so that a mistyped directory does not become an installation.
+
+Passwords are read from a file or from standard input, never from an argument, because other users of the machine can see those. `admin token create` writes the token to standard output and nothing else. A name that an account had before is refused, because somebody else may have it tomorrow.
 
 ## SSH
 
