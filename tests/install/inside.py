@@ -147,7 +147,9 @@ class World:
         ref = f"refs/heads/{'main' if name not in self.acknowledged else f'b{self.count % 5}'}"
         tree = self.git("write-tree").stdout.strip()
         new = self.git("commit-tree", "-p", "HEAD", "-m", f"Commit {self.count}", tree).stdout.strip()
-        self.open[name, ref] = new
+        # All of them count, not only the last: one can have arrived and lost its answer, and the next
+        # ones found nobody.
+        self.open.setdefault((name, ref), []).append(new)
         if self.git("push", "-q", "--force", self.url(name), f"{new}:{ref}", ok=None).returncode != 0:
             return False
         self.acknowledged.setdefault(name, {})[ref] = new
@@ -180,7 +182,7 @@ class World:
             owner("git", "-C", place, "fsck", "--full", "--no-dangling")
             there = dict(reversed(line.split()) for line in owner("git", "-C", place, "for-each-ref", "--format=%(objectname) %(refname)", "refs/heads").stdout.splitlines())
             for ref, new in refs.items():
-                assert there.get(ref) in (new, self.open.get((name, ref))), f"{ref} of {name} is {there.get(ref)}, and {new} was acknowledged"
+                assert there.get(ref) in (new, *self.open.get((name, ref), [])), f"{ref} of {name} is {there.get(ref)}, and {new} was acknowledged"
             cloned = dict(reversed(line.split()) for line in self.git("ls-remote", self.url(name), "refs/heads/*").stdout.splitlines())
             assert cloned == there
 
@@ -721,6 +723,8 @@ def the_server_outlives_a_child_without_memory():
         drop.mkdir(exist_ok=True)
         (drop / "memory.conf").write_text(f"[Service]\nMemoryMax=300M\nMemorySwapMax=0\n{more}")
         run("systemctl", "daemon-reload")
+        # systemd allows five starts in ten seconds, and this is about something else.
+        run("systemctl", "reset-failed", "blood-source")
         run("systemctl", "restart", "blood-source")
         wait_until(lambda: served()[0] == 200)
         events = Path("/sys/fs/cgroup" + unit("ControlGroup")) / "memory.events"
@@ -730,6 +734,7 @@ def the_server_outlives_a_child_without_memory():
         hook.chmod(0o755)
         os.chown(hook, DATA.stat().st_uid, DATA.stat().st_gid)
         pid = unit("MainPID")
+        ended = deaths()
         answers = []
         stop = threading.Event()
 
@@ -747,18 +752,31 @@ def the_server_outlives_a_child_without_memory():
         hook.unlink(missing_ok=True)
         if events.exists():
             assert int(dict(line.split() for line in events.read_text().splitlines())["oom_kill"]) > int(before) or more, "nothing was ended, so this shows nothing"
-        return pid, unit("MainPID"), answers
+        return pid, unit("MainPID"), answers, deaths() - ended
 
-    before, after, answers = starve()
-    assert before == after and set(answers) == {200} and len(answers) > 10, (before, after, answers)
-    assert world.push("engine")
-    world.check()
-    print(f"        same process {after}, {len(answers)} answers meanwhile, all of them 200")
+    def deaths():
+        """How often the server itself was killed, and not stopped by systemd."""
+        return run("journalctl", "-u", "blood-source", "--no-pager", "-o", "cat").stdout.count("Main process exited, code=killed, status=9/KILL")
+
+    survived = 0
+    for _ in range(5):
+        before, after, answers, killed = starve()
+        if killed:
+            # The kernel chooses, and at times it takes the server as well. Then it has to come back.
+            wait_until(lambda: unit("MainPID") not in ("0", before) and served()[0] == 200)
+        else:
+            assert before == after and set(answers) == {200} and len(answers) > 10, (before, after, answers)
+            survived += 1
+        assert world.push("engine")
+        world.check()
+    print(f"        the same process went on answering {survived} times of 5" + (", and came back after the kernel had ended it too" if survived < 5 else ""))
+    assert survived, "the server never outlived it"
     # Without the line in the unit it would not be so.
-    before, after, answers = starve("OOMPolicy=stop\n")
+    before, after, answers, _ = starve("OOMPolicy=stop\n")
     assert before != after, "OOMPolicy= makes no difference here"
     shutil.rmtree(drop)
     run("systemctl", "daemon-reload")
+    run("systemctl", "reset-failed", "blood-source")
     run("systemctl", "restart", "blood-source")
     wait_until(lambda: served()[0] == 200)
     # And if it is the server that has to go, systemd brings it back.

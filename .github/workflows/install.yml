@@ -123,6 +123,9 @@ jobs:
         run: tests/install/run.py binaries/new --old binaries/old --system debian --system ubuntu --system alma
       - name: This machine
         run: tests/install/run.py binaries/new --old binaries/old --system machine
+      - name: What the kernel ended when memory ran out
+        if: always()
+        run: sudo dmesg | grep -iE 'oom-kill|killed process|oom_reaper' | tail -n 60 || true
 
   container:
     name: Container on ${{ matrix.target }}
