@@ -200,8 +200,15 @@ class Copies(Case):
                     return None
             with concurrent.futures.ThreadPoolExecutor() as pool:
                 job = pool.submit(fork)
-                # From before the copy to after the answer.
-                time.sleep(random.uniform(0, 1.6) * usual)
+                if n % 2:
+                    # From before the copy to after the answer.
+                    time.sleep(random.uniform(0, 1.6) * usual)
+                else:
+                    # Soon after the copy began, however busy this machine is.
+                    late = time.monotonic() + 30
+                    while not list((w.data / "tmp").glob("*.git")) and not job.done() and time.monotonic() < late:
+                        time.sleep(0.001)
+                    time.sleep(random.uniform(0, 0.3) * usual)
                 left = list((w.data / "tmp").glob("*.git"))
                 w.server.kill()
                 answered = job.result() == 202
