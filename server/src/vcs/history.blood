@@ -1,0 +1,166 @@
+/// Which commits led to a commit.
+namespace bs.vcs
+
+pub struct HistoryQuery {
+    pub from: ObjectId,
+    /// Leaves out this commit and everything that led to it: what `from` has and this does not.
+    pub without: Option<ObjectId> = .None,
+    /// Only commits that changed something here.
+    pub path: Option<TreePath> = .None,
+    /// Goes on with the earlier name where a file was renamed. For one file, and much slower.
+    pub follow: bool = false,
+    /// Only the first parent of each merge: what happened on the branch itself.
+    pub first_parent: bool = false,
+    pub skip: u64 = 0,
+    /// At most [[MAX_COMMITS]].
+    pub limit: u64 = 50,
+}
+
+@derive(Eq, Show)
+pub struct Step {
+    pub commit: Commit,
+    /// What the file was called in this commit, when it is followed.
+    pub path: Option<TreePath>,
+}
+
+pub struct History {
+    /// The newest first.
+    pub steps: Vec<Step>,
+    pub more: bool,
+}
+
+/// A number of commits, or that there are more than were counted.
+@derive(Copy, Eq, Show)
+pub struct Count {
+    pub number: u64,
+    pub is_more: bool,
+}
+
+/// How two commits relate.
+@derive(Copy, Eq, Show)
+pub struct Comparison {
+    /// The newest commit that both have, or `None` if they have none.
+    pub merge_base: Option<ObjectId>,
+    /// `ahead` are the commits that only `head` has.
+    pub distance: AheadBehind,
+}
+
+priv fn read_history(repo: Repository, q: HistoryQuery) -> History needs { Machine } fails { Error } {
+    if q.limit > MAX_COMMITS { fail .TooLarge { max: MAX_COMMITS } }
+    let found = if q.follow { follow_file(repo, q)? } else { walk(repo, q)? }
+    let more = found.len() > q.limit
+    found.truncate(q.limit)
+    let commits = read_commits(repo, [f.0 for f in found])?
+    let steps: Vec<Step> = []
+    for i in 0..found.len() { steps.push(Step { commit: commits[i].clone(), path: found[i].1.clone() }) }
+    History { steps, more }
+}
+
+/// One more than asked for, to know whether there are more.
+priv fn walk(repo: Repository, q: HistoryQuery) -> Vec<(ObjectId, Option<TreePath>)> needs { Machine } fails { Error } {
+    let args: Vec<str> = ["rev-list", "--max-count=${q.limit + 1}", "--skip=${std.num.min<u64>(q.skip, 2_000_000_000)}"]
+    if q.first_parent { args.push("--first-parent") }
+    add_range(mut args, q.from, q.without)
+    let said = ask(repo, Command { args, paths: paths_of(q.path) }, [])?
+    [(id, Option<TreePath>.None) for line in split_bytes(said, '\n') if id_of_digits(line) is .Some(id)]
+}
+
+priv fn add_range(mut args: Vec<str>, from: ObjectId, without: Option<ObjectId>) {
+    args.push(from.hex())
+    if without is .Some(id) { args.push("^${id.hex()}") }
+}
+
+priv fn paths_of(path: Option<TreePath>) -> Vec<Vec<u8>> {
+    match path {
+        .Some(p) if !p.is_top() => [p.bytes().to_vec()],
+        _ => [],
+    }
+}
+
+/// Skips by itself, because Git does not see the renames in what it skips.
+priv fn follow_file(repo: Repository, q: HistoryQuery) -> Vec<(ObjectId, Option<TreePath>)> needs { Machine } fails { Error } {
+    let .Some(path) = q.path.clone() else { fail invalid("Only a file can be followed.") }
+    if path.is_top() { fail invalid("Only a file can be followed.") }
+    let args: Vec<str> = ["log", "--follow", "-M", "--name-status", "-z", "--format=%H"]
+    if q.first_parent { args.push("--first-parent") }
+    add_range(mut args, q.from, q.without)
+    let t = talk_about(repo, Command { args, paths: paths_of(.Some(path.clone())) }, [])?
+    defer Talk.stop(move t)
+    let out: Vec<(ObjectId, Option<TreePath>)> = []
+    let passed: u64 = 0
+    let name = path
+    let before = name.clone()
+    loop {
+        let .Some(word) = t.until(0)? else { break }
+        if id_of_digits(word) is .Some(id) {
+            // The name of the commit before this one in the list holds here, until it says otherwise.
+            name = before.clone()
+            if passed < q.skip { passed += 1; continue }
+            if out.len() > q.limit { break }
+            out.push((id, .Some(name.clone())))
+            continue
+        }
+        let status = without_newline(word)
+        if status.is_empty() { continue }
+        let first = t.until(0)? ?? fail t.broken()
+        if status[0] == 'R' || status[0] == 'C' {
+            before = TreePath.parse(first) ?? fail t.broken()
+            let _ = t.until(0)? ?? fail t.broken()
+        }
+    }
+    out
+}
+
+priv fn without_newline(word: [u8]) -> [u8] {
+    if word.len() > 0 && word[0] == '\n' { word[1..word.len()] } else { word }
+}
+
+/// Counts the commits that led to `from`, itself included, and stops at `most`.
+priv fn count_history(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count needs { Machine } fails { Error } {
+    let args: Vec<str> = ["rev-list", "--count", "--max-count=${std.num.min<u64>(most, 1_000_000_000) + 1}"]
+    add_range(mut args, from, without)
+    let said = ask(repo, Command { args, paths: paths_of(path) }, [])?
+    let n = number_in(split_bytes(said, '\n')[0]) ?? 0
+    Count { number: std.num.min(n, most), is_more: n > most }
+}
+
+priv fn compare_commits(repo: Repository, base: ObjectId, head: ObjectId) -> Comparison needs { Machine } fails { Error } {
+    let merge_base = find_merge_base(repo, base, head)?
+    let said = ask(repo, Command { args: ["rev-list", "--count", "--left-right", "${head.hex()}...${base.hex()}"] }, [])?
+    let distance = pair_in(split_bytes(said, '\n')[0], '\t') ?? AheadBehind { ahead: 0, behind: 0 }
+    Comparison { merge_base, distance }
+}
+
+/// The best common ancestor. If there are several that are equally good, one of them.
+priv fn find_merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> needs { Machine } fails { Error } {
+    let cmd = Command { args: ["merge-base", a.hex(), b.hex()] }
+    let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    if done.code == 1 { return .None }
+    if done.code != 0 { fail failure_of(repo, cmd, done) }
+    id_of_digits(split_bytes(done.output, '\n')[0])
+}
+
+priv fn leads_to(repo: Repository, old: ObjectId, new: ObjectId) -> bool needs { Machine } fails { Error } {
+    let cmd = Command { args: ["merge-base", "--is-ancestor", old.hex(), new.hex()] }
+    let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    if done.code > 1 { fail failure_of(repo, cmd, done) }
+    done.code == 0
+}
+
+priv fn both_lead_to(repo: Repository, old: ObjectId, new: ObjectId) -> bool needs { Machine } fails { Error } {
+    if old == new { return true }
+    // `merge-base` would look through a tag, and then moving it would seem to lose nothing.
+    let t = open_objects(repo)?
+    let kinds = try read_kinds(mut t, [old, new])
+    Talk.stop(move t)
+    for k in kinds? { if k != .Some(.Commit) { return false } }
+    leads_to(repo, old, new)?
+}
+
+priv fn read_kinds(mut t: Talk, ids: [ObjectId]) -> Vec<Option<ObjectKind>> needs { Machine } fails { Error } {
+    for id in ids { ask_object(mut t, true, std.bytes.of_str(id.hex())) }
+    flush_questions(mut t)
+    let out: Vec<Option<ObjectKind>> = []
+    for _ in ids { out.push(match read_head(mut t)? { .Some(head) => .Some(head.kind), .None => .None }) }
+    out
+}

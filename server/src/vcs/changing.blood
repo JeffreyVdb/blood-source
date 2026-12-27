@@ -1,0 +1,103 @@
+/// Changing refs, all of them or none.
+namespace bs.vcs
+
+/// What a ref has to be for its change to be made.
+@derive(Copy, Eq, Show)
+pub enum Before {
+    /// Whatever it is.
+    Any,
+    /// It must not exist.
+    Missing,
+    /// It must be exactly this.
+    Is(ObjectId),
+}
+
+/// One change of one ref.
+@derive(Eq, Show)
+pub struct RefChange {
+    pub name: RefName,
+    pub before: Before,
+    /// `None` deletes it.
+    pub after: Option<ObjectId>,
+}
+
+/// Why a change of refs was refused. Then none of them was made.
+@derive(Eq, Show)
+pub enum RefProblem {
+    /// It is no longer, or not, what it was expected to be.
+    Changed { name: RefName },
+    /// It exists, and was not to.
+    Exists { name: RefName },
+    /// A ref cannot be a directory of others at the same time: `a` and `a/b`. `reason` names both.
+    Conflict { name: RefName, reason: str },
+    /// Another process is changing it at this moment.
+    Locked { name: RefName },
+    /// What it should become is missing, or is no commit and the ref a branch.
+    BadTarget { name: RefName },
+}
+
+/// Makes all changes in one transaction. They are on disk when this returns. `message` goes into the
+/// logs of the refs.
+priv fn update_refs(repo: Repository, changes: Vec<RefChange>, message: str) needs { Machine } fails { Error, RefProblem } {
+    if changes.is_empty() { return }
+    let input = std.bytes.Bytes.new()
+    let names: Vec<RefName> = []
+    let seen: std.Set<str> = std.Set.new()
+    for c in changes {
+        if !seen.insert(c.name.full()) { fail invalid("A ref can only be changed once at a time.") }
+        names.push(c.name.clone())
+        add_change(mut input, c)?
+    }
+    // One line, as the log needs it. Git refuses an empty one.
+    let line = bs.system.without_hazards(message).trim().clone()
+    if line.is_empty() { line = "changed" }
+    let cmd = Command { args: ["update-ref", "--no-deref", "-m", line, "--stdin", "-z"] }
+    let done = attempt(repo, cmd, input.view_of(), MOST_OUTPUT)?
+    if done.code != 0 {
+        if ref_problem(changes, detail_of(done.errors)) is .Some(p) { fail p }
+        fail failure_of(repo, cmd, done)
+    }
+    sync_refs(repo, names)?
+}
+
+priv fn add_change(mut input: std.bytes.Bytes, c: RefChange) fails { Error } {
+    let name = c.name.full()
+    // An empty old value means that any is fine, and zeros that there must be none.
+    let before = match c.before {
+        .Any => "",
+        .Is(id) => id.hex(),
+        .Missing => match c.after {
+            .Some(id) => zero_id(id.hash()).hex(),
+            .None => fail invalid("A ref that must not exist cannot be deleted."),
+        },
+    }
+    match c.after {
+        .Some(id) => input.push_str("update $name\0${id.hex()}\0$before\0"),
+        .None => input.push_str("delete $name\0$before\0"),
+    }
+}
+
+/// What Git's message means. It is the same in all versions from 2.43 to 2.56, and a test reads each.
+priv fn ref_problem(changes: Vec<RefChange>, said: str) -> Option<RefProblem> {
+    let name = named_in(changes, said)
+    if said.contains("reference already exists") { return .Some(.Exists { name }) }
+    if said.contains("; cannot create '") || said.contains("at the same time") { return .Some(.Conflict { name, reason: said.clone() }) }
+    if said.contains(".lock': File exists") { return .Some(.Locked { name }) }
+    if said.contains("nonexistent object") || said.contains("non-commit object") { return .Some(.BadTarget { name }) }
+    if said.contains(" but expected ") || said.contains("unable to resolve reference") { return .Some(.Changed { name }) }
+    .None
+}
+
+/// The ref that a message is about: the longest name in quotes that was to be changed.
+priv fn named_in(changes: Vec<RefChange>, said: str) -> RefName {
+    let best = changes[0].name.clone()
+    let found: u64 = 0
+    for c in changes {
+        let name = c.name.full()
+        if name.len() > found && said.contains("'$name'") {
+            best = c.name.clone()
+            found = name.len()
+        }
+    }
+    best
+}

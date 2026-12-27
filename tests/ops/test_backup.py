@@ -124,7 +124,7 @@ def no_backup_that_could_not_be_restored():
         changed, unknown, foreign = top + "/changed", top + "/unknown", top + "/foreign"
         for data, change in (
             (changed, "UPDATE schema_migrations SET checksum = 'other'"),
-            (unknown, "UPDATE schema_migrations SET version = -1"),
+            (unknown, "UPDATE schema_migrations SET version = -1 WHERE version = 1"),
             (foreign, "PRAGMA application_id = 5"),
         ):
             ops.filled(data, 1)
@@ -176,7 +176,7 @@ def keep_deletes_only_old_complete_backups():
         newer = f"{there}/blood-source-20200304T000000000Z"
         shutil.copytree(good[0], newer)
         with open(newer + "/manifest.json") as f:
-            text = json.dumps({**json.load(f), "format": 2})
+            text = json.dumps({**json.load(f), "format": 99})
         with open(newer + "/manifest.json", "w") as f:
             f.write(text)
         with open(newer + "/manifest.sha256", "w") as f:

@@ -1,0 +1,62 @@
+/// From what somebody asked for to a commit.
+namespace bs.vcs
+
+/// A way to say which commit. Each is one thing only: a branch is never taken for a tag or an id of
+/// the same name, and nothing here can hold an expression such as `main~3` or `HEAD:file`.
+@derive(Eq, Show)
+pub enum Revision {
+    /// The default branch.
+    Head,
+    /// A branch, a tag, or any other ref.
+    Named(RefName),
+    /// The id of a commit, or its first digits, at least four.
+    Commit(str),
+}
+
+/// The commit, through annotated tags. Fails with `NotFound`, `WrongKind` if it is there but no
+/// commit, or `Ambiguous` for a short id that fits several commits.
+///
+/// Any commit in the repository can be found by its id, also one that no ref leads to.
+priv fn find_commit(repo: Repository, rev: Revision) -> ObjectId needs { Machine } fails { Error } {
+    match rev {
+        .Head => peel(repo, "HEAD")?,
+        .Named(name) => peel(repo, name.full())?,
+        .Commit(digits) => {
+            if ObjectId.parse(digits) is .Some(id) { return peel(repo, id.hex())? }
+            find_short(repo, digits)?
+        },
+    }
+}
+
+/// The commit that `name`, a full ref or id, leads to.
+priv fn peel(repo: Repository, name: str) -> ObjectId needs { Machine } fails { Error } {
+    let cmd = Command { args: ["rev-parse", "--verify", "--end-of-options", "$name^{commit}"] }
+    let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    if done.code != 0 {
+        let said = detail_of(done.errors)
+        if said.contains("expected commit type") { fail .WrongKind }
+        if said.contains("Needed a single revision") { fail .NotFound }
+        fail failure_of(repo, cmd, done)
+    }
+    id_of_digits(split_bytes(done.output, '\n')[0]) ?? fail .NotFound
+}
+
+priv fn find_short(repo: Repository, digits: str) -> ObjectId needs { Machine } fails { Error } {
+    if digits.len() < 4 || digits.len() > 64 { fail .NotFound }
+    for b in std.bytes.of_str(digits) { if std.enc.hex_nibble(b) is .None { fail .NotFound } }
+    let said = ask(repo, Command { args: ["rev-parse", "--disambiguate=$digits"] }, [])?
+    let ids = [id for line in split_bytes(said, '\n') if id_of_digits(line) is .Some(id)]
+    if ids.is_empty() { fail .NotFound }
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    for id in ids { ask_object(mut t, true, std.bytes.of_str(id.hex())) }
+    flush_questions(mut t)
+    let found: Option<ObjectId> = .None
+    for id in ids {
+        if read_head(mut t)? is .Some(head) && head.kind is .Commit {
+            if found is .Some(_) { fail .Ambiguous }
+            found = .Some(id)
+        }
+    }
+    found ?? fail .NotFound
+}

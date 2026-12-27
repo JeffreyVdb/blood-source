@@ -13,6 +13,7 @@ One process, one binary, one data directory. What to build when is in [PLAN.md](
 |---|---|
 | `workspace.blood` | Members, the pinned compiler, capability grants. `package.lock` pins Blood's own packages. |
 | `pkg/csqlite/` | The official SQLite C library, compiled in, as an `sql.Db` layer. The only place that calls SQLite. Knows nothing of Blood Source. |
+| `pkg/copenssl/` | The system's OpenSSL, loaded with `dlopen` when the program runs: random values, hashes, signatures, HTTPS requests. Knows nothing of Blood Source. |
 | `pkg/httpd/` | HTTP server with blocking handlers and streamed bodies, on the parser and router of Blood's `http`. Knows nothing of Blood Source. |
 | `server/` | The program: package `blood_source`, namespace `bs`. |
 | `web/` | Web interface: SolidJS and Vite. Its build is packed into the binary. |
@@ -29,9 +30,24 @@ In `server/src/`, one directory per namespace:
 | `bs.config` | Settings from flags, environment and file | 1 |
 | `bs.store` | Data directory, lock, opening the database, migrations, snapshots | 1 |
 | `bs.ops` | `backup`, `backup verify`, `restore`, `doctor` | 1 |
+| `bs.vcs` | Repositories on the disk: everything that runs `git`, as the service `VersionControl`. Knows nothing of accounts, the database or HTTP | 2 |
 | `bs.web` | Routes, security headers, access log. One namespace below it for each subject, such as `bs.web.server` | 1 |
 | `bs.assets` | The web interface inside the binary | 1 |
 | `bs.system` | Version, health, status | 1 |
+| `bs.access` | Who may do what: `decide`, and the same rules as SQL for lists | 2 |
+| `bs.names` | Which names are allowed | 2 |
+| `bs.accounts`, `bs.organisations` | People, agents, organisations, members, email addresses | 2 |
+| `bs.invitations`, `bs.signin`, `bs.sessions`, `bs.tokens`, `bs.keys` | What lets somebody in | 2 |
+| `bs.identify` | Turns a credential into the subject that `bs.access` asks about | 2 |
+| `bs.secrets` | Random values, hashes, passwords | 2 |
+| `bs.db`, `bs.events` | Transactions and pages for services, and the record of what happened | 2 |
+| `bs.repositories` | Finding, listing, creating, changing, deleting and purging repositories, and their directories | 2 |
+| `bs.pushes` | The record of every change of a ref | 2 |
+| `bs.edits` | Changes files without a clone: a commit, and a branch that moves to it | 2 |
+| `bs.maintenance` | Packing repositories in the background, and deleting what has expired: old sessions, purged repositories, leftovers | 2 |
+| `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
+| `bs.admin` | What the one who runs the server can do to accounts: one function, for the command and for the control socket | 2 |
+| `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the server's side for commands | 2 |
 
 ## Rules
 
@@ -44,13 +60,17 @@ In `server/src/`, one directory per namespace:
 
 ```
 <data>/                      mode 0700
+  control.sock               there while the server runs. Hooks of Git and `blood-source admin` use it
   lock                       held with flock by the process that may write
+  git.lock                   held with flock by the server and by every Git that it started
+  hooks/                     what Git asks during a push. Every start writes it anew
   installation               the id of the installation, written once the database is there
   blood-source.db (-wal, -shm)
   snapshots/                 one copy of the database before each update
   tmp/                       unfinished files. The next start deletes those that Blood Source made there, and nothing else
   restore-unfinished         there while a restore runs, or after one was cut short. The store refuses such a directory
-  repositories/              phase 2
+  repositories/              <k[0..2]>/<k>.git for each repository, k being its storage_key
+    maintenance.lock         held with flock while files of repositories are deleted or backed up
 ```
 
 The first start of a new version makes one snapshot and then runs all its migrations. Each is a transaction of its own, so one that fails leaves the ones before it in place. The snapshot holds the database as it was before the update.
@@ -72,7 +92,7 @@ Only the holder of `lock` writes. Another process may open the database for read
 
 **One database, one directory.** The lock belongs to the directory. If a database had a second name in another data directory, by a hard link or a symbolic one, two servers would each hold a lock and write a log of their own for the same file, and acknowledged changes would be lost. So everything that opens a database in a data directory refuses such a file first: `serve`, `migrate`, `migrate --status`, `backup` and `doctor`. The data directory itself may be a symbolic link, because the lock is then the same file under both names. A bind mount of the database file alone is not noticed.
 
-**A lost database is not replaced by an empty one.** `installation` holds the same id as the database and is durable after the first start. If it is there, or a `-wal` file or a snapshot, and the database is not, the start fails and says what to do. If the first start is cut short after it created the database, the next start writes `installation`. A backup does not contain the file, because `restore` writes it again.
+**A lost database is not replaced by an empty one.** `installation` holds the same id as the database and is durable after the first start. If it is there, or a `-wal` file, a snapshot or a repository, and the database is not, the start fails and says what to do. If the first start is cut short after it created the database, the next start writes `installation`. A backup does not contain the file, because `restore` writes it again.
 
 **A database of another installation is refused.** If `installation` names another id than the database, somebody mixed up two data directories. `serve` and `migrate` then stop before they clean up, copy or migrate anything, and `migrate --status`, `backup` and `doctor` report it. A damaged `installation` is refused as well. The server does not write it again from the database, because that would hide such a mix-up. Only `backup` goes on then, with a warning: the database is sound, and a backup is better than none.
 
@@ -82,23 +102,33 @@ Only the holder of `lock` writes. Another process may open the database for read
 
 ## Start and stop
 
-`serve` opens its port first, then the store, and answers only after that. So a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
+`serve` loads OpenSSL and opens its port first, then looks for Git, then opens the store, and answers only after that. So a missing OpenSSL, an old Git, a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. With the store open it ends every Git that an earlier server left, clears away what killed ones left, and repairs the record of pushes that were cut short, all before the first answer ([why](GIT-AND-ACCOUNTS.md#when-the-server-dies-while-git-runs)). After that it compares all other repositories with the database, in the background. On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
+
+The socket for sshd is opened between the port and the store, and `control.sock` after the store, because only the holder of `lock` may have it. A socket that a crash left is replaced; one that a living server answers on, and anything that is no socket, stops the start. When the server stops, sshd's socket goes at once. Sessions of Git over SSH get `http.drain_seconds` too, then they are ended. `control.sock` stays until the last session and the last request are done, because a push that is under way still needs its hook.
 
 After an I/O error or damage in the file the database stops writing until the next start. `/readyz` then answers 503, `ready` is false in the status, and the log says why, once. `/healthz` stays 200, because a restart by a supervisor does not repair a disk.
 
 ## How to add something
 
-**A route.** In the file of its subject, `server/src/web/<subject>.blood`: a constant for its id, a line in `routes()`, an arm in `handle`. The handler reads the request, calls a service and ends with `bs.web.reply_json` or `bs.web.reply_error`. HEAD, 405, 404, the request id, security headers and the access log come by themselves. A new subject is such a file with a namespace of its own, a number in `web.blood`, and a line each in `all_routes` and `answer`. The test "no two addresses clash" names both addresses when two have the same id or pattern.
+**A route.** In the file of its subject, `server/src/web/<subject>.blood`: a constant for its id, a line in `routes()`, an arm in `handle`. The handler asks who sent the request with `bs.web.who_asks`, or `bs.web.signed_in` if strangers get nothing. Then it reads the request, calls a service with that subject and ends with `bs.web.reply_json`. What cannot be done it fails with, as a `Refusal` or the `Problem` of the service, and `bs.web` turns that into status and message. Lists use `wanted_page` and `set_page_headers`. HEAD, 405, 404, the request id, security headers and the access log come by themselves. A new subject is such a file with a namespace of its own, a number in `web.blood`, and a line each in `all_routes` and `dispatch`. The test "no two addresses clash" names both addresses when two have the same id or pattern. Another test walks over all addresses as a stranger and as somebody unrelated: it fails until `decisions()` in `routes_tests.blood` says what they get.
+
+**A route for a repository.** Begin with `bs.web.repository_at(call, action)`: it finds the repository, decides, and answers 404 or a redirect. Call it before reading a body. `wide_routes` makes the two routes for an address that ends with the name of a branch or file, `find_point` reads a branch, tag or id, and `from_git`, `from_pushes` and `from_repositories` turn failures into answers. What people committed goes out with `reply_stream`, which lets no script run. The line that says who gets what is in `repository_decisions()` in `repositories_tests.blood`.
 
 **A service.** `server/src/<subject>/`: a `service` with plain types and named failures, and a layer `<Service>.Live` that `needs { sql.Db }`. `server/src/system/system.blood` is the example. Then name the service in `bs.web.Services` and provide its layer in `bs.web.Site`, the only place that does so. `sql.Db` cannot cross threads, which is why `Site` holds a `bs.store.Handle` and each request provides its own.
 
 **A migration.** `server/src/store/migrations/<version>_<name>.blood`, a line in `migrations()`, and the line in `migrations.lock` that the test asks for. A merged one never changes.
 
+**An answer on a local socket.** `bs.link` reads and checks what was asked and calls one of the services `Keys`, `Sessions`, `Hooks` and `Admin` in `server/src/link/requests.blood`. `bs.cli.serve` provides their layers, in one place. `bs.testing.link_desk` has simple ones for tests.
+
+**A task of `blood-source admin`.** A variant in `bs.admin.Task`, its arm in `do_task`, and its arguments in `server/src/cli/admin.blood`. The command sends it to the server that runs, or does it itself when none does.
+
 **A command.** A file in `server/src/cli/` with its arguments and one function, a variant in `Command` and an arm in `dispatch`. It ends with an `Exit` or fails with a `Problem`, which says what happened and what to do next. What it needs of the machine goes into `Machine` and `main`.
 
-**A part of the backup** (repositories, logs): a variant in `bs.ops.Part`, its place in `parts()`, and a file with its functions to copy, restore and check. The database is copied first, then what it refers to, so that a copy can have too much but never too little. Raise `FORMAT` if an older program would restore the new part wrongly.
+**Something that has to be deleted when its time is over.** A line in `clear_rows` in `server/src/maintenance/cleaning.blood`. The thread of `bs.maintenance` calls it every hour. It stops with `Engine.halt()`, so whatever takes long there has to look at `Engine.is_halted()`.
 
-**A check of `doctor`.** A function that returns findings, and a line in `examine`.
+**A part of the backup** (logs, artifacts): a variant in `bs.ops.Part`, its place in `parts()`, and a file with its functions to copy, restore and check. The database is copied first, then what it refers to, so that a copy can have too much but never too little. Raise `FORMAT` if an older program would restore the new part wrongly.
+
+**A check of `doctor`.** A function that returns findings, and a line in `examine`. It runs beside a server that works, so it has to look twice at anything that a request in this moment could explain.
 
 **An error of the API** has the shape that Forgejo documents, `{"message": "...", "url": "..."}`, for `/api/v1` and for our own addresses. `message` is a fixed sentence without anything the client sent.
 
@@ -111,5 +141,7 @@ After an I/O error or damage in the file the database stops writing until the ne
 | `/api/blood-source/v1/status` | Version, commit, `ready`, and the version of the database |
 | `/api/v1/...` | Compatible with Forgejo, see [COMPATIBILITY.md](COMPATIBILITY.md) |
 | `/api/blood-source/v1/...` | Our own API, for what Forgejo has no address for |
+| `/user/login`, `/invite#<code>` | The pages for signing in and for accepting an invitation. The code stays in the browser: no address that is requested ever has it |
+| `/user/oauth2/oidc`, `/user/oauth2/oidc/callback` | To the identity provider and back, with the addresses of Forgejo. See [SIGN-IN.md](SIGN-IN.md) |
 | `/assets/...` | Embedded files with a hash in their name, cached for a year |
 | everything else | The web interface, which reads the address itself. `/{owner}/{repo}/...` keeps the addresses of Forgejo. |

@@ -1,0 +1,106 @@
+/// What goes over the local sockets, as docs/GIT-AND-ACCOUNTS.md describes it: frames of one byte of
+/// type, four bytes of length (big endian) and the content. This file only encodes and decodes.
+///
+/// The other side of a socket is another process, perhaps of another version, so nothing it
+/// sends is trusted. A length is checked before a byte of the content is kept.
+namespace bs.link
+
+/// The longest content of a frame. What is longer goes in several.
+pub const MOST: u64 = 1_048_576
+
+/// The bytes before the content.
+priv const HEAD: u64 = 5
+
+/// What a frame is.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// The first frame, from the client: a JSON object with an `op`.
+    Request,
+    /// JSON from the server, and the end.
+    Answer,
+    /// The server refuses: a sentence for people, and the end.
+    Refused,
+    /// Input for Git, or for a hook.
+    Input,
+    /// There is no more input. Without it, a client that is cut off would look like one that is done.
+    InputEnd,
+    Output,
+    Errors,
+    /// One byte, the exit code, and the end.
+    Exit,
+}
+
+priv const KINDS: [Kind; 8] = [Kind.Request, Kind.Answer, Kind.Refused, Kind.Input, Kind.InputEnd, Kind.Output, Kind.Errors, Kind.Exit]
+
+/// The byte for `k`. These never change, because a new program can meet a server that still runs the
+/// old one.
+priv fn number(k: Kind) -> u8 {
+    match k {
+        .Request => 1,
+        .Answer => 2,
+        .Refused => 3,
+        .Input => 4,
+        .InputEnd => 5,
+        .Output => 6,
+        .Errors => 7,
+        .Exit => 8,
+    }
+}
+
+@derive(Eq, Show)
+pub struct Frame {
+    pub kind: Kind,
+    pub content: Vec<u8>,
+}
+
+/// Why bytes are not frames. After this, nothing that follows them can be read.
+@derive(Copy, Eq, Show)
+pub enum BadFrame {
+    TooLong { bytes: u64, most: u64 },
+    Unknown { kind: u8 },
+}
+
+/// The bytes before a content of `len` bytes. `len` is at most [[MOST]].
+pub fn head(kind: Kind, len: u64) -> std.bytes.Bytes requires len <= MOST {
+    let out = std.bytes.Bytes.with_capacity(HEAD)
+    out.push_byte(number(kind))
+    out.push_u32_be(len.to_u32())
+    out
+}
+
+/// A whole frame. `content` is at most [[MOST]] long.
+pub fn encode(kind: Kind, content: [u8]) -> std.bytes.Bytes requires content.len() <= MOST {
+    let out = head(kind, content.len())
+    out.push_bytes(content)
+    out
+}
+
+/// Turns bytes, however they are cut, into frames.
+pub struct Decoder {
+    priv most: u64,
+    priv waiting: std.bytes.Bytes,
+}
+
+/// A decoder that refuses contents longer than `most`.
+pub fn Decoder.new(most: u64) -> Decoder { Decoder { most, waiting: std.bytes.Bytes.new() } }
+
+/// Changes the longest content for the frames that follow.
+pub fn Decoder.allow(mut d: Decoder, most: u64) { d.most = most }
+
+pub fn Decoder.push(mut d: Decoder, bytes: [u8]) { d.waiting.push_bytes(bytes) }
+
+/// The next frame, or `None` until more bytes are there.
+pub fn Decoder.next(mut d: Decoder) -> Option<Frame> fails { BadFrame } {
+    if d.waiting.len() == 0 { return .None }
+    let first = d.waiting.view_of()[0]
+    let found: Option<Kind> = .None
+    for k in KINDS { if number(k) == first { found = .Some(k) } }
+    let .Some(kind) = found else { fail BadFrame.Unknown { kind: first } }
+    if d.waiting.len() < HEAD { return .None }
+    let len = std.bytes.load_u32_be(d.waiting.view_of(), 1).to_u64()
+    if len > d.most { fail BadFrame.TooLong { bytes: len, most: d.most } }
+    if d.waiting.len() < HEAD + len { return .None }
+    let content = d.waiting.view_range(HEAD, HEAD + len).to_vec()
+    d.waiting.consume(HEAD + len)
+    .Some(Frame { kind, content })
+}

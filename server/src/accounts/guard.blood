@@ -1,0 +1,68 @@
+/// How the services about accounts ask [[bs.access.decide]].
+namespace bs.accounts
+
+/// Fails unless `who` may do `action` to `target`.
+pub fn require(who: bs.access.Subject, action: bs.access.Action, target: bs.access.Target) fails { Problem } {
+    match bs.access.decide(who, action, target) {
+        .Allow => (),
+        .Hide => fail Problem.NotFound,
+        .Refuse(reason) => fail Problem.Refused(reason),
+    }
+}
+
+pub fn may(who: bs.access.Subject, action: bs.access.Action, target: bs.access.Target) -> bool {
+    bs.access.decide(who, action, target) == .Allow
+}
+
+/// Fails unless `who` may do `action`, or administers the site. Something hidden stays hidden.
+pub fn require_or_admin(who: bs.access.Subject, action: bs.access.Action, target: bs.access.Target) fails { Problem } {
+    let verdict = bs.access.decide(who, action, target)
+    if verdict == .Allow { return }
+    if verdict == .Hide { fail Problem.NotFound }
+    match bs.access.decide(who, .AdminSite, .Site) {
+        .Allow => (),
+        // An administrator with the wrong token should read which scope is missing.
+        .Refuse(.TokenScope { needs }) if verdict == .Refuse(.Permission) => fail Problem.Refused(.TokenScope { needs }),
+        _ => require(who, action, target)?,
+    }
+}
+
+/// Whose memberships open private organisations to `who` in a list. It asks `decide` about an
+/// organisation that would be like that, so that lists and single answers cannot disagree.
+@derive(Copy, Eq, Show)
+pub struct Viewer {
+    pub sees_all: bool,
+    /// 0, which no account has, if memberships do not count.
+    pub member: i64,
+}
+
+pub fn viewer(who: bs.access.Subject) -> Viewer {
+    let as_member = bs.access.Organisation { is_private: true, role: .Some(.Reader), person_role: .Some(.Reader) }
+    Viewer {
+        sees_all: may(who, .ReadMembers, .Organisation(bs.access.Organisation { is_private: true })),
+        member: if may(who, .ReadMembers, .Organisation(as_member)) { who.account_id() ?? 0 } else { 0 },
+    }
+}
+
+/// Checks a text of one line for people. It may be empty.
+pub fn check_text(what: str, text: str, most: u64) fails { Problem } {
+    let count: u64 = 0
+    for c in text.chars() {
+        count += 1
+        if c < 0x20 || c == 0x7f { fail Problem.BadText { what: what.clone(), most } }
+    }
+    if count > most || bs.system.without_hazards(text) != text { fail Problem.BadText { what: what.clone(), most } }
+}
+
+/// A text from elsewhere made to pass `check_text`: for what nobody can be asked to correct.
+pub fn tidy_text(text: str, most: u64) -> str {
+    let out: str = ""
+    let count: u64 = 0
+    for c in bs.system.without_hazards(text).chars() {
+        if count == most { break }
+        if c < 0x20 || c == 0x7f || c == 0xfffd { continue }
+        out.push(std.text.from_scalar(c))
+        count += 1
+    }
+    out.trim()
+}

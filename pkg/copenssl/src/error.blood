@@ -1,0 +1,77 @@
+/// What went wrong, in a form for programs and one for people.
+namespace copenssl
+
+/// The sort of a failure.
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// OpenSSL cannot be loaded, or is older than 3.0.
+    Missing,
+    /// The call was used wrongly.
+    Usage,
+    /// OpenSSL or the system refused, for want of memory for example.
+    Failed,
+    /// Too many others are at it. Trying again later helps.
+    Busy,
+    /// The public key is too short, or no key at all.
+    Key,
+    /// The signature does not belong to the data and the key.
+    Signature,
+    /// The host name has no address.
+    Lookup,
+    /// No address of the host accepts the connection.
+    Connect,
+    /// The server did not prove who it is.
+    Certificate,
+    Timeout,
+    /// TLS failed for another reason than the certificate.
+    Tls,
+    /// The connection ended before the answer did.
+    Cut,
+    /// The file with certificate authorities cannot be used.
+    CaFile,
+    /// The answer is no HTTP.
+    Reply,
+    /// The answer is larger than allowed.
+    TooLarge,
+}
+
+@derive(Eq, Show)
+pub struct Failure {
+    pub kind: Kind,
+    /// The reason, as OpenSSL or the system gave it. It never holds keys, passwords or content.
+    pub why: str,
+}
+
+/// The kind for a code of `native/copenssl.c`, which has the same list.
+priv fn kind_of(code: i32) -> Kind {
+    match code {
+        1 => .Missing,
+        2 => .Usage,
+        4 => .Busy,
+        5 => .Key,
+        6 => .Signature,
+        7 => .Lookup,
+        8 => .Connect,
+        9 => .Certificate,
+        10 => .Timeout,
+        11 => .Tls,
+        12 => .Cut,
+        13 => .CaFile,
+        _ => .Failed,
+    }
+}
+
+/// The failure that the C side just reported on this thread as `code`.
+priv fn failure_now(code: i32) -> Failure needs { Sys } {
+    let text = std.bytes.Bytes.zeroed(512)
+    let len = Sys.cos_last_error(mut text.slice_mut(0, 512))
+    text.truncate(std.num.clamp(len, 0, 512).to_u64())
+    Failure { kind: kind_of(code), why: std.text.from_utf8_lossy(text) }
+}
+
+/// Fails unless `code` is 0, the only one that means success.
+priv fn check(code: i32) needs { Sys } fails { Failure } {
+    if code != 0 { fail failure_now(code) }
+}
+
+priv fn problem(kind: Kind, why: str) -> Failure { Failure { kind, why: why.clone() } }

@@ -1,0 +1,192 @@
+/// Reading the output of `git diff-tree --raw --numstat -p -z`: first a record for each file, then
+/// the counts for each file, then the patches, all in the same order.
+namespace bs.vcs
+
+/// `false` if it stopped before the end, because nothing more would be kept.
+priv fn read_diff(mut t: Talk, limits: DiffLimits, mut out: Diff) -> bool needs { Machine } fails { Error } {
+    while t.peek()? is .Some(':') {
+        let one = read_raw(mut t)?
+        out.total_files += 1
+        if out.files.len() < limits.files { out.files.push(one) }
+    }
+    let i: u64 = 0
+    while t.peek()? is .Some(b) && b != 0 {
+        let (additions, deletions) = read_counts(mut t)?
+        if additions is .Some(n) { out.additions += n }
+        if deletions is .Some(n) { out.deletions += n }
+        if i < out.files.len() {
+            out.files[i].is_binary = additions is .None
+            out.files[i].additions = additions ?? 0
+            out.files[i].deletions = deletions ?? 0
+        }
+        i += 1
+    }
+    if t.peek()? is .None { return true }
+    let _ = t.exactly(1)?
+    read_patches(mut t, limits, mut out)?
+}
+
+/// `:100644 100755 <old id> <new id> M`, then one path, or two for a rename.
+priv fn read_raw(mut t: Talk) -> FileDiff needs { Machine } fails { Error } {
+    let line = t.until(0)? ?? fail t.broken()
+    let parts = split_bytes(line[1..line.len()], ' ')
+    if parts.len() != 5 || parts[4].is_empty() { fail t.broken() }
+    let status = parts[4][0]
+    let kind = match status {
+        'A' => ChangeKind.Added,
+        'D' => ChangeKind.Deleted,
+        'M' => ChangeKind.Modified,
+        'R' => ChangeKind.Renamed,
+        'T' => ChangeKind.Retyped,
+        _ => fail t.broken(),
+    }
+    let first = read_path(mut t)?
+    let second = if kind is .Renamed { read_path(mut t)? } else { first.clone() }
+    let old = Side { path: first, kind: entry_kind(parts[0]), id: id_of_digits(parts[2]) ?? fail t.broken() }
+    let new = Side { path: second, kind: entry_kind(parts[1]), id: id_of_digits(parts[3]) ?? fail t.broken() }
+    FileDiff {
+        kind,
+        old: if kind is .Added { .None } else { .Some(old) },
+        new: if kind is .Deleted { .None } else { .Some(new) },
+        is_binary: false, additions: 0, deletions: 0, hunks: [], is_cut: false,
+    }
+}
+
+priv fn read_path(mut t: Talk) -> TreePath needs { Machine } fails { Error } {
+    let raw = t.until(0)? ?? fail t.broken()
+    TreePath.parse(raw) ?? fail .Damaged { detail: "a tree holds a path that cannot be one: ${std.text.from_utf8_lossy(raw)}" }
+}
+
+/// `12<tab>3<tab>path`, or an empty path and two more for a rename. `-` for binary files.
+priv fn read_counts(mut t: Talk) -> (Option<u64>, Option<u64>) needs { Machine } fails { Error } {
+    let line = t.until(0)? ?? fail t.broken()
+    let parts = split_bytes(line, '\t')
+    if parts.len() < 3 { fail t.broken() }
+    if parts.len() == 3 && parts[2].is_empty() {
+        let _ = t.until(0)?
+        let _ = t.until(0)?
+    }
+    (number_in(parts[0]), number_in(parts[1]))
+}
+
+/// How much was kept so far.
+@derive(Copy)
+priv struct Kept {
+    priv lines: u64 = 0,
+    priv bytes: u64 = 0,
+}
+
+/// Longer than any line of a patch that is not content, except for the two that hold paths.
+priv const HEAD_BYTES: u64 = 4096
+
+/// The patches. A file that became something else has two: one that deletes it and one that adds it.
+priv fn read_patches(mut t: Talk, limits: DiffLimits, mut out: Diff) -> bool needs { Machine } fails { Error } {
+    let kept = Kept {}
+    // The file that is being read, and how many patches of it are still to come.
+    let at: u64 = 0
+    let left: u64 = 0
+    let is_first = true
+    let line = t.line(HEAD_BYTES)?
+    loop {
+        let .Some((text, _)) = line else { return true }
+        if starts_with(text, b"diff --git ") {
+            if left > 0 { left -= 1 }
+            if left == 0 {
+                if is_first { is_first = false } else { at += 1 }
+                // Nothing of the others is shown, so they need not be read.
+                if at >= out.files.len() { return false }
+                left = if out.files[at].kind is .Retyped { 2 } else { 1 }
+            }
+            if kept.lines >= limits.lines || kept.bytes >= limits.bytes {
+                for i in at..out.files.len() { mark_cut(mut out.files[i]) }
+                return false
+            }
+        } else if starts_with(text, b"index ") {
+            // The order is all that connects a patch with its file, so make sure of it.
+            if is_first || !is_patch_of(out.files[at], text) { fail t.broken() }
+        } else if starts_with(text, b"@@ -") {
+            if is_first { fail t.broken() }
+            line = read_hunk(mut t, text, limits, mut kept, mut out.files[at])?
+            continue
+        }
+        line = t.line(HEAD_BYTES)?
+    }
+}
+
+priv fn mark_cut(mut f: FileDiff) { if f.additions + f.deletions > 0 { f.is_cut = true } }
+
+priv fn starts_with(text: [u8], start: [u8]) -> bool { text.len() >= start.len() && text[0..start.len()] == start }
+
+/// `index <old id>..<new id> 100644`
+priv fn is_patch_of(f: FileDiff, line: [u8]) -> bool {
+    let words = split_bytes(line, ' ')
+    let ids = split_bytes(words[1], '.')
+    if ids.len() != 3 { return false }
+    let is_old = match f.old { .Some(s) => id_of_digits(ids[0]) == .Some(s.id), .None => true }
+    let is_new = match f.new { .Some(s) => id_of_digits(ids[2]) == .Some(s.id), .None => true }
+    if f.kind is .Retyped { is_old || is_new } else { is_old && is_new }
+}
+
+/// Reads the lines of a hunk by their number, and answers the line after them.
+priv fn read_hunk(mut t: Talk, first: [u8], limits: DiffLimits, mut kept: Kept, mut file: FileDiff) -> Option<(Vec<u8>, bool)> needs { Machine } fails { Error } {
+    let hunk = hunk_of(first) ?? fail t.broken()
+    let old = hunk.old_lines
+    let new = hunk.new_lines
+    let in_file: u64 = 0
+    for h in file.hunks { in_file += h.lines.len() }
+    // Whether the line before was kept.
+    let is_kept = false
+    loop {
+        let next = t.line(limits.line_bytes + 1)?
+        let .Some((text, is_cut)) = next else {
+            if old + new > 0 { fail t.broken() }
+            break push_hunk(mut file, hunk, .None)
+        }
+        let mark = if text.is_empty() { ' ' } else { text[0] }
+        if mark == '\\' {
+            let n = hunk.lines.len()
+            if is_kept && n > 0 { hunk.lines[n - 1].is_unended = true }
+            continue
+        }
+        if old + new == 0 { break push_hunk(mut file, hunk, next) }
+        let kind = match mark {
+            '+' => LineKind.Added,
+            '-' => LineKind.Deleted,
+            ' ' => LineKind.Same,
+            _ => fail t.broken(),
+        }
+        if !(kind is .Added) { old = std.u64.checked_sub(old, 1) ?? fail t.broken() }
+        if !(kind is .Deleted) { new = std.u64.checked_sub(new, 1) ?? fail t.broken() }
+        is_kept = in_file + hunk.lines.len() < limits.file_lines && kept.lines < limits.lines && kept.bytes < limits.bytes
+        if !is_kept {
+            file.is_cut = true
+            continue
+        }
+        kept.lines += 1
+        kept.bytes += text.len()
+        let content = if text.is_empty() { Text.of("") } else { Text.of_bytes(text[1..text.len()]) }
+        hunk.lines.push(DiffLine { kind, text: content, is_cut, is_unended: false })
+    }
+}
+
+priv fn push_hunk(mut file: FileDiff, move hunk: Hunk, next: Option<(Vec<u8>, bool)>) -> Option<(Vec<u8>, bool)> {
+    if !hunk.lines.is_empty() { file.hunks.push(hunk) }
+    next.clone()
+}
+
+/// `@@ -12,7 +12,9 @@ fn main()`. A number of lines that is 1 is left out.
+priv fn hunk_of(line: [u8]) -> Option<Hunk> {
+    let words = split_bytes(line, ' ')
+    if words.len() < 4 || words[1].is_empty() || words[2].is_empty() { return .None }
+    let (old_start, old_lines) = range_in(words[1]) ?? return .None
+    let (new_start, new_lines) = range_in(words[2]) ?? return .None
+    let from = words[0].len() + words[1].len() + words[2].len() + words[3].len() + 4
+    let section = Text.of_bytes(line[std.num.min(from, line.len())..line.len()])
+    .Some(Hunk { old_start, old_lines, new_start, new_lines, section, lines: [] })
+}
+
+priv fn range_in(word: [u8]) -> Option<(u64, u64)> {
+    let parts = split_bytes(word[1..word.len()], ',')
+    let start = number_in(parts[0]) ?? return .None
+    .Some((start, if parts.len() > 1 { number_in(parts[1]) ?? return .None } else { 1 }))
+}

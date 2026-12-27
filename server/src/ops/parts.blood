@@ -18,19 +18,23 @@
 /// This holds because the server removes nothing at once: whatever the copy of the database refers to
 /// stays for a grace period much longer than a backup takes. Inside a repository the same thought
 /// applies: refs first, then the objects they point to.
+///
+/// One thing does get removed: a repository whose grace period ends right after the database was copied.
+/// `hold_repositories` puts that off until the backup is made.
 namespace bs.ops
 
 @derive(Copy, Eq, Show)
 priv enum Part {
     Database,
+    Repositories,
 }
 
 /// Every part, in the order in which they are copied.
-priv fn parts() -> Vec<Part> { [.Database] }
+priv fn parts() -> Vec<Part> { [.Database, .Repositories] }
 
 /// The directory of the part in a backup.
 priv fn part_directory(p: Part) -> str {
-    match p { .Database => "database" }
+    match p { .Database => "database", .Repositories => REPOSITORIES }
 }
 
 /// The part that the file at `path` belongs to.
@@ -42,23 +46,35 @@ priv fn part_of(path: str) -> Option<Part> {
 /// Copies the part from the data directory `from` into the backup at `to`, while a server may be
 /// writing, and checks the copy. Everything is on disk afterwards, except the entry of the part's
 /// directory in `to`.
-priv fn copy_part(p: Part, from: bs.store.Layout, to: str) -> Vec<File> needs { Machine } fails { Error } {
-    match p { .Database => copy_database(from, to)? }
+priv fn copy_part(p: Part, from: bs.store.Layout, to: str, older: Option<Older>, git: bs.vcs.EngineOptions) -> Copied needs { Machine } fails { Error } {
+    match p {
+        .Database => Copied { files: copy_database(from, to)? },
+        .Repositories => copy_repositories(from, to, older, git)?,
+    }
 }
 
 /// Adds what is wrong with the files that a manifest names for this part, before any is read.
 /// A part that older backups lack is no problem in those.
 priv fn check_part_list(p: Part, files: Vec<File>, mut problems: Vec<str>) {
-    match p { .Database => check_database_list(files, mut problems) }
+    match p {
+        .Database => check_database_list(files, mut problems),
+        .Repositories => check_repository_list(files, mut problems),
+    }
 }
 
 /// Copies the part from the backup at `from` into the data directory `to`. Everything is on disk
-/// afterwards, except entries in the data directory itself.
-priv fn restore_part(p: Part, from: str, files: Vec<File>, to: bs.store.Layout) needs { Machine } fails { Error } {
-    match p { .Database => restore_database(from, files, to)? }
+/// afterwards, except entries in the data directory itself, if `purpose` is to restore.
+priv fn restore_part(p: Part, from: str, files: Vec<File>, to: bs.store.Layout, purpose: Purpose) needs { Machine } fails { Error } {
+    match p {
+        .Database => restore_database(from, files, to)?,
+        .Repositories => restore_repositories(from, files, to, purpose)?,
+    }
 }
 
 /// What is wrong with the restored part, looked at as a server would at its start.
-priv fn check_part(p: Part, m: Manifest, restored: bs.store.Layout) -> Vec<str> needs { Machine } {
-    match p { .Database => check_database(m, restored) }
+priv fn check_part(p: Part, m: Manifest, restored: bs.store.Layout, purpose: Purpose, git: bs.vcs.EngineOptions) -> Vec<str> needs { Machine } {
+    match p {
+        .Database => check_database(m, restored),
+        .Repositories => check_repositories(m, restored, purpose, git),
+    }
 }

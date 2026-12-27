@@ -1,0 +1,309 @@
+/// Creating repositories and changing them.
+namespace bs.repositories
+
+priv const MOST_IN_DESCRIPTION: u64 = 2000
+priv const MOST_IN_WEBSITE: u64 = 1000
+
+/// The directory first and the row last: a crash in between leaves a directory that nobody refers
+/// to, never a row without its data.
+priv fn create_new(who: bs.access.Subject, new: New) -> Repository needs { sql.Db, Storage, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
+    bs.names.check_repository(new.name) catch { e => fail Failure.BadName(e) }
+    check_texts(new.description, new.website)?
+    if !is_branch_name(new.default_branch) { fail Failure.BadBranch }
+    // Once before the work, for an early answer, and once more in the transaction.
+    let _ = room_for(who, new)?
+    let key = std.text.to_hex(bs.secrets.Secrets.random(16).into_vec())
+    Storage.create(key, new.default_branch) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
+    write({ tx => provide { sql.InTx(tx) } { insert(who, new, key)? } }) catch {
+        e => {
+            give_up(key)
+            fail e
+        },
+    }
+}
+
+/// Where the new repository goes. Fails if it may not go there or the name is taken.
+priv fn room_for(who: bs.access.Subject, new: New) -> Owner needs { sql.Db } fails { Failure } {
+    let owner = match new.owner {
+        .Some(name) => find_owner(who, name)?,
+        .None => find_owner(who, own_name(who)?)?,
+    }
+    require_creating(who, owner)?
+    let (id, key) = (owner.id, bs.names.key(new.name))
+    let taken = sql"SELECT count(*) FROM repositories WHERE owner_id = $id AND name_key = $key AND deleted_at IS NULL".scalar<i64>() catch {
+        e => fail Failure.Database(e),
+    }
+    if taken > 0 { fail Failure.NameTaken }
+    owner
+}
+
+priv fn own_name(who: bs.access.Subject) -> str needs { sql.Db } fails { Failure } {
+    if who is .Stranger { fail Failure.Refused(.SignIn) }
+    let me = doer(who) ?? NOBODY
+    let name = sql"SELECT name FROM accounts WHERE id = $me AND deleted_at IS NULL".scalar_opt<str>() catch { e => fail Failure.Database(e) }
+    name ?? fail Failure.NoSuchAccount
+}
+
+@derive(Copy, sql.Row)
+priv struct Id { id: i64 }
+
+priv fn insert(who: bs.access.Subject, new: New, key: str) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let owner = room_for(who, new)?
+    let (owner_id, name_key, by, at) = (owner.id, bs.names.key(new.name), doer(who), now())
+    let row = sql"INSERT INTO repositories (storage_key, owner_id, name, name_key, description, website, is_private,
+            default_branch, created_by, created_at, updated_at)
+        VALUES ($key, $owner_id, ${new.name}, $name_key, ${new.description}, ${new.website}, ${new.is_private},
+            ${new.default_branch}, $by, $at, $at) RETURNING id".returning_one<Id>() catch {
+        sql.Error.UniqueViolation => fail Failure.NameTaken,
+        e => fail Failure.Database(e),
+    }
+    end_redirect(owner_id, name_key)?
+    note("created", row.id, who, std.json.encode(Named { owner: owner.name.clone(), name: new.name.clone() }))?
+    // Not `allowed`: a token that may create does not have to be able to read.
+    seen(who, row.id)?
+}
+
+/// Removes the directory of a repository that got no row. If this fails too, `doctor` names it.
+priv fn give_up(key: str) needs { sql.Db, Storage, std.sys.Clock } {
+    let at = now()
+    let noted = try run(sql"INSERT INTO purges (storage_key, created_at) VALUES ($key, $at)")
+    if noted.is_ok() { let _ = (try purge_one(key)).is_ok() }
+}
+
+/// The details of events.
+@derive(std.Json)
+priv struct Named { owner: str, name: str }
+@derive(std.Json)
+priv struct Moved { from: Named, to: Named }
+@derive(std.Json)
+priv struct Changed { changed: Vec<str>, is_private: bool }
+@derive(std.Json)
+priv struct Given { account: i64, permission: Option<str> }
+
+priv fn names(r: Repository) -> Named { Named { owner: r.owner.clone(), name: r.name.clone() } }
+
+/// The repository after a change that `who` was allowed to make.
+priv fn seen(who: bs.access.Subject, id: i64) -> Repository needs { sql.Db } fails { Failure } {
+    let found = look_up(who, id) catch { e => fail Failure.Database(e) }
+    let .Some(k) = found else { fail Failure.NotFound }
+    k.repository.clone()
+}
+
+/// What has this name now is found by it, and not what had it earlier.
+priv fn end_redirect(owner: i64, name_key: str) needs { sql.Db } fails { Failure } {
+    let _ = run(sql"DELETE FROM repository_redirects WHERE owner_id = $owner AND name_key = $name_key")?
+}
+
+/// Lets the name of `r`, as it was until now, lead to it.
+priv fn leave_redirect(r: Repository) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let (key, at) = (bs.names.key(r.name), now())
+    end_redirect(r.owner_id, key)?
+    let _ = run(sql"INSERT INTO repository_redirects (owner_id, name_key, repository_id, created_at) VALUES (${r.owner_id}, $key, ${r.id}, $at)")?
+}
+
+priv fn check_texts(description: str, website: str) fails { Failure } {
+    if description.len() > MOST_IN_DESCRIPTION { fail Failure.TooLong { field: "description", most: MOST_IN_DESCRIPTION } }
+    if website.len() > MOST_IN_WEBSITE { fail Failure.TooLong { field: "website", most: MOST_IN_WEBSITE } }
+    if website.is_empty() { return }
+    // It becomes a link, so nothing like "javascript:".
+    let low = std.text.ascii_lower_str(website)
+    if !low.starts_with("https://") && !low.starts_with("http://") { fail Failure.BadWebsite }
+    for i in 0..website.len() { if website.byte(i) <= ' ' { fail Failure.BadWebsite } }
+}
+
+/// The database first, then `HEAD` in Git. The database is right: if a crash comes in between, the
+/// next comparison of the repository in `bs.pushes` sets `HEAD` again.
+priv fn change_settings(who: bs.access.Subject, id: i64, c: Change) -> Repository needs { sql.Db, Storage, Locks, std.sys.Clock } fails { Failure } {
+    check_texts(c.description ?? "", c.website ?? "")?
+    if c.default_branch is .Some(branch) && !is_branch_name(branch) { fail Failure.BadBranch }
+    Locks.enter(id)
+    defer Locks.leave(id)
+    let (before, after) = write({ tx => provide { sql.InTx(tx) } { change_in(who, id, c)? } })?
+    if after.default_branch != before.default_branch {
+        Storage.set_head(after.storage_key, after.default_branch) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
+    }
+    after
+}
+
+/// The repository before and after all of `c`.
+priv fn change_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, Repository) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    if c.is_archived == .Some(false) { let _ = set_archived(who, id, false)? }
+    // An archived one can be archived again, as long as nothing else is asked.
+    let is_more = c.description is .Some(_) || c.website is .Some(_) || c.default_branch is .Some(_) || c.is_private is .Some(_)
+    let (before, after) = if is_more || (c.name is .None && c.is_archived is .None) { settings_in(who, id, c)? } else {
+        let now = allowed(who, id, .ReadRepository)?
+        (now.clone(), now)
+    }
+    if c.name is .Some(name) { after = rename_in(who, id, name)? }
+    if c.is_archived == .Some(true) { after = set_archived(who, id, true)? }
+    (before, after)
+}
+
+priv fn settings_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, Repository) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let before = allowed(who, id, .AdminRepository)?
+    let changed: Vec<str> = []
+    let description = pick(c.description, before.description, "description", mut changed)
+    let website = pick(c.website, before.website, "website", mut changed)
+    let branch = pick(c.default_branch, before.default_branch, "default_branch", mut changed)
+    if branch != before.default_branch { require_branch(id, branch)? }
+    let is_private = c.is_private ?? before.is_private
+    if is_private != before.is_private {
+        if !is_private { let _ = allowed_to_own(who, id)? }
+        changed.push("is_private")
+    }
+    if changed.is_empty() { return (before.clone(), before) }
+    let at = now()
+    let _ = run(sql"UPDATE repositories SET description = $description, website = $website, default_branch = $branch,
+        is_private = $is_private, updated_at = $at WHERE id = $id")?
+    note("updated", id, who, std.json.encode(Changed { changed, is_private }))?
+    (before, seen(who, id)?)
+}
+
+/// Makes `branch` the default one, because the first push brought it and not the one that was set.
+/// Only for `bs.pushes`, in the transaction that records this push. `HEAD` follows after it.
+pub fn adopt_branch(id: i64, branch: str) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let at = now()
+    let is_private = sql"UPDATE repositories SET default_branch = $branch, updated_at = $at WHERE id = $id RETURNING is_private".scalar<bool>()?
+    let detail = std.json.encode(Changed { changed: ["default_branch"], is_private })
+    // Nobody asked for it: the server decided.
+    let _ = bs.events.record("repository.updated", .Some(id), .None, .None, detail)?
+}
+
+priv fn pick(wanted: Option<str>, now: str, field: str, mut changed: Vec<str>) -> str {
+    let value: str = match wanted { .Some(v) => v.clone(), .None => now.clone() }
+    if value != now { changed.push(field.clone()) }
+    value
+}
+
+priv fn require_branch(id: i64, branch: str) needs { sql.Db } fails { Failure } {
+    let name = "refs/heads/$branch"
+    let there = sql"SELECT name FROM refs WHERE repository_id = $id AND name = $name".scalar_opt<str>() catch { e => fail Failure.Database(e) }
+    if there is .Some(_) { return }
+    let others = sql"SELECT count(*) FROM refs WHERE repository_id = $id AND name LIKE 'refs/heads/%'".scalar<i64>() catch { e => fail Failure.Database(e) }
+    if others > 0 { fail Failure.NoSuchBranch }
+}
+
+priv fn set_archived(who: bs.access.Subject, id: i64, archived: bool) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let before = allowed(who, id, .ArchiveRepository)?
+    if (before.archived_at is .Some(_)) == archived { return before }
+    let at = now()
+    let when: Option<i64> = if archived { .Some(at) } else { .None }
+    let _ = run(sql"UPDATE repositories SET archived_at = $when, updated_at = $at WHERE id = $id")?
+    note(if archived { "archived" } else { "unarchived" }, id, who, "{}")?
+    seen(who, id)?
+}
+
+priv fn rename_in(who: bs.access.Subject, id: i64, name: str) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let before = allowed_to_own(who, id)?
+    bs.names.check_repository(name) catch { e => fail Failure.BadName(e) }
+    if name == before.name { return before }
+    move_to(who, before, before.owner_id, name, "renamed")?
+}
+
+priv fn transfer_in(who: bs.access.Subject, id: i64, receiver: str) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let before = allowed(who, id, .OwnRepository)?
+    let owner = find_owner(who, receiver)?
+    if owner.kind != "organisation" && doer(who) != .Some(owner.id) { fail Failure.BadReceiver }
+    require_creating(who, owner)?
+    if owner.id == before.owner_id { return before }
+    let to = owner.id
+    // Whoever owns it needs no permission besides.
+    let _ = run(sql"DELETE FROM collaborators WHERE repository_id = $id AND account_id = $to")?
+    move_to(who, before, to, before.name, "transferred")?
+}
+
+/// Gives the repository another owner or name, and lets the old one lead to it.
+priv fn move_to(who: bs.access.Subject, before: Repository, owner: i64, name: str, kind: str) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let (id, key, at) = (before.id, bs.names.key(name), now())
+    let _ = run_named(sql"UPDATE repositories SET owner_id = $owner, name = $name, name_key = $key, updated_at = $at WHERE id = $id")?
+    // The other order would end the redirect again when only upper and lower case changed.
+    leave_redirect(before)?
+    end_redirect(owner, key)?
+    let after = seen(who, id)?
+    note(kind, id, who, std.json.encode(Moved { from: names(before), to: names(after) }))?
+    after
+}
+
+@derive(sql.Row)
+priv struct CollaboratorRow { account_id: i64, name: str, permission: str }
+
+/// Whoever may administer the repository sees them, also while it is archived.
+priv fn list_collaborators(who: bs.access.Subject, id: i64) -> Vec<Collaborator> needs { sql.Db } fails { Failure } {
+    let _ = allowed(who, id, .AdminRepository) catch {
+        Failure.Refused(.Archived) => allowed(who, id, .ReadRepository)?,
+        e => fail e,
+    }
+    let rows = sql"SELECT c.account_id, a.name, c.permission FROM collaborators c JOIN accounts a ON a.id = c.account_id
+        WHERE c.repository_id = $id AND a.deleted_at IS NULL ORDER BY a.name_key".query_as<CollaboratorRow>() catch { e => fail Failure.Database(e) }
+    [Collaborator { account_id: r.account_id, name: r.name.clone(), permission: grant_of(r.permission) } for r in rows]
+}
+
+priv fn grant_of(text: str) -> Grant { match text { "admin" => .Admin, "write" => .Write, _ => .Read } }
+priv fn grant_text(g: Grant) -> str { match g { .Admin => "admin", .Write => "write", .Read => "read" } }
+
+priv fn give(who: bs.access.Subject, id: i64, account: str, grant: Grant) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let r = allowed(who, id, .AdminRepository)?
+    let them = find_owner(who, account)?
+    if them.kind == "organisation" || them.id == r.owner_id { fail Failure.BadCollaborator }
+    let (account_id, permission, at) = (them.id, grant_text(grant), now())
+    let changed = run(sql"INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES ($id, $account_id, $permission, $at)
+        ON CONFLICT (repository_id, account_id) DO UPDATE SET permission = excluded.permission WHERE collaborators.permission <> excluded.permission")?
+    if changed > 0 { note("collaborator", id, who, std.json.encode(Given { account: account_id, permission: .Some(permission.clone()) }))? }
+}
+
+priv fn take_away(who: bs.access.Subject, id: i64, account: str) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let _ = allowed(who, id, .AdminRepository)?
+    let them = find_owner(who, account) catch {
+        // Nothing to take away, and nothing to tell about that name.
+        Failure.NoSuchAccount => return,
+        e => fail e,
+    }
+    let account_id = them.id
+    let gone = run(sql"DELETE FROM collaborators WHERE repository_id = $id AND account_id = $account_id")?
+    if gone > 0 { note("collaborator", id, who, std.json.encode(Given { account: account_id, permission: .None }))? }
+}
+
+/// Who an account is, to ask about it instead of about whoever sent the request.
+@derive(sql.Row, Copy)
+priv struct Person { id: i64, is_admin: bool, belongs_to: Option<i64> }
+
+priv fn find_standing(who: bs.access.Subject, id: i64, account: str) -> Standing needs { sql.Db } fails { Failure } {
+    let _ = allowed(who, id, .ReadRepository)?
+    let key = bs.names.key(account)
+    let row = sql"SELECT a.id, a.is_admin, a.owner_id AS belongs_to FROM accounts a WHERE a.name_key = $key AND a.deleted_at IS NULL
+        AND a.kind <> 'organisation'".query_opt<Person>() catch { e => fail Failure.Database(e) }
+    let is_self = row is .Some(p) && doer(who) == .Some(p.id)
+    if !is_self {
+        let _ = allowed(who, id, .AdminRepository) catch {
+            Failure.Refused(.Archived) => allowed(who, id, .ReadRepository)?,
+            e => fail e,
+        }
+    }
+    let .Some(p) = row else { fail Failure.NoSuchAccount }
+    let them = bs.access.Subject.Known { account: bs.access.Account { id: p.id, is_admin: p.is_admin, belongs_to: p.belongs_to }, credential: .Person }
+    Standing { account_id: p.id, permission: seen(them, id)?.permission }
+}
+
+@derive(sql.Row, Copy)
+priv struct Candidate { id: i64, is_admin: bool, belongs_to: Option<i64> }
+
+/// `bs.access` decides about each, because an agent has at most what its person has.
+priv fn list_writers(who: bs.access.Subject, id: i64) -> Vec<i64> needs { sql.Db } fails { Failure } {
+    let r = allowed(who, id, .WriteRepository) catch {
+        Failure.Refused(.Archived) => allowed(who, id, .ReadRepository)?,
+        e => fail e,
+    }
+    let owner = r.owner_id
+    let rows = sql"SELECT a.id, a.is_admin, a.owner_id AS belongs_to FROM accounts a
+        WHERE a.kind <> 'organisation' AND a.deleted_at IS NULL AND a.disabled_at IS NULL AND (a.id = $owner
+            OR a.id = (SELECT o.owner_id FROM accounts o WHERE o.id = $owner)
+            OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = $owner AND m.account_id = a.id AND m.role <> 'reader')
+            OR EXISTS (SELECT 1 FROM collaborators c WHERE c.repository_id = $id AND c.account_id = a.id AND c.permission <> 'read'))
+        ORDER BY a.name_key".query_as<Candidate>() catch { e => fail Failure.Database(e) }
+    let out: Vec<i64> = []
+    for c in rows {
+        let them = bs.access.Subject.Known { account: bs.access.Account { id: c.id, is_admin: c.is_admin, belongs_to: c.belongs_to }, credential: .Person }
+        if seen(them, id)?.permission.includes(.Write) { out.push(c.id) }
+    }
+    out
+}

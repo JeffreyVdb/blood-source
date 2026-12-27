@@ -1,0 +1,126 @@
+/// Keeping repositories small and fast, and deleting what is over: old sessions, repositories whose
+/// grace period has passed, and files that nobody finished.
+///
+/// One thread of the server does all of it, one repository after the other, see [[keep_house]].
+/// `blood-source maintenance run` puts an order on its list, or does the same itself when no server
+/// runs. Pushes, clones and backups go on meanwhile: new packs come first, and what they replace is
+/// deleted only at a moment when nobody can miss it. docs/GIT-AND-ACCOUNTS.md explains why that is safe.
+namespace bs.maintenance
+
+/// What is done to a repository.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Kind {
+    /// New objects go into packs, small packs become one, and the indexes are written. Seconds.
+    Quick,
+    /// Everything goes into one pack, and what nobody needs any more goes away. Minutes, if it is large.
+    Full,
+}
+
+/// How that went.
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Result {
+    Done,
+    /// Something was in the way, such as a backup. It is tried again soon.
+    Postponed,
+    Failed,
+}
+
+/// What came of the maintenance of one repository.
+@derive(Eq, Show, std.Json)
+pub struct Report {
+    /// Its owner and its name.
+    pub repository: str,
+    pub kind: Kind,
+    pub result: Result,
+    /// What its objects take on the disk.
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+    pub packs_before: u64,
+    pub packs_after: u64,
+    pub milliseconds: u64,
+    /// Why it was not done.
+    pub reason: str,
+}
+
+/// After this many pushes, new objects are packed. Each push adds a pack, and Git looks into one after
+/// the other for an object. Git itself packs at 50. docs/GIT-AND-ACCOUNTS.md has the measurements.
+pub const PUSHES: i64 = 50
+
+/// How long what a push deleted or replaced can be brought back, and how old an object has to be before
+/// it goes.
+pub const KEEP_DAYS: i64 = 30
+
+/// A repository with changes is packed at least this often, and packed as a whole this often.
+priv const QUICK_MS: i64 = bs.db.DAY
+priv const FULL_MS: i64 = 7 * bs.db.DAY
+/// One without changes, but with something that can go when it is old enough.
+priv const LAST_MS: i64 = KEEP_DAYS * bs.db.DAY
+
+/// After a failure: twice as long each time, at most a day.
+priv const RETRY_MS: i64 = 60 * bs.db.MINUTE
+
+/// What the database knows about a repository that is not deleted.
+@derive(sql.Row, Eq, Show)
+priv struct Candidate {
+    id: i64,
+    storage_key: str,
+    owner: str,
+    name: str,
+    created_at: i64,
+    pushed_at: Option<i64>,
+    pushes_since: i64,
+    last_repack_at: Option<i64>,
+    last_full_at: Option<i64>,
+    last_error: Option<str>,
+    last_error_at: Option<i64>,
+    failures: i64,
+}
+
+priv fn title_of(c: Candidate) -> str { "${c.owner}/${c.name}" }
+
+/// What the rows say is due now.
+@derive(Copy, Eq, Show)
+priv enum Due {
+    Nothing,
+    Work(Kind),
+    /// A full one, if there is anything that it could delete.
+    FullIfOld,
+}
+
+priv fn due(c: Candidate, now: i64) -> Due {
+    if c.failures > 0 && c.last_error_at is .Some(at) && now < at + distance(c.failures) { return .Nothing }
+    let full_since = c.last_full_at ?? c.created_at
+    let changed = c.pushed_at is .Some(at) && (c.last_full_at is .None || at > full_since)
+    if changed && now >= full_since + FULL_MS { return .Work(.Full) }
+    if c.pushes_since >= PUSHES { return .Work(.Quick) }
+    if c.pushes_since > 0 && (c.last_repack_at is .None || now >= (c.last_repack_at ?? 0) + QUICK_MS) { return .Work(.Quick) }
+    if c.pushed_at is .Some(_) && now >= full_since + LAST_MS { return .FullIfOld }
+    .Nothing
+}
+
+/// How long to wait after so many failures in a row.
+priv fn distance(failures: i64) -> i64 {
+    let wait = RETRY_MS
+    for _ in 1..std.num.clamp<i64>(failures, 1, 10) { wait = std.num.min<i64>(wait * 2, bs.db.DAY) }
+    wait
+}
+
+priv fn candidates(only: Option<i64>) -> Vec<Candidate> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT r.id, r.storage_key, a.name AS owner, r.name, r.created_at, r.pushed_at, COALESCE(m.pushes_since, 0) AS pushes_since,
+        m.last_repack_at, m.last_full_at, m.last_error, m.last_error_at, COALESCE(m.failures, 0) AS failures
+        FROM repositories r JOIN accounts a ON a.id = r.owner_id LEFT JOIN maintenance m ON m.repository_id = r.id
+        WHERE r.deleted_at IS NULL AND ($only IS NULL OR r.id = $only) ORDER BY r.id".query_as<Candidate>()?
+}
+
+/// The numbers of the repositories that a name means: `OWNER/NAME`, or all without one. Empty if there is
+/// no such repository.
+pub fn named(name: Option<str>) -> Vec<i64> needs { sql.Db } fails { sql.Error } {
+    let all = candidates(.None)?
+    let .Some(text) = name else { return [c.id for c in all] }
+    let parts = text.split("/")
+    if parts.len() != 2 { return [] }
+    let (owner, key) = (bs.names.key(parts[0]), bs.names.key(parts[1]))
+    [c.id for c in all if bs.names.key(c.owner) == owner && bs.names.key(c.name) == key]
+}

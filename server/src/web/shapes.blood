@@ -1,0 +1,144 @@
+/// The JSON that several subjects share, as Forgejo's API description names its fields. What
+/// Blood Source does not have is there with the value that says so, because clients expect the field.
+namespace bs.web
+
+/// `User`: people and agents. For organisations under `/users/{name}` too, as Forgejo does it.
+@derive(std.Json)
+pub struct UserShape {
+    pub id: i64,
+    pub login: str,
+    pub login_name: str,
+    pub source_id: i64,
+    pub full_name: str,
+    /// For the account itself, its person and administrators. Empty for everybody else.
+    pub email: str,
+    /// Empty: there are no pictures.
+    pub avatar_url: str,
+    pub html_url: str,
+    pub language: str,
+    pub is_admin: bool,
+    /// Never known. This is how Forgejo's clients expect "not known" to look.
+    pub last_login: str,
+    pub created: str,
+    pub restricted: bool,
+    pub active: bool,
+    pub prohibit_login: bool,
+    pub location: str,
+    pub pronouns: str,
+    pub website: str,
+    pub description: str,
+    pub visibility: str,
+    pub followers_count: i64,
+    pub following_count: i64,
+    pub starred_repos_count: i64,
+    pub username: str,
+}
+
+priv const NEVER: str = "0001-01-01T00:00:00Z"
+
+/// What `a` shows, without its email address. `site` is [[site_url]].
+pub fn user_shape(a: bs.accounts.Account, email: str, site: str) -> UserShape {
+    let shut = a.disabled_at is .Some(_)
+    UserShape {
+        id: a.id, login: a.name.clone(), login_name: "", source_id: 0, full_name: a.full_name.clone(), email: email.clone(),
+        avatar_url: "", html_url: "$site/${a.name}", language: "", is_admin: a.is_admin, last_login: NEVER.clone(),
+        created: time_text(a.created_at), restricted: false, active: !shut, prohibit_login: shut, location: a.location.clone(),
+        pronouns: "", website: a.website.clone(), description: a.description.clone(), visibility: visibility_word(a.is_private),
+        followers_count: 0, following_count: 0, starred_repos_count: 0, username: a.name.clone(),
+    }
+}
+
+/// As [[user_shape]], with the main email address if `who` may see it.
+pub fn show_user(call: httpd.Call, who: bs.access.Subject, a: bs.accounts.Account) -> UserShape needs { bs.accounts.Accounts, Front } fails { bs.accounts.Problem } {
+    let email: str = ""
+    if a.kind != .Organisation {
+        match try bs.accounts.Accounts.emails(who, a.id) {
+            .Ok(all) => if all.get_view(0) is .Some(first) { email = first.address.clone() },
+            .Err(.Refused(_)) => (),
+            .Err(e) => fail e,
+        }
+    }
+    user_shape(a, email, site_url(call))
+}
+
+/// `Organization`.
+@derive(std.Json)
+pub struct OrganisationShape {
+    pub id: i64,
+    pub name: str,
+    pub full_name: str,
+    pub email: str,
+    pub avatar_url: str,
+    pub description: str,
+    pub website: str,
+    pub location: str,
+    pub visibility: str,
+    pub repo_admin_change_team_access: bool,
+    pub created: str,
+    pub username: str,
+}
+
+pub fn organisation_shape(a: bs.accounts.Account) -> OrganisationShape {
+    OrganisationShape {
+        id: a.id, name: a.name.clone(), full_name: a.full_name.clone(), email: "", avatar_url: "", description: a.description.clone(),
+        website: a.website.clone(), location: a.location.clone(), visibility: visibility_word(a.is_private),
+        repo_admin_change_team_access: false, created: time_text(a.created_at), username: a.name.clone(),
+    }
+}
+
+pub fn membership_shape(m: bs.organisations.Membership) -> OrganisationShape {
+    OrganisationShape {
+        id: m.id, name: m.name.clone(), full_name: m.full_name.clone(), email: "", avatar_url: "", description: m.description.clone(),
+        website: m.website.clone(), location: m.location.clone(), visibility: visibility_word(m.is_private),
+        repo_admin_change_team_access: false, created: time_text(m.created_at), username: m.name.clone(),
+    }
+}
+
+pub fn member_shape(m: bs.organisations.Member, site: str) -> UserShape {
+    user_shape(bs.accounts.Account {
+        id: m.id, kind: m.kind, name: m.name.clone(), full_name: m.full_name.clone(), description: m.description.clone(),
+        website: m.website.clone(), location: m.location.clone(), owner_id: .None, is_admin: false, is_private: false,
+        created_at: m.account_created_at, updated_at: m.account_created_at, disabled_at: .None,
+    }, "", site)
+}
+
+priv fn visibility_word(is_private: bool) -> str { if is_private { "private" } else { "public" } }
+
+/// Reads `visibility`. Forgejo's `limited`, for everybody who is signed in, does not exist here, and
+/// taking something else for it would surprise people in one way or the other.
+pub fn read_visibility(word: Option<str>) -> Option<bool> fails { Refusal } {
+    match word {
+        .None | .Some("") => .None,
+        .Some("public") => .Some(false),
+        .Some("private") => .Some(true),
+        .Some(_) => fail refuse(422, "The visibility can be public or private."),
+    }
+}
+
+/// The account that the parameter `name` of the address names. One that got another name is
+/// answered with a redirect to it, on this server and with the same method.
+pub fn account_at(call: httpd.Call, who: bs.access.Subject, name: str) -> bs.accounts.Account needs { bs.accounts.Accounts } fails { Refusal, bs.accounts.Problem } {
+    let found = bs.accounts.Accounts.find(who, word(call, name)?)?
+    if !found.renamed { return found.account.clone() }
+    let pattern = call.route().split("/")
+    let parts = call.raw_path().split("/")
+    for i in 0..std.num.min(pattern.len(), parts.len()) { if pattern[i] == "{$name}" { parts[i] = found.account.name.clone() } }
+    let query = if call.raw_query() == "" { "" } else { "?${call.raw_query()}" }
+    fail Refusal {
+        status: 307, message: "The account has another name now.", location: .Some("${std.text.join(parts, "/")}$query"),
+    }
+}
+
+/// A person or an agent. Everybody may know that they exist, so this asks as a stranger: the scopes
+/// of a token are for what happens next.
+pub fn person_at(call: httpd.Call, name: str) -> bs.accounts.Account needs { bs.accounts.Accounts } fails { Refusal, bs.accounts.Problem } {
+    let a = account_at(call, .Stranger, name)?
+    if a.kind == .Organisation { fail missing() }
+    a
+}
+
+pub fn organisation_at(call: httpd.Call, who: bs.access.Subject, name: str) -> bs.accounts.Account needs { bs.accounts.Accounts } fails { Refusal, bs.accounts.Problem } {
+    let a = account_at(call, who, name)?
+    if a.kind != .Organisation { fail missing() }
+    a
+}

@@ -1,0 +1,35 @@
+/// Names made from what an identity provider says about somebody.
+namespace bs.names
+
+/// A name for an account that is as close to `wanted` as the rules allow. `None` if nothing of it
+/// is left, or if the name is reserved. Whether it is taken is for the caller to find out.
+pub fn make_valid(wanted: str) -> Option<str> {
+    // Many providers give the whole email address.
+    let from = if wanted.split("@").len() == 2 { wanted.split("@")[0].clone() } else { wanted.clone() }
+    let out: str = ""
+    let after_mark = true
+    for i in 0..from.len() {
+        if out.len() == MOST_IN_ACCOUNT { break }
+        let c = from.byte(i)
+        // The bytes of other letters become one mark together.
+        if std.text.is_ascii_alnum(c) {
+            out.push_byte(c & 127)
+            after_mark = false
+        } else if !after_mark {
+            out.push_byte(if is_mark(c) { c & 127 } else { '-' })
+            after_mark = true
+        }
+    }
+    if after_mark && !out.is_empty() { out = out[0..out.len() - 1].clone() }
+    if (try check_ending(out)).is_err() { out = out.replace(".", "-") }
+    if (try check_account(out)).is_ok() { .Some(out) } else { .None }
+}
+
+/// `name` with a number after it, short enough to be a name still.
+pub fn numbered(name: str, number: u64) -> str {
+    let end = "-$number"
+    let most = MOST_IN_ACCOUNT - end.len()
+    let start = if name.len() > most { name[0..most].clone() } else { name.clone() }
+    if !start.is_empty() && is_mark(start.byte(start.len() - 1)) { start = start[0..start.len() - 1].clone() }
+    "$start$end"
+}

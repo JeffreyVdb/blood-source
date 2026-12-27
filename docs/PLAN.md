@@ -47,7 +47,7 @@ These rules outrank features and dates. A change that breaks one does not merge.
 Every phase ends with a working program, its tests, and up-to-date documentation.
 
 1. **Foundation.** Done on 2026-12-27; see [what it decided](#decided-in-phase-1). Package layout, pinned Blood version, SQLite binding and `sql.Db` adapter, migrations with snapshots, configuration, HTTP server, structured logs, health, `doctor`, graceful shutdown, backup and restore of what exists, embedded web shell, builds for x86-64 and arm64. CI on GitHub for pull requests: format, lint, tests, sanitizers, both builds. `CONTRIBUTING.md`, `SECURITY.md`, templates.
-2. **Git and accounts.** Version control interface and Git implementation. Accounts, OpenID Connect, invitations, sessions, tokens, SSH keys. Organisations. Public and private repositories. Push, fetch and clone over SSH and HTTPS. Maintenance and repacking. Backup of repositories. Crash tests.
+2. **Git and accounts.** Done on 2026-12-27; see [what it decided](#decided-in-phase-2). Version control interface and Git implementation. Accounts, OpenID Connect, invitations, sessions, tokens, SSH keys. Organisations. Public and private repositories. Push, fetch and clone over SSH and HTTPS. Maintenance and repacking. Backup of repositories. Crash tests.
 3. **Web interface.** Sign-in, repository lists and creation, source browser with rendered README, licence and highlighted code including Blood (see below), history with the commit graph, diffs, blame, branches, tags, profile with commit heat map, settings, keyboard navigation and command palette. Performance budget, tested in CI.
 4. **Issues and merge requests.** Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks.
    **Then it is deployed, and the project moves onto itself.** GitHub becomes a mirror. Later phases are pushed to Blood Source.
@@ -65,6 +65,21 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 - **Addresses.** `/api/v1/` is for the Forgejo-compatible API, `/api/blood-source/v1/` for our own. `/healthz`, `/readyz`, `/assets/`, `/brand/`, `/app.webmanifest`, `/favicon.ico` and `/index.html` are taken too. Everything else belongs to the web interface. Phase 2 has to refuse account names that clash with these.
 - **Lost databases.** The file `installation` in the data directory keeps the server from starting with an empty database where there once was one.
 - **Old backups** are deleted only on request, with `backup --keep N`.
+
+### Decided in phase 2
+
+[GIT-AND-ACCOUNTS.md](GIT-AND-ACCOUNTS.md) describes how it works. What later phases have to know:
+
+- **One place decides who may do what:** `bs.access.decide`. Whoever may not read a repository gets the answer for something that does not exist, on every path.
+- **A push** is written down before Git starts. A hook shows the changes to the server, which can refuse them. Git's answer is held back until everything is on disk and recorded. A push that a crash interrupts is compared with the repository at the next start.
+- **Replaced commits** are kept for 30 days by refs under `refs/blood-source/kept/`, which clients do not see in lists.
+- **Events** are recorded in the transaction of the change itself. Search, webhooks and CI follow them with `bs.events.unread` and `advance`; both are private until something uses them, because lint refuses unused functions.
+- **Git 2.43 or later** is needed. Every Git that the server starts holds a lock, so that the next start ends those that a crash left running before it repairs anything.
+- **New repositories are private** unless the request says `private: false`.
+- **Three roles in an organisation:** owners, writers and readers. The compatible API shows them as three teams.
+- **Agents** are accounts that belong to a person and never may do more than that person.
+- **OpenSSL** 3 is loaded from the system when it starts, for passwords and for HTTPS to the identity provider, whose certificate is always checked.
+- **Git LFS is not included.** Nobody has asked for it yet, and it needs a store, backups and checks of its own.
 
 ### Reading source (phase 3)
 
@@ -101,7 +116,7 @@ From phase 1:
 
 - If syncing the database's write-ahead log (`-wal`) fails during a commit, the commit reports an error and the database stops writing. SQLite may still bring that commit back at the next start. So an error there means "not known", not "did not happen".
 - Tests kill the process and make system calls fail. None of them cuts the power.
-- There is only one migration so far. Updates from one version to the next are tested with migrations made for the tests, not with two real versions of the server.
+- The update from phase 1 is tested with a database that its program made. That the old program refuses the updated database is only tested where the old program is at hand, so not in CI.
 - The locks for the data directory and for backups were tested on local file systems only, not on NFS or SMB. If the database file alone is bind-mounted into two data directories, nothing notices it.
 - The HTTP server got tests with malformed and ambiguous requests and a look at its security by its own builders. The reviewer from outside did not do that part. Phase 8 has to.
 - `http.workers` cannot go above what the runtime allows, about 380 on a machine with 32 cores. The server refuses to start with more.
@@ -109,3 +124,35 @@ From phase 1:
 - An unknown web address answers 200 with the web interface, which then says that there is no such page.
 - The web shell was tested in Chrome only.
 - The arm64 build is made and tested on GitHub's arm64 machines, also in a container of AlmaLinux 9. In Oracle Linux 9 it was only started under emulation, not yet on a real server.
+
+From phase 2:
+
+*Signing in and accounts*
+- Nobody independent looked for security holes. The reviewers compared the code with what the documents demand, and declined to search for vulnerabilities. This should happen before the server is open to the internet.
+- If more than 500 things did not come back with a deleted account, `admin restore` names 500 and counts the rest.
+- OpenID Connect was tested with a provider made for the tests, not with Pocket ID or another real one.
+- Nobody can connect a provider to an account that exists already. Changing a password has an address but no page. Both belong to the settings of phase 3.
+- Of two sign-ins with a provider that are begun in one browser at the same time, only the later one works.
+- The sign-in pages were not tried with a real screen reader.
+- Behind a proxy that is missing from `http.trusted_proxies`, all clients share one count of failed sign-ins.
+
+*Git*
+- Whoever may read a repository can fetch any object in it by its hash, also what a forced push replaced, and with `git archive --remote` by the name of a kept ref. That is how Git's protocol works. To remove a secret, change the secret.
+- While a push with very many new refs is recorded, the client hears nothing: 1,500 took 15 to 37 seconds. A proxy has to wait that long.
+- If only Git is killed and not the server, a ref can stay locked until the next start, or until maintenance clears it after two days.
+- Nothing tests in which order Git's repacking reaches the disk. Full maintenance was measured with big repositories (up to 2.8 GiB of memory for rust-lang/rust, mapped packs included), but not on a small machine.
+- Push options are refused.
+- Many slow downloads of raw files and archives at once were not tested.
+
+*SSH*
+- While the server is down, clients only see "Permission denied".
+- The SELinux rule lets sshd connect to any service that has no domain of its own. It was tried by hand on AlmaLinux 9 in a virtual machine, not on Oracle Linux 9.
+
+*API*
+- A token cannot add SSH keys, so `fj user key upload` answers 403. Use `blood-source admin key add`.
+- Administrators cannot set passwords or add keys for others through the API, and nobody can choose their main email address there.
+- `PATCH /api/v1/admin/users/{name}` makes its changes one after the other, so an error can leave the first ones in place.
+- A crash in the middle of creating a repository with `auto_init` can leave it empty, without the README.
+- Transfers happen at once, and only to oneself or to an organisation.
+- Topics, forks, stars, watchers and languages are always empty. `editorconfig` has no address.
+- `fj` was tested, but not T3 Code or `gt`, and not `fj repo clone --ssh`.

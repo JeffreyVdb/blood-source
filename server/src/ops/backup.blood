@@ -7,11 +7,12 @@
 ///   manifest.json              what is in it, with a hash of every file
 ///   manifest.sha256            the hash of manifest.json
 ///   database/blood-source.db   the first part, see `parts`
+///   repositories/…             the second
 /// ```
 namespace bs.ops
 
 /// What this namespace needs from the machine.
-pub bundle Machine = { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, csqlite.Sys, Disk }
+pub bundle Machine = { std.sys.Fs, std.sys.Clock, std.sys.Process, std.os.Libc, csqlite.Sys, Disk, std.sys.Env, bs.vcs.Host }
 
 /// Ends the names of directories that are not finished.
 priv const PARTIAL: str = ".partial"
@@ -28,6 +29,11 @@ pub struct BackupMade {
     pub files: u64,
     pub bytes: u64,
     pub milliseconds: u64,
+    pub repositories: u64,
+    /// Of `bytes`, how many an older backup had already, so that they take no space again.
+    pub linked: u64,
+    /// Repositories that are not whole in this backup, because they are not whole in the data directory.
+    pub damaged: Vec<Damaged>,
     /// Older backups that were deleted, because the person asked for that.
     pub deleted: Vec<str>,
     /// Sentences about things that did not stop the backup.
@@ -40,7 +46,7 @@ pub struct BackupMade {
 /// The copy gets its name when all of it is on disk. Until then the name ends in `.partial`. After that,
 /// and only then, `keep` limits how many backups of this installation stay there: see `delete_older`.
 /// Several backups may go into one directory at the same time: see `lock_target`.
-pub fn backup(data: str, directory: str, keep: Option<u64>) -> BackupMade needs { Machine } fails { Error } {
+pub fn backup(data: str, directory: str, keep: Option<u64>, git: bs.vcs.EngineOptions) -> BackupMade needs { Machine } fails { Error } {
     let nothing = "No backup was made."
     let begin = std.sys.Clock.now()
     let from = bs.store.Layout.new(data)
@@ -55,14 +61,8 @@ pub fn backup(data: str, directory: str, keep: Option<u64>) -> BackupMade needs 
     let (partial, path) = move made
     // Only what this call created. If that fails too, the next backup names it.
     errdefer remove_quietly(partial)
-    let files: Vec<File> = []
-    for part in parts() { files.append_move(copy_part(part, from, partial)?) }
-    let contents = read_contents(std.path.join(partial, DATABASE_FILE)) catch {
-        e => fail Error {
-            what: "The database ${from.database} is not a valid Blood Source database: ${bs.store.describe_failure(e)}",
-            next: "$nothing If the first start of the server was cut short, start it again: it completes the database. Otherwise run \"blood-source doctor\".",
-        },
-    }
+    let all = Copied {}
+    let contents = copy_all(from, target, partial, before, git, mut all)?
     match try bs.store.check_instance(data, contents.instance) {
         .Ok(_) => (),
         // The database is sound, and a backup of it is better than none.
@@ -74,7 +74,8 @@ pub fn backup(data: str, directory: str, keep: Option<u64>) -> BackupMade needs 
         schema: contents.schema,
         instance: contents.instance,
         created: std.time.format_rfc3339(std.time.Timestamp { ns: at.ns / 1_000_000_000 * 1_000_000_000 }),
-        files,
+        files: all.files.clone(),
+        damaged: all.damaged.clone(),
     }
     try {
         write_manifest(partial, m)?
@@ -87,7 +88,9 @@ pub fn backup(data: str, directory: str, keep: Option<u64>) -> BackupMade needs 
         .Ok(lock) => {
             defer std.sys.Fs.close_quiet(move lock)
             publish(target, partial, path)?
-            if keep is .Some(count) { deleted = delete_older(target, path, m.instance, count, before, mut notes) }
+            if keep is .Some(_) && !m.damaged.is_empty() {
+                notes.push("No old backup was deleted, because this one has a damaged repository. An older one may have it whole.")
+            } else if keep is .Some(count) { deleted = delete_older(target, path, m.instance, count, before, mut notes) }
         },
         .Err(why) => {
             publish(target, partial, path)?
@@ -102,9 +105,38 @@ pub fn backup(data: str, directory: str, keep: Option<u64>) -> BackupMade needs 
         files: m.files.len(),
         bytes: m.bytes(),
         milliseconds: elapsed_ms(begin),
+        repositories: all.repositories,
+        linked: all.linked,
+        damaged: m.damaged.clone(),
         deleted,
         notes,
     }
+}
+
+/// Copies every part and answers what the copied database says about itself. No file of a repository is
+/// deleted meanwhile.
+priv fn copy_all(from: bs.store.Layout, target: str, partial: str, before: Vec<str>, git: bs.vcs.EngineOptions, mut all: Copied) -> Contents needs { Machine } fails { Error } {
+    let nothing = "No backup was made."
+    let held = hold_repositories(from, nothing)?
+    defer if move held is .Some(fd) { std.sys.Fs.close_quiet(move fd) }
+    let contents: Option<Contents> = .None
+    for part in parts() {
+        let older = if contents is .Some(c) { find_older(target, before, c.instance) } else { Option<Older>.None }
+        let done = copy_part(part, from, partial, older, git)?
+        all.files.append_move(done.files.clone())
+        all.repositories += done.repositories
+        all.linked += done.linked
+        all.damaged.append_move(done.damaged.clone())
+        if part == .Database {
+            contents = .Some(read_contents(std.path.join(partial, DATABASE_FILE)) catch {
+                e => fail Error {
+                    what: "The database ${from.database} is not a valid Blood Source database: ${bs.store.describe_failure(e)}",
+                    next: "$nothing If the first start of the server was cut short, start it again: it completes the database. Otherwise run \"blood-source doctor\".",
+                },
+            })
+        }
+    }
+    contents.clone() ?? fail Error { what: "The backup has no database.", next: nothing }
 }
 
 priv fn elapsed_ms(begin: u64) -> u64 needs { std.sys.Clock } {

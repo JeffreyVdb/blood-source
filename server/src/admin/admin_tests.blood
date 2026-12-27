@@ -1,0 +1,81 @@
+/// `blood-source admin` without the command line. `tests/accounts` has the commands themselves.
+namespace bs.admin
+
+test "an account with a password from the command line can sign in" {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let made = run(.CreatePerson { name: "ada", email: .Some("ada@example.com"), is_admin: true, password: .Some("a good long password") }, .None)
+        assert made is .Account(a) && a.is_admin && a.email_verified && a.email == Option.Some("ada@example.com")
+        assert bs.signin.check_password("ada", "a good long password", "x")? is .Some(_)
+
+        // All or nothing.
+        for password in ["short", ""] {
+            let bad = run(.CreatePerson { name: "bob", email: .None, is_admin: false, password: .Some(password.clone()) }, .None)
+            assert bad is .Refused(r) && r.misused
+        }
+        assert run(.CreatePerson { name: "bob", email: .Some("ada@example.com"), is_admin: false, password: .Some("a good long password") }, .None) is .Refused(_)
+        assert run(.ListPeople { page: 1 }, .None) is .People { people, total } && total == 1 && people.len() == 1
+
+        assert run(.SetPassword { name: "ada", password: "another good password" }, .None) is .Account(_)
+        assert bs.signin.check_password("ada", "a good long password", "x")? is .None
+        assert run(.Change { name: "ada", change: .UnsetAdmin }, .None) is .Refused(_)
+    }
+}
+
+test "agents get tokens and keys, organisations do not" {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.administrator("ada")?
+        let _ = bs.fixtures.agent(ada, "bot")?
+        let _ = bs.fixtures.organisation(ada, "acme", false)?
+        let made = run(.CreateToken { name: "bot", title: "ci", scopes: ["read:repository"], days: .Some(7) }, .None)
+        assert made is .Token(t) && t.token.starts_with(bs.tokens.PREFIX) && t.expires_at is .Some(_)
+        for name in ["acme", "nobody"] {
+            assert run(.CreateToken { name: name.clone(), title: "ci", scopes: ["all"], days: .None }, .None) is .Refused(_)
+            assert run(.Change { name: name.clone(), change: .Disable }, .None) is .Refused(_)
+        }
+        assert run(.CreateToken { name: "bot", title: "odd", scopes: ["everything"], days: .None }, .None) is .Refused(r) && r.next.contains("repository")
+
+        // Somebody else may have the old name tomorrow.
+        let _ = bs.accounts.Accounts.rename(bs.fixtures.operator(), ada, "ada2")?
+        assert run(.Change { name: "ada", change: .SetAdmin }, .None) is .Refused(r) && r.what.contains("ada2")
+    }
+}
+
+test "a deleted account is brought back by its name, and by its number if several had it" {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ids: Vec<i64> = []
+        for _ in 0..2u64 {
+            let ada = bs.fixtures.person("ada")?
+            let _ = bs.fixtures.agent(ada, "bot")?
+            bs.accounts.Accounts.delete(bs.fixtures.operator(), ada)?
+            ids.push(ada)
+        }
+        assert run(.ListDeleted { page: 1 }, .None) is .Deleted { accounts, total } && total == 4 && accounts[1].person == .Some("ada")
+        assert run(.Restore { name: "ada", number: .None, new_name: .None }, .None) is .Refused(r) && r.misused
+            && r.what.contains("number ${ids[0]} ") && r.what.contains("number ${ids[1]} ") && r.next.contains("--number")
+        assert run(.Restore { name: "eve", number: .Some(ids[0]), new_name: .None }, .None) is .Refused(_)
+        assert run(.Restore { name: "ada", number: .Some(ids[0]), new_name: .None }, .None) is .Restored(a) && a.account.id == ids[0] && a.agents == ["bot"]
+        assert run(.Restore { name: "ada", number: .None, new_name: .None }, .None) is .Refused(taken) && taken.next.contains("--as")
+        assert run(.Restore { name: "ada", number: .None, new_name: .Some("ada2") }, .None) is .Restored(b) && b.old_name == .Some("ada") && b.missing.len() == 1
+    }
+}
+
+test "an invitation is a link when the address of the server is known" {
+    provide { bs.fixtures.Live, bs.maintenance.Orders.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let task: Task = .Invite { email: .None, is_admin: false, days: 7 }
+        assert run(task, .None) is .Invitation(i) && i.url is .None
+        assert run(task, .Some("https://git.example.com")) is .Invitation(i) && i.url == Option.Some("https://git.example.com/invite#${i.code}")
+        assert run(.Invite { email: .None, is_admin: false, days: 31 }, .None) is .Refused(_)
+    }
+}
+
+test "a request survives the socket, and nonsense is refused" {
+    let text = std.json.encode(Request { op: OP.clone(), task: .Change { name: "ada", change: .Disable } })
+    assert text == r#"{"op":"admin","task":{"Change":{"name":"ada","change":"Disable"}}}"#
+    let back = std.json.decode<Request>(text)?
+    assert back.task is .Change { name, change } && name == "ada" && change == .Disable
+    assert (try std.json.decode<Request>(r#"{"op":"admin","task":{"Explode":{}}}"#)) is .Err(_)
+}

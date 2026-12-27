@@ -1,0 +1,44 @@
+/// Repositories as a whole.
+namespace bs.vcs
+
+/// Makes an empty repository without a working copy. `dir` is made if it is missing, and has to be
+/// empty if it is there. Everything is on disk when this returns.
+priv fn make_repository(dir: str, default_branch: RefName, hash: HashKind) -> Repository needs { Machine } fails { Error } {
+    if !dir.starts_with("/") { fail invalid("The directory of a repository has to be absolute.") }
+    if !(default_branch.kind() is .Branch) { fail invalid("The default branch has to be a branch.") }
+    let there = std.sys.Fs.list(dir) catch {
+        e => if e.kind is .NotFound { Vec<std.sys.DirEntry>.new() } else { fail system("look into the directory of a new repository", e) },
+    }
+    if !there.is_empty() { fail invalid("The directory of a new repository has to be empty.") }
+    let format = if hash is .Sha256 { "sha256" } else { "sha1" }
+    let args: Vec<str> = [
+        "init", "--quiet", "--bare", "--template=", "--object-format=$format", "--initial-branch=${default_branch.short()}",
+        "--end-of-options", dir.clone(),
+    ]
+    let done = run_git(Command { args })?
+    if done.code != 0 { fail git_failure("init", done.code, done.errors, dir) }
+    sync_all(dir) catch { e => fail system("sync a new repository", e) }
+    sync_if_there(std.path.parent(dir) ?? "/")?
+    Repository.at(dir)
+}
+
+/// The branch that `HEAD` names. It does not need to exist. `None` if `HEAD` names no branch.
+priv fn read_default_branch(repo: Repository) -> Option<RefName> needs { Machine } fails { Error } {
+    let cmd = Command { args: ["symbolic-ref", "--quiet", "HEAD"] }
+    let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    if done.code == 1 { return .None }
+    if done.code != 0 { fail failure_of(repo, cmd, done) }
+    RefName.parse(std.text.from_utf8_lossy(done.output).trim())
+}
+
+priv fn write_default_branch(repo: Repository, branch: RefName) needs { Machine } fails { Error } {
+    if !(branch.kind() is .Branch) { fail invalid("The default branch has to be a branch.") }
+    let _ = ask(repo, Command { args: ["symbolic-ref", "-m", "default branch", "HEAD", branch.full()] }, [])?
+    sync_file("${repo.dir}/HEAD") catch { e => fail system("sync the default branch", e) }
+    sync_refs(repo, [])?
+}
+
+/// Whether it has neither a branch nor a tag. Refs of the server itself do not count.
+priv fn has_no_refs(repo: Repository) -> bool needs { Machine } fails { Error } {
+    ask(repo, Command { args: ["for-each-ref", "--count=1", "--format=%(refname)", BRANCHES.clone(), TAGS.clone()] }, [])?.is_empty()
+}

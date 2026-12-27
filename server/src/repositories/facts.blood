@@ -1,0 +1,178 @@
+/// What `bs.access` has to know, from one query, and finding repositories by name.
+namespace bs.repositories
+
+/// A row with the facts about the subject, and about the person if the subject is an agent.
+@derive(sql.Row)
+priv struct Row {
+    id: i64, storage_key: str, owner_id: i64, owner: str, name: str, description: str, website: str,
+    is_private: bool, default_branch: str, created_at: i64, updated_at: i64, pushed_at: Option<i64>,
+    size: i64, is_empty: bool, archived_at: Option<i64>, deleted_at: Option<i64>, purge_after: Option<i64>,
+    owns: bool, role: Option<str>, given: Option<str>,
+    person_is_admin: bool, person_owns: bool, person_role: Option<str>, person_given: Option<str>,
+    in_token: bool,
+}
+
+/// No account has this number.
+priv const NOBODY: i64 = -1
+
+/// A repository with the facts to decide by.
+@derive(Eq, Show)
+pub struct Known {
+    pub repository: Repository,
+    pub facts: bs.access.Repository,
+}
+
+/// The query for repositories `r` with the facts about `who`. A `WHERE` follows it.
+///
+/// Whoever looks after an agent owns what the agent owns. Without that, an agent could not even
+/// read its own repositories, because it has at most what its person has.
+priv fn select(who: bs.access.Subject) -> sql.Query {
+    let me = NOBODY
+    let person = NOBODY
+    let token: i64 = 0
+    if who is .Known { account, credential } {
+        me = account.id
+        person = account.belongs_to ?? NOBODY
+        if credential is .Token { id, .. } { token = id }
+    }
+    sql"SELECT r.id, r.storage_key, r.owner_id, o.name AS owner, r.name, r.description, r.website,
+            r.is_private, r.default_branch, r.created_at, r.updated_at, r.pushed_at,
+            r.size, NOT EXISTS (SELECT 1 FROM refs WHERE refs.repository_id = r.id
+                AND (refs.name LIKE 'refs/heads/%' OR refs.name LIKE 'refs/tags/%')) AS is_empty, r.archived_at, r.deleted_at, r.purge_after,
+            (r.owner_id = $me OR COALESCE(o.owner_id = $me, FALSE)) AS owns, m.role AS role, c.permission AS given,
+            COALESCE(p.is_admin = 1, FALSE) AS person_is_admin,
+            (r.owner_id = $person OR COALESCE(o.owner_id = $person, FALSE)) AS person_owns,
+            pm.role AS person_role, pc.permission AS person_given,
+            EXISTS (SELECT 1 FROM token_repositories t WHERE t.token_id = $token AND t.repository_id = r.id) AS in_token
+        FROM repositories r
+        JOIN accounts o ON o.id = r.owner_id
+        LEFT JOIN organisation_members m ON m.organisation_id = r.owner_id AND m.account_id = $me
+        LEFT JOIN collaborators c ON c.repository_id = r.id AND c.account_id = $me
+        LEFT JOIN accounts p ON p.id = $person
+        LEFT JOIN organisation_members pm ON pm.organisation_id = r.owner_id AND pm.account_id = $person
+        LEFT JOIN collaborators pc ON pc.repository_id = r.id AND pc.account_id = $person"
+}
+
+priv fn role_of(text: Option<str>) -> Option<bs.access.Role> {
+    match text ?? "" { "owner" => .Some(.Owner), "writer" => .Some(.Writer), "reader" => .Some(.Reader), _ => .None }
+}
+
+priv fn permission_of(text: Option<str>) -> bs.access.Permission {
+    match text ?? "" { "admin" => .Admin, "write" => .Write, "read" => .Read, _ => .None }
+}
+
+priv fn know(who: bs.access.Subject, move row: Row) -> Known {
+    let r = move row
+    let is_admin = who is .Known { account, .. } && account.is_admin
+    let facts = bs.access.Repository {
+        is_private: r.is_private,
+        is_archived: r.archived_at is .Some(_),
+        is_deleted: r.deleted_at is .Some(_),
+        ties: bs.access.Ties { is_admin, owns: r.owns, role: role_of(r.role), given: permission_of(r.given) },
+        person_ties: bs.access.Ties { is_admin: r.person_is_admin, owns: r.person_owns, role: role_of(r.person_role), given: permission_of(r.person_given) },
+        in_token: r.in_token,
+    }
+    let repository = Repository {
+        id: r.id, owner_id: r.owner_id, owner: r.owner, name: r.name, description: r.description, website: r.website,
+        is_private: r.is_private, default_branch: r.default_branch, created_at: r.created_at, updated_at: r.updated_at,
+        pushed_at: r.pushed_at, size: r.size, is_empty: r.is_empty, archived_at: r.archived_at, deleted_at: r.deleted_at,
+        purge_after: r.purge_after, permission: bs.access.permission(who, facts), storage_key: r.storage_key,
+    }
+    Known { repository, facts }
+}
+
+/// The repository with this number and the facts about `who`, deleted ones too. It decides
+/// nothing. For services that ask [[bs.access.decide]] themselves.
+pub fn look_up(who: bs.access.Subject, id: i64) -> Option<Known> needs { sql.Db } fails { sql.Error } {
+    match move sql"${select(who)} WHERE r.id = $id".query_opt<Row>()? {
+        .Some(row) => .Some(know(who, move row)),
+        .None => .None,
+    }
+}
+
+/// The repository, if `who` may do `action` to it.
+priv fn allowed(who: bs.access.Subject, id: i64, action: bs.access.Action) -> Repository needs { sql.Db } fails { Failure } {
+    let found = look_up(who, id) catch { e => fail Failure.Database(e) }
+    let .Some(k) = found else { fail Failure.NotFound }
+    require(bs.access.decide(who, action, .Repository(k.facts)))?
+    k.repository.clone()
+}
+
+/// As [[allowed]] for owning it, and only while it is not archived. `decide` knows no action of
+/// its own for this, but it refuses the administration of an archived repository.
+priv fn allowed_to_own(who: bs.access.Subject, id: i64) -> Repository needs { sql.Db } fails { Failure } {
+    let _ = allowed(who, id, .OwnRepository)?
+    allowed(who, id, .AdminRepository)?
+}
+
+priv fn find_by_name(who: bs.access.Subject, owner: str, name: str, action: bs.access.Action) -> Found needs { sql.Db } fails { Failure } {
+    let (o, n) = (bs.names.key(owner), bs.names.key(name))
+    let row = sql"${select(who)} WHERE o.name_key = $o AND o.deleted_at IS NULL AND r.name_key = $n AND r.deleted_at IS NULL"
+        .query_opt<Row>() catch { e => fail Failure.Database(e) }
+    if move row is .Some(found) {
+        let k = know(who, move found)
+        require(bs.access.decide(who, action, .Repository(k.facts)))?
+        return Found { repository: k.repository, moved: false }
+    }
+    let .Some(id) = redirect(o, n)? else { fail Failure.NotFound }
+    // An earlier name must not tell that something exists, so only a reader is led on.
+    let _ = allowed(who, id, .ReadRepository) catch {
+        Failure.Refused(_) => fail Failure.NotFound,
+        e => fail e,
+    }
+    Found { repository: allowed(who, id, action)?, moved: true }
+}
+
+/// The repository that had the name `name` or belonged to somebody called `owner` earlier. A name
+/// that an account or a repository has now leads nowhere else.
+priv fn redirect(owner: str, name: str) -> Option<i64> needs { sql.Db } fails { Failure } {
+    sql"WITH owners AS (
+            SELECT id FROM accounts WHERE name_key = $owner AND deleted_at IS NULL
+            UNION ALL
+            SELECT account_id FROM account_redirects WHERE name_key = $owner
+                AND NOT EXISTS (SELECT 1 FROM accounts WHERE name_key = $owner AND deleted_at IS NULL)
+        ), found AS (
+            SELECT r.id AS id, 0 AS step FROM repositories r JOIN owners ON r.owner_id = owners.id
+                WHERE r.name_key = $name AND r.deleted_at IS NULL
+            UNION ALL
+            SELECT d.repository_id, 1 FROM repository_redirects d JOIN owners ON d.owner_id = owners.id WHERE d.name_key = $name
+        )
+        SELECT id FROM found ORDER BY step LIMIT 1".scalar_opt<i64>() catch { e => fail Failure.Database(e) }
+}
+
+/// An account that can own repositories.
+@derive(sql.Row, Eq, Show)
+priv struct Owner {
+    id: i64, name: str, kind: str, belongs_to: Option<i64>, is_private: bool, role: Option<str>, person_role: Option<str>,
+}
+
+priv fn find_owner(who: bs.access.Subject, name: str) -> Owner needs { sql.Db } fails { Failure } {
+    let me = NOBODY
+    let person = NOBODY
+    if who is .Known { account, .. } {
+        me = account.id
+        person = account.belongs_to ?? NOBODY
+    }
+    let key = bs.names.key(name)
+    let row = sql"SELECT a.id, a.name, a.kind, a.owner_id AS belongs_to, a.is_private, m.role AS role, pm.role AS person_role
+        FROM accounts a
+        LEFT JOIN organisation_members m ON m.organisation_id = a.id AND m.account_id = $me
+        LEFT JOIN organisation_members pm ON pm.organisation_id = a.id AND pm.account_id = $person
+        WHERE a.name_key = $key AND a.deleted_at IS NULL".query_opt<Owner>() catch { e => fail Failure.Database(e) }
+    let .Some(owner) = move row else { fail Failure.NoSuchAccount }
+    owner
+}
+
+/// Fails unless `who` may create a repository for `owner`.
+priv fn require_creating(who: bs.access.Subject, owner: Owner) fails { Failure } {
+    let verdict = if owner.kind == "organisation" {
+        let facts = bs.access.Organisation { is_private: owner.is_private, role: role_of(owner.role), person_role: role_of(owner.person_role) }
+        bs.access.decide(who, .CreateInOrganisation, .Organisation(facts))
+    } else {
+        let own = bs.access.decide(who, .WriteOwnAccount, .Account { id: owner.id, belongs_to: owner.belongs_to })
+        // Administrators of the site own every repository anyway, so they may also make one.
+        if own != .Allow && bs.access.decide(who, .AdminSite, .Site) == .Allow { bs.access.Verdict.Allow } else { own }
+    }
+    if verdict == .Hide { fail Failure.NoSuchAccount }
+    require(verdict)?
+}

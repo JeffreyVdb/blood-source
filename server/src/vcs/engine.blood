@@ -1,0 +1,184 @@
+/// The Git of this machine: which program it is, how it is called, and how many run at once.
+namespace bs.vcs
+
+/// The oldest Git that has all we use: `repack --geometric` with cruft packs, `cat-file -Z`, and
+/// fixes without which `core.fsync` misses some files.
+pub const OLDEST: Version = Version { major: 2, minor: 43 }
+
+@derive(Copy, Eq, Show)
+pub struct Version {
+    pub major: u64,
+    pub minor: u64,
+}
+
+pub fn Version.includes(v: Version, other: Version) -> bool {
+    v.major > other.major || (v.major == other.major && v.minor >= other.minor)
+}
+
+/// What the person who runs the server chose, see docs/CONFIGURATION.md.
+pub struct EngineOptions {
+    /// A name to look for in the directories of `PATH`, or an absolute path.
+    pub program: str = "git",
+    /// How many short commands run at once. 0 chooses by the number of cores.
+    pub processes: u64 = 0,
+}
+
+/// Why this machine's Git cannot be used.
+@derive(Eq, Show)
+pub enum EngineProblem {
+    /// There is no such program.
+    Missing { program: str },
+    /// It is there and does not answer as Git does.
+    Unusable { program: str, reason: str },
+    TooOld { program: str, found: Version },
+}
+
+/// What is wrong, in a sentence.
+pub fn EngineProblem.what(e: EngineProblem) -> str {
+    let oldest = "${OLDEST.major}.${OLDEST.minor}"
+    match e {
+        .Missing { program } => "Could not find the program ${bs.system.quoted(program)}. Blood Source needs Git $oldest or newer.",
+        .Unusable { program, reason } => "$program does not work as Git: $reason.",
+        .TooOld { program, found } => "$program is Git ${found.major}.${found.minor}, which is too old. Blood Source needs $oldest or newer.",
+    }
+}
+
+/// What to do about it.
+pub fn EngineProblem.next(e: EngineProblem) -> str {
+    match e {
+        .Missing { .. } => "Install Git, or set git.program to where it is, such as /usr/bin/git.",
+        .Unusable { program, .. } => "Run \"$program version\" as the user of the server to see what is wrong, or set git.program to another Git.",
+        .TooOld { .. } => "Update Git, or install a newer one beside it and set git.program to it.",
+    }
+}
+
+/// Git, found and checked, for [[Engine.Of]].
+@derive(Eq, Show)
+pub struct Found {
+    /// Its absolute path.
+    pub program: str,
+    pub version: Version,
+    /// How many short and long commands may run at once.
+    pub short: u64,
+    pub long: u64,
+    /// What [[Leash.end]] gave, for every process to hold on to, or -1.
+    pub leash: i32 = -1,
+}
+
+/// What starting Git needs from the machine.
+pub bundle Host = { Sys, std.os.Libc, std.sys.Fs, std.sys.Poll, std.sys.Process }
+
+/// The same with the Git to use.
+pub bundle Machine = { Host, Engine }
+
+/// Which allowance a command counts against.
+@derive(Copy, Eq, Show)
+pub enum Slot {
+    /// It answers a question and ends within seconds.
+    Short,
+    /// It lasts as long as a client takes, or as a large repository needs.
+    Long,
+}
+
+/// Which Git to use, and the places for its processes. One for the whole server, because it counts them.
+pub shareable service Engine {
+    fn found() -> Found;
+    /// Waits for a free place, and answers whether it got one. Then it has to be given back.
+    fn take(slot: Slot) -> bool;
+    fn give_back(slot: Slot);
+    /// Ends maintenance that is running, within a moment, and lets none begin. The server is stopping.
+    fn halt();
+    fn is_halted() -> bool;
+}
+
+/// The places that are free. The two kinds are apart, so that slow clones do not keep a page from
+/// being shown.
+priv struct Slots {
+    priv short: std.sync.Semaphore,
+    priv long: std.sync.Semaphore,
+    priv halted: std.sync.Atomic<bool>,
+}
+
+/// How long a command waits for another one to end before it gives up.
+priv const SLOT_WAIT_MS: i64 = 20_000
+
+pub layer Engine.Of(git: Found): Engine {
+    let slots: std.sync.Shared<Slots> = new_slots(git)
+    defer release_slots(move slots)
+
+    fn found() -> Found { git.clone() }
+    fn take(slot: Slot) -> bool {
+        slots.with { all => all.of(slot).acquire_timeout(1, std.time.millis(SLOT_WAIT_MS)) }
+    }
+    fn give_back(slot: Slot) { slots.with { all => all.of(slot).release(1) } }
+    fn halt() { slots.with { all => all.halted.store(true, .Release) } }
+    fn is_halted() -> bool { slots.with { all => all.halted.load(.Acquire) } }
+}
+
+// A layer can only call plain functions for its own state, not generic ones.
+priv fn new_slots(git: Found) -> std.sync.Shared<Slots> {
+    std.sync.Shared.new(Slots { short: std.sync.Semaphore.new(git.short), long: std.sync.Semaphore.new(git.long), halted: std.sync.Atomic.new(false) })
+}
+priv fn release_slots(move slots: std.sync.Shared<Slots>) { std.sync.Shared.release(move slots) }
+
+priv fn Slots.of(all: Slots, slot: Slot) -> view std.sync.Semaphore from { all } {
+    match slot { .Short => all.short, .Long => all.long }
+}
+
+/// Finds Git and asks for its version.
+pub fn find_git(options: EngineOptions) -> Found needs { Host, std.sys.Env } fails { EngineProblem } {
+    let program = find_program(options.program)?
+    let short = if options.processes > 0 { options.processes } else { std.num.clamp<u64>(cores() * 2, 8, 64) }
+    // Most of their time the long ones wait for the network.
+    let found = Found { program, version: OLDEST, short, long: std.num.max<u64>(short * 2, 16) }
+    found.version = provide { Engine.Of(found.clone()) } { ask_version(found.program)? }
+    found
+}
+
+priv fn cores() -> u64 needs { std.os.Libc } { std.sys.default_width() }
+
+/// The absolute path of `name`, looked for as a shell does.
+priv fn find_program(name: str) -> str needs { std.sys.Env, std.sys.Fs } fails { EngineProblem } {
+    if name.starts_with("/") {
+        if is_program(name) { return name.clone() }
+        fail .Missing { program: name.clone() }
+    }
+    if !name.is_empty() && !name.contains("/") {
+        for dir in (std.sys.Env.var("PATH") ?? SEARCH.clone()).split(":") {
+            if !dir.starts_with("/") { continue }
+            let path = std.path.join(dir, name)
+            if is_program(path) { return path }
+        }
+    }
+    fail .Missing { program: name.clone() }
+}
+
+priv fn is_program(path: str) -> bool needs { std.sys.Fs } {
+    // Follows links, as `git` often is one.
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return false }
+    st.kind is .File && st.mode & 73 != 0 // 0111
+}
+
+priv fn ask_version(program: str) -> Version needs { Machine } fails { EngineProblem } {
+    let said = match try run_git(Command { args: ["version"], limit_ms: 10_000 }) {
+        .Ok(done) => done,
+        .Err(e) => fail .Unusable { program: program.clone(), reason: "$e" },
+    }
+    let text = std.text.from_utf8_lossy(said.output)
+    let version = version_in(text) ?? {
+        fail .Unusable { program: program.clone(), reason: "it does not say its version, but: ${detail_of(said.output)}${detail_of(said.errors)}" }
+    }
+    if !version.includes(OLDEST) { fail .TooOld { program: program.clone(), found: version } }
+    version
+}
+
+/// The version in `git version 2.43.0` and what vendors make of it, such as `2.39.5 (Apple Git-154)`.
+priv fn version_in(text: str) -> Option<Version> {
+    let start = "git version "
+    if !text.starts_with(start) { return .None }
+    let parts = text[start.len()..text.len()].clone().split(".")
+    if parts.len() < 2 { return .None }
+    let major = std.num.parse_u64(parts[0]) ?? return .None
+    let minor = std.num.parse_u64(parts[1].trim()) ?? return .None
+    .Some(Version { major, minor })
+}

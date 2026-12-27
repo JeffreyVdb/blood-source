@@ -1,0 +1,153 @@
+/// Access tokens. Making and listing them needs somebody in person: a session, or a name with a
+/// password. A token never makes another one.
+///
+/// Forgejo's addresses are for what every client knows. Ours also have an end, and tokens for some
+/// repositories only.
+namespace bs.web.tokens
+
+priv const LIST: u32 = 1
+priv const CREATE: u32 = 2
+priv const DELETE: u32 = 3
+priv const OWN_LIST: u32 = 4
+priv const OWN_CREATE: u32 = 5
+priv const OWN_DELETE: u32 = 6
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/v1/users/{username}/tokens", id: LIST },
+        bs.web.Route { method: .Post, path: "/api/v1/users/{username}/tokens", id: CREATE },
+        bs.web.Route { method: .Delete, path: "/api/v1/users/{username}/tokens/{token}", id: DELETE },
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/accounts/{username}/tokens", id: OWN_LIST },
+        bs.web.Route { method: .Post, path: "/api/blood-source/v1/accounts/{username}/tokens", id: OWN_CREATE },
+        bs.web.Route { method: .Delete, path: "/api/blood-source/v1/accounts/{username}/tokens/{token}", id: OWN_DELETE },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = bs.web.signed_in(call)?.subject.clone()
+    let account = bs.web.person_at(call, "username")?.id
+    match id {
+        LIST | OWN_LIST => {
+            let page = bs.web.wanted_page(call)
+            let found = bs.tokens.Tokens.list(who, account, page)?
+            bs.web.set_page_headers(mut call, page, found.total)
+            if id == LIST {
+                bs.web.reply_json(mut call, 200, [shape(t, "") for t in found.items])?
+            } else {
+                bs.web.reply_json(mut call, 200, [own_shape(t, .None) for t in found.items])?
+            }
+        },
+        CREATE => create(mut call, who, account)?,
+        OWN_CREATE => {
+            let made = bs.tokens.Tokens.create(who, account, read_own(bs.web.read_json<OwnNew>(mut call)?)?)?
+            bs.web.reply_json(mut call, 201, own_shape(made.token, .Some(made.secret.clone())))?
+        },
+        DELETE | OWN_DELETE => {
+            bs.tokens.Tokens.delete(who, account, find(who, account, bs.web.word(call, "token")?)?)?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => (),
+    }
+}
+
+/// `AccessToken`.
+@derive(std.Json)
+priv struct TokenShape {
+    id: i64,
+    name: str,
+    /// The token itself, and only once. Forgejo's clients look for it under this name.
+    sha1: str,
+    token_last_eight: str,
+    scopes: Vec<str>,
+    created_at: str,
+    /// `null` for a token that is for all of them.
+    repositories: Option<Vec<RepositoryNumber>>,
+}
+
+@derive(std.Json, Copy)
+priv struct RepositoryNumber { id: i64 }
+
+priv fn shape(t: bs.tokens.Token, secret: str) -> TokenShape {
+    let repositories: Option<Vec<RepositoryNumber>> = .None
+    if t.repositories is .Some(ids) { repositories = .Some([RepositoryNumber { id: r } for r in ids]) }
+    TokenShape {
+        id: t.id, name: t.name.clone(), sha1: secret.clone(), token_last_eight: t.last_eight.clone(), scopes: bs.tokens.scope_names(t.scopes),
+        created_at: bs.web.time_text(t.created_at), repositories,
+    }
+}
+
+@derive(std.Json)
+priv struct NewToken { name: str, scopes: Option<Vec<str>>, repositories: Option<Vec<AnyRepository>> }
+
+@derive(std.Json)
+priv struct AnyRepository {}
+
+/// Forgejo documents 400 for what is wrong with a token, where it says 422 elsewhere.
+priv fn create(mut call: httpd.Call, who: bs.access.Subject, account: i64) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let new = bs.web.read_json<NewToken>(mut call)?
+    // A token for more than what was asked for would be worse than none.
+    if new.repositories is .Some(some) && !some.is_empty() {
+        fail bs.web.refuse(400, "Create a token that is limited to some repositories at /api/blood-source/v1/accounts/{username}/tokens.")
+    }
+    match try bs.tokens.Tokens.create(who, account, bs.tokens.NewToken { name: new.name.clone(), scopes: new.scopes.clone() ?? [] }) {
+        .Ok(made) => bs.web.reply_json(mut call, 201, shape(made.token, made.secret))?,
+        .Err(p) => {
+            let sort = p.sort()
+            if sort != .Invalid && sort != .Conflict { fail p }
+            fail bs.web.refuse(400, p.message())
+        },
+    }
+}
+
+/// The number of the token that is called `name`, or that has this number.
+priv fn find(who: bs.access.Subject, account: i64, name: str) -> i64 needs { bs.tokens.Tokens } fails { bs.accounts.Problem } {
+    let number = (try std.num.parse_i64(name)).ok()
+    let by_name: Option<i64> = .None
+    let page = bs.db.Page {}
+    loop {
+        let found = bs.tokens.Tokens.list(who, account, page)?
+        for t in found.items {
+            if number is .Some(n) && t.id == n { return t.id }
+            if t.name == name { by_name = .Some(t.id) }
+        }
+        if found.items.is_empty() { break }
+        page.page += 1
+    }
+    by_name ?? fail bs.accounts.Problem.NotFound
+}
+
+@derive(std.Json)
+priv struct OwnShape {
+    id: i64,
+    name: str,
+    last_eight: str,
+    scopes: Vec<str>,
+    /// The numbers of the only repositories it is for, or `null` for all.
+    repositories: Option<Vec<i64>>,
+    created_at: str,
+    expires_at: Option<str>,
+    last_used_at: Option<str>,
+    /// Shown once, in the answer that creates it.
+    token: Option<str>,
+}
+
+priv fn own_shape(t: bs.tokens.Token, secret: Option<str>) -> OwnShape {
+    OwnShape {
+        id: t.id, name: t.name.clone(), last_eight: t.last_eight.clone(), scopes: bs.tokens.scope_names(t.scopes), repositories: t.repositories.clone(),
+        created_at: bs.web.time_text(t.created_at), expires_at: bs.web.time_or_none(t.expires_at),
+        last_used_at: bs.web.time_or_none(t.last_used_at), token: secret.clone(),
+    }
+}
+
+@derive(std.Json)
+priv struct OwnNew {
+    name: str,
+    scopes: Vec<str>,
+    /// `null` for a token that does not end.
+    days: Option<i64>,
+    repositories: Option<Vec<i64>>,
+}
+
+priv fn read_own(new: OwnNew) -> bs.tokens.NewToken needs { std.sys.Clock } fails { bs.accounts.Problem } {
+    bs.tokens.NewToken { name: new.name.clone(), scopes: new.scopes.clone(), expires_at: bs.tokens.end_after(new.days)?, repositories: new.repositories.clone() }
+}

@@ -1,0 +1,234 @@
+/// The other end of the sockets: what the commands do that sshd, Git and people run.
+namespace bs.link
+
+/// Why a server did not do what it was asked.
+@derive(Eq, Show)
+pub enum CallError {
+    /// Nobody listens there.
+    NotRunning { socket: str },
+    /// The rights of the socket or of its directory do not let this user in.
+    NoAccess { socket: str },
+    /// The server said no, in a sentence for people.
+    Refused { message: str },
+    /// The connection ended before the answer did.
+    CutOff,
+    System { doing: str, kind: std.sys.IoKind },
+}
+
+/// The error in a sentence for people.
+pub fn CallError.message(e: CallError) -> str {
+    match e {
+        .NotRunning { socket } => "Blood Source is not running: nobody answers at $socket. Start the server, or try again in a moment.",
+        .NoAccess { socket } => "This user may not use the socket $socket of Blood Source.",
+        .Refused { message } => message.clone(),
+        .CutOff => "The connection to Blood Source ended early. What was asked may or may not have been done.",
+        .System { doing, kind } => "Could not $doing: ${kind.message()}.",
+    }
+}
+
+/// What a client needs of the machine.
+pub bundle Caller = { std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc }
+
+/// Asks `admin` over the control socket: one JSON object with `"op": "admin"` for another.
+pub fn ask_admin(socket: str, request: str) -> str needs { Caller } fails { CallError } {
+    if request.len() > MOST { fail CallError.Refused { message: "The request is too long." } }
+    ask(socket, request, .None, ADMIN_MS)?
+}
+
+/// The number of a key, or `None` if it opens nothing.
+pub fn ask_key(socket: str, user: str, key: PublicKey) -> Option<i64> needs { Caller } fails { CallError } {
+    let request = std.json.encode(KeysRequest { op: "keys", user: user.clone(), kind: key.kind.clone(), content: key.content.clone() })
+    let text = ask(socket, request, .None, SHORT_MS)?
+    let answer = std.json.decode<KeysAnswer>(text) catch { _ => fail CallError.Refused { message: NO_SENSE.clone() } }
+    answer.key
+}
+
+/// Asks whether a push may go on. `input` is what Git gave to the hook. A push that may not fails with
+/// [[CallError.Refused]].
+pub fn ask_hook(socket: str, hook: Hook, input: [u8]) needs { Caller } fails { CallError } {
+    let request = std.json.encode(HookRequest { op: "hook", push: hook.push, secret: hook.secret.clone(), quarantine: hook.quarantine.clone() })
+    let text = ask(socket, request, .Some(input), HOOK_MS)?
+    let answer = std.json.decode<HookAnswer>(text) catch { _ => fail CallError.Refused { message: NO_SENSE.clone() } }
+    if answer.refused is .Some(message) { fail CallError.Refused { message: message.clone() } }
+}
+
+priv const NO_SENSE: str = "The answer of the server makes no sense to this program. If Blood Source was just updated, restart the server."
+
+/// How long the server may take to answer. A hook may have to wait for the disk.
+priv const SHORT_MS: u64 = 20_000
+priv const ADMIN_MS: u64 = 600_000
+priv const HOOK_MS: u64 = 600_000
+
+/// One request and one answer.
+priv fn ask(socket: str, request: str, input: Option<[u8]>, wait_ms: u64) -> str needs { Caller } fails { CallError } {
+    let fd = call(socket)?
+    defer std.sys.Net.close_quiet(move fd)
+    // A server that refuses does not read to the end. Its answer is there all the same.
+    send_question(fd, request, input) ?? ()
+    let until = std.sys.Clock.now() + wait_ms * 1_000_000
+    let decoder = Decoder.new(MOST)
+    loop {
+        let next = decoder.next() catch { _ => fail CallError.Refused { message: NO_SENSE.clone() } }
+        if next is .Some(frame) {
+            let text = std.text.from_utf8_lossy(frame.content)
+            match frame.kind {
+                .Answer => return text,
+                .Refused => fail CallError.Refused { message: text },
+                _ => fail CallError.Refused { message: NO_SENSE.clone() },
+            }
+        }
+        let bytes = std.bytes.Bytes.new()
+        let left = std.u64.saturating_sub(until, std.sys.Clock.now())
+        let n = std.sys.read_fd_within(fd.borrow().raw_fd(), "socket", mut bytes, left, false) catch {
+            e => if e.kind is .TimedOut { fail CallError.System { doing: "get an answer from Blood Source", kind: e.kind } } else { fail CallError.CutOff },
+        }
+        if n == 0 { fail CallError.CutOff }
+        decoder.push(bytes)
+    }
+}
+
+priv fn send_question(fd: std.os.Fd, request: str, input: Option<[u8]>) needs { std.sys.Net } fails { std.sys.IoError } {
+    std.sys.Net.send(fd, encode(.Request, std.bytes.of_str(request)))?
+    if input is .Some(bytes) { send_input(fd, bytes)? }
+}
+
+/// Sends all of `bytes` as input, and that this was the end of it.
+priv fn send_input(fd: std.os.Fd, bytes: [u8]) needs { std.sys.Net } fails { std.sys.IoError } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + PIECE, bytes.len())
+        std.sys.Net.send(fd, encode(.Input, bytes[at..end]))?
+        at = end
+    }
+    std.sys.Net.send(fd, encode(.InputEnd, []))?
+}
+
+priv fn call(socket: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Unix } fails { CallError } {
+    reach(socket) catch {
+        e => match e.kind {
+            .NotFound | .NotDir => fail CallError.NotRunning { socket: socket.clone() },
+            .Other { code } if code == std.os.ECONNREFUSED => fail CallError.NotRunning { socket: socket.clone() },
+            .Denied | .NotPermitted => fail CallError.NoAccess { socket: socket.clone() },
+            kind => fail CallError.System { doing: "reach Blood Source at $socket", kind },
+        },
+    }
+}
+
+/// What `ssh session` knows from sshd.
+pub struct Visit {
+    pub key: i64,
+    pub command: str,
+    pub protocol: str,
+    pub connection: str,
+}
+
+/// Runs a session: passes standard input to the server, and what the server sends to standard
+/// output and error, until the exit code arrives.
+///
+/// A thread may still wait for input when that happens, and nothing can wake it. So this ends the
+/// process instead of returning, and writes what went wrong to standard error itself.
+pub fn run_session(socket: str, move visit: Visit) needs { Caller, std.sys.Stdio, std.sys.Process, std.tasks.Tasks } fails { CallError } {
+    let fd = call(socket)?
+    defer std.sys.Net.close_quiet(move fd)
+    let request = SessionRequest { op: "session", key: visit.key, command: visit.command, protocol: visit.protocol, connection: visit.connection }
+    // If this fails, the server is gone or has refused already, and reading says which.
+    std.sys.Net.send(fd, encode(.Request, std.bytes.of_str(std.json.encode(request)))) ?? ()
+    scope {
+        let pump = fork { pass_input(fd) }
+        match try pass_output(fd) {
+            .Ok(code) => std.sys.Process.exit(code),
+            .Err(e) => {
+                std.sys.Stdio.eprintln("Blood Source: ${e.message()}")
+                std.sys.Process.exit(1)
+            },
+        }
+        std.tasks.Task.join_ok(move pump)
+    }
+}
+
+/// Everything from standard input to the server. Ends when either is gone.
+priv fn pass_input(fd: std.os.Fd) needs { std.sys.Net, std.os.Libc } {
+    let bytes = std.bytes.Bytes.new()
+    loop {
+        bytes.clear()
+        let n = std.sys.read_fd_within(0, "standard input", mut bytes, WAIT_NS, false) catch {
+            e => if e.kind is .TimedOut { continue } else { return },
+        }
+        let sent = try std.sys.Net.send(fd, if n == 0 { encode(.InputEnd, []) } else { encode(.Input, bytes) })
+        if n == 0 || sent is .Err(_) { return }
+    }
+}
+
+priv const WAIT_NS: u64 = 3_600_000_000_000
+
+/// Everything from the server to standard output and error, up to the exit code.
+priv fn pass_output(fd: std.os.Fd) -> u8 needs { std.sys.Net, std.sys.Stdio, std.os.Libc, std.sys.Clock } fails { CallError } {
+    let decoder = Decoder.new(MOST)
+    let until: Option<u64> = .None
+    loop {
+        let next = decoder.next() catch { _ => fail CallError.Refused { message: NO_SENSE.clone() } }
+        if next is .Some(frame) {
+            let written: Result<(), std.sys.IoError> = match frame.kind {
+                .Output => try std.sys.Stdio.write_out_no_sigpipe(frame.content),
+                .Errors => try std.sys.Stdio.write_err_bytes_no_sigpipe(frame.content),
+                .Exit if frame.content.len() == 1 => return frame.content[0],
+                .Refused => fail CallError.Refused { message: std.text.from_utf8_lossy(frame.content) },
+                _ => fail CallError.Refused { message: NO_SENSE.clone() },
+            }
+            // sshd has gone, and so has the person. Ending tells the server.
+            if written is .Err(_) { return 1 }
+            continue
+        }
+        wait_for_server(fd, mut until)?
+        let bytes = std.bytes.Bytes.new()
+        let n = std.sys.Net.recv_upto(fd, mut bytes, PIECE) catch { _ => fail CallError.CutOff }
+        if n == 0 { fail CallError.CutOff }
+        decoder.push(bytes)
+    }
+}
+
+/// How long the exit code may take after nobody reads our output any more. Git closes it as soon as it
+/// has read what it wanted, which can be a moment before the server says that all went well.
+priv const LAST_WORD_MS: u64 = 2000
+
+/// Waits until the server sends something. Fails if nobody is left to read it, which the end of
+/// standard input does not say: Git closes that while it still waits for an answer. `until` is when
+/// to give up, once the reader has gone.
+priv fn wait_for_server(fd: std.os.Fd, mut until: Option<u64>) needs { std.os.Libc, std.sys.Clock } fails { CallError } {
+    loop {
+        let fds = std.os.poll_batch(fd.borrow().raw_fd(), std.os.POLLIN)
+        // No events asked for: only that the other end is gone.
+        fds.items[1] = std.os.PollFd { fd: 1, events: 0, revents: 0 }
+        let count: u64 = if until is .Some(_) { 1 } else { 2 }
+        let wait_ms: i32 = if until is .Some(_) { 100 } else { -1 }
+        let ready = std.os.Libc.poll(mut fds, std.ffi.CNfds.from_u64(count), wait_ms) catch {
+            std.os.Errno { code } => if code == std.os.EINTR { 0 } else { fail CallError.System { doing: "wait for Blood Source", kind: std.sys.io_of(code, "").kind } },
+        }
+        if until is .Some(end) && std.sys.Clock.now() >= end { fail CallError.CutOff }
+        if ready <= 0 { continue }
+        if fds.items[0].revents != 0 { return }
+        until = .Some(std.sys.Clock.now() + LAST_WORD_MS * 1_000_000)
+    }
+}
+
+/// Whether `text` has only characters that mean nothing to a shell and to sshd's files.
+pub fn is_harmless(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !plain && c != '/' && c != '.' && c != '_' && c != '-' { return false }
+    }
+    text != ""
+}
+
+/// The line for sshd that lets `key` in and runs `program ssh session` for it, whatever the client asks
+/// for. `None` if a path could be read as anything else than a path.
+pub fn authorized_line(program: str, socket: str, id: i64, key: PublicKey) -> Option<str> {
+    if !program.starts_with("/") || !socket.starts_with("/") || !is_harmless(program) || !is_harmless(socket) || id < 1 { return .None }
+    .Some("restrict,command=\"$program ssh session --socket $socket --key $id\" ${key.kind} ${key.content}")
+}
+
+/// The variables that tell the hooks of Git which push they belong to. Whoever starts Git sets them.
+pub const HOOK_SOCKET: str = "BLOOD_SOURCE_HOOK_SOCKET"
+pub const HOOK_PUSH: str = "BLOOD_SOURCE_HOOK_PUSH"
+pub const HOOK_SECRET: str = "BLOOD_SOURCE_HOOK_SECRET"

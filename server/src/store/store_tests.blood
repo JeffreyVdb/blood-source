@@ -22,6 +22,9 @@ test "versions of migrations go up one by one" {
     for i in 0..all.len() { assert all[i].version == i.to_i64() + 1 }
 }
 
+/// The newest version of the migrations that are shipped.
+priv fn newest() -> i64 { migrations().len().to_i64() }
+
 priv fn second() -> Vec<sql.Migration> {
     let all = migrations()
     all.push(sql.Migration { version: 90, name: "words", up: "CREATE TABLE words(word TEXT NOT NULL) STRICT; INSERT INTO words VALUES('kept');" })
@@ -55,22 +58,28 @@ test "a first start makes everything, and a second one changes nothing" {
         {
             let store = open(dir, .{})?
             defer Store.close(move store)
-            assert store.migrated() == Migrated { from: 0, to: 1, snapshot: .None, cleanup_failed: .None }
+            assert store.migrated() == Migrated { from: 0, to: newest(), snapshot: .None, cleanup_failed: .None }
             let db = store.handle()
             assert db.settings()?.len() == 5 && db.stopped_by() is .None
             let st = store.status()?
-            assert st.current == 1 && st.known == 1 && st.pending.len() == 0 && st.problem is .None
+            assert st.current == newest() && st.known == newest() && st.pending.len() == 0 && st.problem is .None
             id = instance_in(dir)?
             assert id.len() == 32
         }
         assert std.sys.Fs.stat(dir)?.mode & 511 == 448
         assert std.sys.Fs.stat(std.path.join(dir, "blood-source.db"))?.mode & 511 == 384
+        assert std.sys.Fs.stat(std.path.join(dir, "repositories"))?.mode & 511 == 448
         assert identity(dir)? == Identity.Of(id.clone())
         // Only what the program makes itself goes away, and a link is not followed.
         for name in ["left over", "new.db", "snapshot.db-wal", "snapshot.dbx"] { std.sys.write_text(std.path.join(dir, "tmp/$name"), "x")? }
         std.sys.Fs.symlink(std.path.join(dir, "blood-source.db"), std.path.join(dir, "tmp/new.db-wal"))?
+        // Also a repository that was not finished, but nothing that a link in it leads to.
+        let key = "0123456789abcdef0123456789abcdef"
+        for name in ["$key.git", "0123.git"] { std.sys.Fs.make_dir_all(std.path.join(dir, "tmp/$name/refs"))? }
+        std.sys.Fs.symlink(std.path.join(dir, "snapshots"), std.path.join(dir, "tmp/$key.git/link"))?
         assert refusal(dir, migrations()) is .None
-        assert [e.name.clone() for e in std.sys.Fs.list(std.path.join(dir, "tmp"))?] == ["left over", "new.db-wal", "snapshot.dbx"]
+        assert [e.name.clone() for e in std.sys.Fs.list(std.path.join(dir, "tmp"))?] == ["0123.git", "left over", "new.db-wal", "snapshot.dbx"]
+        assert std.sys.Fs.exists(std.path.join(dir, "snapshots"))?
         assert snapshots(dir)?.len() == 0
         assert instance_in(dir)? == id
     }
@@ -84,12 +93,12 @@ test "an update makes a snapshot first, and reading works while the server runs"
         let store = open_with(tmp.path(), .{ readers: 1 }, second())?
         defer Store.close(move store)
         let all = snapshots(tmp.path())?
-        assert all.len() == 1 && all[0].version == 1 && all[0].bytes > 0
-        assert store.migrated() == Migrated { from: 1, to: 90, snapshot: .Some(all[0].path.clone()), cleanup_failed: .None }
+        assert all.len() == 1 && all[0].version == newest() && all[0].bytes > 0
+        assert store.migrated() == Migrated { from: newest(), to: 90, snapshot: .Some(all[0].path.clone()), cleanup_failed: .None }
         assert csqlite.check(all[0].path, 1000)? == []
         // This program knows less than the database, and says so without touching it.
         let st = status(tmp.path())?
-        assert st.current == 90 && st.known == 1 && st.problem is .Some(.Newer { found: 90, known: 1, .. })
+        assert st.current == 90 && st.known == newest() && st.problem is .Some(.Newer { found: 90, known, .. }) && known == newest()
         assert refusal(tmp.path(), second()) is .Some(.Locked { pid: .Some(pid), since: .Some(_), .. }) && pid == std.sys.Process.pid().to_u64()
     }
 }
@@ -119,14 +128,14 @@ test "changed, unknown and skipped migrations are refused" {
         defer { tmp.close()? }
         assert refusal(tmp.path(), second()) is .None
         let changed = second()
-        changed[1].up.push(" ")
+        changed[changed.len() - 1].up.push(" ")
         assert refusal(tmp.path(), changed) is .Some(.ChangedMigration { version: 90, .. })
         let unknown = migrations()
         unknown.push(sql.Migration { version: 95, name: "later", up: "SELECT 1" })
         assert refusal(tmp.path(), unknown) is .Some(.UnknownMigration { version: 90, .. })
         let skipped = migrations()
         skipped.push(sql.Migration { version: 50, name: "between", up: "SELECT 1" })
-        skipped.push(second()[1].clone())
+        skipped.push(second()[migrations().len()].clone())
         assert refusal(tmp.path(), skipped) is .Some(.SkippedMigration { version: 50, .. })
     }
 }
@@ -154,6 +163,12 @@ test "a missing database is not replaced while its snapshots are there" {
         assert refusal(tmp.path(), second()) is .Some(.DatabaseGone { .. })
         assert !std.sys.Fs.exists(tmp.join("blood-source.db")?)?
         std.sys.Fs.remove_tree(tmp.join("snapshots")?)?
+        // Repositories show that there was one, too.
+        std.sys.Fs.remove(tmp.join("installation")?)?
+        std.sys.Fs.make_dir_all(tmp.join("repositories/ab")?)?
+        assert refusal(tmp.path(), second()) is .Some(.DatabaseGone { trace, .. }) && trace.ends_with("repositories")
+        std.sys.Fs.remove_tree(tmp.join("repositories/ab")?)?
+        std.sys.write_text(tmp.join("installation")?, identity_text("0123456789abcdef0123456789abcdef"))?
         // An empty file is as good as none, and so is a database without tables.
         std.sys.write_text(tmp.join("blood-source.db")?, "")?
         assert refusal(tmp.path(), second()) is .Some(.DatabaseGone { .. })
@@ -184,7 +199,7 @@ test "a directory that others can write to is refused, and so is a file" {
         assert refusal(open_dir, migrations()) is .Some(.WritableByOthers { mode: 504, .. })
         let _ = std.sys.Process.run(std.sys.Command { args: ["700", open_dir.clone()], ..std.sys.command("chmod") })?
         assert refusal(open_dir, migrations()) is .None
-        for name in ["tmp", "snapshots"] {
+        for name in ["tmp", "snapshots", "repositories"] {
             let inner = std.path.join(open_dir, name)
             let _ = std.sys.Process.run(std.sys.Command { args: ["720", inner.clone()], ..std.sys.command("chmod") })?
             assert refusal(open_dir, migrations()) is .Some(.WritableByOthers { path, mode: 464 }) && path == inner
@@ -204,12 +219,12 @@ test "the newest ten snapshots stay, and files of others too" {
         for n in 10..25 { std.sys.write_text(tmp.join("snapshots/20200101T0000${n}000Z-v1.db")?, "old")? }
         std.sys.write_text(tmp.join("snapshots/20190101T000000000Z-v1.db.mine")?, "mine")?
         let bad = migrations()
-        bad.push(sql.Migration { version: 2, name: "bad", up: "nonsense" })
+        bad.push(sql.Migration { version: newest() + 1, name: "bad", up: "nonsense" })
         assert refusal(tmp.path(), bad) is .Some(.MigrationFailed { .. })
         assert snapshots(tmp.path())?.len() == 16
         assert refusal(tmp.path(), second()) is .None
         let left = snapshots(tmp.path())?
-        assert left.len() == 10 && left[9].version == 1 && left[0].taken == "20200101T000017000Z"
+        assert left.len() == 10 && left[9].version == newest() && left[0].taken == "20200101T000017000Z"
         assert std.sys.Fs.exists(tmp.join("snapshots/20190101T000000000Z-v1.db.mine")?)?
     }
 }

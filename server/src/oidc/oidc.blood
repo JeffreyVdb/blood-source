@@ -1,0 +1,73 @@
+/// Signing in with an OpenID Connect provider: the authorization code flow with PKCE.
+///
+/// This is only the conversation with the provider. It keeps nothing about a sign-in and knows no
+/// accounts. The caller makes the random values, keeps them until the person comes back, checks
+/// `state`, and decides which account the [[Person]] is.
+namespace bs.oidc
+
+/// What a sign-in starts with. `state`, `nonce` and `verifier` are random, new for each sign-in,
+/// and 43 to 128 letters, digits, `-` and `_`: 32 bytes in Base64 for addresses are right.
+pub struct Start {
+    /// Where the provider sends the person back to. The provider has to know this address.
+    pub redirect_uri: str,
+    pub state: str,
+    pub nonce: str,
+    pub verifier: str,
+}
+
+/// What the person came back with, and what the caller kept since the [[Start]].
+pub struct Return {
+    /// From the address that the browser asked for.
+    pub code: str,
+    pub redirect_uri: str,
+    pub nonce: str,
+    pub verifier: str,
+}
+
+/// Who signed in, as the provider says. Only `issuer` and `subject` together name a person for
+/// good. Everything else can change, and can belong to another person later.
+@derive(Eq)
+pub struct Person {
+    pub issuer: str,
+    pub subject: str,
+    pub email: Option<str>,
+    /// Whether the provider says that the address belongs to this person. Without that word it is
+    /// false, and the address proves nothing.
+    pub email_verified: bool,
+    pub preferred_username: Option<str>,
+    pub name: Option<str>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind {
+    /// No provider is configured.
+    Off,
+    /// The provider cannot be reached, or has a problem of its own. Later it may work.
+    Unreachable,
+    /// The settings and the provider do not fit together. Somebody has to change one of them.
+    Misconfigured,
+    /// The provider refuses this sign-in. The person can start a new one.
+    Refused,
+    /// The answer does not prove who the person is. Nobody may be signed in with it.
+    Untrusted,
+}
+
+/// Why nobody signed in. It has been written to the log already.
+@derive(Eq, Show)
+pub struct Failure {
+    pub kind: Kind,
+    /// A sentence for the person who runs the server. It never holds secrets, codes or tokens.
+    pub why: str,
+}
+
+pub shareable service Provider {
+    /// What the button for signing in says, or `None` without a provider.
+    fn button() -> Option<str>;
+    /// The address to send the browser to.
+    fn start(s: Start) -> str fails { Failure };
+    /// Trades the code for the person. It asks the provider up to four things, each for up to ten
+    /// seconds, so no transaction may be open meanwhile.
+    fn finish(r: Return) -> Person fails { Failure };
+}
+
+priv fn failure(kind: Kind, why: str) -> Failure { Failure { kind, why: why.clone() } }

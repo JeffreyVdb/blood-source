@@ -1,0 +1,112 @@
+/// What somebody asks for over SSH: the text after the host in `ssh git@host ...`.
+///
+/// Only three commands of Git exist here, each with one path that is quoted as Git quotes it. No
+/// shell ever sees the text.
+namespace bs.link
+
+/// The service of Git that a client wants.
+@derive(Copy, Eq, Show)
+pub enum GitService {
+    /// `git-upload-pack`: clone and fetch.
+    UploadPack,
+    /// `git-receive-pack`: push.
+    ReceivePack,
+    /// `git-upload-archive`: `git archive --remote`.
+    UploadArchive,
+}
+
+/// The word for `git`, such as `upload-pack`.
+pub fn GitService.word(s: GitService) -> str {
+    match s { .UploadPack => "upload-pack", .ReceivePack => "receive-pack", .UploadArchive => "upload-archive" }
+}
+
+@derive(Eq, Show)
+pub enum Command {
+    /// None at all: somebody tries whether the key works.
+    Hello,
+    /// The names are allowed names, as they were typed. Whether they exist is not known here.
+    Git { service: GitService, owner: str, name: str },
+}
+
+/// A command that is refused, with a sentence for the person who typed it.
+@derive(Eq, Show)
+pub struct NotACommand {
+    pub message: str,
+}
+
+/// The longest command that is looked at. Names are far shorter.
+pub const MOST_COMMAND: u64 = 4096
+
+priv const ONLY_GIT: str = "Only Git works over SSH here, such as: git clone git@HOST:OWNER/REPOSITORY.git"
+priv const PATH_HELP: str = "Write the repository as OWNER/REPOSITORY.git."
+
+/// Reads what sshd passes in `SSH_ORIGINAL_COMMAND`. It is empty when there was no command.
+pub fn parse_command(text: str) -> Command fails { NotACommand } {
+    if text.is_empty() { return .Hello }
+    if text.len() > MOST_COMMAND { fail NotACommand { message: "The command is too long. $ONLY_GIT" } }
+    let services: Vec<GitService> = [.UploadPack, .ReceivePack, .UploadArchive]
+    for service in services {
+        for start in ["git-${service.word()} ", "git ${service.word()} "] {
+            if text.starts_with(start) {
+                let path = unquote(text[start.len()..]) ?? fail NotACommand { message: "The path of the repository is not quoted as Git does it. $PATH_HELP" }
+                return parse_path(service, path)?
+            }
+        }
+    }
+    fail NotACommand { message: ONLY_GIT.clone() }
+}
+
+/// The text that `sq_quote` of Git put between single quotes, or `None` if it is anything else than
+/// that one word. Inside, Git writes `'` as `'\''` and `!` as `'\!'`.
+priv fn unquote(quoted: str) -> Option<str> {
+    let bytes = std.bytes.of_str(quoted)
+    let out = std.bytes.Bytes.new()
+    if bytes.len() < 2 || bytes[0] != '\'' { return .None }
+    let i: u64 = 1
+    while i < bytes.len() {
+        if bytes[i] != '\'' {
+            out.push_byte(bytes[i])
+            i += 1
+            continue
+        }
+        if i + 1 == bytes.len() { return .Some(out.to_str() ?? return .None) }
+        if i + 3 >= bytes.len() || bytes[i + 1] != '\\' || bytes[i + 3] != '\'' { return .None }
+        if bytes[i + 2] != '\'' && bytes[i + 2] != '!' { return .None }
+        out.push_byte(bytes[i + 2])
+        i += 4
+    }
+    .None
+}
+
+priv fn parse_path(service: GitService, path: str) -> Command fails { NotACommand } {
+    let plain: str = if path.starts_with("/") { path[1..path.len()].clone() } else { path.clone() }
+    if plain.ends_with(".git") { plain = plain[0..plain.len() - 4].clone() }
+    let parts = plain.split("/")
+    if parts.len() != 2 { fail NotACommand { message: "${bs.system.quoted(path)} is not the path of a repository. $PATH_HELP" } }
+    let wrong = "${bs.system.quoted(path)} cannot be a repository."
+    bs.names.check_account(parts[0]) catch { e => fail NotACommand { message: "$wrong ${e.message()} $PATH_HELP" } }
+    bs.names.check_repository(parts[1]) catch { e => fail NotACommand { message: "$wrong ${e.message()} $PATH_HELP" } }
+    .Git { service, owner: parts[0].clone(), name: parts[1].clone() }
+}
+
+/// `GIT_PROTOCOL` as the client sent it, or nothing if it has anything in it that Git never sends.
+/// It ends up in the environment of Git.
+pub fn clean_protocol(text: str) -> str {
+    if text.len() > 200 { return "" }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let fine = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '=' || c == ':' || c == '-' || c == '.'
+        if !fine { return "" }
+    }
+    text.clone()
+}
+
+/// The address of the client in `SSH_CONNECTION`, or nothing.
+pub fn client_address(connection: str) -> str {
+    let words = connection.split(" ")
+    if words.len() != 4 { return "" }
+    // With a zone, as in fe80::1%eth0, it is an address of this link only.
+    let address = words[0].split("%")[0].clone()
+    let whole = if address.contains(":") { "[$address]:1" } else { "$address:1" }
+    if (try std.sys.SocketAddr.parse(whole)) is .Ok(_) { address } else { "" }
+}

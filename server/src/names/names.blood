@@ -1,0 +1,94 @@
+/// Which names accounts and repositories may have. Names are part of web addresses, so the rules
+/// keep them apart from every other address of the server.
+namespace bs.names
+
+/// Why a name is refused. The message is a sentence for people.
+@derive(Copy, Eq, Show)
+pub enum BadName {
+    Empty,
+    TooLong { most: u64 },
+    /// A character that is not a letter, a digit, `-`, `_` or `.`.
+    Character,
+    /// It begins or ends with a mark, or has two in a row.
+    Marks,
+    /// It ends like an address of something else, such as `.git`.
+    Ending,
+    /// The server uses it.
+    Reserved,
+}
+
+pub fn BadName.message(b: BadName) -> str {
+    match b {
+        .Empty => "A name is needed.",
+        .TooLong { most } => "The name is longer than $most characters.",
+        .Character => "A name can have the letters a to z, digits, and the characters - _ and . only.",
+        .Marks => "A name has to begin and end with a letter or a digit, without two of - _ and . in a row.",
+        .Ending => "A name cannot end in .git, .wiki, .atom, .rss or .lock.",
+        .Reserved => "This name is reserved. Choose another one.",
+    }
+}
+
+pub const MOST_IN_ACCOUNT: u64 = 39
+pub const MOST_IN_REPOSITORY: u64 = 100
+
+/// How names are compared: upper and lower case do not count.
+pub fn key(name: str) -> str { std.text.ascii_lower_str(name) }
+
+/// Checks a name for a person, an agent or an organisation.
+pub fn check_account(name: str) fails { BadName } {
+    check_characters(name, MOST_IN_ACCOUNT)?
+    let marks: u32 = 1
+    for i in 0..name.len() {
+        if is_mark(name.byte(i)) {
+            marks += 1
+            if marks > 1 { fail BadName.Marks }
+        } else { marks = 0 }
+    }
+    if marks > 0 { fail BadName.Marks }
+    check_ending(name)?
+    if is_reserved(key(name)) { fail BadName.Reserved }
+}
+
+/// Checks a name for a repository. `.profile` and `a--b` are fine here.
+pub fn check_repository(name: str) fails { BadName } {
+    check_characters(name, MOST_IN_REPOSITORY)?
+    if name == "." || name == ".." || name == "-" { fail BadName.Reserved }
+    check_ending(name)?
+}
+
+priv fn check_characters(name: str, most: u64) fails { BadName } {
+    if name.is_empty() { fail BadName.Empty }
+    if name.len() > most { fail BadName.TooLong { most } }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+        if !plain && !is_mark(c) { fail BadName.Character }
+    }
+}
+
+priv fn is_mark(c: u8) -> bool { c == '-' || c == '_' || c == '.' }
+
+priv fn check_ending(name: str) fails { BadName } {
+    let k = key(name)
+    let endings: Vec<str> = [".git", ".wiki", ".atom", ".rss", ".lock"]
+    for e in endings { if k.ends_with(e) { fail BadName.Ending } }
+}
+
+/// Whether an account called `name_key` would hide an address. These are the first parts of
+/// addresses that the server or the web interface uses or that Forgejo documents, and a few names
+/// that people would take for the server itself. A test compares them with the routes.
+pub fn is_reserved(name_key: str) -> bool {
+    for r in reserved() { if r == name_key { return true } }
+    false
+}
+
+priv fn reserved() -> Vec<str> {
+    [
+        "admin", "api", "app.webmanifest", "assets", "attachments", "avatar", "avatars", "blood-source",
+        "brand", "captcha", "commits", "debug", "devtest", "error", "explore", "favicon.ico", "ghost",
+        "healthz", "help", "index.html", "install", "invite", "issues", "login", "logout", "manifest.json",
+        "metrics", "milestones", "new", "notifications", "org", "pulls", "raw", "readyz", "repo", "repo-avatars",
+        "robots.txt", "search", "settings", "sitemap.xml", "ssh_info", "stars", "swagger.v1.json", "system",
+        "user", "users", "v2",
+    ]
+}

@@ -1,0 +1,90 @@
+/// Why something with a repository did not work.
+namespace bs.vcs
+
+/// A failure of [[VersionControl]]. Operations that change something have failures of their own as
+/// well, such as [[RefProblem]].
+@derive(Eq, Show)
+pub enum Error {
+    /// There is no usable repository in this directory.
+    NoRepository { dir: str },
+    /// The object, the path or the name is not there.
+    NotFound,
+    /// It is there, but it is something else, such as a file where a directory was asked for.
+    WrongKind,
+    /// A short id fits more than one commit.
+    Ambiguous,
+    /// The two commits have no common ancestor.
+    Unrelated,
+    /// Something was asked that cannot be. `what` is a sentence for the programmer, not for people.
+    Invalid { what: str },
+    /// Too many of these run already, and none ended in time. Try again later.
+    Busy,
+    /// It took longer than it may.
+    TooSlow,
+    /// The server is stopping, and this can be done again later.
+    Halted,
+    /// The answer is larger than it may be.
+    TooLarge { max: u64 },
+    /// Objects are missing or damaged. `detail` is what Git said, for the log.
+    Damaged { detail: str },
+    /// Git failed for another reason. `detail` is what it said, for the log: it can name directories
+    /// of the server and hold text from a repository.
+    Git { command: str, code: u32, detail: str },
+    /// The system refused something. `doing` completes "Could not ...".
+    System { doing: str, reason: std.sys.IoError },
+}
+
+/// Whether trying the same again later can help.
+pub fn Error.is_temporary(e: Error) -> bool { e is .Busy | .TooSlow | .Halted }
+
+/// What happened, in a sentence for whoever runs the server. Not for others: it can name directories.
+pub fn Error.what(e: Error) -> str {
+    match e {
+        .NoRepository { dir } => "There is no usable repository in $dir.",
+        .NotFound => "Something that belongs to it is missing.",
+        .WrongKind => "An object is of another kind than it should be.",
+        .Ambiguous => "A short id fits more than one commit.",
+        .Unrelated => "Two commits have no common ancestor.",
+        .Invalid { what } => what.clone(),
+        .Busy => "Too many commands of Git are running.",
+        .TooSlow => "Git took too long.",
+        .Halted => "The server is stopping.",
+        .TooLarge { max } => "Git had more to say than $max bytes.",
+        .Damaged { detail } => "It is damaged. Git says: $detail.",
+        .Git { command, detail, .. } => "git $command failed. Git says: $detail.",
+        .System { doing, reason } => "Could not $doing: ${bs.store.describe_system(doing, reason)}.",
+    }
+}
+
+priv fn system(doing: str, reason: std.sys.IoError) -> Error { .System { doing: doing.clone(), reason: reason.clone() } }
+priv fn invalid(what: str) -> Error { .Invalid { what: what.clone() } }
+
+/// What Git wrote to its errors, for a log: on one line, and not too long.
+priv fn detail_of(errors: [u8]) -> str {
+    let text = bs.system.without_hazards(std.text.from_utf8_lossy(errors))
+    let out = ""
+    for line in text.lines() {
+        let line = line.trim()
+        if line.is_empty() { continue }
+        if !out.is_empty() { out.push("; ") }
+        out.push(line)
+        if out.len() > 2000 { break }
+    }
+    out[0..out.floor_char_boundary(std.num.min(out.len(), 2000))].clone()
+}
+
+/// The failure that a command of Git ended with. Its messages are not translated, because it runs
+/// with `LC_ALL=C`.
+priv fn git_failure(command: str, code: u32, errors: [u8], dir: str) -> Error {
+    let detail = detail_of(errors)
+    if detail.contains("not a git repository") || detail.contains("does not appear to be a git repository") {
+        return .NoRepository { dir: dir.clone() }
+    }
+    for sign in ["is corrupt", "is empty", "unable to read", "could not read", "loose object", "inflate:", "packed object", "Could not read", "bad tree object", "unable to unpack"] {
+        if detail.contains(sign) { return .Damaged { detail } }
+    }
+    for sign in ["bad object", "Not a valid", "not a valid", "unknown revision", "bad revision", "no such path", "invalid object name"] {
+        if detail.contains(sign) { return .NotFound }
+    }
+    .Git { command: command.clone(), code, detail }
+}

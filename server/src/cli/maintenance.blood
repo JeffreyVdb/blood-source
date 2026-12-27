@@ -1,0 +1,105 @@
+/// `blood-source maintenance`: what the server does by itself in the background, now. With a server, its
+/// own thread does it, and this command waits.
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum MaintenanceArguments {
+    @cli.Command(help: r#"Pack a repository now, or all of them
+
+The server does this by itself after enough pushes, and at least once a day if
+something was pushed. Use this command after a large import, or to get space back.
+It works whether the server runs or not. Pushes and clones go on."#)
+    Run(MaintenanceRunArguments),
+}
+
+@derive(cli.Command)
+pub struct MaintenanceRunArguments {
+    @cli.Command(positional: true, value_name: "OWNER/NAME", help: "Only this repository")
+    pub repository: Option<str>,
+    @cli.Command(help: "Pack everything anew, and delete objects that nothing has needed for 30 days. Large repositories take minutes")
+    pub full: bool,
+    pub output: Output,
+}
+
+@derive(std.Json)
+priv struct MaintenanceAnswer { repositories: Vec<bs.maintenance.Report> }
+
+impl Answer for MaintenanceAnswer {
+    fn words(a: Self) -> str {
+        if a.repositories.is_empty() { return "There are no repositories." }
+        let lines: Vec<str> = []
+        for r in a.repositories {
+            lines.push(match r.result {
+                .Done => "${r.repository}: ${bs.ops.size_text(r.bytes_before)} in ${count(r.packs_before, "pack")} before, ${bs.ops.size_text(r.bytes_after)} in ${count(r.packs_after, "pack")} now.",
+                .Postponed => "${r.repository}: postponed. ${r.reason} Try again later, or leave it to the server.",
+                .Failed => "${r.repository}: failed. ${r.reason}",
+            })
+        }
+        std.text.join(lines, "\n")
+    }
+}
+
+priv fn count(n: u64, what: str) -> str { if n == 1 { "1 $what" } else { "$n ${what}s" } }
+
+priv fn maintenance(globals: Globals, asked: MaintenanceArguments) -> Exit needs { Machine } fails { Problem } {
+    let .Run(a) = asked
+    let config = configure(globals, [])?.config
+    let done = match try bs.link.ask_admin(bs.link.control_socket(config.data), admin_request(.Maintain { repository: a.repository.clone(), full: a.full })) {
+        .Ok(text) => wait_for_order(config, read_answer(text)?)?,
+        .Err(.NotRunning { .. }) => maintain_without_server(config, a.repository, a.full)?,
+        .Err(e) => fail not_asked(e, config.data),
+    }
+    let fine = !done.any({ r => r.result != .Done })
+    answer(MaintenanceAnswer { repositories: done }, a.output)?
+    if fine { .Fine } else { .Found }
+}
+
+priv const AFTER_STOP: str = "Nothing is lost. Start the server and run the command again, or leave it to the server, which does it when it is due."
+
+/// Asks the server until everything in the order is done.
+priv fn wait_for_order(config: bs.config.Config, placed: bs.admin.Answer) -> Vec<bs.maintenance.Report> needs { Machine } fails { Problem } {
+    let .Order { order } = placed else { fail no_sense() }
+    let out: Vec<bs.maintenance.Report> = []
+    loop {
+        let text = bs.link.ask_admin(bs.link.control_socket(config.data), admin_request(.Maintained { order, from: out.len() })) catch {
+            bs.link.CallError.NotRunning { .. } | bs.link.CallError.CutOff => fail Problem {
+                what: "The server stopped before the maintenance was done.", next: AFTER_STOP,
+            },
+            bs.link.CallError.Refused { message } => fail Problem { what: message, next: AFTER_STOP },
+            e => fail not_asked(e, config.data),
+        }
+        let .Maintained(p) = read_answer(text)? else { fail no_sense() }
+        for r in p.reports { out.push(r.clone()) }
+        if p.finished { return out }
+        if p.reports.is_empty() { std.time.sleep(std.time.millis(200)) }
+    }
+}
+
+/// Does the same with the lock of the server, so that none starts meanwhile.
+priv fn maintain_without_server(config: bs.config.Config, name: Option<str>, full: bool) -> Vec<bs.maintenance.Report> needs { Machine } fails { Problem } {
+    let git = bs.vcs.find_git(git_options(config)) catch { e => fail Problem { what: e.what(), next: e.next() } }
+    let _ = copenssl.load() catch { e => fail no_openssl(e) }
+    bs.store.check_source(config.data) catch { e => fail store_refused(e) }
+    let store = bs.store.open(config.data, .{ readers: 1 }) catch { e => fail store_refused(e) }
+    let l = store.layout().to_owned()
+    let leash = match try start_with_git(l) {
+        .Ok(leash) => leash,
+        .Err(e) => {
+            bs.store.Store.close(move store)
+            fail e
+        },
+    }
+    git.leash = leash.end()
+    let done = provide {
+        bs.secrets.Secrets.Live, bs.store.Database(store.handle()), bs.vcs.Engine.Of(git), bs.vcs.Git, bs.repositories.Locks.Live,
+        bs.pushes.Underway.Live, bs.maintenance.Orders.Live, bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live,
+    } {
+        try { bs.maintenance.maintain_here(l, bs.admin.to_maintain(name)?, full) }
+    }
+    leash.release()
+    bs.store.Store.close(move store)
+    match done {
+        .Ok(reports) => reports,
+        .Err(bs.admin.Refused { what, next, misused }) => fail Problem { what, next, exit: if misused { .Misused } else { .Failed } },
+    }
+}

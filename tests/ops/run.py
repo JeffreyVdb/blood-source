@@ -5,6 +5,7 @@ Runs the files beside this one at the same time.
 
 BLOOD_SOURCE_STORE_WRITER   a built bs.testing.store_writer to use instead of building one
 BLOOD_SOURCE_TEST_SECONDS   how long each random test runs, 6 by default
+BLOOD_SOURCE_PHASE1         the program of phase 1, to show that it refuses a newer database
 BLOOD_SOURCE_TEST_SEED      repeat the choices of an earlier run
 """
 

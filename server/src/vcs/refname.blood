@@ -1,0 +1,84 @@
+/// The names of branches, tags and other refs.
+namespace bs.vcs
+
+/// The full name of a ref, such as `refs/heads/main`. It follows the rules of `git check-ref-format`,
+/// so it can stand in any command. Git allows bytes that are not UTF-8; we do not.
+@derive(Eq, Hash)
+pub struct RefName {
+    priv name: str,
+}
+
+@derive(Copy, Eq, Show)
+pub enum RefKind { Branch, Tag, Other }
+
+/// A file in the repository holds the ref, and while it changes, another one with `.lock` behind it.
+priv const MAX_REF_PART: u64 = 250
+/// Long enough for anybody, and short enough for the path of a file.
+pub const MAX_REF: u64 = 1024
+
+priv const BRANCHES: str = "refs/heads/"
+priv const TAGS: str = "refs/tags/"
+
+/// A full name, starting with `refs/`. `None` if it cannot be one.
+pub fn RefName.parse(name: str) -> Option<RefName> {
+    if !name.starts_with("refs/") || !is_ref_format(std.bytes.of_str(name)) { return .None }
+    if name.len() > MAX_REF { return .None }
+    for part in name.split("/") { if part.len() > MAX_REF_PART { return .None } }
+    .Some(RefName { name: name.clone() })
+}
+
+/// The branch `name`, such as `main`. As Git, it refuses `HEAD` and a name that starts with `-`.
+pub fn RefName.branch(name: str) -> Option<RefName> { short_name(BRANCHES, name) }
+
+/// The tag `name`, such as `v1.0`, with the same rules.
+pub fn RefName.tag(name: str) -> Option<RefName> { short_name(TAGS, name) }
+
+priv fn short_name(start: str, name: str) -> Option<RefName> {
+    if name.starts_with("-") || name == "HEAD" { return .None }
+    RefName.parse("$start$name")
+}
+
+/// The full name.
+pub fn RefName.full(r: RefName) -> str { r.name.clone() }
+
+pub fn RefName.kind(r: RefName) -> RefKind {
+    if r.name.starts_with(BRANCHES) { .Branch } else if r.name.starts_with(TAGS) { .Tag } else { .Other }
+}
+
+/// The name as people know it: `main`, `v1.0`, or the full name of anything else.
+pub fn RefName.short(r: RefName) -> str {
+    let from = match r.kind() { .Branch => BRANCHES.len(), .Tag => TAGS.len(), .Other => 0 }
+    r.name[from..r.name.len()].clone()
+}
+
+impl std.Show for RefName {
+    fn show(r: Self, mut s: str) { s.push(r.name) }
+}
+
+/// What `git check-ref-format` accepts: at least two parts between `/`, and none of the characters
+/// and sequences that mean something in a revision or a pattern. A test compares it with Git.
+pub fn is_ref_format(name: [u8]) -> bool {
+    if name.is_empty() || !has_byte(name, '/') { return false }
+    let before: u8 = '/'
+    let start: u64 = 0
+    for i in 0..name.len() {
+        let b = name[i]
+        if b < 0x20 || b == 0x7f { return false }
+        match b {
+            ' ' | '~' | '^' | ':' | '?' | '*' | '[' | '\\' => return false,
+            '.' => if before == '.' || before == '/' { return false },
+            '{' => if before == '@' { return false },
+            '/' => {
+                if before == '/' || ends_with_lock(name[start..i]) { return false }
+                start = i + 1
+            },
+            _ => (),
+        }
+        before = b
+    }
+    before != '/' && before != '.' && !ends_with_lock(name[start..name.len()])
+}
+
+priv fn ends_with_lock(part: [u8]) -> bool {
+    part.len() >= 5 && part[part.len() - 5..part.len()] == b".lock"
+}

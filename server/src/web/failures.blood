@@ -1,0 +1,78 @@
+/// What repositories, their record and Git say when something did not work, as a [[Refusal]]. A
+/// handler writes `from_git(try VersionControl.history(repo, query))?`.
+namespace bs.web
+
+pub fn from_repositories<T>(move r: Result<T, bs.repositories.Failure>) -> T fails { Refusal } {
+    match move r { .Ok(value) => value, .Err(f) => fail refusal_of_repository(f) }
+}
+
+pub fn from_pushes<T>(move r: Result<T, bs.pushes.Failure>) -> T fails { Refusal } {
+    match move r { .Ok(value) => value, .Err(f) => fail refusal_of_push(f) }
+}
+
+pub fn from_git<T>(move r: Result<T, bs.vcs.Error>) -> T fails { Refusal } {
+    match move r { .Ok(value) => value, .Err(e) => fail refusal_of_git(e) }
+}
+
+pub fn refusal_of_repository(f: bs.repositories.Failure) -> Refusal {
+    let message = f.message()
+    match f {
+        .NotFound => missing(),
+        .Refused(reason) => refusal_of_reason(reason),
+        .BadName(_) | .TooLong { .. } | .BadWebsite | .BadBranch | .NoSuchBranch | .BadReceiver | .BadCollaborator => refuse(422, message),
+        .NameTaken => refuse(409, message),
+        .NoSuchAccount => refuse(404, message),
+        .Storage { reason } => broken(reason),
+        .Database(e) => refusal_of_database(e),
+    }
+}
+
+pub fn refusal_of_push(f: bs.pushes.Failure) -> Refusal {
+    let message = f.message()
+    match f {
+        .NotFound => missing(),
+        .Refused(reason) => refusal_of_reason(reason),
+        .ReservedRef { .. } => refuse(403, "Only the server itself changes refs of this name."),
+        .BadRef { .. } => refuse(422, "This cannot be the name of a branch or tag."),
+        .TwiceInOne { .. } => refuse(422, "One ref cannot be changed twice at once."),
+        .BadTarget { .. } => refuse(422, "This is not the id of an object."),
+        .Outdated { .. } => refuse(409, "The branch or tag has changed in the meantime. Look at it again and retry."),
+        .Busy { .. } => Refusal { status: 503, message: "Somebody else is changing this branch or tag. Try again in a moment.", wait: .Some(1) },
+        .TooMany => Refusal { status: 503, message: "The server is busy with other pushes. Try again in a moment.", wait: .Some(5) },
+        .NotUnderWay => broken(message),
+        .Git { reason } => broken(reason),
+        .Database(e) => refusal_of_database(e),
+    }
+}
+
+pub fn refusal_of_git(e: bs.vcs.Error) -> Refusal {
+    match e {
+        .NotFound => missing(),
+        .WrongKind => refuse(422, "This exists, but it is of another kind, for example a file where a directory was asked for."),
+        .Ambiguous => refuse(422, "This short id fits several commits. Write more of it."),
+        .Unrelated => refuse(422, "The two commits have no common history."),
+        .Busy => Refusal { status: 503, message: "The server is busy with other requests. Try again in a moment.", wait: .Some(1) },
+        .TooSlow => Refusal { status: 503, message: "This took too long. Ask for less at once, or try again.", wait: .Some(5) },
+        .TooLarge { .. } => refuse(413, "The answer would be too large. Ask for less at once."),
+        _ => broken("$e"),
+    }
+}
+
+/// The API says 423 where a repository is archived, and `bs.access` says so only to those who
+/// could change it otherwise.
+priv fn refusal_of_reason(reason: bs.access.Reason) -> Refusal {
+    let refused = refusal_of(.Refused(reason), true)
+    if reason is .Archived { refused.status = 423 }
+    refused
+}
+
+priv fn refusal_of_database(e: sql.Error) -> Refusal {
+    let refused = refusal_of(.Database(e), true)
+    if refused.status == 500 { refused.reason = .Some("$e") }
+    refused
+}
+
+/// Nothing that the client could change. The reason goes to the log.
+pub fn broken(reason: str) -> Refusal {
+    Refusal { status: 500, message: "The server could not do this. Its log says why.", reason: .Some(reason.clone()) }
+}

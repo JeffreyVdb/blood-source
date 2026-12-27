@@ -18,13 +18,14 @@ Run it as a service:
   1. To change settings, create /etc/blood-source/config.toml
      ("blood-source help settings" lists them)
   2. blood-source serve --check     shows the settings and where each came from
-  3. blood-source serve
+  3. blood-source admin person create NAME --admin --password-stdin
+  4. blood-source serve
 
 Look after it:
   blood-source doctor               looks for problems
   blood-source backup /srv/backup   copies the server's data while it runs
 
-Exit codes: 0 fine, 1 failed, 2 used wrongly, 3 doctor or backup verify found problems.
+Exit codes: 0 fine, 1 failed, 2 used wrongly, 3 done, but with problems found.
 "blood-source help COMMAND" says more about one command."#
 )
 pub struct Arguments {
@@ -73,6 +74,21 @@ them."#)
 The server must be stopped. A directory that is not empty is refused, so nothing
 is ever overwritten. Name another one with --data."#)
     Restore(RestoreArguments),
+    @cli.Command(help: r#"Manage accounts, from the machine of the server
+
+Run it as the user of the server or as root. It works whether the server runs or
+not."#)
+    Admin(AdminArguments),
+    @cli.Command(help: "Look after repositories")
+    Maintenance(MaintenanceArguments),
+    @cli.Command(help: r#"Answer sshd, for Git over SSH
+
+Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
+    Ssh(SshArguments),
+    @cli.Command(help: r#"Answer Git, for the hooks of repositories
+
+Nobody types this command. Git runs it while the server handles a push."#)
+    Hook(HookArguments),
     @cli.Command(help: "Show the version")
     Version(VersionArguments),
     @cli.Command(help: "Explain a command, or list the settings")
@@ -82,8 +98,8 @@ is ever overwritten. Name another one with --data."#)
 /// What commands may use of the machine. A command that needs more adds it here and in `main`.
 pub bundle Machine = {
     std.Log, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random,
-    std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, csqlite.Sys, httpd.Io, httpd.Sys, bs.assets.Packed,
-    bs.ops.Disk,
+    std.sys.Signals, std.sys.Stdio, std.os.Libc, std.tasks.Tasks, copenssl.Sys, csqlite.Sys, httpd.Io, httpd.Sys,
+    bs.assets.Packed, bs.ops.Disk, bs.link.Users, std.sys.Unix, bs.vcs.Sys,
 }
 
 priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } fails { Problem } {
@@ -93,6 +109,10 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Doctor(a) => doctor(globals, a)?,
         .Backup(a) => backup(globals, a)?,
         .Restore(a) => restore(globals, a)?,
+        .Admin(a) => admin(globals, a)?,
+        .Maintenance(a) => maintenance(globals, a)?,
+        .Ssh(a) => ssh(a)?,
+        .Hook(a) => hook(a)?,
         .Version(a) => version(a)?,
         .Help(a) => help(a)?,
     }

@@ -1,0 +1,314 @@
+/// People, agents, their names, profiles, addresses and their end.
+namespace bs.accounts.tests
+
+/// The problem of a call that has to fail.
+priv fn why<T>(move r: Result<T, bs.accounts.Problem>) -> Option<bs.accounts.Problem> { r.err() }
+
+test "administrators create people, and nobody else does" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let root = bs.fixtures.administrator("root")?
+        let ada = bs.fixtures.person("Ada")?
+        let new = bs.accounts.NewPerson { name: "bob", full_name: "Bob B.", email: .Some("Bob@Example.org") }
+        assert why(try bs.accounts.Accounts.create_person(.Stranger, new)) == .Some(.Refused(.SignIn))
+        assert why(try bs.accounts.Accounts.create_person(bs.fixtures.signed_in(ada)?, new)) == .Some(.Refused(.Permission))
+        assert why(try bs.accounts.Accounts.create_person(bs.fixtures.with_token(root, ["write:user"])?, new)) is .Some(.Refused(.TokenScope { .. }))
+        let bob = bs.accounts.Accounts.create_person(bs.fixtures.with_token(root, ["write:admin"])?, new)?
+        assert bob.kind == .Person && !bob.is_admin && bob.full_name == "Bob B."
+        // An administrator vouches for the address.
+        let found = bs.accounts.Accounts.account_for_email("bob@example.ORG")?
+        assert found is .Some(a) && a.id == bob.id
+        assert bs.fixtures.events()? == ["account.created", "account.created", "account.created"]
+    }
+}
+
+test "names are checked, and compared without upper and lower case" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("Ada")?
+        let bad: Vec<(str, bs.accounts.Problem)> = [
+            ("ada", .NameTaken), ("ADA", .NameTaken), ("", .BadName(.Empty)), ("api", .BadName(.Reserved)), ("a b", .BadName(.Character)),
+            ("a'; DROP TABLE accounts; --", .BadName(.Character)), ("-x", .BadName(.Marks)),
+        ]
+        for (name, problem) in bad { assert why(try bs.fixtures.person(name)) == .Some(problem.clone()) }
+        for name in ["Ada", "ada", "aDA"] {
+            let f = bs.accounts.Accounts.find(.Stranger, name)?
+            assert f.account.id == ada && !f.renamed && f.account.name == "Ada"
+        }
+        assert why(try bs.accounts.Accounts.find(.Stranger, "nobody")) == .Some(.NotFound)
+        assert why(try bs.accounts.Accounts.get(.Stranger, 0)) == .Some(.NotFound)
+    }
+}
+
+test "an old name leads to the account until another one takes it" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let me = bs.fixtures.signed_in(ada)?
+        assert why(try bs.accounts.Accounts.rename(bs.fixtures.signed_in(bob)?, ada, "eve")) == .Some(.Refused(.Permission))
+        assert why(try bs.accounts.Accounts.rename(me, ada, "BOB")) == .Some(.NameTaken)
+        assert bs.accounts.Accounts.rename(me, ada, "Lovelace")?.name == "Lovelace"
+        let f = bs.accounts.Accounts.find(.Stranger, "ADA")?
+        assert f.renamed && f.account.id == ada
+        // Only the case changes, so there is nothing to lead anywhere.
+        let _ = bs.accounts.Accounts.rename(me, ada, "lovelace")?
+        assert !bs.accounts.Accounts.find(.Stranger, "LoveLace")?.renamed
+        // Back and forth: each name leads to the account, and the current one is no redirect.
+        let _ = bs.accounts.Accounts.rename(me, ada, "ada")?
+        assert !bs.accounts.Accounts.find(.Stranger, "ada")?.renamed && bs.accounts.Accounts.find(.Stranger, "lovelace")?.renamed
+        let new = bs.fixtures.person("lovelace")?
+        let taken = bs.accounts.Accounts.find(.Stranger, "lovelace")?
+        assert taken.account.id == new && !taken.renamed
+        // Taking a name that is a redirect by renaming ends it too.
+        let _ = bs.accounts.Accounts.rename(me, ada, "countess")?
+        let _ = bs.accounts.Accounts.rename(bs.fixtures.signed_in(bob)?, bob, "ada")?
+        assert bs.accounts.Accounts.find(.Stranger, "ada")?.account.id == bob
+        assert bs.accounts.Accounts.find(.Stranger, "bob")?.account.id == bob
+    }
+}
+
+test "profiles take what can be shown, and nothing that misleads" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let me = bs.fixtures.signed_in(ada)?
+        let changes = bs.accounts.Changes { full_name: .Some("Ada Lövelace"), website: .Some("https://example.org/?a=b"), location: .Some("London") }
+        let changed = bs.accounts.Accounts.update(me, ada, changes)?
+        assert changed.full_name == "Ada Lövelace" && changed.location == "London" && changed.description == ""
+        // What is not named stays.
+        let next = bs.accounts.Accounts.update(me, ada, bs.accounts.Changes { description: .Some("Notes") })?
+        assert next.full_name == "Ada Lövelace" && next.website == "https://example.org/?a=b"
+        for text in ["a\nb", "a\0b", "\u{202e}abc", "a\u{2066}b", "\u{7f}", "x".repeat(101)] {
+            assert why(try bs.accounts.Accounts.update(me, ada, bs.accounts.Changes { full_name: .Some(text.clone()) })) is .Some(.BadText { .. })
+        }
+        for site in ["javascript:alert(1)", "example.org", "https://a b", "https://a\nb", "https://${"x".repeat(250)}", "//example.org"] {
+            assert why(try bs.accounts.Accounts.update(me, ada, bs.accounts.Changes { website: .Some(site.clone()) })) == .Some(.BadWebsite)
+        }
+        assert why(try bs.accounts.Accounts.update(me, ada, bs.accounts.Changes { is_private: .Some(true) })) == .Some(.WrongKind)
+        assert bs.accounts.Accounts.get(me, ada)? == next
+    }
+}
+
+test "only the account and administrators see who administers and who is disabled" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let root = bs.fixtures.administrator("root")?
+        let ada = bs.fixtures.person("ada")?
+        assert !bs.accounts.Accounts.get(.Stranger, root)?.is_admin
+        assert !bs.accounts.Accounts.get(bs.fixtures.signed_in(ada)?, root)?.is_admin
+        assert bs.accounts.Accounts.get(bs.fixtures.signed_in(root)?, root)?.is_admin
+        let _ = bs.accounts.Accounts.disable(bs.fixtures.signed_in(root)?, ada)?
+        assert bs.accounts.Accounts.get(.Stranger, ada)?.disabled_at is .None
+        assert bs.accounts.Accounts.get(bs.fixtures.signed_in(root)?, ada)?.disabled_at is .Some(_)
+        // Lists leave them out, except for administrators.
+        assert bs.accounts.Accounts.list(.Stranger, bs.accounts.Filter {}, bs.db.Page {})?.total == 1
+        assert bs.accounts.Accounts.list(bs.fixtures.signed_in(root)?, bs.accounts.Filter {}, bs.db.Page {})?.total == 2
+    }
+}
+
+test "lists have pages, and find parts of names" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let owner = bs.fixtures.person("zed")?
+        for i in 10..70u64 { let _ = bs.fixtures.person("p$i")? }
+        let hidden = bs.fixtures.organisation(owner, "secret", true)?
+        let _ = bs.fixtures.organisation(owner, "shown_org", false)?
+        let all = bs.accounts.Accounts.list(.Stranger, bs.accounts.Filter {}, bs.db.Page { page: 0, limit: 1000 })?
+        assert all.items.len() == 50 && all.total == 62 && all.items[0].name == "p10"
+        let second = bs.accounts.Accounts.list(.Stranger, bs.accounts.Filter {}, bs.db.Page { page: 2, limit: 50 })?
+        assert second.items.len() == 12 && second.items[11].name == "zed"
+        assert bs.accounts.Accounts.list(.Stranger, bs.accounts.Filter {}, bs.db.Page { page: std.u64.MAX, limit: 0 })?.items.is_empty()
+        let cases: Vec<(str, i64)> = [("P1", 10), ("_", 1), ("%", 0), ("\\", 0), ("'", 0), ("secret", 0)]
+        for (text, total) in cases {
+            let found = bs.accounts.Accounts.list(.Stranger, bs.accounts.Filter { text: text.clone() }, bs.db.Page {})?.total
+            assert (text.clone(), found) == (text.clone(), total)
+        }
+        // A private organisation is there for its members only, also by its number and name.
+        let mine = bs.accounts.Accounts.list(bs.fixtures.signed_in(owner)?, bs.accounts.Filter { kind: .Some(.Organisation) }, bs.db.Page {})?
+        assert mine.total == 2
+        assert why(try bs.accounts.Accounts.get(.Stranger, hidden)) == .Some(.NotFound)
+        assert why(try bs.accounts.Accounts.find(.Stranger, "secret")) == .Some(.NotFound)
+        assert why(try bs.accounts.Accounts.rename(.Stranger, hidden, "x")) == .Some(.NotFound)
+        assert bs.accounts.Accounts.find(bs.fixtures.signed_in(owner)?, "secret")?.account.id == hidden
+        // Its earlier name tells no more than its present one.
+        let _ = bs.accounts.Accounts.rename(bs.fixtures.signed_in(owner)?, hidden, "moved")?
+        assert why(try bs.accounts.Accounts.find(.Stranger, "secret")) == .Some(.NotFound)
+        // A token that may not read organisations shows no private ones.
+        let blind = bs.fixtures.with_token(owner, ["read:user"])?
+        assert bs.accounts.Accounts.list(blind, bs.accounts.Filter { text: "moved" }, bs.db.Page {})?.total == 0
+    }
+}
+
+test "a person has at most 50 agents, and only their own" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let new = bs.accounts.NewAgent { name: "helper", description: "Reviews" }
+        assert why(try bs.accounts.Accounts.create_agent(bs.fixtures.signed_in(bob)?, ada, new)) == .Some(.Refused(.Permission))
+        assert why(try bs.accounts.Accounts.create_agent(bs.fixtures.with_token(ada, ["all"])?, ada, new)) == .Some(.Refused(.InPerson))
+        let helper = bs.accounts.Accounts.create_agent(bs.fixtures.signed_in(ada)?, ada, new)?
+        assert helper.kind == .Agent && helper.owner_id == .Some(ada)
+        // Agents make no agents, and never administer.
+        assert why(try bs.accounts.Accounts.create_agent(bs.fixtures.signed_in(helper.id)?, helper.id, bs.accounts.NewAgent { name: "x" })) is .Some(.Refused(_))
+        assert why(try bs.accounts.Accounts.create_agent(bs.fixtures.operator(), helper.id, bs.accounts.NewAgent { name: "x" })) == .Some(.WrongKind)
+        assert why(try bs.accounts.Accounts.set_admin(bs.fixtures.operator(), helper.id, true)) == .Some(.WrongKind)
+        for i in 2..51u64 { let _ = bs.fixtures.agent(ada, "agent$i")? }
+        assert why(try bs.fixtures.agent(ada, "one-more")) == .Some(.TooMany { what: "agents", most: 50 })
+        assert bs.accounts.Accounts.agents(bs.fixtures.signed_in(ada)?, ada)?.len() == 50
+        assert why(try bs.accounts.Accounts.agents(bs.fixtures.signed_in(bob)?, ada)) == .Some(.Refused(.Permission))
+        // A deleted one makes room.
+        bs.accounts.Accounts.delete(bs.fixtures.signed_in(ada)?, helper.id)?
+        let _ = bs.fixtures.agent(ada, "one-more")?
+    }
+}
+
+test "the last administrator stays" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let root = bs.fixtures.administrator("root")?
+        let ada = bs.fixtures.person("ada")?
+        // Not even the operator gets around it.
+        for who in [bs.fixtures.signed_in(root)?, bs.fixtures.operator()] {
+            assert why(try bs.accounts.Accounts.set_admin(who, root, false)) == .Some(.LastAdministrator)
+            assert why(try bs.accounts.Accounts.disable(who, root)) == .Some(.LastAdministrator)
+            assert why(try bs.accounts.Accounts.delete(who, root)) == .Some(.LastAdministrator)
+        }
+        assert bs.accounts.Accounts.get(bs.fixtures.operator(), root)?.disabled_at is .None
+        // An administrator who is disabled does not count.
+        let _ = bs.accounts.Accounts.set_admin(bs.fixtures.signed_in(root)?, ada, true)?
+        let _ = bs.accounts.Accounts.disable(bs.fixtures.signed_in(root)?, ada)?
+        assert why(try bs.accounts.Accounts.set_admin(bs.fixtures.signed_in(root)?, root, false)) == .Some(.LastAdministrator)
+        let _ = bs.accounts.Accounts.enable(bs.fixtures.signed_in(root)?, ada)?
+        assert !bs.accounts.Accounts.set_admin(bs.fixtures.signed_in(root)?, root, false)?.is_admin
+        assert why(try bs.accounts.Accounts.disable(bs.fixtures.signed_in(root)?, ada)) == .Some(.Refused(.Permission))
+    }
+}
+
+test "disabling ends all sessions at once, also of agents" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let helper = bs.fixtures.agent(ada, "helper")?
+        let bob = bs.fixtures.person("bob")?
+        let secrets: Vec<str> = []
+        for id in [ada, helper, bob] { secrets.push(bs.sessions.start(id, bs.sessions.Client {})?.secret.clone()) }
+        let _ = bs.accounts.Accounts.disable(bs.fixtures.operator(), ada)?
+        assert bs.sessions.find(secrets[0])? is .None && bs.sessions.find(secrets[1])? is .None && bs.sessions.find(secrets[2])? is .Some(_)
+        assert bs.accounts.load_actor(ada)? is .None && bs.accounts.load_actor(helper)? is .None
+        // Nothing comes back by itself but the right to sign in.
+        let _ = bs.accounts.Accounts.enable(bs.fixtures.operator(), ada)?
+        assert bs.sessions.find(secrets[0])? is .None && bs.accounts.load_actor(helper)? is .Some(_)
+    }
+}
+
+test "deleting an account keeps its row, and frees its name, keys and addresses" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let helper = bs.fixtures.agent(ada, "helper")?
+        let me = bs.fixtures.signed_in(ada)?
+        assert why(try bs.accounts.Accounts.delete(bs.fixtures.signed_in(bob)?, ada)) == .Some(.Refused(.Permission))
+        assert why(try bs.accounts.Accounts.delete(bs.fixtures.with_token(ada, ["all"])?, ada)) == .Some(.Refused(.InPerson))
+        // Repositories hold it, also those of its agents and deleted ones that can be restored.
+        let r = bs.fixtures.repository(helper, "engine", true)?
+        assert why(try bs.accounts.Accounts.delete(me, ada)) == .Some(.OwnsRepositories { count: 1 })
+        let _ = bs.db.run(sql"UPDATE repositories SET deleted_at = 1, purge_after = 2 WHERE id = $r")?
+        assert why(try bs.accounts.Accounts.delete(me, ada)) == .Some(.OwnsRepositories { count: 1 })
+        let _ = bs.db.run(sql"DELETE FROM repositories")?
+        // So does an organisation that would be left without an owner.
+        let club = bs.fixtures.organisation(ada, "club", false)?
+        assert why(try bs.accounts.Accounts.delete(me, ada)) == .Some(.LastOwner { organisation: "club" })
+        bs.organisations.Organisations.add(me, club, bob, .Owner)?
+
+        let mail = bs.accounts.Accounts.add_email(me, ada, "ada@example.org")?
+        bs.accounts.Accounts.verify_email(bs.fixtures.operator(), ada, mail.id)?
+        let _ = bs.accounts.Accounts.rename(me, ada, "countess")?
+        let secret = bs.tokens.Tokens.create(me, ada, bs.tokens.NewToken { name: "t", scopes: ["all"] })?.secret.clone()
+        bs.accounts.Accounts.delete(me, ada)?
+        for id in [ada, helper] { assert why(try bs.accounts.Accounts.get(bs.fixtures.operator(), id)) == .Some(.NotFound) }
+        for name in ["ada", "countess", "helper"] { assert why(try bs.accounts.Accounts.find(.Stranger, name)) == .Some(.NotFound) }
+        assert bs.tokens.find(secret)? is .None && bs.accounts.Accounts.account_for_email("ada@example.org")? is .None
+        assert bs.organisations.Organisations.members(.Stranger, club, bs.organisations.MemberFilter {}, bs.db.Page {})?.total == 0
+        assert bs.db.number(sql"SELECT count(*) FROM accounts WHERE deleted_at IS NOT NULL")? == 2
+        // Everything it had can be used again.
+        let new = bs.fixtures.person("countess")?
+        let again = bs.accounts.Accounts.add_email(bs.fixtures.signed_in(new)?, new, "ada@example.org")?
+        bs.accounts.Accounts.verify_email(bs.fixtures.operator(), new, again.id)?
+    }
+}
+
+test "email addresses" {
+    let good: Vec<str> = ["a@b", "first.last+tag@mail.example.org", "o'neil@example.org", "x_y@1.example"]
+    for address in good { assert (try bs.accounts.check_email(address)).is_ok() }
+    let bad: Vec<str> = [
+        "", "@", "a@", "@b", "a", "a@b@c", "a b@c.org", "a@b c", "a@b..c", "a@.b", "a@-b.org", ".a@b.org", "a.@b.org", "a..b@c.org", "a@b.org\n",
+        "a@b.org\r\nBcc: x@y.org", "<a@b.org>", "\"a\"@b.org", "a,b@c.org", "ä@b.org", "a@b\u{202e}.org", "a\0@b.org",
+        "${"x".repeat(65)}@b.org", "a@${"x".repeat(64)}.org", "a@${"abc.".repeat(70)}org",
+    ]
+    for address in bad { assert (address.clone(), why(try bs.accounts.check_email(address))) == (address.clone(), .Some(bs.accounts.Problem.BadEmail)) }
+}
+
+test "only an administrator confirms an address, and one account has it" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let me = bs.fixtures.signed_in(ada)?
+        let first = bs.accounts.Accounts.add_email(me, ada, "a@example.org")?
+        assert first.is_primary && first.verified_at is .None
+        assert why(try bs.accounts.Accounts.add_email(me, ada, "A@Example.org")) == .Some(.EmailTaken)
+        assert why(try bs.accounts.Accounts.verify_email(me, ada, first.id)) == .Some(.Refused(.Permission))
+        assert bs.accounts.Accounts.account_for_email("a@example.org")? is .None
+        assert bs.accounts.Accounts.signature(ada)? == bs.accounts.Signature { name: "ada", account: "ada", email: .None }
+        // Both may claim it. Whose it is gets decided once.
+        let claimed = bs.accounts.Accounts.add_email(bs.fixtures.signed_in(bob)?, bob, "a@example.org")?
+        bs.accounts.Accounts.verify_email(bs.fixtures.operator(), ada, first.id)?
+        assert why(try bs.accounts.Accounts.verify_email(bs.fixtures.operator(), bob, claimed.id)) == .Some(.EmailTaken)
+        assert why(try bs.accounts.Accounts.verify_email(bs.fixtures.operator(), bob, first.id)) == .Some(.NotFound)
+        assert bs.accounts.Accounts.account_for_email("A@EXAMPLE.org")? is .Some(a) && a.id == ada
+        let _ = bs.accounts.Accounts.update(me, ada, bs.accounts.Changes { full_name: .Some("Ada Läufer") })?
+        assert bs.accounts.Accounts.signature(ada)? == bs.accounts.Signature { name: "Ada Läufer", account: "ada", email: .Some("a@example.org") }
+
+        let second = bs.accounts.Accounts.add_email(me, ada, "b@example.org")?
+        assert !second.is_primary
+        assert why(try bs.accounts.Accounts.remove_email(me, ada, first.id)) == .Some(.PrimaryEmail)
+        assert why(try bs.accounts.Accounts.set_primary_email(me, ada, claimed.id)) == .Some(.NotFound)
+        bs.accounts.Accounts.set_primary_email(me, ada, second.id)?
+        assert [e.address.clone() for e in bs.accounts.Accounts.emails(me, ada)?] == ["b@example.org", "a@example.org"]
+        bs.accounts.Accounts.remove_email(me, ada, first.id)?
+        bs.accounts.Accounts.remove_email(me, ada, second.id)?
+        assert bs.accounts.Accounts.emails(me, ada)?.is_empty()
+        // Several at once: all or none.
+        assert why(try bs.accounts.Accounts.add_emails(me, ada, ["c@example.org", "d@example.org", "C@example.org"])) == .Some(.EmailTaken)
+        assert bs.accounts.Accounts.emails(me, ada)?.is_empty()
+        assert bs.accounts.Accounts.add_emails(me, ada, ["c@example.org", "d@example.org", "e@example.org"])?.len() == 3
+        assert why(try bs.accounts.Accounts.remove_emails(me, ada, ["d@example.org", "none@example.org"])) == .Some(.NotFound)
+        assert why(try bs.accounts.Accounts.remove_emails(me, ada, ["c@example.org", "d@example.org"])) == .Some(.PrimaryEmail)
+        assert bs.accounts.Accounts.emails(me, ada)?.len() == 3
+        bs.accounts.Accounts.remove_emails(me, ada, ["c@example.org", "D@example.org", "e@example.org"])?
+        assert bs.accounts.Accounts.emails(me, ada)?.is_empty()
+        // Addresses are nobody else's business.
+        for who in [bs.access.Subject.Stranger, bs.fixtures.signed_in(ada)?, bs.fixtures.with_token(bob, ["read:repository"])?] {
+            assert why(try bs.accounts.Accounts.emails(who, bob)) is .Some(.Refused(_))
+        }
+        for i in 0..19u64 { let _ = bs.accounts.Accounts.add_email(bs.fixtures.signed_in(bob)?, bob, "x$i@example.org")? }
+        assert why(try bs.accounts.Accounts.add_email(bs.fixtures.signed_in(bob)?, bob, "more@example.org")) is .Some(.TooMany { .. })
+    }
+}
+
+test "every problem has a sentence, and repeats nothing from outside" {
+    let all: Vec<(bs.accounts.Problem, bs.accounts.Sort)> = [
+        (.NotFound, .Missing), (.Refused(.SignIn), .SignIn), (.Refused(.TokenScope { needs: bs.access.Scope { area: .User, write: true } }), .Forbidden),
+        (.NameTaken, .Conflict), (.BadScope { scope: "<evil>" }, .Invalid), (.Throttled { seconds: 3 }, .TooOften), (.Busy, .Later),
+        (.Database(.Busy), .Later), (.Database(.Connection), .Broken), (.LastOwner { organisation: "<evil>" }, .Conflict), (.WrongPassword, .SignIn),
+        (.PersonDeleted, .Conflict), (.NoOwner, .Conflict),
+    ]
+    for (problem, sort) in all {
+        assert problem.sort() == sort
+        assert problem.message().ends_with(".") && !problem.message().contains("<evil>")
+    }
+    assert bs.accounts.Problem.Refused(.TokenScope { needs: bs.access.Scope { area: .User, write: true } }).message().contains("write:user")
+}

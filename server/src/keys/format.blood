@@ -1,0 +1,147 @@
+/// SSH public keys as OpenSSH writes them: a type, the key in base64, and a comment.
+namespace bs.keys
+
+/// Why a key is refused.
+@derive(Copy, Eq, Show)
+pub enum BadKey {
+    /// It is not one line with a public key.
+    Format,
+    /// It begins with options, or with a type that is not known.
+    Type,
+    /// The part in base64 is not what the type says.
+    Content,
+    /// An RSA key of less than 2048 bits.
+    Weak,
+}
+
+pub fn BadKey.message(b: BadKey) -> str {
+    match b {
+        .Format => "This is not a public key. Paste the one line of a .pub file.",
+        .Type => "This type of key is not supported. Use ssh-ed25519, ecdsa-sha2-nistp256, 384 or 521, ssh-rsa, or a security key (sk-).",
+        .Content => "The key is damaged. Copy the whole line of the .pub file again.",
+        .Weak => "RSA keys need at least 2048 bits. A key of type ssh-ed25519 is shorter and safer.",
+    }
+}
+
+/// A public key that was checked.
+@derive(Eq, Show)
+pub struct PublicKey {
+    /// Such as `ssh-ed25519`.
+    pub kind: str,
+    /// In base64.
+    pub content: str,
+    /// As it was in the line: anything can be in it.
+    pub comment: str,
+    /// What `content` stands for.
+    pub blob: Vec<u8>,
+}
+
+/// Longer than an RSA key of 16384 bits, the most that OpenSSH takes.
+priv const MOST_IN_LINE: u64 = 16_384
+priv const MOST_RSA_BITS: u64 = 16_384
+priv const LEAST_RSA_BITS: u64 = 2048
+
+/// Reads one line of an authorized_keys file or a .pub file. Options before the key are refused:
+/// they would change what sshd does.
+pub fn parse(text: str) -> PublicKey fails { BadKey } {
+    let line = text.trim()
+    if line.is_empty() || line.len() > MOST_IN_LINE || line.contains("\n") || line.contains("\r") || line.contains("\0") { fail .Format }
+    let words = std.text.splitn(line, " ", 3)
+    let kind = words[0].clone()
+    if !is_kind(kind) { fail .Type }
+    if words.len() < 2 { fail .Format }
+    let content = words[1].clone()
+    let comment = if words.len() > 2 { words[2].trim() } else { "" }
+    let blob = std.enc.base64_decode_vec(std.bytes.of_str(content), .Standard) catch { _ => fail .Content }
+    check_blob(kind, blob)?
+    PublicKey { kind, content, comment, blob }
+}
+
+priv fn is_kind(word: str) -> bool {
+    let kinds: Vec<str> = [
+        "ssh-ed25519", "ecdsa-sha2-nistp256", "ecdsa-sha2-nistp384", "ecdsa-sha2-nistp521", "ssh-rsa",
+        "sk-ssh-ed25519@openssh.com", "sk-ecdsa-sha2-nistp256@openssh.com",
+    ]
+    kinds.contains(word)
+}
+
+/// Checks that `blob` has the fields of `kind`, and nothing after them.
+priv fn check_blob(kind: str, blob: [u8]) fails { BadKey } {
+    let at: u64 = 0
+    if !is_text(field(blob, mut at)?, kind) { fail .Content }
+    match kind {
+        "ssh-ed25519" => check_length(field(blob, mut at)?, 32)?,
+        "ecdsa-sha2-nistp256" => check_point(blob, mut at, "nistp256", 32)?,
+        "ecdsa-sha2-nistp384" => check_point(blob, mut at, "nistp384", 48)?,
+        "ecdsa-sha2-nistp521" => check_point(blob, mut at, "nistp521", 66)?,
+        "ssh-rsa" => check_rsa(blob, mut at)?,
+        "sk-ssh-ed25519@openssh.com" => {
+            check_length(field(blob, mut at)?, 32)?
+            check_application(field(blob, mut at)?)?
+        },
+        "sk-ecdsa-sha2-nistp256@openssh.com" => {
+            check_point(blob, mut at, "nistp256", 32)?
+            check_application(field(blob, mut at)?)?
+        },
+        _ => fail .Type,
+    }
+    if at != blob.len() { fail .Content }
+}
+
+/// The next field: four bytes of length, then that many bytes.
+priv fn field(blob: [u8], mut at: u64) -> [u8] from { blob } fails { BadKey } {
+    if blob.len() - at < 4 { fail .Content }
+    let len: u64 = 0
+    for i in 0..4u64 { len = len * 256 + blob[at + i].to_u64() }
+    at += 4
+    if blob.len() - at < len { fail .Content }
+    let start = at
+    at += len
+    blob[start..start + len]
+}
+
+priv fn is_text(bytes: [u8], text: str) -> bool {
+    if bytes.len() != text.len() { return false }
+    for i in 0..bytes.len() { if bytes[i] != text.byte(i) { return false } }
+    true
+}
+
+priv fn check_length(bytes: [u8], len: u64) fails { BadKey } { if bytes.len() != len { fail .Content } }
+
+/// The name of the curve, and an uncompressed point on it.
+priv fn check_point(blob: [u8], mut at: u64, curve: str, size: u64) fails { BadKey } {
+    if !is_text(field(blob, mut at)?, curve) { fail .Content }
+    let point = field(blob, mut at)?
+    check_length(point, 1 + 2 * size)?
+    if point[0] != 4 { fail .Content }
+}
+
+/// What the security key was made for, normally `ssh:`.
+priv fn check_application(bytes: [u8]) fails { BadKey } {
+    if bytes.is_empty() || bytes.len() > 255 { fail .Content }
+    for b in bytes { if b < 0x21 || b > 0x7e { fail .Content } }
+}
+
+priv fn check_rsa(blob: [u8], mut at: u64) fails { BadKey } {
+    let e = field(blob, mut at)?
+    let n = field(blob, mut at)?
+    let e_bits = bits(e)?
+    let n_bits = bits(n)?
+    // Both are odd in every real key, and an exponent of 1 would encrypt nothing.
+    if e[e.len() - 1] % 2 == 0 || n[n.len() - 1] % 2 == 0 || e_bits < 2 || e_bits > 256 || n_bits > MOST_RSA_BITS { fail .Content }
+    if n_bits < LEAST_RSA_BITS { fail .Weak }
+}
+
+/// How many bits a number has. It has to be above zero and written in the only right way.
+priv fn bits(number: [u8]) -> u64 fails { BadKey } {
+    if number.is_empty() || number[0] >= 128 { fail .Content }
+    // A zero in front is there only to keep the first bit free.
+    if number[0] == 0 && (number.len() < 2 || number[1] < 128) { fail .Content }
+    let count = (number.len() - 1) * 8
+    let first = number[0].to_u32()
+    while first > 0 {
+        count += 1
+        first = first / 2
+    }
+    count
+}

@@ -1,0 +1,104 @@
+/// Who passes, and who never does.
+namespace bs.identify.tests
+
+/// Every way in for one account, by name.
+priv fn ways(id: i64) -> Vec<(str, bs.identify.Proof)> needs { bs.fixtures.World } fails { bs.accounts.Problem } {
+    let who = bs.fixtures.operator()
+    let token = bs.tokens.Tokens.create(who, id, bs.tokens.NewToken { name: "t", scopes: ["read:user"] })?.secret.clone()
+    let session = bs.sessions.start(id, bs.sessions.Client {})?.secret.clone()
+    // The content does not matter here: sshd has checked it.
+    let key = bs.db.insert(sql"INSERT INTO ssh_keys(account_id, title, kind, content, fingerprint, created_at)
+        VALUES($id, 'k', 'ssh-ed25519', 'x', ${"SHA256:$id"}, 1) RETURNING id", .KeyTaken)?
+    [
+        ("session", .Session { secret: session }),
+        ("token", .Token { secret: token.clone() }),
+        ("token as password", .Password { name: "whoever", password: token, address: "192.0.2.1" }),
+        ("key", .SshKey { id: key }),
+    ]
+}
+
+/// Which of `all` pass.
+priv fn passing(all: [(str, bs.identify.Proof)]) -> Vec<str> needs { bs.fixtures.World } fails { bs.accounts.Problem } {
+    let out: Vec<str> = []
+    for (name, proof) in all { if bs.identify.Identify.caller(proof)? is .Some(_) { out.push(name.clone()) } }
+    out
+}
+
+test "each credential becomes what it stands for" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let root = bs.fixtures.administrator("Root")?
+        let helper = bs.fixtures.agent(root, "helper")?
+        for (name, proof) in ways(root)? {
+            let .Some(c) = bs.identify.Identify.caller(proof)? else { fail bs.accounts.Problem.NotFound }
+            assert c.account == root && c.name == "Root" && c.subject.account_id() == .Some(root) && !c.subject.is_operator()
+            match name {
+                "session" => { assert c.via is .Session { .. } && c.subject is .Known { credential: .Person, .. } },
+                "key" => { assert c.via is .SshKey { .. } && c.subject is .Known { credential: .SshKey, .. } },
+                _ => {
+                    assert c.via is .Token { .. }
+                    assert c.subject is .Known { credential: .Token { id, limited: false, scopes }, .. } && c.via == .Token { id } && scopes == [bs.access.Scope { area: .User, write: false }]
+                },
+            }
+        }
+        for (_, proof) in ways(helper)? {
+            let .Some(c) = bs.identify.Identify.caller(proof)? else { fail bs.accounts.Problem.NotFound }
+            assert c.subject is .Known { account, .. } && account.belongs_to == .Some(root) && !account.is_admin
+        }
+        bs.signin.SignIn.set_password(bs.fixtures.operator(), root, bs.signin.PasswordChange { password: "correct horse battery" })?
+        let right = bs.identify.Proof.Password { name: "ROOT", password: "correct horse battery", address: "192.0.2.1" }
+        assert bs.identify.Identify.caller(right)? is .Some(c) && c.via == .Password
+    }
+}
+
+test "disabled and deleted accounts never pass, nor agents of such people" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let who = bs.fixtures.operator()
+        let ada = bs.fixtures.person("ada")?
+        let helper = bs.fixtures.agent(ada, "helper")?
+        let all = ways(ada)?
+        for w in ways(helper)? { all.push(w.clone()) }
+        assert passing(all)?.len() == 8
+        // Only the agent.
+        let _ = bs.accounts.Accounts.disable(who, helper)?
+        assert passing(all)? == ["session", "token", "token as password", "key"]
+        let _ = bs.accounts.Accounts.enable(who, helper)?
+        let _ = bs.accounts.Accounts.disable(who, ada)?
+        assert passing(all)?.is_empty()
+        // Sessions are gone for good. The rest works again.
+        let _ = bs.accounts.Accounts.enable(who, ada)?
+        assert passing(all)? == ["token", "token as password", "key", "token", "token as password", "key"]
+        bs.accounts.Accounts.delete(who, ada)?
+        assert passing(all)?.is_empty()
+    }
+}
+
+test "what is made up is nobody" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let session = bs.sessions.start(ada, bs.sessions.Client {})?.secret.clone()
+        let bad: Vec<bs.identify.Proof> = [
+            // A session is no token, and the other way round.
+            .Token { secret: session.clone() }, .Token { secret: "bs_pat_$session" }, .Session { secret: "" }, .Session { secret: "' OR 1=1 --" },
+            .Password { name: "ada", password: "", address: "" }, .Password { name: "ada", password: session, address: "" },
+            .Password { name: "", password: "bs_pat_", address: "" }, .SshKey { id: 0 }, .SshKey { id: -1 },
+        ]
+        for proof in bad { assert bs.identify.Identify.caller(proof)? is .None }
+    }
+}
+
+test "uses are written once in 5 minutes" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let all = ways(bs.fixtures.person("ada")?)?
+        let begin = bs.db.now()
+        for (seconds, used) in [(0i64, 0i64), (299, 0), (1, 300)] {
+            bs.fixtures.pass(seconds)
+            assert passing(all)?.len() == 4
+            assert bs.db.number(sql"SELECT last_used_at FROM tokens")? == begin + used * 1000
+            assert bs.db.number(sql"SELECT last_used_at FROM ssh_keys")? == begin + used * 1000
+        }
+    }
+}

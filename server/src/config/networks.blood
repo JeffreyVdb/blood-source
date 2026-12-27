@@ -1,0 +1,65 @@
+/// Internet addresses and ranges of them, for the proxies whose word counts.
+namespace bs.config
+
+/// All addresses that begin with the same bits. IPv4 is kept as IPv6 has it, `::ffff:192.0.2.1`,
+/// because a socket for both kinds shows it that way.
+@derive(Copy, Eq, Show)
+pub struct Network {
+    priv octets: [u8; 16],
+    priv bits: u64,
+}
+
+priv fn wide(ip: std.sys.IpAddr) -> [u8; 16] {
+    match ip {
+        .V6(v6) => v6.octets(),
+        .V4(v4) => {
+            let four = v4.octets()
+            let out: [u8; 16] = [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 0, 0, 0, 0]
+            for i in 0..4u64 { out[12 + i] = four[i] }
+            out
+        },
+    }
+}
+
+/// Reads an address, or a prefix such as `10.0.0.0/8` or `fd00::/8`.
+pub fn read_network(text: str) -> Option<Network> {
+    let parts = text.split("/")
+    if parts.len() > 2 { return .None }
+    let ip = (try std.sys.IpAddr.parse(parts[0])).ok()?
+    let most: u64 = if ip is .V4(_) { 32 } else { 128 }
+    let bits = if parts.len() == 2 { (try std.num.parse_u64(parts[1])).ok()? } else { most }
+    if bits > most { return .None }
+    .Some(Network { octets: wide(ip), bits: bits + 128 - most })
+}
+
+pub fn Network.contains(n: Network, ip: std.sys.IpAddr) -> bool {
+    let other = wide(ip)
+    for i in 0..16u64 {
+        let begin = i * 8
+        if begin >= n.bits { return true }
+        let mask: u32 = if n.bits - begin >= 8 { 0xff } else { (0xff00u32 >> (n.bits - begin).to_u32()) & 0xff }
+        if n.octets[i].to_u32() & mask != other[i].to_u32() & mask { return false }
+    }
+    true
+}
+
+/// The address as people write it: an IPv4 address never as one of IPv6.
+pub fn plain_address(ip: std.sys.IpAddr) -> str {
+    let all = wide(ip)
+    let four = read_network("::ffff:0.0.0.0/96")
+    if four is .Some(n) && n.contains(ip) { return std.sys.format_ipv4([all[12], all[13], all[14], all[15]]) }
+    ip.text()
+}
+
+/// Networks with commas between them, or `none`.
+priv fn read_networks(text: str) -> Result<Vec<Network>, str> {
+    let out: Vec<Network> = []
+    if text == "" || text == "none" { return .Ok(out) }
+    for part in text.split(",") {
+        let .Some(n) = read_network(part.trim()) else {
+            return .Err("Write addresses or prefixes with commas between them, such as 127.0.0.1, 10.0.0.0/8, or none.")
+        }
+        out.push(n)
+    }
+    .Ok(out)
+}

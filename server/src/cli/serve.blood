@@ -36,36 +36,328 @@ priv fn serve(globals: Globals, a: ServeArguments) -> Exit needs { Machine } fai
 
 /// Runs the server until it is told to stop. `std.Log` goes where the configuration says.
 ///
-/// The port and the threads come before the store, so that a wrong setting does not update the
-/// database. Clients
-/// that connect in between wait in the system's queue until the store is ready.
+/// OpenSSL, the port, the threads and Git come before the store, so that a server that cannot run does
+/// not update the database. Clients that connect in between wait in the system's queue until the store is ready.
 priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { Problem } {
     std.Log.log(.Info, "serve", "starting", [
         .Str("version", bs.build_info.VERSION),
         .Str("commit", bs.build_info.COMMIT),
         .Str("data", config.data),
     ])
+    let version = copenssl.load() catch { e => fail no_openssl(e) }
+    std.Log.log(.Info, "serve", "loaded OpenSSL", [.Str("version", version)])
     let most = httpd.most_workers()
     if config.http.workers > most { fail not_started(.BadWorkers { requested: config.http.workers, limit: most }) }
     let listener = httpd.bind(config.http.listen.text()) catch { e => fail not_started(e) }
     let address = listener.address().text()
+    let git = bs.vcs.find_git(bs.vcs.EngineOptions { program: config.git.program.clone(), processes: config.git.processes }) catch {
+        e => {
+            httpd.Listener.close(move listener)
+            fail Problem { what: e.what(), next: e.next() }
+        },
+    }
+    let version = "${git.version.major}.${git.version.minor}"
+    std.Log.log(.Info, "git", "found Git", [
+        .Str("program", git.program),
+        .Str("version", version),
+        .Int("processes", git.short.to_i64()),
+    ])
+    let doors = open_ssh(config) catch {
+        e => {
+            httpd.Listener.close(move listener)
+            fail e
+        },
+    }
     let store = bs.store.open(config.data, .{}) catch {
         e => {
             httpd.Listener.close(move listener)
+            close_doors(move doors)
             fail store_refused(e)
         },
     }
     log_opened(store.migrated())
+    // Only now: until the store has its lock, another server may be using this directory.
+    match try bs.link.open_door(bs.link.control_socket(config.data), .Control, 384, []) {
+        .Ok(door) => doors.push_linear(move door),
+        .Err(e) => {
+            httpd.Listener.close(move listener)
+            close_doors(move doors)
+            bs.store.Store.close(move store)
+            fail no_door(e, "")
+        },
+    }
+
+    let layout = bs.store.Layout.new(config.data)
+    let leash = match try start_with_git(layout) {
+        .Ok(leash) => leash,
+        .Err(e) => {
+            httpd.Listener.close(move listener)
+            close_doors(move doors)
+            bs.store.Store.close(move store)
+            fail e
+        },
+    }
+    git.leash = leash.end()
 
     let stopper = httpd.Stopper.new()
     let limits = httpd.Config { workers: config.http.workers, drain_ms: config.http.drain_seconds * 1000 }
-    let served = provide { bs.web.Site(store.handle(), address) } { try httpd.serve(move listener, stopper, limits) }
+    let served = provide {
+        bs.secrets.Secrets.Live, bs.oidc.Provider.Live(config.oidc),
+        bs.vcs.Engine.Of(git), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.maintenance.Orders.Live,
+    } {
+        try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config)
+    }
     stopper.release()
+    leash.release()
     // Last, when no request can use it any more. This also moves the log of SQLite into its file.
     bs.store.Store.close(move store)
-    if served is .Err(e) { fail not_started(e) }
+    if served is .Err(e) { fail e }
     std.Log.log(.Info, "serve", "stopped")
     .Fine
+}
+
+/// Makes sure that nothing of an earlier server works on the repositories any more, clears away what it
+/// left there, and puts the hook of pushes in place. Only for the holder of the lock of the data
+/// directory.
+priv fn start_with_git(layout: bs.store.Layout) -> bs.vcs.Leash needs { Machine, std.Log } fails { Problem } {
+    let leash = bs.vcs.take_leash(layout.leash) catch { e => fail no_leash(e) }
+    // Before any Git starts: from then on a lock can be one that is in use.
+    let done = bs.vcs.clear_abandoned(layout.repositories)
+    for path in done.removed { std.Log.log(.Info, "git", "removed what a killed Git left", [.Str("path", bs.system.without_hazards(path))]) }
+    for why in done.problems { std.Log.log(.Error, "git", "could not look for what a killed Git left", [.Str("reason", bs.system.without_hazards(why))]) }
+    match try write_hook(layout) {
+        .Ok(_) => leash,
+        .Err(e) => {
+            leash.release()
+            fail e
+        },
+    }
+}
+
+priv fn write_hook(layout: bs.store.Layout) needs { Machine } fails { Problem } {
+    let program = std.sys.Process.self_path() catch {
+        e => fail Problem { what: "The path of this program cannot be found: ${e.kind.message()}.", next: "Check that /proc is there." },
+    }
+    provide { bs.pushes.HookPlace.In(layout.root) } {
+        bs.pushes.write_hook(program) catch {
+            bs.pushes.GitFailed { reason } => fail Problem {
+                what: "The hook for pushes is not in place, and without it nobody could push safely.",
+                details: [reason],
+                next: "Correct this, then start the server again.",
+            },
+        }
+    }
+}
+
+priv fn no_leash(e: bs.vcs.LeashError) -> Problem {
+    match e {
+        .StillRunning { path } => Problem {
+            what: "Processes of Git from an earlier server are still running, and they do not end.",
+            next: "Look for them with \"fuser -v $path\". They can be waiting for a disk that does not answer.",
+        },
+        .NotOurs { path } => Problem {
+            what: "Processes of Git from an earlier server are still running, and they belong to another user.",
+            next: "End them: \"fuser -v $path\" shows them. Always run the server as the same user.",
+        },
+        .System { path, reason } => Problem {
+            what: "Could not use $path: ${reason.kind.message()} (${reason.path}).",
+            next: "Check that the user of the server may write there, and that the disk is not full.",
+        },
+    }
+}
+
+priv fn no_openssl(e: copenssl.Failure) -> Problem {
+    Problem {
+        what: "OpenSSL cannot be used, and Blood Source needs it for passwords and secure connections.",
+        details: ["The reason: ${bs.system.without_hazards(e.why)}."],
+        next: "${bs.ops.INSTALL_OPENSSL} Then start the server again.",
+    }
+}
+
+/// First repairs what a crash cut short, and then runs the web server and the local sockets until both
+/// have stopped.
+priv fn serve_all(
+    move listener: httpd.Listener,
+    move doors: Vec<bs.link.Door>,
+    db: bs.store.Handle,
+    address: str,
+    stopper: httpd.Stopper,
+    limits: httpd.Config,
+    config: bs.config.Config,
+) needs { Machine, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders } fails { Problem } {
+    let repaired = try repair(db, config.data)
+    if repaired is .Err(e) {
+        httpd.Listener.close(move listener)
+        close_doors(move doors)
+        fail e
+    }
+    // Before any thread starts, so that they all leave SIGINT and SIGTERM to the web server.
+    let signals = std.sys.Signals.open([.Int, .Term]) catch {
+        e => {
+            httpd.Listener.close(move listener)
+            close_doors(move doors)
+            fail not_started(.System { kind: e.kind })
+        },
+    }
+    defer signals.close() ?? ()
+    let finish = bs.link.Finish.new()
+    defer finish.release()
+    let link_limits = bs.link.Limits { sessions: config.ssh.sessions, drain_ms: config.http.drain_seconds * 1000 }
+    let entry = bs.link.begin(move doors, config.ssh.user, stopper, finish, link_limits)
+    let setup = bs.web.Setup {
+        address: address.clone(), public_url: config.public_url.clone(), trusted_proxies: config.http.trusted_proxies.clone(),
+        data: config.data.clone(), ssh: bs.web.SshAddress { user: config.ssh.user.clone(), host: config.ssh.host.clone(), port: config.ssh.port },
+    }
+    let setup_ssh = bs.ssh.Setup { user: config.ssh.user.clone(), host: ssh_host(config), port: config.ssh.port, data: config.data.clone() }
+    let stop = std.tasks.CancelSource.new()
+    defer stop.close()
+    let comparing_ends = stop.token()
+    let served = scope {
+        let link = fork {
+            provide { bs.ssh.Keys.Real(db), bs.ssh.Sessions.Real(db, setup_ssh), bs.ssh.Hooks.Real(db, config.data), bs.admin.ToServer(db, config.public_url) } {
+                bs.link.serve(entry)
+            }
+        }
+        // Besides the pushes that were open, anything can differ after a backup was restored.
+        let comparing = fork { compare_all(db, config.data, comparing_ends) }
+        let house = fork { maintain_until_halted(db, bs.store.Layout.new(config.data)) }
+        let served = provide { bs.web.Site(db, setup) } { try httpd.serve(move listener, stopper, limits) }
+        stopper.stop()
+        stop.cancel()
+        // It can go on where it was at the next start, so nobody waits for it.
+        bs.vcs.Engine.halt()
+        std.tasks.Task.join_ok(move comparing)
+        finish.tell()
+        // Sessions may take a while to finish. A second signal ends the process at once, as before.
+        while !finish.is_done() {
+            if (std.sys.Signals.wait(signals, .Some(100_000_000)) ?? Option<std.sys.Signal>.None) is .Some(_) { std.sys.Process.exit(130) }
+        }
+        std.tasks.Task.join_ok(move link)
+        std.tasks.Task.join_ok(move house)
+        served
+    }
+    bs.link.end(move entry)
+    if served is .Err(e) { fail not_started(e) }
+}
+
+/// The host in SSH addresses: `ssh.host`, or the one of `public_url`.
+priv fn ssh_host(config: bs.config.Config) -> str {
+    if config.ssh.host is .Some(host) { return host.clone() }
+    let .Some(url) = config.public_url else { return "HOST" }
+    let parts = url.split("://")
+    let place = parts[parts.len() - 1].clone()
+    let end = std.bytes.find_byte(place, 0, place.len(), ':')
+    // An address of IPv6 has colons itself.
+    if place.starts_with("[") { place[0..std.num.min(place.len(), std.bytes.find_byte(place, 0, place.len(), ']') + 1)].clone() } else { place[0..end].clone() }
+}
+
+/// Brings the record of pushes that a crash cut short up to date. Before anybody is served.
+priv fn repair(db: bs.store.Handle, data: str) needs { Machine, bs.secrets.Secrets, bs.web.Shared } fails { Problem } {
+    let done = provide {
+        bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(data)), bs.pushes.Git.Real, bs.pushes.Pushes.Live,
+    } {
+        bs.pushes.Pushes.repair_open() catch {
+            e => {
+                let reason = "$e"
+                std.Log.log(.Error, "pushes", "could not repair the record", [.Str("reason", reason)])
+                fail Problem { what: "The record of pushes that were cut short could not be repaired. ${e.message()}", next: "See the line before this one, then start the server again." }
+            },
+        }
+    }
+    log_repaired("repaired the record of pushes that were cut short", done)
+}
+
+/// Compares all repositories with the record, one after the other, until `stop` is cancelled.
+priv fn compare_all(db: bs.store.Handle, data: str, stop: std.tasks.CancelToken) needs { csqlite.Sys, std.sys.Clock, std.tasks.Tasks, std.Log, bs.secrets.Secrets, bs.web.Shared } {
+    provide {
+        bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(data)), bs.pushes.Git.Real, bs.pushes.Pushes.Live,
+    } {
+        match try bs.pushes.reconcile_all(|| stop.is_cancelled()) {
+            .Ok(done) => log_repaired("compared all repositories with the record", done),
+            .Err(e) => {
+                let reason = "$e"
+                std.Log.log(.Error, "pushes", "could not compare the repositories with the record", [.Str("reason", reason)])
+            },
+        }
+    }
+}
+
+priv fn log_repaired(what: str, done: bs.pushes.Repaired) needs { std.Log } {
+    for (id, reason) in done.problems {
+        std.Log.log(.Error, "pushes", "a repository could not be compared with the record", [.Int("repository", id), .Str("reason", bs.system.without_hazards(reason))])
+    }
+    if done.repositories == 0 { return }
+    std.Log.log(if done.changes > 0 { .Warn } else { .Info }, "pushes", what, [.Uint("repositories", done.repositories), .Uint("missing_changes", done.changes)])
+}
+
+/// The thread that maintains repositories.
+priv fn maintain_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
+    csqlite.Sys, std.sys.Clock, std.Log, bs.ops.Disk, bs.secrets.Secrets, bs.web.Shared, bs.vcs.Engine, bs.maintenance.Orders,
+} {
+    provide { bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live } {
+        bs.maintenance.keep_house(l)
+    }
+}
+
+/// The socket for sshd, if there is to be one. Before the store, as the port, so that a mistake in the
+/// settings does not update the database.
+priv fn open_ssh(config: bs.config.Config) -> Vec<bs.link.Door> needs { Machine } fails { Problem } {
+    let doors = Vec.new_linear<bs.link.Door>()
+    // One more for maintenance.
+    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 1
+    let most = std.tasks.Tasks.carrier_limit()
+    if need > most {
+        close_doors(move doors)
+        fail Problem {
+            what: "http.workers and ssh.sessions together need $need threads. On this machine the server can have at most $most.",
+            next: "Lower one of them. A session of Git over SSH counts twice.",
+            exit: .Misused,
+        }
+    }
+    let .Some(path) = config.ssh.socket else { return doors }
+    let user = config.ssh.user
+    let id = match try bs.link.user_id(user) {
+        .Ok(found) => found,
+        .Err(e) => {
+            close_doors(move doors)
+            fail Problem {
+                what: "Could not look up the user $user: ${e.kind.message()}.",
+                next: "Check that \"id $user\" works on this machine, then start the server again.",
+            }
+        },
+    }
+    let .Some(uid) = id else {
+        close_doors(move doors)
+        fail Problem {
+            what: "This machine has no user $user, which is ssh.user in the settings.",
+            next: "Create it as docs/SSH.md says, or remove ssh.socket from the settings to run without Git over SSH.",
+            exit: .Misused,
+        }
+    }
+    match try bs.link.open_door(path, .Ssh, 438, [uid]) {
+        .Ok(door) => doors.push_linear(move door),
+        .Err(e) => {
+            close_doors(move doors)
+            fail no_door(e, "Or choose another path with ssh.socket.")
+        },
+    }
+    doors
+}
+
+priv fn close_doors(move doors: Vec<bs.link.Door>) needs { Machine } {
+    for d in move doors { bs.link.Door.close(move d) }
+}
+
+/// Why there is no socket. `other` is one more way out.
+priv fn no_door(e: bs.link.DoorError, other: str) -> Problem {
+    let (what, next): (str, str) = match e {
+        .InUse { path } => ("Another server answers at the socket $path.", "Stop it first."),
+        .NotASocket { path } => ("There is something at $path that is not a socket. Nothing was changed.", "Move it away."),
+        .OpenDirectory { path } => ("Others could replace a socket in $path, because the directory belongs to somebody else or others may write to it.", "Make it belong to the user of the server, and let nobody else write to it, for example with mode 0755."),
+        .NameTooLong { path } => ("The name of the socket $path is too long.", "Use a name with fewer than 60 characters."),
+        .System { path, kind } => ("Could not make the socket $path: ${kind.message()}.", "Check that its directory exists and belongs to the user of the server. RuntimeDirectory= makes one with systemd."),
+    }
+    Problem { what, next: if other == "" { next } else { "$next $other" } }
 }
 
 priv fn log_opened(done: bs.store.Migrated) needs { std.Log } {

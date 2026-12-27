@@ -1,0 +1,130 @@
+/// The commands that sshd and Git run. They read no configuration, because their user may not be
+/// allowed to, and they write nothing to standard output that is not meant for whoever runs them.
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum SshArguments {
+    @cli.Command(help: r#"Say which key may log in
+
+sshd runs this as AuthorizedKeysCommand. The answer is one line for sshd, or none."#)
+    Keys(SshKeysArguments),
+    @cli.Command(help: r#"Pass one session of Git to the server
+
+sshd runs this for everybody who logs in with a key of Blood Source."#)
+    Session(SshSessionArguments),
+}
+
+@derive(cli.Command)
+pub struct SshKeysArguments {
+    @cli.Command(value_name: "SOCKET", help: "The ssh.socket of the server")
+    pub socket: str,
+    @cli.Command(positional: true, value_name: "USER", help: "Who logs in: %u in the configuration of sshd")
+    pub user: str,
+    @cli.Command(positional: true, value_name: "TYPE", help: "The type of the key: %t")
+    pub kind: str,
+    @cli.Command(positional: true, value_name: "KEY", help: "The key in base64: %k")
+    pub content: str,
+}
+
+@derive(cli.Command)
+pub struct SshSessionArguments {
+    @cli.Command(value_name: "SOCKET", help: "The ssh.socket of the server")
+    pub socket: str,
+    @cli.Command(value_name: "N", help: "The number of the key, from \"ssh keys\"")
+    pub key: i64,
+}
+
+@derive(Copy, cli.Command)
+pub enum HookArguments {
+    @cli.Command(help: "Ask the server whether a push may go on")
+    PreReceive,
+}
+
+priv fn ssh(a: SshArguments) -> Exit needs { Machine } fails { Problem } {
+    match a {
+        .Keys(k) => ssh_keys(k)?,
+        .Session(s) => ssh_session(s)?,
+    }
+}
+
+/// The most refs that a hook reads from Git, in bytes. The server takes a little less.
+priv const MOST_HOOK_INPUT: u64 = 100_000_000
+
+priv fn ssh_keys(a: SshKeysArguments) -> Exit needs { Machine } fails { Problem } {
+    let .Some(key) = bs.link.read_key(a.kind, a.content) else {
+        // A kind that Blood Source does not take, such as a certificate. sshd asks for every key that a
+        // client offers, so this is no mistake.
+        return .Fine
+    }
+    let id = bs.link.ask_key(a.socket, a.user, key) catch { e => fail call_failed(e) }
+    if id is .Some(n) {
+        let program = std.sys.Process.self_path() catch {
+            e => fail Problem { what: "The path of this program cannot be found: ${e.kind.message()}.", next: "Check that /proc is there." },
+        }
+        let line = bs.link.authorized_line(program, a.socket, n, key) ?? fail Problem {
+            what: "The path of this program or of the socket has characters that are not safe in a file of sshd: ${bs.system.quoted(program)}, ${bs.system.quoted(a.socket)}.",
+            next: "Install Blood Source and its socket under paths of letters, digits and the characters / . _ - only, such as /usr/bin/blood-source.",
+        }
+        print(line)?
+    }
+    .Fine
+}
+
+priv fn ssh_session(a: SshSessionArguments) -> Exit needs { Machine } fails { Problem } {
+    let command = variable("SSH_ORIGINAL_COMMAND")
+    // The server refuses a command that is too long anyway. A part that is still too long is enough for
+    // that, and fits into a frame.
+    let cut = command.floor_char_boundary(bs.link.MOST_COMMAND + 8)
+    let visit = bs.link.Visit {
+        key: a.key,
+        command: command[0..cut].clone(),
+        protocol: bs.link.clean_protocol(variable("GIT_PROTOCOL")),
+        connection: variable("SSH_CONNECTION"),
+    }
+    bs.link.run_session(a.socket, visit) catch { e => fail call_failed(e) }
+    .Fine
+}
+
+/// A variable of the environment. Bytes that are no text become signs that no command has.
+priv fn variable(name: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var_bytes(name) { .Some(bytes) => std.text.from_utf8_lossy(bytes), .None => "" }
+}
+
+priv fn hook(a: HookArguments) -> Exit needs { Machine } fails { Problem } {
+    match a { .PreReceive => pre_receive()? }
+}
+
+/// Git shows standard error to whoever pushes, and stops the push unless the exit code is 0.
+priv fn pre_receive() -> Exit needs { Machine } fails { Problem } {
+    let socket = variable(bs.link.HOOK_SOCKET)
+    let push = std.num.parse_i64(variable(bs.link.HOOK_PUSH)) ?? 0
+    if socket == "" || push == 0 {
+        fail Problem {
+            what: "This hook runs only inside a push that the server of Blood Source handles.",
+            next: "Push over HTTPS or SSH, not into the directory of the repository.",
+        }
+    }
+    let input = std.sys.Stdio.read_all_bytes(MOST_HOOK_INPUT) catch {
+        _ => fail Problem { what: "The list of branches and tags could not be read.", next: "Push fewer of them at once." },
+    }
+    let asked = bs.link.Hook { push, secret: variable(bs.link.HOOK_SECRET), quarantine: variable("GIT_QUARANTINE_PATH") }
+    match try bs.link.ask_hook(socket, asked, input) {
+        .Ok(_) => .Fine,
+        .Err(e) => {
+            // One line that Git puts "remote:" before, without the words of a command that failed.
+            std.sys.Stdio.eprintln(e.message())
+            .Failed
+        },
+    }
+}
+
+priv fn call_failed(e: bs.link.CallError) -> Problem {
+    Problem {
+        what: e.message(),
+        next: match e {
+            .NotRunning { .. } => "For whoever runs the server: see \"systemctl status blood-source\", and check that ssh.socket in its settings is this path.",
+            .NoAccess { .. } => "For whoever runs the server: ssh.user in its settings has to be the user whom sshd uses here.",
+            _ => "If it happens again, the log of the server says more.",
+        },
+    }
+}

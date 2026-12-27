@@ -36,15 +36,43 @@ test "a clash names the addresses" {
     assert clash([route("/a", 2000)]) == Option.Some("GET /a has an id outside its subject")
 }
 
-test "the id of a route stays within its subject" {
-    for r in bs.web.server.routes() { assert r.id > 0 && r.id < IDS }
+test "no account can have the name of an address" {
+    for r in all_routes() {
+        let first = r.path.split("/")[1]
+        if first.starts_with("{") { continue }
+        if !bs.names.is_reserved(bs.names.key(first)) { std.test.fail_msg("$first of ${r.path} is missing in bs.names.reserved") }
+        assert bs.names.is_reserved(first)
+    }
 }
 
-bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null }
+test "the id of a route stays within its subject" {
+    for r in bs.web.server.routes() { assert r.id > 0 && r.id < IDS }
+    for r in bs.web.signin.routes() { assert r.id > 0 && r.id < IDS }
+}
+
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.secrets.Secrets.Testing, bs.vcs.Sys }
+
+/// For [[bs.vcs.Engine.Of]] in tests of routes. It is not looked at before something needs Git.
+pub fn usual_git() -> bs.vcs.Found { bs.vcs.Found { program: "/usr/bin/git", version: bs.vcs.OLDEST, short: 4, long: 4 } }
+
+/// A server without an identity provider.
+pub layer NoProvider: bs.oidc.Provider {
+    fn button() -> Option<str> { .None }
+    fn start(_s: bs.oidc.Start) -> str fails { bs.oidc.Failure } { fail bs.oidc.Failure { kind: .Off, why: "" } }
+    fn finish(_r: bs.oidc.Return) -> bs.oidc.Person fails { bs.oidc.Failure } { fail bs.oidc.Failure { kind: .Off, why: "" } }
+}
 
 /// The checks run on a fresh store, because `Site` needs one.
-priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs { httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random } fails { http.RouteConflict } {
-    provide { Site(db, "") } { r.send()? }
+priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs {
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
+} fails { http.RouteConflict } { ask_in(r, db, "")? }
+
+/// As [[ask]], with the data directory that repositories are in.
+priv fn ask_in(r: httpd.Request, db: bs.store.Handle, data: str) -> httpd.Reply needs {
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
+} fails { http.RouteConflict } {
+    let setup = Setup { data: data.clone() }
+    provide { NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, Site(db, setup) } { r.send()? }
 }
 
 test "answers on a real store" {
@@ -104,18 +132,34 @@ priv layer Down: bs.system.System {
     fn status() -> bs.system.Status { bs.system.Status { version: "1", commit: "a", ready: false, schema: .None } }
 }
 
+priv layer NoDatabase: sql.Db {
+    fn dialect() -> sql.Dialect { .Sqlite }
+    fn run(_tx: sql.TxScope, _kind: sql.BatchKind, _s: str, _params: [sql.Val], _id: u64) -> sql.BatchOut fails { sql.Error } { fail sql.Error.Busy }
+    fn run_batch(_tx: sql.TxScope, _ops: [sql.BatchOp]) -> Vec<sql.BatchOut> fails { sql.Error } { fail sql.Error.Busy }
+    fn exec_script(_s: str) fails { sql.Error } { fail sql.Error.Busy }
+    fn begin(_mode: sql.TxMode) -> u64 fails { sql.Error } { fail sql.Error.Busy }
+    fn commit(_id: u64) fails { sql.Error } { fail sql.Error.Busy }
+    fn rollback(_id: u64) fails { sql.Error } { fail sql.Error.Busy }
+}
+
 /// The routes of `bs.web` with a database that does not answer.
-priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log } {
+priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std.sys.Clock, bs.secrets.Secrets, Shared } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for r in all_routes() { b.add(r.method, r.path, r.id, r.policy)? }
     }
     fn handle(mut call: httpd.Call) fails { httpd.Error } {
-        provide { Down, bs.assets.Embedded } { answer(mut call)? }
+        provide {
+            Down, NoDatabase, NoProvider, bs.assets.Embedded, FrontOf(Setup {}),
+            bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
+            bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
+            bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new("/")), bs.repositories.Repositories.Live, bs.repositories.Places.Live,
+            bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In("/"),
+        } { answer(mut call)? }
     }
 }
 
 test "without a database the process is healthy and not ready" {
-    provide { httpd.Io.Memory, bs.assets.Packed, std.Log.Null, SiteDown } {
+    provide { TestMachine, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, SiteDown } {
         assert httpd.Request.get("/healthz").send()?.status == 200
         let r = httpd.Request.get("/readyz").send()?
         assert r.status == 503 && std.json.decode<ErrorReply>(r.text())?.url == API_HELP

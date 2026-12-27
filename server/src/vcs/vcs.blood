@@ -1,0 +1,217 @@
+/// Everything the server does with repositories on the disk. It knows them only as directories:
+/// nothing here is about accounts, rights, the database or HTTP.
+///
+/// Whoever calls it has decided already that the caller may do it, see `bs.access`.
+namespace bs.vcs
+
+/// Reading and changing repositories. Every operation can fail with `Busy` when too many run, with
+/// `TooSlow` when its time is over, and with `NoRepository`. Commits are always given by their full
+/// id: [[VersionControl.resolve]] finds it.
+///
+/// What an operation changed is on disk when it returns, unless it says otherwise.
+pub shareable service VersionControl {
+    // Repositories.
+
+    /// Makes an empty repository in `dir`, which has to be missing or empty.
+    fn create(dir: str, default_branch: RefName, hash: HashKind) -> Repository fails { Error };
+    /// The branch that a clone checks out. It does not need to exist. `None` if there is none.
+    fn default_branch(repo: Repository) -> Option<RefName> fails { Error };
+    fn set_default_branch(repo: Repository, branch: RefName) fails { Error };
+    /// Whether it has neither a branch nor a tag.
+    fn is_empty(repo: Repository) -> bool fails { Error };
+
+    // Refs.
+
+    fn list_refs(repo: Repository, query: RefQuery) -> RefPage fails { Error };
+    fn read_ref(repo: Repository, name: RefName) -> Option<Ref> fails { Error };
+    /// Every ref with what it points to, except those of the server itself. Fails rather than leaving
+    /// one out, because for `bs.pushes` a ref that is missing here was deleted.
+    fn all_refs(repo: Repository) -> AllRefs fails { Error };
+    /// For each ref how many commits only it has, and how many only `base`. `None` for one that is gone.
+    fn ahead_behind(repo: Repository, names: Vec<RefName>, base: ObjectId) -> Vec<Option<AheadBehind>> fails { Error };
+    /// All of the changes or none, each only if the ref is what it should be before. No hook runs.
+    fn change_refs(repo: Repository, changes: Vec<RefChange>, message: str) fails { Error, RefProblem };
+    /// Syncs the directories that a push changed. The refs are the ones that it changed.
+    fn sync_push(repo: Repository, names: Vec<RefName>) fails { Error };
+    /// The commit that a name or id means. Any commit can be found by its id, also one that no
+    /// ref leads to.
+    fn resolve(repo: Repository, rev: Revision) -> ObjectId fails { Error };
+
+    // Files.
+
+    /// The entries of a directory, at most `most`.
+    fn directory(repo: Repository, commit: ObjectId, path: TreePath, most: u64) -> Directory fails { Error };
+    /// Everything in a directory and the directories in it, or in a commit. `root` can be either.
+    fn list_tree(repo: Repository, root: ObjectId, query: TreeQuery) -> TreePage fails { Error };
+    /// What is at `path`, or `None`.
+    fn find(repo: Repository, commit: ObjectId, path: TreePath) -> Option<Entry> fails { Error };
+    /// The commit that last changed each entry of a directory. Stops after `limit_ms` with what it has.
+    fn last_commits(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits fails { Error };
+    /// Size and kind of the file with this id, and at most `most` bytes starting at `from`.
+    fn read_file(repo: Repository, file: ObjectId, from: u64, most: u64) -> FilePart fails { Error };
+    /// The whole file, whatever its size.
+    fn open_file(repo: Repository, file: ObjectId) -> Stream fails { Error };
+    /// All files of a commit as an archive, in a folder of this name.
+    fn open_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat, folder: str) -> Stream fails { Error };
+
+    // History.
+
+    /// These commits in this order, at most [[MAX_COMMITS]].
+    fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error };
+    fn read_tag(repo: Repository, id: ObjectId) -> Tag fails { Error };
+    fn history(repo: Repository, query: HistoryQuery) -> History fails { Error };
+    /// How many commits led to `from`, itself included, without those that led to `without`.
+    /// With a path, only those that changed it. Stops counting at `most`.
+    fn count_commits(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count fails { Error };
+    fn compare(repo: Repository, base: ObjectId, head: ObjectId) -> Comparison fails { Error };
+    fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error };
+    /// Whether `old` led to `new`: moving a branch from one to the other loses nothing.
+    fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error };
+    /// As `is_ancestor` for any objects. False if one is no commit, also a tag of one, or is missing.
+    fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error };
+
+    // Changes.
+
+    fn diff(repo: Repository, query: DiffQuery) -> Diff fails { Error };
+    /// The whole diff as text, without limits.
+    fn open_diff(repo: Repository, base: DiffBase, head: ObjectId, format: PatchFormat) -> Stream fails { Error };
+    fn blame(repo: Repository, query: BlameQuery) -> Blame fails { Error };
+    /// Makes a commit. No ref leads to it until [[VersionControl.change_refs]] says so.
+    fn commit(repo: Repository, new: NewCommit) -> Written fails { Error, EditProblem };
+    /// Makes an annotated tag. As with a commit, no ref leads to it yet.
+    fn write_tag(repo: Repository, new: NewTag) -> ObjectId fails { Error };
+
+    // Content in pieces.
+
+    /// Appends at least one byte and at most `max`, waiting for them. 0 is the end. A failure on
+    /// the way is a failure here, so what ended with 0 is whole.
+    fn read(mut s: Stream, mut into: std.bytes.Bytes, max: u64) -> u64 fails { Error };
+    fn close(move s: Stream);
+
+    // Clients of Git.
+
+    /// The first answer over HTTP. [[advertisement_start]] goes before it.
+    fn advertise(repo: Repository, what: Exchange, options: ExchangeOptions) -> Stream fails { Error };
+    /// Starts the program for a client. [[pump]] does the rest.
+    fn open_session(repo: Repository, what: Exchange, options: ExchangeOptions) -> Session fails { Error };
+    /// What [[pump]] is made of. Waits for a moment at most.
+    fn wait_session(mut s: Session, wants: Wants) -> Ready fails { Error };
+    fn read_session(mut s: Session, mut into: std.bytes.Bytes) -> Option<u64> fails { Error };
+    fn write_session(mut s: Session, bytes: [u8]) -> u64 fails { Error };
+    fn close_session_input(mut s: Session);
+    fn finish_session(move s: Session) -> Ending fails { Error };
+    fn kill_session(move s: Session) -> Ending;
+
+    // Maintenance.
+
+    /// Packs new objects. Quick, and drops nothing. The old packs stay until
+    /// [[VersionControl.drop_replaced]]. Only one at a time may maintain a repository.
+    fn repack(repo: Repository) -> Replaced fails { Error };
+    /// Packs everything, and leaves out objects that no ref leads to and that are from before
+    /// `keep_since`, in seconds since 1970.
+    fn repack_all(repo: Repository, keep_since: i64) -> Replaced fails { Error };
+    /// Whether nothing would be missing without the old packs. After `repack_all`, a ref can lead to
+    /// what was left out. Ask while nobody can change a ref, and drop before anybody can.
+    fn can_drop(repo: Repository, replaced: Replaced) -> bool fails { Error };
+    /// Deletes the old packs. Not while a backup reads them.
+    fn drop_replaced(repo: Repository, replaced: Replaced) fails { Error };
+    /// Deletes objects in files of their own that are in packs too. Not while a backup reads them.
+    fn drop_packed(repo: Repository) fails { Error };
+    /// Makes histories of paths and last commits fast. `fresh` forgets commits that no ref leads to.
+    fn write_commit_graph(repo: Repository, fresh: bool) fails { Error };
+    fn count_objects(repo: Repository) -> ObjectCount fails { Error };
+    /// Removes temporary files and locks older than this many seconds, and answers their names.
+    fn remove_stale(repo: Repository, older_than_s: u64) -> Vec<str> fails { Error };
+    /// Checks the repository. An empty list means that all is well.
+    fn fsck(repo: Repository, kind: FsckKind) -> Vec<Finding> fails { Error };
+    /// All refs in the form of `packed-refs`, also those of the server itself. Git reads one after
+    /// the other, so this can mix two moments.
+    fn packed_refs(repo: Repository) -> Vec<u8> fails { Error };
+    /// Whether any ref leads to this object. `false` if it is missing.
+    fn is_reachable(repo: Repository, id: ObjectId) -> bool fails { Error };
+}
+
+/// Does it with the program `git`.
+pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
+    fn create(dir: str, default_branch: RefName, hash: HashKind) -> Repository fails { Error } { make_repository(dir, default_branch, hash)? }
+    fn default_branch(repo: Repository) -> Option<RefName> fails { Error } { read_default_branch(repo)? }
+    fn set_default_branch(repo: Repository, branch: RefName) fails { Error } { write_default_branch(repo, branch)? }
+    fn is_empty(repo: Repository) -> bool fails { Error } { has_no_refs(repo)? }
+
+    fn list_refs(repo: Repository, query: RefQuery) -> RefPage fails { Error } { page_of_refs(repo, query)? }
+    fn read_ref(repo: Repository, name: RefName) -> Option<Ref> fails { Error } { one_ref(repo, name)? }
+    fn all_refs(repo: Repository) -> AllRefs fails { Error } { read_all_refs(repo)? }
+    fn ahead_behind(repo: Repository, names: Vec<RefName>, base: ObjectId) -> Vec<Option<AheadBehind>> fails { Error } {
+        distances(repo, names, base)?
+    }
+    fn change_refs(repo: Repository, changes: Vec<RefChange>, message: str) fails { Error, RefProblem } { update_refs(repo, changes, message)? }
+    fn sync_push(repo: Repository, names: Vec<RefName>) fails { Error } {
+        // The objects first: a ref must never lead to something that a power failure took.
+        sync_objects(repo)?
+        sync_refs(repo, names)?
+    }
+    fn resolve(repo: Repository, rev: Revision) -> ObjectId fails { Error } { find_commit(repo, rev)? }
+
+    fn directory(repo: Repository, commit: ObjectId, path: TreePath, most: u64) -> Directory fails { Error } {
+        read_directory(repo, commit, path, most)?
+    }
+    fn list_tree(repo: Repository, root: ObjectId, query: TreeQuery) -> TreePage fails { Error } { page_of_tree(repo, root, query)? }
+    fn find(repo: Repository, commit: ObjectId, path: TreePath) -> Option<Entry> fails { Error } { find_entry(repo, commit, path)? }
+    fn last_commits(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits fails { Error } {
+        find_last_commits(repo, commit, path, limit_ms)?
+    }
+    fn read_file(repo: Repository, file: ObjectId, from: u64, most: u64) -> FilePart fails { Error } { read_file_part(repo, file, from, most)? }
+    fn open_file(repo: Repository, file: ObjectId) -> Stream fails { Error } { stream_file(repo, file)? }
+    fn open_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat, folder: str) -> Stream fails { Error } {
+        stream_archive(repo, commit, format, folder)?
+    }
+
+    fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error } { read_commits(repo, ids)? }
+    fn read_tag(repo: Repository, id: ObjectId) -> Tag fails { Error } { read_annotated_tag(repo, id)? }
+    fn history(repo: Repository, query: HistoryQuery) -> History fails { Error } { read_history(repo, query)? }
+    fn count_commits(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count fails { Error } {
+        count_history(repo, from, without, path, most)?
+    }
+    fn compare(repo: Repository, base: ObjectId, head: ObjectId) -> Comparison fails { Error } { compare_commits(repo, base, head)? }
+    fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error } { find_merge_base(repo, a, b)? }
+    fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error } { leads_to(repo, old, new)? }
+    fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error } { both_lead_to(repo, old, new)? }
+
+    fn diff(repo: Repository, query: DiffQuery) -> Diff fails { Error } { make_diff(repo, query)? }
+    fn open_diff(repo: Repository, base: DiffBase, head: ObjectId, format: PatchFormat) -> Stream fails { Error } {
+        stream_diff(repo, base, head, format)?
+    }
+    fn blame(repo: Repository, query: BlameQuery) -> Blame fails { Error } { find_blame(repo, query)? }
+    fn commit(repo: Repository, new: NewCommit) -> Written fails { Error, EditProblem } { write_commit(repo, new)? }
+    fn write_tag(repo: Repository, new: NewTag) -> ObjectId fails { Error } { write_tag_object(repo, new)? }
+
+    fn read(mut s: Stream, mut into: std.bytes.Bytes, max: u64) -> u64 fails { Error } { read_stream(mut s, mut into, max)? }
+    fn close(move s: Stream) { close_stream(move s) }
+
+    fn advertise(repo: Repository, what: Exchange, options: ExchangeOptions) -> Stream fails { Error } { stream_refs(repo, what, options)? }
+    fn open_session(repo: Repository, what: Exchange, options: ExchangeOptions) -> Session fails { Error } { start_session(repo, what, options)? }
+    fn wait_session(mut s: Session, wants: Wants) -> Ready fails { Error } { s.child.wait(wants)? }
+    fn read_session(mut s: Session, mut into: std.bytes.Bytes) -> Option<u64> fails { Error } { s.child.read(mut into, PIPE_BYTES)? }
+    fn write_session(mut s: Session, bytes: [u8]) -> u64 fails { Error } { s.child.write(bytes)? }
+    fn close_session_input(mut s: Session) { s.child.close_input() }
+    fn finish_session(move s: Session) -> Ending fails { Error } {
+        let Session { child, .. } = move s
+        Child.finish(move child)?
+    }
+    fn kill_session(move s: Session) -> Ending {
+        let Session { child, .. } = move s
+        Child.kill(move child)
+    }
+
+    fn repack(repo: Repository) -> Replaced fails { Error } { pack_new(repo)? }
+    fn repack_all(repo: Repository, keep_since: i64) -> Replaced fails { Error } { pack_all(repo, keep_since)? }
+    fn can_drop(repo: Repository, replaced: Replaced) -> bool fails { Error } { is_whole_without_old(repo, replaced)? }
+    fn drop_replaced(repo: Repository, replaced: Replaced) fails { Error } { delete_packs(repo, replaced.old)? }
+    fn drop_packed(repo: Repository) fails { Error } { delete_packed_loose(repo)? }
+    fn write_commit_graph(repo: Repository, fresh: bool) fails { Error } { graph_commits(repo, fresh)? }
+    fn count_objects(repo: Repository) -> ObjectCount fails { Error } { measure_objects(repo)? }
+    fn remove_stale(repo: Repository, older_than_s: u64) -> Vec<str> fails { Error } { remove_leftovers(repo, older_than_s)? }
+    fn fsck(repo: Repository, kind: FsckKind) -> Vec<Finding> fails { Error } { check_repository(repo, kind)? }
+    fn packed_refs(repo: Repository) -> Vec<u8> fails { Error } { list_packed_refs(repo)? }
+    fn is_reachable(repo: Repository, id: ObjectId) -> bool fails { Error } { is_led_to(repo, id)? }
+}

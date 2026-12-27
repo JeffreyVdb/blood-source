@@ -1,0 +1,569 @@
+/// The repositories as a part of a backup.
+///
+/// In a backup, each is a bare repository again, which `git clone` can read:
+///
+/// ```
+/// repositories/ab/ab….git/
+///   HEAD, config
+///   packed-refs        all refs, also those of the server itself, read before any object
+///   objects/pack/…     packs with what belongs to them
+///   objects/xx/…       objects in files of their own
+/// ```
+///
+/// Bitmaps, the index over all packs and the commit graph are left out: maintenance makes them again.
+/// So are the logs of refs, which are only a help.
+///
+/// Nobody waits for this. `maintenance.lock` keeps the server from deleting files of repositories, and
+/// all else that it does only adds some: what the refs lead to is there when they have been read, and
+/// it stays there until the end.
+///
+/// A repository that is damaged does not keep the others out of a backup. What there is of it is
+/// copied, the manifest says what is wrong, and `--keep` deletes nothing then: an older backup may have
+/// it whole.
+namespace bs.ops
+
+priv const REPOSITORIES: str = "repositories"
+
+/// The first version of the database that has repositories.
+priv const WITH_REPOSITORIES: i64 = 2
+
+/// A repository as a copy of the database knows it.
+@derive(Eq, sql.Row)
+priv struct KnownRepository {
+    id: i64,
+    storage_key: str,
+    owner: str,
+    name: str,
+}
+
+/// Where it is in a data directory and in a backup.
+priv fn KnownRepository.path(r: KnownRepository) -> str { "$REPOSITORIES/${r.storage_key[0..2]}/${r.storage_key}.git" }
+
+/// How people are told about it.
+priv fn titled(r: KnownRepository) -> str { "${r.owner}/${r.name} (${r.path()})" }
+
+@derive(Eq, sql.Row)
+priv struct KnownRef {
+    name: str,
+    target: str,
+    /// A push deleted it or replaced it with something else, so a ref of the server has to keep it.
+    is_replaced: bool = false,
+}
+
+/// The repositories in the database at `path`, deleted ones too. Nobody else has it open.
+priv fn known_repositories(path: str) -> Vec<KnownRepository> needs { csqlite.Sys } fails { csqlite.Failure } {
+    let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1, wait_ms: WAIT_MS })?
+    defer csqlite.Pool.close(move pool)
+    provide { csqlite.On(pool.handle()) } {
+        try {
+            if sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()? < WITH_REPOSITORIES { return [] }
+            sql"SELECT r.id, r.storage_key, a.name AS owner, r.name FROM repositories r JOIN accounts a ON a.id = r.owner_id ORDER BY r.storage_key"
+                .query_as<KnownRepository>()?
+        } catch {
+            _ => fail csqlite.Control.last_failure(),
+        }
+    }
+}
+
+/// What refs have to lead to: where the database says that they are, and what pushes replaced in the
+/// last days. Nothing but these pushes knows that the server's own refs were there, if a disk loses one.
+/// The time is that of the beginning of a push, which is never later than that in the name of the ref.
+priv fn known_refs(path: str, repository: i64) -> Vec<KnownRef> needs { csqlite.Sys, std.sys.Clock } fails { csqlite.Failure } {
+    let since = bs.db.now() - bs.maintenance.KEEP_DAYS * bs.db.DAY
+    let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1, wait_ms: WAIT_MS })?
+    defer csqlite.Pool.close(move pool)
+    provide { csqlite.On(pool.handle()) } {
+        // A repair notes what somebody changed without the server, who kept nothing of it.
+        sql"SELECT name, target, 0 AS is_replaced FROM refs WHERE repository_id = $repository
+            UNION SELECT c.name, c.old_target, 1 FROM pushes p JOIN events e ON e.push_id = p.id JOIN ref_changes c ON c.event_id = e.id
+            WHERE p.repository_id = $repository AND e.repository_id = $repository AND p.via <> 'repair' AND p.started_at >= $since
+                AND c.is_forced AND c.old_target IS NOT NULL
+            ORDER BY is_replaced, name, target".query_as<KnownRef>() catch {
+            _ => fail csqlite.Control.last_failure(),
+        }
+    }
+}
+
+/// How long a backup waits for the server to finish deleting files, which takes seconds at most.
+priv const SHARE_SECONDS: u64 = 300
+
+/// Keeps every process from deleting files of repositories until it is closed. `None` if the data
+/// directory never had any. Taken before the database is copied: then nothing that the copy names
+/// can be purged.
+priv fn hold_repositories(from: bs.store.Layout, nothing: str) -> Option<std.os.Fd> needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    let doing = "keep the server from deleting old files in ${from.repositories}"
+    let there = std.sys.Fs.exists(from.repositories) catch { e => fail refused(doing, e, nothing) }
+    if !there { return .None }
+    let fd = bs.repositories.open_maintenance_lock(from) catch { e => fail refused(doing, e, nothing) }
+    errdefer std.sys.Fs.close_quiet(move fd)
+    let begin = std.sys.Clock.now()
+    loop {
+        match try std.sys.Fs.lock(fd, .SharedNonBlocking) {
+            .Ok(_) => break,
+            .Err(e) => {
+                // Without locks here, the server cannot take its own either, and then deletes nothing.
+                if e.kind is .Other { code } && code == std.os.ENOTSUP { break }
+                if !(e.kind is .WouldBlock) { fail refused(doing, e, nothing) }
+                if elapsed_ms(begin) > SHARE_SECONDS * 1000 {
+                    fail Error { what: "The server has been deleting old files for $SHARE_SECONDS seconds.", next: "$nothing Try again later. If it stays so, look into the log of the server." }
+                }
+            },
+        }
+        std.time.sleep(std.time.millis(LOCK_PAUSE_MS))
+    }
+    .Some(move fd)
+}
+
+/// What the newest older backup of the same installation has, so that a pack need not be stored twice.
+priv struct Older {
+    dir: str,
+    files: std.Map<str, File>,
+    /// Repositories that were damaged in it. Their files are what its manifest says, damage included,
+    /// so nothing of them is linked.
+    damaged: std.Set<str>,
+    /// How many files with objects each repository has in it.
+    counts: std.Map<str, u64>,
+}
+
+/// The directory of the repository that a file with objects in a backup belongs to.
+priv fn owner_of(path: str) -> Option<str> {
+    let at = path.find(".git/objects/") ?? return .None
+    .Some(path[0..at + 4].clone())
+}
+
+/// `names` are the backups that were there when this one began.
+priv fn find_older(target: str, names: Vec<str>, instance: str) -> Option<Older> needs { std.sys.Fs } {
+    let i = names.len()
+    while i > 0 {
+        i -= 1
+        let dir = std.path.join(target, names[i])
+        // The hash of the manifest is checked, and what is linked is read below.
+        let m = read_manifest(dir) catch { Unusable { .. } => continue }
+        if m.instance != instance { continue }
+        let files: std.Map<str, File> = std.Map.new()
+        let counts: std.Map<str, u64> = std.Map.new()
+        for f in m.files {
+            files.insert(f.path.clone(), f.clone())
+            if owner_of(f.path) is .Some(r) { counts.insert(r.clone(), (counts.lookup(r) ?? 0) + 1) }
+        }
+        let damaged: std.Set<str> = std.Set.new()
+        for d in m.damaged { damaged.insert(d.path.clone()) }
+        return .Some(Older { dir, files, damaged, counts })
+    }
+    .None
+}
+
+/// What was copied.
+priv struct Copied {
+    files: Vec<File> = [],
+    repositories: u64 = 0,
+    /// Bytes that an older backup already had.
+    linked: u64 = 0,
+    damaged: Vec<Damaged> = [],
+}
+
+/// Copies every repository that the copy of the database names. Everything is on disk afterwards,
+/// except the entry of the directory `repositories` in `to`.
+priv fn copy_repositories(from: bs.store.Layout, to: str, older: Option<Older>, git: bs.vcs.EngineOptions) -> Copied needs { Machine } fails { Error } {
+    let out = Copied {}
+    let database = std.path.join(to, DATABASE_FILE)
+    let doing = "copy the repositories in ${from.repositories}"
+    let nothing = "No backup was made."
+    let all = known_repositories(database) catch { e => fail unreadable_copy(e, nothing) }
+    if all.is_empty() { return out }
+    let found = find_git(git, nothing)?
+    provide { bs.vcs.Engine.Of(found), bs.vcs.Git } {
+        try {
+            let top = std.path.join(to, REPOSITORIES)
+            std.sys.Fs.create_dir_mode(top, PRIVATE_DIR)?
+            for r in all {
+                let job = Job { from: std.path.join(from.root, r.path()), backup: to.clone(), below: r.path() }
+                std.sys.Fs.make_dir_all(std.path.parent(job.to()) ?? top)?
+                std.sys.Fs.create_dir_mode(job.to(), PRIVATE_DIR)?
+                let Taken { changed, broken } = copy_repository(job, older, mut out)?
+                if broken is .None {
+                    let known = known_refs(database, r.id) catch { e => fail unreadable_copy(e, nothing) }
+                    let wrong = problems_of(job.to(), known, if changed { [.Connectivity, .Loose] } else { [] })
+                    if !wrong.is_empty() { broken = .Some(wrong[0].clone()) }
+                }
+                if broken is .Some(reason) { out.damaged.push(Damaged { path: r.path(), name: "${r.owner}/${r.name}", reason: reason.clone() }) }
+                out.repositories += 1
+            }
+            // All at once, because one sync for each of many small files takes long.
+            sync_tree(top)?
+        } catch {
+            std.sys.IoError { kind, path } => fail refused(doing, std.sys.io(kind, path), nothing),
+            e => fail e,
+        }
+    }
+    out
+}
+
+priv fn unreadable_copy(e: csqlite.Failure, nothing: str) -> Error {
+    Error { what: "The copy of the database cannot be read: ${bs.store.describe_failure(e)}", next: "$nothing ${bs.store.advise_failure(e)}" }
+}
+
+priv fn find_git(git: bs.vcs.EngineOptions, nothing: str) -> bs.vcs.Found needs { Machine } fails { Error } {
+    bs.vcs.find_git(git) catch { e => fail Error { what: "${e.what()} Repositories are looked at with it.", next: "$nothing ${e.next()}" } }
+}
+
+/// One repository on its way.
+priv struct Job {
+    /// Its directory in the data directory.
+    from: str,
+    backup: str,
+    /// Its directory in the backup, as the manifest names it.
+    below: str,
+}
+
+priv fn Job.to(j: Job) -> str { std.path.join(j.backup, j.below) }
+
+/// How the copying of one repository went.
+priv struct Taken {
+    /// Something in it differs from the older backup, so it has to be looked at.
+    changed: bool = false,
+    /// What is wrong with the original. Then the copy has only what could be read.
+    broken: Option<str> = .None,
+}
+
+/// Copies one repository as far as it can be read. Fails only if the backup cannot be written.
+priv fn copy_repository(job: Job, older: Option<Older>, mut out: Copied) -> Taken needs { std.sys.Fs, std.sys.Clock, bs.vcs.VersionControl } fails { std.sys.IoError } {
+    let taken = Taken {}
+    for dir in ["refs", "objects", "objects/pack"] { std.sys.Fs.create_dir_mode("${job.to()}/$dir", PRIVATE_DIR)? }
+    if (try std.sys.Fs.exists(job.from)) is .Ok(false) {
+        taken.broken = .Some("Its directory is missing.")
+        return taken
+    }
+    for name in ["shallow", "objects/info/alternates"] {
+        // Without what they name, the copy is not whole, and the server never makes them.
+        if std.sys.Fs.exists("${job.from}/$name")? { taken.broken = .Some("It has the file $name, so it does not hold all of its objects.") }
+    }
+    match try stable_refs(bs.vcs.Repository.at(job.from)) {
+        .Ok(refs) => {
+            write_bytes("${job.to()}/packed-refs", refs)?
+            let file = File { path: "${job.below}/packed-refs", size: refs.len(), sha256: std.enc.hex_str(std.crypto.sha256(refs)) }
+            let same = older is .Some(o) && !o.damaged.contains(job.below) && o.files.lookup(file.path) == .Some(file.clone())
+            if !same { taken.changed = true }
+            out.files.push(file)
+        },
+        .Err(e) => { taken.broken = .Some("Its refs cannot be read. ${e.what()}") },
+    }
+    for name in ["HEAD", "config"] {
+        if take_file(job, name, .None, mut out, mut taken.broken)? { taken.changed = true }
+    }
+    // After the refs, so that whatever they lead to is among these.
+    let files = object_files(job.from) catch {
+        e => {
+            taken.broken = .Some("Its objects cannot be listed: $e.")
+            return taken
+        },
+    }
+    let linked: u64 = 0
+    for name in files {
+        let dir = std.path.parent("${job.to()}/$name") ?? job.to()
+        if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, PRIVATE_DIR)? }
+        if take_file(job, name, older, mut out, mut taken.broken)? { taken.changed = true } else { linked += 1 }
+    }
+    // Something that the older backup had is gone. Maintenance does that, and so does a failing disk.
+    if older is .Some(o) && (o.counts.lookup(job.below) ?? 0) != linked { taken.changed = true
+    }
+    taken
+}
+
+/// Copies one file, or links it from an older backup. Answers whether it was copied. A source that
+/// cannot be read is noted in `broken`, and only a target that cannot be written is a failure.
+priv fn take_file(job: Job, name: str, older: Option<Older>, mut out: Copied, mut broken: Option<str>) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (from, to, path) = ("${job.from}/$name", "${job.to()}/$name", "${job.below}/$name")
+    if older is .Some(o) && name.starts_with("objects/pack/") && !o.damaged.contains(job.below) && o.files.lookup(path) is .Some(had) {
+        if link_same(from, std.path.join(o.dir, path), had, to)? {
+            out.linked += had.size
+            out.files.push(had.clone())
+            return false
+        }
+    }
+    match try copy_file(from, to, false) {
+        .Ok(d) => {
+            out.files.push(File { path, size: d.size, sha256: d.sha256 })
+            // Git only looks into packs when it needs an object, so this is the moment to find out.
+            if name.starts_with("objects/pack/") && !has_true_end(to)? { broken = .Some("$name is damaged: it does not have the content that its last bytes are the hash of.") }
+        },
+        .Err(e) => {
+            if e.path == to { fail e }
+            remove_quietly_file(to)
+            broken = .Some("$name cannot be read: ${e.kind.message()}.")
+        },
+    }
+    // HEAD and config are always copied, and mean nothing here unless the refs differ too.
+    name.starts_with("objects/")
+}
+
+/// Makes `to` another name of `old`, if that is still what its manifest says and the server has the
+/// same pack. Files of packs never change, and all of them end with a hash of what is in them.
+///
+/// The old copy is read to its end, not the one of the server: this way every backup is known to
+/// be whole when it is made, also when the disk of either has gone bad since the last one.
+priv fn link_same(from: str, old: str, had: File, to: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let same = try { std.sys.Fs.stat(from)?.len == had.size && last_bytes(from)? == last_bytes(old)? }
+    if !(same is .Ok(true)) { return false }
+    // Fails where a file system has no links, or where a file has as many as it can.
+    if (try std.sys.Fs.link_os(std.path.OsPath.from_str(old), std.path.OsPath.from_str(to))).is_err() { return false }
+    if (try digest(to)) is .Ok(d) && d.size == had.size && d.sha256 == had.sha256 { return true }
+    std.sys.Fs.remove(to)?
+    false
+}
+
+/// Whether the last 20 bytes of a file of a pack are the SHA-1 of the rest, as Git makes them.
+priv fn has_true_end(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = std.sys.Fs.stat(path)?.len
+    if size <= 20 { return false }
+    let hash = std.crypto.Sha1.new()
+    let (at, end) = (0u64, std.bytes.Bytes.new())
+    let _ = read_through<std.sys.IoError>(path) { chunk =>
+        let rest = std.num.min(chunk.len(), std.u64.saturating_sub(size - 20, at))
+        hash.update(chunk[0..rest])
+        end.push_bytes(chunk[rest..chunk.len()])
+        at += chunk.len()
+    }?
+    std.enc.hex_str(hash.finish()) == std.enc.hex_str(end)
+}
+
+/// The end of a file, where Git puts the hash of the rest.
+priv fn last_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    let n = std.num.min<u64>(size, 64)
+    let out = std.bytes.Bytes.new()
+    let _ = std.sys.Fs.read_at(fd, size - n, n, mut out)?
+    out.into_vec()
+}
+
+priv fn remove_quietly_file(path: str) needs { std.sys.Fs } { let _ = (try std.sys.Fs.remove(path)).is_ok() }
+
+/// The files with objects in the repository at `dir`, below it: packs that are complete, and
+/// objects of their own. Neither what Git is still writing nor what can be made again.
+priv fn object_files(dir: str) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    // Loose ones first. Whatever is in neither when it is listed is newer than the refs.
+    for e in std.sys.Fs.list("$dir/objects")? {
+        if e.name.len() != 2 || !is_digits(e.name) { continue }
+        for o in std.sys.Fs.list("$dir/objects/${e.name}")? { if is_repository_file("objects/${e.name}/${o.name}") { out.push("objects/${e.name}/${o.name}") } }
+    }
+    let packs = [e.name.clone() for e in std.sys.Fs.list("$dir/objects/pack")?]
+    let indexed: std.Set<str> = std.Set.new()
+    for name in packs { if name.ends_with(".idx") { indexed.insert(name[0..name.len() - 4].clone()) } }
+    for name in packs {
+        // Git names the index last, so without one a pack is not finished.
+        let stem = name.split(".")[0].clone()
+        if is_repository_file("objects/pack/$name") && indexed.contains(stem) { out.push("objects/pack/$name") }
+    }
+    out
+}
+
+priv fn is_digits(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    text.len() > 0
+}
+
+/// Whether a repository in a backup may have a file of this name.
+priv fn is_repository_file(name: str) -> bool {
+    if name == "HEAD" || name == "config" || name == "packed-refs" { return true }
+    let parts = name.split("/")
+    if parts.len() != 3 || parts[0] != "objects" { return false }
+    let last = parts[2].clone()
+    if parts[1] != "pack" { return parts[1].len() == 2 && is_digits(parts[1]) && (last.len() == 38 || last.len() == 62) && is_digits(last) }
+    for ending in [".pack", ".idx", ".rev", ".mtimes"] {
+        if last.starts_with("pack-") && last.ends_with(ending) && is_digits(last[5..last.len() - ending.len()]) { return true }
+    }
+    false
+}
+
+/// How long refs that change all the time are read again.
+priv const REFS_MS: u64 = 2000
+
+/// All refs as they were at one moment. Git reads one after the other, so one reading can mix two
+/// moments: if a branch gets another name meanwhile, both names can be missing. Two readings that
+/// are the same show what was there between them.
+///
+/// Somebody could push without a pause to keep this from ending. Then the last reading counts, and
+/// what only the one before has is kept under a name of the server, so that nothing is missing.
+priv fn stable_refs(repo: bs.vcs.Repository) -> Vec<u8> needs { std.sys.Clock, bs.vcs.VersionControl } fails { bs.vcs.Error } {
+    let begin = std.sys.Clock.now()
+    let last: Option<Vec<u8>> = .None
+    loop {
+        let late = elapsed_ms(begin) > REFS_MS
+        match try bs.vcs.VersionControl.packed_refs(repo) {
+            .Ok(now) => {
+                if last is .Some(before) {
+                    if before == now { return now }
+                    if late { return with_lost(before, now, std.sys.Clock.wall().ns / 1_000_000) }
+                }
+                last = .Some(now)
+            },
+            // A ref that is deleted while Git reads it looks damaged for a moment.
+            .Err(.Damaged { detail }) => {
+                if elapsed_ms(begin) > DAMAGED_MS { fail bs.vcs.Error.Damaged { detail: detail.clone() } }
+                last = .None
+                std.time.sleep(std.time.millis(LOCK_PAUSE_MS))
+            },
+            .Err(e) => fail e,
+        }
+    }
+}
+
+/// How long a ref that cannot be read may be one that is about to go.
+priv const DAMAGED_MS: u64 = 3000
+
+/// `now`, and what only `before` names, under names as the server gives them to what a push replaced.
+priv fn with_lost(before: Vec<u8>, now: Vec<u8>, at_ms: i64) -> Vec<u8> {
+    let names: std.Set<str> = std.Set.new()
+    for (_, name) in read_refs(now) { names.insert(name.clone()) }
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(now)
+    let n: u64 = 0
+    for (target, name) in read_refs(before) {
+        if names.contains(name) { continue }
+        out.push_str("$target refs/blood-source/kept/$at_ms-0-$n\n")
+        n += 1
+    }
+    out.into_vec()
+}
+
+/// The targets and names in a list of refs.
+priv fn read_refs(list: [u8]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in std.text.from_utf8_lossy(list).lines() {
+        let at = line.find(" ") ?? continue
+        if line.starts_with("#") || line.starts_with("^") { continue }
+        out.push((line[0..at].clone(), line[at + 1..line.len()].clone()))
+    }
+    out
+}
+
+/// What is wrong with the repository in `dir`, which nobody changes: with its objects, looked at in
+/// each of the ways in `kinds`, and with its refs, compared with those that the database knows. Newer ones
+/// are fine, because the database was copied first. Lost ones are not.
+priv fn problems_of(dir: str, known: Vec<KnownRef>, kinds: Vec<bs.vcs.FsckKind>) -> Vec<str> needs { bs.vcs.VersionControl } {
+    let repo = bs.vcs.Repository.at(dir)
+    let out: Vec<str> = []
+    try {
+        for how in kinds {
+            let errors = [f.detail.clone() for f in bs.vcs.VersionControl.fsck(repo, how)? if f.is_error]
+            for i in 0..std.num.min(errors.len(), 3) { out.push("Git says: ${errors[i]}.") }
+            if errors.len() > 3 { out.push("Git found ${errors.len() - 3} more errors in it.") }
+        }
+        let refs = read_refs(bs.vcs.VersionControl.packed_refs(repo)?)
+        let targets: std.Map<str, str> = std.Map.new()
+        let all: std.Set<str> = std.Set.new()
+        for (target, name) in refs {
+            targets.insert(name.clone(), target.clone())
+            all.insert(target.clone())
+        }
+        let seen = all
+        for k in known {
+            // A push that came after the copy of the database replaced it. Then its history or a kept ref has it.
+            if targets.lookup(k.name) == .Some(k.target.clone()) || !seen.insert(k.target.clone()) { continue }
+            let id = bs.vcs.ObjectId.parse(k.target)
+            if id is .Some(o) && bs.vcs.VersionControl.is_reachable(repo, o)? { continue }
+            if k.is_replaced {
+                out.push("What a push replaced at ${bs.system.quoted(k.name)}, ${bs.system.quoted(k.target)}, is lost before its ${bs.maintenance.KEEP_DAYS} days are over.")
+                continue
+            }
+            out.push("The database knows ${bs.system.quoted(k.name)} at ${bs.system.quoted(k.target)}, and no ref leads there.")
+        }
+    } catch {
+        e => out.push("It cannot be read. ${e.what()}"),
+    }
+    out
+}
+
+priv fn check_repository_list(files: Vec<File>, mut problems: Vec<str>) {
+    for f in files {
+        if !f.path.starts_with("$REPOSITORIES/") { continue }
+        let parts = f.path.split("/")
+        let key: str = if parts.len() > 3 && parts[2].ends_with(".git") { parts[2][0..parts[2].len() - 4].clone() } else { "" }
+        let top = "$REPOSITORIES/${parts[1]}/$key.git/"
+        if !bs.store.is_storage_key(key) || parts[1] != key[0..2] || !is_repository_file(f.path[top.len()..f.path.len()]) {
+            problems.push("The manifest names ${bs.system.quoted(f.path)}, which does not belong to a repository in a backup.")
+        }
+    }
+}
+
+/// How `fill` restores a backup.
+@derive(Copy, Eq)
+priv enum Purpose {
+    /// For good: every file is copied and synced.
+    Restore,
+    /// For a look: packs may be links into the backup, and Git reads every object.
+    Check,
+}
+
+priv fn restore_repositories(from: str, files: Vec<File>, to: bs.store.Layout, purpose: Purpose) needs { Machine } fails { Error } {
+    let made: std.Set<str> = std.Set.new()
+    let any = false
+    for f in files {
+        if !f.path.starts_with("$REPOSITORIES/") { continue }
+        any = true
+        let target = std.path.join(to.root, f.path)
+        let dirs: Vec<str> = [std.path.parent(target) ?? to.root]
+        // `check_repository_list` has seen that there are three parts before the name.
+        let parts = f.path.split("/")
+        let repository = "${to.root}/${parts[0]}/${parts[1]}/${parts[2]}"
+        // Git wants these, also when there is nothing in them.
+        for name in ["refs", "objects/pack"] { dirs.push("$repository/$name") }
+        for dir in dirs { if made.insert(dir.clone()) { make_private(to.root, dir) catch { e => fail refused("create $dir", e, unfinished_advice(to.root)) } } }
+        if purpose == .Check && f.path.contains("/objects/pack/") {
+            let source = std.path.join(from, f.path)
+            if (try std.sys.Fs.link_os(std.path.OsPath.from_str(source), std.path.OsPath.from_str(target))).is_ok() { continue }
+        }
+        restore_file(from, f, target, false)?
+    }
+    if any && purpose == .Restore {
+        sync_tree(to.repositories) catch { e => fail refused("sync ${to.repositories}", e, unfinished_advice(to.root)) }
+    }
+}
+
+/// Creates `dir` and what is missing above it, inside `top`, for the owner alone.
+priv fn make_private(top: str, dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if dir == top || std.sys.Fs.exists(dir)? { return }
+    make_private(top, std.path.parent(dir) ?? top)?
+    std.sys.Fs.create_dir_mode(dir, PRIVATE_DIR)?
+}
+
+priv fn check_repositories(m: Manifest, restored: bs.store.Layout, purpose: Purpose, git: bs.vcs.EngineOptions) -> Vec<str> needs { Machine } {
+    let out: Vec<str> = []
+    let all = known_repositories(restored.database) catch { e => return ["The repositories in the database cannot be read: ${bs.store.describe_failure(e)}"] }
+    let there: std.Set<str> = std.Set.new()
+    for f in m.files {
+        let parts = f.path.split("/")
+        if parts.len() > 3 && parts[0] == REPOSITORIES { there.insert("${parts[0]}/${parts[1]}/${parts[2]}") }
+    }
+    let wanted: std.Set<str> = std.Set.new()
+    for r in all { wanted.insert(r.path()) }
+    for f in m.files {
+        let parts = f.path.split("/")
+        if parts.len() < 4 || parts[0] != REPOSITORIES { continue }
+        let path = "${parts[0]}/${parts[1]}/${parts[2]}"
+        // Once for each.
+        if wanted.insert(path.clone()) { out.push("$path belongs to no repository in the database.") }
+    }
+    if all.is_empty() { return out }
+    let found = find_git(git, "The repositories were not checked.") catch { e => return ["${e.what} ${e.next}"] }
+    provide { bs.vcs.Engine.Of(found), bs.vcs.Git } {
+        for r in all {
+            // Already known, and said elsewhere.
+            if m.damaged.any({ d => d.path == r.path() }) { continue }
+            if !there.contains(r.path()) {
+                out.push("The repository ${titled(r)} is not in the backup.")
+                continue
+            }
+            let known = known_refs(restored.database, r.id) catch { e => return ["The refs in the database cannot be read: ${bs.store.describe_failure(e)}"] }
+            let kind: bs.vcs.FsckKind = if purpose == .Check { .Full } else { .Connectivity }
+            for p in problems_of(std.path.join(restored.root, r.path()), known, [kind]) { out.push("The repository ${titled(r)} is damaged. $p") }
+        }
+    }
+    out
+}

@@ -1,0 +1,485 @@
+/// The API for accounts, in memory on a real store: who gets what at each address. The rules
+/// themselves are tested in `bs.access`, and the services beside their code.
+namespace bs.web
+
+bundle TownServices = {
+    bs.access.Operator.Local, bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
+    bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live,
+}
+
+/// Everybody, with what each sends to say who they are. Ada administers the site. Bob has the agent
+/// `bot`, and owns `acme` and `hidden`, which is private. Carol has nothing to do with any of it.
+priv struct Town {
+    db: bs.store.Handle,
+    /// The data directory, for tests that need repositories on disk.
+    data: str,
+    ada: Who,
+    bob: Who,
+    carol: Who,
+    bot: Who,
+    /// Bob, with a token that may only read accounts.
+    reader: Who,
+}
+
+/// A header and its value.
+@derive(Eq, Show)
+priv struct Who { header: str, value: str }
+
+priv fn stranger() -> Who { Who { header: "Accept", value: "*/*" } }
+
+priv const PASSWORD: str = "a good long password"
+
+priv fn settle(db: bs.store.Handle) -> Town needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    provide { bs.store.Database(db), TownServices } {
+        let who = bs.access.Operator.subject()
+        let ada = bs.accounts.Accounts.create_person(who, bs.accounts.NewPerson { name: "ada", is_admin: true, email: .Some("ada@example.com") })?.id
+        let bob = bs.accounts.Accounts.create_person(who, bs.accounts.NewPerson { name: "bob", email: .Some("bob@example.com") })?.id
+        let carol = bs.accounts.Accounts.create_person(who, bs.accounts.NewPerson { name: "carol", email: .Some("carol@example.com") })?.id
+        let bot = bs.accounts.Accounts.create_agent(who, bob, bs.accounts.NewAgent { name: "bot" })?.id
+        bs.signin.SignIn.set_password(who, bob, bs.signin.PasswordChange { password: PASSWORD.clone() })?
+        let _ = bs.organisations.Organisations.create(who, bob, bs.organisations.NewOrganisation { name: "acme" })?
+        let _ = bs.organisations.Organisations.create(who, bob, bs.organisations.NewOrganisation { name: "hidden", is_private: true })?
+        Town {
+            db, data: "", ada: session_of(ada)?, bob: session_of(bob)?, carol: session_of(carol)?, bot: token_of(who, bot, "all")?,
+            reader: token_of(who, bob, "read:user")?,
+        }
+    }
+}
+
+priv fn session_of(id: i64) -> Who needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    Who { header: "Cookie", value: "blood_source=${bs.sessions.start(id, bs.sessions.Client {})?.secret}" }
+}
+
+priv fn token_of(who: bs.access.Subject, id: i64, scope: str) -> Who needs { bs.tokens.Tokens } fails { bs.accounts.Problem } {
+    let made = bs.tokens.Tokens.create(who, id, bs.tokens.NewToken { name: "test", scopes: [scope.clone()] })?
+    Who { header: "Authorization", value: "token ${made.secret}" }
+}
+
+priv fn send(t: Town, who: Who, method: str, path: str, body: str) -> httpd.Reply needs {
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
+} fails { http.RouteConflict } {
+    let r = httpd.Request.new(method, path).with_header(who.header, who.value).with_header("Sec-Fetch-Site", "same-origin")
+    ask_in(if body == "" { r } else { r.with_body(std.bytes.of_str(body)) }, t.db, t.data)?
+}
+
+/// Sends a request and fails with everything about it unless the status is `want`. Answers the body.
+priv fn expect(t: Town, who: Who, method: str, path: str, body: str, want: u16) -> str needs {
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host, std.test.Asserts,
+} fails { http.RouteConflict } {
+    let r = send(t, who, method, path, body)?
+    if r.status != want { std.test.fail_msg("$method $path is ${r.status}, not $want: ${r.text()}") }
+    r.text().clone()
+}
+
+/// One field of a JSON object, as text.
+priv fn field(json: str, name: str) -> str {
+    let parts = json.split("\"$name\":")
+    let .Some(rest) = parts.get_view(1) else { return "" }
+    let end = std.num.min(std.bytes.find_byte(rest, 0, rest.len(), ','), std.bytes.find_byte(rest, 0, rest.len(), '}'))
+    let found = rest[0..end].clone()
+    found.replace("\"", "").clone()
+}
+
+/// What each address answers to a stranger, and to Carol, who has nothing to do with Bob, his
+/// organisation `hidden` and his agent. A new address needs a line here: decide who may use it.
+priv fn decisions() -> Vec<(str, u16, u16)> {
+    [
+        // For everybody.
+        ("GET /healthz", 200, 200),
+        ("GET /readyz", 200, 200),
+        ("GET /api/blood-source/v1/status", 200, 200),
+        ("GET /api/v1/version", 200, 200),
+        ("GET /api/v1/settings/api", 200, 200),
+        ("GET /api/v1/users/search", 200, 200),
+        ("GET /api/v1/users/{username}", 200, 200),
+        ("GET /api/v1/orgs", 200, 200),
+        ("GET /api/v1/repos/search", 200, 200),
+        ("GET /api/v1/users/{username}/repos", 200, 200),
+        ("GET /api/v1/repositories/{id}", 404, 404),
+
+        // Git. A session counts for nothing here. The table of who may do what is in `tests/git`.
+        ("GET /{owner}/{repo}/info/refs", 403, 403),
+        ("POST /{owner}/{repo}/git-upload-pack", 401, 401),
+        ("POST /{owner}/{repo}/git-receive-pack", 401, 401),
+
+        // For the account that asks.
+        ("GET /api/v1/user", 401, 200),
+        ("GET /api/v1/user/settings", 401, 200),
+        ("PATCH /api/v1/user/settings", 401, 200),
+        ("GET /api/v1/user/emails", 401, 200),
+        ("POST /api/v1/user/emails", 401, 201),
+        ("DELETE /api/v1/user/emails", 401, 204),
+        ("GET /api/v1/user/orgs", 401, 200),
+        ("GET /api/v1/user/keys", 401, 200),
+        ("POST /api/v1/user/keys", 401, 201),
+        ("GET /api/v1/user/keys/{id}", 401, 404),
+        ("DELETE /api/v1/user/keys/{id}", 401, 404),
+        ("POST /api/v1/orgs", 401, 201),
+        ("GET /api/v1/user/repos", 401, 200),
+        ("POST /api/v1/user/repos", 401, 201),
+        ("GET /api/blood-source/v1/deleted-repositories", 401, 200),
+        ("POST /api/blood-source/v1/deleted-repositories/{id}/undelete", 401, 404),
+        ("GET /api/blood-source/v1/agents", 401, 200),
+        ("POST /api/blood-source/v1/agents", 401, 201),
+        ("GET /api/blood-source/v1/sessions", 401, 200),
+        ("DELETE /api/blood-source/v1/sessions", 401, 200),
+        ("DELETE /api/blood-source/v1/sessions/{id}", 401, 404),
+
+        // Signing in. Without a provider, its addresses lead back to the page that says so.
+        ("GET /user/oauth2/oidc", 303, 303),
+        ("GET /user/oauth2/oidc/callback", 303, 303),
+        ("GET /api/blood-source/v1/sign-in", 200, 200),
+        ("POST /api/blood-source/v1/sign-in", 409, 409),
+        ("GET /api/blood-source/v1/session", 401, 200),
+        ("POST /api/blood-source/v1/session", 401, 401),
+        ("DELETE /api/blood-source/v1/session", 204, 204),
+        ("POST /api/blood-source/v1/invitation", 403, 403),
+        ("POST /api/blood-source/v1/invitation/accept", 403, 403),
+        ("PUT /api/blood-source/v1/password", 401, 204),
+
+        // Of another account.
+        ("GET /api/v1/users/{username}/orgs", 200, 200),
+        ("GET /api/v1/users/{username}/keys", 401, 403),
+        ("GET /api/v1/users/{username}/tokens", 401, 403),
+        ("POST /api/v1/users/{username}/tokens", 401, 403),
+        ("DELETE /api/v1/users/{username}/tokens/{token}", 401, 403),
+        ("GET /api/blood-source/v1/accounts/{username}/keys", 401, 403),
+        ("POST /api/blood-source/v1/accounts/{username}/keys", 401, 403),
+        ("DELETE /api/blood-source/v1/accounts/{username}/keys/{id}", 401, 403),
+        ("GET /api/blood-source/v1/accounts/{username}/tokens", 401, 403),
+        ("POST /api/blood-source/v1/accounts/{username}/tokens", 401, 403),
+        ("DELETE /api/blood-source/v1/accounts/{username}/tokens/{token}", 401, 403),
+        ("DELETE /api/blood-source/v1/agents/{username}", 401, 404),
+
+        // Of an organisation that neither may know of.
+        ("GET /api/v1/orgs/{org}", 404, 404),
+        ("PATCH /api/v1/orgs/{org}", 404, 404),
+        ("DELETE /api/v1/orgs/{org}", 404, 404),
+        ("POST /api/v1/orgs/{org}/rename", 404, 404),
+        ("GET /api/v1/orgs/{org}/repos", 404, 404),
+        ("POST /api/v1/orgs/{org}/repos", 404, 404),
+        ("POST /api/v1/org/{org}/repos", 404, 404),
+        ("GET /api/v1/orgs/{org}/members", 404, 404),
+        ("GET /api/v1/orgs/{org}/members/{username}", 404, 404),
+        ("DELETE /api/v1/orgs/{org}/members/{username}", 404, 404),
+        ("GET /api/v1/orgs/{org}/public_members", 404, 404),
+        ("GET /api/v1/orgs/{org}/public_members/{username}", 404, 404),
+        ("PUT /api/v1/orgs/{org}/public_members/{username}", 404, 404),
+        ("DELETE /api/v1/orgs/{org}/public_members/{username}", 404, 404),
+        ("GET /api/v1/orgs/{org}/teams", 401, 404),
+        ("GET /api/v1/teams/{id}", 401, 404),
+        ("GET /api/v1/teams/{id}/members", 401, 404),
+        ("GET /api/v1/teams/{id}/members/{username}", 401, 404),
+        ("PUT /api/v1/teams/{id}/members/{username}", 401, 404),
+        ("DELETE /api/v1/teams/{id}/members/{username}", 401, 404),
+        ("GET /api/blood-source/v1/organisations/{org}/members", 404, 404),
+        ("PUT /api/blood-source/v1/organisations/{org}/members/{username}", 404, 404),
+        ("DELETE /api/blood-source/v1/organisations/{org}/members/{username}", 404, 404),
+
+        // For administrators.
+        ("GET /api/v1/admin/users", 401, 403),
+        ("POST /api/v1/admin/users", 401, 403),
+        ("PATCH /api/v1/admin/users/{username}", 401, 403),
+        ("DELETE /api/v1/admin/users/{username}", 401, 403),
+        ("POST /api/v1/admin/users/{username}/rename", 401, 403),
+        ("POST /api/v1/admin/users/{username}/keys", 401, 403),
+        ("DELETE /api/v1/admin/users/{username}/keys/{id}", 401, 403),
+        ("POST /api/v1/admin/users/{username}/repos", 401, 403),
+        ("GET /api/blood-source/v1/invitations", 401, 403),
+        ("POST /api/blood-source/v1/invitations", 401, 403),
+        ("DELETE /api/blood-source/v1/invitations/{id}", 401, 403),
+    ]
+}
+
+/// Every field that any address needs: the others ignore what they do not know.
+priv const ANY_BODY: str = r#"{"name":"new-one","username":"new-two","new_name":"new-three","new_username":"new-four","title":"t","role":"reader","password":"a good long password","code":"x",
+    "scopes":["read:user"],"emails":["new@example.com"],"key":"ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAABAgMEBQYHCAkKCwwNDg8QERITFBUWFxgZGhscHR4f"}"#
+
+test "every address has a decision about strangers and unrelated people" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle(store.handle())?
+        t.data = tmp.join("data")?
+        let hidden = field(expect(t, t.bob, "GET", "/api/v1/orgs/hidden", "", 200)?, "id")
+
+        let table = decisions()
+        let wrong: Vec<str> = []
+        for r in all_routes() {
+            // Those have a table of their own, in repositories_tests.blood.
+            if r.path.contains("/repos/{owner}/{repo}") { continue }
+            let name = "${http.method_name(r.method)} ${r.path}"
+            let .Some((_, for_stranger, for_carol)) = table.find({ d => d.0 == name }) else {
+                wrong.push("$name has no line")
+                continue
+            }
+            // The numbers belong to nobody, or to a team of `hidden`.
+            let id = if r.path.contains("/teams/") { "${hidden}1" } else { "999" }
+            let path = r.path.replace("{owner}", "bob").replace("{repo}", "thing").replace("{username}", "bob").replace("{org}", "hidden").replace("{id}", id).replace("{token}", "999")
+            let body = match r.method { .Get => "", _ => ANY_BODY.clone() }
+            // Signed in anew for each, because some of them sign her out.
+            let carol = provide { bs.store.Database(t.db) } { session_of((bs.accounts.load_named("carol")? ?? fail bs.accounts.Problem.NotFound).id)? }
+            for (whose, who, want) in [("a stranger", stranger(), for_stranger), ("Carol", carol, for_carol)] {
+                let got = send(t, who, http.method_name(r.method), path, body)?
+                if got.status != want { wrong.push("$name answers ${got.status} to $whose, not $want: ${got.text()}") }
+            }
+        }
+        for (name, _, _) in table {
+            if !all_routes().any({ r => "${http.method_name(r.method)} ${r.path}" == name }) { wrong.push("$name does not exist") }
+        }
+        if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
+        assert wrong.is_empty()
+    }
+}
+
+test "people see and change their own account" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle(store.handle())?
+
+        let me = expect(t, t.bob, "GET", "/api/v1/user", "", 200)?
+        assert field(me, "login") == "bob" && field(me, "email") == "bob@example.com" && field(me, "is_admin") == "false"
+        assert field(expect(t, t.bot, "GET", "/api/v1/user", "", 200)?, "login") == "bot"
+        // The address is for oneself and administrators.
+        assert field(expect(t, stranger(), "GET", "/api/v1/users/bob", "", 200)?, "email") == ""
+        assert field(expect(t, t.carol, "GET", "/api/v1/users/bob", "", 200)?, "email") == ""
+        assert field(expect(t, t.ada, "GET", "/api/v1/users/bob", "", 200)?, "email") == "bob@example.com"
+        let _ = expect(t, stranger(), "GET", "/api/v1/users/nobody", "", 404)?
+
+        let settings = "/api/v1/user/settings"
+        let changed = expect(t, t.bob, "PATCH", settings, r#"{"description":"Hi","theme":"dark"}"#, 200)?
+        assert field(changed, "description") == "Hi" && field(changed, "hide_email") == "true"
+        // A field that is not sent stays.
+        let again = expect(t, t.bob, "PATCH", settings, r#"{"location":"Here"}"#, 200)?
+        assert field(again, "description") == "Hi" && field(again, "location") == "Here"
+        for body in [r#"{"description":1}"#, "[]", "", r#"{"website":"javascript:x"}"#, r#"{"hide_email":false}"#, r#"{"pronouns":"x"}"#] {
+            let _ = expect(t, t.bob, "PATCH", settings, body, 422)?
+        }
+        let _ = expect(t, t.reader, "GET", settings, "", 200)?
+        assert expect(t, t.reader, "PATCH", settings, r#"{"location":"x"}"#, 403)?.contains("write:user")
+
+        let emails = "/api/v1/user/emails"
+        assert field(expect(t, t.bob, "POST", emails, r#"{"emails":["b2@example.com"]}"#, 201)?, "verified") == "false"
+        let _ = expect(t, t.bob, "POST", emails, r#"{"emails":["b3@example.com","B2@example.com"]}"#, 422)?
+        assert !expect(t, t.bob, "GET", emails, "", 200)?.contains("b3@")
+        // The main one cannot go while there is another.
+        let _ = expect(t, t.bob, "DELETE", emails, r#"{"emails":["bob@example.com"]}"#, 422)?
+        let _ = expect(t, t.bob, "DELETE", emails, r#"{"emails":["b2@example.com"]}"#, 204)?
+
+        // What came from another site, or does not say from where, changes nothing.
+        for site in ["cross-site", "same-site", "none"] {
+            let r = httpd.Request.new("PATCH", settings).with_header(t.bob.header, t.bob.value).with_header("Sec-Fetch-Site", site)
+            assert ask(r.with_body(b"{}"), t.db)?.status == 403
+        }
+        let silent = httpd.Request.new("PATCH", settings).with_header(t.bob.header, t.bob.value).with_body(b"{}")
+        assert ask(silent, t.db)?.status == 403
+        // Wrong credentials are refused also where a stranger gets an answer.
+        assert send(t, Who { header: "Authorization", value: "token bs_pat_wrong" }, "GET", "/api/v1/version", "")?.status == 401
+        let gone = send(t, Who { header: "Cookie", value: "blood_source=wrong" }, "GET", "/api/v1/version", "")?
+        assert gone.status == 401 && (gone.header("Set-Cookie") ?? "").contains("Max-Age=0")
+    }
+}
+
+test "lists come in pages" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle(store.handle())?
+
+        let first = send(t, stranger(), "GET", "/api/v1/users/search?q=&limit=2&page=1", "")?
+        assert first.status == 200 && first.header("X-Total-Count") == Option.Some("4")
+        assert first.header("Link") == Option.Some("<http://test/api/v1/users/search?q=&limit=2&page=2>; rel=\"next\",<http://test/api/v1/users/search?q=&limit=2&page=2>; rel=\"last\"")
+        assert first.text().contains("\"ada\"") && first.text().contains("\"bob\"") && !first.text().contains("\"carol\"")
+        let last = send(t, stranger(), "GET", "/api/v1/users/search?limit=2&page=2", "")?
+        assert last.text().contains("\"carol\"") && (last.header("Link") ?? "").contains("rel=\"prev\"") && !(last.header("Link") ?? "").contains("next")
+        // Everything on one page needs no links.
+        assert send(t, stranger(), "GET", "/api/v1/users/search?limit=1000&page=x", "")?.header("Link") is .None
+        // Not even the number says that there is a private organisation.
+        assert send(t, stranger(), "GET", "/api/v1/orgs", "")?.header("X-Total-Count") == Option.Some("1")
+        assert send(t, t.bob, "GET", "/api/v1/orgs", "")?.header("X-Total-Count") == Option.Some("2")
+        assert send(t, t.carol, "GET", "/api/v1/users/bob/orgs", "")?.header("X-Total-Count") == Option.Some("0")
+    }
+}
+
+test "keys and tokens need somebody in person" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle(store.handle())?
+
+        let made = expect(t, t.bob, "POST", "/api/v1/user/keys", ANY_BODY, 201)?
+        assert field(made, "title") == "t" && field(made, "fingerprint").starts_with("SHA256:")
+        let _ = expect(t, t.bob, "POST", "/api/v1/user/keys", ANY_BODY, 422)?
+        let _ = expect(t, t.bob, "POST", "/api/v1/user/keys", r#"{"key":"nonsense"}"#, 422)?
+        let one = "/api/v1/user/keys/${field(made, "id")}"
+        let _ = expect(t, t.reader, "GET", one, "", 200)?
+        let _ = expect(t, t.carol, "GET", one, "", 404)?
+        let _ = expect(t, t.reader, "DELETE", one, "", 403)?
+        let _ = expect(t, t.bot, "POST", "/api/v1/user/keys", ANY_BODY, 403)?
+        // Administrators of the site do not get into the accounts of others.
+        let _ = expect(t, t.ada, "POST", "/api/v1/admin/users/bob/keys", ANY_BODY, 403)?
+        let _ = expect(t, t.bob, "DELETE", one, "", 204)?
+
+        let tokens = "/api/v1/users/bob/tokens"
+        let password = Who { header: "Authorization", value: "Basic ${std.enc.base64_str(std.bytes.of_str("bob:$PASSWORD"), .Standard)}" }
+        for who in [t.reader.clone(), t.bot.clone(), t.ada.clone()] { let _ = expect(t, who, "POST", tokens, ANY_BODY, 403)? }
+        let secret = field(expect(t, password, "POST", tokens, r#"{"name":"new","scopes":["read:user"]}"#, 201)?, "sha1")
+        let _ = expect(t, Who { header: "Authorization", value: "Bearer $secret" }, "GET", "/api/v1/user", "", 200)?
+        for body in [r#"{"name":"new","scopes":["read:user"]}"#, r#"{"name":"none"}"#, r#"{"name":"odd","scopes":["sudo"]}"#] {
+            let _ = expect(t, password, "POST", tokens, body, 400)?
+        }
+        let _ = expect(t, password, "POST", tokens, r#"{"name":"some","scopes":["all"],"repositories":[{"owner":"a","name":"b"}]}"#, 400)?
+        // Nobody sees the secret again.
+        assert !expect(t, password, "GET", tokens, "", 200)?.contains(secret)
+        let _ = expect(t, password, "DELETE", "$tokens/new", "", 204)?
+        let _ = expect(t, Who { header: "Authorization", value: "Bearer $secret" }, "GET", "/api/v1/user", "", 401)?
+
+        // A person looks after the agents.
+        let theirs = expect(t, t.bob, "POST", "/api/blood-source/v1/accounts/bot/tokens", r#"{"name":"week","scopes":["read:user"],"days":7}"#, 201)?
+        assert field(theirs, "token").starts_with(bs.tokens.PREFIX) && field(theirs, "expires_at") != "null"
+        let _ = expect(t, t.bob, "POST", "/api/blood-source/v1/accounts/bot/tokens", r#"{"name":"x","scopes":["read:user"],"days":0}"#, 422)?
+        let _ = expect(t, t.bob, "POST", "/api/blood-source/v1/accounts/bot/keys", ANY_BODY, 201)?
+        let _ = expect(t, t.carol, "GET", "/api/blood-source/v1/accounts/bot/keys", "", 403)?
+    }
+}
+
+test "organisations, their members and teams" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle(store.handle())?
+
+        let made = expect(t, t.carol, "POST", "/api/v1/orgs", r#"{"username":"club","visibility":"private","website":"https://club.example"}"#, 201)?
+        assert field(made, "visibility") == "private" && field(made, "name") == "club"
+        for body in [r#"{"username":"club"}"#, r#"{"username":"-"}"#, r#"{"username":"x","visibility":"limited"}"#, r#"{"username":"x","email":"a@b.c"}"#, "{}"] {
+            let _ = expect(t, t.carol, "POST", "/api/v1/orgs", body, 422)?
+        }
+
+        let acme = "/api/v1/orgs/acme"
+        let _ = expect(t, t.carol, "PATCH", acme, "{}", 403)?
+        let _ = expect(t, stranger(), "PATCH", acme, "{}", 401)?
+        assert field(expect(t, t.bob, "PATCH", acme, r#"{"description":"We"}"#, 200)?, "description") == "We"
+        let _ = expect(t, t.reader, "PATCH", acme, "{}", 403)?
+
+        // Outsiders do not learn that Bob belongs to it until he says so.
+        let _ = expect(t, t.carol, "GET", "$acme/members/bob", "", 404)?
+        let _ = expect(t, t.bob, "GET", "$acme/members/bob", "", 204)?
+        let _ = expect(t, t.bob, "GET", "$acme/public_members/bob", "", 404)?
+        let _ = expect(t, t.bob, "PUT", "$acme/public_members/bob", "", 204)?
+        let _ = expect(t, t.carol, "GET", "$acme/members/bob", "", 204)?
+        assert expect(t, stranger(), "GET", "$acme/public_members", "", 200)?.contains("\"bob\"")
+
+        let roles = "/api/blood-source/v1/organisations/acme/members"
+        let _ = expect(t, t.carol, "PUT", "$roles/carol", r#"{"role":"owner"}"#, 403)?
+        let _ = expect(t, t.bob, "PUT", "$roles/carol", r#"{"role":"boss"}"#, 422)?
+        assert field(expect(t, t.bob, "PUT", "$roles/carol", r#"{"role":"reader"}"#, 200)?, "role") == "reader"
+        assert field(expect(t, t.bob, "PUT", "$roles/carol", r#"{"role":"writer"}"#, 200)?, "role") == "writer"
+
+        let id = field(expect(t, t.bob, "GET", acme, "", 200)?, "id")
+        assert expect(t, t.carol, "GET", "$acme/teams", "", 200)?.contains("\"Owners\"")
+        let _ = expect(t, t.carol, "GET", "/api/v1/teams/${id}2/members/carol", "", 200)?
+        let _ = expect(t, t.carol, "GET", "/api/v1/teams/${id}1/members/carol", "", 404)?
+        for number in ["${id}4", "${id}0", "3", "-1", "x", "99999999999999999999"] { let _ = expect(t, t.bob, "GET", "/api/v1/teams/$number", "", 404)? }
+        let _ = expect(t, t.carol, "PUT", "/api/v1/teams/${id}1/members/carol", "", 403)?
+        // One more team takes nothing away, and one team less ends the membership.
+        let _ = expect(t, t.bob, "PUT", "/api/v1/teams/${id}3/members/carol", "", 409)?
+        let _ = expect(t, t.bob, "PUT", "/api/v1/teams/${id}1/members/carol", "", 204)?
+        let _ = expect(t, t.bob, "DELETE", "/api/v1/teams/${id}2/members/carol", "", 404)?
+        let _ = expect(t, t.bob, "DELETE", "/api/v1/teams/${id}1/members/carol", "", 204)?
+        let _ = expect(t, t.bob, "GET", "$acme/members/carol", "", 404)?
+        // Somebody has to own it.
+        let _ = expect(t, t.bob, "DELETE", "$acme/members/bob", "", 422)?
+
+        let _ = expect(t, t.bob, "POST", "$acme/rename", r#"{"new_name":"apex"}"#, 204)?
+        let moved = send(t, t.bob, "GET", "$acme/members?limit=1", "")?
+        assert moved.status == 307 && moved.header("Location") == Option.Some("/api/v1/orgs/apex/members?limit=1")
+        let _ = expect(t, t.bob, "DELETE", "/api/v1/orgs/apex", "", 204)?
+        let _ = expect(t, t.bob, "GET", "/api/v1/orgs/apex", "", 404)?
+        // A person is no organisation.
+        let _ = expect(t, t.bob, "GET", "/api/v1/orgs/bob", "", 404)?
+    }
+}
+
+test "administrators of the site" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle(store.handle())?
+
+        let users = "/api/v1/admin/users"
+        assert field(expect(t, t.ada, "POST", users, r#"{"username":"dan","email":"dan@example.com"}"#, 201)?, "email") == "dan@example.com"
+        for body in [r#"{"username":"dan"}"#, r#"{"username":"e","password":"a good long password"}"#, r#"{"username":"e","restricted":true}"#, r#"{"email":"e@example.com"}"#] {
+            let _ = expect(t, t.ada, "POST", users, body, 422)?
+        }
+        assert expect(t, t.ada, "GET", users, "", 200)?.contains("dan@example.com")
+        // His organisations would have nobody left.
+        let _ = expect(t, t.ada, "PATCH", "$users/bob", r#"{"active":false,"full_name":"Bob"}"#, 422)?
+        provide { bs.store.Database(t.db) } {
+            let _ = bs.db.run(sql"INSERT INTO organisation_members (organisation_id, account_id, role, is_public, created_at)
+                SELECT o.id, p.id, 'owner', 0, 1 FROM accounts o JOIN accounts p ON p.name = 'carol' WHERE o.kind = 'organisation'
+                ON CONFLICT DO UPDATE SET role = 'owner'")?
+        }
+        let shut = expect(t, t.ada, "PATCH", "$users/bob", r#"{"active":false,"full_name":"Bob"}"#, 200)?
+        assert field(shut, "active") == "false" && field(shut, "prohibit_login") == "true" && field(shut, "full_name") == "Bob"
+        // At once, and the agent with him.
+        for who in [t.bob.clone(), t.reader.clone(), t.bot.clone()] { let _ = expect(t, who, "GET", "/api/v1/user", "", 401)? }
+        let back = expect(t, t.ada, "PATCH", "$users/bob", r#"{"active":true,"admin":true,"email":"new@example.com"}"#, 200)?
+        assert field(back, "active") == "true" && field(back, "is_admin") == "true" && field(back, "email") == "new@example.com"
+        let _ = expect(t, t.ada, "PATCH", "$users/hidden", "{}", 404)?
+        let _ = expect(t, t.ada, "POST", "$users/dan/rename", r#"{"new_username":"daniel"}"#, 204)?
+        let _ = expect(t, t.ada, "DELETE", "$users/daniel", "", 204)?
+        let _ = expect(t, t.ada, "GET", "/api/v1/users/daniel", "", 404)?
+
+        let invitations = "/api/blood-source/v1/invitations"
+        let made = expect(t, t.ada, "POST", invitations, "{}", 201)?
+        assert field(made, "url") == "http://test/invite#${field(made, "code")}" && field(made, "created_by") == "ada"
+        let listed = expect(t, t.ada, "GET", invitations, "", 200)?
+        assert field(listed, "id") == field(made, "id") && field(listed, "code") == "null"
+        let _ = expect(t, t.ada, "POST", invitations, r#"{"days":31}"#, 422)?
+        let _ = expect(t, t.ada, "DELETE", "$invitations/${field(made, "id")}", "", 204)?
+    }
+}
+
+test "agents and sessions" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle(store.handle())?
+
+        let agents = "/api/blood-source/v1/agents"
+        assert field(expect(t, t.carol, "POST", agents, r#"{"name":"helper"}"#, 201)?, "login") == "helper"
+        assert expect(t, t.carol, "GET", agents, "", 200)?.contains("\"helper\"")
+        for who in [t.bot.clone(), t.reader.clone()] { let _ = expect(t, who, "POST", agents, r#"{"name":"more"}"#, 403)? }
+        let _ = expect(t, t.bob, "DELETE", "$agents/helper", "", 404)?
+        let _ = expect(t, t.carol, "DELETE", "$agents/helper", "", 204)?
+
+        let sessions = "/api/blood-source/v1/sessions"
+        let other = provide { bs.store.Database(t.db) } {
+            let .Some(carol) = bs.accounts.load_named("carol")? else { fail bs.accounts.Problem.NotFound }
+            session_of(carol.id)?
+        }
+        let all = expect(t, t.carol, "GET", sessions, "", 200)?
+        assert all.split("\"id\"").len() == 3 && all.split("\"current\":true").len() == 2
+        assert expect(t, t.carol, "DELETE", sessions, "", 200)? == r#"{"ended":1}"#
+        let _ = expect(t, other, "GET", "/api/v1/user", "", 401)?
+        let mine = field(expect(t, t.carol, "GET", sessions, "", 200)?, "id")
+        let _ = expect(t, t.bob, "DELETE", "$sessions/$mine", "", 404)?
+        let _ = expect(t, t.carol, "DELETE", "$sessions/$mine", "", 204)?
+        let _ = expect(t, t.carol, "GET", sessions, "", 401)?
+    }
+}

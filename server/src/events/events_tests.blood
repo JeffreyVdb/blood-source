@@ -1,0 +1,18 @@
+/// Following the events.
+namespace bs.events
+
+test "whoever follows the events misses none and sees none twice" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        for kind in ["a", "b", "c", "d"] { let _ = record(kind, .None, .None, .None, "{}")? }
+        assert position("search")? == 0
+        let news = unread("search", 2)?
+        assert news.len() == 2 && news[0].kind == "a" && news[1].kind == "b"
+        advance("search", news[1].id)?
+        // It never goes back.
+        advance("search", news[0].id)?
+        assert position("search")? == news[1].id
+        let rest = unread("search", 10)?
+        assert rest.len() == 2 && rest[0].kind == "c" && unread("ci", 10)?.len() == 4
+    }
+}

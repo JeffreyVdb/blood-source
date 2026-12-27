@@ -1,0 +1,25 @@
+namespace bs.names
+
+priv fn account(name: str) -> Option<BadName> { match try check_account(name) { .Ok(_) => .None, .Err(e) => .Some(e) } }
+priv fn repository(name: str) -> Option<BadName> { match try check_repository(name) { .Ok(_) => .None, .Err(e) => .Some(e) } }
+
+test "names of accounts" {
+    let good: Vec<str> = ["ada", "Ada", "a", "7", "a-b_c.d", "x".repeat(39)]
+    for name in good { assert account(name) is .None }
+    let bad: Vec<(str, BadName)> = [
+        ("", .Empty), ("x".repeat(40), .TooLong { most: 39 }), ("a b", .Character), ("ä", .Character), ("a/b", .Character),
+        ("a\n", .Character), ("-a", .Marks), ("a-", .Marks), ("a--b", .Marks), ("a.-b", .Marks), ("..", .Marks), (".", .Marks),
+        ("a.git", .Ending), ("a.GIT", .Ending), ("api", .Reserved), ("API", .Reserved), ("Healthz", .Reserved),
+    ]
+    for (name, why) in bad { assert (name.clone(), account(name)) == (name.clone(), .Some(why)) }
+}
+
+test "names of repositories" {
+    let good: Vec<str> = ["engine", ".profile", "a--b", "-x", "api", "x".repeat(100)]
+    for name in good { assert repository(name) is .None }
+    let bad: Vec<(str, BadName)> = [
+        ("", .Empty), ("x".repeat(101), .TooLong { most: 100 }), (".", .Reserved), ("..", .Reserved), ("a/b", .Character),
+        ("a b", .Character), ("a.git", .Ending), (".git", .Ending), ("a.lock", .Ending), ("a\0", .Character),
+    ]
+    for (name, why) in bad { assert (name.clone(), repository(name)) == (name.clone(), .Some(why)) }
+}

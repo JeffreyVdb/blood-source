@@ -32,7 +32,131 @@ Read from the installed T3 Code, nightly 0.1.18 of 2026-12-26. Its minified code
 - **`fj`** (Forgejo): 0.7.0 is installed here. Groups: `repo`, `issue`, `pr`, `milestone`, `wiki`, `actions` (tasks, variables, secrets, dispatch), `release`, `tag`, `user`, `org`, `auth`, `whoami`.
 - **`gt`** (Gitea), and its predecessor `tea`.
 
-Which paths each command calls is not established yet. "100%" means that every command does what it does against Forgejo, or that the exception is listed here.
+Which paths the other groups call is not established yet; for `auth`, `whoami`, `user` and `org` see below. "100%" means that every command does what it does against Forgejo, or that the exception is listed here.
+
+### What fj 0.7.0 calls for accounts
+
+Seen in the log of a running server on 2026-12-27. `tests/accounts/run.py` runs most of these commands against the real binary.
+
+| Command | Requests under `/api/v1` |
+|---|---|
+| `auth add-token` | `GET repos/search?limit=1`. It keeps the token whatever the answer is, 404 included |
+| `whoami`, `user view` | `GET user` |
+| `user view NAME`, `user search` | `GET users/{name}`, `GET users/search` |
+| `user orgs [NAME]` | `GET user/orgs`, `GET users/{name}/orgs` |
+| `user edit bio`, `name`, `location`, `website` | `PATCH user/settings` |
+| `user edit email` | `POST user/emails`, `DELETE user/emails` with a body, `PATCH user/settings` for the visibility |
+| `user key list`, `view`, `upload`, `delete` | `GET user/keys`, `GET user/keys/{id}`, `POST user/keys`, `DELETE user/keys/{id}` |
+| `org list`, `org list --only-member-of` | `GET orgs`, `GET user/orgs` |
+| `org create`, `org edit` | `POST orgs`, `PATCH orgs/{org}` |
+| `org view` | `GET orgs/{org}`, its `members` and its `teams` |
+| `org members` | `GET user`, `GET orgs/{org}/members/{me}`, `GET orgs/{org}/members` |
+| `org visibility` | `GET user`, `GET orgs/{org}/members/{me}`, then `GET`, `PUT` or `DELETE orgs/{org}/public_members/{me}` |
+| `org team list`, `view` | `GET orgs/{org}/teams` |
+| `org team member list`, `add`, `rm` | `GET orgs/{org}/teams`, then `GET teams/{id}/members`, or `PUT` or `DELETE teams/{id}/members/{name}` |
+
+`fj org visibility ORG --set public` sends `DELETE public_members/{me}` and says that you are public now. That is a mistake in fj 0.7.0, whatever the server.
+
+`follow`, `block`, `activity` and `gpg` have no addresses here yet.
+
+### What fj 0.7.0 calls for repositories
+
+Seen in the same way on 2026-12-27. `tests/repos/run.py` runs these commands, unless the table says otherwise. `R` is `repos/{owner}/{repo}`.
+
+| Command | Requests under `/api/v1` | Works |
+|---|---|---|
+| `repo create`, `org repo create` | `POST user/repos`, `POST orgs/{org}/repos` | Yes. Without `--private`, fj asks for a public one |
+| `repo view` | `GET R` | Yes, also with an earlier name |
+| `repo readme` | `GET R/contents`, `GET R/raw/{file}` | Yes |
+| `repo edit` | `PATCH R` | Name, description, website, default branch, private, archived. `--template true` and mirrors are refused |
+| `repo delete` | `DELETE R` | Yes. It can be undone for 30 days |
+| `repo browse` | none | It opens `/{owner}/{repo}`, where the web interface has no page yet |
+| `repo clone` | `GET R`, then Git from `clone_url` | Over HTTP: public ones yes, private ones if git has the token in a credential helper, because fj does not pass its own on to Git. Not tried with `--ssh` |
+| `repo fork` | `POST R/forks` | No. The answer is 422 with a sentence, which fj shows |
+| `repo watch-status`, `watch` | `GET R/subscription`, `PUT` | It says that you are not subscribed. Watching fails with 405 |
+| `repo star-status`, `star` | `GET user/starred/{owner}/{repo}`, `GET R`, `PUT` | It says that you have not starred it. Starring fails with 404 |
+| `repo migrate` | `POST repos/migrate` | No: 404. Seen once by hand |
+| `repo units`, `repo labels` | not looked at | No |
+| `tag create`, `list`, `view`, `delete` | `POST R/tags`, `GET R/tags`, `GET R/tags/{tag}`, `DELETE R/tags/{tag}` | Yes |
+| `org repo list`, `user repos [NAME]` | `GET orgs/{org}/repos`, `GET user/repos`, `GET users/{name}/repos` | Yes |
+
+fj shows our sentence for the statuses that the API description names for an address. For others it shows only the number.
+
+### Version
+
+`/api/v1/version` answers `17.0.0+gitea-1.22.0-blood-source-<our version>`. Clients read a version of Forgejo there and compare it to know what a server can do.
+- `17.0.0` is the version whose API description we follow.
+- `+gitea-1.22.0` is how Forgejo itself names the Gitea version whose API it answers. Its documentation tells programs to look for it there.
+- Our name and version come last. What stands behind `+` does not count when versions are compared. Behind a `-` it would make the version a preview, which is older than 17.0.0 for a client that asks for at least that.
+
+It does not claim that everything of 17.0.0 is there. This page says what is.
+
+### Accounts: where Blood Source differs from Forgejo
+
+What is asked for and does not exist here is refused with 422 rather than ignored, if somebody would rely on it. Fields that are only about looks, and unknown ones, are ignored.
+
+| Area | Difference |
+|---|---|
+| Acting for others | `Sudo` and `?sudo=` are refused with 403 |
+| Wrong credentials | 401 everywhere, also where a stranger would get an answer |
+| Email addresses | Always hidden from others: `email` is empty, and `hide_email: false` is refused. An organisation has none |
+| Profile | No pictures, pronouns, followers or stars. The fields are there, empty or 0. `last_login` is never known |
+| Visibility | Organisations are `public` or `private`. `limited` is refused. People are always public |
+| Keys | A token can read them with `read:user`, but not add or delete them: 403. So `fj user key upload` does not work. Use `blood-source admin key add`. `read_only` keys do not exist |
+| Tokens | Only with a password or a session, as in Forgejo. At least one scope is needed. Tokens for some repositories, or with an end, are made at our own address |
+| Members | `GET orgs/{org}/members/{name}` answers outsiders 204 or 404 for public members, without the redirect to `public_members` |
+| Teams | The three roles of an organisation look like the teams `Owners`, `Writers` and `Readers`. They cannot be created, changed or deleted. A member is in exactly one. Adding somebody to a higher one moves them there, and to a lower one is answered with 409, because in Forgejo one more team never takes anything away |
+| Administrators | They cannot set passwords, or add keys to other accounts: 403 or 422. `restricted` accounts do not exist. `active: false` and `prohibit_login: true` both disable. Reading `admin/` needs `write:admin` |
+| Deleting an account | Refused while it owns repositories, also with `purge`. The one who runs the server can undo it for 30 days |
+| An earlier name | 307 to the same address with the new name |
+
+### Repositories: where Blood Source differs from Forgejo
+
+`tests/repos/shapes.json` has the names and types of the fields from the API description, and `tests/repos/run.py` compares our answers with them. What the values mean comes from the documentation and from what a public server answered. Whether every client gets along with the values has only been tried with fj.
+
+| Area | Difference |
+|---|---|
+| Creating | Private unless `private: false` is sent. `gitignores`, `license`, `issue_labels`, `template: true` and `sha256` are refused with 422. `auto_init` makes a README |
+| Changing | `has_wiki: true` and the like, `template: true` and `mirror_interval` are refused, because there is none of that yet. Settings for merging are ignored |
+| What a repository has | `has_issues`, `has_wiki`, `has_pull_requests`, `has_releases`, `has_packages`, `has_projects`, `has_actions` and all `allow_*` are false until they exist |
+| `size` | In KiB, as last measured |
+| Transferring | Happens at once, with 202. The receiver is yourself or an organisation in which you may create repositories. `transfer/accept` and `reject` do not exist, and `team_ids` is refused |
+| Deleting | Hides it for 30 days, see below |
+| An earlier name | 307 to the same address with the new name, for all methods and only for those who may read it. Not 301, because another repository can take the name |
+| Archived | Changes are refused with 423 |
+| Search | `uid` finds only what the account owns. That somebody helps elsewhere is not told. Nothing is a fork, mirror, template, starred, or has a topic |
+| Collaborators | Only administrators of the repository see the list. Others can ask for their own `permission` |
+| `assignees` | The people and agents who may write, for those who may write themselves |
+| `forks`, `stargazers`, `subscribers`, `topics`, `languages` | Empty. `languages` is an empty object, because nobody counts them yet |
+| Branches | Never `protected`. `POST` and `PATCH` check whether another name is in the way: 409, and 422 when renaming. Renaming the default branch makes the new one the default |
+| Tags | One that points to a file or directory is only in `git/refs` |
+| `git/refs`, `branches`, `tags` | Beyond 100,000 refs nothing is counted or listed, and the total is missing. `git/refs` has at most 5000 in one answer, with `X-Total-Count`. `refs/blood-source/` is not in it |
+| Signatures | Always `verified: false`. If there is one, `reason` says that nobody checked it |
+| Commits | `author` and `committer` are the accounts with this confirmed address, or null. `stats` and `files` are null when they took too long: 10 seconds for one answer. More than 100,000 commits, or 1,000 for a `path`, are not counted: then the headers with totals are missing, and `X-HasMore` and `next` are there |
+| A commit as `.diff` or `.patch` | The changes against the first parent. A merge has no `.patch`: 422 |
+| Comparing | At most 250 commits, `total_commits` counts all. `base...head` starts where the two parted, `base..head` compares them directly |
+| `git/trees` | `per_page` up to 10,000. By name, or by the id of a commit or directory |
+| Files in JSON | At most 6,000,000 bytes, so that the answer stays under 8 MiB: 413 beyond that, for `contents` and `git/blobs`. `raw` sends files of any size |
+| `contents` of a directory | At most 5000 entries, with `X-Total-Count`. `last_commit_sha` is null for what was not found within 5 seconds |
+| Changing files | Bodies up to 16 MiB, and 1000 files at once: all of them or none. `sha` is needed for everything but creating, and 409 says that the file is another one now. If only `author` or `committer` is given, it counts for both |
+| Who committed | The name of the account and its main address if that is confirmed, else `<account>@noreply.<host>` |
+| `raw`, `media`, `archive` | Text is sent as `text/plain` and the rest as `application/octet-stream`, never as what the name of the file says, with `nosniff` and a sandbox. `media` is the same as `raw`: there is no LFS yet. A symbolic link is sent as the text it is |
+| Names that are not UTF-8 | In JSON with U+FFFD for each wrong byte. The addresses in the answer have the real bytes (`caf%E9.txt`) and work |
+| Commits that no branch leads to | Can be read by their id by whoever may read the repository, as long as Git has them |
+
+What Forgejo has no address for is under `/api/blood-source/v1`:
+
+| Path | What |
+|---|---|
+| `agents`, `agents/{name}` | The agents of the person who asks: list, create, delete |
+| `accounts/{name}/tokens`, `accounts/{name}/keys` | As in Forgejo, also for one's agents. Tokens take `days` and the numbers of `repositories` |
+| `sessions`, `sessions/{id}` | List, end one, or end all others with `DELETE sessions` |
+| `organisations/{org}/members`, `.../{name}` | Members with their roles. `PUT` with `{"role": "owner"}`, `writer` or `reader` |
+| `deleted-repositories?owner=` | Deleted repositories that you may bring back, of yourself or of an organisation |
+| `deleted-repositories/{id}/undelete` | `POST` brings one back. `{"name": "..."}` gives it another name, if its own is taken |
+| `repos/{owner}/{repo}/last-commits?ref=&path=` | The commit that last changed each entry of a directory. `complete` is false if 10 seconds were not enough |
+| `repos/{owner}/{repo}/blame?ref=&path=&first=&lines=` | Which commit each range of lines comes from, at most 5000 lines, with the same `complete` |
+| `invitations`, `invitations/{id}` | For administrators: list, create, revoke. The code is shown once |
 
 ## 3. Actions
 

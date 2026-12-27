@@ -44,12 +44,17 @@ pub struct Patient {
     pub config_file: Option<str>,
     /// Where backups are kept, if the person said so.
     pub backups: Option<str>,
+    /// Which Git to use.
+    pub git: bs.vcs.EngineOptions,
+    /// Let Git read every object of every repository.
+    pub full: bool = false,
 }
 
 /// Runs every check, also while a server is running.
-pub fn examine(p: Patient) -> Examination needs { Machine } {
+pub fn examine(p: Patient) -> Examination needs { Machine, copenssl.Sys } {
     let l = bs.store.Layout.new(p.data)
     let running = (try bs.store.lock_state(p.data)) is .Ok(.Held { .. })
+    let git = try bs.vcs.find_git(p.git)
     let findings = check_configuration(p)
     findings.append_move(check_directory(l))
     // Without a directory there is nothing in it to look at, and nothing in it is fine.
@@ -62,12 +67,13 @@ pub fn examine(p: Patient) -> Examination needs { Machine } {
             check_identity(l),
             check_snapshots(l),
             check_leftovers(l, running),
+            check_all_repositories(p, l, running, if git is .Ok(found) { .Some(found.clone()) } else { .None }),
         ] {
             findings.append_move(found.clone())
         }
     }
     findings.append_move(check_backups(p))
-    findings.append_move(check_programs())
+    findings.append_move(check_programs(git))
     Examination { data: p.data.clone(), ok: !findings.any({ f => f.level is .Problem }), findings }
 }
 
@@ -265,7 +271,8 @@ priv fn check_leftovers(l: bs.store.Layout, running: bool) -> Vec<Finding> needs
         let ours: Vec<str> = []
         let others: Vec<str> = []
         for entry in std.sys.Fs.list(l.tmp)? {
-            if entry.kind is .File && bs.store.is_temporary(entry.name) { ours.push(entry.name.clone()) } else { others.push(bs.system.quoted(entry.name)) }
+            let made = bs.store.is_temporary(entry.name) && (entry.kind is .File || (entry.kind is .Dir && entry.name.ends_with(".git")))
+            if made { ours.push(entry.name.clone()) } else { others.push(bs.system.quoted(entry.name)) }
         }
         let out: Vec<Finding> = []
         if !ours.is_empty() { out.push(note(name, "${l.tmp} holds files of work that was cut short: ${std.text.join(ours, ", ")}. They are not needed.", "You do not have to do anything. The server deletes them when it starts.")) }
@@ -295,21 +302,5 @@ priv fn check_backups(p: Patient) -> Vec<Finding> needs { std.sys.Fs } {
         out
     } catch {
         e => [unreadable(name, e)],
-    }
-}
-
-/// Programs that the server starts. Nothing needs Git yet, so its absence is no problem.
-priv fn check_programs() -> Vec<Finding> needs { std.sys.Process } {
-    let name = "git"
-    let command = std.sys.command("git")
-    command.args.push("--version")
-    std.sys.timeout(mut command, 10_000_000_000)
-    match try std.sys.Process.run_status(command) {
-        .Ok(out) => if out.status is .Code { code } && code == 0 {
-            [ok(name, "${bs.system.without_hazards(out.stdout.trim().clone())} is installed.")]
-        } else {
-            [note(name, "\"git --version\" does not work.", "Reinstall Git. Repositories will need it.")]
-        },
-        .Err(_) => [note(name, "Git is not installed.", "Install Git. This version works without it, but repositories will need it.")],
     }
 }

@@ -1,0 +1,211 @@
+/// Calling Git. Everything that starts it goes through [[start_git]].
+namespace bs.vcs
+
+/// A repository on the disk. Whoever makes one of these has checked that the caller may use it.
+@derive(Eq, Show)
+pub struct Repository {
+    /// The absolute path of its directory.
+    pub dir: str,
+    /// While a push is being checked: the directory with its new objects, as Git tells the hook in
+    /// `GIT_QUARANTINE_PATH`. Reading then sees them too.
+    pub incoming: Option<str> = .None,
+}
+
+pub fn Repository.at(dir: str) -> Repository { Repository { dir: dir.clone() } }
+
+/// One call of Git. What it is asked never comes from a shell, and every argument from outside is
+/// a checked type or stands behind `--` or `--end-of-options`.
+priv struct Command {
+    priv args: Vec<str>,
+    /// Paths, which go behind the arguments after `--`. They are taken as they are, without patterns.
+    priv paths: Vec<Vec<u8>> = [],
+    /// More settings, as `name=value`. They win over those that every call gets.
+    priv settings: Vec<str> = [],
+    /// More variables, as `NAME=value`.
+    priv vars: Vec<str> = [],
+    /// 0 for no limit.
+    priv limit_ms: u64 = QUICK_MS,
+    priv slot: Slot = Slot.Short,
+    /// [[Engine.halt]] ends it. For work that can be done again later.
+    priv stoppable: bool = false,
+    /// It is `git fsck`: of the many lines about blemishes that it can write, only the first are kept.
+    priv is_fsck: bool = false,
+}
+
+/// How long a question may take, and how large its answer may be, if nothing else is said.
+priv const QUICK_MS: u64 = 30_000
+priv const MOST_OUTPUT: u64 = 67_108_864
+
+/// Where every child finds programs. Git knows by itself where its own parts are.
+priv const SEARCH: str = "/usr/local/bin:/usr/bin:/bin"
+
+/// The settings of every call. They win over the file `config` in a repository, so that nothing in
+/// there decides how safe a push is. docs/GIT-AND-ACCOUNTS.md says why each is there.
+priv const SETTINGS: [str; 19] = [
+    "core.fsync=all",
+    "core.fsyncMethod=fsync",
+    "core.logAllRefUpdates=always",
+    "core.hooksPath=/dev/null",
+    "core.quotePath=false",
+    "core.attributesFile=/dev/null",
+    "core.fsmonitor=false",
+    "core.untrackedCache=false",
+    "gc.auto=0",
+    "maintenance.auto=false",
+    "receive.autogc=false",
+    "receive.fsckObjects=true",
+    "receive.unpackLimit=1",
+    "receive.denyDeleteCurrent=refuse",
+    "transfer.hideRefs=refs/blood-source/",
+    "transfer.advertiseSID=false",
+    "uploadpack.allowFilter=true",
+    "log.showSignature=false",
+    "diff.external=",
+]
+
+/// Starts Git. The child holds a slot until it is ended.
+priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machine } fails { Error } {
+    let words = Words {}
+    words.add(Engine.found().program)
+    if repo is .Some(r) {
+        if !r.dir.starts_with("/") { fail invalid("The directory of a repository has to be absolute.") }
+        for setting in SETTINGS { words.add("-c"); words.add(setting) }
+        // The server can run as another user than the one who owns the files, when root looks at them.
+        words.add("-c")
+        words.add("safe.directory=${r.dir}")
+        for setting in cmd.settings { words.add("-c"); words.add(setting) }
+        words.add("--git-dir=${r.dir}")
+    }
+    for a in cmd.args { words.add(a) }
+    if !cmd.paths.is_empty() {
+        words.add("--")
+        for p in cmd.paths { words.add_bytes(p) }
+    }
+    let args = words.count
+    // Nothing of the server's own environment is passed on, least of all `GIT_*`.
+    for v in [
+        "PATH=$SEARCH", "HOME=/nonexistent", "XDG_CONFIG_HOME=/nonexistent", "LC_ALL=C", "TZ=UTC",
+        "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_ATTR_NOSYSTEM=1", "GIT_TERMINAL_PROMPT=0",
+        "GIT_CEILING_DIRECTORIES=/", "GIT_LITERAL_PATHSPECS=1", "GIT_NO_REPLACE_OBJECTS=1", "GIT_NO_LAZY_FETCH=1",
+        "GIT_OPTIONAL_LOCKS=0", "GIT_ADVICE=0", "GIT_PAGER=cat",
+        "GIT_COMMITTER_NAME=Blood Source", "GIT_COMMITTER_EMAIL=blood-source@localhost",
+        "GIT_AUTHOR_NAME=Blood Source", "GIT_AUTHOR_EMAIL=blood-source@localhost",
+    ] {
+        // Two values for one name would leave it to the program which counts.
+        if !cmd.vars.any({ own => same_name(own, v) }) { words.add(v) }
+    }
+    if repo is .Some(r) && r.incoming is .Some(dir) { words.add("GIT_ALTERNATE_OBJECT_DIRECTORIES=${quoted_directory(r, dir)?}") }
+    for v in cmd.vars { words.add(v) }
+    if words.broken { fail invalid("An argument of Git has a NUL in it.") }
+    if !Engine.take(cmd.slot) { fail .Busy }
+    start_child(words.bytes, args, words.count - args, cmd.limit_ms, cmd.slot)?
+}
+
+priv fn same_name(a: str, b: str) -> bool {
+    let end = std.bytes.find_byte(a, 0, a.len(), '=')
+    end < a.len() && b.len() > end && a[0..end + 1] == b[0..end + 1]
+}
+
+/// The directory of a push's new objects, for a variable that takes several with `:` in between.
+/// Only its name is taken from `dir`, so that nobody can have objects of elsewhere read. The rest can
+/// be written differently, because Git follows links to get there: "<real dir>/./objects/<name>".
+priv fn quoted_directory(r: Repository, dir: str) -> str fails { Error } {
+    let parts = dir.split("/")
+    let name = parts[parts.len() - 1].clone()
+    let is_ours = name.starts_with("tmp_objdir-") && dir.ends_with("/objects/$name")
+    let plain = "${r.dir}/objects/$name"
+    if !is_ours || plain.contains("\"") || plain.contains("\\") || plain.contains("\n") || plain.contains(":") {
+        fail invalid("The directory with new objects is not one of this repository.")
+    }
+    "\"$plain\""
+}
+
+/// The words of a call, as spawn.c takes them.
+pub struct Words {
+    priv bytes: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv count: u64 = 0,
+    priv broken: bool = false,
+}
+
+pub fn Words.add(mut w: Words, word: str) { w.add_bytes(std.bytes.of_str(word)) }
+pub fn Words.add_bytes(mut w: Words, word: [u8]) {
+    if has_byte(word, 0) { w.broken = true }
+    w.bytes.push_bytes(word)
+    w.bytes.push_byte(0)
+    w.count += 1
+}
+
+/// What a call of Git gave.
+priv struct Done {
+    priv code: u32,
+    priv output: Vec<u8>,
+    priv errors: Vec<u8>,
+    /// It had more to say than it was allowed, and was stopped.
+    priv cut: bool,
+}
+
+/// Runs a command without a repository.
+priv fn run_git(cmd: Command) -> Done needs { Machine } fails { Error } {
+    let child = start_git(.None, cmd)?
+    capture(move child, [], MOST_OUTPUT)?
+}
+
+/// Runs a command in `repo` and waits for its end, whatever that is.
+priv fn attempt(repo: Repository, cmd: Command, input: [u8], max: u64) -> Done needs { Machine } fails { Error } {
+    if cmd.stoppable && Engine.is_halted() { fail .Halted }
+    let child = start_git(.Some(repo.clone()), cmd)?
+    child.stoppable = cmd.stoppable
+    child.is_fsck = cmd.is_fsck
+    capture(move child, input, max)?
+}
+
+/// Runs a command that has to succeed, and answers what it wrote.
+priv fn ask(repo: Repository, cmd: Command, input: [u8]) -> Vec<u8> needs { Machine } fails { Error } {
+    let done = attempt(repo, cmd, input, MOST_OUTPUT)?
+    if done.cut { fail .TooLarge { max: MOST_OUTPUT } }
+    if done.code != 0 { fail failure_of(repo, cmd, done) }
+    let Done { output, .. } = move done
+    output
+}
+
+priv fn failure_of(repo: Repository, cmd: Command, done: Done) -> Error {
+    git_failure(cmd.args[0], done.code, done.errors, repo.dir)
+}
+
+/// Gives a process all of `input` and collects its output, both at once.
+priv fn capture(move child: Child, input: [u8], max: u64) -> Done needs { Machine } fails { Error } {
+    let output = std.bytes.Bytes.new()
+    let moved = try exchange_all(mut child, input, mut output, max)
+    match moved {
+        .Ok(cut) => {
+            let end = if cut { Child.kill(move child) } else { Child.finish(move child)? }
+            Done { code: if cut { 0 } else { end.code }, output: output.into_vec(), errors: end.errors.clone(), cut }
+        },
+        .Err(e) => {
+            Child.kill(move child)
+            fail e
+        },
+    }
+}
+
+/// `true` if the process wrote more than `max`.
+priv fn exchange_all(mut child: Child, input: [u8], mut output: std.bytes.Bytes, max: u64) -> bool needs { Machine } fails { Error } {
+    let at: u64 = 0
+    if input.is_empty() { child.close_input() }
+    loop {
+        let ready = child.wait(Wants { input: at < input.len(), output: true })?
+        if ready.input {
+            at += child.write(input[at..input.len()])?
+            if at >= input.len() { child.close_input() }
+        }
+        if ready.output {
+            if child.read(mut output, PIPE_BYTES)? is .Some(0) { break false }
+            if output.len() > max {
+                output.truncate(max)
+                break true
+            }
+        } else if ready.ended && !ready.input {
+            break false
+        }
+    }
+}

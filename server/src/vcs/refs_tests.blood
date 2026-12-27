@@ -1,0 +1,146 @@
+/// Repositories, refs and resolving.
+namespace bs.vcs
+
+test "a new repository is empty, and has the branch and hash it was given" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            for hash in [HashKind.Sha1, HashKind.Sha256] {
+                let repo = VersionControl.create(tmp.join("$hash.git")?, branch("trunk/a"), hash)?
+                assert VersionControl.is_empty(repo)? && VersionControl.default_branch(repo)? == .Some(branch("trunk/a"))
+                assert VersionControl.list_refs(repo, RefQuery { prefix: "refs/" })?.refs.is_empty()
+                assert (try VersionControl.resolve(repo, .Head)) is .Err(.NotFound)
+                assert VersionControl.fsck(repo, .Full)?.is_empty()
+                // Nothing of a template came along.
+                assert !std.sys.Fs.exists("${repo.dir}/hooks")?
+                let first = commit_on(repo, .None, 0, "first", [write_file(path("a"), "a\n")])?
+                assert first.hash() == hash
+                VersionControl.change_refs(repo, [point(branch("trunk/a"), .Missing, .Some(first))], "")?
+                assert !VersionControl.is_empty(repo)? && VersionControl.resolve(repo, .Head)? == first
+                VersionControl.set_default_branch(repo, branch("other"))?
+                assert VersionControl.default_branch(repo)? == .Some(branch("other"))
+                // Never over something that is there.
+                assert (try VersionControl.create(repo.dir, branch("main"), hash)) is .Err(.Invalid { .. })
+            }
+            let nothing = Repository.at(tmp.path().clone())
+            assert (try VersionControl.is_empty(nothing)) is .Err(.NoRepository { .. })
+        }
+    }
+}
+
+test "changes of refs are all made or none, and say why not" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
+            let two = commit_on(repo, .Some(one), 1, "two", [write_file(path("b"), "2")])?
+            let main = branch("main")
+            let odd = branch("a'b\"$$(x)ü")
+            VersionControl.change_refs(repo, [point(main, .Missing, .Some(one)), point(odd, .Any, .Some(one))], "made\nby a test")?
+
+            assert refusal_of(repo, [point(branch("new"), .Missing, .Some(one)), point(main, .Missing, .Some(two))]).contains("Exists")
+            assert VersionControl.read_ref(repo, branch("new"))? is .None
+            for (change, want) in [
+                (point(main, .Is(two), .Some(two)), "Changed"), (point(branch("gone"), .Is(one), .Some(two)), "Changed"),
+                (point(branch("gone"), .Is(one), .None), "Changed"), (point(branch("main/x"), .Missing, .Some(one)), "Conflict"),
+                (point(branch("bad"), .Any, .Some(some_id("1"))), "BadTarget"),
+            ] {
+                assert refusal_of(repo, [change.clone()]).contains(want)
+            }
+            assert refusal_of(repo, [point(branch("n"), .Any, .Some(one)), point(branch("n/m"), .Any, .Some(one))]).contains("Conflict")
+            assert refusal_of(repo, [point(main, .Any, .Some(one)), point(main, .Any, .Some(two))]).contains("Invalid")
+            std.sys.Fs.write("${repo.dir}/refs/heads/locked.lock", [])?
+            assert refusal_of(repo, [point(branch("locked"), .Any, .Some(one))]).contains("Locked")
+
+            VersionControl.change_refs(repo, [point(main, .Is(one), .Some(two)), point(odd, .Is(one), .None)], "")?
+            assert VersionControl.resolve(repo, .Named(main.clone()))? == two && VersionControl.read_ref(repo, odd)? is .None
+            VersionControl.sync_push(repo, [main, odd, branch("no/such/directory")])?
+        }
+    }
+}
+
+priv fn refusal_of(repo: Repository, changes: Vec<RefChange>) -> str needs { VersionControl } {
+    try { VersionControl.change_refs(repo, changes, "x")? } catch {
+        RefProblem.Changed { .. } => return "Changed",
+        RefProblem.Exists { .. } => return "Exists",
+        RefProblem.Conflict { .. } => return "Conflict",
+        RefProblem.Locked { .. } => return "Locked",
+        RefProblem.BadTarget { .. } => return "BadTarget",
+        e => return "$e",
+    }
+    "none"
+}
+
+test "refs are listed by prefix, in pages, with what they lead to" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
+            let two = commit_on(repo, .Some(one), 1, "two", [write_file(path("b"), "2")])?
+            let changes: Vec<RefChange> = [point(branch("main"), .Any, .Some(two))]
+            for i in 10..30 { changes.push(point(branch("topic/$i"), .Any, .Some(one))) }
+            VersionControl.change_refs(repo, changes, "")?
+            let vars = person_vars("COMMITTER", someone())
+            let _ = ask(repo, Command { args: ["tag", "-a", "-m", "A tag\n\nwith text", "v1", one.hex()], vars: vars.clone() }, [])?
+            let _ = ask(repo, Command { args: ["tag", "-a", "-m", "again", "v1.1", "v1"], vars }, [])?
+            let _ = ask(repo, Command { args: ["tag", "tree", "${one.hex()}^{tree}"] }, [])?
+            // A name that is not UTF-8.
+            let strange = std.bytes.of_str("${repo.dir}/refs/heads/topic/")
+            strange.push(0xff)
+            let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_bytes(strange), .CreateNew, 420)?
+            let wrote = try std.sys.Fs.write_all(file, std.bytes.of_str("${one.hex()}\n"))
+            std.sys.Fs.close(move file)?
+            wrote?
+
+            let page = VersionControl.list_refs(repo, RefQuery { prefix: "refs/heads/topic/1", skip: 2, limit: 3 })?
+            assert [r.name.short() for r in page.refs] == ["topic/12", "topic/13", "topic/14"] && page.more
+            let rest = VersionControl.list_refs(repo, RefQuery { prefix: "refs/heads/topic/", skip: 18 })?
+            assert rest.refs.len() == 2 && !rest.more && rest.unreadable == 1
+            let newest = VersionControl.list_refs(repo, RefQuery { prefix: "refs/heads/", limit: 1, newest: true })?
+            assert newest.refs[0].name == branch("main") && newest.more
+
+            let tags = VersionControl.list_refs(repo, RefQuery { prefix: "refs/tags/" })?.refs
+            assert [t.name.short() for t in tags] == ["tree", "v1", "v1.1"]
+            assert tags[0].commit is .None && tags[1].commit == .Some(one) && tags[2].commit == .Some(one)
+            let tag = VersionControl.read_tag(repo, tags[1].target)?
+            assert tag.target == one && tag.kind is .Commit && tag.message.lossy() == "A tag\n\nwith text\n"
+            assert must(tag.tagger)?.name == someone().name && must(tag.tagger)?.zone == 90
+            assert VersionControl.read_ref(repo, branch("topic"))? is .None
+
+            let far = VersionControl.ahead_behind(repo, [branch("topic/10"), branch("no"), branch("main")], two)?
+            assert far == [Option.Some(AheadBehind { ahead: 0, behind: 1 }), .None, .Some(AheadBehind { ahead: 0, behind: 0 })]
+        }
+    }
+}
+
+test "a branch, a tag and an id of the same name are kept apart" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
+            let two = commit_on(repo, .Some(one), 1, "two", [write_file(path("b"), "2")])?
+            let short = one.hex()[0..7].clone()
+            let tag = must(RefName.tag("same"))?
+            VersionControl.change_refs(repo, [
+                point(branch("same"), .Any, .Some(one)), point(tag, .Any, .Some(two)), point(branch(short), .Any, .Some(two)),
+                point(branch(one.hex()), .Any, .Some(two)),
+            ], "")?
+            assert VersionControl.resolve(repo, .Named(branch("same")))? == one && VersionControl.resolve(repo, .Named(tag))? == two
+            assert VersionControl.resolve(repo, .Commit(short.clone()))? == one && VersionControl.resolve(repo, .Named(branch(short)))? == two
+            assert VersionControl.resolve(repo, .Commit(one.hex()))? == one && VersionControl.resolve(repo, .Named(branch(one.hex())))? == two
+            for bad in ["", "abc", "HEAD", "main", "${short}^", "@{-1}", "--all", "1111111", "1".repeat(40)] {
+                assert (try VersionControl.resolve(repo, .Commit(bad.clone()))) is .Err(.NotFound)
+            }
+            let tree = VersionControl.commits(repo, [one])?[0].tree
+            assert (try VersionControl.resolve(repo, .Commit(tree.hex()))) is .Err(.WrongKind)
+            assert (try VersionControl.resolve(repo, .Commit(tree.hex()[0..10].clone()))) is .Err(.NotFound)
+        }
+    }
+}

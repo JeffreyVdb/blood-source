@@ -339,7 +339,7 @@ class Answers(Case):
 
     def test_unknown_addresses(self):
         server = self.serve()
-        for path in ("/api", "/api/", "/api/v1/user", "/api/blood-source/v1/statu", STATUS + "/", "/api/v1/%2e%2e/x"):
+        for path in ("/api", "/api/", "/api/v1/nothing", "/api/blood-source/v1/statu", STATUS + "/", "/api/v1/%2e%2e/x"):
             for method in ("GET", "POST"):
                 self.is_error(server.ask(path, method, headers={"Accept": "text/html"}), 404)
         self.assertEqual(server.ask("/assets/none.js", headers={"Accept": "text/html"}).status, 404)
@@ -399,7 +399,7 @@ class Log(Case):
         # `log` fails if a line is not JSON.
         entries = server.log()
         self.assertGreaterEqual(sum(entry["path"].startswith("/byte") for entry in server.requests()), 60)
-        self.assertTrue(all(entry["target"] in ("serve", "store", "http") for entry in entries))
+        self.assertTrue(all(entry["target"] in ("serve", "git", "store", "http") for entry in entries))
         self.assertNotIn("error", {entry["level"] for entry in entries})
         self.assertNotIn("SECRET", server.text())
         self.assertFalse(re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", server.text()))
@@ -512,7 +512,8 @@ class Trouble(Case):
         self.assertFalse(server.ask(STATUS).json()["ready"])
         server.signal()
         self.assertEqual(server.end(), 0, server.text())
-        loud = [entry for entry in server.log() if entry["level"] == "error"]
+        # Maintenance begins with the server, and says for itself what it could not do.
+        loud = [entry for entry in server.log() if entry["level"] == "error" and entry["target"] != "maintenance"]
         self.assertEqual(len(loud), 1, server.text())
         self.assertIn("stopped accepting writes", loud[0]["msg"])
         self.assertIn("damaged", loud[0]["fields"]["reason"])

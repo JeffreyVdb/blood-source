@@ -1,0 +1,517 @@
+/// Answers on the local sockets. One thread accepts connections and reads first frames without
+/// ever waiting for a single client; a fixed number of others do the work. So a client that says
+/// nothing costs a table entry for a few seconds and holds up nobody.
+///
+/// Hooks and questions have threads apart from the sessions, because a push that holds a session
+/// waits for its hook.
+namespace bs.link
+
+/// Numbers that a test may want smaller. Times are in milliseconds.
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    /// Sessions of Git over SSH at the same time.
+    pub sessions: u64,
+    /// How long sessions may take to finish when the server stops.
+    pub drain_ms: u64,
+    /// Connections of one socket that have not said yet what they want.
+    pub waiting: u64 = 128,
+    /// How long a client may take to say what it wants.
+    pub first_ms: u64 = 10_000,
+    /// How long a session may stand still. Git itself sends a sign of life every few seconds while it
+    /// works, but somebody's own hooks may run for minutes before a push begins.
+    pub idle_ms: u64 = 1_800_000,
+}
+
+/// Threads for `keys`, and for hooks and `admin`. Each is busy for milliseconds.
+priv const KEY_THREADS: u64 = 4
+priv const CONTROL_THREADS: u64 = 8
+
+/// The longest first frame from sshd. A key is the longest thing in one.
+priv const MOST_ASKED: u64 = 65_536
+
+/// The most that a hook may be given: some 400,000 refs in one push.
+priv const MOST_CHANGES: u64 = 67_108_864
+
+/// How long a hook may keep us waiting for its input, and any client for taking its answer.
+priv const SHORT_IDLE_MS: u64 = 30_000
+
+/// How long sessions have to notice that the server ends, before the process does.
+priv const LAST_NS: u64 = 2_000_000_000
+
+/// How many threads [[serve]] needs. A session needs a second one, for the other direction.
+pub fn threads(sessions: u64, with_ssh: bool) -> u64 {
+    1 + CONTROL_THREADS + if with_ssh { KEY_THREADS + 2 * sessions } else { 0 }
+}
+
+/// Tells [[serve]] that nothing else runs any more that could need a hook, and says when it is done.
+pub linear struct Finish {
+    priv flag: std.sync.Shared<std.sync.Atomic<u32>>,
+}
+
+pub fn Finish.new() -> Finish { Finish { flag: std.sync.Shared.new_atomic<u32>(0) } }
+pub fn Finish.share(f: Finish) -> Finish { Finish { flag: f.flag.share() } }
+pub fn Finish.release(move f: Finish) {
+    let Finish { flag } = move f
+    std.sync.Shared.release_atomic(move flag)
+}
+pub fn Finish.tell(f: Finish) { f.flag.with { a => a.store(1, .SeqCst) } }
+priv fn Finish.is_told(f: Finish) -> bool { f.flag.with { a => a.load(.SeqCst) == 1 } }
+/// Whether [[serve]] has nothing left to do.
+pub fn Finish.is_done(f: Finish) -> bool { f.flag.with { a => a.load(.SeqCst) == 2 } }
+
+/// A connection whose first frame was understood.
+priv linear struct Job {
+    priv fd: std.os.Fd,
+    priv decoder: Decoder,
+    priv asked: Asked,
+}
+
+/// A connection that has not said yet what it wants.
+priv linear struct Waiting {
+    priv fd: std.os.Fd,
+    priv purpose: Purpose,
+    priv decoder: Decoder,
+    priv until_ns: u64,
+}
+
+/// What the accepting thread and the others hold together.
+priv struct Hub {
+    priv sessions: std.sync.Channel<Job>,
+    priv keys: std.sync.Channel<Job>,
+    priv control: std.sync.Channel<Job>,
+}
+
+/// What [[serve]] needs besides [[Desk]].
+pub bundle Host = { Wire, std.sys.Fs, std.sys.Process, std.os.Libc, std.tasks.Tasks, std.Log }
+
+/// Everything that [[serve]] works with. It goes through a channel, because that is how linear values
+/// get into another thread.
+pub linear struct Start {
+    priv doors: Vec<Door>,
+    priv ssh_user: str,
+    priv stopper: httpd.Stopper,
+    priv finish: Finish,
+    priv limits: Limits,
+}
+
+/// `ssh_user` is the only user for whom keys are looked up.
+pub fn begin(move doors: Vec<Door>, ssh_user: str, stopper: httpd.Stopper, finish: Finish, limits: Limits) -> std.sync.Channel<Start> needs { std.sys.Net, std.sys.Fs } {
+    let entry = std.sync.Channel.new<Start>(1)
+    let start = Start { doors, ssh_user: ssh_user.clone(), stopper: stopper.share(), finish: finish.share(), limits }
+    match entry.send(move start) {
+        .Ok(_) => (),
+        .Err(.Full { item }) | .Err(.Closed { item }) => drop_start(move item),
+    }
+    entry
+}
+
+/// Gives back what `begin` made. Doors that [[serve]] never saw are closed.
+pub fn end(move entry: std.sync.Channel<Start>) needs { std.sys.Net, std.sys.Fs } {
+    std.sync.Channel.close_drain(move entry) { move s => drop_start(move s) }
+}
+
+priv fn drop_start(move s: Start) needs { std.sys.Net, std.sys.Fs } {
+    let Start { doors, stopper, finish, .. } = move s
+    for d in move doors { Door.close(move d) }
+    stopper.release()
+    finish.release()
+}
+
+/// Answers on the doors in `entry` until the stopper is told to stop. Then it takes no new sessions, and
+/// lets those that run finish for `drain_ms`. Hooks are answered until the last session and `finish`.
+/// Those who still run after that end with [[Lost.Stopping]], or with the process.
+pub fn serve(entry: std.sync.Channel<Start>) needs { Desk, Host } {
+    let start = try { entry.recv()? } catch { std.sync.ChannelClosed {} => return }
+    let Start { doors, ssh_user, stopper, finish, limits } = move start
+    defer finish.release()
+    defer stopper.release()
+    let state = new_state()
+    defer release_state(move state)
+    let hub = Hub {
+        sessions: std.sync.Channel.unbounded<Job>(),
+        keys: std.sync.Channel.unbounded<Job>(),
+        control: std.sync.Channel.unbounded<Job>(),
+    }
+    let with_ssh = has_ssh(doors)
+    scope {
+        let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        // One `fork` for all kinds of work: with several of them here, Blood 0.0.24 refuses to build layers as
+        // large as those of `serve` ("reading from an already-moved slot").
+        let count = CONTROL_THREADS + if with_ssh { KEY_THREADS + limits.sessions } else { 0 }
+        for i in 0..count { workers.push_linear(fork { work_as(i, hub, ssh_user, state, limits) }) }
+        attend(move doors, hub, state, stopper, finish, limits)
+        hub.sessions.close()
+        hub.keys.close()
+        hub.control.close()
+        for t in move workers { std.tasks.Task.join_ok(move t) }
+    }
+    let Hub { sessions, keys, control } = move hub
+    std.sync.Channel.close_drain(move sessions) { move j => drop_job(move j) }
+    std.sync.Channel.close_drain(move keys) { move j => drop_job(move j) }
+    std.sync.Channel.close_drain(move control) { move j => drop_job(move j) }
+    finish.flag.with { a => a.store(2, .SeqCst) }
+}
+
+/// What the thread with this number does.
+priv fn work_as(thread: u64, hub: Hub, ssh_user: str, state: std.sync.Shared<State>, limits: Limits) needs { Desk, Host } {
+    if thread < CONTROL_THREADS {
+        work(hub.control, ssh_user, state, limits)
+    } else if thread < CONTROL_THREADS + KEY_THREADS {
+        work(hub.keys, ssh_user, state, limits)
+    } else {
+        work(hub.sessions, ssh_user, state, limits)
+    }
+}
+
+priv fn has_ssh(doors: Vec<Door>) -> bool {
+    for i in 0..doors.len_linear() { if doors[i].purpose is .Ssh { return true } }
+    false
+}
+
+priv fn drop_job(move j: Job) needs { std.sys.Net } {
+    let Job { fd, .. } = move j
+    std.sys.Net.close_quiet(move fd)
+}
+
+// The accepting thread
+
+/// Doors have the numbers below this one, connections those from it on.
+priv const FIRST_SLOT: u64 = 16
+/// How often it looks at deadlines and whether to stop.
+priv const TICK_NS: u64 = 200_000_000
+/// How many connections of one socket it accepts before it looks at others again.
+priv const ACCEPT_TURN: u64 = 64
+
+/// The number under which a door is watched. Its place in the list changes when another door closes.
+priv fn Purpose.token(p: Purpose) -> std.sys.Token { std.sys.Token { raw: match p { .Control => 0, .Ssh => 1 } } }
+
+priv fn attend(move doors: Vec<Door>, hub: Hub, state: std.sync.Shared<State>, stopper: httpd.Stopper, finish: Finish, limits: Limits) needs { Host } {
+    let poll = std.sys.Poll.open() catch {
+        e => {
+            std.Log.log(.Error, "link", "the local sockets cannot be watched, so Git over SSH and hooks do not work", [.Str("reason", e.kind.message())])
+            for d in move doors { Door.close(move d) }
+            return
+        },
+    }
+    let slots = Vec.new_linear<Option<Waiting>>()
+    for i in 0..doors.len_linear() {
+        std.sys.Poll.register_fd(mut poll, doors[i].fd.borrow(), doors[i].purpose.token(), std.sys.Interest.of(.Readable)) ?? ()
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    let drain_until: Option<u64> = .None
+    let last_until: Option<u64> = .None
+    loop {
+        // An interrupted or failed wait is only an early turn.
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(TICK_NS)) ?? 0
+        let now = std.sys.Clock.now()
+        for ev in events {
+            if ev.token.raw >= FIRST_SLOT {
+                listen_to(mut poll, mut slots, ev.token.raw - FIRST_SLOT, hub, state, limits)
+                continue
+            }
+            for i in 0..doors.len_linear() {
+                if doors[i].purpose.token().raw == ev.token.raw { accept_some(mut poll, mut slots, doors[i], now, limits) }
+            }
+        }
+        sweep(mut poll, mut slots, now)
+
+        if !stopper.is_stopping() { continue }
+        if drain_until is .None {
+            drain_until = .Some(std.u64.saturating_add(now, limits.drain_ms * 1_000_000))
+            state.with { st => st.stage.store(DRAINING, .SeqCst) }
+            doors = close_ssh(mut poll, move doors)
+        }
+        let (sessions, others) = state.with { st => (st.sessions.load(.SeqCst), st.others.load(.SeqCst)) }
+        if finish.is_told() && sessions == 0 && others == 0 { break }
+        if drain_until is .Some(until) && now >= until && last_until is .None {
+            state.with { st => st.stage.store(ENDING, .SeqCst) }
+            last_until = .Some(now + LAST_NS)
+        }
+        if last_until is .Some(last) && now >= last && finish.is_told() {
+            std.Log.log(.Error, "link", "sessions did not end in time, so the process ends with them", [.Uint("sessions", sessions)])
+            std.sys.Process.exit(1)
+        }
+    }
+    for s in move slots {
+        if move s is .Some(w) { refuse_waiting(move w, STOPPING) }
+    }
+    std.sys.Poll.close(mut poll) ?? ()
+    for d in move doors { Door.close(move d) }
+}
+
+priv const STOPPING: str = "Blood Source is stopping. Try again in a moment."
+priv const BUSY: str = "Blood Source is busy. Try again in a moment."
+
+/// Closes the socket of sshd and keeps the other: hooks of running pushes still need it.
+priv fn close_ssh(mut poll: std.sys.Poller, move doors: Vec<Door>) -> Vec<Door> needs { Wire, std.sys.Fs } {
+    let left = Vec.new_linear<Door>()
+    for d in move doors {
+        if d.purpose is .Ssh {
+            std.sys.Poll.deregister_fd(mut poll, d.fd.borrow()) ?? ()
+            Door.close(move d)
+        } else {
+            left.push_linear(move d)
+        }
+    }
+    left
+}
+
+priv fn accept_some(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, door: Door, now: u64, limits: Limits) needs { Wire, std.os.Libc, std.Log } {
+    for _ in 0..ACCEPT_TURN {
+        let fd = try { std.sys.Net.accept_nonblocking(door.fd)? } catch {
+            std.sys.IoError { kind, .. } => {
+                // Out of descriptors, for one. The connection stays in the queue of the system.
+                if !(kind is .WouldBlock) { std.time.sleep(std.time.millis(20)) }
+                return
+            },
+        }
+        let w = Waiting {
+            fd,
+            purpose: door.purpose,
+            decoder: Decoder.new(if door.purpose is .Ssh { MOST_ASKED } else { MOST }),
+            until_ns: now + limits.first_ms * 1_000_000,
+        }
+        if !may_enter(door, w.fd) {
+            refuse_waiting(move w, "This user may not use this socket of Blood Source.")
+            continue
+        }
+        if waiting_at(slots, door.purpose) >= limits.waiting {
+            refuse_waiting(move w, BUSY)
+            continue
+        }
+        keep(mut poll, mut slots, move w)
+    }
+}
+
+/// Whether the system says that the other end is root, our own user or one of the others allowed.
+priv fn may_enter(door: Door, fd: std.os.Fd) -> bool needs { std.os.Libc, std.Log } {
+    let peer = std.os.unix_peer(fd) catch { std.os.Errno { .. } => return false }
+    let uid = peer.uid()
+    if uid == 0 || uid == (std.os.current_euid() ?? 0) || door.others.contains(uid) { return true }
+    std.Log.log(.Warn, "link", "refused a user", [.Str("socket", door.path), .Uint("uid", uid.to_u64())])
+    false
+}
+
+priv fn waiting_at(slots: Vec<Option<Waiting>>, purpose: Purpose) -> u64 {
+    let n: u64 = 0
+    for i in 0..slots.len_linear() { if slots[i] is .Some(w) && w.purpose == purpose { n += 1 } }
+    n
+}
+
+/// Watches a connection until it says something or its time is up.
+priv fn keep(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, move w: Waiting) needs { Wire } {
+    let slot: u64 = 0
+    while slot < slots.len_linear() && slots[slot] is .Some(_) { slot += 1 }
+    if slot == slots.len_linear() { slots.push_linear(Option<Waiting>.None) }
+    let watched = try std.sys.Poll.register_fd(mut poll, w.fd.borrow(), std.sys.Token { raw: slot + FIRST_SLOT }, std.sys.Interest.of(.Readable))
+    if watched is .Err(_) {
+        refuse_waiting(move w, BUSY)
+        return
+    }
+    if std.mem.replace(mut slots[slot], Option<Waiting>.Some(move w)) is .Some(old) { refuse_waiting(move old, BUSY) }
+}
+
+/// Stops watching the connection in `slot` and returns it.
+priv fn take(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, slot: u64) -> Option<Waiting> needs { std.sys.Poll } {
+    if slot >= slots.len_linear() { return .None }
+    let taken = std.mem.replace(mut slots[slot], Option<Waiting>.None)
+    if taken is .Some(w) { std.sys.Poll.deregister_fd(mut poll, w.fd.borrow()) ?? () }
+    taken
+}
+
+/// A connection has something to say, or has ended.
+priv fn listen_to(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, slot: u64, hub: Hub, state: std.sync.Shared<State>, limits: Limits) needs { Host } {
+    let .Some(w) = take(mut poll, mut slots, slot) else { return }
+    let bytes = std.bytes.Bytes.new()
+    let got = receive(w.fd, mut bytes)
+    if got is .Gone {
+        let Waiting { fd, .. } = move w
+        std.sys.Net.close_quiet(move fd)
+        return
+    }
+    w.decoder.push(bytes)
+    match try w.decoder.next() {
+        .Err(_) => refuse_waiting(move w, NOT_UNDERSTOOD),
+        .Ok(.None) => keep(mut poll, mut slots, move w),
+        .Ok(.Some(frame)) => {
+            let asked = if frame.kind is .Request { read_request(w.purpose, frame.content) } else { Option<Asked>.None }
+            if move asked is .Some(a) { hand_over(move w, move a, hub, state, limits) } else { refuse_waiting(move w, NOT_UNDERSTOOD) }
+        },
+    }
+}
+
+priv const NOT_UNDERSTOOD: str = "The server did not understand the request. If Blood Source was just updated, restart the server."
+
+/// Gives a request to the threads that answer its kind.
+priv fn hand_over(move w: Waiting, move asked: Asked, hub: Hub, state: std.sync.Shared<State>, limits: Limits) needs { Host } {
+    if asked is .Session(s) {
+        if !begin_session(state, s.key, limits.sessions) {
+            std.Log.log(.Warn, "ssh", "refused a session, because too many are running", [.Int("key", s.key), .Uint("limit", limits.sessions)])
+            refuse_waiting(move w, "Too many Git connections over SSH are open. Try again in a moment.")
+            return
+        }
+    } else {
+        let _ = state.with { st => st.others.fetch_add(1, .SeqCst) }
+    }
+    let Waiting { fd, decoder, .. } = move w
+    let to = match asked { .Session(_) => 0u8, .Keys(_) => 1, .Hook(_) | .Admin { .. } => 2 }
+    let job = Job { fd, decoder, asked }
+    let sent = match to {
+        0 => hub.sessions.send(move job),
+        1 => hub.keys.send(move job),
+        _ => hub.control.send(move job),
+    }
+    // The channels have no limit and close after this thread is done with them.
+    match move sent {
+        .Ok(_) => (),
+        .Err(.Full { item }) | .Err(.Closed { item }) => drop_job(move item),
+    }
+}
+
+/// Counts a session, unless there are too many. One key gets three quarters of them at most, so
+/// that nobody can lock out all the others.
+priv fn begin_session(state: std.sync.Shared<State>, key: i64, most: u64) -> bool {
+    let most_of_key = std.num.max<u64>(1, most * 3 / 4)
+    state.with { st =>
+        st.by_key.with { mut keys =>
+            let has = keys.lookup(key) ?? 0
+            if has >= most_of_key || st.sessions.load(.SeqCst) >= most { return false }
+            keys.insert(key, has + 1)
+            let _ = st.sessions.fetch_add(1, .SeqCst)
+            true
+        }
+    }
+}
+
+priv fn end_session(state: std.sync.Shared<State>, key: i64) {
+    state.with { st =>
+        st.by_key.with { mut keys =>
+            let has = keys.lookup(key) ?? 0
+            if has > 1 { keys.insert(key, has - 1) } else { let _ = keys.remove(key) }
+            let _ = st.sessions.fetch_sub(1, .SeqCst)
+        }
+    }
+}
+
+/// Refuses those whose time is up.
+priv fn sweep(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, now: u64) needs { Wire } {
+    for slot in 0..slots.len_linear() {
+        let due = if slots[slot] is .Some(w) { now >= w.until_ns } else { false }
+        if !due { continue }
+        if take(mut poll, mut slots, slot) is .Some(w) { refuse_waiting(move w, "The request took too long to arrive.") }
+    }
+}
+
+/// Answers with a sentence and closes. It must not wait: what the socket does not take at once is
+/// lost, but a new connection always has room for a sentence.
+priv fn refuse_waiting(move w: Waiting, sentence: str) needs { Wire } {
+    let Waiting { fd, .. } = move w
+    std.sys.Net.set_nonblocking(fd, true) ?? ()
+    let _ = std.sys.Net.send_from(fd, encode(.Refused, std.bytes.of_str(sentence)), 0) ?? 0
+    std.sys.Net.close_quiet(move fd)
+}
+
+// The other threads
+
+priv fn work(jobs: std.sync.Channel<Job>, ssh_user: str, state: std.sync.Shared<State>, limits: Limits) needs { Desk, Host } {
+    loop {
+        let job = try { jobs.recv()? } catch { std.sync.ChannelClosed {} => break }
+        let Job { fd, decoder, asked } = move job
+        std.sys.Net.set_nonblocking(fd, true) ?? ()
+        let idle_ms = if asked is .Session(_) { limits.idle_ms } else { SHORT_IDLE_MS }
+        let stream = new_stream(move fd, move decoder, state, idle_ms)
+        let done = try answer(stream, asked, ssh_user)
+        if done is .Err(.Garbled) { say_last(stream, NOT_UNDERSTOOD) }
+        if done is .Err(.Stopping) { say_last(stream, STOPPING) }
+        close_stream(move stream)
+        if asked is .Session(s) { end_session(state, s.key) } else { let _ = state.with { st => st.others.fetch_sub(1, .SeqCst) } }
+    }
+}
+
+/// Tells a client that is cut off why, if it can be told at once.
+priv fn say_last(s: Stream, sentence: str) needs { Wire } {
+    let _ = std.sys.Net.send_from(s.fd, encode(.Refused, std.bytes.of_str(sentence)), 0) ?? 0
+}
+
+priv fn answer(stream: Stream, asked: Asked, ssh_user: str) needs { Desk, Wire, std.Log } fails { Lost } {
+    match asked {
+        .Keys(k) => answer_keys(stream, k, ssh_user)?,
+        .Session(s) => answer_session(stream, s)?,
+        .Hook(h) => answer_hook(stream, h)?,
+        .Admin { text } => match try Admin.answer(text) {
+            .Ok(said) => if said.len() <= MOST { send_frame(stream, .Answer, std.bytes.of_str(said))? } else { refuse(stream, "The answer is too long.")? },
+            .Err(e) => refuse(stream, e.message)?,
+        },
+    }
+}
+
+priv fn refuse(stream: Stream, sentence: str) needs { Wire } fails { Lost } { send_frame(stream, .Refused, std.bytes.of_str(sentence))? }
+
+priv fn answer_keys(stream: Stream, k: KeysRequest, ssh_user: str) needs { Keys, Wire, std.Log } fails { Lost } {
+    if k.user != ssh_user {
+        // Then the snippet of sshd is not limited to that user. Nobody else logs in with our keys.
+        std.Log.log(.Warn, "ssh", "sshd asked for the keys of another user than ssh.user, and got none", [.Str("user", k.user), .Str("ssh_user", ssh_user)])
+        refuse(stream, "Blood Source has keys for the user $ssh_user only (ssh.user in its settings).")?
+        return
+    }
+    let found: Result<Option<i64>, NotNow> = .Ok(.None)
+    if read_key(k.kind, k.content) is .Some(key) { found = try Keys.find(key.kind, key.content) }
+    match found {
+        .Ok(id) => send_frame(stream, .Answer, std.bytes.of_str(std.json.encode(KeysAnswer { key: id })))?,
+        .Err(e) => refuse(stream, e.message)?,
+    }
+}
+
+priv fn answer_session(stream: Stream, s: SessionRequest) needs { Sessions, Wire, std.Log } fails { Lost } {
+    let began = std.sys.Clock.now()
+    let address = client_address(s.connection)
+    let done = try run_command(stream, s, address)
+    let ms = std.u64.saturating_sub(std.sys.Clock.now(), began) / 1_000_000
+    let result: str = match done { .Ok(code) => "exit $code", .Err(lost) => lost.word() }
+    std.Log.log(.Info, "ssh", "session", [
+        .Int("key", s.key),
+        .Str("command", if s.command.len() > 200 { "(too long)" } else { s.command }),
+        .Str("result", result),
+        .Uint("ms", ms),
+        .Str("peer", address),
+    ])
+    send_frame(stream, .Exit, [done?])?
+}
+
+/// A word for the log.
+priv fn Lost.word(l: Lost) -> str {
+    match l { .Gone => "client left", .Garbled => "garbled", .Idle => "idle for too long", .Stopping => "server stopped", .Unknown => "outcome unknown" }
+}
+
+priv fn run_command(stream: Stream, s: SessionRequest, address: str) -> u8 needs { Sessions, Wire } fails { Lost } {
+    let command = match try parse_command(s.command) {
+        .Ok(c) => c,
+        .Err(e) => {
+            stream.say(e.message)?
+            return 128
+        },
+    }
+    Sessions.run(Session { key: s.key, command, protocol: clean_protocol(s.protocol), address: address.clone() }, stream)?
+}
+
+priv fn answer_hook(stream: Stream, h: HookRequest) needs { Hooks, Wire } fails { Lost } {
+    let input = std.bytes.Bytes.new()
+    while stream.read(mut input, PIECE)? > 0 {
+        if input.len() > MOST_CHANGES {
+            refuse(stream, "This push changes too many branches and tags at once. Push them in parts.")?
+            return
+        }
+    }
+    let done = try decide(h, input)
+    let refused: Option<str> = if done is .Err(e) { .Some(short(e.message)) } else { .None }
+    send_frame(stream, .Answer, std.bytes.of_str(std.json.encode(HookAnswer { refused })))?
+}
+
+priv fn decide(h: HookRequest, input: [u8]) needs { Hooks } fails { NotAllowed } {
+    Hooks.pre_receive(Hook { push: h.push, secret: h.secret.clone(), quarantine: h.quarantine.clone() }, read_changes(input)?)?
+}
+
+/// A message that fits into a frame for sure.
+priv fn short(message: str) -> str {
+    if message.len() <= 60_000 { message.clone() } else { "${message[0..message.floor_char_boundary(60_000)]} ..." }
+}

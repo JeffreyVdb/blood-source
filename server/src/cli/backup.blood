@@ -30,6 +30,15 @@ pub struct VerifyArguments {
 impl Answer for bs.ops.BackupMade {
     fn words(a: Self) -> str {
         let out = "${a.path}\n\nThe backup is complete: ${bs.ops.size_text(a.bytes)} in ${a.milliseconds} ms.\nTo check it: blood-source backup verify ${a.path}"
+        if a.repositories > 0 {
+            let count = if a.repositories == 1 { "1 repository" } else { "${a.repositories} repositories" }
+            out.push("\nIt has $count. ${bs.ops.size_text(a.linked)} of it did not need new space, because an older backup has the same packs.")
+        }
+        if !a.damaged.is_empty() {
+            out.push("\n\nDAMAGED: these repositories are not whole in the data directory, so this backup has only what could be read of them. All else in it is complete.")
+            for d in a.damaged { out.push("\n  ${d.words()}") }
+            out.push("\nKeep your older backups: they may have them whole. \"blood-source doctor --full\" looks closer.")
+        }
         for path in a.deleted { out.push("\nDeleted old backup: $path") }
         out
     }
@@ -59,16 +68,29 @@ priv fn backup(globals: Globals, a: BackupArguments) -> Exit needs { Machine } f
                 fail Problem { what: "--keep 0 would keep no backup.", next: "Choose a number from 1 up.", exit: .Misused }
             }
             let config = configure(globals, [])?.config
-            let made = bs.ops.backup(config.data, directory, keep) catch { e => fail ops_problem(e) }
+            let made = bs.ops.backup(config.data, directory, keep, git_options(config)) catch { e => fail ops_problem(e) }
             for sentence in made.notes { warn(sentence) }
             answer(made, output)?
-            .Fine
+            if made.damaged.is_empty() { .Fine } else { .Found }
         },
-        // It needs no configuration, so that a backup can be checked on any machine.
+        // It needs no configuration, so that a backup can be checked on any machine with Git.
         .Verify(v) => {
-            let checked = bs.ops.verify(v.backup, v.tmp) catch { e => fail ops_problem(e) }
+            let checked = bs.ops.verify(v.backup, v.tmp, git_if_configured(globals)) catch { e => fail ops_problem(e) }
             answer(checked, v.output)?
             if checked.ok { .Fine } else { .Found }
         },
+    }
+}
+
+/// Which Git the settings want.
+priv fn git_options(config: bs.config.Config) -> bs.vcs.EngineOptions {
+    bs.vcs.EngineOptions { program: config.git.program.clone(), processes: config.git.processes }
+}
+
+/// The same for a command that works without settings, or with some that have mistakes.
+priv fn git_if_configured(globals: Globals) -> bs.vcs.EngineOptions needs { Machine } {
+    match try bs.config.load(bs.config.Input { file: globals.config.clone(), flags: [] }) {
+        .Ok(loaded) => git_options(loaded.config),
+        .Err(_) => bs.vcs.EngineOptions {},
     }
 }

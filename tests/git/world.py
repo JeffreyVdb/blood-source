@@ -1,0 +1,311 @@
+"""A server with people, a real sshd in front of it, and the real git: for tests/git and tests/crash.
+
+The sshd runs as the user of the test, on a free port of 127.0.0.1, with settings and keys of its own
+in the directory of the test. The one of this machine is not involved. sshd runs only a program that
+belongs to root as `AuthorizedKeysCommand`, so /usr/bin/env starts ours; everything else is as in
+docs/SSH.md, which tests/ssh tests in a container.
+"""
+
+import getpass
+import http.client
+import json
+import os
+import shutil
+import signal
+import socket
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from accounts import run as accounts  # noqa: E402
+
+ME = getpass.getuser()
+WAYS = ("http", "ssh")
+SSHD = shutil.which("sshd", path=os.environ["PATH"] + ":/usr/sbin:/usr/local/sbin:/sbin")
+SSH = ("ssh -F none -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR "
+       "-o IdentitiesOnly=yes -o IdentityAgent=none")
+ZERO = "0" * 40
+
+
+def environment(home, **more):
+    return {
+        "PATH": os.environ["PATH"], "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0", "LC_ALL": "C",
+        "GIT_AUTHOR_NAME": "Ada", "GIT_AUTHOR_EMAIL": "ada@example.org", "GIT_COMMITTER_NAME": "Ada", "GIT_COMMITTER_EMAIL": "ada@example.org",
+        **more,
+    }
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+class Sshd:
+    """An sshd for the user of the test."""
+
+    def __init__(self, top, program, ssh_socket):
+        self.dir = Path(top) / "sshd"
+        self.dir.mkdir()
+        subprocess.run(["ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-f", self.dir / "host"], check=True)
+        # Before OpenSSH 9.8 there are none, and not the setting either.
+        penalties = "PerSourcePenalties no"
+        # Somebody else can take a port between the look and sshd's start.
+        for _ in range(5):
+            self.port = free_port()
+            (self.dir / "config").write_text(f"""
+Port {self.port}
+ListenAddress 127.0.0.1
+HostKey {self.dir}/host
+PidFile none
+UsePAM no
+StrictModes no
+AuthorizedKeysFile none
+AuthorizedKeysCommand /usr/bin/env {program} ssh keys --socket {ssh_socket} %u %t %k
+AuthorizedKeysCommandUser {ME}
+AuthenticationMethods publickey
+PermitTTY no
+DisableForwarding yes
+AcceptEnv GIT_PROTOCOL
+MaxStartups 500
+{penalties}
+""")
+            self.log = self.dir / "log"
+            with self.log.open("wb") as log:
+                self.process = subprocess.Popen([SSHD, "-D", "-e", "-f", self.dir / "config"], stdin=subprocess.DEVNULL, stdout=log, stderr=log)
+            end = time.monotonic() + 10
+            while time.monotonic() < end and self.process.poll() is None:
+                if "Server listening" in self.log.read_text():
+                    return
+                time.sleep(0.02)
+            self.stop()
+            if "Bad configuration option: PerSourcePenalties" in self.log.read_text():
+                penalties = ""
+        raise AssertionError(f"sshd does not start: {self.log.read_text()}")
+
+    def stop(self):
+        self.process.kill()
+        self.process.wait()
+
+
+class World:
+    """A data directory, its server and its people. `people` get a token and an SSH key each."""
+
+    def __init__(self, top, people=("ada", "bob"), config="", ssh=True):
+        self.top = Path(top)
+        self.data, self.home, self.work = self.top / "data", self.top / "home", self.top / "work"
+        self.home.mkdir()
+        self.work.mkdir()
+        run = self.top / "run"
+        run.mkdir()
+        self.server, self.sshd, self.tokens = None, None, {}
+        self.config = self.top / "config.toml"
+        port = 22
+        if ssh:
+            self.sshd = Sshd(self.top, accounts.BINARY, run / "ssh.sock")
+            port = self.sshd.port
+        self.config.write_text(f'[ssh]\nsocket = "{run}/ssh.sock"\nuser = "{ME}"\nhost = "127.0.0.1"\nport = {port}\nsessions = 32\n{config}')
+        for name in people:
+            self.add_person(name)
+
+    # People
+
+    def admin(self, *words, stdin="", ok=True):
+        r = subprocess.run([str(accounts.BINARY), "admin", *map(str, words), "--data", str(self.data)], env={}, input=stdin,
+                           capture_output=True, encoding="utf-8", timeout=30)
+        assert not ok or r.returncode == 0, (words, r.stderr)
+        return r.stdout.strip()
+
+    def add_person(self, name):
+        self.admin("person", "create", name, *(["--admin"] if not self.tokens else []), "--email", f"{name}@example.org", "--password-stdin",
+                   stdin=accounts.PASSWORD)
+        self.tokens[name] = self.admin("token", "create", name, "--name", "t", "--scopes", "all")
+        self.add_key(name)
+
+    def key(self, name):
+        return self.home / f"key-{name}"
+
+    def add_key(self, name, known=True):
+        subprocess.run(["ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-C", name, "-f", self.key(name)], check=True)
+        if known:
+            self.admin("key", "add", name, f"{self.key(name)}.pub")
+
+    # The server
+
+    def start(self, *before, **settings):
+        """`before` is a program that runs the server, with its arguments."""
+        self.server = Server(self, before, settings)
+        return self.server
+
+    def command(self):
+        """How to run the server, for Popen."""
+        return [str(accounts.BINARY), "serve", "--data", str(self.data), "--config", str(self.config), "--listen", "127.0.0.1:0", "--log-format", "json"]
+
+    def close(self):
+        if self.server and self.server.process.poll() is None:
+            self.server.kill()
+        if self.sshd:
+            self.sshd.stop()
+
+    def ask(self, who, method, path, body=None, want=None):
+        """The API: the JSON of the answer. `want` is the status, or else anything that is no error."""
+        status, text, _ = self.raw(method, "/api/v1/" + path, None if body is None else json.dumps(body), Authorization="token " + self.tokens[who])
+        assert (status < 400) if want is None else status == want, (method, path, status, text[:500])
+        return json.loads(text) if text else None
+
+    def raw(self, method, path, body=None, **headers):
+        link = http.client.HTTPConnection(self.server.address, timeout=60)
+        try:
+            link.request(method, path, body=body, headers={k.replace("_", "-"): v for k, v in headers.items()})
+            answer = link.getresponse()
+            return answer.status, answer.read(), answer.headers
+        finally:
+            link.close()
+
+    def create(self, name, who="bob", **more):
+        return self.ask(who, "POST", "user/repos", {"name": name, "private": True, **more}, 201)
+
+    # Git
+
+    def url(self, path, who, way):
+        """`who` is a name with a token and a key, or None for a stranger, who has neither."""
+        if way == "ssh":
+            return f"ssh://{ME}@127.0.0.1:{self.sshd.port}/{path}"
+        return f"http://{'x:' + self.tokens[who] + '@' if who else ''}{self.server.address}/{path}"
+
+    def env(self, who, **more):
+        return environment(self.home, GIT_SSH_COMMAND=f"{SSH} -i {self.key(who) if who else '/dev/null'}", **more)
+
+    def git(self, who, *words, cwd=None, ok=True, stdin=None, timeout=120, **more):
+        """Runs git as somebody. `ok=None` takes any exit code. Answers the whole result."""
+        r = subprocess.run(["git", *map(str, words)], cwd=cwd or self.work, env=self.env(who, **more), input=stdin, capture_output=True,
+                           encoding="utf-8", errors="replace", timeout=timeout)
+        assert ok is None or (r.returncode == 0) == ok, f"git {words} ended with {r.returncode}: {r.stdout[-1500:]}{r.stderr[-3000:]}"
+        return r
+
+    def start_git(self, who, *words, cwd=None, **more):
+        """Runs git in a group of its own, so that all of it can be killed."""
+        return subprocess.Popen(["git", *map(str, words)], cwd=cwd or self.work, env=self.env(who, **more), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace", start_new_session=True)
+
+    def make(self, name="work", commits=1, size=0):
+        """A new repository with some commits on `main`."""
+        where = self.work / name
+        self.git(None, "init", "-q", "-b", "main", where)
+        for n in range(commits):
+            self.commit(where, f"commit {n}", size)
+        return where
+
+    def commit(self, where, text="more", size=0):
+        (where / "file").write_text(text + "\n")
+        if size:
+            (where / "blob").write_bytes(os.urandom(size))
+        self.git(None, "add", "-A", cwd=where)
+        self.git(None, "commit", "-q", "--allow-empty", "-m", text, cwd=where)
+        return self.git(None, "rev-parse", "HEAD", cwd=where).stdout.strip()
+
+    # What is there
+
+    def query(self, text, *values):
+        where = self.data
+        if where.is_relative_to("/proc"):
+            # The file system of another process. SQLite follows that link to the wrong place, so it gets a copy.
+            where = self.top / "copy"
+            shutil.rmtree(where, ignore_errors=True)
+            where.mkdir()
+            for name in ("blood-source.db", "blood-source.db-wal"):
+                if (self.data / name).exists():
+                    shutil.copyfile(self.data / name, where / name)
+        db = sqlite3.connect(f"file:{where}/blood-source.db{'' if where != self.data else '?mode=ro'}", uri=True, timeout=20)
+        try:
+            return db.execute(text, values).fetchall()
+        finally:
+            db.close()
+
+    def directory(self, repository):
+        """Where a repository is on the disk. `repository` is its number."""
+        [(key,)] = self.query("SELECT storage_key FROM repositories WHERE id = ?", repository)
+        return self.data / "repositories" / key[:2] / f"{key}.git"
+
+    def readable(self, repository):
+        """The same, or a copy if git could not find its way there."""
+        where = self.directory(repository)
+        if where.is_relative_to("/proc"):
+            copy = self.top / "copy.git"
+            shutil.rmtree(copy, ignore_errors=True)
+            shutil.copytree(where, copy)
+            return copy
+        return where
+
+    def refs(self, repository):
+        """The refs that people see, as Git has them."""
+        out = self.git(None, f"--git-dir={self.readable(repository)}", "for-each-ref", "--format=%(refname) %(objectname)").stdout
+        refs = dict(line.split(" ") for line in out.splitlines())
+        return {name: target for name, target in refs.items() if not name.startswith("refs/blood-source/")}
+
+    def kept(self, repository):
+        """What was kept of refs that were deleted or forced."""
+        out = self.git(None, f"--git-dir={self.readable(repository)}", "for-each-ref", "--format=%(objectname)", "refs/blood-source/kept/").stdout
+        return set(out.split())
+
+    def check(self, repository):
+        """Git, the table and the history of a repository agree, and Git finds nothing wrong. Answers the refs."""
+        refs = self.refs(repository)
+        assert refs == dict(self.query("SELECT name, target FROM refs WHERE repository_id = ?", repository)), "Git and the table differ"
+        now, kept = {}, self.kept(repository)
+        changes = self.query("""SELECT c.name, old_target, new_target, is_forced FROM ref_changes c JOIN events e ON e.id = event_id
+                                WHERE repository_id = ? ORDER BY e.id""", repository)
+        for name, old, new, forced in changes:
+            assert now.get(name) == old, f"the history of {name} has a gap"
+            assert old in kept or not (forced or (old and not new)), f"{old} of {name} was not kept"
+            now[name] = new
+        assert {k: v for k, v in now.items() if v} == refs, "the history does not lead to the refs"
+        # The server can delete a pack that it replaced just when git opens it. What is really wrong stays wrong.
+        for last in (False, False, True):
+            where = self.readable(repository)
+            if self.git(None, f"--git-dir={where}", "fsck", "--full", "--strict", "--no-dangling", ok=True if last else None).returncode == 0:
+                break
+            time.sleep(0.5)
+        # The server maintains repositories meanwhile, which takes locks too. Those go again.
+        until = time.monotonic() + 20
+        while left := [*where.rglob("*.lock"), *where.rglob("*.keep")]:
+            assert time.monotonic() < until, f"a lock or the mark on a pack was left: {left}"
+            time.sleep(0.05)
+        return refs
+
+
+def processes(world):
+    """The processes of Git that work in the data directory of a world, wherever they come from."""
+    found, data = [], str(world.data)
+    for p in Path("/proc").iterdir():
+        try:
+            if p.name.isdigit() and (p / "comm").read_text().startswith("git") and (data in os.readlink(p / "cwd") or data.encode() in (p / "cmdline").read_bytes()):
+                found.append(int(p.name))
+        except OSError:
+            pass  # it ended meanwhile
+    return found
+
+
+class Server(accounts.Server):
+    """`blood-source serve` with the settings of the world."""
+
+    def __init__(self, world, before, settings):
+        self.lines, self.changed = [], threading.Condition()
+        self.process = subprocess.Popen(
+            [*before, *world.command()],
+            env={"PATH": os.environ["PATH"], **settings}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+            encoding="utf-8")
+        threading.Thread(target=self._read, daemon=True).start()
+        self.address = self.wait_for("listening", 30)["fields"]["address"]
+
+    def kill(self):
+        self.stop(signal.SIGKILL)
+
+    def problems(self):
+        """What the log says went wrong."""
+        with self.changed:
+            return [line for line in self.lines if line and line["level"].lower() in ("error", "warn")]

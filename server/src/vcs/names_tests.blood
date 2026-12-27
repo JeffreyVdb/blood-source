@@ -1,0 +1,71 @@
+/// Ids, paths and names of refs.
+namespace bs.vcs
+
+test "ids are only taken whole" {
+    let hex = "0123456789abcdef0123456789ABCDEF01234567"
+    let id = must(ObjectId.parse(hex))?
+    assert id.hex() == hex.lower() && id.hash() is .Sha1
+    assert must(ObjectId.parse("ab".repeat(32)))?.hash() is .Sha256
+    for bad in ["", "0123", "${hex}0", "g".repeat(40), "-".repeat(40), " ${"0".repeat(39)}"] { assert ObjectId.parse(bad) is .None }
+    assert zero_id(.Sha256).hex() == "0".repeat(64)
+}
+
+test "paths in a tree cannot lead out of it" {
+    for good in ["a", "a/b", "-x", "a b/c\nd", "...", ".gitignore", "a/..b"] { assert TreePath.of(good) is .Some(_) }
+    for bad in ["/", "/a", "a/", "a//b", ".", "..", "a/../b", "a/.", "a\0b"] { assert TreePath.of(bad) is .None }
+    assert TreePath.of("a".repeat(4097)) is .None
+    let (dir, name) = must(path("a/b/c").split())?
+    assert dir == path("a/b") && name == Text.of("c")
+    assert TreePath.top().is_top() && TreePath.top().split() is .None
+    assert must(path("a").split())?.0.is_top()
+    assert must(dir.join(name))? == path("a/b/c") && dir.join(Text.of("..")) is .None
+}
+
+test "names that change a working copy cannot be written" {
+    for bad in [".git", ".GIT/config", "a/.git/hooks/x", ".git.", ".git ", "git~1", "GIT~1/x", ".git::$$INDEX_ALLOCATION/x", ".g\u{200c}it/config", "a".repeat(256)] {
+        assert !path(bad).is_writable()
+    }
+    for good in [".gitignore", ".gitmodules", "git", "a/b.git", ".github/x"] { assert path(good).is_writable() }
+    assert !TreePath.top().is_writable()
+}
+
+test "text that is not UTF-8 keeps its bytes" {
+    let bad = Text.of_bytes(b"a\xffb")
+    assert bad.lossy() == "a\u{fffd}b" && bad.bytes() == b"a\xffb"
+    assert Text.of("ü").lossy() == "ü"
+}
+
+test "is_ref_format agrees with git check-ref-format" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?) } {
+            let names: Vec<str> = [
+                "refs/heads/main", "refs/heads/a/b", "refs/heads/-x", "refs/heads/@", "@", "a/@", "main", "", "/", "refs/", "refs//a", "/refs/a",
+                "refs/heads/a.lock", "refs/heads/a.lock/b", "refs/heads/.lock", "refs/heads/lock", "refs/.a/b", "refs/a./b", "refs/a..b", "refs/a.",
+                "refs/heads/a@{b", "refs/heads/a@b", "refs/heads/{a", "refs/heads/ü", "refs/heads/a\u{7f}", "refs/heads/a\u{80}", "refs/heads/a.b.c",
+                "refs/heads/...", "refs/heads/a.LOCK", "refs/heads/a\"b", "refs/heads/a'b", "refs/heads/$$(x)", "refs/heads/a;b", "refs/heads/%00",
+            ]
+            // Each character below 128 at the start, in the middle and at the end.
+            for c in 1..128 {
+                let one = std.text.from_utf8_lossy([c.to_u8()])
+                names.push("refs/h/a${one}b")
+                if c % 3 == 0 || c < 48 { names.push("refs/h/${one}b"); names.push("refs/h/a$one") }
+            }
+            for name in names {
+                let real = run_git(Command { args: ["check-ref-format", name.clone()] })?.code == 0
+                if is_ref_format(std.bytes.of_str(name)) != real { std.sys.Stdio.eprintln("${bs.system.quoted(name)}: Git says $real") }
+                assert is_ref_format(std.bytes.of_str(name)) == real
+            }
+        }
+    }
+}
+
+test "branches and tags have the names that people type" {
+    let main = must(RefName.branch("feature/ü"))?
+    assert main.full() == "refs/heads/feature/ü" && main.short() == "feature/ü" && main.kind() is .Branch
+    assert must(RefName.tag("v1.0"))?.kind() is .Tag
+    assert must(RefName.parse("refs/pull/1/head"))?.short() == "refs/pull/1/head"
+    for bad in ["", "-d", "HEAD", "a b", "a^", "a:b", "a~1", "@{-1}", "a..b", "x".repeat(251), "a/".repeat(600)] {
+        assert RefName.branch(bad) is .None && RefName.tag(bad) is .None
+    }
+    assert RefName.parse("HEAD") is .None && RefName.parse("heads/main") is .None
+}

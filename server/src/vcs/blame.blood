@@ -1,0 +1,120 @@
+/// Which commit each line of a file comes from.
+namespace bs.vcs
+
+pub struct BlameQuery {
+    pub at: ObjectId,
+    pub path: TreePath,
+    /// The first line, counted from 1, and how many.
+    pub first: u64 = 1,
+    pub lines: u64 = 5000,
+    /// Then it stops with what it has.
+    pub limit_ms: u64 = 10_000,
+}
+
+/// Lines next to each other that come from the same commit.
+@derive(Eq, Show)
+pub struct BlameRange {
+    pub first: u64,
+    pub lines: u64,
+    pub commit: ObjectId,
+    /// Where the lines were in that commit, and in which file.
+    pub original_first: u64,
+    pub path: TreePath,
+    /// Where to look further into the past: the commit before and the file there. `None` if the
+    /// lines came with the file.
+    pub before: Option<(ObjectId, TreePath)>,
+}
+
+pub struct Blame {
+    /// In the order of the file. Read the commits with [[VersionControl.commits]].
+    pub ranges: Vec<BlameRange>,
+    /// Whether the time was over before all lines were found.
+    pub is_cut: bool,
+}
+
+priv fn find_blame(repo: Repository, q: BlameQuery) -> Blame needs { Machine } fails { Error } {
+    if q.first == 0 || q.lines == 0 { fail invalid("Lines are counted from 1, and at least one has to be asked for.") }
+    if q.path.is_top() { fail .WrongKind }
+    if !(find_entry(repo, q.at, q.path)? ?? fail .NotFound).kind.is_file() { fail .WrongKind }
+    let args: Vec<str> = ["blame", "--incremental", "-L", "${q.first},+${q.lines}", q.at.hex()]
+    let t = talk_about(repo, Command { args, paths: [q.path.bytes().to_vec()], limit_ms: std.num.max<u64>(q.limit_ms, 1) }, [])?
+    let out = Blame { ranges: [], is_cut: false }
+    let read = try read_blame(mut t, mut out)
+    if read is .Err(e) {
+        Talk.stop(move t)
+        if !(e is .TooSlow) { fail e.clone() }
+        out.is_cut = true
+    } else {
+        let end = try Talk.end(move t)
+        if end is .Err(e) {
+            // There is no such line. An empty file has none at all, which is fine to ask about.
+            if !(e is .Git { detail, .. } && detail.contains("has only ")) { fail e.clone() }
+            if q.first > 1 { fail .NotFound }
+        }
+    }
+    out.ranges.sort_by_key({ r => r.first })
+    out
+}
+
+pub fn EntryKind.is_file(k: EntryKind) -> bool { k is .File | .Program | .Link }
+
+/// Each range starts with a line of three numbers after the id, and ends with the name of the file.
+/// What is between is only there the first time that a commit comes up, except `previous`.
+priv fn read_blame(mut t: Talk, mut out: Blame) needs { Machine } fails { Error } {
+    let now: Option<BlameRange> = .None
+    loop {
+        let .Some(line) = t.until('\n')? else { break }
+        let blank = std.bytes.find_byte(line, 0, line.len(), ' ')
+        let rest = line[std.num.min(blank + 1, line.len())..line.len()]
+        let .Some(range) = now.clone() else {
+            now = .Some(range_of(line) ?? fail t.broken())
+            continue
+        }
+        if line[0..blank] == b"previous" {
+            let gap = std.bytes.find_byte(rest, 0, rest.len(), ' ')
+            if gap >= rest.len() { fail t.broken() }
+            let id = id_of_digits(rest[0..gap]) ?? fail t.broken()
+            let path = TreePath.parse(unquoted(rest[gap + 1..rest.len()])) ?? fail t.broken()
+            now = .Some(BlameRange { before: .Some((id, path)), ..range })
+        } else if line[0..blank] == b"filename" {
+            let path = TreePath.parse(unquoted(rest)) ?? fail t.broken()
+            out.ranges.push(BlameRange { path, ..range })
+            now = .None
+        }
+    }
+}
+
+/// `<id> <line there> <line here> <number of lines>`
+priv fn range_of(line: [u8]) -> Option<BlameRange> {
+    let words = split_bytes(line, ' ')
+    if words.len() != 4 { return .None }
+    .Some(BlameRange {
+        commit: id_of_digits(words[0]) ?? return .None,
+        original_first: number_in(words[1]) ?? return .None,
+        first: number_in(words[2]) ?? return .None,
+        lines: number_in(words[3]) ?? return .None,
+        path: TreePath.top(),
+        before: .None,
+    })
+}
+
+/// A name as Git writes it where no NUL can end it: in quotes, as in C, if it has special characters.
+priv fn unquoted(word: [u8]) -> Vec<u8> {
+    if word.len() < 2 || word[0] != '"' || word[word.len() - 1] != '"' { return word.to_vec() }
+    let out: Vec<u8> = []
+    let i: u64 = 1
+    while i < word.len() - 1 {
+        let b = word[i]
+        i += 1
+        if b != '\\' || i >= word.len() - 1 { out.push(b); continue }
+        let e = word[i]
+        i += 1
+        if e >= '0' && e <= '3' && i + 1 < word.len() - 1 {
+            out.push((e - '0') * 64 + ((word[i] & 7) * 8) + (word[i + 1] & 7))
+            i += 2
+            continue
+        }
+        out.push(match e { 'a' => 7, 'b' => 8, 't' => 9, 'n' => 10, 'v' => 11, 'f' => 12, 'r' => 13, _ => e })
+    }
+    out
+}

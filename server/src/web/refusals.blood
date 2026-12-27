@@ -1,0 +1,70 @@
+/// Why a request was not done, as a status and a sentence. This is the one place that translates
+/// what the services and `bs.access` say.
+namespace bs.web
+
+/// An answer that ends a request early. A handler fails with it, and [[answer]] sends it.
+@derive(Eq, Show)
+pub struct Refusal {
+    pub status: u16,
+    /// A sentence for people, without anything the client sent.
+    pub message: str,
+    /// For `Retry-After`, in seconds.
+    pub wait: Option<i64> = .None,
+    /// For `Location`: something has another address now.
+    pub location: Option<str> = .None,
+    /// The cookie leads nowhere, so the browser should forget it.
+    pub forget_session: bool = false,
+    /// What went wrong inside, for the log only.
+    pub reason: Option<str> = .None,
+}
+
+pub fn refuse(status: u16, message: str) -> Refusal { Refusal { status, message: message.clone() } }
+
+/// For something that is missing, or that has to look as if it were.
+pub fn missing() -> Refusal { refusal_of(.NotFound, false) }
+
+pub fn status_of(sort: bs.accounts.Sort) -> u16 {
+    match sort {
+        .Missing => 404,
+        .SignIn => 401,
+        .Forbidden => 403,
+        .Conflict => 409,
+        .Invalid => 422,
+        .TooOften => 429,
+        .Later => 503,
+        .Broken => 500,
+    }
+}
+
+/// `p` as an answer. For what [[bs.access]] refuses, `p` is `.Refused(reason)`. Forgejo documents
+/// 422 where our own addresses say 409, such as for a name that is taken: `as_forgejo`.
+pub fn refusal_of(p: bs.accounts.Problem, as_forgejo: bool) -> Refusal {
+    let sort = p.sort()
+    let wait: Option<i64> = match p {
+        .Throttled { seconds } => .Some(seconds),
+        _ => if sort == .Later { .Some(1) } else { .None },
+    }
+    let status = if as_forgejo && sort == .Conflict { 422 } else { status_of(sort) }
+    Refusal { status, message: p.message(), wait }
+}
+
+/// Answers with `p`, and writes to the log what belongs there.
+pub fn reply_problem(mut call: httpd.Call, p: bs.accounts.Problem) needs { httpd.Io, std.Log, Front } fails { httpd.Error } {
+    if p is .Database(e) && p.sort() == .Broken {
+        let reason = "$e"
+        std.Log.log(.Error, "http", "the database failed", [.Str("reason", reason), .Str("request_id", call.reply_header(REQUEST_ID) ?? "")])
+    }
+    reply_refusal(mut call, refusal_of(p, call.raw_path().starts_with("/api/v1/")))?
+}
+
+pub fn reply_refusal(mut call: httpd.Call, r: Refusal) needs { httpd.Io, std.Log, Front } fails { httpd.Error } {
+    if r.reason is .Some(reason) {
+        std.Log.log(.Error, "http", "a request failed inside", [.Str("reason", reason), .Str("request_id", call.reply_header(REQUEST_ID) ?? "")])
+    }
+    if r.wait is .Some(seconds) { let _ = call.set_header("Retry-After", "$seconds") }
+    if r.location is .Some(address) { let _ = call.set_header("Location", address) }
+    // Not Basic: a browser would ask for a password in a window of its own.
+    if r.status == 401 { let _ = call.set_header("WWW-Authenticate", "Bearer realm=\"Blood Source\"") }
+    if r.forget_session { let _ = call.set_header("Set-Cookie", ended_session_cookie()) }
+    reply_error(mut call, r.status, r.message)?
+}

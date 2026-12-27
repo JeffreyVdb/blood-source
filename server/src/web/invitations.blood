@@ -1,0 +1,79 @@
+/// `/api/blood-source/v1/invitations`, for administrators. Accepting one is part of signing in.
+namespace bs.web.invitations
+
+priv const LIST: u32 = 1
+priv const CREATE: u32 = 2
+priv const REVOKE: u32 = 3
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/invitations", id: LIST },
+        bs.web.Route { method: .Post, path: "/api/blood-source/v1/invitations", id: CREATE },
+        bs.web.Route { method: .Delete, path: "/api/blood-source/v1/invitations/{id}", id: REVOKE },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = bs.web.signed_in(call)?.subject.clone()
+    match id {
+        LIST => {
+            let page = bs.web.wanted_page(call)
+            let found = bs.invitations.Invitations.list(who, page)?
+            bs.web.set_page_headers(mut call, page, found.total)
+            let out: Vec<Shape> = []
+            for i in found.items { out.push(shape(who, i, .None, .None)?) }
+            bs.web.reply_json(mut call, 200, out)?
+        },
+        CREATE => {
+            let new = bs.web.read_json<New>(mut call)?
+            let made = bs.invitations.Invitations.create(who, bs.invitations.NewInvitation {
+                email: new.email.clone(), is_admin: new.is_admin ?? false, days: new.days ?? 7,
+            })?
+            let url = bs.invitations.link(bs.web.site_url(call), made.code)
+            bs.web.reply_json(mut call, 201, shape(who, made.invitation, .Some(made.code.clone()), .Some(url))?)?
+        },
+        REVOKE => {
+            bs.invitations.Invitations.revoke(who, bs.web.number(call, "id")?)?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => (),
+    }
+}
+
+@derive(std.Json)
+priv struct New { email: Option<str>, is_admin: Option<bool>, days: Option<i64> }
+
+@derive(std.Json)
+priv struct Shape {
+    id: i64,
+    /// The only address that may accept it.
+    email: Option<str>,
+    is_admin: bool,
+    /// `null` when it was made on the command line, or the account is gone.
+    created_by: Option<str>,
+    created_at: str,
+    expires_at: str,
+    revoked_at: Option<str>,
+    accepted_at: Option<str>,
+    accepted_by: Option<str>,
+    /// Shown once, in the answer that creates it.
+    code: Option<str>,
+    url: Option<str>,
+}
+
+priv fn shape(who: bs.access.Subject, i: bs.invitations.Invitation, code: Option<str>, url: Option<str>) -> Shape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    Shape {
+        id: i.id, email: i.email.clone(), is_admin: i.is_admin, created_by: name_of(who, i.created_by)?, created_at: bs.web.time_text(i.created_at),
+        expires_at: bs.web.time_text(i.expires_at), revoked_at: bs.web.time_or_none(i.revoked_at), accepted_at: bs.web.time_or_none(i.accepted_at),
+        accepted_by: name_of(who, i.accepted_by)?, code: code.clone(), url: url.clone(),
+    }
+}
+
+priv fn name_of(who: bs.access.Subject, id: Option<i64>) -> Option<str> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let .Some(account) = id else { return .None }
+    match try bs.accounts.Accounts.get(who, account) {
+        .Ok(a) => .Some(a.name.clone()),
+        .Err(.NotFound) => .None,
+        .Err(e) => fail e,
+    }
+}

@@ -1,0 +1,73 @@
+/// Sending what people committed. Any of it could be a page with a script in it, and it comes from the
+/// address where people are signed in. So nothing here lets a browser run it.
+namespace bs.web
+
+/// The largest file that an answer in JSON has: its base64 stays below 8 MiB.
+pub const MOST_IN_JSON: u64 = 6_000_000
+
+pub fn too_large_for_json() -> Refusal {
+    refuse(413, "The file is too large for JSON, where it can have at most 6,000,000 bytes. Get it from /raw/ instead of /contents/ or /git/blobs/.")
+}
+
+/// A whole file for an answer in JSON.
+pub fn read_whole(at: At, id: bs.vcs.ObjectId) -> bs.vcs.FilePart needs { bs.vcs.VersionControl } fails { Refusal } {
+    let part = from_git(try bs.vcs.VersionControl.read_file(at.git, id, 0, MOST_IN_JSON))?
+    if part.size > MOST_IN_JSON { fail too_large_for_json() }
+    part
+}
+
+/// How a stream is sent.
+pub struct Sent {
+    pub content_type: str,
+    /// `Content-Disposition`, or empty.
+    pub disposition: str = "",
+}
+
+/// No scripts, no forms, an origin of its own, and in no frame.
+priv const NOTHING_RUNS: str = "default-src 'none'; sandbox; frame-ancestors 'none'"
+priv const PIECE_BYTES: u64 = 65_536
+
+/// As [[from_git]] for a stream, which has to be closed.
+pub fn opened(move r: Result<bs.vcs.Stream, bs.vcs.Error>) -> bs.vcs.Stream fails { Refusal } {
+    match move r { .Ok(s) => s, .Err(e) => fail refusal_of_git(e) }
+}
+
+/// Sends all of `content` and closes it. If Git fails on the way, the connection ends before the body
+/// is whole, so that nobody takes a part for all of it.
+pub fn reply_stream(mut call: httpd.Call, move content: bs.vcs.Stream, how: Sent) needs { httpd.Io, bs.vcs.VersionControl, std.Log } fails { httpd.Error } {
+    let sent = try send_pieces(mut call, mut content, how)
+    bs.vcs.VersionControl.close(move content)
+    if sent is .Err(e) { fail e }
+}
+
+priv fn send_pieces(mut call: httpd.Call, mut content: bs.vcs.Stream, how: Sent) needs { httpd.Io, bs.vcs.VersionControl, std.Log } fails { httpd.Error } {
+    let headers = http.HeaderBuf.new()
+    let _ = headers.set("Content-Type", how.content_type)
+    let _ = headers.set("Content-Security-Policy", NOTHING_RUNS)
+    if how.disposition != "" { let _ = headers.set("Content-Disposition", how.disposition) }
+    if content.size() is .Some(size) { call.start_sized(200, headers, size)? } else { call.start(200, headers)? }
+    if call.method() is .Head { return }
+    let piece = std.bytes.Bytes.new()
+    loop {
+        piece.clear()
+        let n = match try bs.vcs.VersionControl.read(mut content, mut piece, PIECE_BYTES) {
+            .Ok(n) => n,
+            .Err(e) => {
+                let reason = "$e"
+                std.Log.log(.Error, "http", "a file could not be sent whole", [.Str("reason", reason), .Str("request_id", call.reply_header(REQUEST_ID) ?? "")])
+                fail httpd.Error.Misuse
+            },
+        }
+        if n == 0 { return }
+        call.write(piece)?
+    }
+}
+
+/// `inline` or `attachment` with the name of a file, also one that is not ASCII or not UTF-8.
+pub fn disposition(how: str, name: [u8]) -> str {
+    let plain: str = ""
+    for b in name { plain.push(if b >= ' ' && b < 127 && b != '"' && b != '\\' && b != '%' { std.text.from_utf8_lossy([b]) } else { "_" }) }
+    let coded: str = ""
+    std.url.encode_component_bytes(mut coded, name)
+    "$how; filename=\"$plain\"; filename*=UTF-8''$coded"
+}

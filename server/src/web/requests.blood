@@ -1,0 +1,121 @@
+/// Reading requests, and lists in pages.
+namespace bs.web
+
+/// The largest JSON that an address about accounts takes.
+priv const MOST_JSON: u64 = 65_536
+
+/// The body as JSON. Fields that `T` does not have are ignored, as Forgejo does.
+pub fn read_json<T: std.Json>(mut call: httpd.Call) -> T needs { httpd.Io } fails { httpd.Error, Refusal } { read_large_json<T>(mut call, MOST_JSON)? }
+
+/// As [[read_json]] with a limit of its own. The policy of the route has to allow as much.
+pub fn read_large_json<T: std.Json>(mut call: httpd.Call, most: u64) -> T needs { httpd.Io } fails { httpd.Error, Refusal } {
+    let bytes = call.read_all(most)?
+    std.json.decode_bytes<T>(bytes) catch {
+        bad => {
+            let field = bad.path() ?? ""
+            fail refuse(422, if is_field(field) { "The field $field is missing or has the wrong type." } else { "The body has to be a JSON object with the documented fields." })
+        },
+    }
+}
+
+/// Whether a path in JSON is one of ours. Only such a path is repeated to the client.
+priv fn is_field(path: str) -> bool {
+    for i in 0..path.len() {
+        let c = path.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' && c != '.' && c != '[' && c != ']' && c != '$' { return false }
+    }
+    path != "" && path.len() <= 60
+}
+
+/// The parameter `name` of the address, or 404 if it is no text.
+pub fn word(call: httpd.Call, name: str) -> str fails { Refusal } {
+    if call.param_named(name) is .Some(text) { text.clone() } else { fail missing() }
+}
+
+/// The parameter `name` as the number of something.
+pub fn number(call: httpd.Call, name: str) -> i64 fails { Refusal } {
+    std.num.parse_i64(call.param_named(name) ?? "") ?? fail missing()
+}
+
+/// As `default_paging_num` in `/api/v1/settings/api` says.
+pub const USUAL_ON_PAGE: u64 = 30
+
+/// Which page the client wants. Like Forgejo, it takes what makes no sense as not given.
+pub fn wanted_page(call: httpd.Call) -> bs.db.Page {
+    let limit = positive(call.query("limit")) ?? USUAL_ON_PAGE
+    bs.db.Page { page: positive(call.query("page")) ?? 1, limit: std.num.min(limit, bs.db.MOST_ON_PAGE) }
+}
+
+priv fn positive(text: Option<str>) -> Option<u64> {
+    let n = (try std.num.parse_u64(text?)).ok()?
+    if n > 0 { .Some(n) } else { .None }
+}
+
+/// Sets the headers that say how long a list is and where its other pages are.
+pub fn set_page_headers(mut call: httpd.Call, page: bs.db.Page, total: i64) needs { Front } {
+    let _ = call.set_header("X-Total-Count", "$total")
+    let size = page.size()
+    let last = std.num.max((std.num.max(total, 0).to_u64() + size - 1) / size, 1)
+    let links: Vec<str> = []
+    if page.page < last {
+        links.push(link_to(call, page.page + 1, "next"))
+        links.push(link_to(call, last, "last"))
+    }
+    if page.page > 1 {
+        links.push(link_to(call, 1, "first"))
+        links.push(link_to(call, std.num.min(page.page - 1, last), "prev"))
+    }
+    if !links.is_empty() { let _ = call.set_header("Link", std.text.join(links, ",")) }
+}
+
+/// As [[set_page_headers]] when nobody knows how long the list is, only whether it goes on.
+pub fn set_open_page_headers(mut call: httpd.Call, page: bs.db.Page, more: bool) needs { Front } {
+    let links: Vec<str> = []
+    if more { links.push(link_to(call, page.page + 1, "next")) }
+    if page.page > 1 {
+        links.push(link_to(call, 1, "first"))
+        links.push(link_to(call, page.page - 1, "prev"))
+    }
+    if !links.is_empty() { let _ = call.set_header("Link", std.text.join(links, ",")) }
+}
+
+/// The part of `all` that is on `page`, for lists that are at hand as a whole.
+pub fn on_page<T: std.Clone>(all: [T], page: bs.db.Page) -> Vec<T> {
+    let from = std.num.min(page.offset(), all.len())
+    all[from..std.num.min(from + page.size(), all.len())].to_vec()
+}
+
+/// This address with another page. The rest of the query stays.
+priv fn link_to(call: httpd.Call, page: u64, rel: str) -> str needs { Front } {
+    let query: str = ""
+    for (name, value) in http.Form.parse(call.raw_query()) {
+        if name == "page" { continue }
+        std.url.encode_component(mut query, name)
+        query.push("=")
+        std.url.encode_component(mut query, value)
+        query.push("&")
+    }
+    "<${site_url(call)}${call.raw_path()}?${query}page=$page>; rel=\"$rel\""
+}
+
+/// Scheme and host of this server, for absolute addresses: `public_url`, or what the client asked.
+pub fn site_url(call: httpd.Call) -> str needs { Front } {
+    if Front.public_url() is .Some(url) { return url.clone() }
+    let host = call.header("Host") ?? ""
+    let plain = host != ""
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' && c != ':' && c != '[' && c != ']' { plain = false }
+    }
+    "http://${if plain { host } else { "localhost" }}"
+}
+
+/// Answers without a body.
+pub fn reply_nothing(mut call: httpd.Call) needs { httpd.Io } fails { httpd.Error } {
+    call.reply(http.Response.empty(204))?
+}
+
+/// `ms` since 1970 as the API writes times, in whole seconds.
+pub fn time_text(ms: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: ms / 1000 * 1_000_000_000 }) }
+
+pub fn time_or_none(ms: Option<i64>) -> Option<str> { if ms is .Some(at) { .Some(time_text(at)) } else { .None } }

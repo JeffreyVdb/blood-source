@@ -1,0 +1,190 @@
+/// Public keys, compared with what the real ssh-keygen makes and says.
+namespace bs.keys
+
+priv fn why<T>(move r: Result<T, bs.accounts.Problem>) -> Option<bs.accounts.Problem> { r.err() }
+
+priv fn refused(line: str) -> Option<BadKey> { (try parse(line)).err() }
+
+/// Adds a field to a key: its length, then its bytes.
+priv fn put(mut out: std.bytes.Bytes, bytes: [u8]) {
+    out.push_u32_be(bytes.len().to_u32())
+    out.push_bytes(bytes)
+}
+
+priv fn put_text(mut out: std.bytes.Bytes, text: str) { put(mut out, std.bytes.of_str(text)) }
+
+/// `kind` and `blob` as a line.
+priv fn line_of(kind: str, blob: std.bytes.Bytes) -> str { "$kind ${std.enc.base64_str(blob, .Standard)}" }
+
+/// A point of the right length, as if it were on a curve.
+priv fn point(size: u64) -> Vec<u8> {
+    let out = Vec.filled<u8>(1 + 2 * size, 7)
+    out[0] = 4
+    out
+}
+
+/// A line of the kind that a security key makes. ssh-keygen needs the device to make a real one.
+priv fn sk_ed25519(application: str) -> str {
+    let blob = std.bytes.Bytes.new()
+    put_text(mut blob, "sk-ssh-ed25519@openssh.com")
+    put(mut blob, Vec.filled<u8>(32, 9))
+    put_text(mut blob, application)
+    line_of("sk-ssh-ed25519@openssh.com", blob)
+}
+
+/// An RSA key whose modulus has `bits` bits.
+priv fn rsa(e: [u8], bits: u64) -> str {
+    let n = Vec.filled<u8>((bits + 7) / 8, 255)
+    let first: u8 = 255
+    for _ in 0..(8 - bits % 8) % 8 { first = first / 2 }
+    n[0] = first
+    let blob = std.bytes.Bytes.new()
+    put_text(mut blob, "ssh-rsa")
+    put(mut blob, e)
+    if first >= 128 {
+        let padded: Vec<u8> = [0]
+        for b in n { padded.push(b) }
+        put(mut blob, padded)
+    } else { put(mut blob, n) }
+    line_of("ssh-rsa", blob)
+}
+
+priv fn keygen(args: Vec<str>) -> str needs { std.sys.Process } fails { std.sys.IoError, std.sys.Nonzero } {
+    std.sys.Process.run(std.sys.Command { args: args.clone(), ..std.sys.command("ssh-keygen") })?.stdout.clone()
+}
+
+test "keys of ssh-keygen are read, and have the fingerprint that it shows" {
+    provide { std.sys.Host, bs.secrets.Secrets.Testing } {
+        let dir = std.r#test.TempDir.with_prefix("keys")?
+        defer { dir.close()? }
+        let kinds: Vec<(str, str, str)> = [
+            ("ed25519", "256", "ssh-ed25519"), ("ecdsa", "256", "ecdsa-sha2-nistp256"), ("ecdsa", "384", "ecdsa-sha2-nistp384"),
+            ("ecdsa", "521", "ecdsa-sha2-nistp521"), ("rsa", "2048", "ssh-rsa"), ("rsa", "3072", "ssh-rsa"),
+        ]
+        for (kind, bits, name) in kinds {
+            let path = dir.join("$kind$bits")?
+            let _ = keygen(["-q", "-t", kind.clone(), "-b", bits.clone(), "-N", "", "-C", "ada at  home", "-f", path.clone()])?
+            let line = std.sys.Fs.read_text("$path.pub")?
+            let key = parse(line)?
+            assert key.kind == name && key.comment == "ada at  home"
+            assert keygen(["-l", "-f", "$path.pub"])?.starts_with("$bits ${fingerprint(key)} ada")
+        }
+        // One bit less than allowed, and a type that OpenSSH has given up.
+        let weak = dir.join("weak")?
+        let _ = keygen(["-q", "-t", "rsa", "-b", "1024", "-N", "", "-f", weak.clone()])?
+        assert refused(std.sys.Fs.read_text("$weak.pub")?) == .Some(.Weak)
+        // Those that a device would have made.
+        let ecdsa = std.bytes.Bytes.new()
+        let made = parse(std.sys.Fs.read_text(dir.join("ecdsa256.pub")?)?)?
+        put_text(mut ecdsa, "sk-ecdsa-sha2-nistp256@openssh.com")
+        put_text(mut ecdsa, "nistp256")
+        put(mut ecdsa, made.blob[made.blob.len() - 65..made.blob.len()])
+        put_text(mut ecdsa, "ssh:")
+        for line in [sk_ed25519("ssh:"), line_of("sk-ecdsa-sha2-nistp256@openssh.com", ecdsa)] {
+            let path = dir.join("sk.pub")?
+            std.sys.write_text(path, "$line\n")?
+            assert keygen(["-l", "-f", path])?.starts_with("256 ${fingerprint(parse(line)?)} ")
+        }
+    }
+}
+
+test "lines that are no public key" {
+    let good = std.bytes.Bytes.new()
+    put_text(mut good, "ssh-ed25519")
+    put(mut good, Vec.filled<u8>(32, 5))
+    let line = line_of("ssh-ed25519", good)
+    assert refused(line) is .None && refused("  $line comment  \r\n") is .None
+    let content = std.enc.base64_str(good, .Standard)
+    let cases: Vec<(str, BadKey)> = [
+        ("", .Format), (" \n", .Format), ("ssh-ed25519", .Format), ("$line\n$line", .Format), ("$line a\nb", .Format), ("$line a\0b", .Format),
+        ("$line ${"x".repeat(17_000)}", .Format), ("-----BEGIN OPENSSH PRIVATE KEY-----", .Type), (content.clone(), .Type),
+        ("command=\"id\" $line", .Type), ("restrict $line", .Type), ("SSH-ED25519 $content", .Type), ("ssh-dss $content", .Type),
+        ("ssh-ed25519-cert-v01@openssh.com $content", .Type), ("ssh-ed25519\t$content", .Type),
+        // The type in front has to be the one inside.
+        ("ssh-rsa $content", .Content), ("sk-ssh-ed25519@openssh.com $content", .Content),
+        ("ssh-ed25519  $content", .Content), ("ssh-ed25519 ${content}=", .Content), ("ssh-ed25519 ${content[0..content.len() - 4]}", .Content),
+        ("ssh-ed25519 !!!!", .Content), ("ssh-ed25519 AAAA", .Content), ("ssh-ed25519 /////w==", .Content),
+    ]
+    for (text, reason) in cases { assert (text.clone(), refused(text)) == (text.clone(), .Some(reason)) }
+}
+
+test "the inside of a key has to fit its type and end there" {
+    let cut = std.bytes.Bytes.new()
+    put_text(mut cut, "ssh-ed25519")
+    put(mut cut, Vec.filled<u8>(31, 5))
+    assert refused(line_of("ssh-ed25519", cut)) == .Some(.Content)
+    let more = std.bytes.Bytes.new()
+    put_text(mut more, "ssh-ed25519")
+    put(mut more, Vec.filled<u8>(32, 5))
+    more.push_byte(0)
+    assert refused(line_of("ssh-ed25519", more)) == .Some(.Content)
+    // Each curve with its own name and size, and nothing else.
+    let points: Vec<(str, str, u64, bool)> = [
+        ("ecdsa-sha2-nistp256", "nistp256", 32, true), ("ecdsa-sha2-nistp384", "nistp384", 48, true), ("ecdsa-sha2-nistp521", "nistp521", 66, true),
+        ("ecdsa-sha2-nistp256", "nistp384", 48, false), ("ecdsa-sha2-nistp384", "nistp384", 32, false), ("ecdsa-sha2-nistp521", "nistp521", 65, false),
+    ]
+    for (kind, curve, size, fits) in points {
+        let blob = std.bytes.Bytes.new()
+        put_text(mut blob, kind)
+        put_text(mut blob, curve)
+        put(mut blob, point(size))
+        assert refused(line_of(kind, blob)).is_none() == fits
+    }
+    let compressed = std.bytes.Bytes.new()
+    put_text(mut compressed, "ecdsa-sha2-nistp256")
+    put_text(mut compressed, "nistp256")
+    let p = point(32)
+    p[0] = 2
+    put(mut compressed, p)
+    assert refused(line_of("ecdsa-sha2-nistp256", compressed)) == .Some(.Content)
+    for bad in ["", "a b", "ssh:\n", "x".repeat(256)] { assert refused(sk_ed25519(bad)) == .Some(.Content) }
+}
+
+test "RSA keys: size, exponent, and numbers written in one way" {
+    let cases: Vec<(Vec<u8>, u64, Option<BadKey>)> = [
+        ([1, 0, 1], 2048, .None), ([3], 4096, .None), ([1, 0, 1], 16_384, .None), ([1, 0, 1], 2047, .Some(.Weak)), ([1, 0, 1], 512, .Some(.Weak)),
+        ([1, 0, 1], 16_385, .Some(.Content)), ([1], 2048, .Some(.Content)), ([2], 2048, .Some(.Content)), ([], 2048, .Some(.Content)),
+        ([0], 2048, .Some(.Content)), ([0, 3], 2048, .Some(.Content)), ([129], 2048, .Some(.Content)), ([0, 129], 2048, .None),
+    ]
+    for (e, bits, reason) in cases { assert refused(rsa(e, bits)) == reason }
+}
+
+test "a key belongs to one account, and sshd finds it while the account may sign in" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let helper = bs.fixtures.agent(ada, "helper")?
+        let me = bs.fixtures.signed_in(ada)?
+        let line = sk_ed25519("ssh:")
+        assert why(try Keys.add(me, bob, .None, line)) == .Some(.Refused(.Permission))
+        assert why(try Keys.add(bs.fixtures.with_token(ada, ["all"])?, ada, .None, line)) == .Some(.Refused(.InPerson))
+        assert why(try Keys.add(me, ada, .None, "restrict $line")) == .Some(.BadKey(.Type))
+        assert why(try Keys.add(me, ada, .Some("a\nb"), line)) is .Some(.BadText { .. })
+        let key = Keys.add(me, helper, .None, "$line ada\u{202e}@laptop\n")?
+        assert key.title == "ada@laptop" && key.fingerprint.starts_with("SHA256:") && key.fingerprint.len() == 50
+        assert "${key.kind} ${key.content}" == line
+        // Another comment does not make another key, and nobody learns whose it is.
+        assert why(try Keys.add(bs.fixtures.signed_in(bob)?, bob, .Some("mine"), "$line other")) == .Some(.KeyTaken)
+        assert Keys.add(me, ada, .Some("Work"), rsa([1, 0, 1], 2048))?.title == "Work"
+        assert Keys.add(me, ada, .None, rsa([1, 0, 1], 3072))?.title == "ssh-rsa"
+        assert Keys.list(me, ada, bs.db.Page {})?.total == 2 && Keys.list(me, helper, bs.db.Page {})?.items == [key.clone()]
+        // A token can read them, and nobody else can.
+        assert Keys.get(bs.fixtures.with_token(ada, ["read:user"])?, helper, key.id)? == key
+        assert why(try Keys.get(me, ada, key.id)) == .Some(.NotFound)
+        assert why(try Keys.get(bs.fixtures.signed_in(bob)?, helper, key.id)) == .Some(.Refused(.Permission))
+        assert why(try Keys.list(.Stranger, helper, bs.db.Page {})) == .Some(.Refused(.SignIn))
+
+        assert Keys.for_sshd(key.kind, key.content)? == .Some(key.clone())
+        for (kind, content) in [("ssh-rsa", key.content.clone()), (key.kind.clone(), "AAAA"), ("", ""), (key.kind.clone(), "${key.content} x\ny")] {
+            assert Keys.for_sshd(kind, content)? is .None
+        }
+        let _ = bs.accounts.Accounts.disable(bs.fixtures.operator(), ada)?
+        assert Keys.for_sshd(key.kind, key.content)? is .None
+        let _ = bs.accounts.Accounts.enable(bs.fixtures.operator(), ada)?
+        assert why(try Keys.delete(me, ada, key.id)) == .Some(.NotFound)
+        Keys.delete(me, helper, key.id)?
+        assert Keys.for_sshd(key.kind, key.content)? is .None
+        let _ = Keys.add(bs.fixtures.signed_in(bob)?, bob, .None, line)?
+    }
+}

@@ -1,0 +1,20 @@
+/// Reading what clients send to change files, and `.gitmodules`.
+namespace bs.web.contents
+
+test "the zone of a date" {
+    let cases: Vec<(str, i32)> = [
+        ("2020-01-01T00:00:00Z", 0), ("2020-01-01T00:00:00+01:30", 90), ("2020-01-01T00:00:00-05:00", -300), ("", 0), ("x", 0),
+    ]
+    for (text, minutes) in cases { assert zone_in(text) == minutes }
+}
+
+test "submodules by their paths" {
+    let found = read_modules("[submodule \"a\"]\n\tpath = lib/a\n\turl = https://x.example/a=b.git\n[submodule \"b\"]\n\turl=../b\n# path = no\n path=b\n[submodule \"c\"]\npath = c\n")
+    assert found.len() == 2
+    assert found.lookup(bs.vcs.Text.of("lib/a")) == Option.Some("https://x.example/a=b.git")
+    assert found.lookup(bs.vcs.Text.of("b")) == Option.Some("../b")
+}
+
+test "a name cannot end the line of a commit" {
+    assert plain(" Eve <e@x>\nparent 1\0 ") == "Eve e@x parent 1"
+}

@@ -1,0 +1,45 @@
+/// `/api/v1/version` and `/api/v1/settings`: what clients ask before anything else.
+namespace bs.web.instance
+
+priv const VERSION: u32 = 1
+priv const API_SETTINGS: u32 = 2
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/v1/version", id: VERSION },
+        bs.web.Route { method: .Get, path: "/api/v1/settings/api", id: API_SETTINGS },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    // Wrong credentials are refused here too. Clients use these addresses to try a token.
+    let _ = bs.web.who_asks(call)?
+    match id {
+        VERSION => bs.web.reply_json(mut call, 200, Version { version: compatible_version() })?,
+        API_SETTINGS => bs.web.reply_json(mut call, 200, ApiSettings {
+            max_response_items: bs.db.MOST_ON_PAGE, default_paging_num: bs.web.USUAL_ON_PAGE,
+            default_git_trees_per_page: 1000, default_max_blob_size: bs.web.MOST_IN_JSON,
+        })?,
+        _ => (),
+    }
+}
+
+/// The version of Forgejo whose API description ours follows, and the one of Gitea that Forgejo
+/// names in turn.
+priv const FORGEJO: str = "17.0.0"
+priv const GITEA: str = "1.22.0"
+
+/// Clients read a version of Forgejo here and compare it to know what a server can do. So ours comes
+/// last, where it changes no comparison: docs/COMPATIBILITY.md explains the form.
+priv fn compatible_version() -> str { "$FORGEJO+gitea-$GITEA-blood-source-${bs.build_info.VERSION}" }
+
+@derive(std.Json)
+priv struct Version { version: str }
+
+@derive(std.Json, Copy)
+priv struct ApiSettings {
+    max_response_items: u64,
+    default_paging_num: u64,
+    default_git_trees_per_page: u64,
+    default_max_blob_size: u64,
+}

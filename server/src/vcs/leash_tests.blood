@@ -1,0 +1,80 @@
+/// That nothing of an earlier server survives, and what is cleared away then.
+namespace bs.vcs
+
+/// Starts a process that outlives the one that started it, in a group of its own, and answers its number.
+priv fn orphan(leash: i32) -> str needs { Machine } fails { Error } {
+    let git = Engine.found()
+    git.leash = leash
+    provide { Engine.Of(git) } {
+        let child = shell("setsid sh -c 'echo $$$$; exec sleep 60 > /dev/null 2>&1' &", 10_000)?
+        let said = std.bytes.Bytes.new()
+        while said.len() == 0 { let _ = try child.wait(Wants { output: true }); let _ = try child.read(mut said, 100) }
+        let _ = Child.kill(move child)
+        std.text.from_utf8_lossy(said.view_of()).trim().clone()
+    }
+}
+
+/// As a kill does it: the descriptors of the server go, and nothing is written down.
+priv fn vanish(move l: Leash) needs { std.sys.Fs, std.os.Libc } {
+    let Leash { fd, copy } = move l
+    std.sys.close_raw(copy)
+    std.sys.Fs.close_quiet(move fd)
+}
+
+test "a new server ends the processes of the one before it, and theirs" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?) } {
+            let tmp = std.r#test.TempDir.with_prefix("leash")?
+            defer { tmp.close()? }
+            let path = tmp.join("git.lock")?
+            let first = take_leash(path)?
+            let started: Option<str> = try orphan(first.end())
+            vanish(move first)
+            let pid = started ?? fail Error.NotFound
+            assert is_running(pid)
+
+            // Whoever only looks at the file is left alone.
+            let reader = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move reader)
+            let second = take_leash(path)?
+            assert !is_running(pid)
+            second.release()
+            // Nobody holds it now, so this one does not have to wait.
+            let third = take_leash(path)?
+            third.release()
+        }
+    }
+}
+
+test "what killed processes left is cleared away, and nothing else" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("leash")?
+        defer { tmp.close()? }
+        let top = tmp.path().clone()
+        let repo = "$top/ab/r.git"
+        let left: Vec<str> = [
+            "HEAD.lock", "packed-refs.lock", "packed-refs.new", "refs/heads/feature/x.lock", "logs/refs/heads/x.lock", "objects/pack/tmp_pack_a1",
+            "objects/tmp_objdir-incoming-a1/pack/pack-1.pack", "objects/info/commit-graphs/commit-graph-chain.lock",
+        ]
+        let stays: Vec<str> = ["HEAD", "refs/heads/feature/x", "objects/pack/pack-1.pack", "objects/ab/tmp_obj_1", "objects/ab/cdef", "config"]
+        for names in [left.clone(), stays.clone()] {
+            for name in names {
+                std.sys.Fs.make_dir_all(std.path.parent("$repo/$name") ?? "")?
+                std.sys.Fs.write("$repo/$name", b"x")?
+            }
+        }
+        std.sys.Fs.write("$repo/objects/pack/pack-1.keep", std.bytes.of_str("receive-pack 123 on host\n"))?
+        std.sys.Fs.write("$repo/objects/pack/pack-2.keep", std.bytes.of_str("Large files, do not repack.\n"))?
+        std.sys.Fs.make_dir_all("$top/ab/notes")?
+        std.sys.Fs.write("$top/ab/notes/HEAD.lock", b"x")?
+        std.sys.Fs.write("$top/maintenance.lock", b"")?
+        let done = clear_abandoned(top)
+        assert done.problems.is_empty() && done.removed.len() == left.len() + 1
+        for name in left { assert !std.sys.Fs.exists("$repo/$name")? }
+        for name in stays { assert std.sys.Fs.exists("$repo/$name")? }
+        assert std.sys.Fs.exists("$top/ab/notes/HEAD.lock")? && std.sys.Fs.exists("$top/maintenance.lock")?
+        assert !std.sys.Fs.exists("$repo/objects/tmp_objdir-incoming-a1")?
+        assert !std.sys.Fs.exists("$repo/objects/pack/pack-1.keep")? && std.sys.Fs.exists("$repo/objects/pack/pack-2.keep")?
+        assert clear_abandoned("$top/missing").problems.len() == 1
+    }
+}

@@ -1,0 +1,72 @@
+/// The pushes whose processes are running. Only in memory: after a crash there are none.
+namespace bs.pushes
+
+/// A push between `begin` and its end.
+@derive(Eq)
+pub struct Running {
+    pub push: i64,
+    pub repository: i64,
+    pub who: bs.access.Subject,
+    /// What its hook has to present. It is nowhere else than here and with that process.
+    pub secret: str,
+    /// Its hook has asked. It may do so once.
+    pub asked: bool = false,
+}
+
+/// One list for the whole server.
+pub shareable service Underway {
+    fn add(running: Running);
+    fn find(push: i64) -> Option<Running>;
+    /// Notes that its hook asks now. False if it did before, or if the push is not running.
+    fn ask(push: i64) -> bool;
+    /// Whether its hook has asked, or it is over: from then on Git may have changed something.
+    fn has_asked(push: i64) -> bool;
+    /// False if it was not there.
+    fn remove(push: i64) -> bool;
+    /// The numbers of those that are running in a repository.
+    fn of(repository: i64) -> Vec<i64>;
+}
+
+pub layer Underway.Live: Underway {
+    let all: std.sync.Shared<std.sync.Mutex<Vec<Running>>> = new_list()
+    defer drop_list(move all)
+
+    fn add(running: Running) { all.with_mutex({ mut v => v.push(running.clone()) }) }
+    fn find(push: i64) -> Option<Running> { all.with_mutex({ mut v => pick(v, push) }) }
+    fn ask(push: i64) -> bool { all.with_mutex({ mut v => mark(mut v, push) }) }
+    fn has_asked(push: i64) -> bool { all.with_mutex({ mut v => asked(v, push) }) }
+    fn remove(push: i64) -> bool { all.with_mutex({ mut v => cut(mut v, push) }) }
+    fn of(repository: i64) -> Vec<i64> { all.with_mutex({ mut v => numbers(v, repository) }) }
+}
+
+priv fn new_list() -> std.sync.Shared<std.sync.Mutex<Vec<Running>>> { std.sync.Shared.new_mutex<Vec<Running>>([]) }
+priv fn drop_list(move l: std.sync.Shared<std.sync.Mutex<Vec<Running>>>) { std.sync.Shared.release_mutex(move l) }
+
+priv fn pick(all: [Running], push: i64) -> Option<Running> {
+    for r in all { if r.push == push { return .Some(r.clone()) } }
+    .None
+}
+
+priv fn mark(mut all: Vec<Running>, push: i64) -> bool {
+    for i in 0..all.len() {
+        if all[i].push == push {
+            let first = !all[i].asked
+            all[i].asked = true
+            return first
+        }
+    }
+    false
+}
+
+priv fn asked(all: [Running], push: i64) -> bool {
+    for r in all { if r.push == push { return r.asked } }
+    true
+}
+
+priv fn cut(mut all: Vec<Running>, push: i64) -> bool {
+    let before = all.len()
+    all.retain({ r => r.push != push })
+    all.len() < before
+}
+
+priv fn numbers(all: [Running], repository: i64) -> Vec<i64> { [r.push for r in all if r.repository == repository] }

@@ -32,12 +32,48 @@ Blood Source takes each setting from the first place that has it:
 | `http.listen` | `BLOOD_SOURCE_HTTP_LISTEN` | `--listen` | `127.0.0.1:3000` | Address and port to listen on. IPv6 goes in brackets: `[::1]:3000`. Port 0 takes any free port |
 | `http.workers` | `BLOOD_SOURCE_HTTP_WORKERS` | `--workers` | `64` | How many requests are answered at the same time, 1 to 4096. The highest number for your machine can be lower, because it depends on the number of processor cores. If yours is too high, the server says so and does not start |
 | `http.drain_seconds` | `BLOOD_SOURCE_HTTP_DRAIN_SECONDS` | `--drain-seconds` | `30` | How long running requests may take to finish on shutdown, 0 to 3600 |
+| `http.trusted_proxies` | `BLOOD_SOURCE_HTTP_TRUSTED_PROXIES` | none | `127.0.0.0/8, ::1` | The proxies in front of the server, as addresses or prefixes with commas between them, or `none`. See [Behind a proxy](#behind-a-proxy) |
+| `oidc.issuer` | `BLOOD_SOURCE_OIDC_ISSUER` | none | not set | The address of the OpenID Connect provider that people sign in with, exactly as it calls itself. It has to start with `https://` |
+| `oidc.client_id` | `BLOOD_SOURCE_OIDC_CLIENT_ID` | none | not set | The name under which the provider knows this server |
+| `oidc.client_secret` | `BLOOD_SOURCE_OIDC_CLIENT_SECRET` | none | not set | The secret that the provider gave to this server. See [Secrets](#secrets) |
+| `oidc.name` | `BLOOD_SOURCE_OIDC_NAME` | none | `Single sign-on` | What the button for signing in with the provider says |
+| `oidc.ca_file` | `BLOOD_SOURCE_OIDC_CA_FILE` | none | not set | A file with the certificate authorities to trust for the provider, in PEM form. It replaces those of the system. An absolute path |
+| `ssh.socket` | `BLOOD_SOURCE_SSH_SOCKET` | none | not set | The socket through which sshd reaches the server, such as `/run/blood-source/ssh.sock`, in a directory of its own. Without it there is no Git over SSH. [SSH.md](SSH.md) has the whole setup |
+| `ssh.user` | `BLOOD_SOURCE_SSH_USER` | none | `git` | The user of this machine whom people log in as for Git over SSH. It has to exist, and it cannot be `root` |
+| `ssh.host` | `BLOOD_SOURCE_SSH_HOST` | none | not set | The host in SSH addresses for cloning. Not set, it is the one of `public_url` |
+| `ssh.port` | `BLOOD_SOURCE_SSH_PORT` | none | `22` | The port that people are shown in SSH addresses for cloning. It does not change the port on which sshd listens |
+| `ssh.sessions` | `BLOOD_SOURCE_SSH_SESSIONS` | none | `32` | How many people can use Git over SSH at the same time, 1 to 1024. One key gets three quarters of that at most. Each needs two threads, so the highest number depends on the machine, as for `http.workers` |
+| `git.program` | `BLOOD_SOURCE_GIT_PROGRAM` | | `git` | The Git to use: a name that is looked for in `PATH`, or an absolute path. Git 2.43 or newer has to be installed, and the server does not start without it. From 2.52 on, directories of large repositories are shown faster |
+| `git.processes` | `BLOOD_SOURCE_GIT_PROCESSES` | | `0` | How many short Git commands run at the same time, up to 1024. `0` takes twice the number of processor cores, but at least 8 and at most 64. Others wait, and after 20 seconds the server says that it is busy. Clones, pushes and maintenance have a limit of their own: twice this number, but at least 16 |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
 
 `blood-source help settings` shows the same list.
 
 The default address answers on this machine only. To reach the server from elsewhere, put a proxy such as Caddy in front of it. The server speaks HTTP, not HTTPS.
+
+## Behind a proxy
+
+Behind a proxy, every connection comes from the proxy. Who the client is stands in the header `X-Forwarded-For`, and anybody can send that. So it counts only if the connection comes from an address in `http.trusted_proxies`. Then Blood Source reads the header from its end and takes the first address that is not such a proxy.
+
+The default fits a proxy on the same machine. If yours runs elsewhere, such as in another container, add its address. If it is not trusted, all clients look like one: they share the limit on wrong passwords, and the list of sessions shows the address of the proxy. Never trust addresses from which people connect directly, because they could then choose what address they seem to have.
+
+Set `public_url` to the address in the browser. With `https://` it makes the session cookie valid for this host over HTTPS only, and requests from pages are compared with it. The proxy should pass the `Host` header on.
+
+## Signing in with a provider
+
+Set `oidc.issuer`, `oidc.client_id` and `oidc.client_secret` together, or none of them. They also need `public_url`, because the provider sends people back to that address, at `/user/oauth2/oidc/callback`. [SIGN-IN.md](SIGN-IN.md) has the whole setup.
+
+```toml
+public_url = "https://git.example.com"
+
+[oidc]
+issuer = "https://id.example.com"
+client_id = "blood-source"
+client_secret_file = "/etc/blood-source/oidc-secret"
+```
+
+The issuer is compared letter by letter, also a slash at its end. You find it as `issuer` in the provider's `/.well-known/openid-configuration`. The provider has to sign its ID tokens with RS256, PS256, ES256 or EdDSA (Ed25519).
 
 ## The file
 
@@ -65,7 +101,7 @@ The name of a variable is `BLOOD_SOURCE_` and the name of the setting in capital
 
 ## Secrets
 
-No setting is a secret yet. When one arrives, it can also be read from a file: add `_file` to its name in the file, or `_FILE` to its variable. Spaces and line breaks at the end of that file are dropped. Giving both the secret and its file is a mistake. No command shows the value of a secret.
+`oidc.client_secret` is a secret. It can also be read from a file: add `_file` to its name in the configuration file, or `_FILE` to its variable. Spaces and line breaks at the end of that file are dropped. Giving both the secret and its file is a mistake. No command shows the value of a secret.
 
 ## Logs
 
@@ -89,7 +125,7 @@ Colours appear on a terminal only. Set `NO_COLOR=1` to turn them off.
 |---|---|
 | 0 | Fine |
 | 1 | It failed |
-| 2 | Used wrongly: an unknown command or option, or a mistake in the configuration. Trying again does not help |
-| 3 | `doctor` or `backup verify` did its work and found problems |
+| 2 | Used wrongly: an unknown command or option, a mistake in the configuration, or something that `admin` refuses, such as a name that is taken. Trying again does not help |
+| 3 | `doctor`, `backup`, `backup verify` or `maintenance run` did its work and found problems |
 
-Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore` and `serve --check` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.
+Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.

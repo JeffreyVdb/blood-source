@@ -1,0 +1,359 @@
+/// What becomes of a deleted account: its rows are put aside for a while, and can be brought back.
+///
+/// Deleting moves them from their tables into `deleted_rows`, so that names, addresses, keys and
+/// identities are free at once, and nothing that lets somebody in has to ask whether it still counts.
+namespace bs.accounts
+
+/// How long a deleted account can be brought back.
+pub const GRACE_DAYS: i64 = 30
+
+/// A deleted account that can be brought back.
+@derive(sql.Row, Eq, Show)
+pub struct Deleted {
+    pub id: i64,
+    pub kind: Kind,
+    pub name: str,
+    /// The person an agent belongs to.
+    pub person: Option<str>,
+    /// An agent that comes back with its person, and not without.
+    pub with_person: bool,
+    /// `None` when it was done from the command line.
+    pub deleted_by: Option<str>,
+    pub deleted_at: i64,
+    /// After this it is too late.
+    pub purge_after: i64,
+}
+
+/// Which deleted accounts a list has.
+@derive(Eq, Show)
+pub struct DeletedFilter {
+    /// The name it had, in upper or lower case.
+    pub name: Option<str> = .None,
+    pub id: Option<i64> = .None,
+}
+
+/// What came of bringing an account back.
+@derive(Eq, Show)
+pub struct Restored {
+    pub account: Account,
+    /// The name it had, if it has another one now.
+    pub old_name: Option<str>,
+    /// The names of the agents that came back with their person.
+    pub agents: Vec<str>,
+    pub missing: Vec<Missing>,
+}
+
+/// Something that did not come back as it was.
+@derive(Eq, Show, std.Json)
+pub struct Missing {
+    /// `agent`, `email`, `identity`, `key`, `name` or `membership`.
+    pub what: str,
+    pub name: str,
+    /// A sentence for people.
+    pub message: str,
+}
+
+/// A table with rows that go with an account.
+priv struct Origin {
+    table: str,
+    /// The column with the account, or a query for it.
+    account: str,
+    columns: Vec<str>,
+    /// Columns that are BLOBs.
+    hashes: Vec<str> = [],
+}
+
+/// Every table whose rows are put aside, in the order in which they come back. A test compares this
+/// with the schema, so a new column or a new reference to accounts cannot be forgotten here.
+priv fn origins() -> Vec<Origin> {
+    let member: Vec<str> = ["organisation_id", "account_id", "role", "is_public", "created_at"]
+    [
+        Origin { table: "emails", account: "account_id", columns: ["id", "account_id", "address", "address_key", "is_primary", "verified_at", "created_at"] },
+        Origin { table: "passwords", account: "account_id", columns: ["account_id", "hash", "changed_at"] },
+        Origin { table: "identities", account: "account_id", columns: ["issuer", "subject", "account_id", "created_at", "last_used_at"] },
+        Origin {
+            table: "tokens", account: "account_id", hashes: ["secret_hash"],
+            columns: ["id", "account_id", "name", "last_eight", "scopes", "is_limited", "created_at", "expires_at", "last_used_at"],
+        },
+        Origin {
+            table: "token_repositories", account: "(SELECT t.account_id FROM tokens t WHERE t.id = token_id)",
+            columns: ["token_id", "repository_id"],
+        },
+        Origin { table: "ssh_keys", account: "account_id", columns: ["id", "account_id", "title", "kind", "content", "fingerprint", "created_at", "last_used_at"] },
+        Origin { table: "organisation_members", account: "account_id", columns: member.clone() },
+        // Those of an organisation that is deleted.
+        Origin { table: "organisation_members", account: "organisation_id", columns: member },
+        Origin { table: "collaborators", account: "account_id", columns: ["repository_id", "account_id", "permission", "created_at"] },
+        Origin { table: "account_redirects", account: "account_id", columns: ["name_key", "account_id", "created_at"] },
+    ]
+}
+
+/// Every other column that refers to an account, and why it needs nothing. The test wants them all.
+priv fn staying() -> Vec<str> {
+    [
+        // The agents, who are deleted themselves.
+        "accounts.owner_id",
+        // These end with the account and do not come back.
+        "sessions.account_id", "sign_ins.account_id",
+        // An account that owns a repository cannot be deleted.
+        "repositories.owner_id",
+        // History, for which the row of the account stays.
+        "invitations.created_by", "invitations.accepted_by", "repositories.created_by", "repositories.deleted_by",
+        "repository_redirects.owner_id", "pushes.account_id",
+        // This file.
+        "deleted_accounts.account_id", "deleted_accounts.together_with", "deleted_accounts.deleted_by",
+    ]
+}
+
+priv fn require_operator(who: bs.access.Subject) fails { Problem } {
+    require(who, .AdminSite, .Site)?
+    if !who.is_operator() { fail Problem.Refused(.Permission) }
+}
+
+/// Moves the rows of the account `id` and its agents out of their tables, in the transaction that
+/// deletes them. `theirs` is a query for all their numbers.
+priv fn put_aside(id: i64, theirs: sql.Query, by: Option<i64>, now: i64) needs { sql.Db } fails { Problem } {
+    let until = now + GRACE_DAYS * bs.db.DAY
+    let _ = bs.db.run(sql"INSERT INTO deleted_accounts(account_id, together_with, deleted_by, deleted_at, purge_after)
+        SELECT id, CASE WHEN id <> $id THEN $id END, $by, $now, $until FROM accounts WHERE id IN $theirs")?
+    let all = origins()
+    for o in all {
+        let parts: Vec<sql.Query> = []
+        for c in o.columns { parts.push(sql"$c, ${sql.ident(c)}") }
+        for h in o.hashes { parts.push(sql"$h, hex(${sql.ident(h)})") }
+        let _ = bs.db.run(sql"INSERT INTO deleted_rows(account_id, origin, content)
+            SELECT ${sql.frag(o.account)}, ${o.table}, json_object(${sql.join_queries(parts, ", ")})
+            FROM ${sql.ident(o.table)} WHERE ${sql.frag(o.account)} IN $theirs")?
+    }
+    // Only now, because the repositories of a token go with it.
+    for o in all { let _ = bs.db.run(sql"DELETE FROM ${sql.ident(o.table)} WHERE ${sql.frag(o.account)} IN $theirs")? }
+}
+
+/// Deletes for good what was put aside of accounts whose time is over. Answers how many accounts.
+pub fn purge_deleted() -> i64 needs { sql.Db, std.sys.Clock } fails { Problem } {
+    bs.db.run(sql"DELETE FROM deleted_accounts WHERE purge_after <= ${bs.db.now()}")?
+}
+
+priv fn list_deleted(filter: DeletedFilter, page: bs.db.Page) -> bs.db.Listed<Deleted> needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let key: Option<str> = if filter.name is .Some(n) { .Some(bs.names.key(n)) } else { .None }
+    let wanted = sql"FROM deleted_accounts d JOIN accounts a ON a.id = d.account_id
+        WHERE d.purge_after > ${bs.db.now()} AND ($key IS NULL OR a.name_key = $key)
+            AND (${filter.id} IS NULL OR a.id = ${filter.id})"
+    let total = bs.db.number(sql"SELECT count(*) $wanted")?
+    let items = bs.db.all<Deleted>(sql"SELECT a.id, a.kind, a.name, (SELECT p.name FROM accounts p WHERE p.id = a.owner_id) AS person,
+            d.together_with IS NOT NULL AS with_person, (SELECT b.name FROM accounts b WHERE b.id = d.deleted_by) AS deleted_by,
+            d.deleted_at, d.purge_after $wanted
+        ORDER BY d.deleted_at DESC, COALESCE(d.together_with, a.id) DESC, d.together_with IS NOT NULL, a.name_key, a.id
+        LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items, total }
+}
+
+/// The row of an account, deleted or not.
+@derive(sql.Row)
+priv struct Whoever { id: i64, name: str, kind: Kind, owner_id: Option<i64>, is_deleted: bool, can_return: bool }
+
+priv fn whoever(id: i64) -> Whoever needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let row = bs.db.first<Whoever>(sql"SELECT a.id, a.name, a.kind, a.owner_id, a.deleted_at IS NOT NULL AS is_deleted,
+        EXISTS (SELECT 1 FROM deleted_accounts d WHERE d.account_id = a.id AND d.purge_after > ${bs.db.now()}) AS can_return
+        FROM accounts a WHERE a.id = $id")?
+    if move row is .Some(w) { w } else { fail Problem.NotFound }
+}
+
+priv fn restore_in(who: bs.access.Subject, id: i64, wanted: Option<str>) -> Restored needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let was = whoever(id)?
+    if !was.can_return { fail Problem.NotFound }
+    if was.owner_id is .Some(person) {
+        if whoever(person)?.is_deleted { fail Problem.PersonDeleted }
+        let has = bs.db.number(sql"SELECT count(*) FROM accounts WHERE owner_id = $person AND deleted_at IS NULL")?
+        if has >= MOST_AGENTS.to_i64() { fail Problem.TooMany { what: "agents", most: MOST_AGENTS } }
+    }
+    let name = wanted ?? was.name.clone()
+    if name != was.name { check_name(name)? }
+    revive(id, name)?
+    record("account.restored", who.account_id(), id)?
+    if name != was.name {
+        bs.db.record("account.renamed", who.account_id(), std.json.encode(Renamed { account: id, from: was.name.clone(), to: name.clone() }))?
+    }
+
+    let agents: Vec<str> = []
+    let missing: Vec<Missing> = []
+    let back: Vec<i64> = [id]
+    for a in bs.db.all<Named>(sql"SELECT a.id, a.name FROM deleted_accounts d JOIN accounts a ON a.id = d.account_id WHERE d.together_with = $id ORDER BY a.name_key")? {
+        match try revive(a.id, a.name) {
+            .Ok(_) => {
+                record("account.restored", who.account_id(), a.id)?
+                agents.push(a.name.clone())
+                back.push(a.id)
+            },
+            .Err(.NameTaken) => {
+                // From now on it is deleted by itself, so that it can come back under another name.
+                let _ = bs.db.run(sql"UPDATE deleted_accounts SET together_with = NULL WHERE account_id = ${a.id}")?
+                missing.push(Missing {
+                    what: "agent", name: a.name.clone(),
+                    message: "The name ${a.name} belongs to another account now, so this agent is still deleted. It can come back under another name.",
+                })
+            },
+            .Err(p) => fail p,
+        }
+    }
+    // The person first: what an agent may be in an organisation depends on them.
+    for b in back { bring_rows(b, mut missing)? }
+    if bs.names.key(name) != bs.names.key(was.name) { lead_from(was.name, id)? }
+    if was.kind == .Organisation {
+        bs.organisations.keep_an_owner(id) catch {
+            Problem.LastOwner { .. } => fail Problem.NoOwner,
+            p => fail p,
+        }
+    }
+    for b in back { let _ = bs.db.run(sql"DELETE FROM deleted_accounts WHERE account_id = $b")? }
+    Restored { account: load(id)?, old_name: if name == was.name { .None } else { .Some(was.name.clone()) }, agents, missing }
+}
+
+@derive(sql.Row)
+priv struct Named { id: i64, name: str }
+
+/// The account is there again, called `name`. As for a new account, an earlier name of somebody else
+/// is free to take.
+priv fn revive(id: i64, name: str) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let key = bs.names.key(name)
+    let _ = bs.db.run_unique(sql"UPDATE accounts SET name = $name, name_key = $key, deleted_at = NULL, updated_at = ${bs.db.now()} WHERE id = $id", .NameTaken)?
+    let _ = bs.db.run(sql"DELETE FROM account_redirects WHERE name_key = $key")?
+}
+
+/// `name` leads to the account `id`, unless it leads somewhere else already.
+priv fn lead_from(name: str, id: i64) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let key = bs.names.key(name)
+    if is_led(key)? { return }
+    let _ = bs.db.run(sql"INSERT INTO account_redirects(name_key, account_id, created_at) VALUES($key, $id, ${bs.db.now()})")?
+}
+
+/// Whether an account has or had the name.
+priv fn is_led(key: str) -> bool needs { sql.Db } fails { Problem } {
+    bs.db.number(sql"SELECT (SELECT count(*) FROM accounts WHERE name_key = $key AND deleted_at IS NULL)
+        + (SELECT count(*) FROM account_redirects WHERE name_key = $key)")? > 0
+}
+
+/// A row that was put aside, with what it takes to decide about it.
+@derive(sql.Row)
+priv struct Aside {
+    id: i64,
+    origin: str,
+    /// How people know it.
+    label: Option<str>,
+    organisation_id: Option<i64>,
+    member_id: Option<i64>,
+}
+
+/// Puts the rows of one account back into their tables. What is not possible any more goes on the list.
+priv fn bring_rows(id: i64, mut missing: Vec<Missing>) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let all = origins()
+    // In the order of `origins`, a token before its repositories. Only of the members of an
+    // organisation, people come before agents, for the same reason as above.
+    let rows = bs.db.all<Aside>(sql"SELECT r.id, r.origin,
+            COALESCE(r.content ->> 'address', r.content ->> 'issuer', r.content ->> 'title', r.content ->> 'name_key') AS label,
+            r.content ->> 'organisation_id' AS organisation_id, r.content ->> 'account_id' AS member_id
+        FROM deleted_rows r LEFT JOIN accounts m ON m.id = r.content ->> 'account_id'
+        WHERE r.account_id = $id ORDER BY r.origin = 'organisation_members' AND m.kind = 'agent', r.id")?
+    for r in rows {
+        if r.origin == "organisation_members" {
+            bring_member(id, r, all, mut missing)?
+            continue
+        }
+        let label = r.label.clone() ?? ""
+        if r.origin == "account_redirects" && is_led(label)? {
+            let now_mine = bs.db.number(sql"SELECT count(*) FROM accounts WHERE id = $id AND name_key = $label")? > 0
+            if !now_mine {
+                missing.push(Missing { what: "name", name: label.clone(), message: "The earlier name $label leads to another account now." })
+            }
+            continue
+        }
+        match put_back(r, all)? {
+            .Done => (),
+            // The repository is gone, and would have taken the row along.
+            .Gone if r.origin == "token_repositories" || r.origin == "collaborators" => (),
+            .Gone => fail Problem.Database(.ForeignKeyViolation),
+            .Taken => match r.origin {
+                "emails" => {
+                    // Without the confirmation it says nothing about whose commits are whose.
+                    let _ = bs.db.run(sql"UPDATE deleted_rows SET content = json_set(content, '$$.verified_at', NULL) WHERE id = ${r.id}")?
+                    must_put_back(r, all)?
+                    missing.push(Missing {
+                        what: "email", name: label.clone(),
+                        message: "The address $label is confirmed for another account now, so it came back without being confirmed.",
+                    })
+                },
+                "ssh_keys" => missing.push(Missing { what: "key", name: label.clone(), message: "The SSH key \"$label\" belongs to another account now." }),
+                "identities" => missing.push(Missing {
+                    what: "identity", name: label.clone(), message: "The sign-in with $label belongs to another account now.",
+                }),
+                // No other table has anything that two accounts could want.
+                _ => fail Problem.Database(.UniqueViolation),
+            },
+        }
+    }
+}
+
+@derive(Copy)
+priv enum Put { Done, Taken, Gone }
+
+/// Puts a row back as it was.
+priv fn put_back(r: Aside, all: Vec<Origin>) -> Put needs { sql.Db } fails { Problem } {
+    let .Some(o) = all.find_index({ o => o.table == r.origin }) else { fail Problem.Database(.Internal) }
+    let names: Vec<sql.Query> = []
+    let values: Vec<sql.Query> = []
+    for c in all[o].columns {
+        names.push(sql.ident(c))
+        values.push(sql"content ->> $c")
+    }
+    for h in all[o].hashes {
+        names.push(sql.ident(h))
+        values.push(sql"unhex(content ->> $h)")
+    }
+    let q = sql"INSERT INTO ${sql.ident(all[o].table)}(${sql.join_queries(names, ", ")})
+        SELECT ${sql.join_queries(values, ", ")} FROM deleted_rows WHERE id = ${r.id}"
+    match try q.exec() {
+        .Ok(_) => .Done,
+        .Err(.UniqueViolation) => .Taken,
+        .Err(.ForeignKeyViolation) => .Gone,
+        .Err(e) => fail Problem.Database(e),
+    }
+}
+
+/// For a row that nothing can be in the way of. If something is, nobody comes back at all.
+priv fn must_put_back(r: Aside, all: Vec<Origin>) needs { sql.Db } fails { Problem } {
+    match put_back(r, all)? {
+        .Done => (),
+        .Taken => fail Problem.Database(.UniqueViolation),
+        .Gone => fail Problem.Database(.ForeignKeyViolation),
+    }
+}
+
+/// A membership needs both sides. If the other one is deleted too, but can come back, it brings the
+/// membership along then.
+priv fn bring_member(id: i64, r: Aside, all: Vec<Origin>, mut missing: Vec<Missing>) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let (.Some(organisation), .Some(member)) = (r.organisation_id, r.member_id) else { fail Problem.Database(.Decode) }
+    let other = whoever(if organisation == id { member } else { organisation })?
+    let what = "The membership of ${whoever(member)?.name} in ${whoever(organisation)?.name}"
+    if other.is_deleted {
+        let message = "$what did not come back, because ${other.name} is deleted."
+        if other.can_return {
+            let _ = bs.db.run(sql"UPDATE deleted_rows SET account_id = ${other.id} WHERE id = ${r.id}")?
+            message.push(" It returns with ${other.name}.")
+        }
+        missing.push(Missing { what: "membership", name: other.name.clone(), message })
+        return
+    }
+    if whoever(member)?.owner_id is .Some(person) {
+        // The person may have left, or have a lower role than before.
+        let .Some(most) = bs.organisations.role_of(organisation, person)? else {
+            missing.push(Missing { what: "membership", name: other.name.clone(), message: "$what did not come back, because the person of the agent is not a member." })
+            return
+        }
+        must_put_back(r, all)?
+        if bs.organisations.limit_agent(organisation, member, most)? {
+            missing.push(Missing { what: "membership", name: other.name.clone(), message: "$what came back with a lower role, because an agent cannot have a higher role than its person." })
+        }
+        return
+    }
+    must_put_back(r, all)?
+}

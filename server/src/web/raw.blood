@@ -1,0 +1,62 @@
+/// Files as they are, and whole versions as archives. Both can have any size, so they go out as Git
+/// gives them.
+namespace bs.web.raw
+
+priv const RAW: u32 = 1
+priv const MEDIA: u32 = 2
+priv const ARCHIVE: u32 = 3
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let all: Vec<bs.web.Route> = []
+    for (place, name, id) in [("raw", "filepath", RAW), ("media", "filepath", MEDIA), ("archive", "archive", ARCHIVE)] {
+        for r in bs.web.wide_routes(.Get, "/api/v1/repos/{owner}/{repo}/$place", name, id, .None) { all.push(r.clone()) }
+    }
+    all
+}
+
+pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    // Large files of Git LFS come later. Until then, `media` is the same as `raw`.
+    if bs.web.plain_id(wide_id) == ARCHIVE { archive(mut call, at)? } else { file(mut call, at)? }
+}
+
+priv fn file(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let path = bs.web.path_at(call)?
+    let commit = bs.web.find_point(at, call.query("ref") ?? "")?.commit
+    let .Some(entry) = bs.web.from_git(try bs.vcs.VersionControl.find(at.git, commit, path))? else { fail bs.web.missing() }
+    // A link is sent as the text it is, and not followed.
+    if entry.kind is .Directory | .Submodule { fail bs.web.missing() }
+    if bs.web.is_known(mut call, entry.id.hex())? { return }
+    let start = bs.web.from_git(try bs.vcs.VersionControl.read_file(at.git, entry.id, 0, LOOK_BYTES))?
+    let content = bs.web.opened(try bs.vcs.VersionControl.open_file(at.git, entry.id))?
+    bs.web.reply_stream(mut call, move content, bs.web.Sent {
+        content_type: type_of(start), disposition: bs.web.disposition("inline", entry.name.bytes()),
+    })?
+}
+
+/// How much of a file says what it is.
+priv const LOOK_BYTES: u64 = 8000
+
+/// Never what the name of the file says, such as HTML or SVG.
+priv fn type_of(start: bs.vcs.FilePart) -> str {
+    if start.is_binary { return "application/octet-stream" }
+    // The last character may be cut.
+    let end = start.bytes.len()
+    let least = std.u64.saturating_sub(end, if start.size > end { 3 } else { 0 })
+    while end > least && (try std.bytes.to_str(start.bytes[0..end])).is_err() { end -= 1 }
+    if (try std.bytes.to_str(start.bytes[0..end])).is_ok() { "text/plain; charset=utf-8" } else { "text/plain" }
+}
+
+/// `main.zip`, `v1.0.tar.gz`. The files are in a folder with the name of the repository.
+priv fn archive(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let name = call.param(2) ?? fail bs.web.missing()
+    let (end, format, content_type): (str, bs.vcs.ArchiveFormat, str) = if name.ends_with(".zip") { (".zip", .Zip, "application/zip") }
+        else if name.ends_with(".tar.gz") { (".tar.gz", .TarGz, "application/gzip") }
+        else { fail bs.web.refuse(404, "An archive can be a .zip or a .tar.gz.") }
+    let ref = name[0..name.len() - end.len()].clone()
+    let point = bs.web.find_point(at, ref)?
+    if bs.web.is_known(mut call, "${point.commit.hex()}-${at.it.name}$end")? { return }
+    let content = bs.web.opened(try bs.vcs.VersionControl.open_archive(at.git, point.commit, format, at.it.name))?
+    let file = "${at.it.name}-${ref.replace("/", "-")}$end"
+    bs.web.reply_stream(mut call, move content, bs.web.Sent { content_type, disposition: bs.web.disposition("attachment", std.bytes.of_str(file)) })?
+}

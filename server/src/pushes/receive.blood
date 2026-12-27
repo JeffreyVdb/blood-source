@@ -1,0 +1,114 @@
+/// A push from a client, from its first byte to the answer. Git over HTTP and Git over SSH both
+/// come here, and docs/GIT-AND-ACCOUNTS.md explains the steps under "A push".
+namespace bs.pushes
+
+/// Where the hook of Git is, and whom it asks.
+pub service HookPlace {
+    /// The directory with our `pre-receive`.
+    fn directory() -> str;
+    /// The control socket of this server.
+    fn socket() -> str;
+}
+
+pub layer HookPlace.In(data: str): HookPlace {
+    fn directory() -> str { std.path.join(data, "hooks") }
+    fn socket() -> str { bs.link.control_socket(data) }
+}
+
+/// What a client brings.
+pub struct Incoming {
+    pub who: bs.access.Subject,
+    pub repository: i64,
+    pub via: Via,
+    /// The version of the protocol that it asked for.
+    pub protocol: Option<str> = .None,
+    /// Whether it answers one request of HTTP.
+    pub stateless: bool = false,
+    pub pump: bs.vcs.PumpOptions = bs.vcs.PumpOptions {},
+}
+
+/// How it ended for the client.
+@derive(Eq, Show)
+pub enum Received {
+    /// Git has ended, what it did is recorded and on disk, and then all it said was passed on.
+    /// `code` is its exit code, and `errors` the end of what it wrote to its errors, for the log.
+    Answered { code: u32, errors: bs.vcs.Text },
+    /// Nobody can say to the client how it went. Cut the connection, so that it does not look like an
+    /// end. The reason is for the log.
+    Unknown { reason: str },
+}
+
+/// Lets a client push. `act` is that of [[bs.vcs.pump]].
+///
+/// From the moment the hook asks, Git may change refs, so nothing that it says is passed on before all
+/// of it is on disk and in the database. If this fails, nothing was changed and nothing was sent.
+pub fn receive<P>(o: Incoming, mut peer: P, act: (mut P, bs.vcs.Turn, mut std.bytes.Bytes) -> bs.vcs.PeerRead) -> Received from {}
+needs { Pushes, Underway, HookPlace, bs.vcs.VersionControl } fails { Failure } {
+    let begun = Pushes.begin(o.who, o.repository, o.via)?
+    let push = begun.push
+    let session = bs.vcs.VersionControl.open_session(bs.vcs.Repository.at(begun.path), .Push, options_for(o, begun)) catch {
+        e => {
+            let _ = (try Pushes.abandon(push)).is_ok()
+            fail failure_of(e)
+        },
+    }
+    // Git says nothing that depends on the answer to its hook before the hook has asked.
+    let done = try bs.vcs.pump(move session, mut peer, o.pump, act, || Underway.has_asked(push))
+
+    // The processes are gone now, whichever way.
+    let ended = if done is .Ok(d) { d.code < 256 } else { false }
+    let recorded = if ended { try Pushes.finish(push) } else { try Pushes.abandon(push) }
+    if recorded is .Err(e) { return .Unknown { reason: "the push could not be recorded: $e" } }
+    let end = match done {
+        .Ok(d) => d,
+        .Err(e) => return .Unknown { reason: "Git did not end by itself: $e" },
+    }
+    if !ended { return .Unknown { reason: "Git was ended by signal ${end.code - 256}: ${end.errors.lossy()}" } }
+    if end.held.is_cut { return .Unknown { reason: "Git said more than ${bs.vcs.MOST_HELD} bytes" } }
+    let bs.vcs.Pumped { code, errors, held, .. } = move end
+    let last = std.bytes.Bytes.from_vec(move held.bytes)
+    while !last.is_empty() { if act(mut peer, .Write, mut last) is .Gone { break } }
+    .Answered { code, errors }
+}
+
+priv fn options_for(o: Incoming, begun: Begun) -> bs.vcs.ExchangeOptions needs { HookPlace } {
+    bs.vcs.ExchangeOptions {
+        protocol: o.protocol.clone(),
+        stateless: o.stateless,
+        hooks: .Some(HookPlace.directory()),
+        vars: [(bs.link.HOOK_SOCKET.clone(), HookPlace.socket()), (bs.link.HOOK_PUSH.clone(), "${begun.push}"), (bs.link.HOOK_SECRET.clone(), begun.secret.clone())],
+    }
+}
+
+priv fn failure_of(e: bs.vcs.Error) -> Failure {
+    if e is .Busy { .TooMany } else { .Git { reason: "$e" } }
+}
+
+priv const PRIVATE: u32 = 448 // 0700
+
+/// Writes the hook that Git runs for a push. At every start, because `program` can have moved.
+///
+/// Fails if it could not be run afterwards: Git leaves out such a hook without a word.
+pub fn write_hook(program: str) needs { HookPlace, std.sys.Fs, bs.vcs.Sys } fails { GitFailed } {
+    let dir = HookPlace.directory()
+    let quoted = program.replace("'", "'\\''")
+    let text = "#!/bin/sh\n# Blood Source writes this file at every start.\nexec '$quoted' hook pre-receive\n"
+    let (path, fresh) = ("$dir/pre-receive", "$dir/pre-receive.new")
+    try {
+        if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, PRIVATE)? }
+        if std.sys.Fs.exists(fresh)? { std.sys.Fs.remove(fresh)? }
+        write_program(fresh, text)?
+        std.sys.Fs.rename(fresh, path)?
+        std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir))?
+    } catch {
+        e => fail GitFailed { reason: "Could not write $path: ${e.kind.message()}." },
+    }
+    if !bs.vcs.can_run(path) { fail GitFailed { reason: "$path cannot be run. Is the data directory on a file system that is mounted with noexec?" } }
+}
+
+priv fn write_program(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .Truncate, PRIVATE)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, std.bytes.of_str(text))?
+    std.sys.Fs.sync(fd, .Stable)?
+}

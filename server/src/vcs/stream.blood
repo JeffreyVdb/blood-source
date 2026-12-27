@@ -1,0 +1,95 @@
+/// Content of any size, a piece at a time.
+namespace bs.vcs
+
+/// A file, a diff or an archive that is being read. It has to be closed with
+/// [[VersionControl.close]], at any time.
+pub linear struct Stream {
+    priv child: Option<Child>,
+    /// What was read together with something else: `held[at..]`.
+    priv held: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv at: u64 = 0,
+    /// How many bytes it has in all, if that is known before.
+    priv size: Option<u64> = .None,
+    /// How many are still to come, if that is known.
+    priv left: Option<u64> = .None,
+    priv command: str,
+    priv dir: str,
+}
+
+/// How long a stream may take in all. It waits for a client.
+priv const STREAM_MS: u64 = 3_600_000
+
+/// The number of bytes in all, where Git says it before it sends them: for a file.
+pub fn Stream.size(s: Stream) -> Option<u64> { s.size }
+
+/// Starts a command whose output is the content. Fails here if Git fails before it wrote anything,
+/// so that whoever sends it on can still answer with an error.
+priv fn open_stream(repo: Repository, move cmd: Command) -> Stream needs { Machine } fails { Error } {
+    cmd.slot = .Long
+    cmd.limit_ms = STREAM_MS
+    let child = start_git(.Some(repo.clone()), cmd)?
+    child.close_input()
+    let s = Stream { child: .Some(move child), command: cmd.args[0].clone(), dir: repo.dir.clone() }
+    let first = std.bytes.Bytes.new()
+    match try read_stream(mut s, mut first, PIPE_BYTES) {
+        .Ok(_) => { s.held = move first },
+        .Err(e) => {
+            close_stream(move s)
+            fail e
+        },
+    }
+    s
+}
+
+/// Appends at least one byte and at most `max`, waiting for them. 0 is the end, and everything was
+/// fine: if Git failed on the way, this fails.
+priv fn read_stream(mut s: Stream, mut into: std.bytes.Bytes, max: u64) -> u64 needs { Machine } fails { Error } {
+    let most = std.num.min(max, s.left ?? std.u64.MAX)
+    if most == 0 { return 0 }
+    let held = s.held.len() - s.at
+    if held > 0 {
+        let n = std.num.min(held, most)
+        into.push_bytes(s.held.view_range(s.at, s.at + n))
+        s.at += n
+        s.took(n)
+        return n
+    }
+    let .Some(child) = std.mem.replace<Option<Child>>(mut s.child, .None) else { return 0 }
+    let got = try next_bytes(mut child, mut into, most)
+    if got is .Ok(n) && n > 0 {
+        s.put_back(move child)
+        s.took(n)
+        return n
+    }
+    if got is .Err(e) {
+        let _ = Child.kill(move child)
+        fail e
+    }
+    let end = Child.finish(move child)?
+    if end.code != 0 { fail git_failure(s.command, end.code, end.errors, s.dir) }
+    if (s.left ?? 0u64) > 0 { fail .Git { command: s.command.clone(), code: 0, detail: "the content ended too early" } }
+    0
+}
+
+// Assigning would lose a child that is there already, as far as the compiler knows.
+priv fn Stream.put_back(mut s: Stream, move child: Child) needs { Machine } {
+    if move std.mem.replace<Option<Child>>(mut s.child, .Some(move child)) is .Some(old) { let _ = Child.kill(move old) }
+}
+
+pub fn Stream.took(mut s: Stream, n: u64) {
+    if s.left is .Some(left) { s.left = .Some(std.u64.saturating_sub(left, n)) }
+}
+
+/// 0 at the end.
+priv fn next_bytes(mut child: Child, mut into: std.bytes.Bytes, max: u64) -> u64 needs { Machine } fails { Error } {
+    loop {
+        if child.read(mut into, max)? is .Some(n) { break n }
+        let ready = child.wait(Wants { output: true })?
+        if ready.ended && !ready.output { break 0 }
+    }
+}
+
+priv fn close_stream(move s: Stream) needs { Machine } {
+    let Stream { child, .. } = move s
+    if move child is .Some(running) { let _ = Child.kill(move running) }
+}

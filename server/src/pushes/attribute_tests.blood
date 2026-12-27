@@ -1,0 +1,318 @@
+/// The rules of `attribute.blood` in every order of events.
+///
+/// A small model of the server and Git: pushes on two refs, whose steps interleave in every way,
+/// and crashes between any two of them. The model has the real functions in the place where the
+/// server calls them, and knows what really happened, which they do not.
+namespace bs.pushes
+
+/// What refs can point to. 0 is a ref that does not exist.
+priv const TARGETS: [str; 3] = ["", "a", "b"]
+priv const REFS: [str; 2] = ["refs/heads/x", "refs/heads/y"]
+/// In place of a target: the push does not touch this ref.
+priv const LEAVES: u8 = 9
+
+@derive(Copy, Eq, Show)
+priv enum Phase {
+    Idle,
+    /// The client knows the old values and has chosen the new ones. The row is open.
+    Sending,
+    /// The hook got its yes. Git changes one ref after the other.
+    Changing,
+    /// The process is over. The server has not noticed yet.
+    Over,
+    /// No longer running, and not closed: the comparison at its end failed.
+    Stray,
+    Closed,
+}
+
+@derive(Copy, Eq, Show)
+priv struct Push {
+    phase: Phase = Phase.Idle,
+    old: [u8; 2] = [0, 0],
+    new: [u8; 2] = [LEAVES, LEAVES],
+    /// Whether Git has dealt with the ref.
+    dealt: [bool; 2] = [false, false],
+}
+
+/// A comparison that has read Git and not written yet.
+@derive(Copy, Eq, Show)
+priv struct Reading {
+    /// 9 for nobody.
+    by: u8 = 9,
+    seen: [u8; 2] = [0, 0],
+    running: [bool; 3] = [false, false, false],
+}
+
+@derive(Copy, Eq, Show)
+priv struct World {
+    git: [u8; 2] = [0, 0],
+    table: [u8; 2] = [0, 0],
+    /// The truth: who made the change of each ref that is not recorded yet, or 9.
+    unrecorded: [u8; 2] = [9, 9],
+    pushes: [Push; 3] = [Push {}, Push {}, Push {}],
+    reading: Reading = Reading {},
+    crashes: u8 = 0,
+}
+
+/// A world as a number that no other one has.
+priv fn key(w: World) -> str {
+    let out = std.bytes.Bytes.new()
+    for r in 0u64..2 { out.push_byte(w.git[r]); out.push_byte(w.table[r]); out.push_byte(w.unrecorded[r]); out.push_byte(w.reading.seen[r]) }
+    for p in w.pushes {
+        out.push_byte(match p.phase { .Idle => 0, .Sending => 1, .Changing => 2, .Over => 3, .Stray => 4, .Closed => 5 })
+        for r in 0u64..2 { out.push_byte(p.old[r]); out.push_byte(p.new[r]); out.push_byte(if p.dealt[r] { 1 } else { 0 }) }
+    }
+    for b in w.reading.running { out.push_byte(if b { 1 } else { 0 }) }
+    out.push_byte(w.reading.by)
+    out.push_byte(w.crashes)
+    out.to_str() ?? ""
+}
+
+priv fn target(t: u8) -> Option<str> { if t == 0 { .None } else { .Some(TARGETS[t.to_u64()].clone()) } }
+
+priv fn as_map(values: [u8; 2]) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for r in 0u64..2 { if target(values[r]) is .Some(t) { out.insert(REFS[r].clone(), t.clone()) } }
+    out
+}
+
+priv fn changes(p: Push) -> Vec<Change> {
+    let out: Vec<Change> = []
+    for r in 0u64..2 {
+        if p.new[r] != LEAVES && p.new[r] != p.old[r] { out.push(Change { name: REFS[r].clone(), old: target(p.old[r]), new: target(p.new[r]) }) }
+    }
+    out
+}
+
+priv fn is_running(p: Push) -> bool { p.phase == .Sending || p.phase == .Changing || p.phase == .Over }
+
+/// As the database and the memory of the server have it.
+priv fn open_in(w: World, running: [bool; 3]) -> Vec<Open> {
+    let out: Vec<Open> = []
+    for i in 0u64..3 {
+        let p = w.pushes[i]
+        if p.phase == .Idle || p.phase == .Closed { continue }
+        out.push(Open { push: i.to_i64(), running: running[i], proposed: if p.phase == .Sending { [] } else { changes(p) } })
+    }
+    out
+}
+
+/// What is wrong in the end, or how a world goes on.
+priv struct Search {
+    waiting: Vec<World>,
+    seen: Set<str>,
+    /// How often a step recorded something, so that the test is known to test something.
+    recorded: u64,
+}
+
+priv fn queue(mut s: Search, w: World) {
+    let same = forget(w)
+    if s.seen.insert(key(same)) { s.waiting.push(same) }
+}
+
+/// Without what has no influence any more, so that fewer worlds count as different.
+priv fn forget(w: World) -> World {
+    let out = w
+    for i in 0u64..3 {
+        let p = w.pushes[i]
+        if p.phase == .Closed { out.pushes[i] = Push { phase: .Closed } }
+        if p.phase == .Over || p.phase == .Stray { out.pushes[i].dealt = [false, false] }
+        for r in 0u64..2 {
+            if p.phase != .Closed && p.new[r] == p.old[r] { out.pushes[i].new[r] = LEAVES }
+            if out.pushes[i].new[r] == LEAVES { out.pushes[i].old[r] = 0 }
+        }
+    }
+    out
+}
+
+/// Which new values the clients try, for the first and the second ref.
+priv struct Plan { first: Vec<u8>, second: Vec<u8>, pushes: u64, crashes: u8 }
+
+priv fn explore(plan: Plan) -> Search {
+    let s = Search { waiting: [], seen: Set.new(), recorded: 0 }
+    queue(mut s, World {})
+    while !s.waiting.is_empty() {
+        let w = s.waiting.pop() ?? World {}
+        let moved = false
+        if w.reading.by != 9 {
+            write_down(mut s, w)
+            moved = true
+        }
+        for i in 0u64..plan.pushes { if step(mut s, w, i, plan) { moved = true } }
+        if w.crashes < plan.crashes { crash(mut s, w) }
+        if !moved {
+            // Nothing is left to happen, so everything has to be in the record.
+            for i in 0u64..plan.pushes { assert (i, w.pushes[i].phase, w) == (i, Phase.Closed, w) || w.pushes[i].phase == .Stray }
+            settle_at_start(mut s, w)
+        }
+    }
+    s
+}
+
+/// The steps that push `i` can make. False if there is none.
+priv fn step(mut s: Search, w: World, i: u64, plan: Plan) -> bool {
+    let p = w.pushes[i]
+    match p.phase {
+        .Idle => {
+            // Pushes are all alike, so they begin in order.
+            if i > 0 && w.pushes[i - 1].phase == .Idle { return true }
+            for x in plan.first {
+                for y in plan.second {
+                    let next = w
+                    next.pushes[i] = Push { phase: .Sending, old: w.git, new: [x, y] }
+                    queue(mut s, next)
+                }
+            }
+            true
+        },
+        .Sending => {
+            // The client goes away.
+            let gone = w
+            gone.pushes[i].phase = .Over
+            gone.pushes[i].new = [LEAVES, LEAVES]
+            queue(mut s, gone)
+            begin_reading(mut s, w, i)
+            true
+        },
+        .Changing => {
+            for r in 0u64..2 {
+                if p.dealt[r] || p.new[r] == LEAVES { continue }
+                let next = w
+                next.pushes[i].dealt[r] = true
+                // Git may refuse for reasons of its own.
+                queue(mut s, next)
+                if w.git[r] == p.old[r] {
+                    // The promise behind it all: never two changes that are not recorded.
+                    assert (r, w.unrecorded[r], w) == (r, 9u8, w)
+                    next.git[r] = p.new[r]
+                    next.unrecorded[r] = i.to_u8()
+                    queue(mut s, next)
+                }
+            }
+            // It ends by itself or is killed.
+            let over = w
+            over.pushes[i].phase = .Over
+            queue(mut s, over)
+            true
+        },
+        .Over => {
+            begin_reading(mut s, w, i)
+            true
+        },
+        .Stray | .Closed => false,
+    }
+}
+
+/// Push `i` gets the lock and reads: to announce something, or at its end.
+priv fn begin_reading(mut s: Search, w: World, i: u64) {
+    if w.reading.by != 9 { return }
+    let next = w
+    let running = [is_running(w.pushes[0]), is_running(w.pushes[1]), is_running(w.pushes[2])]
+    if w.pushes[i].phase == .Over { running[i] = false } else if blocked(open_in(w, running), i.to_i64(), changes(w.pushes[i])) is .Some(_) { return }
+    next.reading = Reading { by: i.to_u8(), seen: w.git, running }
+    queue(mut s, next)
+}
+
+/// The transaction of the comparison, and what comes with it under the same lock.
+priv fn write_down(mut s: Search, w: World) {
+    let i = w.reading.by.to_u64()
+    let ending = w.pushes[i].phase == .Over
+    // The database refuses. Then an ending push is no longer running, and nothing else changed.
+    let failed = w
+    failed.reading = Reading {}
+    failed.pushes[i].phase = if ending { .Stray } else { .Over }
+    if !ending { failed.pushes[i].new = [LEAVES, LEAVES] }
+    queue(mut s, failed)
+
+    let next = record(mut s, w, w.reading.seen, w.reading.running)
+    next.reading = Reading {}
+    if !ending {
+        // A stale client is told to fetch. Its process then ends without having changed anything.
+        let stale = outdated(as_map(w.reading.seen), changes(w.pushes[i])) is .Some(_)
+        next.pushes[i].phase = if stale { .Over } else { .Changing }
+        if stale { next.pushes[i].new = [LEAVES, LEAVES] }
+    }
+    queue(mut s, next)
+}
+
+/// Writes the findings into the table, and compares them with the truth.
+priv fn record(mut s: Search, w: World, seen: [u8; 2], running: [bool; 3]) -> World {
+    let next = w
+    let found = attribute(as_map(w.table), as_map(seen), open_in(w, running))
+    // Everything has an author, and the right one.
+    assert (found.unknown.len(), w) == (0u64, w)
+    for e in found.ended {
+        let push = e.push.to_u64()
+        assert !running[push]
+        next.pushes[push].phase = .Closed
+        for c in e.changes {
+            let r: u64 = if c.name == REFS[0] { 0 } else { 1 }
+            assert (w.unrecorded[r].to_i64(), w) == (e.push, w)
+            // It goes on from where the record was, and to where Git is.
+            assert c.old == target(w.table[r]) && c.new == target(w.git[r])
+            next.table[r] = w.git[r]
+            next.unrecorded[r] = 9
+            s.recorded += 1
+        }
+    }
+    // What is left belongs to pushes that are running.
+    for r in 0u64..2 { if next.unrecorded[r] != 9 { assert running[next.unrecorded[r].to_u64()] } }
+    next
+}
+
+/// The server dies, and Git with it. Then the next start compares.
+priv fn crash(mut s: Search, w: World) {
+    let next = w
+    next.reading = Reading {}
+    next.crashes += 1
+    let after = record(mut s, next, next.git, [false, false, false])
+    assert (after.git, after.unrecorded) == (after.table, [9u8, 9u8])
+    queue(mut s, after)
+}
+
+/// The last comparison leaves nothing open and nothing unrecorded.
+priv fn settle_at_start(mut s: Search, w: World) {
+    let after = record(mut s, w, w.git, [false, false, false])
+    assert (after.git, after.unrecorded) == (after.table, [9u8, 9u8])
+}
+
+test "two pushes to two refs in every order, with two crashes" {
+    let every: Vec<u8> = [LEAVES, 0, 1, 2]
+    let s = explore(Plan { first: every.clone(), second: every, pushes: 2, crashes: 2 })
+    assert s.seen.len() > 10_000 && s.recorded > 1_000
+}
+
+test "three pushes to one ref and a bit of another in every order, with a crash" {
+    let s = explore(Plan { first: [0, 1, 2], second: [LEAVES, 0, 1], pushes: 3, crashes: 1 })
+    assert s.seen.len() > 10_000 && s.recorded > 1_000
+}
+
+priv fn change(name: str, old: Option<str>, new: Option<str>) -> Change { Change { name: name.clone(), old: old.clone(), new: new.clone() } }
+
+priv fn map_of(pairs: [(str, str)]) -> Map<str, str> {
+    let out: Map<str, str> = Map.new()
+    for (name, value) in pairs { out.insert(name.clone(), value.clone()) }
+    out
+}
+
+test "what nobody announced is a repair, in the order of the names" {
+    let table = map_of([("refs/heads/a", "1"), ("refs/heads/b", "1"), ("refs/heads/c", "1")])
+    let git = map_of([("refs/heads/d", "4"), ("refs/heads/b", "2"), ("refs/heads/c", "1")])
+    let found = attribute(table, git, [Open { push: 7, running: false, proposed: [change("refs/heads/b", .Some("1"), .Some("3"))] }])
+    assert found.ended == [Ended { push: 7, changes: [] }]
+    assert found.unknown == [
+        change("refs/heads/a", .Some("1"), .None),
+        change("refs/heads/b", .Some("1"), .Some("2")),
+        change("refs/heads/d", .None, .Some("4")),
+    ]
+}
+
+test "a push that is running keeps its refs, and others are recorded" {
+    let git = map_of([("refs/heads/a", "1"), ("refs/heads/b", "1")])
+    let first = Open { push: 1, running: true, proposed: [change("refs/heads/a", .None, .Some("1"))] }
+    let second = Open { push: 2, running: false, proposed: [change("refs/heads/b", .None, .Some("1"))] }
+    let found = attribute(Map.new(), git, [first.clone(), second.clone()])
+    assert found == Findings { ended: [Ended { push: 2, changes: second.proposed.clone() }], unknown: [] }
+    assert blocked([first.clone()], 2, [change("refs/heads/a", .Some("1"), .None)]) == .Some("refs/heads/a")
+    assert blocked([first.clone()], 1, first.proposed) is .None && blocked([second.clone()], 1, second.proposed) is .None
+}

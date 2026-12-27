@@ -1,0 +1,115 @@
+/// The three programs that clients of Git talk to, over SSH and over HTTP.
+namespace bs.vcs
+
+/// What a client wants to do.
+@derive(Copy, Eq, Show)
+pub enum Exchange {
+    /// Clone or fetch: `git-upload-pack`.
+    Fetch,
+    /// Push: `git-receive-pack`.
+    Push,
+    /// `git archive --remote`: `git-upload-archive`. Only over SSH.
+    Archive,
+}
+
+pub struct ExchangeOptions {
+    /// What the client sent as `GIT_PROTOCOL` or `Git-Protocol`. Anything but a version is ignored.
+    pub protocol: Option<str> = .None,
+    /// For a push: the directory with our `pre-receive`, which has to be there. Without this no hook
+    /// runs. Those in the repository itself never do.
+    pub hooks: Option<str> = .None,
+    /// For the hooks: names and values. The names start with `BLOOD_SOURCE_`.
+    pub vars: Vec<(str, str)> = [],
+    /// Whether it answers one request of HTTP, instead of talking until the end.
+    pub stateless: bool = false,
+    /// After this it is ended, whatever it does. A large clone over a slow line takes hours.
+    pub limit_ms: u64 = 21_600_000,
+}
+
+/// One of the programs, while a client talks to it. Give it to [[pump]].
+pub linear struct Session {
+    priv child: Child,
+    priv what: Exchange,
+}
+
+pub fn Session.exchange(s: Session) -> Exchange { s.what }
+
+/// The version of the protocol that a client asked for, as Git takes it. `None` for anything else, so
+/// that nothing from outside gets into the environment.
+pub fn known_protocol(asked: str) -> Option<str> {
+    match asked { "version=0" | "version=1" | "version=2" => .Some(asked.clone()), _ => .None }
+}
+
+/// What comes before [[VersionControl.advertise]] in the answer to `GET .../info/refs?service=...`.
+/// Clients that speak version 2 do not expect it.
+pub fn advertisement_start(what: Exchange, protocol: Option<str>) -> str {
+    if what is .Fetch && protocol == .Some("version=2") { return "" }
+    let line = "# service=git-${program_of(what)}\n"
+    let size = line.len() + 4
+    let out = ""
+    std.enc.push_hex(mut out, [(size / 256).to_u8(), (size % 256).to_u8()], 2)
+    "$out${line}0000"
+}
+
+priv fn program_of(what: Exchange) -> str {
+    match what { .Fetch => "upload-pack", .Push => "receive-pack", .Archive => "upload-archive" }
+}
+
+/// The refs and abilities, which is what a client of HTTP asks for first.
+priv fn stream_refs(repo: Repository, what: Exchange, o: ExchangeOptions) -> Stream needs { Machine } fails { Error } {
+    if what is .Archive { fail invalid("Archives cannot be asked for over HTTP.") }
+    open_stream(repo, exchange_command(repo, what, o, ["--stateless-rpc", "--http-backend-info-refs"])?)?
+}
+
+priv fn start_session(repo: Repository, what: Exchange, o: ExchangeOptions) -> Session needs { Machine } fails { Error } {
+    if what is .Archive && o.stateless { fail invalid("Archives cannot be asked for over HTTP.") }
+    let flags: Vec<str> = if o.stateless { ["--stateless-rpc"] } else { [] }
+    let child = start_git(.Some(repo.clone()), exchange_command(repo, what, o, flags)?)?
+    Session { child, what }
+}
+
+priv fn exchange_command(repo: Repository, what: Exchange, o: ExchangeOptions, flags: Vec<str>) -> Command needs { Sys } fails { Error } {
+    let args: Vec<str> = [program_of(what)]
+    // Only this directory, not one inside of it.
+    if what is .Fetch { args.push("--strict") }
+    for f in flags { args.push(f.clone()) }
+    args.push(repo.dir.clone())
+    let settings: Vec<str> = []
+    if what is .Push && o.hooks is .Some(dir) {
+        if !dir.starts_with("/") { fail invalid("The directory of the hooks has to be absolute.") }
+        // Git leaves out a hook that it cannot run, without a word, and takes the push.
+        if !can_run("$dir/pre-receive") { fail invalid("$dir/pre-receive is missing or may not be run.") }
+        settings.push("core.hooksPath=$dir")
+    }
+    let vars: Vec<str> = []
+    if o.protocol is .Some(asked) && known_protocol(asked) is .Some(version) { vars.push("GIT_PROTOCOL=$version") }
+    for (name, value) in o.vars {
+        if !is_variable(name) { fail invalid("A variable for hooks has a name that it cannot have.") }
+        vars.push("$name=$value")
+    }
+    Command { args, settings, vars, slot: .Long, limit_ms: o.limit_ms }
+}
+
+/// Whether Git would run the hook at `path`.
+pub fn can_run(path: str) -> bool needs { Sys } { Sys.can_run(std.bytes.of_str("$path\0")) != 0 }
+
+/// Capitals, digits and `_`, and nothing that Git, the loader or a shell would act on.
+priv fn is_variable(name: str) -> bool {
+    if !name.starts_with("BLOOD_SOURCE_") { return false }
+    for b in std.bytes.of_str(name) {
+        if !((b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '_') { return false }
+    }
+    true
+}
+
+/// What an archive is written as.
+@derive(Copy, Eq, Show)
+pub enum ArchiveFormat { TarGz, Zip }
+
+/// All files of a commit in one. Each gets `folder` in front of its name.
+priv fn stream_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat, folder: str) -> Stream needs { Machine } fails { Error } {
+    let prefix = TreePath.of(folder) ?? fail invalid("The folder of an archive has to be a path.")
+    let name = if format is .Zip { "zip" } else { "tar.gz" }
+    let args: Vec<str> = ["archive", "--format=$name", "--prefix=${prefix.lossy()}/", commit.hex()]
+    open_stream(repo, Command { args, settings: ["tar.umask=0022"] })?
+}

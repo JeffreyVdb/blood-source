@@ -4,6 +4,8 @@ namespace bs.cli
 pub struct DoctorArguments {
     @cli.Command(value_name: "DIR", help: "Also look at the directory where you keep backups")
     pub backups: Option<str>,
+    @cli.Command(help: "Let Git read every object of every repository, which can take long")
+    pub full: bool,
     pub output: Output,
 }
 
@@ -24,7 +26,9 @@ impl Answer for bs.ops.Examination {
 
 priv fn doctor(globals: Globals, a: DoctorArguments) -> Exit needs { Machine } fails { Problem } {
     let loaded = configure(globals, [])?
-    let seen = bs.ops.examine(bs.ops.Patient { data: loaded.config.data.clone(), config_file: loaded.file.clone(), backups: a.backups.clone() })
+    let seen = bs.ops.examine(bs.ops.Patient {
+        data: loaded.config.data.clone(), config_file: loaded.file.clone(), backups: a.backups.clone(), git: git_options(loaded.config), full: a.full,
+    })
     answer(seen, a.output)?
     if seen.ok { .Fine } else { .Found }
 }

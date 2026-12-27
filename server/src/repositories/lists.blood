@@ -1,0 +1,50 @@
+/// Lists of repositories.
+namespace bs.repositories
+
+priv fn list_visible(who: bs.access.Subject, f: Filter) -> Listing needs { sql.Db } fails { Failure } {
+    require(bs.access.may_list(who))?
+    let shown = condition(who, f)
+    let total = sql"SELECT count(*) FROM repositories r JOIN accounts o ON o.id = r.owner_id WHERE $shown".scalar<i64>() catch {
+        e => fail Failure.Database(e),
+    }
+    let limit = std.num.clamp(f.limit, 1, MOST_ON_PAGE)
+    let skip = (std.num.clamp(f.page, 1, 1_000_000_000) - 1) * limit
+    let rows = sql"${select(who)} WHERE $shown ORDER BY ${order(f)} LIMIT $limit OFFSET $skip".query_as<Row>() catch {
+        e => fail Failure.Database(e),
+    }
+    let items: Vec<Repository> = []
+    for row in move rows { items.push(know(who, move row).repository.clone()) }
+    Listing { items, total }
+}
+
+priv fn condition(who: bs.access.Subject, f: Filter) -> sql.Query {
+    let q = bs.access.visible_repositories(who)
+    if f.owner is .Some(owner) {
+        let key = bs.names.key(owner)
+        q = sql"$q AND o.name_key = $key AND o.deleted_at IS NULL"
+    }
+    if f.owner_id is .Some(id) { q = sql"$q AND r.owner_id = $id" }
+    if f.is_own { q = sql"$q AND ${bs.access.tied_repositories(who)}" }
+    if !f.text.is_empty() {
+        let pattern = "%${bs.names.key(f.text).replace("!", "!!").replace("%", "!%").replace("_", "!_")}%"
+        let also = if f.in_description { sql" OR r.description LIKE $pattern ESCAPE '!'" } else { sql"" }
+        q = sql"$q AND (r.name_key LIKE $pattern ESCAPE '!'$also)"
+    }
+    if f.is_private is .Some(yes) { q = sql"$q AND (r.is_private = 1) = $yes" }
+    if f.is_archived is .Some(yes) { q = sql"$q AND (r.archived_at IS NOT NULL) = $yes" }
+    q
+}
+
+/// The words come from here, never from outside.
+priv fn order(f: Filter) -> sql.Query {
+    let way = if f.descending { "DESC" } else { "ASC" }
+    let column = match f.sort {
+        .Name => "r.name_key",
+        .Created => "r.created_at",
+        .Updated => "r.updated_at",
+        // One without a push is as old as it gets.
+        .Pushed => "COALESCE(r.pushed_at, 0)",
+        .Size => "r.size",
+    }
+    sql"${sql.unsafe_raw("$column $way, r.id $way")}"
+}

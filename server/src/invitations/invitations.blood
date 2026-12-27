@@ -1,0 +1,163 @@
+/// Invitations: the only way to an account, unless an administrator creates it.
+namespace bs.invitations
+
+@derive(sql.Row, Eq, Show)
+pub struct Invitation {
+    pub id: i64,
+    /// The only address that may accept it.
+    pub email: Option<str>,
+    pub is_admin: bool,
+    /// `None` when it was made from the command line.
+    pub created_by: Option<i64>,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub revoked_at: Option<i64>,
+    pub accepted_at: Option<i64>,
+    pub accepted_by: Option<i64>,
+}
+
+@derive(Eq, Show)
+pub struct NewInvitation {
+    /// Then only a sign-in through the identity provider that confirms this address can accept it:
+    /// nothing else here proves whose an address is.
+    pub email: Option<str> = .None,
+    /// Whoever accepts it administers the site.
+    pub is_admin: bool = false,
+    pub days: i64 = 7,
+}
+
+pub const MOST_DAYS: i64 = 30
+
+@derive(Eq, Show)
+pub struct Created {
+    pub invitation: Invitation,
+    /// For the link. Shown this once: the database has only its hash.
+    pub code: str,
+}
+
+/// Somebody who accepts an invitation with a password.
+@derive(Eq, Show)
+pub struct Newcomer {
+    pub name: str,
+    pub full_name: str = "",
+    /// Kept as not confirmed.
+    pub email: Option<str> = .None,
+    pub password: str,
+}
+
+/// Invitations. Administrators make them.
+pub service Invitations {
+    fn create(who: bs.access.Subject, invitation: NewInvitation) -> Created fails { bs.accounts.Problem };
+    /// All of them, the newest first.
+    fn list(who: bs.access.Subject, page: bs.db.Page) -> bs.db.Listed<Invitation> fails { bs.accounts.Problem };
+    /// Nothing happens to one that was accepted: that fails with `BadInvitation`.
+    fn revoke(who: bs.access.Subject, id: i64) fails { bs.accounts.Problem };
+    /// The invitation, for who has its code. Fails with `BadInvitation` if it cannot be accepted.
+    fn look_up(code: str) -> Invitation fails { bs.accounts.Problem };
+    /// Creates the account and signs in to it, both or neither. Of several people with the same code, one succeeds. To accept with an
+    /// identity instead of a password, see `bs.signin`.
+    fn accept(code: str, newcomer: Newcomer, client: bs.sessions.Client) -> bs.signin.SignedIn fails { bs.accounts.Problem };
+}
+
+/// [[Invitations]] on the database.
+pub layer Invitations.Live: Invitations needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } {
+    fn create(who: bs.access.Subject, invitation: NewInvitation) -> Created fails { bs.accounts.Problem } {
+        bs.accounts.require(who, .AdminSite, .Site)?
+        insert(who, invitation)?
+    }
+    fn list(who: bs.access.Subject, page: bs.db.Page) -> bs.db.Listed<Invitation> fails { bs.accounts.Problem } {
+        bs.accounts.require(who, .AdminSite, .Site)?
+        let total = bs.db.number(sql"SELECT count(*) FROM invitations")?
+        let items = bs.db.all<Invitation>(sql"SELECT ${columns()} FROM invitations i ORDER BY i.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?
+        bs.db.Listed { items, total }
+    }
+    fn revoke(who: bs.access.Subject, id: i64) fails { bs.accounts.Problem } {
+        bs.accounts.require(who, .AdminSite, .Site)?
+        let now = bs.db.now()
+        if bs.db.run(sql"UPDATE invitations SET revoked_at = COALESCE(revoked_at, $now) WHERE id = $id AND accepted_at IS NULL")? > 0 { return }
+        let there = bs.db.number(sql"SELECT count(*) FROM invitations WHERE id = $id")? > 0
+        fail if there { bs.accounts.Problem.BadInvitation } else { bs.accounts.Problem.NotFound }
+    }
+    fn look_up(code: str) -> Invitation fails { bs.accounts.Problem } {
+        let .Some(found) = find(code)? else { fail bs.accounts.Problem.BadInvitation }
+        found.clone()
+    }
+    fn accept(code: str, newcomer: Newcomer, client: bs.sessions.Client) -> bs.signin.SignedIn fails { bs.accounts.Problem } {
+        // Before the password is hashed, which is slow on purpose: strangers can ask for this.
+        let _ = check(code, newcomer)?
+        let hash = bs.signin.hash_password(newcomer.password)?
+        bs.db.write(|tx: u64| -> bs.signin.SignedIn {
+            provide { sql.InTx(tx) } { bs.signin.start(accept_in(code, newcomer, hash)?.id, "/", client, true)? }
+        })?
+    }
+}
+
+priv fn columns() -> sql.Query { sql.frag("i.id, i.email_key AS email, i.is_admin, i.created_by, i.created_at, i.expires_at, i.revoked_at, i.accepted_at, i.accepted_by") }
+
+/// Whether an invitation can be accepted. One from an administrator who is none any more cannot:
+/// else they could come back with an invitation that they made before.
+priv fn open() -> sql.Query needs { std.sys.Clock } {
+    sql"(i.revoked_at IS NULL AND i.accepted_at IS NULL AND i.expires_at > ${bs.db.now()}
+        AND (i.created_by IS NULL OR EXISTS (SELECT 1 FROM accounts a WHERE a.id = i.created_by AND a.is_admin = 1 AND ${bs.accounts.acting()})))"
+}
+
+priv fn insert(who: bs.access.Subject, new: NewInvitation) -> Created needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    if new.days < 1 || new.days > MOST_DAYS { fail bs.accounts.Problem.BadExpiry { most_days: .Some(MOST_DAYS) } }
+    let email: Option<str> = .None
+    if new.email is .Some(address) {
+        bs.accounts.check_email(address)?
+        email = .Some(bs.accounts.email_key(address))
+    }
+    let code = bs.secrets.new_text()
+    let now = bs.db.now()
+    let by = who.account_id()
+    let expires_at = now + new.days * bs.db.DAY
+    let id = bs.db.insert(sql"INSERT INTO invitations(code_hash, email_key, is_admin, created_by, created_at, expires_at)
+        VALUES(${bs.secrets.stored(code)}, $email, ${new.is_admin}, $by, $now, $expires_at) RETURNING id", .NotFound)?
+    let invitation = Invitation {
+        id, email, is_admin: new.is_admin, created_by: by, created_at: now, expires_at, revoked_at: .None, accepted_at: .None, accepted_by: .None,
+    }
+    Created { invitation, code }
+}
+
+/// The invitation with this code, if it can be accepted.
+pub fn find(code: str) -> Option<Invitation> needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    if !bs.secrets.is_text(code) { return .None }
+    bs.db.first<Invitation>(sql"SELECT ${columns()} FROM invitations i WHERE i.code_hash = ${bs.secrets.stored(code)} AND ${open()}")?
+}
+
+/// The invitation with this number, if it can be accepted.
+pub fn find_open(id: i64) -> Option<Invitation> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    bs.db.first<Invitation>(sql"SELECT ${columns()} FROM invitations i WHERE i.id = $id AND ${open()}")?
+}
+
+/// Marks the invitation as accepted by the new account, in the transaction that creates it. Fails
+/// if somebody else was faster, and then the new account is undone too.
+pub fn use_up(id: i64, account: i64) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let now = bs.db.now()
+    if bs.db.run(sql"UPDATE invitations AS i SET accepted_at = $now, accepted_by = $account WHERE i.id = $id AND ${open()}")? != 1 {
+        fail bs.accounts.Problem.BadInvitation
+    }
+}
+
+priv fn check(code: str, newcomer: Newcomer) -> Invitation needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    let .Some(found) = find(code)? else { fail bs.accounts.Problem.BadInvitation }
+    if found.email is .Some(_) { fail bs.accounts.Problem.InvitationForEmail }
+    bs.accounts.check_name(newcomer.name)?
+    if bs.accounts.load_named(newcomer.name)? is .Some(_) { fail bs.accounts.Problem.NameTaken }
+    found.clone()
+}
+
+priv fn accept_in(code: str, newcomer: Newcomer, hash: str) -> bs.accounts.Account needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    let invitation = check(code, newcomer)?
+    let draft = bs.accounts.Draft { kind: .Person, name: newcomer.name.clone(), full_name: newcomer.full_name.clone(), is_admin: invitation.is_admin }
+    let made = bs.accounts.insert(draft, invitation.created_by)?
+    if newcomer.email is .Some(address) { let _ = bs.accounts.insert_email(made.id, address, false)? }
+    bs.signin.store_password(made.id, hash)?
+    use_up(invitation.id, made.id)?
+    made
+}
+
+/// The address to send to somebody. The code stands behind `#`, which browsers keep to themselves,
+/// so it gets into no log. `site` is scheme and host.
+pub fn link(site: str, code: str) -> str { "$site/invite#$code" }

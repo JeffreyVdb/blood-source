@@ -1,0 +1,53 @@
+/// Roles in organisations. The functions here ask nobody for permission: they are for services.
+namespace bs.organisations
+
+pub fn bs.access.Role.word(r: bs.access.Role) -> str {
+    match r { .Owner => "owner", .Writer => "writer", .Reader => "reader" }
+}
+
+impl sql.FromVal for bs.access.Role {
+    fn from_val(v: sql.Val) -> bs.access.Role fails { sql.Error } {
+        match v.as_str() ?? "" {
+            "owner" => .Owner,
+            "writer" => .Writer,
+            "reader" => .Reader,
+            _ => fail sql.Error.Decode,
+        }
+    }
+}
+
+priv fn rank(r: bs.access.Role) -> u32 { match r { .Reader => 1, .Writer => 2, .Owner => 3 } }
+
+@derive(sql.Row, Copy)
+priv struct HasRole { role: bs.access.Role }
+
+/// The role of an account as it was given, without looking at the person of an agent.
+pub fn role_of(organisation: i64, account: i64) -> Option<bs.access.Role> needs { sql.Db } fails { bs.accounts.Problem } {
+    let row = bs.db.first<HasRole>(sql"SELECT role FROM organisation_members WHERE organisation_id = $organisation AND account_id = $account")?
+    if row is .Some(r) { .Some(r.role) } else { .None }
+}
+
+/// What `who` is in the organisation `o`, for [[bs.access.decide]].
+pub fn facts(who: bs.access.Subject, o: bs.accounts.Account) -> bs.access.Organisation needs { sql.Db } fails { bs.accounts.Problem } {
+    let out = bs.access.Organisation { is_private: o.is_private }
+    if who is .Known { account, .. } {
+        out.role = role_of(o.id, account.id)?
+        if account.belongs_to is .Some(person) { out.person_role = role_of(o.id, person)? }
+    }
+    out
+}
+
+/// Fails if no owner is left who can act. Call it after a change that took one away. An agent does
+/// not count, because it can do no more than its person.
+pub fn keep_an_owner(organisation: i64) needs { sql.Db } fails { bs.accounts.Problem } {
+    let left = bs.db.number(sql"SELECT count(*) FROM organisation_members m JOIN accounts a ON a.id = m.account_id
+        WHERE m.organisation_id = $organisation AND m.role = 'owner' AND a.kind = 'person' AND ${bs.accounts.acting()}")?
+    if left == 0 { fail bs.accounts.Problem.LastOwner { organisation: bs.accounts.load(organisation)?.name.clone() } }
+}
+
+/// Lowers the role of an agent to `most`, the role of its person, if it is higher. Answers whether it was.
+pub fn limit_agent(organisation: i64, agent: i64, most: bs.access.Role) -> bool needs { sql.Db } fails { bs.accounts.Problem } {
+    let .Some(has) = role_of(organisation, agent)? else { return false }
+    if rank(has) <= rank(most) { return false }
+    bs.db.run(sql"UPDATE organisation_members SET role = ${most.word()} WHERE organisation_id = $organisation AND account_id = $agent")? > 0
+}

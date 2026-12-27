@@ -1,0 +1,105 @@
+/// SSH keys: `/api/v1/user/keys`, `/api/v1/users/{username}/keys` and the ones for administrators.
+/// Reading them needs `read:user`. Adding and deleting needs somebody in person, not a token.
+namespace bs.web.keys
+
+priv const MINE: u32 = 1
+priv const ADD: u32 = 2
+priv const GET: u32 = 3
+priv const DELETE: u32 = 4
+priv const THEIRS: u32 = 5
+priv const ADMIN_ADD: u32 = 6
+priv const ADMIN_DELETE: u32 = 7
+priv const OF_ACCOUNT: u32 = 8
+priv const ADD_TO_ACCOUNT: u32 = 9
+priv const DELETE_FROM_ACCOUNT: u32 = 10
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/v1/user/keys", id: MINE },
+        bs.web.Route { method: .Post, path: "/api/v1/user/keys", id: ADD },
+        bs.web.Route { method: .Get, path: "/api/v1/user/keys/{id}", id: GET },
+        bs.web.Route { method: .Delete, path: "/api/v1/user/keys/{id}", id: DELETE },
+        bs.web.Route { method: .Get, path: "/api/v1/users/{username}/keys", id: THEIRS },
+        bs.web.Route { method: .Post, path: "/api/v1/admin/users/{username}/keys", id: ADMIN_ADD },
+        bs.web.Route { method: .Delete, path: "/api/v1/admin/users/{username}/keys/{id}", id: ADMIN_DELETE },
+        // For the agents of a person: in Forgejo, only administrators reach the keys of another account.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/accounts/{username}/keys", id: OF_ACCOUNT },
+        bs.web.Route { method: .Post, path: "/api/blood-source/v1/accounts/{username}/keys", id: ADD_TO_ACCOUNT },
+        bs.web.Route { method: .Delete, path: "/api/blood-source/v1/accounts/{username}/keys/{id}", id: DELETE_FROM_ACCOUNT },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let who = me.subject.clone()
+    if id == ADMIN_ADD || id == ADMIN_DELETE { bs.accounts.require(who, .AdminSite, .Site)? }
+    let a = match id {
+        MINE | ADD | GET | DELETE => bs.accounts.Accounts.get(.Stranger, me.account)?,
+        _ => bs.web.person_at(call, "username")?,
+    }
+    match id {
+        MINE | THEIRS | OF_ACCOUNT => list(mut call, who, a)?,
+        GET => bs.web.reply_json(mut call, 200, shape(call, bs.keys.Keys.get(who, a.id, bs.web.number(call, "id")?)?, a))?,
+        ADD | ADMIN_ADD | ADD_TO_ACCOUNT => {
+            let new = bs.web.read_json<NewKey>(mut call)?
+            if new.read_only == .Some(true) { fail bs.web.refuse(422, "Keys that can only read are not supported. Use a token with the scope read:repository instead.") }
+            let made = bs.keys.Keys.add(who, a.id, new.title, new.key)?
+            bs.web.reply_json(mut call, 201, shape(call, made, a))?
+        },
+        DELETE | ADMIN_DELETE | DELETE_FROM_ACCOUNT => {
+            bs.keys.Keys.delete(who, a.id, bs.web.number(call, "id")?)?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => (),
+    }
+}
+
+@derive(std.Json)
+priv struct NewKey { title: Option<str>, key: str, read_only: Option<bool> }
+
+/// `PublicKey`.
+@derive(std.Json)
+priv struct KeyShape {
+    id: i64,
+    key: str,
+    url: str,
+    title: str,
+    fingerprint: str,
+    created_at: str,
+    updated_at: Option<str>,
+    user: bs.web.UserShape,
+    read_only: bool,
+    key_type: str,
+    /// Whether somebody proved to have the private key. Nobody is asked to.
+    verified: bool,
+}
+
+priv fn shape(call: httpd.Call, k: bs.keys.Key, a: bs.accounts.Account) -> KeyShape needs { bs.web.Front } {
+    let site = bs.web.site_url(call)
+    KeyShape {
+        id: k.id, key: "${k.kind} ${k.content}", url: "$site/api/v1/user/keys/${k.id}", title: k.title.clone(), fingerprint: k.fingerprint.clone(),
+        created_at: bs.web.time_text(k.created_at), updated_at: bs.web.time_or_none(k.last_used_at), user: bs.web.user_shape(a, "", site),
+        read_only: false, key_type: "user", verified: false,
+    }
+}
+
+priv fn list(mut call: httpd.Call, who: bs.access.Subject, a: bs.accounts.Account) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let page = bs.web.wanted_page(call)
+    let out: Vec<KeyShape> = []
+    if call.query("fingerprint") is .Some(wanted) && wanted != "" {
+        // At most one key has it, on whatever page.
+        let at = bs.db.Page {}
+        loop {
+            let found = bs.keys.Keys.list(who, a.id, at)?
+            for k in found.items { if k.fingerprint == wanted { out.push(shape(call, k, a)) } }
+            if !out.is_empty() || found.items.is_empty() { break }
+            at.page += 1
+        }
+        bs.web.set_page_headers(mut call, bs.db.Page {}, out.len().to_i64())
+    } else {
+        let found = bs.keys.Keys.list(who, a.id, page)?
+        bs.web.set_page_headers(mut call, page, found.total)
+        for k in found.items { out.push(shape(call, k, a)) }
+    }
+    bs.web.reply_json(mut call, 200, out)?
+}

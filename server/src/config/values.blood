@@ -4,11 +4,7 @@ namespace bs.config
 
 priv fn read_path(text: str) -> Result<str, str> {
     if !text.starts_with("/") { return .Err("Use an absolute path, starting with /.") }
-    for i in 0..text.len() {
-        let b = text.byte(i)
-        if b < 0x20 || b == 0x7f { return .Err("A path cannot hold control characters.") }
-    }
-    if bs.system.without_hazards(text) != text { return .Err("A path cannot hold control characters.") }
+    if has_control(text) { return .Err("A path cannot hold control characters.") }
     let path = std.path.normalize(text)
     if path == "/" { return .Err("Choose a directory of its own, such as /var/lib/blood-source.") }
     .Ok(path)
@@ -30,10 +26,55 @@ priv fn read_public_url(text: str) -> Result<Option<str>, str> {
     .Ok(.Some(url.origin()))
 }
 
+/// Where the provider's description is found. Its secret and its tokens travel there, so only
+/// `https` will do.
+priv fn read_issuer(text: str) -> Result<str, str> {
+    let help = "Write it like https://id.example.com, exactly as the provider does, with a slash at the end or without."
+    if text == "" { return .Ok("") }
+    let url = try { std.url.parse(text)? } catch { std.Malformed { .. } => return .Err(help) }
+    if !text.starts_with("https://") || url.host == "" || url.userinfo != "" || text.len() > 1000 { return .Err(help) }
+    if text.contains("?") || text.contains("#") || text.contains("\\") || !is_visible(text) || text.contains(" ") { return .Err(help) }
+    .Ok(text.clone())
+}
+
+/// A name or a secret, which may be anything on one line.
+priv fn read_words(text: str, most: u64) -> Result<str, str> {
+    if text.len() > most { return .Err("Write no more than $most bytes.") }
+    if has_control(text) || text.trim() != text {
+        return .Err("It cannot start or end with a space or hold control characters.")
+    }
+    .Ok(text.clone())
+}
+
+priv fn read_ca_file(text: str) -> Result<Option<str>, str> {
+    if text == "" { return .Ok(.None) }
+    match read_path(text) { .Ok(path) => .Ok(.Some(path)), .Err(help) => .Err(help) }
+}
+
+/// Whether `text` has characters that end a line or steer a terminal.
+priv fn has_control(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < 0x20 || text.byte(i) == 0x7f { return true } }
+    bs.system.without_hazards(text) != text
+}
+
+/// Letters, digits and signs of ASCII, and the space.
+priv fn is_visible(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < 0x20 || text.byte(i) > 0x7e { return false } }
+    true
+}
+
 priv fn read_number(text: str, least: u64, most: u64) -> Result<u64, str> {
     let n = std.num.parse_u64(text) ?? return .Err("Write a whole number from $least to $most.")
     if n < least || n > most { return .Err("Write a whole number from $least to $most.") }
     .Ok(n)
+}
+
+/// A name without a directory, or an absolute path. A relative path would depend on where the server is started.
+priv fn read_program(text: str) -> Result<str, str> {
+    let help = "Write the name of a program, such as git, or an absolute path."
+    if text == "" || bs.system.without_hazards(text) != text { return .Err(help) }
+    if text.contains("/") && !text.starts_with("/") { return .Err(help) }
+    .Ok(text.clone())
 }
 
 priv fn read_level(text: str) -> Result<std.log.Level, str> {
@@ -49,4 +90,30 @@ priv fn read_format(text: str) -> Result<bs.system.LogFormat, str> {
         "json" => .Ok(.Json),
         _ => .Err("Write text or json."),
     }
+}
+
+/// The path goes into a line for sshd, inside quotes and through a shell, so only characters that mean
+/// nothing there are allowed. `bs.link` checks that again before it writes the line.
+priv fn read_socket(text: str) -> Result<Option<str>, str> {
+    if text == "" { return .Ok(.None) }
+    let help = "Use an absolute path of letters, digits and the characters / . _ - only, such as /run/blood-source/ssh.sock."
+    if !text.starts_with("/") || text.ends_with("/") || !bs.link.is_harmless(text) { return .Err(help) }
+    let path = std.path.normalize(text)
+    if (std.path.parent(path) ?? "/") == "/" { return .Err("Put the socket into a directory of its own, such as /run/blood-source/ssh.sock.") }
+    .Ok(.Some(path))
+}
+
+priv fn read_user(text: str) -> Result<str, str> {
+    if text == "root" { return .Err("Use a user that does nothing else, such as git.") }
+    if text == "" || text.len() > 32 || text.starts_with("-") || text.contains("/") || !bs.link.is_harmless(text) {
+        return .Err("Write the name of a user of this machine, such as git.")
+    }
+    .Ok(text.clone())
+}
+
+priv fn read_host(text: str) -> Result<Option<str>, str> {
+    if text == "" { return .Ok(.None) }
+    let bare = text.replace(":", "").replace("[", "").replace("]", "")
+    if bare == "" || text.starts_with("-") || text.contains("/") || !bs.link.is_harmless(bare) { return .Err("Write a host name, such as git.example.com.") }
+    .Ok(.Some(text.clone()))
 }

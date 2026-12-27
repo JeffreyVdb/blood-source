@@ -1,0 +1,187 @@
+/// Members, roles, agents, and the rule that somebody is always there to own an organisation.
+namespace bs.organisations.tests
+
+priv fn why<T>(move r: Result<T, bs.accounts.Problem>) -> Option<bs.accounts.Problem> { r.err() }
+
+/// Members and roles as one text, by name.
+priv fn members(who: bs.access.Subject, organisation: i64) -> str needs { bs.fixtures.World } fails { bs.accounts.Problem } {
+    let out: Vec<str> = []
+    for m in bs.organisations.Organisations.members(who, organisation, bs.organisations.MemberFilter {}, bs.db.Page {})?.items { out.push("${m.name}:${m.role.word()}") }
+    std.text.join(out, " ")
+}
+
+test "every person may create one, and owns it" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let helper = bs.fixtures.agent(ada, "helper")?
+        let me = bs.fixtures.signed_in(ada)?
+        let new = bs.organisations.NewOrganisation { name: "club", description: "A club" }
+        let made = bs.organisations.Organisations.create(me, ada, new)?
+        assert made.kind == .Organisation && made.description == "A club" && members(me, made.id)? == "ada:owner"
+        // Names are shared with people.
+        for name in ["ada", "CLUB"] {
+            assert why(try bs.organisations.Organisations.create(me, ada, bs.organisations.NewOrganisation { name: name.clone() })) == .Some(.NameTaken)
+        }
+        let other = bs.organisations.NewOrganisation { name: "other" }
+        assert why(try bs.organisations.Organisations.create(.Stranger, ada, other)) == .Some(.Refused(.SignIn))
+        assert why(try bs.organisations.Organisations.create(bs.fixtures.signed_in(helper)?, helper, other)) == .Some(.WrongKind)
+        assert why(try bs.organisations.Organisations.create(bs.fixtures.signed_in(helper)?, ada, other)) == .Some(.Refused(.Permission))
+        assert why(try bs.organisations.Organisations.create(me, made.id, other)) == .Some(.NotFound)
+        assert why(try bs.accounts.Accounts.disable(bs.fixtures.operator(), made.id)) == .Some(.WrongKind)
+        // An organisation has no keys, tokens or passwords.
+        assert why(try bs.tokens.Tokens.create(bs.fixtures.operator(), made.id, bs.tokens.NewToken { name: "t", scopes: ["all"] })) == .Some(.NotFound)
+        // A name that did not work out leaves nothing behind.
+        assert bs.db.number(sql"SELECT count(*) FROM accounts")? == 3
+    }
+}
+
+test "owners manage members, and others do not" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let eve = bs.fixtures.person("eve")?
+        let club = bs.fixtures.organisation(ada, "club", true)?
+        let me = bs.fixtures.signed_in(ada)?
+        bs.organisations.Organisations.add(me, club, bob, .Writer)?
+        assert why(try bs.organisations.Organisations.add(me, club, bob, .Reader)) == .Some(.AlreadyMember)
+        assert why(try bs.organisations.Organisations.add(me, club, club, .Reader)) == .Some(.NotFound)
+        assert why(try bs.organisations.Organisations.add(me, bob, eve, .Reader)) == .Some(.NotFound)
+        let writer = bs.fixtures.signed_in(bob)?
+        assert why(try bs.organisations.Organisations.add(writer, club, eve, .Reader)) == .Some(.Refused(.Permission))
+        assert why(try bs.organisations.Organisations.set_role(writer, club, bob, .Owner)) == .Some(.Refused(.Permission))
+        assert why(try bs.organisations.Organisations.remove(writer, club, ada)) == .Some(.Refused(.Permission))
+        // Whoever is not in it does not learn that it is there.
+        for who in [bs.access.Subject.Stranger, bs.fixtures.signed_in(eve)?] {
+            assert why(try bs.organisations.Organisations.members(who, club, bs.organisations.MemberFilter {}, bs.db.Page {})) == .Some(.NotFound)
+            assert why(try bs.organisations.Organisations.add(who, club, eve, .Owner)) == .Some(.NotFound)
+            assert why(try bs.organisations.Organisations.remove(who, club, ada)) == .Some(.NotFound)
+            assert why(try bs.accounts.Accounts.delete(who, club)) == .Some(.NotFound)
+        }
+        bs.organisations.Organisations.set_role(me, club, bob, .Reader)?
+        assert members(writer, club)? == "ada:owner bob:reader"
+        assert why(try bs.organisations.Organisations.set_role(me, club, eve, .Reader)) == .Some(.NotFound)
+        bs.organisations.Organisations.remove(writer, club, bob)?
+        assert members(me, club)? == "ada:owner"
+        assert why(try bs.organisations.Organisations.remove(me, club, bob)) == .Some(.NotFound)
+        // Deleting it takes the members out, and its name is free.
+        bs.accounts.Accounts.delete(me, club)?
+        assert bs.organisations.Organisations.of_account(me, ada, bs.db.Page {})?.total == 0
+        let _ = bs.fixtures.person("club")?
+    }
+}
+
+test "an organisation always keeps an owner who can act" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let helper = bs.fixtures.agent(ada, "helper")?
+        let club = bs.fixtures.organisation(ada, "club", false)?
+        let me = bs.fixtures.signed_in(ada)?
+        let last = bs.accounts.Problem.LastOwner { organisation: "club" }
+        // An agent that owns it does not count: it goes with its person.
+        bs.organisations.Organisations.add(me, club, helper, .Owner)?
+        for who in [me.clone(), bs.fixtures.operator()] {
+            assert why(try bs.organisations.Organisations.remove(who, club, ada)) == .Some(last.clone())
+            assert why(try bs.organisations.Organisations.set_role(who, club, ada, .Writer)) == .Some(last.clone())
+        }
+        assert members(me, club)? == "ada:owner helper:owner"
+        assert why(try bs.accounts.Accounts.disable(bs.fixtures.operator(), ada)) == .Some(last.clone())
+        assert bs.accounts.Accounts.get(me, ada)?.disabled_at is .None
+        // Neither does somebody who is disabled.
+        bs.organisations.Organisations.add(me, club, bob, .Owner)?
+        let _ = bs.accounts.Accounts.disable(bs.fixtures.operator(), bob)?
+        assert why(try bs.organisations.Organisations.remove(me, club, ada)) == .Some(last.clone())
+        let _ = bs.accounts.Accounts.enable(bs.fixtures.operator(), bob)?
+        bs.organisations.Organisations.remove(me, club, ada)?
+        assert members(bs.fixtures.signed_in(bob)?, club)? == "bob:owner"
+    }
+}
+
+test "an agent goes where its person is, and never higher" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let helper = bs.fixtures.agent(bob, "helper")?
+        let club = bs.fixtures.organisation(ada, "club", false)?
+        let me = bs.fixtures.signed_in(ada)?
+        let beyond = bs.accounts.Problem.AgentBeyondPerson
+        assert why(try bs.organisations.Organisations.add(me, club, helper, .Reader)) == .Some(beyond.clone())
+        bs.organisations.Organisations.add(me, club, bob, .Writer)?
+        assert why(try bs.organisations.Organisations.add(me, club, helper, .Owner)) == .Some(beyond.clone())
+        bs.organisations.Organisations.add(me, club, helper, .Writer)?
+        assert why(try bs.organisations.Organisations.set_role(me, club, helper, .Owner)) == .Some(beyond.clone())
+        // The agent follows its person down, not up.
+        bs.organisations.Organisations.set_role(me, club, bob, .Owner)?
+        bs.organisations.Organisations.set_role(me, club, helper, .Owner)?
+        bs.organisations.Organisations.set_role(me, club, bob, .Writer)?
+        assert members(me, club)? == "ada:owner bob:writer helper:writer"
+        bs.organisations.Organisations.set_role(me, club, bob, .Reader)?
+        assert members(me, club)? == "ada:owner bob:reader helper:reader"
+        bs.organisations.Organisations.set_role(me, club, bob, .Owner)?
+        assert members(me, club)? == "ada:owner bob:owner helper:reader"
+        // The person may take the agent out, and leaving takes it along.
+        bs.organisations.Organisations.remove(bs.fixtures.signed_in(bob)?, club, helper)?
+        bs.organisations.Organisations.add(me, club, helper, .Reader)?
+        bs.organisations.Organisations.remove(bs.fixtures.signed_in(bob)?, club, bob)?
+        assert members(me, club)? == "ada:owner"
+    }
+}
+
+test "memberships are public only if the member wants it" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let open = bs.fixtures.organisation(ada, "open", false)?
+        let hidden = bs.fixtures.organisation(ada, "hidden", true)?
+        let me = bs.fixtures.signed_in(ada)?
+        let other = bs.fixtures.signed_in(bob)?
+        for o in [open, hidden] { bs.organisations.Organisations.add(me, o, bob, .Reader)? }
+        assert members(.Stranger, open)? == ""
+        assert why(try bs.organisations.Organisations.set_public(me, open, bob, true)) == .Some(.Refused(.Permission))
+        for o in [open, hidden] { bs.organisations.Organisations.set_public(other, o, bob, true)? }
+        assert members(.Stranger, open)? == "bob:reader"
+        // How many organisations each one sees with bob: the hidden one is for members and administrators.
+        let eve = bs.fixtures.person("eve")?
+        let seen: Vec<(bs.access.Subject, i64)> = [
+            (.Stranger, 1), (bs.fixtures.signed_in(eve)?, 1), (me.clone(), 2), (other.clone(), 2), (bs.fixtures.operator(), 2),
+            (bs.fixtures.with_token(bob, ["read:user"])?, 1), (bs.fixtures.with_token(bob, ["read:user", "read:organization"])?, 2),
+        ]
+        for (who, total) in seen { assert bs.organisations.Organisations.of_account(who, bob, bs.db.Page {})?.total == total }
+        // An owner may hide it again.
+        bs.organisations.Organisations.set_public(me, open, bob, false)?
+        assert members(.Stranger, open)? == "" && bs.organisations.Organisations.of_account(.Stranger, bob, bs.db.Page {})?.total == 0
+        assert why(try bs.organisations.Organisations.set_public(bs.fixtures.signed_in(eve)?, open, eve, true)) == .Some(.NotFound)
+    }
+}
+
+test "members can be asked for by role, by account, and as strangers see them" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let eve = bs.fixtures.person("eve")?
+        let club = bs.fixtures.organisation(ada, "club", false)?
+        let me = bs.fixtures.signed_in(ada)?
+        bs.organisations.Organisations.add(me, club, bob, .Writer)?
+        bs.organisations.Organisations.set_public(bs.fixtures.signed_in(bob)?, club, bob, true)?
+        let cases: Vec<(bs.access.Subject, bs.organisations.MemberFilter, str)> = [
+            (me.clone(), bs.organisations.MemberFilter { role: .Some(.Owner) }, "ada"),
+            (me.clone(), bs.organisations.MemberFilter { role: .Some(.Reader) }, ""),
+            (me.clone(), bs.organisations.MemberFilter { is_public: true }, "bob"),
+            (me.clone(), bs.organisations.MemberFilter { account: .Some(ada) }, "ada"),
+            (me.clone(), bs.organisations.MemberFilter { account: .Some(eve) }, ""),
+            (.Stranger, bs.organisations.MemberFilter { account: .Some(ada) }, ""),
+            (.Stranger, bs.organisations.MemberFilter { role: .Some(.Owner) }, ""),
+            (.Stranger, bs.organisations.MemberFilter {}, "bob"),
+        ]
+        for (who, filter, want) in cases {
+            let found = bs.organisations.Organisations.members(who, club, filter, bs.db.Page {})?
+            assert std.text.join([m.name.clone() for m in found.items], " ") == want && found.total == found.items.len().to_i64()
+        }
+    }
+}

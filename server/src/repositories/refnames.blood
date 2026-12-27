@@ -1,0 +1,42 @@
+/// Names of branches, tags and other refs, and of the objects they point to.
+namespace bs.repositories
+
+/// More than this does not fit into a file name with `.lock` behind it.
+priv const MOST_IN_PART: u64 = 200
+priv const MOST_IN_REF: u64 = 1000
+
+/// Whether `name` is a full name that a client may give to a ref, such as `refs/heads/main`. As
+/// `git check-ref-format`, and stricter: no `HEAD` and no leading `-`, which commands would take
+/// for something else.
+pub fn is_ref_name(name: str) -> bool {
+    if name.len() > MOST_IN_REF || !name.starts_with("refs/") || name.ends_with(".") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c <= ' ' || c == 127 { return false }
+        if c == '~' || c == '^' || c == ':' || c == '?' || c == '*' || c == '[' || c == '\\' { return false }
+    }
+    if name.contains("..") || name.contains("@{") { return false }
+    let parts = name.split("/")
+    if parts.len() < 3 { return false }
+    for part in parts {
+        if part.is_empty() || part.len() > MOST_IN_PART { return false }
+        if part.starts_with(".") || part.ends_with(".lock") { return false }
+    }
+    !parts[2].starts_with("-") && !(parts.len() == 3 && parts[2] == "HEAD")
+}
+
+/// Whether a branch may have this name, such as `main`.
+pub fn is_branch_name(name: str) -> bool { is_ref_name("refs/heads/$name") }
+
+/// Whether `id` can be the id of an object: SHA-1 or SHA-256 in lower case, and not the one of
+/// zeros that Git writes for "nothing".
+pub fn is_object_id(id: str) -> bool {
+    if id.len() != 40 && id.len() != 64 { return false }
+    let zeros = true
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return false }
+        if c != '0' { zeros = false }
+    }
+    !zeros
+}

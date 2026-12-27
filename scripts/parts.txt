@@ -8,6 +8,7 @@ required file design/check-colors.py
 required file pkg/csqlite/native/sqlite/SHA256SUMS
 required file tests/smoke/run.py
 required tests server/src
+required tests pkg/copenssl/src
 required tests pkg/csqlite/src
 required tests pkg/httpd/src
 required file web/package.json
@@ -17,5 +18,16 @@ required file tests/cli/run.py
 required file tests/store/run.py
 required file tests/httpd/run.py
 required file tests/server/run.py
+required file tests/oidc/run.py
 required file tests/ops/run.py
 required file tests/scripts/run.py
+required file tests/repositories/run.py
+required file tests/link/run.py
+required file tests/ssh/run.py
+required file contrib/selinux/blood-source.cil
+required file tests/accounts/run.py
+required file tests/signin/run.py
+required file tests/repos/run.py
+required file tests/repos/shapes.json
+required file tests/git/run.py
+required file tests/crash/run.py

@@ -1,0 +1,32 @@
+/// One at a time for each repository, inside this process.
+namespace bs.repositories
+
+/// Held for the short steps that change the database and Git together, or compare them. Nobody
+/// holds one while a client sends data. Take it before a transaction, never in one, and never two.
+pub shareable service Locks {
+    /// Waits until nobody else is in `repository`. Then call `leave`, also after a failure.
+    fn enter(repository: i64);
+    fn leave(repository: i64);
+}
+
+priv const PAUSE_MS: i64 = 1
+
+/// One set of locks. The whole server shares it.
+pub layer Locks.Live: Locks needs { std.sys.Clock } {
+    let taken: std.sync.Shared<std.sync.Mutex<Vec<i64>>> = new_taken()
+    defer drop_taken(move taken)
+
+    fn enter(repository: i64) {
+        while !taken.with_mutex({ mut ids => take(mut ids, repository) }) { std.time.sleep(std.time.millis(PAUSE_MS)) }
+    }
+    fn leave(repository: i64) { taken.with_mutex({ mut ids => ids.retain({ id => id != repository }) }) }
+}
+
+priv fn take(mut ids: Vec<i64>, repository: i64) -> bool {
+    if ids.contains(repository) { return false }
+    ids.push(repository)
+    true
+}
+
+priv fn new_taken() -> std.sync.Shared<std.sync.Mutex<Vec<i64>>> { std.sync.Shared.new_mutex<Vec<i64>>([]) }
+priv fn drop_taken(move t: std.sync.Shared<std.sync.Mutex<Vec<i64>>>) { std.sync.Shared.release_mutex(move t) }

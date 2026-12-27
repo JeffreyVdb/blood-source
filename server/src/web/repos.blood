@@ -1,0 +1,337 @@
+/// Repositories as a whole: lists and searches, creating, changing, giving away and deleting one.
+/// The deleted ones are at an address of our own.
+namespace bs.web.repos
+
+priv const MINE: u32 = 1
+priv const CREATE: u32 = 2
+priv const OF_USER: u32 = 3
+priv const OF_ORGANISATION: u32 = 4
+priv const CREATE_IN: u32 = 5
+priv const SEARCH: u32 = 6
+priv const BY_NUMBER: u32 = 7
+priv const CREATE_FOR: u32 = 8
+priv const GET: u32 = 9
+priv const CHANGE: u32 = 10
+priv const DELETE: u32 = 11
+priv const TRANSFER: u32 = 12
+priv const DELETED: u32 = 13
+priv const UNDELETE: u32 = 14
+/// The address that older clients use for [[CREATE_IN]].
+priv const CREATE_IN_OLD: u32 = 15
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/v1/user/repos", id: MINE },
+        bs.web.Route { method: .Post, path: "/api/v1/user/repos", id: CREATE },
+        bs.web.Route { method: .Get, path: "/api/v1/users/{username}/repos", id: OF_USER },
+        bs.web.Route { method: .Get, path: "/api/v1/orgs/{org}/repos", id: OF_ORGANISATION },
+        bs.web.Route { method: .Post, path: "/api/v1/orgs/{org}/repos", id: CREATE_IN },
+        bs.web.Route { method: .Post, path: "/api/v1/org/{org}/repos", id: CREATE_IN_OLD },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/search", id: SEARCH },
+        bs.web.Route { method: .Get, path: "/api/v1/repositories/{id}", id: BY_NUMBER },
+        bs.web.Route { method: .Post, path: "/api/v1/admin/users/{username}/repos", id: CREATE_FOR },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}", id: GET },
+        bs.web.Route { method: .Patch, path: "/api/v1/repos/{owner}/{repo}", id: CHANGE },
+        bs.web.Route { method: .Delete, path: "/api/v1/repos/{owner}/{repo}", id: DELETE },
+        bs.web.Route { method: .Post, path: "/api/v1/repos/{owner}/{repo}/transfer", id: TRANSFER },
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/deleted-repositories", id: DELETED },
+        bs.web.Route { method: .Post, path: "/api/blood-source/v1/deleted-repositories/{id}/undelete", id: UNDELETE },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    match id {
+        MINE | CREATE => {
+            let me = bs.web.signed_in(call)?
+            if id == CREATE { create(mut call, me, .None)? } else {
+                let (sort, descending) = read_order(call.query("order_by") ?? "")?
+                list(mut call, me.subject, bs.repositories.Filter { is_own: true, sort, descending })?
+            }
+        },
+        OF_USER | OF_ORGANISATION => {
+            let who = bs.web.who_asks(call)?.subject()
+            let owner = if id == OF_USER { bs.web.person_at(call, "username")? } else { bs.web.organisation_at(call, who, "org")? }
+            list(mut call, who, bs.repositories.Filter { owner_id: .Some(owner.id) })?
+        },
+        CREATE_IN | CREATE_IN_OLD => {
+            let who = bs.web.who_asks(call)?.subject()
+            let owner = bs.web.organisation_at(call, who, "org")?
+            create(mut call, bs.web.signed_in(call)?, .Some(owner.name))?
+        },
+        CREATE_FOR => {
+            let me = bs.web.signed_in(call)?
+            bs.accounts.require(me.subject, .AdminSite, .Site)?
+            create(mut call, me, .Some(bs.web.account_at(call, me.subject, "username")?.name.clone()))?
+        },
+        SEARCH => search(mut call)?,
+        BY_NUMBER => {
+            let who = bs.web.who_asks(call)?.subject()
+            let r = bs.web.from_repositories(try bs.repositories.Repositories.get(who, bs.web.number(call, "id")?, .ReadRepository))?
+            bs.web.reply_json(mut call, 200, bs.web.show_repository(call, who, r)?)?
+        },
+        DELETED => deleted(mut call)?,
+        UNDELETE => {
+            let me = bs.web.signed_in(call)?
+            let new = bs.web.read_json<NewName>(mut call)?
+            let r = bs.web.from_repositories(try bs.repositories.Repositories.undelete(me.subject, bs.web.number(call, "id")?, new.name))?
+            bs.web.reply_json(mut call, 200, bs.web.show_repository(call, me.subject, r)?)?
+        },
+        _ => on_one(mut call, id)?,
+    }
+}
+
+priv fn on_one(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let action: bs.access.Action = match id {
+        DELETE | TRANSFER => .OwnRepository,
+        // Which right a change needs depends on what changes, so the service decides that.
+        _ => .ReadRepository,
+    }
+    let at = bs.web.repository_at(call, action)?
+    match id {
+        GET => bs.web.reply_json(mut call, 200, bs.web.show_repository(call, at.who, at.it)?)?,
+        CHANGE => {
+            let change = read_change(bs.web.read_json<Edited>(mut call)?)?
+            let r = bs.web.from_repositories(try bs.repositories.Repositories.update(at.who, at.it.id, change))?
+            bs.web.reply_json(mut call, 200, bs.web.show_repository(call, at.who, r)?)?
+        },
+        DELETE => {
+            bs.web.from_repositories(try bs.repositories.Repositories.delete(at.who, at.it.id))?
+            bs.web.reply_nothing(mut call)?
+        },
+        TRANSFER => {
+            let receiver = bs.web.read_json<Receiver>(mut call)?
+            if receiver.team_ids is .Some(teams) && !teams.is_empty() {
+                fail bs.web.refuse(422, "Teams cannot be given a repository here. Everybody in the organisation has the rights of their role.")
+            }
+            let r = bs.web.from_repositories(try bs.repositories.Repositories.transfer(at.who, at.it.id, receiver.new_owner))?
+            bs.web.reply_json(mut call, 202, bs.web.show_repository(call, at.who, r)?)?
+        },
+        _ => (),
+    }
+}
+
+priv fn list(mut call: httpd.Call, who: bs.access.Subject, f: bs.repositories.Filter) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    bs.web.reply_json(mut call, 200, find(mut call, who, f)?)?
+}
+
+/// One page of what `f` describes, with the headers for the others.
+priv fn find(mut call: httpd.Call, who: bs.access.Subject, f: bs.repositories.Filter) -> Vec<bs.web.RepositoryShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let page = bs.web.wanted_page(call)
+    let filter = bs.repositories.Filter { page: page.page, limit: page.limit, ..f.clone() }
+    let found = bs.web.from_repositories(try bs.repositories.Repositories.list(who, filter))?
+    bs.web.set_page_headers(mut call, page, found.total)
+    bs.web.show_repositories(call, who, found.items)?
+}
+
+/// `SearchResults`.
+@derive(std.Json)
+priv struct Results { ok: bool, data: Vec<bs.web.RepositoryShape> }
+
+priv fn search(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = bs.web.who_asks(call)?.subject()
+    let (sort, descending) = read_sort(call.query("sort") ?? "", call.query("order") ?? "")?
+    if is_for_nothing(call) {
+        bs.web.set_page_headers(mut call, bs.web.wanted_page(call), 0)
+        return bs.web.reply_json(mut call, 200, Results { ok: true, data: [] })?
+    }
+    let is_private = yes_or_no(call, "is_private")
+    if is_private is .None && !bs.web.flag(call, "private", true) { is_private = .Some(false) }
+    let filter = bs.repositories.Filter {
+        text: call.query("q") ?? "", in_description: bs.web.flag(call, "includeDesc", false), owner_id: read_owner(call),
+        is_private, is_archived: yes_or_no(call, "archived"), sort, descending,
+    }
+    bs.web.reply_json(mut call, 200, Results { ok: true, data: find(mut call, who, filter)? })?
+}
+
+/// Whether the client looks for something that no repository here can be.
+priv fn is_for_nothing(call: httpd.Call) -> bool {
+    let mode = call.query("mode") ?? ""
+    let teams = number_of(call, "team_id") > 0 || number_of(call, "starredBy") > 0
+    let topic = bs.web.flag(call, "topic", false) && (call.query("q") ?? "") != ""
+    mode == "fork" || mode == "mirror" || mode == "collaborative" || teams || topic || bs.web.flag(call, "template", false)
+}
+
+priv fn number_of(call: httpd.Call, name: str) -> i64 { std.num.parse_i64(call.query(name) ?? "") ?? 0 }
+
+/// Only what the account owns. That somebody helps elsewhere is not for everybody to know.
+priv fn read_owner(call: httpd.Call) -> Option<i64> {
+    let id = number_of(call, "uid")
+    if id == 0 { .None } else { .Some(id) }
+}
+
+priv fn yes_or_no(call: httpd.Call, name: str) -> Option<bool> {
+    if (call.query(name) ?? "") == "" { return .None }
+    .Some(bs.web.flag(call, name, false))
+}
+
+/// `sort` and `order` of a search. There are no stars and forks yet, so all are equal in them.
+priv fn read_sort(sort: str, order: str) -> (bs.repositories.Sort, bool) fails { bs.web.Refusal } {
+    let descending = match order {
+        "" | "asc" => false,
+        "desc" => true,
+        _ => fail bs.web.refuse(422, "The order can be asc or desc."),
+    }
+    match sort {
+        "" => (.Name, false),
+        "alpha" => (.Name, descending),
+        // Numbers grow with time.
+        "created" | "id" | "stars" | "forks" => (.Created, descending),
+        "updated" => (.Updated, descending),
+        "size" | "git_size" | "lfs_size" => (.Size, descending),
+        _ => fail bs.web.refuse(422, "Repositories can be sorted by alpha, created, updated, size, git_size, lfs_size, stars, forks and id."),
+    }
+}
+
+/// `order_by` of one's own repositories, in the words that Forgejo documents.
+priv fn read_order(word: str) -> (bs.repositories.Sort, bool) fails { bs.web.Refusal } {
+    match word {
+        "" | "name" | "alphabetically" => (.Name, false),
+        "reversealphabetically" => (.Name, true),
+        "id" | "oldest" | "feweststars" | "fewestforks" => (.Created, false),
+        "newest" | "moststars" | "mostforks" => (.Created, true),
+        "recentupdate" => (.Updated, true),
+        "leastupdate" => (.Updated, false),
+        "size" | "gitsize" | "lfssize" => (.Size, true),
+        "reversesize" | "reversegitsize" | "reverselfssize" => (.Size, false),
+        _ => fail bs.web.refuse(422, "This is not one of the documented orders, such as name, newest or recentupdate."),
+    }
+}
+
+/// `CreateRepoOption`. The trust model is about signatures, which nobody checks yet.
+@derive(std.Json)
+priv struct New {
+    name: str,
+    description: Option<str>,
+    private: Option<bool>,
+    default_branch: Option<str>,
+    auto_init: Option<bool>,
+    readme: Option<str>,
+    gitignores: Option<str>,
+    license: Option<str>,
+    issue_labels: Option<str>,
+    template: Option<bool>,
+    object_format_name: Option<str>,
+}
+
+/// Creates one for the account called `owner`, or for whoever asks.
+priv fn create(mut call: httpd.Call, me: bs.identify.Caller, owner: Option<str>) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let new = bs.web.read_json<New>(mut call)?
+    refuse_what_is_missing(new)?
+    let branch = or_usual(new.default_branch, "main")
+    let made = bs.web.from_repositories(try bs.repositories.Repositories.create(me.subject, bs.repositories.New {
+        owner: owner.clone(), name: new.name.clone(), description: new.description.clone() ?? "",
+        // Who does not say it may not know that it would be public.
+        is_private: new.private ?? true,
+        default_branch: branch.clone(),
+    }))?
+    if new.auto_init == .Some(true) {
+        begin_with_readme(call, me, made)?
+        made = bs.web.from_repositories(try bs.repositories.Repositories.find(me.subject, made.owner, made.name, .ReadRepository))?.repository.clone()
+    }
+    bs.web.reply_json(mut call, 201, bs.web.show_repository(call, me.subject, made)?)?
+}
+
+priv fn or_usual(text: Option<str>, usual: str) -> str { if text is .Some(t) && t != "" { t.clone() } else { usual.clone() } }
+
+/// What would be missing afterwards is refused, so that nobody publishes code without the licence
+/// that they asked for.
+priv fn refuse_what_is_missing(new: New) fails { bs.web.Refusal } {
+    if or_usual(new.gitignores, "") != "" || or_usual(new.license, "") != "" {
+        fail bs.web.refuse(422, "Blood Source has no templates for licences and .gitignore files. Leave them out and add the files afterwards.")
+    }
+    if or_usual(new.issue_labels, "") != "" { fail bs.web.refuse(422, "There are no labels yet. Leave issue_labels out.") }
+    if new.template == .Some(true) { fail bs.web.refuse(422, "There are no template repositories. Leave template out.") }
+    if or_usual(new.object_format_name, "sha1") != "sha1" { fail bs.web.refuse(422, "The only object format is sha1.") }
+}
+
+/// Whoever tries again after a failure finds the name free. What others pushed meanwhile stays, and an
+/// empty repository can be undeleted, like any other.
+priv fn begin_with_readme(call: httpd.Call, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { bs.web.Refusal } {
+    let reason = match try write_readme(call, me, r) {
+        .Ok(_) => return,
+        .Err(e) => e.reason,
+    }
+    let rest: str = match try bs.repositories.Repositories.delete_unused(me.subject, r.id) {
+        .Ok(true) => "",
+        .Ok(false) => ", and the repository stays, because somebody has pushed to it",
+        .Err(e) => ", and the empty repository stays: $e",
+    }
+    fail bs.web.broken("cannot write the README of a new repository: $reason$rest")
+}
+
+/// Why there is no README.
+@derive(Eq, Show)
+priv struct NoReadme { reason: str }
+
+/// The first commit, with a README that says what the repository is called.
+priv fn write_readme(call: httpd.Call, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { NoReadme } {
+    let git = bs.repositories.Places.of(r) catch { e => fail NoReadme { reason: "$e" } }
+    let person = bs.web.signature_of(me, bs.web.site_url(call)) catch { e => fail NoReadme { reason: "$e" } }
+    let text = if r.description == "" { "# ${r.name}\n" } else { "# ${r.name}\n\n${r.description}\n" }
+    let path = bs.vcs.TreePath.of("README.md") ?? fail NoReadme { reason: "it has no path" }
+    let done = try bs.edits.make(me.subject, r.id, git, bs.edits.Wanted {
+        branch: r.default_branch.clone(), edits: [bs.vcs.Edit.Create { path, content: std.bytes.of_str(text), kind: .File }],
+        author: person.clone(), committer: person, message: "Initial commit",
+    })
+    if done is .Err(p) { fail NoReadme { reason: "$p" } }
+}
+
+@derive(std.Json)
+priv struct Receiver { new_owner: str, team_ids: Option<Vec<i64>> }
+
+/// `EditRepoOption`: what can be changed, and what is refused because somebody would rely on it.
+@derive(std.Json)
+priv struct Edited {
+    name: Option<str>,
+    description: Option<str>,
+    website: Option<str>,
+    private: Option<bool>,
+    default_branch: Option<str>,
+    archived: Option<bool>,
+    template: Option<bool>,
+    has_issues: Option<bool>,
+    has_wiki: Option<bool>,
+    has_pull_requests: Option<bool>,
+    has_projects: Option<bool>,
+    has_releases: Option<bool>,
+    has_packages: Option<bool>,
+    has_actions: Option<bool>,
+    mirror_interval: Option<str>,
+}
+
+priv fn read_change(e: Edited) -> bs.repositories.Change fails { bs.web.Refusal } {
+    for (wanted, what) in [
+        (e.has_issues, "issues"), (e.has_wiki, "a wiki"), (e.has_pull_requests, "merge requests"), (e.has_projects, "projects"),
+        (e.has_releases, "releases"), (e.has_packages, "packages"), (e.has_actions, "actions"), (e.template, "templates"),
+    ] {
+        if wanted == .Some(true) { fail bs.web.refuse(422, "Blood Source does not have $what yet. Leave the field out.") }
+    }
+    if or_usual(e.mirror_interval, "") != "" { fail bs.web.refuse(422, "There are no mirrors yet. Leave mirror_interval out.") }
+    bs.repositories.Change {
+        name: e.name.clone(), description: e.description.clone(), website: e.website.clone(), is_private: e.private,
+        default_branch: e.default_branch.clone(), is_archived: e.archived,
+    }
+}
+
+@derive(std.Json)
+priv struct NewName { name: Option<str> }
+
+/// A deleted repository. Nobody can look into it, so it has no more than what helps to decide.
+@derive(std.Json)
+priv struct Deleted { id: i64, owner: str, name: str, description: str, private: bool, deleted_at: Option<str>, purge_after: Option<str> }
+
+priv fn deleted(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let owner = or_usual(call.query("owner"), me.name)
+    let all = bs.web.from_repositories(try bs.repositories.Repositories.deleted(me.subject, owner))?
+    let page = bs.web.wanted_page(call)
+    bs.web.set_page_headers(mut call, page, all.len().to_i64())
+    let out: Vec<Deleted> = []
+    for r in bs.web.on_page(all, page) {
+        out.push(Deleted {
+            id: r.id, owner: r.owner.clone(), name: r.name.clone(), description: r.description.clone(), private: r.is_private,
+            deleted_at: bs.web.time_or_none(r.deleted_at), purge_after: bs.web.time_or_none(r.purge_after),
+        })
+    }
+    bs.web.reply_json(mut call, 200, out)?
+}
