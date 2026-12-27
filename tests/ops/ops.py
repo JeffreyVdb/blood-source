@@ -4,7 +4,6 @@ from tests/store/harness.py."""
 import json
 import os
 import sqlite3
-import stat
 import subprocess
 import sys
 
@@ -74,12 +73,4 @@ def dump(data):
         return list(db.iterdump())
 
 
-def state(top):
-    """Every path below `top` with its mode, size, time and content."""
-    out = {}
-    for path, dirs, files in os.walk(top):
-        for name in dirs + files:
-            full = os.path.join(path, name)
-            st = os.lstat(full)
-            out[os.path.relpath(full, top)] = (st.st_mode, st.st_mtime_ns, stat.S_ISREG(st.st_mode) and h.digest(full))
-    return out
+state = h.state

@@ -40,7 +40,7 @@ priv fn refusal(dir: str, move known: Vec<sql.Migration>) -> Option<Error> needs
 }
 
 /// The identity in the database of `dir`, read as another process would.
-priv fn identity(dir: str) -> str needs { Machine } fails { Error, sql.Error } {
+priv fn instance_in(dir: str) -> str needs { Machine } fails { Error, sql.Error } {
     let store = open_read_only(dir, .{})?
     defer Store.close(move store)
     provide { Database(store.handle()) } { sql"SELECT id FROM instance WHERE created_at > 1700000000000".scalar<str>()? }
@@ -60,16 +60,19 @@ test "a first start makes everything, and a second one changes nothing" {
             assert db.settings()?.len() == 5 && db.stopped_by() is .None
             let st = store.status()?
             assert st.current == 1 && st.known == 1 && st.pending.len() == 0 && st.problem is .None
-            id = identity(dir)?
+            id = instance_in(dir)?
             assert id.len() == 32
         }
         assert std.sys.Fs.stat(dir)?.mode & 511 == 448
         assert std.sys.Fs.stat(std.path.join(dir, "blood-source.db"))?.mode & 511 == 384
-        std.sys.write_text(std.path.join(dir, "tmp/left over"), "x")?
+        assert identity(dir)? == Identity.Of(id.clone())
+        // Only what the program makes itself goes away, and a link is not followed.
+        for name in ["left over", "new.db", "snapshot.db-wal", "snapshot.dbx"] { std.sys.write_text(std.path.join(dir, "tmp/$name"), "x")? }
+        std.sys.Fs.symlink(std.path.join(dir, "blood-source.db"), std.path.join(dir, "tmp/new.db-wal"))?
         assert refusal(dir, migrations()) is .None
-        assert std.sys.Fs.list(std.path.join(dir, "tmp"))?.len() == 0
+        assert [e.name.clone() for e in std.sys.Fs.list(std.path.join(dir, "tmp"))?] == ["left over", "new.db-wal", "snapshot.dbx"]
         assert snapshots(dir)?.len() == 0
-        assert identity(dir)? == id
+        assert instance_in(dir)? == id
     }
 }
 
@@ -151,9 +154,17 @@ test "a missing database is not replaced while its snapshots are there" {
         assert refusal(tmp.path(), second()) is .Some(.DatabaseGone { .. })
         assert !std.sys.Fs.exists(tmp.join("blood-source.db")?)?
         std.sys.Fs.remove_tree(tmp.join("snapshots")?)?
-        // An empty file is as good as none.
+        // An empty file is as good as none, and so is a database without tables.
         std.sys.write_text(tmp.join("blood-source.db")?, "")?
+        assert refusal(tmp.path(), second()) is .Some(.DatabaseGone { .. })
+        assert (try status(tmp.path())).err() is .Some(.DatabaseGone { .. })
+        std.sys.Fs.remove(tmp.join("blood-source.db")?)?
+        csqlite.create(tmp.join("blood-source.db")?)?
+        assert refusal(tmp.path(), second()) is .Some(.DatabaseGone { .. })
+        assert (try status(tmp.path())).err() is .Some(.DatabaseGone { .. })
+        std.sys.Fs.remove(tmp.join("installation")?)?
         assert refusal(tmp.path(), second()) is .None
+        assert identity(tmp.path())? is .Of(_)
     }
 }
 
@@ -165,9 +176,20 @@ test "a directory that others can write to is refused, and so is a file" {
         std.sys.Fs.create_dir_mode(open_dir, 448)?
         let _ = std.sys.Process.run(std.sys.Command { args: ["1777", open_dir.clone()], ..std.sys.command("chmod") })?
         let e = refusal(open_dir, migrations())
-        assert e is .Some(.WritableByAll { mode: 1023, .. })
+        assert e is .Some(.WritableByOthers { mode: 1023, .. })
         assert e.unwrap_or(.NoDatabase { path: "" }).explain().contains("(mode 1777)")
         assert std.sys.Fs.list(open_dir)?.len() == 0
+        // The group is enough, and the directories inside count as well.
+        let _ = std.sys.Process.run(std.sys.Command { args: ["770", open_dir.clone()], ..std.sys.command("chmod") })?
+        assert refusal(open_dir, migrations()) is .Some(.WritableByOthers { mode: 504, .. })
+        let _ = std.sys.Process.run(std.sys.Command { args: ["700", open_dir.clone()], ..std.sys.command("chmod") })?
+        assert refusal(open_dir, migrations()) is .None
+        for name in ["tmp", "snapshots"] {
+            let inner = std.path.join(open_dir, name)
+            let _ = std.sys.Process.run(std.sys.Command { args: ["720", inner.clone()], ..std.sys.command("chmod") })?
+            assert refusal(open_dir, migrations()) is .Some(.WritableByOthers { path, mode: 464 }) && path == inner
+            let _ = std.sys.Process.run(std.sys.Command { args: ["700", inner], ..std.sys.command("chmod") })?
+        }
         std.sys.write_text(tmp.join("file")?, "x")?
         assert refusal(tmp.join("file")?, migrations()) is .Some(.NotADirectory { .. })
         assert refusal("/", migrations()) is .Some(.NotOwner { owner: 0, .. })
@@ -220,12 +242,16 @@ test "a directory that a restore is filling is refused until the restore is fini
         assert (try open_and_close_read_only(dir)).err() is .Some(.RestoreUnfinished { .. })
         assert (try check_restore_target(dir)).err() is .Some(.RestoreUnfinished { .. })
         std.sys.Fs.remove(tmp.join("new/restore-unfinished")?)?
+        let other = tmp.join("other")?
+        assert refusal(other, migrations()) is .None
+        let id = instance_in(other)?
         // Only the lock file is left, and nobody holds it.
         let again = begin_restore(dir)?
-        let made = try csqlite.create(again.layout().database)
-        Restoring.finish(move again)?
+        let made = try csqlite.backup(Layout.new(other).database, again.layout().database, 1000)
+        Restoring.finish(move again, id)?
         made?
         assert !restore_unfinished(dir)?
+        assert identity(dir)? == Identity.Of(id)
         assert refusal(dir, migrations()) is .None
         assert (try check_restore_target(dir)).err() is .Some(.NotEmpty { .. })
     }
@@ -238,6 +264,45 @@ priv fn open_and_close_read_only(dir: str) needs { Machine } fails { Error } { S
 test "messages say what to do" {
     let locked = Error.Locked { path: "/data", pid: .Some(7), since: .Some("2026-12-27T09:30:00Z") }
     assert locked.explain() == "The data directory /data is in use by process 7, running since 2026-12-27T09:30:00Z. Only one server can use it. Stop the other one first."
+    assert locked.what().ends_with("can use it.") && locked.next() == "Stop the other one first."
     let full = Error.SnapshotFailed { path: "/data/db", reason: .Copy(csqlite.Failure { code: 13, os_error: 28, at: .None, message: "database or disk is full" }) }
-    assert full.explain() == "Could not make a snapshot of the database /data/db before updating it: the disk is full (SQLite code 13, system error 28). Free some space and try again. The database was not changed."
+    assert full.explain() == "Could not make a snapshot of the database /data/db before updating it: the disk is full (SQLite code 13, system error 28). Nothing was changed. Free some space and try again."
+    // A path is named once.
+    let twice = Error.System { doing: "read /data/db", reason: std.sys.io(.Denied, "/data/db") }
+    assert twice.what() == "Could not read /data/db: Permission denied."
+    let other = Error.System { doing: "read /data/db", reason: std.sys.io(.Denied, "/data/x") }
+    assert other.what().contains("/data/x")
+}
+
+priv fn write_sql(path: str, text: str) needs { csqlite.Sys } fails { csqlite.Failure, sql.Error } {
+    provide { csqlite.Open(path, .{ readers: 0 }) } { sql.exec_script(text)? }
+}
+
+test "only an interrupted first start counts as a database without tables" {
+    provide { TestMachine } {
+        for (text, ours) in [
+            ("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL)", true),
+            ("CREATE TABLE sqliteData(x)", false),
+            ("CREATE TABLE schema_migrations (version TEXT)", false),
+            ("CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, checksum TEXT NOT NULL, dirty INTEGER)", false),
+            ("CREATE VIEW schema_migrations AS SELECT 1 AS version", false),
+            ("PRAGMA application_id = 1114399827", false),
+            ("PRAGMA application_id = 1114399827; CREATE TABLE theirs(x)", false),
+        ] {
+            let tmp = std.r#test.TempDir.with_prefix("store")?
+            defer { tmp.close()? }
+            write_sql(tmp.join("blood-source.db")?, text)?
+            let e = refusal(tmp.path(), migrations())
+            assert if ours { e is .None } else { e is .Some(.NotOurs { .. }) }
+            if !ours { assert std.sys.Fs.list(tmp.path())?.len() == 1 }
+        }
+    }
+}
+
+test "the file that names the installation is read strictly" {
+    let id = "0123456789abcdef0123456789abcdef"
+    assert parse_identity(identity_text(id)) == Identity.Of(id.clone())
+    for bad in ["", "\n", "instance", "instance 0123", "instance 0123456789ABCDEF0123456789ABCDEF", " instance $id", "instance é123456789abcdef0123456789abcde"] {
+        assert parse_identity(bad) is .Unreadable
+    }
 }

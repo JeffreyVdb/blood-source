@@ -43,22 +43,57 @@ priv fn open_pool(l: Layout, access: csqlite.Access, options: Options) -> csqlit
 
 /// Reads the versions through a connection that cannot write.
 priv fn read_status(l: Layout, access: csqlite.Access, known: [sql.Migration]) -> Status needs { std.sys.Fs, csqlite.Sys } fails { Error } {
-    let found = has_content(l.database) catch { e => fail system("read the database ${l.database}", e) }
-    if !found { fail Error.NoDatabase { path: l.database.clone() } }
+    refuse_missing(l)?
     let pool = open_pool(l, access, .{ readers: 1 })?
     defer csqlite.Pool.close(move pool)
     ask_status(pool.handle(), l.database, known)?
 }
 
+/// Refuses a directory without a database, or with an empty file in its place.
+priv fn refuse_missing(l: Layout) needs { std.sys.Fs } fails { Error } {
+    let found = has_content(l.database) catch { e => fail system("read the database ${l.database}", e) }
+    if found { return }
+    refuse_gone(l, false)?
+    fail Error.NoDatabase { path: l.database.clone() }
+}
+
+/// Refuses a directory that had a database before. An empty one in its place would look as if
+/// everything were lost. `blank` is as in `find_trace`.
+priv fn refuse_gone(l: Layout, blank: bool) needs { std.sys.Fs } fails { Error } {
+    let trace = find_trace(l, blank) catch { e => fail system("read the database ${l.database}", e) }
+    if trace is .Some(path) { fail Error.DatabaseGone { path: l.database.clone(), trace: path.clone() } }
+}
+
+/// Looks at a data directory as a start does, and changes nothing. Fails if this program must not
+/// use it. `None` means that there is no database with anything in it, and that a new one may be
+/// made.
+priv fn look(l: Layout, known: [sql.Migration]) -> Option<Status> needs { Machine } fails { Error } {
+    refuse_unfinished(l)?
+    check_inside(l.root)?
+    let found = has_content(l.database) catch { e => fail system("read the database ${l.database}", e) }
+    if found {
+        let status = read_status(l, .Inspect, known)?
+        if status.problem is .Some(problem) { fail problem.clone() }
+        if status.applied.len() > 0 { return .Some(status) }
+    }
+    refuse_gone(l, found)?
+    refuse_strangers(l)?
+    .None
+}
+
 priv fn ask_status(db: csqlite.Handle, path: str, known: [sql.Migration]) -> Status needs { csqlite.Sys } fails { Error } {
     provide { csqlite.On(db) } {
         try {
-            let applied = applied_versions()?
+            let ours = has_our_versions()?
+            let applied: Vec<Version> = if ours is .Some(true) { applied_versions()? } else { [] }
             let id = sql.scalar<i64>("PRAGMA application_id", [])?
-            let tables = sql"SELECT count(*) FROM sqlite_schema WHERE name <> 'schema_migrations' AND name NOT LIKE 'sqlite_%'".scalar<i64>()?
-            // A first start that was cut short leaves a file without a mark and without tables.
-            let blank = id == 0 && tables == 0 && applied.len() == 0
-            let foreign: Option<i64> = if id == APPLICATION_ID || blank { .None } else { .Some(id) }
+            // Not LIKE: there, `_` stands for any character.
+            let others = sql"SELECT count(*) FROM sqlite_schema WHERE substr(name, 1, 7) <> 'sqlite_' AND NOT (type = 'table' AND name = 'schema_migrations')".scalar<i64>()?
+            // A first start that was cut short leaves a file without a mark and without tables, except
+            // perhaps the empty one of `sql.migrate`.
+            let blank = id == 0 && others == 0 && !(ours is .Some(false)) && applied.len() == 0
+            let filled = id == APPLICATION_ID && applied.len() > 0
+            let foreign: Option<i64> = if filled || blank { .None } else { .Some(id) }
             compare(path, foreign, applied, known)
         } catch {
             e => fail Error.Database { path: path.clone(), reason: full_failure(e) },
@@ -66,9 +101,28 @@ priv fn ask_status(db: csqlite.Handle, path: str, known: [sql.Migration]) -> Sta
     }
 }
 
-priv fn applied_versions() -> Vec<Version> needs { sql.Db } fails { sql.Error } {
+/// Whether the table `schema_migrations` has the columns that `sql.migrate` gives it. `None` if there
+/// is no such table. Many programs have one of this name.
+priv fn has_our_versions() -> Option<bool> needs { sql.Db } fails { sql.Error } {
     let there = sql"SELECT count(*) FROM sqlite_schema WHERE type = 'table' AND name = 'schema_migrations'".scalar<i64>()?
-    if there == 0 { return [] }
+    if there == 0 { return .None }
+    let rows = match sql.Db.run(.Auto, .Query, "PRAGMA table_info(schema_migrations)", [], 0)? {
+        .Rows { rows } => move rows,
+        .Exec { .. } => fail sql.Error.Internal,
+    }
+    let found: Vec<str> = []
+    // Each row is a number, the name, the type and more.
+    for row in rows.items {
+        if row.vals.len() < 3 { fail sql.Error.Internal }
+        match (row.vals[1], row.vals[2]) {
+            (.Text(name), .Text(kind)) => found.push("$name $kind"),
+            _ => return .Some(false),
+        }
+    }
+    .Some(found == ["version INTEGER", "name TEXT", "checksum TEXT"])
+}
+
+priv fn applied_versions() -> Vec<Version> needs { sql.Db } fails { sql.Error } {
     sql"SELECT version, name, checksum FROM schema_migrations ORDER BY version".query_as<Version>()?
 }
 

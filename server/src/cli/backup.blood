@@ -6,6 +6,8 @@ pub enum BackupArguments {
     Create {
         @cli.Command(positional: true, value_name: "DIRECTORY", help: "Put the backup into this directory. It has to exist")
         directory: str,
+        @cli.Command(value_name: "N", help: "Then delete older backups of this installation there, except for the newest N")
+        keep: Option<u64>,
         output: Output,
     },
     @cli.Command(help: r#"Check a backup by restoring it to a temporary place
@@ -27,7 +29,9 @@ pub struct VerifyArguments {
 
 impl Answer for bs.ops.BackupMade {
     fn words(a: Self) -> str {
-        "${a.path}\n\nThe backup is complete: ${bs.ops.size_text(a.bytes)} in ${a.milliseconds} ms.\nTo check it: blood-source backup verify ${a.path}"
+        let out = "${a.path}\n\nThe backup is complete: ${bs.ops.size_text(a.bytes)} in ${a.milliseconds} ms.\nTo check it: blood-source backup verify ${a.path}"
+        for path in a.deleted { out.push("\nDeleted: $path") }
+        out
     }
 }
 
@@ -50,9 +54,12 @@ priv fn ops_problem(e: bs.ops.Error) -> Problem {
 
 priv fn backup(globals: Globals, a: BackupArguments) -> Exit needs { Machine } fails { Problem } {
     match a {
-        .Create { directory, output } => {
+        .Create { directory, keep, output } => {
+            if keep is .Some(count) && count == 0 {
+                fail Problem { what: "--keep 0 would keep no backup.", next: "Choose a number from 1 up.", exit: .Misused }
+            }
             let config = configure(globals, [])?.config
-            let made = bs.ops.backup(config.data, directory) catch { e => fail ops_problem(e) }
+            let made = bs.ops.backup(config.data, directory, keep) catch { e => fail ops_problem(e) }
             for sentence in made.notes { warn(sentence) }
             answer(made, output)?
             .Fine

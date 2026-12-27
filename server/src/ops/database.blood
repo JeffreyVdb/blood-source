@@ -20,6 +20,7 @@ priv fn copy_database(from: bs.store.Layout, to: str) -> Vec<File> needs { Machi
                 next: "No backup was made. Run \"blood-source doctor\", and keep your older backups.",
             }
         }
+        refuse_unusable(path, from)?
         let Digest { size, sha256 } = digest(path)?
         [File { path: DATABASE_FILE.clone(), size, sha256 }]
     } catch {
@@ -29,6 +30,19 @@ priv fn copy_database(from: bs.store.Layout, to: str) -> Vec<File> needs { Machi
         },
         std.sys.IoError { kind, path: at } => fail refused("copy the database ${from.database}", std.sys.io(kind, at), "No backup was made."),
         e => fail e,
+    }
+}
+
+/// Refuses a copy that this program could not verify or restore. Somebody would find out only when the
+/// backup is needed.
+priv fn refuse_unusable(copy: str, from: bs.store.Layout) needs { Machine } fails { Error } {
+    let nothing = "No backup was made."
+    let problem = bs.store.problem_of(copy, from.database) catch { e => fail from_store(e, nothing) }
+    if problem is .Some(e) {
+        fail Error {
+            what: "This program could not restore a backup of this database. ${e.what()}",
+            next: "$nothing ${e.next()} To keep a raw copy in an emergency, stop the server and copy the whole directory ${from.root}.",
+        }
     }
 }
 
@@ -75,7 +89,7 @@ priv fn check_database(m: Manifest, restored: bs.store.Layout) -> Vec<str> needs
         let problems = csqlite.check(restored.database, WAIT_MS)?
         if problems.len() > 0 { return [ "The database is damaged: ${p}." for p in problems] }
         let status = bs.store.inspect(restored.root)?
-        if status.problem is .Some(e) { return [e.explain()] }
+        if status.problem is .Some(e) { return [e.what()] }
         let found = read_contents(restored.database)?
         if found.schema != m.schema { problems.push("The database has version ${found.schema}, but the manifest says ${m.schema}.") }
         if found.instance != m.instance { problems.push("The database belongs to another installation than the manifest says.") }
@@ -83,6 +97,6 @@ priv fn check_database(m: Manifest, restored: bs.store.Layout) -> Vec<str> needs
     } catch {
         csqlite.Failure { code, os_error, at, message } =>
             ["The database cannot be read: ${bs.store.explain_failure(csqlite.Failure { code, os_error, at, message })}"],
-        e => [e.explain()],
+        e => [e.what()],
     }
 }

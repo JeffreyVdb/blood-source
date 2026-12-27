@@ -28,6 +28,8 @@ pub struct BackupMade {
     pub files: u64,
     pub bytes: u64,
     pub milliseconds: u64,
+    /// Older backups that were deleted, because the person asked for that.
+    pub deleted: Vec<str>,
     /// Sentences about things that did not stop the backup.
     pub notes: Vec<str>,
 }
@@ -35,15 +37,13 @@ pub struct BackupMade {
 /// Copies the data directory `data` into a new directory inside `directory`, which has to exist. A
 /// server may be running: it does not wait, and no lock is taken.
 ///
-/// The copy gets its name when all of it is on disk. Until then the name ends in `.partial`.
-pub fn backup(data: str, directory: str) -> BackupMade needs { Machine } fails { Error } {
+/// The copy gets its name when all of it is on disk. Until then the name ends in `.partial`. After that,
+/// and only then, `keep` limits how many backups of this installation stay there: see `delete_older`.
+pub fn backup(data: str, directory: str, keep: Option<u64>) -> BackupMade needs { Machine } fails { Error } {
     let nothing = "No backup was made."
     let begin = std.sys.Clock.now()
     let from = bs.store.Layout.new(data)
-    let unfinished = bs.store.restore_unfinished(data) catch { e => fail from_store(e, nothing) }
-    if unfinished { fail from_store(.RestoreUnfinished { path: data.clone() }, nothing) }
-    let there = std.sys.Fs.exists(from.database) catch { e => fail refused("read the data directory $data", e, nothing) }
-    if !there { fail from_store(.NoDatabase { path: from.database.clone() }, nothing) }
+    bs.store.check_source(data) catch { e => fail from_store(e, nothing) }
     let target = find_target(data, directory)?
     let doing = "write a backup into $target"
     let notes = unfinished_notes(target) catch { e => fail refused(doing, e, nothing) }
@@ -60,9 +60,6 @@ pub fn backup(data: str, directory: str) -> BackupMade needs { Machine } fails {
             what: "The database ${from.database} has nothing in it that Blood Source knows: ${bs.store.explain_failure(e)}",
             next: "$nothing Check the data directory. A server that starts there for the first time fills the database.",
         },
-    }
-    if contents.schema > newest_known() {
-        notes.push("The database is newer than this program. The backup is fine, but only the newer Blood Source can verify and restore it.")
     }
     let m = Manifest {
         format: FORMAT,
@@ -83,6 +80,8 @@ pub fn backup(data: str, directory: str) -> BackupMade needs { Machine } fails {
     sync_dir(target) catch {
         e => fail refused(doing, e, "The backup $path is complete, but a power cut could still undo it."),
     }
+    let deleted: Vec<str> = []
+    if keep is .Some(count) { deleted = delete_older(target, path, m.instance, count, mut notes) }
     BackupMade {
         path,
         created: m.created.clone(),
@@ -91,6 +90,7 @@ pub fn backup(data: str, directory: str) -> BackupMade needs { Machine } fails {
         files: m.files.len(),
         bytes: m.bytes(),
         milliseconds: elapsed_ms(begin),
+        deleted,
         notes,
     }
 }

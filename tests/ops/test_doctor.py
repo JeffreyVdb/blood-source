@@ -1,6 +1,8 @@
 """doctor on healthy, broken and running data directories."""
 
+import concurrent.futures
 import os
+import shutil
 import threading
 
 import harness as h
@@ -29,7 +31,7 @@ def healthy():
         before = ops.state(data)
         found = findings(data)
         assert {level for all in found.values() for level, _ in all} == {"ok"}, found
-        assert {"configuration", "data directory", "disk", "server", "database", "snapshots"} <= set(found)
+        assert {"configuration", "data directory", "disk", "server", "database", "installation", "snapshots"} <= set(found)
         assert "No problems found." in ops.run("doctor", "--data", data)
         assert ops.state(data) == before, "doctor changed something"
         assert "git version" in found["git"][0][1]
@@ -64,20 +66,24 @@ def a_server_can_start_while_doctor_looks():
         done = threading.Event()
 
         def look():
+            count = 0
             while not done.is_set():
                 ops.run("doctor", "--data", data)
+                count += 1
+            return count
 
-        lookers = [threading.Thread(target=look) for _ in range(3)]
-        for t in lookers:
-            t.start()
-        try:
-            for _ in range(20):
-                status, lines = h.run("start", data)
-                assert status == 0, lines
-        finally:
-            done.set()
-            for t in lookers:
-                t.join()
+        # An assertion that fails in a bare thread fails no test. result() raises it here.
+        with concurrent.futures.ThreadPoolExecutor(3) as pool:
+            lookers = [pool.submit(look) for _ in range(3)]
+            try:
+                for _ in range(20):
+                    status, lines = h.run("start", data)
+                    assert status == 0, lines
+            finally:
+                done.set()
+            counts = [job.result() for job in lookers]
+        assert min(counts) > 0, counts
+        return f"{sum(counts)} looks at 20 starts"
 
 
 def broken():
@@ -90,13 +96,21 @@ def broken():
         ops.filled(data, 300)
         os.chmod(data, 0o777)
         problem(findings(data, code=3), "data directory", "chmod 700")
+        os.chmod(data, 0o720)
+        problem(findings(data, code=3), "data directory", "can change")
         os.chmod(data, 0o755)
         assert findings(data)["data directory"][0][0] == "note"
         os.chmod(data, 0o700)
+        for name in ("tmp", "snapshots"):
+            os.chmod(f"{data}/{name}", 0o770)
+            problem(findings(data, code=3), "data directory", f"{data}/{name} (mode 0770)")
+            os.chmod(f"{data}/{name}", 0o700)
 
-        with open(data + "/tmp/left", "w"):
-            pass
-        assert findings(data)["leftovers"][0][0] == "note"
+        for name in ("new.db", "mine"):
+            with open(f"{data}/tmp/{name}", "w"):
+                pass
+        ours, others = findings(data)["leftovers"]
+        assert ours[0] == others[0] == "note" and "new.db" in ours[1] and '"mine"' in others[1], (ours, others)
         with open(data + "/restore-unfinished", "w"):
             pass
         problem(findings(data, code=3), "restore", "did not finish")
@@ -122,12 +136,42 @@ def broken():
         problem(findings(data, code=3), "database", "")
         with open(h.database(data), "wb"):
             pass
-        problem(findings(data, code=3), "database", "There is no database")
+        problem(findings(data, code=3), "database", "missing or empty")
         if os.geteuid() != 0:
             os.chmod(data, 0)
             problem(findings(data, code=3), "data directory", "Permission denied")
             os.chmod(data, 0o700)
 
 
+def a_file_in_place_of_the_directory():
+    """Nothing in it can be looked at, so nothing in it is said to be fine."""
+    with h.scratch() as top:
+        with open(top + "/data", "w"):
+            pass
+        for path in (top + "/data", top + "/missing"):
+            found = findings(path, code=3)
+            assert set(found) == {"configuration", "data directory", "git"}, found
+            assert [level for level, _ in found["data directory"]] == ["problem"], found
+
+
+def the_installation():
+    with h.scratch() as top:
+        data, other = top + "/data", top + "/other"
+        ops.filled(data, 1)
+        ops.filled(other, 1)
+        inside, written = h.instance(data)
+        assert inside == written and findings(data)["installation"][0][0] == "ok"
+        shutil.copyfile(h.database(other), h.database(data))
+        problem(findings(data, code=3), "installation", f"names {inside}")
+        os.remove(data + "/installation")
+        assert findings(data)["installation"][0][0] == "note"
+        with open(data + "/installation", "w") as f:
+            f.write("something else")
+        problem(findings(data, code=3), "installation", "damaged")
+        # Only the file is left.
+        os.remove(h.database(data))
+        problem(findings(data, code=3), "database", "is still there")
+
+
 if __name__ == "__main__":
-    h.main([healthy, beside_a_server, a_server_can_start_while_doctor_looks, broken])
+    h.main([healthy, beside_a_server, a_server_can_start_while_doctor_looks, broken, a_file_in_place_of_the_directory, the_installation])

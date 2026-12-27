@@ -1,7 +1,8 @@
 """Settings of every connection, and whether a commit is synced before it is acknowledged.
 
-A small library put in front of libc writes down each fsync and each line of output, and can make
-one fsync fail. Afterwards it lets them succeed again, as Linux does after losing the data.
+A small library put in front of libc writes down each fsync, each new directory and each line of
+output. It can make one fsync fail and let later ones succeed, as Linux does after losing the data. Or
+it fails each sync of a directory while that has a log of the database in it.
 """
 
 import os
@@ -19,6 +20,7 @@ SHIM = r"""
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static void note(const char *what, const char *path) {
@@ -40,9 +42,25 @@ static int synced(const char *name, int fd) {
         errno = EIO;
         return -1;
     }
+    const char *dir = getenv("SHIM_FAIL_DIR");
+    if (dir && strcmp(path, dir) == 0) {
+        snprintf(path, sizeof path, "%s/blood-source.db-wal", dir);
+        if (access(path, F_OK) == 0) {
+            note("failed", dir);
+            errno = EIO;
+            return -1;
+        }
+        snprintf(path, sizeof path, "%s", dir);
+    }
     int (*real)(int) = dlsym(RTLD_NEXT, name);
     int rc = real(fd);
     note("synced", path);
+    return rc;
+}
+int mkdir(const char *path, mode_t mode) {
+    int (*real)(const char *, mode_t) = dlsym(RTLD_NEXT, "mkdir");
+    int rc = real(path, mode);
+    if (rc == 0) note("made", path);
     return rc;
 }
 int fsync(int fd) { return synced("fsync", fd); }
@@ -90,6 +108,36 @@ def a_commit_is_synced_before_it_is_acknowledged():
             between = log[before:after]
             assert any(line.startswith("synced") and line.endswith("-wal") for line in between), between
         return "60 commits, each with a sync of the log before its answer"
+
+
+def no_start_if_the_name_of_the_log_may_get_lost():
+    """SQLite syncs the directory after it creates the log, and ignores a failure."""
+    with h.scratch() as top:
+        env = build_shim(top)
+        data = top + "/data"
+        assert h.run("open", data, "base")[0] == 0
+        assert not os.path.exists(h.database(data) + "-wal")
+        status, lines = h.run("write", data, "a", 1, 3, env={**env, "SHIM_FAIL_DIR": data})
+        with open(top + "/log") as f:
+            assert f"failed {data}" in f.read().splitlines(), "no sync of the directory was tried"
+        assert status == 1 and "syncing the directory failed" in lines[0] and "os_error: 5" in lines[0], lines
+        assert not any(line[:2] in ("S ", "B ", "T ") for line in lines), lines
+        # Nothing is wrong with the data, so the next start works.
+        assert h.run("write", data, "a", 1, 3)[0] == 0
+
+
+def each_new_directory_is_synced_before_the_next():
+    with h.scratch() as top:
+        env = build_shim(top)
+        data = top + "/one/two/three/data"
+        assert h.run("open", data, "base", env=env)[0] == 0
+        with open(top + "/log") as f:
+            log = f.read().splitlines()
+        path = top
+        for name in ("one", "two", "three", "data"):
+            at = log.index(f"made {path}/{name}")
+            assert log[at + 1] == f"synced {path}", log[at:at + 3]
+            path += "/" + name
 
 
 def the_same_with_strace():
@@ -140,6 +188,8 @@ if __name__ == "__main__":
     h.main([
         every_connection_has_the_settings,
         a_commit_is_synced_before_it_is_acknowledged,
+        no_start_if_the_name_of_the_log_may_get_lost,
+        each_new_directory_is_synced_before_the_next,
         the_same_with_strace,
         a_failed_sync_of_the_log_stops_writing,
         a_failed_sync_of_the_database_stops_writing,
