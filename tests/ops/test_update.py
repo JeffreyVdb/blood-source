@@ -4,12 +4,16 @@ import os
 import shutil
 import sqlite3
 import subprocess
+import sys
 import time
 
 import harness as h
 import ops
 import repos
 from test_kill import killed, side_by_side
+
+sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from migrations import without_phase_4  # noqa: E402
 
 OLD = os.path.join(os.path.dirname(os.path.abspath(__file__)), "phase1")
 ROWS = 500  # with the filler about 3 MB, so that making the snapshot takes long enough to be killed
@@ -93,7 +97,8 @@ def repositories_from_before_object_formats():
         db = repos.connect(data)
         rows = db.execute("SELECT * FROM repositories ORDER BY id").fetchall()
         [(at,)] = db.execute("SELECT cid FROM pragma_table_info('repositories') WHERE name = 'object_format'")
-        assert h.newest() == 5, "later migrations have to be undone here too"
+        assert h.newest() == 8, "later migrations have to be undone here too"
+        db.executescript(without_phase_4())
         for table in ("commit_counts", "commit_count_work", "commit_tallies", "commit_addresses"):
             db.execute(f"DROP TABLE {table}")
         db.execute("DROP INDEX account_redirects_by_account")

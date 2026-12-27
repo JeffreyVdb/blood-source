@@ -25,6 +25,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import World, processes  # noqa: E402
+from migrations import without_phase_4  # noqa: E402
 
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "25"))
 SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", random.randrange(1 << 32)))
@@ -244,6 +245,7 @@ class Rebuilding(Case):
             self.push(f"ada/{name}", self.commit(self.commit()))
         self.w.create("empty", who="ada")
         self.w.server.stop()
+        self.change(without_phase_4())
         self.change("""DROP TABLE commit_counts; DROP TABLE commit_tallies; DROP TABLE commit_addresses; DROP TABLE commit_count_work;
                        DROP INDEX account_redirects_by_account; DELETE FROM event_consumers;
                        DROP INDEX sign_ins_by_session; ALTER TABLE sign_ins DROP COLUMN session_id;
