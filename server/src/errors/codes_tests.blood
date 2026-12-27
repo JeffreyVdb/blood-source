@@ -75,7 +75,7 @@ priv fn samples() -> Vec<Code> {
     for code in [Code.BadCheckState, .BadCheckName { most: 255 }, .BadCheckAddress { most: 2048 }, .TooManyChecks { most: 1000 }] { all.push(code.clone()) }
     // Webhooks
     for code in [
-        Code.BadHookUrl { most: 2048 }, .HookInternal { host: "localhost" }, .HookKind { kind: "telegram" }, .HookEvent { event: "wiki" }, .BadHookMethod,
+        Code.BadHookUrl { most: 2048 }, .HookInternal { host: "localhost" }, .HookKind { kind: "telegram" }, .HookEvent { event: "wiki" }, .NothingToTest, .BadHookMethod,
         .BadHookContentType, .BadHookFilter, .BadHookHeader { most: 1000 }, .BadHookSecret { most: 1000 }, .BadHookName { most: 255 }, .NoSecretKey,
     ] { all.push(code.clone()) }
     // Protected branches

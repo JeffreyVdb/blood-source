@@ -193,6 +193,8 @@ pub enum Code {
     HookInternal { host: str },
     HookKind { kind: str },
     HookEvent { event: str },
+    /// A test needs something that could have been pushed.
+    NothingToTest,
     BadHookMethod,
     BadHookContentType,
     BadHookFilter,
@@ -518,6 +520,7 @@ pub fn Code.said(c: Code) -> Said {
         .HookInternal { host } => said_with("webhook-internal", [("host", .Word(host.clone()))], "$host leads to an internal address, and webhooks may not go there. Whoever runs the server can allow it with webhooks.allowed_hosts."),
         .HookKind { kind } => said_with("webhook-kind-unknown", [("kind", .Word(kind.clone()))], "Blood Source has no webhooks of the type $kind. It has forgejo, gitea and gogs."),
         .HookEvent { event } => said_with("webhook-event-unknown", [("event", .Word(event.clone()))], "Blood Source has no event $event, so nothing was saved. Leave it out."),
+        .NothingToTest => said("webhook-nothing-to-test", "There is no repository yet that this webhook would hear of, so there is nothing to test it with."),
         .BadHookMethod => said("bad-webhook-method", "A webhook is sent with POST or GET, and one of the type gogs with POST only."),
         .BadHookContentType => said("bad-webhook-content-type", "The content type of a webhook is json or form."),
         .BadHookFilter => said("bad-webhook-filter", "This cannot be a pattern for branches. * stands for anything but /, ** for anything, and {a,b} for one of several. The characters ? [ ] and \\ are not possible."),

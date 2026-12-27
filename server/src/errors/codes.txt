@@ -331,6 +331,7 @@ usual-method-off {} The usual way to merge has to be one that is allowed.
 webhook-event-unknown {"event":"wiki"} Blood Source has no event wiki, so nothing was saved. Leave it out.
 webhook-internal {"host":"localhost"} localhost leads to an internal address, and webhooks may not go there. Whoever runs the server can allow it with webhooks.allowed_hosts.
 webhook-kind-unknown {"kind":"telegram"} Blood Source has no webhooks of the type telegram. It has forgejo, gitea and gogs.
+webhook-nothing-to-test {} There is no repository yet that this webhook would hear of, so there is nothing to test it with.
 wrong-account-kind {} This is not possible for this kind of account.
 wrong-kind {} This exists, but it is of another kind, for example a file where a directory was asked for.
 wrong-password {} The name or the password is wrong.

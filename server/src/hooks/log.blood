@@ -55,14 +55,27 @@ priv fn add_delivery(hook: i64, event_id: Option<i64>, repeats: Option<i64>, eve
 priv fn send_test(who: bs.access.Subject, home: Home, id: i64, ref: str) -> Delivery needs { sql.Db, std.sys.Clock, bs.secrets.Secrets, Payloads } fails { bs.work.Failure } {
     require_managing(who, home)?
     let _ = find_hook(home, id)?
-    // What a push would be for an organisation or the server, nobody can say.
-    let .Repository(repository) = home else { fail bs.work.Failure.NotFound }
+    let repository = match home {
+        .Repository(id) => id,
+        _ => {
+            // One that somebody of the organisation or the server knows best: where something happened last.
+            if ref != "" { fail bs.work.Failure.Bad(.NoSuchBranch) }
+            latest_of(home)? ?? fail bs.work.Failure.Bad(.NothingToTest)
+        },
+    }
     let parcel = Payloads.of_test(repository, who.account_id(), ref)?
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         require_managing(who, home)?
         let hook = find_hook(home, id)?
         find_delivery(id, add_delivery(hook.id, .None, .None, parcel.event, add_payload(parcel.payload)?)?)?
     } })?
+}
+
+/// The repository of `home` that was pushed to last, or else the newest.
+priv fn latest_of(home: Home) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let of = if home is .Account(id) { sql"r.owner_id = $id" } else { sql"1" }
+    let found = bs.work.ids(sql"SELECT r.id FROM repositories r WHERE $of AND r.deleted_at IS NULL ORDER BY COALESCE(r.pushed_at, 0) DESC, r.id DESC LIMIT 1")?
+    if found.get_view(0) is .Some(id) { .Some(id.to_owned()) } else { .None }
 }
 
 @derive(sql.Row)

@@ -1,6 +1,6 @@
 /// Webhooks of repositories, organisations, people and the server, and what they sent. Requests and
 /// answers have the fields of Forgejo and those of Gitea. What a page needs beyond that is at our own
-/// addresses of a repository.
+/// addresses, which are the same for all four.
 namespace bs.web.hooks
 
 priv const LIST: u32 = 1
@@ -17,14 +17,16 @@ priv const OF_REPOSITORY: u32 = 0
 priv const OF_ORGANISATION: u32 = 1
 priv const OF_SELF: u32 = 2
 priv const OF_SERVER: u32 = 3
-/// Our own addresses.
+/// Our own addresses have these numbers and this one more.
 priv const OURS: u32 = 4
 
 pub fn routes() -> Vec<bs.web.Route> {
     let all: Vec<bs.web.Route> = []
     for (home, base) in [
         (OF_REPOSITORY, "/api/v1/repos/{owner}/{repo}/hooks"), (OF_ORGANISATION, "/api/v1/orgs/{org}/hooks"), (OF_SELF, "/api/v1/user/hooks"),
-        (OF_SERVER, "/api/v1/admin/hooks"), (OURS, "/api/blood-source/v1/repos/{owner}/{repo}/hooks"),
+        (OF_SERVER, "/api/v1/admin/hooks"),
+        (OURS + OF_REPOSITORY, "/api/blood-source/v1/repos/{owner}/{repo}/hooks"), (OURS + OF_ORGANISATION, "/api/blood-source/v1/organisations/{org}/hooks"),
+        (OURS + OF_SELF, "/api/blood-source/v1/user/hooks"), (OURS + OF_SERVER, "/api/blood-source/v1/admin/hooks"),
     ] {
         let first = home * 10
         all.push(bs.web.Route { method: .Get, path: base.clone(), id: first + LIST })
@@ -32,12 +34,12 @@ pub fn routes() -> Vec<bs.web.Route> {
         all.push(bs.web.Route { method: .Get, path: "$base/{id}", id: first + GET })
         all.push(bs.web.Route { method: .Patch, path: "$base/{id}", id: first + CHANGE })
         all.push(bs.web.Route { method: .Delete, path: "$base/{id}", id: first + DELETE })
-        if home == OF_REPOSITORY || home == OURS { all.push(bs.web.Route { method: .Post, path: "$base/{id}/tests", id: first + TEST }) }
-        if home == OF_REPOSITORY || home == OF_ORGANISATION || home == OURS {
+        if home == OF_REPOSITORY || home >= OURS { all.push(bs.web.Route { method: .Post, path: "$base/{id}/tests", id: first + TEST }) }
+        if home == OF_REPOSITORY || home == OF_ORGANISATION || home >= OURS {
             all.push(bs.web.Route { method: .Get, path: "$base/{id}/deliveries", id: first + DELIVERIES })
             all.push(bs.web.Route { method: .Get, path: "$base/{id}/deliveries/{uuid}", id: first + DELIVERY })
         }
-        if home == OURS { all.push(bs.web.Route { method: .Post, path: "$base/{id}/deliveries/{uuid}/repeat", id: first + REPEAT }) }
+        if home >= OURS { all.push(bs.web.Route { method: .Post, path: "$base/{id}/deliveries/{uuid}/repeat", id: first + REPEAT }) }
     }
     all
 }
@@ -45,7 +47,7 @@ pub fn routes() -> Vec<bs.web.Route> {
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let (of, what) = (id / 10, id % 10)
     let (who, home) = home_at(call, of, what)?
-    let ours = of == OURS
+    let ours = of >= OURS
     if what == LIST {
         let page = bs.web.wanted_page(call)
         let found = bs.web.from_work(try bs.hooks.Hooks.list(who, home, page))?
@@ -96,7 +98,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
 
 /// Who asks, and whose webhooks the address speaks of. The service decides again who may.
 priv fn home_at(call: httpd.Call, of: u32, what: u32) -> (bs.access.Subject, bs.hooks.Home) needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
-    match of {
+    match of % OURS {
         OF_ORGANISATION => {
             let who = bs.web.who_asks(call)?.subject()
             (who.clone(), .Account(bs.web.organisation_at(call, who, "org")?.id))

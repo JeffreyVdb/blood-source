@@ -9195,6 +9195,10 @@ msgctxt "errors.webhook-internal"
 msgid "{host} leads to an internal address, and webhooks may not go there. Whoever runs the server can allow it with the setting webhooks.allowed_hosts."
 msgstr ""
 
+msgctxt "errors.webhook-nothing-to-test"
+msgid "There is no repository here yet, so there is nothing to test the webhook with."
+msgstr ""
+
 msgctxt "errors.bad-webhook-filter"
 msgid "This cannot be a pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] and \\ are not possible."
 msgstr ""

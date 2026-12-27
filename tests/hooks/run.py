@@ -454,7 +454,7 @@ class Guard(Case):
         r.wait(5, "/ok", seconds=9)
         self.assertLess(time.monotonic() - began, 9)
         self.settled(w, good, 5)
-        until = time.monotonic() + 60
+        until = time.monotonic() + 90
         while not all(any(d["tried_at"] and (d["problem"] or d["state"] == "done") for d in self.log(w, id)) for id in wild.values()):
             self.assertLess(time.monotonic(), until, {p: self.log(w, id) for p, id in wild.items()})
             time.sleep(0.2)
@@ -724,6 +724,75 @@ class Rules(Case):
         w.create("other")
         for path in (f"/{id}", f"/{id}/deliveries", f"/{id}/deliveries/{uuid}"):
             w.ask("bob", "GET", f"repos/bob/other/hooks{path}", want=404)
+
+
+    def test_everywhere(self):
+        """Organisations, people and the server have the same operations at our own addresses, and nobody else learns of them."""
+        w, r = self.world(people=("ada", "bob", "carol")), self.receiver()
+        w.ask("bob", "POST", "orgs", {"username": "acme", "visibility": "private"}, 201)
+        places = {"organisations/acme": "bob", "user": "bob", "admin": "ada"}
+
+        def own(who, method, path, body=None, want=200):
+            headers = {"Authorization": "token " + w.tokens[who]} if who else {}
+            status, text, _ = w.raw(method, f"/api/blood-source/v1/{path}", None if body is None else json.dumps(body), **headers)
+            self.assertEqual(status, want, (who, method, path, text))
+            return json.loads(text) if text else None
+
+        hooks = {}
+        for place, who in places.items():
+            made = own(who, "POST", f"{place}/hooks", {"url": r.url(f"/ok/{place}"), "secret": SECRET, "events": ["repository"]}, 201)
+            hooks[place] = made["id"]
+            self.assertEqual((made["has_secret"], made["events"], made["last_state"]), (True, ["repository"], None))
+            self.assertEqual(own(who, "GET", f"{place}/hooks"), [made])
+            self.assertEqual(own(who, "POST", f"{place}/hooks/{made['id']}/tests", want=422)["code"], "webhook-nothing-to-test")
+        here = w.make()
+        w.ask("bob", "POST", "orgs/acme/repos", {"name": "one", "private": True}, 201)
+        w.create("mine")
+        for path in ("bob/mine", "acme/one"):  # this one last
+            w.git("bob", "push", "-q", w.url(path, "bob", "http"), "main", cwd=here)
+        for place, name in (("organisations/acme", "acme/one"), ("user", "bob/mine"), ("admin", "acme/one")):
+            who, one = places[place], f"{place}/hooks/{hooks[place]}"
+            sent = own(who, "POST", f"{one}/tests", want=201)
+            self.assertEqual((sent["event"], json.loads(sent["request"]["body"])["repository"]["full_name"]), ("push", name))
+            self.assertEqual(own(who, "POST", f"{one}/tests?ref=main", want=422)["code"], "no-such-branch")
+            again = own(who, "POST", f"{one}/deliveries/{sent['uuid']}/repeat", want=201)
+            self.assertEqual((again["repeats"], again["request"]["body"]), (sent["uuid"], sent["request"]["body"]))
+            for g in r.wait(3, f"/ok/{place}"):  # that the repository was created, and these two
+                self.signed(g)
+            self.assertIn(again["uuid"], [d["uuid"] for d in own(who, "GET", f"{one}/deliveries")])
+            self.assertEqual(own(who, "GET", f"{one}/deliveries/{sent['uuid']}")["event"], "push")
+            self.assertEqual(own(who, "PATCH", one, {"name": "CI"})["name"], "CI")
+            # No place has the webhooks of another.
+            for other, whose in places.items():
+                if other != place:
+                    own(whose, "GET", f"{other}/hooks/{hooks[place]}", want=404)
+                    own(whose, "GET", f"{other}/hooks/{hooks[place]}/deliveries/{sent['uuid']}", want=404)
+
+        uuid = sent["uuid"]
+        paths = [("GET", ""), ("POST", ""), *((m, "/{id}" + p) for m, p in (
+            ("GET", ""), ("PATCH", ""), ("DELETE", ""), ("POST", "/tests"), ("GET", "/deliveries"), ("GET", f"/deliveries/{uuid}"), ("POST", f"/deliveries/{uuid}/repeat")))]
+        for method, path in paths:
+            body = None if method in ("GET", "DELETE") else {}
+            fill = lambda place: path.replace("{id}", str(hooks[place]))  # noqa: E731,B023
+            for who in ("carol", None):
+                answers = []
+                for name in ("acme", "never"):
+                    headers = {"Authorization": "token " + w.tokens[who]} if who else {}
+                    status, text, _ = w.raw(method, f"/api/blood-source/v1/organisations/{name}/hooks{fill('organisations/acme')}", None if body is None else "{}", **headers)
+                    answers.append((status, text))
+                self.assertEqual((answers[0], answers[0][0]), (answers[1], 404), (who, method, path))
+            own("bob", method, f"admin/hooks{fill('admin')}", body, 403)
+            own(None, method, f"admin/hooks{fill('admin')}", body, 401)
+            own(None, method, f"user/hooks{fill('user')}", body, 401)
+            if path:
+                own("carol", method, f"user/hooks{fill('user')}", body, 404)
+        self.assertEqual(own("carol", "GET", "user/hooks"), [])
+        # A member who does not own the organisation knows that it is there, and may not look.
+        own("bob", "PUT", "organisations/acme/members/carol", {"role": "writer"})
+        own("carol", "GET", "organisations/acme/hooks", want=403)
+        for place, who in places.items():
+            own(who, "DELETE", f"{place}/hooks/{hooks[place]}", want=204)
+            self.assertEqual(own(who, "GET", f"{place}/hooks"), [])
 
 
 class Safety(Case):

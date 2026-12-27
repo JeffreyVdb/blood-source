@@ -108,7 +108,8 @@ pub service Hooks {
     /// With its log, and with what was still to be sent.
     fn delete(who: bs.access.Subject, home: Home, id: i64) fails { bs.work.Failure };
     /// Sends a push of what `ref` has now, whatever the webhook asked for, also if it is switched off.
-    /// Empty is the default branch. Only for a webhook of a repository.
+    /// Empty is the default branch. A webhook of an account or the server gets a push of the repository there that was
+    /// pushed to last, and has no `ref` to choose.
     fn try_out(who: bs.access.Subject, home: Home, id: i64, ref: str) -> Delivery fails { bs.work.Failure };
     /// The newest first.
     fn deliveries(who: bs.access.Subject, home: Home, id: i64, page: bs.db.Page) -> bs.db.Listed<Delivery> fails { bs.work.Failure };
