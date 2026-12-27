@@ -118,7 +118,7 @@ test "administration is there for administrators only" {
         defer bs.store.Store.close(move store)
         let t = settle(store.handle())?
         let missing = expect(t, t.carol, "GET", "$PAGES/nobody", "", 404)?
-        for path in ["", "/people", "/invitations", "/repositories", "/server", "/people/bob", "/nothing"] {
+        for path in ["", "/people", "/invitations", "/repositories", "/tasks", "/server", "/people/bob", "/nothing"] {
             for who in [stranger(), t.carol.clone(), t.bot.clone(), t.reader.clone()] { assert expect(t, who, "GET", "$PAGES/admin$path", "", 404)? == missing }
             assert send(t, t.carol, "GET", "/admin$path", "")?.status == 404
             let _ = expect(t, t.ada, "GET", "$PAGES/admin$path", "", if path == "/nothing" { 404 } else { 200 })?
@@ -198,5 +198,67 @@ test "settings of a repository are for those who administer it" {
         }
         assert expect(t, t.ada, "GET", "$PAGES/admin/server", "", 200)?.contains(r#""maintenance":[{"owner":"bob","name":"shed","reason":"fatal: <b>disk</b>","at":"1970-01-01T00:00:05Z","failures":3}]"#)
         assert field(expect(t, t.bob, "GET", "$PAGES/bob/shed/settings", "", 200)?, "failed_at") == "1970-01-01T00:00:05Z"
+    }
+}
+
+test "administrators see what the server does by itself on a page" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town
+        let page = "$PAGES/admin/tasks"
+        provide { bs.store.Database(t.db) } {
+            // What the example itself left to do.
+            let _ = bs.db.run(sql"DELETE FROM tasks")?
+        }
+        assert expect(t, t.ada, "GET", page, "", 200)? == std.text.join([
+            r#"{"page":"admin","section":"tasks","state":"","schedules":[],"tasks":[],"places":[],"#,
+            r#""counts":{"waiting":0,"running":0,"failed":0},"total":0,"at":1,"size":30}"#,
+        ], "")
+        provide { bs.store.Database(t.db) } {
+            let _ = bs.db.run(sql"INSERT INTO schedules (kind, rule, other_name, is_on, next_at, runs, last_started_at, last_finished_at, last_result, last_error)
+                VALUES ('cleanup', '@every 1h', '', 1, 86400000, 4, 1000, 2000, 'failed', 'fatal: <b>disk</b>')")?
+            let _ = bs.db.run(sql"INSERT INTO tasks (id, kind, subject, state, due_at, created_at, attempts, last_error, failed_at)
+                SELECT 101, 'merge.follow', r.id, 'waiting', 9000, 0, 0, '', NULL FROM repositories r WHERE r.name = 'vault'
+                UNION ALL SELECT 102, 'merge.auto', i.id, 'failed', 0, 0, 10, 'no room', 1000 FROM issues i JOIN repositories r ON r.id = i.repository_id
+                    WHERE r.name = 'vault' AND i.number = 1
+                UNION ALL SELECT 103, 'merge.hold', r.id, 'running', 0, 0, 1, '', NULL FROM repositories r WHERE r.name = 'shed'
+                UNION ALL SELECT 104, 'from-later', r.id, 'waiting', 9500, 0, 0, '', NULL FROM repositories r WHERE r.name = 'shed'")?
+            let _ = bs.db.run(sql"INSERT INTO webhooks (id, repository_id, kind, url, events, created_at, updated_at)
+                SELECT 5, id, 'forgejo', 'https://hook.example/in?token=hidden', '[]', 0, 0 FROM repositories WHERE name = 'square'")?
+            let _ = bs.db.run(sql"INSERT INTO webhook_payloads (id, content) VALUES (5, '{}')")?
+            let _ = bs.db.run(sql"INSERT INTO webhook_deliveries (id, webhook_id, uuid, event, payload_id, state, created_at, url)
+                VALUES (55, 5, 'u', 'push', 5, 'waiting', 0, 'https://hook.example/in?token=hidden')")?
+            let _ = bs.db.run(sql"INSERT INTO tasks (id, kind, subject, state, due_at, created_at) VALUES (105, 'webhook.deliver', '55', 'waiting', 9900, 0)")?
+        }
+        let all = expect(t, t.ada, "GET", page, "", 200)?
+        assert all.contains(r#""last_result":"failed","last_error":"fatal: <b>disk</b>","state":null}],"tasks":[{"id":102,"kind":"merge.auto""#)
+        // Failed, running, then as they are due.
+        let order = [p.split(",")[0].clone() for p in all.split("{\"id\":")]
+        assert order[1..order.len()].to_vec() == ["102", "103", "101", "104", "105"]
+        assert all.contains(std.text.join([
+            r#""places":[{"task":101,"owner":"bob","name":"vault","number":null},{"task":102,"owner":"bob","name":"vault","number":1},"#,
+            r#"{"task":103,"owner":"bob","name":"shed","number":null},{"task":105,"owner":"bob","name":"square","number":null}],"#,
+            r#""counts":{"waiting":3,"running":1,"failed":1},"total":5,"at":1,"size":30}"#,
+        ], ""))
+        assert !all.contains("hook.example") && !all.contains("hidden")
+
+        let failed = expect(t, t.ada, "GET", "$page?state=failed", "", 200)?
+        assert field(failed, "state") == "failed" && field(failed, "total") == "1" && failed.contains("\"waiting\":3")
+        assert expect(t, t.ada, "GET", "$page?limit=2&page=3", "", 200)?.contains(r#""tasks":[{"id":105,"#)
+        // What nobody knows is no filter.
+        assert field(expect(t, t.ada, "GET", "$page?state=done", "", 200)?, "total") == "5"
+        // A repository that was deleted has no address any more.
+        let _ = expect(t, t.bob, "DELETE", "/api/v1/repos/bob/vault", "", 204)?
+        assert !expect(t, t.ada, "GET", page, "", 200)?.contains(r#""name":"vault""#)
+
+        // For nobody else, whatever they own.
+        for who in [stranger(), t.bob.clone(), t.carol.clone(), t.bot.clone(), v.narrow.clone()] {
+            let _ = expect(t, who, "GET", page, "", 404)?
+            let _ = expect(t, who, "GET", "$page?state=failed", "", 404)?
+        }
     }
 }

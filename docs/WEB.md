@@ -280,10 +280,11 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 |---|---|---|
 | `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues and board on or off), `people` (`collaborators`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
 | `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `deleted`. `/agents/{name}` is `agent` |
-| `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `server`. `/people/{name}` is `person` |
+| `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `tasks` (`?state=failed`, `running` or `waiting`), `server`. `/people/{name}` is `person` |
 
 - The settings of a repository are for `Admin` and `Owner`, and stay readable while it is archived, because that is where one unarchives it. Renaming, transferring, archiving, deleting and making public need `Owner`. The page says so instead of leaving them out.
 - `/admin` answers 404 to everybody who is not an administrator, in the HTML and in the data.
+- `tasks` has `schedules`, `tasks` and `counts` as [`/admin/tasks`](BACKGROUND-WORK.md#for-people-and-agents) answers them. `places` says which repository or merge request a task is about, and never where a webhook leads. The page asks again every 20 seconds, and every 2 seconds while something runs or is due, as long as it can be seen.
 - Sessions, tokens, keys and what else lets somebody in are shown to a person with a session, or as far as `bs.access.decide` allows it to a token. A token never changes them.
 - Changes use `/api/v1` where Forgejo has an address for them. Our own, below `/api/blood-source/v1`:
 
