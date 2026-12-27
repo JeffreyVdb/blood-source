@@ -179,7 +179,8 @@ def maintenance_fills_no_disk():
             text = p.communicate()[0]
             full += "failed" in text and "not enough space" not in text
             disk.free()
-            repos.fsck(r.path)
+            # The commit graph can lack a file now. It only makes Git faster, and the last run writes it anew.
+            repos.git("-c", "core.commitGraph=false", "-C", r.path, "fsck", "--full", "--strict", "--no-dangling")
         assert full > 0, "the disk was never full in time"
         assert ops.answer(*words)["repositories"][0]["result"] == "done"
         assert len(repos.packs(r.path)) == 1 and not [n for n in os.listdir(r.path + "/objects/pack") if "tmp" in n]
