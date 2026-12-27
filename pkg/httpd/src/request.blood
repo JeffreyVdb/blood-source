@@ -1,0 +1,214 @@
+/// Requests to a site without a socket, for tests. They run through the same parser, limits and
+/// reply code as those of a real client; only the threads and the network are missing.
+namespace httpd
+
+/// A request from a test. Build one with [[Request.get]], [[Request.post]] or [[Request.new]] and
+/// answer it with [[Request.send]].
+pub struct Request {
+    priv method: str,
+    priv target: str,
+    priv lines: str = "",
+    priv body: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv chunk: Option<u64> = .None,
+    /// Sent as it is instead of all of the above.
+    priv raw: Option<std.bytes.Bytes> = .None,
+    priv step: u64 = 65_536,
+    priv leaves_after: Option<u64> = .None,
+    priv stopping: bool = false,
+}
+
+/// What came back.
+pub struct Reply {
+    /// `0` when the client got no reply at all.
+    pub status: u16,
+    /// Header lines, each with its line break.
+    pub headers: str,
+    /// The body without chunk framing.
+    pub body: std.bytes.Bytes,
+    /// Whether the body arrived to its declared end.
+    pub complete: bool,
+    /// Whether `100 Continue` came first.
+    pub continued: bool,
+}
+
+/// A request with any method. `target` is the path, percent-encoded, and the query.
+pub fn Request.new(method: str, target: str) -> Request { Request { method: method.clone(), target: target.clone() } }
+pub fn Request.get(target: str) -> Request { Request.new("GET", target) }
+pub fn Request.post(target: str, body: [u8]) -> Request { Request.new("POST", target).with_body(body) }
+
+/// Exactly these bytes, which may be several requests or none at all.
+pub fn Request.raw(bytes: [u8]) -> Request {
+    Request { method: "", target: "", raw: .Some(bytes_of(bytes)) }
+}
+
+/// Adds a header, without any check. Every request already has `Host`.
+pub fn Request.with_header(move r: Request, name: str, value: str) -> Request {
+    r.lines.push("$name: $value\r\n")
+    r
+}
+
+pub fn Request.with_body(move r: Request, body: [u8]) -> Request {
+    r.body = bytes_of(body)
+    r
+}
+
+/// Sends the body in chunks of `size` bytes instead of with a `Content-Length`.
+pub fn Request.in_chunks(move r: Request, size: u64) -> Request {
+    r.chunk = .Some(std.num.max<u64>(1, size))
+    r
+}
+
+/// Lets each read of the server see at most `size` bytes.
+pub fn Request.in_pieces(move r: Request, size: u64) -> Request {
+    r.step = std.num.max<u64>(1, size)
+    r
+}
+
+/// The client closes the connection once it has got `bytes` of the reply, head included.
+pub fn Request.leaving_after(move r: Request, bytes: u64) -> Request {
+    r.leaves_after = .Some(bytes)
+    r
+}
+
+/// The server has been told to stop.
+pub fn Request.while_stopping(move r: Request) -> Request {
+    r.stopping = true
+    r
+}
+
+/// Runs the request and returns the first reply.
+pub fn Request.send(r: Request, config: Config = Config {}) -> Reply needs { Site, Io } fails { http.RouteConflict } {
+    let all = r.send_all(config)?
+    for reply in move all { return reply }
+    no_reply()
+}
+
+/// Runs everything in the request and returns all replies.
+pub fn Request.send_all(r: Request, config: Config = Config {}) -> Vec<Reply> needs { Site, Io } fails { http.RouteConflict } {
+    let builder = http.RouterBuilder.new()
+    Site.routes(mut builder)?
+    let router = builder.compile()?
+    let (out, _) = play(r, router, config)
+    read_replies(out, r.method == "HEAD")
+}
+
+/// The bytes that the server sent, and what it did with the connection.
+priv fn play(r: Request, router: http.Router, config: Config) -> (std.bytes.Bytes, Next) needs { Site, Io } {
+    let c = Call {
+        link: Link {
+            fd: .None,
+            poll: .None,
+            control: std.sync.Shared.new<Control>(new_control()),
+            script: Script { input: r.wire(), step: r.step, leaves_after: r.leaves_after, stopping: r.stopping },
+            reading: Patience { ms: config.body_ms, min_bytes: config.min_progress },
+            writing: Patience { ms: config.write_ms, min_bytes: config.min_progress },
+        },
+        peer: .None,
+        limits: CallLimits { max_body: config.max_body, max_drain: config.max_drain },
+        rest: std.bytes.Bytes.new(),
+        req: blank_request(),
+    }
+    let next = converse(mut c, router, config)
+    let Call { link, .. } = move c
+    let Link { control, script, fd, poll, .. } = move link
+    std.sync.Shared.release(move control)
+    if move fd is .Some(f) { impossible_fd(move f) }
+    if move poll is .Some(p) { impossible_poll(move p) }
+    (script.output.clone(), next)
+}
+
+// A test's link never has a socket or a queue. Only `std.sys.Net` and `std.sys.Poll` could close
+// one, and tests shouldn't have to provide those, so these two satisfy the compiler and would
+// overflow the stack if they were ever reached.
+priv fn impossible_fd(move f: std.os.Fd) { impossible_fd(move f) }
+priv fn impossible_poll(move p: std.sys.Poller) { impossible_poll(move p) }
+
+priv fn Request.wire(r: Request) -> std.bytes.Bytes {
+    if r.raw is .Some(bytes) { return bytes.clone() }
+    let out = std.bytes.Bytes.new()
+    out.push_str("${r.method} ${r.target} HTTP/1.1\r\nHost: test\r\n${r.lines}")
+    if r.chunk is .Some(size) {
+        out.push_str("Transfer-Encoding: chunked\r\n\r\n")
+        let at: u64 = 0
+        while at < r.body.len() {
+            let end = std.num.min(r.body.len(), std.u64.saturating_add(at, size))
+            http.encode_chunk(mut out, r.body.view_range(at, end))
+            at = end
+        }
+        http.encode_final_chunk(mut out)
+        return out
+    }
+    if r.body.len() > 0 || r.method == "POST" { out.push_str("Content-Length: ${r.body.len()}\r\n") }
+    out.push_str("\r\n")
+    out.push_bytes(r.body)
+    out
+}
+
+/// The value of the first header `name`, in any case.
+pub fn Reply.header(r: Reply, name: str) -> Option<str> {
+    let at: u64 = 0
+    while at < r.headers.len() {
+        let end = http.line_end_of(r.headers, at, r.headers.len())
+        let colon = http.colon_in(r.headers, at, end)
+        if colon < end && std.text.eq_ignore_ascii_case(r.headers[at..colon], name) {
+            return .Some(r.headers[colon + 1..end].trim().clone())
+        }
+        at = end + 2
+    }
+    .None
+}
+
+/// The body as text, or an empty string if it isn't UTF-8.
+pub fn Reply.text(r: Reply) -> str { r.body.to_str() ?? "" }
+
+priv fn no_reply() -> Reply {
+    Reply { status: 0, headers: "", body: std.bytes.Bytes.new(), complete: false, continued: false }
+}
+
+priv fn bytes_of(b: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(b)
+    out
+}
+
+/// Splits what a client received into replies.
+priv fn read_replies(wire: std.bytes.Bytes, to_head: bool) -> Vec<Reply> {
+    let all: Vec<Reply> = []
+    let continued = false
+    let at: u64 = 0
+    while at < wire.len() {
+        let rest = wire.view_range(at, wire.len())
+        let end = std.bytes.find(rest, 0, rest.len(), b"\r\n\r\n")
+        if end >= rest.len() { break }
+        let head = bytes_of(rest[0..end + 2]).to_str() ?? break
+        let line_end = http.line_end_of(head, 0, head.len())
+        let status = if line_end >= 12 { std.num.parse_u64(head[9..12]) ?? 0 } else { 0 }
+        at += end + 4
+        if status < 200 {
+            continued = continued || status == 100
+            continue
+        }
+        let r = no_reply()
+        r.status = status.to_u16()
+        r.headers = head[std.num.min(line_end + 2, head.len())..].clone()
+        r.continued = continued
+        continued = false
+        let left = wire.view_range(at, wire.len())
+        if to_head || status == 204 || status == 304 {
+            r.complete = true
+        } else if r.header("Transfer-Encoding") is .Some(_) {
+            let decoder = http.ChunkedDecoder.new()
+            at += decoder.feed_bounded(left, mut r.body, std.u64.MAX) ?? left.len()
+            r.complete = decoder.is_done()
+        } else {
+            let length = r.header("Content-Length")
+            let want = if length is .Some(n) { std.num.parse_u64(n) ?? 0 } else { left.len() }
+            let n = std.num.min(want, left.len())
+            r.body.push_bytes(left[0..n])
+            r.complete = n == want
+            at += n
+        }
+        all.push(move r)
+    }
+    all
+}
