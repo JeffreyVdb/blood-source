@@ -49,11 +49,13 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 1. **Foundation.** Done on 2026-12-27; see [what it decided](#decided-in-phase-1). Package layout, pinned Blood version, SQLite binding and `sql.Db` adapter, migrations with snapshots, configuration, HTTP server, structured logs, health, `doctor`, graceful shutdown, backup and restore of what exists, embedded web shell, builds for x86-64 and arm64. CI on GitHub for pull requests: format, lint, tests, sanitizers, both builds. `CONTRIBUTING.md`, `SECURITY.md`, templates.
 2. **Git and accounts.** Done on 2026-12-27; see [what it decided](#decided-in-phase-2). Version control interface and Git implementation. Accounts, OpenID Connect, invitations, sessions, tokens, SSH keys. Organisations. Public and private repositories. Push, fetch and clone over SSH and HTTPS. Maintenance and repacking. Backup of repositories. Crash tests.
 3. **Web interface.** Sign-in, repository lists and creation, source browser with rendered README, licence and highlighted code including Blood (see below), history with the commit graph, diffs, blame, branches, tags, profile with commit heat map, settings, keyboard navigation and command palette. Performance budget, tested in CI.
-4. **Issues and merge requests.** Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks.
+4. **Issues and merge requests.** Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks. Forks, and merge requests from them. The settings marked 4 in [SETTINGS.md](SETTINGS.md).
    **Then it is deployed, and the project moves onto itself.** GitHub becomes a mirror. Later phases are pushed to Blood Source.
+   **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates, topics, stars and notifications, chat webhooks. It is built after the first deployment.
 5. **Actions and runner.** Workflow parser, expressions, scheduler, runner in rootless containers, `uses:` actions, matrices, services, secrets, artifacts, caches, re-runs, cancelling, statuses as checks. Approval for outside contributors.
 6. **Logs, easy runners, agents.** Log store, live streaming, search in logs, failed-step summaries, `blood-source` commands made for agents, adding a runner with one command, finding machines through Tailscale. The project's own CI moves over.
 7. **Code search and MCP.** What [AGENT-ACCESS.md](AGENT-ACCESS.md) describes: Zoekt's query language over a trigram index, and an MCP server.
+   **7b. Packages.** Container images and generic files first, on the store for large files. Others by demand.
 8. **Release.** Whole-system review for security, data safety, speed and accessibility. Install and upgrade guides, signed release builds, each made on a machine of its architecture, Forgejo import if it fits.
 
 ### Decided in phase 1
@@ -79,7 +81,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 - **Three roles in an organisation:** owners, writers and readers. The compatible API shows them as three teams.
 - **Agents** are accounts that belong to a person and never may do more than that person.
 - **OpenSSL** 3 is loaded from the system when it starts, for passwords and for HTTPS to the identity provider, whose certificate is always checked.
-- **Git LFS is not included.** Nobody has asked for it yet, and it needs a store, backups and checks of its own.
+- **Git LFS is not included in phase 2.** It comes in phase 4b, with a store, backups and checks of its own.
 
 ### Reading source (phase 3)
 
@@ -90,6 +92,30 @@ Browsing code comes first in the web interface. Asked for by the user on 2026-12
 - **Highlighting.** Blood is highlighted from the first version, in files, diffs, blame and Markdown code blocks, by the binary itself. No outside service, and no waiting for GitHub's support. The sources are Blood's own, all MIT: `editors/tree-sitter` (grammar and queries), `editors/textmate`, and the lexer in `pkg/syntax`, which also covers about a dozen other languages. Pick by a test on real Blood code, and cover the common languages the lexer lacks. Classes and colours are in [DESIGN.md](../DESIGN.md#code). A file that cannot be parsed still shows as plain text.
 - **README.** `README.md` and its usual variants, as GitHub-flavoured Markdown: tables, task lists, footnotes, alerts, heading links, highlighted code, relative links and images that resolve within the branch being viewed. The HTML is cleaned on the server. `README` and `.txt` show as plain text.
 - **Licence.** The repository page names the licence near the top, for example "MIT", as a link. Its page shows a short summary above the full text: what is permitted, what is required, what is excluded, as choosealicense.com and GitHub do, with a note that this is not legal advice. Detection compares the normalised text of `LICENSE`, `LICENCE`, `COPYING` and `LICENSES/` with the SPDX texts and gives the SPDX identifier. Several licences are all listed. A text that is not recognised says "Custom licence" and links to the file; it never guesses. No licence says so to the owner. The API gives the same result. Check the terms of the licence data before embedding it.
+
+### Large files and fast clones (phase 4b)
+
+Asked for by the user on 2026-12-27: agents read and make many images and commit them, and a clone should stay fast all the same.
+
+Measured on 2026-12-27 with Git 2.56.1 and git-lfs 3.8.1: 40 images of 1 MB that do not compress, in 5 versions, over `file://`. SHA-1 and SHA-256 repositories gave the same with LFS.
+
+| Clone | Downloaded into `.git` | Images on disk |
+|---|---|---|
+| Plain | 191 MB | current |
+| `--depth 1`, or `--filter=blob:none` | 39 MB | current |
+| LFS | 39 MB | current |
+| `--filter=blob:none` and a sparse checkout without images | 1 MB | none |
+| **LFS and a committed `.lfsconfig` with `fetchexclude`** | **1 MB** | small pointers; `git lfs pull --include` gets what is needed |
+
+Only the last one needs nothing from whoever types `git clone`. So:
+
+- **LFS server.** Batch API with basic transfers, verify and locks, over HTTP and with `git-lfs-authenticate` over SSH. Downloads can resume. Size and SHA-256 are checked and the file is durable before an upload is confirmed. Files are stored once under their hash; that somebody else already uploaded a file is never told to those who may not read it. Unused files are kept for 30 days. Backup, restore, `backup verify`, `doctor` and crash tests cover them from the first day.
+- **Ready-made setup.** When creating a repository, and later in its settings: "Keep images and other large files out of clones". It commits `.gitattributes` and, if wanted, `.lfsconfig`, and says in plain words what changes. Off by default, because without git-lfs people get pointers instead of files.
+- **Help when it is too late.** A push with large binary files in ordinary commits gets a short hint with the command that fixes it. A repository can set a limit above which such a push is refused. The settings show the largest files in history. Rewriting history is explained, and never done by the server.
+- **For agents.** One request gets one image, or a small preview of it, without a clone. Lists give size and type, so that an agent can choose. Images can be attached to issues and merge requests, so that screenshots need no commit.
+- **Reading.** Files, diffs (side by side, overlay), READMEs, raw addresses and archives show the real file instead of the pointer.
+- **Partial clones** work already. The clone menu offers the command for them, and the documentation says when they are better than LFS: history stays complete and nothing extra is installed, but a connection is needed later.
+- **Not now:** Git's large object promisors and bundle addresses. Clients have to turn both on (`promisor.acceptFromServer`, `transfer.bundleURI`), so a plain clone gains nothing. Look again when Git changes the defaults.
 
 ### Log store (phase 6)
 
