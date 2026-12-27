@@ -1,0 +1,141 @@
+/// What Git stores, by its id: directories, files and annotated tags.
+namespace bs.web.objects
+
+priv const TREE: u32 = 1
+priv const BLOB: u32 = 2
+priv const BLOBS: u32 = 3
+priv const TAG: u32 = 4
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let all: Vec<bs.web.Route> = [
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/git/blobs/{sha}", id: BLOB },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/git/blobs", id: BLOBS },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/git/tags/{sha}", id: TAG },
+    ]
+    for r in bs.web.wide_routes(.Get, "/api/v1/repos/{owner}/{repo}/git/trees", "sha", TREE, .None) { all.push(r.clone()) }
+    all
+}
+
+pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    match bs.web.plain_id(wide_id) {
+        TREE => tree(mut call, at)?,
+        BLOB => {
+            let id = id_of(call.param(2) ?? "")?
+            if bs.web.is_known(mut call, id.hex())? { return }
+            bs.web.reply_json(mut call, 200, blob(at, id, bs.web.site_url(call))?)?
+        },
+        BLOBS => blobs(mut call, at)?,
+        _ => tag(mut call, at)?,
+    }
+}
+
+/// 400 is what the description says for an id that cannot be one.
+priv fn id_of(text: str) -> bs.vcs.ObjectId fails { bs.web.Refusal } { bs.vcs.ObjectId.parse(text.trim()) ?? fail bs.web.refuse(400, "This is not the full id of an object.") }
+
+/// `GitEntry`.
+@derive(std.Json)
+priv struct Entry { path: str, mode: str, type: str, size: u64, sha: str, url: str }
+
+/// `GitTreeResponse`.
+@derive(std.Json)
+priv struct Tree { sha: str, url: str, tree: Vec<Entry>, truncated: bool, page: u64, total_count: u64 }
+
+priv const USUAL_IN_TREE: u64 = 1000
+
+/// By the id of a commit or directory, or the name of a branch or tag. `sha` in the answer is that of
+/// the commit or directory it was asked for.
+priv fn tree(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let name = call.param(2) ?? fail bs.web.missing()
+    let root = match bs.vcs.ObjectId.parse(name) { .Some(id) => id.clone(), .None => bs.web.find_point(at, name)?.commit }
+    let page = std.num.clamp(std.num.parse_u64(call.query("page") ?? "") ?? 1, 1, 1_000_000)
+    let limit = std.num.min(std.num.parse_u64(call.query("per_page") ?? "") ?? USUAL_IN_TREE, bs.vcs.MAX_IN_TREE)
+    if limit == 0 { limit = USUAL_IN_TREE }
+    let recursive = bs.web.flag(call, "recursive", false)
+    if bs.web.is_known(mut call, "${root.hex()}-$page-$limit-$recursive")? { return }
+    let found = bs.web.from_git(try bs.vcs.VersionControl.list_tree(at.git, root, bs.vcs.TreeQuery { recursive, skip: (page - 1) * limit, limit }))?
+    let api = "${bs.web.api_url(bs.web.site_url(call), at.it)}/git"
+    let _ = call.set_header("X-Total-Count", "${found.total}")
+    bs.web.reply_json(mut call, 200, Tree {
+        sha: root.hex(), url: "$api/trees/${root.hex()}", tree: [entry(i, api) for i in found.items], truncated: page * limit < found.total, page,
+        total_count: found.total,
+    })?
+}
+
+priv fn entry(i: bs.vcs.TreeItem, api: str) -> Entry {
+    let (type, url): (str, str) = match i.kind {
+        .Directory => ("tree", "$api/trees/${i.id.hex()}"),
+        // It is in another repository, so there is no address for it.
+        .Submodule => ("commit", ""),
+        _ => ("blob", "$api/blobs/${i.id.hex()}"),
+    }
+    Entry { path: i.path.lossy(), mode: i.mode.clone(), type, size: i.size ?? 0, sha: i.id.hex(), url }
+}
+
+/// `GitBlob`.
+@derive(std.Json)
+priv struct Blob { content: str, encoding: str, url: str, sha: str, size: u64 }
+
+priv fn blob(at: bs.web.At, id: bs.vcs.ObjectId, site: str) -> Blob needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+    let file = bs.web.read_whole(at, id)?
+    Blob {
+        content: std.enc.base64_str(file.bytes, .Standard), encoding: "base64", url: "${bs.web.api_url(site, at.it)}/git/blobs/${id.hex()}",
+        sha: id.hex(), size: file.size,
+    }
+}
+
+/// How many files one answer has.
+priv const MOST_BLOBS: u64 = 50
+
+/// Several at once: `shas` with commas between them. Together they are no larger than one may be.
+priv fn blobs(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let wanted = [s.clone() for s in (call.query("shas") ?? "").split(",") if s.trim() != ""]
+    if wanted.len() > MOST_BLOBS { fail bs.web.refuse(400, "At most 50 files can be asked for at once.") }
+    let site = bs.web.site_url(call)
+    let out: Vec<Blob> = []
+    let bytes: u64 = 0
+    for text in wanted {
+        let one = blob(at, id_of(text)?, site)?
+        bytes += one.size
+        if bytes > bs.web.MOST_IN_JSON { fail bs.web.too_large_for_json() }
+        out.push(move one)
+    }
+    bs.web.reply_json(mut call, 200, out)?
+}
+
+/// `AnnotatedTagObject`.
+@derive(std.Json)
+priv struct Target { type: str, url: str, sha: str }
+
+@derive(std.Json)
+priv struct Downloads { zip: i64, tar_gz: i64 }
+
+/// `AnnotatedTag`.
+@derive(std.Json)
+priv struct AnnotatedTag {
+    tag: str,
+    sha: str,
+    url: str,
+    message: str,
+    tagger: bs.web.CommitUser,
+    object: Target,
+    verification: bs.web.Verification,
+    archive_download_count: Downloads,
+}
+
+priv fn tag(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let id = id_of(call.param(2) ?? "")?
+    let t = match try bs.vcs.VersionControl.read_tag(at.git, id) {
+        .Ok(t) => t,
+        .Err(.WrongKind) => fail bs.web.refuse(400, "This is no annotated tag. A tag without a message of its own is only a name for a commit."),
+        .Err(e) => fail bs.web.refusal_of_git(e),
+    }
+    let api = "${bs.web.api_url(bs.web.site_url(call), at.it)}/git"
+    let kind: str = match t.kind { .Commit => "commit", .Tree => "tree", .Blob => "blob", .Tag => "tag" }
+    let tagger = match t.tagger { .Some(p) => bs.web.commit_user(p), .None => bs.web.CommitUser { name: "", email: "", date: "" } }
+    bs.web.reply_json(mut call, 200, AnnotatedTag {
+        tag: t.name.lossy(), sha: id.hex(), url: "$api/tags/${id.hex()}", message: t.message.lossy(), tagger,
+        object: Target { type: kind.clone(), url: "$api/${kind}s/${t.target.hex()}", sha: t.target.hex() },
+        verification: bs.web.verification_of(.None), archive_download_count: Downloads { zip: 0, tar_gz: 0 },
+    })?
+}

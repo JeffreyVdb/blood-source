@@ -1,0 +1,127 @@
+/// Who has access to a repository, and the lists that clients of Forgejo ask for although nothing can
+/// be in them yet: forks, topics, languages, stars and watchers.
+namespace bs.web.collaborators
+
+priv const LIST: u32 = 1
+priv const IS: u32 = 2
+priv const ADD: u32 = 3
+priv const REMOVE: u32 = 4
+priv const PERMISSION: u32 = 5
+priv const ASSIGNEES: u32 = 6
+priv const TOPICS: u32 = 10
+priv const LANGUAGES: u32 = 11
+priv const FORKS: u32 = 12
+priv const FORK: u32 = 13
+priv const SUBSCRIPTION: u32 = 14
+priv const STARGAZERS: u32 = 15
+priv const SUBSCRIBERS: u32 = 16
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/collaborators", id: LIST },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/collaborators/{collaborator}", id: IS },
+        bs.web.Route { method: .Put, path: "/api/v1/repos/{owner}/{repo}/collaborators/{collaborator}", id: ADD },
+        bs.web.Route { method: .Delete, path: "/api/v1/repos/{owner}/{repo}/collaborators/{collaborator}", id: REMOVE },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/collaborators/{collaborator}/permission", id: PERMISSION },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/assignees", id: ASSIGNEES },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/topics", id: TOPICS },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/languages", id: LANGUAGES },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/forks", id: FORKS },
+        bs.web.Route { method: .Post, path: "/api/v1/repos/{owner}/{repo}/forks", id: FORK },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/subscription", id: SUBSCRIPTION },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/stargazers", id: STARGAZERS },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/subscribers", id: SUBSCRIBERS },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, if id == ADD || id == REMOVE { .AdminRepository } else { .ReadRepository })?
+    match id {
+        LIST => {
+            // The service lets administrators see them, also while the repository is archived.
+            let all = bs.web.from_repositories(try bs.repositories.Repositories.collaborators(at.who, at.it.id))?
+            let page = bs.web.wanted_page(call)
+            bs.web.set_page_headers(mut call, page, all.len().to_i64())
+            reply_people(mut call, [c.account_id for c in bs.web.on_page(all, page)])?
+        },
+        IS => {
+            let all = bs.web.from_repositories(try bs.repositories.Repositories.collaborators(at.who, at.it.id))?
+            let one = bs.web.person_at(call, "collaborator")?
+            if !all.any({ c => c.account_id == one.id }) { fail bs.web.missing() }
+            bs.web.reply_nothing(mut call)?
+        },
+        ADD => {
+            let grant = read_grant(mut call)?
+            let name = bs.web.word(call, "collaborator")?
+            bs.web.from_repositories(try bs.repositories.Repositories.set_collaborator(at.who, at.it.id, name, grant))?
+            bs.web.reply_nothing(mut call)?
+        },
+        REMOVE => {
+            let name = bs.web.word(call, "collaborator")?
+            bs.web.from_repositories(try bs.repositories.Repositories.remove_collaborator(at.who, at.it.id, name))?
+            bs.web.reply_nothing(mut call)?
+        },
+        PERMISSION => permission(mut call, at)?,
+        ASSIGNEES => {
+            let _ = at.signed_in()?
+            reply_people(mut call, bs.web.from_repositories(try bs.repositories.Repositories.writers(at.who, at.it.id))?)?
+        },
+        _ => nothing_yet(mut call, id, at)?,
+    }
+}
+
+priv fn reply_people(mut call: httpd.Call, ids: Vec<i64>) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let site = bs.web.site_url(call)
+    let out: Vec<bs.web.UserShape> = []
+    for id in ids { out.push(bs.web.user_shape(bs.accounts.Accounts.get(.Stranger, id)?, "", site)) }
+    bs.web.reply_json(mut call, 200, out)?
+}
+
+/// `AddCollaboratorOption`.
+@derive(std.Json)
+priv struct Wanted { permission: Option<str> }
+
+/// Writing, if the client does not say, as Forgejo does.
+priv fn read_grant(mut call: httpd.Call) -> bs.repositories.Grant needs { httpd.Io } fails { httpd.Error, bs.web.Refusal } {
+    if call.body_len() == .Some(0) { return .Write }
+    match bs.web.read_json<Wanted>(mut call)?.permission {
+        .None | .Some("") | .Some("write") => .Write,
+        .Some("read") => .Read,
+        .Some("admin") => .Admin,
+        .Some(_) => fail bs.web.refuse(422, "The permission can be read, write or admin."),
+    }
+}
+
+/// `RepoCollaboratorPermission`.
+@derive(std.Json)
+priv struct Standing { permission: str, role_name: str, user: bs.web.UserShape }
+
+priv fn permission(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let _ = at.signed_in()?
+    let s = bs.web.from_repositories(try bs.repositories.Repositories.standing(at.who, at.it.id, bs.web.word(call, "collaborator")?))?
+    let word: str = match s.permission { .Owner => "owner", .Admin => "admin", .Write => "write", .Read => "read", .None => "none" }
+    let user = bs.web.user_shape(bs.accounts.Accounts.get(.Stranger, s.account_id)?, "", bs.web.site_url(call))
+    bs.web.reply_json(mut call, 200, Standing { permission: word.clone(), role_name: word, user })?
+}
+
+@derive(std.Json)
+priv struct Topics { topics: Vec<str> }
+
+priv fn nothing_yet(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    match id {
+        LANGUAGES => bs.web.reply_json(mut call, 200, bs.web.Never {})?,
+        FORK => {
+            let _ = at.signed_in()?
+            fail bs.web.refuse(501, "Blood Source cannot fork yet. Create a repository and push to it.")
+        },
+        // 404 is the documented answer for a repository that one does not watch.
+        SUBSCRIPTION => {
+            let _ = at.signed_in()?
+            fail bs.web.missing()
+        },
+        _ => {
+            bs.web.set_page_headers(mut call, bs.web.wanted_page(call), 0)
+            if id == TOPICS { bs.web.reply_json(mut call, 200, Topics { topics: [] })? } else { bs.web.reply_json(mut call, 200, Vec<bs.web.Never>.new())? }
+        },
+    }
+}

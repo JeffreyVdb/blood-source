@@ -1,0 +1,299 @@
+/// Branches, tags and the refs behind them. Every change goes through `bs.pushes`, like a push.
+namespace bs.web.refs
+
+priv const BRANCHES: u32 = 1
+priv const CREATE_BRANCH: u32 = 2
+priv const BRANCH: u32 = 3
+priv const RENAME_BRANCH: u32 = 4
+priv const DELETE_BRANCH: u32 = 5
+priv const TAGS: u32 = 6
+priv const CREATE_TAG: u32 = 7
+priv const TAG: u32 = 8
+priv const DELETE_TAG: u32 = 9
+priv const REFS: u32 = 10
+priv const REFS_BELOW: u32 = 11
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let all: Vec<bs.web.Route> = [
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/branches", id: BRANCHES },
+        bs.web.Route { method: .Post, path: "/api/v1/repos/{owner}/{repo}/branches", id: CREATE_BRANCH },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/tags", id: TAGS },
+        bs.web.Route { method: .Post, path: "/api/v1/repos/{owner}/{repo}/tags", id: CREATE_TAG },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/git/refs", id: REFS },
+    ]
+    let wide: Vec<(http.Method, str, str, u32)> = [
+        (.Get, "branches", "branch", BRANCH), (.Patch, "branches", "branch", RENAME_BRANCH), (.Delete, "branches", "branch", DELETE_BRANCH),
+        (.Get, "tags", "tag", TAG), (.Delete, "tags", "tag", DELETE_TAG), (.Get, "git/refs", "ref", REFS_BELOW),
+    ]
+    for (method, place, name, id) in wide {
+        for r in bs.web.wide_routes(method, "/api/v1/repos/{owner}/{repo}/$place", name, id, .None) { all.push(r.clone()) }
+    }
+    all
+}
+
+pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let id = bs.web.plain_id(wide_id)
+    let is_reading = id == BRANCHES || id == BRANCH || id == TAGS || id == TAG || id == REFS || id == REFS_BELOW
+    let at = bs.web.repository_at(call, if is_reading { .ReadRepository } else { .WriteRepository })?
+    match id {
+        BRANCHES => list_branches(mut call, at)?,
+        CREATE_BRANCH => create_branch(mut call, at)?,
+        BRANCH => {
+            let found = existing(at, branch_at(call)?)?
+            let authors = bs.web.Authors.new(bs.web.site_url(call))
+            let commit = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [found.target]))?
+            bs.web.reply_json(mut call, 200, branch_shape(at, found, commit[0], mut authors)?)?
+        },
+        RENAME_BRANCH => rename_branch(mut call, at)?,
+        DELETE_BRANCH => {
+            let found = existing(at, branch_at(call)?)?
+            if found.name.short() == at.it.default_branch { fail bs.web.refuse(403, "The default branch cannot be deleted. Make another one the default first.") }
+            change(at, [gone(found)])?
+            bs.web.reply_nothing(mut call)?
+        },
+        TAGS => list_tags(mut call, at)?,
+        CREATE_TAG => create_tag(mut call, at)?,
+        TAG => {
+            let found = existing(at, tag_at(call)?)?
+            bs.web.reply_json(mut call, 200, tag_shape(at, found, bs.web.site_url(call))?)?
+        },
+        DELETE_TAG => {
+            change(at, [gone(existing(at, tag_at(call)?)?)])?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => list_refs(mut call, at, if id == REFS { "" } else { call.param(2) ?? fail bs.web.missing() })?,
+    }
+}
+
+priv fn branch_at(call: httpd.Call) -> bs.vcs.RefName fails { bs.web.Refusal } { bs.vcs.RefName.branch(call.param(2) ?? "") ?? fail bs.web.missing() }
+priv fn tag_at(call: httpd.Call) -> bs.vcs.RefName fails { bs.web.Refusal } { bs.vcs.RefName.tag(call.param(2) ?? "") ?? fail bs.web.missing() }
+
+priv fn existing(at: bs.web.At, name: bs.vcs.RefName) -> bs.vcs.Ref needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+    bs.web.from_git(try bs.vcs.VersionControl.read_ref(at.git, name))? ?? fail bs.web.missing()
+}
+
+priv fn gone(r: bs.vcs.Ref) -> bs.pushes.Change { bs.pushes.Change { name: r.name.full(), old: .Some(r.target.hex()), new: .None } }
+priv fn made(name: bs.vcs.RefName, target: bs.vcs.ObjectId) -> bs.pushes.Change {
+    bs.pushes.Change { name: name.full(), old: .None, new: .Some(target.hex()) }
+}
+
+/// All of the changes or none.
+priv fn change(at: bs.web.At, changes: Vec<bs.pushes.Change>) needs { bs.pushes.Pushes } fails { bs.web.Refusal } {
+    let _ = bs.web.from_pushes(try bs.pushes.Pushes.change_refs(at.who, at.it.id, changes))?
+}
+
+/// How many refs a list goes through. More than this is no repository that people work in.
+priv const MOST_REFS: u64 = 100_000
+
+/// One page of the branches or tags, the newest first, and how many there are.
+priv fn page_of(mut call: httpd.Call, at: bs.web.At, prefix: str) -> Vec<bs.vcs.Ref> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let page = bs.web.wanted_page(call)
+    let all = bs.web.from_git(try bs.vcs.VersionControl.list_refs(at.git, bs.vcs.RefQuery { prefix: prefix.clone(), limit: MOST_REFS, newest: true }))?
+    bs.web.set_page_headers(mut call, page, all.refs.len().to_i64())
+    bs.web.on_page(all.refs, page)
+}
+
+/// `Branch`. Protecting branches comes later, so everybody who may write may push to all of them.
+@derive(std.Json)
+priv struct BranchShape {
+    name: str,
+    commit: bs.web.PayloadCommit,
+    protected: bool,
+    required_approvals: i64,
+    enable_status_check: bool,
+    status_check_contexts: Vec<str>,
+    user_can_push: bool,
+    user_can_merge: bool,
+    effective_branch_protection_name: str,
+}
+
+priv fn branch_shape(at: bs.web.At, r: bs.vcs.Ref, c: bs.vcs.Commit, mut authors: bs.web.Authors) -> BranchShape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let may = at.it.permission.includes(.Write) && at.it.archived_at is .None
+    BranchShape {
+        name: r.name.short(), commit: bs.web.payload_commit(at.it, c, mut authors)?, protected: false, required_approvals: 0,
+        enable_status_check: false, status_check_contexts: [], user_can_push: may, user_can_merge: may, effective_branch_protection_name: "",
+    }
+}
+
+priv fn list_branches(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let refs = page_of(mut call, at, "refs/heads/")?
+    let commits = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [r.target.clone() for r in refs]))?
+    let authors = bs.web.Authors.new(bs.web.site_url(call))
+    let out: Vec<BranchShape> = []
+    for i in 0..refs.len() { out.push(branch_shape(at, refs[i], commits[i], mut authors)?) }
+    bs.web.reply_json(mut call, 200, out)?
+}
+
+/// `CreateBranchRepoOption`.
+@derive(std.Json)
+priv struct NewBranch { new_branch_name: str, old_branch_name: Option<str>, old_ref_name: Option<str> }
+
+priv fn create_branch(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let new = bs.web.read_json<NewBranch>(mut call)?
+    let name = bs.vcs.RefName.branch(new.new_branch_name) ?? fail bs.web.refuse(422, "This cannot be the name of a branch.")
+    let from = bs.web.find_point(at, new.old_ref_name ?? new.old_branch_name ?? "")?
+    require_free(at, name)?
+    change(at, [made(name, from.commit)])?
+    let commit = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [from.commit]))?
+    let authors = bs.web.Authors.new(bs.web.site_url(call))
+    let now = bs.vcs.Ref { name, target: from.commit.clone(), kind: .Commit, commit: .Some(from.commit) }
+    bs.web.reply_json(mut call, 201, branch_shape(at, now, commit[0], mut authors)?)?
+}
+
+/// Fails with 409 if `name` is there, or if something is that it cannot be beside: a file and a
+/// directory of the same name do not go together, so neither do the branches `a` and `a/b`. Git would
+/// refuse both, but could not say it as well.
+priv fn require_free(at: bs.web.At, name: bs.vcs.RefName) needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+    let kind = if name.kind() is .Tag { "tag" } else { "branch" }
+    if bs.web.from_git(try bs.vcs.VersionControl.read_ref(at.git, name))? is .Some(_) { fail bs.web.refuse(409, "There is a $kind of this name already.") }
+    let full = name.full()
+    let parts = full.split("/")
+    let above: str = "refs/${parts[1]}"
+    for part in parts[2..parts.len() - 1] {
+        above.push("/")
+        above.push(part)
+        let .Some(outer) = bs.vcs.RefName.parse(above) else { continue }
+        if bs.web.from_git(try bs.vcs.VersionControl.read_ref(at.git, outer))? is .Some(_) { fail beside(kind) }
+    }
+    let below = bs.web.from_git(try bs.vcs.VersionControl.list_refs(at.git, bs.vcs.RefQuery { prefix: "$full/", limit: 1 }))?
+    if !below.refs.is_empty() { fail beside(kind) }
+}
+
+priv fn beside(kind: str) -> bs.web.Refusal {
+    bs.web.refuse(409, "Another $kind is in the way: one cannot have a name that begins with the whole name of another and a slash.")
+}
+
+@derive(std.Json)
+priv struct Renamed { name: str }
+
+/// Moves the branch in one step, so that nobody can push in between. The default branch cannot go
+/// before another one is the default, so there the new one comes first. If something fails on the way,
+/// both are there and nothing is lost.
+priv fn rename_branch(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let old = existing(at, branch_at(call)?)?
+    let name = bs.vcs.RefName.branch(bs.web.read_json<Renamed>(mut call)?.name) ?? fail bs.web.refuse(422, "This cannot be the name of a branch.")
+    if name == old.name { return bs.web.reply_nothing(mut call)? }
+    let is_default = old.name.short() == at.it.default_branch
+    if is_default {
+        // Asked before anything changes: whoever may only push cannot change the settings.
+        let _ = bs.web.from_repositories(try bs.repositories.Repositories.get(at.who, at.it.id, .AdminRepository))?
+        require_free(at, name) catch { r => fail for_renaming(r) }
+        change(at, [made(name, old.target)])?
+        let settings = bs.repositories.Change { default_branch: .Some(name.short()) }
+        let _ = bs.web.from_repositories(try bs.repositories.Repositories.update(at.who, at.it.id, settings))?
+        change(at, [gone(old)])?
+    } else {
+        require_free(at, name) catch { r => fail for_renaming(r) }
+        change(at, [gone(old), made(name, old.target)])?
+    }
+    bs.web.reply_nothing(mut call)?
+}
+
+/// For this address the description knows 422 and not 409.
+priv fn for_renaming(r: bs.web.Refusal) -> bs.web.Refusal {
+    let out = r.clone()
+    if out.status == 409 { out.status = 422 }
+    out
+}
+
+/// `TagArchiveDownloadCount`. Nobody counts.
+@derive(std.Json)
+priv struct Downloads { zip: i64, tar_gz: i64 }
+
+/// `Tag`.
+@derive(std.Json)
+priv struct TagShape {
+    name: str,
+    /// Of the tag, or of the commit if the tag has no words of its own.
+    message: str,
+    id: str,
+    commit: bs.web.CommitMeta,
+    zipball_url: str,
+    tarball_url: str,
+    archive_download_count: Downloads,
+}
+
+/// Fails with 404 for a tag of something that is no commit: this shape cannot say that.
+priv fn tag_shape(at: bs.web.At, r: bs.vcs.Ref, site: str) -> TagShape needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+    let .Some(target) = r.commit else { fail bs.web.missing() }
+    let commits = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [target]))?
+    tag_with(at, r, commits[0], site)?
+}
+
+priv fn tag_with(at: bs.web.At, r: bs.vcs.Ref, c: bs.vcs.Commit, site: str) -> TagShape needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+    let message = if r.kind is .Tag { bs.web.from_git(try bs.vcs.VersionControl.read_tag(at.git, r.target))?.message.lossy() } else { c.message.lossy() }
+    let api = bs.web.api_url(site, at.it)
+    let archive = "$api/archive/${bs.web.ref_text(r.name.short())}"
+    TagShape {
+        name: r.name.short(), message: message.trim().clone(), id: r.target.hex(),
+        commit: bs.web.CommitMeta { url: "$api/git/commits/${c.id.hex()}", sha: c.id.hex(), created: bs.web.person_time(c.committer) },
+        zipball_url: "$archive.zip", tarball_url: "$archive.tar.gz", archive_download_count: Downloads { zip: 0, tar_gz: 0 },
+    }
+}
+
+priv fn list_tags(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let refs = [r.clone() for r in page_of(mut call, at, "refs/tags/")? if r.commit is .Some(_)]
+    let ids: Vec<bs.vcs.ObjectId> = []
+    for r in refs { if r.commit is .Some(id) { ids.push(id.clone()) } }
+    let commits = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, ids))?
+    let site = bs.web.site_url(call)
+    let out: Vec<TagShape> = []
+    for i in 0..refs.len() { out.push(tag_with(at, refs[i], commits[i], site)?) }
+    bs.web.reply_json(mut call, 200, out)?
+}
+
+/// `CreateTagOption`.
+@derive(std.Json)
+priv struct NewTag { tag_name: str, message: Option<str>, target: Option<str> }
+
+/// With a message it is an annotated tag by whoever asks, without one only a name for the commit.
+priv fn create_tag(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = at.signed_in()?
+    let new = bs.web.read_json<NewTag>(mut call)?
+    let name = bs.vcs.RefName.tag(new.tag_name) ?? fail bs.web.refuse(422, "This cannot be the name of a tag.")
+    let commit = bs.web.find_point(at, new.target ?? "")?.commit
+    require_free(at, name)?
+    let site = bs.web.site_url(call)
+    let message = new.message ?? ""
+    if std.text.contains(message, "\0") { fail bs.web.refuse(422, "A message cannot hold a NUL.") }
+    let (target, kind): (bs.vcs.ObjectId, bs.vcs.ObjectKind) = if message == "" { (commit.clone(), .Commit) } else {
+        let tag = bs.vcs.NewTag { name: name.clone(), target: commit.clone(), kind: .Commit, tagger: bs.web.signature_of(me, site)?, message }
+        (bs.web.from_git(try bs.vcs.VersionControl.write_tag(at.git, tag))?, .Tag)
+    }
+    change(at, [made(name, target)])?
+    bs.web.reply_json(mut call, 201, tag_shape(at, bs.vcs.Ref { name, target, kind, commit: .Some(commit) }, site)?)?
+}
+
+/// `GitObject`.
+@derive(std.Json)
+priv struct Target { type: str, sha: str, url: str }
+
+/// `Reference`.
+@derive(std.Json)
+priv struct Reference { ref: str, url: str, object: Target }
+
+/// How many refs one answer has. The address has no pages, so the header says if there are more.
+priv const MOST_IN_ANSWER: u64 = 5000
+
+/// All refs whose name begins with `refs/` and `start`. As in Forgejo this is a list even for one. What
+/// the server keeps for itself is not in it.
+priv fn list_refs(mut call: httpd.Call, at: bs.web.At, start: str) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let api = bs.web.api_url(bs.web.site_url(call), at.it)
+    let found = bs.web.from_git(try bs.vcs.VersionControl.list_refs(at.git, bs.vcs.RefQuery { prefix: "refs/$start", limit: MOST_REFS }))?
+    let out: Vec<Reference> = []
+    let total: u64 = 0
+    for r in found.refs {
+        let name = r.name.full()
+        if name.starts_with("refs/blood-source/") { continue }
+        total += 1
+        if out.len() == MOST_IN_ANSWER { continue }
+        let kind: str = match r.kind { .Commit => "commit", .Tag => "tag", .Tree => "tree", .Blob => "blob" }
+        out.push(Reference {
+            ref: name.clone(), url: "$api/git/${bs.web.ref_text(name)}",
+            object: Target { type: kind.clone(), sha: r.target.hex(), url: "$api/git/${kind}s/${r.target.hex()}" },
+        })
+    }
+    if out.is_empty() && start != "" { fail bs.web.missing() }
+    let _ = call.set_header("X-Total-Count", "$total")
+    bs.web.reply_json(mut call, 200, out)?
+}

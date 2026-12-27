@@ -1,0 +1,442 @@
+/// Files and directories of a branch, tag or commit, and changing files with a commit.
+namespace bs.web.contents
+
+priv const TOP: u32 = 1
+priv const GET: u32 = 2
+priv const CREATE: u32 = 3
+priv const UPDATE: u32 = 4
+priv const DELETE: u32 = 5
+priv const CHANGE: u32 = 6
+
+/// The largest request that changes files. Base64 makes a third more of them, so together they have
+/// at most 12 MB. What is larger can be pushed.
+priv const MOST_IN_REQUEST: u64 = 16_777_216
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let all: Vec<bs.web.Route> = [
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/contents", id: TOP },
+        bs.web.Route { method: .Post, path: "/api/v1/repos/{owner}/{repo}/contents", id: CHANGE, policy: http.RoutePolicy { max_body: .Some(MOST_IN_REQUEST) } },
+    ]
+    let wide: Vec<(http.Method, u32, Option<u64>)> = [
+        (.Get, GET, .None), (.Post, CREATE, .Some(MOST_IN_REQUEST)), (.Put, UPDATE, .Some(MOST_IN_REQUEST)), (.Delete, DELETE, .Some(MOST_IN_REQUEST)),
+    ]
+    for (method, id, most) in wide {
+        for r in bs.web.wide_routes(method, "/api/v1/repos/{owner}/{repo}/contents", "filepath", id, most) { all.push(r.clone()) }
+    }
+    all
+}
+
+pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let id = bs.web.plain_id(wide_id)
+    // Asked before the body is read: nobody sends us megabytes that they may not write.
+    let at = bs.web.repository_at(call, if id == TOP || id == GET { .ReadRepository } else { .WriteRepository })?
+    if id == TOP || id == GET { get(mut call, at, if id == TOP { bs.vcs.TreePath.top() } else { bs.web.path_at(call)? })? } else { write(mut call, id, at)? }
+}
+
+/// `FileLinksResponse`.
+@derive(std.Json)
+priv struct Links { r#self: str, git: Option<str>, html: str }
+
+/// `ContentsResponse`.
+@derive(std.Json)
+priv struct Contents {
+    name: str,
+    path: str,
+    sha: str,
+    /// Null if it was not found in time.
+    last_commit_sha: Option<str>,
+    last_commit_when: Option<str>,
+    /// `file`, `dir`, `symlink` or `submodule`.
+    type: str,
+    size: u64,
+    /// Only for one file, and not in a list.
+    encoding: Option<str>,
+    content: Option<str>,
+    /// Where a symbolic link points to.
+    target: Option<str>,
+    url: str,
+    html_url: str,
+    git_url: Option<str>,
+    download_url: Option<str>,
+    submodule_git_url: Option<str>,
+    _links: Links,
+}
+
+/// Where the files of one answer are.
+priv struct Place {
+    api: str,
+    page: str,
+    commit: bs.vcs.ObjectId,
+    /// Behind the addresses, so that they lead to the same version.
+    query: str,
+}
+
+/// `ref` is what the client called it.
+priv fn place_of(at: bs.web.At, point: bs.web.Point, ref: str, site: str) -> Place {
+    let name = if ref == "" { at.it.default_branch.clone() } else { ref.clone() }
+    let query: str = "?ref="
+    std.url.encode_component(mut query, name)
+    Place { api: bs.web.api_url(site, at.it), page: "${bs.web.page_url(site, at.it)}/src/${bs.web.ref_text(point.page)}", commit: point.commit.clone(), query }
+}
+
+/// The most entries of a directory in one answer. The address has no pages, and `/git/trees/` has.
+priv const MOST_ENTRIES: u64 = 5000
+/// How long one answer may look for the last commits.
+priv const LOOK_MS: u64 = 5000
+
+priv fn get(mut call: httpd.Call, at: bs.web.At, path: bs.vcs.TreePath) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let ref = call.query("ref") ?? ""
+    // Nothing is in an empty repository, and that is no error for whoever looks at its top.
+    if path.is_top() && ref == "" && bs.web.from_git(try bs.vcs.VersionControl.is_empty(at.git))? {
+        return bs.web.reply_json(mut call, 200, Vec<Contents>.new())?
+    }
+    let point = bs.web.find_point(at, ref)?
+    let place = place_of(at, point, ref, bs.web.site_url(call))
+    if !path.is_top() {
+        let .Some(entry) = bs.web.from_git(try bs.vcs.VersionControl.find(at.git, point.commit, path))? else { fail bs.web.missing() }
+        if entry.kind != .Directory { return bs.web.reply_json(mut call, 200, one_file(at, place, path, entry)?)? }
+    }
+    list(mut call, at, place, path)?
+}
+
+priv fn list(mut call: httpd.Call, at: bs.web.At, place: Place, path: bs.vcs.TreePath) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let dir = bs.web.from_git(try bs.vcs.VersionControl.directory(at.git, place.commit, path, MOST_ENTRIES))?
+    let last = last_in(at, place.commit, path)?
+    let modules = modules_of(at, place.commit, dir.entries)?
+    let out: Vec<Contents> = []
+    for e in dir.entries {
+        let full = below(path, e.name) ?? continue
+        let shape = describe(place, full, e, modules)
+        if last.lookup(e.name) is .Some(found) { set_last(mut shape, found) }
+        out.push(move shape)
+    }
+    let _ = call.set_header("X-Total-Count", "${dir.total}")
+    bs.web.reply_json(mut call, 200, out)?
+}
+
+priv fn below(dir: bs.vcs.TreePath, name: bs.vcs.Text) -> Option<bs.vcs.TreePath> {
+    let bytes = dir.bytes().to_vec()
+    if !bytes.is_empty() { bytes.push('/') }
+    for b in name.bytes() { bytes.push(b) }
+    bs.vcs.TreePath.parse(bytes)
+}
+
+/// The last commit of each entry, as far as they were found in time.
+priv fn last_in(at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -> Map<bs.vcs.Text, bs.vcs.Commit> needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+    let found = bs.web.from_git(try bs.vcs.VersionControl.last_commits(at.git, commit, path, LOOK_MS))?.found
+    let commits = bs.web.read_commits(at, [f.commit.clone() for f in found])?
+    let out: Map<bs.vcs.Text, bs.vcs.Commit> = Map.new()
+    for f in found { if commits.lookup(f.commit.hex()) is .Some(c) { out.insert(f.name.clone(), c.clone()) } }
+    out
+}
+
+priv fn set_last(mut shape: Contents, c: bs.vcs.Commit) {
+    shape.last_commit_sha = .Some(c.id.hex())
+    shape.last_commit_when = .Some(bs.web.person_time(c.committer))
+}
+
+/// One file with its content, a symbolic link with where it points to, or a submodule.
+priv fn one_file(at: bs.web.At, place: Place, path: bs.vcs.TreePath, e: bs.vcs.Entry) -> Contents needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+    let shape = describe(place, path, e, modules_of(at, place.commit, [e.clone()])?)
+    let query = bs.vcs.HistoryQuery { from: place.commit.clone(), path: .Some(path.clone()), limit: 1 }
+    match try bs.vcs.VersionControl.history(at.git, query) {
+        .Ok(h) => if h.steps.get_view(0) is .Some(s) { set_last(mut shape, s.commit) },
+        // The file itself is worth more than who changed it last.
+        .Err(.TooSlow) => (),
+        .Err(e) => fail bs.web.refusal_of_git(e),
+    }
+    if e.kind == .Submodule { return shape }
+    let file = bs.web.read_whole(at, e.id)?
+    if e.kind == .Link { shape.target = .Some(std.text.from_utf8_lossy(file.bytes)) } else {
+        shape.encoding = .Some("base64")
+        shape.content = .Some(std.enc.base64_str(file.bytes, .Standard))
+    }
+    shape
+}
+
+/// An entry without what has to be looked up.
+priv fn describe(p: Place, path: bs.vcs.TreePath, e: bs.vcs.Entry, modules: Map<bs.vcs.Text, str>) -> Contents {
+    let text = bs.web.path_text(path.bytes())
+    let url = "${p.api}/contents/$text${p.query}"
+    let html_url = "${p.page}/$text"
+    let (type, git_url): (str, Option<str>) = match e.kind {
+        .Directory => ("dir", .Some("${p.api}/git/trees/${e.id.hex()}")),
+        .Submodule => ("submodule", .None),
+        .Link => ("symlink", .Some("${p.api}/git/blobs/${e.id.hex()}")),
+        _ => ("file", .Some("${p.api}/git/blobs/${e.id.hex()}")),
+    }
+    let has_bytes = e.kind != .Directory && e.kind != .Submodule
+    Contents {
+        name: e.name.lossy(), path: path.lossy(), sha: e.id.hex(), last_commit_sha: .None, last_commit_when: .None, type, size: e.size ?? 0,
+        encoding: .None, content: .None, target: .None, url: url.clone(), html_url: html_url.clone(), git_url: git_url.clone(),
+        download_url: if has_bytes { .Some("${p.api}/raw/$text${p.query}") } else { .None },
+        submodule_git_url: if e.kind == .Submodule { modules.lookup(bs.vcs.Text.of_bytes(path.bytes())) } else { .None },
+        _links: Links { r#self: url, git: git_url, html: html_url },
+    }
+}
+
+/// The addresses of submodules by their paths, from `.gitmodules`. Empty unless one of `entries` is one.
+priv fn modules_of(at: bs.web.At, commit: bs.vcs.ObjectId, entries: Vec<bs.vcs.Entry>) -> Map<bs.vcs.Text, str> needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+    let none: Map<bs.vcs.Text, str> = Map.new()
+    if !entries.any({ e => e.kind == .Submodule }) { return none }
+    let .Some(path) = bs.vcs.TreePath.of(".gitmodules") else { return none }
+    let .Some(entry) = bs.web.from_git(try bs.vcs.VersionControl.find(at.git, commit, path))? else { return none }
+    if !entry.kind.is_file() { return none }
+    read_modules(std.text.from_utf8_lossy(bs.web.from_git(try bs.vcs.VersionControl.read_file(at.git, entry.id, 0, 262_144))?.bytes))
+}
+
+/// `path` and `url` of each section. Quotes and escapes of Git's format are rare here and stay as they are.
+priv fn read_modules(text: str) -> Map<bs.vcs.Text, str> {
+    let out: Map<bs.vcs.Text, str> = Map.new()
+    let path: str = ""
+    let url: str = ""
+    for line in text.split("\n") {
+        let line = line.trim()
+        if line.starts_with("[") { path = ""; url = "" }
+        let mark = std.bytes.find_byte(line, 0, line.len(), '=')
+        if mark == line.len() { continue }
+        match line[0..mark].trim() {
+            "path" => { path = line[mark + 1..line.len()].trim().clone() },
+            "url" => { url = line[mark + 1..line.len()].trim().clone() },
+            _ => continue,
+        }
+        if path != "" && url != "" { out.insert(bs.vcs.Text.of(path), url.clone()) }
+    }
+    out
+}
+
+/// `Identity`.
+@derive(std.Json)
+priv struct Identity { name: Option<str>, email: Option<str> }
+
+/// `CommitDateOptions`.
+@derive(std.Json)
+priv struct Dates { author: Option<str>, committer: Option<str> }
+
+/// `ChangeFileOperation`.
+@derive(std.Json)
+priv struct Operation { operation: str, path: str, content: Option<str>, sha: Option<str>, from_path: Option<str> }
+
+/// `CreateFileOptions`, `UpdateFileOptions`, `DeleteFileOptions` and `ChangeFilesOptions` in one: they
+/// differ only in how they name the files.
+@derive(std.Json)
+priv struct Options {
+    branch: Option<str>,
+    new_branch: Option<str>,
+    force_overwrite_new_branch: Option<bool>,
+    message: Option<str>,
+    author: Option<Identity>,
+    committer: Option<Identity>,
+    dates: Option<Dates>,
+    signoff: Option<bool>,
+    content: Option<str>,
+    sha: Option<str>,
+    from_path: Option<str>,
+    files: Option<Vec<Operation>>,
+}
+
+/// One change, and what the usual message calls it.
+priv struct Step { edit: bs.vcs.Edit, path: bs.vcs.TreePath, verb: str }
+
+/// The most files that one request changes.
+priv const MOST_FILES: u64 = 1000
+
+priv fn write(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = at.signed_in()?
+    let o = bs.web.read_large_json<Options>(mut call, MOST_IN_REQUEST)?
+    let steps: Vec<Step> = []
+    if id == CHANGE {
+        let files = o.files ?? fail bs.web.refuse(422, "The field files is missing.")
+        if files.is_empty() || files.len() > MOST_FILES { fail bs.web.refuse(422, "One request can change 1 to 1000 files.") }
+        for f in files { steps.push(read_step(f.operation, text_path(f.path)?, f.content, f.sha, f.from_path)?) }
+    } else {
+        let operation = match id { CREATE => "create", UPDATE => "update", _ => "delete" }
+        steps.push(read_step(operation, bs.web.path_at(call)?, o.content, o.sha, o.from_path)?)
+    }
+    let site = bs.web.site_url(call)
+    let (author, committer) = people(o, bs.web.signature_of(me, site)?)?
+    let branch = or_usual(o.branch, at.it.default_branch)
+    let message = or_usual(o.message, usual_message(steps))
+    if message.contains("\0") { fail bs.web.refuse(422, "A message cannot hold a NUL.") }
+    if o.signoff == .Some(true) { message = "${message.trim()}\n\nSigned-off-by: ${committer.name.lossy()} <${committer.email.lossy()}>" }
+    let wanted = bs.edits.Wanted {
+        branch, new_branch: if or_usual(o.new_branch, "") == "" { .None } else { o.new_branch.clone() },
+        overwrite: o.force_overwrite_new_branch ?? false, edits: [s.edit.clone() for s in steps], author, committer, message,
+    }
+    match try bs.edits.make(at.who, at.it.id, at.git, wanted) {
+        .Ok(done) => reply_done(mut call, id, at, done, steps, site)?,
+        .Err(p) => fail refusal_of(p),
+    }
+}
+
+priv fn or_usual(text: Option<str>, usual: str) -> str { if text is .Some(t) && t != "" { t.clone() } else { usual.clone() } }
+
+priv fn text_path(text: str) -> bs.vcs.TreePath fails { bs.web.Refusal } {
+    let path = bs.vcs.TreePath.of(text) ?? fail bad_path()
+    if path.is_top() { fail bad_path() }
+    path
+}
+
+priv fn bad_path() -> bs.web.Refusal { bs.web.refuse(422, "No file can have this path.") }
+
+priv fn read_step(operation: str, path: bs.vcs.TreePath, content: Option<str>, sha: Option<str>, from: Option<str>) -> Step fails { bs.web.Refusal } {
+    if operation == "create" {
+        return Step { edit: .Create { path: path.clone(), content: read_content(content)?, kind: .File }, path: path.clone(), verb: "Add" }
+    }
+    // Without it, two people who change the same file would undo each other's work.
+    let given = or_usual(sha, "")
+    if given == "" { fail bs.web.refuse(422, "The field sha is missing: the id of the file as you know it.") }
+    let before = bs.vcs.ObjectId.parse(given) ?? fail bs.web.refuse(422, "The field sha has to be the full id of the file.")
+    match operation {
+        "delete" => Step { edit: .Delete { path: path.clone(), before: .Some(before) }, path: path.clone(), verb: "Delete" },
+        "update" => {
+            let bytes = read_content(content)?
+            let old = or_usual(from, "")
+            let edit: bs.vcs.Edit = if old == "" || text_path(old)? == path { .Update { path: path.clone(), content: bytes, kind: .None, before: .Some(before) } }
+                else { .Move { from: text_path(old)?, to: path.clone(), content: .Some(bytes), before: .Some(before) } }
+            Step { edit, path: path.clone(), verb: "Update" }
+        },
+        _ => fail bs.web.refuse(422, "An operation can be create, update or delete."),
+    }
+}
+
+priv fn read_content(text: Option<str>) -> Vec<u8> fails { bs.web.Refusal } {
+    let .Some(coded) = text else { fail bs.web.refuse(422, "The field content is missing.") }
+    // Many programs break base64 into lines.
+    let plain = [b for b in std.bytes.of_str(coded) if b != '\n' && b != '\r']
+    std.enc.base64_decode_vec(plain, .Standard) ?? fail bs.web.refuse(422, "The content has to be base64.")
+}
+
+priv fn usual_message(steps: Vec<Step>) -> str {
+    if steps.len() == 1 { "${steps[0].verb} ${steps[0].path.lossy()}" } else { "Change ${steps.len()} files" }
+}
+
+/// Author and committer. If the client names only one of them, it is both.
+priv fn people(o: Options, me: bs.vcs.Person) -> (bs.vcs.Person, bs.vcs.Person) fails { bs.web.Refusal } {
+    let author = named(o.author, named(o.committer, me))
+    let committer = named(o.committer, named(o.author, me))
+    if o.dates is .Some(d) {
+        set_time(mut author, d.author)?
+        set_time(mut committer, d.committer)?
+    }
+    (author, committer)
+}
+
+priv fn named(who: Option<Identity>, usual: bs.vcs.Person) -> bs.vcs.Person {
+    let p = usual.clone()
+    if who is .Some(w) {
+        if or_usual(w.name, "") != "" { p.name = bs.vcs.Text.of(plain(w.name ?? "")) }
+        if or_usual(w.email, "") != "" { p.email = bs.vcs.Text.of(plain(w.email ?? "")) }
+    }
+    p
+}
+
+/// Without what ends a name or an address in a commit.
+priv fn plain(text: str) -> str { text.replace("\n", " ").replace("\r", " ").replace("<", "").replace(">", "").replace("\0", "").trim().clone() }
+
+priv fn set_time(mut p: bs.vcs.Person, text: Option<str>) fails { bs.web.Refusal } {
+    let given = or_usual(text, "")
+    if given == "" { return }
+    let time = std.time.parse_rfc3339(given) ?? fail bs.web.refuse(422, "A date has to look like 2026-01-31T12:00:00Z.")
+    // Git cannot write earlier ones.
+    if time.ns < 0 { fail bs.web.refuse(422, "A date cannot be before 1970.") }
+    p.seconds = time.ns / 1_000_000_000
+    p.zone = zone_in(given)
+}
+
+/// The minutes of `+01:30` at the end.
+priv fn zone_in(time: str) -> i32 {
+    if time.len() < 6 { return 0 }
+    let end = time[time.len() - 6..time.len()].clone()
+    if !(end.starts_with("+") || end.starts_with("-")) { return 0 }
+    let minutes = (std.num.parse_i64(end[1..3]) ?? 0) * 60 + (std.num.parse_i64(end[4..6]) ?? 0)
+    (if end.starts_with("-") { 0 - minutes } else { minutes }).to_i32()
+}
+
+/// `FileCommitResponse`.
+@derive(std.Json)
+priv struct Made {
+    url: str,
+    sha: str,
+    created: str,
+    html_url: str,
+    author: bs.web.CommitUser,
+    committer: bs.web.CommitUser,
+    parents: Vec<bs.web.CommitMeta>,
+    message: str,
+    tree: bs.web.CommitMeta,
+}
+
+/// `FileResponse`, and `FileDeleteResponse` with null as content.
+@derive(std.Json)
+priv struct OneDone { content: Option<Contents>, commit: Made, verification: bs.web.Verification }
+
+/// `FilesResponse`. A file that was deleted is null.
+@derive(std.Json)
+priv struct ManyDone { files: Vec<Option<Contents>>, commit: Made, verification: bs.web.Verification }
+
+priv fn reply_done(mut call: httpd.Call, id: u32, at: bs.web.At, done: bs.edits.Done, steps: Vec<Step>, site: str) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let c = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [done.commit.clone()]))?[0].clone()
+    let place = place_of(at, bs.web.Point { commit: done.commit.clone(), page: "branch/${done.branch}" }, done.branch, site)
+    let files: Vec<Option<Contents>> = []
+    for s in steps {
+        if s.edit is .Delete { .. } { files.push(.None); continue }
+        // Another step of the same request can have removed it again.
+        match bs.web.from_git(try bs.vcs.VersionControl.find(at.git, done.commit, s.path))? {
+            .Some(e) => files.push(.Some(after(place, s, e, c))),
+            .None => files.push(.None),
+        }
+    }
+    let commit = made(at, c, site)
+    let verification = bs.web.verification_of(.None)
+    let status: u16 = if id == CREATE || id == CHANGE { 201 } else { 200 }
+    if id == CHANGE { bs.web.reply_json(mut call, status, ManyDone { files, commit, verification })? } else {
+        bs.web.reply_json(mut call, status, OneDone { content: files[0].clone(), commit, verification })?
+    }
+}
+
+/// The file as this commit left it. The client sent the content, so nothing is read again.
+priv fn after(place: Place, s: Step, e: bs.vcs.Entry, c: bs.vcs.Commit) -> Contents {
+    let shape = describe(place, s.path, e, Map.new())
+    set_last(mut shape, c)
+    let content: Option<Vec<u8>> = match s.edit {
+        .Create { content, .. } => .Some(content.clone()),
+        .Update { content, .. } => .Some(content.clone()),
+        .Move { content, .. } => content.clone(),
+        .Delete { .. } => .None,
+    }
+    if content is .Some(bytes) && e.kind != .Link {
+        shape.encoding = .Some("base64")
+        shape.content = .Some(std.enc.base64_str(bytes, .Standard))
+    }
+    shape
+}
+
+priv fn made(at: bs.web.At, c: bs.vcs.Commit, site: str) -> Made {
+    let api = bs.web.api_url(site, at.it)
+    let when = bs.web.person_time(c.committer)
+    Made {
+        url: "$api/git/commits/${c.id.hex()}", sha: c.id.hex(), created: when.clone(), html_url: "${bs.web.page_url(site, at.it)}/commit/${c.id.hex()}",
+        author: bs.web.commit_user(c.author), committer: bs.web.commit_user(c.committer), parents: [bs.web.parent_meta(api, p) for p in c.parents],
+        message: c.message.lossy(), tree: bs.web.CommitMeta { url: "$api/git/trees/${c.tree.hex()}", sha: c.tree.hex(), created: when },
+    }
+}
+
+priv fn refusal_of(p: bs.edits.Problem) -> bs.web.Refusal {
+    match p {
+        .NoBranch => bs.web.refuse(404, "There is no such branch."),
+        .BadBranch => bs.web.refuse(422, "This cannot be the name of a branch."),
+        .BranchExists => bs.web.refuse(422, "The new branch exists already. Choose another name, or set force_overwrite_new_branch."),
+        .Moved => bs.web.refuse(409, "Others changed the branch at the same time. Look at it again and retry."),
+        .Git(e) => bs.web.refusal_of_git(e),
+        .Push(f) => bs.web.refusal_of_push(f),
+        .Edit(e) => match e {
+            .Exists { .. } => bs.web.refuse(422, "There is a file of this name already. To change it, use PUT and send its sha."),
+            .Missing { .. } => bs.web.refuse(404, "There is no such file."),
+            .Changed { .. } => bs.web.refuse(409, "The file has changed: its sha is another one now. Look at it again and retry."),
+            .NotAFile { .. } => bs.web.refuse(422, "This is a directory or a submodule, or below something that is a file."),
+            .BadPath { .. } => bad_path(),
+            .NothingChanged => bs.web.refuse(422, "The files are like this already, so there is nothing to commit."),
+        },
+    }
+}

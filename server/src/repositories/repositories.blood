@@ -52,6 +52,9 @@ pub enum Sort { Name, Created, Updated, Pushed, Size }
 pub struct Filter {
     /// The name of an account.
     pub owner: Option<str> = .None,
+    pub owner_id: Option<i64> = .None,
+    /// Only those that the subject owns, or has a role or permission in.
+    pub is_own: bool = false,
     /// Part of the name of the repository.
     pub text: str = "",
     /// Whether `text` may also be a part of the description.

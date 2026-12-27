@@ -316,3 +316,10 @@ priv fn payload_user(p: bs.vcs.Person, mut authors: Authors) -> PayloadUser need
     let username = match authors.find(email)? { .Some(u) => u.login.clone(), .None => "" }
     PayloadUser { name: p.name.lossy(), email, username }
 }
+
+/// Whoever asks, as the author of a commit that is made now.
+pub fn signature_of(me: bs.identify.Caller, site: str) -> bs.vcs.Person needs { bs.accounts.Accounts, std.sys.Clock } fails { bs.accounts.Problem } {
+    let s = bs.accounts.Accounts.signature(me.account)?
+    let email = s.email ?? noreply_address(s.account, site)
+    bs.vcs.Person { name: bs.vcs.Text.of(s.name), email: bs.vcs.Text.of(email), seconds: std.sys.Clock.wall().ns / 1_000_000_000, zone: 0 }
+}

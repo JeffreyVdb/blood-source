@@ -18,7 +18,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         VERSION => bs.web.reply_json(mut call, 200, Version { version: compatible_version() })?,
         API_SETTINGS => bs.web.reply_json(mut call, 200, ApiSettings {
             max_response_items: bs.db.MOST_ON_PAGE, default_paging_num: bs.web.USUAL_ON_PAGE,
-            default_git_trees_per_page: 1000, default_max_blob_size: 10_485_760,
+            default_git_trees_per_page: 1000, default_max_blob_size: bs.web.MOST_IN_JSON,
         })?,
         _ => (),
     }

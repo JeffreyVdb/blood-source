@@ -24,6 +24,12 @@ pub fn visible_repositories(who: Subject) -> sql.Query {
     sql"(r.deleted_at IS NULL AND (r.is_private = 0 OR ($named AND $tied)))"
 }
 
+/// The condition that `who` has a part in the repository `r`: owns it, or has a role or permission.
+/// It allows nothing. It narrows [[visible_repositories]] to what somebody calls theirs.
+pub fn tied_repositories(who: Subject) -> sql.Query {
+    match who { .Stranger => sql"(0 = 1)", .Known { account, .. } => has_tie(account.id) }
+}
+
 /// Whether `who` may read repositories at all. What this refuses, it refuses for every one.
 pub fn may_list(who: Subject) -> Verdict { decide(who, .ReadRepository, .Repository(Repository { is_private: false })) }
 

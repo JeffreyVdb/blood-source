@@ -136,6 +136,21 @@ priv fn commit_or_none(at: At, rev: bs.vcs.Revision) -> Option<bs.vcs.ObjectId> 
     }
 }
 
+/// These commits by their ids, each once.
+pub fn read_commits(at: At, ids: Vec<bs.vcs.ObjectId>) -> Map<str, bs.vcs.Commit> needs { bs.vcs.VersionControl } fails { Refusal } {
+    let wanted: Map<str, bs.vcs.ObjectId> = Map.new()
+    for id in ids { wanted.insert(id.hex(), id.clone()) }
+    let once = [id.clone() for (_, id) in wanted.entries()]
+    let out: Map<str, bs.vcs.Commit> = Map.new()
+    let from: u64 = 0
+    while from < once.len() {
+        let end = std.num.min(from + bs.vcs.MAX_COMMITS, once.len())
+        for c in from_git(try bs.vcs.VersionControl.commits(at.git, once[from..end].to_vec()))? { out.insert(c.id.hex(), c.clone()) }
+        from = end
+    }
+    out
+}
+
 /// A parameter of the query that is yes or no. Go's words for both, as the API takes them.
 pub fn flag(call: httpd.Call, name: str, usual: bool) -> bool {
     match call.query(name) ?? "" {

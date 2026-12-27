@@ -1,0 +1,89 @@
+/// Changing files without a clone: makes a commit and moves a branch to it, as a push would. For the
+/// API, and later for the editor on the web.
+namespace bs.edits
+
+/// Edits that become one commit.
+pub struct Wanted {
+    /// The branch whose files are changed.
+    pub branch: str,
+    /// The branch that gets the commit, if it is another one. It must not exist yet.
+    pub new_branch: Option<str> = .None,
+    /// Then it may exist, and what it had is replaced.
+    pub overwrite: bool = false,
+    pub edits: Vec<bs.vcs.Edit>,
+    pub author: bs.vcs.Person,
+    pub committer: bs.vcs.Person,
+    pub message: str,
+}
+
+@derive(Eq, Show)
+pub struct Done {
+    pub commit: bs.vcs.ObjectId,
+    /// Where the commit is.
+    pub branch: str,
+}
+
+@derive(Show)
+pub enum Problem {
+    /// The branch to start from is not there.
+    NoBranch,
+    /// This cannot be the name of a branch.
+    BadBranch,
+    /// The new branch is there already.
+    BranchExists,
+    Edit(bs.vcs.EditProblem),
+    /// Others changed the branch again and again. Nothing was done.
+    Moved,
+    Git(bs.vcs.Error),
+    Push(bs.pushes.Failure),
+}
+
+/// How often somebody else may be faster before this gives up.
+priv const TRIES: u64 = 3
+
+/// Makes the commit in the repository `id`, whose files are `repo`. In an empty repository it is the first one.
+///
+/// If the branch moves meanwhile, it starts again on the new state. That is safe because an edit of
+/// something that exists names the version it means, and fails if that is no longer there.
+pub fn make(who: bs.access.Subject, id: i64, repo: bs.vcs.Repository, w: Wanted) -> Done needs { bs.vcs.VersionControl, bs.pushes.Pushes } fails { Problem } {
+    let from = bs.vcs.RefName.branch(w.branch) ?? fail Problem.BadBranch
+    let to = if w.new_branch is .Some(name) { bs.vcs.RefName.branch(name) ?? fail Problem.BadBranch } else { from.clone() }
+    for _ in 0..TRIES {
+        let parent = tip(repo, from)?
+        if parent is .None && !(git(try bs.vcs.VersionControl.is_empty(repo))?) { fail Problem.NoBranch }
+        let before = if to == from { parent.clone() } else { tip(repo, to)? }
+        if to != from && before is .Some(_) && !w.overwrite { fail Problem.BranchExists }
+        let commit = write(repo, parent, w)?
+        let change = bs.pushes.Change { name: to.full(), old: hex(before), new: .Some(commit.hex()) }
+        match try bs.pushes.Pushes.change_refs(who, id, [change]) {
+            .Ok(_) => return Done { commit, branch: to.short() },
+            .Err(.Outdated { .. }) => continue,
+            .Err(f) => fail Problem.Push(f.clone()),
+        }
+    }
+    fail Problem.Moved
+}
+
+priv fn write(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, w: Wanted) -> bs.vcs.ObjectId needs { bs.vcs.VersionControl } fails { Problem } {
+    let new = bs.vcs.NewCommit { parent, edits: w.edits.clone(), author: w.author.clone(), committer: w.committer.clone(), message: w.message.clone() }
+    let made = bs.vcs.VersionControl.commit(repo, new) catch {
+        bs.vcs.EditProblem.Exists { path } => fail Problem.Edit(.Exists { path }),
+        bs.vcs.EditProblem.Missing { path } => fail Problem.Edit(.Missing { path }),
+        bs.vcs.EditProblem.Changed { path } => fail Problem.Edit(.Changed { path }),
+        bs.vcs.EditProblem.NotAFile { path } => fail Problem.Edit(.NotAFile { path }),
+        bs.vcs.EditProblem.BadPath { path } => fail Problem.Edit(.BadPath { path }),
+        bs.vcs.EditProblem.NothingChanged => fail Problem.Edit(.NothingChanged),
+        e => fail Problem.Git(e),
+    }
+    made.commit
+}
+
+priv fn tip(repo: bs.vcs.Repository, name: bs.vcs.RefName) -> Option<bs.vcs.ObjectId> needs { bs.vcs.VersionControl } fails { Problem } {
+    match git(try bs.vcs.VersionControl.read_ref(repo, name))? { .Some(r) => .Some(r.target.clone()), .None => .None }
+}
+
+priv fn git<T>(move r: Result<T, bs.vcs.Error>) -> T fails { Problem } {
+    match move r { .Ok(value) => value, .Err(e) => fail Problem.Git(e) }
+}
+
+pub fn hex(id: Option<bs.vcs.ObjectId>) -> Option<str> { match id { .Some(one) => .Some(one.hex()), .None => .None } }

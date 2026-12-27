@@ -1,0 +1,75 @@
+/// What our own web interface needs and Forgejo has no address for: who last changed each entry of a
+/// directory, and each line of a file. Both can take long, so both say if they stopped early.
+namespace bs.web.insight
+
+priv const LAST: u32 = 1
+priv const BLAME: u32 = 2
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/last-commits", id: LAST },
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/blame", id: BLAME },
+    ]
+}
+
+/// `ref` and `path` are in the query.
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    let commit = bs.web.find_point(at, call.query("ref") ?? "")?.commit
+    let path = bs.web.path_in_query(call)?
+    if id == LAST { last(mut call, at, commit, path)? } else { blame(mut call, at, commit, path)? }
+}
+
+/// The time for one answer.
+priv const LOOK_MS: u64 = 10_000
+
+@derive(std.Json)
+priv struct Entry { name: str, sha: str }
+
+/// `commits` has each commit once, because many entries can have the same.
+@derive(std.Json)
+priv struct Last { commit: str, entries: Vec<Entry>, commits: Vec<bs.web.CommitShape>, complete: bool }
+
+priv fn last(mut call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let found = bs.web.from_git(try bs.vcs.VersionControl.last_commits(at.git, commit, path, LOOK_MS))?
+    let commits = show(call, at, [f.commit.clone() for f in found.found])?
+    bs.web.reply_json(mut call, 200, Last {
+        commit: commit.hex(), entries: [Entry { name: f.name.lossy(), sha: f.commit.hex() } for f in found.found], commits, complete: !found.is_cut,
+    })?
+}
+
+@derive(std.Json)
+priv struct Before { sha: str, path: str }
+
+/// Lines next to each other from one commit. `original` is where they were in it, and `before` where
+/// to look further into the past.
+@derive(std.Json)
+priv struct Range { first: u64, lines: u64, sha: str, original_first: u64, original_path: str, before: Option<Before> }
+
+@derive(std.Json)
+priv struct Blame { commit: str, ranges: Vec<Range>, commits: Vec<bs.web.CommitShape>, complete: bool }
+
+priv const MOST_LINES: u64 = 5000
+
+/// `first` counts from 1, and `lines` says how many.
+priv fn blame(mut call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let first = std.num.clamp(std.num.parse_u64(call.query("first") ?? "") ?? 1, 1, 1_000_000_000)
+    let lines = std.num.clamp(std.num.parse_u64(call.query("lines") ?? "") ?? MOST_LINES, 1, MOST_LINES)
+    let query = bs.vcs.BlameQuery { at: commit.clone(), path: path.clone(), first, lines, limit_ms: LOOK_MS }
+    let found = bs.web.from_git(try bs.vcs.VersionControl.blame(at.git, query))?
+    let ranges: Vec<Range> = []
+    for r in found.ranges {
+        let before: Option<Before> = match r.before { .Some((id, where)) => .Some(Before { sha: id.hex(), path: where.lossy() }), .None => .None }
+        ranges.push(Range { first: r.first, lines: r.lines, sha: r.commit.hex(), original_first: r.original_first, original_path: r.path.lossy(), before })
+    }
+    let commits = show(call, at, [r.commit.clone() for r in found.ranges])?
+    bs.web.reply_json(mut call, 200, Blame { commit: commit.hex(), ranges, commits, complete: !found.is_cut })?
+}
+
+priv fn show(call: httpd.Call, at: bs.web.At, ids: Vec<bs.vcs.ObjectId>) -> Vec<bs.web.CommitShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let known = bs.web.read_commits(at, ids)?
+    let authors = bs.web.Authors.new(bs.web.site_url(call))
+    let out: Vec<bs.web.CommitShape> = []
+    for (_, c) in known.entries() { out.push(bs.web.commit_shape(at.it, c, mut authors, true)?) }
+    out
+}
