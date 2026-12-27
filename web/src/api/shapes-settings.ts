@@ -2,8 +2,14 @@ import type { OfRepo } from './shapes';
 
 /** What the server says about the pages of settings and administration. docs/WEB.md has them. */
 
-export interface GeneralData extends OfRepo {
+/** Every section of the settings of a repository. */
+interface OfSettings extends OfRepo {
   page: 'settings';
+  /** The names of those that this person may see. */
+  sections: string[];
+}
+
+export interface GeneralData extends OfSettings {
   section: 'general';
   facts: {
     size: number;
@@ -27,20 +33,18 @@ export interface Collaborator {
   permission: Role;
 }
 
-export interface CollaboratorsData extends OfRepo {
-  page: 'settings';
-  section: 'collaborators';
+export interface CollaboratorsData extends OfSettings {
+  section: 'people';
   collaborators: Collaborator[];
 }
 
-export interface OwnershipData extends OfRepo {
-  page: 'settings';
-  section: 'ownership';
+export interface DangerData extends OfSettings {
+  section: 'danger';
   /** Who the repository can go to. Empty for those who may not give it away. */
   receivers: { name: string; organisation: boolean }[];
 }
 
-export type RepositorySettings = GeneralData | CollaboratorsData | OwnershipData;
+export type RepositorySettings = GeneralData | CollaboratorsData | DangerData;
 
 interface OfAccount {
   page: 'account-settings';
@@ -279,8 +283,4 @@ export interface ServerData extends OfSite {
 }
 
 export type Administration =
-  | PeopleData
-  | PersonData
-  | InvitationsData
-  | RepositoriesData
-  | ServerData;
+  PeopleData | PersonData | InvitationsData | RepositoriesData | ServerData;

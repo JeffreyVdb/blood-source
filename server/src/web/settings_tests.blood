@@ -160,21 +160,23 @@ test "settings of a repository are for those who administer it" {
         let v = settle_village(store.handle(), tmp.join("data")?)?
         let t = v.town
         let page = "$PAGES/bob/vault/settings"
-        for section in ["general", "collaborators", "ownership"] {
+        for section in [s.name.clone() for s in bs.web.page.repository_settings.all_sections()] {
             assert field(expect(t, t.bob, "GET", "$page/$section", "", 200)?, "section") == section
             for who in [stranger(), t.carol.clone(), v.narrow.clone()] { let _ = expect(t, who, "GET", "$page/$section", "", 404)? }
             for who in [v.dave.clone(), v.erin.clone()] { let _ = expect(t, who, "GET", "$page/$section", "", 403)? }
         }
         let _ = expect(t, t.bob, "GET", "$page/access", "", 404)?
+        // The interface makes its links from this list.
+        assert expect(t, t.bob, "GET", page, "", 200)?.contains(r#""section":"general","sections":["general","people","danger"]"#)
         assert expect(t, t.bob, "GET", page, "", 200)?.contains(r#""names":["main","side/x"],"more":false"#)
-        assert expect(t, t.bob, "GET", "$page/collaborators", "", 200)?.contains(r#""name":"dave","full_name":"","agent":false,"permission":"read""#)
+        assert expect(t, t.bob, "GET", "$page/people", "", 200)?.contains(r#""name":"dave","full_name":"","agent":false,"permission":"read""#)
         // Where it could go: his organisations, and not himself, because he has it.
-        let to = expect(t, t.bob, "GET", "$page/ownership", "", 200)?
+        let to = expect(t, t.bob, "GET", "$page/danger", "", 200)?
         assert to.contains(r#"{"name":"acme","organisation":true}"#) && !to.contains(r#"{"name":"bob""#)
 
         // Somebody who administers it without owning it is told no names.
         let _ = expect(t, t.bob, "PUT", "/api/v1/repos/bob/vault/collaborators/erin", r#"{"permission":"admin"}"#, 204)?
-        assert expect(t, v.erin, "GET", "$page/ownership", "", 200)?.contains("\"receivers\":[]")
+        assert expect(t, v.erin, "GET", "$page/danger", "", 200)?.contains("\"receivers\":[]")
         let _ = expect(t, v.erin, "PATCH", "/api/v1/repos/bob/vault", r#"{"private":false}"#, 403)?
 
         // An archived one can still be looked at, and taken back.

@@ -11,6 +11,7 @@ const page = (path: string, load: Load) => ({
   preload: fetchForRoute,
 });
 
+const loadAdministration = () => import('../features/administration/AdministrationPage');
 const loadSource = () => import('../features/source/SourcePage');
 const loadCommits = () => import('../features/commits/CommitsPage');
 
@@ -43,7 +44,10 @@ export const ROUTES = [
   { path: '/user/login', component: lazy(() => import('../features/sign-in/SignInPage')) },
   { path: '/invite', component: lazy(() => import('../features/invite/InvitePage')) },
   page('/user/settings/*section', () => import('../features/account-settings/AccountSettingsPage')),
-  page('/admin/*section', () => import('../features/administration/AdministrationPage')),
+  // Not `/admin/*section`: a rest counts for less than the two names of a repository.
+  page('/admin', loadAdministration),
+  page('/admin/:section', loadAdministration),
+  page('/admin/people/:name', loadAdministration),
   page('/explore/:what', () => import('../features/explore/ExplorePage')),
   page('/repo/create', () => import('../features/new-repository/NewRepositoryPage')),
   page('/org/create', () => import('../features/new-organisation/NewOrganisationPage')),

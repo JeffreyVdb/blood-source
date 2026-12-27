@@ -1,7 +1,7 @@
 /// The pages that change something: settings of repositories, accounts, organisations and the site, and
-/// making new ones. This file has those of repositories. [[own]] has those of the account that asks, and
-/// [[site]] those for administrators. Those of organisations, and making something new, only say yet
-/// what they are.
+/// making new ones. [[repository_settings]] has those of repositories, [[own]] those of the account that
+/// asks, and [[site]] those for administrators. Those of organisations, and making something new, only
+/// say yet what they are.
 namespace bs.web.page.settings
 
 priv const REPOSITORY: u32 = 1
@@ -36,8 +36,8 @@ pub fn routes() -> Vec<bs.web.Route> {
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     match id {
-        REPOSITORY => return of_repository(mut call, "general")?,
-        REPOSITORY_SECTION => return of_repository(mut call, bs.web.word(call, "section")?)?,
+        REPOSITORY => return bs.web.page.repository_settings.reply_section(mut call, "")?,
+        REPOSITORY_SECTION => return bs.web.page.repository_settings.reply_section(mut call, bs.web.word(call, "section")?)?,
         USER => return bs.web.page.own.reply_section(mut call, "profile")?,
         USER_SECTION => return bs.web.page.own.reply_section(mut call, bs.web.word(call, "section")?)?,
         AGENT => return bs.web.page.own.reply_agent(mut call)?,
@@ -57,96 +57,4 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         _ => "new-organisation",
     }
     bs.web.page.reply(mut call, bs.web.page.Name { page })?
-}
-
-// Repositories
-
-/// What nobody can change.
-@derive(std.Json)
-priv struct Facts {
-    size: i64,
-    created_at: str,
-    /// When Git last packed new objects together, and when it last packed everything.
-    packed_at: Option<str>,
-    packed_all_at: Option<str>,
-    /// When that last failed, if it has not worked since.
-    failed_at: Option<str>,
-}
-
-@derive(std.Json)
-priv struct Branches {
-    names: Vec<str>,
-    /// Whether there are others.
-    more: bool,
-}
-
-@derive(std.Json)
-priv struct General { page: str, section: str, repo: bs.web.page.RepoShape, facts: Facts, branches: Branches }
-
-@derive(std.Json)
-priv struct Collaborator { name: str, full_name: str, agent: bool, permission: str }
-
-@derive(std.Json)
-priv struct Collaborators { page: str, section: str, repo: bs.web.page.RepoShape, collaborators: Vec<Collaborator> }
-
-/// Who could get the repository.
-@derive(std.Json)
-priv struct Receiver { name: str, organisation: bool }
-
-@derive(std.Json)
-priv struct Ownership { page: str, section: str, repo: bs.web.page.RepoShape, receivers: Vec<Receiver> }
-
-/// The settings of a repository. They stay readable while it is archived, although `decide` refuses to
-/// change most of them: how else would somebody find out how to unarchive it?
-priv fn of_repository(mut call: httpd.Call, section: str) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let shown = bs.web.page.show(call, .ReadRepository)?
-    if shown.at.caller is .None { fail bs.accounts.Problem.Refused(.SignIn) }
-    if !shown.at.it.permission.includes(.Admin) { fail bs.accounts.Problem.Refused(.Permission) }
-    let page = "settings"
-    let r = shown.at.it.clone()
-    let who = shown.at.who.clone()
-    match section {
-        "general" => {
-            let found = bs.browse.Refs.list(r.id, bs.browse.RefQuery { kind: .Branch, text: "", first: r.default_branch.clone(), skip: 0, limit: bs.db.MOST_ON_PAGE })?
-            let branches = Branches { names: [b.name.clone() for b in found.items], more: found.more }
-            bs.web.page.reply(mut call, General { page, section: section.clone(), repo: shown.repo, facts: facts_of(r)?, branches })?
-        },
-        "collaborators" => {
-            let out: Vec<Collaborator> = []
-            for c in bs.web.from_repositories(try bs.repositories.Repositories.collaborators(who, r.id))? {
-                let a = bs.accounts.Accounts.get(who, c.account_id)?
-                let permission = match c.permission { .Admin => "admin", .Write => "write", .Read => "read" }
-                out.push(Collaborator { name: a.name.clone(), full_name: a.full_name.clone(), agent: a.kind is .Agent, permission })
-            }
-            bs.web.page.reply(mut call, Collaborators { page, section: section.clone(), repo: shown.repo, collaborators: out })?
-        },
-        "ownership" => {
-            let me = shown.at.signed_in()?
-            let receivers = if r.permission is .Owner { receivers_for(me, r)? } else { [] }
-            bs.web.page.reply(mut call, Ownership { page, section: section.clone(), repo: shown.repo, receivers })?
-        },
-        _ => fail bs.web.missing(),
-    }
-}
-
-priv fn facts_of(r: bs.repositories.Repository) -> Facts needs { bs.oversight.Oversight } fails { bs.accounts.Problem } {
-    let kept = bs.oversight.Oversight.upkeep(r.id)?
-    let (packed, all, failed): (Option<i64>, Option<i64>, Option<i64>) = match kept {
-        .Some(u) => (u.last_repack_at, u.last_full_at, u.last_error_at),
-        .None => (.None, .None, .None),
-    }
-    Facts {
-        size: r.size, created_at: bs.web.time_text(r.created_at), packed_at: bs.web.time_or_none(packed), packed_all_at: bs.web.time_or_none(all),
-        failed_at: bs.web.time_or_none(failed),
-    }
-}
-
-/// Oneself, and the organisations where one may create repositories. Not the owner of now.
-priv fn receivers_for(me: bs.identify.Caller, r: bs.repositories.Repository) -> Vec<Receiver> needs { bs.web.Services } fails { bs.accounts.Problem } {
-    let out: Vec<Receiver> = []
-    if me.account != r.owner_id { out.push(Receiver { name: me.name.clone(), organisation: false }) }
-    for m in bs.web.page.organisations_of(me)? {
-        if m.role != .Reader && m.id != r.owner_id { out.push(Receiver { name: m.name.clone(), organisation: true }) }
-    }
-    out
 }

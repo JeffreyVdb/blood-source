@@ -199,6 +199,14 @@ export async function forget(below = ''): Promise<void> {
   await Promise.all(again);
 }
 
+/**
+ * Forgets everything before going elsewhere, when what is on the screen has another address now, or
+ * is gone. It stays on the screen without being asked for again, until the next page is there.
+ */
+export function startAnew(): void {
+  entries.clear();
+}
+
 /** After the network comes back: asks for what is on the screen without a good answer. */
 export function askAgain(): void {
   for (const entry of entries.values()) {

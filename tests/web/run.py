@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Opens the interface of the real server in the installed Chrome: `tests/web/run.py BINARY`.
 
-pages.mjs has the tests. There is no Chrome for Linux on arm64, so they are skipped there. Anywhere
+Every .mjs here with tests in it is run: pages.mjs, and one for each part of the interface. There is no Chrome for Linux on arm64, so they are skipped there. Anywhere
 else a missing browser is an error: set CHROME to one that is not in a usual place.
 """
 
@@ -19,6 +19,8 @@ from web import example  # noqa: E402
 
 FIND = "import { findChrome } from './browser.mjs'; console.log(findChrome() ?? '')"
 
+TESTS = sorted(str(file) for file in HERE.glob("*.mjs") if '"node:test"' in file.read_text())
+
 
 def main():
     if platform.machine() in ("aarch64", "arm64") and "CHROME" not in os.environ:
@@ -34,7 +36,7 @@ def main():
         w = example.Example(Path(top).resolve(), big=60_000)
         try:
             server = {"address": f"http://{w.server.address}", "people": w.people_for_browsers()}
-            done = subprocess.run(["node", "--test", "--test-reporter=spec", *sys.argv[2:], str(HERE / "pages.mjs")], env={**os.environ, "EXAMPLE": json.dumps(server)}, timeout=300)
+            done = subprocess.run(["node", "--test", "--test-reporter=spec", *sys.argv[2:], *TESTS], env={**os.environ, "EXAMPLE": json.dumps(server)}, timeout=300)
             problems = w.server.problems()
         finally:
             w.close()

@@ -60,6 +60,13 @@
   font: 650 1rem/1.4 var(--sans);
 }
 
+/* The place for an error takes no room until there is one. */
+.setting > [role='alert']:empty,
+.setting > [role='status']:empty,
+.settings-main > [role='alert']:empty {
+  display: none;
+}
+
 .not-offered {
   display: flex;
   gap: var(--s2);
@@ -151,6 +158,11 @@
   margin-top: calc(1.55em + 6px);
 }
 
+/* A button alone has no label above it that it has to stand beside. */
+.rows .line-form:not(:has(.field)) > .button {
+  margin-top: 0;
+}
+
 .scopes {
   display: grid;
   gap: var(--s2);
@@ -199,7 +211,86 @@ details[open] > summary {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--s1);
   }
+  .line-form > .field,
+  .line-form > div:has(> .field) {
+    flex-basis: 100%;
+  }
   .line-form > .button {
     margin-top: 0;
   }
+  /* What stands before the name stays before it. */
+  .things > li > :first-child:not(.thing) + .thing {
+    flex-basis: calc(100% - 56px);
+  }
+}
+.email-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.collected {
+  display: grid;
+  gap: var(--s2);
+  max-width: 560px;
+}
+.collected-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.collected-list li {
+  padding-right: 2px;
+  overflow-wrap: anywhere;
+}
+.collected-list button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-full);
+  background: none;
+  cursor: pointer;
+}
+.collected-list button:hover {
+  background: var(--hover);
+}
+.collected-list .icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* The administration */
+.list-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+}
+.search {
+  position: relative;
+  flex: 1 1 260px;
+  max-width: 480px;
+}
+.search .icon {
+  position: absolute;
+  top: calc(50% - 0.625em);
+  left: 12px;
+  pointer-events: none;
+}
+.search .input {
+  padding-left: 42px;
+}
+.person-head,
+.agent-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s4);
+  max-width: 760px;
+}
+.agent-head {
+  display: grid;
+  gap: var(--s2);
 }

@@ -21,6 +21,10 @@ export function sizeInWords(bytes: number): string {
   return `${size.toLocaleString('en-GB', { maximumFractionDigits: digits })} ${UNITS[unit]}`;
 }
 
+/** The server measures a repository when it tidies it up, so after a push there may be no size yet. */
+export const measuredInWords = (bytes: number) =>
+  bytes > 0 ? sizeInWords(bytes) : 'Not measured yet';
+
 const day = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long' });
 
 /** '3 March 2026', in the clock of the browser. */
@@ -32,20 +36,28 @@ export const counted = (count: number, one: string, many = `${one}s`) =>
 
 /** What a browser calls itself, in words that people know. */
 export function browserInWords(agent: string): string {
-  const browser =
-    /\b(?:Edg|EdgA|EdgiOS)\//.test(agent) ? 'Edge'
-    : /\b(?:OPR|Opera)\//.test(agent) ? 'Opera'
-    : /\b(?:Firefox|FxiOS)\//.test(agent) ? 'Firefox'
-    : /\b(?:Chrome|CriOS|Chromium)\//.test(agent) ? 'Chrome'
-    : /\bVersion\/.*Safari\//.test(agent) ? 'Safari'
-    : undefined;
-  const system =
-    /\b(?:iPhone|iPad)\b/.test(agent) ? 'iOS'
-    : /\bAndroid\b/.test(agent) ? 'Android'
-    : /\bWindows\b/.test(agent) ? 'Windows'
-    : /\bMac OS X\b/.test(agent) ? 'macOS'
-    : /\bLinux\b/.test(agent) ? 'Linux'
-    : undefined;
+  const browser = /\b(?:Edg|EdgA|EdgiOS)\//.test(agent)
+    ? 'Edge'
+    : /\b(?:OPR|Opera)\//.test(agent)
+      ? 'Opera'
+      : /\b(?:Firefox|FxiOS)\//.test(agent)
+        ? 'Firefox'
+        : /\b(?:Chrome|CriOS|Chromium)\//.test(agent)
+          ? 'Chrome'
+          : /\bVersion\/.*Safari\//.test(agent)
+            ? 'Safari'
+            : undefined;
+  const system = /\b(?:iPhone|iPad)\b/.test(agent)
+    ? 'iOS'
+    : /\bAndroid\b/.test(agent)
+      ? 'Android'
+      : /\bWindows\b/.test(agent)
+        ? 'Windows'
+        : /\bMac OS X\b/.test(agent)
+          ? 'macOS'
+          : /\bLinux\b/.test(agent)
+            ? 'Linux'
+            : undefined;
   if (!browser) return agent.trim() ? agent : 'An unknown program';
   return system ? `${browser} on ${system}` : browser;
 }

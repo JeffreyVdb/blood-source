@@ -159,12 +159,7 @@ export function ShownOnce(props: { title: string; text: string; copy: string; ab
 }
 
 /** A field for the name of somebody, with those who fit below it. */
-export function PersonField(props: {
-  name: string;
-  label: string;
-  hint?: string;
-  error?: string;
-}) {
+export function PersonField(props: { name: string; label: string; hint?: string; error?: string }) {
   const id = createUniqueId();
   const [found, setFound] = createSignal<Account[]>([]);
   let asked = 0;
@@ -235,7 +230,7 @@ function AskBeforeLeaving() {
   });
 
   return (
-    <Show when={leaving()}>
+    <Show when={leaving()} keyed>
       {(event) => (
         <Dialog title="Leave without saving?" onClose={() => setLeaving(undefined)}>
           <p>What you typed on this page is not saved. If you leave, it is gone.</p>
@@ -247,9 +242,8 @@ function AskBeforeLeaving() {
               class="button quiet"
               type="button"
               onClick={() => {
-                const { retry } = event();
                 setLeaving(undefined);
-                retry(true);
+                event.retry(true);
               }}
             >
               Leave without saving
