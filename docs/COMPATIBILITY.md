@@ -164,6 +164,36 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 | `repos/{owner}/{repo}/blame?ref=&path=&first=&lines=` | Which commit each range of lines comes from, at most 5000 lines, with the same `complete` |
 | `invitations`, `invitations/{id}` | For administrators: list, create, revoke. The code is shown once |
 
+### Reviews: what is the same, and what differs from Forgejo and Gitea
+
+`tests/reviews/shapes.json` has the names and types of the fields from the descriptions of both servers, put together, and `tests/reviews/run.py` compares our answers with them. What the values mean comes from the descriptions, from answers of a public Forgejo server and from what T3 Code reads. No client has been run against these addresses yet. `P` is `repos/{owner}/{repo}/pulls/{index}`.
+
+| Operation under `/api/v1` | Whose | Here |
+|---|---|---|
+| `GET`, `POST P/reviews` | both | Yes. A review can be sent with all its comments, and is there as a whole or not at all |
+| `GET`, `POST`, `DELETE P/reviews/{id}` | both | Yes. `DELETE` is only for one that is not submitted: else 403 |
+| `PUT P/reviews/{id}` | Gitea | Yes. The text before is kept |
+| `GET P/reviews/{id}/comments` | both | Yes |
+| `POST P/reviews/{id}/comments`, `GET`, `DELETE P/reviews/{id}/comments/{comment}` | Forgejo | Yes. Adding is for the author of the review |
+| `POST P/reviews/{id}/dismissals`, `/undismissals` | both | Yes, for administrators and for one's own |
+| `POST`, `DELETE P/requested_reviewers` | both | Yes, for people and agents. `team_reviewers` with a name in it is refused with 422 |
+| `POST P/comments/{id}/replies` | Gitea | Yes |
+| `POST repos/{owner}/{repo}/pulls/comments/{id}/resolve`, `/unresolve` | Gitea | Yes |
+| `GET repos/{owner}/{repo}/reviewers` | both | The people and agents who may write, for whoever may write. Everybody who can read can be asked |
+
+- The shared operations name the same success codes in both descriptions, so nothing had to be decided. Gitea names no codes for failures. We answer with those of Forgejo's description, also where our own addresses say 409: here that is 422.
+- `position` and `original_position` are the **first** line on the new and on the old side, and the other one is 0. `extra_lines_count` is the number of lines after it, as in Forgejo. Gitea does not have this field.
+- `path`, `position` and `commit_id` are those of the present diff. A comment that is outdated keeps the ones that it was written with. Nothing else in these fields says that it is outdated.
+- `original_commit_id` is the head that the comment was written at. Forgejo answers with an empty text there.
+- `diff_hunk` ends with the last line that the comment is about.
+- `event` can be `APPROVED`, `REQUEST_CHANGES`, `COMMENT`, or `PENDING` or nothing for a review that is kept for its author. `APPROVE` is taken for `APPROVED`.
+- A line that the diff does not have is refused with 422. So is a commit that does not belong to the merge request.
+- `official` is only told to those who may write. To others it is always `false`, because it says who has rights in the repository.
+- `POST P/requested_reviewers` answers with one entry for each account, with the state `REQUEST_REVIEW` and the `id` 0. Those entries are not in `GET P/reviews`, as they are in Forgejo.
+- `html_url` ends in `#issuecomment-` and a number, which for a review is that of its entry in the timeline.
+
+Our own addresses, under `/api/blood-source/v1` and `P`: `conversations` with everything that is said at lines and where it is now, `/{id}/replies`, `/resolve` and `/unresolve`; `pending-review` for the review that one is writing; `line-comments/{id}` with `/restore`, `/revisions` and `/reactions`; `reviews/{id}` and `/revisions`.
+
 ### Errors
 
 An error has Forgejo's `message` and `url`, and two fields of our own that its clients ignore: `code`, which never changes, and `values` with the facts in the sentence. `server/src/errors/codes.txt` lists them, and [WEB.md](WEB.md#errors) explains them.

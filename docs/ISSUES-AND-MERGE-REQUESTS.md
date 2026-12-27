@@ -68,7 +68,7 @@ Four actions of `bs.access` are new. An archived repository refuses the last thr
 | `draft`, `ready` | |
 | `review` | `{"review": id}` |
 | `review-requested`, `review-unrequested` | `{"account": id}` |
-| `review-dismissed` | `{"review": id, "reason"}` |
+| `review-dismissed`, `review-restored` | `{"review": id, "reason"}`, `{"review": id}` when a dismissal is undone |
 | `merged` | `{"method", "commit", "onto", "by_hand"}` |
 | `auto-merge`, `auto-merge-ended` | `{"method"}`, `{"reason"}` |
 
@@ -125,7 +125,14 @@ Deleting the branch afterwards is a change of its own. It is lost if the server 
 - Nobody approves or asks for changes on their own merge request. An agent counts as the person it belongs to, and the other way round: neither approves what the other proposes.
 - The last review with a verdict counts for each account. Whether an approval counts for a protected branch is up to its rule.
 - A push makes reviews of earlier heads stale. The rule says whether that dismisses or ignores them.
-- **Comments at lines** keep the commits, lines and the piece of the diff for which they were written. When the head moves, `git diff` between the old and the new head says where the lines went. If they changed or are gone, the comment is outdated: it stays, with its piece of the diff. The first comment begins a conversation, which can be resolved and taken up again.
+- **Comments at lines** keep the commits, lines and the piece of the diff for which they were written. If the lines changed or are gone, the comment is outdated: it stays, with its piece of the diff. The first comment begins a conversation, which can be resolved and taken up again by the author of the merge request, by whoever began it, and by whoever may write.
+- **A place follows from where the comment was written and from the present diff, never from the place before.** `bs.reviews.follow_head` asks `git diff` what happened to the lines between the head of then and the head of now, or for the old side between the two merge bases, and whether the file is still in the diff. So it can run twice or at once, it does not matter which pushes it missed, and when the head goes back to what it was, so do the comments. `line_comments.placed_at` and `placed_base` say for which head and merge base `now_*` is right. Whoever reads conversations runs it first.
+- Any line of a file that the merge request changes can be commented on, also one that the diff only shows when it is opened further. Not in files that are binary or larger than 2 MiB.
+- An answer belongs to the review that the conversation began with. A comment without a review is one of its own, with the state `comment`. It does not end a request for a review, as any other review does.
+- Numbers of comments at lines begin after 1,000,000,000,000. So they are never the number of an entry in the timeline, and an address such as `issues/comments/{id}` can tell them apart.
+- If the last verdict of an account is dismissed, it has none. An approval before it does not come back.
+- A review that was submitted cannot be deleted, only dismissed: by administrators, and by its author.
+- A comment that is deleted can come back for 30 days. If others answered it, an empty place stays where it was.
 
 ## Protected branches
 
@@ -159,6 +166,6 @@ Deleting the branch afterwards is a change of its own. It is lost if the server 
 
 Written in the transaction of the change, with the number of the issue row in `issue`, and `number`:
 
-`issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.draft`, `merge.ready`. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`), `protection.changed`, `settings.changed`, `webhook.changed`.
+`issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.review-dismissed` (`review`, `dismissed`: true or false), `merge.conversation` (`line`, `resolved`), `merge.draft`, `merge.ready`. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`), `protection.changed`, `settings.changed`, `webhook.changed`. A comment at a line has `line` instead of `entry`, and the text of a review `review`. `merge.comment-restored` (`line`) says that one came back.
 
 `.edited` has `from_title` or `from_body` if they changed. Labels, assignees and milestones have `added` and `removed`, as numbers.
