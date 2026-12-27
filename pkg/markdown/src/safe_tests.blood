@@ -1,0 +1,263 @@
+/// Whether a page is what `Page` promises: read again by a parser that knows nothing of how it was made.
+namespace markdown
+
+/// One line that says what is wrong with a page, or nothing. It is stricter than a browser: whatever it
+/// lets through has only elements, attributes, classes and addresses of its own lists, is nested properly,
+/// and holds nothing that a browser would move elsewhere.
+priv fn fault(page: str) -> Option<str> {
+    let s: [u8] = page
+    let open: Vec<str> = []
+    let i: u64 = 0
+    while i < s.len {
+        let c = s[i]
+        if c == '>' || c == '"' || c == 0 { return .Some("a bare character at $i") }
+        if c == '&' {
+            let end = std.bytes.find_byte(s, i, s.len, ';')
+            if !is_ours(s[i..std.num.min(end + 1, s.len)]) { return .Some("an entity at $i") }
+            i = end + 1
+            continue
+        }
+        if c != '<' {
+            if c > ' ' && open.len() > 0 && in_frame(open[open.len() - 1]) { return .Some("text between cells at $i") }
+            i += 1
+            continue
+        }
+        let closing = at(s, i + 1) == '/'
+        let from = if closing { i + 2 } else { i + 1 }
+        let j = from
+        while std.text.is_ascii_alnum(at(s, j)) { j += 1 }
+        let name = std.text.from_utf8_lossy(s[from..j])
+        if closing {
+            let top = open.pop() ?? ""
+            if at(s, j) != '>' || top != name { return .Some("</$name> closes <$top> at $i") }
+            i = j + 1
+            continue
+        }
+        if !known_tag(name) { return .Some("<$name> at $i") }
+        if misplaced(open, name) { return .Some("<$name> in the wrong place at $i") }
+        let rel = false
+        let outside = false
+        while at(s, j) == ' ' {
+            let start = j + 1
+            j = start
+            while at(s, j) == '-' || std.text.is_ascii_lower(at(s, j)) { j += 1 }
+            let key = std.text.from_utf8_lossy(s[start..j])
+            let value: [u8] = b""
+            if at(s, j) == '=' {
+                if at(s, j + 1) != '"' { return .Some("no quote at $j") }
+                let end = std.bytes.find_byte(s, j + 2, s.len, '"')
+                value = s[j + 2..end]
+                j = end + 1
+            }
+            if !known_value(name, key, value) { return .Some("$name $key=${std.text.from_utf8_lossy(value)}") }
+            if key == "rel" { rel = true }
+            if key == "href" && std.bytes.starts_with(value, "http") { outside = true }
+        }
+        if at(s, j) != '>' { return .Some("the tag at $i does not end") }
+        if outside != rel { return .Some("rel at $i") }
+        i = j + 1
+        if !(name == "br" || name == "hr" || name == "img" || name == "input" || name == "wbr") { open.push(move name) }
+    }
+    if open.len() > 0 { .Some("<${open[0]}> stays open") } else { .None }
+}
+
+priv fn is_ours(entity: [u8]) -> bool {
+    for e in ["&amp;", "&lt;", "&gt;", "&quot;", "&#13;"] { if std.bytes.eq(entity, e) { return true } }
+    false
+}
+
+priv fn in_frame(name: str) -> bool { name == "table" || name == "thead" || name == "tbody" || name == "tfoot" || name == "tr" }
+
+priv fn known_tag(name: str) -> bool {
+    match name {
+        "a" | "abbr" | "b" | "blockquote" | "br" | "caption" | "cite" | "code" | "dd" | "del" | "details" | "dfn" | "div"
+            | "dl" | "dt" | "em" | "figcaption" | "figure" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "hr" | "i"
+            | "img" | "input" | "ins" | "kbd" | "li" | "mark" | "ol" | "p" | "pre" | "q" | "s" | "samp" | "section"
+            | "small" | "span" | "strong" | "sub" | "summary" | "sup" | "table" | "tbody" | "td" | "tfoot" | "th"
+            | "thead" | "tr" | "tt" | "ul" | "var" | "wbr" => true,
+        _ => false,
+    }
+}
+
+/// Places where a browser would close or move something.
+priv fn misplaced(open: Vec<str>, name: str) -> bool {
+    let top = if open.len() > 0 { open[open.len() - 1].clone() } else { "" }
+    match name {
+        "tr" => return !(top == "tbody" || top == "thead" || top == "tfoot"),
+        "td" | "th" => return top != "tr",
+        "thead" | "tbody" | "tfoot" | "caption" => return top != "table",
+        "li" => return !(top == "ul" || top == "ol"),
+        "dt" | "dd" => return top != "dl",
+        _ => (),
+    }
+    if in_frame(top) || open.len() > MOST_DEPTH + 10 { return true }
+    if name == "a" { for o in open { if o == "a" { return true } } }
+    let block = match name {
+        "blockquote" | "details" | "div" | "dl" | "figcaption" | "figure" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "hr"
+            | "ol" | "p" | "pre" | "section" | "summary" | "table" | "ul" => true,
+        _ => false,
+    }
+    if name.len == 2 && name.starts_with("h") && name != "hr" && top.len == 2 && top.starts_with("h") { return true }
+    if !block { return false }
+    let i = open.len()
+    while i > 0 {
+        i -= 1
+        if open[i] == "p" { return true }
+        if open[i] == "td" || open[i] == "th" || open[i] == "caption" { return false }
+    }
+    false
+}
+
+priv fn known_value(tag: str, key: str, value: [u8]) -> bool {
+    for c in value { if c == '<' || c == '>' || c == 0 { return false } }
+    let v = std.text.from_utf8_lossy(value)
+    match key {
+        "href" => {
+            if tag != "a" { return false }
+            if v.starts_with("#") { return v == "#" || v.starts_with("#user-content-") }
+            if !printable(value) { return false }
+            if v.starts_with("https://") { return value.len > 8 && value[8] != '/' }
+            if v.starts_with("http://") { return value.len > 7 && value[7] != '/' }
+            v.starts_with("mailto:") || (v.starts_with("/o/r/src/branch/main/") && !climbs(value))
+        }
+        "src" => tag == "img" && printable(value) && v.starts_with("/o/r/raw/branch/main/") && !climbs(value),
+        "id" => v.starts_with("user-content-"),
+        "class" => match v {
+            "code" | "anchor" | "table" | "task" | "alert note" | "alert tip" | "alert important" | "alert warning"
+                | "alert caution" | "alert-title" | "remote-image" | "footnote-ref" | "footnotes" | "footnote-back"
+                | "plain" | "kw" | "ty" | "at" | "fn" | "st" | "nu" | "co" => true,
+            _ => false,
+        },
+        "rel" => tag == "a" && v == "nofollow noopener noreferrer",
+        "type" => tag == "input" && v == "checkbox",
+        "disabled" | "checked" => tag == "input" && value.len == 0,
+        "alt" | "loading" | "height" => tag == "img",
+        "width" => tag == "img" || tag == "td" || tag == "th",
+        "open" => tag == "details" && value.len == 0,
+        "align" | "valign" | "colspan" | "rowspan" | "start" | "title" | "dir" | "aria-label" | "role" | "tabindex" => true,
+        _ => false,
+    }
+}
+
+priv fn printable(value: [u8]) -> bool {
+    for c in value { if c <= ' ' || c > '~' || c == '\\' { return false } }
+    true
+}
+
+priv fn climbs(value: [u8]) -> bool {
+    let end = std.num.min(std.bytes.find_byte(value, 0, value.len, '?'), std.bytes.find_byte(value, 0, value.len, '#'))
+    let path = std.text.ascii_lower_str(std.text.from_utf8_lossy(value[0..end]))
+    for part in std.text.split(std.text.replace(path, "%2e", "."), "/") { if part == "." || part == ".." { return true } }
+    false
+}
+
+priv fn safe(text: str) -> str needs { std.r#test.Asserts } {
+    let page = render(text, docs())
+    if fault(page) is .Some(why) { std.r#test.fail_msg("$why\nfrom $text\npage $page") }
+    page
+}
+
+test "the parser of these tests sees what is wrong" {
+    for bad in [
+        "<script>", "<p>", "<p></b>", "<p onclick=\"x\"></p>", "<p style=\"x\"></p>", "<a href=\"javascript:x\"></a>", "a > b", "&copy;",
+        "<a href=\"//evil\"></a>", "<a href=\"https://e.org\"></a>", "<div id=\"app\"></div>", "<p class=\"dialog\"></p>", "<p><div></div></p>",
+        "<table><tr></tr></table>", "<table>x</table>", "<a href=\"#\"><a href=\"#\"></a></a>", "<img src=\"https://e.org/x.png\">",
+        "<a href=\"/o/r/src/branch/main/../x\"></a>", "<a href=\"/o/r/src/branch/main/%2E%2e/x\"></a>", "<p title=x></p>", "<a href=\"/x\"></a>",
+    ] { if fault(bad) is .None { std.r#test.fail_msg(bad) } }
+    assert fault("<p>a &lt; <a href=\"https://e.org\" rel=\"nofollow noopener noreferrer\">b</a></p>") is .None
+}
+
+/// Ways to smuggle a script past a filter: spellings of tags, handlers and addresses, and markup that a
+/// parser reads differently the second time.
+test "no script gets through" {
+    let texts = [
+        "<script>alert(1)</script>", "<SCRIPT SRC=//e.org/x.js></SCRIPT>", "<scr<script>ipt>alert(1)</scr</script>ipt>",
+        "<script\n>alert(1)</script\t>", "<script/x>alert(1)</script>", "<<script>alert(1)//<</script>", "<script src=//e.org/x.js <b>",
+        "<img src=x onerror=alert(1)>", "<img src=x onerror\n=\nalert(1)>", "<img/src=x/onerror=alert(1)>", "<img src=\"x\"onerror=\"alert(1)\">",
+        "<img src='x' alt='\" onerror=alert(1) x=\"'>", "<img alt=\"<img src=x onerror=alert(1)>\" src=a.png>", "<img src=x title='</a><script>alert(1)</script>'>",
+        "<img src=\"javascript:alert(1)\">", "<img src=data:image/svg+xml;base64,PHN2Zz4=>", "<img src=x srcset=\"https://e.org 1x\">",
+        "<img \"\"\"><script>alert(1)</script>\">", "<img src onerror=alert(1)//", "<img src=`x`onerror=alert(1)>",
+        "<a href=\"javascript:alert(1)\">x</a>", "<a href=\"JaVaScRiPt:alert(1)\">x</a>", "<a href=\" \u{1}javascript:alert(1)\">x</a>",
+        "<a href=\"java\tscript:alert(1)\">x</a>", "<a href=\"java&Tab;script:alert(1)\">x</a>", "<a href=\"java&NewLine;script&colon;alert(1)\">x</a>",
+        "<a href=\"&#106;&#97;&#118;&#97;&#115;&#99;&#114;&#105;&#112;&#116;&#58;alert(1)\">x</a>", "<a href=\"&#x6A&#x61&#x76&#x61&#x73&#x63&#x72&#x69&#x70&#x74&#x3A;alert(1)\">x</a>",
+        "<a href=\"&#0000106avascript:alert(1)\">x</a>", "<a href=\"vbscript:msgbox(1)\">x</a>", "<a href=\"data:text/html,<script>alert(1)</script>\">x</a>",
+        "<a href=\"//e.org\">x</a>", "<a href=\"\\\\e.org\">x</a>", "<a href=\"/\\e.org\">x</a>", "<a href=\"https:e.org\">x</a>", "<a href=\"https:\\\\e.org\">x</a>",
+        "<a href=\"blob:x\">x</a>", "<a href=\"file:///etc/passwd\">x</a>", "<a href=\"x\" href=\"javascript:alert(1)\">x</a>", "<a href='x' target=_blank rel=opener>x</a>",
+        "[x](javascript:alert(1))", "[x](<java\tscript:alert(1)>)", "[x](JAVASCRIPT&colon;alert(1))", "[x](&#x6A;avascript:alert(1))", "[x](\\javascript:alert(1))",
+        "[x](java&#10;script:alert(1))", "[x](data:text/html;base64,PHNjcmlwdD4=)", "[x](vbscript:x)", "[x][r]\n\n[r]: javascript:alert(1)", "![x](javascript:alert(1))",
+        "<javascript:alert(1)>", "<data:text/html,x>", "[x](a.md \"\\\" onmouseover=alert(1) \\\"\")", "![\" onerror=\"alert(1)](a.png)", "[a](https://e.org/\"onclick=\"x)",
+        "[a](<https://e.org/> onclick=x>)", "https://e.org/\"onmouseover=\"alert(1)", "www.e.org/<script>", "a@e.org\"onclick=x",
+        "<svg onload=alert(1)>", "<svg><script>alert(1)</script></svg>", "<svg><a xlink:href=javascript:alert(1)><text>x</text></a></svg>", "<svg/onload=alert(1)>",
+        "<math><mtext><table><mglyph><style><!--</style><img title=\"--&gt;&lt;img src=1 onerror=alert(1)&gt;\">",
+        "<math><mtext></form><form><mglyph><style></math><img src onerror=alert(1)>", "<svg></p><style><a id=\"</style><img src=1 onerror=alert(1)>\">",
+        "<noscript><p title=\"</noscript><img src=x onerror=alert(1)>\">", "<form><math><mtext></form><form><mglyph><svg><mtext><style><path id=\"</style><img onerror=alert(1) src>\">",
+        "<title><a title=\"</title><img src=x onerror=alert(1)>\">", "<textarea></textarea><img src=x onerror=alert(1)>", "<xmp><p title=\"</xmp><img src=x onerror=alert(1)>\">",
+        "<table><a><tr><td><script>alert(1)</script>", "<table><b><tr><i><td>x</i></b>", "<p><table><p>x", "<a href=x><table><a href=y>z", "<select><img src=x onerror=alert(1)></select>",
+        "<!--><img src=x onerror=alert(1)>-->", "<!--a--!><img src=x onerror=alert(1)>-->", "<!-- --\n><img src=x onerror=alert(1)> -->", "<!--[if IE]><script>alert(1)</script><![endif]-->",
+        "<![CDATA[<img src=x onerror=alert(1)>]]>", "<?xml <img src=x onerror=alert(1)>?>", "<!DOCTYPE x [<!ENTITY y \"<script>\">]>", "</p/><img src=x onerror=alert(1)>",
+        "<iframe src=javascript:alert(1)>", "<iframe srcdoc=\"<script>alert(1)</script>\"></iframe>", "<embed src=x>", "<object data=x><param name=x></object>", "<base href=//e.org>",
+        "<meta http-equiv=refresh content=\"0;url=javascript:alert(1)\">", "<link rel=stylesheet href=//e.org/x.css>", "<style>@import '//e.org'</style>", "<style>*{color:red}",
+        "<form action=//e.org><input name=password><button>x</button></form>", "<input autofocus onfocus=alert(1)>", "<button formaction=javascript:alert(1)>x", "<marquee onstart=alert(1)>",
+        "<video src=x onerror=alert(1)>", "<audio src=x onerror=alert(1)>", "<details open ontoggle=alert(1)>", "<body onload=alert(1)>", "<isindex type=image src=1 onerror=alert(1)>",
+        "<div style=\"position:fixed;inset:0\">x</div>", "<div class=\"dialog\" id=app>x</div>", "<p id='x\" onclick=alert(1) y=\"'>x</p>", "<a name=\"app\">x</a>", "<div role=alert tabindex=1 aria-label=x>",
+        "<x-app onclick=alert(1)>x</x-app>", "<p align=\"center\" onclick>x", "<p align='center\" onclick=\"x'>x", "<td colspan='1\" onclick=\"x'>", "<table><td width='1%\" x=\"'>",
+        "```\"><script>alert(1)</script>\n<script>alert(1)</script>\n```", "```js\" onclick=\"x\n</code></pre><script>alert(1)</script>\n```", "`<script>alert(1)</script>`",
+        "# <script>alert(1)</script>", "# \"><img src=x onerror=alert(1)>", "|<script>|\n|-|\n|</td><script>alert(1)</script>|", "[^\"><script>x]\n\n[^\"><script>x]: \"><script>alert(1)</script>",
+        "[^a]\n\n[^a]: </li></ol></section><script>alert(1)</script>", "> [!NOTE]\n> </div></div><script>alert(1)</script>", "- [ ] </li></ul></div><img src=x onerror=alert(1)>",
+        "\u{0}<scr\u{0}ipt>alert(1)</scr\u{0}ipt>", "<img\u{b}src=x\u{c}onerror=alert(1)>", "\u{feff}<script>alert(1)</script>", "\u{ff1c}script\u{ff1e}alert(1)", "<a href=\"\u{a0}javascript:alert(1)\">x</a>",
+        "[x](javascript\u{0}:alert(1))", "\\<script>alert(1)\\</script>", "&lt;script&gt;alert(1)&lt;/script&gt;", "&amp;lt;script&amp;gt;", "<img src=\"a.png\" alt=\"&quot; onerror=&quot;alert(1)\">",
+    ]
+    for t in texts {
+        let _ = safe(t)
+        let _ = safe("a $t b")
+        let _ = safe("- x\n\n  $t\n\n<div>\n\n$t\n")
+        let _ = safe("<table><tr><td>\n\n$t\n\n</td></tr></table>")
+    }
+}
+
+test "HTML that is no HTML shows as text" {
+    same(safe("&lt;script&gt; a < b && c > d \"e\""), "<p>&lt;script&gt; a &lt; b &amp;&amp; c &gt; d &quot;e&quot;</p>\n")
+    same(safe("<script>alert(1)</script>"), "\n")
+    same(safe("a <x-y z=1>b</x-y> <blink>c</blink>"), "<p>a b c</p>\n")
+}
+
+/// Pieces that mean something to Markdown, to HTML or to us.
+priv fn pieces() -> Vec<str> {
+    let xs: Vec<str> = [
+        "<p>", "</p>", "<p align=\"center\">", "<div>", "</div>", "<a href=\"x\">", "<a href=https://e.org>", "<a name=q>", "</a>", "<table>", "</table>", "<tr>", "</tr>",
+        "<td>", "</td>", "<th>", "<thead>", "<tbody>", "<caption>", "</caption>", "</tbody>", "<ul>", "</ul>", "<ol start=3>", "<li>", "</li>", "<dl>", "<dt>", "<dd>",
+        "</dl>", "<b>", "</b>", "<i>", "</i>", "<h1>", "</h1>", "<h2 id=a>", "</h2>", "<details>", "<summary>", "</summary>", "</details>", "<pre>", "</pre>", "<code>",
+        "</code>", "<img src=a.png>", "<img src=\"https://e.org/x.png\" alt=\"a&quot;b\">", "<svg>", "</svg>", "<math>", "<style>", "</style>", "<script>", "</script>",
+        "<!--", "-->", "--!>", "<!-->", "<![CDATA[", "]]>", "<?", "?>", "<br>", "<hr>", "<center>", "</center>", "<blockquote>", "</blockquote>", "<sub>", "</sub>", "<input>",
+        "<span class=x style=y onclick=z>", "</span>", "<a href=javascript:x>", "# ", "## a", "\n", "\n", "\n\n", "\n\n", "    ", "  ", "> ", "> [!NOTE]\n", "- ", "- [ ] ", "1. ",
+        "*", "*", "**", "_", "~~", "`", "```", "\n```js\n", "\n~~~\n", "[", "]", "(", ")", "![", "](", "[a](b)", "![a](https://e.org/b.png)", "![a](b.png)", "[^a]", "[^b]",
+        "\n[^a]: ", "\n[^b]: ", "\n[r]: /x\n", "[r]", "\\", "\"", "'", "&", "&lt;", "&#106;", "&Tab;", "<", ">", "=", "/", "|", "a", "b c", "é", "😀", "\u{fdd0}", "\u{0}",
+        "https://e.org", "www.e.org", "a@b.co", "javascript:", "\n|a|b|\n|-|-|\n|1|", "\n---\n", "\t", "\r", "\r\n", "../", "%2e%2e/", "//",
+    ]
+    xs
+}
+
+/// Each seed stops on its own, however busy the machine is.
+test "any text gives a safe page" (seed: u64) {
+    let xs = pieces()
+    let x: u64 = seed * 0x9e37_79b9 + 88172645463325252
+    let until = std.perf.now_ns() + 700_000_000
+    let done: u64 = 0
+    while std.perf.now_ns() < until {
+        let text = std.bytes.Bytes.new()
+        x = stirred(x)
+        for _ in 0..x % 40 + 1 {
+            x = stirred(x)
+            text.push_str(xs[(x >> 7) % xs.len()])
+        }
+        let _ = safe(text.into_str_lossy())
+        done += 1
+    }
+    assert done > 10
+}
+
+priv fn stirred(x: u64) -> u64 {
+    let y = x ^ (x << 13)
+    y = y ^ (y >> 7)
+    y ^ (y << 17)
+}

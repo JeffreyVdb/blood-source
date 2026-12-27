@@ -1,0 +1,175 @@
+namespace markdown
+
+priv fn docs() -> Place { Place { links: "/o/r/src/branch/main/", images: "/o/r/raw/branch/main/", folder: "docs" } }
+
+priv fn same(got: str, want: str) needs { std.r#test.Asserts } {
+    if got != want { std.r#test.fail_msg("got  $got\nwant $want") }
+}
+
+test "a paragraph" { same(render("Hello *you* & <b>me</b>", docs()), "<p>Hello <em>you</em> &amp; <b>me</b></p>\n") }
+
+test "headings get the ids that GitHub gives them" {
+    same(render("## Set *up* `it`!", docs()), "<h2 id=\"user-content-set-up-it\">Set <em>up</em> <code>it</code>!<a class=\"anchor\" href=\"#user-content-set-up-it\" aria-label=\"Link to this section: Set up it!\"></a></h2>\n")
+    same(ids("# A\n# a\n# A-1\n# a\n# Über_uns & c++\n# ❤️ x\n# !!!\n# 日本 語\n<h1 align=center>B <b>c</b></h1>\n\n# b c"),
+        "a a-1 a-1-1 a-2 über_uns--c \u{fe0f}-x 日本-語 b-c b-c-1 ")
+    same(ids("<h2 id=mine>x</h2>\n\n<a name=\"there\"></a>\n\n<p id=\"user-content-x\">"), "mine there x ")
+}
+
+/// The ids of a page, without the prefix.
+priv fn ids(text: str) -> str needs { std.r#test.Asserts } {
+    let out = std.bytes.Bytes.new()
+    let page = safe(text)
+    let first = true
+    for part in std.text.split(page, " id=\"$PREFIX") {
+        if !first { out.push_str(std.text.split(part, "\"")[0]); out.push_byte(' ') }
+        first = false
+    }
+    out.into_str_lossy()
+}
+
+/// The addresses in a page.
+priv fn to(text: str) -> str needs { std.r#test.Asserts } {
+    let out = std.bytes.Bytes.new()
+    for part in std.text.split(std.text.replace(safe(text), " src=\"", " href=\""), " href=\"") {
+        if part.starts_with("<") { continue }
+        out.push_str(std.text.split(part, "\"")[0])
+        out.push_byte(' ')
+    }
+    std.text.trim(out.into_str_lossy())
+}
+
+test "links stay in the branch that is shown" {
+    let root = "/o/r/src/branch/main"
+    same(to("[x](a.md)"), "$root/docs/a.md")
+    same(to("[x](./a/../b/)"), "$root/docs/b/")
+    same(to("[x](/a.md)"), "$root/a.md")
+    same(to("[x](../a.md)"), "$root/a.md")
+    same(to("[x](../../../../-/admin)"), "$root/-/admin")
+    same(to("[x](%2e%2E/.%2e/a)"), "$root/a")
+    same(to("[x](..)"), "$root/")
+    same(to("[x](a.md#part)"), "$root/docs/a.md#user-content-part")
+    same(to("[x](a.c#L10)"), "$root/docs/a.c#L10")
+    same(to("[x](#Part)"), "#user-content-Part")
+    same(to("[x](#user-content-part)"), "#user-content-part")
+    same(to("[x](#)"), "#")
+    same(to("[x](a%20b.md?c=d&e)"), "$root/docs/a%20b.md?c=d&amp;e")
+    same(to("[x](<a b%.md>)"), "$root/docs/a%20b%25.md")
+    same(to("[x](é.md)"), "$root/docs/%C3%A9.md")
+    same(to("[x](/\\e.org)"), "$root/%5Ce.org")
+    same(to("[x](//e.org/a)"), "https://e.org/a")
+    same(to("[x](HTTP://[::1]/[a])"), "http://[::1]/%5Ba%5D")
+    same(to("[x](mailto:a@b.co)"), "mailto:a@b.co")
+    same(to("[x](ftp://e.org) [y](tel:1) [z]() [z](///e.org) [z](https:e.org)"), "")
+    same(to("![x](a.png) ![x](/b.svg?raw=true) <img src=../c.png>"), "/o/r/raw/branch/main/docs/a.png /o/r/raw/branch/main/b.svg /o/r/raw/branch/main/c.png")
+    let odd = Place { links: "/l/", images: "/i/", folder: "a b/50%/#c" }
+    same(render("[x](d)", odd), "<p><a href=\"/l/a%20b/50%25/%23c/d\">x</a></p>\n")
+    let top = Place { links: "/l/", images: "/i/", folder: "" }
+    same(render("[x](d) [y](../../e)", top), "<p><a href=\"/l/d\">x</a> <a href=\"/l/e\">y</a></p>\n")
+}
+
+test "images of other hosts are links that say so" {
+    let rel = "rel=\"nofollow noopener noreferrer\""
+    same(safe("![a *b*](https://e.org/x.png \"T\")"),
+        "<p><a class=\"remote-image\" href=\"https://e.org/x.png\" title=\"T\" $rel>Image: a b</a></p>\n")
+    same(safe("![](https://e.org/x.png)"), "<p><a class=\"remote-image\" href=\"https://e.org/x.png\" $rel>Image from e.org</a></p>\n")
+    // Badges in a row stay apart, also without a blank between them.
+    same(safe("[![ci](https://e.org/x)](https://a.co)[![mit](https://e.org/y)](LICENSE)"),
+        "<p><a href=\"https://a.co\" $rel><span class=\"remote-image\">ci</span></a> <a href=\"/o/r/src/branch/main/docs/LICENSE\"><span class=\"remote-image\">mit</span></a></p>\n")
+    same(safe("![x](data:image/png;base64,AA)"), "<p>x</p>\n")
+}
+
+test "tasks, tables, text that is struck out" {
+    same(safe("- [x] a\n- [ ] b"), "<ul>\n<li class=\"task\"><input type=\"checkbox\" disabled checked aria-label=\"Done\"> a\n</li>\n<li class=\"task\"><input type=\"checkbox\" disabled aria-label=\"Not done\"> b\n</li></ul>\n")
+    same(safe("|a|b|\n|:-|-:|\n|~~1~~|`x\\|y`|\n|2|"), "<div class=\"table\" role=\"region\" aria-label=\"Table\" tabindex=\"0\"><table><thead><tr><th align=\"left\">a</th><th align=\"right\">b</th></tr></thead>\n<tbody><tr><td align=\"left\"><del>1</del></td><td align=\"right\"><code>x|y</code></td></tr>\n<tr><td align=\"left\">2</td><td align=\"right\"></td></tr>\n</tbody></table></div>\n")
+}
+
+priv fn box(kind: str, title: str) -> str { "<div class=\"alert $kind\"><p class=\"alert-title\">$title</p>\n<p>a</p>\n</div>\n" }
+
+test "alerts" {
+    same(safe("> [!NOTE]\n> a"), box("note", "Note"))
+    same(safe("> [!tip] \n> a"), box("tip", "Tip"))
+    same(safe("> [!IMPORTANT]\n>\n> a"), box("important", "Important"))
+    same(safe("> [!WARNING]\n> a"), box("warning", "Warning"))
+    same(safe("> [!CAUTION]\n> a"), box("caution", "Caution"))
+    same(safe("> [!NOTE]"), "<blockquote>\n<p>[!NOTE]</p>\n</blockquote>\n")
+    same(safe("> [!NOTE] a"), "<blockquote>\n<p>[!NOTE] a</p>\n</blockquote>\n")
+    same(safe("> [!OTHER]\n> a"), "<blockquote>\n<p>[!OTHER]\na</p>\n</blockquote>\n")
+}
+
+priv fn ref(n: u64, name: str, id: str) -> str {
+    "<sup><a class=\"footnote-ref\" id=\"user-content-fnref-$id\" href=\"#user-content-fn-$name\" aria-label=\"Footnote $n\">$n</a></sup>"
+}
+
+priv fn back(label: str, id: str) -> str {
+    " <a class=\"footnote-back\" href=\"#user-content-fnref-$id\" aria-label=\"Back to reference $label\">\u{21a9}\u{fe0e}</a>"
+}
+
+test "footnotes" {
+    same(safe("**a:**[^x] b[^Y] c[^x] `[^x]` \\[^x] [^z]\n\n[^y]: Two\nlines.\n[^x]: One\n\n    more [l]\n\n[l]: a.md\n[^unused]: no"),
+        "<p><strong>a:</strong>${ref(1, "x", "x")} b${ref(2, "y", "y")} c${ref(1, "x", "x-2")} <code>[^x]</code> [^x] [^z]</p>\n<section class=\"footnotes\" aria-label=\"Footnotes\">\n<ol>\n<li id=\"user-content-fn-x\"><p>One</p>\n<p>more <a href=\"/o/r/src/branch/main/docs/a.md\">l</a>${back("1", "x")}${back("1-2", "x-2")}</p>\n</li>\n<li id=\"user-content-fn-y\"><p>Two\nlines.${back("2", "y")}</p>\n</li></ol>\n</section>\n")
+    // One definition cannot swallow the next, and one that refers to itself ends.
+    let page = safe("a[^1] b[^2]\n\n[^1]: ```\n    x\n[^2]: <!-- [^2]\n[^3]: x")
+    assert std.text.contains(page, "id=\"user-content-fn-1\"") && std.text.contains(page, "id=\"user-content-fn-2\"")
+    assert std.text.contains(safe("a[^1]\n\n[^1]:\n        code"), "<pre class=\"code\"><code>code\n</code></pre>")
+    // In a block of code they are text.
+    same(safe("```\n[^1]: x\n```\n[^1]"), "<pre class=\"code\"><code>[^1]: x\n</code></pre>\n<p>[^1]</p>\n")
+}
+
+test "HTML as READMEs use it" {
+    same(safe("<p align=\"center\">\n  <img src=\"logo.png\" width=120 height=\"50%\" alt=\"L\">\n</p>"),
+        "<p align=\"center\">\n  <img src=\"/o/r/raw/branch/main/docs/logo.png\" alt=\"L\" width=\"120\" height=\"50%\" loading=\"lazy\">\n</p>\n")
+    same(safe("<details><summary>More</summary>\n\n**x** <kbd>Ctrl</kbd> H<sub>2</sub>O<br>y\n\n</details>"),
+        "<details><summary>More</summary>\n<p><strong>x</strong> <kbd>Ctrl</kbd> H<sub>2</sub>O<br>y</p>\n</details>\n")
+    same(safe("<table>\n<tr><td>a<td>\n\n*b*\n\n</table>"), "<div class=\"table\" role=\"region\" aria-label=\"Table\" tabindex=\"0\"><table>\n<tbody><tr><td>a</td><td>\n<p><em>b</em></p>\n</td></tr></tbody></table></div>\n")
+    same(safe("<center>a</center>"), "<div align=\"center\">a</div>\n")
+    same(safe("a <!-- b --> c"), "<p>a  c</p>\n")
+}
+
+test "blocks of code have the colours of files" {
+    same(safe("```rust\nlet a = \"<b>\";\n```"), "<pre class=\"code\"><code><i class=\"kw\">let</i> a = <i class=\"st\">&quot;&lt;b&gt;&quot;</i>;\n</code></pre>\n")
+    same(safe("```nonsense\n<a>\n```"), "<pre class=\"code\"><code>&lt;a&gt;\n</code></pre>\n")
+}
+
+test "a page that is too long or grows too much is plain text" {
+    assert render(std.text.repeat("a\n", MOST_SOURCE / 2 + 1), docs()).starts_with("<pre class=\"plain\">")
+    let long = "[a]: /${std.text.repeat("x", 4000)}\n\n${std.text.repeat("[a] ", 20_000)}"
+    assert render(long, docs()).starts_with("<pre class=\"plain\">[a]: /xxx")
+}
+
+test "a README that is no Markdown" {
+    same(plain_readme("# a <b> & \"c\"\n"), "<pre class=\"plain\"># a &lt;b&gt; &amp; &quot;c&quot;\n</pre>\n")
+    same(plain_readme("\na"), "<pre class=\"plain\">\n\na</pre>\n")
+}
+
+priv fn picked(names: [str]) -> str {
+    if pick_readme(names) is .Some(r) { "${names[r.index]} ${r.is_markdown}" } else { "none" }
+}
+
+test "the README of a folder" {
+    same(picked(["LICENSE", "README", "readme.txt", "ReadMe.md"]), "ReadMe.md true")
+    same(picked(["README.rst", "readme.txt"]), "readme.txt false")
+    same(picked(["README.txt", "Readme"]), "Readme false")
+    same(picked(["README.md", "readme.md"]), "README.md true")
+    same(picked(["README.markdown", "README"]), "README.markdown true")
+    same(picked(["src", "README.png", "README-nl.md", "unreadme.md"]), "none")
+    same(picked([]), "none")
+}
+
+/// Quadratic work shows at this size already: 256 million steps instead of 16,000.
+test "no text takes long" {
+    let size: u64 = 16_000
+    let slowest: u64 = 0
+    let which = ""
+    for t in pieces() {
+        for tail in ["", " ", "\n", "\n\n", "a", "<!--", "[^a]"] {
+            let one = "$t$tail"
+            let text = "${std.text.repeat(one, size / one.len())}\n\n[^a]: x\n[r]: y"
+            let before = std.perf.now_ns()
+            let page = render(text, docs())
+            let took = std.perf.now_ns() - before
+            if took > slowest { slowest = took; which = one }
+            assert page.len() < text.len() * 8 + MOST_SOURCE + 8192
+        }
+    }
+    if slowest > 400_000_000 { std.r#test.fail_msg("$which: ${slowest / 1_000_000} ms") }
+}

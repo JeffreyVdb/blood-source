@@ -1,0 +1,299 @@
+namespace highlight
+
+/// The text with its marks written into it: `[kw let] x = [nu 1]`. Built from the lines and marks, so
+/// that it tests what the interface gets.
+priv fn shown(text: str, language: Language) -> str {
+    let m = highlight(text.clone(), language)
+    assert_sound(m, text)
+    let out = std.bytes.Bytes.new()
+    for i in 0..m.len() {
+        if i > 0 { out.push_byte('\n') }
+        let units = std.utf16.utf8_to_utf16(m.line(i))
+        let marks = m.marks(i)
+        let at: u64 = 0
+        let k: u64 = 0
+        while k < marks.len {
+            let from = marks[k].to_u64()
+            push_units(mut out, units, at, from)
+            out.push_str("[")
+            out.push_str(class_name(marks[k + 2].to_u64()))
+            out.push_str(" ")
+            at = from + marks[k + 1].to_u64()
+            push_units(mut out, units, from, at)
+            out.push_str("]")
+            k += 3
+        }
+        push_units(mut out, units, at, units.len())
+    }
+    out.to_str() ?? "not UTF-8"
+}
+
+priv fn push_units(mut out: std.bytes.Bytes, units: Vec<u16>, from: u64, to: u64) {
+    out.push_str(std.utf16.utf16_to_utf8_lossy(units.view_of()[from..to]))
+}
+
+/// What has to be true for every text: the lines are the text, and marks lie inside their line, one
+/// behind the other, with a class from 1 to 7.
+priv fn assert_sound(m: Marked, text: str) {
+    let joined = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..m.len() {
+        if i > 0 { joined.push_byte('\n') }
+        joined.push_str(m.line(i))
+        let marks = m.marks(i)
+        if marks.len == 0 { continue }
+        assert marks.len % 3 == 0
+        let size = units(m.line(i), 0, m.line(i).len())
+        let end: u64 = 0
+        let k: u64 = 0
+        while k < marks.len {
+            assert marks[k].to_u64() >= end && marks[k + 1] > 0
+            end = marks[k].to_u64() + marks[k + 1].to_u64()
+            assert end <= size && marks[k + 2] >= 1 && marks[k + 2] <= 7
+            k += 3
+        }
+    }
+    assert std.bytes.eq(joined.view_of(), text)
+}
+
+priv fn same(got: str, want: str) needs { std.r#test.Asserts } {
+    if got != want { std.r#test.fail_msg("got  $got\nwant $want") }
+}
+
+test "Blood looks as design/highlight.mjs draws it" {
+    same(shown("/// Doc\npub fn resolve(refs: [Ref], name: str) -> str fails { RefError } {", .Blood),
+        "[co /// Doc]\n[kw pub] [kw fn] [fn resolve](refs: [[ty Ref]], name: [ty str]) -> [ty str] [kw fails] { [ty RefError] } {")
+    same(shown("fail .Missing { name: name.clone() }", .Blood), "[kw fail] .[ty Missing] { name: name.[fn clone]() }")
+    same(shown("@derive(Copy) enum E { A, B }", .Blood), "[at @derive]([ty Copy]) [kw enum] [ty E] { [ty A], [ty B] }")
+    same(shown("test \"x\" { assert a(2)? == 0x1f }", .Blood), "[kw test] [st \"x\"] { [kw assert] [fn a]([nu 2])? == [nu 0x1f] }")
+    same(shown("pub const MOST: u64 = 1_000 // c", .Blood), "[kw pub] [kw const] [nu MOST]: [ty u64] = [nu 1_000] [co // c]")
+    same(shown("let v = Vec.new<Ref>()", .Blood), "[kw let] v = [ty Vec].[fn new]<[ty Ref]>()")
+}
+
+test "code inside a string of Blood is code" {
+    same(shown("\"a $$name $${f(\"b $${c}\", 1)} $$$$x \\\" z\" + 1", .Blood),
+        "[st \"a $$]name[st  $${][fn f]([st \"b $${]c[st }\"], [nu 1])[st } $$$$x \\\" z\"] + [nu 1]")
+    same(shown("r#\"a \" $${x} b\"# b\"\\\"\" '\\'' 'a'", .Blood), "[st r#\"a \" $${x} b\"#] [st b\"\\\"\"] [st '\\''] [st 'a']")
+    same(shown("let s = \"\"\"\n  a \"\"\" b $$c\n  \"\"\" + 1", .Blood), "[kw let] s = [st \"\"\"]\n[st   a \"\"\" b $$]c\n[st   \"\"\"] + [nu 1]")
+    same(shown("r#type = 1; x.test", .Blood), "r#type = [nu 1]; x.test")
+}
+
+test "words of Blood that are keywords only sometimes" {
+    same(shown("for x in all { fork { a } }", .Blood), "[kw for] x [kw in] all { [kw fork] { a } }")
+    same(shown("let test = from", .Blood), "[kw let] test = from")
+    same(shown("fn f(view: u8, x: view str) needs { sql.Db }", .Blood), "[kw fn] [fn f](view: [ty u8], x: [kw view] [ty str]) [kw needs] { sql.[ty Db] }")
+}
+
+test "states that go over lines" {
+    same(shown("/* a /* b */\nc */ x", .Rust), "[co /* a /* b */]\n[co c */] x")
+    same(shown("/* a /* b */ c", .C), "[co /* a /* b */] c")
+    same(shown("x = '''a\n\"b\n''' + 1", .Python), "x = [st '''a]\n[st \"b]\n[st '''] + [nu 1]")
+    same(shown("`a $${b +\n1} c\n` + d", .JavaScript), "[st `a $${]b +\n[nu 1][st } c]\n[st `] + d")
+    same(shown("cat <<A <<'B' | x\n$$a\nA\nb\nB\ny", .Shell), "[fn cat] [st <<A] [st <<'B'] | [fn x]\n[st $$a]\n[st A]\n[st b]\n[st B]\n[fn y]")
+    same(shown("x = <<~A.y\n  if\n  A\nif", .Ruby), "x = [st <<~A].y\n[st   if]\n[st   A]\n[kw if]")
+    same(shown("$$x = <<<'A'\nif\nA;\nif", .Php), "$$x = [st <<<'A']\n[st if]\n[st A];\n[kw if]")
+    same(shown("--[==[ a\n]] ]==] x [[b\n]]", .Lua), "[co --[==[ a]\n[co ]] ]==]] x [st [[b]\n[st ]]]")
+    same(shown("a: |\n  if: 1\n\n  # x\nb: 2", .Yaml), "[at a]: [kw |]\n[st   if: 1]\n\n[st   # x]\n[at b]: [nu 2]")
+    same(shown("R\"x(a)\" \n)x\" b", .Cpp), "[st R\"x(a)\" ]\n[st )x\"] b")
+}
+
+test "a string that is not closed ends with its line" {
+    same(shown("a = \"b\nif", .C), "a = [st \"b]\n[kw if]")
+    same(shown("a = $$\"b{\nif", .CSharp), "a = [st $$\"b{]\n[kw if]")
+}
+
+test "names of functions and types in other languages" {
+    same(shown("func (r *Repo) Find(id string) error { return fmt.Errorf(`x`) }", .Go),
+        "[kw func] (r *[ty Repo]) [fn Find](id [ty string]) [ty error] { [kw return] fmt.[fn Errorf]([st `x`]) }")
+    same(shown("impl<'a> A<'a> { fn b() -> char { println!('c') } }", .Rust),
+        "[kw impl]<[ty 'a]> [ty A]<[ty 'a]> { [kw fn] [fn b]() -> [ty char] { [fn println!]([st 'c']) } }")
+    same(shown("new Map<string, X>(); f<number>(a < b)", .TypeScript), "[kw new] [ty Map]<[ty string], [ty X]>(); [fn f]<[ty number]>(a < b)")
+    same(shown("SELECT count(*) FROM t WHERE a = 'it''s' -- c", .Sql), "[kw SELECT] [fn count](*) [kw FROM] t [kw WHERE] a = [st 'it''s'] [co -- c]")
+    same(shown("main = putStrLn \"a\" -- c", .Haskell), "[fn main] = putStrLn [st \"a\"] [co -- c]")
+}
+
+test "a slash divides or begins a regular expression" {
+    same(shown("a / b / c; d = /x[/]y/g.test(e)", .JavaScript), "a / b / c; d = [st /x[/]y/g].[fn test](e)")
+    same(shown("return /a/", .JavaScript), "[kw return] [st /a/]")
+}
+
+test "elements in JavaScript" {
+    same(shown("x = <a b=\"c\">it's {d ? <E /> : 1}</a> / 2", .Tsx),
+        "x = <[kw a] [at b]=[st \"c\"]>it's {d ? <[ty E] /> : [nu 1]}</[kw a]> / [nu 2]")
+    same(shown("const f = <T,>(x: T) => x < 1", .Tsx), "[kw const] f = <[ty T],>(x: [ty T]) => x < [nu 1]")
+}
+
+test "pages, styles and what they carry" {
+    same(shown("<!-- a --><p class=\"b\">&amp; c</p><script>let a = 1</script>x", .Html),
+        "[co <!-- a -->]<[kw p] [at class]=[st \"b\"]>[nu &amp;] c</[kw p]><[kw script]>[kw let] a = [nu 1]</[kw script]>x")
+    same(shown("<b><?php echo $$a // c ?></b>", .Php), "<[kw b]>[kw <?php] [kw echo] $$a [co // c ][kw ?>]</[kw b]>")
+    same(shown("a:hover, .b { color: #fff; top: calc(1px + 2em) } /* c */", .Css),
+        "[kw a][at :hover], [ty .b] { [at color]: [nu #fff]; [at top]: [fn calc]([nu 1px] + [nu 2em]) } [co /* c */]")
+}
+
+test "settings and data" {
+    same(shown("{\"a\": [\"b\", 1.5e3, true]}", .Json), "{[at \"a\"]: [[st \"b\"], [nu 1.5e3], [nu true]]}")
+    same(shown("[a.b]\nc = \"d\" # e\nf = [\n 1,\n]", .Toml), "[ty [a.b]]\n[at c] = [st \"d\"] [co # e]\n[at f] = [\n [nu 1],\n]")
+    same(shown("; a\n[b]\nc = 1\nd = e", .Ini), "[co ; a]\n[ty [b]]\n[at c] = [nu 1]\n[at d] = e")
+    same(shown("- a: {b: 1, \"c\": no}\n  d: 10 apples # e", .Yaml), "[kw -] [at a]: {[at b]: [nu 1], [at \"c\"]: [nu no]}\n  [at d]: 10 apples [co # e]")
+    same(shown("@@ -1,2 +1,2 @@ f\n--- a\n b\n+++ c\n--- d", .Diff), "[ty @@ -1,2 +1,2 @@] f\n[kw --- a]\n b\n[st +++ c]\n[co --- d]")
+}
+
+test "shells and what carries them" {
+    same(shown("if [ -n \"$$a\" ]; then echo \"b $$(c -d)\"; fi # e", .Shell),
+        "[kw if] [ [at -n] [st \"]$$a[st \"] ]; [kw then] [fn echo] [st \"b ]$$([fn c] [at -d])[st \"]; [kw fi] [co # e]")
+    same(shown("x=$$(case a in b) c;; esac) d", .Shell), "x=$$([kw case] a [kw in] b) [fn c];; [kw esac]) d")
+    same(shown("FROM a AS b\nRUN c \\\n # d\n -e\nCOPY f g", .Dockerfile), "[kw FROM] a [kw AS] b\n[kw RUN] [fn c] \\\n [co # d]\n [at -e]\n[kw COPY] f g")
+    same(shown("A := b\nc: d\n\t@e $$(A) $$@", .Makefile), "A := b\n[fn c]: d\n\t@[fn e] $$(A) $$@")
+}
+
+test "Markdown with code in it" {
+    same(shown("# A\n- `b` [c](d)\n```js\nlet x\n```\n<!-- e -->", .Markdown), "[fn # A]\n[kw -] [st `b`] [c]([st d])\n[kw ```][ty js]\n[kw let] x\n[kw ```]\n[co <!-- e -->]")
+}
+
+test "columns count UTF-16 units" {
+    let m = highlight("\"é😀\" 1 // 日", .C)
+    let want: Vec<u32> = [0, 5, 5, 6, 1, 6, 8, 4, 7]
+    assert m.marks(0).to_vec() == want
+    let two = highlight("/* 😀\r\n😀 */ 1", .C)
+    let second: Vec<u32> = [0, 5, 7, 6, 1, 6]
+    assert two.marks(1).to_vec() == second
+    assert two.line(0) == "/* 😀\r"
+}
+
+test "the lines are the text again" {
+    let texts: Vec<str> = ["", "\n", "a", "a\n", "\n\n\r\n", "a\r\nb\r"]
+    for t in texts { assert_sound(highlight(t.clone(), .Blood), t) }
+    assert highlight("a\n", .Plain).len() == 2
+    assert highlight("a", .Blood).line(7) == "" && highlight("a", .Blood).marks(7).len == 0
+}
+
+test "wanted lines have the marks that they have in the whole file" {
+    let text = "/* a\nb */ let x = 1\nif y\n'z'\n"
+    let all = highlight(text.clone(), .JavaScript)
+    let some = highlight_lines(text.clone(), .JavaScript, [Lines { from: 1, to: 2 }, Lines { from: 3, to: 9 }])
+    assert some.marks(0).len == 0 && some.marks(2).len == 0
+    assert some.marks(1).to_vec() == all.marks(1).to_vec()
+    assert some.marks(3).to_vec() == all.marks(3).to_vec()
+    let none: Vec<Lines> = []
+    assert highlight_lines(text.clone(), .JavaScript, none).marks(1).len == 0
+}
+
+test "JSON as docs/WEB.md describes it" {
+    let out = std.bytes.Bytes.new()
+    highlight("let \"<\n1", .Blood).write_json(Lines { from: 0, to: 9 }, mut out)
+    assert (out.to_str() ?? "") == "{\"lines\":[\"let \\\"<\",\"1\"],\"marks\":[[0,3,1,4,2,5],[0,1,5]]}"
+    out.clear()
+    highlight("a\n1", .Blood).write_json(Lines { from: 1, to: 2 }, mut out)
+    assert (out.to_str() ?? "") == "{\"lines\":[\"1\"],\"marks\":[[0,1,6]]}"
+    out.clear()
+    highlight("a", .Blood).write_json(Lines { from: 5, to: 2 }, mut out)
+    assert (out.to_str() ?? "") == "{\"lines\":[],\"marks\":[]}"
+}
+
+test "HTML is escaped inside and outside of marks" {
+    let out = std.bytes.Bytes.new()
+    write_html("a<b> \"&\" </i>\u{0}", .C, mut out)
+    assert (out.to_str() ?? "") == "a&lt;b&gt; <i class=\"st\">&quot;&amp;&quot;</i> &lt;/i&gt;\u{fffd}"
+}
+
+test "limits" {
+    let long = std.text.repeat("1 ", MOST_LINE)
+    let m = highlight("1\n$long\n1", .C)
+    assert m.marks(0).len == 3 && m.marks(1).len == 0 && m.marks(2).len == 3
+    let large = std.text.repeat("1\n", MOST_TEXT / 2 + 1)
+    assert highlight(large.clone(), .C).marks(0).len == 0
+}
+
+test "which language a file is in" {
+    let cases: Vec<(str, str, Language)> = [
+        ("a/b/main.blood", "", .Blood), ("x.RS", "", .Rust), ("a.h", "", .C), ("a.tar.gz", "", .Plain), ("Dockerfile", "", .Dockerfile), ("Dockerfile.dev", "", .Dockerfile),
+        ("docker.md", "", .Markdown), ("GNUmakefile", "", .Makefile), ("Makefile.am", "", .Makefile), (".bashrc", "", .Shell), ("Cargo.lock", "", .Toml), ("README", "", .Plain),
+        ("run", "#!/usr/bin/env -S python3.12 -u", .Python), ("run", "#!/bin/sh", .Shell), ("run", "#! /usr/bin/env FOO=1 node", .JavaScript), ("run", "#!", .Plain),
+        ("page", "<!DOCTYPE html>", .Html), ("", "", .Plain), ("a.", "", .Plain), ("a.b c", "", .Plain), ("CMakeLists.txt", "", .Plain), ("rust", "", .Plain),
+    ]
+    for (name, line, want) in cases { if language_of(name, line) != want { std.r#test.assert_eq(name, "${language_of(name, line)}", "$want") } }
+    let fences: Vec<(str, Language)> = [
+        ("blood", .Blood), (" rust,ignore", .Rust), ("{.python .x}", .Python), ("C++", .Cpp), ("js{1,3}", .JavaScript), ("", .Plain), ("nothing", .Plain), ("é", .Plain),
+    ]
+    for (info, want) in fences { assert language_of_fence(info) == want }
+    assert Language.Cpp.title() == "C++" && Language.Plain.title() == ""
+}
+
+/// Every language but plain text.
+priv fn every_language() -> Vec<Language> {
+    let all: Vec<Language> = []
+    for k in known() { all.push(k.language) }
+    all
+}
+
+/// Pieces that open, close and escape things in one language or another.
+priv fn tokens() -> Vec<str> {
+    [
+        "\"", "'", "`", "\"\"\"", "'''", "''", "\\", "\n", "\r\n", " ", "\t", "    ", "/*", "*/", "//", "/", "#", "--", "{-", "-}", "--[[", "]]", "[=[", "]=]", "<!--", "-->", "<", ">", "</", "/>",
+        "<script>", "</script>", "<style>", "<?php", "?>", "<?=", "<a b=", "<![CDATA[", "$${", "$$(", "$$((", "$$", "$$$$", "#{", "{", "}", "{{", "(", ")", "\\(", "[", "]", "#[", "@", "@\"", "$$\"",
+        "$$@\"", "r#\"", "\"#", "R\"x(", ")x\"", "br\"", "f\"", "rb'", "<<A", "<<-A", "<<~A", "<<<A", "A\n", "\nA", "=begin", "\n=end", "%w[", "%(", ":", "a:", "- ", "|", "|\n", ">-\n", "---\n", "```", "~~~",
+        "```js\n", "@@ -1,9 +1,99999999999999999999 @@\n", "+", "-", "!", "&", "&amp;", ";", ",", ".", "..", "=", "==", "=>", "0", "0x", "1e+", "1.", "9", "a", "Ab", "AB", "é", "😀", "\u{0}", "\u{feff}", "\u{2028}",
+        "fn ", "def ", "class ", "type ", "new ", "function ", "case ", "esac", "in ", "if ", "test ", "is ", "FROM ", "RUN ", "ONBUILD ", "url(", "\\\n", "\t@", "ifeq ", "include <", "#include <", "%YAML", "~", "^",
+    ]
+}
+
+priv fn step(mut x: u64) -> u64 {
+    x = x ^ (x << 13)
+    x = x ^ (x >> 7)
+    x = x ^ (x << 17)
+    x >> 11
+}
+
+test "any text gives sound marks in any language" (seed: u64) {
+    let words = tokens()
+    let x: u64 = seed * 0x9e37_79b9 + 88172645463325252
+    let until = std.perf.now_ns() + 700_000_000
+    let languages = every_language()
+    let rounds: u64 = 0
+    while std.perf.now_ns() < until {
+        for l in languages {
+            let text = ""
+            for i in 0..step(mut x) % 60 { text.push(words[step(mut x) % words.len()]) }
+            let m = highlight(text.clone(), l)
+            assert_sound(m, text)
+            let from = step(mut x) % 8
+            let part = highlight_lines(text.clone(), l, [Lines { from, to: from + 2 }])
+            assert_sound(part, text)
+            let out = std.bytes.Bytes.new()
+            write_html(text, l, mut out)
+        }
+        rounds += 1
+    }
+    assert rounds > 0
+}
+
+test "bytes that are not text" {
+    let x: u64 = 77
+    for round in 0..200 {
+        let raw: Vec<u8> = []
+        for i in 0..step(mut x) % 200 { raw.push((step(mut x) & 255).to_u8()) }
+        let text = text_of(raw)
+        for l in [Language.Blood, Language.Html, Language.Yaml, Language.Shell] { assert_sound(highlight(text.clone(), l), text) }
+    }
+}
+
+/// Quadratic work shows at this size already: 64 million steps instead of 8,000.
+test "no text takes long" {
+    let size: u64 = 8_000
+    for l in every_language() {
+        let slowest: u64 = 0
+        let which = ""
+        for t in tokens() {
+            for tail in [" ", "\n"] {
+                let one = "$t$tail"
+                let text = std.text.repeat(one, size / one.len())
+                let before = std.perf.now_ns()
+                let m = highlight(move text, l)
+                let took = std.perf.now_ns() - before
+                if took > slowest { slowest = took; which = one }
+                assert m.len() > 0
+            }
+        }
+        if slowest > 150_000_000 { std.r#test.assert_eq("${l.title()} with $which", "${slowest / 1_000_000} ms", "less") }
+    }
+}

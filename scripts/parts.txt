@@ -10,7 +10,10 @@ required file tests/smoke/run.py
 required tests server/src
 required tests pkg/copenssl/src
 required tests pkg/csqlite/src
+required tests pkg/highlight/src
 required tests pkg/httpd/src
+required tests pkg/markdown/src
+required file pkg/markdown/spec/README.md
 required file web/package.json
 required file web/package-lock.json
 required file scripts/pack-web

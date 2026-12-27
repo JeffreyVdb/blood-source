@@ -1,0 +1,266 @@
+/// HTML, XML, PHP pages and style sheets.
+namespace highlight
+
+/// What a page is in the middle of. PHP cuts pages into parts, and a tag may go on behind the cut.
+@derive(Copy)
+priv struct Page {
+    priv in_tag: bool = false
+    priv in_comment: bool = false
+    /// The quote of the value that is open, or 0.
+    priv quote: u8 = 0
+    /// Behind `<script>` or `<style>`.
+    priv raw: Language = .Plain
+    /// What the tag that is being read opens.
+    priv opens: Language = .Plain
+}
+
+priv fn lex_markup(mut w: Sink, s: [u8], from: u64, html: bool) {
+    let page = Page {}
+    read_markup(mut w, s, from, html, mut page)
+}
+
+priv fn read_markup(mut w: Sink, s: [u8], from: u64, html: bool, mut page: Page) {
+    let i = from
+    while i < s.len {
+        if page.in_comment {
+            let end = after(s, i, "-->")
+            put(mut w, i, end, CO)
+            page.in_comment = end >= s.len && !(end >= i + 3 && starts(s, end - 3, "-->"))
+            i = end
+            continue
+        }
+        if page.quote != 0 {
+            let end = std.bytes.find_byte(s, i, s.len, page.quote)
+            let to = std.num.min(end + 1, s.len)
+            put(mut w, i, to, ST)
+            if end < s.len { page.quote = 0 }
+            i = to
+            continue
+        }
+        if page.in_tag {
+            let c = s[i]
+            if c == '>' {
+                page.in_tag = false
+                page.raw = page.opens
+                page.opens = .Plain
+                i += 1
+            } else if c == '/' && at(s, i + 1) == '>' {
+                page.in_tag = false
+                page.opens = .Plain
+                i += 2
+            } else if c == '"' || c == '\'' { page.quote = c; put(mut w, i, i + 1, ST); i += 1 }
+            else if c == '=' {
+                i += 1
+                // A value without quotes.
+                if is_word(at(s, i)) || at(s, i) == '/' || at(s, i) == '#' {
+                    let k = i
+                    while k < s.len && !is_space(s[k]) && s[k] != '>' { k += 1 }
+                    put(mut w, i, k, ST)
+                    i = k
+                }
+            } else if is_word(c) || c == '@' || c == ':' || c == '#' {
+                let k = tag_name_end(s, i + 1)
+                put(mut w, i, k, AT)
+                i = k
+            } else { i += 1 }
+            continue
+        }
+        if !(page.raw is .Plain) {
+            let close = if page.raw is .Css { "</style" } else { "</script" }
+            let end = i
+            while end < s.len {
+                end = std.bytes.find_byte(s, end, s.len, '<')
+                if end >= s.len || starts_any_case(s, end, close) { break }
+                end += 1
+            }
+            if end > i && w.blocks < MOST_BLOCKS { w.blocks += 1; lex(mut w, s, i, end, page.raw, 1) }
+            if end < s.len { page.raw = .Plain }
+            i = end
+            if i < s.len { i = read_tag(mut w, s, i, html, mut page) }
+            continue
+        }
+        let c = s[i]
+        if c == '&' {
+            let k = i + 1
+            while k < s.len && k < i + 32 && (is_word(s[k]) || s[k] == '#') { k += 1 }
+            if at(s, k) == ';' && k > i + 1 { put(mut w, i, k + 1, NU); i = k + 1 } else { i += 1 }
+            continue
+        }
+        if c != '<' { i += 1; continue }
+        if starts(s, i, "<!--") { put(mut w, i, i + 4, CO); page.in_comment = true; i += 4; continue }
+        if starts(s, i, "<![CDATA[") {
+            let end = after(s, i, "]]>")
+            put(mut w, i, end, ST)
+            i = end
+            continue
+        }
+        if at(s, i + 1) == '?' {
+            let end = after(s, i, "?>")
+            put(mut w, i, end, AT)
+            i = end
+            continue
+        }
+        i = read_tag(mut w, s, i, html, mut page)
+    }
+}
+
+/// The `<`, `</` or `<!` at `i` and the name behind it.
+priv fn read_tag(mut w: Sink, s: [u8], i: u64, html: bool, mut page: Page) -> u64 {
+    let closing = at(s, i + 1) == '/' || at(s, i + 1) == '!'
+    let name = if closing { i + 2 } else { i + 1 }
+    let end = tag_name_end(s, name)
+    if end == name || is_digit(s[name]) { return i + 1 }
+    put(mut w, name, end, KW)
+    page.in_tag = true
+    page.opens = .Plain
+    if html && !closing {
+        if end - name == 6 && starts_any_case(s, name, "script") {
+            let tag = std.num.min(s.len, name + 300)
+            let stop = std.bytes.find_byte(s, name, tag, '>')
+            // Templates and data in a script element are not JavaScript.
+            let kind = std.bytes.find(s, name, stop, "type=")
+            page.opens = .JavaScript
+            if std.bytes.find(s, name, stop, "lang=\"ts") < stop { page.opens = .TypeScript }
+            if kind < stop && std.bytes.find(s, kind, stop, "json") < stop { page.opens = .Json }
+        }
+        if end - name == 5 && starts_any_case(s, name, "style") { page.opens = .Css }
+    }
+    end
+}
+
+/// A page with `<?php ... ?>` in it. A file without the mark is a page too.
+priv fn lex_php(mut w: Sink, s: [u8], from: u64) {
+    let rules = rules_of(.Php)
+    let page = Page {}
+    let i = from
+    // A code block in Markdown mostly has no mark at all.
+    if find(s, from, "<?") >= s.len && at(s, skip_blanks(s, from)) != '<' { let _ = lex_code(mut w, s, from, rules, true); return }
+    while i < s.len {
+        let open = find(s, i, "<?")
+        read_markup(mut w, s[0..open], i, true, mut page)
+        if open >= s.len { return }
+        let code = if starts_any_case(s, open, "<?php") { open + 5 } else if starts(s, open, "<?=") { open + 3 } else { open + 2 }
+        put(mut w, open, code, KW)
+        i = lex_code(mut w, s, code, rules, true)
+        if i < s.len { put(mut w, i, i + 2, KW); i += 2 }
+    }
+}
+
+priv fn lex_css(mut w: Sink, s: [u8], from: u64, scss: bool) {
+    let i = from
+    while i < s.len {
+        let c = s[i]
+        if is_space(c) || c == '{' || c == '}' || c == ';' || c == ',' || c == ')' { i += 1; continue }
+        let skipped = css_comment(mut w, s, i, scss)
+        if skipped > i { i = skipped; continue }
+        // Up to its `{` this is a selector, up to its `;` a declaration.
+        let end = i
+        let depth: u64 = 0
+        let selector = false
+        while end < s.len {
+            let d = s[end]
+            if d == '"' || d == '\'' { end = css_string_end(s, end); continue }
+            if d == '/' && at(s, end + 1) == '*' { end = after(s, end + 2, "*/"); continue }
+            if d == '\\' { end += 2; continue }
+            if d == '(' { depth += 1 }
+            if d == ')' && depth > 0 { depth -= 1 }
+            if d == '#' && at(s, end + 1) == '{' { end = after(s, end, "}"); continue }
+            if d == ';' && depth == 0 || d == '}' { break }
+            if d == '{' { selector = true; break }
+            end += 1
+        }
+        end = std.num.min(end, s.len)
+        if c == '@' {
+            let word = css_name_end(s, i + 1)
+            // `@name: value` is a variable in Less.
+            put(mut w, i, word, if at(s, word) == ':' { AT } else { KW })
+            css_values(mut w, s, word, end, scss, true)
+        } else if selector { css_selector(mut w, s, i, end, scss) }
+        else {
+            let word = css_name_end(s, i)
+            if word < end && at(s, skip_blanks(s, word)) == ':' && c != '$' { put(mut w, i, word, AT) }
+            css_values(mut w, s, std.num.max(word, i + 1), end, scss, false)
+        }
+        i = std.num.max(end, i + 1)
+    }
+}
+
+/// Behind the comment that begins at `i`, or `i`.
+priv fn css_comment(mut w: Sink, s: [u8], i: u64, scss: bool) -> u64 {
+    if at(s, i) != '/' { return i }
+    let end = if at(s, i + 1) == '*' { after(s, i + 2, "*/") } else if scss && at(s, i + 1) == '/' { line_end(s, i) } else { i }
+    put(mut w, i, end, CO)
+    end
+}
+
+priv fn css_string_end(s: [u8], i: u64) -> u64 {
+    let k = i + 1
+    while k < s.len && s[k] != s[i] && s[k] != '\n' { k += if s[k] == '\\' { 2 } else { 1 } }
+    std.num.min(k + 1, s.len)
+}
+
+priv fn css_name_end(s: [u8], i: u64) -> u64 {
+    let k = i
+    while k < s.len && (is_word(s[k]) || s[k] == '-') { k += 1 }
+    k
+}
+
+priv fn css_selector(mut w: Sink, s: [u8], from: u64, to: u64, scss: bool) {
+    let i = from
+    while i < to {
+        let c = s[i]
+        let skipped = css_comment(mut w, s, i, scss)
+        if skipped > i { i = skipped; continue }
+        if c == '"' || c == '\'' { let end = std.num.min(css_string_end(s, i), to); put(mut w, i, end, ST); i = end; continue }
+        if c == '.' || c == '#' || c == ':' || c == '%' {
+            let name = if at(s, i + 1) == ':' { i + 2 } else { i + 1 }
+            let end = css_name_end(s, name)
+            if end > name { put(mut w, i, end, if c == ':' { AT } else { TY }) }
+            i = std.num.max(end, i + 1)
+            continue
+        }
+        if is_word(c) || c == '-' {
+            let end = css_name_end(s, i)
+            put(mut w, i, end, if i > from && s[i - 1] == '[' { AT } else if is_digit(c) { NU } else { KW })
+            i = end
+            continue
+        }
+        if c == '&' || c == '*' { put(mut w, i, i + 1, KW) }
+        i += 1
+    }
+}
+
+priv fn css_values(mut w: Sink, s: [u8], from: u64, to: u64, scss: bool, rule: bool) {
+    let i = from
+    while i < to {
+        let c = s[i]
+        let skipped = css_comment(mut w, s, i, scss)
+        if skipped > i { i = skipped; continue }
+        if c == '"' || c == '\'' { let end = css_string_end(s, i); put(mut w, i, end, ST); i = end; continue }
+        if c == '#' && is_word(at(s, i + 1)) { let end = word_end(s, i + 1); put(mut w, i, end, NU); i = end; continue }
+        if c == '!' { let end = css_name_end(s, i + 1); put(mut w, i, end, KW); i = std.num.max(end, i + 1); continue }
+        if is_digit(c) || (c == '.' && is_digit(at(s, i + 1))) {
+            let end = i + 1
+            while end < to && (is_word(s[end]) || s[end] == '.' || s[end] == '%') { end += 1 }
+            put(mut w, i, end, NU)
+            i = end
+            continue
+        }
+        if is_word(c) || c == '-' || c == '$' {
+            let end = css_name_end(s, i + 1)
+            if at(s, end) == '(' {
+                put(mut w, i, end, FN)
+                // The address in url(...) has no quotes, and may have // in it.
+                if starts_any_case(s, i, "url") && at(s, end + 1) != '"' && at(s, end + 1) != '\'' {
+                    let close = std.num.min(std.bytes.find_byte(s, end, s.len, ')'), std.num.max(to, end))
+                    put(mut w, end + 1, close, ST)
+                    end = close
+                }
+            } else if rule && at(s, skip_blanks(s, end)) == ':' { put(mut w, i, end, AT) }
+            else if rule && (starts(s, i, "and") || starts(s, i, "not")) && end == i + 3 { put(mut w, i, end, KW) }
+            i = std.num.max(end, i + 1)
+            continue
+        }
+        i += 1
+    }
+}

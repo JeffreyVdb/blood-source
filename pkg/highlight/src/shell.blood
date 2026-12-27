@@ -1,0 +1,372 @@
+/// Shells, and the two languages that carry shell code along: Dockerfiles and Makefiles.
+namespace highlight
+
+@derive(Copy, Eq)
+priv enum Inside {
+    /// `$( )`, `( )` and the outermost level.
+    Commands,
+    /// `` ` ` ``
+    Ticks,
+    /// `" "`
+    Double,
+    /// `${ }`
+    Variable,
+    /// `(( ))` and `$(( ))`
+    Sum,
+}
+
+@derive(Copy)
+priv struct Shelf {
+    priv inside: Inside
+    /// `case` without its `esac`: a `)` then ends a pattern. For a sum, its open brackets.
+    priv count: u64 = 0
+}
+
+priv fn shell_words() -> Rules {
+    let words = blank_rules(.Shell)
+    add(mut words, "if then else elif fi for while until do done case esac in function select time coproc", KW)
+    add(mut words, "break continue return exit export local readonly declare typeset unset shift source set trap eval exec end begin", KW)
+    words
+}
+
+/// Reads to the end of `s`. In a Makefile `$(NAME)` is a variable, not a command.
+priv fn lex_shell(mut w: Sink, s: [u8], from: u64, words: Rules, make: bool) {
+    let stack: Vec<Shelf> = [Shelf { inside: .Commands }]
+    let waiting: Vec<Heredoc> = []
+    let i = from
+    // Whether a command may begin here.
+    let command = true
+    while i < s.len {
+        let top = stack[stack.len() - 1]
+        let c = s[i]
+        if top.inside is .Double {
+            // From the opening quote or from behind a hole to the next hole or quote.
+            let start = i
+            while i < s.len && s[i] != '"' && s[i] != '$' && s[i] != '`' { i += if s[i] == '\\' { 2 } else { 1 } }
+            i = std.num.min(i, s.len)
+            if at(s, i) == '"' {
+                put(mut w, start, i + 1, ST)
+                i += 1
+                stack.truncate(stack.len() - 1)
+                command = false
+                continue
+            }
+            put(mut w, start, i, ST)
+            if i < s.len { i = shell_hole(mut w, s, i, make, mut stack, mut command) }
+            continue
+        }
+        if top.inside is .Variable {
+            if c == '}' { i += 1; stack.truncate(stack.len() - 1); command = false; continue }
+            if c == '"' && stack.len() < DEEPEST { put(mut w, i, i + 1, ST); i += 1; stack.push(Shelf { inside: .Double }); continue }
+            if c == '$' || c == '`' { i = shell_hole(mut w, s, i, make, mut stack, mut command); continue }
+            i += if c == '\\' { 2 } else { 1 }
+            continue
+        }
+        if c == '\n' {
+            i += 1
+            command = true
+            if waiting.len() > 0 { i = read_heredocs(mut w, s, i, mut waiting) }
+            continue
+        }
+        if is_space(c) { i += 1; continue }
+        if c == '\\' { i += 2; continue }
+        if c == '#' && (i == from || is_space(s[i - 1]) || s[i - 1] == ';' || s[i - 1] == '(' || s[i - 1] == '|' || s[i - 1] == '&') && !(top.inside is .Sum) {
+            let end = line_end(s, i)
+            put(mut w, i, end, CO)
+            // Between the lines of one long command, a line of comment does not end it.
+            i = if waiting.is_empty() && begins_line(s, i) { std.num.min(end + 1, s.len) } else { end }
+            continue
+        }
+        if c == '\'' {
+            let end = std.num.min(s.len, find(s, i + 1, "'") + 1)
+            put(mut w, i, end, ST)
+            i = end
+            command = false
+            continue
+        }
+        if c == '"' {
+            put(mut w, i, i + 1, ST)
+            i += 1
+            if stack.len() < DEEPEST { stack.push(Shelf { inside: .Double }) }
+            continue
+        }
+        if c == '`' && top.inside is .Ticks { i += 1; stack.truncate(stack.len() - 1); command = false; continue }
+        if c == '$' || c == '`' { i = shell_hole(mut w, s, i, make, mut stack, mut command); continue }
+        if c == '(' {
+            let sum = command && at(s, i + 1) == '(' && !(top.inside is .Sum)
+            i += if sum { 2 } else { 1 }
+            if top.inside is .Sum { stack[stack.len() - 1].count += 1 }
+            else if stack.len() < DEEPEST { stack.push(Shelf { inside: if sum { .Sum } else { .Commands } }) }
+            command = true
+            continue
+        }
+        if c == ')' {
+            i += 1
+            command = true
+            if top.count > 0 {
+                if top.inside is .Sum { stack[stack.len() - 1].count = top.count - 1 }
+            } else if stack.len() > 1 && !(top.inside is .Ticks) {
+                if top.inside is .Sum && at(s, i) == ')' { i += 1 }
+                stack.truncate(stack.len() - 1)
+                command = false
+            }
+            continue
+        }
+        if c == '<' && at(s, i + 1) == '<' && !(top.inside is .Sum) && waiting.len() < MOST_HEREDOCS {
+            if at(s, i + 2) == '<' { i += 3; continue }
+            let k = i + 2
+            if at(s, k) == '-' { k += 1 }
+            k = skip_blanks(s, k)
+            let quote = at(s, k)
+            let quoted = quote == '"' || quote == '\'' || quote == '\\'
+            if quoted { k += 1 }
+            let end = word_end(s, k)
+            if end > k {
+                let close = if quoted && at(s, end) == quote { end + 1 } else { end }
+                put(mut w, i, close, ST)
+                waiting.push(Heredoc { from: k, to: end, end: close })
+                i = close
+            } else { i += 2 }
+            continue
+        }
+        if c == ';' || c == '|' || c == '&' {
+            // `&` in `2>&1` begins nothing.
+            command = !(c == '&' && i > from && (s[i - 1] == '>' || s[i - 1] == '<'))
+            i += 1
+            continue
+        }
+        // `[ -f x ]` and `[[ ... ]]` are commands whose words are not.
+        if c == '[' && command { command = false; while at(s, i) == '[' { i += 1 }; continue }
+        if c == '{' || c == '!' || c == '}' { i += 1; command = c != '}'; continue }
+        if !is_word(c) && c != '-' && c != '.' && c != '/' && c != '~' { i += 1; continue }
+        // A word, up to something that means more than itself.
+        let start = i
+        while i < s.len && (is_word(s[i]) || s[i] == '-' || s[i] == '.' || s[i] == '/' || s[i] == '~' || s[i] == '+' || s[i] == ':' || s[i] == '@' || s[i] == '%' || s[i] == ',') { i += 1 }
+        let what = look_up(words, s, start, i)
+        if top.inside is .Sum {
+            if is_digit(c) { put(mut w, start, i, NU) }
+            continue
+        }
+        let after_for = starts(s, start, "in") && i == start + 2
+        if what == KW && (command || after_for) && at(s, i) != '=' && at(s, i) != '(' {
+            put(mut w, start, i, KW)
+            if starts(s, start, "case") { stack[stack.len() - 1].count += 1 }
+            if starts(s, start, "esac") && stack[stack.len() - 1].count > 0 { stack[stack.len() - 1].count -= 1 }
+            command = !(after_for || starts(s, start, "for") || starts(s, start, "case") || starts(s, start, "select") || starts(s, start, "function") || is_declaring(s, start))
+            if starts(s, start, "function") {
+                let name = skip_blanks(s, i)
+                let end = name
+                while end < s.len && (is_word(s[end]) || s[end] == '-') { end += 1 }
+                put(mut w, name, end, FN)
+                i = end
+                command = true
+            }
+            continue
+        }
+        if !command {
+            if is_number(s, start, i) { put(mut w, start, i, NU) }
+            else if c == '-' && start > from && is_space(s[start - 1]) { put(mut w, start, i, AT) }
+            continue
+        }
+        if at(s, i) == '=' || (at(s, i) == '+' && at(s, i + 1) == '=') || at(s, i) == '[' {
+            // An assignment. A command may still follow behind its value.
+            i += 1
+            while i < s.len && !is_space(s[i]) && (is_word(s[i]) || s[i] == '/' || s[i] == '.' || s[i] == '-' || s[i] == ':' || s[i] == '=' || s[i] == ']') { i += 1 }
+            continue
+        }
+        put(mut w, start, i, FN)
+        command = false
+    }
+}
+
+/// `export A=b` and its like take names, not a command.
+priv fn is_declaring(s: [u8], i: u64) -> bool {
+    starts(s, i, "export") || starts(s, i, "local") || starts(s, i, "readonly") || starts(s, i, "declare") || starts(s, i, "typeset") || starts(s, i, "unset")
+        || starts(s, i, "return") || starts(s, i, "exit") || starts(s, i, "set") || starts(s, i, "shift") || starts(s, i, "source") || starts(s, i, "break") || starts(s, i, "continue")
+}
+
+priv fn is_number(s: [u8], from: u64, to: u64) -> bool {
+    for i in from..to { if !is_digit(s[i]) && s[i] != '.' { return false } }
+    to > from && is_digit(s[from])
+}
+
+/// `$x`, `${...}`, `$(...)`, `$((...))`, `$'...'` and backticks. Names stay plain, as in other languages.
+priv fn shell_hole(mut w: Sink, s: [u8], i: u64, make: bool, mut stack: Vec<Shelf>, mut command: bool) -> u64 {
+    let deep = stack.len() >= DEEPEST
+    let in_text = stack[stack.len() - 1].inside is .Double
+    if s[i] == '`' {
+        // A backtick inside the quotes of a backtick closes it, as shells do.
+        if in_text && stack.len() > 1 && stack[stack.len() - 2].inside is .Ticks { stack.truncate(stack.len() - 2); command = false; return i + 1 }
+        if !deep { stack.push(Shelf { inside: .Ticks }); command = true }
+        return i + 1
+    }
+    let c = at(s, i + 1)
+    if c == '(' {
+        if make {
+            command = false
+            let k = i + 2
+            let depth: u64 = 1
+            while k < s.len && s[k] != '\n' && depth > 0 {
+                if s[k] == '(' { depth += 1 }
+                if s[k] == ')' { depth -= 1 }
+                k += 1
+            }
+            return k
+        }
+        if deep { return i + 2 }
+        command = true
+        if at(s, i + 2) == '(' { stack.push(Shelf { inside: .Sum }); return i + 3 }
+        stack.push(Shelf { inside: .Commands })
+        return i + 2
+    }
+    command = false
+    if c == '{' {
+        if !deep { stack.push(Shelf { inside: .Variable }) }
+        return i + 2
+    }
+    if c == '\'' && !in_text {
+        let k = i + 2
+        while k < s.len && s[k] != '\'' { k += if s[k] == '\\' { 2 } else { 1 } }
+        let end = std.num.min(k + 1, s.len)
+        put(mut w, i, end, ST)
+        return end
+    }
+    if is_word(c) && !is_digit(c) { return word_end(s, i + 1) }
+    // `$1`, `$@`, `$$`, and a dollar alone.
+    if is_digit(c) || c == '@' || c == '*' || c == '#' || c == '?' || c == '$' || c == '!' || c == '-' || c == '<' || c == '^' { return i + 2 }
+    if in_text { put(mut w, i, i + 1, ST) }
+    i + 1
+}
+
+/// The end of a line that goes on behind `\`. With `comments`, lines with `#` in between belong to it.
+priv fn long_line_end(s: [u8], i: u64, comments: bool) -> u64 {
+    let k = i
+    while true {
+        let end = line_end(s, k)
+        if end >= s.len { return s.len }
+        let last = if end > k && s[end - 1] == '\r' { end - 1 } else { end }
+        let goes_on = last > k && s[last - 1] == '\\' || comments && k > i && at(s, skip_blanks(s, k)) == '#'
+        if !goes_on { return end }
+        k = end + 1
+    }
+    s.len
+}
+
+priv fn lex_dockerfile(mut w: Sink, s: [u8], from: u64) {
+    let words = shell_words()
+    let lists = rules_of(.Json)
+    let i = from
+    while i < s.len {
+        let k = skip_blanks(s, i)
+        let end = line_end(s, k)
+        if at(s, k) == '#' { put(mut w, k, end, CO); i = end + 1; continue }
+        let word = word_end(s, k)
+        if word == k { i = end + 1; continue }
+        put(mut w, k, word, KW)
+        end = long_line_end(s, k, true)
+        let shell = starts_any_case(s, k, "run") || starts_any_case(s, k, "cmd") || starts_any_case(s, k, "entrypoint") || starts_any_case(s, k, "healthcheck")
+        // ONBUILD RUN ..., and flags such as --mount=... in front of the command.
+        let code = skip_blanks(s, word)
+        if starts_any_case(s, k, "onbuild") {
+            let inner = word_end(s, code)
+            put(mut w, code, inner, KW)
+            code = skip_blanks(s, inner)
+            shell = true
+        }
+        if shell {
+            while starts(s, code, "--") {
+                let stop = code
+                while stop < end && !is_space(s[stop]) { stop += 1 }
+                put(mut w, code, stop, AT)
+                code = skip_blanks(s, stop)
+            }
+            // A heredoc goes on behind the line.
+            let mark = std.bytes.find(s, code, end, "<<")
+            if mark < end {
+                let name = mark + 2
+                while name < end && (s[name] == '-' || s[name] == '"' || s[name] == '\'') { name += 1 }
+                let stop = word_end(s, name)
+                if stop > name && stop <= end { end = heredoc_end(s, end, s[name..stop]) }
+            }
+            if at(s, code) == '[' { let _ = lex_code(mut w, s[0..end], code, lists, false) } else { lex_shell(mut w, s[0..end], code, words, false) }
+        } else { plain_values(mut w, s, code, end) }
+        i = end + 1
+    }
+}
+
+priv fn heredoc_end(s: [u8], i: u64, name: [u8]) -> u64 {
+    let k = i
+    while k < s.len {
+        k += 1
+        let end = line_end(s, k)
+        let first = skip_blanks(s, k)
+        if first <= end && end - first == name.len && std.bytes.eq(s[first..end], name) { return end }
+        k = end
+    }
+    s.len
+}
+
+/// Strings, numbers, `AS`, flags and comments among words that mean nothing else.
+priv fn plain_values(mut w: Sink, s: [u8], from: u64, to: u64) {
+    let i = from
+    while i < to {
+        let c = s[i]
+        let begins = i == from || is_space(s[i - 1]) || s[i - 1] == '='
+        if c == '"' || c == '\'' {
+            let k = i + 1
+            while k < to && s[k] != c && s[k] != '\n' { k += if s[k] == '\\' { 2 } else { 1 } }
+            let end = std.num.min(k + 1, to)
+            put(mut w, i, end, ST)
+            i = end
+        } else if begins && c == '#' && at(s, i - 1) != '=' {
+            let end = std.num.min(line_end(s, i), to)
+            put(mut w, i, end, CO)
+            i = end
+        } else if begins && starts(s, i, "--") {
+            let k = i
+            while k < to && s[k] != '=' && !is_space(s[k]) { k += 1 }
+            put(mut w, i, k, AT)
+            i = k
+        } else if is_word(c) {
+            let k = i
+            while k < to && !is_space(s[k]) && s[k] != '=' && s[k] != '"' && s[k] != '\'' { k += 1 }
+            if begins && is_number(s, i, k) { put(mut w, i, k, NU) }
+            if begins && k == i + 2 && starts_any_case(s, i, "as") { put(mut w, i, k, KW) }
+            i = k
+        } else { i += 1 }
+    }
+}
+
+priv fn lex_makefile(mut w: Sink, s: [u8], from: u64) {
+    let words = shell_words()
+    let i = from
+    while i < s.len {
+        let end = long_line_end(s, i, false)
+        if s[i] == '\t' {
+            let code = skip_blanks(s, i)
+            while code < end && (s[code] == '@' || s[code] == '-' || s[code] == '+') { code += 1 }
+            lex_shell(mut w, s[0..end], code, words, true)
+            i = end + 1
+            continue
+        }
+        let k = skip_blanks(s, i)
+        if at(s, k) == '#' { put(mut w, k, end, CO); i = end + 1; continue }
+        let word = k
+        while word < end && (is_word(s[word]) || s[word] == '-') { word += 1 }
+        let directives = "ifeq ifneq ifdef ifndef else endif include -include sinclude define endef export unexport override vpath"
+        if word > k && word - k < 12 && has_word(" $directives ", std.text.from_utf8_lossy(s[k..word])) && at(s, word) != ':' && at(s, word) != '=' { put(mut w, k, word, KW) }
+        // Whichever comes first says what the line is: `a := b`, or `a: b`.
+        let p = k
+        let depth: u64 = 0
+        while p < end && !(depth == 0 && (s[p] == ':' || s[p] == '=')) && s[p] != '#' {
+            if s[p] == '(' || s[p] == '{' { depth += 1 }
+            if (s[p] == ')' || s[p] == '}') && depth > 0 { depth -= 1 }
+            p += 1
+        }
+        if at(s, p) == ':' && at(s, p + 1) != '=' && !starts(s, p, "::=") && p < end { put(mut w, k, p, FN) }
+        let note = p
+        while note < end && !(s[note] == '#' && note > k && is_blank(s[note - 1])) { note += 1 }
+        if note < end { put(mut w, note, end, CO) }
+        i = end + 1
+    }
+}

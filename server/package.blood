@@ -6,6 +6,8 @@ Package {
     deps: [
         Dep { name: "copenssl", caps: [], allow_ffi: true }
         Dep { name: "csqlite", caps: [.Clock], allow_ffi: true }
+        Dep { name: "highlight", caps: [] }
+        Dep { name: "markdown", caps: [] }
         Dep { name: "httpd", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

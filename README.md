@@ -29,7 +29,7 @@ Open <http://localhost:8000> for the landing page, or <http://localhost:8000/sys
 | | |
 |---|---|
 | `server/` | The program `blood-source` |
-| `pkg/` | SQLite for Blood's `sql`, OpenSSL, and the HTTP server |
+| `pkg/` | SQLite for Blood's `sql`, OpenSSL, the HTTP server, colours for code, and Markdown |
 | `web/` | The web interface, built into the program |
 | `tests/`, `scripts/` | Tests against the real program; setup, checks and builds |
 | `ui/` | What ships: tokens, components, fonts, icons, mark, commit graph, pages. No build step. |
@@ -40,4 +40,4 @@ Open <http://localhost:8000> for the landing page, or <http://localhost:8000/sys
 
 After changing a colour: `design/check-colors.py`. After changing the example code: `npm install --no-save shiki && node design/highlight.mjs`.
 
-The fonts are under the SIL Open Font License (`ui/fonts/`). The Blood grammar in `design/syntax/` is MIT, by Anomaly.
+The fonts are under the SIL Open Font License (`ui/fonts/`). The Blood grammar in `design/syntax/` is MIT, by Anomaly. The examples in `pkg/markdown/spec/` are under CC BY-SA 4.0 and BSD; only tests use them.

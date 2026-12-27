@@ -1,0 +1,8 @@
+/// Colours for source code in about forty languages. It reads text and answers marks: no files, no clock,
+/// no C. It knows nothing of Blood Source.
+Package {
+    name: "highlight"
+    version: "0.1.0"
+    src: "src"
+    caps: []
+}
