@@ -80,12 +80,6 @@ static int become(const struct plan *p) {
     /* Last, because an end that is 3 was copied by now. See leash.blood. */
     if (p->keep >= 0 && (failed = place(p->keep, 3))) return failed;
     if (chdir("/") != 0) return errno;
-    /* What a process writes to itself, and not the files that it maps: the packs of a large repository
-     * do not count. The kernel takes stacks of threads as well, and a whole one at once. */
-    if (p->memory && (failed = lower(RLIMIT_DATA, p->memory, p->memory))) return failed;
-    /* The first signal can be told apart from others, the second one cannot be ignored. */
-    if (p->seconds && (failed = lower(RLIMIT_CPU, p->seconds, p->seconds + 10))) return failed;
-    (void)lower(RLIMIT_CORE, 0, 0);
     /* When memory runs out, the kernel ends this before the server. Without /proc it is as before. */
     int score = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
     if (score >= 0) {
@@ -93,6 +87,13 @@ static int become(const struct plan *p) {
         (void)wrote;
         close(score);
     }
+    /* The limits come last: they are for the program, and not for what is still done here.
+     * What a process writes to itself counts, and not the files that it maps: the packs of a large
+     * repository do not. The kernel takes stacks of threads as well, and a whole one at once. */
+    if (p->memory && (failed = lower(RLIMIT_DATA, p->memory, p->memory))) return failed;
+    /* The first signal can be told apart from others, the second one cannot be ignored. */
+    if (p->seconds && (failed = lower(RLIMIT_CPU, p->seconds, p->seconds + 10))) return failed;
+    (void)lower(RLIMIT_CORE, 0, 0);
     sigemptyset(&none);
     if (sigprocmask(SIG_SETMASK, &none, NULL) != 0) return errno;
     execve(p->argv[0], p->argv, p->envp);
@@ -114,6 +115,9 @@ static int start(pid_t *pid, const struct plan *p) {
         _exit(127);
     }
     if (child < 0) failed = errno;
+    /* The child did that before it went on, and then this is refused. But under a sanitizer vfork is fork, and
+     * nobody may signal the group before it is there. */
+    if (child > 0) (void)setpgid(child, child);
     pthread_sigmask(SIG_SETMASK, &before, NULL);
     if (child > 0 && failed) {
         int status;
