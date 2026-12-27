@@ -13,15 +13,20 @@ priv struct VersionAnswer {
 }
 
 impl Answer for VersionAnswer {
-    fn words(_a: Self) -> str { version_line() }
+    fn words(a: Self) -> str { line_of(a) }
 }
 
 /// What `version` and `--version` say.
-priv fn version_line() -> str {
-    "blood-source ${bs.build_info.VERSION} (commit ${bs.build_info.COMMIT})"
+priv fn version_line() -> str { line_of(this_version()) }
+
+priv fn this_version() -> VersionAnswer { VersionAnswer { version: bs.build_info.VERSION, commit: bs.build_info.COMMIT } }
+
+/// The commit is empty when the build did not know it.
+priv fn line_of(a: VersionAnswer) -> str {
+    if a.commit == "" { "blood-source ${a.version} (unknown commit)" } else { "blood-source ${a.version} (commit ${a.commit})" }
 }
 
 priv fn version(a: VersionArguments) -> Exit needs { Machine } fails { Problem } {
-    answer(VersionAnswer { version: bs.build_info.VERSION, commit: bs.build_info.COMMIT }, a.output)?
+    answer(this_version(), a.output)?
     .Fine
 }

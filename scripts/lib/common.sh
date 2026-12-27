@@ -64,12 +64,13 @@ use_blood() {
     export PATH="$dir:$PATH"
 }
 
-# Writes the version and commit that the program reports. The file is not in Git.
+# Writes the version and commit that the program reports. Outside a clone the commit is empty, which
+# is how the program, its API and the web interface say that nobody knows it. The file is not in Git.
 write_build_info() {
     local version commit new
     version=$(manifest_field "$root/server/package.blood" version)
-    commit=$(git -C "$root" rev-parse --short=12 HEAD 2>/dev/null) || commit=unknown
-    if [ "$commit" != unknown ] && [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then
+    commit=$(git -C "$root" rev-parse --short=12 HEAD 2>/dev/null) || commit=
+    if [ -n "$commit" ] && [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then
         commit=$commit-dirty
     fi
     new=$(

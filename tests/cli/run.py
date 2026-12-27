@@ -97,10 +97,11 @@ class Help(Case):
 class Version(Case):
     def test_version(self):
         text = self.fine("version")
-        self.assertRegex(text, r"^blood-source \S+ \(commit \S+\)\n$")
         self.assertEqual(text, self.fine("--version"))
         answer = json.loads(self.fine("version", "--json"))
-        self.assertEqual(text, f"blood-source {answer['version']} (commit {answer['commit']})\n")
+        commit = f"commit {answer['commit']}" if answer["commit"] else "unknown commit"
+        self.assertEqual(text, f"blood-source {answer['version']} ({commit})\n")
+        self.assertNotEqual(answer["commit"], "unknown")
 
 
 class Usage(Case):
