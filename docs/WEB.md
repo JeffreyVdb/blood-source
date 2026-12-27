@@ -204,7 +204,7 @@ Every error in JSON has a `code` that never changes, and in `values` the facts t
 
 `server/src/errors/codes.txt` lists every code with its values and its sentence, one line for each word that can stand in it, so a translation can be checked against it. Numbers there are examples. A fixed number, such as the 12 characters of a password, is a part of the sentence and not in `values`.
 
-To add an error, write a variant and its arm in `server/src/errors/codes.blood`, and add it to `samples()` in the test beside it. The test prints the new list. A code that was released is not renamed and gets no other meaning. It may not say more than its sentence: what is hidden and what is missing are both `not-found`.
+To add an error, write a variant and its arm in `server/src/errors/codes.blood`, and add it to `samples()` in the test beside it. The test prints the new list. Then give it a text in `locales/en-GB.po`, as `errors.` and the code, with one text for each word that can stand in `what`, `of`, `by` and the like. The interface shows that text instead of `message`, and loads those texts only when an error arrives. An error that only programs can get goes into the list in `web/src/api/codes.test.ts` instead. A code that was released is not renamed and gets no other meaning. It may not say more than its sentence: what is hidden and what is missing are both `not-found`.
 
 ## Settings and administration
 

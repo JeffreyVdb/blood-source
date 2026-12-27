@@ -1,3 +1,6 @@
+import * as t from '#texts/common';
+import { wordsFor } from './words';
+
 /** Why there is no answer to use. */
 export type ApiErrorKind =
   /** No answer at all: the server is down, the network is gone, or it took too long. */
@@ -10,6 +13,7 @@ export type ApiErrorKind =
 /** The facts in a message, such as `{ what: 'agents', most: 50 }`. */
 export type Values = Readonly<Record<string, string | number>>;
 
+/** Its `message` is in the language of the interface. */
 export class ApiError extends Error {
   override name = 'ApiError';
   /**
@@ -89,7 +93,7 @@ export async function askWhole<T>(
     text = await response.text();
   } catch (cause) {
     signal?.throwIfAborted();
-    throw new ApiError('unreachable', 'The server is not responding.', 0, {
+    throw new ApiError('unreachable', t.notResponding, 0, {
       code: 'unreachable',
       cause,
     });
@@ -97,15 +101,15 @@ export async function askWhole<T>(
 
   const json = parse(text);
   if (!response.ok) {
-    throw new ApiError('status', messageOf(json) ?? response.statusText, response.status, {
-      code: codeOf(json),
-      values: valuesOf(json),
-    });
+    const [code, values] = [codeOf(json), valuesOf(json)];
+    const said = await wordsFor(code, values, messageOf(json) ?? response.statusText);
+    signal?.throwIfAborted();
+    throw new ApiError('status', said, response.status, { code, values });
   }
   try {
     return { value: read(json), response, size: text.length };
   } catch (cause) {
-    throw new ApiError('format', 'The response format was not recognized.', response.status, {
+    throw new ApiError('format', t.otherAnswer, response.status, {
       code: 'bad-format',
       cause,
     });
@@ -149,11 +153,9 @@ export const isAboutName = ({ code }: ApiError) => code?.startsWith('name-') ?? 
 export const badText = ({ code, values }: ApiError) =>
   code === 'bad-text' ? values.what : code === 'text-too-long' ? values.field : undefined;
 
-/** A sentence for an error that has nothing to do with what the person did. */
+/** The sentence for an error that has nothing to do with what the person did. */
 export function inWords(error: unknown): string {
   if (!(error instanceof ApiError)) throw error;
-  if (error.kind === 'unreachable')
-    return 'The server is not responding. Check your connection and try again.';
-  if (error.kind === 'format') return 'The answer is not from Blood Source. Try again later.';
-  return error.message || `The server answered with an error (HTTP ${error.status}).`;
+  if (error.kind === 'unreachable') return t.notRespondingNow;
+  return error.message || t.httpError({ status: error.status });
 }

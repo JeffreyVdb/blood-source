@@ -81,3 +81,502 @@ msgstr[1] ""
 msgctxt "commits.noTime"
 msgid "There was no time to look further back."
 msgstr ""
+
+#. {status} is a number such as 502.
+msgctxt "common.httpError"
+msgid "The server answered with an error (HTTP {status})."
+msgstr ""
+
+msgctxt "common.notResponding"
+msgid "The server is not responding."
+msgstr ""
+
+msgctxt "common.notRespondingNow"
+msgid "The server is not responding. Check your connection and try again."
+msgstr ""
+
+#. A proxy or another program answered, and not Blood Source.
+msgctxt "common.otherAnswer"
+msgid "The answer is not from Blood Source. Try again later."
+msgstr ""
+
+# Errors of the server, by their code in server/src/errors/codes.txt. Loaded only once there is one.
+
+msgctxt "errors.account-disabled"
+msgid "This account is disabled. Ask an administrator of this server."
+msgstr ""
+
+msgctxt "errors.account-renamed"
+msgid "The account has another name now."
+msgstr ""
+
+msgctxt "errors.agent-beyond-person"
+msgid "An agent can only be where its person is a member, and with no higher role."
+msgstr ""
+
+msgctxt "errors.already-member"
+msgid "The account is a member already."
+msgstr ""
+
+msgctxt "errors.ambiguous-id"
+msgid "This short id fits several commits. Write more of it."
+msgstr ""
+
+msgctxt "errors.answer-too-large"
+msgid "The answer would be too large. Ask for less at once."
+msgstr ""
+
+msgctxt "errors.bad-body"
+msgid "The body has to be a JSON object with the documented fields."
+msgstr ""
+
+msgctxt "errors.bad-branch-name"
+msgid "This cannot be the name of a branch."
+msgstr ""
+
+msgctxt "errors.bad-collaborator"
+msgid "Organisations and the owner cannot be collaborators."
+msgstr ""
+
+msgctxt "errors.bad-credentials"
+msgid "The token, name or password is wrong, or it is no longer valid."
+msgstr ""
+
+msgctxt "errors.bad-day"
+msgid "The day has to be a date from 1970 to 2099, such as 2026-03-01."
+msgstr ""
+
+msgctxt "errors.bad-email"
+msgid "This is not an email address that can be used here."
+msgstr ""
+
+#. {most} is a number of days.
+msgctxt "errors.bad-expiry"
+msgid "It can be valid for 1 to {most} days."
+msgstr ""
+
+#. {field} is the English name of a field in the API.
+msgctxt "errors.bad-field"
+msgid "The field {field} is missing or has the wrong type."
+msgstr ""
+
+msgctxt "errors.bad-invitation"
+msgid "This invitation is not valid. It may have expired or been used. Ask for a new one."
+msgstr ""
+
+msgctxt "errors.bad-object-format"
+msgid "The object format can be sha1 or sha256."
+msgstr ""
+
+msgctxt "errors.bad-password"
+msgid "A password needs at least 12 characters, and at most 1024 bytes."
+msgstr ""
+
+msgctxt "errors.bad-path"
+msgid "No file can have this path."
+msgstr ""
+
+msgctxt "errors.bad-receiver"
+msgid "A repository can be transferred to yourself or to an organisation."
+msgstr ""
+
+msgctxt "errors.bad-ref-name"
+msgid "This cannot be the name of a branch or tag."
+msgstr ""
+
+msgctxt "errors.bad-return-address"
+msgid "The address to return to has to be a path on this server."
+msgstr ""
+
+msgctxt "errors.bad-role"
+msgid "The role can be owner, writer or reader."
+msgstr ""
+
+msgctxt "errors.bad-scope"
+msgid "The token needs at least one scope, and only scopes that exist."
+msgstr ""
+
+msgctxt "errors.bad-sign-in"
+msgid "This sign-in is no longer valid. Start again."
+msgstr ""
+
+msgctxt "errors.bad-tag-name"
+msgid "This cannot be the name of a tag."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-text.description"
+msgid "The description has more than {most} characters, or characters that cannot be shown."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-text.full-name"
+msgid "The full name has more than {most} characters, or characters that cannot be shown."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-text.location"
+msgid "The location has more than {most} characters, or characters that cannot be shown."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-text.title"
+msgid "The title has more than {most} characters, or characters that cannot be shown."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-text.token-name"
+msgid "The name of a token has more than {most} characters, or characters that cannot be shown."
+msgstr ""
+
+msgctxt "errors.bad-visibility"
+msgid "The visibility can be public or private."
+msgstr ""
+
+msgctxt "errors.bad-website.account"
+msgid "The website has to begin with https:// or http://, with at most 255 characters and no spaces."
+msgstr ""
+
+msgctxt "errors.bad-website.repository"
+msgid "The website has to begin with http:// or https://."
+msgstr ""
+
+msgctxt "errors.bad-year"
+msgid "The year has to be a number from 1970 to 2099."
+msgstr ""
+
+#. {most} is a number of bytes.
+msgctxt "errors.body-too-large"
+msgid "The request body is larger than the {most}-byte limit."
+msgstr ""
+
+msgctxt "errors.branch-exists"
+msgid "There is a branch of this name already."
+msgstr ""
+
+msgctxt "errors.branch-in-the-way"
+msgid "Another branch is in the way. If one is called “fix”, no other can begin with “fix/”."
+msgstr ""
+
+msgctxt "errors.busy.anything"
+msgid "The server is busy. Try again in a moment."
+msgstr ""
+
+msgctxt "errors.busy.pushes"
+msgid "The server is busy with other pushes. Try again in a moment."
+msgstr ""
+
+msgctxt "errors.busy.requests"
+msgid "The server is busy with other requests. Try again in a moment."
+msgstr ""
+
+msgctxt "errors.database-failed"
+msgid "The database did not answer. The log of the server says why."
+msgstr ""
+
+msgctxt "errors.database-not-ready"
+msgid "The database is not ready. To see why, look at the server’s log: on standard error, or with journalctl under systemd."
+msgstr ""
+
+msgctxt "errors.default-branch-missing"
+msgid "There is no such branch. Push it first."
+msgstr ""
+
+msgctxt "errors.default-branch-stays"
+msgid "The default branch cannot be deleted. Make another one the default first."
+msgstr ""
+
+msgctxt "errors.email-taken"
+msgid "This email address is already in use."
+msgstr ""
+
+msgctxt "errors.expiry-in-the-past"
+msgid "The end of its validity has to be in the future."
+msgstr ""
+
+msgctxt "errors.higher-role"
+msgid "The account has a higher role in this organisation already. Remove it from that team first."
+msgstr ""
+
+msgctxt "errors.identity-taken"
+msgid "This identity belongs to another account."
+msgstr ""
+
+msgctxt "errors.invitation-for-email"
+msgid "This invitation is for one email address. Sign in through the identity provider with that address."
+msgstr ""
+
+msgctxt "errors.key-damaged"
+msgid "The key is damaged. Copy the whole line of the .pub file again."
+msgstr ""
+
+msgctxt "errors.key-format"
+msgid "This is not a public key. Paste the one line of a .pub file."
+msgstr ""
+
+msgctxt "errors.key-taken"
+msgid "This key is already in use. A key can belong to one account only."
+msgstr ""
+
+msgctxt "errors.key-type"
+msgid "This type of key is not supported. Use ssh-ed25519, ecdsa-sha2-nistp256, 384 or 521, ssh-rsa, or a security key (sk-)."
+msgstr ""
+
+msgctxt "errors.key-weak"
+msgid "RSA keys need at least 2048 bits. A key of type ssh-ed25519 is shorter and safer."
+msgstr ""
+
+msgctxt "errors.last-administrator"
+msgid "This is the last administrator. Make somebody else an administrator first."
+msgstr ""
+
+msgctxt "errors.last-owner"
+msgid "This is the last owner of an organisation. Give it another owner first."
+msgstr ""
+
+msgctxt "errors.last-way-in"
+msgid "Without this, nobody could sign in to the account. Add another way first."
+msgstr ""
+
+msgctxt "errors.method-not-allowed"
+msgid "This HTTP method is not allowed for this address."
+msgstr ""
+
+msgctxt "errors.name-characters"
+msgid "A name can have the letters a to z, digits, and the characters - _ and . only."
+msgstr ""
+
+msgctxt "errors.name-ending"
+msgid "A name cannot end in .git, .wiki, .atom, .rss or .lock."
+msgstr ""
+
+msgctxt "errors.name-marks"
+msgid "A name has to begin and end with a letter or a digit, without two of - _ and . in a row."
+msgstr ""
+
+msgctxt "errors.name-missing"
+msgid "A name is needed."
+msgstr ""
+
+msgctxt "errors.name-reserved"
+msgid "This name is reserved. Choose another one."
+msgstr ""
+
+msgctxt "errors.name-taken.name"
+msgid "This name is taken. Choose another one."
+msgstr ""
+
+msgctxt "errors.name-taken.repository"
+msgid "There is already a repository of this name. Choose another one."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.name-too-long"
+msgid "The name is longer than {most} characters."
+msgstr ""
+
+msgctxt "errors.needs-invitation"
+msgid "There is no account for this sign-in. You need an invitation to create one."
+msgstr ""
+
+msgctxt "errors.no-active-owner"
+msgid "None of the owners of this organisation is active. Bring one back, or enable one, first."
+msgstr ""
+
+msgctxt "errors.no-common-history"
+msgid "The two commits have no common history."
+msgstr ""
+
+msgctxt "errors.no-permission"
+msgid "You do not have the permission to do this."
+msgstr ""
+
+msgctxt "errors.no-provider"
+msgid "This server has no identity provider."
+msgstr ""
+
+msgctxt "errors.no-such-account"
+msgid "There is no such account."
+msgstr ""
+
+msgctxt "errors.no-such-address"
+msgid "There is nothing at this address."
+msgstr ""
+
+msgctxt "errors.no-such-branch"
+msgid "There is no such branch."
+msgstr ""
+
+msgctxt "errors.no-such-file"
+msgid "There is no such file."
+msgstr ""
+
+msgctxt "errors.not-a-file"
+msgid "This is a directory or a submodule, or a part of the path is a file."
+msgstr ""
+
+msgctxt "errors.not-found"
+msgid "This does not exist, or you may not see it."
+msgstr ""
+
+msgctxt "errors.not-in-person"
+msgid "Sign in to do this. A token or a key is not enough."
+msgstr ""
+
+msgctxt "errors.other-site"
+msgid "This request did not come from a page of this server. If it did, check that public_url in the settings is the address in the browser."
+msgstr ""
+
+msgctxt "errors.outdated.branch"
+msgid "Others changed the branch at the same time. Look at it again and retry."
+msgstr ""
+
+msgctxt "errors.outdated.file"
+msgid "The file has changed: its sha is another one now. Look at it again and retry."
+msgstr ""
+
+msgctxt "errors.outdated.ref"
+msgid "The branch or tag has changed in the meantime. Look at it again and retry."
+msgstr ""
+
+#. {count} is a number of repositories.
+msgctxt "errors.owns-repositories"
+msgid "The account still owns {count} repository, counting deleted ones that can be restored. Transfer it first."
+msgid_plural "The account still owns {count} repositories, counting deleted ones that can be restored. Transfer them first."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "errors.person-deleted"
+msgid "The person this agent belongs to is deleted. Bring that person back first."
+msgstr ""
+
+msgctxt "errors.primary-email"
+msgid "This is the main address. Make another one the main address first."
+msgstr ""
+
+msgctxt "errors.provider-down"
+msgid "The provider is not responding. Try again in a moment."
+msgstr ""
+
+msgctxt "errors.provider-refused"
+msgid "The provider refused this sign-in. Try again."
+msgstr ""
+
+msgctxt "errors.provider-setup"
+msgid "The sign-in with the provider is not set up correctly. An administrator finds the reason in the log of the server."
+msgstr ""
+
+msgctxt "errors.provider-untrusted"
+msgid "The answer of the provider could not be verified. An administrator finds the reason in the log of the server."
+msgstr ""
+
+msgctxt "errors.ref-busy"
+msgid "Somebody else is changing this branch or tag. Try again in a moment."
+msgstr ""
+
+msgctxt "errors.ref-reserved"
+msgid "Only the server itself changes refs of this name."
+msgstr ""
+
+msgctxt "errors.repository-archived"
+msgid "The repository is archived. Unarchive it first."
+msgstr ""
+
+msgctxt "errors.repository-empty"
+msgid "The repository is empty."
+msgstr ""
+
+msgctxt "errors.repository-renamed"
+msgid "The repository has another name now."
+msgstr ""
+
+msgctxt "errors.request-too-slow"
+msgid "The request took too long to arrive."
+msgstr ""
+
+msgctxt "errors.server-failed"
+msgid "The server could not do this. Its log says why."
+msgstr ""
+
+msgctxt "errors.server-mistake"
+msgid "The server made a mistake."
+msgstr ""
+
+msgctxt "errors.server-stopping"
+msgid "The server is stopping."
+msgstr ""
+
+msgctxt "errors.session-ended"
+msgid "The session has ended. Sign in again."
+msgstr ""
+
+msgctxt "errors.sign-in-again"
+msgid "You signed in a while ago. Sign in again, then you can do this."
+msgstr ""
+
+msgctxt "errors.sign-in-first"
+msgid "Sign in first."
+msgstr ""
+
+msgctxt "errors.tag-exists"
+msgid "There is a tag of this name already."
+msgstr ""
+
+msgctxt "errors.tag-in-the-way"
+msgid "Another tag is in the way. If one is called “fix”, no other can begin with “fix/”."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.text-too-long.description"
+msgid "The description is longer than {most} bytes."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.text-too-long.website"
+msgid "The website is longer than {most} bytes."
+msgstr ""
+
+msgctxt "errors.token-name-taken"
+msgid "There is a token with this name already."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.agents"
+msgid "There can be at most {most} agents."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.email-addresses"
+msgid "There can be at most {most} email addresses."
+msgstr ""
+
+#. {count} is a number of seconds.
+msgctxt "errors.too-many-attempts"
+msgid "Too many failed attempts. Try again in {count} second."
+msgid_plural "Too many failed attempts. Try again in {count} seconds."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "errors.too-many-files"
+msgid "At most 50 files can be asked for at once."
+msgstr ""
+
+msgctxt "errors.took-too-long"
+msgid "This took too long. Ask for less at once, or try again."
+msgstr ""
+
+msgctxt "errors.wrong-account-kind"
+msgid "This is not possible for this kind of account."
+msgstr ""
+
+msgctxt "errors.wrong-kind"
+msgid "This exists, but it is of another kind, for example a file where a directory was asked for."
+msgstr ""
+
+msgctxt "errors.wrong-password"
+msgid "The name or the password is wrong."
+msgstr ""
+
+msgctxt "errors.year-or-day"
+msgid "Ask for a year or for a day, not for both."
+msgstr ""
