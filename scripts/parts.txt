@@ -47,6 +47,11 @@ required file tests/git/run.py
 required file tests/web/run.py
 required file tests/crash/run.py
 required file tests/activity/run.py
+required file tests/answers/run.py
+required file tests/install/run.py
+required file install.sh
+required file contrib/systemd/blood-source.service
+required file tests/setup/run.py
 required file tests/older.py
 required file tests/reviews/run.py
 required file tests/reviews/shapes.json

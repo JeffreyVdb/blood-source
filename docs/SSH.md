@@ -7,11 +7,13 @@ The OpenSSH server of the machine does all of SSH: ports, encryption, host keys,
 - **Whose key is this?** For the user `git`, sshd runs `blood-source ssh keys` with the key that a client offers. It answers with a line for sshd if the key belongs to somebody, or with nothing.
 - **What may they do?** That line makes sshd run `blood-source ssh session` and nothing else, whatever the client asked for. It passes bytes between the client and the server. The server decides and runs Git.
 
-So the user `git` needs no rights on the data, and its files hold no keys. `tests/ssh/run.py` tests the users, the settings and the snippet below with the sshd of AlmaLinux 9. The systemd unit was tested by hand, see [SELinux](#selinux).
+So the user `git` needs no rights on the data, and its files hold no keys. `tests/ssh/run.py` tests the users, the settings and the snippet below with the sshd of AlmaLinux 9.
 
 ## Set it up
 
-As root. You need the packages `git-core` and `openssh-server`, and the program at `/usr/bin/blood-source`. sshd refuses to run a program that somebody other than root owns or can change, or that lies in such a directory.
+**With the script:** `sudo bash install.sh --ssh` does everything on this page, also when Blood Source is installed already. `tests/install/run.py` tests that on Debian 13, Ubuntu 24.04 and AlmaLinux 9. See [INSTALL.md](INSTALL.md#with-the-script). In a container it is [a line in `.env`](INSTALL.md#git-over-ssh-from-the-container).
+
+**By hand:** as root. You need the packages `git-core` and `openssh-server`, and the program at `/usr/bin/blood-source`. sshd refuses to run a program that somebody other than root owns or can change, or that lies in such a directory.
 
 ```sh
 useradd --system --user-group --home-dir /var/lib/blood-source --no-create-home --shell /sbin/nologin blood-source
@@ -29,89 +31,22 @@ public_url = "https://git.example.com"
 socket = "/run/blood-source/ssh.sock"
 ```
 
-`/etc/systemd/system/blood-source.service`:
+The service: [contrib/systemd/blood-source.service](../contrib/systemd/blood-source.service), as `/usr/lib/systemd/system/blood-source.service`. It makes `/run/blood-source`, where sshd finds the socket. [INSTALL.md](INSTALL.md#the-service) explains it.
 
-```ini
-[Unit]
-Description=Blood Source
-Wants=network-online.target
-After=network-online.target
-
-[Service]
-User=blood-source
-Group=blood-source
-ExecStart=/usr/bin/blood-source serve
-Restart=on-failure
-# A mistake in the settings does not go away by trying again.
-RestartPreventExitStatus=2
-
-# /var/lib/blood-source, for this user only.
-StateDirectory=blood-source
-StateDirectoryMode=0700
-# /run/blood-source, where sshd finds the socket. The server checks who connects.
-RuntimeDirectory=blood-source
-RuntimeDirectoryMode=0755
-
-# Only the server is told to stop, not the Git it runs, so that pushes can finish. This has to be longer
-# than http.drain_seconds.
-KillMode=mixed
-TimeoutStopSec=60
-
-NoNewPrivileges=yes
-# The server can write to its data directory and nowhere else. If "data" is another one than
-# /var/lib/blood-source, name it here: ReadWritePaths=/srv/blood-source
-ProtectSystem=strict
-ProtectHome=yes
-PrivateTmp=yes
-PrivateDevices=yes
-ProtectControlGroups=yes
-ProtectKernelModules=yes
-ProtectKernelTunables=yes
-RestrictSUIDSGID=yes
-
-[Install]
-WantedBy=multi-user.target
-```
-
-`/etc/ssh/sshd_config.d/40-blood-source.conf`:
-
-```
-# Git over SSH for Blood Source. Changes nothing for anybody but the user git.
-Match User git
-    AuthorizedKeysCommand /usr/bin/blood-source ssh keys --socket /run/blood-source/ssh.sock %u %t %k
-    AuthorizedKeysCommandUser git
-    AuthorizedKeysFile none
-    AuthenticationMethods publickey
-    PubkeyAuthentication yes
-    PasswordAuthentication no
-    KbdInteractiveAuthentication no
-    GSSAPIAuthentication no
-    HostbasedAuthentication no
-    PermitTTY no
-    PermitTunnel no
-    PermitUserRC no
-    DisableForwarding yes
-    # Before OpenSSH 10.0, DisableForwarding forgot agents and X11.
-    AllowAgentForwarding no
-    AllowTcpForwarding no
-    AllowStreamLocalForwarding no
-    X11Forwarding no
-    AcceptEnv GIT_PROTOCOL
-    # Notices within two minutes that a client has gone without a word.
-    ClientAliveInterval 30
-    ClientAliveCountMax 4
-Match all
-```
+The settings of sshd: [contrib/sshd/40-blood-source.conf](../contrib/sshd/40-blood-source.conf), as `/etc/ssh/sshd_config.d/40-blood-source.conf`. [What is in it](#about-that-snippet) is below. `/etc/ssh/sshd_config` has to include that directory, which it does on these systems.
 
 Then check it and start. If `getenforce` says `Enforcing`, load the [policy](#selinux) first.
 
 ```sh
-chmod 0644 /etc/ssh/sshd_config.d/40-blood-source.conf
+install -m 644 contrib/systemd/blood-source.service /usr/lib/systemd/system/
+install -m 644 contrib/sshd/40-blood-source.conf /etc/ssh/sshd_config.d/
 sshd -t
 systemctl daemon-reload
 systemctl enable --now blood-source
 systemctl reload sshd
 ```
+
+On Debian and Ubuntu the service of sshd is called `ssh`.
 
 Keep your own session open until you have logged in with a second one, as after every change to sshd.
 
@@ -182,6 +117,6 @@ ls -dZ /run/blood-source
 
 The last command shows `blood_source_run_t`. The policy stays after a reboot. `semodule -r blood-source` removes it. If the socket is in another directory, change the path in the file.
 
-The server itself runs as `unconfined_service_t`, like every service without a policy of its own: SELinux does not limit what it does. The unit above does that.
+The server itself runs as `unconfined_service_t`, like every service without a policy of its own: SELinux does not limit what it does. The unit does that.
 
-**What was tested:** AlmaLinux 9.9 on x86-64 with SELinux enforcing, in a virtual machine, on 2026-12-27, by hand: this setup, with a test program in place of the server's accounts and repositories. Without the policy every login fails; with it a known key logs in, clones and pushes, an unknown key does not, nothing is denied, and it still works after a reboot. Oracle Linux 9 itself and arm64 were not tested. The automatic test runs in a container, where SELinux takes no part.
+**What was tested:** AlmaLinux 9.9 on x86-64 with SELinux enforcing, in a virtual machine, on 2026-12-27, by hand: this setup, with a test program in place of the server's accounts and repositories. Without the policy every login fails; with it a known key logs in, clones and pushes, an unknown key does not, nothing is denied, and it still works after a reboot. The service takes more away from the server since then, and that, as well as `install.sh --ssh`, was not tried with SELinux enforcing. Oracle Linux 9 itself and arm64 were not tested either. The automatic tests run in containers, where SELinux takes no part.

@@ -136,12 +136,17 @@ priv fn count_history(repo: Repository, from: ObjectId, without: Option<ObjectId
     Count { number: std.num.min(n, most), is_more: n > most }
 }
 
-/// As `count_history` for all commits, for somebody who would rather not know than wait.
+/// As `count_history` for all commits, for somebody who would rather not know than wait. The bitmap that
+/// maintenance writes knows most of them at once, and Git walks only through what came after it.
+/// Both ways have one deadline, with the waiting for a slot.
 priv fn count_in_time(repo: Repository, from: ObjectId, limit_ms: u64) -> Option<u64> needs { Machine } fails { Error } {
-    let cmd = Command { args: ["rev-list", "--count", from.hex()], limit_ms: std.num.max<u64>(limit_ms, 1) }
-    match try ask(repo, cmd, []) {
+    let effort = Effort.awaited(limit_ms)
+    let counted = try ask(repo, effort.command(["rev-list", "--count", "--use-bitmap-index", from.hex()]), [])
+    // A bitmap can be damaged, and nothing else needs it.
+    if counted is .Err(.Git { .. }) { counted = try ask(repo, effort.command(["rev-list", "--count", from.hex()]), []) }
+    match counted {
         .Ok(said) => number_in(split_bytes(said, '\n')[0]),
-        .Err(.TooSlow) => .None,
+        .Err(.TooSlow) | .Err(.Halted) => .None,
         .Err(e) => fail e,
     }
 }

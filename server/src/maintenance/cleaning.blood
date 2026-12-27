@@ -33,7 +33,7 @@ priv struct Left {
 }
 
 /// Everything that is over. What fails does not keep the rest from being deleted.
-priv fn clean() -> Left needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.Repositories } {
+priv fn clean() -> Left needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.Repositories, bs.browse.Answers } {
     let left = Left { waiting: false, problem: .None }
     match try clear_rows() {
         .Ok(gone) => if gone > 0 { std.Log.log(.Info, "maintenance", "deleted what had expired", [.Int("rows", gone)]) },
@@ -47,5 +47,6 @@ priv fn clean() -> Left needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.
         },
         .Err(e) => { left.problem = .Some("Could not remove deleted repositories. ${e.message()}") },
     }
+    bs.browse.Answers.tidy()
     left
 }

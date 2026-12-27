@@ -22,7 +22,9 @@ pub linear struct Talk {
 priv const LONGEST_PIECE: u64 = 67_108_864
 
 priv fn talk(repo: Repository, cmd: Command) -> Talk needs { Machine } fails { Error } {
+    if cmd.stoppable && Engine.is_halted() { fail .Halted }
     let child = start_git(.Some(repo.clone()), cmd)?
+    child.stoppable = cmd.stoppable
     Talk { child, command: cmd.args[0].clone(), dir: repo.dir.clone() }
 }
 

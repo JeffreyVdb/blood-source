@@ -78,37 +78,40 @@ pub enum Slot {
     Short,
     /// It lasts as long as a client takes, or as a large repository needs.
     Long,
+    /// It makes something ready that nobody waits for. There is one place, so that it takes none of the others.
+    Aside,
 }
 
 /// Which Git to use, and the places for its processes. One for the whole server, because it counts them.
 pub shareable service Engine {
     fn found() -> Found;
-    /// Waits for a free place, and answers whether it got one. Then it has to be given back.
-    fn take(slot: Slot) -> bool;
+    /// Waits that long for a free place, and answers whether it got one. Then it has to be given back.
+    fn take(slot: Slot, wait_ms: u64) -> bool;
     fn give_back(slot: Slot);
     /// Ends maintenance that is running, within a moment, and lets none begin. The server is stopping.
     fn halt();
     fn is_halted() -> bool;
 }
 
-/// The places that are free. The two kinds are apart, so that slow clones do not keep a page from
+/// The places that are free. The kinds are apart, so that slow clones do not keep a page from
 /// being shown.
 priv struct Slots {
     priv short: std.sync.Semaphore,
     priv long: std.sync.Semaphore,
+    priv aside: std.sync.Semaphore,
     priv halted: std.sync.Atomic<bool>,
 }
 
 /// How long a command waits for another one to end before it gives up.
-priv const SLOT_WAIT_MS: i64 = 20_000
+priv const SLOT_WAIT_MS: u64 = 20_000
 
 pub layer Engine.Of(git: Found): Engine {
     let slots: std.sync.Shared<Slots> = new_slots(git)
     defer release_slots(move slots)
 
     fn found() -> Found { git.clone() }
-    fn take(slot: Slot) -> bool {
-        slots.with { all => all.of(slot).acquire_timeout(1, std.time.millis(SLOT_WAIT_MS)) }
+    fn take(slot: Slot, wait_ms: u64) -> bool {
+        slots.with { all => all.of(slot).acquire_timeout(1, std.time.millis(wait_ms.to_i64())) }
     }
     fn give_back(slot: Slot) { slots.with { all => all.of(slot).release(1) } }
     fn halt() { slots.with { all => all.halted.store(true, .Release) } }
@@ -117,12 +120,12 @@ pub layer Engine.Of(git: Found): Engine {
 
 // A layer can only call plain functions for its own state, not generic ones.
 priv fn new_slots(git: Found) -> std.sync.Shared<Slots> {
-    std.sync.Shared.new(Slots { short: std.sync.Semaphore.new(git.short), long: std.sync.Semaphore.new(git.long), halted: std.sync.Atomic.new(false) })
+    std.sync.Shared.new(Slots { short: std.sync.Semaphore.new(git.short), long: std.sync.Semaphore.new(git.long), aside: std.sync.Semaphore.new(1), halted: std.sync.Atomic.new(false) })
 }
 priv fn release_slots(move slots: std.sync.Shared<Slots>) { std.sync.Shared.release(move slots) }
 
 priv fn Slots.of(all: Slots, slot: Slot) -> view std.sync.Semaphore from { all } {
-    match slot { .Short => all.short, .Long => all.long }
+    match slot { .Short => all.short, .Long => all.long, .Aside => all.aside }
 }
 
 /// Finds Git and asks for its version.

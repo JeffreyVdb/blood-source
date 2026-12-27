@@ -111,3 +111,21 @@ test "blanks can be ignored, and files with too many changes are only counted" {
         }
     }
 }
+
+test "a Git that said everything but is slow to go away gives a cut answer, not a failure" {
+    provide { TestMachine } {
+        let git = test_git()?
+        let tmp = std.r#test.TempDir.with_prefix("vcs")?
+        defer { tmp.close()? }
+        let fake = tmp.join("git")?
+        fake_program(fake, "case \" $$* \" in *' rev-list '*|*' blame '*) '${git.program}' \"$$@\"; exec >&-; exec sleep 20;; esac\nexec '${git.program}' \"$$@\"")?
+        provide { Engine.Of(find_git(EngineOptions { program: fake })?), Git } {
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "a\n")])?
+            let walk = VersionControl.walk(repo, WalkQuery { tips: [one], limit_ms: 2000 })?
+            assert walked(walk) == [one] && walk.is_cut
+            let blame = VersionControl.blame(repo, BlameQuery { at: one, path: path("a"), limit_ms: 2000 })?
+            assert [r.commit for r in blame.ranges] == [one] && blame.is_cut
+        }
+    }
+}

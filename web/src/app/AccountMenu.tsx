@@ -14,8 +14,8 @@ import { useSession } from './session';
 export function AccountMenu(props: { onHelp: () => void }) {
   const { session } = useSession();
   const location = useLocation();
-  // These two pages are about signing in already.
-  const signsIn = () => ['/user/login', '/invite'].includes(location.pathname);
+  // These pages are about signing in already.
+  const signsIn = () => ['/user/login', '/invite', '/setup'].includes(location.pathname);
   const back = () => {
     const here = location.pathname + location.search;
     return here === '/' ? '' : `?redirect_to=${encodeURIComponent(here)}`;

@@ -1,0 +1,130 @@
+# Installs, upgrades and removes Blood Source with install.sh on fresh systems, and runs the container.
+# One job for each architecture, on a machine of its own. A pull request runs them only if it changes how
+# Blood Source is installed, upgraded or backed up. On main, more paths count.
+name: Install
+
+on:
+  pull_request:
+    paths:
+      - install.sh
+      - compose.yaml
+      - Containerfile
+      - .dockerignore
+      - contrib/**
+      - tests/install/**
+      - scripts/pack-release
+      - scripts/sign-release
+      - server/src/ops/**
+      - .github/workflows/install.yml
+  push:
+    branches: [main]
+    paths:
+      - install.sh
+      - compose.yaml
+      - Containerfile
+      - .dockerignore
+      - contrib/**
+      - tests/install/**
+      - scripts/build
+      - scripts/ci-prepare
+      - scripts/setup
+      - scripts/sysroot*
+      - scripts/pack-release
+      - scripts/pack-sbom
+      - scripts/sign-release
+      - scripts/lib/common.sh
+      - workspace.blood
+      - server/package.blood
+      - server/src/main.blood
+      - server/src/cli/**
+      - server/src/config/**
+      - server/src/ops/**
+      - server/src/store/**
+      - .github/workflows/install.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: install-${{ github.ref == 'refs/heads/main' && github.run_id || github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  install:
+    name: Install on ${{ matrix.target }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+    env:
+      TARGET: ${{ matrix.target }}
+      # The end of phase 2: its database has older migrations.
+      OLD: 8975f5d6b40b
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The old version is a commit from before.
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      # Used in tests only, and by this commit it never changes.
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: old
+        with:
+          path: old-binary
+          key: install-old-${{ env.OLD }}-${{ runner.arch }}
+      - run: scripts/ci-prepare
+      - run: scripts/setup --tools
+      - run: build/tools/shellcheck install.sh contrib/container/sshd contrib/container/healthcheck
+      - run: scripts/build
+      - name: Build the old version
+        if: steps.old.outputs.cache-hit != 'true'
+        run: |
+          git clone --quiet . build/old
+          git -C build/old checkout --quiet "$OLD"
+          build/old/scripts/setup
+          build/old/scripts/build
+          install -D "build/old/build/$TARGET/blood-source" old-binary/blood-source
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.old.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: old-binary
+          key: install-old-${{ env.OLD }}-${{ runner.arch }}
+      - run: |
+          mkdir binaries
+          cp "build/$TARGET/blood-source" binaries/new
+          cp old-binary/blood-source binaries/old
+      - name: Debian 13, Ubuntu 24.04 and AlmaLinux 9, in containers with systemd
+        run: tests/install/run.py binaries/new --old binaries/old --system debian --system ubuntu --system alma
+      - name: This machine
+        run: tests/install/run.py binaries/new --old binaries/old --system machine
+      - name: What the kernel ended when memory ran out
+        if: always()
+        run: sudo dmesg | grep -iE 'oom-kill|killed process|oom_reaper' | tail -n 60 || true
+      - name: From source, as docs/INSTALL.md says
+        run: |
+          time docker compose up --detach --wait
+          docker compose logs | tail -n 5
+          curl --fail --silent --show-error http://localhost:3000/readyz
+          docker compose down --volumes
+          docker image ls localhost/blood-source
+          echo "compressed: $(docker save localhost/blood-source | gzip | wc -c) bytes"
+      - name: Upgrade from the old version
+        run: |
+          mkdir old
+          install binaries/old old/blood-source
+          docker build --quiet --file Containerfile --target release --build-context binary=old --tag localhost/blood-source-old .
+          tests/install/container.py --image localhost/blood-source --old localhost/blood-source-old

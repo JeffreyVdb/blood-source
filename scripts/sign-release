@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Writes SHA256SUMS for all files of a release, and its signature.
+#
+#   scripts/sign-release <directory> <private key>
+#
+# The key is an Ed25519 key of ssh-keygen. install.sh checks the signature with its public half.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+[ "$#" -eq 2 ] || die "usage: scripts/sign-release <directory> <private key>"
+dir=$1 key=$2
+[ -d "$dir" ] || die "no such directory: $dir"
+[ -f "$key" ] || die "no such file: $key"
+# From here on this works in the other directory.
+key=$(realpath -- "$key")
+namespace=$(sed -nE 's/^SIGNED_FOR=(.*)/\1/p' "$root/install.sh")
+[ -n "$namespace" ] || die "install.sh does not say what signatures are for"
+
+cd "$dir"
+rm -f -- SHA256SUMS SHA256SUMS.sig
+shopt -s nullglob
+files=(*)
+[ "${#files[@]}" -gt 0 ] || die "there is nothing to sign in $dir"
+for file in "${files[@]}"; do
+    # A name with a line break or a backslash would change what the lines mean.
+    [[ $file =~ ^[A-Za-z0-9][A-Za-z0-9._+-]*$ ]] || die "unexpected file name: $file"
+    [ -f "$file" ] || die "not a file: $file"
+done
+sha256sum -- "${files[@]}" > SHA256SUMS
+ssh-keygen -Y sign -f "$key" -n "$namespace" SHA256SUMS
+say "Signed ${#files[@]} files."

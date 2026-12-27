@@ -2,7 +2,7 @@
 """Tests Git over SSH with the sshd of Enterprise Linux 9: tests/ssh/run.py BINARY [NAME...]
 
 It runs in a container without a network, so nothing listens on this machine and its own sshd is not
-involved. The users, the settings and the snippet are those of docs/SSH.md. The server is
+involved. The users and the settings are those of docs/SSH.md, and the snippet for sshd is the one in contrib/sshd. The server is
 bs.testing.link_desk, which stands in for accounts and repositories.
 
 BLOOD_SOURCE_TEST_PROGRAMS   the built test_programs to use instead of building it. It has to run with glibc 2.34
@@ -96,7 +96,8 @@ def prepare(binary, desk):
     put("/etc/blood-source/config.toml", documented("/etc/blood-source/config.toml"))
     others = 'for u in root ada client; do sshd -T -C user=$u,host=localhost,addr=127.0.0.1; done'
     before = inside(others).stdout
-    put(SNIPPET, documented(SNIPPET))
+    with open(os.path.join(ROOT, "contrib", "sshd", "40-blood-source.conf"), encoding="utf-8") as f:
+        put(SNIPPET, f.read())
     assert before == inside(others).stdout != "", "the snippet changes something for others"
     inside("mkdir -p keys; for k in ed25519 rsa ecdsa; do ssh-keygen -q -N '' -t $k -f keys/$k; done; ssh-keygen -q -N '' -t ed25519 -f keys/unknown; ssh-keygen -q -N '' -t ed25519 -f keys/ada".replace("mkdir", "cd; mkdir", 1), user="client")
     inside(f"n=0; for k in {' '.join(KEYS)}; do n=$((n + 1)); echo \"$n $(cut -d' ' -f1,2 /home/client/keys/$k.pub)\"; done > /srv/keys")

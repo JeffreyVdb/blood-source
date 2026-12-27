@@ -83,6 +83,11 @@ after(async () => {
 
 async function madeUp(options, path) {
   const page = await pool.open(options);
+  // This server has accounts. With a code in the address, the page is that of one without.
+  if (path.includes("#"))
+    await page.route("**/api/blood-source/v1/setup", (route) =>
+      route.fulfill({ json: { open: true } }),
+    );
   await visit(page, path);
   return page;
 }
@@ -91,6 +96,8 @@ const PAGES = [
   ["/", null],
   ["/", "ada"],
   ["/user/login", null],
+  ["/setup", null],
+  ["/setup#CODE", null],
   ["/explore/repos", null],
   ["/explore/users", null],
   ["/ada", "ada"],

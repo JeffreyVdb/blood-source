@@ -66,6 +66,7 @@ bad-reviewer {} There is no such account, or it cannot read this repository.
 bad-role {} The role can be owner, writer or reader.
 bad-rule-order {} The order has to name rules of this repository, each once.
 bad-scope {} The token needs at least one scope, and only scopes that exist.
+bad-setup-code {} This is not the setup code. The log of the server has it, and every start of the server makes a new one.
 bad-sign-in {} This sign-in is no longer valid. Start again.
 bad-sort {} Repositories can be sorted by alpha, created, updated, size, git_size, lfs_size, stars, forks and id.
 bad-tag-name {} This cannot be the name of a tag.
@@ -291,6 +292,7 @@ server-failed {} The server could not do this. Its log says why.
 server-mistake {} The server made a mistake.
 server-stopping {} The server is stopping.
 session-ended {} The session has ended. Sign in again.
+setup-closed {} This server is already set up.
 several-authorizations {} The request has more than one Authorization header.
 sign-in-again {} You signed in a while ago. Sign in again, then you can do this.
 sign-in-first {} Sign in first.

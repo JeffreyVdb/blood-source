@@ -128,7 +128,7 @@ priv fn below(dir: bs.vcs.TreePath, name: bs.vcs.Text) -> Option<bs.vcs.TreePath
 
 /// The last commit of each entry, as far as they were found in time.
 priv fn last_in(at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -> Map<bs.vcs.Text, bs.vcs.Commit> needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
-    let found = bs.web.from_git(try bs.vcs.VersionControl.last_commits(at.git, commit, path, LOOK_MS))?.found
+    let found = bs.web.from_git(try bs.vcs.VersionControl.last_commits(at.git, commit, path, bs.vcs.Effort.awaited(LOOK_MS)))?.found
     let commits = bs.web.read_commits(at, [f.commit for f in found])?
     let out: Map<bs.vcs.Text, bs.vcs.Commit> = Map.new()
     for f in found { if commits.lookup(f.commit.hex()) is .Some(c) { out.insert(f.name.clone(), c.clone()) } }

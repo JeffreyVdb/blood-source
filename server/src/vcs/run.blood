@@ -28,6 +28,8 @@ priv struct Command {
     priv vars: Vec<str> = [],
     /// 0 for no limit.
     priv limit_ms: u64 = QUICK_MS,
+    /// When it has to be over, on the clock of `now_ns`, with the wait for a slot. For [[Effort]].
+    priv until: Option<u64> = .None,
     priv slot: Slot = Slot.Short,
     /// [[Engine.halt]] ends it. For work that can be done again later.
     priv stoppable: bool = false,
@@ -114,8 +116,9 @@ priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machi
     }
     for v in cmd.vars { words.add(v) }
     if words.broken { fail invalid("An argument of Git has a NUL in it.") }
-    if !Engine.take(cmd.slot) { fail .Busy }
+    take_slot(cmd)?
     let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, cmd.slot)?
+    if cmd.until is .Some(until) { child.until_ns = .Some(until) }
     // If the system refuses, it only runs as any other.
     if cmd.steps_back { let _ = Sys.step_back(child.pid) }
     child

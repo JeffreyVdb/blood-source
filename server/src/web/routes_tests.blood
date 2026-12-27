@@ -221,6 +221,9 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("DELETE /api/blood-source/v1/session", 204, 204),
         ("POST /api/blood-source/v1/invitation", 403, 403),
         ("POST /api/blood-source/v1/invitation/accept", 403, 403),
+        // There are accounts already. tests/setup asks where there are none.
+        ("GET /api/blood-source/v1/setup", 200, 200),
+        ("POST /api/blood-source/v1/setup", 403, 403),
         // The account has no password, and the session is new.
         ("PUT /api/blood-source/v1/password", 401, 204),
         ("POST /api/blood-source/v1/identities", 401, 409),

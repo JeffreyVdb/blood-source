@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en-GB">
+<meta charset="utf-8">
+<title>The picture at the top of README.md</title>
+<link rel="stylesheet" href="../../ui/tokens.css">
+<style>
+  body { margin: 0; }
+  main { position: relative; width: 1600px; height: 800px; overflow: hidden; background: var(--scarlet); color: var(--blush); font-family: var(--sans); }
+  .flow { position: absolute; left: -60px; top: 318px; width: 1000px; }
+  .words { position: absolute; left: 80px; top: 72px; width: 520px; }
+  .name { display: flex; align-items: center; gap: 16px; font: 400 34px/1 var(--display); }
+  .name img { width: 52px; }
+  h1 { margin: 40px 0 0; font: 400 76px/.98 var(--display); letter-spacing: -.005em; }
+  .window { position: absolute; left: 660px; top: 72px; width: 1068px; height: 800px; overflow: hidden; border-radius: 16px 0 0 0; box-shadow: var(--float); }
+  /* The bar of the program is Scarlet too, and says the name a second time. */
+  .window img { display: block; width: 100%; margin-top: -66px; }
+</style>
+<main>
+  <img class="flow" src="../../ui/art/merge.webp" alt="">
+  <div class="words">
+    <div class="name"><img src="../../ui/brand/mark-on-scarlet.svg" alt="">Blood Source</div>
+    <h1>Git for you and your agents.</h1>
+  </div>
+  <div class="window"><img id="window" alt=""></div>
+</main>
+</html>

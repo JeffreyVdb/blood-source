@@ -5,7 +5,7 @@ Every .mjs here with tests in it is run: pages.mjs, and one for each part of the
 history.mjs has a server of its own, with the repositories of example_history.py, patience.mjs has one
 with a slow Git, see patience.py, board.mjs has one with boards, see board.py, tasks.mjs one with
 work in the background, see tasks.py, merges.mjs one with merge requests, see merges.py, and hooks.mjs
-one with webhooks and what receives them, see hooks.py. They run beside the others. speed.mjs follows
+one with webhooks and what receives them, see hooks.py. setup.mjs has a new one, without anybody. They run beside the others. speed.mjs follows
 alone, because it measures. There is no Chrome for Linux on arm64, so they are skipped there. Anywhere else a missing browser is an error: set CHROME to one that is not in a usual
 place. Names after BINARY, such as people.mjs, run only those files.
 """
@@ -22,7 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[0]))
-from web import board, example, history, hooks, merges, patience, tasks  # noqa: E402
+from web import board, example, history, hooks, merges, new_server, patience, tasks  # noqa: E402
 
 FIND = "import { findChrome } from './browser.mjs'; console.log(findChrome() ?? '')"
 
@@ -33,7 +33,8 @@ BOARD = str(HERE / "board.mjs")
 TASKS = str(HERE / "tasks.mjs")
 MERGES = str(HERE / "merges.mjs")
 HOOKS = str(HERE / "hooks.mjs")
-TESTS = sorted({str(file) for file in HERE.glob("*.mjs") if '"node:test"' in file.read_text()} - {SPEED, HISTORY, PATIENCE, BOARD, TASKS, MERGES, HOOKS})
+SETUP = str(HERE / "setup.mjs")
+TESTS = sorted({str(file) for file in HERE.glob("*.mjs") if '"node:test"' in file.read_text()} - {SPEED, HISTORY, PATIENCE, BOARD, TASKS, MERGES, HOOKS, SETUP})
 
 
 # Not --test-name-pattern: a file in which it leaves no test never ends, because Node skips the `after`.
@@ -49,7 +50,7 @@ def main():
     found = subprocess.run(["node", "--input-type=module", "-e", FIND], cwd=HERE, stdout=subprocess.PIPE, encoding="utf-8", check=True)
     if not found.stdout.strip():
         sys.exit("No Chrome found. Install google-chrome-stable, or set CHROME to the path of one.")
-    known = {Path(file).name for file in [*TESTS, HISTORY, PATIENCE, BOARD, TASKS, MERGES, HOOKS, SPEED]}
+    known = {Path(file).name for file in [*TESTS, HISTORY, PATIENCE, BOARD, TASKS, MERGES, HOOKS, SETUP, SPEED]}
     if not set(ONLY) <= known:
         sys.exit(f"There are only these files with tests: {', '.join(sorted(known))}.")
     example.accounts.BINARY = Path(sys.argv[1]).resolve()
@@ -59,6 +60,7 @@ def main():
         beside = [
             pool.submit(on_an_example, [[HISTORY]], history.check, None, history=True, extras=False),
             pool.submit(on_an_example, [[PATIENCE]], patience.check, None, patience.Forgetful),
+            pool.submit(on_an_example, [[SETUP]], None, None, new_server.NewServer),
             pool.submit(on_an_example, [[BOARD]], None, None, board.Boards),
             pool.submit(on_an_example, [[TASKS]], None, None, tasks.Working),
             pool.submit(on_an_example, [[MERGES]], None, None, merges.Merges),
@@ -100,7 +102,7 @@ def on_an_example(groups, check, before_last, kind=example.Example, **example_of
         try:
             if check:
                 check(w)
-            server = {"address": f"http://{w.server.address}", "people": w.people_for_browsers(), "slow": str(getattr(w, "slow", ""))}
+            server = {"address": f"http://{w.server.address}", "people": w.people_for_browsers(), "slow": str(getattr(w, "slow", "")), "link": getattr(w, "link", "")}
             env = {**os.environ, "EXAMPLE": json.dumps(server)}
             for files in groups:
                 if before_last and files is groups[-1]:
