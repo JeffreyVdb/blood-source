@@ -4,7 +4,7 @@ import * as d from '#texts/discussion';
 import * as t from '#texts/new-issue';
 import type { Repo } from '../../api/shapes';
 import type { IssueChoices, NewIssueData, Template } from '../../api/shapes-issues';
-import { repoAddress } from '../../app/addresses';
+import { pointAddress, repoAddress } from '../../app/addresses';
 import { Answered } from '../../app/Answered';
 import { createForm } from '../../app/form';
 import { Page } from '../../app/Page';
@@ -350,7 +350,7 @@ function Broken(props: { data: NewIssueData }) {
               {(one) => (
                 <li>
                   <a
-                    href={`${repoAddress(props.data.repo)}/src/branch/${encodeURIComponent(props.data.repo.default_branch)}/${one().file}#L${one().line}`}
+                    href={`${pointAddress(props.data.repo, { kind: 'branch', name: props.data.repo.default_branch }, one().file)}#L${one().line}`}
                   >
                     {t.fileAndLine({ file: one().file, line: String(one().line) })}
                   </a>

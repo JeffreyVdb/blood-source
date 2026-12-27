@@ -104,6 +104,11 @@ msgctxt "common.yourPage"
 msgid "Your page"
 msgstr ""
 
+#. In the menu of the account and in the list of commands: issues of all repositories that somebody opened, has to do or is mentioned in.
+msgctxt "common.yourIssues"
+msgid "Your issues"
+msgstr ""
+
 #. In the list of commands.
 msgctxt "common.yourSettings"
 msgid "Your settings"

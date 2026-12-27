@@ -204,7 +204,7 @@ export function MarkdownEditor(props: {
   );
   createEffect(
     () => (isOpen() ? at() : -1),
-    (at) => list?.children[at]?.scrollIntoView?.({ block: 'nearest' }),
+    (at) => void list?.children[at]?.scrollIntoView?.({ block: 'nearest' }),
   );
 
   const onKeyDown = (event: KeyboardEvent) => {
@@ -324,7 +324,7 @@ export function MarkdownEditor(props: {
         </div>
         <textarea
           ref={(element) => (field = element)}
-          class={['input', { small: props.small }]}
+          class={['input', { short: props.small }]}
           id={props.name}
           name={props.name}
           dir="auto"

@@ -57,6 +57,11 @@ function Issues(props: { data: IssuesData }) {
   const having = (changes: Record<string, string | undefined>) =>
     withQuery(location, { ...changes, page: undefined });
 
+  /** What is pinned stands above the list already. */
+  const rest = () => {
+    const pinned = props.data.pinned.map(({ number }) => number);
+    return props.data.list.items.filter(({ number }) => !pinned.includes(number));
+  };
   useActions(() => [
     ...(props.data.may.open
       ? [
@@ -107,12 +112,16 @@ function Issues(props: { data: IssuesData }) {
           </section>
         </Show>
         <Show
-          when={props.data.list.items.length > 0}
+          when={rest().length > 0}
           fallback={
             <Show
               when={isNarrowed() || props.data.list.page > 1}
               fallback={
-                <p class="sheet panel">{filter().state === 'closed' ? t.noneClosed : t.noneOpen}</p>
+                <Show when={props.data.pinned.length === 0}>
+                  <p class="sheet panel">
+                    {filter().state === 'closed' ? t.noneClosed : t.noneOpen}
+                  </p>
+                </Show>
               }
             >
               <div class="sheet panel nothing-fits">
@@ -123,7 +132,7 @@ function Issues(props: { data: IssuesData }) {
           }
         >
           <IssueRows
-            items={props.data.list.items}
+            items={rest()}
             label={t.title}
             toLabel={(id) => having({ labels: String(id) })}
           />
