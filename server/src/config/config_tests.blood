@@ -89,7 +89,7 @@ test "a table is no setting, and an unknown one is a mistake even when it is emp
             ("# note\ndata = {}", "data"), ("# note\n[data]", "data"), ("[http]\nworkers = {}", "http.workers"),
             ("\nhttp.workers = {}", "http.workers"), ("\nhttp = { workers = {} }", "http.workers"), ("# note\n[http.workers]\n# note", "http.workers"),
         ] {
-            assert mistakes_in_file(text)? == "$PATH:2: $name needs a text between quotes or a whole number."
+            assert mistakes_in_file(text)? == "$PATH:2: $name must be a quoted string or a whole number."
         }
         for (text, name) in [("# note\n[lgo]", "lgo"), ("\nlgo = {}", "lgo"), ("[http]\ntls = {}", "http.tls"), ("[http]\n[http.tls]\n", "http.tls")] {
             let said = mistakes_in_file(text)?
@@ -101,6 +101,17 @@ test "a table is no setting, and an unknown one is a mistake even when it is emp
     }
 }
 
+test "a list of tables is not supported, and the message says what to write" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        for (text, name) in [("# note\n[[http]]\nlisten = '127.0.0.1:1'", "http"), ("[http]\n[[log]]\n[[log]]", "log")] {
+            let said = std.text.lines(mistakes_in_file(text)?)
+            assert said[0] == "$PATH:2: \"[[$name]]\" is not supported. Write \"[$name]\" with single brackets."
+        }
+        assert mistakes_in_file("[[http.listen]]")? == "$PATH:1: http.listen must be a quoted string or a whole number."
+        assert mistakes_in_file("[[lgo]]")?.starts_with("$PATH:1: \"lgo\" is not a setting.")
+    }
+}
+
 test "a file that makes no sense is a mistake and never a trap" {
     provide { std.sys.Env.Test, std.sys.MemFs } {
         assert mistakes_in_file("data = \n")?.contains("config.toml:1:")
@@ -108,7 +119,7 @@ test "a file that makes no sense is a mistake and never a trap" {
             assert mistakes_in_file(text)? != ""
         }
         std.sys.Fs.write("/raw", [0xff, 0xfe])?
-        assert mistakes(Input { file: .Some("/raw") }).contains("not text in UTF-8")
+        assert mistakes(Input { file: .Some("/raw") }).contains("is not valid UTF-8 text.")
         assert mistakes(Input { file: .Some("/etc") }) != ""
         provide { std.sys.SystemFs } {
             for name in ["a\u{0}b", "", "/dev/zero"] { assert mistakes(Input { file: .Some(name.clone()) }) != "" }
@@ -133,7 +144,7 @@ test "an unknown variable is a warning, a variable that is no text a mistake" {
         assert warnings.len() == 2
         assert std.text.join(warnings, " ").contains("Did you mean BLOOD_SOURCE_HTTP_LISTEN?")
         std.sys.Env.Test.set_bytes("BLOOD_SOURCE_DATA", [0xff])?
-        assert mistakes(Input {}).contains("BLOOD_SOURCE_DATA in the environment is not text")
+        assert mistakes(Input {}).contains("BLOOD_SOURCE_DATA in the environment is not valid UTF-8 text.")
     }
 }
 

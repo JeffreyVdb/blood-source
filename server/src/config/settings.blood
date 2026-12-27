@@ -24,7 +24,7 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "http.listen", default: "127.0.0.1:3000", about: "The address and port to listen on. Port 0 takes any free port." },
         Setting { key: "http.workers", default: "64", about: "How many requests are answered at the same time, from 1 to 4096." },
         Setting { key: "http.drain_seconds", default: "30", about: "How long running requests may take to finish on shutdown, from 0 to 3600." },
-        Setting { key: "log.level", default: "info", about: "The least important messages to log: trace, debug, info, warn or error." },
+        Setting { key: "log.level", default: "info", about: "The lowest log level to write: trace, debug, info, warn or error." },
         Setting { key: "log.format", default: "text", about: "How log lines look: text for people, json for machines." },
     ]
 }

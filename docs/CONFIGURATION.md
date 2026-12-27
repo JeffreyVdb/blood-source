@@ -30,9 +30,9 @@ Blood Source takes each setting from the first place that has it:
 | `data` | `BLOOD_SOURCE_DATA` | `--data`, for every command | `/var/lib/blood-source` | The directory that holds everything Blood Source keeps |
 | `public_url` | `BLOOD_SOURCE_PUBLIC_URL` | `--public-url` | not set | The address people type, such as `https://git.example.com`. Scheme and host only, without a path |
 | `http.listen` | `BLOOD_SOURCE_HTTP_LISTEN` | `--listen` | `127.0.0.1:3000` | Address and port to listen on. IPv6 goes in brackets: `[::1]:3000`. Port 0 takes any free port |
-| `http.workers` | `BLOOD_SOURCE_HTTP_WORKERS` | `--workers` | `64` | How many requests are answered at the same time, 1 to 4096. The number of threads that the system allows can set a lower limit; the server then says so and does not start |
+| `http.workers` | `BLOOD_SOURCE_HTTP_WORKERS` | `--workers` | `64` | How many requests are answered at the same time, 1 to 4096. The highest number for your machine can be lower, because it depends on the number of processor cores. If yours is too high, the server says so and does not start |
 | `http.drain_seconds` | `BLOOD_SOURCE_HTTP_DRAIN_SECONDS` | `--drain-seconds` | `30` | How long running requests may take to finish on shutdown, 0 to 3600 |
-| `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The least important messages to log: `trace`, `debug`, `info`, `warn` or `error` |
+| `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
 
 `blood-source help settings` shows the same list.
@@ -54,13 +54,14 @@ listen = "127.0.0.1:3000"
 format = "json"
 ```
 
+- Write each table once, with single brackets, such as `[http]`. `[[http]]` is not supported.
 - A name that is not a setting is a mistake. The message has its line and the nearest name that exists.
-- `data` must be a full path here, because a service can run in any directory. On the command line and in a variable it may be relative to the directory you are in.
+- `data` must be an absolute path here, because a service can run in any directory. On the command line and in a variable it may be relative to the directory you are in.
 - All mistakes are reported at once, and the server does not start until they are gone.
 
 ## Environment variables
 
-The name of a variable is `BLOOD_SOURCE_` and the name of the setting in capitals, with `_` for the dot. An empty variable counts as absent. A variable that starts with `BLOOD_SOURCE_` but is no setting gives a warning and is ignored. It is no mistake, because Kubernetes adds variables such as `BLOOD_SOURCE_SERVICE_HOST` by itself.
+The name of a variable is `BLOOD_SOURCE_` and the name of the setting in capitals, with `_` for the dot. An empty variable is ignored. A variable that starts with `BLOOD_SOURCE_` but is not a setting triggers a warning and is ignored. It is not a mistake, because Kubernetes adds variables such as `BLOOD_SOURCE_SERVICE_HOST` by itself.
 
 ## Secrets
 
@@ -68,7 +69,7 @@ No setting is a secret yet. When one arrives, it can also be read from a file: a
 
 ## Logs
 
-Log lines go to standard error, with the time in UTC.
+Log lines go to standard error, with the time in UTC. If systemd runs the server, `journalctl` shows them.
 
 ```
 2026-12-27T10:00:00Z INFO  http: request method=GET path=/ada/engine route=/{owner}/{repo} status=200 bytes=5120 ms=3 peer=127.0.0.1:51234 request_id=6f1c
@@ -76,9 +77,9 @@ Log lines go to standard error, with the time in UTC.
 
 `serve` logs the address it listens on as `serve: listening address=127.0.0.1:3000`, also when the port was 0. Every answer has an `X-Request-Id` header, and the same id is in the log. Health checks (`/healthz` and `/readyz`) are logged at `debug` only.
 
-With `log.format = "json"` each line is one object with `ts`, `level`, `kind`, `target`, `msg` and `fields`. Only the log has that form: when a command cannot start or ends with an error, it says why in plain sentences.
+With `log.format = "json"` each line is one object with `ts`, `level`, `kind`, `target`, `msg` and `fields`. This setting changes only log lines: when a command fails to start or exits with an error, it prints the reason in plain text.
 
-Text that came from a client cannot start a line of its own, pose as a field or drive your terminal: such characters are escaped or replaced by `�`. Query strings and headers are not logged, because they can hold secrets.
+Text from a client cannot start a new line, fake a log field, or send terminal control sequences: such characters are escaped or replaced by `�`. Query strings and headers are not logged, because they can hold secrets.
 
 Colours appear on a terminal only. Set `NO_COLOR=1` to turn them off.
 

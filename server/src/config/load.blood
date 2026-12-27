@@ -199,7 +199,7 @@ priv fn place(key: str, move text: str, source: Source, mut mistakes: Vec<str>) 
     if source is .File { .. } | .Default { return text }
     let here = try { std.sys.Fs.resolve(".")? } catch {
         std.sys.IoError { .. } => {
-            mistakes.push("data (from ${source.text()}): the current directory cannot be found. Write the full path, from /.")
+            mistakes.push("data (from ${source.text()}): the current directory cannot be found. Use an absolute path, starting with /.")
             return "/unknown"
         },
     }
@@ -245,7 +245,7 @@ priv fn read_environment(keys: Vec<str>, mut mistakes: Vec<str>, mut warnings: V
             continue
         }
         let value = entry.value.to_str() ?? {
-            mistakes.push("$name in the environment is not text in UTF-8.")
+            mistakes.push("$name in the environment is not valid UTF-8 text.")
             continue
         }
         out.push((move name, move value))
@@ -276,7 +276,7 @@ priv fn read_file(
     let path = move chosen ?? DEFAULT_FILE.clone()
     let source = try { read_small_file(path)? } catch {
         Unreadable.Missing => {
-            if named { mistakes.push("${bs.system.quoted(path)} does not exist. Give the name of a configuration file, or leave it out.") }
+            if named { mistakes.push("${bs.system.quoted(path)} does not exist. Check the path. Without --config and $FILE_VARIABLE, no file is needed.") }
             return (.None, [])
         },
         Unreadable.Because { why } => {
@@ -286,18 +286,23 @@ priv fn read_file(
     }
     let entries = try { file_entries(source)? } catch {
         toml.Error { line, col, msg, .. } => {
-            mistakes.push("$path:$line:$col: this is not TOML: ${bs.system.without_hazards(msg)}.")
+            mistakes.push("$path:$line:$col: invalid TOML: ${bs.system.without_hazards(msg)}.")
             return (.Some(path), [])
         },
     }
     for entry in entries {
         // `[http]` with nothing in it says nothing, and that is fine.
-        if entry.table && keys.any({ key => key.starts_with("${entry.key}.") }) { continue }
+        let is_table = keys.any({ key => key.starts_with("${entry.key}.") })
+        if entry.table && is_table { continue }
+        if entry.list && is_table {
+            mistakes.push("$path:${entry.line}: \"[[${entry.key}]]\" is not supported. Write \"[${entry.key}]\" with single brackets.")
+            continue
+        }
         if !keys.contains(entry.key) {
             let name = bs.system.quoted(entry.key)
             mistakes.push("$path:${entry.line}: $name is not a setting.${did_you_mean(entry.key, keys)}")
         } else if entry.text is .None {
-            mistakes.push("$path:${entry.line}: ${entry.key} needs a text between quotes or a whole number.")
+            mistakes.push("$path:${entry.line}: ${entry.key} must be a quoted string or a whole number.")
         }
     }
     (.Some(path), entries)
