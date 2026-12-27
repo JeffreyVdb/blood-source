@@ -28,8 +28,7 @@ on:
       - server/src/store/**
       - .github/workflows/install.yml
   push:
-    # TEMPORARY: 3b/install, to try this out before there is a pull request.
-    branches: [main, 3b/install]
+    branches: [main]
     paths: *paths
 
 permissions:
