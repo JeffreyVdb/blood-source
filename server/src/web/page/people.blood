@@ -1,38 +1,249 @@
-/// The pages outside repositories: the start page, exploring, accounts and organisations. So far they
-/// say only what they are.
+/// The pages outside repositories: the start page and exploring. Accounts are in
+/// `people_account.blood`, making something new and the settings of organisations in
+/// `people_making.blood`.
 namespace bs.web.page.people
 
 priv const START: u32 = 1
 priv const EXPLORE: u32 = 2
 priv const ACCOUNT: u32 = 3
+priv const NEW_REPOSITORY: u32 = 4
+priv const NEW_ORGANISATION: u32 = 5
+priv const ORGANISATION: u32 = 6
+priv const ORGANISATION_SECTION: u32 = 7
 
 pub fn routes() -> Vec<bs.web.Route> {
     [
         bs.web.page.page_at("/", START),
         bs.web.page.page_at("/explore/{section}", EXPLORE),
         bs.web.page.page_at("/{owner}", ACCOUNT),
+        bs.web.page.page_at("/repo/create", NEW_REPOSITORY),
+        bs.web.page.page_at("/org/create", NEW_ORGANISATION),
+        bs.web.page.page_at("/org/{org}/settings", ORGANISATION),
+        bs.web.page.page_at("/org/{org}/settings/{section}", ORGANISATION_SECTION),
     ]
 }
 
-@derive(std.Json)
-priv struct AccountShape { name: str, full_name: str, kind: str }
-
-@derive(std.Json)
-priv struct Account { page: str, account: AccountShape }
-
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
-    let who = bs.web.who_asks(call)?.subject()
     match id {
-        START => bs.web.page.reply(mut call, bs.web.page.Name { page: "start" })?,
-        EXPLORE => {
-            let section = bs.web.word(call, "section")?
-            if section != "repos" && section != "users" && section != "organizations" { fail bs.web.missing() }
-            bs.web.page.reply(mut call, bs.web.page.Name { page: "explore" })?
+        START => start(mut call)?,
+        EXPLORE => explore(mut call)?,
+        ACCOUNT => account(mut call)?,
+        NEW_REPOSITORY => new_repository(mut call)?,
+        NEW_ORGANISATION => {
+            let _ = bs.web.signed_in(call)?
+            bs.web.page.reply(mut call, bs.web.page.Name { page: "new-organisation" })?
         },
-        ACCOUNT => {
-            let a = bs.web.account_at(call, who, "owner")?
-            bs.web.page.reply(mut call, Account { page: "account", account: AccountShape { name: a.name.clone(), full_name: a.full_name.clone(), kind: a.kind.word() } })?
-        },
+        ORGANISATION => organisation_settings(mut call, "")?,
+        ORGANISATION_SECTION => organisation_settings(mut call, bs.web.word(call, "section")?)?,
         _ => (),
+    }
+}
+
+/// `RepoLine` of docs/WEB.md: a repository in a list.
+@derive(std.Json)
+priv struct RepoLine {
+    owner: str,
+    name: str,
+    description: str,
+    private: bool,
+    archived: bool,
+    empty: bool,
+    pushed_at: Option<str>,
+}
+
+/// One page of a list of repositories.
+@derive(std.Json)
+priv struct RepoList { items: Vec<RepoLine>, total: i64, page: u64, more: bool }
+
+priv const ON_PAGE: u64 = 30
+
+/// The page of a list in the address, counted from 1.
+priv fn page_number(call: httpd.Call) -> u64 { std.num.min<u64>(bs.web.wanted_page(call).page, 1_000_000) }
+
+priv fn more_after(page: u64, total: i64) -> bool { (page * ON_PAGE).to_i64() < total }
+
+/// The page of `f` that the address names. `text` may be `owner/name`, as in the palette.
+priv fn list_repositories(call: httpd.Call, who: bs.access.Subject, text: str, f: bs.repositories.Filter) -> RepoList needs { bs.web.Services } fails { bs.web.Refusal } {
+    let page = page_number(call)
+    let slash = std.bytes.find_byte(text, 0, text.len(), '/')
+    let filter = bs.repositories.Filter { text: text.clone(), in_description: true, page, limit: ON_PAGE, ..f.clone() }
+    if slash < text.len() && f.owner_id is .None {
+        filter.owner = .Some(text[0..slash].clone())
+        filter.text = text[slash + 1..text.len()].clone()
+        filter.in_description = false
+    }
+    let found = bs.web.from_repositories(try bs.repositories.Repositories.list(who, filter))?
+    RepoList { items: [line(r) for r in found.items], total: found.total, page, more: more_after(page, found.total) }
+}
+
+priv fn line(r: bs.repositories.Repository) -> RepoLine {
+    RepoLine {
+        owner: r.owner.clone(), name: r.name.clone(), description: r.description.clone(), private: r.is_private,
+        archived: r.archived_at is .Some(_), empty: r.is_empty, pushed_at: bs.web.time_or_none(r.pushed_at),
+    }
+}
+
+/// What somebody searches for. More than any name or description has is cut off.
+priv fn wanted_text(call: httpd.Call) -> str { bs.accounts.tidy_text(call.query("q") ?? "", 200) }
+
+/// How a list of repositories is sorted: `sort` in the address.
+priv fn sorted_by(word: str) -> (str, bs.repositories.Sort, bool) {
+    match word { "name" => ("name", .Name, false), "newest" => ("newest", .Created, true), _ => ("pushed", .Pushed, true) }
+}
+
+/// What a stranger finds at `/`.
+@derive(std.Json)
+priv struct Front { page: str, host: str, repositories: Vec<RepoLine>, total: i64 }
+
+/// An organisation that somebody is in.
+@derive(std.Json)
+priv struct OrganisationLine { name: str, full_name: str, private: bool, role: str }
+
+@derive(std.Json)
+priv struct ChangeLine {
+    /// `branch`, `tag` or `ref`.
+    kind: str,
+    name: str,
+    /// `created`, `deleted`, `forced` or `updated`.
+    what: str,
+    commit: Option<str>,
+}
+
+@derive(std.Json)
+priv struct PushLine {
+    id: i64, owner: str, name: str, private: bool, account: Option<str>, full_name: str, agent: bool, at: str, changes: Vec<ChangeLine>, total: i64,
+}
+
+/// `server` is there for administrators only.
+@derive(std.Json)
+priv struct Start {
+    page: str,
+    q: str,
+    repositories: RepoList,
+    organisations: Vec<OrganisationLine>,
+    more_organisations: bool,
+    pushes: Vec<PushLine>,
+    server: Option<bs.system.Status>,
+}
+
+priv const PUSHES: u64 = 10
+priv const PUBLIC_ONES: u64 = 10
+
+priv fn start(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let asker = bs.web.who_asks(call)?
+    let who = asker.subject()
+    let .Some(me) = asker.caller else {
+        let filter = bs.repositories.Filter { sort: .Pushed, descending: true, limit: PUBLIC_ONES }
+        let found = bs.web.from_repositories(try bs.repositories.Repositories.list(who, filter))?
+        let site = bs.web.site_url(call)
+        let host = site.replace("https://", "").replace("http://", "")
+        return bs.web.page.reply(mut call, Front { page: "front", host, repositories: [line(r) for r in found.items], total: found.total })?
+    }
+    let q = wanted_text(call)
+    let repositories = list_repositories(call, who, q, bs.repositories.Filter { is_own: true, sort: .Pushed, descending: true })?
+    let mine = bs.organisations.Organisations.of_account(who, me.account, bs.db.Page {})?
+    let is_admin = bs.accounts.may(who, .AdminSite, .Site)
+    bs.web.page.reply(mut call, Start {
+        page: "start", q, repositories, organisations: [organisation_line(m) for m in mine.items],
+        more_organisations: mine.total > mine.items.len().to_i64(), pushes: [push_line(p) for p in bs.people.People.pushes(who, PUSHES)?],
+        server: if is_admin { .Some(bs.system.System.status()) } else { .None },
+    })?
+}
+
+priv fn organisation_line(m: bs.organisations.Membership) -> OrganisationLine {
+    OrganisationLine { name: m.name.clone(), full_name: m.full_name.clone(), private: m.is_private, role: m.role.word() }
+}
+
+priv fn push_line(p: bs.people.Push) -> PushLine {
+    PushLine {
+        id: p.id, owner: p.owner.clone(), name: p.repository.clone(), private: p.is_private, account: p.account.clone(), full_name: p.full_name.clone(), agent: p.is_agent,
+        at: bs.web.time_text(p.happened_at), changes: [change_line(c) for c in p.changes], total: p.total,
+    }
+}
+
+priv fn change_line(c: bs.people.Change) -> ChangeLine {
+    let (kind, name): (str, str) = if c.name.starts_with("refs/heads/") { ("branch", c.name[11..c.name.len()].clone()) }
+        else if c.name.starts_with("refs/tags/") { ("tag", c.name[10..c.name.len()].clone()) }
+        else { ("ref", c.name.clone()) }
+    let what = if c.new_target is .None { "deleted" } else if c.old_target is .None { "created" } else if c.is_forced { "forced" } else { "updated" }
+    ChangeLine { kind, name, what, commit: c.new_target.clone() }
+}
+
+@derive(std.Json)
+priv struct RepositoriesFound { page: str, section: str, q: str, sort: str, show: str, repositories: RepoList }
+
+/// Somebody or an organisation in a list.
+@derive(std.Json)
+priv struct AccountLine {
+    name: str,
+    full_name: str,
+    kind: str,
+    description: str,
+    private: bool,
+    agent_of: Option<str>,
+    /// Told to administrators only.
+    disabled: bool,
+    created_at: str,
+}
+
+@derive(std.Json)
+priv struct AccountList { items: Vec<AccountLine>, total: i64, page: u64, more: bool }
+
+@derive(std.Json)
+priv struct AccountsFound { page: str, section: str, q: str, sort: str, show: str, accounts: AccountList }
+
+priv fn explore(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = bs.web.who_asks(call)?.subject()
+    let section = bs.web.word(call, "section")?
+    let q = wanted_text(call)
+    let wanted = call.query("show") ?? ""
+    if section == "repos" {
+        let (sort, by, descending) = sorted_by(call.query("sort") ?? "")
+        let filter = bs.repositories.Filter { sort: by, descending }
+        let show: str = match wanted {
+            "public" => { filter.is_private = .Some(false); "public" },
+            "private" => { filter.is_private = .Some(true); "private" },
+            "active" => { filter.is_archived = .Some(false); "active" },
+            "archived" => { filter.is_archived = .Some(true); "archived" },
+            _ => "all",
+        }
+        let repositories = list_repositories(call, who, q, filter)?
+        return bs.web.page.reply(mut call, RepositoriesFound { page: "explore", section, q, sort, show, repositories })?
+    }
+    if section != "users" && section != "organizations" { fail bs.web.missing() }
+    let filter = bs.accounts.Filter { text: q.clone(), no_organisations: true, newest_first: (call.query("sort") ?? "") == "newest" }
+    let show: str = "all"
+    if section == "organizations" {
+        filter.kind = .Some(.Organisation)
+        filter.no_organisations = false
+    } else if wanted == "people" {
+        filter.kind = .Some(.Person)
+        show = "people"
+    } else if wanted == "agents" {
+        filter.kind = .Some(.Agent)
+        show = "agents"
+    }
+    let page = page_number(call)
+    let found = bs.accounts.Accounts.list(who, filter, bs.db.Page { page, limit: ON_PAGE })?
+    let items: Vec<AccountLine> = []
+    for a in found.items {
+        items.push(AccountLine {
+            name: a.name.clone(), full_name: a.full_name.clone(), kind: a.kind.word(), description: a.description.clone(), private: a.is_private,
+            agent_of: person_of(who, a)?, disabled: a.disabled_at is .Some(_), created_at: bs.web.time_text(a.created_at),
+        })
+    }
+    bs.web.page.reply(mut call, AccountsFound {
+        page: "explore", section, q, sort: if filter.newest_first { "newest" } else { "name" }, show,
+        accounts: AccountList { items, total: found.total, page, more: more_after(page, found.total) },
+    })?
+}
+
+/// The name of the person that an agent belongs to. Everybody may know it.
+priv fn person_of(who: bs.access.Subject, a: bs.accounts.Account) -> Option<str> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let .Some(person) = a.owner_id else { return .None }
+    match try bs.accounts.Accounts.get(who, person) {
+        .Ok(p) => .Some(p.name.clone()),
+        .Err(.NotFound) => .None,
+        .Err(e) => fail e,
     }
 }

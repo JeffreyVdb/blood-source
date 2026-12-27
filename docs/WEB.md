@@ -66,7 +66,7 @@ A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A
 | `/licence` | `licence` | `point` or null, `licences: Licence[]`, `files: { path, link, reading: 'known'\|'custom'\|'empty', licences, text, complete }[]` |
 | `/settings/...` | `settings` | what the section shows |
 
-Today only `home`, `empty`, `dir`, `file`, `blame` and `licence` are complete. The other pages answer with `page`, `repo` and, where the address names one, `point` and `path`. Outside repositories `/` is `start`, `/explore/{repos,users,organizations}` is `explore`, `/{name}` is `account` with `account: { name, full_name, kind }`, and the settings are in `server/src/web/page/settings.blood`.
+Today only `home`, `empty`, `dir`, `file`, `blame` and `licence` are complete. What has a \* is still to come, and the other pages answer with `page`, `repo` and, where the address names one, `point` and `path`. The pages outside repositories are [below](#people-organisations-and-exploring), and the settings of a person are in `server/src/web/page/settings.blood`.
 
 `/issues`, `/pulls`, `/projects`, `/actions` and `/releases` belong to later phases. Nothing links there yet.
 
@@ -86,6 +86,34 @@ Below `/api/blood-source/v1`:
 | `/admin/cache` | Size, hits and misses of the cache, for administrators |
 
 `commit` is a complete id.
+
+### People, organisations and exploring
+
+`server/src/web/page/people*.blood` answers these, and `web/src/api/shapes-people.ts` has every field.
+
+| Address | `page` | What is in it |
+|---|---|---|
+| `/` signed in | `start` | `repositories` one owns or has a part in, the last pushed first, with `?q=` and `?page=`; `pushes`, `organisations`; `server` for administrators, else `null` |
+| `/` for a stranger | `front` | `host`, a few public `repositories` and their `total` |
+| `/explore/{repos,users,organizations}` | `explore` | `section`, a list, and `q`, `sort`, `show` as the address has them |
+| `/{name}` | `account` | `account`, `may`, `repositories`, `organisations`, `members` of an organisation, `activity` for `?year=` or the last 12 months |
+| `/repo/create?owner=` | `new-repository` | `owners` where one may create, and the `owner` to begin with |
+| `/org/create` | `new-organisation` | |
+| `/org/{org}/settings[/{members,deleted,danger}]` | `organisation-settings` | `section`, and what it shows. For owners. Others get 404 or 403 as the rules say |
+
+- A list is `{ items, total, page, more }`, and `total` counts only what whoever asks may see.
+- `may` is for showing buttons. The server decides again when one is pressed.
+- `pushes` come from the events, and only from repositories that are public or that one has a part in. An administrator could read more, but it would bury their own.
+- `activity` counts a commit only if whoever asks may read its repository. For an organisation it is `null`, and the page asks for it afterwards.
+- A disabled account looks like any other to everybody but administrators. A missing one, a deleted one and a private organisation are the same 404. An earlier name answers 307.
+
+Beside the pages, for people who are signed in:
+
+| Address | Answer |
+|---|---|
+| `/find/accounts?q=&organisation=` | At most 8 people and agents with `q` in their name. Strangers get 401. With `organisation`, for those who may see its members, it says who is in it already |
+| `/check-name/account?name=&account=` | `{ name, problem }`: whether a new account, or this one, can have the name. `problem` is `null` if so |
+| `/check-name/repository?name=&owner=` | The same for a repository, only for those who may create one there |
 
 ## Fast answers
 

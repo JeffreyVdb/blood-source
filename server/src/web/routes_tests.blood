@@ -98,6 +98,10 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/v1/repositories/{id}", 404, 404),
 
         ("GET /api/blood-source/v1/find/repositories", 200, 200),
+        // Without a name. What they say about one is in people_tests.blood.
+        ("GET /api/blood-source/v1/find/accounts", 401, 200),
+        ("GET /api/blood-source/v1/check-name/account", 401, 200),
+        ("GET /api/blood-source/v1/check-name/repository", 401, 200),
 
         // Pages of the interface.
         ("GET /api/blood-source/v1/page/", 200, 200),

@@ -1,0 +1,48 @@
+/* Who it is, above everything they have. */
+.profile {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: var(--s4) var(--s5);
+  align-items: start;
+}
+.profile-words {
+  display: grid;
+  gap: var(--s2);
+}
+.profile-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s1) var(--s4);
+  min-width: 0;
+}
+.profile-line:empty {
+  display: none;
+}
+.profile-end {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.membership {
+  display: grid;
+  gap: var(--s2);
+  justify-items: start;
+  border-top: 1px solid var(--line);
+}
+.membership > [role='alert']:empty {
+  display: none;
+}
+@media (max-width: 760px) {
+  .profile {
+    grid-template-columns: auto minmax(0, 1fr);
+  }
+  .profile .cell.large {
+    width: 56px;
+    height: 56px;
+    font-size: 1.25rem;
+  }
+  .profile-end {
+    grid-column: 1 / -1;
+  }
+}

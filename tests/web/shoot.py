@@ -36,7 +36,7 @@ def shoot(address, people, said):
 def main():
     parse = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parse.add_argument("paths", nargs="+", metavar="ADDRESS", help="such as /ada/engine")
-    parse.add_argument("--as", dest="who", choices=sorted(example.PEOPLE), help="who is signed in; nobody without it")
+    parse.add_argument("--as", dest="who", choices=sorted([*example.PEOPLE, "finn", "gil", "mariam"]), help="who is signed in; nobody without it")
     parse.add_argument("--out", type=Path, default=ROOT / "build/pictures", help="where the pictures go")
     parse.add_argument("--width", type=int, action="append", help="instead of 1440 and 390; can be repeated")
     parse.add_argument("--full", action="store_true", help="the whole page, not only the first screen")

@@ -16,7 +16,7 @@ export default defineConfig({
     fixedFiles(),
     early(REPOSITORY),
     budget([
-      { name: 'the start page', modules: ['src/features/start/StartPage.tsx'], maxKilobytes: 48 },
+      { name: 'the start page', modules: ['src/features/start/StartPage.tsx'], maxKilobytes: 52 },
       { name: 'the first page of a repository', modules: REPOSITORY, maxKilobytes: 60 },
     ]),
   ],

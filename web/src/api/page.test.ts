@@ -1,5 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { change, fetchPage, forget, forgetAllAtOnce, openPage, pageAddress } from './page';
+import {
+  change,
+  fetchPage,
+  forget,
+  forgetOnLeaving,
+  forgetAllAtOnce,
+  openPage,
+  pageAddress,
+} from './page';
 
 const answer = (body: object, etag = '') =>
   Response.json(body, etag ? { headers: { ETag: etag } } : undefined);
@@ -99,4 +107,20 @@ it('says where a page has moved to, and knows it there', async () => {
   expect((await fetchPage('/ada/old')).moved).toBe('/ada/new?a=1');
   await fetchPage('/ada/new?a=1');
   expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a page whose subject is gone until it leaves the screen', async () => {
+  fetch.mockImplementation(async () => answer({ page: 'x' }));
+  const entry = openPage('/org/a');
+  entry.shown = 1;
+  await entry.ask();
+  await fetchPage('/');
+  fetch.mockClear();
+  forgetOnLeaving();
+  expect(entry.peek().data).toEqual({ page: 'x' });
+  expect(fetch).not.toHaveBeenCalled();
+  entry.hide();
+  await fetchPage('/org/a');
+  await fetchPage('/');
+  expect(fetch).toHaveBeenCalledTimes(2);
 });

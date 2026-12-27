@@ -34,7 +34,7 @@ def main():
         w = example.Example(Path(top).resolve(), big=60_000)
         try:
             server = {"address": f"http://{w.server.address}", "people": w.people_for_browsers()}
-            done = subprocess.run(["node", "--test", "--test-reporter=spec", *sys.argv[2:], str(HERE / "pages.mjs"), str(HERE / "source.mjs")], env={**os.environ, "EXAMPLE": json.dumps(server)}, timeout=300)
+            done = subprocess.run(["node", "--test", "--test-reporter=spec", *sys.argv[2:], str(HERE / "pages.mjs"), str(HERE / "source.mjs"), str(HERE / "people.mjs")], env={**os.environ, "EXAMPLE": json.dumps(server)}, timeout=300)
             problems = w.server.problems()
         finally:
             w.close()

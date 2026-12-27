@@ -70,6 +70,7 @@ export function Frame(props: ParentProps) {
       run: () => setOverlay('palette'),
       unlisted: true,
     },
+    { words: 'Explore repositories', group: 'Go to', icon: 'search', to: '/explore/repos' },
     {
       words: 'Keyboard shortcuts',
       group: 'Everywhere',
@@ -107,6 +108,9 @@ export function Frame(props: ParentProps) {
           <kbd aria-hidden="true">{keyCaps('mod+k').join(' ')}</kbd>
         </button>
         <div class="bar-end">
+          <a class="bar-link wide-words" href="/explore/repos">
+            Explore
+          </a>
           <CreateMenu />
           <AccountMenu onHelp={() => setOverlay('help')} />
         </div>

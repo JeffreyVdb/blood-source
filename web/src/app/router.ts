@@ -39,7 +39,7 @@ const REPOSITORY = [
  * that no account can have it for a name. A test compares them.
  */
 export const ROUTES = [
-  { path: '/', component: lazy(() => import('../features/start/StartPage')) },
+  page('/', () => import('../features/start/StartPage')),
   { path: '/user/login', component: lazy(() => import('../features/sign-in/SignInPage')) },
   { path: '/invite', component: lazy(() => import('../features/invite/InvitePage')) },
   page('/user/settings/*section', () => import('../features/account-settings/AccountSettingsPage')),

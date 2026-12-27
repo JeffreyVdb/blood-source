@@ -8,10 +8,10 @@ What pages cost, how that is measured, and what a check fails on. No number here
 
 | Page | Budget | On 2026-12-27 |
 |---|---|---|
-| Start page | 48 KB | 44.5 KB |
+| Start page | 52 KB | 49.6 KB |
 | First page of a repository | 60 KB | 59.2 KB |
 
-The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The palette, the help sheet, go to file and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
+The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The start page had 48 KB while it only showed the state of the server. Now it has repositories with a search, pushes and organisations, and needs what every other page needs for its answer, rows and times. The palette, the help sheet, go to file and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
 
 ## What fails
 
@@ -90,3 +90,36 @@ The same machine and script; `--only-files` runs only this part, in about a minu
 | A directory of 10,000 entries, far in one go | 16.7 ms | 16.7 ms | 16.8 ms |
 
 "Far in one go" is 8,000 pixels a frame, the others 400. No frame was late. `t/` takes longer here than in the table above, which starts from another page. Why was not looked into.
+
+## People, organisations and exploring
+
+On 2026-12-27, the same machine and software, release build. The server has 1,011 accounts, 5,046 repositories and 100,074 events. Whoever asks has more than 300 repositories and is in 12 organisations, and has commits on most days of the year in all 300: 65,560 counts to add up. Most of that is written straight into the database, because these pages never open a repository.
+
+```sh
+scripts/build && tests/web/measure.py --people build/linux-x64/blood-source
+```
+
+| Answer | Cold, median | Cold, worst | Warm, median | Warm, 95% | Size |
+|---|---|---|---|---|---|
+| `start`, signed in | 8.9 ms | 9.8 ms | 5.56 ms | 8.05 ms | 1.2 KB |
+| `start`, a stranger | 3.8 ms | 4.6 ms | 3.06 ms | 3.85 ms | 0.5 KB |
+| `explore`, signed in | 6.2 ms | 6.4 ms | 3.97 ms | 5.61 ms | 0.9 KB |
+| `explore`, with a search | 4.9 ms | 5.1 ms | 2.84 ms | 3.79 ms | 0.8 KB |
+| `explore`, the last page | 10.7 ms | 11.4 ms | 6.04 ms | 9.31 ms | 0.8 KB |
+| `account`, one's own | 7.7 ms | 7.9 ms | 3.72 ms | 4.91 ms | 2.4 KB |
+| `account`, for a stranger | 4.5 ms | 6.0 ms | 3.80 ms | 4.74 ms | 2.2 KB |
+| Suggestions for a name | 1.6 ms | 1.7 ms | 0.47 ms | 0.57 ms | 0.7 KB |
+
+Cold 5 times, warm 200 times. Nothing of these answers is kept in memory: rights and lists are asked anew each time. Lists go through all repositories that somebody may see, so their time grows with the number of repositories.
+
+| In Chrome, until it is drawn | Median | Worst |
+|---|---|---|
+| The start page, nothing in the browser | 58 ms | 67 ms |
+| The start page, opened again | 29 ms | 40 ms |
+| A click from the start page to exploring | 21 ms | 24 ms |
+| Exploring, nothing in the browser | 56 ms | 61 ms |
+| Exploring, opened again | 25 ms | 35 ms |
+| A profile with its heat map, nothing in the browser | 73 ms | 92 ms |
+| A profile with its heat map, opened again | 33 ms | 43 ms |
+
+11 times each.

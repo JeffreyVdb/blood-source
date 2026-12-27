@@ -17,6 +17,8 @@ pub struct Filter {
     pub kind: Option<Kind> = .None,
     /// Only people and agents.
     pub no_organisations: bool = false,
+    /// The latest first, in place of the order of their names.
+    pub newest_first: bool = false,
 }
 
 @derive(Eq, Show)
@@ -65,7 +67,7 @@ pub service Accounts {
     fn get(who: bs.access.Subject, id: i64) -> Account fails { Problem };
     /// By name, also by one the account had before.
     fn find(who: bs.access.Subject, name: str) -> Found fails { Problem };
-    /// In the order of their names. Disabled accounts are listed for administrators only.
+    /// Disabled accounts are listed for administrators only.
     fn list(who: bs.access.Subject, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Account> fails { Problem };
     /// For administrators. Everybody else comes with an invitation.
     fn create_person(who: bs.access.Subject, person: NewPerson) -> Account fails { Problem };
@@ -229,7 +231,7 @@ priv fn list_accounts(who: bs.access.Subject, filter: Filter, page: bs.db.Page) 
             OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = a.id AND m.account_id = ${v.member}))"
     let total = bs.db.number(sql"SELECT count(*) FROM accounts a WHERE $wanted")?
     let found = bs.db.all<Account>(sql"SELECT ${columns()} FROM accounts a WHERE $wanted
-        ORDER BY a.name_key LIMIT ${page.size()} OFFSET ${page.offset()}")?
+        ORDER BY CASE WHEN ${filter.newest_first} THEN -a.id END, a.name_key LIMIT ${page.size()} OFFSET ${page.offset()}")?
     let items: Vec<Account> = []
     for a in move found { items.push(show(who, a)?) }
     bs.db.Listed { items, total }
