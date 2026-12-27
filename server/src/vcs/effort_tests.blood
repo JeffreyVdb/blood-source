@@ -33,7 +33,8 @@ test "a deadline covers the wait for a slot, and a server that stops ends it at 
             begin = now_ns()
             let ended = scope {
                 let stop = fork {
-                    std.time.sleep(std.time.millis(100))
+                    // Nobody gives one back, so this is 100 ms in which the other has begun to wait.
+                    assert !Engine.take(.Short, 100)
                     Engine.halt()
                 }
                 let ended = try VersionControl.last_commits(repo, at, top, Effort.aside(20_000))

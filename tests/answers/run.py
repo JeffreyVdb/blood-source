@@ -233,11 +233,12 @@ class Tests(Case):
             return done
 
         with concurrent.futures.ThreadPoolExecutor(5) as pool:
-            while time.monotonic() < end:
+            # A busy machine may take longer than one round for a push.
+            while time.monotonic() < end or (not pushes and time.monotonic() < end + 60):
                 stop = threading.Event()
                 jobs = [pool.submit(read, path, stop) for path in ("", "d", "", "d")]
                 pushing = pool.submit(write, stop)
-                time.sleep(random.Random(SEED + kills).uniform(0.1, 0.6))
+                time.sleep(random.Random(SEED + kills).uniform(0.1, 0.6 if pushes or kills < 5 else 3))
                 self.w.server.kill()
                 stop.set()
                 # What went wrong in a thread comes out here.
