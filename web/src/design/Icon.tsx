@@ -46,7 +46,11 @@ export type IconName =
   | 'download'
   | 'history'
   | 'blame'
-  | 'sidebar';
+  | 'sidebar'
+  // Issues.
+  | 'comment'
+  | 'calendar'
+  | 'milestone';
 
 /** The symbols that show a state. They bring their own colours. */
 export type StateName = 'passed' | 'failed' | 'running' | 'skipped';

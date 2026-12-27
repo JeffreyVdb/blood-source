@@ -7255,3 +7255,1916 @@ msgstr ""
 msgctxt "branches.deletedPages"
 msgid "Pages of deleted branches"
 msgstr ""
+
+#. How an issue stands. Not a verb.
+msgctxt "discussion.open"
+msgid "Open"
+msgstr ""
+
+#. How something stands. Not a verb.
+msgctxt "discussion.closed"
+msgid "Closed"
+msgstr ""
+
+#. How a merge request stands.
+msgctxt "discussion.merged"
+msgid "Merged"
+msgstr ""
+
+#. A merge request that is not ready yet.
+msgctxt "discussion.draft"
+msgid "Draft"
+msgstr ""
+
+#. Why an issue is closed: the work was done.
+msgctxt "discussion.done"
+msgid "Done"
+msgstr ""
+
+#. Why an issue is closed: nobody will work on it.
+msgctxt "discussion.notPlanned"
+msgid "Not planned"
+msgstr ""
+
+#. Why an issue is closed: another one is about the same.
+msgctxt "discussion.duplicate"
+msgid "Duplicate"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.openIssue"
+msgid "Open issue"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.closedIssue"
+msgid "Closed issue"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.issueNotPlanned"
+msgid "Issue closed as not planned"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.issueDuplicate"
+msgid "Issue closed as a duplicate"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.openMerge"
+msgid "Open merge request"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.draftMerge"
+msgid "Draft of a merge request"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.closedMerge"
+msgid "Closed merge request"
+msgstr ""
+
+#. For screen readers, at an icon.
+msgctxt "discussion.mergedMerge"
+msgid "Merged merge request"
+msgstr ""
+
+#. {day} is a date such as 1 March.
+msgctxt "discussion.due"
+msgid "Due {day}"
+msgstr ""
+
+#. The date has passed, and it is still open. {day} is a date such as 1 March.
+msgctxt "discussion.wasDue"
+msgid "Was due {day}"
+msgstr ""
+
+#. In place of the name of somebody whose account was deleted.
+msgctxt "discussion.deletedAccount"
+msgid "Deleted account"
+msgstr ""
+
+#. {names} is one name or several, such as Ada and Bo.
+msgctxt "discussion.assignedTo"
+msgid "Assigned to {names}"
+msgstr ""
+
+msgctxt "discussion.comments"
+msgid "{count} comment"
+msgid_plural "{count} comments"
+msgstr[0] ""
+msgstr[1] ""
+
+#. For screen readers: labels, assignees and the like, beside an issue.
+msgctxt "discussion.facts"
+msgid "Details"
+msgstr ""
+
+#. For screen readers: the name of a comment. {person} wrote it.
+msgctxt "discussion.commentBy"
+msgid "Comment by {person}"
+msgstr ""
+
+#. For screen readers: the text that an issue began with. {person} wrote it.
+msgctxt "discussion.textBy"
+msgid "Text by {person}"
+msgstr ""
+
+#. Above a comment.
+msgctxt "discussion.wrote"
+msgid "<person/> wrote <time/>"
+msgstr ""
+
+#. Above the text that an issue or merge request began with.
+msgctxt "discussion.opened"
+msgid "<person/> opened this <time/>"
+msgstr ""
+
+#. Beside the name of a program that works for a person.
+msgctxt "discussion.agent"
+msgid "Agent"
+msgstr ""
+
+#. On a button beside the time of a text, which shows its earlier versions.
+msgctxt "discussion.changed"
+msgid "Changed"
+msgstr ""
+
+#. For screen readers: opens a menu. {person} wrote the comment.
+msgctxt "discussion.moreForComment"
+msgid "More for the comment by {person}"
+msgstr ""
+
+#. For screen readers: opens a menu.
+msgctxt "discussion.moreForText"
+msgid "More for this text"
+msgstr ""
+
+msgctxt "discussion.changeComment"
+msgid "Change the comment"
+msgstr ""
+
+msgctxt "discussion.changeText"
+msgid "Change the text"
+msgstr ""
+
+#. In the menu of a comment. A verb: puts it into the new comment as a quotation.
+msgctxt "discussion.quote"
+msgid "Quote"
+msgstr ""
+
+msgctxt "discussion.copyLink"
+msgid "Copy the link"
+msgstr ""
+
+msgctxt "discussion.linkCopied"
+msgid "The link is copied."
+msgstr ""
+
+msgctxt "discussion.deleteComment"
+msgid "Delete the comment"
+msgstr ""
+
+msgctxt "discussion.deleteCommentTitle"
+msgid "Delete this comment?"
+msgstr ""
+
+msgctxt "discussion.deleteCommentAbout"
+msgid "Nobody will see it any more. It stays on the server for 30 days, and those who run the repository can bring it back until then."
+msgstr ""
+
+msgctxt "discussion.commentDeleted"
+msgid "The comment is deleted."
+msgstr ""
+
+#. In place of the text of an issue that has only a title.
+msgctxt "discussion.noText"
+msgid "No text."
+msgstr ""
+
+#. For screen readers: a box to tick that has no words beside it.
+msgctxt "discussion.task"
+msgid "Task"
+msgstr ""
+
+msgctxt "discussion.addReaction"
+msgid "Add a reaction"
+msgstr ""
+
+#. What the reaction is, and who reacted with it.
+msgctxt "discussion.reactedWith"
+msgid "{reaction}: {names}"
+msgstr ""
+
+#. After some names: how many more there are.
+msgctxt "discussion.andMore"
+msgid "{names} and {count} more"
+msgid_plural "{names} and {count} more"
+msgstr[0] ""
+msgstr[1] ""
+
+#. The name of a reaction.
+msgctxt "discussion.thumbsUp"
+msgid "Thumbs up"
+msgstr ""
+
+#. The name of a reaction.
+msgctxt "discussion.thumbsDown"
+msgid "Thumbs down"
+msgstr ""
+
+#. The name of a reaction.
+msgctxt "discussion.laugh"
+msgid "Laugh"
+msgstr ""
+
+#. The name of a reaction.
+msgctxt "discussion.hooray"
+msgid "Hooray"
+msgstr ""
+
+#. The name of a reaction.
+msgctxt "discussion.confused"
+msgid "Confused"
+msgstr ""
+
+#. The name of a reaction.
+msgctxt "discussion.heart"
+msgid "Heart"
+msgstr ""
+
+#. The name of a reaction.
+msgctxt "discussion.rocket"
+msgid "Rocket"
+msgstr ""
+
+#. The name of a reaction.
+msgctxt "discussion.eyes"
+msgid "Eyes"
+msgstr ""
+
+#. Heading above the field for one.
+msgctxt "discussion.newComment"
+msgid "New comment"
+msgstr ""
+
+#. In the empty field for a comment. @ and # are signs to type.
+msgctxt "discussion.commentPlaceholder"
+msgid "Write in Markdown. Type @ for a person and # for an issue."
+msgstr ""
+
+#. On the button that sends a comment. A verb.
+msgctxt "discussion.comment"
+msgid "Comment"
+msgstr ""
+
+#. An error at an empty field.
+msgctxt "discussion.writeSomething"
+msgid "Write something first."
+msgstr ""
+
+#. Below an issue, for somebody who is not signed in.
+msgctxt "discussion.signInToComment"
+msgid "<link>Sign in</link> to comment."
+msgstr ""
+
+#. The title of a window with what changed in a text, and when.
+msgctxt "discussion.changesOfText"
+msgid "Changes of the text"
+msgstr ""
+
+#. For screen readers.
+msgctxt "discussion.changesOfTitle"
+msgid "Changes of the title"
+msgstr ""
+
+#. For screen readers: a list of when somebody changed a text.
+msgctxt "discussion.changes"
+msgid "Changes"
+msgstr ""
+
+#. One change of a text, in a list to choose from. <time/> is how long ago.
+msgctxt "discussion.changedBy"
+msgid "<person/>, <time/>"
+msgstr ""
+
+msgctxt "discussion.noChanges"
+msgid "There are no changes that you can see."
+msgstr ""
+
+#. Between two versions of a text.
+msgctxt "discussion.sameText"
+msgid "The text is the same."
+msgstr ""
+
+#. In place of lines that did not change.
+msgctxt "discussion.sameLines"
+msgid "{count} line is the same"
+msgid_plural "{count} lines are the same"
+msgstr[0] ""
+msgstr[1] ""
+
+#. For screen readers, before a line of text.
+msgctxt "discussion.addedLine"
+msgid "New:"
+msgstr ""
+
+#. For screen readers, before a line of text.
+msgctxt "discussion.removedLine"
+msgid "Gone:"
+msgstr ""
+
+msgctxt "discussion.changedMeanwhile"
+msgid "Somebody else changed this while you were writing"
+msgstr ""
+
+msgctxt "discussion.nothingSaved"
+msgid "Nothing of yours is saved yet, and nothing is lost. Compare both, change your text below if you want, and decide."
+msgstr ""
+
+#. Above a comparison of two texts.
+msgctxt "discussion.whatYoursChanges"
+msgid "What your text would change in the saved one:"
+msgstr ""
+
+#. On a button. It puts the text of the server in place of the one that was typed.
+msgctxt "discussion.takeSaved"
+msgid "Use the saved text instead"
+msgstr ""
+
+#. On a button.
+msgctxt "discussion.saveMine"
+msgid "Save my text"
+msgstr ""
+
+msgctxt "discussion.throwAwayTitle"
+msgid "Throw your changes away?"
+msgstr ""
+
+msgctxt "discussion.throwAwayAbout"
+msgid "The text stays as it was before you began to change it."
+msgstr ""
+
+#. On a button. A verb.
+msgctxt "discussion.throwAway"
+msgid "Throw away"
+msgstr ""
+
+#. On a button: do not throw anything away.
+msgctxt "discussion.writeOn"
+msgid "Write on"
+msgstr ""
+
+#. For screen readers: comments and everything else that happened.
+msgctxt "discussion.timeline"
+msgid "What happened"
+msgstr ""
+
+#. Between the parts of a long timeline that are shown. Entries are comments and events.
+msgctxt "discussion.missing"
+msgid "{count} entry is not shown"
+msgid_plural "{count} entries are not shown"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button.
+msgctxt "discussion.showNext"
+msgid "Show the next {count}"
+msgid_plural "Show the next {count}"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button: those right before what is shown below.
+msgctxt "discussion.showLast"
+msgid "Show the {count} before these"
+msgid_plural "Show the {count} before these"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button to go back from the preview to the field. A verb.
+msgctxt "writing.writeText"
+msgid "Write"
+msgstr ""
+
+#. On a button: shows the text as it will look.
+msgctxt "writing.preview"
+msgid "Preview"
+msgstr ""
+
+#. For screen readers: the group of the two buttons Write and Preview.
+msgctxt "writing.writeOrLook"
+msgid "Write or preview"
+msgstr ""
+
+#. For screen readers: the row of buttons for bold text and the like.
+msgctxt "writing.buttons"
+msgid "Format the text"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.heading"
+msgid "Heading"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.bold"
+msgid "Bold"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.italic"
+msgid "Italic"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.code"
+msgid "Code"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.link"
+msgid "Link"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.quotation"
+msgid "Quotation"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.list"
+msgid "List"
+msgstr ""
+
+#. On a button of an editor.
+msgctxt "writing.numbers"
+msgid "Numbered list"
+msgstr ""
+
+#. On a button of an editor: a list with boxes to tick.
+msgctxt "writing.tasks"
+msgid "List of tasks"
+msgstr ""
+
+msgctxt "writing.nothingToPreview"
+msgid "There is nothing to preview yet."
+msgstr ""
+
+#. For screen readers: the list below what is typed after an @.
+msgctxt "writing.peopleThatFit"
+msgid "People that fit"
+msgstr ""
+
+#. For screen readers: the list below what is typed after a #.
+msgctxt "writing.issuesThatFit"
+msgid "Issues and merge requests that fit"
+msgstr ""
+
+#. For screen readers, when a list opens while somebody types.
+msgctxt "writing.suggestions"
+msgid "{count} suggestion. Enter takes it."
+msgid_plural "{count} suggestions. Choose with the arrow keys, Enter takes one."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Above a field. <time/> is how long ago.
+msgctxt "writing.fromLastTime"
+msgid "This is what you wrote and did not send, <time/>."
+msgstr ""
+
+#. On a button: throws a text away that was not sent.
+msgctxt "writing.discard"
+msgid "Throw it away"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.closedDone"
+msgid "<person/> closed this as done <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.closedNotPlanned"
+msgid "<person/> closed this as not planned <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.closedDuplicate"
+msgid "<person/> closed this as a duplicate <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. It is a merge request.
+msgctxt "events.closedMerge"
+msgid "<person/> closed this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <commit/> is a link to a commit.
+msgctxt "events.closedByCommit"
+msgid "<person/> closed this with the commit <commit/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <issue/> is a link to a merge request.
+msgctxt "events.closedByMerge"
+msgid "<person/> closed this by merging <issue/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.reopened"
+msgid "<person/> opened this again <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <from/> and <to/> are titles.
+msgctxt "events.renamed"
+msgid "<person/> changed the title from <from/> to <to/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <labels/> is one label or several.
+msgctxt "events.labelled"
+msgid "<person/> added <labels/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <labels/> is one label or several.
+msgctxt "events.unlabelled"
+msgid "<person/> removed <labels/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <labels/> and <others/> are labels.
+msgctxt "events.relabelled"
+msgid "<person/> added <labels/> and removed <others/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.assignedSelf"
+msgid "<person/> took this on <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.unassignedSelf"
+msgid "<person/> no longer works on this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> is one name or several.
+msgctxt "events.assigned"
+msgid "<person/> assigned <people/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> is one name or several.
+msgctxt "events.unassigned"
+msgid "<person/> unassigned <people/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> and <others/> are names.
+msgctxt "events.reassigned"
+msgid "<person/> assigned <people/> and unassigned <others/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <milestone/> is the name of a milestone.
+msgctxt "events.milestoneSet"
+msgid "<person/> put this into the milestone <milestone/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <milestone/> is the name of a milestone.
+msgctxt "events.milestoneRemoved"
+msgid "<person/> took this out of the milestone <milestone/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <from/> and <to/> are names of milestones.
+msgctxt "events.milestoneChanged"
+msgid "<person/> moved this from the milestone <from/> to <to/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. {day} is a date such as 1 March.
+msgctxt "events.dueSet"
+msgid "<person/> set the due date to {day} <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.dueRemoved"
+msgid "<person/> removed the due date <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. After that only those who may write can comment.
+msgctxt "events.locked"
+msgid "<person/> locked the conversation <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. {reason} is events.resolved, events.spam, events.tooHeated, events.offTopic or a word that somebody else wrote.
+msgctxt "events.lockedBecause"
+msgid "<person/> locked the conversation <time/>: {reason}"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.unlocked"
+msgid "<person/> unlocked the conversation <time/>"
+msgstr ""
+
+#. Why a conversation is locked. In events.lockedBecause and one-issue.lockedBecause.
+msgctxt "events.resolved"
+msgid "resolved"
+msgstr ""
+
+#. Why a conversation is locked. In events.lockedBecause and one-issue.lockedBecause.
+msgctxt "events.spam"
+msgid "spam"
+msgstr ""
+
+#. Why a conversation is locked. In events.lockedBecause and one-issue.lockedBecause.
+msgctxt "events.tooHeated"
+msgid "too heated"
+msgstr ""
+
+#. Why a conversation is locked. In events.lockedBecause and one-issue.lockedBecause.
+msgctxt "events.offTopic"
+msgid "off topic"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. It stands above the list of issues from then on.
+msgctxt "events.pinned"
+msgid "<person/> pinned this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.unpinned"
+msgid "<person/> unpinned this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. Where is not known.
+msgctxt "events.mentioned"
+msgid "<person/> mentioned this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <issue/> is a link to an issue or merge request.
+msgctxt "events.mentionedInIssue"
+msgid "<person/> mentioned this in <issue/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <commit/> is a link to a commit.
+msgctxt "events.mentionedInCommit"
+msgid "<person/> mentioned this in the commit <commit/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <issue/> is a link to a merge request.
+msgctxt "events.willCloseInMerge"
+msgid "<person/> wants to close this by merging <issue/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <commit/> is a link to a commit.
+msgctxt "events.willCloseInCommit"
+msgid "<person/> wants to close this with the commit <commit/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.pushed"
+msgid "<person/> pushed {count} commit <time/>"
+msgid_plural "<person/> pushed {count} commits <time/>"
+msgstr[0] ""
+msgstr[1] ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. How many commits is not known.
+msgctxt "events.pushedSome"
+msgid "<person/> pushed commits <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. The commits before were replaced.
+msgctxt "events.forcePushed"
+msgid "<person/> pushed a new history <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <branch/> is its name.
+msgctxt "events.branchDeleted"
+msgid "<person/> deleted the branch <branch/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <branch/> is its name.
+msgctxt "events.branchRestored"
+msgid "<person/> brought the branch <branch/> back <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <from/> and <to/> are names of branches: where the commits are to go.
+msgctxt "events.baseChanged"
+msgid "<person/> changed the target from <from/> to <to/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. It is a merge request.
+msgctxt "events.draft"
+msgid "<person/> made this a draft <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. It was a draft before.
+msgctxt "events.ready"
+msgid "<person/> marked this as ready <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> is one name or several.
+msgctxt "events.reviewRequested"
+msgid "<person/> asked <people/> for a review <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> is one name or several.
+msgctxt "events.reviewUnrequested"
+msgid "<person/> no longer asks <people/> for a review <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> and <others/> are names.
+msgctxt "events.reviewersChanged"
+msgid "<person/> asked <people/> for a review and no longer <others/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.reviewed"
+msgid "<person/> reviewed this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. The review no longer counts.
+msgctxt "events.reviewDismissed"
+msgid "<person/> dismissed a review <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. The review no longer counts. {reason} is what somebody wrote.
+msgctxt "events.reviewDismissedBecause"
+msgid "<person/> dismissed a review <time/>: {reason}"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. A review that was dismissed counts again.
+msgctxt "events.reviewRestored"
+msgid "<person/> brought a review back <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
+msgctxt "events.merged"
+msgid "<person/> merged this <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <commit/> is a link to a commit.
+msgctxt "events.mergedAs"
+msgid "<person/> merged this as <commit/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. The server merges as soon as all conditions are met.
+msgctxt "events.autoMerge"
+msgid "<person/> asked to merge this when everything is ready <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. The server no longer waits to merge.
+msgctxt "events.autoMergeEnded"
+msgid "Merging by itself was turned off by <person/> <time/>"
+msgstr ""
+
+#. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. The interface does not know what it was.
+msgctxt "events.somethingElse"
+msgid "<person/> changed something <time/>"
+msgstr ""
+
+#. In the field above a list of labels, people or milestones. A verb.
+msgctxt "chooser.search"
+msgid "Search"
+msgstr ""
+
+#. No label, person or milestone has the words that were typed.
+msgctxt "chooser.nothingFits"
+msgid "Nothing fits."
+msgstr ""
+
+#. Below a long list.
+msgctxt "chooser.searchForMore"
+msgid "{count} more. Search to find it."
+msgid_plural "{count} more. Search to find them."
+msgstr[0] ""
+msgstr[1] ""
+
+#. For screen readers, after typing.
+msgctxt "chooser.found"
+msgid "{count} fits"
+msgid_plural "{count} fit"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "facts.labels"
+msgid "Labels"
+msgstr ""
+
+#. Heading: the people who work on an issue.
+msgctxt "facts.assignees"
+msgid "Assignees"
+msgstr ""
+
+msgctxt "facts.milestone"
+msgid "Milestone"
+msgstr ""
+
+msgctxt "facts.dueDate"
+msgid "Due date"
+msgstr ""
+
+#. No label, milestone or date.
+msgctxt "facts.none"
+msgid "None"
+msgstr ""
+
+#. No one works on it. A sentence “Take it on” follows as a button.
+msgctxt "facts.nobody"
+msgid "Nobody."
+msgstr ""
+
+#. On a button after facts.nobody: whoever presses it is going to work on the issue.
+msgctxt "facts.assignMe"
+msgid "Take it on"
+msgstr ""
+
+msgctxt "facts.chooseLabels"
+msgid "Choose labels"
+msgstr ""
+
+msgctxt "facts.chooseAssignees"
+msgid "Choose assignees"
+msgstr ""
+
+msgctxt "facts.chooseMilestone"
+msgid "Choose a milestone"
+msgstr ""
+
+msgctxt "facts.chooseDueDate"
+msgid "Choose a due date"
+msgstr ""
+
+#. On a button: takes the date away.
+msgctxt "facts.noDueDate"
+msgid "No due date"
+msgstr ""
+
+#. The first in a list to choose from.
+msgctxt "facts.noMilestone"
+msgid "No milestone"
+msgstr ""
+
+#. Below a list in which several can be ticked.
+msgctxt "facts.savedOnClose"
+msgid "Saved when you close this list."
+msgstr ""
+
+#. In an empty list.
+msgctxt "facts.noLabelsYet"
+msgid "There are no labels yet. <link>Create some.</link>"
+msgstr ""
+
+#. In an empty list.
+msgctxt "facts.noMilestonesYet"
+msgid "There are no open milestones. <link>Create one.</link>"
+msgstr ""
+
+#. In an empty list.
+msgctxt "facts.nobodyToAssign"
+msgid "Nobody can be assigned here."
+msgstr ""
+
+#. Title of the page while it loads.
+msgctxt "one-issue.waiting"
+msgid "Issue"
+msgstr ""
+
+#. Title of the browser window. {title} is what the issue is called.
+msgctxt "one-issue.title"
+msgid "{title}, #{number}"
+msgstr ""
+
+#. For screen readers: labels, assignees and the like, beside the text.
+msgctxt "one-issue.facts"
+msgid "Details of the issue"
+msgstr ""
+
+msgctxt "one-issue.openedBy"
+msgid "<person/> opened this <time/>"
+msgstr ""
+
+msgctxt "one-issue.closedBy"
+msgid "<person/> closed this <time/>"
+msgstr ""
+
+#. It stands above the list of issues.
+msgctxt "one-issue.pinned"
+msgid "Pinned"
+msgstr ""
+
+msgctxt "one-issue.changeTitle"
+msgid "Change the title"
+msgstr ""
+
+msgctxt "one-issue.titleLabel"
+msgid "Title"
+msgstr ""
+
+msgctxt "one-issue.enterTitle"
+msgid "Enter a title."
+msgstr ""
+
+#. <title/> is the new title.
+msgctxt "one-issue.titleChanged"
+msgid "Somebody else changed the title to <title/> in the meantime."
+msgstr ""
+
+#. On a button, after one-issue.titleChanged.
+msgctxt "one-issue.saveMyTitle"
+msgid "Save my title"
+msgstr ""
+
+#. For screen readers: opens a menu with what can be done with an issue.
+msgctxt "one-issue.more"
+msgid "More for this issue"
+msgstr ""
+
+#. In a menu. A verb.
+msgctxt "one-issue.pin"
+msgid "Pin above the list"
+msgstr ""
+
+#. In a menu. A verb.
+msgctxt "one-issue.unpin"
+msgid "Unpin"
+msgstr ""
+
+msgctxt "one-issue.pinDone"
+msgid "The issue stands above the list now."
+msgstr ""
+
+msgctxt "one-issue.unpinDone"
+msgid "The issue is no longer above the list."
+msgstr ""
+
+#. In a menu and on a button. A verb.
+msgctxt "one-issue.lock"
+msgid "Lock the conversation"
+msgstr ""
+
+#. In a menu. A verb.
+msgctxt "one-issue.unlock"
+msgid "Unlock the conversation"
+msgstr ""
+
+msgctxt "one-issue.lockTitle"
+msgid "Lock the conversation?"
+msgstr ""
+
+msgctxt "one-issue.lockAbout"
+msgid "Only those who may write to this repository can comment then. Everybody can still read it."
+msgstr ""
+
+#. Label of a field: why a conversation gets locked.
+msgctxt "one-issue.reason"
+msgid "Reason"
+msgstr ""
+
+#. The first in a list of reasons.
+msgctxt "one-issue.noReason"
+msgid "No reason"
+msgstr ""
+
+#. A reason to lock a conversation.
+msgctxt "one-issue.resolved"
+msgid "Resolved"
+msgstr ""
+
+#. A reason to lock a conversation.
+msgctxt "one-issue.offTopic"
+msgid "Off topic"
+msgstr ""
+
+#. A reason to lock a conversation.
+msgctxt "one-issue.tooHeated"
+msgid "Too heated"
+msgstr ""
+
+#. A reason to lock a conversation.
+msgctxt "one-issue.spam"
+msgid "Spam"
+msgstr ""
+
+msgctxt "one-issue.locked"
+msgid "This conversation is locked. Only those who may write to the repository can comment."
+msgstr ""
+
+#. {reason} is events.resolved, events.spam, events.tooHeated or events.offTopic.
+msgctxt "one-issue.lockedBecause"
+msgid "This conversation is locked: {reason}. Only those who may write to the repository can comment."
+msgstr ""
+
+msgctxt "one-issue.deleteIssue"
+msgid "Delete the issue"
+msgstr ""
+
+msgctxt "one-issue.deleteTitle"
+msgid "Delete issue #{number}?"
+msgstr ""
+
+msgctxt "one-issue.deleteAbout"
+msgid "It goes away with its comments. For 30 days you can bring it back from the list of issues. If the work is done or not wanted, close it instead."
+msgstr ""
+
+msgctxt "one-issue.deleted"
+msgid "The issue is deleted. You can bring it back for 30 days."
+msgstr ""
+
+#. On a button that opens a list of reasons. A verb.
+msgctxt "one-issue.close"
+msgid "Close the issue"
+msgstr ""
+
+#. On a button that opens a list of reasons. Verbs.
+msgctxt "one-issue.commentAndClose"
+msgid "Comment and close"
+msgstr ""
+
+#. A way to close an issue.
+msgctxt "one-issue.asDone"
+msgid "As done"
+msgstr ""
+
+msgctxt "one-issue.asDoneAbout"
+msgid "The work is finished"
+msgstr ""
+
+#. A way to close an issue.
+msgctxt "one-issue.asNotPlanned"
+msgid "As not planned"
+msgstr ""
+
+msgctxt "one-issue.asNotPlannedAbout"
+msgid "Nobody is going to do it"
+msgstr ""
+
+#. A way to close an issue.
+msgctxt "one-issue.asDuplicate"
+msgid "As a duplicate"
+msgstr ""
+
+msgctxt "one-issue.asDuplicateAbout"
+msgid "Another issue is about the same"
+msgstr ""
+
+#. On a button. A verb.
+msgctxt "one-issue.reopen"
+msgid "Open it again"
+msgstr ""
+
+#. On a button. Verbs.
+msgctxt "one-issue.commentAndReopen"
+msgid "Comment and open it again"
+msgstr ""
+
+msgctxt "issues.title"
+msgid "Issues"
+msgstr ""
+
+#. In a search field. A verb.
+msgctxt "issues.find"
+msgid "Search in issues"
+msgstr ""
+
+msgctxt "issues.newIssue"
+msgid "New issue"
+msgstr ""
+
+msgctxt "issues.labels"
+msgid "Labels"
+msgstr ""
+
+msgctxt "issues.milestones"
+msgid "Milestones"
+msgstr ""
+
+#. For screen readers: whether open or closed ones are listed.
+msgctxt "issues.state"
+msgid "Open or closed"
+msgstr ""
+
+#. A list of these, with their number after it. Not a verb.
+msgctxt "issues.open"
+msgid "Open"
+msgstr ""
+
+#. A list of these, with their number after it. Not a verb.
+msgctxt "issues.closed"
+msgid "Closed"
+msgstr ""
+
+#. For screen readers.
+msgctxt "issues.pages"
+msgid "Pages of issues"
+msgstr ""
+
+#. Heading above issues that always stand first.
+msgctxt "issues.pinned"
+msgid "Pinned"
+msgstr ""
+
+#. <person/> is a name, <time/> how long ago.
+msgctxt "issues.openedBy"
+msgid "opened <time/> by <person/>"
+msgstr ""
+
+#. <person/> opened it. <time/> says how long ago it was closed.
+msgctxt "issues.closedAgo"
+msgid "by <person/>, closed <time/>"
+msgstr ""
+
+#. Above a menu with ways to sort. A verb.
+msgctxt "issues.sortBy"
+msgid "Sort by"
+msgstr ""
+
+#. A way to sort.
+msgctxt "issues.newest"
+msgid "Newest"
+msgstr ""
+
+#. A way to sort.
+msgctxt "issues.oldest"
+msgid "Oldest"
+msgstr ""
+
+#. A way to sort.
+msgctxt "issues.recentlyChanged"
+msgid "Recently changed"
+msgstr ""
+
+#. A way to sort: what nobody touched for the longest time.
+msgctxt "issues.longUnchanged"
+msgid "Longest unchanged"
+msgstr ""
+
+#. A way to sort.
+msgctxt "issues.mostComments"
+msgid "Most comments"
+msgstr ""
+
+#. A way to sort.
+msgctxt "issues.fewestComments"
+msgid "Fewest comments"
+msgstr ""
+
+#. A way to sort: by their due date.
+msgctxt "issues.dueSoon"
+msgid "Due first"
+msgstr ""
+
+#. A way to sort: by their due date.
+msgctxt "issues.dueLate"
+msgid "Due last"
+msgstr ""
+
+#. A way to sort what a search found.
+msgctxt "issues.bestFit"
+msgid "Best fit"
+msgstr ""
+
+#. For screen readers: a group of buttons.
+msgctxt "issues.filters"
+msgid "Filter the list"
+msgstr ""
+
+#. For screen readers, after the name of a filter.
+msgctxt "issues.filterIsOn"
+msgid "(in use)"
+msgstr ""
+
+#. On a button that opens a list of labels.
+msgctxt "issues.label"
+msgid "Label"
+msgstr ""
+
+#. On a button that opens a list of milestones.
+msgctxt "issues.milestone"
+msgid "Milestone"
+msgstr ""
+
+#. On a button that opens a list of people: who works on it.
+msgctxt "issues.assignee"
+msgid "Assignee"
+msgstr ""
+
+#. On a button that opens a list of people: who opened it.
+msgctxt "issues.author"
+msgid "Author"
+msgstr ""
+
+#. On a button that opens a list: assigned to you, opened by you, mentioning you.
+msgctxt "issues.yours"
+msgid "About you"
+msgstr ""
+
+msgctxt "issues.filterLabels"
+msgid "Only with these labels"
+msgstr ""
+
+msgctxt "issues.filterMilestone"
+msgid "Only in this milestone"
+msgstr ""
+
+msgctxt "issues.filterAssignee"
+msgid "Only assigned to"
+msgstr ""
+
+msgctxt "issues.filterAuthor"
+msgid "Only opened by"
+msgstr ""
+
+#. A filter: issues that have no label.
+msgctxt "issues.withoutLabels"
+msgid "Without labels"
+msgstr ""
+
+#. A filter: issues that are in no milestone.
+msgctxt "issues.withoutMilestone"
+msgid "Without a milestone"
+msgstr ""
+
+#. A filter: issues that nobody works on.
+msgctxt "issues.withoutAssignee"
+msgid "Assigned to nobody"
+msgstr ""
+
+#. In an empty list.
+msgctxt "issues.noLabels"
+msgid "This repository has no labels yet."
+msgstr ""
+
+#. In an empty list.
+msgctxt "issues.noMilestones"
+msgid "This repository has no milestones yet."
+msgstr ""
+
+#. In an empty list.
+msgctxt "issues.noAssignees"
+msgid "No issue is assigned to anybody."
+msgstr ""
+
+#. In an empty list.
+msgctxt "issues.noAuthors"
+msgid "Nobody has opened an issue yet."
+msgstr ""
+
+#. A list of issues.
+msgctxt "issues.assignedToYou"
+msgid "Assigned to you"
+msgstr ""
+
+#. A list of issues.
+msgctxt "issues.openedByYou"
+msgid "Opened by you"
+msgstr ""
+
+#. A list of issues in which somebody wrote your name.
+msgctxt "issues.mentioningYou"
+msgid "Mentioning you"
+msgstr ""
+
+#. A filter that is in use. {milestone} is its name.
+msgctxt "issues.inMilestone"
+msgid "Milestone {milestone}"
+msgstr ""
+
+#. A filter that is in use.
+msgctxt "issues.byAuthor"
+msgid "Opened by {person}"
+msgstr ""
+
+#. A filter that is in use.
+msgctxt "issues.mentions"
+msgid "Mentioning {person}"
+msgstr ""
+
+#. For screen readers: a list of the filters in use.
+msgctxt "issues.chosen"
+msgid "Filters in use"
+msgstr ""
+
+#. For screen readers: a link. {filter} is a filter in use, such as “Opened by Ada”.
+msgctxt "issues.remove"
+msgid "Remove the filter “{filter}”"
+msgstr ""
+
+msgctxt "issues.clearFilters"
+msgid "Remove all filters"
+msgstr ""
+
+#. {names} are words in the address.
+msgctxt "issues.unknownNames"
+msgid "Nothing here is called {names}, so that is left out."
+msgstr ""
+
+#. Headline of an empty page.
+msgctxt "issues.noIssues"
+msgid "No issues yet"
+msgstr ""
+
+msgctxt "issues.noIssuesAbout"
+msgid "Issues are for what is broken, what is missing and what is to be decided. Everybody who works here can see how each one stands."
+msgstr ""
+
+msgctxt "issues.prepare"
+msgid "You can also prepare <labels>labels</labels> to sort them, and <milestones>milestones</milestones> to plan them."
+msgstr ""
+
+msgctxt "issues.noneOpen"
+msgid "No open issues."
+msgstr ""
+
+msgctxt "issues.noneClosed"
+msgid "No closed issues."
+msgstr ""
+
+msgctxt "issues.nothingFits"
+msgid "No issue fits."
+msgstr ""
+
+#. On a link that takes the search and the filters away. A verb.
+msgctxt "issues.showAll"
+msgid "Show all"
+msgstr ""
+
+#. Title of the page with issues of all repositories.
+msgctxt "issues.yourIssues"
+msgid "Your issues"
+msgstr ""
+
+msgctxt "issues.noneAssigned"
+msgid "No open issue is assigned to you."
+msgstr ""
+
+msgctxt "issues.noneOpened"
+msgid "You have opened no issue that is still open."
+msgstr ""
+
+msgctxt "issues.noneMentioning"
+msgid "No open issue mentions you."
+msgstr ""
+
+#. On a link.
+msgctxt "issues.deletedCount"
+msgid "{count} deleted issue"
+msgid_plural "{count} deleted issues"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "issues.deletedTitle"
+msgid "Deleted issues"
+msgstr ""
+
+msgctxt "issues.deletedAbout"
+msgid "Deleted issues can come back for 30 days, with all their comments."
+msgstr ""
+
+msgctxt "issues.noneDeleted"
+msgid "No issue is deleted."
+msgstr ""
+
+#. <time/> is how long ago, {day} a date such as 1 March.
+msgctxt "issues.deletedAt"
+msgid "Deleted <time/>. It can come back until {day}."
+msgstr ""
+
+#. On a button at a deleted issue. A verb.
+msgctxt "issues.bringBack"
+msgid "Bring back"
+msgstr ""
+
+#. For screen readers, on a button. {title} is that of the issue.
+msgctxt "issues.bringBackThis"
+msgid "Bring back “{title}”"
+msgstr ""
+
+#. {title} is that of the issue.
+msgctxt "issues.isBack"
+msgid "“{title}” is back."
+msgstr ""
+
+#. On a link.
+msgctxt "issues.backToIssues"
+msgid "Back to the issues"
+msgstr ""
+
+msgctxt "new-issue.title"
+msgid "New issue"
+msgstr ""
+
+msgctxt "new-issue.archived"
+msgid "This repository is archived, so nobody can open an issue in it."
+msgstr ""
+
+msgctxt "new-issue.mayNot"
+msgid "You cannot open an issue in this repository."
+msgstr ""
+
+#. Above a list of templates.
+msgctxt "new-issue.choose"
+msgid "What is it about?"
+msgstr ""
+
+#. In the list of templates.
+msgctxt "new-issue.blank"
+msgid "Something else"
+msgstr ""
+
+#. Below new-issue.blank.
+msgctxt "new-issue.blankAbout"
+msgid "Begin with an empty text"
+msgstr ""
+
+#. <name/> is a word from the address.
+msgctxt "new-issue.noSuchTemplate"
+msgid "There is no template <name/>. Choose one of these."
+msgstr ""
+
+#. The repository allows only issues from a template, and there is none that works.
+msgctxt "new-issue.noTemplateLeft"
+msgid "Issues here begin with a template, but none can be used at the moment. Ask those who run the repository."
+msgstr ""
+
+#. <template/> is the name of the template.
+msgctxt "new-issue.withTemplate"
+msgid "With the template <template/>."
+msgstr ""
+
+#. On a link: choose another template.
+msgctxt "new-issue.another"
+msgid "Choose another"
+msgstr ""
+
+msgctxt "new-issue.titleLabel"
+msgid "Title"
+msgstr ""
+
+#. Label of the field for the text of an issue.
+msgctxt "new-issue.text"
+msgid "Text"
+msgstr ""
+
+#. In the empty field. @ and # are signs to type.
+msgctxt "new-issue.textPlaceholder"
+msgid "What happened, and what should happen? Write in Markdown. Type @ for a person and # for an issue."
+msgstr ""
+
+msgctxt "new-issue.enterTitle"
+msgid "Enter a title."
+msgstr ""
+
+#. On the button that sends a new issue.
+msgctxt "new-issue.create"
+msgid "Open the issue"
+msgstr ""
+
+#. {label} is a question that has to be answered.
+msgctxt "new-issue.required"
+msgid "{label} (required)"
+msgstr ""
+
+#. Beside a box that has to be ticked.
+msgctxt "new-issue.isRequired"
+msgid "(required)"
+msgstr ""
+
+#. The first in a list to choose from: no answer yet.
+msgctxt "new-issue.nothingChosen"
+msgid "Nothing chosen"
+msgstr ""
+
+#. An error at a field.
+msgctxt "new-issue.answerThis"
+msgid "Please answer this."
+msgstr ""
+
+#. An error at a list.
+msgctxt "new-issue.chooseOne"
+msgid "Choose one."
+msgstr ""
+
+#. An error at a group of boxes.
+msgctxt "new-issue.tickRequired"
+msgid "Tick all that are required."
+msgstr ""
+
+#. An error at a field.
+msgctxt "new-issue.enterNumber"
+msgid "Enter a number."
+msgstr ""
+
+#. An error at a field. {pattern} is a regular expression.
+msgctxt "new-issue.doesNotFit"
+msgid "This has to fit the pattern {pattern}"
+msgstr ""
+
+#. Heading, only for those who may write to the repository.
+msgctxt "new-issue.broken"
+msgid "{count} template has a mistake"
+msgid_plural "{count} templates have a mistake"
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "new-issue.fileAndLine"
+msgid "{file}, line {line}"
+msgstr ""
+
+msgctxt "new-issue.brokenAbout"
+msgid "Others do not see this. The templates are not offered until they are repaired."
+msgstr ""
+
+msgctxt "labels.title"
+msgid "Labels"
+msgstr ""
+
+msgctxt "labels.newLabel"
+msgid "New label"
+msgstr ""
+
+#. On a link.
+msgctxt "labels.backToIssues"
+msgid "Back to the issues"
+msgstr ""
+
+#. Headline of an empty page.
+msgctxt "labels.noLabels"
+msgid "No labels yet"
+msgstr ""
+
+msgctxt "labels.noLabelsAbout"
+msgid "Labels sort issues and merge requests: by kind, by part, by how urgent they are."
+msgstr ""
+
+#. {organisation} is a name.
+msgctxt "labels.shared"
+msgid "Labels of {organisation}"
+msgstr ""
+
+msgctxt "labels.sharedAbout"
+msgid "All repositories of the organisation have them. They are changed in the settings of the organisation."
+msgstr ""
+
+msgctxt "labels.ofOrganisation"
+msgid "All repositories of this organisation have these labels besides their own."
+msgstr ""
+
+msgctxt "labels.noneShared"
+msgid "This organisation has no labels yet."
+msgstr ""
+
+#. Beside a label. Merge requests count too.
+msgctxt "labels.openIssues"
+msgid "{count} open"
+msgid_plural "{count} open"
+msgstr[0] ""
+msgstr[1] ""
+
+#. For screen readers: opens a menu. {label} is its name.
+msgctxt "labels.moreFor"
+msgid "More for the label {label}"
+msgstr ""
+
+#. In a menu. A verb.
+msgctxt "labels.change"
+msgid "Change"
+msgstr ""
+
+msgctxt "labels.deleteLabel"
+msgid "Delete the label"
+msgstr ""
+
+#. {label} is its name.
+msgctxt "labels.deleteTitle"
+msgid "Delete the label {label}?"
+msgstr ""
+
+msgctxt "labels.deleteAbout"
+msgid "All issues and merge requests lose it. They stay as they are otherwise. This cannot be undone."
+msgstr ""
+
+msgctxt "labels.archiveInstead"
+msgid "To keep it where it is and only stop using it, change the label and archive it."
+msgstr ""
+
+#. {label} is its name.
+msgctxt "labels.deleted"
+msgid "The label {label} is deleted."
+msgstr ""
+
+#. {label} is its name.
+msgctxt "labels.saved"
+msgid "The label {label} is saved."
+msgstr ""
+
+#. {label} is its name.
+msgctxt "labels.created"
+msgid "The label {label} is there."
+msgstr ""
+
+msgctxt "labels.changeTitle"
+msgid "Change the label"
+msgstr ""
+
+#. On a button.
+msgctxt "labels.create"
+msgid "Create the label"
+msgstr ""
+
+#. The label of a field.
+msgctxt "labels.name"
+msgid "Name"
+msgstr ""
+
+msgctxt "labels.enterName"
+msgid "Enter a name."
+msgstr ""
+
+#. Below a field.
+msgctxt "labels.descriptionHint"
+msgid "What it is for, in a few words."
+msgstr ""
+
+#. The label of a field.
+msgctxt "labels.color"
+msgid "Colour"
+msgstr ""
+
+#. Below a field.
+msgctxt "labels.colorHint"
+msgid "Six digits or letters from a to f, such as cf0f27."
+msgstr ""
+
+msgctxt "labels.enterColor"
+msgid "Enter six digits or letters from a to f."
+msgstr ""
+
+#. For screen readers: opens the window of the browser for colours.
+msgctxt "labels.pickColor"
+msgid "Pick a colour"
+msgstr ""
+
+#. For screen readers: a group of buttons with a colour each.
+msgctxt "labels.someColors"
+msgid "Some colours"
+msgstr ""
+
+#. For screen readers: a button. {color} is a number such as cf0f27.
+msgctxt "labels.colorNumber"
+msgid "Colour {number}: {color}"
+msgstr ""
+
+#. A box to tick, and beside a label.
+msgctxt "labels.exclusive"
+msgid "Exclusive"
+msgstr ""
+
+#. The names of the labels are only examples.
+msgctxt "labels.exclusiveAbout"
+msgid "Of all labels with the same words before the slash, such as priority/high and priority/low, an issue can have only one."
+msgstr ""
+
+#. An error at the name of an exclusive label.
+msgctxt "labels.needsScope"
+msgid "An exclusive label needs a slash in its name, such as priority/high."
+msgstr ""
+
+#. A box to tick, and beside a label.
+msgctxt "labels.archived"
+msgid "Archived"
+msgstr ""
+
+msgctxt "labels.archivedAbout"
+msgid "It stays where it is, and no issue can get it any more."
+msgstr ""
+
+msgctxt "milestones.title"
+msgid "Milestones"
+msgstr ""
+
+msgctxt "milestones.newMilestone"
+msgid "New milestone"
+msgstr ""
+
+#. In a search field. A verb.
+msgctxt "milestones.find"
+msgid "Search in milestones"
+msgstr ""
+
+#. For screen readers: whether open or closed ones are listed.
+msgctxt "milestones.state"
+msgid "Open or closed"
+msgstr ""
+
+#. For screen readers.
+msgctxt "milestones.pages"
+msgid "Pages of milestones"
+msgstr ""
+
+#. On a link.
+msgctxt "milestones.backToIssues"
+msgid "Back to the issues"
+msgstr ""
+
+#. Headline of an empty page.
+msgctxt "milestones.noMilestones"
+msgid "No milestones yet"
+msgstr ""
+
+msgctxt "milestones.noMilestonesAbout"
+msgid "A milestone is a goal with a date, such as a release. It shows how much of its issues and merge requests is done."
+msgstr ""
+
+msgctxt "milestones.noneOpen"
+msgid "No open milestones."
+msgstr ""
+
+msgctxt "milestones.noneClosed"
+msgid "No closed milestones."
+msgstr ""
+
+msgctxt "milestones.nothingFits"
+msgid "No milestone fits."
+msgstr ""
+
+#. On a link that takes the search away. A verb.
+msgctxt "milestones.showAll"
+msgid "Show all"
+msgstr ""
+
+#. A milestone without issues.
+msgctxt "milestones.nothingInIt"
+msgid "Nothing is in it yet."
+msgstr ""
+
+#. A link to the open issues of a milestone.
+msgctxt "milestones.stillOpen"
+msgid "{count} open"
+msgid_plural "{count} open"
+msgstr[0] ""
+msgstr[1] ""
+
+#. A link to the closed issues of a milestone.
+msgctxt "milestones.alreadyClosed"
+msgid "{count} closed"
+msgid_plural "{count} closed"
+msgstr[0] ""
+msgstr[1] ""
+
+#. For screen readers: how much of the milestone is closed.
+msgctxt "milestones.progress"
+msgid "How much is done"
+msgstr ""
+
+msgctxt "milestones.closedAt"
+msgid "Closed <time/>"
+msgstr ""
+
+#. For screen readers: opens a menu. {milestone} is its name.
+msgctxt "milestones.moreFor"
+msgid "More for the milestone {milestone}"
+msgstr ""
+
+#. In a menu. A verb.
+msgctxt "milestones.change"
+msgid "Change"
+msgstr ""
+
+#. In a menu. A verb.
+msgctxt "milestones.close"
+msgid "Close"
+msgstr ""
+
+#. In a menu. A verb.
+msgctxt "milestones.reopen"
+msgid "Open again"
+msgstr ""
+
+#. {milestone} is its name.
+msgctxt "milestones.isClosed"
+msgid "{milestone} is closed."
+msgstr ""
+
+#. {milestone} is its name.
+msgctxt "milestones.isOpen"
+msgid "{milestone} is open again."
+msgstr ""
+
+msgctxt "milestones.deleteMilestone"
+msgid "Delete the milestone"
+msgstr ""
+
+#. {milestone} is its name.
+msgctxt "milestones.deleteTitle"
+msgid "Delete the milestone {milestone}?"
+msgstr ""
+
+#. Issues and merge requests. They stay.
+msgctxt "milestones.deleteAbout"
+msgid "{count} issue or merge request is in it. It stays, without a milestone. This cannot be undone."
+msgid_plural "{count} issues and merge requests are in it. They stay, without a milestone. This cannot be undone."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "milestones.closeInstead"
+msgid "If its goal is reached, close it instead."
+msgstr ""
+
+#. {milestone} is its name.
+msgctxt "milestones.deleted"
+msgid "The milestone {milestone} is deleted."
+msgstr ""
+
+#. {milestone} is its name.
+msgctxt "milestones.saved"
+msgid "The milestone {milestone} is saved."
+msgstr ""
+
+#. {milestone} is its name.
+msgctxt "milestones.created"
+msgid "The milestone {milestone} is there."
+msgstr ""
+
+msgctxt "milestones.changeTitle"
+msgid "Change the milestone"
+msgstr ""
+
+#. On a button.
+msgctxt "milestones.create"
+msgid "Create the milestone"
+msgstr ""
+
+#. The label of a field.
+msgctxt "milestones.name"
+msgid "Name"
+msgstr ""
+
+msgctxt "milestones.dueDate"
+msgid "Due date"
+msgstr ""
+
+msgctxt "milestones.enterTitle"
+msgid "Enter a name."
+msgstr ""
+
+#. A tab of a repository.
+msgctxt "repository.issues"
+msgid "Issues"
+msgstr ""
+
+#. A section of the settings.
+msgctxt "organisation-settings.labels"
+msgid "Labels"
+msgstr ""
+
+#. A section of the settings, and a box to tick there.
+msgctxt "repository-settings.issues"
+msgid "Issues"
+msgstr ""
+
+msgctxt "repository-settings.issuesTitle"
+msgid "Issues and the board"
+msgstr ""
+
+#. Heading.
+msgctxt "repository-settings.parts"
+msgid "What this repository has"
+msgstr ""
+
+msgctxt "repository-settings.partsAbout"
+msgid "What is switched off is hidden, also in the API. Nothing is deleted: everything is there again when you switch it on."
+msgstr ""
+
+msgctxt "repository-settings.issuesHint"
+msgid "To collect what is broken, missing or to be decided, with labels and milestones."
+msgstr ""
+
+#. A box to tick: the board shows issues and merge requests in columns.
+msgctxt "repository-settings.board"
+msgid "Board"
+msgstr ""
+
+msgctxt "repository-settings.boardHint"
+msgid "Shows issues and merge requests in columns, by how far they are."
+msgstr ""
+
+msgctxt "repository-settings.savedParts"
+msgid "The settings are saved."
+msgstr ""
+
+msgctxt "repository-settings.archivedParts"
+msgid "The repository is archived. Nothing of this can be changed."
+msgstr ""
+
+#. Heading.
+msgctxt "repository-settings.labelsAndMilestones"
+msgid "Labels and milestones"
+msgstr ""
+
+msgctxt "repository-settings.labelsAndMilestonesAbout"
+msgid "They have pages of their own beside the issues."
+msgstr ""
+
+#. On a link.
+msgctxt "repository-settings.toLabels"
+msgid "To the labels"
+msgstr ""
+
+#. On a link.
+msgctxt "repository-settings.toMilestones"
+msgid "To the milestones"
+msgstr ""

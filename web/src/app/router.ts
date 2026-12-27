@@ -13,6 +13,7 @@ const page = (path: string, load: Load) => ({
 
 const loadAdministration = () => import('../features/administration/AdministrationPage');
 const loadSource = () => import('../features/source/SourcePage');
+const loadIssues = () => import('../features/issues/IssuesPage');
 const loadCommits = () => import('../features/commits/CommitsPage');
 
 /** Below `/{owner}/{repo}`. They have the head of the repository around them. */
@@ -26,6 +27,15 @@ const REPOSITORY = [
   page('/compare/*range', () => import('../features/compare/ComparePage')),
   page('/branches', () => import('../features/branches/BranchesPage')),
   page('/tags', () => import('../features/tags/TagsPage')),
+  page('/issues', loadIssues),
+  page('/issues/new', () => import('../features/issues/NewIssuePage')),
+  { path: '/issues/new/choose', component: lazy(() => import('../features/issues/Elsewhere')) },
+  page('/issues/deleted', () => import('../features/issues/DeletedIssuesPage')),
+  page('/issues/:number', () => import('../features/issues/IssuePage')),
+  page('/labels', () => import('../features/issues/LabelsPage')),
+  page('/milestones', () => import('../features/issues/MilestonesPage')),
+  // Forgejo's address of one milestone.
+  { path: '/milestone/:id', component: lazy(() => import('../features/issues/Elsewhere')) },
   page('/licence', () => import('../features/licence/LicencePage')),
   page(
     '/settings/*section',
@@ -56,6 +66,7 @@ export const ROUTES = [
     '/org/:org/settings/*section',
     () => import('../features/organisation-settings/OrganisationSettingsPage'),
   ),
+  page('/issues', () => import('../features/issues/AllIssuesPage')),
   page('/:name', () => import('../features/account/AccountPage')),
   {
     path: '/:owner/:repo',
