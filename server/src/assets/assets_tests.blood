@@ -1,0 +1,275 @@
+namespace bs.assets
+
+/// Three small files, with bodies that say which form they are.
+layer Three: Files {
+    fn find(path: str) -> Option<File> {
+        match path {
+            "/index.html" => .Some(File { id: 0, path: path.clone(), content_type: "text/html; charset=utf-8", immutable: false, hash: "aa", plain_len: 9, gzip_len: 7, brotli_len: 6 }),
+            "/assets/app-1.js" => .Some(File { id: 1, path: path.clone(), content_type: "text/javascript; charset=utf-8", immutable: true, hash: "bb", plain_len: 9, gzip_len: 7, brotli_len: 0 }),
+            "/assets/font-1.woff2" => .Some(File { id: 2, path: path.clone(), content_type: "font/woff2", immutable: true, hash: "cc", plain_len: 9, gzip_len: 0, brotli_len: 0 }),
+            _ => .None,
+        }
+    }
+    fn read(_id: u64, form: Form, at: u64, mut out: [u8]) -> u64 {
+        let text: str = match form { .Plain => "plaintext", .Gzip => "gzipped", .Brotli => "brotli" }
+        let n: u64 = 0
+        for b in std.bytes.of_str(text) {
+            if n >= at && n - at < out.len() { out[n - at] = b }
+            n += 1
+        }
+        std.num.min(if n > at { n - at } else { 0 }, out.len())
+    }
+}
+
+/// No files at all.
+layer Nothing: Files {
+    fn find(_path: str) -> Option<File> { .None }
+    fn read(_id: u64, _form: Form, _at: u64, mut _out: [u8]) -> u64 { 0 }
+}
+
+/// One page of two parts and a byte.
+layer Long: Files {
+    fn find(path: str) -> Option<File> {
+        let len = PART_LEN * 2 + 1
+        .Some(File { id: 0, path: path.clone(), content_type: "text/html; charset=utf-8", immutable: false, hash: "dd", plain_len: len, gzip_len: 0, brotli_len: 0 })
+    }
+    fn read(_id: u64, _form: Form, at: u64, mut out: [u8]) -> u64 { std.num.min(PART_LEN * 2 + 1 - at, out.len()) }
+}
+
+priv fn get(path: str) -> Ask { Ask { method: "GET", path: path.clone(), accept: .Some("text/html,application/xhtml+xml,*/*;q=0.8") } }
+
+priv fn bytes(a: Answer) -> std.bytes.Bytes needs { Files } {
+    let all = std.bytes.Bytes.new()
+    a.each_part { part => all.push_bytes(part) }
+    all
+}
+
+priv fn body(a: Answer) -> str needs { Files } { bytes(a).to_str() ?? "not text" }
+
+/// The value of a header, by its name in any case.
+priv fn Answer.header(a: Answer, name: str) -> Option<str> {
+    for h in a.headers {
+        if h.name.eq_ignore_ascii_case(name) { return .Some(h.value.clone()) }
+    }
+    .None
+}
+
+priv fn encoded(path: str, accept: str) -> str needs { Files } {
+    let a = answer(Ask { accept_encoding: .Some(accept.clone()), ..get(path) })
+    a.header("Content-Encoding") ?? "plain"
+}
+
+test "a file under /assets/ is kept for good, and the page is asked for again" {
+    provide { Three } {
+        let js = answer(get("/assets/app-1.js"))
+        assert js.status == 200
+        assert body(js) == "plaintext"
+        assert js.header("content-type") == .Some("text/javascript; charset=utf-8")
+        assert js.header("Content-Length") == .Some("9")
+        assert js.header("Cache-Control") == .Some("public, max-age=31536000, immutable")
+        assert js.header("Vary") == .Some("Accept-Encoding")
+        assert js.header("X-Content-Type-Options") == .Some("nosniff")
+        assert js.header("Content-Security-Policy") == .None
+
+        let page = answer(get("/"))
+        assert page.status == 200
+        assert page.header("Cache-Control") == .Some("no-cache")
+        assert page.header("Content-Security-Policy") == .Some(CONTENT_POLICY)
+        assert page.header("Referrer-Policy") == .Some("same-origin")
+        assert page.header("ETag") == .Some("\"aa\"")
+        assert answer(get("/index.html")).header("ETag") == .Some("\"aa\"")
+        assert answer(get("/?page=2")).header("ETag") == .Some("\"aa\"")
+    }
+}
+
+test "a client gets the form it likes best" {
+    provide { Three } {
+        assert encoded("/", "gzip, deflate, br, zstd") == "br"
+        assert encoded("/", "gzip, deflate") == "gzip"
+        assert encoded("/", "X-GZIP") == "gzip"
+        assert encoded("/", "br;q=0.5, gzip;q=0.8") == "gzip"
+        assert encoded("/", "br;q=0.5,gzip; Q=0.500") == "br"
+        assert encoded("/", "br;q=0, gzip") == "gzip"
+        assert encoded("/", "*") == "br"
+        assert encoded("/", "*;q=0.5, br;q=0") == "gzip"
+        assert encoded("/", "identity, br;q=0.2") == "plain"
+        assert encoded("/", "deflate, zstd") == "plain"
+        assert encoded("/", "") == "plain"
+        assert encoded("/assets/app-1.js", "br, gzip;q=0.1") == "gzip"
+        assert encoded("/assets/font-1.woff2", "br, gzip") == "plain"
+        // Refusing everything still gets an answer.
+        assert encoded("/", "identity;q=0, *;q=0") == "plain"
+    }
+}
+
+test "each form has its own length, tag and bytes" {
+    provide { Three } {
+        let a = answer(Ask { accept_encoding: .Some("br"), ..get("/") })
+        assert a.header("Content-Length") == .Some("6")
+        assert a.header("ETag") == .Some("\"aa-br\"")
+        assert body(a) == "brotli"
+    }
+}
+
+test "a client that has the bytes gets 304 without a body" {
+    provide { Three } {
+        for tags in ["\"aa\"", "W/\"aa\"", "*", "\"x\", \"aa\" ,\"y\""] {
+            let a = answer(Ask { if_none_match: .Some(tags.clone()), ..get("/") })
+            assert a.status == 304
+            assert body(a) == ""
+            assert a.header("ETag") == .Some("\"aa\"")
+            assert a.header("Vary") == .Some("Accept-Encoding")
+            assert a.header("Cache-Control") == .Some("no-cache")
+            assert a.header("Content-Length") == .None
+        }
+        for tags in ["\"aa-br\"", "aa", "\"a", ""] {
+            assert answer(Ask { if_none_match: .Some(tags.clone()), ..get("/") }).status == 200
+        }
+    }
+}
+
+test "HEAD has the headers of GET and no body" {
+    provide { Three } {
+        for path in ["/", "/assets/app-1.js", "/assets/none.js", "/ada/engine"] {
+            let whole = answer(get(path))
+            let head = answer(Ask { method: "HEAD", ..get(path) })
+            assert head.status == whole.status
+            assert head.headers.len() == whole.headers.len()
+            assert head.header("Content-Length") == whole.header("Content-Length")
+            assert body(head) == ""
+        }
+    }
+}
+
+test "an address without a file gets the interface, if the client takes HTML" {
+    provide { Three } {
+        for path in ["/ada/engine/pulls/1", "/apis", "/assetsx/a", "/%00", "//", "/../etc/passwd", "", "/ü"] {
+            let a = answer(get(path))
+            assert a.status == 200
+            assert body(a) == "plaintext"
+            assert a.header("Vary") == .Some("Accept, Accept-Encoding")
+            assert a.header("Cache-Control") == .Some("no-cache")
+        }
+        for accept in ["application/json", "text/html;q=0, */*", "image/*", ""] {
+            let a = answer(Ask { accept: .Some(accept.clone()), ..get("/ada") })
+            assert a.status == 404
+            assert a.header("Content-Type") == .Some("text/plain; charset=utf-8")
+        }
+        for accept in ["*/*", "TEXT/HTML", "text/*;q=0.1"] {
+            assert answer(Ask { accept: .Some(accept.clone()), ..get("/ada") }).status == 200
+        }
+        assert answer(Ask { accept: .None, ..get("/ada") }).status == 200
+    }
+}
+
+test "below /api/ and /assets/ nothing is a real 404" {
+    provide { Three } {
+        for path in ["/api", "/api/", "/api/v1/none?x=1", "/assets", "/assets/", "/assets/old-9.js"] {
+            let a = answer(get(path))
+            assert a.status == 404
+            assert a.header("Cache-Control") == .Some("no-store")
+        }
+    }
+}
+
+test "only GET and HEAD are answered" {
+    provide { Three } {
+        for method in ["POST", "DELETE", "get", ""] {
+            let a = answer(Ask { method: method.clone(), ..get("/") })
+            assert a.status == 405
+            assert a.header("Allow") == .Some("GET, HEAD")
+        }
+    }
+}
+
+test "without any file there is a 404 and not a trap" {
+    provide { Nothing } { assert answer(get("/")).status == 404 }
+}
+
+test "strange headers do no harm" {
+    provide { Three } {
+        let long: str = ""
+        for _ in 0..3000 { long.push(",;q=") }
+        for text in [";", ",", ";;q", "q=", "br;q=", "br;q=0.", "br;q=2", "br;q=-1", "br;q=0.9999", "br;q=99999999999999999999", "br;q=0.ü", "\u{0}", "*;*;*", "\"", "W/", long] {
+            let a = answer(Ask { method: "GET", path: text.clone(), accept: .Some(text.clone()), accept_encoding: .Some(text.clone()), if_none_match: .Some(text.clone()) })
+            assert a.status == 404
+            let b = answer(Ask { accept_encoding: .Some(text.clone()), if_none_match: .Some(text.clone()), ..get("/") })
+            assert b.status == 200
+        }
+        assert encoded("/", "br;q=2") == "plain"
+        assert encoded("/", "br;q=0.001") == "br"
+    }
+}
+
+test "a body longer than a part comes in several" {
+    provide { Long } {
+        let sizes: Vec<u64> = []
+        answer(get("/")).each_part { part => sizes.push(part.len()) }
+        assert sizes == [PART_LEN, PART_LEN, 1]
+    }
+}
+
+test "a failure to send ends the body" {
+    provide { Long } {
+        let sent: u64 = 0
+        let failed = try {
+            answer(get("/")).each_part { _ =>
+                sent += 1
+                fail std.Malformed { at: 7 }
+            }?
+            false
+        } catch { std.Malformed { at } => at == 7 }
+        assert failed
+        assert sent == 1
+    }
+}
+
+test "the files in the binary are whole" {
+    provide { Packed, Embedded } {
+        let page = answer(get("/"))
+        assert page.status == 200
+        assert page.header("Content-Type") == .Some("text/html; charset=utf-8")
+        let plain = bytes(page)
+        assert plain.to_str()?.starts_with("<!doctype html>")
+
+        let packed = answer(Ask { accept_encoding: .Some("gzip"), ..get("/") })
+        assert packed.header("Content-Encoding") == .Some("gzip")
+        assert std.compress.gzip.decompress(bytes(packed), 1_000_000)? == plain.into_vec()
+    }
+}
+
+test "every file in the binary is found by its own path" {
+    provide { Packed, Embedded } {
+        assert Packed.count() > 0
+        for id in 0..Packed.count() {
+            let .Some(file) = Files.find(packed_text(id, 0)) else {
+                assert false
+                return
+            }
+            assert file.id == id
+            assert file.hash.len() == 32
+            assert file.immutable == file.path.starts_with("/assets/")
+            assert file.content_type != ""
+            assert Files.find("${file.path}x") is .None
+            for form in [Form.Plain, .Gzip, .Brotli] {
+                let a = Answer { status: 200, headers: [], body: .File { id, form, len: Packed.len(id, form_number(form)) } }
+                let total: u64 = 0
+                a.each_part { part => total += part.len() }
+                assert total == Packed.len(id, form_number(form))
+            }
+        }
+        assert Files.find("") is .None
+    }
+}
+
+test "C refuses numbers that are out of range" {
+    provide { Packed, Embedded } {
+        let out = std.bytes.Bytes.zeroed(8)
+        assert Packed.read(Packed.count(), 0, 0, mut out) == 0
+        assert Packed.read(0, 3, 0, mut out) == 0
+        assert Packed.read(0, 0, std.u64.MAX, mut out) == 0
+        assert Packed.text(std.u64.MAX, 0, mut out) == 0
+        assert Packed.text(0, 9, mut out) == 0
+        assert Packed.len(std.u64.MAX, std.u64.MAX) == 0
+    }
+}

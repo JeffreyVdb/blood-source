@@ -1,0 +1,140 @@
+#!/usr/bin/env node
+// Packs the web interface into C that is compiled into the binary.
+//
+//   scripts/pack-web           packs web/dist, which `npm run build` in web/ makes
+//   scripts/pack-web --empty   packs one page that says the interface was not built
+//
+// It writes server/generated/web.inc, for server/src/assets/embedded.c. The same input gives the same output.
+import { createHash } from 'node:crypto';
+import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
+import { dirname, extname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
+
+const root = join(dirname(fileURLToPath(import.meta.url)), '..');
+const dist = join(root, 'web', 'dist');
+const target = join(root, 'server', 'generated', 'web.inc');
+
+const TYPES = {
+  '.css': 'text/css; charset=utf-8',
+  '.html': 'text/html; charset=utf-8',
+  '.ico': 'image/x-icon',
+  '.js': 'text/javascript; charset=utf-8',
+  '.json': 'application/json',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.txt': 'text/plain; charset=utf-8',
+  '.webmanifest': 'application/manifest+json',
+  '.webp': 'image/webp',
+  '.woff2': 'font/woff2',
+};
+
+const NOT_BUILT = `<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web interface not built: Blood Source</title>
+<h1>The web interface is not in this build</h1>
+<p>The server works, but it was built without its web interface.</p>
+<p>To add it, run <code>npm ci</code> and <code>npm run build</code> in <code>web/</code>, then <code>scripts/pack-web</code>, and build the server again.</p>
+</html>
+`;
+
+/** A form that saves less than a twentieth, as with fonts and pictures, only costs the browser time. */
+const WORTH_IT = 0.95;
+
+function stop(message) {
+  console.error(`pack-web: ${message}`);
+  process.exit(1);
+}
+
+/** The files of the build as [path, bytes], in an order that does not depend on the machine. */
+function builtFiles() {
+  let entries;
+  try {
+    entries = readdirSync(dist, { recursive: true, withFileTypes: true });
+  } catch {
+    stop('There is no web/dist. Run `npm run build` in web/, or use --empty.');
+  }
+  const files = entries
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name))
+    .map((file) => ['/' + file.slice(dist.length + 1).replaceAll('\\', '/'), readFileSync(file)]);
+  if (!files.some(([path]) => path === '/index.html')) stop('web/dist has no index.html.');
+  return files.sort(([a], [b]) => (a < b ? -1 : 1));
+}
+
+function gzip(bytes) {
+  const packed = gzipSync(bytes, { level: 9, memLevel: 9 });
+  packed[9] = 255; // The header names the operating system. Say "unknown", so that all of them agree.
+  return packed;
+}
+
+function brotli(bytes) {
+  return brotliCompressSync(bytes, {
+    params: {
+      [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY,
+      [constants.BROTLI_PARAM_LGWIN]: constants.BROTLI_MAX_WINDOW_BITS,
+      [constants.BROTLI_PARAM_SIZE_HINT]: bytes.length,
+    },
+  });
+}
+
+const octal = Array.from({ length: 256 }, (_, byte) => '\\' + byte.toString(8).padStart(3, '0'));
+
+/** Bytes as a C string. Compilers read that many times faster than a list of numbers. */
+function literal(bytes) {
+  const lines = [];
+  for (let at = 0; at < bytes.length; at += 64) {
+    lines.push(`"${Array.from(bytes.subarray(at, at + 64), (byte) => octal[byte]).join('')}"`);
+  }
+  return lines.join('\n') || '""';
+}
+
+const args = process.argv.slice(2);
+const empty = args.length === 1 && args[0] === '--empty';
+if (args.length > 0 && !empty) stop('It takes no arguments except --empty.');
+
+const files = empty ? [['/index.html', Buffer.from(NOT_BUILT)]] : builtFiles();
+const data = [];
+const table = [];
+const total = [0, 0, 0];
+
+files.forEach(([path, plain], id) => {
+  const type = TYPES[extname(path)];
+  if (!type) stop(`No content type for ${path}. Add one to the list in scripts/pack-web.`);
+  if (!/^[\w./-]+$/.test(path)) stop(`${path} has characters that an address would need to escape.`);
+
+  // Vite puts a hash of the content into every name in assets/, and nothing else goes there.
+  const immutable = path.startsWith('/assets/') ? 1 : 0;
+  const hash = createHash('sha256').update(plain).digest('hex').slice(0, 32);
+  const forms = [plain, gzip(plain), brotli(plain)].map((form, i) =>
+    i === 0 || form.length < plain.length * WORTH_IT ? form : undefined,
+  );
+  const cells = forms.map((form, i) => {
+    if (!form) return '{0, 0}';
+    total[i] += form.length;
+    data.push(`static const unsigned char web_${id}_${i}[] =\n${literal(form)};`);
+    return `{web_${id}_${i}, ${form.length}}`;
+  });
+  table.push(`  {"${path}", "${type}", "${hash}", ${immutable}, {${cells.join(', ')}}},`);
+});
+
+mkdirSync(dirname(target), { recursive: true });
+writeFileSync(
+  `${target}.new`,
+  `/* Made by scripts/pack-web. Do not edit. */
+${data.join('\n')}
+static const struct web_file web_files[] = {
+${table.join('\n')}
+};
+`,
+);
+renameSync(`${target}.new`, target);
+
+const kb = (bytes) => `${(bytes / 1024).toFixed(1)} KB`;
+console.log(
+  empty
+    ? 'Packed a page that says the web interface was not built.'
+    : `Packed ${files.length} files: ${kb(total[0])} plain, ${kb(total[1])} gzip, ${kb(total[2])} brotli.`,
+);

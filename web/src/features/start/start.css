@@ -1,0 +1,23 @@
+/* The start page: status and repositories, side by side when there is room. */
+.start {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
+  gap: var(--s5);
+  align-items: start;
+  margin-top: var(--s4);
+}
+.start-status,
+.start-status > [role='status'] {
+  display: grid;
+  gap: var(--s4);
+}
+.start-status:focus {
+  outline: none;
+}
+.start-status > .button {
+  justify-self: start;
+}
+/* In a sheet this narrow, the vessel shows only when the picture stands on the lower edge. */
+.start > .empty {
+  background-position: center bottom;
+}

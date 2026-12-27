@@ -1,0 +1,105 @@
+import { render } from '@solidjs/web';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { Frame } from './Frame';
+import { Router } from './router';
+
+const ready = { version: '0.1.0', commit: '5d20b7e0c1a2b3', ready: true, schema: 1 };
+const json =
+  (body: unknown, status = 200) =>
+  async () =>
+    Response.json(body, { status });
+
+const fetch = vi.fn<() => Promise<Response>>();
+let close: (() => void) | undefined;
+
+/** Opens the interface at an address, as a browser does. */
+function open(path: string) {
+  window.history.replaceState(null, '', path);
+  const root = document.body.appendChild(document.createElement('div'));
+  close = render(() => <Router>{Frame}</Router>, root);
+}
+const text = () => document.querySelector('main')?.textContent ?? '';
+const shows = (words: string) => vi.waitFor(() => expect(text()).toContain(words));
+const heading = () => document.querySelector('h1');
+const link = (words: string) =>
+  [...document.querySelectorAll('a')].find((a) => a.textContent?.trim() === words);
+
+beforeEach(() => {
+  fetch.mockReset();
+  vi.stubGlobal('fetch', fetch);
+  vi.stubGlobal('scrollTo', vi.fn());
+});
+afterEach(() => {
+  close?.();
+  document.body.replaceChildren();
+  vi.unstubAllGlobals();
+});
+
+it('shows that it is checking, then the version and state of the server', async () => {
+  let respond: (response: Response) => void = () => {};
+  fetch.mockReturnValue(new Promise((resolve) => (respond = resolve)));
+  open('/');
+  await shows('Checking');
+  respond(Response.json(ready));
+  await shows('Ready');
+  expect(text()).toContain('0.1.0');
+  expect(text()).toContain('5d20b7e0c1');
+  expect(text()).not.toContain('Checking');
+  expect(document.title).toBe('This server: Blood Source');
+});
+
+it('says when the build did not record its commit', async () => {
+  fetch.mockImplementation(json({ ...ready, commit: '' }));
+  open('/');
+  await shows('Not recorded');
+});
+
+it('says when the server is not ready', async () => {
+  fetch.mockImplementation(json({ ...ready, ready: false }));
+  open('/');
+  await shows('The server is not ready.');
+  expect(text()).toContain('0.1.0');
+});
+
+it('says when the server does not answer, and checks again only on request', async () => {
+  fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+  open('/');
+  await shows('The server does not answer.');
+  expect(fetch).toHaveBeenCalledTimes(1);
+
+  fetch.mockImplementation(json(ready));
+  const button = document.querySelector<HTMLButtonElement>('main button');
+  button?.focus();
+  button?.click();
+  await shows('Ready');
+  expect(document.activeElement?.getAttribute('aria-label')).toBe('Status');
+  expect(text()).not.toContain('does not answer');
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it('shows the error of the server', async () => {
+  fetch.mockImplementation(json({ message: 'Too busy' }, 503));
+  open('/');
+  await shows('It said: 503 Too busy');
+});
+
+it('answers any other address with a page of its own', async () => {
+  open('/ada/engine/pulls/1');
+  await shows('Page not found');
+  expect(text()).toContain('/ada/engine/pulls/1');
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it('moves focus and title along with the page, but not on the first one', async () => {
+  fetch.mockImplementation(json(ready));
+  open('/nowhere');
+  await shows('Page not found');
+  expect(document.activeElement).toBe(document.body);
+
+  link('Go to the start page')?.click();
+  await shows('Ready');
+  expect(window.location.pathname).toBe('/');
+  expect(document.title).toBe('This server: Blood Source');
+  expect(document.activeElement).toBe(heading());
+  expect(heading()?.textContent).toBe('This server');
+});
