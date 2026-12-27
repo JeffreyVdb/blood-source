@@ -8,6 +8,7 @@ part of every example, because tests of other pages count what is there.
 import struct
 import subprocess
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 BEGIN = 1_740_992_400
 HOUR = 3600
@@ -177,7 +178,10 @@ def add(w, name, about, commits, kind="sha1"):
 
 
 def add_to(w):
-    add(w, "strange", "Every kind of history and change", strange(40))
-    add(w, "strange-256", "The same with SHA-256", strange(64), "sha256")
-    add(w, "pictures", "Images before and after", pictures())
-    add(w, "long", "A history that takes a while to scroll", long())
+    all_of_them = (
+        ("strange", "Every kind of history and change", strange(40)), ("strange-256", "The same with SHA-256", strange(64), "sha256"),
+        ("pictures", "Images before and after", pictures()), ("long", "A history that takes a while to scroll", long()),
+    )
+    # They do not depend on each other.
+    with ThreadPoolExecutor(4) as pool:
+        list(pool.map(lambda one: add(w, *one), all_of_them))

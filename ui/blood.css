@@ -81,6 +81,10 @@ code,kbd,samp,pre{font-family:var(--mono);font-size:var(--t-code)}
 .segments button{min-height:32px;padding:0 14px;border:0;border-radius:var(--r-full);background:none;font-weight:600;cursor:pointer}
 .segments button:hover{background:var(--hover)}
 .segments button[aria-pressed=true]{background:var(--ink);color:var(--sheet)}
+/* The same made of links (comparisons) */
+.segments a{display:inline-flex;align-items:center;min-height:32px;padding:0 14px;border-radius:var(--r-full);color:var(--ink);font-weight:600;text-decoration:none}
+.segments a:hover{background:var(--hover)}
+.segments a[aria-current]{background:var(--ink);color:var(--sheet)}
 /* Keys of the keyboard */
 .keys{display:inline-flex;gap:4px}
 kbd{font-size:.8125rem}

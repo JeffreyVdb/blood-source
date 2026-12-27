@@ -168,7 +168,7 @@ function lineAt(event: MouseEvent): number | undefined {
 }
 
 /** The styles that depend on the file. Set by script they are fine for the content policy. */
-function sizes(values: () => Record<string, number>) {
+export function sizes(values: () => Record<string, number>) {
   let element: HTMLElement | undefined;
   createEffect(values, (now) => {
     for (const [name, value] of Object.entries(now))

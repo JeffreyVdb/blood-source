@@ -15,8 +15,8 @@ interface Props {
 }
 
 interface NameProps extends Props {
-  /** What a password manager puts here, as HTML's `autocomplete` calls it. */
-  autocomplete: 'username' | 'current-password' | 'new-password';
+  /** What a password manager puts here, as HTML's `autocomplete` calls it. `off` for nothing. */
+  autocomplete: 'username' | 'current-password' | 'new-password' | 'off';
 }
 
 const invalid = (error?: string, isInvalid?: boolean) => (error || isInvalid ? 'true' : undefined);

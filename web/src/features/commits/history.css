@@ -1,0 +1,247 @@
+/* Lists of commits, with the graph. A row is as high as ROW in CommitList.tsx. */
+.commit-list {
+  --row: 44px;
+  --graph: 0px;
+}
+.commit-block {
+  position: relative;
+  height: calc(var(--rows) * var(--row));
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto calc(var(--rows) * var(--row));
+}
+.graph {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: var(--graph);
+  height: 100%;
+  overflow: hidden;
+  pointer-events: none;
+}
+.graph path {
+  fill: none;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.graph .wall {
+  stroke: var(--crimson);
+}
+.graph .lumen {
+  stroke: var(--clot);
+}
+.graph .flat {
+  stroke-linecap: butt;
+}
+.graph .red {
+  fill: var(--coral);
+}
+.graph .dimple {
+  fill: var(--dimple);
+}
+.graph .white {
+  fill: var(--blush);
+  stroke: var(--nucleus);
+  stroke-width: 1.5;
+}
+.graph .nucleus {
+  fill: var(--nucleus);
+}
+.graph .folded {
+  fill: var(--muted);
+  font: 650 0.75rem var(--sans);
+}
+.commit-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 300px auto;
+  align-items: center;
+  gap: 0 var(--s4);
+  height: var(--row);
+  padding: 0 var(--s2) 0 calc(var(--graph) + var(--s4));
+}
+.with-graph .commit-row {
+  padding-left: calc(var(--graph) + var(--s2));
+}
+.commit-row:hover,
+.commit-row:focus-within {
+  background: var(--hover);
+}
+.commit-main {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  min-width: 0;
+}
+.commit-subject {
+  min-width: 80px;
+  overflow: hidden;
+  color: var(--ink);
+  font-weight: 600;
+  line-height: 40px;
+  text-decoration: none;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.commit-subject.muted {
+  color: var(--muted);
+  font-weight: 500;
+}
+.commit-subject:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.commit-subject:focus-visible {
+  outline-offset: -3px;
+}
+.commit-path {
+  overflow: hidden;
+  font-size: var(--t-small);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.commit-who {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--s3);
+  min-width: 0;
+  color: var(--muted);
+}
+.commit-who .author {
+  color: var(--ink);
+  font-weight: 500;
+}
+.commit-who .author a {
+  color: var(--ink);
+  text-decoration: none;
+}
+.commit-who .author a:hover {
+  text-decoration: underline;
+}
+.commit-who time {
+  flex: none;
+}
+.commit-tools {
+  display: flex;
+  align-items: center;
+}
+.commit-id {
+  margin-right: var(--s1);
+  color: var(--muted);
+  text-decoration: none;
+}
+.commit-id:hover {
+  color: var(--ink);
+  text-decoration: underline;
+}
+.ref-names {
+  display: inline-flex;
+  flex: 0 1 auto;
+  gap: var(--s1);
+  min-width: 0;
+}
+.ref-names .label {
+  flex: none;
+}
+.ref-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 48px;
+  max-width: 200px;
+  min-height: 24px;
+  padding: 0 9px 0 6px;
+  border: 1.5px solid var(--act);
+  border-radius: var(--r-full);
+  color: var(--act);
+  font-size: 0.8125rem;
+  font-weight: 650;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.ref-label .icon {
+  width: 16px;
+  height: 16px;
+}
+.ref-label bdi {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.ref-label.tag {
+  border-color: var(--nucleus);
+  background: var(--blush);
+  color: var(--nucleus);
+}
+.ref-label a {
+  color: inherit;
+  text-decoration: none;
+}
+.ref-label:hover {
+  text-decoration: underline;
+}
+.days {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s5);
+}
+.day {
+  margin-bottom: var(--s2);
+  color: var(--muted);
+  font-size: var(--t-small);
+  font-weight: 600;
+}
+.list-end {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: var(--s2) var(--s4);
+  min-height: 44px;
+}
+@media (max-width: 900px) {
+  .commit-row {
+    grid-template-columns: minmax(0, 1fr) 220px auto;
+  }
+  .commit-id {
+    display: none;
+  }
+}
+@media (max-width: 640px) {
+  .commit-list {
+    --row: 68px;
+  }
+  .commit-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-content: center;
+    padding-right: 0;
+  }
+  .commit-subject {
+    line-height: 30px;
+  }
+  .commit-who {
+    grid-row: 2;
+    justify-content: start;
+    font-size: var(--t-small);
+  }
+  .commit-who .cell {
+    width: 20px;
+    height: 20px;
+    font-size: 0.5625rem;
+  }
+  .commit-tools {
+    grid-row: 1/3;
+    grid-column: 2;
+  }
+  /* The page of the commit has the button too. */
+  .commit-tools > button {
+    display: none;
+  }
+  .ref-names {
+    flex: none;
+  }
+  .ref-label {
+    max-width: 110px;
+  }
+  .ref-names > :nth-child(n + 2) {
+    display: none;
+  }
+}

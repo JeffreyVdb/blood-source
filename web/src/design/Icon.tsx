@@ -31,7 +31,15 @@ export type IconName =
   | 'down'
   | 'keyboard'
   | 'wait'
-  | 'more';
+  | 'more'
+  // What happened to a file, and lines to unfold.
+  | 'added'
+  | 'deleted'
+  | 'changed'
+  | 'moved'
+  | 'unfold'
+  | 'unfold-up'
+  | 'unfold-down';
 
 /** The symbols that show a state. They bring their own colours. */
 export type StateName = 'passed' | 'failed' | 'running' | 'skipped';
