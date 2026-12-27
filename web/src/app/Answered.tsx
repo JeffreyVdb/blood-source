@@ -1,5 +1,5 @@
 import { useLocation } from '@solidjs/router';
-import { Match, Show, Switch } from 'solid-js';
+import { createMemo, Match, Show, Switch } from 'solid-js';
 import type { JSX } from '@solidjs/web';
 import type { ApiError } from '../api/client';
 import { askAgain, type PageState } from '../api/page';
@@ -17,6 +17,9 @@ export function Answered<T>(props: {
   waiting: JSX.Element;
   children: (data: () => NonNullable<T>) => JSX.Element;
 }) {
+  // The page reads this until it is gone. When the answer becomes an error, some of it is still read
+  // once more, because <Show> is compiled to a plain condition. Then the last answer stands in.
+  const kept = createMemo<T | undefined>((before) => props.page.data ?? before);
   return (
     <Show
       when={props.page.data}
@@ -26,14 +29,12 @@ export function Answered<T>(props: {
         </Show>
       }
     >
-      {(data) => (
-        <>
-          <Show when={props.page.error}>
-            <Old />
-          </Show>
-          {props.children(data as () => NonNullable<T>)}
-        </>
-      )}
+      <>
+        <Show when={props.page.error}>
+          <Old />
+        </Show>
+        {props.children(kept as () => NonNullable<T>)}
+      </>
     </Show>
   );
 }

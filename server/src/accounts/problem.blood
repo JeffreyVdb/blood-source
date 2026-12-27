@@ -51,6 +51,8 @@ pub enum Problem {
     Throttled { seconds: i64 },
     BadPassword,
     BadReturnAddress,
+    /// The session has gone on for too long to prove that the person is still the same.
+    SignInAgain,
     /// The identity belongs to another account.
     IdentityTaken,
     /// Without it, nobody could sign in to the account any more.
@@ -91,7 +93,7 @@ pub fn Problem.sort(p: Problem) -> Sort {
     match p {
         .NotFound => .Missing,
         .Refused(.SignIn) | .WrongPassword | .BadSignIn => .SignIn,
-        .Refused(_) | .NeedsInvitation | .InvitationForEmail | .BadInvitation | .Disabled => .Forbidden,
+        .Refused(_) | .NeedsInvitation | .InvitationForEmail | .BadInvitation | .Disabled | .SignInAgain => .Forbidden,
         .NameTaken | .EmailTaken | .PrimaryEmail | .OwnsRepositories { .. } | .LastAdministrator | .LastOwner { .. } => .Conflict,
         .PersonDeleted | .NoOwner => .Conflict,
         .AlreadyMember | .IdentityTaken | .LastWayIn | .TokenNameTaken | .KeyTaken | .TooMany { .. } => .Conflict,
@@ -135,6 +137,7 @@ pub fn Problem.message(p: Problem) -> str {
         .Throttled { seconds } => "Too many failed attempts. Try again in $seconds seconds.",
         .BadPassword => "A password needs at least 12 characters, and at most 1024 bytes.",
         .BadReturnAddress => "The address to return to has to be a path on this server.",
+        .SignInAgain => "You signed in a while ago. Sign in again, then you can do this.",
         .IdentityTaken => "This identity belongs to another account.",
         .LastWayIn => "Without this, nobody could sign in to the account. Add another way first.",
         .BadScope { .. } => "The token needs at least one scope, and only scopes that exist.",

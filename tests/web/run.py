@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """Opens the interface of the real server in the installed Chrome: `tests/web/run.py BINARY`.
 
-pages.mjs has the tests, source.mjs those of the pages that show files, and people.mjs those of the
-pages about people. speed.mjs follows alone, because it measures. There is no Chrome for Linux on
-arm64, so they are skipped there. Anywhere else a missing browser is an error: set CHROME to one that
-is not in a usual place.
+Every .mjs here with tests in it is run: pages.mjs, and one for each part of the interface.
+speed.mjs follows alone, because it measures. There is no Chrome for Linux on arm64, so they are
+skipped there. Anywhere else a missing browser is an error: set CHROME to one that is not in a usual
+place.
 """
 
 import json
@@ -20,6 +20,9 @@ sys.path.insert(0, str(HERE.parents[0]))
 from web import example  # noqa: E402
 
 FIND = "import { findChrome } from './browser.mjs'; console.log(findChrome() ?? '')"
+
+SPEED = str(HERE / "speed.mjs")
+TESTS = sorted({str(file) for file in HERE.glob("*.mjs") if '"node:test"' in file.read_text()} - {SPEED})
 
 
 def main():
@@ -38,8 +41,8 @@ def main():
             server = {"address": f"http://{w.server.address}", "people": w.people_for_browsers()}
             env = {**os.environ, "EXAMPLE": json.dumps(server)}
             failed = False
-            for files in (("pages.mjs", "source.mjs", "people.mjs"), ("speed.mjs",)):
-                words = ["node", "--test", "--test-reporter=spec", *sys.argv[2:], *(str(HERE / f) for f in files)]
+            for files in (TESTS, [SPEED]):
+                words = ["node", "--test", "--test-reporter=spec", *sys.argv[2:], *files]
                 failed |= subprocess.run(words, env=env, timeout=300).returncode != 0
             problems = w.server.problems()
         finally:

@@ -1,0 +1,35 @@
+/// `/api/blood-source/v1/accounts/{username}`: the name and the email addresses of a person or an agent,
+/// for the account itself, the person of an agent, and administrators. For what Forgejo's addresses
+/// cannot do. The services decide who may.
+namespace bs.web.account
+
+priv const RENAME: u32 = 1
+priv const MAIN: u32 = 2
+priv const CONFIRM: u32 = 3
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Post, path: "/api/blood-source/v1/accounts/{username}/rename", id: RENAME },
+        bs.web.Route { method: .Put, path: "/api/blood-source/v1/accounts/{username}/emails/{id}/main", id: MAIN },
+        bs.web.Route { method: .Put, path: "/api/blood-source/v1/accounts/{username}/emails/{id}/confirmed", id: CONFIRM },
+    ]
+}
+
+@derive(std.Json)
+priv struct NewName { name: str }
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = bs.web.signed_in(call)?.subject.clone()
+    let a = bs.web.person_at(call, "username")?
+    match id {
+        RENAME => {
+            let made = bs.accounts.Accounts.rename(who, a.id, bs.web.read_json<NewName>(mut call)?.name)?
+            return bs.web.reply_json(mut call, 200, NewName { name: made.name.clone() })?
+        },
+        MAIN => bs.accounts.Accounts.set_primary_email(who, a.id, bs.web.number(call, "id")?)?,
+        // An administrator vouches for it. Nobody can do that for themselves without being one.
+        CONFIRM => bs.accounts.Accounts.verify_email(who, a.id, bs.web.number(call, "id")?)?,
+        _ => (),
+    }
+    bs.web.reply_nothing(mut call)?
+}

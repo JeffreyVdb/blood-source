@@ -64,9 +64,9 @@ A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A
 | `/compare/{base}...{head}` | `compare` | `base`, `head`, `merge_base`, `ahead`, `behind`, `commits`, `diff` |
 | `/branches`, `/tags` | `branches`, `tags` | a page of them |
 | `/licence` | `licence` | `point` or null, `licences: Licence[]`, `files: { path, link, reading: 'known'\|'custom'\|'empty', licences, text, complete }[]` |
-| `/settings/...` | `settings` | what the section shows |
+| `/settings/...` | `settings` | `section`, `sections`, and what the section shows: see [Settings](#settings-and-administration) |
 
-Today only `home`, `empty`, `dir`, `file`, `blame` and `licence` are complete. What has a \* is still to come, and the other pages answer with `page`, `repo` and, where the address names one, `point` and `path`. The pages outside repositories are [below](#people-organisations-and-exploring), and the settings of a person are in `server/src/web/page/settings.blood`.
+Today `home`, `empty`, `dir`, `file`, `blame` and `licence` are complete. What has a \* is still to come, and the other pages answer with `page`, `repo` and, where the address names one, `point` and `path`. The pages outside repositories are [below](#people-organisations-and-exploring), and settings and administration have [their own part](#settings-and-administration).
 
 `/issues`, `/pulls`, `/projects`, `/actions` and `/releases` belong to later phases. Nothing links there yet.
 
@@ -140,7 +140,7 @@ Beside the pages, for people who are signed in:
 
 The router and the server already have every address of phase 3. Most pages are there as placeholders, so adding one means filling in both sides.
 
-**On the server**, in `server/src/web/page/`: `browse.blood` for files, `history.blood` for commits and refs, `people.blood` for everything outside repositories, `settings.blood`. Nobody needs to touch another's file.
+**On the server**, in `server/src/web/page/`: `browse.blood` for files, `history.blood` for commits and refs, `people.blood` for everything outside repositories, `repository_settings.blood`, `own.blood` and `site.blood` for settings. Nobody needs to touch another's file.
 
 1. A new address gets a constant and a `page_at` in `routes()`. If it is outside `/{owner}/{repo}`, its first word goes into `reserved()` of `server/src/names/names.blood`. A test compares that list with the router.
 2. In `handle`, begin with `bs.web.page.show(call, .ReadRepository)`. It checks the rights and gives `repo` and the `place` for `bs.browse`. For an address with a branch and a path, `point_in(call, s)` finds both.
@@ -170,6 +170,41 @@ The router and the server already have every address of phase 3. Most pages are 
 4. Add tests to `tests/web/pages.mjs`, and look at it: `tests/web/shoot.py /ada/engine/branches`.
 
 [web/README.md](../web/README.md) has the shared parts, forms, shortcuts and pictures.
+
+## Settings and administration
+
+`web/src/api/shapes-settings.ts` has the complete shapes. Every answer has `page` and `section`. A section is a page with an address of its own, and the first one is also there without its name in the address.
+
+| Address | `page` | Sections |
+|---|---|---|
+| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `people` (`collaborators`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
+| `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `deleted`. `/agents/{name}` is `agent` |
+| `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `server`. `/people/{name}` is `person` |
+
+- The settings of a repository are for `Admin` and `Owner`, and stay readable while it is archived, because that is where one unarchives it. Renaming, transferring, archiving, deleting and making public need `Owner`. The page says so instead of leaving them out.
+- `/admin` answers 404 to everybody who is not an administrator, in the HTML and in the data.
+- Sessions, tokens, keys and what else lets somebody in are shown to a person with a session, or as far as `bs.access.decide` allows it to a token. A token never changes them.
+- Changes use `/api/v1` where Forgejo has an address for them. Our own, below `/api/blood-source/v1`:
+
+| Request | For |
+|---|---|
+| `POST accounts/{name}/rename` with `name` | Renaming oneself. Answers `name` |
+| `PUT accounts/{name}/emails/{id}/main` | Another main address |
+| `PUT accounts/{name}/emails/{id}/confirmed` | Administrators vouch for an address |
+| `POST identities` with `password`, `DELETE identities` with `issuer`, `subject`, `password` | Connecting and disconnecting the identity provider: [SIGN-IN.md](SIGN-IN.md) |
+
+### How to add a section to the settings of a repository
+
+[SETTINGS.md](SETTINGS.md) lists what is still to come. A section is one line in a list on each side:
+
+1. **Server**, `server/src/web/page/repository_settings.blood`: a `Section` in `all_sections()` with its name and the permission that it needs, an arm in `reply_section`, and a function with the shape of its answer. The answer has `page`, `section`, `sections` and `repo` like the others. What somebody may change is still decided for each request.
+2. **Interface**, `web/src/features/repository-settings/sections.ts`: the same name, the words for the list, and `sectionPage(lazy(() => import('./...')))`. That makes it a chunk of its own.
+3. The component gets `data`. It is made of `<Part>`s, with forms from `createSettingsForm`: they say when something was saved, put errors at the field, and ask before somebody leaves with something that was not sent. `<NotOffered>` says why something is missing, `<Confirm>` and `<ConfirmByName>` ask before something dangerous.
+4. The shape goes into `shapes-settings.ts`, a test into `tests/web/settings.mjs`, and the row in SETTINGS.md is marked.
+
+A link shows when both lists have the section, so neither side can show a page that the other lacks. `/user/settings` and `/admin` work the same way, with `own.blood` and `site.blood` on the server.
+
+In `<Show when={x()}>` around something that disappears, such as a dialog about a row, write `keyed` and use the value. The build turns `<Show>` into a plain condition, and what is inside may read the accessor once more after it is empty. That stops the page, and vitest does not show it, only the browser does.
 
 ## Untrusted content
 

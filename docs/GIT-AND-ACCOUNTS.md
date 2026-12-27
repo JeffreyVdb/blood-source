@@ -56,7 +56,23 @@ The services around accounts take the `Subject` of who asks and call `bs.access.
 
 There is no open registration. An unknown identity becomes an account with an invitation only.
 
-**An identity is never connected to an existing account because the email address is the same.** Addresses are given to other people, some providers confirm what they did not check, and whoever takes over a provider could take every account whose address they can guess. An invitation creates an account with an identity. Connecting one to an account that exists needs a page where the person is signed in, which comes with phase 3.
+**An identity is never connected to an existing account because the email address is the same.** Addresses are given to other people, some providers confirm what they did not check, and whoever takes over a provider could take every account whose address they can guess. An invitation creates an account with an identity. Connecting one to an account that exists begins in a session of that account, in its settings.
+
+What connecting has to withstand, and how:
+
+| Somebody… | What stops them |
+|---|---|
+| finds an open browser and connects their own identity, to come back later | The password is asked again, with the same count of failures as signing in. Without a password, the session must have begun at most 10 minutes ago |
+| makes another person's browser begin or finish it (CSRF) | Beginning is a `POST` from our own page. What comes back needs the cookie of that sign-in **and** the same session, whose number is in the row of `sign_ins` |
+| sends their own answer of the provider to another person, who would then sign in to a foreign identity | The same: the state belongs to the session that began |
+| uses an answer twice | `resume` takes the row in one transaction, before the provider is asked |
+| ends the session in between, or the server stops | The row goes with its session (`ON DELETE CASCADE`). A new start begins with what the database says |
+| has an identity that belongs to another account | It is refused, and neither account changes |
+| has a token or an SSH key | Neither can connect or disconnect. A session is needed |
+
+Disconnecting and changing the password end all other sessions, because somebody else may be in one. Connecting ends none: it takes nothing from anybody. What stays weak: a provider that signs people in silently makes "a new session" a small hurdle, so accounts without a password depend on how the provider asks.
+
+Each sign-in at the provider has a cookie of its own, named after its state, so several can be open in one browser. At most five are kept.
 
 With OpenID Connect, `bs.signin` does everything but talk to the provider: `begin` gives state, nonce, PKCE verifier and a secret for a cookie, `resume` takes the sign-in back up once, in the same browser and within 10 minutes, and `finish` takes the claims of the checked ID token.
 

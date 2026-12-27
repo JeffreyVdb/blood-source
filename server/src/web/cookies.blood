@@ -14,6 +14,19 @@ pub fn read_cookie(call: httpd.Call, name: str) -> Option<str> needs { Front } {
     http.Cookie.get(all, cookie_name(name))
 }
 
+/// The names of all cookies of ours that begin with `start`, without what [[cookie_name]] adds.
+pub fn cookies_like(call: httpd.Call, start: str) -> Vec<str> needs { Front } {
+    let out: Vec<str> = []
+    let whole = cookie_name(start)
+    let prefix = whole.len() - start.len()
+    for pair in (call.header("Cookie") ?? "").split(";") {
+        let text = pair.trim()
+        let end = std.bytes.find_byte(text, 0, text.len(), '=')
+        if end < text.len() && text.starts_with(whole) { out.push(text[prefix..end].clone()) }
+    }
+    out
+}
+
 /// The value of a `Set-Cookie` line. With 0 seconds the browser forgets the cookie. `value` has to
 /// be without spaces, quotes and the like, as random text in base64url is; anything else is
 /// answered with an empty line, which sets nothing.

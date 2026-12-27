@@ -229,6 +229,8 @@ pub service Repositories {
     /// As `delete`, but only if nobody has pushed to it. Answers whether it is deleted. For taking back
     /// a repository that was just created.
     fn delete_unused(who: bs.access.Subject, id: i64) -> bool fails { Failure };
+    /// Deleted ones of everybody, for administrators of the site, the latest first.
+    fn all_deleted(who: bs.access.Subject, text: str, page: u64, limit: u64) -> Listing fails { Failure };
     /// Deleted ones of an owner that `who` may undelete, the latest first.
     fn deleted(who: bs.access.Subject, owner: str) -> Vec<Repository> fails { Failure };
     /// Brings one back, under another name if `name` says so. Its old name may be taken.
@@ -274,6 +276,7 @@ pub layer Repositories.Live: Repositories needs { sql.Db, Storage, Locks, bs.sec
     fn delete_unused(who: bs.access.Subject, id: i64) -> bool fails { Failure } {
         write({ tx => provide { sql.InTx(tx) } { delete_if_unused(who, id)? } })?
     }
+    fn all_deleted(who: bs.access.Subject, text: str, page: u64, limit: u64) -> Listing fails { Failure } { list_all_deleted(who, text, page, limit)? }
     fn deleted(who: bs.access.Subject, owner: str) -> Vec<Repository> fails { Failure } { list_deleted(who, owner)? }
     fn undelete(who: bs.access.Subject, id: i64, name: Option<str>) -> Repository fails { Failure } {
         write({ tx => provide { sql.InTx(tx) } { bring_back(who, id, name)? } })?

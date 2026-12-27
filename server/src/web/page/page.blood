@@ -157,6 +157,20 @@ pub fn permission_word(p: bs.access.Permission) -> str {
     match p { .Owner => "owner", .Admin => "admin", .Write => "write", .Read | .None => "read" }
 }
 
+/// How many pages of organisations [[organisations_of]] reads. Nobody is in that many.
+priv const MOST_PAGES: u64 = 10
+
+/// The organisations that whoever asks belongs to.
+pub fn organisations_of(me: bs.identify.Caller) -> Vec<bs.organisations.Membership> needs { bs.organisations.Organisations } fails { bs.accounts.Problem } {
+    let out: Vec<bs.organisations.Membership> = []
+    for page in 1..MOST_PAGES + 1 {
+        let found = bs.organisations.Organisations.of_account(me.subject, me.account, bs.db.Page { page, limit: bs.db.MOST_ON_PAGE })?
+        for m in found.items { out.push(m.clone()) }
+        if out.len().to_i64() >= found.total || found.items.is_empty() { break }
+    }
+    out
+}
+
 /// A commit, and a path in it.
 pub struct Here {
     pub point: PointShape,

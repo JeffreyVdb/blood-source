@@ -2,13 +2,13 @@
 
 Goal, set by the user on 2026-12-27: whatever the settings of a repository offer in Forgejo and Gitea, Blood Source offers too. This is the checklist.
 
-Source: the API description that Forgejo 17.0.4 publishes under the MIT licence for interoperability (`/swagger.v1.json`), and its user documentation. It lists what can be set through the API; settings that exist only on Forgejo's pages have to be added when somebody finds them. A row is done when page, API and tests exist. The phase that builds a row marks it.
+Source: the API description that Forgejo 17.0.4 publishes under the MIT licence for interoperability (`/swagger.v1.json`), and its user documentation. It lists what can be set through the API; settings that exist only on Forgejo's pages have to be added when somebody finds them. A row is done when page, API and tests exist. The phase that builds a row marks it. [WEB.md](WEB.md#how-to-add-a-section-to-the-settings-of-a-repository) says how to add a section.
 
 | Group | Settings | Phase |
 |---|---|---|
-| General | Name, description, website, topics, avatar, default branch, visibility | 3; topics and avatar 4b |
-| People | Collaborators with read, write, admin; teams of an organisation, with rights for each part | 3; rights for each part 4b |
-| Danger zone | Transfer with accept and reject, archive, delete and undelete, make public or private | 3; accept and reject 4b |
+| General | Name, description, website, topics, avatar, default branch, visibility | 3, done; topics and avatar 4b |
+| People | Collaborators with read, write, admin; teams of an organisation, with rights for each part | 3, done for collaborators; teams come with the settings of organisations; rights for each part 4b |
+| Danger zone | Transfer with accept and reject, archive, delete and undelete, make public or private | 3, done; accept and reject 4b |
 | Parts on or off | Code, issues, merge requests, projects, releases, wiki, packages, actions | Each with its part, all together 4b |
 | Merging | Allowed methods: merge, rebase, rebase with merge commit, squash, fast-forward only, marked as merged by hand; default method; default way to update; updating by rebase; delete the branch after merging; edits by maintainers; ignore blanks in conflicts; detect merges done by hand | 4 |
 | Branch protection | Rule by name or pattern, and which rule wins; push off, on or for listed people, teams and deploy keys; who may merge; required approvals and who counts; dismiss or ignore stale approvals; block on rejected reviews, on open review requests, on an outdated branch; required checks by name or pattern; signed commits; protected and unprotected file patterns; applies to administrators | 4; signed commits 4b |

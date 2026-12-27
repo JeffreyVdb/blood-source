@@ -47,11 +47,20 @@ priv fn cookie_in(r: httpd.Reply, name: str) -> str {
     ""
 }
 
+/// The cookie of a sign-in at the provider, with its name.
+priv fn away_in(r: httpd.Reply) -> str {
+    for line in r.headers.split("\r\n") {
+        if line.starts_with("Set-Cookie: __Host-$AWAY") && !line.contains("Max-Age=0") { return line["Set-Cookie: ".len()..std.bytes.find_byte(line, 0, line.len(), ';')].clone() }
+    }
+    ""
+}
+
 /// Asks who the session with this secret belongs to.
 priv fn who_is(db: bs.store.Handle, secret: str) -> httpd.Reply needs { Around } fails { http.RouteConflict } {
     ask(from_here("GET", "session", "").with_header("Cookie", "__Host-blood_source=$secret"), db)?
 }
 
+/// `cookie` is the name and the value.
 priv struct Trip { state: str, cookie: str }
 
 /// Goes to the provider.
@@ -59,12 +68,12 @@ priv fn leave(db: bs.store.Handle, query: str) -> Trip needs { Around } fails { 
     let r = ask(httpd.Request.get("$BEGIN_PATH$query"), db)?
     let location = r.header("Location") ?? ""
     let after = location.split("state=")
-    Trip { state: if after.len() > 1 { after[1].split("&")[0].clone() } else { "" }, cookie: cookie_in(r, "__Host-$AWAY") }
+    Trip { state: if after.len() > 1 { after[1].split("&")[0].clone() } else { "" }, cookie: away_in(r) }
 }
 
 /// Comes back from the provider with `query`, and answers where it leads.
 priv fn back(db: bs.store.Handle, t: Trip, query: str) -> str needs { Around } fails { http.RouteConflict } {
-    let r = ask(httpd.Request.get("$CALLBACK_PATH?state=${t.state}&$query").with_header("Cookie", "__Host-$AWAY=${t.cookie}"), db)?
+    let r = ask(httpd.Request.get("$CALLBACK_PATH?state=${t.state}&$query").with_header("Cookie", t.cookie), db)?
     assert r.status == 303
     r.header("Location") ?? ""
 }
@@ -156,5 +165,90 @@ test "an invitation, a password, and the session" {
         assert who_is(db, second)?.status == 401
         // Signing out twice is no mistake.
         assert ask(from_here("DELETE", "session", "").with_header("Cookie", "__Host-blood_source=$second"), db)?.status == 204
+    }
+}
+
+/// An account with a session, and its secret.
+priv fn person(db: bs.store.Handle, name: str) -> (i64, bs.sessions.Started) needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    provide { bs.store.Database(db), bs.access.Operator.Local, bs.accounts.Accounts.Live } {
+        let id = bs.accounts.Accounts.create_person(bs.access.Operator.subject(), bs.accounts.NewPerson { name: name.clone() })?.id
+        (id, bs.sessions.start(id, bs.sessions.Client {})?)
+    }
+}
+
+/// Goes to the provider to connect it, in the session with this secret.
+priv fn connect_from(db: bs.store.Handle, secret: str) -> Trip needs { Around } fails { http.RouteConflict } {
+    let r = ask(from_here("POST", "identities", "{}").with_header("Cookie", "__Host-blood_source=$secret"), db)?
+    assert r.status == 200
+    let state = r.text().split("state=")[1].split("&")[0].clone()
+    Trip { state, cookie: "${away_in(r)}; __Host-blood_source=$secret" }
+}
+
+test "connecting the provider to an account" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.secrets.Secrets.Testing, bs.vcs.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("signin")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+        let (ada, mine) = person(db, "ada")?
+        let (_, other) = person(db, "bob")?
+
+        // Only a page of this server, and only somebody who is signed in there.
+        let begin = httpd.Request.new("POST", "/api/blood-source/v1/identities").with_body("{}")
+        assert ask(begin.clone().with_header("Origin", HERE), db)?.status == 401
+        for origin in ["https://evil.example", "null"] {
+            assert ask(begin.clone().with_header("Origin", origin).with_header("Cookie", "__Host-blood_source=${mine.secret}"), db)?.status == 403
+        }
+        assert ask(begin.with_header("Cookie", "__Host-blood_source=${mine.secret}"), db)?.status == 403
+
+        // Bob's browser comes back with what Ada's began, and one without any session does.
+        let page = "/user/settings/sign-in"
+        let begun = connect_from(db, mine.secret)?
+        let cookie = begun.cookie.split(";")[0].clone()
+        assert back(db, Trip { state: begun.state.clone(), cookie: "$cookie; __Host-blood_source=${other.secret}" }, "code=ada")? == "$page?error=expired"
+        assert back(db, begun, "code=ada")? == "$PAGE?error=expired"
+        let lone = connect_from(db, mine.secret)?
+        assert back(db, Trip { state: lone.state.clone(), cookie: lone.cookie.split(";")[0].clone() }, "code=ada")? == "$page?error=expired"
+        assert back(db, leave(db, "")?, "code=ada")? == "$PAGE?error=needs-invitation"
+
+        // Two at once in one browser, and the first one counts too.
+        let first = connect_from(db, mine.secret)?
+        let second = connect_from(db, mine.secret)?
+        assert back(db, first, "code=ada")? == page
+        assert back(db, second, "code=down")? == "$page?error=provider-down"
+        assert back(db, connect_from(db, other.secret)?, "code=ada")? == "$page?error=identity-taken"
+        assert back(db, connect_from(db, other.secret)?, "error=access_denied")? == "$page?error=cancelled"
+        // Now the provider lets her in.
+        assert back(db, leave(db, "?redirect_to=/x")?, "code=ada")? == "/x"
+        provide { bs.store.Database(db) } { assert bs.db.number(sql"SELECT account_id FROM identities")? == ada }
+
+        // Nothing else would let her in.
+        let gone = from_here("DELETE", "identities", r#"{"issuer":"https://id.example.com","subject":"ada"}"#)
+        let r = ask(gone.clone().with_header("Cookie", "__Host-blood_source=${mine.secret}"), db)?
+        assert r.status == 409 && r.text().contains("nobody could sign in")
+        let password = from_here("PUT", "password", r#"{"password":"correct horse battery"}"#)
+        assert ask(password.with_header("Cookie", "__Host-blood_source=${mine.secret}"), db)?.status == 204
+        // And now the password is asked for.
+        assert ask(from_here("POST", "identities", "{}").with_header("Cookie", "__Host-blood_source=${mine.secret}"), db)?.status == 401
+        assert ask(gone.with_header("Cookie", "__Host-blood_source=${mine.secret}"), db)?.status == 401
+        let known = r#"{"issuer":"https://id.example.com","subject":"ada","password":"correct horse battery"}"#
+        assert ask(from_here("DELETE", "identities", known).with_header("Cookie", "__Host-blood_source=${mine.secret}"), db)?.status == 204
+        assert back(db, leave(db, "")?, "code=ada")? == "$PAGE?error=needs-invitation"
+    }
+}
+
+test "a browser keeps few sign-ins under way" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.secrets.Secrets.Testing, bs.vcs.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("signin")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let old = ["__Host-$AWAY$i=x" for i in 0..MOST_AWAY]
+        let r = ask(httpd.Request.get(BEGIN_PATH).with_header("Cookie", std.text.join(old, "; ")), store.handle())?
+        assert r.headers.split("Max-Age=0").len() == MOST_AWAY + 1 && away_in(r) != ""
+        // Names of others are left alone.
+        let few = ask(httpd.Request.get(BEGIN_PATH).with_header("Cookie", "a=b; __Host-blood_source=x; __Host-${AWAY}1=x"), store.handle())?
+        assert !few.headers.contains("Max-Age=0") && away_in(few) != ""
     }
 }

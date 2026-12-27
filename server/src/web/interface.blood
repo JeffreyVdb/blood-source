@@ -66,10 +66,17 @@ priv fn has_data(parts: Vec<str>) -> bool {
 priv fn is_missing(call: httpd.Call, parts: Vec<str>) -> bool needs { Services } {
     let name = parts.get(0) ?? return false
     // `%61da` is `ada` too. Nobody writes that, so it is left to the data.
+    if name == "admin" { return !administers(call) }
     if name.contains("%") || (parts.get(1) ?? "").contains("%") || bs.names.is_reserved(bs.names.key(name)) { return false }
     // A session that ended is no reason to call something missing.
     let asker: Option<Asker> = try who_asks(call)
     let who = if asker is .Some(a) { a.subject() } else { return false }
     if (try parts.get(1)) is .Ok(repository) { return (try bs.repositories.Repositories.find(who, name, repository, .ReadRepository)) is .Err(.NotFound) }
     (try bs.accounts.Accounts.find(who, name)) is .Err(.NotFound)
+}
+
+/// Whether the one who asks administers the site. For everybody else its pages do not exist.
+priv fn administers(call: httpd.Call) -> bool needs { Services } {
+    let asker: Option<Asker> = try who_asks(call)
+    if asker is .Some(a) { bs.accounts.may(a.subject(), .AdminSite, .Site) } else { false }
 }

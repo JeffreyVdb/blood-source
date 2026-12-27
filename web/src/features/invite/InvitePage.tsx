@@ -6,12 +6,11 @@ import { beginWithInvitation, getOffer, type Provider } from '../../api/sign-in'
 import { SignOutButton } from '../../app/AccountMenu';
 import { createForm } from '../../app/form';
 import { leaveTo } from '../../app/leave';
-import { Page } from '../../app/Page';
 import { Problem } from '../../app/Problem';
 import { useSession } from '../../app/session';
 import { FormError, NameField, PasswordField } from '../../design/Field';
 import { Icon } from '../../design/Icon';
-import '../sign-in/sign-in.css';
+import { Front } from '../sign-in/Front';
 
 /** What the server asks of a password: characters, and bytes at most. */
 const LEAST_CHARACTERS = 12;
@@ -54,8 +53,8 @@ export default function InvitePage() {
   const isBad = () => known().error?.status === 403;
 
   return (
-    <Page title="Accept your invitation">
-      <Switch fallback={<p class="muted">Loading…</p>}>
+    <Front title="Accept your invitation" say="It creates your account on this server.">
+      <Switch fallback={<p class="muted late">Loading…</p>}>
         <Match when={session().person}>
           {(person) => (
             <div class="sign-in">
@@ -97,7 +96,7 @@ export default function InvitePage() {
           )}
         </Match>
       </Switch>
-    </Page>
+    </Front>
   );
 }
 

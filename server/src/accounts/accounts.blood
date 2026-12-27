@@ -9,6 +9,10 @@ pub struct Found {
     pub renamed: bool,
 }
 
+/// What an account is or was made. Only administrators can tell.
+@derive(Copy, Eq, Show)
+pub enum Standing { Administrator, Disabled }
+
 /// Which accounts a list has.
 @derive(Eq, Show)
 pub struct Filter {
@@ -19,6 +23,10 @@ pub struct Filter {
     pub no_organisations: bool = false,
     /// The latest first, in place of the order of their names.
     pub newest_first: bool = false,
+    /// For administrators. For everybody else the list is empty.
+    pub standing: Option<Standing> = .None,
+    /// Only the agents of this person. For administrators too.
+    pub owner: Option<i64> = .None,
 }
 
 @derive(Eq, Show)
@@ -222,10 +230,13 @@ priv fn list_accounts(who: bs.access.Subject, filter: Filter, page: bs.db.Page) 
     } else { require(who, .ReadAccount, .Account { id: 0, belongs_to: .None })? }
     let v = viewer(who)
     let kind: Option<str> = if filter.kind is .Some(k) { .Some(k.word()) } else { .None }
+    let standing: Option<str> = match filter.standing { .Some(.Administrator) => .Some("administrator"), .Some(.Disabled) => .Some("disabled"), .None => .None }
     let pattern = bs.db.containing(std.text.ascii_lower_str(filter.text))
     let wanted = sql"a.deleted_at IS NULL AND ($kind IS NULL OR a.kind = $kind)
         AND (NOT ${filter.no_organisations} OR a.kind <> 'organisation')
         AND (a.name_key LIKE $pattern ESCAPE '\\' OR lower(a.full_name) LIKE $pattern ESCAPE '\\')
+        AND (${filter.owner} IS NULL OR (${v.sees_all} AND a.owner_id = ${filter.owner}))
+        AND ($standing IS NULL OR (${v.sees_all} AND ($standing = 'administrator' AND a.is_admin = 1 OR $standing = 'disabled' AND a.disabled_at IS NOT NULL)))
         AND (${v.sees_all} OR a.disabled_at IS NULL)
         AND (${v.sees_all} OR a.is_private = 0
             OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = a.id AND m.account_id = ${v.member}))"

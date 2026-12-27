@@ -1,0 +1,286 @@
+import type { OfRepo } from './shapes';
+
+/** What the server says about the pages of settings and administration. docs/WEB.md has them. */
+
+/** Every section of the settings of a repository. */
+interface OfSettings extends OfRepo {
+  page: 'settings';
+  /** The names of those that this person may see. */
+  sections: string[];
+}
+
+export interface GeneralData extends OfSettings {
+  section: 'general';
+  facts: {
+    size: number;
+    created_at: string;
+    /** When Git last packed new objects together, and when it last packed everything. */
+    packed_at: string | null;
+    packed_all_at: string | null;
+    /** When that last failed, if it has not worked since. */
+    failed_at: string | null;
+  };
+  /** The first fifty, and whether there are more. */
+  branches: { names: string[]; more: boolean };
+}
+
+export type Role = 'read' | 'write' | 'admin';
+
+export interface Collaborator {
+  name: string;
+  full_name: string;
+  agent: boolean;
+  permission: Role;
+}
+
+export interface CollaboratorsData extends OfSettings {
+  section: 'people';
+  collaborators: Collaborator[];
+}
+
+export interface DangerData extends OfSettings {
+  section: 'danger';
+  /** Who the repository can go to. Empty for those who may not give it away. */
+  receivers: { name: string; organisation: boolean }[];
+}
+
+export type RepositorySettings = GeneralData | CollaboratorsData | DangerData;
+
+interface OfAccount {
+  page: 'account-settings';
+}
+
+export interface ProfileData extends OfAccount {
+  section: 'profile';
+  name: string;
+  full_name: string;
+  description: string;
+  website: string;
+  location: string;
+}
+
+export interface Email {
+  id: number;
+  address: string;
+  main: boolean;
+  confirmed_at: string | null;
+  added_at: string;
+}
+
+export interface EmailsData extends OfAccount {
+  section: 'emails';
+  name: string;
+  emails: Email[];
+  most: number;
+  /** What the button of the identity provider says, if there is one. */
+  provider: string | null;
+  /** Whether they may confirm addresses, also their own. */
+  admin: boolean;
+}
+
+export interface Identity {
+  issuer: string;
+  subject: string;
+  connected_at: string;
+  last_used_at: string | null;
+}
+
+export interface Session {
+  id: number;
+  user_agent: string;
+  address: string;
+  created_at: string;
+  last_seen_at: string;
+  expires_at: string;
+  current: boolean;
+}
+
+export interface WaysInData extends OfAccount {
+  section: 'sign-in';
+  password: boolean;
+  provider: string | null;
+  identities: Identity[];
+  sessions: Session[];
+}
+
+export interface Token {
+  id: number;
+  name: string;
+  last_eight: string;
+  scopes: string[];
+  created_at: string;
+  expires_at: string | null;
+  last_used_at: string | null;
+  /** `owner/name` of each it is limited to. Null for no limit. */
+  repositories: string[] | null;
+}
+
+export interface Key {
+  id: number;
+  title: string;
+  kind: string;
+  fingerprint: string;
+  created_at: string;
+  last_used_at: string | null;
+}
+
+export interface TokensData extends OfAccount {
+  section: 'tokens';
+  name: string;
+  tokens: Token[];
+}
+
+export interface KeysData extends OfAccount {
+  section: 'keys';
+  name: string;
+  keys: Key[];
+}
+
+export interface Agent {
+  name: string;
+  full_name: string;
+  description: string;
+  disabled: boolean;
+  created_at: string;
+}
+
+export interface AgentsData extends OfAccount {
+  section: 'agents';
+  agents: Agent[];
+  most: number;
+}
+
+export interface AgentData extends OfAccount {
+  section: 'agent';
+  agent: Agent;
+  tokens: Token[];
+  keys: Key[];
+}
+
+export interface DeletedRepository {
+  id: number;
+  owner: string;
+  name: string;
+  private: boolean;
+  size: number;
+  deleted_at: string | null;
+  purge_after: string | null;
+}
+
+export interface DeletedData extends OfAccount {
+  section: 'deleted';
+  repositories: DeletedRepository[];
+}
+
+export type AccountSettings =
+  | ProfileData
+  | EmailsData
+  | WaysInData
+  | TokensData
+  | KeysData
+  | AgentsData
+  | AgentData
+  | DeletedData;
+
+interface OfSite {
+  page: 'admin';
+}
+
+/** A page of a list: `at` counts from 1, and `size` is the most on a page. */
+interface Listed extends OfSite {
+  total: number;
+  at: number;
+  size: number;
+}
+
+export interface PersonLine {
+  name: string;
+  full_name: string;
+  agent: boolean;
+  admin: boolean;
+  disabled: boolean;
+  created_at: string;
+}
+
+export interface PeopleData extends Listed {
+  section: 'people';
+  q: string;
+  state: '' | 'administrators' | 'disabled' | 'agents';
+  people: PersonLine[];
+}
+
+export interface PersonData extends OfSite {
+  section: 'person';
+  /** Whether it is the administrator who looks. */
+  me: boolean;
+  person: PersonLine;
+  /** Whose agent it is. */
+  belongs_to: string | null;
+  emails: Email[];
+  agents: string[];
+  repositories: number;
+}
+
+export interface Invited {
+  id: number;
+  email: string | null;
+  is_admin: boolean;
+  created_by: string | null;
+  created_at: string;
+  expires_at: string;
+  revoked_at: string | null;
+  accepted_at: string | null;
+  accepted_by: string | null;
+}
+
+export interface InvitationsData extends Listed {
+  section: 'invitations';
+  invitations: Invited[];
+}
+
+export interface RepositoriesData extends Listed {
+  section: 'repositories';
+  q: string;
+  deleted: boolean;
+  repositories: (DeletedRepository & { archived: boolean; pushed_at: string | null })[];
+}
+
+export interface Trouble {
+  owner: string;
+  name: string;
+  reason: string;
+  at: string;
+  failures: number;
+}
+
+export interface ServerData extends OfSite {
+  section: 'server';
+  status: { version: string; commit: string; ready: boolean; schema: number };
+  public_url: string | null;
+  provider: string | null;
+  counts: {
+    people: number;
+    agents: number;
+    organisations: number;
+    disabled: number;
+    repositories: number;
+    deleted: number;
+    /** Of all repositories, and of the database. */
+    bytes: number;
+    database_bytes: number;
+  };
+  /** Repositories that could not be looked after, and those whose commits could not be counted. */
+  maintenance: Trouble[];
+  counting: Trouble[];
+  cache: {
+    entries: number;
+    bytes: number;
+    limit: number;
+    hits: number;
+    misses: number;
+    dropped: number;
+  };
+}
+
+export type Administration =
+  PeopleData | PersonData | InvitationsData | RepositoriesData | ServerData;

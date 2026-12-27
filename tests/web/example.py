@@ -24,6 +24,7 @@ from accounts import run as accounts  # noqa: E402
 from git.world import World  # noqa: E402
 from web import source_example  # noqa: E402
 from web import example_people  # noqa: E402
+from web import example_settings  # noqa: E402
 
 PEOPLE = {
     "ada": ("Ada Fox", "ada@example.org"),
@@ -209,6 +210,7 @@ class Example(World):
         example_people.add(self, sys.modules[__name__])
         if big:
             self.add("ada", "atlas", "A large tree of files", False, large(big))
+        example_settings.add(self)
 
     def sign_in(self, name):
         status, text, headers = self.raw("POST", "/api/blood-source/v1/session", json.dumps({"name": name, "password": accounts.PASSWORD}), Sec_Fetch_Site="same-origin")

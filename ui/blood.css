@@ -98,7 +98,8 @@ select.input{appearance:none;padding-right:36px;background-image:linear-gradient
 .hint{color:var(--muted);font-size:var(--t-small)}
 .error{display:flex;gap:6px;align-items:start;font-size:var(--t-small);font-weight:600}
 /* The line under a field. It is always there, so an error moves nothing. */
-.note{min-height:1.55em;font-size:var(--t-small);line-height:1.55}
+.note:not(:has(*)){margin-top:-6px}
+.note{font-size:var(--t-small);line-height:1.55}
 .check{display:flex;gap:10px;align-items:center;min-height:32px}
 .check input{width:20px;height:20px;margin:0}
 

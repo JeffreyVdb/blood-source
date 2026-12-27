@@ -1,6 +1,7 @@
-import { NotMadePage } from '../../app/NotMade';
+import { SettingsPage } from '../settings/SettingsPage';
+import { SECTIONS } from './sections';
 
-/** `/admin/...` */
+/** `/admin/...`, for administrators. Everybody else gets what a missing page gives. */
 export default function AdministrationPage() {
-  return <NotMadePage title="Administration" />;
+  return <SettingsPage label="Administration" home="/admin" sections={SECTIONS} />;
 }

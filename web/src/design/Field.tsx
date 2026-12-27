@@ -23,7 +23,14 @@ const invalid = (error?: string, isInvalid?: boolean) => (error || isInvalid ? '
 
 /** A line of text, such as a description or an address. */
 export function TextField(
-  props: Props & { type?: 'text' | 'url' | 'email' | 'search'; placeholder?: string },
+  props: Props & {
+    type?: 'text' | 'url' | 'email' | 'search';
+    placeholder?: string;
+    /** The id of a `<datalist>` with what could go here. */
+    list?: string;
+    /** A name or an address: no spelling help, and no capital at the beginning. */
+    exact?: boolean;
+  },
 ) {
   return (
     <div class="field">
@@ -36,6 +43,10 @@ export function TextField(
         placeholder={props.placeholder}
         defaultValue={props.value ?? ''}
         autocomplete="off"
+        list={props.list}
+        dir={props.exact ? undefined : 'auto'}
+        autocapitalize={props.exact ? 'none' : undefined}
+        spellcheck={props.exact ? 'false' : undefined}
         aria-invalid={invalid(props.error, props.invalid)}
         aria-describedby={`${props.name}-note`}
       />
@@ -54,6 +65,7 @@ export function TextArea(props: Props & { rows?: number; code?: boolean }) {
         id={props.name}
         name={props.name}
         rows={props.rows ?? 4}
+        dir={props.code ? undefined : 'auto'}
         defaultValue={props.value ?? ''}
         spellcheck={props.code ? 'false' : undefined}
         aria-invalid={invalid(props.error, props.invalid)}
