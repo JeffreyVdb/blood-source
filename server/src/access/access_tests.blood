@@ -1,0 +1,240 @@
+/// The table of rights. It is written down by hand, so that a change of `decide` shows up here.
+namespace bs.access
+
+priv const PERSON: i64 = 7
+priv const AGENT: i64 = 9
+
+priv fn person(credential: Credential) -> Subject {
+    Subject.Known { account: Account { id: PERSON, is_admin: false, belongs_to: .None }, credential: credential.clone() }
+}
+
+priv fn admin(credential: Credential) -> Subject {
+    Subject.Known { account: Account { id: PERSON, is_admin: true, belongs_to: .None }, credential: credential.clone() }
+}
+
+priv fn agent(credential: Credential) -> Subject {
+    Subject.Known { account: Account { id: AGENT, is_admin: false, belongs_to: .Some(PERSON) }, credential: credential.clone() }
+}
+
+priv fn token(area: Area, write: bool) -> Credential { Credential.Token { scopes: [Scope { area, write }], limited: false } }
+
+/// How somebody stands to a repository.
+@derive(Copy, Eq, Show)
+priv enum Tie { Nobody, ReadGiven, WriteGiven, AdminGiven, Reader, Writer, OrgOwner, Owner, SiteAdmin }
+
+priv fn all_ties() -> Vec<Tie> {
+    [.Nobody, .ReadGiven, .WriteGiven, .AdminGiven, .Reader, .Writer, .OrgOwner, .Owner, .SiteAdmin]
+}
+
+priv fn ties(t: Tie) -> Ties {
+    match t {
+        .Nobody => Ties {},
+        .ReadGiven => Ties { given: .Read },
+        .WriteGiven => Ties { given: .Write },
+        .AdminGiven => Ties { given: .Admin },
+        .Reader => Ties { role: .Some(.Reader) },
+        .Writer => Ties { role: .Some(.Writer) },
+        .OrgOwner => Ties { role: .Some(.Owner) },
+        .Owner => Ties { owns: true },
+        .SiteAdmin => Ties { is_admin: true },
+    }
+}
+
+/// One letter for each verdict: allowed, hidden, or refused because of permission, sign-in,
+/// token scope, in person, archived.
+priv fn letter(v: Verdict) -> str {
+    match v {
+        .Allow => "+",
+        .Hide => "H",
+        .Refuse(.Permission) => "-",
+        .Refuse(.SignIn) => "S",
+        .Refuse(.TokenScope { .. }) => "T",
+        .Refuse(.InPerson) => "P",
+        .Refuse(.Archived) => "A",
+    }
+}
+
+/// The verdicts for reading, writing, settings, archiving, owning and undeleting, in this order.
+priv fn row(who: Subject, r: Repository) -> str {
+    let out = ""
+    let actions: Vec<Action> = [.ReadRepository, .WriteRepository, .AdminRepository, .ArchiveRepository, .OwnRepository, .UndeleteRepository]
+    for a in actions { out = "$out${letter(decide(who, a, .Repository(r)))}" }
+    out
+}
+
+/// What the table says for a person with this tie, on a public or private repository.
+priv fn expected(t: Tie, is_private: bool) -> str {
+    match t {
+        .Nobody => if is_private { "HHHHHH" } else { "+-----" },
+        .ReadGiven | .Reader => "+-----",
+        .WriteGiven | .Writer => "++----",
+        .AdminGiven => "+++---",
+        .OrgOwner | .Owner | .SiteAdmin => "+++++-",
+    }
+}
+
+test "people get what the table says, by session, key and full token" {
+    let all = Credential.Token { limited: false, scopes: [Scope { area: .Repository, write: true }] }
+    let ways: Vec<Credential> = [.Person, .SshKey, all]
+    for way in ways {
+        for t in all_ties() {
+            for is_private in [false, true] {
+                let r = Repository { is_private, ties: ties(t) }
+                let who = if t == .SiteAdmin { admin(way) } else { person(way) }
+                assert (t, is_private, row(who, r)) == (t, is_private, expected(t, is_private))
+            }
+        }
+    }
+}
+
+test "a stranger reads what is public and is asked to sign in for more" {
+    assert row(.Stranger, Repository { is_private: false }) == "+SSSS-"
+    assert row(.Stranger, Repository { is_private: true }) == "HHHHHH"
+    // Facts that cannot belong to a stranger give nothing either.
+    assert row(.Stranger, Repository { is_private: true, ties: ties(.Owner) }) == "HHHHHH"
+}
+
+test "an agent has the lower right of its own and its person's" {
+    let order: Vec<str> = ["HHHHHH", "+-----", "++----", "+++---", "+++++-"]
+    for own in all_ties() {
+        for person_tie in all_ties() {
+            let r = Repository { is_private: true, ties: ties(own), person_ties: ties(person_tie) }
+            // Being called an administrator gives an agent nothing.
+            let a = if own == .SiteAdmin { "HHHHHH" } else { expected(own, true) }
+            let b = expected(person_tie, true)
+            let i = order.find_index({ x => x == a }) ?? 0
+            let j = order.find_index({ x => x == b }) ?? 0
+            assert (own, person_tie, row(agent(.Person), r)) == (own, person_tie, order[std.num.min(i, j)].clone())
+        }
+    }
+}
+
+test "a token needs the scope, and writing includes reading" {
+    let r = Repository { is_private: true, ties: ties(.Owner) }
+    assert row(person(token(.Repository, false)), r) == "+TTTT-"
+    assert row(person(token(.Repository, true)), r) == "+++++-"
+    assert row(person(token(.User, true)), r) == "TTTTT-"
+    // The scope cannot tell somebody that a repository exists.
+    assert row(person(token(.User, true)), Repository { is_private: true }) == "HHHHHH"
+}
+
+test "a token for named repositories sees others as a stranger does" {
+    let some = Credential.Token { scopes: [Scope { area: .Repository, write: true }], limited: true }
+    for t in all_ties() {
+        let who = if t == .SiteAdmin { admin(some) } else { person(some) }
+        assert row(who, Repository { is_private: true, ties: ties(t) }) == "HHHHHH"
+        assert row(who, Repository { is_private: false, ties: ties(t) }) == "+-----"
+        assert row(who, Repository { is_private: true, ties: ties(t), in_token: true }) == expected(t, true)
+    }
+}
+
+test "an archived repository takes no changes" {
+    for t in all_ties() {
+        let who = if t == .SiteAdmin { admin(.Person) } else { person(.Person) }
+        let live = expected(t, true)
+        let archived = match t {
+            .WriteGiven | .Writer => "+A----",
+            .AdminGiven => "+AA---",
+            .OrgOwner | .Owner | .SiteAdmin => "+AA++-",
+            _ => live,
+        }
+        assert row(who, Repository { is_private: true, is_archived: true, ties: ties(t) }) == archived
+    }
+}
+
+test "a deleted repository is there for its owners only, to undelete" {
+    for is_private in [false, true] {
+        for t in all_ties() {
+            let who = if t == .SiteAdmin { admin(.Person) } else { person(.Person) }
+            let owns = t == .Owner || t == .OrgOwner || t == .SiteAdmin
+            let r = Repository { is_private, is_deleted: true, ties: ties(t) }
+            assert row(who, r) == if owns { "HHHHH+" } else { "HHHHHH" }
+        }
+        assert row(.Stranger, Repository { is_private, is_deleted: true }) == "HHHHHH"
+    }
+}
+
+/// Reading, members, creating and settings, in this order.
+priv fn org_row(who: Subject, o: Organisation) -> str {
+    let out = ""
+    let actions: Vec<Action> = [.ReadOrganisation, .ReadMembers, .CreateInOrganisation, .AdminOrganisation]
+    for a in actions { out = "$out${letter(decide(who, a, .Organisation(o)))}" }
+    out
+}
+
+test "organisations" {
+    for is_private in [false, true] {
+        let none = if is_private { "HHHH" } else { "+---" }
+        assert org_row(person(.Person), Organisation { is_private }) == none
+        assert org_row(.Stranger, Organisation { is_private }) == if is_private { "HHHH" } else { "+SSS" }
+        assert org_row(admin(.Person), Organisation { is_private }) == "++++"
+        let wanted: Vec<(Role, str)> = [(.Reader, "++--"), (.Writer, "+++-"), (.Owner, "++++")]
+        for (role, letters) in wanted {
+            let o = Organisation { is_private, role: .Some(role) }
+            assert org_row(person(.Person), o) == letters
+            // An agent without its person, and beside a person with the lowest role.
+            assert org_row(agent(.Person), o) == none
+            assert org_row(agent(.Person), Organisation { person_role: .Some(.Reader), ..o }) == "++--"
+            assert org_row(agent(.Person), Organisation { person_role: .Some(.Owner), ..o }) == letters
+            assert org_row(person(token(.Organization, false)), o) == letters.replace("+++", "++T").replace("T+", "TT")
+            // A token for a few repositories has no role.
+            assert org_row(person(.Token { scopes: [Scope { area: .Organization, write: true }], limited: true }), o) == none
+        }
+    }
+}
+
+/// Reading, own data, changing and credentials, in this order.
+priv fn account_row(who: Subject, id: i64, belongs_to: Option<i64>) -> str {
+    let out = ""
+    let actions: Vec<Action> = [.ReadAccount, .ReadOwnAccount, .WriteOwnAccount, .ManageCredentials]
+    for a in actions { out = "$out${letter(decide(who, a, .Account { id, belongs_to }))}" }
+    out
+}
+
+test "accounts" {
+    assert account_row(.Stranger, PERSON, .None) == "+SSS"
+    assert account_row(person(.Person), PERSON, .None) == "++++"
+    assert account_row(person(.Person), 8, .None) == "+---"
+    // The person looks after the agent, never the other way round, and it gives itself no keys.
+    assert account_row(person(.Person), AGENT, .Some(PERSON)) == "++++"
+    assert account_row(agent(.Person), PERSON, .None) == "+---"
+    assert account_row(agent(.Person), AGENT, .Some(PERSON)) == "+++-"
+    // Tokens never make tokens, and keys are for Git.
+    assert account_row(person(token(.User, true)), PERSON, .None) == "+++P"
+    assert account_row(person(token(.User, false)), PERSON, .None) == "++TP"
+    assert account_row(person(token(.Repository, true)), PERSON, .None) == "TTTP"
+    assert account_row(person(.SshKey), PERSON, .None) == "PPPP"
+    // Administrators act on accounts through the site, not as the account.
+    assert account_row(admin(.Person), 8, .None) == "+---"
+}
+
+test "the site" {
+    assert decide(.Stranger, .ReadSite, .Site) == .Allow
+    assert letter(decide(.Stranger, .AdminSite, .Site)) == "S"
+    assert letter(decide(person(.Person), .AdminSite, .Site)) == "-"
+    assert letter(decide(admin(.Person), .AdminSite, .Site)) == "+"
+    assert letter(decide(admin(token(.User, true)), .AdminSite, .Site)) == "T"
+    assert letter(decide(admin(token(.Admin, true)), .AdminSite, .Site)) == "+"
+    assert letter(decide(admin(.Token { scopes: [Scope { area: .Admin, write: true }], limited: true }), .AdminSite, .Site)) == "-"
+    // An agent is no administrator, whatever its row says.
+    let sly = Subject.Known { account: Account { id: AGENT, is_admin: true, belongs_to: .Some(PERSON) }, credential: .Person }
+    assert letter(decide(sly, .AdminSite, .Site)) == "-"
+}
+
+test "an action on the wrong kind of target is never allowed" {
+    let all: Vec<Action> = [
+        .ReadRepository, .WriteRepository, .AdminRepository, .ArchiveRepository, .OwnRepository, .UndeleteRepository,
+        .ReadOrganisation, .ReadMembers, .CreateInOrganisation, .AdminOrganisation,
+        .ReadAccount, .ReadOwnAccount, .WriteOwnAccount, .ManageCredentials, .ReadSite, .AdminSite,
+    ]
+    let who = admin(.Person)
+    let allowed: Vec<u64> = []
+    let r = Repository { is_private: false, ties: Ties { is_admin: true } }
+    let targets: Vec<Target> = [.Repository(r), .Organisation(Organisation { is_private: false }), .Account { id: PERSON, belongs_to: .None }, .Site]
+    for t in targets {
+        let n: u64 = 0
+        for a in all { if decide(who, a, t) == .Allow { n += 1 } }
+        allowed.push(n)
+    }
+    assert allowed == [5, 4, 4, 2]
+}

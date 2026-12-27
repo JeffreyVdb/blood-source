@@ -1,0 +1,292 @@
+/// Accounts, what lets them in, repositories, and the record of their changes.
+/// docs/GIT-AND-ACCOUNTS.md explains how they are used.
+namespace bs.store
+
+// Times are in milliseconds since 1970. Hashes are SHA-256 as 32 bytes. `*_key` is a name in lower
+// case, for comparing. AUTOINCREMENT, so that a number is never given to something else later.
+priv const M0002: str = r#"
+-- People, agents and organisations share one space of names.
+CREATE TABLE accounts (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind         TEXT    NOT NULL CHECK (kind IN ('person', 'agent', 'organisation')),
+    name         TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 39),
+    name_key     TEXT    NOT NULL,
+    full_name    TEXT    NOT NULL DEFAULT '',
+    description  TEXT    NOT NULL DEFAULT '',
+    website      TEXT    NOT NULL DEFAULT '',
+    location     TEXT    NOT NULL DEFAULT '',
+    -- The person an agent belongs to.
+    owner_id     INTEGER REFERENCES accounts (id),
+    is_admin     INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
+    -- For organisations: whether strangers may see that it exists.
+    is_private   INTEGER NOT NULL DEFAULT 0 CHECK (is_private IN (0, 1)),
+    created_at   INTEGER NOT NULL,
+    updated_at   INTEGER NOT NULL,
+    disabled_at  INTEGER,
+    -- The row of a deleted account stays, because history refers to it.
+    deleted_at   INTEGER,
+    CHECK ((kind = 'agent') = (owner_id IS NOT NULL)),
+    CHECK (is_admin = 0 OR kind = 'person')
+) STRICT;
+CREATE UNIQUE INDEX accounts_by_name ON accounts (name_key) WHERE deleted_at IS NULL;
+CREATE INDEX accounts_by_owner ON accounts (owner_id) WHERE owner_id IS NOT NULL;
+
+-- Earlier names of accounts, for redirects. A new account may take one, which ends the redirect.
+CREATE TABLE account_redirects (
+    name_key     TEXT    PRIMARY KEY,
+    account_id   INTEGER NOT NULL REFERENCES accounts (id),
+    created_at   INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE emails (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id   INTEGER NOT NULL REFERENCES accounts (id),
+    address      TEXT    NOT NULL,
+    address_key  TEXT    NOT NULL,
+    is_primary   INTEGER NOT NULL DEFAULT 0 CHECK (is_primary IN (0, 1)),
+    verified_at  INTEGER,
+    created_at   INTEGER NOT NULL,
+    UNIQUE (account_id, address_key)
+) STRICT;
+-- Only a verified address says whose commits are whose, so only one account can have it.
+CREATE UNIQUE INDEX emails_verified ON emails (address_key) WHERE verified_at IS NOT NULL;
+CREATE UNIQUE INDEX emails_primary ON emails (account_id) WHERE is_primary = 1;
+
+CREATE TABLE passwords (
+    account_id   INTEGER PRIMARY KEY REFERENCES accounts (id),
+    -- With its method and parameters, so that they can change later.
+    hash         TEXT    NOT NULL,
+    changed_at   INTEGER NOT NULL
+) STRICT;
+
+-- Who somebody is for an identity provider.
+CREATE TABLE identities (
+    issuer       TEXT    NOT NULL,
+    subject      TEXT    NOT NULL,
+    account_id   INTEGER NOT NULL REFERENCES accounts (id),
+    created_at   INTEGER NOT NULL,
+    last_used_at INTEGER,
+    PRIMARY KEY (issuer, subject)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX identities_by_account ON identities (account_id);
+
+CREATE TABLE invitations (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    code_hash    BLOB    NOT NULL UNIQUE CHECK (length(code_hash) = 32),
+    -- Only this address may accept it, if it is set.
+    email_key    TEXT,
+    is_admin     INTEGER NOT NULL DEFAULT 0 CHECK (is_admin IN (0, 1)),
+    -- NULL when it was made from the command line.
+    created_by   INTEGER REFERENCES accounts (id),
+    created_at   INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    revoked_at   INTEGER,
+    accepted_at  INTEGER,
+    accepted_by  INTEGER REFERENCES accounts (id)
+) STRICT;
+
+-- Sign-ins that are away at the identity provider. They live for minutes.
+CREATE TABLE sign_ins (
+    state_hash    BLOB    PRIMARY KEY CHECK (length(state_hash) = 32),
+    -- The browser that began it has this secret in a cookie.
+    browser_hash  BLOB    NOT NULL CHECK (length(browser_hash) = 32),
+    nonce         TEXT    NOT NULL,
+    verifier      TEXT    NOT NULL,
+    return_to     TEXT    NOT NULL,
+    invitation_id INTEGER REFERENCES invitations (id),
+    -- Set when somebody who is signed in connects another identity.
+    account_id    INTEGER REFERENCES accounts (id),
+    expires_at    INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE sessions (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    secret_hash  BLOB    NOT NULL UNIQUE CHECK (length(secret_hash) = 32),
+    account_id   INTEGER NOT NULL REFERENCES accounts (id),
+    created_at   INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL,
+    expires_at   INTEGER NOT NULL,
+    -- Shown to the person, so that they know which session is which.
+    user_agent   TEXT    NOT NULL DEFAULT '',
+    address      TEXT    NOT NULL DEFAULT ''
+) STRICT;
+CREATE INDEX sessions_by_account ON sessions (account_id);
+
+CREATE TABLE organisation_members (
+    organisation_id INTEGER NOT NULL REFERENCES accounts (id),
+    account_id      INTEGER NOT NULL REFERENCES accounts (id),
+    role            TEXT    NOT NULL CHECK (role IN ('owner', 'writer', 'reader')),
+    is_public       INTEGER NOT NULL DEFAULT 0 CHECK (is_public IN (0, 1)),
+    created_at      INTEGER NOT NULL,
+    PRIMARY KEY (organisation_id, account_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX organisation_members_by_account ON organisation_members (account_id);
+
+CREATE TABLE repositories (
+    id             INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- The name of its directory. It never changes.
+    storage_key    TEXT    NOT NULL UNIQUE CHECK (length(storage_key) = 32),
+    owner_id       INTEGER NOT NULL REFERENCES accounts (id),
+    name           TEXT    NOT NULL CHECK (length(name) BETWEEN 1 AND 100),
+    name_key       TEXT    NOT NULL,
+    description    TEXT    NOT NULL DEFAULT '',
+    website        TEXT    NOT NULL DEFAULT '',
+    is_private     INTEGER NOT NULL CHECK (is_private IN (0, 1)),
+    default_branch TEXT    NOT NULL,
+    created_by     INTEGER REFERENCES accounts (id),
+    created_at     INTEGER NOT NULL,
+    updated_at     INTEGER NOT NULL,
+    pushed_at      INTEGER,
+    -- Bytes on disk, as maintenance last measured them.
+    size           INTEGER NOT NULL DEFAULT 0,
+    archived_at    INTEGER,
+    deleted_at     INTEGER,
+    deleted_by     INTEGER REFERENCES accounts (id),
+    purge_after    INTEGER,
+    CHECK ((deleted_at IS NULL) = (purge_after IS NULL))
+) STRICT;
+CREATE UNIQUE INDEX repositories_by_name ON repositories (owner_id, name_key) WHERE deleted_at IS NULL;
+
+-- Earlier names of repositories, for redirects. A new repository may take one, which ends the redirect.
+CREATE TABLE repository_redirects (
+    owner_id      INTEGER NOT NULL REFERENCES accounts (id),
+    name_key      TEXT    NOT NULL,
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    created_at    INTEGER NOT NULL,
+    PRIMARY KEY (owner_id, name_key)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX repository_redirects_by_repository ON repository_redirects (repository_id);
+
+CREATE TABLE collaborators (
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    account_id    INTEGER NOT NULL REFERENCES accounts (id),
+    permission    TEXT    NOT NULL CHECK (permission IN ('read', 'write', 'admin')),
+    created_at    INTEGER NOT NULL,
+    PRIMARY KEY (repository_id, account_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX collaborators_by_account ON collaborators (account_id);
+
+CREATE TABLE tokens (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id   INTEGER NOT NULL REFERENCES accounts (id),
+    name         TEXT    NOT NULL,
+    secret_hash  BLOB    NOT NULL UNIQUE CHECK (length(secret_hash) = 32),
+    -- The end of the secret, so that people can tell their tokens apart.
+    last_eight   TEXT    NOT NULL,
+    -- Separated by commas, such as "read:user,write:repository".
+    scopes       TEXT    NOT NULL,
+    -- 1 when only the rows in token_repositories count, also if none is left.
+    is_limited   INTEGER NOT NULL DEFAULT 0 CHECK (is_limited IN (0, 1)),
+    created_at   INTEGER NOT NULL,
+    expires_at   INTEGER,
+    last_used_at INTEGER,
+    UNIQUE (account_id, name)
+) STRICT;
+
+CREATE TABLE token_repositories (
+    token_id      INTEGER NOT NULL REFERENCES tokens (id) ON DELETE CASCADE,
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    PRIMARY KEY (token_id, repository_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX token_repositories_by_repository ON token_repositories (repository_id);
+
+CREATE TABLE ssh_keys (
+    id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    account_id   INTEGER NOT NULL REFERENCES accounts (id),
+    title        TEXT    NOT NULL,
+    -- Such as "ssh-ed25519", and the key in base64, without the comment.
+    kind         TEXT    NOT NULL,
+    content      TEXT    NOT NULL,
+    -- As ssh-keygen shows it: "SHA256:" and base64. One key belongs to one account.
+    fingerprint  TEXT    NOT NULL UNIQUE,
+    created_at   INTEGER NOT NULL,
+    last_used_at INTEGER
+) STRICT;
+CREATE INDEX ssh_keys_by_account ON ssh_keys (account_id);
+
+-- The refs of each repository as the events below know them. The refs themselves are in Git.
+CREATE TABLE refs (
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    name          TEXT    NOT NULL,
+    target        TEXT    NOT NULL,
+    PRIMARY KEY (repository_id, name)
+) STRICT, WITHOUT ROWID;
+
+-- Every attempt to change refs. 'open' at a start means that a crash cut it short.
+CREATE TABLE pushes (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    repository_id INTEGER NOT NULL REFERENCES repositories (id) ON DELETE CASCADE,
+    -- NULL when nobody knows who it was, as for a repair.
+    account_id    INTEGER REFERENCES accounts (id),
+    via           TEXT    NOT NULL CHECK (via IN ('ssh', 'http', 'api', 'repair')),
+    -- Not references: keys and tokens can be deleted, and this has to stay.
+    ssh_key_id    INTEGER,
+    token_id      INTEGER,
+    started_at    INTEGER NOT NULL,
+    finished_at   INTEGER,
+    state         TEXT    NOT NULL CHECK (state IN ('open', 'done', 'refused', 'failed', 'repaired'))
+) STRICT;
+CREATE INDEX pushes_open ON pushes (repository_id) WHERE state = 'open';
+CREATE INDEX pushes_by_repository ON pushes (repository_id, id);
+
+-- What an open push is about to do. The rows go when it ends.
+CREATE TABLE proposed_changes (
+    push_id       INTEGER NOT NULL REFERENCES pushes (id) ON DELETE CASCADE,
+    name          TEXT    NOT NULL,
+    -- NULL for a ref that did not exist, or that will not.
+    old_target    TEXT,
+    new_target    TEXT,
+    is_forced     INTEGER NOT NULL CHECK (is_forced IN (0, 1)),
+    PRIMARY KEY (push_id, name)
+) STRICT, WITHOUT ROWID;
+
+-- What happened, in order. Other parts of the program follow this table. See event_consumers.
+CREATE TABLE events (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- Such as 'push', 'repository.created', 'repository.renamed'.
+    kind          TEXT    NOT NULL,
+    -- Not references: events outlive what they are about.
+    repository_id INTEGER,
+    account_id    INTEGER,
+    push_id       INTEGER,
+    happened_at   INTEGER NOT NULL,
+    -- JSON, depending on the kind.
+    detail        TEXT    NOT NULL DEFAULT '{}'
+) STRICT;
+CREATE INDEX events_by_repository ON events (repository_id, id);
+
+-- The changes of refs that belong to an event of kind 'push'.
+CREATE TABLE ref_changes (
+    event_id      INTEGER NOT NULL REFERENCES events (id) ON DELETE CASCADE,
+    name          TEXT    NOT NULL,
+    old_target    TEXT,
+    new_target    TEXT,
+    is_forced     INTEGER NOT NULL CHECK (is_forced IN (0, 1)),
+    PRIMARY KEY (event_id, name),
+    CHECK (old_target IS NOT NULL OR new_target IS NOT NULL)
+) STRICT, WITHOUT ROWID;
+
+-- How far each part of the program has read the events. It moves in the same transaction as the
+-- work, so that nothing is missed and nothing happens twice.
+CREATE TABLE event_consumers (
+    name          TEXT    PRIMARY KEY,
+    position      INTEGER NOT NULL,
+    updated_at    INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
+CREATE TABLE maintenance (
+    repository_id  INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,
+    pushes_since   INTEGER NOT NULL DEFAULT 0,
+    last_repack_at INTEGER,
+    last_full_at   INTEGER,
+    last_error     TEXT,
+    last_error_at  INTEGER
+) STRICT;
+
+-- Directories of repositories whose rows are gone. Written together with the deletion of the row,
+-- removed after the directory. Only what is listed here may be removed from the disk.
+CREATE TABLE purges (
+    storage_key    TEXT    PRIMARY KEY CHECK (length(storage_key) = 32),
+    created_at     INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+"#

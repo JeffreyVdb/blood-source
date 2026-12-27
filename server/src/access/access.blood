@@ -1,0 +1,333 @@
+/// Who may do what. Every way into Blood Source asks [[decide]], and nothing else decides.
+///
+/// It is a pure function: whoever asks has looked up the facts before. What no line of it allows
+/// is refused, and whoever may not know of something gets [[Verdict.Hide]].
+namespace bs.access
+
+/// What somebody may do with a repository. Each one includes those before it.
+@derive(Copy, Eq, Show)
+pub enum Permission {
+    None,
+    Read,
+    Write,
+    /// Settings and collaborators.
+    Admin,
+    /// Renaming, transferring, deleting, and showing a private repository to everybody.
+    Owner,
+}
+
+/// The place of a permission in their order.
+priv fn rank(p: Permission) -> u32 {
+    match p { .None => 0, .Read => 1, .Write => 2, .Admin => 3, .Owner => 4 }
+}
+
+pub fn Permission.includes(p: Permission, other: Permission) -> bool { rank(p) >= rank(other) }
+
+priv fn higher(a: Permission, b: Permission) -> Permission { if rank(a) >= rank(b) { a } else { b } }
+priv fn lower(a: Permission, b: Permission) -> Permission { if rank(a) <= rank(b) { a } else { b } }
+
+/// The role of a member in an organisation.
+@derive(Copy, Eq, Show)
+pub enum Role { Owner, Writer, Reader }
+
+/// A subject that scopes of tokens speak of, as Forgejo names them.
+@derive(Copy, Eq, Show)
+pub enum Area { Repository, Issue, User, Organization, Admin, Misc, Notification, Package, Activitypub }
+
+/// What a token allows in one area.
+@derive(Copy, Eq, Show)
+pub struct Scope {
+    pub area: Area,
+    /// Writing includes reading.
+    pub write: bool,
+}
+
+/// How somebody proved who they are.
+@derive(Eq, Show)
+pub enum Credential {
+    /// In person: a session, a password, or the command line of the server.
+    Person,
+    /// An SSH key, which is for Git only.
+    SshKey,
+    Token { scopes: Vec<Scope>, limited: bool },
+}
+
+/// Somebody who proved who they are. An account that is disabled, and an agent whose person is
+/// disabled, never becomes one of these.
+@derive(Eq, Show)
+pub struct Account {
+    pub id: i64,
+    pub is_admin: bool,
+    /// The person this agent belongs to. `None` for a person.
+    pub belongs_to: Option<i64>,
+}
+
+/// Who asks.
+@derive(Eq, Show)
+pub enum Subject {
+    Stranger,
+    Known { account: Account, credential: Credential },
+}
+
+/// The facts about one account and one repository.
+@derive(Copy, Eq, Show)
+pub struct Ties {
+    pub is_admin: bool = false,
+    pub owns: bool = false,
+    /// Its role in the organisation that owns the repository.
+    pub role: Option<Role> = .None,
+    /// What it was given as a collaborator.
+    pub given: Permission = Permission.None,
+}
+
+/// The facts about a repository, for one subject.
+@derive(Copy, Eq, Show)
+pub struct Repository {
+    pub is_private: bool,
+    pub is_archived: bool = false,
+    pub is_deleted: bool = false,
+    /// Of the subject itself.
+    pub ties: Ties = Ties {},
+    /// Of the person an agent belongs to.
+    pub person_ties: Ties = Ties {},
+    /// Whether the token, if it is limited to repositories, names this one.
+    pub in_token: bool = false,
+}
+
+/// The facts about an organisation, for one subject.
+@derive(Copy, Eq, Show)
+pub struct Organisation {
+    pub is_private: bool,
+    pub role: Option<Role> = .None,
+    /// The role of the person an agent belongs to.
+    pub person_role: Option<Role> = .None,
+}
+
+/// What somebody wants to act on.
+@derive(Copy, Eq, Show)
+pub enum Target {
+    Repository(Repository),
+    Organisation(Organisation),
+    /// An account, by its number. For agents also the person it belongs to.
+    Account { id: i64, belongs_to: Option<i64> },
+    Site,
+}
+
+/// What somebody wants to do.
+@derive(Copy, Eq, Show)
+pub enum Action {
+    /// Repository: its data, its code, clone and fetch.
+    ReadRepository,
+    /// Push, and change branches, tags and files.
+    WriteRepository,
+    /// Settings, collaborators.
+    AdminRepository,
+    /// Archive and unarchive.
+    ArchiveRepository,
+    /// Rename, transfer, delete, make public.
+    OwnRepository,
+    /// See and undo a deletion.
+    UndeleteRepository,
+
+    ReadOrganisation,
+    /// The list of members who did not make themselves public.
+    ReadMembers,
+    /// Create a repository in it.
+    CreateInOrganisation,
+    /// Settings, members, deleting it.
+    AdminOrganisation,
+
+    /// What everybody may see of an account.
+    ReadAccount,
+    /// What only the account itself sees, such as its email addresses.
+    ReadOwnAccount,
+    /// Change the profile, create repositories and organisations.
+    WriteOwnAccount,
+    /// Passwords, tokens, keys, sessions, identities, agents: whatever lets somebody in.
+    ManageCredentials,
+
+    ReadSite,
+    /// Accounts of others, invitations, settings.
+    AdminSite,
+}
+
+/// Why something visible is refused.
+@derive(Copy, Eq, Show)
+pub enum Reason {
+    /// Nobody is signed in, and somebody has to be.
+    SignIn,
+    /// The account may not.
+    Permission,
+    /// The account may, but this token may not.
+    TokenScope { needs: Scope },
+    /// Only possible after signing in, not with a token or a key.
+    InPerson,
+    /// The repository is archived.
+    Archived,
+}
+
+/// The answer to every question here.
+@derive(Copy, Eq, Show)
+pub enum Verdict {
+    Allow,
+    /// Answer exactly as for something that does not exist.
+    Hide,
+    Refuse(Reason),
+}
+
+/// May `who` do `action` to `target`? An action that does not fit the target is refused.
+pub fn decide(who: Subject, action: Action, target: Target) -> Verdict {
+    match target {
+        .Repository(r) => on_repository(who, action, r),
+        .Organisation(o) => on_organisation(who, action, o),
+        .Account { id, belongs_to } => on_account(who, action, id, belongs_to),
+        .Site => on_site(who, action),
+    }
+}
+
+/// What `who` may do with a repository, before looking at scopes, archiving or deletion.
+/// For showing it, as the API does. To decide something, ask [[decide]].
+pub fn permission(who: Subject, r: Repository) -> Permission {
+    let open: Permission = if r.is_private { .None } else { .Read }
+    match who {
+        .Stranger => open,
+        .Known { account, credential } => {
+            if credential is .Token { limited: true, .. } && !r.in_token { return open }
+            let own = from_ties(r.ties)
+            // An agent never has more than its person, and never administers the site.
+            let limited = if account.belongs_to is .Some(_) {
+                lower(from_ties(Ties { is_admin: false, ..r.ties }), from_ties(r.person_ties))
+            } else { own }
+            higher(open, limited)
+        },
+    }
+}
+
+priv fn from_ties(t: Ties) -> Permission {
+    if t.is_admin || t.owns { return .Owner }
+    let by_role: Permission = match t.role {
+        .Some(.Owner) => .Owner,
+        .Some(.Writer) => .Write,
+        .Some(.Reader) => .Read,
+        .None => .None,
+    }
+    // Nobody owns something by being a collaborator.
+    higher(by_role, lower(t.given, .Admin))
+}
+
+priv fn on_repository(who: Subject, action: Action, r: Repository) -> Verdict {
+    let has = permission(who, r)
+    if r.is_deleted {
+        // Only its owners know that it is still there.
+        if !has.includes(.Owner) || action != .UndeleteRepository { return .Hide }
+        return with_scope(who, .Repository, true)
+    }
+    if !has.includes(.Read) { return .Hide }
+    let needs: Permission = match action {
+        .ReadRepository => .Read,
+        .WriteRepository => .Write,
+        .AdminRepository => .Admin,
+        .ArchiveRepository | .OwnRepository => .Owner,
+        _ => return .Refuse(.Permission),
+    }
+    if !has.includes(needs) { return if who is .Stranger { .Refuse(.SignIn) } else { .Refuse(.Permission) } }
+    let scoped = with_scope(who, .Repository, action != .ReadRepository)
+    if scoped != .Allow { return scoped }
+    if r.is_archived && (action == .WriteRepository || action == .AdminRepository) { return .Refuse(.Archived) }
+    .Allow
+}
+
+priv fn on_organisation(who: Subject, action: Action, o: Organisation) -> Verdict {
+    let role = role_of(who, o)
+    let admin = is_site_admin(who)
+    if o.is_private && role is .None && !admin { return .Hide }
+    let may = match action {
+        .ReadOrganisation => true,
+        .ReadMembers => role is .Some(_) || admin,
+        .CreateInOrganisation => role == .Some(.Owner) || role == .Some(.Writer) || admin,
+        .AdminOrganisation => role == .Some(.Owner) || admin,
+        _ => return .Refuse(.Permission),
+    }
+    if !may { return if who is .Stranger { .Refuse(.SignIn) } else { .Refuse(.Permission) } }
+    with_scope(who, .Organization, action == .CreateInOrganisation || action == .AdminOrganisation)
+}
+
+/// The role of an agent is the lower one of its own and its person's.
+priv fn role_of(who: Subject, o: Organisation) -> Option<Role> {
+    match who {
+        .Stranger => .None,
+        .Known { account, .. } => {
+            if is_limited(who) { return .None }
+            if account.belongs_to is .None { return o.role }
+            match (o.role, o.person_role) {
+                (.Some(a), .Some(b)) => .Some(lower_role(a, b)),
+                _ => .None,
+            }
+        },
+    }
+}
+
+priv fn lower_role(a: Role, b: Role) -> Role {
+    if a == .Reader || b == .Reader { .Reader } else if a == .Writer || b == .Writer { .Writer } else { .Owner }
+}
+
+priv fn on_account(who: Subject, action: Action, id: i64, belongs_to: Option<i64>) -> Verdict {
+    if action == .ReadAccount { return with_scope(who, .User, false) }
+    let account = match who {
+        .Stranger => return .Refuse(.SignIn),
+        .Known { account, .. } => account,
+    }
+    let itself = account.id == id
+    // A person looks after the agents that belong to them.
+    let own = itself || belongs_to == .Some(account.id)
+    match action {
+        .ReadOwnAccount => if own { with_scope(who, .User, false) } else { .Refuse(.Permission) },
+        .WriteOwnAccount => if own && !is_limited(who) { with_scope(who, .User, true) } else { .Refuse(.Permission) },
+        // An agent cannot give itself keys either.
+        .ManageCredentials => if !own || account.belongs_to is .Some(_) { .Refuse(.Permission) }
+            else if in_person(who) { .Allow } else { .Refuse(.InPerson) },
+        _ => .Refuse(.Permission),
+    }
+}
+
+priv fn on_site(who: Subject, action: Action) -> Verdict {
+    match action {
+        .ReadSite => .Allow,
+        .AdminSite => {
+            if who is .Stranger { return .Refuse(.SignIn) }
+            if !is_site_admin(who) { return .Refuse(.Permission) }
+            with_scope(who, .Admin, true)
+        },
+        _ => .Refuse(.Permission),
+    }
+}
+
+priv fn is_site_admin(who: Subject) -> bool {
+    match who {
+        .Stranger => false,
+        .Known { account, credential } => {
+            if credential is .Token { limited: true, .. } { return false }
+            account.is_admin && account.belongs_to is .None
+        },
+    }
+}
+
+/// A token for a few repositories is for those only: not for the site, organisations or the account.
+priv fn is_limited(who: Subject) -> bool { who is .Known { credential: .Token { limited: true, .. }, .. } }
+
+priv fn in_person(who: Subject) -> bool { who is .Known { credential: .Person, .. } }
+
+/// Allows what the credential allows, once the account may.
+priv fn with_scope(who: Subject, area: Area, write: bool) -> Verdict {
+    match who {
+        .Stranger => .Allow,
+        .Known { credential, .. } => match credential {
+            .Person => .Allow,
+            .SshKey => if area == .Repository { .Allow } else { .Refuse(.InPerson) },
+            .Token { scopes, .. } => {
+                for s in scopes { if s.area == area && (s.write || !write) { return .Allow } }
+                .Refuse(.TokenScope { needs: Scope { area, write } })
+            },
+        },
+    }
+}

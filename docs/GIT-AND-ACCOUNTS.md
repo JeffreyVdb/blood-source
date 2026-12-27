@@ -1,0 +1,117 @@
+# Git and accounts: how it works
+
+Decided for phase 2 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where code goes; this file says what the parts promise each other. The tables are in `server/src/store/migrations/0002_accounts_and_repositories.blood`, with a comment on each.
+
+## Who may do what
+
+`bs.access` decides, and nothing else does. `bs.access.decide(subject, action, target)` is a pure function that answers `Allow`, `Hide` or `Refuse`.
+
+- Every entry point (API, Git over HTTP, Git over SSH, web, admin socket) turns its credentials into a `Subject` and asks before it does anything. There is no second path.
+- What is not allowed by a line in that function is denied.
+- `Hide` answers exactly like something that does not exist: same status, same body, no redirect. Whoever may not read a repository gets `Hide`, for every action. `Refuse` (403) is only for people who may see it.
+- Git over HTTP answers 401 to a stranger for private and for missing repositories alike, because `git` asks for a password only then. With credentials, both are 404.
+- Lists and counts are filtered in SQL by the same rules (`bs.access.visible_repositories`), and a test compares that filter with `decide`.
+
+**Permission on a repository** is the highest of:
+- site administrator: `Owner`
+- the owner itself: `Owner`
+- role in the owning organisation: owner → `Owner`, writer → `Write`, reader → `Read`
+- collaborator: `Read`, `Write` or `Admin`
+- anybody, on a public repository: `Read`
+
+`Admin` changes settings and collaborators. Only `Owner` renames, transfers, deletes, or makes a private repository public.
+
+**Then it is limited:**
+- An agent has at most what the person it belongs to has. It gets nothing by itself: give it a role or make it a collaborator. It never administers the site.
+- A token has scopes, named as in Forgejo: `read:repository`, `write:repository`, `read:user`, `write:user`, `read:organization`, `write:organization`, `read:admin`, `write:admin`, `read:issue`, `write:issue`, `read:misc`, `all` and so on. A token may be limited to named repositories. Others then look to it as they look to a stranger.
+- An archived repository takes no changes except unarchiving, transferring and deleting.
+- A disabled account, an agent of a disabled person, and an expired token or session are nobody at all: 401.
+
+Tokens, passwords, SSH keys, sessions and identities can be changed with a session, a password or the command line, never with a token.
+
+## Secrets
+
+`pkg/copenssl` loads the OpenSSL of the system (`libssl.so.3` or newer) when the program starts, with `dlopen`. Reasons: Blood's cryptography and TLS are unaudited; OpenSSL is audited, is on every machine that has OpenSSH, and gets its security updates from the distribution, without a new release of ours. Nothing is vendored that we would have to patch in a hurry. Without it, `serve` does not start and says what to install.
+
+| What | How |
+|---|---|
+| Random values | `RAND_bytes`, 256 bits for anything that lets somebody in |
+| Tokens, sessions, invitations, sign-in state | Shown once. Stored as SHA-256. That is enough because they are random, not chosen by people |
+| Passwords | scrypt, N=2^17, r=8, p=1, 128-bit salt, parameters stored with the hash. At most two at a time, so that guessing cannot use up memory |
+| Comparison | `CRYPTO_memcmp`, or a lookup by hash |
+| Identity provider | TLS with the system's certificate authorities, or `oidc.ca_file`; host name checked; `https` only |
+| ID tokens | RS256, PS256, ES256 and EdDSA by the provider's keys, checked by OpenSSL. `none` and HS256 are refused |
+
+An unknown name and a wrong password cost the same time and get the same answer.
+
+Tokens look like `bs_pat_` and 43 characters (base64url). Clients send `Authorization: token X`, `Authorization: Bearer X`, or Basic with the token as password and any name.
+
+## Local sockets
+
+Only one process opens the data directory, so other commands ask it. Two sockets, one protocol (`bs.link`): frames with one byte of type, four bytes of length (big endian, at most 1 MiB), then the content. The first frame is a JSON request with an `op`.
+
+| Socket | Who | What |
+|---|---|---|
+| `<data>/control.sock`, mode 0600 | The user of the server, root | Hooks of Git, `blood-source admin ...` |
+| `ssh.socket`, mode 0666 in a directory of its own | Checked by `SO_PEERCRED`: root, the server's user, `ssh.user` | `keys` and `session` |
+
+When no server runs, `blood-source admin` takes the lock and does the work itself, with the same function.
+
+## SSH
+
+sshd runs `blood-source ssh keys --socket S %u %t %k` as `AuthorizedKeysCommandUser`. It answers with one line, or none:
+
+```
+restrict,command="/usr/bin/blood-source ssh session --socket S --key 12" ssh-ed25519 AAAA...
+```
+
+`ssh session` only passes bytes. It sends the key's number, `SSH_ORIGINAL_COMMAND`, `GIT_PROTOCOL` and `SSH_CONNECTION`, and the **server** reads the command, asks `bs.access`, and runs Git. So the SSH user needs no rights on the data directory, and pushes over SSH and HTTP take the same path. The server knows exactly `git-upload-pack`, `git-receive-pack` and `git-upload-archive`, with one path. With no command it says hello. Everything else is refused.
+
+## A push
+
+One function, `bs.pushes.receive`, does this for SSH and HTTP.
+
+1. `bs.access` allows it. A row in `pushes` with state `open` is committed.
+2. `git receive-pack` runs. Its input goes from the client through a pipe, never held as a whole. New objects are in Git's quarantine.
+3. The `pre-receive` hook asks the server over `control.sock`. The server refuses names under `refs/blood-source/` and `refs/pull/`. For each ref that is deleted or forced it keeps the old commit in `refs/blood-source/kept/<milliseconds>-<push>-<n>`, durably. Then it commits the proposed changes to `proposed_changes`, and answers yes. Phase 4 puts protected branches here.
+4. From the moment the hook asked, nothing that Git says is passed to the client yet.
+5. Git moves the objects in and updates the refs. The process ends.
+6. The server syncs the directories that Git changed, because Git syncs files but not the entries of refs in their directories.
+7. In one transaction: compare the refs with the table `refs`, write `ref_changes` and an event, update `refs`, close the push.
+8. Now the client gets Git's answer. **So whatever a client was told is on disk, in Git and in the database.** If step 6 or 7 fails, the connection is cut, and the outcome is unknown to the client, which is the truth.
+
+A crash in between leaves an open push. At the next start, before anything is served, the refs of those repositories are compared with the table and the missing changes are written, attributed by `proposed_changes`. A change that nobody proposed gets the account `NULL` and the state `repaired`. After that, all other repositories are compared in the background, which also covers a restored backup.
+
+Changes of refs by the API go the same way, without hooks: `bs.pushes.change_refs`.
+
+## Events
+
+`events` is the only thing later phases read: an increasing number, a kind, the repository, the account, the time, and details in `ref_changes`. Each consumer keeps its position in `event_consumers` and moves it in the same transaction as its own work. So nothing is missed and nothing happens twice.
+
+## Repositories on disk
+
+`<data>/repositories/<k[0..2]>/<k>.git`, `k` being 32 random hexadecimal digits from `repositories.storage_key`. Renaming and transferring change only the database.
+
+- **Create:** make it in `<data>/tmp`, sync, move it to its place, then commit the row. A crash leaves a directory that nobody refers to; `doctor` names it.
+- **Delete:** sets `deleted_at` and `purge_after` (30 days). Undelete clears them. Purging commits a row in `purges` together with the deletion of the repository's row, then removes the directory, then the row in `purges`.
+- Git's configuration of each repository comes from the server with every command (`-c`), not from files that a push could change. `core.fsync=all`, `core.fsyncMethod=fsync`, `receive.fsckObjects=true`, `transfer.hideRefs=refs/blood-source/`, `receive.unpackLimit=1`, `gc.auto=0`, `maintenance.auto=false`, `core.logAllRefUpdates=always`, `uploadpack.allowFilter=true`.
+
+## Maintenance
+
+Runs in the background, one repository at a time, after enough pushes or once a day. It never blocks a push: Git only adds files and removes what it replaced.
+
+- Geometric repack with a multi-pack index and bitmap, commit graph with changed paths.
+- Pruning: `refs/blood-source/kept/` holds what deletes and forced pushes replaced. After 30 days such a ref goes, and the objects that only it held go with the next full repack (`--cruft`). It is the kept ref that promises the 30 days, not the age of a file, because Git takes the age of an object from its pack.
+- A full repack never drops an object younger than 30 days, so a push that is under way is safe.
+
+`<data>/repositories/maintenance.lock`: maintenance and purging hold it exclusively (flock) while they delete files; `backup` holds it shared. So a backup never sees a pack vanish, and pushes do not wait for either.
+
+## Backup
+
+The database first, then each repository in that copy, deleted ones included: refs first, then objects. New objects that arrive meanwhile do no harm. Packs do not change once written, so a pack that the previous backup in the same directory has, with the same name, size and hash, becomes a hard link. `backup verify` reads every byte again and runs `git fsck`.
+
+After a restore the refs can be newer than the database. The comparison at the start brings the database up to date.
+
+## Names
+
+`bs.names` checks account and repository names. Account names and organisation names share one space. 1 to 39 characters, ASCII letters, digits, `-`, `_`, `.`; starting and ending with a letter or digit; no two marks in a row. Repository names: 1 to 100 of the same characters, not `.` or `..`, not ending in `.git`, `.atom`, `.rss`, `.wiki` or `.lock`. Upper and lower case are kept and do not count when comparing. Reserved account names: every first part of an address that the server or the web interface uses.

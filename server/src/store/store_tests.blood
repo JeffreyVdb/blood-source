@@ -119,14 +119,14 @@ test "changed, unknown and skipped migrations are refused" {
         defer { tmp.close()? }
         assert refusal(tmp.path(), second()) is .None
         let changed = second()
-        changed[1].up.push(" ")
+        changed[changed.len() - 1].up.push(" ")
         assert refusal(tmp.path(), changed) is .Some(.ChangedMigration { version: 90, .. })
         let unknown = migrations()
         unknown.push(sql.Migration { version: 95, name: "later", up: "SELECT 1" })
         assert refusal(tmp.path(), unknown) is .Some(.UnknownMigration { version: 90, .. })
         let skipped = migrations()
         skipped.push(sql.Migration { version: 50, name: "between", up: "SELECT 1" })
-        skipped.push(second()[1].clone())
+        skipped.push(second()[migrations().len()].clone())
         assert refusal(tmp.path(), skipped) is .Some(.SkippedMigration { version: 50, .. })
     }
 }
