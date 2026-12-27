@@ -1,0 +1,19 @@
+; SELinux: lets sshd ask Blood Source whose key it is. docs/SSH.md says how to load it.
+;
+; sshd runs "blood-source ssh keys" in its own domain, sshd_t, and that may not reach a service
+; through a socket below /run. What runs after the login is not limited by this.
+
+; A type of its own for /run/blood-source, so that sshd gets this socket and no others.
+(type blood_source_run_t)
+(roletype object_r blood_source_run_t)
+(typeattributeset file_type (blood_source_run_t))
+(typeattributeset non_security_file_type (blood_source_run_t))
+(typeattributeset non_auth_file_type (blood_source_run_t))
+(typeattributeset pidfile (blood_source_run_t))
+(filecon "/var/run/blood-source(/.*)?" any (system_u object_r blood_source_run_t ((s0) (s0))))
+
+(allow sshd_t blood_source_run_t (sock_file (write)))
+
+; The server has no domain of its own and runs as other services without one do. This rule covers
+; them all, but sshd still cannot write to their sockets.
+(allow sshd_t unconfined_service_t (unix_stream_socket (connectto)))
