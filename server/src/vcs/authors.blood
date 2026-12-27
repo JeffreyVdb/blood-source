@@ -28,7 +28,7 @@ priv const LONGEST_LINE: u64 = 65_536
 priv fn stream_authors(repo: Repository, from: ObjectId, without: Option<ObjectId>) -> AuthorStream needs { Machine } fails { Error } {
     let args: Vec<str> = ["rev-list", "--no-commit-header", "--date=raw", "--format=%ad%x09%ae"]
     add_range(mut args, from, without)
-    AuthorStream { stream: open_stream(repo, Command { args, stoppable: true })?, held: std.bytes.Bytes.new(), at: 0, ended: false }
+    AuthorStream { stream: open_stream(repo, Command { args, stoppable: true }, .Long)?, held: std.bytes.Bytes.new(), at: 0, ended: false }
 }
 
 /// The next ones. None is the end, and everything was fine.

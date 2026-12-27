@@ -92,6 +92,7 @@ priv fn of_git(e: bs.vcs.Error) -> bs.work.Failure {
     match e {
         .Busy => .Busy,
         .Unrelated => .Bad(.Unrelated),
+        .TooLarge { .. } => .Bad(.MergeTooLarge),
         _ => .Git { reason: "$e" },
     }
 }

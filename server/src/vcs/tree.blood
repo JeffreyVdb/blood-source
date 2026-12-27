@@ -24,11 +24,13 @@ pub struct TreeItem {
 pub struct TreePage {
     /// A directory comes before what is in it.
     pub items: Vec<TreeItem>,
-    /// How many there are on all pages.
+    /// How many there are on all pages, or [[MOST_COUNTED_IN_TREE]] and one if there are more.
     pub total: u64,
 }
 
 pub const MAX_IN_TREE: u64 = 10_000
+/// So far they are counted. What comes after that is on no page.
+pub const MOST_COUNTED_IN_TREE: u64 = 1_000_000
 
 /// Git goes through all of them for the total. Only those on the page are kept, and only their
 /// sizes looked up, because each means opening an object.
@@ -43,6 +45,11 @@ priv fn page_of_tree(repo: Repository, root: ObjectId, q: TreeQuery) -> TreePage
     if read is .Err(e) {
         Talk.stop(move t)
         fail e.clone()
+    }
+    if out.total > MOST_COUNTED_IN_TREE {
+        Talk.stop(move t)
+        add_item_sizes(repo, mut out.items)?
+        return out
     }
     match try Talk.end(move t) {
         .Ok(_) => (),
@@ -59,6 +66,7 @@ priv fn read_tree_lines(mut t: Talk, q: TreeQuery, mut out: TreePage) needs { Ma
     loop {
         let .Some(line) = t.until(0)? else { break }
         out.total += 1
+        if out.total > MOST_COUNTED_IN_TREE { break }
         if out.total <= q.skip || out.items.len() >= q.limit { continue }
         let tab = std.bytes.find_byte(line, 0, line.len(), '\t')
         let words = split_bytes(line[0..tab], ' ')

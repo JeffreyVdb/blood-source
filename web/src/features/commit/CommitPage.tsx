@@ -196,7 +196,12 @@ function Commit(props: { data: CommitData }) {
                 })}
               </p>
             </Show>
-            <Show when={diff().total > 0} fallback={<p class="lead">{emptyInWords(props.data)}</p>}>
+            <Show
+              when={diff().total > 0}
+              fallback={
+                <p class="lead">{diff().too_large ? changes.tooMuch : emptyInWords(props.data)}</p>
+              }
+            >
               <Diff repo={props.data.repo} diff={diff()} ignoresSpace={props.data.ignores_space} />
             </Show>
           </>

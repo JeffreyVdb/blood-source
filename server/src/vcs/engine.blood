@@ -34,10 +34,9 @@ priv const MIB: u64 = 1_048_576
 priv const GIB: u64 = 1_073_741_824
 /// What a process that answers a question may use at first.
 priv const QUESTION_ROOM: u64 = 268_435_456
-/// The same for the few questions that need more.
+/// The same for the few that need more. Git stores a file of up to 512 MiB as a difference, and then holds
+/// it and the one that it differs from as a whole.
 priv const HEAVY_ROOM: u64 = 1_610_612_736
-/// What a process that writes a diff or an archive may use.
-priv const STREAM_ROOM: u64 = 536_870_912
 
 /// Why this machine's Git cannot be used.
 @derive(Eq, Show)
@@ -77,7 +76,7 @@ pub struct Found {
     /// How many short and long commands may run at once.
     pub short: u64,
     pub long: u64,
-    /// How many questions that need much memory, and how many diffs and archives.
+    /// How many heavy questions, and how many diffs and archives.
     pub heavy: u64 = 2,
     pub streams: u64 = 8,
     /// Bytes of memory for one process that works on a whole repository.
@@ -102,8 +101,11 @@ pub enum Slot {
     /// It answers a question that needed more memory than others may use. There are few of these, so
     /// that they never add up to the memory of the machine, and the others do not wait for them.
     Heavy,
-    /// It writes a diff or an archive for as long as a client takes, and holds what it needs for that.
+    /// It writes a diff, an archive or a very large file for as long as a client takes, and may use as much
+    /// as a heavy question.
     Stream,
+    /// It writes a file for as long as a client takes, and needs little for that.
+    File,
     /// It lasts as long as a client takes, or as a large repository needs.
     Long,
 }
@@ -126,6 +128,7 @@ priv struct Slots {
     priv long: std.sync.Semaphore,
     priv heavy: std.sync.Semaphore,
     priv streams: std.sync.Semaphore,
+    priv files: std.sync.Semaphore,
     priv halted: std.sync.Atomic<bool>,
 }
 
@@ -149,21 +152,20 @@ pub layer Engine.Of(git: Found): Engine {
 priv fn new_slots(git: Found) -> std.sync.Shared<Slots> {
     std.sync.Shared.new(Slots {
         short: std.sync.Semaphore.new(git.short), long: std.sync.Semaphore.new(git.long), heavy: std.sync.Semaphore.new(git.heavy),
-        streams: std.sync.Semaphore.new(git.streams), halted: std.sync.Atomic.new(false),
+        streams: std.sync.Semaphore.new(git.streams), files: std.sync.Semaphore.new(git.long), halted: std.sync.Atomic.new(false),
     })
 }
 priv fn release_slots(move slots: std.sync.Shared<Slots>) { std.sync.Shared.release(move slots) }
 
 priv fn Slots.of(all: Slots, slot: Slot) -> view std.sync.Semaphore from { all } {
-    match slot { .Short => all.short, .Long => all.long, .Heavy => all.heavy, .Stream => all.streams }
+    match slot { .Short => all.short, .Long => all.long, .Heavy => all.heavy, .Stream => all.streams, .File => all.files }
 }
 
 /// What a command with this kind of place may use.
 pub fn Found.allowance(git: Found, slot: Slot) -> Allowance {
     match slot {
-        .Short => Allowance { memory: QUESTION_ROOM, score: 800 },
-        .Heavy => Allowance { memory: HEAVY_ROOM, score: 900 },
-        .Stream => Allowance { memory: STREAM_ROOM, score: 900 },
+        .Short | .File => Allowance { memory: QUESTION_ROOM, score: 800 },
+        .Heavy | .Stream => Allowance { memory: HEAVY_ROOM, score: 900 },
         // Ending one of these costs a client or a night's work more than a page.
         .Long => Allowance { memory: git.large_room, score: 500 },
     }
@@ -176,9 +178,9 @@ pub fn find_git(options: EngineOptions) -> Found needs { Host, std.sys.Env } fai
     // Most of their time the long ones wait for the network.
     let found = Found { program, version: OLDEST, short, long: std.num.max<u64>(short * 2, 16), push_cpu_s: options.push_cpu_s }
     let all = std.num.clamp<u64>(if Sys.memory() == 0 { 8 * GIB } else { Sys.memory() }, GIB, 1024 * GIB)
-    // Together they get a quarter of the memory each. A place that is taken mostly needs far less.
+    // All of a kind together get a quarter and a half of the memory. Most of them need far less than they may.
     found.heavy = std.num.clamp<u64>(all / 4 / HEAVY_ROOM, 1, 8)
-    found.streams = std.num.clamp<u64>(all / 4 / STREAM_ROOM, 2, 32)
+    found.streams = std.num.clamp<u64>(all / 2 / HEAVY_ROOM, 4, 32)
     found.large_room = if options.memory_mb > 0 { std.num.min<u64>(options.memory_mb, 1024 * 1024) * MIB } else { std.num.clamp<u64>(all / 2, 2 * GIB, 16 * GIB) }
     found.version = provide { Engine.Of(found.clone()) } { ask_version(found.program)? }
     found

@@ -92,6 +92,9 @@ priv struct DiffShape {
     additions: u64,
     deletions: u64,
     files: Vec<FileShape>,
+    /// It changes more than anybody can compare here, so nothing is known but that.
+    @std.Json(omit_empty)
+    too_large: Option<bool> = .None,
 }
 
 priv fn change_key(p: Place, kind: str, q: ChangeQuery, more: [u8]) -> str {
@@ -116,6 +119,14 @@ pub fn changes(p: Place, q: ChangeQuery, from: u64, limit_ms: u64) -> Option<str
     let d = match try bs.vcs.VersionControl.diff(p.git, bs.vcs.DiffQuery { head: q.head, base: base_for(q), ignore_space: q.ignore_space, limits, limit_ms }) {
         .Ok(d) => d,
         .Err(.TooSlow) => { took_too_long(key); return .None },
+        .Err(.TooLarge { .. }) => {
+            // It always will be, so nobody has to ask Git again.
+            let none = std.json.encode(DiffShape {
+                base: if q.base is .Some(id) { .Some(id.hex()) } else { .None }, head: q.head.hex(), total: 0, additions: 0, deletions: 0, files: [], too_large: .Some(true),
+            })
+            Cache.put(key, std.bytes.of_str(none))
+            return .Some(none)
+        },
         .Err(e) => fail e,
     }
     let files = d.files[std.num.min(from, d.files.len())..d.files.len()].to_vec()
@@ -196,6 +207,29 @@ priv fn add_sizes(p: Place, mut files: Vec<FileShape>, read: [bool]) needs { Rea
         let is_binary = files[i].binary
         files[i].old = with_size(files[i].old, is_binary, sizes, small, mut at)
         files[i].new = with_size(files[i].new, is_binary, sizes, small, mut at)
+    }
+    name_large(p, mut files)?
+}
+
+/// For how many large files of one answer their content is looked at.
+priv const MOST_LOOKED_AT: u64 = 20
+
+/// Git does not compare what is larger than `MOST_COMPARED`, and says that it is binary. This makes text of it again.
+priv fn name_large(p: Place, mut files: Vec<FileShape>) needs { Reading } fails { bs.vcs.Error } {
+    let left = MOST_LOOKED_AT
+    for i in 0..files.len() {
+        if !files[i].binary { continue }
+        let (is_large, is_text) = (false, true)
+        for s in [files[i].old.clone(), files[i].new.clone()] {
+            let .Some(side) = s else { continue }
+            is_large = is_large || (side.size ?? 0) > bs.vcs.MOST_COMPARED
+        }
+        if !is_large || left == 0 { continue }
+        left -= 1
+        for s in [files[i].old.clone(), files[i].new.clone()] {
+            if s is .Some(side) && bs.vcs.ObjectId.parse(side.id) is .Some(id) && bs.vcs.VersionControl.read_file(p.git, id, 0, 0)?.is_binary { is_text = false }
+        }
+        if is_text { files[i].binary = false; files[i].state = "cut" }
     }
 }
 

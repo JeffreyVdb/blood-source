@@ -456,7 +456,7 @@ priv fn count(at: bs.web.At, m: bs.merges.MergeRequest) -> Option<Changed> needs
     let limits = bs.vcs.DiffLimits { files: 3000, file_lines: 0, lines: 0, bytes: 0 }
     match try bs.vcs.VersionControl.diff(at.git, bs.vcs.DiffQuery { head, base: .Commit(base), context: 0, limits, limit_ms: COUNT_MS }) {
         .Ok(d) => .Some(Changed { files: d.total_files, additions: d.additions, deletions: d.deletions }),
-        .Err(.TooSlow) | .Err(.Busy) => .None,
+        .Err(.TooSlow) | .Err(.Busy) | .Err(.TooLarge { .. }) => .None,
         .Err(e) => fail bs.web.refusal_of_git(e),
     }
 }

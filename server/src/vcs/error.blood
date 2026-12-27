@@ -23,7 +23,8 @@ pub enum Error {
     TooSlow,
     /// The server is stopping, and this can be done again later.
     Halted,
-    /// The answer is larger than it may be.
+    /// The answer is larger than it may be, or finding it takes more memory than any question may use.
+    /// `max` is the limit, in bytes or in what was counted.
     TooLarge { max: u64 },
     /// Git needed more memory than it may use, see docs/GIT-AND-ACCOUNTS.md. The repository is as it was.
     NoRoom,
@@ -51,7 +52,7 @@ pub fn Error.what(e: Error) -> str {
         .Busy => "Too many commands of Git are running.",
         .TooSlow => "Git took too long.",
         .Halted => "The server is stopping.",
-        .TooLarge { max } => "Git had more to say than $max bytes.",
+        .TooLarge { max } => "The answer is larger than it may be, or takes too much memory. The limit is $max.",
         .NoRoom => "Git needs more memory than it may use here.",
         .Damaged { detail } => "It is damaged. Git says: $detail.",
         .Git { command, detail, .. } => "git $command failed. Git says: $detail.",

@@ -239,7 +239,7 @@ pub fn pull_shape(
 @derive(Copy)
 pub struct Counted { pub additions: u64, pub deletions: u64, pub files: u64 }
 
-/// `None` if Git cannot say it in `left_ms`.
+/// `None` if Git cannot say it in `left_ms`, or at all because it is too much.
 pub fn count(git: bs.vcs.Repository, m: bs.merges.MergeRequest, left_ms: u64) -> Option<Counted> needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
     if left_ms == 0 { return .None }
     let limits = bs.vcs.DiffLimits { files: MOST_FILES, file_lines: 0, lines: 0, bytes: 0 }
@@ -248,7 +248,7 @@ pub fn count(git: bs.vcs.Repository, m: bs.merges.MergeRequest, left_ms: u64) ->
     }
     match try bs.vcs.VersionControl.diff(git, bs.vcs.DiffQuery { head, base: .Commit(base), context: 0, limits, limit_ms: left_ms }) {
         .Ok(d) => .Some(Counted { additions: d.additions, deletions: d.deletions, files: d.total_files }),
-        .Err(.TooSlow) | .Err(.Busy) => .None,
+        .Err(.TooSlow) | .Err(.Busy) | .Err(.TooLarge { .. }) => .None,
         .Err(e) => fail bs.work.Failure.Git { reason: "$e" },
     }
 }

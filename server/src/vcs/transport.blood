@@ -58,7 +58,7 @@ priv fn program_of(what: Exchange) -> str {
 /// The refs and abilities, which is what a client of HTTP asks for first.
 priv fn stream_refs(repo: Repository, what: Exchange, o: ExchangeOptions) -> Stream needs { Machine } fails { Error } {
     if what is .Archive { fail invalid("Archives cannot be asked for over HTTP.") }
-    open_stream(repo, exchange_command(repo, what, o, ["--stateless-rpc", "--http-backend-info-refs"])?)?
+    open_stream(repo, exchange_command(repo, what, o, ["--stateless-rpc", "--http-backend-info-refs"])?, .Long)?
 }
 
 priv fn start_session(repo: Repository, what: Exchange, o: ExchangeOptions) -> Session needs { Machine } fails { Error } {
@@ -111,5 +111,7 @@ priv fn stream_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat
     let prefix = TreePath.of(folder) ?? fail invalid("The folder of an archive has to be a path.")
     let name = if format is .Zip { "zip" } else { "tar.gz" }
     let args: Vec<str> = ["archive", "--format=$name", "--prefix=${prefix.lossy()}/", commit.hex()]
-    open_stream(repo, Command { args, settings: ["tar.umask=0022"] })?
+    check_extent(repo, .None, commit, [], MOST_ARCHIVED)?
+    // A large file goes through in pieces, where it is not stored as a difference.
+    open_stream(repo, Command { args, settings: ["tar.umask=0022", BIG_IN_PIECES] }, .Stream)?
 }

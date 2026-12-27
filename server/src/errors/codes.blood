@@ -22,6 +22,7 @@ pub enum Code {
     Busy { with: Work },
     TookTooLong,
     AnswerTooLarge,
+    MergeTooLarge,
     Stopping,
     Failed,
     NoAnswer,
@@ -323,6 +324,7 @@ pub fn Code.said(c: Code) -> Said {
             said_with("busy", [("with", .Word(term.code.clone()))], "The server is busy${term.english}. Try again in a moment.")
         },
         .TookTooLong => said("took-too-long", "This took too long. Ask for less at once, or try again."),
+        .MergeTooLarge => said("merge-too-large", "These branches differ in too much to be merged here. Merge them with your own Git."),
         .AnswerTooLarge => said("answer-too-large", "The answer would be too large. Ask for less at once."),
         .Stopping => said("server-stopping", "The server is stopping."),
         .Failed => said("server-failed", "The server could not do this. Its log says why."),

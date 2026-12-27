@@ -201,7 +201,13 @@ function Files(props: { data: MergeFilesData }) {
           <Show
             when={diff().total > 0}
             fallback={
-              <p class="lead">{props.data.ignores_space ? t.onlyBlanks : t.noDifference}</p>
+              <p class="lead">
+                {diff().too_large
+                  ? changes.tooMuch
+                  : props.data.ignores_space
+                    ? t.onlyBlanks
+                    : t.noDifference}
+              </p>
             }
           >
             <Diff

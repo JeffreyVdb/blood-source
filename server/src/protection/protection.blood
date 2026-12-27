@@ -199,7 +199,11 @@ priv fn add_history(mut out: Vec<Obstacle>, r: bs.repositories.Repository, git: 
     let parting = bs.vcs.VersionControl.merge_base(git, base, head) catch { e => fail git_failed(e) }
     if rule.block_on_outdated && parting != .Some(base) { out.push(.Behind) }
     if shut.is_empty() { return }
-    let paths = bs.vcs.VersionControl.changed_paths(git, .Some(parting ?? base), head) catch { e => fail git_failed(e) }
+    let paths = bs.vcs.VersionControl.changed_paths(git, .Some(parting ?? base), head) catch {
+        // Nobody can say that none of them is among so many files, so the merge has to wait.
+        bs.vcs.Error.TooLarge { max } => return out.push(.ProtectedFiles { paths: shut }),
+        e => fail git_failed(e),
+    }
     let broken = fitting(shut, paths)
     if !broken.is_empty() { out.push(.ProtectedFiles { paths: broken }) }
 }

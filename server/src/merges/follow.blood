@@ -136,7 +136,10 @@ priv fn fit_of(m: MergeRequest, git: bs.vcs.Repository, ours: bs.vcs.ObjectId, t
         return Fit { result: "conflict", conflicts: "[]", merge_base: m.merge_base.clone() }
     }
     if parted == theirs { return Fit { result: "nothing", conflicts: "[]", merge_base: m.merge_base.clone() } }
-    match asked(try bs.vcs.VersionControl.try_merge(git, bs.vcs.MergeQuery { ours, theirs, ignore_blanks }))? {
+    let tried = try bs.vcs.VersionControl.try_merge(git, bs.vcs.MergeQuery { ours, theirs, ignore_blanks })
+    // Git has no room for it, and will not have any the next time. Somebody has to merge it on their own machine.
+    if tried is .Err(.TooLarge { .. }) { return Fit { result: "conflict", conflicts: "[]", merge_base: parted.hex() } }
+    match asked(move tried)? {
         .Clean { .. } => Fit { result: "clean", conflicts: "[]", merge_base: parted.hex() },
         .Conflict { paths } => Fit { result: "conflict", conflicts: "[${std.text.join([json(p.lossy()) for p in paths], ",")}]", merge_base: parted.hex() },
     }

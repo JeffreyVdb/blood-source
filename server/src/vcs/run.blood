@@ -134,6 +134,12 @@ priv fn slot_of(repo: Option<Repository>, cmd: Command) -> Slot {
     if repo is .Some(r) && r.is_roomy && cmd.slot is .Short { .Heavy } else { cmd.slot }
 }
 
+/// How a question fails that needs more memory than any may use: whoever asked can only ask for less.
+priv fn too_large(e: Error) -> Error { if e is .NoRoom { .TooLarge { max: HEAVY_ROOM } } else { e.clone() } }
+
+/// With this, Git reads files of more than 16 MiB in pieces, if they are stored as a whole.
+priv const BIG_IN_PIECES: str = "core.bigFileThreshold=16m"
+
 /// Does something with Git that needs little memory for nearly every repository. If that was not
 /// enough, does it again from the start, as one of the few that may use much. So `body` must not leave
 /// anything behind that matters if it fails.
@@ -146,6 +152,7 @@ priv fn in_room<T>(repo: Repository, body: |Repository| -> Result<T, Error> from
             now.is_roomy = true
             continue
         }
+        if got is .Err(e) { fail too_large(e) }
         return got?
     }
 }

@@ -208,7 +208,7 @@ priv fn find_entry(repo: Repository, root: ObjectId, path: TreePath) -> Option<E
 priv fn talk_to_file(repo: Repository, id: ObjectId, slot: Slot, limit_ms: u64) -> (Talk, u64) needs { Machine } fails { Error } {
     let line = std.bytes.of_str(id.hex())
     line.push(0)
-    let t = talk_about(repo, Command { args: ["cat-file", "--batch", "-Z"], slot, limit_ms }, line)?
+    let t = talk_about(repo, Command { args: ["cat-file", "--batch", "-Z"], settings: [BIG_IN_PIECES], slot, limit_ms }, line)?
     let found = try read_head(mut t)
     match move found {
         .Ok(.Some(head)) if head.kind is .Blob => (move t, head.size),
@@ -247,7 +247,20 @@ priv fn read_file_part(repo: Repository, id: ObjectId, from: u64, most: u64) -> 
 }
 
 priv fn stream_file(repo: Repository, id: ObjectId) -> Stream needs { Machine } fails { Error } {
-    let (t, size) = talk_to_file(repo, id, .Long, STREAM_MS)?
+    let (t, size) = talk_to_file(repo, id, .File, STREAM_MS)?
+    if size > MOST_IN_ROOM {
+        // Its size is known now, and it can need more memory than this process has.
+        Talk.stop(move t)
+        let (again, _) = talk_to_file(repo, id, .Stream, STREAM_MS)?
+        return stream_of(move again, size)
+    }
+    stream_of(move t, size)
+}
+
+/// Git needs about three times this for a file that is stored as a difference.
+priv const MOST_IN_ROOM: u64 = 50_331_648
+
+priv fn stream_of(move t: Talk, size: u64) -> Stream {
     let Talk { child, got, at, command, dir, .. } = move t
     Stream { child: .Some(move child), held: got, at, size: .Some(size), left: .Some(size), command, dir }
 }

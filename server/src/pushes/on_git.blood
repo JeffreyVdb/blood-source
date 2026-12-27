@@ -31,7 +31,10 @@ pub layer Git.Real: Git needs { bs.vcs.VersionControl, sql.Db } {
         let repo = bs.vcs.Repository { dir: path.clone(), incoming: quarantine.clone() }
         let from: Option<bs.vcs.ObjectId> = match old { .Some(id) => .Some(object_of(id)?), .None => .None }
         let to = object_of(new)?
-        bs.vcs.VersionControl.changed_paths(repo, from, to) catch { e => fail failed(e) }
+        bs.vcs.VersionControl.changed_paths(repo, from, to) catch {
+            bs.vcs.Error.TooLarge { max } => fail GitFailed { reason: "more than ${bs.vcs.MOST_CHANGED} files differ from what was there, too many to look for protected ones" },
+            e => fail failed(e),
+        }
     }
     fn parting(path: str, quarantine: Option<str>, a: str, b: str) -> Option<str> fails { GitFailed } {
         let repo = bs.vcs.Repository { dir: path.clone(), incoming: quarantine.clone() }

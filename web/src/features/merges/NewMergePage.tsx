@@ -145,7 +145,11 @@ function New(props: { data: NewMergeData }) {
             </p>
           }
         >
-          {(diff) => <Diff repo={source()} diff={diff()} ignoresSpace={false} />}
+          {(diff) => (
+            <Show when={!diff().too_large} fallback={<p class="lead">{changes.tooMuch}</p>}>
+              <Diff repo={source()} diff={diff()} ignoresSpace={false} />
+            </Show>
+          )}
         </Show>
       </Show>
     </>

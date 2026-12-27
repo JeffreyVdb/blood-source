@@ -1837,6 +1837,10 @@ msgctxt "errors.answer-too-large"
 msgid "The answer would be too large. Ask for less at once."
 msgstr ""
 
+msgctxt "errors.merge-too-large"
+msgid "These branches differ in too much to be merged here. Merge them with your own Git."
+msgstr ""
+
 msgctxt "errors.author-as-reviewer"
 msgid "The author of a merge request cannot be asked to review it. An agent counts as the person it belongs to."
 msgstr ""
@@ -4213,6 +4217,11 @@ msgstr ""
 #. Below the changed lines.
 msgctxt "diff.tooLong"
 msgid "This file is too long to be shown whole. These are its first changes."
+msgstr ""
+
+#. In the place of all changes of a commit, a comparison or a merge request.
+msgctxt "diff.tooMuch"
+msgid "This changes too many files to be compared here. Compare them with your own Git."
 msgstr ""
 
 #. In the place of the changed lines.

@@ -24,8 +24,8 @@ pub fn Stream.size(s: Stream) -> Option<u64> { s.size }
 
 /// Starts a command whose output is the content. Fails here if Git fails before it wrote anything,
 /// so that whoever sends it on can still answer with an error.
-priv fn open_stream(repo: Repository, move cmd: Command) -> Stream needs { Machine } fails { Error } {
-    cmd.slot = .Long
+priv fn open_stream(repo: Repository, move cmd: Command, slot: Slot) -> Stream needs { Machine } fails { Error } {
+    cmd.slot = slot
     cmd.limit_ms = STREAM_MS
     if cmd.stoppable && Engine.is_halted() { fail .Halted }
     let child = start_git(.Some(repo.clone()), cmd)?
@@ -37,7 +37,7 @@ priv fn open_stream(repo: Repository, move cmd: Command) -> Stream needs { Machi
         .Ok(_) => { s.held = move first },
         .Err(e) => {
             close_stream(move s)
-            fail e
+            fail too_large(e)
         },
     }
     s

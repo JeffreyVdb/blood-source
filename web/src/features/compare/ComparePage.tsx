@@ -207,7 +207,12 @@ function Compare(props: { data: CompareData }) {
               }
             >
               {(diff) => (
-                <Show when={diff().total > 0} fallback={<p class="lead">{nothing(props.data)}</p>}>
+                <Show
+                  when={diff().total > 0}
+                  fallback={
+                    <p class="lead">{diff().too_large ? changes.tooMuch : nothing(props.data)}</p>
+                  }
+                >
                   <Diff repo={repo()} diff={diff()} ignoresSpace={props.data.ignores_space} />
                 </Show>
               )}
