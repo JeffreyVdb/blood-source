@@ -359,6 +359,31 @@ class Repositories(Case):
         # Otherwise the addresses here are wrong, and this shows nothing.
         self.assertGreater(seen, len(paths) - 9)
 
+    def test_what_gt_asks_for(self):
+        """The merge request of a commit, the repositories of a team and all organisations, and to whom they say nothing."""
+        self.create("hidden", private=True)
+        self.write("a.txt", "1", repo="bob/hidden")
+        self.ask("bob", "POST", "repos/bob/hidden/branches", {"new_branch_name": "topic"}, 201)
+        head = self.write("b.txt", "2", repo="bob/hidden", branch="topic")["commit"]["sha"]
+        self.ask("bob", "POST", "repos/bob/hidden/pulls", {"title": "Secret", "head": "topic", "base": "main"}, 201)
+        self.ask("bob", "GET", f"repos/bob/hidden/commits/{head}/pull", want=404)
+        self.ask("bob", "POST", "repos/bob/hidden/pulls/1/merge", {"Do": "merge"})
+        merged = self.ask("bob", "GET", "repos/bob/hidden/pulls/1")["merge_commit_sha"]
+        self.assertEqual(self.ask("bob", "GET", f"repos/bob/hidden/commits/{merged}/pull")["title"], "Secret")
+        for who in (None, "carol"):
+            hidden, never = (self.raw(who, "GET", f"/api/v1/repos/bob/{name}/commits/{merged}/pull") for name in ("hidden", "never"))
+            self.assertEqual((hidden[0], hidden[1].replace(b"hidden", b"never")), (404, never[1]))
+
+        self.ask("bob", "POST", "orgs", {"username": "guild", "visibility": "private"}, 201)
+        self.ask("bob", "POST", "orgs/guild/repos", {"name": "plans", "private": True}, 201)
+        for team in self.ask("bob", "GET", "orgs/guild/teams"):
+            self.assertEqual([r["full_name"] for r in self.ask("bob", "GET", f"teams/{team['id']}/repos", shape=["Repository"])], ["guild/plans"])
+            there, never = (self.raw("carol", "GET", f"/api/v1/teams/{number}/repos") for number in (team["id"], 990001))
+            self.assertEqual(there[:2], never[:2])
+            self.assertEqual(there[0], 404)
+        self.assertEqual([o["username"] for o in self.ask("ada", "GET", "admin/orgs")], ["guild"])
+        self.ask("bob", "GET", "admin/orgs", want=403)
+
     def test_what_cannot_be_there_yet(self):
         self.create()
         one = "repos/bob/tool"

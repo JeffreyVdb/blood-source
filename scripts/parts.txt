@@ -57,3 +57,10 @@ required file tests/merges/torment.py
 required file tests/merges/full_disk.py
 required file tests/tasks/run.py
 required file tests/hooks/run.py
+required file tests/agents/run.py
+required file tests/clients/run.py
+required file tests/clients/steps.py
+required file tests/clients/world.py
+required file tests/clients/shapes.json
+required file scripts/clients.lock
+required file scripts/fetch-clients

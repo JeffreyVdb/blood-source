@@ -194,6 +194,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("POST /api/v1/orgs", 401, 201),
         ("GET /api/v1/user/repos", 401, 200),
         ("POST /api/v1/user/repos", 401, 201),
+        ("GET /api/blood-source/v1/waiting", 401, 200),
         ("GET /api/blood-source/v1/deleted-repositories", 401, 200),
         ("POST /api/blood-source/v1/deleted-repositories/{id}/undelete", 401, 404),
         ("GET /api/blood-source/v1/agents", 401, 200),
@@ -259,6 +260,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("DELETE /api/v1/orgs/{org}/labels/{id}", 404, 404),
         ("GET /api/v1/teams/{id}", 401, 404),
         ("GET /api/v1/teams/{id}/members", 401, 404),
+        ("GET /api/v1/teams/{id}/repos", 401, 404),
         ("GET /api/v1/teams/{id}/members/{username}", 401, 404),
         ("PUT /api/v1/teams/{id}/members/{username}", 401, 404),
         ("DELETE /api/v1/teams/{id}/members/{username}", 401, 404),
@@ -268,6 +270,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
 
         // For administrators.
         ("GET /api/v1/admin/users", 401, 403),
+        ("GET /api/v1/admin/orgs", 401, 403),
         ("POST /api/v1/admin/users", 401, 403),
         ("PATCH /api/v1/admin/users/{username}", 401, 403),
         ("DELETE /api/v1/admin/users/{username}", 401, 403),

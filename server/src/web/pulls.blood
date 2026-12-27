@@ -6,6 +6,7 @@ priv const LIST: u32 = 1
 priv const CREATE: u32 = 2
 priv const PINNED: u32 = 3
 priv const BY_BRANCHES: u32 = 4
+priv const OF_COMMIT: u32 = 40
 priv const GET: u32 = 5
 priv const EDIT: u32 = 6
 priv const COMMITS: u32 = 7
@@ -38,6 +39,7 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Delete, path: "$base/{index}/merge", id: CANCEL },
         bs.web.Route { method: .Post, path: "$base/{index}/update", id: UPDATE },
         bs.web.Route { method: .Get, path: "$base/{index}/{head}", id: BY_BRANCHES, policy: http.RoutePolicy { encoding: .Encoded } },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/commits/{ref}/pull", id: OF_COMMIT, policy: http.RoutePolicy { encoding: .Encoded } },
         bs.web.Route { method: .Delete, path: "$own/{index}/branch", id: DELETE_BRANCH },
         bs.web.Route { method: .Post, path: "$own/{index}/branch", id: RESTORE_BRANCH },
     ]
@@ -59,6 +61,12 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             let head = std.text.from_utf8_lossy(bs.web.unescape(bs.web.word(call, "head")?))
             let found = bs.web.from_work(try bs.merges.Merges.find(at.who, at.it.id, base, bs.merges.Head.parse(head)))?
             reply(mut call, at, 200, found)?
+        },
+        OF_COMMIT => {
+            let f = bs.merges.Filter { state: .All, merge_commit: .Some(bs.web.word(call, "ref")?) }
+            let found = bs.web.from_work(try bs.merges.Merges.list(at.who, at.it.id, f))?
+            if found.items.is_empty() { fail bs.web.missing() }
+            reply(mut call, at, 200, found.items[0])?
         },
         GET => {
             let name = bs.web.word(call, "index")?
@@ -354,10 +362,12 @@ priv fn edit(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fail
     let number = index(call)?
     let e = bs.web.read_large_json<EditPull>(mut call, MOST_JSON)?
     let c = bs.merges.Edit {
-        body: e.body, version: e.content_version, maintainers_may_edit: e.allow_maintainer_edit, assignees: names(e.assignee, e.assignees), labels: e.labels,
-        milestone: e.milestone,
+        body: e.body, version: e.content_version, maintainers_may_edit: e.allow_maintainer_edit, labels: e.labels,
+        // gt and fj send 0 and an empty name for what they do not want to change, unlike for an issue.
+        milestone: if e.milestone == .Some(0) { .None } else { e.milestone },
+        assignees: if (e.assignee ?? "") == "" && e.assignees is .None { .None } else { names(e.assignee, e.assignees) },
     }
-    // Clients send empty texts for what they do not want to change.
+    // The same goes for empty texts.
     if e.title is .Some(text) && text.trim() != "" {
         let (title, is_draft) = bs.merges.read_title(text)
         c.title = .Some(title)
@@ -464,7 +474,8 @@ priv fn merge(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fai
         when_ready: b.merge_when_checks_succeed ?? false, commit: filled(b.MergeCommitID, b.merge_commit_id), committer,
     }
     match try bs.merges.Merges.merge(at.who, at.it.id, number, wish) {
-        .Ok(_) => call.reply(http.Response.empty(200))?,
+        .Ok(.Merged { .. }) => call.reply(http.Response.empty(200))?,
+        .Ok(.Waiting) => call.reply(http.Response.empty(201))?,
         // Here Forgejo says 405 for what the rules or the state do not allow.
         .Err(.Forbidden(code)) => fail bs.web.refuse(405, code),
         .Err(e) => fail bs.web.refusal_of_work(e),

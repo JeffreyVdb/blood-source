@@ -110,7 +110,8 @@ priv fn on_one(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { 
     }
 }
 
-priv fn list(mut call: httpd.Call, who: bs.access.Subject, f: bs.repositories.Filter) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+/// Answers with one page of what `f` describes.
+pub fn list(mut call: httpd.Call, who: bs.access.Subject, f: bs.repositories.Filter) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     bs.web.reply_json(mut call, 200, find(mut call, who, f)?)?
 }
 

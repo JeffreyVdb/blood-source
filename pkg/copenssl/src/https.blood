@@ -12,7 +12,7 @@ priv const MAX_LINE: u64 = 1024
 priv const BLOCK: u64 = 16_384
 
 @derive(Copy, Eq, Show)
-pub enum Method { Get, Post }
+pub enum Method { Get, Post, Put, Patch, Delete }
 
 pub struct Request {
     pub method: Method = .Get,
@@ -94,7 +94,7 @@ pub fn send(request: Request, ca_file: Option<str>, limits: Limits) -> Reply nee
     check(Sys.cos_open(request.host, address, request.port.to_u32(), secure, ca_file ?? "", limits.connect_ms, limits.time_ms, mut handle))?
     defer Sys.cos_close(handle)
     check(Sys.cos_write(handle, text))?
-    let source = Incoming { handle, data: std.bytes.Bytes.new(), over: false }
+    let source = Incoming { handle, secure: request.secure, data: std.bytes.Bytes.new(), over: false }
     read_reply(mut source, limits)?
 }
 
@@ -113,12 +113,12 @@ priv fn head_of(r: Request) -> std.bytes.Bytes fails { Failure } {
     }
     let host = if r.host.contains(":") { "[${r.host}]" } else { r.host.clone() }
     let out = std.bytes.Bytes.new()
-    out.push_str(match r.method { .Get => "GET ", .Post => "POST " })
+    out.push_str(match r.method { .Get => "GET ", .Post => "POST ", .Put => "PUT ", .Patch => "PATCH ", .Delete => "DELETE " })
     out.push_str(r.target)
     out.push_str(" HTTP/1.1\r\nHost: $host")
     if r.port != (if r.secure { 443u16 } else { 80 }) { out.push_str(":${r.port}") }
     out.push_str("\r\nConnection: close\r\nAccept-Encoding: identity\r\n")
-    if r.method == .Post { out.push_str("Content-Length: ${r.body.len()}\r\n") }
+    if r.method != .Get { out.push_str("Content-Length: ${r.body.len()}\r\n") }
     for h in r.headers {
         if h.0 == "" || h.0.contains(":") || h.0.contains(" ") || !is_plain(h.0) || !is_plain(h.1) {
             fail problem(.Usage, "a header holds characters that are not allowed")
@@ -132,6 +132,7 @@ priv fn head_of(r: Request) -> std.bytes.Bytes fails { Failure } {
 /// What has arrived and was not used yet.
 priv struct Incoming {
     handle: u64,
+    secure: bool,
     data: std.bytes.Bytes,
     /// The server said that nothing more comes.
     over: bool,
@@ -198,7 +199,7 @@ priv fn read_reply(mut in: Incoming, limits: Limits) -> Reply needs { Sys } fail
             let body = std.bytes.Bytes.new()
             if status == 204 || status == 304 { return Reply { status, headers, body } }
             let is_whole = true
-            read_body(mut in, headers, mut body, limits.max_body) catch {
+            read_body(mut in, headers, mut body, limits) catch {
                 e => if limits.any_body { is_whole = false } else { fail e },
             }
             return Reply { status, headers, body, is_whole }
@@ -248,7 +249,8 @@ priv fn only_header(headers: Vec<(str, str)>, name: str) -> Option<str> fails { 
 priv fn too_large() -> Failure { problem(.TooLarge, "the answer is too large") }
 
 /// Reads the body into `out`, which has at most `most` bytes, also after a failure.
-priv fn read_body(mut in: Incoming, headers: Vec<(str, str)>, mut out: std.bytes.Bytes, most: u64) needs { Sys } fails { Failure } {
+priv fn read_body(mut in: Incoming, headers: Vec<(str, str)>, mut out: std.bytes.Bytes, limits: Limits) needs { Sys } fails { Failure } {
+    let most = limits.max_body
     let length = only_header(headers, "content-length")?
     if only_header(headers, "transfer-encoding")? is .Some(coding) {
         if length is .Some(_) || std.text.ascii_lower_str(coding) != "chunked" { fail no_http() }
@@ -259,7 +261,9 @@ priv fn read_body(mut in: Incoming, headers: Vec<(str, str)>, mut out: std.bytes
         take_most(mut in, parse_number(text, 10) ?? fail no_http(), mut out, most)?
         return
     }
-    // Until the server ends the connection. With TLS, a connection that is cut fails in `more`.
+    // Until the server ends the connection. With TLS, a connection that is cut fails in `more`. Without it nobody can
+    // tell the two apart, so only a caller who takes any body gets this one.
+    if !in.secure && !limits.any_body { fail problem(.Cut, "the answer does not say how long it is") }
     while true {
         let room = most - out.len()
         let part = std.num.min(room, in.data.len())

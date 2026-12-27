@@ -224,14 +224,25 @@ class Issues(Case):
     def test_milestones(self):
         a = self.ask("bob", "POST", f"{ONE}/milestones", {"title": "later", "description": "x", "state": "closed"}, 201, "Milestone")
         self.ask("bob", "POST", f"{ONE}/milestones", {"title": "2.0", "due_on": "2030-01-01T00:00:00Z"}, 201)
-        self.assertEqual([m["title"] for m in self.ask(None, "GET", f"{ONE}/milestones", shape=["Milestone"])], ["2.0"])
+        # Without a state all of them, as Forgejo does and fj expects.
+        self.assertEqual([m["title"] for m in self.ask(None, "GET", f"{ONE}/milestones", shape=["Milestone"])], ["2.0", "later"])
+        self.assertEqual([m["title"] for m in self.ask(None, "GET", f"{ONE}/milestones?state=open")], ["2.0"])
         self.assertEqual([m["title"] for m in self.ask(None, "GET", f"{ONE}/milestones?state=all&name=LAT")], ["later"])
         self.assertEqual(self.ask(None, "GET", f"{ONE}/milestones/later", shape="Milestone")["id"], a["id"])
         self.assertEqual(self.ask("bob", "PATCH", f"{ONE}/milestones/{a['id']}", {"state": "open"}, 200, "Milestone")["description"], "x")
+        self.assertEqual(self.ask("bob", "PATCH", f"{ONE}/milestones/{a['id']}", {"title": ""})["title"], "later")
         self.ask("bob", "POST", f"{ONE}/milestones", {}, 422)
         self.open("in it", milestone=a["id"])
         self.ask("bob", "DELETE", f"{ONE}/milestones/later", want=204)
         self.assertIsNone(self.ask(None, "GET", f"{ONE}/issues/1")["milestone"])
+
+    def test_what_command_lines_leave_empty(self):
+        """gt sends every field, and an empty one means that nobody gave it."""
+        self.open("Kept", assignees=["bob"])
+        self.assertEqual(self.ask("bob", "PATCH", f"{ONE}/issues/1", {"title": "", "body": "new"}, 201)["title"], "Kept")
+        self.assertIsNone(self.ask("bob", "PATCH", f"{ONE}/issues/1", {"assignee": ""}, 201)["assignees"])
+        self.assertEqual([i["number"] for i in self.ask(None, "GET", f"{ONE}/issues?type=all")], [1])
+        self.ask(None, "GET", f"{ONE}/issues?type=some", want=422)
 
     def test_lists_and_their_pages(self):
         for n in range(1, 6):

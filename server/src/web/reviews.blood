@@ -68,7 +68,12 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
     match id {
         LIST => list(mut call, at)?,
         CREATE => create(mut call, at)?,
-        GET => reply_review(mut call, at, of(call, at)?, bs.web.number(call, "id")?)?,
+        GET => {
+            let (of, id) = (of(call, at)?, bs.web.number(call, "id")?)
+            if id < REQUESTS { return reply_review(mut call, at, of, id)? }
+            let one = one_request(call, at, of, id)?
+            bs.web.reply_json(mut call, 200, one[0])?
+        },
         SUBMIT => submit(mut call, at)?,
         DELETE => {
             sent(try bs.reviews.Reviews.discard(at.who, of(call, at)?, bs.web.number(call, "id")?))?
@@ -297,9 +302,15 @@ pub fn comment_shape(c: bs.reviews.LineComment, head: str, user: Option<bs.web.U
 priv fn list(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let of = of(call, at)?
     let all = sent(try bs.reviews.Reviews.list(at.who, of))?
+    let asked = sent(try bs.reviews.Reviews.requests(at.who, of))?
     let page = bs.web.wanted_page(call)
     let shapes = review_shapes(call, at, of, bs.web.on_page(all, page))?
-    bs.web.set_page_headers(mut call, page, all.len().to_i64())
+    // Those who are asked stand behind the reviews.
+    let last = std.num.min(page.offset() + page.size(), all.len() + asked.len())
+    let now: Vec<bs.reviews.Request> = []
+    for i in std.num.max(page.offset(), all.len())..std.num.max(last, all.len()) { now.push(asked[i - all.len()]) }
+    for s in move request_shapes(call, at, of, now)? { shapes.push(s) }
+    bs.web.set_page_headers(mut call, page, (all.len() + asked.len()).to_i64())
     bs.web.reply_json(mut call, 200, shapes)?
 }
 
@@ -325,7 +336,7 @@ priv fn submit(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fa
     reply_review(mut call, at, of, id)?
 }
 
-/// Answers with an entry for each who is asked now, as Forgejo does. They are no reviews, so they have no number.
+/// Answers with an entry for each who is asked now, as Forgejo does.
 priv fn ask(mut call: httpd.Call, at: bs.web.At, is_asked: bool) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let of = of(call, at)?
     let _ = sent(try bs.reviews.Reviews.requests(at.who, of))?
@@ -338,17 +349,32 @@ priv fn ask(mut call: httpd.Call, at: bs.web.At, is_asked: bool) needs { bs.web.
         bs.web.reply_nothing(mut call)?
         return
     }
+    bs.web.reply_json(mut call, 201, request_shapes(call, at, of, now)?)?
+}
+
+/// Whoever is asked for a review is among the reviews at Forgejo and Gitea, and gt shows the reviewers from there.
+/// Reviews and comments have smaller numbers than this one and the number of the account together.
+priv const REQUESTS: i64 = 2_000_000_000_000
+
+priv fn request_shapes(call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, all: Vec<bs.reviews.Request>) -> Vec<ReviewShape> needs { bs.web.Services } fails { bs.accounts.Problem } {
     let url = pull_url(call, at, of)
     let people = People { known: Map.new() }
     let out: Vec<ReviewShape> = []
-    for r in now {
+    for r in all {
         let time = bs.web.time_text(r.requested_at)
         out.push(ReviewShape {
-            id: 0, user: people.find(call, at.who, r.account_id)?, team: .None, state: "REQUEST_REVIEW", body: "", commit_id: "", stale: false, official: false,
-            dismissed: false, comments_count: 0, submitted_at: time.clone(), updated_at: time, html_url: url.clone(), pull_request_url: url.clone(),
+            id: REQUESTS + r.account_id, user: people.find(call, at.who, r.account_id)?, team: .None, state: "REQUEST_REVIEW", body: "", commit_id: "", stale: false,
+            official: false, dismissed: false, comments_count: 0, submitted_at: time.clone(), updated_at: time, html_url: url.clone(), pull_request_url: url.clone(),
         })
     }
-    bs.web.reply_json(mut call, 201, out)?
+    out
+}
+
+/// The one with this number, and never an empty list.
+priv fn one_request(call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, id: i64) -> Vec<ReviewShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let all = [r for r in sent(try bs.reviews.Reviews.requests(at.who, of))? if REQUESTS + r.account_id == id]
+    if all.is_empty() { fail bs.web.missing() }
+    request_shapes(call, at, of, all)?
 }
 
 // Comments at lines.
@@ -357,6 +383,11 @@ priv fn at_lines(mut call: httpd.Call, at: bs.web.At, id: u32) needs { bs.web.Se
     let (of, review) = (of(call, at)?, bs.web.number(call, "id")?)
     match id {
         COMMENTS => {
+            if review >= REQUESTS {
+                let _ = one_request(call, at, of, review)?
+                let none: Vec<CommentShape> = []
+                return bs.web.reply_json(mut call, 200, none)?
+            }
             let all = sent(try bs.reviews.Reviews.comments(at.who, at.git, of, review))?
             bs.web.reply_json(mut call, 200, comment_shapes(call, at, of, all, head_of(at, of)?)?)?
         },

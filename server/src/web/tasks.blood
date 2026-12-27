@@ -70,9 +70,9 @@ priv struct Overview {
     counts: bs.tasks.Totals,
 }
 
-/// [[bs.tasks.ScheduleState]] with times as texts.
+/// [[bs.tasks.ScheduleState]] with times as texts. The page of administrators shows the same.
 @derive(std.Json)
-priv struct Schedule {
+pub struct Schedule {
     kind: str,
     rule: Option<str>,
     other_name: Option<str>,
@@ -86,7 +86,7 @@ priv struct Schedule {
 }
 
 @derive(std.Json)
-priv struct Task {
+pub struct Task {
     id: i64,
     kind: str,
     subject: str,
@@ -101,7 +101,7 @@ priv struct Task {
     failed_at: Option<str>,
 }
 
-priv fn show_schedule(s: bs.tasks.ScheduleState) -> Schedule {
+pub fn show_schedule(s: bs.tasks.ScheduleState) -> Schedule {
     Schedule {
         kind: s.kind.clone(), rule: s.rule.clone(), other_name: s.other_name.clone(), next_at: bs.web.time_or_none(s.next_at), runs: s.runs,
         last_started_at: bs.web.time_or_none(s.last_started_at), last_finished_at: bs.web.time_or_none(s.last_finished_at),
@@ -109,7 +109,7 @@ priv fn show_schedule(s: bs.tasks.ScheduleState) -> Schedule {
     }
 }
 
-priv fn show_task(t: bs.tasks.TaskState) -> Task {
+pub fn show_task(t: bs.tasks.TaskState) -> Task {
     Task {
         id: t.id, kind: t.kind.clone(), subject: t.subject.clone(), state: t.state.clone(), due_at: bs.web.time_text(t.due_at),
         runs_again: t.runs_again, attempts: t.attempts, step: some(t.step), last_error: some(t.last_error), created_at: bs.web.time_text(t.created_at),

@@ -128,6 +128,8 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /pulls/{index}", 200, 200, 200, 200),
         ("PATCH /pulls/{index}", 401, 403, 201, 201),
         ("GET /pulls/{index}/{head}", 200, 200, 200, 200),
+        // No merge request brought this commit.
+        ("GET /commits/{ref}/pull", 404, 404, 404, 404),
         ("GET /pulls/{index}/commits", 200, 200, 200, 200),
         ("GET /pulls/{index}/files", 200, 200, 200, 200),
         ("GET /pulls/{index}/merge", 404, 404, 404, 404),
@@ -234,6 +236,8 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PUT /board/cards/{number}", 401, 403, 200, 200),
         ("DELETE /board/cards/{number}", 401, 403, 204, 204),
         ("GET /issues/{index}/mentions", 200, 200, 200, 200),
+        ("GET /issues/{index}/brief", 200, 200, 200, 200),
+        ("GET /pulls/{index}/brief", 200, 200, 200, 200),
         ("POST /rendered", 401, 200, 200, 200),
         ("GET /templates", 200, 200, 200, 200),
         // The file is no form. What it answers with one is in tests/templates/run.py.
@@ -334,8 +338,11 @@ priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std
     }
     // The first route takes the slashes only written like this, and the second one only as they are.
     let written = if last.starts_with("{") { value.replace("/", "%2F") } else { value }
+    // Number 1 is a merge request, and 2 an issue.
+    let is_issue = r.path.ends_with("/issues/{index}/brief") || (r.path.ends_with("/{repo}/issues/{index}") && r.path.starts_with(bs.web.page.BASE))
+    let number = if r.id / IDS == REVIEWS { "7" } else if is_issue { "2" } else { "1" }
     let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{index}/topic", "main/topic").replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
-        .replace("{index}", if r.id / IDS == REVIEWS { "7" } else if r.path.ends_with("/{repo}/issues/{index}") && r.path.starts_with(bs.web.page.BASE) { "2" } else { "1" }).replace("/{id}", "/1000000000001").replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{ref}", "side%2Fx")
+        .replace("{index}", number).replace("/{id}", "/1000000000001").replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{ref}", "side%2Fx")
     // The board. The numbers below 0 are the columns that every board begins with.
     let (its_id, issue) = ids_in(t, name)
     let column = if r.path.contains("/issues/") { "-1" } else { "-2" }

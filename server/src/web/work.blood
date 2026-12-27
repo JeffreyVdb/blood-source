@@ -1,6 +1,605 @@
-/// Issues and merge requests in one short answer each, for agents and our own command line.
+/// Issues and merge requests in one short answer each, for agents and our own command line, and what waits for
+/// somebody. docs/AGENT-ACCESS.md lists the addresses and their limits.
+///
+/// Every part comes from the service that has it, which decides what whoever asks may know. What does not fit
+/// is cut off, and `cut` says so in words, with where the rest is.
 namespace bs.web.work
 
-pub fn routes() -> Vec<bs.web.Route> { [] }
+priv const ISSUE: u32 = 1
+priv const MERGE_REQUEST: u32 = 2
+priv const WAITING: u32 = 3
 
-pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } { () }
+priv const OWN: str = "/api/blood-source/v1"
+
+/// How many bytes of a text are in an answer, unless somebody asks with `full=true`.
+priv const MOST_BODY: u64 = 8_000
+priv const MOST_COMMENT: u64 = 2_000
+/// How many bytes of code stand above a conversation, and how many lines.
+priv const MOST_CODE: u64 = 1_500
+priv const CODE_LINES: u64 = 8
+/// How many comments come at once if nobody says.
+priv const USUAL_COMMENTS: u64 = 20
+priv const MOST_CONVERSATIONS: u64 = 20
+priv const MOST_REVIEWS: u64 = 20
+priv const MOST_CHECKS: u64 = 50
+priv const MOST_FILES: u64 = 50
+priv const MOST_TASKS: u64 = 50
+/// How many of each kind wait on one page if nobody says.
+priv const USUAL_WAITING: u64 = 10
+/// How long Git may count changed lines.
+priv const COUNT_MS: u64 = 2_000
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "$OWN/repos/{owner}/{repo}/issues/{index}/brief", id: ISSUE },
+        bs.web.Route { method: .Get, path: "$OWN/repos/{owner}/{repo}/pulls/{index}/brief", id: MERGE_REQUEST },
+        bs.web.Route { method: .Get, path: "$OWN/waiting", id: WAITING },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    match id {
+        ISSUE => show_issue(mut call)?,
+        MERGE_REQUEST => show_merge_request(mut call)?,
+        _ => show_waiting(mut call)?,
+    }
+}
+
+// What both have.
+
+/// What mentions this one. `number` is missing for a commit, and `commit` for the rest.
+@derive(std.Json)
+priv struct Reference {
+    /// `issue`, `merge-request` or `commit`.
+    kind: str,
+    repository: str,
+    @std.Json(omit_empty)
+    number: Option<i64>,
+    @std.Json(omit_empty)
+    commit: Option<str>,
+    @std.Json(omit_empty)
+    title: Option<str>,
+    /// `open`, `closed` or `merged`.
+    @std.Json(omit_empty)
+    state: Option<str>,
+    /// Whether it closes this one when it is merged.
+    closes: bool,
+    by: Option<str>,
+    at: str,
+}
+
+@derive(std.Json)
+priv struct Comment {
+    id: i64,
+    author: Option<str>,
+    at: str,
+    @std.Json(omit_empty)
+    edited_at: Option<str>,
+    body: str,
+}
+
+/// The page of comments that is in an answer.
+@derive(std.Json)
+priv struct Comments { total: i64, page: u64, pages: u64, items: Vec<Comment> }
+
+@derive(std.Json)
+priv struct IssueBrief {
+    repository: str,
+    number: i64,
+    url: str,
+    title: str,
+    /// `open` or `closed`.
+    state: str,
+    /// `done`, `not-planned` or `duplicate`.
+    @std.Json(omit_empty)
+    closed_as: Option<str>,
+    author: Option<str>,
+    labels: Vec<str>,
+    milestone: Option<str>,
+    assignees: Vec<str>,
+    due_at: Option<str>,
+    locked: bool,
+    created_at: str,
+    updated_at: str,
+    /// For changing the text without overwriting what somebody else wrote meanwhile.
+    version: i64,
+    body: str,
+    open: StillOpen,
+    references: Vec<Reference>,
+    comments: Comments,
+    cut: Vec<str>,
+}
+
+/// What is left to do about an issue.
+@derive(std.Json)
+priv struct StillOpen {
+    /// The boxes in its text that nobody ticked, and how many are ticked.
+    tasks: Vec<str>,
+    tasks_done: u64,
+    /// The open merge requests that will close it.
+    merge_requests: Vec<Reference>,
+}
+
+/// A text of an answer, and what was left out of it.
+priv struct Cutter { is_full: bool, notes: Vec<str> }
+
+priv fn cut_at(text: str, most: u64) -> str { if text.len() <= most { text.clone() } else { "${text[0..text.floor_char_boundary(most)]}…" } }
+
+priv fn body(mut c: Cutter, what: str, text: str, most: u64) -> str {
+    if c.is_full || text.len() <= most { return text.clone() }
+    c.notes.push("$what has ${text.len()} bytes, and only the first $most are here. Ask with full=true for all of it.")
+    cut_at(text, most)
+}
+
+/// The names of these accounts. One that is gone has none.
+priv fn names_of(ids: Vec<i64>) -> Map<i64, str> needs { bs.issues.Issues } fails { bs.web.Refusal } {
+    let wanted: std.Set<i64> = std.Set.new()
+    let each = [id for id in ids if wanted.insert(id)]
+    let out: Map<i64, str> = Map.new()
+    for a in bs.web.from_work(try bs.issues.Issues.people(each))? { out.insert(a.id, a.name.clone()) }
+    out
+}
+
+priv fn named(names: Map<i64, str>, ids: [i64]) -> Vec<str> {
+    let out: Vec<str> = []
+    for id in ids { if names.lookup(id) is .Some(name) { out.push(name.clone()) } }
+    out
+}
+
+priv fn index(call: httpd.Call) -> i64 fails { bs.web.Refusal } { bs.web.number(call, "index")? }
+
+priv fn page_of(call: httpd.Call, usual: u64) -> bs.db.Page {
+    let page = bs.web.wanted_page(call)
+    if (call.query("limit") ?? "") == "" { page.limit = usual }
+    page
+}
+
+priv fn pages(total: i64, page: bs.db.Page) -> u64 {
+    std.num.max((std.num.max(total, 0).to_u64() + page.size() - 1) / page.size(), 1)
+}
+
+priv fn references_of(at: bs.web.At, number: i64, mut c: Cutter) -> Vec<Reference> needs { bs.references.References } fails { bs.web.Refusal } {
+    let found = bs.web.from_work(try bs.references.References.mentions(at.who, at.it.id, number, bs.db.Page {}))?
+    let out: Vec<Reference> = []
+    for m in found.items {
+        let state: Option<str> = if m.commit is .Some(_) { .None } else if m.is_merged { .Some("merged") } else if m.is_closed { .Some("closed") } else { .Some("open") }
+        out.push(Reference {
+            kind: if m.commit is .Some(_) { "commit" } else if m.is_merge { "merge-request" } else { "issue" }, repository: "${m.owner}/${m.name}", number: m.number,
+            commit: m.commit.clone(), title: m.title.clone(), state, closes: m.closes, by: m.by.clone(), at: bs.web.time_text(m.at),
+        })
+    }
+    if found.total > out.len().to_i64() {
+        c.notes.push("${found.total} things mention this one, and the first ${out.len()} are here. The rest is at $OWN/repos/${at.it.owner}/${at.it.name}/issues/$number/mentions?page=2&limit=50.")
+    }
+    out
+}
+
+/// Which comments an answer has, before anybody looked up who wrote them.
+priv struct Read { page: bs.db.Page, found: bs.db.Listed<bs.issues.Comment> }
+
+priv fn read_comments(call: httpd.Call, at: bs.web.At, number: i64) -> Read needs { bs.issues.Issues } fails { bs.web.Refusal } {
+    let page = page_of(call, USUAL_COMMENTS)
+    Read { page, found: bs.web.from_work(try bs.issues.Issues.comments(at.who, at.it.id, .Some(number), .None, .None, page.offset(), page.size()))? }
+}
+
+priv fn show_comments(r: Read, names: Map<i64, str>, mut c: Cutter) -> Comments {
+    let items: Vec<Comment> = []
+    for one in r.found.items {
+        items.push(Comment {
+            id: one.id, author: if one.author is .Some(id) { names.lookup(id) } else { .None }, at: bs.web.time_text(one.created_at), edited_at: bs.web.time_or_none(one.edited_at),
+            body: body(mut c, "Comment ${one.id}", one.body, MOST_COMMENT),
+        })
+    }
+    let (all, page) = (pages(r.found.total, r.page), r.page.page)
+    if all > 1 {
+        c.notes.push("This is page $page of $all of the comments, the oldest first. ${if page < all { "Ask with page=${page + 1} for the next." } else { "It is the last." }}")
+    }
+    Comments { total: r.found.total, page, pages: all, items }
+}
+
+/// The boxes of a text: those that are open, and how many are ticked. What stands in a block of code is none.
+priv fn tasks_in(text: str) -> (Vec<str>, u64) {
+    let open: Vec<str> = []
+    let done: u64 = 0
+    let fence: Option<str> = .None
+    for line in text.split("\n") {
+        let t = line.trim()
+        let mark: Option<str> = if t.starts_with("```") { .Some("```") } else if t.starts_with("~~~") { .Some("~~~") } else { .None }
+        if fence is .Some(f) {
+            if mark == .Some(f.clone()) { fence = .None }
+            continue
+        }
+        if mark is .Some(_) {
+            fence = mark
+            continue
+        }
+        let rest = after_bullet(t) ?? continue
+        if rest.starts_with("[ ] ") { open.push(cut_at(rest[4..rest.len()].trim(), 200)) } else if rest.starts_with("[x] ") || rest.starts_with("[X] ") { done += 1 }
+    }
+    (open, done)
+}
+
+/// What follows `- `, `* `, `+ `, `1. ` or `1) `.
+priv fn after_bullet(line: str) -> Option<str> {
+    for mark in ["- ", "* ", "+ "] { if line.starts_with(mark) { return .Some(line[2..line.len()].trim().clone()) } }
+    let n: u64 = 0
+    while n < line.len() && n < 9 && line.byte(n) >= '0' && line.byte(n) <= '9' { n += 1 }
+    if n == 0 || n + 1 >= line.len() || (line.byte(n) != '.' && line.byte(n) != ')') || line.byte(n + 1) != ' ' { return .None }
+    .Some(line[n + 2..line.len()].trim().clone())
+}
+
+// An issue.
+
+priv fn show_issue(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, .ReadIssues)?
+    let number = index(call)?
+    let i = bs.web.from_work(try bs.issues.Issues.get(at.who, at.it.id, number))?
+    if i.is_merge { fail bs.web.missing() }
+    let cutter = Cutter { is_full: bs.web.flag(call, "full", false), notes: [] }
+    let read = read_comments(call, at, number)?
+    let ids: Vec<i64> = [i.author]
+    for id in i.assignees { ids.push(id) }
+    for one in read.found.items { if one.author is .Some(id) { ids.push(id) } }
+    let names = names_of(ids)?
+    let (tasks, tasks_done) = tasks_in(i.body)
+    if tasks.len() > MOST_TASKS {
+        cutter.notes.push("${tasks.len()} tasks are open, and the first $MOST_TASKS are in the list.")
+        tasks.truncate(MOST_TASKS)
+    }
+    let text = body(mut cutter, "The text", i.body, MOST_BODY)
+    let references = references_of(at, number, mut cutter)?
+    let closing: Vec<Reference> = []
+    for r in references { if r.closes && r.kind == "merge-request" && r.state == .Some("open") { closing.push(r.clone()) } }
+    let comments = show_comments(read, names, mut cutter)
+    bs.web.reply_json(mut call, 200, IssueBrief {
+        repository: "${at.it.owner}/${at.it.name}", number, url: "${bs.web.page_url(bs.web.site_url(call), at.it)}/issues/$number", title: i.title.clone(),
+        state: if i.closed_at is .Some(_) { "closed" } else { "open" }, closed_as: if i.close_reason is .Some(r) { .Some(r.word()) } else { .None },
+        author: names.lookup(i.author), labels: [l.name.clone() for l in i.labels], milestone: if i.milestone is .Some(m) { .Some(m.title.clone()) } else { .None },
+        assignees: named(names, i.assignees), due_at: bs.web.time_or_none(i.due_at), locked: i.locked_at is .Some(_), created_at: bs.web.time_text(i.created_at),
+        updated_at: bs.web.time_text(i.updated_at), version: i.version, body: text, open: StillOpen { tasks, tasks_done, merge_requests: closing }, references, comments,
+        cut: cutter.notes.clone(),
+    })?
+}
+
+// A merge request.
+
+@derive(std.Json)
+priv struct MergeBrief {
+    repository: str,
+    number: i64,
+    url: str,
+    title: str,
+    /// `open`, `closed` or `merged`.
+    state: str,
+    draft: bool,
+    author: Option<str>,
+    base: str,
+    head: HeadShape,
+    labels: Vec<str>,
+    milestone: Option<str>,
+    assignees: Vec<str>,
+    created_at: str,
+    updated_at: str,
+    version: i64,
+    body: str,
+    /// `null` if Git took too long to count.
+    changed: Option<Changed>,
+    merge: MergeShape,
+    checks: Checks,
+    /// Who was asked for a review and has not given one.
+    reviews_asked: Vec<str>,
+    reviews: Vec<ReviewShape>,
+    conversations: Conversations,
+    references: Vec<Reference>,
+    comments: Comments,
+    cut: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct HeadShape {
+    branch: str,
+    /// `null` if the fork is gone, or whoever asks may not see it.
+    repository: Option<str>,
+    commit: str,
+    /// The branch was deleted. Its commits are still here.
+    gone: bool,
+}
+
+@derive(std.Json)
+priv struct Changed { files: u64, additions: u64, deletions: u64 }
+
+/// Whether it can be merged by whoever asks, and if not, why.
+@derive(std.Json)
+priv struct MergeShape {
+    ready: bool,
+    reasons: Vec<Reason>,
+    /// Whoever asks could merge all the same, past the rules of the branch.
+    can_override: bool,
+    /// It merges by itself as soon as nothing is in the way: who asked for that.
+    by_itself: Option<ByItself>,
+    /// The files that both sides changed in the same places.
+    conflicts: Vec<str>,
+    checks_missing: Vec<str>,
+    protected_files: Vec<str>,
+}
+
+/// As in the errors of the API.
+@derive(std.Json)
+priv struct Reason { code: str, message: str }
+
+@derive(std.Json)
+priv struct ByItself { by: Option<str>, method: str }
+
+@derive(std.Json)
+priv struct Checks {
+    /// The worst of them. Empty if there are none.
+    state: str,
+    total: u64,
+    /// Those that did not pass come first.
+    items: Vec<CheckShape>,
+}
+
+@derive(std.Json)
+priv struct CheckShape {
+    name: str,
+    state: str,
+    @std.Json(omit_empty)
+    description: str,
+    @std.Json(omit_empty)
+    url: str,
+}
+
+@derive(std.Json)
+priv struct ReviewShape {
+    id: i64,
+    author: Option<str>,
+    /// `approve`, `changes` or `comment`.
+    state: str,
+    at: Option<str>,
+    /// The branch has other commits now than the review is about.
+    stale: bool,
+    dismissed: bool,
+    body: str,
+}
+
+@derive(std.Json)
+priv struct Conversations { open: u64, resolved: u64, items: Vec<Conversation> }
+
+@derive(std.Json)
+priv struct Conversation {
+    /// For an answer: `POST …/pulls/{number}/conversations/{id}/replies`.
+    id: i64,
+    path: str,
+    /// Of the present diff, or of the one it was written for if `outdated`. `old` is the side before the change.
+    side: str,
+    first: i64,
+    last: i64,
+    outdated: bool,
+    /// The last lines up to there, as a diff.
+    code: str,
+    comments: Vec<LineShape>,
+}
+
+@derive(std.Json)
+priv struct LineShape {
+    id: i64,
+    author: Option<str>,
+    at: str,
+    /// Only whoever asks sees it, until they submit their review.
+    @std.Json(omit_empty)
+    pending: Option<bool>,
+    body: str,
+}
+
+priv fn show_merge_request(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    let (who, repository, number) = (at.who.clone(), at.it.id, index(call)?)
+    let s = bs.web.from_work(try bs.merges.Merges.get(who, repository, number))?
+    let m = s.it.clone()
+    let standing = bs.web.from_work(try bs.merges.Merges.standing(who, repository, number))?
+    let cutter = Cutter { is_full: bs.web.flag(call, "full", false), notes: [] }
+    let of = bs.reviews.Of { repository, number }
+    let given = [r.clone() for r in bs.web.from_work(try bs.reviews.Reviews.list(who, of))? if r.state != .Pending && !(r.state == .Comment && r.body == "")]
+    let talks = bs.web.from_work(try bs.reviews.Reviews.talks(who, at.git, of))?
+    let read = read_comments(call, at, number)?
+
+    let ids: Vec<i64> = [m.author_id]
+    for id in s.assignees { ids.push(id) }
+    for id in s.reviewers { ids.push(id) }
+    if s.asked is .Some(a) { ids.push(a.account_id) }
+    for r in given { ids.push(r.author_id) }
+    for c in talks.comments { ids.push(c.author_id) }
+    for one in read.found.items { if one.author is .Some(id) { ids.push(id) } }
+    let names = names_of(ids)?
+
+    let text = body(mut cutter, "The text", m.body, MOST_BODY)
+    let conflicts = bs.merges.conflicts_of(m)
+    let checks = checks_of(at, m.head_commit, mut cutter)?
+    let reviews = reviews_of(given, names, mut cutter)
+    let conversations = conversations_of(at, number, talks, names, mut cutter)
+    let references = references_of(at, number, mut cutter)?
+    let comments = show_comments(read, names, mut cutter)
+    let reasons: Vec<Reason> = []
+    for code in standing.blocks {
+        let said = code.said()
+        // This one says that the server did not manage. Here it is about one thing that it could not find out.
+        let message: str = if code is .Busy { .. } { "The server has not found out yet whether it can be merged. Ask again in a moment." } else { said.message.clone() }
+        reasons.push(Reason { code: said.code.clone(), message })
+    }
+    let merge = MergeShape {
+        ready: reasons.is_empty(), reasons, can_override: standing.is_override,
+        by_itself: if s.asked is .Some(a) { .Some(ByItself { by: names.lookup(a.account_id), method: a.method.clone() }) } else { .None },
+        conflicts: some_files(conflicts, "in conflict", mut cutter), checks_missing: standing.checks.clone(), protected_files: some_files(standing.files, "protected", mut cutter),
+    }
+    bs.web.reply_json(mut call, 200, MergeBrief {
+        repository: "${at.it.owner}/${at.it.name}", number, url: "${bs.web.page_url(bs.web.site_url(call), at.it)}/pulls/$number", title: m.title.clone(),
+        state: if m.merged_at is .Some(_) { "merged" } else if m.is_open() { "open" } else { "closed" }, draft: m.is_draft, author: names.lookup(m.author_id),
+        base: m.base_branch.clone(),
+        head: HeadShape {
+            branch: m.head_branch.clone(), repository: if s.head is .Some(r) { .Some("${r.owner}/${r.name}") } else { .None }, commit: m.head_commit.clone(),
+            gone: m.head_gone_at is .Some(_),
+        },
+        labels: [l.name.clone() for l in s.labels], milestone: if s.milestone is .Some(one) { .Some(one.title.clone()) } else { .None }, assignees: named(names, s.assignees),
+        created_at: bs.web.time_text(m.created_at), updated_at: bs.web.time_text(m.updated_at), version: m.version, body: text, changed: count(at, m)?, merge, checks,
+        reviews_asked: named(names, s.reviewers), reviews, conversations, references, comments, cut: cutter.notes.clone(),
+    })?
+}
+
+priv fn some_files(all: Vec<str>, what: str, mut c: Cutter) -> Vec<str> {
+    if all.len() <= MOST_FILES { return all.clone() }
+    c.notes.push("${all.len()} files are $what, and the first $MOST_FILES are here.")
+    [all[i].clone() for i in 0..MOST_FILES]
+}
+
+priv fn count(at: bs.web.At, m: bs.merges.MergeRequest) -> Option<Changed> needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+    let (Some(head), Some(base)) = (bs.vcs.ObjectId.parse(m.head_commit), bs.vcs.ObjectId.parse(m.merge_base)) else { return .None }
+    let limits = bs.vcs.DiffLimits { files: 3000, file_lines: 0, lines: 0, bytes: 0 }
+    match try bs.vcs.VersionControl.diff(at.git, bs.vcs.DiffQuery { head, base: .Commit(base), context: 0, limits, limit_ms: COUNT_MS }) {
+        .Ok(d) => .Some(Changed { files: d.total_files, additions: d.additions, deletions: d.deletions }),
+        .Err(.TooSlow) | .Err(.Busy) => .None,
+        .Err(e) => fail bs.web.refusal_of_git(e),
+    }
+}
+
+priv fn checks_of(at: bs.web.At, commit: str, mut c: Cutter) -> Checks needs { bs.statuses.Statuses } fails { bs.web.Refusal } {
+    let all = bs.web.from_work(try bs.statuses.Statuses.last(at.who, at.it.id, commit))?
+    let items: Vec<CheckShape> = []
+    for wants_passed in [false, true] {
+        for s in all {
+            if bs.statuses.is_passed(s.state) != wants_passed || items.len() >= MOST_CHECKS { continue }
+            items.push(CheckShape { name: s.context.clone(), state: s.state.clone(), description: cut_at(s.description, 300), url: s.target_url.clone() })
+        }
+    }
+    if all.len() > items.len() {
+        c.notes.push("There are ${all.len()} checks, and ${items.len()} are here. The rest is at /api/v1/repos/${at.it.owner}/${at.it.name}/commits/$commit/status?page=2&limit=50.")
+    }
+    Checks { state: bs.statuses.together(all), total: all.len(), items }
+}
+
+priv fn reviews_of(given: Vec<bs.reviews.Review>, names: Map<i64, str>, mut c: Cutter) -> Vec<ReviewShape> {
+    let from = std.u64.saturating_sub(given.len(), MOST_REVIEWS)
+    if from > 0 { c.notes.push("There are ${given.len()} reviews, and the last $MOST_REVIEWS are here.") }
+    let out: Vec<ReviewShape> = []
+    for i in from..given.len() {
+        let r = given[i]
+        out.push(ReviewShape {
+            id: r.id, author: names.lookup(r.author_id), state: r.state.word(), at: bs.web.time_or_none(r.submitted_at), stale: r.is_stale, dismissed: r.dismissed_at is .Some(_),
+            body: body(mut c, "Review ${r.id}", r.body, MOST_COMMENT),
+        })
+    }
+    out
+}
+
+priv fn conversations_of(at: bs.web.At, number: i64, t: bs.reviews.Talks, names: Map<i64, str>, mut c: Cutter) -> Conversations {
+    let items: Vec<Conversation> = []
+    let (open, resolved): (u64, u64) = (0, 0)
+    let is_shown = false
+    for one in t.comments {
+        // The first comment of a conversation is the first in the list, also if it was deleted.
+        if one.id == one.thread {
+            let is_open = one.resolved_at is .None
+            if !t.comments.any({ x => x.thread == one.thread && x.deleted_at is .None }) {
+                is_shown = false
+                continue
+            }
+            if is_open { open += 1 } else { resolved += 1 }
+            is_shown = is_open && items.len() < MOST_CONVERSATIONS
+            if !is_shown { continue }
+            let now = one.now()
+            let (path, first, last) = if now is .Some(s) { (s.path.clone(), s.range.first, s.range.last) } else { (one.path.clone(), one.first_line, one.last_line) }
+            items.push(Conversation {
+                id: one.id, path, side: one.side.clone(), first, last, outdated: now is .None, code: code_above(bs.reviews.hunk_until(one.hunk, one.is_on(), one.last_line)), comments: [],
+            })
+        }
+        if !is_shown || one.deleted_at is .Some(_) || items.is_empty() { continue }
+        let end = items.len() - 1
+        items[end].comments.push(LineShape {
+            id: one.id, author: names.lookup(one.author_id), at: bs.web.time_text(one.created_at), pending: if one.is_pending { .Some(true) } else { .None },
+            body: body(mut c, "Comment ${one.id}", one.body, MOST_COMMENT),
+        })
+    }
+    if open > items.len() {
+        c.notes.push("$open conversations are open, and the first ${items.len()} are here. All of them are at $OWN/repos/${at.it.owner}/${at.it.name}/pulls/$number/conversations.")
+    }
+    Conversations { open, resolved, items }
+}
+
+/// The last lines of a hunk, without its head: the numbers of the lines are beside it.
+priv fn code_above(hunk: str) -> str {
+    let lines = hunk.split("\n")
+    let from = std.num.max(std.u64.saturating_sub(lines.len(), CODE_LINES), 1)
+    let out: Vec<str> = []
+    for i in from..lines.len() { out.push(cut_at(lines[i], MOST_CODE / CODE_LINES)) }
+    std.text.join(out, "\n")
+}
+
+// What waits for somebody.
+
+@derive(std.Json)
+priv struct Waiting {
+    /// Open issues and merge requests that they are to work on.
+    assigned: Group,
+    /// Merge requests that others want their review of.
+    review_asked: Group,
+    /// Merge requests of theirs with a review that asks for changes.
+    changes_asked: Group,
+    /// Merge requests of theirs with a check that failed.
+    checks_failed: Group,
+    cut: Vec<str>,
+}
+
+@derive(std.Json)
+priv struct Group { total: i64, items: Vec<Item> }
+
+@derive(std.Json)
+priv struct Item {
+    /// `issue` or `merge-request`.
+    kind: str,
+    repository: str,
+    number: i64,
+    title: str,
+    url: str,
+    draft: bool,
+    author: Option<str>,
+    updated_at: str,
+}
+
+priv fn show_waiting(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = bs.web.who_asks(call)?.subject()
+    let me = bs.web.from_work(try bs.work.doer(who))?
+    let page = page_of(call, USUAL_WAITING)
+    let on_me = bs.issues.Filter { sort: .RecentUpdate, page, assignee: .Some(me) }
+    let of_me = bs.issues.Filter { sort: .RecentUpdate, page, asked: .Some(me), is_merge: .Some(true) }
+    let assigned = bs.web.from_work(try bs.issues.Issues.list(who, on_me))?
+    let asked = bs.web.from_work(try bs.issues.Issues.list(who, of_me))?
+    let changes = troubled(who, .ChangesAsked, page)?
+    let checks = troubled(who, .ChecksFailed, page)?
+    let ids = [i.author for i in assigned.items]
+    for items in [asked.items.clone(), changes.items.clone(), checks.items.clone()] { for i in items { ids.push(i.author) } }
+    let names = names_of(ids)?
+    let site = bs.web.site_url(call)
+    let cut: Vec<str> = []
+    let last = pages(std.num.max(std.num.max(assigned.total, asked.total), std.num.max(changes.total, checks.total)), page)
+    if page.page < last { cut.push("This is page ${page.page} of $last. Ask with page=${page.page + 1} for the next.") }
+    bs.web.reply_json(mut call, 200, Waiting {
+        assigned: group(assigned, names, site), review_asked: group(asked, names, site), changes_asked: group(changes, names, site), checks_failed: group(checks, names, site), cut,
+    })?
+}
+
+priv fn troubled(who: bs.access.Subject, trouble: bs.merges.Trouble, page: bs.db.Page) -> bs.db.Listed<bs.issues.Issue> needs { bs.merges.Merges, bs.issues.Issues } fails { bs.web.Refusal } {
+    let found = bs.web.from_work(try bs.merges.Merges.in_trouble(who, trouble, page))?
+    bs.db.Listed { items: bs.web.from_work(try bs.issues.Issues.several(who, found.items))?, total: found.total }
+}
+
+priv fn group(list: bs.db.Listed<bs.issues.Issue>, names: Map<i64, str>, site: str) -> Group {
+    let items: Vec<Item> = []
+    for i in list.items {
+        let place = "${i.owner}/${i.repository}"
+        items.push(Item {
+            kind: if i.is_merge { "merge-request" } else { "issue" }, repository: place.clone(), number: i.number, title: i.title.clone(),
+            url: "$site/$place/${if i.is_merge { "pulls" } else { "issues" }}/${i.number}", draft: if i.merge is .Some(m) { m.is_draft } else { false },
+            author: names.lookup(i.author), updated_at: bs.web.time_text(i.updated_at),
+        })
+    }
+    Group { total: list.total, items }
+}
