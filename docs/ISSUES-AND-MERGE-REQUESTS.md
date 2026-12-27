@@ -165,3 +165,12 @@ Written in the transaction of the change, with the number of the issue row in `i
 `issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.draft`, `merge.ready`. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`), `protection.changed`, `settings.changed`, `webhook.changed`.
 
 `.edited` has `from_title` or `from_body` if they changed. Labels, assignees and milestones have `added` and `removed`, as numbers.
+
+## Work in the background
+
+There is no general scheduler in this phase. Deliveries of webhooks with their retries, following branches and merging automatically obey four rules, so that they can move to a process of their own later:
+
+- All state is in tables: what is to be done, when it is due, how often it was tried. Nothing depends on what only the memory of `serve` holds. A signal in memory may wake a thread earlier, but work is also found without it.
+- Everything can be done twice without harm. A webhook may arrive twice, with the same delivery id.
+- After `kill -9`, the next start goes on where the tables say.
+- Work that is taken but not finished becomes free again by its time, not because a process remembers it.
