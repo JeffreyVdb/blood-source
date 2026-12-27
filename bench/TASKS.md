@@ -49,7 +49,7 @@ Blood Source has its defaults. Forgejo and Gitea have their defaults too, except
 |---|---|
 | `forgejo`, `gitea`, `blood-source` | As above. This is what is compared first |
 | `forgejo-durable`, `gitea-durable` | `[git.config] core.fsync = all`, `core.fsyncMethod = fsync`. Blood Source always has Git sync everything to disk that it writes. By default they leave this to Git's own default, which syncs objects but not loose ones, and not refs. All three have Git check what a push brings (`fsckObjects`), Forgejo and Gitea by default too. Only pushes are measured |
-| `blood-source-nocache` | `cache.memory_mb = 0`. Blood Source keeps finished answers in memory and gives them out again until something is pushed. In this variant each page view is work, as if the page had just changed. The second request, with `?patient=1`, is always made, so some work is done twice that a browser would get once: to our disadvantage. Pages, the mixed load and the browser are measured this way too, and the comparison of the two Gits only this way |
+| `blood-source-nocache` | `cache.memory_mb = 0`. Blood Source keeps finished answers in memory and gives them out again until something is pushed. In this variant each page view is work, as if the page had just changed. The second request, with `?patient=1`, is always made, so some work is done twice that a browser would get once: to our disadvantage. Forgejo and Gitea keep their default cache, which also holds the last commits of directories. Pages, the mixed load and the browser are measured this way too, and the comparison of the two Gits only this way |
 | `forgejo-lean`, `gitea-lean` | What Blood Source does not have yet is switched off, as far as a documented setting does it: units of repositories (issues, pull requests, wiki, projects, packages, actions, releases), Actions, packages, mirrors, the search index for issues, the OAuth2 provider, API documentation, and the timed tasks for mirrors, packages and Actions. Only start and memory are measured |
 
 Issues, merge requests, Actions, packages, a wiki and much more are in Forgejo and Gitea and not in Blood Source. They cost memory and start-up time, also when nobody uses them. Every table of memory or start-up time says so.
@@ -183,6 +183,7 @@ What we saw while preparing, and what it means:
 - **The history of one file** leaves out merges in Blood Source. Forgejo and Gitea list them. So `history-file` is not quite the same work.
 - **Pages do not show exactly the same.** Forgejo and Gitea show the languages of a repository, stars, watchers, forks, and a search field; Gitea shows a file tree in directories. Blood Source shows a graph beside the history, and a file tree beside files.
 - **They show up to 1,000 entries of a file tree for each API request**, we up to 10,000. Which costs an agent more depends on where the file is.
+- **Gitea always gives 50 commits of a file**. Its API description says that `limit` is ignored together with `path`. That costs an agent more in `file-history`, and there is no documented way around it.
 - **Reading a part of a file** works in their API (`Range`), and not in ours.
 - **The difference between two branches** can be read in one request from both, and not from us.
 - **`gt` can do much more than `fj`**, and `fj` is what works with Blood Source.

@@ -142,7 +142,8 @@ def branch_and_diff(a):
 
 def file_history(a):
     _, text = a.ask("GET", f"{V1}/repos/ada/git/commits?sha=main&path=convert.c&limit=10&stat=false&verification=false&files=false")
-    assert len(json.loads(text)) == 10
+    # Gitea ignores `limit` together with `path`, as its API description says, and gives 50.
+    assert len(json.loads(text)) == (50 if a.server.program == GITEA else 10)
 
 
 def before_private_token(a):
