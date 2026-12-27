@@ -23,6 +23,8 @@ class Case(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory(prefix="blood-source-scripts-")
         self.addCleanup(temporary.cleanup)
         self.dir = Path(temporary.name).resolve()
+        # A temporary directory inside a clone must not count as part of it.
+        self.ceiling = str(self.dir.parent)
         shutil.copytree(ROOT / "scripts", self.dir / "scripts", ignore=shutil.ignore_patterns("__pycache__"))
         for name in ("workspace.blood", "server/package.blood"):
             (self.dir / name).parent.mkdir(exist_ok=True)
@@ -37,8 +39,7 @@ class Case(unittest.TestCase):
 
     def run_it(self, *words, **env):
         kept = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME")}
-        # A temporary directory inside a clone must not count as part of it.
-        kept["GIT_CEILING_DIRECTORIES"] = str(self.dir.parent)
+        kept["GIT_CEILING_DIRECTORIES"] = self.ceiling
         return subprocess.run(words, cwd=self.dir, env={**kept, **env}, stdin=subprocess.DEVNULL,
                               capture_output=True, encoding="utf-8", timeout=120)
 
@@ -118,6 +119,17 @@ class Commit(Case):
         self.assertRegex(self.commit(), r"^[0-9a-f]{12}$")
         self.write("there.txt", "changed")
         self.assertRegex(self.commit(), r"^[0-9a-f]{12}-dirty$")
+
+    def test_commit_of_a_clone_around_it(self):
+        clone = self.dir / "clone"
+        shutil.copytree(self.dir, clone / "archive", ignore=shutil.ignore_patterns("clone"))
+        self.dir = clone / "archive"
+        for words in (["init", "--quiet", str(clone)],
+                      ["-C", str(clone), "-c", "user.name=a", "-c", "user.email=a@localhost",
+                       "commit", "--quiet", "--allow-empty", "--message=a"]):
+            r = self.run_it("git", *words)
+            self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.commit(), "")
 
 
 if __name__ == "__main__":

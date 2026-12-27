@@ -224,9 +224,12 @@ priv fn is_below(path: str, top: str) -> bool { path == top || path.starts_with(
 /// Whether an `If-None-Match` names this tag. A weak tag of the same text counts, as RFC 9110 says.
 priv fn has_tag(value: Option<str>, tag: str) -> bool {
     let .Some(list) = value else { return false }
-    for part in list.split(",") {
-        let one = part.trim()
-        if one == "*" || one == tag || one == "W/$tag" { return true }
+    if list.trim() == "*" { return true }
+    // A tag may hold commas, so cut at its quotes: every second piece is the inside of one.
+    let inside = false
+    for part in list.split("\"") {
+        if inside && "\"$part\"" == tag { return true }
+        inside = !inside
     }
     false
 }

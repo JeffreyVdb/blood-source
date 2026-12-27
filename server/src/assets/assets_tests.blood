@@ -122,7 +122,7 @@ test "a client that has the bytes gets 304 without a body" {
             assert a.header("Cache-Control") == .Some("no-cache")
             assert a.header("Content-Length") == .None
         }
-        for tags in ["\"aa-packed-br\"", "aa", "\"a", ""] {
+        for tags in ["\"aa-packed-br\"", "aa", "\"a", "", "\"old,*,x\"", "W/\"old,*,x\"", "\"x\",*", "\"x\",aa,\"y\""] {
             assert answer(Ask { if_none_match: .Some(tags.clone()), ..get("/") }).status == 200
         }
     }

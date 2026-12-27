@@ -69,7 +69,11 @@ use_blood() {
 write_build_info() {
     local version commit new
     version=$(manifest_field "$root/server/package.blood" version)
-    commit=$(git -C "$root" rev-parse --short=12 HEAD 2>/dev/null) || commit=
+    commit=
+    # Git also looks in the directories above. An unpacked archive in somebody's clone is not of it.
+    if [ -z "$(git -C "$root" rev-parse --show-prefix 2>/dev/null)" ]; then
+        commit=$(git -C "$root" rev-parse --short=12 HEAD 2>/dev/null) || commit=
+    fi
     if [ -n "$commit" ] && [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then
         commit=$commit-dirty
     fi
