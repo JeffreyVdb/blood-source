@@ -12,15 +12,17 @@ const { numbers } = JSON.parse(
 );
 const ms = (n) => `${Math.round(n)} ms`;
 const seconds = (n) => `${(n / 1000).toFixed(1)} s`;
+const time = (n) => (n < 1000 ? ms(n) : seconds(n));
 const megabytes = (n) => `${n < 1e7 ? (n / 1e6).toFixed(1) : Math.round(n / 1e6)} MB`;
-// The last two are there because we are not better in them.
+// The third is there because we are worse in it, and the last because the others are as good or better.
 const panels = [
   ["Memory, idle", "after the start", "idle_memory_bytes", megabytes],
   ["Memory, under load", "16 visitors at once", "load_memory_bytes", megabytes],
+  ["The same, our page cache off", "we use twice as much", "load_memory_nocache_bytes", megabytes],
   ["A small push", "over HTTP", "push_ms", ms],
-  ["Start", "until the first answer", "start_ms", ms],
-  ["Clone of git/git", "no clear difference", "clone_ms", seconds],
-  ["First page of git/git", "slower, if not in our cache", "home_server_nocache_ms", ms],
+  ["Page of git/git", "our page cache off", "home_server_nocache_ms", ms],
+  ["The same, after a push", "until it is complete", "after_push_home_server_ms", time],
+  ["In a browser, first visit", "equal here, slower on arm64", "home_first_visit_ms", ms],
 ].map(([title, note, key, say]) => {
   const of = numbers[key].amd64;
   const most = Math.max(...Object.values(of).map((v) => v.median));
@@ -55,7 +57,7 @@ try {
       return parent.appendChild(made);
     };
     document.querySelector("h1").textContent =
-      "Light on memory, quick to push";
+      "Light on memory, quick to answer";
     document.querySelector("p").textContent =
       "Shorter bars are better. Medians of 5 rounds on x86-64, 27 December 2026.";
     for (const { title, note, rows } of panels) {
