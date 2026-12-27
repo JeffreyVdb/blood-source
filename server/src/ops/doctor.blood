@@ -265,7 +265,8 @@ priv fn check_leftovers(l: bs.store.Layout, running: bool) -> Vec<Finding> needs
         let ours: Vec<str> = []
         let others: Vec<str> = []
         for entry in std.sys.Fs.list(l.tmp)? {
-            if entry.kind is .File && bs.store.is_temporary(entry.name) { ours.push(entry.name.clone()) } else { others.push(bs.system.quoted(entry.name)) }
+            let made = bs.store.is_temporary(entry.name) && (entry.kind is .File || (entry.kind is .Dir && entry.name.ends_with(".git")))
+            if made { ours.push(entry.name.clone()) } else { others.push(bs.system.quoted(entry.name)) }
         }
         let out: Vec<Finding> = []
         if !ours.is_empty() { out.push(note(name, "${l.tmp} holds files of work that was cut short: ${std.text.join(ours, ", ")}. They are not needed.", "You do not have to do anything. The server deletes them when it starts.")) }

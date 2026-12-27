@@ -49,7 +49,8 @@ pub enum Credential {
     Person,
     /// An SSH key, which is for Git only.
     SshKey,
-    Token { scopes: Vec<Scope>, limited: bool },
+    /// `id` is its row in `tokens`. A limited token without it names no repository.
+    Token { id: i64 = 0, scopes: Vec<Scope>, limited: bool },
 }
 
 /// Somebody who proved who they are. An account that is disabled, and an agent whose person is
