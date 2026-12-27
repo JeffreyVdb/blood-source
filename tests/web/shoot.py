@@ -29,7 +29,7 @@ from web import example  # noqa: E402
 
 def shoot(address, people, said):
     asked = {"address": said.at or address, "cookie": people[said.who]["cookie"] if said.who else None, "paths": said.paths,
-             "out": str(said.out.resolve()), "full": said.full, "press": said.press, "widths": said.width or [1440, 390]}
+             "out": str(said.out.resolve()), "full": said.full, "press": said.press, "longer": said.longer, "rtl": said.rtl, "widths": said.width or [1440, 390]}
     return subprocess.run(["node", str(HERE / "shoot.mjs"), json.dumps(asked)], timeout=300).returncode
 
 
@@ -41,6 +41,8 @@ def main():
     parse.add_argument("--width", type=int, action="append", help="instead of 1440 and 390; can be repeated")
     parse.add_argument("--full", action="store_true", help="the whole page, not only the first screen")
     parse.add_argument("--press", action="append", default=[], metavar="KEY", help="a key, type:TEXT or click:SELECTOR before the picture; can be repeated")
+    parse.add_argument("--longer", action="store_true", help="every text 40%% longer, as in some other languages")
+    parse.add_argument("--rtl", action="store_true", help="written from right to left")
     parse.add_argument("--binary", type=Path, default=ROOT / "build/linux-x64-dev/blood-source")
     parse.add_argument("--history", action="store_true", help="add the repositories of example_history.py")
     parse.add_argument("--running", type=Path, metavar="FILE", help="what a running example.py has written")

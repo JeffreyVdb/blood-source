@@ -102,3 +102,11 @@ tests/web/shoot.py --as bo --press t --press type:pump --width 320 /ada/engine
 - Read signals in the first function of `createEffect`, not in the second: Solid 2 follows only the first.
 - `usePage` asks again by itself. `getJson` asks once: if it fails, show that, and let people try again.
 - Single keys never do anything while somebody types. Don't add a listener of your own, use `useActions`.
+
+## Other languages
+
+English is the only language so far, and others are to come. So that they can:
+
+- Numbers, dates and "3 days ago" come from `src/app/language.ts`. Nothing else uses `Intl` or `toLocaleString`, and the linter says so.
+- Styles say `inline-start` and `inline-end`, not left and right. Code, diffs and the heat map are always written from left to right. What a person wrote gets `dir="auto"`.
+- Texts can become 40% longer. `tests/web/shoot.py --longer` and `--rtl` show a page with longer texts, and from right to left.

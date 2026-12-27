@@ -3,9 +3,22 @@ import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { DESKTOP, launch, openTab, PHONE, visit } from "./browser.mjs";
 
-const { address, cookie, paths, out, full, press, widths } = JSON.parse(
-  process.argv[2],
-);
+const { address, cookie, paths, out, full, press, widths, longer, rtl } =
+  JSON.parse(process.argv[2]);
+
+/** Words of the interface become 40% longer. Code and what people wrote become longer too. */
+const lengthen = () => {
+  const all = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  while (all.nextNode()) {
+    const text = all.currentNode.data;
+    if (!/\p{L}{2}/u.test(text)) continue;
+    if (all.currentNode.parentElement.closest("pre, code, kbd, .sr")) continue;
+    const more = Math.ceil(text.trim().length * 0.4);
+    all.currentNode.data =
+      text.trimEnd() + "~".repeat(more).replace(/~{8}/g, "~~~~~~~ ");
+  }
+};
+
 mkdirSync(out, { recursive: true });
 const browser = await launch();
 let failed = false;
@@ -29,6 +42,9 @@ try {
           else await page.keyboard.press(key);
           await page.waitForTimeout(350);
         }
+        if (rtl)
+          await page.evaluate(() => (document.documentElement.dir = "rtl"));
+        if (longer) await page.evaluate(lengthen);
         const name =
           path.replace(/[^\w.-]+/g, "_").replace(/^_|_$/g, "") || "start";
         const file = join(out, `${name}-${width}.png`);

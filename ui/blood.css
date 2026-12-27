@@ -101,6 +101,9 @@ kbd{font-size:.8125rem}
 .input:focus-visible{outline-offset:0;border-radius:var(--r-control)}
 .input[aria-invalid=true]{padding:7px 11px;border:2.5px solid var(--clot)}
 select.input{appearance:none;padding-inline-end:36px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(-45deg,transparent 50%,currentColor 50%);background-size:6px 6px;background-position:right 18px center,right 12px center;background-repeat:no-repeat}
+[dir=rtl] select.input{background-position:left 12px center,left 18px center}
+/* What people wrote has a direction of its own, but it begins where its neighbours do */
+:is(p,div,span,bdi)[dir=auto]{text-align:-webkit-match-parent;text-align:match-parent}
 .hint{color:var(--muted);font-size:var(--t-small)}
 .error{display:flex;gap:6px;align-items:start;font-size:var(--t-small);font-weight:600}
 /* The line under a field. It is always there, so an error moves nothing. */
