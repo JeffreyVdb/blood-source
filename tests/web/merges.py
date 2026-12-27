@@ -219,6 +219,8 @@ class Merges(example.Example):
 
     def empty(self):
         self.repository("quiet", simple_history())
+        # What waits for bo is of every kind, and nothing waits for cleo.
+        self.ask("ada", "POST", "repos/ada/quiet/issues", {"title": "Write down how the example is made", "assignees": ["bo"]}, 201)
 
 
 def main():

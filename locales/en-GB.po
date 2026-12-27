@@ -1793,6 +1793,16 @@ msgctxt "common.otherAnswer"
 msgid "The answer is not from Blood Source. Try again later."
 msgstr ""
 
+#. In the menu of the account and in the list of commands: the page with everything that somebody has to do.
+msgctxt "common.waitingForYou"
+msgid "Waiting for you"
+msgstr ""
+
+#. In the menu of the account and in the list of commands: merge requests of all repositories that somebody opened, has to do or is to review.
+msgctxt "common.yourMerges"
+msgid "Your merge requests"
+msgstr ""
+
 # Errors of the server, by their code in server/src/errors/codes.txt. Loaded only once there is one.
 
 msgctxt "errors.account-disabled"
@@ -9951,6 +9961,23 @@ msgctxt "merges.isDraft"
 msgid "Draft"
 msgstr ""
 
+#. Title of the page with merge requests of all repositories.
+msgctxt "merges.yourMerges"
+msgid "Your merge requests"
+msgstr ""
+
+msgctxt "merges.noneOpenedByYou"
+msgid "You have opened no merge request that is still open."
+msgstr ""
+
+msgctxt "merges.noneAssignedToYou"
+msgid "No open merge request is assigned to you."
+msgstr ""
+
+msgctxt "merges.noReviewWaits"
+msgid "Nobody waits for a review by you."
+msgstr ""
+
 msgctxt "new-merge.title"
 msgid "New merge request"
 msgstr ""
@@ -11725,6 +11752,56 @@ msgstr ""
 #. Below background-work.webhook: what that does and why.
 msgctxt "background-work.webhookAbout"
 msgid "Tells another server that something happened here. If it does not answer, the server tries again later."
+msgstr ""
+
+#. Title of the page with everything that somebody has to do.
+msgctxt "waiting.title"
+msgid "Waiting for you"
+msgstr ""
+
+msgctxt "waiting.reviews"
+msgid "Give a review"
+msgstr ""
+
+msgctxt "waiting.reviewsAbout"
+msgid "Somebody wants to know what you think of these changes."
+msgstr ""
+
+msgctxt "waiting.changes"
+msgid "Answer a review"
+msgstr ""
+
+msgctxt "waiting.changesAbout"
+msgid "These are yours, and a reviewer asked for changes."
+msgstr ""
+
+msgctxt "waiting.checks"
+msgid "Look at failed checks"
+msgstr ""
+
+msgctxt "waiting.checksAbout"
+msgid "These are yours, and a check of the last commit failed."
+msgstr ""
+
+msgctxt "waiting.merges"
+msgid "Merge requests assigned to you"
+msgstr ""
+
+msgctxt "waiting.issues"
+msgid "Issues assigned to you"
+msgstr ""
+
+#. Below the first 20 of more, a link to the page that has all of them.
+msgctxt "waiting.seeList"
+msgid "See the whole list"
+msgstr ""
+
+msgctxt "waiting.nothing"
+msgid "Nothing waits for you"
+msgstr ""
+
+msgctxt "waiting.nothingAbout"
+msgid "Reviews to give, work assigned to you and trouble with your own merge requests show up here."
 msgstr ""
 
 msgctxt "errors.webhook-nothing-to-test"

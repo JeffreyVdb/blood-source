@@ -21,7 +21,7 @@ Source: the API description that Forgejo 17.0.4 publishes under the MIT licence 
 | Releases | On; notes, assets, drafts, pre-releases | 4b |
 | Large files | LFS on or off, files and their size, unused files, locks, limit for files in ordinary commits | 4b |
 | Repository kinds | Template and creating from it, fork and syncing it | Fork 4; template 4b |
-| Following | Star, watch, notifications | 4b |
+| Following | Star, watch, notifications | 4b; one page with what waits for somebody in 4, done: `/user/waiting` |
 | Actions | On, secrets, variables, runners, approval for outside contributors | 5 |
 | Packages | On, linked packages | 7b |
 

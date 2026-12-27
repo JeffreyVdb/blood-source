@@ -586,7 +586,8 @@ priv fn show_waiting(mut call: httpd.Call) needs { bs.web.Services } fails { htt
     })?
 }
 
-priv fn troubled(who: bs.access.Subject, trouble: bs.merges.Trouble, page: bs.db.Page) -> bs.db.Listed<bs.issues.Issue> needs { bs.merges.Merges, bs.issues.Issues } fails { bs.web.Refusal } {
+/// The open merge requests of `who` that have this trouble.
+pub fn troubled(who: bs.access.Subject, trouble: bs.merges.Trouble, page: bs.db.Page) -> bs.db.Listed<bs.issues.Issue> needs { bs.merges.Merges, bs.issues.Issues } fails { bs.web.Refusal } {
     let found = bs.web.from_work(try bs.merges.Merges.in_trouble(who, trouble, page))?
     bs.db.Listed { items: bs.web.from_work(try bs.issues.Issues.several(who, found.items))?, total: found.total }
 }

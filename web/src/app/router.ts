@@ -76,6 +76,8 @@ export const ROUTES = [
     () => import('../features/organisation-settings/OrganisationSettingsPage'),
   ),
   page('/issues', () => import('../features/issues/AllIssuesPage')),
+  page('/pulls', () => import('../features/merges/AllMergesPage')),
+  page('/user/waiting', () => import('../features/merges/WaitingPage')),
   page('/:name', () => import('../features/account/AccountPage')),
   {
     path: '/:owner/:repo',
