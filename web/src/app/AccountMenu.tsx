@@ -38,7 +38,9 @@ export function AccountMenu(props: { onHelp: () => void }) {
 function OwnMenu(props: { person: Person; onHelp: () => void }) {
   useActions(() => [
     { words: t.yourPage, group: t.goTo, icon: 'person', to: accountAddress(props.person.name) },
+    { words: t.waitingForYou, group: t.goTo, icon: 'history', to: '/user/waiting' },
     { words: t.yourIssues, group: t.goTo, icon: 'issue', to: '/issues' },
+    { words: t.yourMerges, group: t.goTo, icon: 'pull', to: '/pulls' },
     { words: t.yourSettings, group: t.goTo, icon: 'gear', to: '/user/settings' },
     ...(props.person.is_admin
       ? ([{ words: t.administration, group: t.goTo, icon: 'lock', to: '/admin' }] as const)
@@ -65,9 +67,17 @@ function OwnMenu(props: { person: Person; onHelp: () => void }) {
             <Icon name="person" />
             {t.yourPage}
           </a>
+          <a href="/user/waiting">
+            <Icon name="history" />
+            {t.waitingForYou}
+          </a>
           <a href="/issues">
             <Icon name="issue" />
             {t.yourIssues}
+          </a>
+          <a href="/pulls">
+            <Icon name="pull" />
+            {t.yourMerges}
           </a>
           <a href="/user/settings">
             <Icon name="gear" />

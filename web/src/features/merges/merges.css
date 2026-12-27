@@ -413,3 +413,15 @@
     border: 2px solid;
   }
 }
+
+/* What waits for somebody: one list for each thing to do. */
+.waiting {
+  display: grid;
+  gap: var(--s6);
+
+  > section {
+    display: grid;
+    gap: var(--s3);
+    min-width: 0;
+  }
+}

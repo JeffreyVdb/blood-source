@@ -124,6 +124,49 @@ test "the page for a new merge request says what would be merged, also from a fo
     }
 }
 
+test "what waits for somebody is on one page, and nothing of what is hidden" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        let none = r#"{"page":"waiting","reviews":{"total":0,"items":[]},"changes":{"total":0,"items":[]},"checks":{"total":0,"items":[]},"merges":{"total":0,"items":[]},"issues":{"total":0,"items":[]}}"#
+        for path in ["/user/waiting", "/pulls", "/pulls?type=assigned"] { let _ = page_of(t, stranger(), path, 401)? }
+        for who in [v.erin.clone(), t.carol.clone()] { assert page_of(t, who, "/user/waiting", 200)? == none }
+
+        // Bob opened number 1, and issue 2 is there.
+        let _ = expect(t, t.bob, "POST", "$VAULT_PULLS/1/requested_reviewers", r#"{"reviewers":["erin"]}"#, 201)?
+        let _ = expect(t, t.bob, "PATCH", "/api/v1/repos/bob/vault/issues/2", r#"{"assignees":["erin"]}"#, 201)?
+        let _ = expect(t, t.bob, "PATCH", "/api/v1/repos/bob/vault/issues/1", r#"{"assignees":["erin"]}"#, 201)?
+        let for_erin = page_of(t, v.erin, "/user/waiting", 200)?
+        assert for_erin.contains(r#""reviews":{"total":1,"items":[{"owner":"bob","repository":"vault","number":1,"merge":true"#) && for_erin.contains(r#""review":"waiting""#)
+        assert for_erin.contains(r#""merges":{"total":1"#) && for_erin.contains(r#""issues":{"total":1,"items":[{"owner":"bob","repository":"vault","number":2,"merge":false"#)
+        assert for_erin.contains(r#""changes":{"total":0"#) && for_erin.contains(r#""checks":{"total":0"#)
+        for (kind, total) in [("review_requested", "1"), ("assigned", "1"), ("created_by", "0"), ("nonsense", "0"), ("assigned&state=closed", "0"), ("assigned&q=topic", "1"), ("assigned&q=nothing", "0")] {
+            let got = page_of(t, v.erin, "/pulls?type=$kind", 200)?
+            if field(got, "total") != total { std.test.fail_msg("$kind: $got") }
+        }
+
+        // His own: a review that asks for changes, and a check that failed.
+        let head = field(expect(t, t.bob, "GET", "$VAULT_PULLS/1", "", 200)?.split("\"head\":")[1], "sha")
+        let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/vault/statuses/$head", r#"{"state":"failure","context":"build"}"#, 201)?
+        let _ = expect(t, v.erin, "POST", "$VAULT_PULLS/1/reviews", r#"{"event":"REQUEST_CHANGES","body":"Not yet"}"#, 200)?
+        let for_bob = page_of(t, t.bob, "/user/waiting", 200)?
+        assert for_bob.contains(r#""changes":{"total":1"#) && for_bob.contains(r#""checks":{"total":1"#) && for_bob.contains(r#""reviews":{"total":0"#) && for_bob.contains(r#""checks":"failure""#)
+        assert page_of(t, v.erin, "/user/waiting", 200)?.contains(r#""reviews":{"total":0"#)
+
+        // Who can no longer read the repository hears nothing of it, on none of the pages.
+        let _ = expect(t, t.bob, "DELETE", "/api/v1/repos/bob/vault/collaborators/erin", "", 204)?
+        assert page_of(t, v.erin, "/user/waiting", 200)? == none
+        for kind in ["assigned", "review_requested"] { assert !page_of(t, v.erin, "/pulls?type=$kind&state=all", 200)?.contains("vault") }
+        // A part that is switched off waits for nobody.
+        let _ = expect(t, t.bob, "PATCH", "/api/v1/repos/bob/vault", r#"{"has_pull_requests":false}"#, 200)?
+        assert page_of(t, t.bob, "/user/waiting", 200)? == none && !page_of(t, t.bob, "/pulls?state=all", 200)?.contains("vault")
+    }
+}
+
 test "the settings for merging and for branches are those that the API changes" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web")?

@@ -58,7 +58,7 @@ export interface IssueList {
 
 /** `/issues` */
 export interface AllIssuesData {
-  type: 'assigned' | 'created_by' | 'mentioned';
+  type: string;
   q: string;
   state: string;
   sort: string;

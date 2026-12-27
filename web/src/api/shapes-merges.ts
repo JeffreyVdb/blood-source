@@ -1,5 +1,5 @@
 import type { CommitRow, Diff } from './shapes-history';
-import type { IssueFilter, IssueLine, Text, TimelineData } from './shapes-issues';
+import type { AllIssuesData, IssueFilter, IssueLine, Text, TimelineData } from './shapes-issues';
 import type { OfRepo, Someone } from './shapes';
 
 /** What the server says about merge requests. docs/WEB.md has the promise. */
@@ -39,6 +39,32 @@ export interface MergesData extends OfRepo {
   open: number;
   closed: number;
   list: { items: MergeLine[]; total: number; page: number; more: boolean };
+}
+
+/** `/pulls`: those of all repositories that have to do with whoever asks. */
+export interface AllMergesData extends Omit<AllIssuesData, 'list'> {
+  page: 'all-merge-requests';
+  list: MergesData['list'];
+}
+
+/** Some of those that wait, and how many there are. */
+export interface Waiting<T extends IssueLine> {
+  total: number;
+  items: T[];
+}
+
+/** `/user/waiting`. One merge request can be in several of these. */
+export interface WaitingData {
+  page: 'waiting';
+  /** Others want their review. */
+  reviews: Waiting<MergeLine>;
+  /** Their own, with a review that asks for changes. */
+  changes: Waiting<MergeLine>;
+  /** Their own, with a check that failed. */
+  checks: Waiting<MergeLine>;
+  /** Assigned to them. */
+  merges: Waiting<MergeLine>;
+  issues: Waiting<IssueLine>;
 }
 
 /** A repository that a merge request can come from or go to. */

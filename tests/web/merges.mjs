@@ -14,6 +14,7 @@ import {
 
 const { address, people } = JSON.parse(process.env.EXAMPLE);
 const NARROW = { width: 360, height: 740 };
+const PHONE = { width: 390, height: 844 };
 const NARROWEST = { width: 320, height: 640 };
 const at = (name) => `/ada/${name}/pulls/1`;
 
@@ -145,6 +146,12 @@ const EVERYWHERE = [
   ["ada", `${STRANGE}/1/files`],
   ["ada", `${STRANGE}/2`],
   ["bo", "/ada/quiet/pulls"],
+  ["bo", "/user/waiting"],
+  ["ada", "/user/waiting"],
+  ["cleo", "/user/waiting"],
+  ["bo", "/pulls"],
+  ["ada", "/pulls?type=review_requested"],
+  ["cleo", "/pulls?type=assigned&state=closed"],
   ["ada", "/ada/engine/settings/merging"],
   ["ada", "/ada/engine/settings/branches"],
 ];
@@ -182,6 +189,97 @@ describe("pages of merge requests", { concurrency: 6 }, () => {
       );
     }
   }
+});
+
+describe("over all repositories", { concurrency: 4 }, () => {
+  for (const size of [DESKTOP, PHONE])
+    inPages(
+      `says what waits, reviews first, ${size.width} wide`,
+      ["ada", "bo", "cleo"],
+      async (ada, bo, cleo) => {
+        const titles = (page) =>
+          page
+            .locator("main h2")
+            .evaluateAll((all) =>
+              all.map((one) => one.textContent.replace(/\s*\d+$/, "")),
+            );
+        const group = (page, name) =>
+          page.getByRole("region", { name, exact: true }).locator("li");
+        await Promise.all(
+          [ada, bo, cleo].map((page) => visit(page, "/user/waiting")),
+        );
+        assert.equal((await titles(ada))[0], "Give a review");
+        await group(ada, "Give a review")
+          .filter({ hasText: "ada/engine#6" })
+          .waitFor();
+        assert.deepEqual(await titles(bo), [
+          "Answer a review",
+          "Look at failed checks",
+          "Merge requests assigned to you",
+          "Issues assigned to you",
+        ]);
+        await group(bo, "Answer a review")
+          .filter({ hasText: "Keep the pressure" })
+          .waitFor();
+        await group(bo, "Look at failed checks")
+          .filter({ hasText: "A gauge that shows nothing" })
+          .waitFor();
+        await says(cleo, "Nothing waits for you");
+        for (const page of [ada, bo, cleo]) {
+          await checkWidth(page);
+          await checkAxe(page);
+        }
+        // The words of the empty page stay above the drawing.
+        const [words, sheet] = await Promise.all(
+          [".empty p", ".empty"].map((one) => cleo.locator(one).boundingBox()),
+        );
+        assert.ok(words.y + words.height < sheet.y + sheet.height - 80);
+      },
+      { size, touch: size !== DESKTOP },
+    );
+
+  inPages("is reached from the menu with the keyboard", "bo", async (page) => {
+    await visit(page, "/");
+    await page.locator(".account-button").focus();
+    await page.keyboard.press("Enter");
+    await link(page, "Waiting for you").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/\/user\/waiting$/);
+    await page.getByRole("heading", { name: "Waiting for you" }).waitFor();
+    await link(page, "Write down how the example is made").focus();
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/\/ada\/quiet\/issues\/1$/);
+  });
+
+  inPages("lists merge requests, all in the address", "ada", async (page) => {
+    await visit(page, "/user/waiting");
+    await page.locator(".account-button").click();
+    await link(page, "Your merge requests").click();
+    await page.waitForURL(/\/pulls$/);
+    await says(page, "You have opened no merge request that is still open.");
+    await page.getByRole("link", { name: /^Closed/ }).click();
+    await says(page, "Explain pressure");
+    await visit(page, "/pulls");
+    await link(page, "Waiting for your review").click();
+    await page.waitForURL(/type=review_requested/);
+    await says(page, "Ring at once");
+    await page.getByLabel("Search in merge requests").fill("gauge");
+    await page.keyboard.press("Enter");
+    await page.waitForURL(/q=gauge/);
+    await gone(page, "Ring at once");
+    await says(page, "A gauge that shows nothing is broken");
+  });
+
+  inPages("asks a stranger to sign in", undefined, async (page) => {
+    for (const path of ["/user/waiting", "/pulls"]) {
+      // The 401 is what is tested here.
+      await page.goto(address + path);
+      await page
+        .getByRole("heading", { name: "Sign in to see this page" })
+        .waitFor();
+    }
+    page.problems.length = 0;
+  });
 });
 
 describe("the list", { concurrency: 4 }, () => {

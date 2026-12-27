@@ -1,4 +1,5 @@
-/// The pages of merge requests: the list `/{owner}/{repo}/pulls` and the page for a new one. The pages of one
+/// The pages of merge requests: the list `/{owner}/{repo}/pulls` and the page for a new one, `/pulls` for all
+/// repositories, and `/user/waiting` with all that waits for somebody. The pages of one
 /// merge request are in `merges_one.blood`. docs/WEB.md says what each answer holds.
 namespace bs.web.page.merges
 
@@ -7,10 +8,15 @@ priv const NEW: u32 = 2
 priv const ONE: u32 = 3
 priv const COMMITS: u32 = 4
 priv const FILES: u32 = 5
+priv const ALL: u32 = 6
+priv const WAITING: u32 = 7
 
 pub fn routes() -> Vec<bs.web.Route> {
     let pulls = "/{owner}/{repo}/pulls"
     [
+        bs.web.page.page_at("/pulls", ALL),
+        // Below `/user`, because nobody can be called that. Somebody may be called `waiting` already.
+        bs.web.page.page_at("/user/waiting", WAITING),
         bs.web.page.page_at(pulls, LIST),
         bs.web.page.page_at("$pulls/new", NEW),
         bs.web.page.page_at("$pulls/{index}", ONE),
@@ -20,6 +26,8 @@ pub fn routes() -> Vec<bs.web.Route> {
 }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id == ALL { return list_all(mut call)? }
+    if id == WAITING { return waiting(mut call)? }
     let s = bs.web.page.show(call, if id == NEW { .Propose } else { .ReadRepository })?
     if !s.repo.has.merge_requests { fail bs.web.missing() }
     match id {
@@ -95,26 +103,112 @@ priv fn list(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Ser
     a.f.asked = bs.web.page.issues.id_of(asked)
     let page = a.f.page
     let found = bs.web.page.issues.survey(who, a)?
-    let lines = bs.web.page.issues.issue_lines(found.items)?
-    let glances = bs.web.from_work(try bs.merges.Merges.glances(who, s.at.it.id, [i.number for i in found.items]))?
-    let items: Vec<MergeLine> = []
-    for i in 0..lines.len() {
-        let g = glances[i].it.clone()
-        let given = glances[i].verdicts.clone()
-        let approvals: u64 = 0
-        let wants_changes = false
-        for v in given { if !v.approves { wants_changes = true } else if !v.is_stale { approvals += 1 } }
-        items.push(MergeLine {
-            line: lines[i].clone(), base: g.it.base_branch.clone(), head: head_shape(g), checks: bs.statuses.together(glances[i].checks), checks_passed: passed(glances[i].checks),
-            checks_total: glances[i].checks.len(), approvals, conflict: g.it.is_open() && g.it.checked_result == .Some("conflict"),
-            review: if wants_changes { "changes" } else if approvals > 0 { "approved" } else if !g.reviewers.is_empty() { "waiting" } else { "" },
-        })
-    }
+    let items = merge_lines(who, found.items)?
     let may = MayHere { open: s.at.may(.Propose), manage: s.at.may(.WriteRepository) }
     bs.web.page.reply(mut call, ListPage {
         page: "merge-requests", repo: s.repo, may, filter: a.shape, asked: bs.web.page.issues.shape_of(asked), open: found.open, closed: found.closed,
         list: MergeList { items, total: found.total, page: page.page, more: bs.web.page.issues.more_after(page, found.total) },
     })?
+}
+
+/// Merge requests that `who` was allowed to read, in this order. One that went away in the meantime is left out.
+priv fn merge_lines(who: bs.access.Subject, all: Vec<bs.issues.Issue>) -> Vec<MergeLine> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let lines = bs.web.page.issues.issue_lines(all)?
+    let out: Vec<MergeLine> = []
+    for i in 0..lines.len() {
+        let seen = match try bs.merges.Merges.glances(who, all[i].repository_id, [all[i].number]) {
+            .Ok(found) => found,
+            .Err(.NotFound) => continue,
+            .Err(e) => fail bs.web.refusal_of_work(e),
+        }
+        out.push(merge_line(lines[i], seen[0]))
+    }
+    out
+}
+
+priv fn merge_line(line: bs.web.page.issues.IssueLine, glance: bs.merges.Glance) -> MergeLine {
+    let g = glance.it.clone()
+    let approvals: u64 = 0
+    let wants_changes = false
+    for v in glance.verdicts { if !v.approves { wants_changes = true } else if !v.is_stale { approvals += 1 } }
+    MergeLine {
+        line: line.clone(), base: g.it.base_branch.clone(), head: head_shape(g), checks: bs.statuses.together(glance.checks), checks_passed: passed(glance.checks),
+        checks_total: glance.checks.len(), approvals, conflict: g.it.is_open() && g.it.checked_result == .Some("conflict"),
+        review: if wants_changes { "changes" } else if approvals > 0 { "approved" } else if !g.reviewers.is_empty() { "waiting" } else { "" },
+    }
+}
+
+// All repositories
+
+@derive(std.Json)
+priv struct EverywherePage {
+    page: str,
+    /// `created_by`, `assigned` or `review_requested`.
+    type: str, q: str, state: str, sort: str, open: i64, closed: i64, list: MergeList,
+}
+
+/// Merge requests that have to do with whoever asks, wherever they are.
+priv fn list_all(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let (word, sort) = bs.web.page.issues.wanted_sort(call)
+    let page = bs.web.page.issues.page_wanted(call)
+    let f = bs.issues.Filter { is_merge: .Some(true), state: bs.web.read_state(call), text: bs.web.page.issues.wanted_text(call), sort, page }
+    let kind: str = match call.query("type") ?? "" {
+        "assigned" => { f.assignee = .Some(me.account); "assigned" },
+        "review_requested" => { f.asked = .Some(me.account); "review_requested" },
+        _ => { f.author = .Some(me.account); "created_by" },
+    }
+    let found = bs.web.from_work(try bs.issues.Issues.survey(me.subject, f))?
+    bs.web.page.reply(mut call, EverywherePage {
+        page: "all-merge-requests", type: kind, q: f.text.clone(), state: bs.web.page.issues.wanted_state(call), sort: word, open: found.open, closed: found.closed,
+        list: MergeList { items: merge_lines(me.subject, found.items)?, total: found.total, page: page.page, more: bs.web.page.issues.more_after(page, found.total) },
+    })?
+}
+
+/// How many of each kind the page shows. The rest is in the lists that it leads to.
+priv const MOST_WAITING: u64 = 20
+
+@derive(std.Json)
+priv struct MergesWaiting { total: i64, items: Vec<MergeLine> }
+
+@derive(std.Json)
+priv struct IssuesWaiting { total: i64, items: Vec<bs.web.page.issues.IssueLine> }
+
+/// What somebody has to do, in the order in which others wait for it. One merge request can be in several.
+@derive(std.Json)
+priv struct WaitingPage {
+    page: str,
+    /// Others want their review.
+    reviews: MergesWaiting,
+    /// Theirs, with a review that asks for changes.
+    changes: MergesWaiting,
+    /// Theirs, with a check that failed.
+    checks: MergesWaiting,
+    /// Assigned to them.
+    merges: MergesWaiting,
+    issues: IssuesWaiting,
+}
+
+priv fn waiting(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let who = me.subject.clone()
+    let page = bs.db.Page { page: 1, limit: MOST_WAITING }
+    let wanted = bs.issues.Filter { sort: .RecentUpdate, page, is_merge: .Some(true), asked: .Some(me.account) }
+    let given = bs.issues.Filter { sort: .RecentUpdate, page, is_merge: .Some(true), assignee: .Some(me.account) }
+    let work = bs.issues.Filter { sort: .RecentUpdate, page, is_merge: .Some(false), assignee: .Some(me.account) }
+    let issues = bs.web.from_work(try bs.issues.Issues.list(who, work))?
+    bs.web.page.reply(mut call, WaitingPage {
+        page: "waiting",
+        reviews: merges_waiting(who, bs.web.from_work(try bs.issues.Issues.list(who, wanted))?)?,
+        changes: merges_waiting(who, bs.web.work.troubled(who, .ChangesAsked, page)?)?,
+        checks: merges_waiting(who, bs.web.work.troubled(who, .ChecksFailed, page)?)?,
+        merges: merges_waiting(who, bs.web.from_work(try bs.issues.Issues.list(who, given))?)?,
+        issues: IssuesWaiting { total: issues.total, items: bs.web.page.issues.issue_lines(issues.items)? },
+    })?
+}
+
+priv fn merges_waiting(who: bs.access.Subject, found: bs.db.Listed<bs.issues.Issue>) -> MergesWaiting needs { bs.web.Services } fails { bs.web.Refusal } {
+    MergesWaiting { total: found.total, items: merge_lines(who, found.items)? }
 }
 
 // A new one

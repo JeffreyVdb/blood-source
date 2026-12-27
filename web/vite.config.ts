@@ -40,7 +40,7 @@ export default defineConfig({
       {
         name: 'the start page',
         modules: ['src/features/start/StartPage.tsx'],
-        maxKilobytes: 53 + longer,
+        maxKilobytes: 54 + longer,
       },
       { name: 'the first page of a repository', modules: REPOSITORY, maxKilobytes: 62 + longer },
     ]),

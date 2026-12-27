@@ -8,7 +8,7 @@ What pages cost, how that is measured, and what a check fails on. No number here
 
 | Page | Budget | On 2026-12-27 |
 |---|---|---|
-| Start page | 53 KB | 52.9 KB |
+| Start page | 54 KB | 53.1 KB |
 | First page of a repository | 62 KB | 58.4 KB |
 
 The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The start page had 48 KB while it only showed the state of the server. Now it has repositories with a search, pushes and organisations, and needs what every other page needs for its answer, rows and times. The palette, the help sheet, go to file, the list of branches and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
@@ -18,6 +18,8 @@ Moving all 1,389 texts into a catalogue took the start page from 50.3 to 51.2 KB
 The first page of a repository had 60 KB until phase 4. The tabs, addresses and icons of issues, the board and merge requests are on every page of a repository, and so its budget is 62 KB. What those parts do loads with their own pages.
 
 Noticing that the browser is signed in as somebody else now, so that nothing is changed in the name of another account, is needed on every page and took 0.5 KB. The budget of the start page went from 52 to 53 KB for it.
+
+The way to what waits for somebody and to their merge requests is in the menu of the account, on every page. That is two addresses and their names, 0.2 KB, and the budget of the start page went from 53 to 54 KB for it. Both pages load on demand.
 
 The board has 14.8 KB of JavaScript and 2.0 KB of CSS of its own, with gzip, which load only with its page. On the first pages it is a tab, an address and five icons. The CSS of issues (`ui/issues.css`) and of the heat map (`ui/heat.css`) loads with the pages that show them.
 
