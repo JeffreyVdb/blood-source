@@ -1,0 +1,83 @@
+/* The first page of a repository: what it is, and how to begin when it is empty. */
+.about {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s5);
+}
+.begin {
+  display: grid;
+  gap: var(--s5);
+}
+.begin > section {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+}
+.begin .clone {
+  max-width: 640px;
+}
+
+/* A directory of pictures. */
+.tree-views {
+  padding: var(--s2) var(--s4);
+  border-bottom: 1px solid var(--line);
+}
+.pictures {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(150px, 40%), 1fr));
+  gap: var(--s4);
+  padding: var(--s4);
+}
+.pictures a {
+  display: grid;
+  gap: 2px;
+  font-size: var(--t-small);
+}
+.pictures .preview {
+  display: grid;
+  place-items: center;
+  height: 130px;
+  overflow: hidden;
+  border-radius: var(--r-control);
+  background: var(--neutral);
+  color: var(--clot);
+}
+.pictures img {
+  max-width: 100%;
+  max-height: 130px;
+}
+.preview-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.begin-way {
+  display: grid;
+  gap: var(--s2);
+}
+/* Commands, with the button to copy them in the corner. */
+.begin-commands {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  padding-inline-end: var(--s2);
+}
+.begin-commands .icon-button {
+  margin-top: var(--s2);
+}
+.begin-commands .code {
+  direction: ltr;
+}
+/* A name from left to right, but in line with what is below it. */
+.preview-name {
+  direction: ltr;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
+}
+.pictures .num {
+  unicode-bidi: plaintext;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
+}

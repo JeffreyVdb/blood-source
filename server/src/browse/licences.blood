@@ -1,0 +1,102 @@
+/// The licences of a repository, as `bs.licences` reads its files.
+namespace bs.browse
+
+/// So many are read. The others are listed as custom licences, because nobody looked at them.
+pub const MOST_LICENCE_FILES: u64 = 60
+/// More are not listed either. Only `LICENSES/` could have so many.
+priv const MOST_LISTED: u64 = 100
+/// `bs.licences` reads no more, but wants to know that there is more.
+pub const LICENCE_BYTES: u64 = 262_145
+
+/// A licence that the repository offers, and what it means: codes, for which the interface has the words.
+/// docs/WEB.md lists them.
+@derive(Eq, Show, std.Json)
+pub struct LicenceOffer {
+    /// The identifier of SPDX, such as `MIT`.
+    pub id: str,
+    pub name: str,
+    /// Whether the Open Source Initiative and the Free Software Foundation accept it.
+    pub osi: bool,
+    pub fsf: bool,
+    /// The page of SPDX about it.
+    pub about: str,
+    /// Whether later versions count too: `unsaid`, `only`, `or-later` or `both`. Empty where that is no question.
+    pub versions: str,
+    pub permitted: Vec<str>,
+    pub required: Vec<str>,
+    pub excluded: Vec<str>,
+}
+
+/// A file that says something about licences.
+@derive(Eq, Show, std.Json)
+pub struct LicenceFile {
+    pub path: str,
+    /// The same for an address.
+    pub link: str,
+    /// The id of its content.
+    pub id: str,
+    /// `known`, `custom` or `empty`.
+    pub reading: str,
+    /// The licences in it. In a custom one there is more than their text, which may change what they allow.
+    pub licences: Vec<str>,
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Licences { pub licences: Vec<LicenceOffer>, pub files: Vec<LicenceFile> }
+
+pub fn licences(p: Place, commit: bs.vcs.ObjectId) -> Licences needs { Reading } fails { bs.vcs.Error } {
+    kept<Licences>(key_of(p, "licences", commit.hex(), []), { => find_licences(p, commit)? })?
+}
+
+priv fn find_licences(p: Place, commit: bs.vcs.ObjectId) -> Licences needs { Reading } fails { bs.vcs.Error } {
+    let top = bs.vcs.TreePath.top()
+    let asked: Vec<(bs.vcs.TreePath, Entry)> = []
+    for e in directory(p, commit, top)?.entries {
+        if e.link is .Some(_) { continue }
+        let at = top.join(bs.vcs.Text.of(e.name)) ?? continue
+        if e.kind == "dir" {
+            if !bs.licences.is_licence_directory(e.name) { continue }
+            for inner in directory(p, commit, at)?.entries {
+                if inner.link is .None && inner.kind != "dir" && inner.kind != "submodule" && at.join(bs.vcs.Text.of(inner.name)) is .Some(below) { asked.push((below, inner.clone())) }
+            }
+        } else if e.kind != "submodule" && bs.licences.is_candidate(e.name) { asked.push((at, e.clone())) }
+    }
+    // Those at the top first: they are what somebody reads first.
+    let sorted: Vec<(bs.vcs.TreePath, Entry)> = []
+    for deep in [false, true] { for one in asked { if one.0.lossy().contains("/") == deep && sorted.len() < MOST_LISTED { sorted.push(one.clone()) } } }
+
+    let readings: Vec<bs.licences.Reading> = []
+    let files: Vec<LicenceFile> = []
+    for (at, e) in sorted {
+        if files.len() >= MOST_LICENCE_FILES {
+            files.push(LicenceFile { path: at.lossy(), link: encoded(at.bytes()), id: e.id.clone(), reading: "custom", licences: [] })
+            continue
+        }
+        let .Some((_, end)) = follow(p, commit, at, e)? else { continue }
+        let id = id_in(end)?
+        let part = bs.files.read(p.git, id, LICENCE_BYTES)?
+        let reading = bs.licences.read(e.name, part.bytes)
+        let (word, found): (str, Vec<bs.licences.Found>) = match reading { .Empty => ("empty", []), .Known(all) => ("known", all.clone()), .Custom { contains } => ("custom", contains.clone()) }
+        files.push(LicenceFile { path: at.lossy(), link: encoded(at.bytes()), id: end.id.clone(), reading: word, licences: [f.spdx() for f in found] })
+        readings.push(reading)
+    }
+    Licences { licences: [offer_of(f) for f in bs.licences.together(readings).licences], files }
+}
+
+priv fn offer_of(f: bs.licences.Found) -> LicenceOffer {
+    let about = f.licence.about()
+    LicenceOffer {
+        id: f.spdx(), name: about.name.clone(), osi: about.osi, fsf: about.fsf, about: f.link(), versions: f.said.code(),
+        permitted: [x.code() for x in about.permitted], required: [x.code() for x in about.required],
+        excluded: [x.code() for x in about.excluded],
+    }
+}
+
+/// The text of a licence, and whether there is more of it.
+pub fn licence_text(p: Place, f: LicenceFile) -> (str, bool) needs { Reading } fails { bs.vcs.Error } {
+    let part = bs.files.read(p.git, bs.vcs.ObjectId.parse(f.id) ?? fail bs.vcs.Error.NotFound, LICENCE_BYTES)?
+    let is_cut = part.size > part.bytes.len()
+    let bs.files.Content { bytes, .. } = move part
+    let bytes = if is_cut { bytes[0..whole_letters(bytes)].to_vec() } else { bytes }
+    (if decode(move bytes) is .Some(d) { d.text.clone() } else { "" }, is_cut)
+}

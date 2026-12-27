@@ -182,7 +182,7 @@ priv fn modules_of(at: bs.web.At, commit: bs.vcs.ObjectId, entries: Vec<bs.vcs.E
     let .Some(path) = bs.vcs.TreePath.of(".gitmodules") else { return none }
     let .Some(entry) = bs.web.from_git(try bs.vcs.VersionControl.find(at.git, commit, path))? else { return none }
     if !entry.kind.is_file() { return none }
-    read_modules(std.text.from_utf8_lossy(bs.web.from_git(try bs.vcs.VersionControl.read_file(at.git, entry.id, 0, 262_144))?.bytes))
+    read_modules(std.text.from_utf8_lossy(bs.web.from_git(try bs.files.read(at.git, entry.id, 262_144))?.bytes))
 }
 
 /// `path` and `url` of each section. Quotes and escapes of Git's format are rare here and stay as they are.
@@ -246,8 +246,8 @@ priv fn write(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Servi
     let o = bs.web.read_large_json<Options>(mut call, MOST_IN_REQUEST)?
     let steps: Vec<Step> = []
     if id == CHANGE {
-        let files = o.files ?? fail bs.web.refuse(422, "The field files is missing.")
-        if files.is_empty() || files.len() > MOST_FILES { fail bs.web.refuse(422, "One request can change 1 to 1000 files.") }
+        let files = o.files ?? fail bs.web.refuse(422, .Missing { field: .Files })
+        if files.is_empty() || files.len() > MOST_FILES { fail bs.web.refuse(422, .BadFileCount) }
         for f in files { steps.push(read_step(f.operation, text_path(f.path)?, f.content, f.sha, f.from_path)?) }
     } else {
         let operation = match id { CREATE => "create", UPDATE => "update", _ => "delete" }
@@ -257,7 +257,7 @@ priv fn write(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Servi
     let (author, committer) = people(o, bs.web.signature_of(me, site)?)?
     let branch = or_usual(o.branch, at.it.default_branch)
     let message = or_usual(o.message, usual_message(steps))
-    if message.contains("\0") { fail bs.web.refuse(422, "A message cannot hold a NUL.") }
+    if message.contains("\0") { fail bs.web.refuse(422, .NulInMessage) }
     if o.signoff == .Some(true) { message = "${message.trim()}\n\nSigned-off-by: ${committer.name.lossy()} <${committer.email.lossy()}>" }
     let wanted = bs.edits.Wanted {
         branch, new_branch: if or_usual(o.new_branch, "") == "" { .None } else { o.new_branch.clone() },
@@ -277,7 +277,7 @@ priv fn text_path(text: str) -> bs.vcs.TreePath fails { bs.web.Refusal } {
     path
 }
 
-priv fn bad_path() -> bs.web.Refusal { bs.web.refuse(422, "No file can have this path.") }
+priv fn bad_path() -> bs.web.Refusal { bs.web.refuse(422, .BadPath) }
 
 priv fn read_step(operation: str, path: bs.vcs.TreePath, content: Option<str>, sha: Option<str>, from: Option<str>) -> Step fails { bs.web.Refusal } {
     if operation == "create" {
@@ -285,8 +285,8 @@ priv fn read_step(operation: str, path: bs.vcs.TreePath, content: Option<str>, s
     }
     // Without it, two people who change the same file would undo each other's work.
     let given = or_usual(sha, "")
-    if given == "" { fail bs.web.refuse(422, "The field sha is missing. Send the sha that the file had when you read it.") }
-    let before = bs.vcs.ObjectId.parse(given) ?? fail bs.web.refuse(422, "The field sha has to be the full id of the file.")
+    if given == "" { fail bs.web.refuse(422, .Missing { field: .Sha }) }
+    let before = bs.vcs.ObjectId.parse(given) ?? fail bs.web.refuse(422, .BadId { of: .Sha })
     match operation {
         "delete" => Step { edit: .Delete { path: path.clone(), before: .Some(before) }, path: path.clone(), verb: "Delete" },
         "update" => {
@@ -296,15 +296,15 @@ priv fn read_step(operation: str, path: bs.vcs.TreePath, content: Option<str>, s
                 else { .Move { from: text_path(old)?, to: path.clone(), content: .Some(bytes), before: .Some(before) } }
             Step { edit, path: path.clone(), verb: "Update" }
         },
-        _ => fail bs.web.refuse(422, "An operation can be create, update or delete."),
+        _ => fail bs.web.refuse(422, .BadOperation),
     }
 }
 
 priv fn read_content(text: Option<str>) -> Vec<u8> fails { bs.web.Refusal } {
-    let .Some(coded) = text else { fail bs.web.refuse(422, "The field content is missing.") }
+    let .Some(coded) = text else { fail bs.web.refuse(422, .Missing { field: .Content }) }
     // Many programs break base64 into lines.
     let plain = [b for b in std.bytes.of_str(coded) if b != '\n' && b != '\r']
-    std.enc.base64_decode_vec(plain, .Standard) ?? fail bs.web.refuse(422, "The content has to be base64.")
+    std.enc.base64_decode_vec(plain, .Standard) ?? fail bs.web.refuse(422, .NotBase64)
 }
 
 priv fn usual_message(steps: Vec<Step>) -> str {
@@ -337,9 +337,9 @@ priv fn plain(text: str) -> str { text.replace("\n", " ").replace("\r", " ").rep
 priv fn set_time(mut p: bs.vcs.Person, text: Option<str>) fails { bs.web.Refusal } {
     let given = or_usual(text, "")
     if given == "" { return }
-    let time = std.time.parse_rfc3339(given) ?? fail bs.web.refuse(422, "A date has to look like 2026-01-31T12:00:00Z.")
+    let time = std.time.parse_rfc3339(given) ?? fail bs.web.refuse(422, .BadDate)
     // Git cannot write earlier ones.
-    if time.ns < 0 { fail bs.web.refuse(422, "A date cannot be before 1970.") }
+    if time.ns < 0 { fail bs.web.refuse(422, .EarlyDate) }
     p.seconds = time.ns / 1_000_000_000
     p.zone = zone_in(given)
 }
@@ -430,19 +430,19 @@ priv fn made(at: bs.web.At, c: bs.vcs.Commit, site: str) -> Made {
 
 priv fn refusal_of(p: bs.edits.Problem) -> bs.web.Refusal {
     match p {
-        .NoBranch => bs.web.refuse(404, "There is no such branch."),
-        .BadBranch => bs.web.refuse(422, "This cannot be the name of a branch."),
-        .BranchExists => bs.web.refuse(422, "The new branch exists already. Choose another name, or set force_overwrite_new_branch."),
-        .Moved => bs.web.refuse(409, "Others changed the branch at the same time. Look at it again and retry."),
+        .NoBranch => bs.web.refuse(404, .NoSuchBranch),
+        .BadBranch => bs.web.refuse(422, .BadBranchName),
+        .BranchExists => bs.web.refuse(422, .NewBranchExists),
+        .Moved => bs.web.refuse(409, .Outdated { what: .Branch }),
         .Git(e) => bs.web.refusal_of_git(e),
         .Push(f) => bs.web.refusal_of_push(f),
         .Edit(e) => match e {
-            .Exists { .. } => bs.web.refuse(422, "There is a file of this name already. To change it, use PUT and send its sha."),
-            .Missing { .. } => bs.web.refuse(404, "There is no such file."),
-            .Changed { .. } => bs.web.refuse(409, "The file has changed: its sha is another one now. Look at it again and retry."),
-            .NotAFile { .. } => bs.web.refuse(422, "This is a directory or a submodule, or a part of the path is a file."),
+            .Exists { .. } => bs.web.refuse(422, .FileExists),
+            .Missing { .. } => bs.web.refuse(404, .NoSuchFile),
+            .Changed { .. } => bs.web.refuse(409, .Outdated { what: .File }),
+            .NotAFile { .. } => bs.web.refuse(422, .NotAFile),
             .BadPath { .. } => bad_path(),
-            .NothingChanged => bs.web.refuse(422, "The files are like this already, so there is nothing to commit."),
+            .NothingChanged => bs.web.refuse(422, .NothingChanged),
         },
     }
 }

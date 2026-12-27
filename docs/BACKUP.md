@@ -197,7 +197,7 @@ blood-source doctor --backups /srv/backup
 
 It changes nothing and works while the server runs. It looks at the data directory, the free space, the database, the file `installation`, the newest snapshot, files left in `tmp/`, the repositories, Git, and OpenSSL. With `--backups` it also looks for the newest backup and for unfinished ones. The exit code is 3 when it finds a problem.
 
-For repositories it looks for directories that are missing or that nobody uses, refs that differ from what the database says, locks that a crash left, wrong modes and owners, and maintenance that fails. `doctor --full` also lets Git read every object, which can take long.
+For repositories it looks for directories that are missing or that nobody uses, refs that differ from what the database says, locks that a crash left, wrong modes and owners, maintenance that fails, and commits that are not counted. `doctor --full` also lets Git read every object, which can take long.
 
 It reads the whole database, so it takes a while on a big one.
 
@@ -214,3 +214,5 @@ blood-source maintenance run ann/site --full
 - What a deleted branch or a forced push replaced is kept for 30 days, also with `--full`.
 - It needs free space for a while: up to the size of the repository. If there is too little, nothing is done, and `doctor` says so.
 - While a backup runs, it waits and tries again later. The exit code is then 3.
+
+The server also counts the commits that profiles show. If those numbers are wrong, for example after somebody changed a repository by hand, `blood-source activity rebuild [OWNER/NAME]` counts again.

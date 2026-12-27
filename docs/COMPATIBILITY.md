@@ -109,6 +109,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Administrators | They cannot set passwords, or add keys to other accounts: 403 or 422. `restricted` accounts do not exist. `active: false` and `prohibit_login: true` both disable. Reading `admin/` needs `write:admin` |
 | Deleting an account | Refused while it owns repositories, also with `purge`. The one who runs the server can undo it for 30 days |
 | An earlier name | 307 to the same address with the new name |
+| `users/{username}/heatmap` | Counts commits on default branches and nothing else, one entry for each day at noon in UTC, for the last 53 weeks. Private work only for those who may see it. A token also needs `read:repository`. Organisations have one too |
 
 ### Repositories: where Blood Source differs from Forgejo
 
@@ -116,7 +117,8 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 
 | Area | Difference |
 |---|---|
-| Creating | Private unless `private: false` is sent. `gitignores`, `license`, `issue_labels`, `template: true` and `sha256` are refused with 422. `auto_init` makes a README |
+| Creating | Private unless `private: false` is sent. `gitignores`, `license`, `issue_labels` and `template: true` are refused with 422. `auto_init` makes a README |
+| Object format | `object_format_name` is `sha1`, as without it, or `sha256`; anything else is 422. Every id of a repository in SHA-256 has 64 digits, and 40 digits are only the beginning of one. The first push to an empty repository can change its format, see [Object formats](GIT-AND-ACCOUNTS.md#object-formats) |
 | Changing | `has_wiki: true` and the like, `template: true` and `mirror_interval` are refused, because there is none of that yet. Settings for merging are ignored |
 | What a repository has | `has_issues`, `has_wiki`, `has_pull_requests`, `has_releases`, `has_packages`, `has_projects`, `has_actions` and all `allow_*` are false until they exist |
 | `size` | In KiB, as last measured |
@@ -133,14 +135,16 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | `git/refs`, `branches`, `tags` | Beyond 100,000 refs nothing is counted or listed, and the total is missing. `git/refs` has at most 5000 in one answer, with `X-Total-Count`. `refs/blood-source/` is not in it |
 | Signatures | Always `verified: false`. If there is one, `reason` says that nobody checked it |
 | Commits | `author` and `committer` are the accounts with this confirmed address, or null. `stats` and `files` are null when they took too long: 10 seconds for one answer. More than 100,000 commits, or 1,000 for a `path`, are not counted: then the headers with totals are missing, and `X-HasMore` and `next` are there |
-| A commit as `.diff` or `.patch` | The changes against the first parent. A merge has no `.patch`: 422 |
+| A commit as `.diff` or `.patch`, also at `/{owner}/{repo}/commit/{id}.diff` | The changes against the first parent. A merge has no `.patch`: 422 |
 | Comparing | At most 250 commits, `total_commits` counts all. `base...head` starts where the two parted, `base..head` compares them directly |
 | `git/trees` | `per_page` up to 10,000. By name, or by the id of a commit or directory |
 | Files in JSON | At most 6,000,000 bytes, so that the answer stays under 8 MiB: 413 beyond that, for `contents` and `git/blobs`. `raw` sends files of any size |
 | `contents` of a directory | At most 5000 entries, with `X-Total-Count`. `last_commit_sha` is null for what was not found within 5 seconds |
 | Changing files | Bodies up to 16 MiB, and 1000 files at once: all of them or none. `sha` is needed for everything but creating, and 409 says that the file is another one now. If only `author` or `committer` is given, it counts for both |
 | Who committed | The name of the account and its main address if that is confirmed, else `<account>@noreply.<host>` |
-| `raw`, `media`, `archive` | Text is sent as `text/plain` and the rest as `application/octet-stream`, never as what the name of the file says, with `nosniff` and a sandbox. `media` is the same as `raw`: there is no LFS yet. A symbolic link is sent as the text it is |
+| Licences | Forgejo's API description (Codeberg, 17.0.0) has no field for the licences of a repository. Ours are at `/api/blood-source/v1/repos/{owner}/{repo}/licences?ref=`: identifiers of SPDX, what each permits, requires and excludes, and the files |
+| `/{owner}/{repo}/raw`, `media` and `archive` on the web | Forgejo's addresses: `raw/{branch,tag,commit}/{ref}/{path}`, `archive/{ref}.zip` and `.tar.gz`. Images have their real type if their first bytes prove it, SVG is sandboxed. `raw/blob/{id}` is not there |
+| `raw`, `media`, `archive` in the API | Text is sent as `text/plain` and the rest as `application/octet-stream`, never as what the name of the file says, with `nosniff` and a sandbox. `media` is the same as `raw`: there is no LFS yet. A symbolic link is sent as the text it is |
 | Names that are not UTF-8 | In JSON with U+FFFD for each wrong byte. The addresses in the answer have the real bytes (`caf%E9.txt`) and work |
 | Commits that no branch leads to | Can be read by their id by whoever may read the repository, as long as Git has them |
 
@@ -154,9 +158,15 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 | `organisations/{org}/members`, `.../{name}` | Members with their roles. `PUT` with `{"role": "owner"}`, `writer` or `reader` |
 | `deleted-repositories?owner=` | Deleted repositories that you may bring back, of yourself or of an organisation |
 | `deleted-repositories/{id}/undelete` | `POST` brings one back. `{"name": "..."}` gives it another name, if its own is taken |
-| `repos/{owner}/{repo}/last-commits?ref=&path=` | The commit that last changed each entry of a directory. `complete` is false if 10 seconds were not enough |
+| `accounts/{username}/activity?year=` | Commits by day, as [GIT-AND-ACCOUNTS.md](GIT-AND-ACCOUNTS.md#activity) describes. Without `year`, the last 53 weeks |
+| `accounts/{username}/activity?day=YYYY-MM-DD` | The repositories of one day |
+| `repos/{owner}/{repo}/last-commits?ref=&path=` | The commit that last changed each entry of a directory. An entry whose name is not UTF-8 has a `link` with its bytes, as an address has them. `complete` is false if 10 seconds were not enough |
 | `repos/{owner}/{repo}/blame?ref=&path=&first=&lines=` | Which commit each range of lines comes from, at most 5000 lines, with the same `complete` |
 | `invitations`, `invitations/{id}` | For administrators: list, create, revoke. The code is shown once |
+
+### Errors
+
+An error has Forgejo's `message` and `url`, and two fields of our own that its clients ignore: `code`, which never changes, and `values` with the facts in the sentence. `server/src/errors/codes.txt` lists them, and [WEB.md](WEB.md#errors) explains them.
 
 ## 3. Actions
 

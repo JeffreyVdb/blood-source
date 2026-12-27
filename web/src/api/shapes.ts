@@ -1,0 +1,105 @@
+/**
+ * What the server says about a page: docs/WEB.md has the promise. These answers come with the
+ * interface from the same binary, so their shape is trusted. Their contents are not: they are
+ * what people pushed, and go into a page as text only.
+ */
+
+export interface Repo {
+  id: number;
+  owner: string;
+  owner_kind: 'person' | 'agent' | 'organisation';
+  name: string;
+  description: string;
+  website: string;
+  private: boolean;
+  archived: boolean;
+  /** Nothing was pushed yet. */
+  empty: boolean;
+  default_branch: string;
+  object_format: 'sha1' | 'sha256';
+  permission: 'read' | 'write' | 'admin' | 'owner';
+  clone_http: string;
+  clone_ssh: string;
+  branches: number;
+  tags: number;
+  pushed_at: string | null;
+}
+
+export type PointKind = 'branch' | 'tag' | 'commit';
+
+/** Where in the history a page is. The name of a commit is its id. */
+export interface Point {
+  kind: PointKind;
+  name: string;
+  commit: string;
+}
+
+/** Somebody in a commit. `account` is whose address it is, if anybody's here. */
+export interface Someone {
+  name: string;
+  account: string | null;
+  agent: boolean;
+}
+
+export interface CommitLine {
+  id: string;
+  subject: string;
+  author: Someone;
+  authored_at: string;
+  committer: Someone;
+  committed_at: string;
+}
+
+/** Lines of code. `marks[i]` is for `lines[i]`: start, length, class, start, length, class… */
+export interface Code {
+  lines: string[];
+  marks: number[][];
+}
+
+export interface Entry {
+  name: string;
+  /** Only for a name that is not UTF-8: how its address is written, percent signs included. */
+  link?: string;
+  kind: 'dir' | 'file' | 'program' | 'link' | 'submodule';
+  id: string;
+  size?: number;
+  /** Which of `last_commits` changed it last. */
+  last?: number;
+}
+
+/** Every page of a repository has these. */
+export interface OfRepo {
+  repo: Repo;
+}
+
+export interface Tree extends OfRepo {
+  point: Point;
+  entries: Entry[];
+  /** How many entries there are. More than `entries` has, when it was cut off. */
+  total: number;
+  /** The last commit that changed this directory. */
+  last: CommitLine | null;
+  /** Null when finding them took too long for the page. Then it asks for them afterwards. */
+  last_commits: { complete: boolean; commits: CommitLine[] } | null;
+}
+
+export interface HomeData extends Tree {
+  page: 'home';
+  /** Null when counting took too long for the page. */
+  commits: number | null;
+}
+
+export interface EmptyData extends OfRepo {
+  page: 'empty';
+}
+
+export interface DirData extends Tree {
+  page: 'dir';
+  path: string;
+}
+
+export interface FileData extends OfRepo {
+  page: 'file';
+  point: Point;
+  path: string;
+}

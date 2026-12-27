@@ -2,13 +2,15 @@
 """Kill the server, its Git, and everything at random moments of pushes: tests/crash/run.py [binary]
 
 Several people push over HTTP and SSH with the real git: new commits, forced ones, deletions, a few
-refs at once, and they create repositories. In the middle of it `kill -9` hits the server alone (its
+refs at once, and they create repositories, whose object format is often not that of the first push, so
+that the server has to change it. In the middle of it `kill -9` hits the server alone (its
 Git lives on), or processes of Git alone, or all of them with the clients. Sometimes the next start
 is killed too. Then the server starts again, and
 
 - every push that a client was told of is in Git, in the table `refs`, and exactly once in `events`,
 - what nobody was told of happened as a whole for each ref, or not at all, and is recorded if it did,
 - every change has the account that made it, and none has to be guessed,
+- a repository has one object format, in the table, on the disk and in all of its ids,
 - `git fsck --full` is clean, no ref is locked, and nothing that was replaced is lost.
 
 All this is looked at with git and Python's own SQLite. It proves nothing about a power cut.
@@ -33,13 +35,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
-from git.world import SSHD, WAYS, World, processes  # noqa: E402
+from git.world import FORMATS, SSHD, WAYS, World, processes  # noqa: E402
 
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "40"))
 SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", random.randrange(1 << 32)))
 SIDE_BY_SIDE = 4
 PEOPLE = 4
-EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"
 
 
 class Person:
@@ -48,19 +49,21 @@ class Person:
     def __init__(self, torment, number):
         self.t, self.number = torment, number
         self.rng = random.Random(f"{torment.seed} {number}")
-        self.where = torment.w.make(f"person-{number}")
+        self.where = {f: torment.w.make(f"person-{number}-{f}", format=f) for f in FORMATS}
+        self.empty_tree = {}
         self.made = 0
         self.known = {}  # (repository, ref): what it is, after the last answer
         self.unsure = {}  # (repository, ref): what it can be instead, without an answer
 
-    def commit(self, parent):
+    def commit(self, parent, format):
         self.made += 1
         message = f"{self.t.seed} {self.number} {self.made}"
-        words = ["commit-tree", *(["-p", parent] if parent else []), "-m", message, EMPTY_TREE]
-        return self.t.w.git(None, *words, cwd=self.where).stdout.strip()
+        words = ["commit-tree", *(["-p", parent] if parent else []), "-m", message, self.empty_tree[format]]
+        return self.t.w.git(None, *words, cwd=self.where[format]).stdout.strip()
 
     def work(self):
-        self.t.w.git(None, "hash-object", "-t", "tree", "-w", "/dev/null", cwd=self.where)
+        for f in FORMATS:
+            self.empty_tree[f] = self.t.w.git(None, "hash-object", "-t", "tree", "-w", "/dev/null", cwd=self.where[f]).stdout.strip()
         while not self.t.stop.is_set():
             if not self.t.repositories or self.rng.random() < 0.08:
                 self.create()
@@ -69,35 +72,37 @@ class Person:
 
     def create(self):
         name = f"r{self.number}-{self.made}-{self.rng.randrange(1 << 30)}"
+        created, format = self.rng.choice(FORMATS), self.rng.choice(FORMATS)
         try:
-            made = self.t.w.create(name)
+            made = self.t.w.create(name, object_format_name=created)
         except (OSError, accounts.http.client.HTTPException, AssertionError) as e:
             # Also a 500, if only its Git was killed.
             return self.failed(e)
         self.t.counts["created"] += 1
         # The first branch becomes the default one, which cannot be deleted.
         ref = "refs/heads/main"
-        self.send(made["id"], name, [(made["id"], ref, None, self.commit(None), "new")])
+        self.send(made["id"], name, format, [(made["id"], ref, None, self.commit(None, format), "new")])
         if self.known.get((made["id"], ref)):
-            self.t.repositories.append((made["id"], name))
+            self.t.repositories.append((made["id"], name, format))
+            self.t.counts["took the format of the first push"] += created != format
 
     def push(self):
-        repository, name = self.rng.choice(self.t.repositories[-12:])
+        repository, name, format = self.rng.choice(self.t.repositories[-12:])
         refs = self.rng.sample([f"refs/heads/p{self.number}/{n}" for n in range(3)] + [f"refs/tags/p{self.number}"], self.rng.choice((1, 1, 1, 2, 4)))
         changes = []
         for ref in refs:
             old = self.known.get((repository, ref))
             kind = self.rng.choice(("forward", "forward", "force", "delete")) if old else "new"
-            new = None if kind == "delete" else self.commit(old if kind == "forward" else None)
+            new = None if kind == "delete" else self.commit(old if kind == "forward" else None, format)
             changes.append((repository, ref, old, new, kind))
-        self.send(repository, name, changes)
+        self.send(repository, name, format, changes)
 
-    def send(self, repository, name, changes):
+    def send(self, repository, name, format, changes):
         way = self.rng.choice(WAYS)
         words = [f"{new or ''}:{ref}" for _, ref, _, new, _ in changes]
         for repository, ref, old, new, _ in changes:
             self.unsure[repository, ref] = (old, new)
-        job = self.t.w.start_git("bob", "push", "--force", self.t.w.url(f"bob/{name}", "bob", way), *words, cwd=self.where)
+        job = self.t.w.start_git("bob", "push", "--force", self.t.w.url(f"bob/{name}", "bob", way), *words, cwd=self.where[format])
         self.t.clients.add(job)
         out, _ = job.communicate(timeout=60)
         self.t.clients.discard(job)
@@ -149,10 +154,12 @@ def orphans(top, way, stage):
             assert time.monotonic() < end, "Git never got there"
             time.sleep(0.01)
         w.server.kill()
-        assert processes(w), "Git did not outlive the server, so this shows nothing"
+        lived_on = set(processes(w))
+        assert lived_on, "Git did not outlive the server, so this shows nothing"
         hook.unlink()
         w.start()
-        assert not processes(w)
+        # The new server may have started a Git of its own by now, to count the commits of a push.
+        assert not lived_on & set(processes(w)), "a Git of the dead server was still alive after a restart"
         refs = w.check(r)
         if stage == "prepared":
             assert refs == before
@@ -210,7 +217,7 @@ class Torment:
                 self.round()
             # Everything once more, not only what the last rounds touched.
             self.start()
-            self.check([r for r, _ in self.repositories])
+            self.check([r for r, *_ in self.repositories])
         finally:
             self.w.close()
             for job in list(self.clients):
@@ -227,7 +234,7 @@ class Torment:
         self.stop.clear()
         self.killed.clear()
         self.start()
-        self.check([r for r, _ in self.repositories[-12:]])
+        self.check([r for r, *_ in self.repositories[-12:]])
         with concurrent.futures.ThreadPoolExecutor(PEOPLE) as pool:
             jobs = [pool.submit(p.work) for p in self.people]
             try:
@@ -304,6 +311,7 @@ class Torment:
         repositories = {*repositories, *(r for p in self.people for r, _ in p.unsure), *(r for r, *_ in self.told[self.checked:])}
         refs = {r: w.check(r) for r in repositories}
         for r in repositories:
+            w.format(r)
             assert not [p for p in w.directory(r).rglob("tmp_objdir*")]
         for p in self.people:
             p.settle(refs)

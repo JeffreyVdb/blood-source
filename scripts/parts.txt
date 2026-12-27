@@ -10,10 +10,17 @@ required file tests/smoke/run.py
 required tests server/src
 required tests pkg/copenssl/src
 required tests pkg/csqlite/src
+required tests pkg/highlight/src
 required tests pkg/httpd/src
+required tests pkg/markdown/src
+required file pkg/markdown/spec/README.md
 required file web/package.json
 required file web/package-lock.json
 required file scripts/pack-web
+required file scripts/pack-i18n
+required file scripts/pack-notices
+required file THIRD-PARTY-NOTICES.md
+required file locales/en-GB.po
 required file tests/cli/run.py
 required file tests/store/run.py
 required file tests/httpd/run.py
@@ -30,4 +37,6 @@ required file tests/signin/run.py
 required file tests/repos/run.py
 required file tests/repos/shapes.json
 required file tests/git/run.py
+required file tests/web/run.py
 required file tests/crash/run.py
+required file tests/activity/run.py

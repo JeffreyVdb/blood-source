@@ -1,0 +1,214 @@
+/// The settings of the account that asks: `/user/settings`. What lets somebody in, such as sessions,
+/// tokens and keys, is shown to a person who signed in, never to a token: the services see to that.
+namespace bs.web.page.own
+
+priv const PAGE: str = "account-settings"
+
+pub fn reply_section(mut call: httpd.Call, section: str) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    match section {
+        "profile" => profile(mut call, me)?,
+        "emails" => emails(mut call, me)?,
+        "sign-in" => ways_in(mut call, me)?,
+        "tokens" => {
+            let tokens = tokens_of(me, me.account)?
+            bs.web.page.reply(mut call, Tokens { page: PAGE, section: "tokens", name: me.name.clone(), tokens })?
+        },
+        "keys" => {
+            let keys = keys_of(me, me.account)?
+            bs.web.page.reply(mut call, Keys { page: PAGE, section: "keys", name: me.name.clone(), keys })?
+        },
+        "agents" => {
+            let agents = [agent_shape(a) for a in bs.accounts.Accounts.agents(me.subject, me.account)?]
+            bs.web.page.reply(mut call, Agents { page: PAGE, section: "agents", most: bs.accounts.MOST_AGENTS, agents })?
+        },
+        "deleted" => deleted(mut call, me)?,
+        _ => fail bs.web.missing(),
+    }
+}
+
+@derive(std.Json)
+priv struct Profile { page: str, section: str, name: str, full_name: str, description: str, website: str, location: str }
+
+priv fn profile(mut call: httpd.Call, me: bs.identify.Caller) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let a = bs.accounts.Accounts.get(me.subject, me.account)?
+    bs.web.page.reply(mut call, Profile {
+        page: PAGE, section: "profile", name: a.name.clone(), full_name: a.full_name.clone(), description: a.description.clone(),
+        website: a.website.clone(), location: a.location.clone(),
+    })?
+}
+
+/// An email address, for settings and for administrators.
+@derive(std.Json)
+pub struct EmailShape { id: i64, address: str, main: bool, confirmed_at: Option<str>, added_at: str }
+
+pub fn email_shape(e: bs.accounts.Email) -> EmailShape {
+    EmailShape {
+        id: e.id, address: e.address.clone(), main: e.is_primary, confirmed_at: bs.web.time_or_none(e.verified_at), added_at: bs.web.time_text(e.created_at),
+    }
+}
+
+@derive(std.Json)
+priv struct Emails {
+    page: str, section: str,
+    /// Whose they are, for the addresses that change them.
+    name: str,
+    emails: Vec<EmailShape>,
+    most: u64,
+    /// Whether the identity provider could confirm one.
+    provider: Option<str>,
+    /// Who may confirm their own.
+    admin: bool,
+}
+
+priv fn emails(mut call: httpd.Call, me: bs.identify.Caller) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let emails = [email_shape(e) for e in bs.accounts.Accounts.emails(me.subject, me.account)?]
+    let admin = bs.accounts.may(me.subject, .AdminSite, .Site)
+    bs.web.page.reply(mut call, Emails {
+        page: PAGE, section: "emails", name: me.name.clone(), emails, most: bs.accounts.MOST_EMAILS, provider: bs.oidc.Provider.button(), admin,
+    })?
+}
+
+@derive(std.Json)
+priv struct Identity { issuer: str, subject: str, connected_at: str, last_used_at: Option<str> }
+
+@derive(std.Json)
+priv struct WaysIn {
+    page: str, section: str,
+    password: bool,
+    /// What the identity provider is called. `null` if there is none.
+    provider: Option<str>,
+    identities: Vec<Identity>,
+    sessions: Vec<bs.web.sessions.Shape>,
+}
+
+priv fn ways_in(mut call: httpd.Call, me: bs.identify.Caller) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let ways = bs.signin.SignIn.ways_in(me.subject, me.account)?
+    let identities = [
+        Identity { issuer: i.issuer.clone(), subject: i.subject.clone(), connected_at: bs.web.time_text(i.created_at), last_used_at: bs.web.time_or_none(i.last_used_at) }
+        for i in ways.identities
+    ]
+    let current: Option<i64> = if me.via is .Session { id } { .Some(id) } else { .None }
+    let sessions = [bs.web.sessions.shape(s, current) for s in bs.sessions.Sessions.list(me.subject, me.account)?]
+    bs.web.page.reply(mut call, WaysIn {
+        page: PAGE, section: "sign-in", password: ways.has_password, provider: bs.oidc.Provider.button(), identities, sessions,
+    })?
+}
+
+/// How many pages of tokens or keys an answer has. More than anybody can look through.
+priv const MOST_PAGES: u64 = 10
+
+/// A token, with the names of the repositories that it is for.
+@derive(std.Json)
+priv struct TokenShape {
+    id: i64, name: str, last_eight: str, scopes: Vec<str>, created_at: str, expires_at: Option<str>, last_used_at: Option<str>,
+    /// `owner/name` of each. `null` for all.
+    repositories: Option<Vec<str>>,
+}
+
+priv fn tokens_of(me: bs.identify.Caller, account: i64) -> Vec<TokenShape> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    let out: Vec<TokenShape> = []
+    for page in 1..MOST_PAGES + 1 {
+        let found = bs.tokens.Tokens.list(me.subject, account, bs.db.Page { page, limit: bs.db.MOST_ON_PAGE })?
+        for t in found.items {
+            let repositories: Option<Vec<str>> = .None
+            if t.repositories is .Some(ids) { repositories = .Some(names_of(me, ids)?) }
+            out.push(TokenShape {
+                id: t.id, name: t.name.clone(), last_eight: t.last_eight.clone(), scopes: bs.tokens.scope_names(t.scopes), created_at: bs.web.time_text(t.created_at),
+                expires_at: bs.web.time_or_none(t.expires_at), last_used_at: bs.web.time_or_none(t.last_used_at), repositories,
+            })
+        }
+        if out.len().to_i64() >= found.total || found.items.is_empty() { break }
+    }
+    out
+}
+
+/// Without those that are gone, or that the person cannot see any more.
+priv fn names_of(me: bs.identify.Caller, ids: Vec<i64>) -> Vec<str> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    let out: Vec<str> = []
+    for id in ids {
+        match try bs.repositories.Repositories.get(me.subject, id, .ReadRepository) {
+            .Ok(r) => out.push("${r.owner}/${r.name}"),
+            .Err(.Database(e)) => fail bs.accounts.Problem.Database(e),
+            .Err(_) => (),
+        }
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct KeyShape { id: i64, title: str, kind: str, fingerprint: str, created_at: str, last_used_at: Option<str> }
+
+priv fn keys_of(me: bs.identify.Caller, account: i64) -> Vec<KeyShape> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    let out: Vec<KeyShape> = []
+    for page in 1..MOST_PAGES + 1 {
+        let found = bs.keys.Keys.list(me.subject, account, bs.db.Page { page, limit: bs.db.MOST_ON_PAGE })?
+        for k in found.items {
+            out.push(KeyShape {
+                id: k.id, title: k.title.clone(), kind: k.kind.clone(), fingerprint: k.fingerprint.clone(), created_at: bs.web.time_text(k.created_at),
+                last_used_at: bs.web.time_or_none(k.last_used_at),
+            })
+        }
+        if out.len().to_i64() >= found.total || found.items.is_empty() { break }
+    }
+    out
+}
+
+@derive(std.Json)
+priv struct Tokens { page: str, section: str, name: str, tokens: Vec<TokenShape> }
+
+@derive(std.Json)
+priv struct Keys { page: str, section: str, name: str, keys: Vec<KeyShape> }
+
+@derive(std.Json)
+priv struct AgentShape { name: str, full_name: str, description: str, disabled: bool, created_at: str }
+
+priv fn agent_shape(a: bs.accounts.Account) -> AgentShape {
+    AgentShape {
+        name: a.name.clone(), full_name: a.full_name.clone(), description: a.description.clone(), disabled: a.disabled_at is .Some(_),
+        created_at: bs.web.time_text(a.created_at),
+    }
+}
+
+@derive(std.Json)
+priv struct Agents { page: str, section: str, agents: Vec<AgentShape>, most: u64 }
+
+@derive(std.Json)
+priv struct Agent { page: str, section: str, agent: AgentShape, tokens: Vec<TokenShape>, keys: Vec<KeyShape> }
+
+/// One agent of the person who asks. Those of others look like missing ones.
+pub fn reply_agent(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let a = bs.web.person_at(call, "username")?
+    if a.owner_id != .Some(me.account) { fail bs.web.missing() }
+    let shown = bs.accounts.Accounts.get(me.subject, a.id)?
+    let tokens = tokens_of(me, a.id)?
+    let keys = keys_of(me, a.id)?
+    bs.web.page.reply(mut call, Agent { page: PAGE, section: "agent", agent: agent_shape(shown), tokens, keys })?
+}
+
+/// A deleted repository that can still come back.
+@derive(std.Json)
+pub struct DeletedShape { id: i64, owner: str, name: str, private: bool, size: i64, deleted_at: Option<str>, purge_after: Option<str> }
+
+pub fn deleted_shape(r: bs.repositories.Repository) -> DeletedShape {
+    DeletedShape {
+        id: r.id, owner: r.owner.clone(), name: r.name.clone(), private: r.is_private, size: r.size, deleted_at: bs.web.time_or_none(r.deleted_at),
+        purge_after: bs.web.time_or_none(r.purge_after),
+    }
+}
+
+@derive(std.Json)
+priv struct Deleted { page: str, section: str, repositories: Vec<DeletedShape> }
+
+/// One's own, those of the organisations one owns, and those of one's agents.
+priv fn deleted(mut call: httpd.Call, me: bs.identify.Caller) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let owners: Vec<str> = [me.name.clone()]
+    for a in bs.accounts.Accounts.agents(me.subject, me.account)? { owners.push(a.name.clone()) }
+    for m in bs.web.page.organisations_of(me)? { if m.role == .Owner { owners.push(m.name.clone()) } }
+    let repositories: Vec<DeletedShape> = []
+    for owner in owners {
+        for r in bs.web.from_repositories(try bs.repositories.Repositories.deleted(me.subject, owner))? { repositories.push(deleted_shape(r)) }
+    }
+    bs.web.page.reply(mut call, Deleted { page: PAGE, section: "deleted", repositories })?
+}

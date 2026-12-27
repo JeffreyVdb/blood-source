@@ -2,55 +2,63 @@
 namespace bs.web
 
 /// An error as every address of the API gives it. Forgejo documents this shape, and its clients
-/// show `message` to people.
+/// show `message` to people. The other two are ours: a translation goes by them.
 @derive(std.Json)
 priv struct ErrorReply {
     message: str,
     /// Where the API is described.
     url: str,
+    /// Such as `too-many`. All of them are in `server/src/errors/codes.txt`.
+    code: str,
+    /// The facts in `message`, such as `{"what":"agents","most":50}`.
+    values: std.json.Value,
 }
 
 priv const API_HELP: str = "https://github.com/JeffreyVdb/blood-source/blob/main/docs/COMPATIBILITY.md"
 
-/// Answers with `value` as JSON.
+/// Smaller answers are sent as they are: they fit into one packet either way.
+pub const PACK_FROM: u64 = 1024
+
+/// Answers with `value` as JSON, compressed if that is worth it and the client takes it.
 pub fn reply_json<T: std.Json>(mut call: httpd.Call, status: u16, value: T) needs { httpd.Io } fails { httpd.Error } {
-    call.reply(http.Response.json(status, value))?
+    let body = std.bytes.of_str(std.json.encode(value))
+    if body.len() < PACK_FROM { return reply_bytes(mut call, status, body, false)? }
+    if !takes_gzip(mut call) { return reply_bytes(mut call, status, body, false)? }
+    reply_bytes(mut call, status, std.compress.gzip.compress_level(body, bs.browse.PACK_LEVEL), true)?
 }
 
-/// Answers with an error. `message` is a sentence for people, without anything the client sent.
-pub fn reply_error(mut call: httpd.Call, status: u16, message: str) needs { httpd.Io } fails { httpd.Error } {
-    reply_json(mut call, status, ErrorReply { message: message.clone(), url: API_HELP })?
+/// Whether the answer may be compressed. Says also that it depends on that.
+pub fn takes_gzip(mut call: httpd.Call) -> bool {
+    let _ = call.set_header("Vary", "Accept-Encoding")
+    bs.assets.takes_gzip(call.header_list("Accept-Encoding"))
+}
+
+/// Answers with JSON that is written already. `is_packed` says that gzip packed it.
+pub fn reply_bytes(mut call: httpd.Call, status: u16, move body: Vec<u8>, is_packed: bool) needs { httpd.Io } fails { httpd.Error } {
+    if is_packed { let _ = call.set_header("Content-Encoding", "gzip") }
+    call.reply(http.Response.bytes(status, move body).with_content_type("application/json"))?
+}
+
+/// Answers with an error.
+pub fn reply_error(mut call: httpd.Call, status: u16, code: bs.errors.Code) needs { httpd.Io } fails { httpd.Error } {
+    reply_json(mut call, status, error_reply(code))?
+}
+
+priv fn error_reply(c: bs.errors.Code) -> ErrorReply {
+    let bs.errors.Said { code, values, message } = c.said()
+    ErrorReply { message, url: API_HELP, code, values }
 }
 
 /// Answers for a handler that failed, or passes the failure on when it is too late for that.
 priv fn reply_failure(mut call: httpd.Call, e: httpd.Error) needs { httpd.Io } fails { httpd.Error } {
     if call.has_reply() { fail e }
     match e {
-        .BodyTooLarge { max } => reply_error(mut call, 413, "The request body is larger than the $max-byte limit.")?,
-        .BadBody => reply_error(mut call, 400, "The request body uses invalid chunked encoding.")?,
-        .TooSlow => reply_error(mut call, 408, "The request took too long to arrive.")?,
-        .Stopping => reply_error(mut call, 503, "The server is stopping.")?,
+        .BodyTooLarge { max } => reply_error(mut call, 413, .TooLargeBody { most: max })?,
+        .BadBody => reply_error(mut call, 400, .BadChunks)?,
+        .TooSlow => reply_error(mut call, 408, .SlowBody)?,
+        .Stopping => reply_error(mut call, 503, .Stopping)?,
         .ClientGone | .Misuse => fail e,
     }
-}
-
-/// Answers with a file or a page of the web interface.
-priv fn reply_page(mut call: httpd.Call) needs { httpd.Io, bs.assets.Files } fails { httpd.Error } {
-    let a = bs.assets.answer(bs.assets.Ask {
-        method: http.method_name(call.method()),
-        path: call.raw_path(),
-        accept: call.header_list("Accept"),
-        accept_encoding: call.header_list("Accept-Encoding"),
-        if_none_match: call.header_list("If-None-Match"),
-    })
-    let headers = http.HeaderBuf.new()
-    let length: u64 = 0
-    for h in a.headers {
-        // `httpd` writes the length itself.
-        if h.name == "Content-Length" { length = std.num.parse_u64(h.value) ?? 0 } else { let _ = headers.push(h.name, h.value) }
-    }
-    call.start_sized(a.status, headers, length)?
-    a.each_part { part => call.write(part)? }?
 }
 
 /// The headers that every reply has. A page brings its own policy and caching, which win.

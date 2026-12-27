@@ -5,19 +5,28 @@ namespace bs.web.raw
 priv const RAW: u32 = 1
 priv const MEDIA: u32 = 2
 priv const ARCHIVE: u32 = 3
+/// The addresses that people have, without `/api/v1/repos`.
+priv const PAGE_FILE: u32 = 4
+priv const PAGE_MEDIA: u32 = 5
+priv const PAGE_ARCHIVE: u32 = 6
 
 pub fn routes() -> Vec<bs.web.Route> {
     let all: Vec<bs.web.Route> = []
     for (place, name, id) in [("raw", "filepath", RAW), ("media", "filepath", MEDIA), ("archive", "archive", ARCHIVE)] {
         for r in bs.web.wide_routes(.Get, "/api/v1/repos/{owner}/{repo}/$place", name, id, .None) { all.push(r.clone()) }
     }
+    all.push(bs.web.Route { method: .Get, path: "/{owner}/{repo}/raw/{kind}/*rest", id: PAGE_FILE })
+    all.push(bs.web.Route { method: .Get, path: "/{owner}/{repo}/media/{kind}/*rest", id: PAGE_MEDIA })
+    for r in bs.web.wide_routes(.Get, "/{owner}/{repo}/archive", "archive", PAGE_ARCHIVE, .None) { all.push(r.clone()) }
     all
 }
 
 pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let id = bs.web.plain_id(wide_id)
+    if id == PAGE_FILE || id == PAGE_MEDIA { return page_file(mut call)? }
     let at = bs.web.repository_at(call, .ReadRepository)?
     // Large files of Git LFS come later. Until then, `media` is the same as `raw`.
-    if bs.web.plain_id(wide_id) == ARCHIVE { archive(mut call, at)? } else { file(mut call, at)? }
+    if id == ARCHIVE || id == PAGE_ARCHIVE { archive(mut call, at)? } else { file(mut call, at)? }
 }
 
 priv fn file(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
@@ -27,18 +36,39 @@ priv fn file(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fail
     // A link is sent as the text it is, and not followed.
     if entry.kind is .Directory | .Submodule { fail bs.web.missing() }
     if bs.web.is_known(mut call, entry.id.hex())? { return }
-    let start = bs.web.from_git(try bs.vcs.VersionControl.read_file(at.git, entry.id, 0, LOOK_BYTES))?
-    let content = bs.web.opened(try bs.vcs.VersionControl.open_file(at.git, entry.id))?
+    let start = bs.web.from_git(try bs.files.read(at.git, entry.id, LOOK_BYTES))?
+    let content = bs.web.opened(try bs.files.open(at.git, entry.id))?
     bs.web.reply_stream(mut call, move content, bs.web.Sent {
         content_type: type_of(start), disposition: bs.web.disposition("inline", entry.name.bytes()),
     })?
+}
+
+/// The same at the addresses of the web interface, where pictures of a README come from. They get their real
+/// type, but only if their first bytes prove it, or if it is a drawing, which can hold a script and is
+/// therefore sent with a policy that lets none run. Anything else is text or a download.
+priv fn page_file(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let s = bs.web.page.show(call, .ReadRepository)?
+    let here = bs.web.page.point_in(call, s)?
+    let entry = bs.web.from_git(try bs.browse.entry(s.place, here.commit, here.path))? ?? fail bs.web.missing()
+    if entry.kind == "dir" || entry.kind == "submodule" { fail bs.web.missing() }
+    let id = bs.vcs.ObjectId.parse(entry.id) ?? fail bs.web.missing()
+    if bs.web.is_known(mut call, entry.id)? { return }
+    let name = bs.browse.last_name(here.path)
+    let start = bs.web.from_git(try bs.files.read(s.at.git, id, LOOK_BYTES))?
+    let sent = bs.web.Sent { content_type: type_of(start), disposition: bs.web.disposition("inline", name.bytes()) }
+    if bs.browse.picture_of(start.bytes) is .Some(picture) { sent.content_type = picture.content_type() } else if !start.is_binary && bs.browse.is_svg(name.bytes(), start.bytes) {
+        sent.content_type = "image/svg+xml"
+        sent.policy = bs.web.NOTHING_RUNS_IN_SVG
+    } else if start.is_binary { sent.disposition = bs.web.disposition("attachment", name.bytes()) }
+    let content = bs.web.opened(try bs.files.open(s.at.git, id))?
+    bs.web.reply_stream(mut call, move content, sent)?
 }
 
 /// How much of a file says what it is.
 priv const LOOK_BYTES: u64 = 8000
 
 /// Never what the name of the file says, such as HTML or SVG.
-priv fn type_of(start: bs.vcs.FilePart) -> str {
+priv fn type_of(start: bs.files.Content) -> str {
     if start.is_binary { return "application/octet-stream" }
     // The last character may be cut.
     let end = start.bytes.len()
@@ -52,7 +82,7 @@ priv fn archive(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } f
     let name = call.param(2) ?? fail bs.web.missing()
     let (end, format, content_type): (str, bs.vcs.ArchiveFormat, str) = if name.ends_with(".zip") { (".zip", .Zip, "application/zip") }
         else if name.ends_with(".tar.gz") { (".tar.gz", .TarGz, "application/gzip") }
-        else { fail bs.web.refuse(404, "An archive can be a .zip or a .tar.gz.") }
+        else { fail bs.web.refuse(404, .BadArchive) }
     let ref = name[0..name.len() - end.len()].clone()
     let point = bs.web.find_point(at, ref)?
     if bs.web.is_known(mut call, "${point.commit.hex()}-${at.it.name}$end")? { return }

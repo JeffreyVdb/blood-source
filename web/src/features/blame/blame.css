@@ -1,0 +1,163 @@
+/* Who wrote what: a column beside the lines, as high as they are. */
+.blame-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s5);
+  padding: var(--s2) var(--s4);
+  border-bottom: 1px solid var(--line);
+  font-size: var(--t-small);
+}
+.blame-head p {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+}
+.blame-busy .icon {
+  display: block;
+  animation: turn 1.6s linear infinite;
+}
+.ages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px var(--s4);
+  color: var(--muted);
+}
+.ages li {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ages .age {
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+}
+/* From dark to pale: the newest stand out. */
+.age-0 {
+  background: var(--clot);
+}
+.age-1 {
+  background: var(--crimson);
+}
+.age-2 {
+  background: var(--scarlet);
+}
+.age-3 {
+  background: var(--coral);
+}
+.age-4 {
+  background: var(--hairline);
+}
+
+.lines-box.has-beside {
+  --beside: 400px;
+}
+.lines .beside {
+  position: sticky;
+  inset-inline-start: 0;
+  z-index: 2;
+  flex: none;
+  width: var(--beside);
+  background: var(--sheet);
+  font-family: var(--sans);
+  font-size: 0.8125rem;
+}
+.lines-box.has-beside .numbers {
+  inset-inline-start: var(--beside);
+}
+.lines-box.has-beside .block {
+  min-width: max(100%, calc((var(--digits) + var(--columns)) * 1ch + 56px + var(--beside)));
+}
+.piece {
+  position: absolute;
+  top: calc(var(--first) * var(--code-line));
+  inset-inline-end: 0;
+  inset-inline-start: 0;
+  display: flex;
+  height: calc(var(--lines) * var(--code-line));
+}
+.piece.start:not(:first-child) {
+  box-shadow: inset 0 1px 0 var(--line);
+}
+.piece-words {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 7.5em minmax(0, 1fr) auto;
+  gap: 0 var(--s2);
+  height: var(--code-line);
+  min-width: 0;
+  padding-block: 0;
+  padding-inline: var(--s4) var(--s1);
+  color: var(--ink);
+  text-decoration: none;
+}
+.piece-words > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.piece-words:focus-visible {
+  outline-offset: -3px;
+}
+.piece-words:hover {
+  color: var(--ink);
+}
+.piece-words:hover .piece-subject {
+  text-decoration: underline;
+}
+.piece-author {
+  font-weight: 600;
+}
+.piece-time {
+  color: var(--muted);
+}
+.piece-before {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 28px;
+  height: var(--code-line);
+  border-radius: 6px;
+  color: var(--muted);
+}
+.piece-before:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.piece-before .icon {
+  width: 15px;
+  height: 15px;
+}
+.piece > .age {
+  flex: none;
+  width: 6px;
+  margin-inline-start: auto;
+}
+.piece > .piece-words:has(+ .age) {
+  margin-inline-end: 28px;
+}
+
+@media (max-width: 900px) {
+  .lines-box.has-beside {
+    --beside: 128px;
+  }
+  .piece-words {
+    grid-template-columns: minmax(0, 1fr);
+    padding-inline-start: var(--s2);
+    overflow: hidden;
+  }
+  .piece-subject,
+  .piece:not(.tall) .piece-author {
+    display: none;
+  }
+  .piece.tall .piece-words {
+    height: 44px;
+  }
+  .piece-author {
+    order: 2;
+  }
+  .piece > .piece-words:has(+ .age) {
+    margin-inline-end: 0;
+  }
+}

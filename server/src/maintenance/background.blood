@@ -8,6 +8,8 @@ pub bundle House = { Parts, Orders, bs.repositories.Repositories }
 priv const LOOK_MS: u64 = 60_000
 priv const PAUSE_ORDERS_MS: i64 = 200
 priv const CLEAN_MS: u64 = 3_600_000
+/// The same when something could not be deleted, for example while a backup copied the repositories.
+priv const CLEAN_AGAIN_MS: u64 = 60_000
 
 /// How long a repository rests after it was postponed.
 priv const POSTPONED_MS: u64 = 600_000
@@ -26,8 +28,8 @@ pub fn keep_house(l: bs.store.Layout) needs { House } {
         }
         let now = std.sys.Clock.now()
         if now >= clean_at {
-            clean()
-            clean_at = now + CLEAN_MS * 1_000_000
+            let wait = if clean() { CLEAN_MS } else { CLEAN_AGAIN_MS }
+            clean_at = std.sys.Clock.now() + wait * 1_000_000
         }
         if now >= look_at {
             let more = look(l, mut resting, first)

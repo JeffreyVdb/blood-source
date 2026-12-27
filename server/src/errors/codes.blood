@@ -1,0 +1,383 @@
+/// Every error that the server answers in JSON. Where one is made, it is named with a [[Code]], and
+/// this is the only place that knows its code and its sentence.
+///
+/// To add one: a variant, an arm in [[Code.said]], and a line in `codes.txt`, which the test beside
+/// this file prints. docs/WEB.md says what the list is for.
+namespace bs.errors
+
+@derive(Eq, Show)
+pub enum Code {
+    // In general
+    /// It does not exist, or whoever asks may not know that it does. The two are not told apart.
+    NotFound,
+    NoSuchAddress,
+    BadMethod,
+    TooLargeBody { most: u64 },
+    BadChunks,
+    SlowBody,
+    BadBody,
+    /// `field` is a path of ours, such as `files[0].path`.
+    BadField { field: str },
+    Missing { field: Needed },
+    Busy { with: Work },
+    TookTooLong,
+    AnswerTooLarge,
+    Stopping,
+    Failed,
+    NoAnswer,
+    DatabaseFailed,
+    NotReady,
+
+    // Who asks, and what they may
+    SignIn,
+    Permission,
+    TokenScope { needs: bs.access.Scope },
+    InPerson,
+    NoSudo,
+    TwoAuthorizations,
+    BadAuthorization,
+    BadCredentials,
+    SessionEnded,
+    OtherSite,
+    OtherAccount,
+
+    // Names and texts
+    NoName,
+    LongName { most: u64 },
+    NameCharacters,
+    NameMarks,
+    NameEnding,
+    NameReserved,
+    NameTaken { by: Taken },
+    BadText { what: Text, most: u64 },
+    LongText { field: Text, most: u64 },
+    BadWebsite { of: Owner },
+
+    // Accounts
+    BadEmail,
+    EmailTaken,
+    PrimaryEmail,
+    WrongAccountKind,
+    TooMany { what: Things, most: u64 },
+    OwnsRepositories { count: i64 },
+    LastAdministrator,
+    LastOwner,
+    PersonDeleted,
+    NoOwner,
+    AlreadyMember,
+    AgentBeyondPerson,
+    HigherRole,
+    NoSuchAccount,
+    AccountRenamed,
+    NoPasswordByAdministrator,
+    NoRestricting,
+    ProfilePublic,
+    NoPronouns,
+    EmailHidden,
+    ActivityShown,
+    NoOrganisationEmail,
+    BadRole,
+    BadVisibility,
+
+    // Signing in, tokens and keys
+    BadInvitation,
+    InvitationForEmail,
+    NeedsInvitation,
+    BadExpiry { most: i64 },
+    ExpiryPast,
+    BadSignIn,
+    WrongPassword,
+    Disabled,
+    Throttled { seconds: i64 },
+    BadPassword,
+    BadReturnAddress,
+    SignInAgain,
+    IdentityTaken,
+    LastWayIn,
+    NoProvider,
+    ProviderDown,
+    ProviderRefused,
+    ProviderUntrusted,
+    ProviderSetup,
+    BadScope,
+    TokenNameTaken,
+    TokenForSome,
+    KeyFormat,
+    KeyType,
+    KeyDamaged,
+    KeyWeak,
+    KeyTaken,
+    NoReadOnlyKeys,
+
+    // Repositories
+    Archived,
+    /// Said only to those who may read it.
+    RepositoryRenamed,
+    EmptyRepository,
+    BadReceiver,
+    BadCollaborator,
+    BadPermission,
+    NoTeamRepositories,
+    BadDirection,
+    BadSort,
+    BadOrder,
+    BadObjectFormat,
+    NoLicenceTemplates,
+    NoLabels,
+    NoTemplates,
+    NoMirrors,
+    NoForks,
+    NotYet { what: Feature },
+    YearOrDay,
+    BadDay,
+    BadYear,
+
+    // Branches, tags and commits
+    NoSuchBranch,
+    NoDefaultBranch,
+    BadBranchName,
+    BadTagName,
+    BadRefName,
+    BranchExists,
+    TagExists,
+    /// As `BranchExists`, where one can also overwrite it.
+    NewBranchExists,
+    BranchInTheWay,
+    TagInTheWay,
+    DefaultBranchStays,
+    ReservedRef,
+    RefTwice,
+    RefBusy,
+    Outdated { what: Changed },
+    OtherFormat { is: bs.vcs.HashKind, sent: bs.vcs.HashKind },
+    Undecided,
+    BadId { of: IdAt },
+    AmbiguousId,
+    Unrelated,
+    WrongKind,
+    NoAnnotatedTag,
+    NoMergePatch,
+    BadRefKind,
+    BadArchive,
+
+    // Files
+    NoSuchFile,
+    FileExists,
+    NotAFile,
+    BadPath,
+    NoPath,
+    NothingChanged,
+    BadOperation,
+    BadFileCount,
+    TooManyBlobs,
+    TooLargeForJson,
+    NotBase64,
+    NulInMessage,
+    BadDate,
+    EarlyDate,
+}
+
+/// The code, the facts and the sentence. A code never says more than its sentence.
+pub fn Code.said(c: Code) -> Said {
+    match c {
+        // In general
+        .NotFound => said("not-found", "This does not exist, or you may not see it."),
+        .NoSuchAddress => said("no-such-address", "There is nothing at this address."),
+        .BadMethod => said("method-not-allowed", "This HTTP method is not allowed for this address."),
+        .TooLargeBody { most } => said_with("body-too-large", [("most", .Count(most.to_i64()))], "The request body is larger than the $most-byte limit."),
+        .BadChunks => said("bad-chunked-body", "The request body uses invalid chunked encoding."),
+        .SlowBody => said("request-too-slow", "The request took too long to arrive."),
+        .BadBody => said("bad-body", "The body has to be a JSON object with the documented fields."),
+        .BadField { field } => said_with("bad-field", [("field", .Word(field.clone()))], "The field $field is missing or has the wrong type."),
+        .Missing { field } => {
+            let term = field.term()
+            said_with("field-missing", [("field", .Word(term.code.clone()))], term.english)
+        },
+        .Busy { with } => {
+            let term = with.term()
+            said_with("busy", [("with", .Word(term.code.clone()))], "The server is busy${term.english}. Try again in a moment.")
+        },
+        .TookTooLong => said("took-too-long", "This took too long. Ask for less at once, or try again."),
+        .AnswerTooLarge => said("answer-too-large", "The answer would be too large. Ask for less at once."),
+        .Stopping => said("server-stopping", "The server is stopping."),
+        .Failed => said("server-failed", "The server could not do this. Its log says why."),
+        .NoAnswer => said("server-mistake", "The server made a mistake."),
+        .DatabaseFailed => said("database-failed", "The database did not answer. The log of the server says why."),
+        .NotReady => said("database-not-ready", "The database is not ready. To see why, look at the server's log: on standard error, or with journalctl under systemd."),
+
+        // Who asks, and what they may
+        .SignIn => said("sign-in-first", "Sign in first."),
+        .Permission => said("no-permission", "You do not have the permission to do this."),
+        .TokenScope { needs } => {
+            let scope = bs.tokens.scope_name(needs)
+            said_with("token-scope-missing", [("scope", .Word(scope.clone()))], "The token needs the scope $scope.")
+        },
+        .InPerson => said("not-in-person", "Sign in to do this. A token or a key is not enough."),
+        .NoSudo => said("no-sudo", "Acting for others with sudo is not possible here. Use a token of that account."),
+        .TwoAuthorizations => said("several-authorizations", "The request has more than one Authorization header."),
+        .BadAuthorization => said("bad-authorization", "The Authorization header is not valid. Use \"token\", \"Bearer\" or \"Basic\"."),
+        .BadCredentials => said("bad-credentials", "The token, name or password is wrong, or it is no longer valid."),
+        .SessionEnded => said("session-ended", "The session has ended. Sign in again."),
+        .OtherAccount => said("other-account", "This browser is now signed in as another account. Reload the page to go on as that one."),
+        .OtherSite => said("other-site", "This request did not come from a page of this server. If it did, check that public_url in the settings is the address in the browser."),
+
+        // Names and texts
+        .NoName => said("name-missing", "A name is needed."),
+        .LongName { most } => said_with("name-too-long", [("most", .Count(most.to_i64()))], "The name is longer than $most characters."),
+        .NameCharacters => said("name-characters", "A name can have the letters a to z, digits, and the characters - _ and . only."),
+        .NameMarks => said("name-marks", "A name has to begin and end with a letter or a digit, without two of - _ and . in a row."),
+        .NameEnding => said("name-ending", "A name cannot end in .git, .wiki, .atom, .rss or .lock."),
+        .NameReserved => said("name-reserved", "This name is reserved. Choose another one."),
+        .NameTaken { by } => {
+            let term = by.term()
+            said_with("name-taken", [("by", .Word(term.code.clone()))], "${term.english} Choose another one.")
+        },
+        .BadText { what, most } => {
+            let term = what.term()
+            said_with("bad-text", [("what", .Word(term.code.clone())), ("most", .Count(most.to_i64()))], "The ${term.english} has more than $most characters, or characters that cannot be shown.")
+        },
+        .LongText { field, most } => {
+            let term = field.term()
+            said_with("text-too-long", [("field", .Word(term.code.clone())), ("most", .Count(most.to_i64()))], "The ${term.english} is longer than $most bytes.")
+        },
+        .BadWebsite { of } => said_with("bad-website", [("of", .Word(of.term().code))], match of {
+            .Account => "The website has to begin with https:// or http://, with at most 255 characters and no spaces.",
+            .Repository => "The website has to begin with http:// or https://.",
+        }),
+
+        // Accounts
+        .BadEmail => said("bad-email", "This is not an email address that can be used here."),
+        .EmailTaken => said("email-taken", "This email address is already in use."),
+        .PrimaryEmail => said("primary-email", "This is the main address. Make another one the main address first."),
+        .WrongAccountKind => said("wrong-account-kind", "This is not possible for this kind of account."),
+        .TooMany { what, most } => {
+            let term = what.term()
+            said_with("too-many", [("what", .Word(term.code.clone())), ("most", .Count(most.to_i64()))], "There can be at most $most ${term.english}.")
+        },
+        .OwnsRepositories { count } => said_with("owns-repositories", [("count", .Count(count))], "The account still owns $count repositories, counting deleted ones that can be restored. Transfer them first."),
+        .LastAdministrator => said("last-administrator", "This is the last administrator. Make somebody else an administrator first."),
+        .LastOwner => said("last-owner", "This is the last owner of an organisation. Give it another owner first."),
+        .PersonDeleted => said("person-deleted", "The person this agent belongs to is deleted. Bring that person back first."),
+        .NoOwner => said("no-active-owner", "None of the owners of this organisation is active. Bring one back, or enable one, first."),
+        .AlreadyMember => said("already-member", "The account is a member already."),
+        .AgentBeyondPerson => said("agent-beyond-person", "An agent can only be where its person is a member, and with no higher role."),
+        .HigherRole => said("higher-role", "The account has a higher role in this organisation already. Remove it from that team first."),
+        .NoSuchAccount => said("no-such-account", "There is no such account."),
+        .AccountRenamed => said("account-renamed", "The account has another name now."),
+        .NoPasswordByAdministrator => said("no-password-by-administrator", "Administrators cannot set passwords here. Send an invitation, or run \"blood-source admin person set-password\" on the server."),
+        .NoRestricting => said("no-restricted-accounts", "Accounts cannot be restricted here. They can be disabled."),
+        .ProfilePublic => said("profile-always-public", "The profile of an account is always public here."),
+        .NoPronouns => said("no-pronouns", "Blood Source does not keep pronouns. You can write them into the description."),
+        .EmailHidden => said("email-always-hidden", "Email addresses are always hidden from others here."),
+        .ActivityShown => said("activity-always-shown", "Activity cannot be hidden here."),
+        .NoOrganisationEmail => said("no-organisation-email", "An organisation has no email address here. You can write one into the description."),
+        .BadRole => said("bad-role", "The role can be owner, writer or reader."),
+        .BadVisibility => said("bad-visibility", "The visibility can be public or private."),
+
+        // Signing in, tokens and keys
+        .BadInvitation => said("bad-invitation", "This invitation is not valid. It may have expired or been used. Ask for a new one."),
+        .InvitationForEmail => said("invitation-for-email", "This invitation is for one email address. Sign in through the identity provider with that address."),
+        .NeedsInvitation => said("needs-invitation", "There is no account for this sign-in. You need an invitation to create one."),
+        .BadExpiry { most } => said_with("bad-expiry", [("most", .Count(most))], "It can be valid for 1 to $most days."),
+        .ExpiryPast => said("expiry-in-the-past", "The end of its validity has to be in the future."),
+        .BadSignIn => said("bad-sign-in", "This sign-in is no longer valid. Start again."),
+        .WrongPassword => said("wrong-password", "The name or the password is wrong."),
+        .Disabled => said("account-disabled", "This account is disabled. Ask an administrator of this server."),
+        .Throttled { seconds } => said_with("too-many-attempts", [("seconds", .Count(seconds))], "Too many failed attempts. Try again in $seconds seconds."),
+        .BadPassword => said("bad-password", "A password needs at least 12 characters, and at most 1024 bytes."),
+        .BadReturnAddress => said("bad-return-address", "The address to return to has to be a path on this server."),
+        .SignInAgain => said("sign-in-again", "You signed in a while ago. Sign in again, then you can do this."),
+        .IdentityTaken => said("identity-taken", "This identity belongs to another account."),
+        .LastWayIn => said("last-way-in", "Without this, nobody could sign in to the account. Add another way first."),
+        .NoProvider => said("no-provider", "This server has no identity provider."),
+        .ProviderDown => said("provider-down", "The provider is not responding. Try again in a moment."),
+        .ProviderRefused => said("provider-refused", "The provider refused this sign-in. Try again."),
+        .ProviderUntrusted => said("provider-untrusted", "The answer of the provider could not be verified. An administrator finds the reason in the log of the server."),
+        .ProviderSetup => said("provider-setup", "The sign-in with the provider is not set up correctly. An administrator finds the reason in the log of the server."),
+        .BadScope => said("bad-scope", "The token needs at least one scope, and only scopes that exist."),
+        .TokenNameTaken => said("token-name-taken", "There is a token with this name already."),
+        .TokenForSome => said("no-limited-token-here", "Create a token that is limited to some repositories at /api/blood-source/v1/accounts/{username}/tokens."),
+        .KeyFormat => said("key-format", "This is not a public key. Paste the one line of a .pub file."),
+        .KeyType => said("key-type", "This type of key is not supported. Use ssh-ed25519, ecdsa-sha2-nistp256, 384 or 521, ssh-rsa, or a security key (sk-)."),
+        .KeyDamaged => said("key-damaged", "The key is damaged. Copy the whole line of the .pub file again."),
+        .KeyWeak => said("key-weak", "RSA keys need at least 2048 bits. A key of type ssh-ed25519 is shorter and safer."),
+        .KeyTaken => said("key-taken", "This key is already in use. A key can belong to one account only."),
+        .NoReadOnlyKeys => said("no-read-only-keys", "Keys that can only read are not supported. Use a token with the scope read:repository instead."),
+
+        // Repositories
+        .Archived => said("repository-archived", "The repository is archived. Unarchive it first."),
+        .RepositoryRenamed => said("repository-renamed", "The repository has another name now."),
+        .EmptyRepository => said("repository-empty", "The repository is empty."),
+        .BadReceiver => said("bad-receiver", "A repository can be transferred to yourself or to an organisation."),
+        .BadCollaborator => said("bad-collaborator", "Organisations and the owner cannot be collaborators."),
+        .BadPermission => said("bad-permission", "The permission can be read, write or admin."),
+        .NoTeamRepositories => said("no-team-repositories", "Teams cannot be given a repository here. Everybody in the organisation has the rights of their role."),
+        .BadDirection => said("bad-direction", "The order can be asc or desc."),
+        .BadSort => said("bad-sort", "Repositories can be sorted by alpha, created, updated, size, git_size, lfs_size, stars, forks and id."),
+        .BadOrder => said("bad-order", "This is not one of the documented orders, such as name, newest or recentupdate."),
+        .BadObjectFormat => said("bad-object-format", "The object format can be sha1 or sha256."),
+        .NoLicenceTemplates => said("no-licence-templates", "Blood Source has no templates for licences and .gitignore files. Leave them out and add the files afterwards."),
+        .NoLabels => said("no-labels", "There are no labels yet. Leave issue_labels out."),
+        .NoTemplates => said("no-template-repositories", "There are no template repositories. Leave template out."),
+        .NoMirrors => said("no-mirrors", "There are no mirrors yet. Leave mirror_interval out."),
+        .NoForks => said("no-forks", "Blood Source cannot fork yet. Create a repository and push to it."),
+        .NotYet { what } => {
+            let term = what.term()
+            said_with("not-there-yet", [("what", .Word(term.code.clone()))], "Blood Source does not have ${term.english} yet. Leave the field out.")
+        },
+        .YearOrDay => said("year-or-day", "Ask for a year or for a day, not for both."),
+        .BadDay => said("bad-day", "The day has to be a date from 1970 to 2099, such as 2026-03-01."),
+        .BadYear => said("bad-year", "The year has to be a number from 1970 to 2099."),
+
+        // Branches, tags and commits
+        .NoSuchBranch => said("no-such-branch", "There is no such branch."),
+        .NoDefaultBranch => said("default-branch-missing", "There is no such branch. Push it first."),
+        .BadBranchName => said("bad-branch-name", "This cannot be the name of a branch."),
+        .BadTagName => said("bad-tag-name", "This cannot be the name of a tag."),
+        .BadRefName => said("bad-ref-name", "This cannot be the name of a branch or tag."),
+        .BranchExists => said("branch-exists", "There is a branch of this name already."),
+        .TagExists => said("tag-exists", "There is a tag of this name already."),
+        .NewBranchExists => said("new-branch-exists", "The new branch exists already. Choose another name, or set force_overwrite_new_branch."),
+        .BranchInTheWay => said("branch-in-the-way", "Another branch is in the way. If one is called \"fix\", no other can begin with \"fix/\"."),
+        .TagInTheWay => said("tag-in-the-way", "Another tag is in the way. If one is called \"fix\", no other can begin with \"fix/\"."),
+        .DefaultBranchStays => said("default-branch-stays", "The default branch cannot be deleted. Make another one the default first."),
+        .ReservedRef => said("ref-reserved", "Only the server itself changes refs of this name."),
+        .RefTwice => said("ref-changed-twice", "One ref cannot be changed twice at once."),
+        .RefBusy => said("ref-busy", "Somebody else is changing this branch or tag. Try again in a moment."),
+        .Outdated { what } => {
+            let term = what.term()
+            said_with("outdated", [("what", .Word(term.code.clone()))], "${term.english} Look at it again and retry.")
+        },
+        .OtherFormat { is, sent } => said_with("other-object-format", [("repository", .Word(is.name())), ("push", .Word(sent.name()))], "The repository has objects in the format ${is.name()}, and this push has ${sent.name()}. Git cannot mix them. Create another repository for it."),
+        .Undecided => said("object-format-undecided", "Another push to this empty repository is under way, in another object format. Try again when it is over."),
+        .BadId { of } => {
+            let term = of.term()
+            said_with("bad-id", [("of", .Word(term.code.clone()))], term.english)
+        },
+        .AmbiguousId => said("ambiguous-id", "This short id fits several commits. Write more of it."),
+        .Unrelated => said("no-common-history", "The two commits have no common history."),
+        .WrongKind => said("wrong-kind", "This exists, but it is of another kind, for example a file where a directory was asked for."),
+        .NoAnnotatedTag => said("no-annotated-tag", "This is no annotated tag. A tag without a message of its own is only a name for a commit."),
+        .NoMergePatch => said("no-merge-patch", "A merge commit has no patch. Ask for .diff to see what it changed against its first parent."),
+        .BadRefKind => said("bad-ref-kind", "The parameter kind can be branch or tag."),
+        .BadArchive => said("bad-archive", "An archive can be a .zip or a .tar.gz."),
+
+        // Files
+        .NoSuchFile => said("no-such-file", "There is no such file."),
+        .FileExists => said("file-exists", "There is a file of this name already. To change it, use PUT and send its sha."),
+        .NotAFile => said("not-a-file", "This is a directory or a submodule, or a part of the path is a file."),
+        .BadPath => said("bad-path", "No file can have this path."),
+        .NoPath => said("path-missing", "The parameter path has to name a file."),
+        .NothingChanged => said("nothing-changed", "The files are like this already, so there is nothing to commit."),
+        .BadOperation => said("bad-operation", "An operation can be create, update or delete."),
+        .BadFileCount => said("bad-file-count", "One request can change 1 to 1000 files."),
+        .TooManyBlobs => said("too-many-files", "At most 50 files can be asked for at once."),
+        .TooLargeForJson => said("file-too-large", "The file is too large for JSON, where it can have at most 6,000,000 bytes. Get it from /raw/ instead of /contents/ or /git/blobs/."),
+        .NotBase64 => said("not-base64", "The content has to be base64."),
+        .NulInMessage => said("nul-in-message", "A message cannot hold a NUL."),
+        .BadDate => said("bad-date", "A date has to look like 2026-01-31T12:00:00Z."),
+        .EarlyDate => said("date-too-early", "A date cannot be before 1970."),
+    }
+}
+
+pub fn Code.message(c: Code) -> str { c.said().message }

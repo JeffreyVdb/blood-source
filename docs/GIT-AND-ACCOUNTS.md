@@ -56,7 +56,23 @@ The services around accounts take the `Subject` of who asks and call `bs.access.
 
 There is no open registration. An unknown identity becomes an account with an invitation only.
 
-**An identity is never connected to an existing account because the email address is the same.** Addresses are given to other people, some providers confirm what they did not check, and whoever takes over a provider could take every account whose address they can guess. An invitation creates an account with an identity. Connecting one to an account that exists needs a page where the person is signed in, which comes with phase 3.
+**An identity is never connected to an existing account because the email address is the same.** Addresses are given to other people, some providers confirm what they did not check, and whoever takes over a provider could take every account whose address they can guess. An invitation creates an account with an identity. Connecting one to an account that exists begins in a session of that account, in its settings.
+
+What connecting has to withstand, and how:
+
+| Somebody… | What stops them |
+|---|---|
+| finds an open browser and connects their own identity, to come back later | The password is asked again, with the same count of failures as signing in. Without a password, the session must have begun at most 10 minutes ago |
+| makes another person's browser begin or finish it (CSRF) | Beginning is a `POST` from our own page. What comes back needs the cookie of that sign-in **and** the same session, whose number is in the row of `sign_ins` |
+| sends their own answer of the provider to another person, who would then sign in to a foreign identity | The same: the state belongs to the session that began |
+| uses an answer twice | `resume` takes the row in one transaction, before the provider is asked |
+| ends the session in between, or the server stops | The row goes with its session (`ON DELETE CASCADE`). A new start begins with what the database says |
+| has an identity that belongs to another account | It is refused, and neither account changes |
+| has a token or an SSH key | Neither can connect or disconnect. A session is needed |
+
+Disconnecting and changing the password end all other sessions, because somebody else may be in one. Connecting ends none: it takes nothing from anybody. What stays weak: a provider that signs people in silently makes "a new session" a small hurdle, so accounts without a password depend on how the provider asks.
+
+Each sign-in at the provider has a cookie of its own, named after its state, so several can be open in one browser. At most five are kept.
 
 With OpenID Connect, `bs.signin` does everything but talk to the provider: `begin` gives state, nonce, PKCE verifier and a secret for a cookie, `resume` takes the sign-in back up once, in the same browser and within 10 minutes, and `finish` takes the claims of the checked ID token.
 
@@ -166,6 +182,28 @@ A killed server leaves its `git receive-pack` behind, which could still move ref
 
 Do not run Git commands that write in a data directory while a server starts there: it would take their locks for abandoned ones.
 
+## Object formats
+
+Git names objects by SHA-1 (40 digits) or SHA-256 (64 digits). A repository has one of the two for good, and Git exchanges nothing between them. `repositories.object_format` says which. Repositories from before migration 3 are `sha1`, and so is a new one, unless `object_format_name` says `sha256`.
+
+**The first push may be in either format.** Otherwise somebody with a repository in SHA-256 creates one here, pushes, and reads that "the receiving end does not support this repository's hash algorithm". So a repository to which nothing was ever pushed offers a push both formats, and takes that of the push:
+
+1. Git's first answer to a push names what the server can do. In that of an untouched repository, the server adds the other `object-format`. Over HTTP this is the answer to `info/refs`; over SSH the server writes it before it starts Git. The ids in it are in the present format, which is the first one named, as the protocol wants it.
+2. The first line of the client says which one it uses. The server reads it before it starts Git or records the push. If it is the present format, all goes on as in [A push](#a-push).
+3. If not, then with the repository's lock, after the rights were checked: no push is under way, nothing was ever pushed, and neither Git nor the database has a ref, also none of the server's own.
+4. A new empty directory in the other format is made under a new `storage_key`, as for a new repository.
+5. In one transaction, `repositories` gets the new key and format, the old key goes into `purges`, and the event `repository.updated` names `object_format`.
+6. The push begins in the new directory, and is recorded as always.
+
+After a crash before step 5, the repository is as it was, and `doctor` names the directory that nobody uses. After one later, it is an empty repository in the new format, which takes the next push. The old directory, in which there is nothing, goes with the next hourly purge or the next start, not at once, because a backup may be reading it.
+
+- A repository that was ever pushed to keeps its format, also when its branches were all deleted, because the server still has what they led to. Pushing the other format to it fails in `git` itself, with the sentence above. **What to do:** push to a new repository.
+- If two first pushes in different formats come at once, one of them is refused with a sentence that says why (over HTTP with 409), and changes nothing.
+- A fetch or clone never sees two formats. A clone of an empty repository gets the present one.
+- Pushing the shortened history of a shallow clone into an empty repository is refused, as Git does by default: "shallow update not allowed".
+
+Tried with Git 2.43.0 and 2.56.1 as clients, over HTTP and SSH, with protocol 0, 1 and 2, in both directions. `tests/git/run.py` does it with the Git that is installed, and kills the server between the steps.
+
 ## Git over HTTP
 
 `server/src/web/git.blood`. The addresses are `/{owner}/{repo}/info/refs`, `/git-upload-pack` and `/git-receive-pack`, with and without `.git`.
@@ -240,6 +278,66 @@ One thread of the server (`bs.maintenance`) does it, one repository at a time. I
 - Leftovers of a crash (temporary files, quarantine directories, lock files) go after two days. An old lock would otherwise block its ref for good. So do the small files beside a pack that is gone. A pack that lost its index gets a new one and is never deleted for that, because it may have objects that are nowhere else.
 - Refs stay in files of their own. `git pack-refs` would hold locks that a push needs. Repositories with very many refs may want it one day.
 
+## Activity
+
+`bs.activity` knows how many commits each address made on each day in each repository. The heat map on a profile shows them.
+
+**What counts.** Commits that the default branch leads to, merges too, by the address of the author, on the day of the author's date in the author's own time zone. Upper and lower case do not matter in addresses. A commit without a date that Git can read, or from before 1970 or after 2099, does not count. Neither does one from the very first second of 1970: Git gives the same 0 for a date that it cannot read, and the two are not told apart. Changing that would mean counting every repository anew. A zone of a day or more is taken as UTC.
+
+**Whose they are** is found when somebody asks. An account has its confirmed addresses, and `<name>@noreply.<host>` for its name and its earlier names. So an address that is confirmed today brings its past along. For an organisation, everybody's commits in its repositories count.
+
+**Who sees what.** Every query has the condition `bs.access.visible_repositories`, so each viewer gets their own numbers. Nothing says that there is more. A test compares the numbers with `decide` for strangers, people, agents, limited tokens and administrators. A token needs `read:user` and `read:repository`, and without them the answer is 403.
+
+**The period.** The last 53 weeks end today in UTC, or tomorrow if a commit has that date already, because it was made in the east. Then they begin a day later too, so they are always 371 days. Commits with a later date do not show until their day comes.
+
+**The tables** (migration 4):
+
+| Table | |
+|---|---|
+| `commit_addresses` | Addresses in lower case. Empty ones and those of more than 320 bytes share one row |
+| `commit_tallies` | One count of a repository, and the commit up to which it goes |
+| `commit_counts` | Address, day, tally, number of commits. The key begins with address and day, for people; an index begins with the tally, for organisations |
+| `commit_count_work` | Repositories that somebody wants counted anew, and those that could not be counted |
+
+None of them refers to an account. All of it is derived from the repositories.
+
+**How it counts.** One thread looks for new events four times a second.
+
+- **A push that moves the default branch forward** adds its commits. The counts, the commit up to which they go, and the position in `event_consumers` change in one transaction. Git has ended by then.
+- **Everything else** is found by comparison: is the commit of the tally the one of the default branch? If not, and it is not an ancestor either, the repository is counted anew. That covers forced pushes, another default branch, a restored repository, one that was never counted, and a database from before migration 4. The comparison runs at the start, once a minute, and when an event says that it is needed.
+- **A whole count** goes into a new tally, in transactions of at most 1,000 rows. The last one puts it in the place of the old, which is shown until then and cleared away later. Pushes to other repositories are counted meanwhile. After a crash the unfinished tally is cleared away, and the count begins again.
+- **A deleted repository** keeps its counts and does not show, because nobody may see it. Purging it ends them.
+- **A failure** is in the log and in `commit_count_work`, and `doctor` names it. It is tried again after a minute, then after two, and so on up to a day. Other repositories are not kept waiting.
+- **Stopping** ends Git with `Engine.halt()`.
+
+`blood-source activity rebuild [OWNER/NAME]` counts anew, one repository or all. The running server does it; without one, the command does it itself with the server's lock. The wish is a row, so a restart does not forget it. The exit code is 3 if a repository could not be counted.
+
+**Tests.** `tests/activity/run.py` kills the server at random moments of pushes and compares what is in the database with `git log`, before and after the next start.
+
+### The answers
+
+`GET /api/blood-source/v1/accounts/{username}/activity`, with `?year=2026` or without:
+
+```json
+{"account": "ada", "from": "2025-12-22", "to": "2026-12-27", "year": null,
+ "days": [{"date": "2026-03-01", "commits": 3}], "total": 3,
+ "longest_streak": {"days": 1, "from": "2026-03-01", "to": "2026-03-01"},
+ "years": [2026, 2024]}
+```
+
+`days` has only days with commits, the oldest first. `longest_streak` is `null` without commits, and the latest of several. `years` does not depend on the period.
+
+With `?day=2026-03-01`:
+
+```json
+{"account": "ada", "day": "2026-03-01", "total": 3, "more": false,
+ "repositories": [{"owner": "ada", "name": "site", "full_name": "ada/site", "private": false, "commits": 3}]}
+```
+
+At most 100 repositories, those with the most commits first. `more` is true if there are others. A year outside 1970 to 2099, a day that does not exist, or both at once are answered with 422.
+
+`GET /api/v1/users/{username}/heatmap` has `[{"timestamp": 1772366400, "contributions": 3}]` for the last 53 weeks, one entry for each day, at noon in UTC.
+
 ## Backup
 
 Two parts, in this order: the database, then every repository that the copy of the database names, deleted ones included. [BACKUP.md](BACKUP.md) explains how to use it.
@@ -282,6 +380,19 @@ All branches and tags of two public repositories were pushed at once into a new 
 | After one more small push | 2.2 s, 0.4 MB more | 13 s, 0.2 MB more |
 | `backup verify` | 20 s, 520 MiB | 87 s, 1.6 GiB |
 | `restore` | 2.7 s | 13 s |
+
+**Activity**, on the same machine and day:
+
+| | |
+|---|---|
+| Counting rust-lang/rust, 353,010 commits by 9,152 addresses | 3.5 s. The server's memory stayed at 18 MiB, Git took 305 MiB with mapped packs |
+| Counting 300,000 generated commits | 3.3 s. The server went from 19 to 32 MiB, Git took 95 MiB |
+| Small pushes to another repository, alone and during that count | median 0.17 s and 0.19 s |
+| One more commit in that repository | counted 0.02 s after the push, in one try. At most about 0.3 s later is expected, as the thread looks every 0.25 s |
+| Stopping the server during a count | 0.1 s |
+| First start with 5,000 repositories of two commits that nobody had counted | about 20 repositories a second, while other programs used the disk |
+| Answer for a person, over HTTP, with 8.2 million commits in 4.0 million rows and 3,000 repositories | median 0.8 to 1.3 ms for a year, 0.3 ms for a day. The first ones took up to 45 ms |
+| The same for an organisation with 1,000 of these repositories | median 41 to 74 ms for a year, 2 ms for a day |
 
 - What makes clones faster is the bitmap, which the first maintenance writes. The number of packs did not matter up to 300.
 - After any change, a backup takes as long as Git needs to check that everything is there.

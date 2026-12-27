@@ -1,0 +1,202 @@
+/// The pages for settings and administration, and the addresses that only they use. Whether each address
+/// is for strangers and unrelated people is in the tables of the other tests; here is the rest.
+namespace bs.web
+
+priv const OWN: str = "/api/blood-source/v1"
+
+/// The first number that stands behind `name` in the JSON.
+priv fn id_after(json: str, mark: str) -> str {
+    let before = json.split(mark)[0].clone()
+    let ids = before.split("\"id\":")
+    let last = ids[ids.len() - 1].clone()
+    last[0..std.bytes.find_byte(last, 0, last.len(), ',')].clone()
+}
+
+test "settings of an account are for the account" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle(store.handle())?
+        let settings = "$PAGES/user/settings"
+
+        for section in ["profile", "emails", "sign-in", "tokens", "keys", "agents", "deleted"] {
+            let _ = expect(t, stranger(), "GET", "$settings/$section", "", 401)?
+            assert field(expect(t, t.bob, "GET", "$settings/$section", "", 200)?, "section") == section
+        }
+        for section in ["sessions", "Emails", "agent", "%00"] { let _ = expect(t, t.bob, "GET", "$settings/$section", "", 404)? }
+        assert field(expect(t, t.bob, "GET", settings, "", 200)?, "name") == "bob"
+        // What lets somebody in is for a person who signed in. A token learns nothing of it.
+        for section in ["sign-in", "tokens", "keys"] {
+            let _ = expect(t, t.reader, "GET", "$settings/$section", "", if section == "keys" { 200 } else { 403 })?
+            let _ = expect(t, t.bot, "GET", "$settings/$section", "", if section == "keys" { 200 } else { 403 })?
+        }
+
+        // Only one's own agents, with what they have.
+        assert expect(t, t.bob, "GET", "$settings/agents", "", 200)?.contains("\"bot\"")
+        let _ = expect(t, t.bob, "POST", "$OWN/accounts/bot/keys", ANY_BODY, 201)?
+        let agent = expect(t, t.bob, "GET", "$settings/agents/bot", "", 200)?
+        assert agent.contains("\"name\":\"bot\"") && agent.contains("\"scopes\":[\"all\"]") && agent.contains("SHA256:") && !agent.contains(bs.tokens.PREFIX)
+        for who in [t.carol.clone(), t.ada.clone()] { let _ = expect(t, who, "GET", "$settings/agents/bot", "", 404)? }
+        let _ = expect(t, t.bob, "GET", "$settings/agents/bob", "", 404)?
+
+        // What people write comes back as they wrote it, as JSON and never as anything else.
+        let evil = r#"{"full_name":"<img src=x onerror=alert(1)>","description":"\"</script>"}"#
+        let _ = expect(t, t.bob, "PATCH", "/api/v1/user/settings", evil, 200)?
+        let r = send(t, t.bob, "GET", settings, "")?
+        assert r.header("Content-Type") == Option.Some("application/json") && r.text().contains("<img src=x onerror=alert(1)>")
+    }
+}
+
+test "names and email addresses" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle(store.handle())?
+
+        let _ = expect(t, t.carol, "POST", "/api/v1/user/emails", r#"{"emails":["c2@example.com"]}"#, 201)?
+        let second = id_after(expect(t, t.carol, "GET", "$PAGES/user/settings/emails", "", 200)?, "\"address\":\"c2@example.com\"")
+        let one = "$OWN/accounts/carol/emails/$second"
+        // Nobody confirms their own, and only administrators those of others.
+        for who in [t.carol.clone(), t.bob.clone(), t.bot.clone(), t.reader.clone()] { let _ = expect(t, who, "PUT", "$one/confirmed", "", 403)? }
+        for who in [t.bob.clone(), t.bot.clone(), t.reader.clone()] { let _ = expect(t, who, "PUT", "$one/main", "", 403)? }
+        let _ = expect(t, t.ada, "PUT", "$one/confirmed", "", 204)?
+        let _ = expect(t, t.carol, "PUT", "$one/main", "", 204)?
+        assert field(expect(t, t.carol, "GET", "/api/v1/user", "", 200)?, "email") == "c2@example.com"
+        for id in ["999", "x", "-1", "99999999999999999999"] { let _ = expect(t, t.ada, "PUT", "$OWN/accounts/carol/emails/$id/confirmed", "", 404)? }
+        // Of somebody else, under the name of an account that may.
+        let _ = expect(t, t.bob, "PUT", "$OWN/accounts/bob/emails/$second/main", "", 404)?
+
+        let rename = "$OWN/accounts/carol/rename"
+        for who in [t.bob.clone(), t.bot.clone()] { let _ = expect(t, who, "POST", rename, r#"{"name":"mine"}"#, 403)? }
+        assert expect(t, t.carol, "POST", rename, r#"{"name":"caroline"}"#, 200)? == r#"{"name":"caroline"}"#
+        for (name, status) in [("bob", 409u16), ("admin", 422u16), ("a b", 422u16), ("", 422u16)] {
+            let _ = expect(t, t.carol, "POST", "$OWN/accounts/caroline/rename", "{\"name\":\"$name\"}", status)?
+        }
+        // The old address goes on working.
+        assert send(t, t.carol, "PUT", "$OWN/accounts/carol/emails/$second/main", "")?.status == 307
+        // A person looks after the names of the agents.
+        let _ = expect(t, t.bob, "POST", "$OWN/accounts/bot/rename", r#"{"name":"botany"}"#, 200)?
+
+        // From another site, nothing of this happens.
+        for (method, path, body) in [
+            ("POST", "$OWN/accounts/caroline/rename", r#"{"name":"evil"}"#), ("PUT", "$OWN/accounts/caroline/emails/$second/main", ""),
+            ("POST", "$OWN/identities", "{}"), ("DELETE", "$OWN/identities", r#"{"issuer":"x","subject":"y"}"#), ("PUT", "$OWN/password", ANY_BODY.clone()),
+            ("DELETE", "$OWN/sessions", ""), ("POST", "$OWN/accounts/caroline/tokens", ANY_BODY.clone()), ("POST", "$OWN/accounts/caroline/keys", ANY_BODY.clone()),
+            ("POST", "$OWN/agents", ANY_BODY.clone()),
+        ] {
+            for site in ["cross-site", "same-site", "none"] {
+                let r = httpd.Request.new(method, path).with_header(t.carol.header, t.carol.value).with_header("Sec-Fetch-Site", site)
+                let got = ask(r.with_body(std.bytes.of_str(body)), t.db)?
+                assert (path.clone(), got.status) == (path.clone(), 403)
+            }
+        }
+        // A token does not change what lets somebody in, whatever its scopes are.
+        let all = provide { bs.store.Database(t.db), TownServices } {
+            let bob = bs.accounts.load_named("bob")? ?? fail bs.accounts.Problem.NotFound
+            let made = bs.tokens.Tokens.create(bs.access.Operator.subject(), bob.id, bs.tokens.NewToken { name: "everything", scopes: ["all"] })?
+            Who { header: "Authorization", value: "token ${made.secret}" }
+        }
+        for (method, path, body) in [
+            ("POST", "$OWN/identities", "{}"), ("DELETE", "$OWN/identities", r#"{"issuer":"x","subject":"y"}"#), ("PUT", "$OWN/password", ANY_BODY.clone()),
+            ("DELETE", "$OWN/sessions", ""), ("POST", "$OWN/accounts/bob/tokens", ANY_BODY.clone()), ("POST", "$OWN/accounts/bob/keys", ANY_BODY.clone()),
+        ] {
+            let got = send(t, all, method, path, body)?
+            assert (path.clone(), got.status) == (path.clone(), 403)
+        }
+    }
+}
+
+test "administration is there for administrators only" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle(store.handle())?
+        let missing = expect(t, t.carol, "GET", "$PAGES/nobody", "", 404)?
+        for path in ["", "/people", "/invitations", "/repositories", "/server", "/people/bob", "/nothing"] {
+            for who in [stranger(), t.carol.clone(), t.bot.clone(), t.reader.clone()] { assert expect(t, who, "GET", "$PAGES/admin$path", "", 404)? == missing }
+            assert send(t, t.carol, "GET", "/admin$path", "")?.status == 404
+            let _ = expect(t, t.ada, "GET", "$PAGES/admin$path", "", if path == "/nothing" { 404 } else { 200 })?
+        }
+        let _ = expect(t, t.ada, "GET", "$PAGES/admin/people/acme", "", 404)?
+
+        let people = "$PAGES/admin/people"
+        assert field(expect(t, t.ada, "GET", people, "", 200)?, "total") == "4"
+        assert field(expect(t, t.ada, "GET", "$people?q=BO", "", 200)?, "total") == "2"
+        assert field(expect(t, t.ada, "GET", "$people?q=%25", "", 200)?, "total") == "0"
+        assert expect(t, t.ada, "GET", "$people?state=administrators", "", 200)?.contains("\"name\":\"ada\"")
+        assert field(expect(t, t.ada, "GET", "$people?state=administrators", "", 200)?, "total") == "1"
+        assert field(expect(t, t.ada, "GET", "$people?state=agents", "", 200)?, "total") == "1"
+        assert field(expect(t, t.ada, "GET", "$people?state=disabled", "", 200)?, "total") == "0"
+        assert field(expect(t, t.ada, "GET", "$people?limit=1&page=9", "", 200)?, "people") == "[]"
+        let _ = expect(t, t.ada, "PATCH", "/api/v1/admin/users/carol", r#"{"active":false}"#, 200)?
+        assert field(expect(t, t.ada, "GET", "$people?state=disabled", "", 200)?, "total") == "1"
+        let _ = expect(t, t.carol, "GET", "$PAGES/user/settings", "", 401)?
+
+        let bob = expect(t, t.ada, "GET", "$people/bob", "", 200)?
+        assert bob.contains("\"address\":\"bob@example.com\"") && bob.contains("\"agents\":[\"bot\"]") && bob.contains("\"me\":false")
+        assert expect(t, t.ada, "GET", "$people/bot", "", 200)?.contains("\"belongs_to\":\"bob\"")
+        assert expect(t, t.ada, "GET", "$people/ada", "", 200)?.contains("\"me\":true")
+
+        let state = expect(t, t.ada, "GET", "$PAGES/admin/server", "", 200)?
+        assert state.contains("\"ready\":true") && field(state, "people") == "3" && field(state, "agents") == "1" && field(state, "disabled") == "1"
+        assert state.contains("\"maintenance\":[]") && state.contains("\"counting\":[]")
+    }
+}
+
+test "settings of a repository are for those who administer it" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town
+        let page = "$PAGES/bob/vault/settings"
+        for section in [s.name.clone() for s in bs.web.page.repository_settings.all_sections()] {
+            assert field(expect(t, t.bob, "GET", "$page/$section", "", 200)?, "section") == section
+            for who in [stranger(), t.carol.clone(), v.narrow.clone()] { let _ = expect(t, who, "GET", "$page/$section", "", 404)? }
+            for who in [v.dave.clone(), v.erin.clone()] { let _ = expect(t, who, "GET", "$page/$section", "", 403)? }
+        }
+        let _ = expect(t, t.bob, "GET", "$page/access", "", 404)?
+        // The interface makes its links from this list.
+        assert expect(t, t.bob, "GET", page, "", 200)?.contains(r#""section":"general","sections":["general","people","danger"]"#)
+        assert expect(t, t.bob, "GET", page, "", 200)?.contains(r#""names":["main","side/x"],"more":false"#)
+        assert expect(t, t.bob, "GET", "$page/people", "", 200)?.contains(r#""name":"dave","full_name":"","agent":false,"permission":"read""#)
+        // Where it could go: his organisations, and not himself, because he has it.
+        let to = expect(t, t.bob, "GET", "$page/danger", "", 200)?
+        assert to.contains(r#"{"name":"acme","organisation":true}"#) && !to.contains(r#"{"name":"bob""#)
+
+        // Somebody who administers it without owning it is told no names.
+        let _ = expect(t, t.bob, "PUT", "/api/v1/repos/bob/vault/collaborators/erin", r#"{"permission":"admin"}"#, 204)?
+        assert expect(t, v.erin, "GET", "$page/danger", "", 200)?.contains("\"receivers\":[]")
+        let _ = expect(t, v.erin, "PATCH", "/api/v1/repos/bob/vault", r#"{"private":false}"#, 403)?
+
+        // An archived one can still be looked at, and taken back.
+        let _ = expect(t, t.bob, "PATCH", "/api/v1/repos/bob/vault", r#"{"archived":true}"#, 200)?
+        assert expect(t, t.bob, "GET", page, "", 200)?.contains("\"archived\":true")
+        let _ = expect(t, t.bob, "PATCH", "/api/v1/repos/bob/vault", r#"{"description":"x"}"#, 423)?
+        let _ = expect(t, t.bob, "PATCH", "/api/v1/repos/bob/vault", r#"{"archived":false}"#, 200)?
+
+        // Deleted: its owner and administrators see it, and nobody else does.
+        let _ = expect(t, t.bob, "DELETE", "/api/v1/repos/bob/vault", "", 204)?
+        let _ = expect(t, t.bob, "GET", page, "", 404)?
+        assert expect(t, t.bob, "GET", "$PAGES/user/settings/deleted", "", 200)?.contains("\"name\":\"vault\"")
+        assert expect(t, t.carol, "GET", "$PAGES/user/settings/deleted", "", 200)?.contains("\"repositories\":[]")
+        let gone = "$PAGES/admin/repositories?state=deleted"
+        assert expect(t, t.ada, "GET", gone, "", 200)?.contains("\"name\":\"vault\"") && field(expect(t, t.ada, "GET", "$gone&q=square", "", 200)?, "total") == "0"
+        assert field(expect(t, t.ada, "GET", "$PAGES/admin/repositories", "", 200)?, "total") == "2"
+        assert field(expect(t, t.ada, "GET", "$PAGES/admin/repositories?q=bob/squ", "", 200)?, "total") == "1"
+        provide { bs.store.Database(t.db) } {
+            let _ = bs.db.run(sql"INSERT INTO maintenance (repository_id, last_error, last_error_at, failures) SELECT id, 'fatal: <b>disk</b>', 5000, 3 FROM repositories WHERE name = 'shed'
+                ON CONFLICT DO UPDATE SET last_error = excluded.last_error, last_error_at = excluded.last_error_at, failures = excluded.failures")?
+        }
+        assert expect(t, t.ada, "GET", "$PAGES/admin/server", "", 200)?.contains(r#""maintenance":[{"owner":"bob","name":"shed","reason":"fatal: <b>disk</b>","at":"1970-01-01T00:00:05Z","failures":3}]"#)
+        assert field(expect(t, t.bob, "GET", "$PAGES/bob/shed/settings", "", 200)?, "failed_at") == "1970-01-01T00:00:05Z"
+    }
+}

@@ -97,7 +97,7 @@ def prepare(binary, desk):
     inside("mkdir -p keys; for k in ed25519 rsa ecdsa; do ssh-keygen -q -N '' -t $k -f keys/$k; done; ssh-keygen -q -N '' -t ed25519 -f keys/unknown; ssh-keygen -q -N '' -t ed25519 -f keys/ada".replace("mkdir", "cd; mkdir", 1), user="client")
     inside(f"n=0; for k in {' '.join(KEYS)}; do n=$((n + 1)); echo \"$n $(cut -d' ' -f1,2 /home/client/keys/$k.pub)\"; done > /srv/keys")
     inside("mkdir -p ~/.ssh && chmod 700 ~/.ssh && cat > ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys", user="ada", input=inside("cat /home/client/keys/ada.pub").stdout)
-    inside("mkdir -p /srv/repositories/ada && git init -q --bare -b main /srv/repositories/ada/engine.git && chown -R blood-source: /srv/repositories")
+    inside("mkdir -p /srv/repositories/ada && git init -q --bare -b main /srv/repositories/ada/engine.git && git init -q --bare -b main --object-format=sha256 /srv/repositories/ada/long.git && chown -R blood-source: /srv/repositories")
     inside("sshd -t")
     # Otherwise the keys that are refused here would lock out the others for a while.
     inside("exec /usr/sbin/sshd -D -e -o PerSourcePenalties=no > /tmp/sshd.log 2>&1", background=True)
@@ -167,9 +167,12 @@ def the_environment_stays_outside():
 def git_clones_and_pushes():
     inside(f"""set -e; cd; export GIT_SSH_COMMAND="ssh {OPTIONS} -i ~/keys/ed25519"
         git config --global user.name Ada; git config --global user.email ada@example.com
-        git init -q -b main work; head -c 2000000 /dev/urandom > work/big; git -C work add .; git -C work commit -qm One
-        git -C work push -q git@127.0.0.1:ada/engine.git main
-        for v in 0 2; do git -c protocol.version=$v clone -q ssh://git@127.0.0.1/ada/engine c$v; test "$(sha256sum < work/big)" = "$(sha256sum < c$v/big)"; done""", user="client")
+        head -c 2000000 /dev/urandom > big
+        for r in engine:sha1 long:sha256; do
+            n=${{r%:*}}; git init -q -b main --object-format=${{r#*:}} $n; cp big $n; git -C $n add .; git -C $n commit -qm One
+            git -C $n push -q git@127.0.0.1:ada/$n.git main
+            for v in 0 2; do git -c protocol.version=$v clone -q ssh://git@127.0.0.1/ada/$n $n$v; test "$(sha256sum < big)" = "$(sha256sum < $n$v/big)"; test "$(git -C $n rev-parse HEAD)" = "$(git -C $n$v rev-parse HEAD)"; done
+        done""", user="client")
     done = ssh("ed25519", "HOST \"git-upload-pack 'test/exit-7'\"", ok=None)
     assert (done.returncode, done.stdout, done.stderr) == (7, "out\n", "err\n"), done
 

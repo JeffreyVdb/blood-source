@@ -34,6 +34,13 @@ priv const OBJECTS: u32 = 34
 priv const CONTENTS: u32 = 35
 priv const RAW: u32 = 36
 priv const INSIGHT: u32 = 37
+priv const ACTIVITY: u32 = 38
+priv const FINDING: u32 = 39
+priv const PAGE: u32 = 40
+priv const SOURCE: u32 = 41
+priv const HISTORY: u32 = 42
+priv const NAMES: u32 = 43
+priv const ACCOUNT: u32 = 44
 
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000
@@ -56,11 +63,13 @@ pub bundle Services = {
     bs.identify.Identify, bs.accounts.Accounts, bs.organisations.Organisations, bs.sessions.Sessions, bs.tokens.Tokens,
     bs.keys.Keys, bs.invitations.Invitations, bs.signin.SignIn, bs.oidc.Provider,
     bs.vcs.VersionControl, bs.repositories.Repositories, bs.repositories.Storage, bs.repositories.Places,
-    bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace,
+    bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace, bs.browse.Cache, bs.browse.Refs, bs.activity.Activity,
+    bs.people.People,
+    bs.oversight.Oversight,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
-pub bundle Shared = { std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway }
+pub bundle Shared = { std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache }
 
 /// What the web server has to know of the settings.
 pub struct Setup {
@@ -121,6 +130,13 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, CONTENTS, bs.web.contents.routes())
     add_subject(mut all, RAW, bs.web.raw.routes())
     add_subject(mut all, INSIGHT, bs.web.insight.routes())
+    add_subject(mut all, ACTIVITY, bs.web.activity.routes())
+    add_subject(mut all, FINDING, bs.web.finding.routes())
+    add_subject(mut all, ACCOUNT, bs.web.account.routes())
+    add_subject(mut all, PAGE, bs.web.page.routes())
+    add_subject(mut all, HISTORY, bs.web.history.routes())
+    add_subject(mut all, SOURCE, bs.web.source.routes())
+    add_subject(mut all, NAMES, bs.web.accountnames.routes())
     all
 }
 
@@ -132,8 +148,8 @@ priv fn answer(mut call: httpd.Call) needs { Services } fails { httpd.Error } {
         return
     }
     try { dispatch(mut call, id / IDS, id % IDS)? } catch {
-        Refusal { status, message, wait, location, forget_session, reason } =>
-            reply_refusal(mut call, Refusal { status, message, wait, location, forget_session, reason })?,
+        Refusal { status, code, wait, location, forget_session, reason } =>
+            reply_refusal(mut call, Refusal { status, code, wait, location, forget_session, reason })?,
         httpd.Error.BodyTooLarge { max } => fail httpd.Error.BodyTooLarge { max },
         httpd.Error.BadBody => fail httpd.Error.BadBody,
         httpd.Error.TooSlow => fail httpd.Error.TooSlow,
@@ -142,7 +158,7 @@ priv fn answer(mut call: httpd.Call) needs { Services } fails { httpd.Error } {
         httpd.Error.Misuse => fail httpd.Error.Misuse,
         p => reply_problem(mut call, p)?,
     }
-    if !call.has_reply() { reply_error(mut call, 500, "The server made a mistake.")? }
+    if !call.has_reply() { reply_error(mut call, 500, .NoAnswer)? }
 }
 
 priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services } fails { httpd.Error, Refusal, bs.accounts.Problem } {
@@ -169,6 +185,13 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         CONTENTS => bs.web.contents.handle(mut call, id)?,
         RAW => bs.web.raw.handle(mut call, id)?,
         INSIGHT => bs.web.insight.handle(mut call, id)?,
+        ACTIVITY => bs.web.activity.handle(mut call, id)?,
+        FINDING => bs.web.finding.handle(mut call, id)?,
+        ACCOUNT => bs.web.account.handle(mut call, id)?,
+        PAGE => bs.web.page.handle(mut call, id)?,
+        HISTORY => bs.web.history.handle(mut call, id)?,
+        SOURCE => bs.web.source.handle(mut call, id)?,
+        NAMES => bs.web.accountnames.handle(mut call, id)?,
         _ => (),
     }
 }
@@ -184,11 +207,11 @@ priv fn add_subject(mut all: Vec<Route>, subject: u32, move routes: Vec<Route>) 
 priv fn answer_unknown(mut call: httpd.Call) needs { Services } fails { httpd.Error } {
     if call.request().match_status == 405 {
         let _ = call.set_header("Allow", call.request().allow.clone())
-        reply_error(mut call, 405, "This HTTP method is not allowed for this address.")?
+        reply_error(mut call, 405, .BadMethod)?
     } else if is_api(call.raw_path()) {
-        reply_error(mut call, 404, "There is nothing at this address.")?
+        reply_error(mut call, 404, .NoSuchAddress)?
     } else {
-        reply_page(mut call)?
+        reply_interface(mut call)?
     }
 }
 
@@ -213,8 +236,10 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live, bs.assets.Embedded, FrontOf(setup),
             bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
             bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
-            bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(setup.data)), bs.repositories.Repositories.Live, bs.repositories.Places.Live,
-            bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data),
+            bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(setup.data)), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
+            bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
+            bs.people.People.Live,
+            bs.oversight.Oversight.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

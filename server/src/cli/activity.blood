@@ -1,0 +1,91 @@
+/// `blood-source activity`: counting commits again. With a server, its own thread does it, and this
+/// command waits.
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum ActivityArguments {
+    @cli.Command(help: r#"Count the commits of a repository again, or of all of them
+
+The server counts by itself what is pushed. Use this command if the numbers on
+profiles are wrong, for example after somebody changed a repository by hand. Until
+the new count is there, the old one is shown. It works whether the server runs or
+not."#)
+    Rebuild(ActivityRebuildArguments),
+}
+
+@derive(cli.Command)
+pub struct ActivityRebuildArguments {
+    @cli.Command(positional: true, value_name: "OWNER/NAME", help: "Only this repository")
+    pub repository: Option<str>,
+    pub output: Output,
+}
+
+@derive(std.Json)
+priv struct ActivityAnswer { repositories: i64, problems: Vec<bs.activity.Unreadable> }
+
+impl Answer for ActivityAnswer {
+    fn words(a: Self) -> str {
+        if a.repositories == 0 { return "There are no repositories." }
+        let lines: Vec<str> = ["${p.repository}: failed. ${p.reason}" for p in a.problems]
+        if lines.is_empty() {
+            lines.push(if a.repositories == 1 { "Counted the commits of 1 repository." } else { "Counted the commits of ${a.repositories} repositories." })
+        } else {
+            lines.push("The server tries these again later. All others are counted.")
+        }
+        std.text.join(lines, "\n")
+    }
+}
+
+priv fn activity(globals: Globals, asked: ActivityArguments) -> Exit needs { Machine } fails { Problem } {
+    let .Rebuild(a) = asked
+    let config = configure(globals, [])?.config
+    let done = match try bs.link.ask_admin(bs.link.control_socket(config.data), admin_request(.CountAgain { repository: a.repository.clone() })) {
+        .Ok(text) => wait_for_counts(config, a.repository, read_answer(text)?)?,
+        .Err(.NotRunning { .. }) => count_without_server(config, a.repository)?,
+        .Err(e) => fail not_asked(e, config.data),
+    }
+    let fine = done.problems.is_empty()
+    answer(ActivityAnswer { repositories: done.repositories, problems: done.problems.clone() }, a.output)?
+    if fine { .Fine } else { .Found }
+}
+
+/// Asks the server until nothing is left.
+priv fn wait_for_counts(config: bs.config.Config, name: Option<str>, first: bs.admin.Answer) -> bs.activity.Progress needs { Machine } fails { Problem } {
+    let next = "The server goes on when it starts again. To wait for it, run the command again."
+    let .Counting(begun) = first else { fail no_sense() }
+    let p = begun.clone()
+    while p.left > 0 {
+        std.time.sleep(std.time.millis(200))
+        let text = bs.link.ask_admin(bs.link.control_socket(config.data), admin_request(.Counted { repository: name.clone() })) catch {
+            bs.link.CallError.NotRunning { .. } | bs.link.CallError.CutOff => fail Problem { what: "The server stopped before everything was counted.", next },
+            bs.link.CallError.Refused { message } => fail Problem { what: message, next },
+            e => fail not_asked(e, config.data),
+        }
+        let .Counting(now) = read_answer(text)? else { fail no_sense() }
+        p = now.clone()
+    }
+    p
+}
+
+/// Does the same with the lock of the server, so that none starts meanwhile.
+priv fn count_without_server(config: bs.config.Config, name: Option<str>) -> bs.activity.Progress needs { Machine } fails { Problem } {
+    let git = bs.vcs.find_git(git_options(config)) catch { e => fail Problem { what: e.what(), next: e.next() } }
+    bs.store.check_source(config.data) catch { e => fail store_refused(e) }
+    let store = bs.store.open(config.data, .{ readers: 1 }) catch { e => fail store_refused(e) }
+    let l = store.layout().to_owned()
+    let leash = match try start_with_git(l) {
+        .Ok(leash) => leash,
+        .Err(e) => {
+            bs.store.Store.close(move store)
+            fail e
+        },
+    }
+    git.leash = leash.end()
+    let done = provide { bs.store.Database(store.handle()), bs.vcs.Engine.Of(git), bs.vcs.Git } { try bs.admin.count_here(l, name) }
+    leash.release()
+    bs.store.Store.close(move store)
+    match done {
+        .Ok(p) => p,
+        .Err(bs.admin.Refused { what, next, misused }) => fail Problem { what, next, exit: if misused { .Misused } else { .Failed } },
+    }
+}

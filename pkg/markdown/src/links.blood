@@ -1,0 +1,241 @@
+/// Where the links and images of a page lead.
+namespace markdown
+
+/// Where a page stands in its repository.
+pub struct Place {
+    /// What comes before a path of the repository in a link, such as `/blood/forge/src/branch/main/`.
+    /// Percent-encoded, with a slash at both ends.
+    pub links: str
+    /// The same for images, such as `/blood/forge/raw/branch/main/`.
+    pub images: str
+    /// The folder of the page as Git names it, such as `docs/guide`. Empty at the top.
+    pub folder: str
+}
+
+@derive(Copy, Eq, Show)
+priv enum Reach {
+    /// Leads nowhere that we allow.
+    Nowhere
+    /// Within our own pages.
+    Inside
+    Outside
+    Mail
+}
+
+/// Longer addresses are dropped: one definition can be used a hundred thousand times.
+priv const MOST_ADDRESS: u64 = 4096
+
+/// Writes the address that `dest` means into `out`. The entities of `dest` are decoded already. What this
+/// writes begins with `#`, `/`, `http://`, `https://` or `mailto:`, and never with `//`.
+priv fn resolve(place: Place, dest: [u8], image: bool, mut out: std.bytes.Bytes) -> Reach {
+    if dest.len > MOST_ADDRESS { return .Nowhere }
+    // As browsers do: line ends and tabs vanish, and so do blanks and controls at the ends.
+    let clean = std.bytes.Bytes.with_capacity(dest.len)
+    for c in dest { if c != '\t' && c != '\n' && c != '\r' { clean.push_byte(c) } }
+    let s = clean.view_of()
+    let from: u64 = 0
+    let to = s.len
+    while from < to && s[from] <= ' ' { from += 1 }
+    while to > from && s[to - 1] <= ' ' { to -= 1 }
+    let d = s[from..to]
+    if d.len == 0 { return .Nowhere }
+    if d.len >= 2 && d[0] == '/' && d[1] == '/' { return to_host("https", d[2..d.len], mut out) }
+    if scheme_end(d) is .Some(colon) {
+        let scheme = std.text.ascii_lower_str(std.text.from_utf8_lossy(d[0..colon]))
+        let rest = d[colon + 1..d.len]
+        match scheme {
+            "http" | "https" => {
+                if rest.len < 2 || rest[0] != '/' || rest[1] != '/' { return .Nowhere }
+                return to_host(scheme, rest[2..rest.len], mut out)
+            }
+            "mailto" => {
+                if image || rest.len == 0 { return .Nowhere }
+                out.push_str("mailto:")
+                put_address(rest, false, mut out)
+                return .Mail
+            }
+            _ => return .Nowhere,
+        }
+    }
+    let hash = std.bytes.find_byte(d, 0, d.len, '#')
+    let mark = std.bytes.find_byte(d, 0, hash, '?')
+    if mark == 0 && hash == 0 {
+        if image { return .Nowhere }
+        put_fragment(d[1..d.len], true, mut out)
+        return .Inside
+    }
+    let path = d[0..mark]
+    out.push_str(if image { place.images } else { place.links })
+    put_path(place.folder, path, mut out)
+    if image { return .Inside }
+    put_address(d[mark..hash], false, mut out)
+    if hash < d.len { put_fragment(d[hash + 1..d.len], names_markdown(path), mut out) }
+    .Inside
+}
+
+priv fn to_host(scheme: str, rest: [u8], mut out: std.bytes.Bytes) -> Reach {
+    if rest.len == 0 || rest[0] == '/' || rest[0] == '\\' || rest[0] == '?' || rest[0] == '#' { return .Nowhere }
+    out.push_str(scheme)
+    out.push_str("://")
+    // The brackets of an IPv6 address have to stay.
+    let host: u64 = 0
+    while host < rest.len && rest[host] != '/' && rest[host] != '?' && rest[host] != '#' { host += 1 }
+    put_address(rest[0..host], true, mut out)
+    put_address(rest[host..rest.len], false, mut out)
+    .Outside
+}
+
+/// The colon behind a scheme, if the address has one.
+priv fn scheme_end(d: [u8]) -> Option<u64> {
+    if !std.text.is_ascii_alpha(d[0]) { return .None }
+    for i in 1..d.len {
+        let c = d[i]
+        if c == ':' { return .Some(i) }
+        if !std.text.is_ascii_alnum(c) && c != '+' && c != '-' && c != '.' { return .None }
+    }
+    .None
+}
+
+/// `#name` leads to an id of the page, and those have our prefix.
+priv fn put_fragment(name: [u8], ours: bool, mut out: std.bytes.Bytes) {
+    out.push_byte('#')
+    if ours && name.len > 0 && !std.bytes.starts_with(name, PREFIX) { out.push_str(PREFIX) }
+    put_address(name, false, mut out)
+}
+
+priv fn names_markdown(path: [u8]) -> bool {
+    let name = std.text.ascii_lower_str(std.text.from_utf8_lossy(path))
+    for ending in [".md", ".markdown", ".mdown", ".mkdn", ".mkd"] { if name.ends_with(ending) { return true } }
+    false
+}
+
+/// Percent-encodes what does not belong into an address. What is encoded already stays.
+priv fn put_address(s: [u8], host: bool, mut out: std.bytes.Bytes) {
+    for i in 0..s.len {
+        let c = s[i]
+        let keep = std.text.is_ascii_alnum(c) || match c {
+            '-' | '.' | '_' | '~' | '!' | '$' | '&' | '\'' | '(' | ')' | '*' | '+' | ',' | ';' | '=' | ':' | '@' | '/' | '?' | '#' => true,
+            '%' => i + 2 < s.len && std.text.is_ascii_hexdigit(s[i + 1]) && std.text.is_ascii_hexdigit(s[i + 2]),
+            '[' | ']' => host,
+            _ => false,
+        }
+        if keep { out.push_byte(c) } else { put_percent(c, mut out) }
+    }
+}
+
+priv fn put_percent(c: u8, mut out: std.bytes.Bytes) {
+    out.push_byte('%')
+    out.push_hex(c.to_u64(), 2, .Upper)
+}
+
+/// Writes a path without `.` and `..`. The top of the repository is as high as it goes.
+priv fn put_path(folder: str, path: [u8], mut out: std.bytes.Bytes) {
+    let all = std.bytes.Bytes.new()
+    if path.len == 0 || path[0] != '/' {
+        // A name as Git has it is not encoded yet, so these three mean themselves.
+        let names: [u8] = folder
+        for c in names { if c == '%' || c == '?' || c == '#' { put_percent(c, mut all) } else { all.push_byte(c) } }
+        all.push_byte('/')
+    }
+    all.push_bytes(path)
+    let s = all.view_of()
+    let parts: Vec<(u64, u64)> = []
+    let from: u64 = 0
+    // Whether the path ends in a folder.
+    let slash = false
+    while from <= s.len {
+        let to = std.bytes.find_byte(s, from, s.len, '/')
+        let dots = dots_of(s[from..to])
+        slash = dots > 0 || to == from
+        if dots == 2 { let _ = parts.pop() ?? (0, 0) } else if !slash { parts.push((from, to)) }
+        from = to + 1
+    }
+    for i in 0..parts.len() {
+        let (a, b) = parts[i]
+        if i > 0 { out.push_byte('/') }
+        put_address(s[a..b], false, mut out)
+    }
+    if slash && parts.len() > 0 { out.push_byte('/') }
+}
+
+/// 1 for `.`, 2 for `..`, in each spelling that a browser knows, otherwise 0.
+priv fn dots_of(part: [u8]) -> u64 {
+    let n: u64 = 0
+    let i: u64 = 0
+    while i < part.len {
+        if part[i] == '.' { i += 1 }
+        else if i + 2 < part.len && part[i] == '%' && part[i + 1] == '2' && (part[i + 2] == 'e' || part[i + 2] == 'E') { i += 3 }
+        else { return 0 }
+        n += 1
+    }
+    if n <= 2 { n } else { 0 }
+}
+
+/// Opens a link. An element without address is left out, and so is a link in a link.
+priv fn begin_link(mut p: Page, place: Place, dest: [u8], title: Option<[u8]>, id: Option<[u8]>, raw: bool) -> u64 {
+    let href = std.bytes.Bytes.new()
+    let reach = resolve(place, dest, false, mut href)
+    if p.links > 0 || reach is .Nowhere {
+        if raw { begin_silent(mut p, .A) }
+        return 0
+    }
+    let attrs = std.bytes.Bytes.new()
+    if id is .Some(name) { put_id(mut attrs, name) }
+    put_attr(mut attrs, "href", href.view_of())
+    if title is .Some(t) && t.len <= MOST_TITLE { put_attr(mut attrs, "title", t) }
+    if reach is .Outside { attrs.push_str(OUTSIDE) }
+    begin(mut p, .A, raw, attrs.view_of())
+}
+
+priv const OUTSIDE: str = " rel=\"nofollow noopener noreferrer\""
+priv const MOST_TITLE: u64 = 1024
+
+/// An id that the content brings.
+priv fn put_id(mut attrs: std.bytes.Bytes, name: [u8]) {
+    if name.len == 0 || name.len > 256 { return }
+    for c in name { if c <= ' ' { return } }
+    let id = std.bytes.Bytes.new()
+    if !std.bytes.starts_with(name, PREFIX) { id.push_str(PREFIX) }
+    id.push_bytes(name)
+    put_attr(mut attrs, "id", id.view_of())
+}
+
+/// An image of the repository, or a link to one of another host. Loading that would tell the other host
+/// who reads this page.
+priv fn put_image(mut p: Page, place: Place, dest: [u8], alt: [u8], title: Option<[u8]>, sizes: [u8]) {
+    if p.full || p.images > 0 { return }
+    let src = std.bytes.Bytes.new()
+    match resolve(place, dest, true, mut src) {
+        .Nowhere | .Mail => put_text(mut p, alt),
+        .Inside => {
+            let attrs = std.bytes.Bytes.new()
+            put_attr(mut attrs, "src", src.view_of())
+            put_attr(mut attrs, "alt", alt)
+            if title is .Some(t) && t.len <= MOST_TITLE { put_attr(mut attrs, "title", t) }
+            attrs.push_bytes(sizes)
+            attrs.push_str(" loading=\"lazy\"")
+            put_lone(mut p, .Img, true, attrs.view_of())
+        }
+        .Outside => {
+            need_cell(mut p)
+            space_out(mut p)
+            let link = p.links == 0
+            if link {
+                p.out.push_str("<a class=\"remote-image\"")
+                put_attr(mut p.out, "href", src.view_of())
+                if title is .Some(t) && t.len <= MOST_TITLE { put_attr(mut p.out, "title", t) }
+                p.out.push_str(OUTSIDE)
+                p.out.push_str(if is_blank(alt) { ">Image " } else { ">Image: " })
+            } else { p.out.push_str("<span class=\"remote-image\">") }
+            if is_blank(alt) {
+                let s = src.view_of()
+                let from = (find(s, b"://") ?? 0) + 3
+                p.out.push_str(if link { "from " } else { "image from " })
+                put_escaped(s[from..std.bytes.find_byte(s, from, s.len, '/')], mut p.out)
+            } else { put_escaped(alt, mut p.out) }
+            p.out.push_str(if link { "</a>" } else { "</span>" })
+            p.chip_end = p.out.len()
+            if p.out.len() > p.most { p.full = true }
+        }
+    }
+}

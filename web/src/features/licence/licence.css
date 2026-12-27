@@ -1,0 +1,73 @@
+/* What a licence allows, asks for and leaves out: three lists beside each other. */
+.licence-sheet > header {
+  flex-wrap: wrap;
+}
+.licence-marks {
+  display: flex;
+  gap: var(--s2);
+}
+.licence-rules {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr));
+  gap: var(--s5);
+  padding: var(--s5);
+}
+.rules {
+  display: grid;
+  align-content: start;
+  gap: var(--s3);
+}
+.rules h3 {
+  font: 650 1rem/1.4 var(--sans);
+}
+.rules ul {
+  display: grid;
+  gap: var(--s3);
+}
+.rules li {
+  display: flex;
+  gap: var(--s3);
+}
+.rules .hint {
+  display: block;
+}
+/* The mark has a form of its own for each list: round, square, and a round one left empty. */
+.rule-mark {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: var(--r-full);
+}
+.rule-mark .icon {
+  width: 16px;
+  height: 16px;
+  stroke-width: 2.6;
+}
+.may .rule-mark {
+  background: var(--pass);
+  color: var(--paper);
+}
+.must .rule-mark {
+  border-radius: 6px;
+  background: var(--plasma);
+  color: var(--clot);
+}
+.not .rule-mark {
+  border: 2px solid var(--clot);
+  color: var(--clot);
+}
+.licence-more {
+  padding-top: 0;
+}
+.licence-reading {
+  font-weight: 450;
+}
+.licence-text {
+  max-height: 70vh;
+  padding: var(--s4) var(--s5);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

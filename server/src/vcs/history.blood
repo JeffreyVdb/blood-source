@@ -77,18 +77,31 @@ priv fn paths_of(path: Option<TreePath>) -> Vec<Vec<u8>> {
     }
 }
 
-/// Skips by itself, because Git does not see the renames in what it skips.
 priv fn follow_file(repo: Repository, q: HistoryQuery) -> Vec<(ObjectId, Option<TreePath>)> needs { Machine } fails { Error } {
+    let (found, is_cut) = follow_in_time(repo, q, QUICK_MS)?
+    if is_cut { fail .TooSlow }
+    found
+}
+
+/// One more than asked for, and whether the time was over before that. Skips by itself, because Git
+/// does not see the renames in what it skips.
+priv fn follow_in_time(repo: Repository, q: HistoryQuery, limit_ms: u64) -> (Vec<(ObjectId, Option<TreePath>)>, bool) needs { Machine } fails { Error } {
     let .Some(path) = q.path.clone() else { fail invalid("Only a file can be followed.") }
     if path.is_top() { fail invalid("Only a file can be followed.") }
     let args: Vec<str> = ["log", "--follow", "-M", "--name-status", "-z", "--format=%H"]
     if q.first_parent { args.push("--first-parent") }
     add_range(mut args, q.from, q.without)
-    let t = talk_about(repo, Command { args, paths: paths_of(.Some(path.clone())) }, [])?
-    defer Talk.stop(move t)
+    let t = talk_about(repo, Command { args, paths: paths_of(.Some(path.clone())), limit_ms }, [])?
     let out: Vec<(ObjectId, Option<TreePath>)> = []
+    let read = try read_followed(mut t, q, path, mut out)
+    Talk.stop(move t)
+    if read is .Err(e) && !(e is .TooSlow) { fail e.clone() }
+    (out, read is .Err(_))
+}
+
+priv fn read_followed(mut t: Talk, q: HistoryQuery, path: TreePath, mut out: Vec<(ObjectId, Option<TreePath>)>) needs { Machine } fails { Error } {
     let passed: u64 = 0
-    let name = path
+    let name = path.clone()
     let before = name.clone()
     loop {
         let .Some(word) = t.until(0)? else { break }
@@ -108,7 +121,6 @@ priv fn follow_file(repo: Repository, q: HistoryQuery) -> Vec<(ObjectId, Option<
             let _ = t.until(0)? ?? fail t.broken()
         }
     }
-    out
 }
 
 priv fn without_newline(word: [u8]) -> [u8] {
@@ -122,6 +134,16 @@ priv fn count_history(repo: Repository, from: ObjectId, without: Option<ObjectId
     let said = ask(repo, Command { args, paths: paths_of(path) }, [])?
     let n = number_in(split_bytes(said, '\n')[0]) ?? 0
     Count { number: std.num.min(n, most), is_more: n > most }
+}
+
+/// As `count_history` for all commits, for somebody who would rather not know than wait.
+priv fn count_in_time(repo: Repository, from: ObjectId, limit_ms: u64) -> Option<u64> needs { Machine } fails { Error } {
+    let cmd = Command { args: ["rev-list", "--count", from.hex()], limit_ms: std.num.max<u64>(limit_ms, 1) }
+    match try ask(repo, cmd, []) {
+        .Ok(said) => number_in(split_bytes(said, '\n')[0]),
+        .Err(.TooSlow) => .None,
+        .Err(e) => fail e,
+    }
 }
 
 priv fn compare_commits(repo: Repository, base: ObjectId, head: ObjectId) -> Comparison needs { Machine } fails { Error } {

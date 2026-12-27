@@ -1,33 +1,31 @@
 import { gzipSync } from 'node:zlib';
 import type { Plugin } from 'vite';
+import { withImports } from './chunks.ts';
 
-interface Options {
-  /** The module of the page behind `/`, which loads right after the entry. */
-  firstPage: string;
-  /** Raise it only with a reason, written down beside the number. */
+interface Page {
+  /** What it is called in the output. */
+  name: string;
+  /** The modules that the router loads for it, beside the entry. */
+  modules: string[];
+  /** Raise it only with a reason, written down in docs/PERFORMANCE.md. */
   maxKilobytes: number;
 }
 
-/** Fails the build when the JavaScript of the first page, compressed with gzip, is over budget. */
-export function budget({ firstPage, maxKilobytes }: Options): Plugin {
+/** Fails the build when the JavaScript of a page, compressed with gzip, is over its budget. */
+export function budget(pages: Page[]): Plugin {
   return {
     name: 'budget',
     apply: 'build',
     generateBundle(_options, bundle) {
-      const chunks = Object.values(bundle).filter((file) => file.type === 'chunk');
-      const start = chunks.filter(
-        (chunk) => chunk.isEntry || chunk.facadeModuleId?.endsWith(firstPage),
-      );
-      if (start.length < 2) this.error(`No chunk of its own for ${firstPage}. Update the budget.`);
-
-      const first = new Set(start);
-      for (const chunk of first) {
-        for (const other of chunks) if (chunk.imports.includes(other.fileName)) first.add(other);
+      const over: string[] = [];
+      for (const { name, modules, maxKilobytes } of pages) {
+        const chunks = withImports(bundle, modules, (missing) => this.error(missing));
+        const bytes = chunks.reduce((sum, chunk) => sum + gzipSync(chunk.code).length, 0);
+        const size = `JavaScript of ${name}: ${(bytes / 1024).toFixed(1)} KB with gzip, of ${maxKilobytes} KB`;
+        if (bytes > maxKilobytes * 1024) over.push(size);
+        this.info(size);
       }
-      const bytes = [...first].reduce((sum, chunk) => sum + gzipSync(chunk.code).length, 0);
-      const size = `JavaScript of the first page: ${(bytes / 1024).toFixed(1)} KB with gzip, of ${maxKilobytes} KB`;
-      if (bytes > maxKilobytes * 1024) this.error(`${size}. That is over budget.`);
-      this.info(size);
+      if (over.length > 0) this.error(`Over budget. ${over.join('. ')}.`);
     },
   };
 }

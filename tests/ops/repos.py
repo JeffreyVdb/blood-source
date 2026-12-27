@@ -20,6 +20,7 @@ GIT = {
 # As server/src/vcs/run.blood sets them for a push. Without fsync, which these tests do not look at.
 SERVER = ["-c", "receive.unpackLimit=1", "-c", "gc.auto=0", "-c", "receive.autogc=false", "-c", "core.logAllRefUpdates=always"]
 DAY = 86_400_000
+FORMATS = ("sha1", "sha256")
 
 
 def git(*words, stdin=None, code=0, env=None):
@@ -43,22 +44,37 @@ def installation(data):
     os.makedirs(data + "/repositories", 0o700, exist_ok=True)
 
 
+def mixed(data, names, commits):
+    """A repository for each name, by turns in one object format and the other."""
+    return [Repository(data, name, commits, FORMATS[n % 2]) for n, name in enumerate(names)]
+
+
+def in_each_format(test):
+    """A test of one repository, which it gets once in each object format."""
+
+    def run():
+        return ", ".join(filter(None, [test(f) for f in FORMATS])) or None
+
+    run.__name__ = test.__name__
+    return run
+
+
 class Repository:
-    def __init__(self, data, name, commits=3):
-        self.data, self.name = data, name
+    def __init__(self, data, name, commits=3, format="sha1"):
+        self.data, self.name, self.format = data, name, format
         self.key = "%032x" % random.getrandbits(128)
         self.below = f"repositories/{self.key[:2]}/{self.key}.git"
         self.path = f"{data}/{self.below}"
         self.work = f"{data}-work-{name}"
         os.makedirs(os.path.dirname(self.path), 0o700, exist_ok=True)
         old = os.umask(0o077)
-        git("init", "-q", "--bare", "--template=", "-b", "main", self.path)
+        git("init", "-q", "--bare", "--template=", "-b", "main", f"--object-format={format}", self.path)
         os.umask(old)
-        git("init", "-q", "-b", "main", self.work)
+        git("init", "-q", "-b", "main", f"--object-format={format}", self.work)
         db = connect(data)
         self.id = db.execute(
-            "INSERT INTO repositories (storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at) VALUES (?, 1, ?, ?, 0, 'main', 1, 1)",
-            (self.key, name, name)).lastrowid
+            "INSERT INTO repositories (storage_key, owner_id, name, name_key, is_private, default_branch, object_format, created_at, updated_at) VALUES (?, 1, ?, ?, 0, 'main', ?, 1, 1)",
+            (self.key, name, name, format)).lastrowid
         db.close()
         for n in range(commits):
             self.commit(n)

@@ -42,7 +42,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         GET => bs.web.reply_json(mut call, 200, shape(call, bs.keys.Keys.get(who, a.id, bs.web.number(call, "id")?)?, a))?,
         ADD | ADMIN_ADD | ADD_TO_ACCOUNT => {
             let new = bs.web.read_json<NewKey>(mut call)?
-            if new.read_only == .Some(true) { fail bs.web.refuse(422, "Keys that can only read are not supported. Use a token with the scope read:repository instead.") }
+            if new.read_only == .Some(true) { fail bs.web.refuse(422, .NoReadOnlyKeys) }
             let made = bs.keys.Keys.add(who, a.id, new.title, new.key)?
             bs.web.reply_json(mut call, 201, shape(call, made, a))?
         },

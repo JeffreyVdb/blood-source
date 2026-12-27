@@ -1,0 +1,303 @@
+/* The settings of a repository, of an account and of the server: their sections at the side. */
+.settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s5);
+}
+.settings-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--s4);
+  /* Texts have names and addresses in them, and other languages have longer words. */
+  overflow-wrap: break-word;
+}
+@media (min-width: 960px) {
+  .settings {
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: var(--s7);
+  }
+  .settings > .tabs {
+    display: grid;
+    align-content: start;
+    gap: 2px;
+    border: 0;
+    overflow: visible;
+  }
+  .settings > .tabs a {
+    min-height: var(--control);
+    border: 0;
+    border-radius: var(--r-control);
+    white-space: normal;
+  }
+  .settings > .tabs a[aria-current] {
+    background: var(--hover);
+  }
+}
+
+/* One thing after the other, with a line between them. */
+.setting {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+  max-width: 760px;
+  padding-block: var(--s2) var(--s4);
+}
+.setting ~ .setting {
+  padding-top: var(--s5);
+  border-top: 1px solid var(--line);
+}
+.setting > .title:not(:last-child) + .form {
+  margin-top: var(--s1);
+}
+/* A long word must not make a form wider than the screen. */
+.settings-main .form {
+  grid-template-columns: minmax(0, 1fr);
+}
+.setting.wide,
+.settings-main > .wide {
+  max-width: none;
+}
+.setting > .button {
+  justify-self: start;
+}
+.setting h3 {
+  margin-top: var(--s2);
+  font: 650 1rem/1.4 var(--sans);
+}
+
+/* The place for an error takes no room until there is one. */
+.setting > [role='alert']:empty,
+.setting > [role='status']:empty,
+.settings-main > [role='alert']:empty {
+  display: none;
+}
+
+.not-offered {
+  display: flex;
+  gap: var(--s2);
+  color: var(--muted);
+}
+.confirm-words {
+  display: grid;
+  gap: var(--s3);
+  overflow-wrap: anywhere;
+}
+
+/* A thing with what is known about it, and what can be done with it at its end. */
+.things > li {
+  flex-wrap: wrap;
+  padding-block: var(--s3);
+}
+.thing {
+  display: grid;
+  flex: 1 1 300px;
+  gap: 2px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.thing > .muted {
+  font-size: var(--t-small);
+}
+.thing-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--s2);
+  font-weight: 600;
+}
+.thing code {
+  overflow-wrap: anywhere;
+}
+.thing-ends {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+.thing-ends .input {
+  width: auto;
+}
+
+/* Said once: it stands out until somebody has taken it. */
+.shown-once {
+  display: grid;
+  gap: var(--s3);
+  padding: var(--s4);
+  border: 1.5px solid var(--plasma);
+  border-radius: var(--r-sheet);
+  background: var(--plasma);
+  color: var(--clot);
+}
+.shown-once-line {
+  display: flex;
+  align-items: center;
+  gap: var(--s2);
+  padding-block: var(--s1);
+  padding-inline: var(--s4) var(--s1);
+  border-radius: var(--r-control);
+  background: var(--paper);
+}
+.shown-once-line code {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* A field and what it does in one line, as long as there is room. */
+.line-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: var(--s2) var(--s3);
+}
+.line-form > .field,
+.line-form > div:has(> .field) {
+  flex: 1 1 240px;
+}
+.line-form > [role='alert'] {
+  flex: 1 0 100%;
+}
+.line-form > [role='alert']:empty {
+  display: none;
+}
+.line-form > .button {
+  margin-top: calc(1.55em + 6px);
+}
+
+/* A button alone has no label above it that it has to stand beside. */
+.rows .line-form:not(:has(.field)) > .button {
+  margin-top: 0;
+}
+
+.scopes {
+  display: grid;
+  gap: var(--s2);
+  max-width: 560px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.scopes legend {
+  margin-bottom: var(--s2);
+  padding: 0;
+  font-weight: 600;
+}
+.scope {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px;
+  align-items: center;
+  gap: var(--s3);
+}
+.scope label {
+  font-weight: 600;
+}
+.scope .hint {
+  display: block;
+  font-weight: 450;
+}
+details > summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 600;
+}
+details[open] > summary {
+  margin-bottom: var(--s3);
+}
+.steps {
+  display: grid;
+  gap: var(--s3);
+  padding-inline-start: 1.3em;
+  list-style: decimal;
+}
+.steps > li > :not(:first-child) {
+  margin-top: var(--s2);
+}
+@media (max-width: 640px) {
+  .scope {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--s1);
+  }
+  .line-form > .field,
+  .line-form > div:has(> .field) {
+    flex-basis: 100%;
+  }
+  .line-form > .button {
+    margin-top: 0;
+  }
+  /* What stands before the name stays before it. */
+  .things > li > :first-child:not(.thing) + .thing {
+    flex-basis: calc(100% - 56px);
+  }
+}
+.email-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.collected {
+  display: grid;
+  gap: var(--s2);
+  max-width: 560px;
+}
+.collected-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s2);
+}
+.collected-list li {
+  padding-inline-end: 2px;
+  overflow-wrap: anywhere;
+}
+.collected-list button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-full);
+  background: none;
+  cursor: pointer;
+}
+.collected-list button:hover {
+  background: var(--hover);
+}
+.collected-list .icon {
+  width: 16px;
+  height: 16px;
+}
+
+/* The administration */
+.list-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s3);
+}
+.search {
+  position: relative;
+  flex: 1 1 260px;
+  max-width: 480px;
+}
+.search .icon {
+  position: absolute;
+  top: calc(50% - 0.625em);
+  inset-inline-start: 12px;
+  pointer-events: none;
+}
+.search .input {
+  padding-inline-start: 42px;
+}
+.person-head,
+.agent-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s4);
+  max-width: 760px;
+}
+.agent-head {
+  display: grid;
+  gap: var(--s2);
+}

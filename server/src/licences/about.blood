@@ -1,0 +1,524 @@
+/// What each licence allows, asks for and leaves out, as a few rules.
+///
+/// Written for this project from the texts of the licences, and not legal advice. The rules are fixed, so that
+/// the same rule has the same words everywhere. Each has a code, and the interface has the words for it, in
+/// `locales/` and `web/src/features/licence/rules.ts`. Whether a licence is free or open source is what the lists of the
+/// OSI and the FSF say, as SPDX gives them.
+namespace bs.licences
+
+/// The licences we know. docs/LICENCES.md says how to add one.
+@derive(Copy, Eq, Show)
+pub enum Licence {
+    Bsd0, Agpl3, Apache2, Artistic2, BlueOak1, Bsd2, Bsd3, Bsd3Clear, Boost1, Busl11, CcBy4, CcBySa4, Cc0,
+    Elastic2, Epl2, Eupl12, Gpl2, Gpl3, Isc, Lgpl21, Lgpl3, Mit, Mit0, Mpl2, MsPl, MulanPsl2, Ncsa, Ofl11,
+    PostgreSql, Python2, Ruby, Sspl1, Unlicense, Vim, Wtfpl, Zlib,
+}
+
+/// All of them, in the order of their identifiers.
+pub const LICENCES: [Licence; 36] = [
+    .Bsd0, .Agpl3, .Apache2, .Artistic2, .BlueOak1, .Bsd2, .Bsd3, .Bsd3Clear, .Boost1, .Busl11, .CcBy4,
+    .CcBySa4, .Cc0, .Elastic2, .Epl2, .Eupl12, .Gpl2, .Gpl3, .Isc, .Lgpl21, .Lgpl3, .Mit, .Mit0, .Mpl2,
+    .MsPl, .MulanPsl2, .Ncsa, .Ofl11, .PostgreSql, .Python2, .Ruby, .Sspl1, .Unlicense, .Vim, .Wtfpl, .Zlib,
+]
+
+/// What one may do.
+@derive(Copy, Eq, Show)
+pub enum Permission {
+    Commercial, Change, Share, Private, Patents, InOthers, LaterLicence,
+}
+
+/// What answers call it. A code never changes, and never gets another meaning.
+pub fn Permission.code(x: Permission) -> str {
+    match x {
+        .Commercial => "commercial",
+        .Change => "change",
+        .Share => "share",
+        .Private => "private",
+        .Patents => "patents",
+        .InOthers => "in-others",
+        .LaterLicence => "later-licence",
+    }
+}
+
+/// What one has to do in return.
+@derive(Copy, Eq, Show)
+pub enum Condition {
+    Notice, NoticeInSource, StateChanges, NoticeFile, SameLicence, SameLicenceFiles, SameLicenceLibrary,
+    SameLicenceSource, ShareAlike, NetworkSource, ServiceSource, ShareOrRename, Rename, Attribution,
+    NoClaim, SendChanges, ProtectOthers, BuyForMore, LicenceText, LicenceTextOrLink, DescribeChanges,
+    ChangedNetworkSource,
+}
+
+/// What answers call it. A code never changes, and never gets another meaning.
+pub fn Condition.code(x: Condition) -> str {
+    match x {
+        .Notice => "notice",
+        .NoticeInSource => "notice-in-source",
+        .StateChanges => "state-changes",
+        .NoticeFile => "notice-file",
+        .SameLicence => "same-licence",
+        .SameLicenceFiles => "same-licence-files",
+        .SameLicenceLibrary => "same-licence-library",
+        .SameLicenceSource => "same-licence-source",
+        .ShareAlike => "share-alike",
+        .NetworkSource => "network-source",
+        .ServiceSource => "service-source",
+        .ShareOrRename => "share-or-rename",
+        .Rename => "rename",
+        .Attribution => "attribution",
+        .NoClaim => "no-claim",
+        .SendChanges => "send-changes",
+        .ProtectOthers => "protect-others",
+        .BuyForMore => "buy-for-more",
+        .LicenceText => "licence-text",
+        .LicenceTextOrLink => "licence-text-or-link",
+        .DescribeChanges => "describe-changes",
+        .ChangedNetworkSource => "changed-network-source",
+    }
+}
+
+/// What the licence does not give.
+@derive(Copy, Eq, Show)
+pub enum Limit {
+    Warranty, Liability, Trademarks, Patents, Endorsement, Production, Service, LicenceKeys, SellAlone,
+}
+
+/// What answers call it. A code never changes, and never gets another meaning.
+pub fn Limit.code(x: Limit) -> str {
+    match x {
+        .Warranty => "warranty",
+        .Liability => "liability",
+        .Trademarks => "trademarks",
+        .Patents => "patents",
+        .Endorsement => "endorsement",
+        .Production => "production",
+        .Service => "service",
+        .LicenceKeys => "licence-keys",
+        .SellAlone => "sell-alone",
+    }
+}
+
+/// What there is to say about a licence.
+pub struct About {
+    pub id: str,
+    pub name: str,
+    /// The Open Source Initiative has approved it.
+    pub osi: bool,
+    /// The Free Software Foundation calls it free.
+    pub fsf: bool,
+    pub permitted: Vec<Permission>,
+    pub required: Vec<Condition>,
+    pub excluded: Vec<Limit>,
+    /// Words that its titles have, for `is_title`.
+    priv title_words: str,
+}
+
+/// The identifier, without "only" or "or later". `Found.spdx` gives the complete one.
+pub fn Licence.id(l: Licence) -> str {
+    match l {
+        .Bsd0 => "0BSD",
+        .Agpl3 => "AGPL-3.0",
+        .Apache2 => "Apache-2.0",
+        .Artistic2 => "Artistic-2.0",
+        .BlueOak1 => "BlueOak-1.0.0",
+        .Bsd2 => "BSD-2-Clause",
+        .Bsd3 => "BSD-3-Clause",
+        .Bsd3Clear => "BSD-3-Clause-Clear",
+        .Boost1 => "BSL-1.0",
+        .Busl11 => "BUSL-1.1",
+        .CcBy4 => "CC-BY-4.0",
+        .CcBySa4 => "CC-BY-SA-4.0",
+        .Cc0 => "CC0-1.0",
+        .Elastic2 => "Elastic-2.0",
+        .Epl2 => "EPL-2.0",
+        .Eupl12 => "EUPL-1.2",
+        .Gpl2 => "GPL-2.0",
+        .Gpl3 => "GPL-3.0",
+        .Isc => "ISC",
+        .Lgpl21 => "LGPL-2.1",
+        .Lgpl3 => "LGPL-3.0",
+        .Mit => "MIT",
+        .Mit0 => "MIT-0",
+        .Mpl2 => "MPL-2.0",
+        .MsPl => "MS-PL",
+        .MulanPsl2 => "MulanPSL-2.0",
+        .Ncsa => "NCSA",
+        .Ofl11 => "OFL-1.1",
+        .PostgreSql => "PostgreSQL",
+        .Python2 => "Python-2.0",
+        .Ruby => "Ruby",
+        .Sspl1 => "SSPL-1.0",
+        .Unlicense => "Unlicense",
+        .Vim => "Vim",
+        .Wtfpl => "WTFPL",
+        .Zlib => "Zlib",
+    }
+}
+
+/// Whether later versions can be a question, as with all GNU licences.
+priv fn is_gnu(l: Licence) -> bool { l is .Agpl3 | .Gpl2 | .Gpl3 | .Lgpl21 | .Lgpl3 }
+
+pub fn Licence.about(l: Licence) -> About {
+    match l {
+        .Bsd0 => About {
+            id: l.id(),
+            name: "BSD Zero Clause License",
+            osi: true,
+            fsf: false,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [],
+            excluded: [.Warranty, .Liability],
+            title_words: " 0bsd bsd zero clause 0 ",
+        },
+        .Agpl3 => About {
+            id: l.id(),
+            name: "GNU Affero General Public License v3.0",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private, .Patents],
+            required: [.Notice, .StateChanges, .SameLicence, .ChangedNetworkSource],
+            excluded: [.Warranty, .Liability],
+            title_words: " gnu affero general public agpl agplv3 v3 3 0 19 november 2007 ",
+        },
+        .Apache2 => About {
+            id: l.id(),
+            name: "Apache License 2.0",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private, .Patents],
+            required: [.Notice, .StateChanges, .NoticeFile],
+            excluded: [.Trademarks, .Warranty, .Liability],
+            title_words: " apache 2 0 v2 january 2004 http www apache org conditions use reproduction distribution asl appendix apply ",
+        },
+        .Artistic2 => About {
+            id: l.id(),
+            name: "Artistic License 2.0",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private, .Patents],
+            required: [.NoticeInSource, .DescribeChanges, .ShareOrRename],
+            excluded: [.Trademarks, .Warranty, .Liability],
+            title_words: " artistic 2 0 perl foundation ",
+        },
+        .BlueOak1 => About {
+            id: l.id(),
+            name: "Blue Oak Model License 1.0.0",
+            osi: true,
+            fsf: false,
+            permitted: [.Commercial, .Change, .Share, .Private, .Patents],
+            required: [.LicenceTextOrLink],
+            excluded: [.Warranty, .Liability],
+            title_words: " blue oak model 1 0 0 blueoak council ",
+        },
+        .Bsd2 => About {
+            id: l.id(),
+            name: "BSD 2-Clause \"Simplified\" License",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.Notice],
+            excluded: [.Warranty, .Liability],
+            title_words: " bsd 2 clause simplified freebsd ",
+        },
+        .Bsd3 => About {
+            id: l.id(),
+            name: "BSD 3-Clause \"New\" or \"Revised\" License",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.Notice],
+            excluded: [.Endorsement, .Warranty, .Liability],
+            title_words: " bsd 3 clause new revised modified ",
+        },
+        .Bsd3Clear => About {
+            id: l.id(),
+            name: "BSD 3-Clause Clear License",
+            osi: false,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.Notice],
+            excluded: [.Patents, .Endorsement, .Warranty, .Liability],
+            title_words: " bsd 3 clause clear ",
+        },
+        .Boost1 => About {
+            id: l.id(),
+            name: "Boost Software License 1.0",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.NoticeInSource],
+            excluded: [.Warranty, .Liability],
+            title_words: " boost bsl 1 0 1_0 august 17th 2003 ",
+        },
+        .Busl11 => About {
+            id: l.id(),
+            name: "Business Source License 1.1",
+            osi: false,
+            fsf: false,
+            permitted: [.Change, .Share, .Private, .LaterLicence],
+            required: [.LicenceText, .BuyForMore, .ShareAlike],
+            excluded: [.Production, .Trademarks, .Warranty],
+            title_words: " business bsl busl 1 1 mariadb corporation ab trademark parameters ",
+        },
+        .CcBy4 => About {
+            id: l.id(),
+            name: "Creative Commons Attribution 4.0 International",
+            osi: false,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.Attribution, .StateChanges],
+            excluded: [.Patents, .Trademarks, .Endorsement, .Warranty, .Liability],
+            title_words: " creative commons attribution 4 0 international public cc by legal code ",
+        },
+        .CcBySa4 => About {
+            id: l.id(),
+            name: "Creative Commons Attribution Share Alike 4.0 International",
+            osi: false,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.Attribution, .StateChanges, .ShareAlike],
+            excluded: [.Patents, .Trademarks, .Endorsement, .Warranty, .Liability],
+            title_words: " creative commons attribution sharealike share alike 4 0 international public cc by sa legal code ",
+        },
+        .Cc0 => About {
+            id: l.id(),
+            name: "Creative Commons Zero v1.0 Universal",
+            osi: false,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [],
+            excluded: [.Patents, .Trademarks, .Warranty],
+            title_words: " creative commons legal code cc0 cc zero 1 0 v1 universal public domain dedication ",
+        },
+        .Elastic2 => About {
+            id: l.id(),
+            name: "Elastic License 2.0",
+            osi: false,
+            fsf: false,
+            permitted: [.Commercial, .Change, .Share, .Private, .Patents],
+            required: [.Notice, .StateChanges],
+            excluded: [.Service, .LicenceKeys, .Trademarks, .Warranty, .Liability],
+            title_words: " elastic 2 0 v2 url http www elastic co licensing elv2 ",
+        },
+        .Epl2 => About {
+            id: l.id(),
+            name: "Eclipse Public License 2.0",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private, .Patents],
+            required: [.Notice, .SameLicenceFiles, .ProtectOthers],
+            excluded: [.Trademarks, .Warranty, .Liability],
+            title_words: " eclipse public v 2 0 epl v2 ",
+        },
+        .Eupl12 => About {
+            id: l.id(),
+            name: "European Union Public License 1.2",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private, .Patents],
+            required: [.Notice, .StateChanges, .SameLicence, .NetworkSource],
+            excluded: [.Trademarks, .Warranty, .Liability],
+            title_words: " european union public licence v 1 2 eupl en ",
+        },
+        .Gpl2 => About {
+            id: l.id(),
+            name: "GNU General Public License v2.0",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.Notice, .StateChanges, .SameLicence],
+            excluded: [.Warranty, .Liability],
+            title_words: " gnu general public gpl gplv2 v2 2 0 june 1991 ",
+        },
+        .Gpl3 => About {
+            id: l.id(),
+            name: "GNU General Public License v3.0",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private, .Patents],
+            required: [.Notice, .StateChanges, .SameLicence],
+            excluded: [.Warranty, .Liability],
+            title_words: " gnu general public gpl gplv3 v3 3 0 29 june 2007 ",
+        },
+        .Isc => About {
+            id: l.id(),
+            name: "ISC License",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.Notice],
+            excluded: [.Warranty, .Liability],
+            title_words: " isc iscl ",
+        },
+        .Lgpl21 => About {
+            id: l.id(),
+            name: "GNU Lesser General Public License v2.1",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private, .InOthers],
+            required: [.Notice, .StateChanges, .SameLicenceLibrary],
+            excluded: [.Warranty, .Liability],
+            title_words: " gnu lesser general public lgpl lgplv2 v2 2 1 february 1999 ",
+        },
+        .Lgpl3 => About {
+            id: l.id(),
+            name: "GNU Lesser General Public License v3.0",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private, .InOthers, .Patents],
+            required: [.Notice, .StateChanges, .SameLicenceLibrary],
+            excluded: [.Warranty, .Liability],
+            title_words: " gnu lesser general public lgpl lgplv3 v3 3 0 29 june 2007 ",
+        },
+        .Mit => About {
+            id: l.id(),
+            name: "MIT License",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.Notice],
+            excluded: [.Warranty, .Liability],
+            title_words: " mit expat x11 ",
+        },
+        .Mit0 => About {
+            id: l.id(),
+            name: "MIT No Attribution",
+            osi: true,
+            fsf: false,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [],
+            excluded: [.Warranty, .Liability],
+            title_words: " mit 0 zero no attribution ",
+        },
+        .Mpl2 => About {
+            id: l.id(),
+            name: "Mozilla Public License 2.0",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private, .InOthers, .Patents],
+            required: [.NoticeInSource, .SameLicenceFiles],
+            excluded: [.Trademarks, .Warranty, .Liability],
+            title_words: " mozilla public 2 0 v2 mpl definitions 1 1 ",
+        },
+        .MsPl => About {
+            id: l.id(),
+            name: "Microsoft Public License",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private, .Patents],
+            required: [.Notice, .SameLicenceSource],
+            excluded: [.Trademarks, .Warranty],
+            title_words: " microsoft public ms pl mspl ",
+        },
+        .MulanPsl2 => About {
+            id: l.id(),
+            name: "Mulan Permissive Software License, Version 2",
+            osi: true,
+            fsf: false,
+            permitted: [.Commercial, .Change, .Share, .Private, .Patents],
+            required: [.Notice],
+            excluded: [.Trademarks, .Warranty, .Liability],
+            title_words: " mulan permissive mulanpsl2 psl v2 2 january 2020 http license coscl org cn 木兰宽松许可证 第2版 2020年1月 ",
+        },
+        .Ncsa => About {
+            id: l.id(),
+            name: "University of Illinois/NCSA Open Source License",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.Notice],
+            excluded: [.Endorsement, .Warranty, .Liability],
+            title_words: " university illinois ncsa ",
+        },
+        .Ofl11 => About {
+            id: l.id(),
+            name: "SIL Open Font License 1.1",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.Notice, .ShareAlike, .Rename],
+            excluded: [.SellAlone, .Endorsement, .Warranty, .Liability],
+            title_words: " sil font ofl 1 1 26 february 2007 http scripts org openfontlicense ",
+        },
+        .PostgreSql => About {
+            id: l.id(),
+            name: "PostgreSQL License",
+            osi: true,
+            fsf: false,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.Notice],
+            excluded: [.Warranty, .Liability],
+            title_words: " postgresql database management system formerly known as postgres then postgres95 also ",
+        },
+        .Python2 => About {
+            id: l.id(),
+            name: "Python License 2.0",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.Notice, .DescribeChanges],
+            excluded: [.Trademarks, .Endorsement, .Warranty, .Liability],
+            title_words: " python foundation psf 2 0 1 ",
+        },
+        .Ruby => About {
+            id: l.id(),
+            name: "Ruby License",
+            osi: false,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.NoticeInSource, .ShareOrRename],
+            excluded: [.Warranty],
+            title_words: " ruby 日本語 rdoc ref copying ja ",
+        },
+        .Sspl1 => About {
+            id: l.id(),
+            name: "Server Side Public License, v 1",
+            osi: false,
+            fsf: false,
+            permitted: [.Commercial, .Change, .Share, .Private, .Patents],
+            required: [.Notice, .StateChanges, .SameLicence, .ServiceSource],
+            excluded: [.Warranty, .Liability],
+            title_words: " server side public sspl 1 0 october 16 2018 mongodb ",
+        },
+        .Unlicense => About {
+            id: l.id(),
+            name: "The Unlicense",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [],
+            excluded: [.Warranty, .Liability],
+            title_words: " unlicense unlicence http org ",
+        },
+        .Vim => About {
+            id: l.id(),
+            name: "Vim License",
+            osi: false,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.LicenceText, .StateChanges, .SendChanges],
+            excluded: [],
+            title_words: " vim ",
+        },
+        .Wtfpl => About {
+            id: l.id(),
+            name: "Do What The F*ck You Want To Public License",
+            osi: false,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [],
+            excluded: [],
+            title_words: " do what fuck want public wtfpl 2 december 2004 ",
+        },
+        .Zlib => About {
+            id: l.id(),
+            name: "zlib License",
+            osi: true,
+            fsf: true,
+            permitted: [.Commercial, .Change, .Share, .Private],
+            required: [.NoticeInSource, .StateChanges, .NoClaim],
+            excluded: [.Warranty, .Liability],
+            title_words: " zlib libpng ",
+        },
+    }
+}

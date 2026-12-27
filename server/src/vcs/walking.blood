@@ -1,0 +1,223 @@
+/// Walks through the history that end in time, with what they found until then: for pages, which
+/// would rather show a part than wait. And what belongs to a page of commits, asked for all at once.
+namespace bs.vcs
+
+@derive(Copy, Eq, Show)
+pub enum WalkOrder {
+    /// No commit before one that it led to, and the commits of a branch together. Without a commit
+    /// graph Git has to read everything before it names the first.
+    Topology,
+    /// By date, as Git finds them. A clock that was wrong can put a commit before one that it led to.
+    Date,
+}
+
+pub struct WalkQuery {
+    /// Where to begin: all that led to any of these.
+    pub tips: Vec<ObjectId>,
+    /// Leaves out this commit and all that led to it.
+    pub without: Option<ObjectId> = .None,
+    /// Only commits that changed something here. Needs the order `Date`.
+    pub path: Option<TreePath> = .None,
+    /// Goes on with the earlier name where the file at `path` was renamed. For one tip.
+    pub follow: bool = false,
+    pub order: WalkOrder = WalkOrder.Topology,
+    pub skip: u64 = 0,
+    pub limit: u64 = 100,
+    pub limit_ms: u64 = QUICK_MS,
+}
+
+/// A commit in a walk.
+@derive(Eq, Show)
+pub struct Node {
+    pub id: ObjectId,
+    /// Not known for a walk along a path.
+    pub parents: Vec<ObjectId>,
+    /// What the file was called here, if it is followed.
+    pub path: Option<TreePath>,
+}
+
+pub struct Walk {
+    pub nodes: Vec<Node>,
+    /// Whether there are more after these.
+    pub more: bool,
+    /// Whether the time was over. There can be more after these, or not.
+    pub is_cut: bool,
+}
+
+/// The most tips of one walk.
+pub const MAX_TIPS: u64 = 10_000
+
+priv fn walk_nodes(repo: Repository, q: WalkQuery) -> Walk needs { Machine } fails { Error } {
+    if q.tips.is_empty() { return Walk { nodes: [], more: false, is_cut: false } }
+    if q.tips.len() > MAX_TIPS { fail .TooLarge { max: MAX_TIPS } }
+    if q.follow { return walk_file(repo, q)? }
+    let args: Vec<str> = ["rev-list", "--max-count=${std.num.min<u64>(q.limit, 1_000_000_000) + 1}", "--skip=${std.num.min<u64>(q.skip, 2_000_000_000)}"]
+    let paths = paths_of(q.path)
+    // Along a path Git would name the nearest commits of the walk instead of the parents, and look for them.
+    if paths.is_empty() { args.push("--parents") }
+    if q.order is .Topology { args.push("--topo-order") }
+    args.push("--stdin")
+    let input = std.bytes.Bytes.new()
+    for id in q.tips { input.push_str("${id.hex()}\n") }
+    if q.without is .Some(id) { input.push_str("^${id.hex()}\n") }
+    let t = talk_about(repo, Command { args, paths, limit_ms: std.num.max<u64>(q.limit_ms, 1) }, input.view_of())?
+    let out = Walk { nodes: [], more: false, is_cut: false }
+    let read = try read_nodes(mut t, mut out)
+    if read is .Err(e) {
+        Talk.stop(move t)
+        if !(e is .TooSlow) { fail e }
+        out.is_cut = true
+    } else {
+        Talk.end(move t)?
+    }
+    out.more = out.nodes.len() > q.limit
+    out.nodes.truncate(q.limit)
+    out
+}
+
+/// `<id> <parent> <parent>`, one commit in a line.
+priv fn read_nodes(mut t: Talk, mut out: Walk) needs { Machine } fails { Error } {
+    loop {
+        let .Some(line) = t.until('\n')? else { return }
+        let all: Vec<ObjectId> = []
+        for word in split_bytes(line, ' ') { all.push(id_of_digits(word) ?? fail t.broken()) }
+        let id = all[0]
+        out.nodes.push(Node { id, parents: all[1..all.len()].to_vec(), path: .None })
+    }
+}
+
+priv fn walk_file(repo: Repository, q: WalkQuery) -> Walk needs { Machine } fails { Error } {
+    let out = Walk { nodes: [], more: false, is_cut: false }
+    let (found, is_cut) = follow_in_time(repo, HistoryQuery { from: q.tips[0], without: q.without, path: q.path.clone(), follow: true, skip: q.skip, limit: q.limit }, std.num.max<u64>(q.limit_ms, 1))?
+    out.is_cut = is_cut
+    for (id, path) in found { out.nodes.push(Node { id, parents: [], path: path.clone() }) }
+    out.more = out.nodes.len() > q.limit
+    out.nodes.truncate(q.limit)
+    out
+}
+
+/// The newest commit that the first parents from `trunk` lead to and that also led to `tip`: where
+/// the line of `trunk` begins in the history of `tip`. `None` if there is none, or if that took too long.
+priv fn find_entry_of(repo: Repository, trunk: ObjectId, tip: ObjectId, limit_ms: u64) -> Option<ObjectId> needs { Machine } fails { Error } {
+    let cmd = Command { args: ["rev-list", "--first-parent", "--parents", trunk.hex(), "^${tip.hex()}"], limit_ms: std.num.max<u64>(limit_ms, 1) }
+    let said = match try ask(repo, cmd, []) {
+        .Ok(said) => said,
+        .Err(.TooSlow) => return .None,
+        .Err(e) => fail e,
+    }
+    let last: Vec<Vec<u8>> = []
+    for line in split_bytes(said, '\n') { if !line.is_empty() { last = split_bytes(line, ' ') } }
+    if last.is_empty() { return .Some(trunk) }
+    if last.len() < 2 { .None } else { id_of_digits(last[1]) }
+}
+
+/// Which refs have a commit.
+@derive(Eq, Show)
+pub struct Holders {
+    /// Full names.
+    pub names: Vec<str>,
+    pub more: bool,
+}
+
+/// The branches or tags that `id` led to, in the order of their names, or `None` if that took too long.
+priv fn find_holders(repo: Repository, id: ObjectId, kind: RefKind, most: u64, limit_ms: u64) -> Option<Holders> needs { Machine } fails { Error } {
+    let place = if kind is .Tag { "refs/tags/" } else { "refs/heads/" }
+    let args: Vec<str> = ["for-each-ref", "--contains=${id.hex()}", "--count=${std.num.min<u64>(most, 100_000) + 1}", "--format=%(refname)", place]
+    let said = match try ask(repo, Command { args, limit_ms: std.num.max<u64>(limit_ms, 1) }, []) {
+        .Ok(said) => said,
+        .Err(.TooSlow) => return .None,
+        .Err(e) => fail e,
+    }
+    let out = Holders { names: [], more: false }
+    for line in split_bytes(said, '\n') { if !line.is_empty() { out.names.push(std.bytes.to_str(line) ?? continue) } }
+    out.more = out.names.len() > most
+    out.names.truncate(most)
+    .Some(out)
+}
+
+/// How far each branch is from `base`, in the same order. `None` in the list for one that is not where
+/// the caller thinks, and instead of the list if it took too long.
+priv fn find_apart(repo: Repository, refs: Vec<(RefName, ObjectId)>, base: ObjectId, limit_ms: u64) -> Option<Vec<Option<AheadBehind>>> needs { Machine } fails { Error } {
+    if refs.is_empty() { return .Some([]) }
+    let input = std.bytes.Bytes.new()
+    for (name, _) in refs { input.push_str("${name.full()}\n") }
+    let args: Vec<str> = ["for-each-ref", "--format=%(refname)%00%(objectname)%00%(ahead-behind:${base.hex()})", "--stdin"]
+    let said = match try ask(repo, Command { args, limit_ms: std.num.max<u64>(limit_ms, 1) }, input.view_of()) {
+        .Ok(said) => said,
+        .Err(.TooSlow) => return .None,
+        .Err(e) => fail e,
+    }
+    let found: std.Map<str, (ObjectId, AheadBehind)> = std.Map.new()
+    for line in split_bytes(said, '\n') {
+        let parts = split_bytes(line, 0)
+        if parts.len() != 3 { continue }
+        if id_of_digits(parts[1]) is .Some(id) && pair_in(parts[2], ' ') is .Some(both) { found.insert(std.text.from_utf8_lossy(parts[0]), (id, both)) }
+    }
+    let out: Vec<Option<AheadBehind>> = []
+    for (name, target) in refs {
+        let one = found.lookup(name.full())
+        out.push(if one is .Some(pair) && pair.0 == target { .Some(pair.1) } else { .None })
+    }
+    .Some(out)
+}
+
+/// The content of these files. `None` for one that is larger than `each`, is missing or is no file,
+/// and for all that come after `total` bytes.
+priv fn read_blobs(repo: Repository, ids: Vec<ObjectId>, each: u64, total: u64) -> Vec<Option<Vec<u8>>> needs { Machine } fails { Error } {
+    let out: Vec<Option<Vec<u8>>> = [.None for _ in ids]
+    if ids.is_empty() { return out }
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    for id in ids { ask_object(mut t, true, std.bytes.of_str(id.hex())) }
+    flush_questions(mut t)
+    let wanted: Vec<u64> = []
+    let left = total
+    for i in 0..ids.len() {
+        let .Some(head) = read_head(mut t)? else { continue }
+        if !(head.kind is .Blob) || head.size > each || head.size > left { continue }
+        left -= head.size
+        wanted.push(i)
+    }
+    if wanted.is_empty() { return out }
+    for i in wanted { ask_object(mut t, false, std.bytes.of_str(ids[i].hex())) }
+    flush_questions(mut t)
+    for i in wanted {
+        let head = read_head(mut t)? ?? fail t.broken()
+        out[i] = .Some(read_body(mut t, head)?)
+    }
+    out
+}
+
+/// The sizes of these files, `None` for what is missing or no file.
+priv fn read_sizes(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<u64>> needs { Machine } fails { Error } {
+    let out: Vec<Option<u64>> = []
+    if ids.is_empty() { return out }
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    for id in ids { ask_object(mut t, true, std.bytes.of_str(id.hex())) }
+    flush_questions(mut t)
+    for _ in ids { out.push(match read_head(mut t)? { .Some(head) if head.kind is .Blob => .Some(head.size), _ => .None }) }
+    out
+}
+
+/// These annotated tags, in the same order. `None` for what is none.
+priv fn read_tags(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<Tag>> needs { Machine } fails { Error } {
+    let out: Vec<Option<Tag>> = []
+    if ids.is_empty() { return out }
+    if ids.len() > MAX_COMMITS { fail .TooLarge { max: MAX_COMMITS } }
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    for kind in read_kinds(mut t, ids)? { if !(kind is .Some(.Tag)) { out.push(.None) } else { out.push(.Some(empty_tag())) } }
+    for i in 0..ids.len() { if out[i] is .Some(_) { ask_object(mut t, false, std.bytes.of_str(ids[i].hex())) } }
+    flush_questions(mut t)
+    for i in 0..ids.len() {
+        if out[i] is .None { continue }
+        let (head, raw) = read_record(mut t)?
+        out[i] = tag_of(ids[i], raw, head.size > raw.len())
+    }
+    out
+}
+
+priv fn empty_tag() -> Tag {
+    Tag { id: zero_id(.Sha1), target: zero_id(.Sha1), kind: .Commit, name: Text.of(""), tagger: .None, message: Text.of(""), is_cut: false }
+}

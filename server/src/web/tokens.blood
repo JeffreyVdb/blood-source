@@ -87,14 +87,14 @@ priv fn create(mut call: httpd.Call, who: bs.access.Subject, account: i64) needs
     let new = bs.web.read_json<NewToken>(mut call)?
     // A token for more than what was asked for would be worse than none.
     if new.repositories is .Some(some) && !some.is_empty() {
-        fail bs.web.refuse(400, "Create a token that is limited to some repositories at /api/blood-source/v1/accounts/{username}/tokens.")
+        fail bs.web.refuse(400, .TokenForSome)
     }
     match try bs.tokens.Tokens.create(who, account, bs.tokens.NewToken { name: new.name.clone(), scopes: new.scopes.clone() ?? [] }) {
         .Ok(made) => bs.web.reply_json(mut call, 201, shape(made.token, made.secret))?,
         .Err(p) => {
             let sort = p.sort()
             if sort != .Invalid && sort != .Conflict { fail p }
-            fail bs.web.refuse(400, p.message())
+            fail bs.web.refuse(400, p.code())
         },
     }
 }
@@ -116,8 +116,9 @@ priv fn find(who: bs.access.Subject, account: i64, name: str) -> i64 needs { bs.
     by_name ?? fail bs.accounts.Problem.NotFound
 }
 
+/// A token as our own addresses and pages show it.
 @derive(std.Json)
-priv struct OwnShape {
+pub struct OwnShape {
     id: i64,
     name: str,
     last_eight: str,
@@ -131,7 +132,7 @@ priv struct OwnShape {
     token: Option<str>,
 }
 
-priv fn own_shape(t: bs.tokens.Token, secret: Option<str>) -> OwnShape {
+pub fn own_shape(t: bs.tokens.Token, secret: Option<str>) -> OwnShape {
     OwnShape {
         id: t.id, name: t.name.clone(), last_eight: t.last_eight.clone(), scopes: bs.tokens.scope_names(t.scopes), repositories: t.repositories.clone(),
         created_at: bs.web.time_text(t.created_at), expires_at: bs.web.time_or_none(t.expires_at),

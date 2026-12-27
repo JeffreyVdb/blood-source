@@ -1,0 +1,40 @@
+/// The pages that change something: settings of repositories, accounts and the site.
+/// [[repository_settings]] has those of repositories, [[own]] those of the account that asks, and
+/// [[site]] those for administrators. Those of organisations, and making new ones, are in
+/// [[bs.web.page.people]].
+namespace bs.web.page.settings
+
+priv const REPOSITORY: u32 = 1
+priv const REPOSITORY_SECTION: u32 = 2
+priv const USER: u32 = 3
+priv const USER_SECTION: u32 = 4
+priv const SITE: u32 = 7
+priv const SITE_SECTION: u32 = 8
+priv const AGENT: u32 = 11
+priv const PERSON: u32 = 12
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.page.page_at("/{owner}/{repo}/settings", REPOSITORY),
+        bs.web.page.page_at("/{owner}/{repo}/settings/{section}", REPOSITORY_SECTION),
+        bs.web.page.page_at("/user/settings", USER),
+        bs.web.page.page_at("/user/settings/{section}", USER_SECTION),
+        bs.web.page.page_at("/user/settings/agents/{username}", AGENT),
+        bs.web.page.page_at("/admin", SITE),
+        bs.web.page.page_at("/admin/{section}", SITE_SECTION),
+        bs.web.page.page_at("/admin/people/{username}", PERSON),
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    match id {
+        REPOSITORY => bs.web.page.repository_settings.reply_section(mut call, "")?,
+        REPOSITORY_SECTION => bs.web.page.repository_settings.reply_section(mut call, bs.web.word(call, "section")?)?,
+        USER => bs.web.page.own.reply_section(mut call, "profile")?,
+        USER_SECTION => bs.web.page.own.reply_section(mut call, bs.web.word(call, "section")?)?,
+        AGENT => bs.web.page.own.reply_agent(mut call)?,
+        SITE => bs.web.page.site.reply_section(mut call, "people")?,
+        SITE_SECTION => bs.web.page.site.reply_section(mut call, bs.web.word(call, "section")?)?,
+        _ => bs.web.page.site.reply_person(mut call)?,
+    }
+}

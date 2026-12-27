@@ -251,6 +251,13 @@ priv fn choose_form(accept: Option<str>, file: File) -> Form {
     .Plain
 }
 
+/// Whether a client takes gzip and does not prefer the plain bytes. `accept` is `Accept-Encoding`.
+pub fn takes_gzip(accept: Option<str>) -> bool {
+    let .Some(list) = accept else { return false }
+    let gzip = weight(list, ["gzip", "x-gzip"], 0)
+    gzip > 0 && gzip >= weight(list, ["identity"], 1)
+}
+
 /// The weight, 0 to 1000, of the first of `names` in a list such as `br;q=0.8, *;q=0.1`.
 /// `*` stands for whatever is not named. `missing` is the weight when neither is there.
 priv fn weight(list: str, names: Vec<str>, missing: u64) -> u64 {

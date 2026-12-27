@@ -1,18 +1,20 @@
+import * as common from '#texts/common';
+import * as fields from '#texts/fields';
+import * as t from '#texts/invite';
+import { dateAndMinute } from '../../app/language';
 import { useLocation } from '@solidjs/router';
 import { createMemo, createSignal, Match, onSettled, Show, Switch } from 'solid-js';
-import { ApiError } from '../../api/client';
+import { ApiError, inWords } from '../../api/client';
 import { acceptInvitation, lookUpInvitation, type Invitation } from '../../api/invitation';
 import { beginWithInvitation, getOffer, type Provider } from '../../api/sign-in';
 import { SignOutButton } from '../../app/AccountMenu';
+import { createForm } from '../../app/form';
 import { leaveTo } from '../../app/leave';
-import { Page } from '../../app/Page';
 import { Problem } from '../../app/Problem';
 import { useSession } from '../../app/session';
-import { NameField, PasswordField } from '../../design/Field';
+import { FormError, NameField, PasswordField } from '../../design/Field';
 import { Icon } from '../../design/Icon';
-import { FormError } from '../sign-in/FormError';
-import { createSubmit, serverTrouble } from '../sign-in/submit';
-import '../sign-in/sign-in.css';
+import { Front } from '../sign-in/Front';
 
 /** What the server asks of a password: characters, and bytes at most. */
 const LEAST_CHARACTERS = 12;
@@ -52,20 +54,17 @@ export default function InvitePage() {
     void ask();
     return () => left.abort();
   });
-  const isBad = () => known().error?.status === 403;
+  const isBad = () => known().error?.code === 'bad-invitation';
 
   return (
-    <Page title="Accept your invitation">
-      <Switch fallback={<p class="muted">Loading…</p>}>
+    <Front title={t.title} say={t.lead}>
+      <Switch fallback={<p class="muted late">{fields.wait}</p>}>
         <Match when={session().person}>
           {(person) => (
             <div class="sign-in">
+              <p>{t.signedIn({ name: () => <strong class="address">{person().name}</strong> })}</p>
               <p>
-                You are signed in as <strong class="address">{person().name}</strong>. An invitation
-                creates a new account. If you want one, sign out and open the link again.
-              </p>
-              <p>
-                <a href="/">Go to the start page</a>
+                <a href="/">{common.goToStart}</a>
               </p>
               <SignOutButton />
             </div>
@@ -74,9 +73,7 @@ export default function InvitePage() {
         <Match when={isBad()}>
           <div class="sign-in">
             <FormError text={known().error?.message} />
-            <p>
-              If you have an account already, <a href="/user/login">sign in</a>.
-            </p>
+            <p>{t.haveAccount({ link: (words) => <a href="/user/login">{words}</a> })}</p>
           </div>
         </Match>
         <Match when={known().error}>
@@ -87,7 +84,7 @@ export default function InvitePage() {
                 <Problem error={error()} />
               </div>
               <button class="button" type="button" onClick={ask}>
-                Try again
+                {common.tryAgain}
               </button>
             </div>
           )}
@@ -98,29 +95,23 @@ export default function InvitePage() {
           )}
         </Match>
       </Switch>
-    </Page>
+    </Front>
   );
 }
 
 function Accept(props: { code: string; invitation: Invitation; provider: Provider | null }) {
-  const until = () =>
-    props.invitation.expires_at.toLocaleString(undefined, {
-      dateStyle: 'long',
-      timeStyle: 'short',
-    });
+  const until = () => dateAndMinute(props.invitation.expires_at);
 
   return (
     <div class="sign-in">
       <p>
-        This invitation creates your account on this server
-        {props.invitation.is_admin ? ', as an administrator' : ''}. It is valid until {until()}.
+        {props.invitation.is_admin
+          ? t.createsAdministrator({ until: until() })
+          : t.creates({ until: until() })}
       </p>
       <Show when={props.invitation.email}>
         {(email) => (
-          <p>
-            It is for <strong class="address">{email()}</strong>. Only a sign-in that confirms this
-            address can accept it.
-          </p>
+          <p>{t.forEmail({ email: () => <strong class="address">{email()}</strong> })}</p>
         )}
       </Show>
       <Show when={props.provider}>
@@ -130,12 +121,12 @@ function Accept(props: { code: string; invitation: Invitation; provider: Provide
         when={!props.invitation.email}
         fallback={
           <Show when={!props.provider}>
-            <FormError text="This invitation needs an identity provider, and this server has none. Ask for one that is not limited to an email address." />
+            <FormError text={t.needsProvider} />
           </Show>
         }
       >
         <Show when={props.provider}>
-          <h2 class="title">Or choose a password</h2>
+          <h2 class="title">{t.orPassword}</h2>
         </Show>
         <WithPassword code={props.code} quiet={props.provider !== null} />
       </Show>
@@ -155,7 +146,7 @@ function WithProvider(props: { code: string; name: string }) {
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       setBusy(false);
-      setError(serverTrouble(error));
+      setError(inWords(error));
     }
   };
 
@@ -178,16 +169,17 @@ function WithProvider(props: { code: string; name: string }) {
 }
 
 function WithPassword(props: { code: string; quiet: boolean }) {
-  const { busy, at, submit } = createSubmit({
-    check: (name, password) => {
-      if (!name) return { at: 'name', text: 'Choose a name for your account.' };
+  const { busy, at, submit } = createForm<'name' | 'password'>({
+    check: ({ name, password }) => {
+      if (!name.trim()) return { at: 'name', text: t.chooseName };
       if ([...password].length < LEAST_CHARACTERS)
-        return { at: 'password', text: `Use at least ${LEAST_CHARACTERS} characters.` };
+        return { at: 'password', text: t.useAtLeast({ count: LEAST_CHARACTERS }) };
       if (new TextEncoder().encode(password).length > MOST_BYTES)
-        return { at: 'password', text: 'This password is too long.' };
+        return { at: 'password', text: t.tooLong };
       return undefined;
     },
-    send: async (name, password) => leaveTo(await acceptInvitation(props.code, name, password)),
+    send: async ({ name, password }) =>
+      leaveTo(await acceptInvitation(props.code, name.trim(), password)),
     // The password was checked before it was sent, so what the server finds wrong is the name.
     explain: (error) =>
       error.status === 409 || error.status === 422
@@ -200,16 +192,16 @@ function WithPassword(props: { code: string; quiet: boolean }) {
       <FormError text={at('form')} />
       <NameField
         name="name"
-        label="Account name"
+        label={fields.accountName}
         autocomplete="username"
-        hint="Part of the address of your repositories. Letters and digits, with - _ or . between them."
+        hint={t.nameHint}
         error={at('name')}
       />
       <PasswordField
         name="password"
-        label="Password"
+        label={fields.password}
         autocomplete="new-password"
-        hint={`At least ${LEAST_CHARACTERS} characters. A few random words work well.`}
+        hint={t.passwordHint({ count: LEAST_CHARACTERS })}
         error={at('password')}
       />
       <button
@@ -220,7 +212,7 @@ function WithPassword(props: { code: string; quiet: boolean }) {
         <Show when={busy()}>
           <Icon name="wait" />
         </Show>
-        Create account
+        {t.createAccount}
       </button>
     </form>
   );

@@ -1,0 +1,57 @@
+/// When commits were made: how many on each day, by whom, and in which repositories.
+///
+/// A commit counts if the default branch of a repository leads to it, for the address of its author and
+/// on the day of the author's date in the author's own time zone. The counts are kept by address, and
+/// joined with accounts when somebody asks. docs/GIT-AND-ACCOUNTS.md explains the rules.
+///
+/// One thread of the server counts, see [[follow_repositories]]. What it writes is derived from the
+/// repositories, and can be made again at any time. [[Activity]] answers from it.
+namespace bs.activity
+
+/// What this part of the program is called where it follows [[bs.events]].
+priv const CONSUMER: str = "activity"
+
+/// The day of a commit as the number yyyymmdd, or `None` if its date makes no sense. Git answers 0 for
+/// a date that it cannot read. Nothing was committed before 1970 or will be for a while after 2099.
+priv fn day_of(a: bs.vcs.Authored) -> Option<i64> {
+    if a.seconds <= 0 || a.seconds > LAST_SECOND { return .None }
+    // No place on earth is a day away from UTC.
+    let zone = if a.zone.abs() < 1440 { a.zone.to_i64() } else { 0 }
+    let local = a.seconds + zone * 60
+    if local < 0 { return .None }
+    let day = day_number(local / 86_400)
+    if day > LAST_DAY { .None } else { .Some(day) }
+}
+
+pub const FIRST_YEAR: i64 = 1970
+pub const LAST_YEAR: i64 = 2099
+priv const LAST_DAY: i64 = 20_991_231
+/// A bit into 2100, because of the time zones.
+priv const LAST_SECOND: i64 = 4_102_531_200
+
+/// yyyymmdd of a day that is counted from 1970. For days that a commit or a clock can have.
+priv fn day_number(days: i64) -> i64 {
+    let d = std.time.civil_from_days(std.num.clamp<i64>(days, 0, 100_000))
+    d.year.to_i64() * 10_000 + d.month.to_i64() * 100 + d.day.to_i64()
+}
+
+/// The other way round.
+priv fn days_since_1970(day: i64) -> i64 {
+    // Only days that `day_number` made or that were parsed get here.
+    let (month, date) = (std.num.clamp<i64>(day / 100 % 100, 1, 12), std.num.clamp<i64>(day % 100, 1, 31))
+    std.time.days_from_civil(std.time.Date { year: (day / 10_000).to_i32(), month: std.time.Month(month.to_u8()), day: std.time.Day(date.to_u8()) })
+}
+
+/// `YYYY-MM-DD`.
+priv fn day_text(day: i64) -> str { std.time.format_date(std.time.civil_from_days(days_since_1970(day))) }
+
+/// The number of a day that is written as `YYYY-MM-DD`, if there is such a day.
+pub fn parse_day(text: str) -> Option<i64> {
+    let d = std.time.parse_date(text) catch { std.Malformed { .. } => return .None }
+    let year = d.year.to_i64()
+    if year < FIRST_YEAR || year > LAST_YEAR { return .None }
+    .Some(year * 10_000 + d.month.to_i64() * 100 + d.day.to_i64())
+}
+
+/// Today in UTC, in days since 1970.
+priv fn today() -> i64 needs { std.sys.Clock } { bs.db.now() / bs.db.DAY }

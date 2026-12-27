@@ -1,0 +1,210 @@
+/// HTML that stands in the Markdown. It is taken apart here and written again by `Page`: no byte of it is
+/// copied.
+namespace markdown
+
+/// How often in a page the end of an element whose text is dropped may be looked for in vain.
+priv const MOST_SEARCHES: u64 = 20
+
+/// The attributes that mean something to us. The first of two with one name counts, as in browsers.
+priv struct Given { priv names: Vec<str>, priv values: Vec<str> }
+
+priv fn given_as(g: Given, name: str) -> Option<[u8]> {
+    for i in 0..g.names.len() { if g.names[i] == name { let v: [u8] = g.values[i]; return .Some(v) } }
+    .None
+}
+
+/// Reads a piece of HTML, which is a block or a single tag.
+priv fn put_html(mut p: Page, place: Place, s: [u8]) {
+    let i: u64 = 0
+    while i < s.len && !p.full {
+        let lt = std.bytes.find_byte(s, i, s.len, '<')
+        if lt > i { put_decoded(mut p, s[i..lt]) }
+        if lt >= s.len { return }
+        let c = at(s, lt + 1)
+        if c == '!' || c == '?' {
+            i = end_of_comment(s, lt)
+        } else if std.text.is_ascii_alpha(c) {
+            i = start_tag(mut p, place, s, lt + 1)
+        } else if c == '/' && std.text.is_ascii_alpha(at(s, lt + 2)) {
+            let end = name_end(s, lt + 2)
+            if element_of(lower_of(s[lt + 2..end])) is .Some(el) { end_raw(mut p, el) }
+            i = std.bytes.find_byte(s, end, s.len, '>') + 1
+        } else {
+            put_text(mut p, s[lt..lt + 1])
+            i = lt + 1
+        }
+    }
+}
+
+@inline
+priv fn at(s: [u8], i: u64) -> u8 { if i < s.len { s[i] } else { 0 } }
+
+priv fn lower_of(s: [u8]) -> str { std.text.ascii_lower_str(std.text.from_utf8_lossy(s)).clone() }
+
+priv fn put_decoded(mut p: Page, s: [u8]) {
+    if std.bytes.find_byte(s, 0, s.len, '&') == s.len { put_text(mut p, s); return }
+    put_text(mut p, html.decode_entities(std.text.from_utf8_lossy(s)))
+}
+
+/// Behind a comment, a declaration, an instruction or CDATA that begins at `lt`. One without end takes the rest.
+priv fn end_of_comment(s: [u8], lt: u64) -> u64 {
+    let rest = s[lt..s.len]
+    let end: [u8] = if std.bytes.starts_with(rest, b"<!--") { b"-->" } else if std.bytes.starts_with(rest, b"<![CDATA[") { b"]]>" }
+        else if at(s, lt + 1) == '?' { b"?>" } else { b">" }
+    // `<!-->` is a whole comment.
+    let from: u64 = if end.len == 3 && s[lt + 2] == '-' { 2 } else { 1 }
+    if find(rest[from..rest.len], end) is .Some(n) { lt + from + n + end.len } else { s.len }
+}
+
+priv fn name_end(s: [u8], from: u64) -> u64 {
+    let i = from
+    while i < s.len && s[i] > ' ' && s[i] != '/' && s[i] != '>' { i += 1 }
+    i
+}
+
+/// Reads the tag whose name begins at `from`, and answers where the text goes on.
+priv fn start_tag(mut p: Page, place: Place, s: [u8], from: u64) -> u64 {
+    let i = name_end(s, from)
+    // Names are short. A long one is none of ours.
+    let name = if i - from <= 16 { lower_of(s[from..i]) } else { "" }
+    let given = Given { names: [], values: [] }
+    let closed = false
+    while i < s.len {
+        if s[i] == '>' { closed = true; i += 1; break }
+        if s[i] <= ' ' || s[i] == '/' { i += 1; continue }
+        let start = i
+        // A `=` in front belongs to the name.
+        i += 1
+        while i < s.len && s[i] > ' ' && s[i] != '/' && s[i] != '>' && s[i] != '=' { i += 1 }
+        let stop = i
+        let j = i
+        while j < s.len && s[j] <= ' ' { j += 1 }
+        let a: u64 = 0
+        let b: u64 = 0
+        if at(s, j) == '=' {
+            j += 1
+            while j < s.len && s[j] <= ' ' { j += 1 }
+            let quote = at(s, j)
+            if quote == '"' || quote == '\'' {
+                a = j + 1
+                b = std.bytes.find_byte(s, a, s.len, quote)
+                i = std.num.min(b + 1, s.len)
+            } else {
+                a = std.num.min(j, s.len)
+                b = a
+                while b < s.len && s[b] > ' ' && s[b] != '>' { b += 1 }
+                i = b
+            }
+        }
+        if stop - start <= 8 && given.names.len() < 16 {
+            let key = lower_of(s[start..stop])
+            if is_known_attr(key) && given_as(given, key) is .None {
+                given.names.push(move key)
+                given.values.push(html.decode_entities_in(std.text.from_utf8_lossy(s[a..b]), .Attribute))
+            }
+        }
+    }
+    // Without its `>` it is no tag, and a browser drops the rest too.
+    if !closed { return s.len }
+    // Without an end in this piece only the tag goes. Each search may read all of it, so there are few.
+    if hides_its_text(name) && p.searches < MOST_SEARCHES {
+        if behind_end_tag(s, i, name) is .Some(behind) { return behind }
+        p.searches += 1
+        return i
+    }
+    if element_of(name) is .Some(el) { start_element(mut p, place, el, given) }
+    i
+}
+
+/// Behind `</name>`.
+priv fn behind_end_tag(s: [u8], from: u64, name: str) -> Option<u64> {
+    let i = from
+    loop {
+        i = std.bytes.find_byte(s, i, s.len, '<')
+        if i >= s.len { return .None }
+        let end = i + 2 + name.len
+        if at(s, i + 1) == '/' && end <= s.len && lower_of(s[i + 2..end]) == name {
+            return .Some(std.num.min(std.bytes.find_byte(s, end, s.len, '>') + 1, s.len))
+        }
+        i += 1
+    }
+}
+
+priv fn is_known_attr(name: str) -> bool {
+    match name {
+        "align" | "alt" | "colspan" | "dir" | "height" | "href" | "id" | "name" | "open" | "rowspan" | "src" | "start"
+            | "title" | "valign" | "width" => true,
+        _ => false,
+    }
+}
+
+priv fn start_element(mut p: Page, place: Place, el: El, given: Given) {
+    let id = given_as(given, "id")
+    if el is .A && id is .None { id = given_as(given, "name") }
+    let attrs = std.bytes.Bytes.new()
+    if el is .Img {
+        put_size(mut attrs, "width", given)
+        put_size(mut attrs, "height", given)
+        put_word(mut attrs, "align", given, ["left", "right", "center", "middle", "top", "bottom"])
+        let nothing: [u8] = b""
+        put_image(mut p, place, given_as(given, "src") ?? nothing, given_as(given, "alt") ?? nothing, given_as(given, "title"), attrs.view_of())
+        return
+    }
+    if el is .A {
+        if given_as(given, "href") is .Some(dest) { let _ = begin_link(mut p, place, dest, given_as(given, "title"), id, true); return }
+        // A target such as `<a name="x">`. Many are never closed, so it closes here.
+        if id is .Some(name) && p.links == 0 {
+            put_id(mut attrs, name)
+            if attrs.len() > 0 { let serial = begin(mut p, .A, true, attrs.view_of()); end(mut p, serial) }
+        }
+        begin_silent(mut p, .A)
+        return
+    }
+    if id is .Some(name) { put_id(mut attrs, name) }
+    if given_as(given, "title") is .Some(t) && t.len <= MOST_TITLE { put_attr(mut attrs, "title", t) }
+    put_word(mut attrs, "dir", given, ["ltr", "rtl", "auto"])
+    match el {
+        .Center => attrs.push_str(" align=\"center\""),
+        .Div | .P | .H1 | .H2 | .H3 | .H4 | .H5 | .H6 | .Table | .Tr => put_word(mut attrs, "align", given, ["left", "center", "right", "justify"]),
+        .Td | .Th => {
+            put_word(mut attrs, "align", given, ["left", "center", "right", "justify"])
+            put_word(mut attrs, "valign", given, ["top", "middle", "bottom", "baseline"])
+            put_size(mut attrs, "width", given)
+            put_number(mut attrs, "colspan", given, 3)
+            put_number(mut attrs, "rowspan", given, 3)
+        }
+        .Ol => put_number(mut attrs, "start", given, 9),
+        .Details => if given_as(given, "open") is .Some(_) { attrs.push_str(" open") },
+        _ => (),
+    }
+    if is_void(el) { put_lone(mut p, el, true, attrs.view_of()) } else { let _ = begin(mut p, el, true, attrs.view_of()) }
+}
+
+/// An attribute that may have only certain values.
+priv fn put_word(mut attrs: std.bytes.Bytes, name: str, given: Given, words: [str]) {
+    let value = lower_of(given_as(given, name) ?? return)
+    for w in words { if value == w { put_attr(mut attrs, name, w); return } }
+}
+
+/// A whole number with at most so many digits.
+priv fn put_number(mut attrs: std.bytes.Bytes, name: str, given: Given, most: u64) {
+    let v = given_as(given, name) ?? return
+    let n = digits_of(v)
+    if n > 0 && n <= most && n == v.len { put_attr(mut attrs, name, v) }
+}
+
+/// Pixels or percent: `120`, `120px`, `50%`.
+priv fn put_size(mut attrs: std.bytes.Bytes, name: str, given: Given) {
+    let v = given_as(given, name) ?? return
+    let n = digits_of(v)
+    if n == 0 || n > 4 { return }
+    let unit = v[n..v.len]
+    if unit.len == 0 || std.bytes.eq(unit, "px") { put_attr(mut attrs, name, v[0..n]) }
+    else if std.bytes.eq(unit, "%") { put_attr(mut attrs, name, v) }
+}
+
+priv fn digits_of(v: [u8]) -> u64 {
+    let n: u64 = 0
+    while n < v.len && std.text.is_ascii_digit(v[n]) { n += 1 }
+    n
+}

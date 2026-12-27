@@ -1,0 +1,45 @@
+/// Commits by address and day, for the activity of accounts. All of it is derived from the repositories
+/// and can be made again: `blood-source activity rebuild`. docs/GIT-AND-ACCOUNTS.md explains it.
+namespace bs.store
+
+// Nothing here refers to accounts. Whose commits they are is found when somebody asks, so that an
+// address which is confirmed later counts at once, also for the past.
+priv const M0004: str = r#"
+-- The addresses of authors, in lower case. '' is for those that are empty or too long to be one.
+CREATE TABLE commit_addresses (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    address_key   TEXT    NOT NULL UNIQUE
+) STRICT;
+
+-- One count of the commits that the default branch of a repository leads to.
+CREATE TABLE commit_tallies (
+    id            INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- NULL while it is being made, and when a newer one has replaced it. Then its rows are cleared away.
+    repository_id INTEGER UNIQUE REFERENCES repositories (id) ON DELETE SET NULL,
+    -- The commit up to which it has counted.
+    counted_to    TEXT    NOT NULL
+) STRICT;
+
+CREATE TABLE commit_counts (
+    address_id    INTEGER NOT NULL REFERENCES commit_addresses (id),
+    -- The day of the author in the author's own time zone, as the number yyyymmdd.
+    day           INTEGER NOT NULL,
+    tally_id      INTEGER NOT NULL REFERENCES commit_tallies (id),
+    commits       INTEGER NOT NULL CHECK (commits > 0),
+    PRIMARY KEY (address_id, day, tally_id)
+) STRICT, WITHOUT ROWID;
+CREATE INDEX commit_counts_by_tally ON commit_counts (tally_id, day, commits);
+
+-- Repositories that somebody wants counted anew, and those that could not be counted.
+CREATE TABLE commit_count_work (
+    repository_id INTEGER PRIMARY KEY REFERENCES repositories (id) ON DELETE CASCADE,
+    is_wanted     INTEGER NOT NULL DEFAULT 0 CHECK (is_wanted IN (0, 1)),
+    -- In a row. Each one makes the wait for the next try longer.
+    failures      INTEGER NOT NULL DEFAULT 0,
+    last_error    TEXT,
+    last_error_at INTEGER
+) STRICT;
+
+-- For the addresses that an account had under its earlier names.
+CREATE INDEX account_redirects_by_account ON account_redirects (account_id);
+"#

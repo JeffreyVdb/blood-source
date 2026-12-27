@@ -14,12 +14,12 @@ pub enum BadKey {
     Weak,
 }
 
-pub fn BadKey.message(b: BadKey) -> str {
+pub fn BadKey.code(b: BadKey) -> bs.errors.Code {
     match b {
-        .Format => "This is not a public key. Paste the one line of a .pub file.",
-        .Type => "This type of key is not supported. Use ssh-ed25519, ecdsa-sha2-nistp256, 384 or 521, ssh-rsa, or a security key (sk-).",
-        .Content => "The key is damaged. Copy the whole line of the .pub file again.",
-        .Weak => "RSA keys need at least 2048 bits. A key of type ssh-ed25519 is shorter and safer.",
+        .Format => .KeyFormat,
+        .Type => .KeyType,
+        .Content => .KeyDamaged,
+        .Weak => .KeyWeak,
     }
 }
 

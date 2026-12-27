@@ -112,8 +112,37 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /media/{filepath}", 200, 200, 200, 200),
         ("GET /archive/{archive}", 200, 200, 200, 200),
 
+        // The same as addresses for people.
+        ("GET /raw/{kind}/{rest}", 200, 200, 200, 200),
+        ("GET /media/{kind}/{rest}", 200, 200, 200, 200),
+
         ("GET /last-commits", 200, 200, 200, 200),
         ("GET /blame", 200, 200, 200, 200),
+        ("GET /licences", 200, 200, 200, 200),
+
+        // Without `commit`. What they answer with it is in tests/web/run.py.
+        ("GET /files", 422, 422, 422, 422),
+        ("GET /commit-count", 422, 422, 422, 422),
+        ("GET /refs", 200, 200, 200, 200),
+        // Without the ids they need. What they answer with them is in tests/web/history.py.
+        ("GET /diff", 422, 422, 422, 422),
+        ("GET /diff-file", 422, 422, 422, 422),
+        ("GET /file-lines", 422, 422, 422, 422),
+
+        // Pages of the interface.
+        ("PAGE ", 200, 200, 200, 200),
+        ("PAGE /src/{kind}/{rest}", 200, 200, 200, 200),
+        ("PAGE /blame/{kind}/{rest}", 200, 200, 200, 200),
+        ("PAGE /licence", 200, 200, 200, 200),
+        ("PAGE /commits/{kind}/{rest}", 200, 200, 200, 200),
+        ("PAGE /graph", 200, 200, 200, 200),
+        // The id is that of a file.
+        ("PAGE /commit/{id}", 404, 404, 404, 404),
+        ("PAGE /compare/{range}", 200, 200, 200, 200),
+        ("PAGE /branches", 200, 200, 200, 200),
+        ("PAGE /tags", 200, 200, 200, 200),
+        ("PAGE /settings", 401, 403, 403, 200),
+        ("PAGE /settings/{section}", 401, 403, 403, 200),
     ]
 }
 
@@ -127,7 +156,13 @@ priv fn line_of(r: Route) -> str {
     let rest = parts[1].clone()
     let star = std.bytes.find_byte(rest, 0, rest.len(), '*')
     if star < rest.len() { rest = "${rest[0..star]}{${rest[star + 1..rest.len()]}}" }
-    "${http.method_name(r.method)} $rest"
+    "${if r.path.starts_with(bs.web.page.BASE) { "PAGE" } else { http.method_name(r.method) }} $rest"
+}
+
+/// Whether the address is about one repository, and not about its Git, which has a table in tests/git.
+priv fn is_about_repository(r: Route) -> bool {
+    let is_file = ["raw", "media", "archive"].any({ place => r.path.starts_with("/{owner}/{repo}/$place/") })
+    is_file || r.path.contains("/repos/{owner}/{repo}") || r.path.starts_with("${bs.web.page.BASE}/{owner}/{repo}")
 }
 
 /// The address of `r` in the repository `bob/$name`.
@@ -139,13 +174,17 @@ priv fn address_in(name: str, r: Route) -> str {
         "{ref}" | "*ref" => "heads/side",
         "{basehead}" | "*basehead" => "main...side/x",
         "{filepath}" | "*filepath" => if r.method is .Post { "dir/new" } else { "dir/a.txt" },
+        "*rest" => if r.path.contains("/raw/") || r.path.contains("/media/") || r.path.contains("/blame/") { "side/x/dir/a.txt" } else { "side/x" },
+        "*range" => "main...side/x",
+        "{id}" => FILE.clone(),
+        "{section}" => "people",
         "{archive}" | "*archive" => "side/x.zip",
         "{sha}" | "*sha" => if r.path.contains("/trees/") || r.path.contains("/commits/") { "side/x" } else { FILE.clone() },
         _ => last.clone(),
     }
     // The first route takes the slashes only written like this, and the second one only as they are.
     let written = if last.starts_with("{") { value.replace("/", "%2F") } else { value }
-    let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave")
+    let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
     if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }
 }
 
@@ -162,7 +201,7 @@ test "every address of a repository has a decision about everybody" {
 
         let table = repository_decisions()
         let wrong: Vec<str> = []
-        let ours = [r.clone() for r in all_routes() if r.path.contains("/repos/{owner}/{repo}")]
+        let ours = [r.clone() for r in all_routes() if is_about_repository(r)]
         for r in ours {
             let name = line_of(r)
             let method = http.method_name(r.method)
@@ -206,7 +245,7 @@ priv fn try_changes(db: bs.store.Handle, data: str, as_admin: bool) needs { Mach
     let wrong: Vec<str> = []
     let n: u64 = 0
     for r in all_routes() {
-        if !r.path.contains("/repos/{owner}/{repo}") || is_reading(r) { continue }
+        if !is_about_repository(r) || is_reading(r) { continue }
         let name = line_of(r)
         let .Some((_, _, _, for_writer, for_admin)) = repository_decisions().find({ d => d.0 == name }) else { continue }
         let (who, want) = if as_admin { (t.ada.clone(), for_admin) } else { (v.erin.clone(), for_writer) }
@@ -222,6 +261,32 @@ priv fn try_changes(db: bs.store.Handle, data: str, as_admin: bool) needs { Mach
     }
     if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
     assert wrong.is_empty() && n > 9
+}
+
+test "what is hidden and what is missing are the same bytes" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town
+        let want = std.json.encode(error_reply(.NotFound))
+        assert want.contains("\"code\":\"not-found\",\"values\":{}")
+        for who in [stranger(), t.carol.clone(), t.bot.clone(), v.narrow.clone()] {
+            for path in [
+                "/api/v1/repos/bob/vault", "/api/v1/repos/bob/never", "/api/v1/repos/nobody/vault",
+                "/api/v1/repos/bob/vault/branches/no", "/api/v1/repos/bob/never/branches/no",
+                "/api/blood-source/v1/page/bob/vault", "/api/blood-source/v1/page/bob/never",
+            ] { assert expect(t, who, "GET", path, "", 404)? == want }
+        }
+        for who in [stranger(), t.carol.clone()] {
+            for name in ["hidden", "nobody"] {
+                assert expect(t, who, "GET", "/api/v1/orgs/$name", "", 404)? == want
+                assert expect(t, who, "GET", "/api/blood-source/v1/page/$name", "", 404)? == want
+            }
+        }
+    }
 }
 
 test "a writer can change what writers may" {
@@ -249,7 +314,7 @@ test "hosts for the addresses of SSH and email" {
         assert host_of(site) == host
     }
     let r = bs.repositories.Repository {
-        id: 1, owner_id: 1, owner: "ada", name: "x", description: "", website: "", is_private: true, default_branch: "main", created_at: 0, updated_at: 0,
+        id: 1, owner_id: 1, owner: "ada", name: "x", description: "", website: "", is_private: true, default_branch: "main", object_format: .Sha1, created_at: 0, updated_at: 0,
         pushed_at: .None, size: 1, is_empty: true, archived_at: .None, deleted_at: .None, purge_after: .None, permission: .Read, storage_key: "",
     }
     for (ssh, want) in [

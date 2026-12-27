@@ -132,5 +132,115 @@ class Commit(Case):
         self.assertEqual(self.commit(), "")
 
 
+HEADER = """msgid ""
+msgstr ""
+"Language: {language}\\n"
+"Content-Type: text/plain; charset=UTF-8\\n"
+"Plural-Forms: {forms}\\n"
+
+"""
+ENGLISH = HEADER.format(language="en-GB", forms="nplurals=2; plural=(n != 1);")
+DUTCH = HEADER.format(language="nl", forms="nplurals=2; plural=n != 1;")
+POLISH = HEADER.format(language="pl", forms="nplurals=3; plural=(n==1 ? 0 : n%10>=2 && n%10<=4 && (n%100<12 || n%100>14) ? 1 : 2);")
+
+
+def text(key, english, *words, plural=None):
+    """An entry of a catalogue."""
+    lines = [f'msgctxt "{key}"', f'msgid "{english}"']
+    if plural is None:
+        lines.append(f'msgstr "{words[0] if words else ""}"')
+    else:
+        lines.append(f'msgid_plural "{plural}"')
+        lines += [f'msgstr[{n}] "{w}"' for n, w in enumerate(words or ("", ""))]
+    return "\n".join(lines) + "\n\n"
+
+
+class Texts(Case):
+    def pack(self, *words, english="", **others):
+        self.write("locales/en-GB.po", ENGLISH + english)
+        for language, content in others.items():
+            self.write(f"locales/{language}.po", content)
+        return self.run_it("scripts/pack-i18n", *words)
+
+    def module(self, part):
+        return (self.dir / "web/src/texts" / f"{part}.ts").read_text(encoding="utf-8")
+
+    def test_a_text_becomes_code(self):
+        english = (text("repo.open", "Open") + text("repo.path.none", "Nothing at {path}") + text("repo.commits", "{count} commit", plural="{count} commits")
+                   + text("repo.join", "<link>Sign in</link> to see {name}<icon/>"))
+        r = self.pack(english=english)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        code = self.module("repo")
+        self.assertIn("export const open = 'Open';", code)
+        self.assertIn("export const pathNone = (v: { path: Value }): string => `Nothing at ${say(v.path)}`;", code)
+        self.assertIn("form(v.count) === 'one' ? `${say(v.count)} commit` : `${say(v.count)} commits`", code)
+        self.assertIn("[v.link('Sign in'), ` to see ${say(v.name)}`, v.icon()]", code)
+
+    def test_a_text_cannot_become_other_code(self):
+        r = self.pack(english=text("a.b", "`${{alert(1)}} ’ \\\\ \\n {x}") + text("a.c", "\\\\’; ${{x}}"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        code = self.module("a")
+        self.assertIn("`\\`\\${alert(1)} ’ \\\\ \n ${say(v.x)}`", code)
+        self.assertIn("'\\\\’; ${x}'", code)
+
+    def test_what_is_wrong_in_the_english_texts(self):
+        for english, reason in [
+            (text("a.b", "One") + text("a.b", "Two"), "two texts for a.b"),
+            (text("a.b-c", "One") + text("a.bC", "Two"), "have the same name in the code"),
+            (text("nothing", "One"), "is not a key"),
+            (text("a.delete", "One"), "cannot be a name in the code"),
+            (text("a.b", "A {single brace"), "a single {"),
+            (text("a.b", "<link>No end"), "<link> has no end"),
+            (text("a.b", "No begin</link>"), "ends nothing"),
+            (text("a.b", "{count} commits"), "{count} and a plural belong together"),
+            (text("a.b", "A commit", plural="Commits"), "{count} and a plural belong together"),
+            (text("a.b", "It's"), "write … and ’"),
+            (text("a.b", "One", "Two"), "msgstr stays empty"),
+            (text("a.b", "One "), "begins or ends with a blank"),
+            ("msgctxt broken\n", "not a line of a PO file"),
+        ]:
+            with self.subTest(reason=reason):
+                r = self.pack(english=english)
+                self.fails(r, reason)
+                self.assertIn("locales/en-GB.po:", r.stderr)
+                self.assertFalse((self.dir / "web/src/texts").exists())
+
+    def test_what_is_wrong_in_a_translation(self):
+        english = text("a.b", "{name} has <b>gone</b>") + text("a.c", "{count} file", plural="{count} files")
+        good = text("a.b", "{name} has <b>gone</b>", "{name} is <b>weg</b>") + text("a.c", "{count} file", "Een bestand", "{count} bestanden", plural="{count} files")
+        self.assertEqual(self.pack(english=english, nl=DUTCH + good).returncode, 0)
+        for bad, reason in [
+            (DUTCH + good.split("\n\n")[0], "a.c is missing"),
+            (DUTCH + good.replace("{name} is", "{naam} is"), "a.b needs"),
+            (DUTCH + good.replace("<b>weg</b>", "weg"), "a.b needs"),
+            (DUTCH + good.replace("Een bestand", ""), "a.c is not translated"),
+            (DUTCH + good.replace("{count} bestanden", "Bestanden"), 'a.c: the form "other" does not say {count}'),
+            (DUTCH + good.replace('msgid "{name} has', 'msgid "{name} had'), "the English text is another one now"),
+            (DUTCH + "#, fuzzy\n" + good, "marked as fuzzy"),
+            (DUTCH + good + text("a.d", "More", "Meer"), "a.d is not in en-GB.po"),
+            (DUTCH.replace("n != 1", "n > 1") + good, "does not fit the language: 2"),
+            (DUTCH.replace("n != 1", "process.exit(0)") + good, "cannot be read"),
+            (DUTCH.replace("Language: nl", "Language: de") + good, 'does not say "Language: nl"'),
+        ]:
+            with self.subTest(reason=reason):
+                self.fails(self.pack(english=english, nl=bad), reason)
+
+    def test_a_language_with_more_plural_forms(self):
+        english = text("a.c", "{count} file", plural="{count} files")
+        r = self.pack(english=english, pl=POLISH + text("a.c", "{count} file", "{count} plik", "{count} pliki", "{count} plików", plural="{count} files"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_a_text_that_nothing_uses(self):
+        self.write("web/src/a.tsx", "import * as t from '#texts/a';\nexport const x = t.used;\n")
+        self.fails(self.pack("--check", english=text("a.used", "One") + text("a.unused", "Two")), "nothing uses a.unused")
+        self.assertEqual(self.pack("--check", english=text("a.used", "One")).returncode, 0)
+
+    def test_the_made_up_language(self):
+        r = self.pack("--made-up", english=text("a.b", "Open {name} <link>now</link>"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        code = (self.dir / "build/texts-en-XA/a.ts").read_text(encoding="utf-8")
+        self.assertIn("[`[Öþéñ ${say(v.name)} `, v.link('ñöŵ'), ' ~~~~]']", code)
+        self.assertIn("'en-XA'", (self.dir / "build/texts-en-XA/language.ts").read_text(encoding="utf-8"))
+
 if __name__ == "__main__":
     unittest.main(argv=sys.argv[:1])

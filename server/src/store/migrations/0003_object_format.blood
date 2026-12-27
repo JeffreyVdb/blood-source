@@ -1,0 +1,9 @@
+/// The hash that Git uses in each repository.
+namespace bs.store
+
+// Every repository from before is in SHA-1: no other could be made.
+priv const M0003: str = r#"
+-- As `git init --object-format`. It belongs to the directory that `storage_key` names. Only while a
+-- repository is empty do both change, together: it gets a new directory in the other format.
+ALTER TABLE repositories ADD COLUMN object_format TEXT NOT NULL DEFAULT 'sha1' CHECK (object_format IN ('sha1', 'sha256'));
+"#

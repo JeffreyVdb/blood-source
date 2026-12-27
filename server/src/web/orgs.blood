@@ -167,7 +167,7 @@ priv fn read_changes(c: Change) -> bs.accounts.Changes fails { bs.web.Refusal } 
 }
 
 priv fn refuse_email(email: Option<str>) fails { bs.web.Refusal } {
-    if email is .Some(text) && text != "" { fail bs.web.refuse(422, "An organisation has no email address here. You can write one into the description.") }
+    if email is .Some(text) && text != "" { fail bs.web.refuse(422, .NoOrganisationEmail) }
 }
 
 @derive(std.Json)
@@ -181,7 +181,7 @@ priv fn read_role(word: str) -> bs.access.Role fails { bs.web.Refusal } {
         "owner" => .Owner,
         "writer" => .Writer,
         "reader" => .Reader,
-        _ => fail bs.web.refuse(422, "The role can be owner, writer or reader."),
+        _ => fail bs.web.refuse(422, .BadRole),
     }
 }
 

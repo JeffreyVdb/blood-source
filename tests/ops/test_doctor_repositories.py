@@ -19,6 +19,15 @@ def said(data, *more, code=0):
     return findings(data, *more, code=code).get("repositories", [])
 
 
+def counted(test, format=None):
+    """With the commits counted, as a server that ran for a moment has done it."""
+    def inner(top, data, there):
+        ops.run("activity", "rebuild", "--data", data)
+        return test(top, data, there)
+
+    return with_data(inner, format=format)
+
+
 def sound_ones():
     def test(top, data, there):
         before = ops.state(data)
@@ -26,10 +35,11 @@ def sound_ones():
         assert "read every object" in said(data, "--full")[0][1]
         assert ops.state(data) == before, "doctor changed something"
 
-    return with_data(test)
+    return counted(test)
 
 
-def what_is_wrong():
+@repos.in_each_format
+def what_is_wrong(format):
     def test(top, data, there):
         one, two = there
         all = lambda *more: {"repositories": said(data, *more, code=3)}
@@ -40,7 +50,7 @@ def what_is_wrong():
         assert note[0][0] == "note" and stray in note[0][1], note
         db = repos.connect(data)
         db.execute("INSERT INTO purges VALUES (?, 1)", ("ab" + "0" * 30,))
-        assert "deleted repository" in said(data)[0][1]
+        assert "that no repository uses any more" in said(data)[0][1]
         db.execute("DELETE FROM purges")
         shutil.rmtree(stray)
         # A row without a directory.
@@ -55,7 +65,7 @@ def what_is_wrong():
         assert [level for level, _ in notes] == ["note", "note"] and "interrupted pushes" in notes[0][1] and "differ" in notes[1][1], notes
         db.execute("UPDATE pushes SET state = 'done'")
         # The database knows something that Git does not have.
-        db.execute("UPDATE refs SET target = ? WHERE repository_id = ?", ("12" * 20, one.id))
+        db.execute("UPDATE refs SET target = ? WHERE repository_id = ?", ("12" * (len(repos.refs(one.path)["refs/heads/main"]) // 2), one.id))
         problem(all(), "repositories", '"refs/heads/main"')
         db.execute("UPDATE refs SET target = ? WHERE repository_id = ?", (repos.refs(one.path)["refs/heads/main"], one.id))
         assert said(data)[0][0] == "ok"
@@ -88,7 +98,7 @@ def what_is_wrong():
         problem(all(), "repositories", "cannot be read")
         db.close()
 
-    return with_data(test)
+    return counted(test, format=format)
 
 
 def the_programs():
@@ -141,13 +151,19 @@ def beside_a_server_that_works():
             ops.run("maintenance", "run", "ann/two", "--data", data, *(["--full"] if n % 2 else []))
 
         threads = [threading.Thread(target=guarded(step)) for step in (push, create, maintain)]
+        # It counts the commits that were there before it, and doctor says so until that is done.
+        settled = time.monotonic() + 30
+        while any("not counted yet" in text for _, text in said(data)):
+            assert time.monotonic() < settled, "the server does not count the commits"
+            time.sleep(0.1)
         try:
             for t in threads:
                 t.start()
             looks, end = 0, time.monotonic() + h.SECONDS
             while time.monotonic() < end or looks < 5:
                 for level, text in said(data, *(["--full"] if looks % 2 else [])):
-                    assert level == "ok", text
+                    # True of a repository that `create` made a moment ago.
+                    assert level == "ok" or "The commits of 1 repository are not counted yet" in text, text
                 looks += 1
         finally:
             stop.set()

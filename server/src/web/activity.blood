@@ -1,0 +1,75 @@
+/// When somebody made commits, for the heat map on a profile. What only some may see counts only for
+/// them, see [[bs.activity.Activity]].
+namespace bs.web.activity
+
+priv const HEATMAP: u32 = 1
+priv const ACTIVITY: u32 = 2
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/v1/users/{username}/heatmap", id: HEATMAP },
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/accounts/{username}/activity", id: ACTIVITY },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = bs.web.who_asks(call)?.subject()
+    let a = bs.web.account_at(call, who, "username")?
+    let noreply = bs.web.noreply_address("", bs.web.site_url(call))
+    if id == HEATMAP { reply_heatmap(mut call, who, a.id, noreply)? } else { reply_activity(mut call, who, a, noreply)? }
+}
+
+/// As Forgejo describes it.
+@derive(std.Json)
+priv struct HeatmapEntry { timestamp: i64, contributions: i64 }
+
+/// Forgejo's type has a time and not a day. Noon in UTC is the same day in most of the world.
+priv fn reply_heatmap(mut call: httpd.Call, who: bs.access.Subject, account: i64, noreply: str) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let found = bs.activity.Activity.overview(who, account, noreply, .Recent)?
+    let out: Vec<HeatmapEntry> = []
+    for d in found.days {
+        let date = (try std.time.parse_date(d.date)).ok() ?? continue
+        out.push(HeatmapEntry { timestamp: std.time.days_from_civil(date) * 86_400 + 43_200, contributions: d.commits })
+    }
+    bs.web.reply_json(mut call, 200, out)?
+}
+
+@derive(std.Json)
+priv struct Overview {
+    account: str, from: str, to: str, year: Option<i64>, days: Vec<bs.activity.Day>, total: i64, longest_streak: Option<bs.activity.Streak>, years: Vec<i64>,
+}
+
+@derive(std.Json)
+priv struct Share { owner: str, name: str, full_name: str, private: bool, commits: i64 }
+
+@derive(std.Json)
+priv struct OneDay { account: str, day: str, total: i64, repositories: Vec<Share>, more: bool }
+
+/// The last 53 weeks, or `year`, or one `day` with its repositories.
+priv fn reply_activity(mut call: httpd.Call, who: bs.access.Subject, a: bs.accounts.Account, noreply: str) needs { bs.web.Services } fails {
+    httpd.Error, bs.web.Refusal, bs.accounts.Problem,
+} {
+    let (year, day) = (call.query("year"), call.query("day"))
+    if day is .Some(text) {
+        if year is .Some(_) { fail bs.web.refuse(422, .YearOrDay) }
+        let wanted = bs.activity.parse_day(text) ?? fail bs.web.refuse(422, .BadDay)
+        let found = bs.activity.Activity.on_day(who, a.id, noreply, wanted)?
+        let repositories = [
+            Share { owner: r.owner.clone(), name: r.name.clone(), full_name: "${r.owner}/${r.name}", private: r.is_private, commits: r.commits }
+            for r in found.repositories
+        ]
+        bs.web.reply_json(mut call, 200, OneDay { account: a.name.clone(), day: found.day.clone(), total: found.total, repositories, more: found.more })?
+        return
+    }
+    let wanted: Option<i64> = .None
+    if year is .Some(text) {
+        let n = (try std.num.parse_i64(text)).ok() ?? 0
+        if n < bs.activity.FIRST_YEAR || n > bs.activity.LAST_YEAR { fail bs.web.refuse(422, .BadYear) }
+        wanted = .Some(n)
+    }
+    let found = bs.activity.Activity.overview(who, a.id, noreply, if wanted is .Some(n) { .Year(n) } else { .Recent })?
+    bs.web.reply_json(mut call, 200, Overview {
+        account: a.name.clone(), from: found.from.clone(), to: found.to.clone(), year: wanted, days: found.days.clone(), total: found.total,
+        longest_streak: found.longest_streak.clone(), years: found.years.clone(),
+    })?
+}

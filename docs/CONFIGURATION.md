@@ -45,6 +45,7 @@ Blood Source takes each setting from the first place that has it:
 | `ssh.sessions` | `BLOOD_SOURCE_SSH_SESSIONS` | none | `32` | How many people can use Git over SSH at the same time, 1 to 1024. One key gets three quarters of that at most. Each needs two threads, so the highest number depends on the machine, as for `http.workers` |
 | `git.program` | `BLOOD_SOURCE_GIT_PROGRAM` | | `git` | The Git to use: a name that is looked for in `PATH`, or an absolute path. Git 2.43 or newer has to be installed, and the server does not start without it. From 2.52 on, directories of large repositories are shown faster |
 | `git.processes` | `BLOOD_SOURCE_GIT_PROCESSES` | | `0` | How many short Git commands run at the same time, up to 1024. `0` takes twice the number of processor cores, but at least 8 and at most 64. Others wait, and after 20 seconds the server says that it is busy. Clones, pushes and maintenance have a limit of their own: twice this number, but at least 16 |
+| `cache.memory_mb` | `BLOOD_SOURCE_CACHE_MEMORY_MB` | none | `128` | How many MiB of memory may hold what pages of repositories show, such as directories and who last changed what, up to 65536. What was used longest ago goes first. `0` keeps nothing, and each page asks Git again |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
 
@@ -126,6 +127,6 @@ Colours appear on a terminal only. Set `NO_COLOR=1` to turn them off.
 | 0 | Fine |
 | 1 | It failed |
 | 2 | Used wrongly: an unknown command or option, a mistake in the configuration, or something that `admin` refuses, such as a name that is taken. Trying again does not help |
-| 3 | `doctor`, `backup`, `backup verify` or `maintenance run` did its work and found problems |
+| 3 | `doctor`, `backup`, `backup verify`, `maintenance run` or `activity rebuild` did its work and found problems |
 
 Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.

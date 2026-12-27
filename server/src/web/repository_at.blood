@@ -23,6 +23,11 @@ pub fn repository_at(call: httpd.Call, action: bs.access.Action) -> At needs { S
     At { who, caller: asker.caller.clone(), it: found.repository.clone(), git: from_repositories(try bs.repositories.Places.of(found.repository))? }
 }
 
+/// Where `bs.browse` finds it.
+pub fn At.place(at: At) -> bs.browse.Place {
+    bs.browse.Place { git: at.git.clone(), key: at.it.storage_key.clone(), hash: at.it.object_format }
+}
+
 /// The same address with the present names. Everything behind them stays as it was sent.
 priv fn moved(call: httpd.Call, r: bs.repositories.Repository) -> Refusal {
     let pattern = call.route().split("/")
@@ -32,7 +37,7 @@ priv fn moved(call: httpd.Call, r: bs.repositories.Repository) -> Refusal {
         if pattern[i] == "{repo}" { parts[i] = r.name.clone() }
     }
     let query = if call.raw_query() == "" { "" } else { "?${call.raw_query()}" }
-    Refusal { status: 307, message: "The repository has another name now.", location: .Some("${std.text.join(parts, "/")}$query") }
+    Refusal { status: 307, code: .RepositoryRenamed, location: .Some("${std.text.join(parts, "/")}$query") }
 }
 
 /// The account that sent the request, for what needs one.
@@ -80,8 +85,11 @@ pub fn path_at(call: httpd.Call) -> bs.vcs.TreePath fails { Refusal } {
 }
 
 /// The path in the parameter `path` of the query, or the top.
-pub fn path_in_query(call: httpd.Call) -> bs.vcs.TreePath fails { Refusal } {
-    let raw = raw_query_value(call, "path") ?? ""
+pub fn path_in_query(call: httpd.Call) -> bs.vcs.TreePath fails { Refusal } { path_named(call, "path")? }
+
+/// The same for another parameter.
+pub fn path_named(call: httpd.Call, name: str) -> bs.vcs.TreePath fails { Refusal } {
+    let raw = raw_query_value(call, name) ?? ""
     bs.vcs.TreePath.parse(without_last_slash(unescape(raw.replace("+", " ")))) ?? fail missing()
 }
 
@@ -104,13 +112,20 @@ pub struct Point {
     pub page: str,
 }
 
+/// The object with this full id. `None` also for an id in the other format: 40 digits, which are all of
+/// one with SHA-1, are only the start of one with SHA-256.
+pub fn At.object(at: At, text: str) -> Option<bs.vcs.ObjectId> {
+    let id = bs.vcs.ObjectId.parse(text)?
+    if id.hash() == at.it.object_format { .Some(id) } else { .None }
+}
+
 /// The commit that a client means with a word: a full id, a branch, a tag, or the start of an id, in
 /// this order, so that nobody can make a branch that stands for a commit. Empty and `HEAD` are the
 /// default branch.
 pub fn find_point(at: At, text: str) -> Point needs { bs.vcs.VersionControl } fails { Refusal } {
     let default = at.it.default_branch.clone()
     if text == "" || text == "HEAD" { return Point { commit: commit_of(at, .Head)?, page: "branch/$default" } }
-    if bs.vcs.ObjectId.parse(text) is .Some(id) { return Point { commit: commit_of(at, .Commit(id.hex()))?, page: "commit/${id.hex()}" } }
+    if at.object(text) is .Some(id) { return Point { commit: commit_of(at, .Commit(id.hex()))?, page: "commit/${id.hex()}" } }
     let is_branch = !text.starts_with("refs/tags/")
     let is_tag = !text.starts_with("refs/heads/")
     let short = if text.starts_with("refs/heads/") { text[11..text.len()].clone() } else if text.starts_with("refs/tags/") { text[10..text.len()].clone() } else { text.clone() }

@@ -49,13 +49,13 @@ This project stands on open source, so it follows the licences of what it uses. 
 - **Every copy says whose it is.** Code, data, fonts and pictures from elsewhere come with their licence and copyright line, the address and version they came from, and what we changed. That also holds for a single function, a table, or a translation from another language.
 - **Allowed in the binary:** public domain, MIT, BSD, ISC, Apache 2.0 with its notice, Unicode, and OFL for fonts. Anything else is decided here first. GPL, LGPL, AGPL, and code without a licence: never copied, translated or used as a model line by line. Tools that only build or test may have other licences, and are not shipped.
 - **Our own code is written from documentation, standards and what programs do.** An interface that has to match, such as the functions of `sql.Db`, may match.
-- **The binary carries its notices.** Most of these licences ask for that in every copy, not only in the repository. `THIRD-PARTY-NOTICES.md` is made by a script from the packages that are really in the build, `blood-source licences` prints it, and a page of the interface shows it. `scripts/check` fails on a shipped package without a licence we allow, or when the file is out of date. Until the binary has them there is no release and no deployment.
+- **The binary carries its notices.** Most of these licences ask for that in every copy, not only in the repository. `THIRD-PARTY-NOTICES.md` is made by a script from the packages that are really in the build, `blood-source licences` prints it, and a page of the interface shows it. `scripts/check` fails on a shipped package without a licence we allow, or when the file is out of date. The binary has them since phase 3.
 
 | In the binary | Licence |
 |---|---|
-| Blood's library and packages, with what they contain from others (Unicode data, Zstandard, libdeflate, Dragonbox and so on; its `THIRD-PARTY-NOTICES.md` names them) | MIT, and those of the parts |
+| Blood's library and packages, with what they contain from others (Unicode data, Zstandard, libdeflate, Dragonbox and so on; its `THIRD-PARTY-NOTICES.md` names them) | MIT, and those of the parts. Two of those are permissive but not in the list above, and were looked at: FDLIBM and HPND-sell-variant |
 | SQLite | Public domain |
-| SolidJS, its router and what they bring along | MIT |
+| SolidJS, its router and what they bring along, and small helpers that Vite and Rolldown add | MIT |
 | Bagel Fat One, Hanken Grotesk, Commit Mono (two of them reduced to fewer characters; none reserves its name) | OFL 1.1 |
 | Start-up code of GCC and glibc, as in every C program | With exceptions that ask nothing of the program |
 
@@ -67,7 +67,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 
 1. **Foundation.** Done on 2026-12-27; see [what it decided](#decided-in-phase-1). Package layout, pinned Blood version, SQLite binding and `sql.Db` adapter, migrations with snapshots, configuration, HTTP server, structured logs, health, `doctor`, graceful shutdown, backup and restore of what exists, embedded web shell, builds for x86-64 and arm64. CI on GitHub for pull requests: format, lint, tests, sanitizers, both builds. `CONTRIBUTING.md`, `SECURITY.md`, templates.
 2. **Git and accounts.** Done on 2026-12-27; see [what it decided](#decided-in-phase-2). Version control interface and Git implementation. Accounts, OpenID Connect, invitations, sessions, tokens, SSH keys. Organisations. Public and private repositories. Push, fetch and clone over SSH and HTTPS. Maintenance and repacking. Backup of repositories. Crash tests.
-3. **Web interface.** Sign-in, repository lists and creation, source browser with rendered README, licence and highlighted code including Blood (see below), history with the commit graph, diffs, blame, branches, tags, profile with commit heat map, settings, keyboard navigation and command palette. Performance budget, tested in CI.
+3. **Web interface.** Done on 2026-12-27; see [what it decided](#decided-in-phase-3). Sign-in, repository lists and creation, source browser with rendered README, licence and highlighted code including Blood (see below), history with the commit graph, diffs, blame, branches, tags, profile with commit heat map, settings, keyboard navigation and command palette. Performance budget, tested in CI.
    **3b. First impression.** The README as a shop window, installation in one step, and a fair benchmark against Forgejo and Gitea (see below). Runs beside phase 4, because it touches other files.
 4. **Issues and merge requests.** Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks. Forks, and merge requests from them. The settings marked 4 in [SETTINGS.md](SETTINGS.md).
    **Then it is deployed, and the project moves onto itself.** GitHub becomes a mirror. Later phases are pushed to Blood Source.
@@ -95,7 +95,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 - **One place decides who may do what:** `bs.access.decide`. Whoever may not read a repository gets the answer for something that does not exist, on every path.
 - **A push** is written down before Git starts. A hook shows the changes to the server, which can refuse them. Git's answer is held back until everything is on disk and recorded. A push that a crash interrupts is compared with the repository at the next start.
 - **Replaced commits** are kept for 30 days by refs under `refs/blood-source/kept/`, which clients do not see in lists.
-- **Events** are recorded in the transaction of the change itself. Search, webhooks and CI follow them with `bs.events.unread` and `advance`; both are private until something uses them, because lint refuses unused functions.
+- **Events** are recorded in the transaction of the change itself. Search, webhooks and CI follow them with `bs.events.unread` and `advance`, as `bs.activity` does.
 - **Git 2.43 or later** is needed. Every Git that the server starts holds a lock, so that the next start ends those that a crash left running before it repairs anything.
 - **New repositories are private** unless the request says `private: false`.
 - **Three roles in an organisation:** owners, writers and readers. The compatible API shows them as three teams.
@@ -112,6 +112,22 @@ Browsing code comes first in the web interface. Asked for by the user on 2026-12
 - **Highlighting.** Blood is highlighted from the first version, in files, diffs, blame and Markdown code blocks, by the binary itself. No outside service, and no waiting for GitHub's support. The sources are Blood's own, all MIT: `editors/tree-sitter` (grammar and queries), `editors/textmate`, and the lexer in `pkg/syntax`, which also covers about a dozen other languages. Pick by a test on real Blood code, and cover the common languages the lexer lacks. Classes and colours are in [DESIGN.md](../DESIGN.md#code). A file that cannot be parsed still shows as plain text.
 - **README.** `README.md` and its usual variants, as GitHub-flavoured Markdown: tables, task lists, footnotes, alerts, heading links, highlighted code, relative links and images that resolve within the branch being viewed. The HTML is cleaned on the server. `README` and `.txt` show as plain text.
 - **Licence.** The repository page names the licence near the top, for example "MIT", as a link. Its page shows a short summary above the full text: what is permitted, what is required, what is excluded, as choosealicense.com and GitHub do, with a note that this is not legal advice. Detection compares the normalised text of `LICENSE`, `LICENCE`, `COPYING` and `LICENSES/` with the SPDX texts and gives the SPDX identifier. Several licences are all listed. A text that is not recognised says "Custom licence" and links to the file; it never guesses. No licence says so to the owner. The API gives the same result. Check the terms of the licence data before embedding it.
+
+### Decided in phase 3
+
+How it is built is in [WEB.md](WEB.md), and how it looks in [DESIGN.md](../DESIGN.md).
+
+- **One question for each page.** A page asks the server once, at an address of its own, and the answer has everything that is in the first picture. What takes long is left out after a set time and fetched afterwards, so that a page never waits for it.
+- **Pages are fetched before the click**, when the pointer rests on a link, and are kept in memory. The server answers with an ETag.
+- **A budget for each page**, checked by the build, and limits on time that CI tests in Chrome: [PERFORMANCE.md](PERFORMANCE.md).
+- **Highlighting and Markdown** are packages of our own in `pkg/`, and work on the server. No code runs in the browser for them. [HIGHLIGHTING.md](HIGHLIGHTING.md) has the choice.
+- **Pictures and badges of other hosts** in a README become links. Loading them would tell the other host who reads the page.
+- **Licences** are recognised from the texts of SPDX. A text that differs is a "Custom licence": it never guesses. [LICENCES.md](LICENCES.md).
+- **The heat map** counts the commits of the default branch by the day in the author's own time zone, and shows to each visitor only what that visitor may see. [GIT-AND-ACCOUNTS.md](GIT-AND-ACCOUNTS.md) has the details.
+- **A deleted branch** can be brought back for 30 days. A tag cannot: its button says so.
+- **Merges are compared with their first parent.**
+- **New organisations are private** unless somebody chooses otherwise.
+- **Errors have codes.** `server/src/errors/codes.txt` is the list, and the interface words them.
 
 ### Languages (from phase 3)
 
@@ -237,8 +253,7 @@ From phase 2:
 - Nobody independent looked for security holes. The reviewers compared the code with what the documents demand, and declined to search for vulnerabilities. This should happen before the server is open to the internet.
 - If more than 500 things did not come back with a deleted account, `admin restore` names 500 and counts the rest.
 - OpenID Connect was tested with a provider made for the tests, not with Pocket ID or another real one.
-- Nobody can connect a provider to an account that exists already. Changing a password has an address but no page. Both belong to the settings of phase 3.
-- Of two sign-ins with a provider that are begun in one browser at the same time, only the later one works.
+- Connecting a provider to an account that exists was tested with the provider made for the tests, at the level of HTTP, and its page with answers made up in tests. No browser went to a provider and back.
 - The sign-in pages were not tried with a real screen reader.
 - Behind a proxy that is missing from `http.trusted_proxies`, all clients share one count of failed sign-ins.
 
@@ -262,3 +277,36 @@ From phase 2:
 - Transfers happen at once, and only to oneself or to an organisation.
 - Topics, forks, stars, watchers and languages are always empty. `editorconfig` has no address.
 - `fj` was tested, but not T3 Code or `gt`, and not `fj repo clone --ssh`.
+
+From phase 3:
+
+*Reading source*
+- The file tree and "Go to file" leave out paths that are not UTF-8. Those files open from their folder.
+- There is no `raw/blob/{id}`.
+- Previews in the grid of pictures are the files themselves, up to 3 MB each and 60 at a time. There are no thumbnails.
+- A file of Git LFS is shown as the pointer that it is in Git, until phase 4b.
+- The links beside the lines of blame are 22 pixels high.
+- READMEs have no emoji codes, mentions, formulas or Mermaid diagrams.
+- Of more than 100 licence files, only 100 are listed, and those after the first 60 are not read.
+- A licence file that begins with a line of the project's own name can be a "Custom licence".
+- Licences are in our own API only, not in the one that is like Forgejo's.
+
+*History and diffs*
+- The graph of all branches takes the 1,000 that changed last. It was not tried with 10,000 branches.
+- A comparison has no `.diff` to download.
+- `/{owner}/{repo}/commits` without a branch is no address. Every link has one.
+- The patient answer for the graph of all branches cannot tell that a branch moved meanwhile if all commits fit on one page. The next change shows the right one.
+- Right after a first push, before the maintenance about a minute later, the first page of a long history took 364 ms.
+
+*People and settings*
+- The heat map of an organisation with very many repositories took 41 to 74 ms.
+- The lists in the administration were not timed with thousands of accounts.
+- A repository cannot be transferred to another person, because that person would have to accept it first.
+- If a provider does not say when somebody signed in, "Sign in again" before a dangerous step proves less.
+
+*Everywhere*
+- Nobody independent compared who may see what with the documents: the reviewer declined in both rounds. A test of ours asks every address of a private repository as somebody without access and compares it with one that does not exist, and compares lists, counts and searches before and after there is one. A look at security from outside is still to come.
+- The JavaScript of the first pages is close to its budget, 52.1 of 53 KB and 59.5 of 60 KB, and so are all bytes of a first visit. What phase 4 adds has to load with its own pages.
+- Two tabs with different accounts were tested, but not real focus between two windows, nor the browser's back button after the account changed.
+- Tested in Chrome only, by machine and by eye. Not in Firefox or Safari, not on a real phone, and not with a real screen reader. The tests in the browser run on x86-64 only.
+- English is the only language, and there is no way to choose one yet.

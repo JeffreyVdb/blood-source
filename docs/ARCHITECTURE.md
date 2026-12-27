@@ -15,6 +15,8 @@ One process, one binary, one data directory. What to build when is in [PLAN.md](
 | `pkg/csqlite/` | The official SQLite C library, compiled in, as an `sql.Db` layer. The only place that calls SQLite. Knows nothing of Blood Source. |
 | `pkg/copenssl/` | The system's OpenSSL, loaded with `dlopen` when the program runs: random values, hashes, signatures, HTTPS requests. Knows nothing of Blood Source. |
 | `pkg/httpd/` | HTTP server with blocking handlers and streamed bodies, on the parser and router of Blood's `http`. Knows nothing of Blood Source. |
+| `pkg/highlight/` | Colours for source code in forty languages. [HIGHLIGHTING.md](HIGHLIGHTING.md) says how it was chosen and how to add one. Computes only. Knows nothing of Blood Source. |
+| `pkg/markdown/` | Markdown to HTML that is safe to put into our page, on Blood's `md`. The only place that makes HTML out of what people wrote. Computes only. Knows nothing of Blood Source. |
 | `server/` | The program: package `blood_source`, namespace `bs`. |
 | `web/` | Web interface: SolidJS and Vite. Its build is packed into the binary. |
 | `ui/` | Design system and landing page: static, no build step. `web/` takes tokens, styles, fonts and icons from here. |
@@ -36,6 +38,7 @@ In `server/src/`, one directory per namespace:
 | `bs.system` | Version, health, status | 1 |
 | `bs.access` | Who may do what: `decide`, and the same rules as SQL for lists | 2 |
 | `bs.names` | Which names are allowed | 2 |
+| `bs.errors` | The code and the sentence of every error in JSON | 3 |
 | `bs.accounts`, `bs.organisations` | People, agents, organisations, members, email addresses | 2 |
 | `bs.invitations`, `bs.signin`, `bs.sessions`, `bs.tokens`, `bs.keys` | What lets somebody in | 2 |
 | `bs.identify` | Turns a credential into the subject that `bs.access` asks about | 2 |
@@ -44,10 +47,16 @@ In `server/src/`, one directory per namespace:
 | `bs.repositories` | Finding, listing, creating, changing, deleting and purging repositories, and their directories | 2 |
 | `bs.pushes` | The record of every change of a ref | 2 |
 | `bs.edits` | Changes files without a clone: a commit, and a branch that moves to it | 2 |
+| `bs.browse` | What pages show of a repository: directories, files with colours, READMEs, licences, blame, histories in the order of a graph, diffs with their changed words, distances between branches. With a bounded cache in memory. It knows nothing of rights: ask only after `repository_at` | 3 |
+| `bs.oversight` | What administrators see of the whole server: counts, repositories that could not be packed or counted | 3 |
 | `bs.maintenance` | Packing repositories in the background, and deleting what has expired: old sessions, purged repositories, leftovers | 2 |
+| `bs.activity` | Counting commits by address and day in the background, and answering when an account was active | 3 |
+| `bs.files` | The one place where the content of a file in a repository is read for people, so that large files can come later | 3 |
+| `bs.people` | What the pages about people ask beside accounts and repositories: the latest pushes one may see, whether a name can be had, and suggestions for an account | 3 |
 | `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
 | `bs.admin` | What the one who runs the server can do to accounts: one function, for the command and for the control socket | 2 |
 | `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the server's side for commands | 2 |
+| `bs.licences` | Which licence a file is, and what that licence allows. Names and bytes in, an answer out: [LICENCES.md](LICENCES.md) | 3 |
 
 ## Rules
 
@@ -114,6 +123,8 @@ After an I/O error or damage in the file the database stops writing until the ne
 
 **A route for a repository.** Begin with `bs.web.repository_at(call, action)`: it finds the repository, decides, and answers 404 or a redirect. Call it before reading a body. `wide_routes` makes the two routes for an address that ends with the name of a branch or file, `find_point` reads a branch, tag or id, and `from_git`, `from_pushes` and `from_repositories` turn failures into answers. What people committed goes out with `reply_stream`, which lets no script run. The line that says who gets what is in `repository_decisions()` in `repositories_tests.blood`.
 
+**A page of the web interface.** Both sides are in [WEB.md](WEB.md#how-to-add-a-page). Its data is a route in one of the files of `server/src/web/page/`, whose ids need to be unique in that file only.
+
 **A service.** `server/src/<subject>/`: a `service` with plain types and named failures, and a layer `<Service>.Live` that `needs { sql.Db }`. `server/src/system/system.blood` is the example. Then name the service in `bs.web.Services` and provide its layer in `bs.web.Site`, the only place that does so. `sql.Db` cannot cross threads, which is why `Site` holds a `bs.store.Handle` and each request provides its own.
 
 **A migration.** `server/src/store/migrations/<version>_<name>.blood`, a line in `migrations()`, and the line in `migrations.lock` that the test asks for. A merged one never changes.
@@ -126,11 +137,13 @@ After an I/O error or damage in the file the database stops writing until the ne
 
 **Something that has to be deleted when its time is over.** A line in `clear_rows` in `server/src/maintenance/cleaning.blood`. The thread of `bs.maintenance` calls it every hour. It stops with `Engine.halt()`, so whatever takes long there has to look at `Engine.is_halted()`.
 
+**Work that follows events.** `server/src/activity/background.blood` is the model: `bs.events.unread`, the work, and `bs.events.advance` in the transaction that writes its result. No transaction is open while Git runs. Give it a thread in `bs.cli.serve`, count that thread in `open_ssh`, and end it when `Engine.is_halted()`.
+
 **A part of the backup** (logs, artifacts): a variant in `bs.ops.Part`, its place in `parts()`, and a file with its functions to copy, restore and check. The database is copied first, then what it refers to, so that a copy can have too much but never too little. Raise `FORMAT` if an older program would restore the new part wrongly.
 
 **A check of `doctor`.** A function that returns findings, and a line in `examine`. It runs beside a server that works, so it has to look twice at anything that a request in this moment could explain.
 
-**An error of the API** has the shape that Forgejo documents, `{"message": "...", "url": "..."}`, for `/api/v1` and for our own addresses. `message` is a fixed sentence without anything the client sent.
+**An error of the API** has the shape that Forgejo documents, `{"message": "...", "url": "..."}`, for `/api/v1` and for our own addresses, with our `code` and `values` beside it. A handler fails with `bs.web.refuse(status, code)`, and a problem of a service has a `code()`. All codes and their sentences are in `bs.errors`. Nothing in them comes from the client. [WEB.md](WEB.md#errors) says how to add one.
 
 ## Web addresses
 
@@ -140,7 +153,9 @@ After an I/O error or damage in the file the database stops writing until the ne
 | `/readyz` | 200 while the database answers and takes changes, else 503 |
 | `/api/blood-source/v1/status` | Version, commit, `ready`, and the version of the database |
 | `/api/v1/...` | Compatible with Forgejo, see [COMPATIBILITY.md](COMPATIBILITY.md) |
+| `/api/blood-source/v1/page/...` | The data of the page at the same address, for our own interface only. See [WEB.md](WEB.md) |
 | `/api/blood-source/v1/...` | Our own API, for what Forgejo has no address for |
+| `/{owner}/{repo}/commit/{id}.diff`, `.patch` | A commit as text, at the addresses of Forgejo |
 | `/user/login`, `/invite#<code>` | The pages for signing in and for accepting an invitation. The code stays in the browser: no address that is requested ever has it |
 | `/user/oauth2/oidc`, `/user/oauth2/oidc/callback` | To the identity provider and back, with the addresses of Forgejo. See [SIGN-IN.md](SIGN-IN.md) |
 | `/assets/...` | Embedded files with a hash in their name, cached for a year |

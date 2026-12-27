@@ -1,0 +1,84 @@
+/// Who wrote the commits of a history, and when: any number of them, a piece at a time.
+namespace bs.vcs
+
+/// The authors of a history that is being read. It has to be closed with
+/// [[VersionControl.close_authors]], at any time.
+pub linear struct AuthorStream {
+    priv stream: Stream,
+    /// What was read of the output: `held[at..]` is not used yet.
+    priv held: std.bytes.Bytes,
+    priv at: u64,
+    priv ended: bool,
+}
+
+/// The author of one commit.
+@derive(Eq, Show)
+pub struct Authored {
+    pub email: Text,
+    /// Seconds since 1970, and 0 if there is no date that Git can read.
+    pub seconds: i64,
+    /// Minutes east of UTC.
+    pub zone: i32,
+}
+
+/// More of a line than this cannot be an address. It is dropped, so that no line fills the memory.
+priv const LONGEST_LINE: u64 = 65_536
+
+/// Everything that `from` leads to, but not what `without` leads to.
+priv fn stream_authors(repo: Repository, from: ObjectId, without: Option<ObjectId>) -> AuthorStream needs { Machine } fails { Error } {
+    let args: Vec<str> = ["rev-list", "--no-commit-header", "--date=raw", "--format=%ad%x09%ae"]
+    add_range(mut args, from, without)
+    AuthorStream { stream: open_stream(repo, Command { args, stoppable: true })?, held: std.bytes.Bytes.new(), at: 0, ended: false }
+}
+
+/// The next ones. None is the end, and everything was fine.
+priv fn next_authors(mut a: AuthorStream) -> Vec<Authored> needs { Machine } fails { Error } {
+    let out: Vec<Authored> = []
+    while out.is_empty() && !a.ended {
+        if a.at > 0 {
+            let rest = a.held.view_range(a.at, a.held.len()).to_vec()
+            a.held.clear()
+            a.held.push_bytes(rest)
+            a.at = 0
+        }
+        // What is left is a piece of one line.
+        if a.held.len() > LONGEST_LINE { a.held.truncate(LONGEST_LINE) }
+        if read_stream(mut a.stream, mut a.held, PIPE_BYTES)? == 0 {
+            a.ended = true
+            if !a.held.is_empty() { out.push(authored_in(a.held.view_of())) }
+            break
+        }
+        loop {
+            let end = newline_after(a.held.view_of(), a.at)
+            if end == a.held.len() { break }
+            out.push(authored_in(a.held.view_range(a.at, end)))
+            a.at = end + 1
+        }
+    }
+    out
+}
+
+/// Where the first line break from `at` on is, or the end.
+priv fn newline_after(bytes: [u8], at: u64) -> u64 {
+    let i = at
+    while i < bytes.len() && bytes[i] != '\n' { i += 1 }
+    i
+}
+
+/// `<seconds> <zone>`, a tab and the address, which can have tabs itself. The date is empty if Git
+/// cannot read it.
+priv fn authored_in(line: [u8]) -> Authored {
+    let tab: u64 = 0
+    while tab < line.len() && line[tab] != '\t' { tab += 1 }
+    let words = split_bytes(line[0..tab], ' ')
+    Authored {
+        email: Text.of_bytes(if tab < line.len() { line[tab + 1..line.len()] } else { line[tab..tab] }),
+        seconds: if words.len() > 0 { seconds_in(words[0]) } else { 0 },
+        zone: if words.len() > 1 { zone_in(words[1]) } else { 0 },
+    }
+}
+
+priv fn close_author_stream(move a: AuthorStream) needs { Machine } {
+    let AuthorStream { stream, .. } = move a
+    close_stream(move stream)
+}

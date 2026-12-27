@@ -1,19 +1,58 @@
+import { fileURLToPath } from 'node:url';
 import solid from '@solidjs/vite-plugin';
 import { defineConfig } from 'vitest/config';
 import { budget } from './build/budget.ts';
+import { early } from './build/early.ts';
 import { fixedFiles } from './build/fixed-files.ts';
+import { shipped } from './build/shipped.ts';
 
 /** The server that `npm run dev` passes /api on to. */
 const server = process.env.BLOOD_SOURCE_URL ?? 'http://127.0.0.1:3000';
 
+/** What the router loads for `/{owner}/{repo}`. */
+const REPOSITORY = ['src/features/repository/RepoFrame.tsx', 'src/features/source/HomePage.tsx'];
+
+/**
+ * `BLOOD_SOURCE_TEXTS=../build/texts-en-XA` builds with the texts of a made-up language, which
+ * `scripts/pack-i18n --made-up` writes for the tests.
+ */
+const texts = process.env.BLOOD_SOURCE_TEXTS;
+/** Kilobytes on top of a budget for another language: its words are often a third longer. */
+const longer = texts ? 2 : 0;
+const inPlace = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+
 export default defineConfig({
+  resolve: {
+    alias: texts
+      ? [
+          { find: /^#texts\/(.*)$/, replacement: `${inPlace(texts)}/$1.ts` },
+          { find: /^#app\/(.*)$/, replacement: `${inPlace('src/app')}/$1.ts` },
+        ]
+      : [],
+  },
   plugins: [
     solid(),
     fixedFiles(),
-    budget({ firstPage: 'src/features/start/StartPage.tsx', maxKilobytes: 40 }),
+    // Next to web/dist, so that it is not served.
+    shipped(new URL('../build/shipped-packages.json', import.meta.url)),
+    early(REPOSITORY),
+    budget([
+      {
+        name: 'the start page',
+        modules: ['src/features/start/StartPage.tsx'],
+        maxKilobytes: 53 + longer,
+      },
+      { name: 'the first page of a repository', modules: REPOSITORY, maxKilobytes: 60 + longer },
+    ]),
   ],
   server: {
-    proxy: { '/api': server, '/user/oauth2': server },
+    proxy: {
+      '/api': server,
+      '/user/oauth2': server,
+      '/licences.txt': server,
+      // Files as they are.
+      '^/[^/]+/[^/]+/(raw|media|archive)/': server,
+    },
     // The design system lives beside this directory, in ui/.
     fs: { allow: ['..'] },
   },

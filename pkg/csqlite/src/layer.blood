@@ -1,4 +1,5 @@
-/// The layers that give an open database to code that needs `sql.Db`.
+/// The layers that give an open database to code that needs `sql.Db`. Their functions have to match that
+/// service, and follow Blood's own `pkg/sql/sqlite/layer.blood` (MIT, Copyright (c) 2026 Anomaly).
 namespace csqlite
 
 /// What `sql.Db` has no words for: the state of the database behind it.

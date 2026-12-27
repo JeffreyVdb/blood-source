@@ -1,0 +1,368 @@
+/// GitHub-flavoured Markdown to HTML that is safe to put into our page.
+///
+/// The text comes from strangers. Blood's `md` reads it, and what it finds is written by `Page`, which knows
+/// a list of elements and attributes and escapes everything else. HTML in the text takes the same way.
+/// docs/HIGHLIGHTING.md describes the limits and what is deliberately different from GitHub.
+///
+/// Classes in the output, for the style sheet. There are no others, and no `style`. The few English words
+/// here are put into another language by `web/src/design/Rendered.tsx`, which finds them by these classes:
+///
+///     code        <pre class="code"><code><i class="kw">fn</i> <i class="fn">main</i>()</code></pre>
+///                 kw ty at fn st nu co, as in files. Code in a line is a plain <code>.
+///     anchor      <h2 id="user-content-setup">Setup<a class="anchor" href="#user-content-setup"
+///                   aria-label="Link to this section: Setup"></a></h2>
+///                 It is empty: the sign comes from the style sheet.
+///     table       <div class="table" role="region" aria-label="Table" tabindex="0"><table>
+///                   <thead><tr><th align="right">...</th></tr></thead><tbody>...</tbody></table></div>
+///     task        <li class="task"><input type="checkbox" disabled checked aria-label="Done"> text</li>
+///                 Without `checked` the label is "Not done". In a list with blank lines the box stands in the <p>.
+///     alert       <div class="alert note"><p class="alert-title">Note</p><p>...</p></div>
+///                 note, tip, important, warning or caution.
+///     remote-image
+///                 An image of another host, which is not loaded:
+///                 <a class="remote-image" href="https://..." rel="...">Image: build status</a>
+///                 or, inside a link, <a href="..."><span class="remote-image">build status</span></a>
+///     footnote-ref
+///                 <sup><a class="footnote-ref" id="user-content-fnref-1" href="#user-content-fn-1"
+///                   aria-label="Footnote 1">1</a></sup>
+///     footnotes   <section class="footnotes" aria-label="Footnotes"><ol><li id="user-content-fn-1"><p>...
+///                   <a class="footnote-back" href="#user-content-fnref-1"
+///                   aria-label="Back to reference 1">↩</a></p></li></ol></section>
+///     plain       <pre class="plain">...</pre>, from `plain_readme`.
+/// How it goes through the events follows Blood's own `pkg/md/render_html.blood` (MIT, Copyright (c) 2026 Anomaly).
+namespace markdown
+
+/// A longer text is shown as plain text.
+pub const MOST_SOURCE: u64 = 1024 * 1024
+/// Blocks of code in one page that get colours. Each costs its tables, however short it is.
+priv const MOST_COLOURED: u64 = 500
+/// Cells that a page may leave out of its tables and that are added.
+priv const MOST_PADDING: u64 = 50_000
+
+/// The state of one pass over a text.
+priv struct Pass {
+    /// What is open of the Markdown's own blocks. 0 for one that was left out.
+    priv open: Vec<u64>
+    /// The same within a line.
+    priv spans: Vec<u64>
+    /// The image whose description is being read.
+    priv image: std.bytes.Bytes
+    priv image_title: Option<str>
+    /// A box to be ticked that waits for its paragraph.
+    priv task: Option<bool>
+    /// This text is the list of notes, and so many of them have begun.
+    priv is_notes: bool
+    priv notes_begun: u64
+    priv coloured: u64
+    priv padding: u64
+}
+
+priv fn pass_new(is_notes: bool) -> Pass {
+    Pass {
+        open: [], spans: [], image: std.bytes.Bytes.new(), image_title: .None, task: .None, is_notes, notes_begun: 0,
+        coloured: 0, padding: 0,
+    }
+}
+
+/// Renders a page. The answer is safe to put into ours, whatever the text is. A text above `MOST_SOURCE`, or
+/// one whose HTML would grow out of proportion, is answered as `plain_readme` does.
+pub fn render(source: str, place: Place) -> str {
+    if source.len > MOST_SOURCE { return plain_readme(source) }
+    let p = page_new(source.len * 2 + 256, source.len * 8 + MOST_SOURCE)
+    if split_notes(source) is .Some((text, notes, links)) {
+        read_text(mut p, place, text, mut notes, false)
+        if notes.order.len() > 0 {
+            let list = as_list(mut notes, links)
+            read_text(mut p, place, list, mut notes, true)
+        }
+    } else {
+        let none = Notes { all: [], order: [] }
+        read_text(mut p, place, source, mut none, false)
+    }
+    if p.full { return plain_readme(source) }
+    p.out.into_str_lossy()
+}
+
+/// A README that is not Markdown: its text, escaped.
+pub fn plain_readme(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len + text.len / 16 + 32)
+    // A line feed right behind `<pre>` is not shown, so a first one has to stand twice.
+    out.push_str(if text.starts_with("\n") { "<pre class=\"plain\">\n" } else { "<pre class=\"plain\">" })
+    put_escaped(text, mut out)
+    out.push_str("</pre>\n")
+    out.into_str_lossy()
+}
+
+priv fn read_text(mut p: Page, place: Place, text: str, mut notes: Notes, is_notes: bool) {
+    let pass = pass_new(is_notes)
+    let stream = md.EventStream.new(.Gfm)
+    stream.feed(text, |batch, mut inlines| { put_blocks(mut p, place, batch, mut inlines, mut notes, mut pass) })
+    stream.finish(|batch, mut inlines| { put_blocks(mut p, place, batch, mut inlines, mut notes, mut pass) })
+    cut(mut p, 0)
+    if is_notes && pass.notes_begun > 0 { put_own(mut p, "</section>\n") }
+}
+
+priv fn put_blocks(mut p: Page, place: Place, batch: md.Batch, mut inlines: md.Inlines, mut notes: Notes, mut pass: Pass) {
+    let events = batch.events
+    let text = batch.text
+    // Set while the first paragraph of an alert is due, whose first line says which one it is.
+    let titled = false
+    for i in 0..events.len {
+        if p.full { return }
+        // What stands beside the list of notes are definitions of links that were none.
+        if pass.is_notes && pass.open.len() == 0 && !(events[i] is .Item { .. }) { continue }
+        match events[i] {
+            .Quote { count } => {
+                if count == 1 && pass.open.len() == 0 && alert_of(events, i, text) is .Some(kind) {
+                    let attrs = std.bytes.Bytes.new()
+                    put_attr(mut attrs, "class", "alert $kind")
+                    pass.open.push(begin(mut p, .Div, false, attrs.view_of()))
+                    put_own(mut p, "<p class=\"alert-title\">${alert_title(kind)}</p>\n")
+                    titled = true
+                } else {
+                    for _ in 0..count { pass.open.push(begin(mut p, .Blockquote, false, b"")) }
+                    put_own(mut p, "\n")
+                }
+            }
+            .EndQuote { count } => { close_blocks(mut p, mut pass, count); put_own(mut p, "\n") }
+            .Item { kind, position, task } => put_item(mut p, mut notes, mut pass, kind, position, task, events, i),
+            .EndItem => { end_note(mut p, notes, pass); close_blocks(mut p, mut pass, 1); put_own(mut p, "\n") }
+            .EndList { count, .. } => {
+                for _ in 0..count {
+                    end_note(mut p, notes, pass)
+                    close_blocks(mut p, mut pass, 2)
+                    put_own(mut p, "\n")
+                }
+            }
+            .Heading { level, text: span } => {
+                let el: El = match level { 1 => .H1, 2 => .H2, 3 => .H3, 4 => .H4, 5 => .H5, _ => .H6 }
+                let serial = begin(mut p, el, false, b"")
+                put_line(mut p, place, span.slice(text), mut inlines, mut notes, mut pass, false)
+                end(mut p, serial)
+                put_own(mut p, "\n")
+            }
+            .Para { text: span, .. } => {
+                let s = span.slice(text)
+                if titled {
+                    titled = false
+                    // Without its first line. It may have been the only one.
+                    s = s[std.num.min(std.bytes.find_byte(s, 0, s.len, 10) + 1, s.len)..s.len]
+                    if s.len == 0 { continue }
+                }
+                // Notes are always paragraphs, also in a list of one.
+                let tight = md.is_tight_para(events, i) && !(pass.is_notes && pass.open.len() == 2)
+                let serial = if tight { 0 } else { begin(mut p, .P, false, b"") }
+                put_tick(mut p, mut pass)
+                put_line(mut p, place, s, mut inlines, mut notes, mut pass, false)
+                if !tight { end(mut p, serial) }
+                put_own(mut p, "\n")
+            }
+            .Rule => { put_lone(mut p, .Hr, false, b""); put_own(mut p, "\n") }
+            .Code { info, text: span } => put_code(mut p, info.slice(text), span.slice(text), notes, mut pass),
+            .Raw { text: span } => {
+                if notes.all.len() == 0 { put_html(mut p, place, span.slice(text)) } else { put_html(mut p, place, restored(notes, span.slice(text)).view_of()) }
+            }
+            .Table { text: span, layout } => {
+                put_table(mut p, place, span.slice(text), batch.columns[layout.start..layout.end], layout.body, mut inlines, mut notes, mut pass)
+            }
+        }
+    }
+}
+
+/// Closes the innermost blocks of the Markdown.
+priv fn close_blocks(mut p: Page, mut pass: Pass, count: u64) {
+    for _ in 0..count { end(mut p, pass.open.pop() ?? return) }
+}
+
+/// The kind of alert that a quote is: `[!NOTE]` alone in its first line, and something below it.
+priv fn alert_of(events: [md.Block], i: u64, text: [u8]) -> Option<str> {
+    if i + 2 >= events.len { return .None }
+    let s = if events[i + 1] is .Para { text: span, .. } { span.slice(text) } else { return .None }
+    let end = std.bytes.find_byte(s, 0, s.len, 10)
+    if end > 20 || (end == s.len && events[i + 2] is .EndQuote { .. }) { return .None }
+    match std.text.trim(lower_of(s[0..end])) {
+        "[!note]" => .Some("note"),
+        "[!tip]" => .Some("tip"),
+        "[!important]" => .Some("important"),
+        "[!warning]" => .Some("warning"),
+        "[!caution]" => .Some("caution"),
+        _ => .None,
+    }
+}
+
+priv fn alert_title(kind: str) -> str {
+    match kind { "note" => "Note", "tip" => "Tip", "important" => "Important", "warning" => "Warning", _ => "Caution" }
+}
+
+priv fn put_item(
+    mut p: Page, mut notes: Notes, mut pass: Pass, kind: md.ListKind, position: md.ItemPosition, task: md.TaskState,
+    events: [md.Block], i: u64,
+) {
+    let is_note = pass.is_notes && pass.open.len() <= 1
+    if position is .First { .. } {
+        if is_note && pass.notes_begun == 0 { put_own(mut p, "<section class=\"footnotes\" aria-label=\"Footnotes\">\n") }
+        let attrs = std.bytes.Bytes.new()
+        let el: El = match kind {
+            .Bullet => .Ul,
+            .Ordered { start } => { if start != 1 { put_attr(mut attrs, "start", "$start") }; .Ol }
+        }
+        pass.open.push(begin(mut p, el, false, attrs.view_of()))
+        put_own(mut p, "\n")
+    }
+    let attrs = std.bytes.Bytes.new()
+    if is_note {
+        pass.notes_begun += 1
+        if pass.notes_begun <= notes.order.len() {
+            put_attr(mut attrs, "id", "${PREFIX}fn-${notes.all[notes.order[pass.notes_begun - 1]].name}")
+        }
+    }
+    if !(task is .None) { put_attr(mut attrs, "class", "task") }
+    // An item whose list was left out is left out too.
+    let list = if pass.open.len() > 0 { pass.open[pass.open.len() - 1] } else { 0 }
+    pass.open.push(if list == 0 { 0 } else { begin(mut p, .Li, false, attrs.view_of()) })
+    if task is .None { return }
+    pass.task = .Some(task is .Checked)
+    if !(i + 1 < events.len && events[i + 1] is .Para { .. }) { put_tick(mut p, mut pass) }
+}
+
+/// Ends a note with its links back.
+priv fn end_note(mut p: Page, notes: Notes, pass: Pass) {
+    if !pass.is_notes || pass.open.len() != 2 { return }
+    if pass.notes_begun == 0 || pass.notes_begun > notes.order.len() { return }
+    // Close what HTML in the note left open.
+    let li = pass.open[1]
+    while p.open.len() > 0 && p.open[p.open.len() - 1].serial > li { pop_open(mut p) }
+    put_links_back(mut p, notes, notes.order[pass.notes_begun - 1])
+}
+
+/// Writes the box of a task.
+priv fn put_tick(mut p: Page, mut pass: Pass) {
+    let done = pass.task ?? return
+    pass.task = .None
+    put_own(mut p, if done { "<input type=\"checkbox\" disabled checked aria-label=\"Done\"> " } else { "<input type=\"checkbox\" disabled aria-label=\"Not done\"> " })
+}
+
+priv fn put_code(mut p: Page, info: [u8], code: [u8], notes: Notes, mut pass: Pass) {
+    if p.images > 0 || p.full || !make_room(mut p, .Pre, false) { return }
+    let language = highlight.language_of_fence(std.text.trim(std.text.from_utf8_lossy(info)))
+    if !(language is .Plain) {
+        pass.coloured += 1
+        if pass.coloured > MOST_COLOURED { language = .Plain }
+    }
+    p.out.push_str("<pre class=\"code\"><code>")
+    if notes.all.len() == 0 { highlight.write_html(std.text.from_utf8_lossy(code), language, mut p.out) }
+    else { highlight.write_html(std.text.from_utf8_lossy(restored(notes, code).view_of()), language, mut p.out) }
+    p.out.push_str("</code></pre>\n")
+    if p.out.len() > p.most { p.full = true }
+}
+
+priv fn put_table(
+    mut p: Page, place: Place, s: [u8], columns: [md.TableColumn], body: u64, mut inlines: md.Inlines, mut notes: Notes,
+    mut pass: Pass,
+) {
+    let table = begin(mut p, .Table, false, b"")
+    if table == 0 { return }
+    let head = begin(mut p, .Thead, false, b"")
+    let row = begin(mut p, .Tr, false, b"")
+    for c in columns {
+        let cell = begin(mut p, .Th, false, align_of(c.align))
+        put_line(mut p, place, c.cell.slice(s), mut inlines, mut notes, mut pass, true)
+        end(mut p, cell)
+    }
+    end(mut p, row)
+    end(mut p, head)
+    put_own(mut p, "\n")
+    let rows: u64 = 0
+    let spans: Vec<md.Span> = []
+    let at = body
+    while at < s.len && !p.full {
+        let stop = std.bytes.find_byte(s, at, s.len, 10)
+        let one = s[at..stop]
+        at = stop + 1
+        if rows == 0 { rows = begin(mut p, .Tbody, false, b"") }
+        md.split_table_row(one, mut spans)
+        let r = begin(mut p, .Tr, false, b"")
+        for k in 0..columns.len {
+            if k >= spans.len() {
+                // A row may be short. Filling it up costs more than it took to write.
+                pass.padding += 1
+                if pass.padding > MOST_PADDING { break }
+            }
+            let cell = begin(mut p, .Td, false, align_of(columns[k].align))
+            if k < spans.len() { put_line(mut p, place, spans[k].slice(one), mut inlines, mut notes, mut pass, true) }
+            end(mut p, cell)
+        }
+        end(mut p, r)
+        put_own(mut p, "\n")
+    }
+    end(mut p, table)
+    put_own(mut p, "\n")
+}
+
+priv fn align_of(align: md.Align) -> [u8] {
+    match align { .None => b"", .Left => b" align=\"left\"", .Right => b" align=\"right\"", .Center => b" align=\"center\"" }
+}
+
+/// Reads what stands within a line: emphasis, links, code, images.
+priv fn put_line(
+    mut p: Page, place: Place, s: [u8], mut inlines: md.Inlines, mut notes: Notes, mut pass: Pass, cell: bool,
+) {
+    pass.spans.clear()
+    if cell { inlines.parse_cell(s, |ev| { put_inline(mut p, place, ev, mut notes, mut pass) }) }
+    else { inlines.parse(s, |ev| { put_inline(mut p, place, ev, mut notes, mut pass) }) }
+}
+
+priv fn put_inline(mut p: Page, place: Place, ev: md.Inline, mut notes: Notes, mut pass: Pass) {
+    if p.full { return }
+    let marked = notes.all.len() > 0
+    match ev {
+        .Text { text } => put_prose(mut p, mut notes, text),
+        .Code { text } => {
+            let code = begin(mut p, .Code, false, b"")
+            if marked { put_text(mut p, restored(notes, text).view_of()) } else { put_text(mut p, text) }
+            end(mut p, code)
+        }
+        .Html { text } => if p.images == 0 { if marked { put_html(mut p, place, restored(notes, text).view_of()) } else { put_html(mut p, place, text) } },
+        .Autolink { kind, text, .. } => {
+            let dest = std.bytes.Bytes.new()
+            if kind is .Email { dest.push_str("mailto:") }
+            if kind is .Www { dest.push_str("http://") }
+            let shown = restored(notes, text)
+            dest.push_bytes(shown.view_of())
+            // An address in angle brackets always has a scheme, so it is never a path of the repository.
+            let link = begin_link(mut p, place, dest.view_of(), .None, .None, false)
+            put_text(mut p, shown.view_of())
+            end(mut p, link)
+        }
+        .Open { tag } => pass.spans.push(begin(mut p, match tag { .Em => .Em, .Strong => .Strong, .Del => .Del }, false, b"")),
+        .Close { .. } | .EndLink => end(mut p, pass.spans.pop() ?? 0),
+        .Link { dest, title, .. } => {
+            let link = if !marked { begin_link(mut p, place, dest, title, .None, false) } else {
+                let to = restored(notes, dest)
+                if title is .Some(t) { let said = restored(notes, t); begin_link(mut p, place, to.view_of(), .Some(said.view_of()), .None, false) }
+                else { begin_link(mut p, place, to.view_of(), .None, .None, false) }
+            }
+            pass.spans.push(link)
+        }
+        .Image { dest, title, .. } => {
+            p.images += 1
+            if p.images > 1 { return }
+            p.alt.clear()
+            pass.image = restored(notes, dest)
+            pass.image_title = if title is .Some(t) { .Some(std.text.from_utf8_lossy(restored(notes, t).view_of())) } else { .None }
+        }
+        .EndImage => {
+            if p.images > 0 { p.images -= 1 }
+            if p.images > 0 { return }
+            let alt = std.bytes.Bytes.new()
+            alt.push_bytes(p.alt.view_of())
+            if pass.image_title is .Some(t) { let said: [u8] = t; put_image(mut p, place, pass.image.view_of(), alt.view_of(), .Some(said), b"") }
+            else { put_image(mut p, place, pass.image.view_of(), alt.view_of(), .None, b"") }
+        }
+        .Break { kind } => {
+            if p.images > 0 { put_text(mut p, b" "); return }
+            if kind is .Hard { put_lone(mut p, .Br, false, b"") }
+            put_text(mut p, b"\n")
+        }
+    }
+}

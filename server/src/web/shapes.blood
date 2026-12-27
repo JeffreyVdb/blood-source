@@ -111,7 +111,7 @@ pub fn read_visibility(word: Option<str>) -> Option<bool> fails { Refusal } {
         .None | .Some("") => .None,
         .Some("public") => .Some(false),
         .Some("private") => .Some(true),
-        .Some(_) => fail refuse(422, "The visibility can be public or private."),
+        .Some(_) => fail refuse(422, .BadVisibility),
     }
 }
 
@@ -125,7 +125,7 @@ pub fn account_at(call: httpd.Call, who: bs.access.Subject, name: str) -> bs.acc
     for i in 0..std.num.min(pattern.len(), parts.len()) { if pattern[i] == "{$name}" { parts[i] = found.account.name.clone() } }
     let query = if call.raw_query() == "" { "" } else { "?${call.raw_query()}" }
     fail Refusal {
-        status: 307, message: "The account has another name now.", location: .Some("${std.text.join(parts, "/")}$query"),
+        status: 307, code: .AccountRenamed, location: .Some("${std.text.join(parts, "/")}$query"),
     }
 }
 

@@ -9,6 +9,10 @@ pub struct Found {
     pub renamed: bool,
 }
 
+/// What an account is or was made. Only administrators can tell.
+@derive(Copy, Eq, Show)
+pub enum Standing { Administrator, Disabled }
+
 /// Which accounts a list has.
 @derive(Eq, Show)
 pub struct Filter {
@@ -17,6 +21,12 @@ pub struct Filter {
     pub kind: Option<Kind> = .None,
     /// Only people and agents.
     pub no_organisations: bool = false,
+    /// The latest first, in place of the order of their names.
+    pub newest_first: bool = false,
+    /// For administrators. For everybody else the list is empty.
+    pub standing: Option<Standing> = .None,
+    /// Only the agents of this person. For administrators too.
+    pub owner: Option<i64> = .None,
 }
 
 @derive(Eq, Show)
@@ -65,7 +75,7 @@ pub service Accounts {
     fn get(who: bs.access.Subject, id: i64) -> Account fails { Problem };
     /// By name, also by one the account had before.
     fn find(who: bs.access.Subject, name: str) -> Found fails { Problem };
-    /// In the order of their names. Disabled accounts are listed for administrators only.
+    /// Disabled accounts are listed for administrators only.
     fn list(who: bs.access.Subject, filter: Filter, page: bs.db.Page) -> bs.db.Listed<Account> fails { Problem };
     /// For administrators. Everybody else comes with an invitation.
     fn create_person(who: bs.access.Subject, person: NewPerson) -> Account fails { Problem };
@@ -220,16 +230,19 @@ priv fn list_accounts(who: bs.access.Subject, filter: Filter, page: bs.db.Page) 
     } else { require(who, .ReadAccount, .Account { id: 0, belongs_to: .None })? }
     let v = viewer(who)
     let kind: Option<str> = if filter.kind is .Some(k) { .Some(k.word()) } else { .None }
+    let standing: Option<str> = match filter.standing { .Some(.Administrator) => .Some("administrator"), .Some(.Disabled) => .Some("disabled"), .None => .None }
     let pattern = bs.db.containing(std.text.ascii_lower_str(filter.text))
     let wanted = sql"a.deleted_at IS NULL AND ($kind IS NULL OR a.kind = $kind)
         AND (NOT ${filter.no_organisations} OR a.kind <> 'organisation')
         AND (a.name_key LIKE $pattern ESCAPE '\\' OR lower(a.full_name) LIKE $pattern ESCAPE '\\')
+        AND (${filter.owner} IS NULL OR (${v.sees_all} AND a.owner_id = ${filter.owner}))
+        AND ($standing IS NULL OR (${v.sees_all} AND ($standing = 'administrator' AND a.is_admin = 1 OR $standing = 'disabled' AND a.disabled_at IS NOT NULL)))
         AND (${v.sees_all} OR a.disabled_at IS NULL)
         AND (${v.sees_all} OR a.is_private = 0
             OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = a.id AND m.account_id = ${v.member}))"
     let total = bs.db.number(sql"SELECT count(*) FROM accounts a WHERE $wanted")?
     let found = bs.db.all<Account>(sql"SELECT ${columns()} FROM accounts a WHERE $wanted
-        ORDER BY a.name_key LIMIT ${page.size()} OFFSET ${page.offset()}")?
+        ORDER BY CASE WHEN ${filter.newest_first} THEN -a.id END, a.name_key LIMIT ${page.size()} OFFSET ${page.offset()}")?
     let items: Vec<Account> = []
     for a in move found { items.push(show(who, a)?) }
     bs.db.Listed { items, total }
@@ -246,7 +259,7 @@ priv fn insert_agent(who: bs.access.Subject, person: i64, agent: NewAgent) -> Ac
     let owner = load_managed(who, person)?
     if owner.kind != .Person { fail Problem.WrongKind }
     let has = bs.db.number(sql"SELECT count(*) FROM accounts WHERE owner_id = $person AND deleted_at IS NULL")?
-    if has >= MOST_AGENTS.to_i64() { fail Problem.TooMany { what: "agents", most: MOST_AGENTS } }
+    if has >= MOST_AGENTS.to_i64() { fail Problem.TooMany { what: .Agents, most: MOST_AGENTS } }
     let NewAgent { name, full_name, description } = agent.clone()
     insert(Draft { kind: .Agent, name, full_name, description, owner_id: .Some(person) }, who.account_id())?
 }
@@ -261,9 +274,9 @@ priv fn update_in(who: bs.access.Subject, id: i64, changes: Changes) -> Account 
     require_owner(who, a)?
     let Changes { full_name, description, website, location, is_private } = changes.clone()
     if is_private is .Some(_) && a.kind != .Organisation { fail Problem.WrongKind }
-    if full_name is .Some(text) { check_text("full name", text, MOST_IN_FULL_NAME)? }
-    if description is .Some(text) { check_text("description", text, MOST_IN_DESCRIPTION)? }
-    if location is .Some(text) { check_text("location", text, MOST_IN_LOCATION)? }
+    if full_name is .Some(text) { check_text(.FullName, text, MOST_IN_FULL_NAME)? }
+    if description is .Some(text) { check_text(.Description, text, MOST_IN_DESCRIPTION)? }
+    if location is .Some(text) { check_text(.Location, text, MOST_IN_LOCATION)? }
     if website is .Some(text) { check_website(text)? }
     let _ = bs.db.run(sql"UPDATE accounts SET full_name = COALESCE($full_name, full_name), description = COALESCE($description, description),
         website = COALESCE($website, website), location = COALESCE($location, location),

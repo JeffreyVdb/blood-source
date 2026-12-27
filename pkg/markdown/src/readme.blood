@@ -1,0 +1,40 @@
+/// Which file of a folder is shown below its list of files.
+namespace markdown
+
+@derive(Copy, Eq, Show)
+pub struct Readme {
+    /// Its place in the names that were given.
+    pub index: u64
+    /// Whether `render` reads it. Otherwise it is for `plain_readme`.
+    pub is_markdown: bool
+}
+
+/// Picks the README of a folder from the names of its files: Markdown first, then plain text, then other
+/// kinds of markup, which show as plain text. Upper and lower case do not matter.
+pub fn pick_readme(names: [str]) -> Option<Readme> {
+    let best: Option<Readme> = .None
+    let best_rank: u64 = std.u64.MAX
+    for i in 0..names.len {
+        let rank = readme_rank(names[i]) ?? continue
+        // Of `README.md` and `readme.md` the first in the list wins, which in Git is the one in capitals.
+        if rank < best_rank {
+            best = .Some(Readme { index: i, is_markdown: rank < FIRST_PLAIN })
+            best_rank = rank
+        }
+    }
+    best
+}
+
+priv const FIRST_PLAIN: u64 = 6
+
+priv fn readme_rank(name: str) -> Option<u64> {
+    if name.len > 32 { return .None }
+    let endings = [
+        "readme.md", "readme.markdown", "readme.mdown", "readme.mkdn", "readme.mkd", "readme.mdwn",
+        "readme", "readme.txt", "readme.text", "readme.rst", "readme.adoc", "readme.asciidoc", "readme.org",
+        "readme.rdoc", "readme.textile", "readme.pod", "readme.wiki", "readme.1st",
+    ]
+    let low = std.text.ascii_lower_str(name)
+    for i in 0..endings.len { if low == endings[i] { return .Some(i) } }
+    .None
+}

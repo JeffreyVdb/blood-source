@@ -1,0 +1,269 @@
+/// The data of the pages of our own interface: `/api/blood-source/v1/page` followed by the address of
+/// the page. docs/WEB.md says what each answer holds.
+///
+/// Four files share the addresses: [[browse]] for files, [[history]] for commits, branches and tags,
+/// [[people]] for everything outside repositories, and [[settings]]. Each has `routes` with ids below
+/// 100 and `handle`, like a subject of `bs.web`. This file has what they share: a page of a
+/// repository begins with [[show]], finds its commit with [[point_in]], and ends with [[reply]].
+namespace bs.web.page
+
+// The number of each file. The id of a route here is this number times `IDS`, plus its own.
+priv const BROWSE: u32 = 1
+priv const HISTORY: u32 = 2
+priv const PEOPLE: u32 = 3
+priv const SETTINGS: u32 = 4
+priv const IDS: u32 = 100
+
+/// What all addresses here begin with.
+pub const BASE: str = "/api/blood-source/v1/page"
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let all: Vec<bs.web.Route> = []
+    add(mut all, BROWSE, bs.web.page.browse.routes())
+    add(mut all, HISTORY, bs.web.page.history.routes())
+    add(mut all, PEOPLE, bs.web.page.people.routes())
+    add(mut all, SETTINGS, bs.web.page.settings.routes())
+    all
+}
+
+/// A page has a small id of its file, and only the address behind [[BASE]].
+priv fn add(mut all: Vec<bs.web.Route>, file: u32, move routes: Vec<bs.web.Route>) {
+    for r in move routes {
+        let bs.web.Route { method, path, id, policy } = move r
+        all.push(bs.web.Route { method, path: "$BASE$path", id: file * IDS + id, policy })
+    }
+}
+
+/// The page at `path`, such as `/{owner}/{repo}/branches`.
+pub fn page_at(path: str, id: u32) -> bs.web.Route { bs.web.Route { method: .Get, path: path.clone(), id } }
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    bs.web.say_for_whom(mut call)
+    match id / IDS {
+        BROWSE => bs.web.page.browse.handle(mut call, id % IDS)?,
+        HISTORY => bs.web.page.history.handle(mut call, id % IDS)?,
+        PEOPLE => bs.web.page.people.handle(mut call, id % IDS)?,
+        SETTINGS => bs.web.page.settings.handle(mut call, id % IDS)?,
+        _ => (),
+    }
+}
+
+/// Answers that are larger are packed once and kept, by the hash of what is in them.
+priv const KEEP_FROM: u64 = 16_384
+
+/// Answers with the data of a page. The client gets it only if it does not have the same already.
+pub fn reply<T: std.Json>(mut call: httpd.Call, data: T) needs { httpd.Io, bs.browse.Cache } fails { httpd.Error } {
+    reply_encoded(mut call, std.bytes.of_str(std.json.encode(data)))?
+}
+
+/// The same for JSON that is written already.
+pub fn reply_encoded(mut call: httpd.Call, move body: Vec<u8>) needs { httpd.Io, bs.browse.Cache } fails { httpd.Error } {
+    let hash: [u8; 32] = [0; 32]
+    std.crypto.sha256_into(body, mut hash)
+    let tag = std.text.to_hex(hash[0..16].to_vec())
+    let packs = bs.web.takes_gzip(mut call)
+    // Packed it is another file, so it has another name.
+    if bs.web.is_known(mut call, if packs { "$tag-gz" } else { tag })? { return }
+    if !packs || body.len() < bs.web.PACK_FROM { return bs.web.reply_bytes(mut call, 200, body, false)? }
+    let key = "packed/${std.text.to_hex(hash.to_vec())}"
+    if body.len() >= KEEP_FROM && bs.browse.Cache.get(key) is .Some(packed) { return bs.web.reply_bytes(mut call, 200, packed, true)? }
+    let packed = std.compress.gzip.compress_level(body, bs.browse.PACK_LEVEL)
+    if body.len() >= KEEP_FROM { bs.browse.Cache.put(key, packed) }
+    bs.web.reply_bytes(mut call, 200, packed, true)?
+}
+
+/// `Repo` of docs/WEB.md: what the head of every page of a repository shows.
+@derive(std.Json)
+pub struct RepoShape {
+    pub id: i64,
+    pub owner: str,
+    pub owner_kind: str,
+    pub name: str,
+    pub description: str,
+    pub website: str,
+    pub private: bool,
+    pub archived: bool,
+    pub empty: bool,
+    pub default_branch: str,
+    pub object_format: str,
+    pub permission: str,
+    pub clone_http: str,
+    pub clone_ssh: str,
+    pub branches: i64,
+    pub tags: i64,
+    pub pushed_at: Option<str>,
+}
+
+/// `Point` of docs/WEB.md: a commit, and what the address calls it.
+@derive(std.Json)
+pub struct PointShape {
+    /// `branch`, `tag` or `commit`.
+    pub kind: str,
+    pub name: str,
+    pub commit: str,
+}
+
+/// `Person` of docs/WEB.md.
+@derive(std.Json)
+pub struct PersonShape { pub name: str, pub account: Option<str>, pub agent: bool }
+
+/// `CommitLine` of docs/WEB.md.
+@derive(std.Json)
+pub struct CommitLine {
+    pub id: str,
+    pub subject: str,
+    pub author: PersonShape,
+    pub authored_at: str,
+    pub committer: PersonShape,
+    pub committed_at: str,
+}
+
+/// The repository of a page, for whoever asked.
+pub struct Shown {
+    pub at: bs.web.At,
+    /// For `bs.browse`.
+    pub place: bs.browse.Place,
+    pub repo: RepoShape,
+}
+
+/// The repository of the address, if whoever asks may do `action` with it. Every page of a repository
+/// begins with this, and nothing before it says that there is a repository.
+pub fn show(call: httpd.Call, action: bs.access.Action) -> Shown needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, action)?
+    let r = at.it.clone()
+    let count = bs.browse.Refs.count(r.id)?
+    let site = bs.web.site_url(call)
+    let repo = RepoShape {
+        id: r.id, owner: r.owner.clone(), owner_kind: owner_kind(at.who, r.owner_id)?, name: r.name.clone(), description: r.description.clone(),
+        website: r.website.clone(), private: r.is_private, archived: r.archived_at is .Some(_), empty: r.is_empty, default_branch: r.default_branch.clone(),
+        object_format: r.object_format.name(), permission: permission_word(r.permission), clone_http: "${bs.web.page_url(site, r)}.git", clone_ssh: bs.web.ssh_url(site, r),
+        branches: count.branches, tags: count.tags, pushed_at: if r.pushed_at is .Some(ms) { .Some(bs.web.time_text(ms)) } else { .None },
+    }
+    Shown { place: at.place(), repo, at }
+}
+
+/// Only an organisation can be hidden from somebody who sees a repository of it.
+priv fn owner_kind(who: bs.access.Subject, id: i64) -> str needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    for asker in [bs.access.Subject.Stranger, who.clone()] {
+        match try bs.accounts.Accounts.get(asker, id) {
+            .Ok(a) => return a.kind.word(),
+            .Err(.NotFound) | .Err(.Refused(_)) => (),
+            .Err(e) => fail e,
+        }
+    }
+    "organisation"
+}
+
+pub fn permission_word(p: bs.access.Permission) -> str {
+    match p { .Owner => "owner", .Admin => "admin", .Write => "write", .Read | .None => "read" }
+}
+
+/// How many pages of organisations [[organisations_of]] reads. Nobody is in that many.
+priv const MOST_PAGES: u64 = 10
+
+/// The organisations that whoever asks belongs to.
+pub fn organisations_of(me: bs.identify.Caller) -> Vec<bs.organisations.Membership> needs { bs.organisations.Organisations } fails { bs.accounts.Problem } {
+    let out: Vec<bs.organisations.Membership> = []
+    for page in 1..MOST_PAGES + 1 {
+        let found = bs.organisations.Organisations.of_account(me.subject, me.account, bs.db.Page { page, limit: bs.db.MOST_ON_PAGE })?
+        for m in found.items { out.push(m.clone()) }
+        if out.len().to_i64() >= found.total || found.items.is_empty() { break }
+    }
+    out
+}
+
+/// A commit, and a path in it.
+pub struct Here {
+    pub point: PointShape,
+    pub commit: bs.vcs.ObjectId,
+    pub path: bs.vcs.TreePath,
+}
+
+/// What `/{kind}/*rest` of the address speaks of: `kind` is `branch`, `tag` or `commit`, and `rest` a
+/// name with a path behind it. See [[find_here]].
+pub fn point_in(call: httpd.Call, s: Shown) -> Here needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    find_here(s, bs.web.word(call, "kind")?, bs.web.unescape(call.request().param(3) ?? ""))?
+}
+
+/// Whether the page asks again for what an earlier answer left out, and waits for it. What is found is in
+/// this answer, because the cache need not have room for it.
+pub fn is_patient(call: httpd.Call) -> bool { (call.query("patient") ?? "") == "1" }
+
+/// How long this answer may look for something that is not needed at once.
+pub fn time_for(call: httpd.Call) -> u64 { if is_patient(call) { bs.browse.PATIENT_MS } else { bs.browse.PAGE_MS } }
+
+/// The table of branches and tags says where the name ends and the path begins. A commit needs no
+/// table: an id has no `/`.
+pub fn find_here(s: Shown, kind: str, rest: [u8]) -> Here needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let known: Option<bs.browse.RefKind> = match kind { "branch" => .Some(.Branch), "tag" => .Some(.Tag), "commit" => .None, _ => fail bs.web.missing() }
+    if known is .Some(one) {
+        let split = bs.browse.Refs.split(s.repo.id, one, rest)? ?? fail bs.web.missing()
+        let target = bs.vcs.ObjectId.parse(split.found.target) ?? fail bs.web.broken("the table refs has ${split.found.target} as an id")
+        // A branch is always a commit. A tag can lead to one through others, or to something else.
+        let commit = if one is .Branch { target } else { commit_or_missing(s, target)? }
+        return Here { point: PointShape { kind: one.word(), name: split.found.name.clone(), commit: commit.hex() }, commit, path: path_of(split.rest)? }
+    }
+    let end = std.bytes.find_byte(rest, 0, rest.len(), '/')
+    let text = std.text.from_utf8_lossy(rest[0..end])
+    let commit = if s.at.object(text) is .Some(id) { commit_or_missing(s, id)? } else {
+        bs.web.from_git(try bs.vcs.VersionControl.resolve(s.at.git, .Commit(text)))?
+    }
+    let id = commit.hex()
+    Here { point: PointShape { kind: "commit", name: id.clone(), commit: id }, commit, path: path_of(rest[std.num.min(end + 1, rest.len())..rest.len()])? }
+}
+
+/// The default branch, or `None` if nobody has pushed it yet.
+pub fn default_point(s: Shown) -> Option<Here> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let name = std.bytes.of_str(s.repo.default_branch)
+    let split = bs.browse.Refs.split(s.repo.id, .Branch, name)?
+    if split is .Some(one) && one.rest.is_empty() { .Some(find_here(s, "branch", name)?) } else { .None }
+}
+
+priv fn commit_or_missing(s: Shown, id: bs.vcs.ObjectId) -> bs.vcs.ObjectId needs { bs.web.Services } fails { bs.web.Refusal } {
+    match try bs.browse.commit_of(s.place, id) {
+        .Ok(commit) => commit,
+        .Err(.NotFound) | .Err(.WrongKind) => fail bs.web.missing(),
+        .Err(e) => fail bs.web.refusal_of_git(e),
+    }
+}
+
+priv fn path_of(bytes: [u8]) -> bs.vcs.TreePath fails { bs.web.Refusal } {
+    let end = if bytes.len() > 0 && bytes[bytes.len() - 1] == '/' { bytes.len() - 1 } else { bytes.len() }
+    bs.vcs.TreePath.parse(bytes[0..end]) ?? fail bs.web.missing()
+}
+
+/// Turns what commits say into people of this server. Make one for each answer: it remembers whom it
+/// asked for, and names can change.
+pub struct Faces { priv authors: bs.web.Authors }
+
+pub fn Faces.new(call: httpd.Call) -> Faces needs { bs.web.Front } { Faces { authors: bs.web.Authors.new(bs.web.site_url(call)) } }
+
+pub fn Faces.person(mut f: Faces, s: bs.browse.Signature) -> PersonShape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let found = f.authors.account(s.email)?
+    PersonShape {
+        name: s.name.clone(), account: if found is .Some(a) { .Some(a.name.clone()) } else { .None },
+        agent: if found is .Some(a) { a.kind is .Agent } else { false },
+    }
+}
+
+pub fn Faces.line(mut f: Faces, l: bs.browse.Line) -> CommitLine needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    CommitLine {
+        id: l.id.clone(), subject: l.subject.clone(), author: f.person(l.author)?, authored_at: bs.web.time_there(l.author.seconds, l.author.zone),
+        committer: f.person(l.committer)?, committed_at: bs.web.time_there(l.committer.seconds, l.committer.zone),
+    }
+}
+
+/// A page of a repository that has only its head yet. For addresses whose data is still to come.
+@derive(std.Json)
+pub struct Bare {
+    pub page: str,
+    pub repo: RepoShape,
+    @std.Json(omit_empty)
+    pub point: Option<PointShape> = .None,
+    @std.Json(omit_empty)
+    pub path: Option<str> = .None,
+}
+
+/// A page outside repositories that has nothing but its name yet.
+@derive(std.Json)
+pub struct Name { pub page: str }

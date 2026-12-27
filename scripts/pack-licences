@@ -1,0 +1,452 @@
+#!/usr/bin/env python3
+"""Turns the licence templates of SPDX into fingerprints that bs.licences compares files with.
+
+  scripts/pack-licences [directory]
+
+The directory has template/ and json/details/ of https://github.com/spdx/license-list-data at the tag in LIST.
+Without it they are downloaded. This writes server/src/licences/fingerprints.blood, which is in Git, so only
+somebody who adds a licence needs to run it. No text of SPDX goes into the file: only numbers of words and
+hashes. docs/LICENCES.md explains the format and how to add a licence.
+
+Words are made here as server/src/licences/words.blood makes them. If the two differ, the tests in
+licences_tests.blood fail, because then no text matches its fingerprint.
+"""
+import json
+import pathlib
+import re
+import struct
+import sys
+import urllib.request
+
+LIST = "v3.29.0"
+SOURCE = f"https://raw.githubusercontent.com/spdx/license-list-data/{LIST}/"
+TARGET = pathlib.Path(__file__).resolve().parents[1] / "server/src/licences/fingerprints.blood"
+
+# Our identifier, and the name of SPDX's file.
+TEXTS = [
+    ("0BSD", "0BSD"), ("AGPL-3.0", "AGPL-3.0-only"), ("Apache-2.0", "Apache-2.0"), ("Artistic-2.0", "Artistic-2.0"),
+    ("BlueOak-1.0.0", "BlueOak-1.0.0"), ("BSD-2-Clause", "BSD-2-Clause"), ("BSD-3-Clause", "BSD-3-Clause"),
+    ("BSD-3-Clause-Clear", "BSD-3-Clause-Clear"), ("BSL-1.0", "BSL-1.0"), ("BUSL-1.1", "BUSL-1.1"),
+    ("CC-BY-4.0", "CC-BY-4.0"), ("CC-BY-SA-4.0", "CC-BY-SA-4.0"), ("CC0-1.0", "CC0-1.0"),
+    ("Elastic-2.0", "Elastic-2.0"), ("EPL-2.0", "EPL-2.0"), ("EUPL-1.2", "EUPL-1.2"), ("GPL-2.0", "GPL-2.0-only"),
+    ("GPL-3.0", "GPL-3.0-only"), ("ISC", "ISC"), ("LGPL-2.1", "LGPL-2.1-only"), ("LGPL-3.0", "LGPL-3.0-only"),
+    ("MIT", "MIT"), ("MIT-0", "MIT-0"), ("MPL-2.0", "MPL-2.0"), ("MS-PL", "MS-PL"),
+    ("MulanPSL-2.0", "MulanPSL-2.0"), ("NCSA", "NCSA"), ("OFL-1.1", "OFL-1.1"), ("PostgreSQL", "PostgreSQL"),
+    ("Python-2.0", "Python-2.0"), ("Ruby", "Ruby"), ("SSPL-1.0", "SSPL-1.0"), ("Unlicense", "Unlicense"),
+    ("Vim", "Vim"), ("WTFPL", "WTFPL"), ("Zlib", "Zlib"),
+]
+
+# The names of the variants of bs.licences.Licence.
+VARIANTS = {
+    "0BSD": "Bsd0",
+    "AGPL-3.0": "Agpl3",
+    "Apache-2.0": "Apache2",
+    "Artistic-2.0": "Artistic2",
+    "BlueOak-1.0.0": "BlueOak1",
+    "BSD-2-Clause": "Bsd2",
+    "BSD-3-Clause": "Bsd3",
+    "BSD-3-Clause-Clear": "Bsd3Clear",
+    "BSL-1.0": "Boost1",
+    "BUSL-1.1": "Busl11",
+    "CC-BY-4.0": "CcBy4",
+    "CC-BY-SA-4.0": "CcBySa4",
+    "CC0-1.0": "Cc0",
+    "Elastic-2.0": "Elastic2",
+    "EPL-2.0": "Epl2",
+    "EUPL-1.2": "Eupl12",
+    "GPL-2.0": "Gpl2",
+    "GPL-3.0": "Gpl3",
+    "ISC": "Isc",
+    "LGPL-2.1": "Lgpl21",
+    "LGPL-3.0": "Lgpl3",
+    "MIT": "Mit",
+    "MIT-0": "Mit0",
+    "MPL-2.0": "Mpl2",
+    "MS-PL": "MsPl",
+    "MulanPSL-2.0": "MulanPsl2",
+    "NCSA": "Ncsa",
+    "OFL-1.1": "Ofl11",
+    "PostgreSQL": "PostgreSql",
+    "Python-2.0": "Python2",
+    "Ruby": "Ruby",
+    "SSPL-1.0": "Sspl1",
+    "Unlicense": "Unlicense",
+    "Vim": "Vim",
+    "WTFPL": "Wtfpl",
+    "Zlib": "Zlib",
+}
+
+# The notices that the authors of a licence ask people to put into their files. Many projects put only that into
+# LICENSE. What SPDX has before the given words is the name of the program and a copyright line.
+NOTICES = [
+    ("Apache-2.0", "Apache-2.0", "Licensed under the Apache"),
+    ("GPL-2.0-only", "GPL-2.0-only", "This program is"), ("GPL-2.0-or-later", "GPL-2.0-or-later", "This program is"),
+    ("GPL-3.0-only", "GPL-3.0-only", "This program is"), ("GPL-3.0-or-later", "GPL-3.0-or-later", "This program is"),
+    ("AGPL-3.0-only", "AGPL-3.0-only", "This program is"), ("AGPL-3.0-or-later", "AGPL-3.0-or-later", "This program is"),
+    ("LGPL-2.1-only", "LGPL-2.1-only", "This library is"), ("LGPL-2.1-or-later", "LGPL-2.1-or-later", "This library is"),
+    ("MPL-2.0", "MPL-2.0", "This Source Code Form"),
+]
+
+# Where SPDX's templates are narrower than the copies people have. Every change says why.
+OPTIONAL = ("<<beginOptional>>", "<<endOptional>>")
+
+
+def either(*texts):
+    return f'<<var;name="either";original="{texts[0]}";match="{"|".join(map(re.escape, texts))}">>'
+
+
+GAP = '<<var;name="gap";original="x";match=".{1,99}">>'
+def optional(text):
+    return OPTIONAL[0] + text + OPTIONAL[1]
+
+
+FSF = "51 Franklin Street, Fifth Floor, Boston, MA 02110-1301"
+ADDRESS = f'<<var;name="freeSoftwareFoundationAddress";original="{FSF}, USA";match=".{{54,64}}">> .'
+# Copies from before 2005 have an older address, and new ones only that of the website.
+WHERE = ('<<var;name="where";original="see http://www.gnu.org/licenses/";'
+         'match="write to the Free Software Foundation, .{1,99}|see http://www.gnu.org/licenses/">>')
+PATCHES = {
+    "GPL-2.0": [(f"write to the Free Software Foundation, Inc., {ADDRESS}", WHERE)],
+    "LGPL-2.1": [(f"write to the Free Software Foundation, Inc., {FSF} USA", WHERE), (FSF + " USA", GAP),
+                 ("GNU LESSER GENERAL PUBLIC LICENSE\n\nTERMS AND", optional("GNU LESSER GENERAL PUBLIC LICENSE") + "\nTERMS AND")],
+    "notice GPL-2.0-only": [(f"write to the Free Software Foundation, Inc., {ADDRESS}", WHERE)],
+    "notice GPL-2.0-or-later": [(f"write to the Free Software Foundation, {ADDRESS}", WHERE)],
+    "notice LGPL-2.1-only": [(f"write to the Free Software Foundation, Inc., {FSF} USA", WHERE)],
+    "notice LGPL-2.1-or-later": [(f"write to the Free Software Foundation, Inc., {FSF} USA", WHERE)],
+    # Two more ways to write the third clause that many projects have, such as those of Meta.
+    "BSD-3-Clause": [('match="(The\\s+name\\s+of',
+                      'match="(Neither the name .+ nor the names of its contributors may)|(Neither the name of .+ may)|(The\\s+name\\s+of')],
+    # One author.
+    "Zlib": [("will the authors be", "will the " + either("authors", "author") + " be")],
+    # As in CC-BY-4.0: the explanations before the licence are not part of it.
+    "CC-BY-SA-4.0": [("possible.\n\n<<endOptional>>\nUsing", "possible.\n\nUsing"),
+                     ("\n\nCreative Commons Attribution-ShareAlike 4.0 International Public License\n\nBy", OPTIONAL[1] + "\n\nBy")],
+    # Vim's own licence names other people today.
+    "Vim": [("maintainer is Bram Moolenaar <Bram@vim.org>", either("maintainer is", "maintainers are") + " " + GAP)],
+    # Many copies end before what MariaDB asks of licensors, which is not for users. The terms
+    # are what is the same in every copy. What comes before them, bs.licences looks at itself.
+    "BUSL-1.1": [('License text copyright © 2017 MariaDB Corporation Ab, All Rights Reserved. "Business Source License" '
+                  "is a trademark of MariaDB Corporation Ab.\n\nTerms", ""), ("MariaDB hereby grants", OPTIONAL[0] + "MariaDB hereby grants"),
+                 ("Not to modify this License in any other way.", "Not to modify this License in any other way." + OPTIONAL[1])],
+}
+
+
+# --- Words. server/src/licences/words.blood does the same. ---
+
+# Words in the texts of these licences that the British and the American spelling write differently, and three
+# from the matching guidelines of SPDX: "owner" is "holder", in one and in many, and https is http.
+SAME = dict(pair.split(":") for pair in """
+acknowledgement:acknowledgment analyse:analyze authorisation:authorization authorise:authorize
+authorised:authorized authorises:authorizes authorising:authorizing categorised:categorized
+characterised:characterized defence:defense favour:favor fulfil:fulfill https:http judgement:judgment
+labelled:labeled licencable:licensable licence:license licenced:licensed licencee:licensee licencees:licensees
+licences:licenses licencing:licensing licencor:licensor licencors:licensors organisation:organization
+organisations:organizations owner:holder owners:holders practise:practice programme:program
+recognise:recognize recognised:recognized relicencing:relicensing unauthorised:unauthorized
+utilisation:utilization utilise:utilize whilst:while wilful:willful
+""".split())
+SPLIT = {
+    "noncommercial": "non commercial", "nonexclusive": "non exclusive", "noninfringement": "non infringement",
+    "percent": "per cent", "sublicencable": "sub licensable", "sublicence": "sub license",
+    "sublicenced": "sub licensed", "sublicences": "sub licenses", "sublicencing": "sub licensing",
+    "sublicensable": "sub licensable", "sublicense": "sub license", "sublicensed": "sub licensed",
+    "sublicenses": "sub licenses", "sublicensing": "sub licensing",
+}
+# Signs, blanks and quotes outside ASCII. Everything else there counts as a letter.
+NOT_LETTERS = re.compile("[\u0080-\u00a8\u00ab-\u00b4\u00b6-\u00b8\u00bb-\u00bf\u2000-\u206f\u20a0-\u22ff\u2500-\u27bf"
+                         "\u3000-\u303f\ufe00-\ufe0f\ufe30-\ufe4f\ufeff\uff00-\uff0f\uff1a-\uff20\uff3b-\uff40\uff5b-\uff65]")
+
+
+def words(text):
+    text = re.sub(r"\]\([^\s()]{0,300}\)", " ", text)
+    text = re.sub("\u00a9", " \u00a9 ", NOT_LETTERS.sub(" ", text))
+    out = []
+    for match in re.finditer(r"\u00a9|&|\([cC]\)|[A-Za-z0-9\u0080-\U0010ffff]+", text):
+        word = match[0]
+        if word == "&":
+            word = "and"
+        elif word in ("\u00a9", "(c)", "(C)"):
+            if out and out[-1] == "copyright":
+                continue
+            word = "copyright" if word == "\u00a9" else "c"
+        word = "".join(c.lower() if c < "\u0080" else c for c in word)
+        out += SPLIT[word].split() if word in SPLIT else [SAME.get(word, word)]
+    return out
+
+
+# --- Hashes ---
+
+PRIME = 2147483647
+BASE = 1000003
+
+
+def fold(run):
+    """A hash that bs.licences can compute for any part of a file from sums it makes once."""
+    total = 0
+    for word in run:
+        h = 2166136261
+        for byte in word.encode():
+            h = (h ^ byte) * 16777619 % 2**32
+        total = (total * BASE + h % PRIME + 1) % PRIME
+    return total
+
+
+# BLAKE3, after its specification: https://github.com/BLAKE3-team/BLAKE3-specs (CC0 1.0).
+IV = [0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A, 0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19]
+MIX = [(0, 4, 8, 12), (1, 5, 9, 13), (2, 6, 10, 14), (3, 7, 11, 15), (0, 5, 10, 15), (1, 6, 11, 12), (2, 7, 8, 13), (3, 4, 9, 14)]
+ORDER = [2, 6, 3, 10, 7, 0, 4, 13, 1, 11, 12, 5, 9, 14, 15, 8]
+
+
+def compress(cv, block, counter, flags):
+    m = list(struct.unpack("<16I", block.ljust(64, b"\0")))
+    v = cv + IV[:4] + [counter & 0xFFFFFFFF, counter >> 32, len(block), flags]
+    for _ in range(7):
+        for i, (a, b, c, d) in enumerate(MIX):
+            for x, r, s in ((m[2 * i], 16, 12), (m[2 * i + 1], 8, 7)):
+                v[a] = (v[a] + v[b] + x) & 0xFFFFFFFF
+                v[d] ^= v[a]
+                v[d] = (v[d] >> r | v[d] << (32 - r)) & 0xFFFFFFFF
+                v[c] = (v[c] + v[d]) & 0xFFFFFFFF
+                v[b] ^= v[c]
+                v[b] = (v[b] >> s | v[b] << (32 - s)) & 0xFFFFFFFF
+        m = [m[i] for i in ORDER]
+    return [v[i] ^ v[i + 8] for i in range(8)]
+
+
+def blake3(data):
+    """The first 32 bytes of BLAKE3, which Python does not have."""
+
+    def tree(data, counter, root):
+        if len(data) <= 1024:
+            cv, blocks = IV, [data[i:i + 64] for i in range(0, len(data), 64)] or [b""]
+            for i, block in enumerate(blocks):
+                last = i == len(blocks) - 1
+                cv = compress(cv, block, counter, (i == 0) | last << 1 | (last and root) << 3)
+            return cv
+        half = 1024
+        while half * 2 < len(data):
+            half *= 2
+        pair = tree(data[:half], counter, False) + tree(data[half:], counter + half // 1024, False)
+        return compress(IV, struct.pack("<16I", *pair), 0, 4 | root << 3)
+
+    return struct.pack("<8I", *tree(data, 0, True))
+
+
+assert blake3(b"").hex().startswith("af1349b9f5f9a1a6")
+
+
+# --- Templates ---
+# A template becomes a list of steps:
+#   text       these words
+#   [a, b...]  one of these lists of steps
+#   BULLET     the number, letter or sign of a list item, or none
+#   (least, most)  so many words of any kind, such as a name
+
+BULLET = "bullet"
+MOST_IN_A_GAP = 24
+VAR = re.compile(r'<<var;name="(.*?)";original="(.*?)";match="(.*?)">>', re.S)
+
+
+def spelled_out(pattern):
+    """All texts that a regular expression of a template allows. \x01 stands for any words, \x02 for one or more."""
+    out = [""]
+    for op, arg in pattern:
+        op = str(op)
+        if op == "LITERAL":
+            more = [chr(arg)]
+        elif op == "IN":
+            blank = any(str(kind) == "CATEGORY" or value == 32 for kind, value in arg)
+            more = [" "] if blank else [chr(value) for _, value in arg]
+        elif op == "ANY":
+            more = ["."]
+        elif op == "BRANCH":
+            more = [text for branch in arg[1] for text in spelled_out(branch)]
+        elif op == "SUBPATTERN":
+            more = spelled_out(arg[-1])
+        elif op in ("MAX_REPEAT", "MIN_REPEAT"):
+            least, most, inner = arg
+            if str(inner[0][0]) == "ANY":
+                more = [" \x02 " if least else " \x01 "]
+            elif spelled_out(inner) == [" "]:
+                more = [" "]
+            elif (least, most) == (0, 1):
+                more = [""] + spelled_out(inner)
+            elif most <= 2:
+                more = [text * n for text in spelled_out(inner) for n in range(least, most + 1)]
+            else:
+                more = None
+        else:
+            more = None
+        assert more is not None, (op, arg)
+        out = [a + b for a in out for b in more]
+    return out
+
+
+def gaps(text):
+    """The steps of a text with \x01 and \x02 in it."""
+    return [{"\x01": (0, MOST_IN_A_GAP), "\x02": (1, MOST_IN_A_GAP)}.get(part, part)
+            for part in re.split("([\x01\x02])", text) if words(part) or part in "\x01\x02" and part]
+
+
+def steps(template):
+    """Reads a template. Returns its steps."""
+    stack = [[]]
+    at = 0
+    for match in re.finditer(r'<<(?:beginOptional|endOptional|var;.*?")>>', template, re.S):
+        stack[-1].append(template[at:match.start()])
+        at = match.end()
+        tag = match[0]
+        if tag == "<<beginOptional>>":
+            stack.append([])
+        elif tag == "<<endOptional>>":
+            inner = stack.pop()
+            stack[-1].append([inner, []])
+        else:
+            name, original, pattern = VAR.fullmatch(tag).groups()
+            if name == "bullet":
+                stack[-1].append(BULLET)
+                continue
+            ways = []
+            for text in [original] + spelled_out(re._parser.parse(pattern)):
+                way = gaps(text)
+                key = [words(s) if isinstance(s, str) else s for s in way]
+                if key not in [k for k, _ in ways]:
+                    ways.append((key, way))
+            if any(k == [(1, MOST_IN_A_GAP)] for k, _ in ways):
+                ways = [w for w in ways if w[0] in ([(1, MOST_IN_A_GAP)], [])]
+            stack[-1].append([w for _, w in ways])
+    stack[-1].append(template[at:])
+    assert len(stack) == 1
+    return stack[0]
+
+
+def tidy_join(out, more):
+    if out and more and all(isinstance(s, tuple) and s[0] == "words" for s in (out[-1], more[0])):
+        return out[:-1] + [out[-1] + more[0][1:]] + more[1:]
+    return out + more
+
+
+def tidy(list_of_steps):
+    """Texts as words, neighbours joined, empty ones gone."""
+    out = []
+    for step in list_of_steps:
+        if isinstance(step, str) and step != BULLET:
+            step = tuple(["words"] + words(step))
+            if len(step) == 1:
+                continue
+            out = tidy_join(out, [step])
+            continue
+        elif isinstance(step, list):
+            ways = []
+            for way in map(tidy, step):
+                if way not in ways:
+                    ways.append(way)
+            if len(ways) == 1:
+                out = tidy_join(out, ways[0])
+                continue
+            step = ways
+        out.append(step)
+    return out
+
+
+def code(list_of_steps):
+    """The steps as bs.licences reads them, see fingerprints.blood."""
+    out = []
+    for step in list_of_steps:
+        if step == BULLET:
+            out.append("b")
+        elif isinstance(step, list):
+            ways = [code(way) for way in sorted(step, key=len, reverse=True)]
+            while len(ways) > 1:
+                last = ways.pop()
+                first = ways.pop()
+                if last:
+                    first = first + [f"j{len(last)}"]
+                ways.append([f"o{len(first)}"] + first + last)
+            out += ways[0]
+        elif step[0] == "words":
+            run = step[1:]
+            out.append(f"w{len(run)}:{fold(run):x}:{blake3(' '.join(run).encode())[:8].hex()}")
+        else:
+            out.append(f"g{step[0]}:{step[1]}")
+    return out
+
+
+START = 3  # LEAD in server/src/licences/matching.blood
+
+
+def fingerprint(name, template, prefaces):
+    """From the first words that every copy has. What comes before is a title, a copyright notice or a preface."""
+    for old, new in PATCHES.get(name, []):
+        assert old in template, (name, old)
+        template = template.replace(old, new)
+    plan = tidy(steps(template))
+    while plan[0] == BULLET or isinstance(plan[0], list) or plan[0][0] != "words" or len(plan[0]) <= START:
+        if "--show" in sys.argv:
+            print("  before", name, str(plan[0])[:300])
+        for way in plan[0] if isinstance(plan[0], list) else []:
+            # Something longer than a title gets a fingerprint of its own. Titles and names do not need one.
+            if way and way[0][0] == "words" and len(way[0]) > 20 and "copyright" not in way[0][:3]:
+                prefaces.append((fold(way[0][1:START + 1]), " ".join(code(way)), way))
+        plan.pop(0)
+    return fold(plan[0][1:START + 1]), " ".join(code(plan)), plan
+
+
+def main():
+    base = pathlib.Path(sys.argv[1]) if len(sys.argv) > 1 else None
+
+    def read(path):
+        if base:
+            return (base / path).read_text()
+        with urllib.request.urlopen(SOURCE + path, timeout=60) as answer:
+            return answer.read().decode()
+
+    rows = []
+
+    def add(ours, kind, name, template):
+        prefaces = []
+        rows.append((ours, kind, *fingerprint(name, template, prefaces)))
+        rows.extend((ours, "Preface", *preface) for preface in prefaces)
+
+    for ours, file in TEXTS:
+        template = read(f"template/{file}.template.txt")
+        add(ours, "Text", ours, template)
+        for extra in EXTRA.get(ours, []):
+            add(ours, "Text", "", extra(template))
+    for ours, file, begin in NOTICES:
+        header = json.loads(read(f"json/details/{file}.json"))["standardLicenseHeaderTemplate"]
+        assert begin in header, (ours, header)
+        add(ours, "Notice", "notice " + ours, header[header.index(begin):])
+    if "--show" in sys.argv:
+        for row in rows:
+            print(row[0], row[1], row[4])
+    lines = []
+    for ours, kind, start, plan, _ in rows:
+        base = re.sub("-(only|or-later)$", "", ours)
+        said = "Only" if ours.endswith("-only") else "OrLater" if ours.endswith("-or-later") else \
+            "Unsaid" if re.match("A?GPL|LGPL", ours) else "Fixed"
+        lines.append(f'    Fingerprint {{ licence: .{VARIANTS[base]}, said: .{said}, kind: .{kind}, start: {start}, steps: "{plan}" }},\n')
+    TARGET.write_text(HEAD.replace("COUNT", str(len(rows))) + "".join(lines) + "]\n")
+    print(f"{len(rows)} fingerprints, {sum(len(r[3]) for r in rows)} bytes")
+
+
+HEAD = f"""/// Fingerprints of licences, made by scripts/pack-licences from the templates of SPDX {LIST}. Do not edit.
+///
+/// They have no text in them, only numbers of words and hashes. The steps of a fingerprint are:
+///
+///   w<n>:<fold>:<hash>  these n words, by a quick hash and the start of their BLAKE3
+///   b                   the number, letter or sign of a list item, or nothing
+///   g<least>:<most>     so many words, such as a name, that say nothing about rights
+///   o<n>                the next n steps, or what comes after them
+///   j<n>                go on after the next n steps
+namespace bs.licences
+
+priv const FINGERPRINTS: [Fingerprint; COUNT] = [
+"""
+# How Ruby itself and many of its libraries begin: a choice between two licences, and this is one of them.
+RUBY = f"""is copyrighted free software by {GAP}. You can redistribute it and/or modify it under either the terms of the
+{either("2-clause BSDL (see the file BSDL)", "GPL (see the file GPL)", "GPL version 2 (see the file GPL)")}, or the conditions below:"""
+EXTRA = {"Ruby": [lambda template: RUBY + template]}
+
+if __name__ == "__main__":
+    main()

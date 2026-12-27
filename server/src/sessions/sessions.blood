@@ -93,6 +93,17 @@ pub fn find(secret: str) -> Option<Session> needs { sql.Db, std.sys.Clock, bs.se
     bs.db.first<Session>(sql"SELECT ${columns()} FROM sessions s WHERE s.secret_hash = ${bs.secrets.stored(secret)} AND ${valid()}")?
 }
 
+/// Whether `session` belongs to `account` and is still valid.
+pub fn is_open(session: i64, account: i64) -> bool needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    bs.db.number(sql"SELECT count(*) FROM sessions s WHERE s.id = $session AND s.account_id = $account AND ${valid()}")? > 0
+}
+
+/// As [[is_open]], and it began at most `time` ago.
+pub fn began_within(session: i64, account: i64, time: i64) -> bool needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    bs.db.number(sql"SELECT count(*) FROM sessions s WHERE s.id = $session AND s.account_id = $account
+        AND s.created_at > ${bs.db.now() - time} AND ${valid()}")? > 0
+}
+
 /// Notes that the session is in use, at most once in 5 minutes. A failure stops nobody: people can
 /// still read when the database cannot write.
 pub fn note_use(s: Session) needs { sql.Db, std.sys.Clock } {

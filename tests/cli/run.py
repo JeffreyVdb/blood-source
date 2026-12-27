@@ -54,6 +54,14 @@ class Case(unittest.TestCase):
             stdout=stdout, stderr=subprocess.PIPE, encoding="utf-8", timeout=20,
         )
 
+    def test_licences(self):
+        """Every copy of the binary has the notices of those whose work is in it."""
+        said = self.fine("licences")
+        self.assertEqual(said, (ROOT / "THIRD-PARTY-NOTICES.md").read_text())
+        for whose in ("Ryan Carniato", "Copyright (c) 2026 Anomaly", "UNICODE LICENSE V3", "SQLite", "SIL OPEN FONT LICENSE",
+                      "The Bagel Fat Project Authors", "The Hanken Grotesk Project Authors", "Eigil Nikolajsen", "Meta Platforms"):
+            self.assertIn(whose, said)
+
     def fine(self, *words, env=None):
         r = self.run_it(*words, env=env)
         self.assertEqual((r.returncode, r.stderr), (0, ""), words)

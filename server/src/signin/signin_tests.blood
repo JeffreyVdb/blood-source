@@ -9,10 +9,20 @@ priv fn claims(subject: str, username: str) -> Claims {
     Claims { issuer: ISSUER, subject: subject.clone(), preferred_username: .Some(username.clone()) }
 }
 
+/// As if in a new browser. The answer is its session.
+priv fn session_for(id: i64) -> i64 needs { bs.fixtures.World } fails { bs.accounts.Problem } { bs.sessions.start(id, bs.sessions.Client {})?.id }
+
+/// Connects an identity, in a session that has just begun.
+priv fn connect_trip(id: i64, c: Claims) -> SignedIn needs { bs.fixtures.World } fails { bs.accounts.Problem } {
+    let session = session_for(id)?
+    let b = SignIn.begin_connecting(bs.fixtures.signed_in(id)?, "/user", Proof { session: .Some(session) })?
+    SignIn.finish(SignIn.resume(b.state, b.browser)?, c, bs.sessions.Client {}, .Some(session))?
+}
+
 /// A whole trip to the provider and back.
-priv fn trip(who: bs.access.Subject, how: Begin, c: Claims) -> SignedIn needs { bs.fixtures.World } fails { bs.accounts.Problem } {
-    let b = SignIn.begin(who, how)?
-    SignIn.finish(SignIn.resume(b.state, b.browser)?, c, bs.sessions.Client {})?
+priv fn trip(how: Begin, c: Claims) -> SignedIn needs { bs.fixtures.World } fails { bs.accounts.Problem } {
+    let b = SignIn.begin(how)?
+    SignIn.finish(SignIn.resume(b.state, b.browser)?, c, bs.sessions.Client {}, .None)?
 }
 
 priv fn invite(new: bs.invitations.NewInvitation) -> Begin needs { bs.fixtures.World } fails { bs.accounts.Problem } {
@@ -31,10 +41,10 @@ test "the way back leads to this server only" {
 test "a sign-in comes back once, to its browser, within 10 minutes" {
     provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
-        assert why(try SignIn.begin(.Stranger, Begin { return_to: "//evil.example" })) == .Some(.BadReturnAddress)
-        assert why(try SignIn.begin(.Stranger, Begin { invitation: .Some("x") })) == .Some(.BadInvitation)
-        let a = SignIn.begin(.Stranger, Begin { return_to: "/ada" })?
-        let b = SignIn.begin(.Stranger, Begin {})?
+        assert why(try SignIn.begin(Begin { return_to: "//evil.example" })) == .Some(.BadReturnAddress)
+        assert why(try SignIn.begin(Begin { invitation: .Some("x") })) == .Some(.BadInvitation)
+        let a = SignIn.begin(Begin { return_to: "/ada" })?
+        let b = SignIn.begin(Begin {})?
         for text in [a.state.clone(), a.nonce.clone(), a.verifier.clone(), a.browser.clone()] { assert text.len() == 43 }
         // Somebody else's browser, and what is made up.
         for (state, browser) in [(a.state.clone(), b.browser.clone()), (a.state.clone(), ""), ("", a.browser.clone()), (a.browser.clone(), a.state.clone())] {
@@ -46,7 +56,7 @@ test "a sign-in comes back once, to its browser, within 10 minutes" {
         bs.fixtures.pass(600)
         assert why(try SignIn.resume(b.state, b.browser)) == .Some(.BadSignIn)
         // The next one tidies up.
-        let _ = SignIn.begin(.Stranger, Begin {})?
+        let _ = SignIn.begin(Begin {})?
         assert bs.db.number(sql"SELECT count(*) FROM sign_ins")? == 1
     }
 }
@@ -55,26 +65,26 @@ test "an unknown identity needs an invitation, and signs in without one afterwar
     provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let ada = claims("1", "ada")
-        assert why(try trip(.Stranger, Begin {}, ada)) == .Some(.NeedsInvitation)
+        assert why(try trip(Begin {}, ada)) == .Some(.NeedsInvitation)
         assert bs.db.number(sql"SELECT count(*) FROM accounts")? == 0
         let how = invite(bs.invitations.NewInvitation { is_admin: true })?
         let full = Claims { name: .Some("Ada\nLovelace\u{202e}"), email: .Some("Ada@example.org"), email_verified: true, ..ada.clone() }
-        let new = trip(.Stranger, how, full)?
+        let new = trip(how, full)?
         assert new.is_new && new.account.name == "ada" && new.account.full_name == "AdaLovelace" && new.account.is_admin
         assert bs.accounts.Accounts.account_for_email("ada@example.org")? is .Some(a) && a.id == new.account.id
         assert new.session is .Some(s) && bs.identify.Identify.caller(.Session { secret: s.secret.clone() })? is .Some(_)
-        let again = trip(.Stranger, Begin { return_to: "/x" }, ada)?
+        let again = trip(Begin { return_to: "/x" }, ada)?
         assert !again.is_new && again.account.id == new.account.id && again.return_to == "/x"
         // The invitation is used up, for others and for a second identity.
-        assert why(try SignIn.begin(.Stranger, how)) == .Some(.BadInvitation)
+        assert why(try SignIn.begin(how)) == .Some(.BadInvitation)
         // Known, so an invitation is left alone.
         let spare = invite(bs.invitations.NewInvitation {})?
-        assert !trip(.Stranger, spare, ada)?.is_new
-        assert trip(.Stranger, spare, claims("2", "bob"))?.is_new
+        assert !trip(spare, ada)?.is_new
+        assert trip(spare, claims("2", "bob"))?.is_new
         // The same subject at another provider is somebody else.
-        assert why(try trip(.Stranger, Begin {}, Claims { issuer: "https://other.example", ..ada.clone() })) == .Some(.NeedsInvitation)
+        assert why(try trip(Begin {}, Claims { issuer: "https://other.example", ..ada.clone() })) == .Some(.NeedsInvitation)
         for (issuer, subject) in [("", "1"), (ISSUER, ""), (ISSUER, "x".repeat(256))] {
-            assert why(try trip(.Stranger, Begin {}, Claims { issuer: issuer.clone(), subject: subject.clone() })) == .Some(.BadSignIn)
+            assert why(try trip(Begin {}, Claims { issuer: issuer.clone(), subject: subject.clone() })) == .Some(.BadSignIn)
         }
     }
 }
@@ -84,9 +94,9 @@ test "the same email address connects nothing" {
         bs.fixtures.prepare()?
         let root = bs.accounts.Accounts.create_person(bs.fixtures.operator(), bs.accounts.NewPerson { name: "root", email: .Some("root@example.org"), is_admin: true })?
         let sly = Claims { email: .Some("root@example.org"), email_verified: true, ..claims("666", "root") }
-        assert why(try trip(.Stranger, Begin {}, sly)) == .Some(.NeedsInvitation)
+        assert why(try trip(Begin {}, sly)) == .Some(.NeedsInvitation)
         // With an invitation it becomes an account of its own, with another name, and the address stays where it was.
-        let made = trip(.Stranger, invite(bs.invitations.NewInvitation {})?, sly)?.account.clone()
+        let made = trip(invite(bs.invitations.NewInvitation {})?, sly)?.account.clone()
         assert made.id != root.id && made.name == "root-2" && !made.is_admin
         assert bs.accounts.Accounts.account_for_email("root@example.org")? is .Some(a) && a.id == root.id
         assert SignIn.ways_in(bs.fixtures.signed_in(root.id)?, root.id)?.identities.is_empty()
@@ -102,8 +112,8 @@ test "an invitation for an address needs that address, confirmed" {
             base.clone(), Claims { email: .Some("ada@example.org"), ..base.clone() }, Claims { email: .Some("eve@example.org"), email_verified: true, ..base.clone() },
             Claims { email_verified: true, ..base.clone() },
         ]
-        for c in bad { assert why(try trip(.Stranger, how, c)) == .Some(.InvitationForEmail) }
-        assert trip(.Stranger, how, Claims { email: .Some("ADA@example.org"), email_verified: true, ..base })?.is_new
+        for c in bad { assert why(try trip(how, c)) == .Some(.InvitationForEmail) }
+        assert trip(how, Claims { email: .Some("ADA@example.org"), email_verified: true, ..base })?.is_new
     }
 }
 
@@ -111,18 +121,18 @@ test "two sign-ins with one invitation make one account" {
     provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
         bs.fixtures.prepare()?
         let how = invite(bs.invitations.NewInvitation {})?
-        let a = SignIn.begin(.Stranger, how)?
-        let b = SignIn.begin(.Stranger, how)?
+        let a = SignIn.begin(how)?
+        let b = SignIn.begin(how)?
         let first = SignIn.resume(a.state, a.browser)?
         let second = SignIn.resume(b.state, b.browser)?
-        let _ = SignIn.finish(first, claims("1", "ada"), bs.sessions.Client {})?
-        assert why(try SignIn.finish(second, claims("2", "bob"), bs.sessions.Client {})) == .Some(.BadInvitation)
+        let _ = SignIn.finish(first, claims("1", "ada"), bs.sessions.Client {}, .None)?
+        assert why(try SignIn.finish(second, claims("2", "bob"), bs.sessions.Client {}, .None)) == .Some(.BadInvitation)
         assert bs.db.number(sql"SELECT count(*) FROM accounts")? == 1 && bs.db.number(sql"SELECT count(*) FROM identities")? == 1
         // One that was taken back while the person was away does not help either.
         let late = invite(bs.invitations.NewInvitation {})?
-        let c = SignIn.begin(.Stranger, late)?
+        let c = SignIn.begin(late)?
         bs.invitations.Invitations.revoke(bs.fixtures.operator(), 2)?
-        assert why(try SignIn.finish(SignIn.resume(c.state, c.browser)?, claims("3", "eve"), bs.sessions.Client {})) == .Some(.BadInvitation)
+        assert why(try SignIn.finish(SignIn.resume(c.state, c.browser)?, claims("3", "eve"), bs.sessions.Client {}, .None)) == .Some(.BadInvitation)
     }
 }
 
@@ -140,11 +150,11 @@ test "names from the provider are made valid and free" {
         for (wanted, name) in cases {
             n += 1
             let c = Claims { email: .Some("mail@example.org"), ..claims("s$n", wanted) }
-            assert trip(.Stranger, invite(bs.invitations.NewInvitation {})?, c)?.account.name == name
+            assert trip(invite(bs.invitations.NewInvitation {})?, c)?.account.name == name
         }
         // Nothing to go by at all, for many people.
         for i in 0..25u64 {
-            let made = trip(.Stranger, invite(bs.invitations.NewInvitation {})?, Claims { issuer: ISSUER, subject: "n$i" })?.account.name.clone()
+            let made = trip(invite(bs.invitations.NewInvitation {})?, Claims { issuer: ISSUER, subject: "n$i" })?.account.name.clone()
             assert made.starts_with("user-")
         }
     }
@@ -155,35 +165,128 @@ test "somebody who is signed in connects an identity, and keeps a way in" {
         bs.fixtures.prepare()?
         let ada = bs.fixtures.person("ada")?
         let bob = bs.fixtures.person("bob")?
+        let helper = bs.fixtures.agent(ada, "helper")?
         let me = bs.fixtures.signed_in(ada)?
-        let how = Begin { connect: true, return_to: "/user" }
-        assert why(try SignIn.begin(.Stranger, how)) == .Some(.Refused(.SignIn))
-        assert why(try SignIn.begin(bs.fixtures.operator(), how)) == .Some(.Refused(.SignIn))
-        assert why(try SignIn.begin(bs.fixtures.with_token(ada, ["all"])?, how)) == .Some(.Refused(.InPerson))
-        assert why(try SignIn.begin(bs.fixtures.signed_in(bs.fixtures.agent(ada, "helper")?)?, how)) is .Some(.Refused(_))
-        let done = trip(me, how, Claims { email: .Some("ada@example.org"), email_verified: true, ..claims("1", "x") })?
+        let here = Proof { session: .Some(session_for(ada)?) }
+        assert why(try SignIn.begin_connecting(.Stranger, "/user", here)) == .Some(.Refused(.SignIn))
+        assert why(try SignIn.begin_connecting(bs.fixtures.operator(), "/user", here)) == .Some(.Refused(.SignIn))
+        assert why(try SignIn.begin_connecting(bs.fixtures.with_token(ada, ["all"])?, "/user", here)) == .Some(.Refused(.InPerson))
+        assert why(try SignIn.begin_connecting(bs.fixtures.signed_in(helper)?, "/user", Proof { session: .Some(session_for(helper)?) })) is .Some(.Refused(_))
+        assert why(try SignIn.begin_connecting(me, "//evil.example", here)) == .Some(.BadReturnAddress)
+        // A password in the header is somebody in person, but in no browser that could come back.
+        assert why(try SignIn.begin_connecting(me, "/user", Proof {})) == .Some(.Refused(.InPerson))
+        // The session of another account proves nothing.
+        assert why(try SignIn.begin_connecting(me, "/user", Proof { session: .Some(session_for(bob)?) })) == .Some(.SignInAgain)
+
+        let done = connect_trip(ada, Claims { email: .Some("ada@example.org"), email_verified: true, ..claims("1", "x") })?
         assert done.session is .None && done.account.id == ada && !done.is_new && done.return_to == "/user"
         assert bs.accounts.Accounts.account_for_email("ada@example.org")? is .Some(_)
-        let _ = trip(me, how, claims("1", "x"))?
-        assert why(try trip(bs.fixtures.signed_in(bob)?, how, claims("1", "x"))) == .Some(.IdentityTaken)
-        assert trip(.Stranger, Begin {}, claims("1", "x"))?.account.id == ada
+        // Once more changes nothing.
+        let _ = connect_trip(ada, claims("1", "x"))?
+        assert why(try connect_trip(bob, claims("1", "x"))) == .Some(.IdentityTaken)
+        assert SignIn.ways_in(bs.fixtures.signed_in(bob)?, bob)?.identities.is_empty()
+        assert trip(Begin {}, claims("1", "x"))?.account.id == ada
 
-        assert why(try SignIn.disconnect(bs.fixtures.signed_in(bob)?, ada, ISSUER, "1")) == .Some(.Refused(.Permission))
-        assert why(try SignIn.disconnect(me, ada, ISSUER, "1")) == .Some(.LastWayIn)
-        assert why(try SignIn.disconnect(me, ada, ISSUER, "2")) == .Some(.NotFound)
-        let _ = trip(me, how, claims("2", "x"))?
-        SignIn.disconnect(me, ada, ISSUER, "1")?
+        assert why(try SignIn.disconnect(bs.fixtures.signed_in(bob)?, ada, ISSUER, "1", Proof { session: .Some(session_for(bob)?) })) == .Some(.Refused(.Permission))
+        assert why(try SignIn.disconnect(me, ada, ISSUER, "1", here)) == .Some(.LastWayIn)
+        assert why(try SignIn.disconnect(me, ada, ISSUER, "2", here)) == .Some(.NotFound)
+        let _ = connect_trip(ada, claims("2", "x"))?
+        // Whoever came in with the identity is out, and this browser stays.
+        SignIn.disconnect(me, ada, ISSUER, "1", here)?
+        assert [s.id for s in bs.sessions.Sessions.list(me, ada)?] == [here.session ?? 0]
         let left = SignIn.ways_in(me, ada)?
         assert !left.has_password && left.identities.len() == 1 && left.identities[0].subject == "2"
-        // Disabled while away at the provider.
-        let b = SignIn.begin(bs.fixtures.signed_in(bob)?, how)?
+        assert why(try trip(Begin {}, claims("1", "x"))) == .Some(.NeedsInvitation)
+        assert bs.db.number(sql"SELECT count(*) FROM events WHERE kind = 'account.identity_connected'")? == 2
+        assert bs.db.number(sql"SELECT count(*) FROM events WHERE kind = 'account.identity_disconnected'")? == 1
+
+        // Disabled while away at the provider: the session is gone too, and with it the sign-in.
+        let there = session_for(bob)?
+        let b = SignIn.begin_connecting(bs.fixtures.signed_in(bob)?, "/user", Proof { session: .Some(there) })?
         let back = SignIn.resume(b.state, b.browser)?
         let _ = bs.accounts.Accounts.disable(bs.fixtures.operator(), bob)?
-        assert why(try SignIn.finish(back, claims("9", "x"), bs.sessions.Client {})) == .Some(.Disabled)
+        assert why(try SignIn.finish(back, claims("9", "x"), bs.sessions.Client {}, .Some(there))) == .Some(.BadSignIn)
         let _ = bs.accounts.Accounts.disable(bs.fixtures.operator(), ada)?
-        assert why(try trip(.Stranger, Begin {}, claims("2", "x"))) == .Some(.Disabled)
+        assert why(try trip(Begin {}, claims("2", "x"))) == .Some(.Disabled)
         bs.accounts.Accounts.delete(bs.fixtures.operator(), ada)?
-        assert why(try trip(.Stranger, Begin {}, claims("2", "x"))) == .Some(.NeedsInvitation)
+        assert why(try trip(Begin {}, claims("2", "x"))) == .Some(.NeedsInvitation)
+    }
+}
+
+test "only the session that began it connects an identity" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let mine = session_for(ada)?
+        let proof = Proof { session: .Some(mine) }
+        let others: Vec<Option<i64>> = [.None, .Some(session_for(ada)?), .Some(session_for(bob)?), .Some(999)]
+        for other in others {
+            let b = SignIn.begin_connecting(bs.fixtures.signed_in(ada)?, "/user", proof)?
+            let back = SignIn.resume(b.state, b.browser)?
+            assert back.is_connecting()
+            assert why(try SignIn.finish(back, claims("1", "x"), bs.sessions.Client {}, other)) == .Some(.BadSignIn)
+            // It was used up by that.
+            assert why(try SignIn.resume(b.state, b.browser)) == .Some(.BadSignIn)
+        }
+        // Ending the session ends what it began.
+        let b = SignIn.begin_connecting(bs.fixtures.signed_in(ada)?, "/user", proof)?
+        bs.sessions.Sessions.end(bs.fixtures.signed_in(ada)?, ada, mine)?
+        assert bs.db.number(sql"SELECT count(*) FROM sign_ins")? == 0
+        assert why(try SignIn.resume(b.state, b.browser)) == .Some(.BadSignIn)
+        assert bs.db.number(sql"SELECT count(*) FROM identities")? == 0
+    }
+}
+
+test "an open browser is not enough to change how somebody signs in" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = with_password("ada")?
+        let me = bs.fixtures.signed_in(ada)?
+        let session: Option<i64> = .Some(session_for(ada)?)
+        // With a password, that counts and the age of the session does not.
+        assert why(try SignIn.begin_connecting(me, "/", Proof { session })) == .Some(.WrongPassword)
+        assert why(try SignIn.begin_connecting(me, "/", Proof { session, password: .Some("wrong") })) == .Some(.WrongPassword)
+        bs.fixtures.pass(3600)
+        let b = SignIn.begin_connecting(me, "/", Proof { session, password: .Some(GOOD) })?
+        let _ = SignIn.finish(SignIn.resume(b.state, b.browser)?, claims("1", "x"), bs.sessions.Client {}, session)?
+        assert why(try SignIn.disconnect(me, ada, ISSUER, "1", Proof { session })) == .Some(.WrongPassword)
+        SignIn.disconnect(me, ada, ISSUER, "1", Proof { session, password: .Some(GOOD) })?
+        // Guessing here is slowed down like at the sign-in page.
+        for _ in 0..10u64 { let _ = try SignIn.begin_connecting(me, "/", Proof { session, password: .Some("wrong") }) }
+        assert why(try SignIn.begin_connecting(me, "/", Proof { session, password: .Some(GOOD) })) == .Some(.Throttled { seconds: 1 })
+
+        // Without one, the session has to be young.
+        let bob = bs.fixtures.person("bob")?
+        let him = bs.fixtures.signed_in(bob)?
+        let _ = connect_trip(bob, claims("2", "x"))?
+        let old: Option<i64> = .Some(session_for(bob)?)
+        bs.fixtures.pass(601)
+        assert why(try SignIn.begin_connecting(him, "/", Proof { session: old })) == .Some(.SignInAgain)
+        assert why(try SignIn.disconnect(him, bob, ISSUER, "2", Proof { session: old })) == .Some(.SignInAgain)
+        assert why(try SignIn.set_password(him, bob, PasswordChange { password: GOOD, keep_session: old })) == .Some(.SignInAgain)
+        assert why(try SignIn.set_password(him, bob, PasswordChange { password: GOOD })) == .Some(.SignInAgain)
+        SignIn.set_password(him, bob, PasswordChange { password: GOOD, keep_session: .Some(session_for(bob)?) })?
+        assert attempt_from("bob", GOOD, "192.0.2.1") is .None
+    }
+}
+
+test "connecting takes no address away from anybody" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let me = bs.fixtures.signed_in(ada)?
+        let theirs = bs.accounts.Accounts.add_email(bs.fixtures.signed_in(bob)?, bob, "both@example.org")?
+        bs.accounts.Accounts.verify_email(bs.fixtures.operator(), bob, theirs.id)?
+        // Confirmed by somebody else, and not confirmed by the provider: neither is added.
+        let _ = connect_trip(ada, Claims { email: .Some("both@example.org"), email_verified: true, ..claims("1", "x") })?
+        let _ = connect_trip(ada, Claims { email: .Some("maybe@example.org"), ..claims("2", "x") })?
+        assert bs.accounts.Accounts.emails(me, ada)?.is_empty()
+        // One that somebody only claims goes to whoever proves it.
+        let _ = bs.accounts.Accounts.add_email(bs.fixtures.signed_in(bob)?, bob, "ada@example.org")?
+        let _ = connect_trip(ada, Claims { email: .Some("ada@example.org"), email_verified: true, ..claims("3", "x") })?
+        assert bs.accounts.Accounts.account_for_email("ada@example.org")? is .Some(a) && a.id == ada
     }
 }
 
@@ -207,8 +310,9 @@ test "passwords: how long, and who sets them" {
         let helper = bs.fixtures.agent(ada, "helper")?
         let root = bs.fixtures.administrator("root")?
         let me = bs.fixtures.signed_in(ada)?
+        let here: Option<i64> = .Some(session_for(ada)?)
         for bad in ["", "x".repeat(11), "ä".repeat(11), "x".repeat(1025), "ä".repeat(513)] {
-            assert why(try SignIn.set_password(me, ada, PasswordChange { password: bad.clone() })) == .Some(.BadPassword)
+            assert why(try SignIn.set_password(me, ada, PasswordChange { password: bad.clone(), keep_session: here })) == .Some(.BadPassword)
         }
         for who in [bs.fixtures.signed_in(root)?, bs.fixtures.with_token(ada, ["all"])?, .Stranger] {
             assert why(try SignIn.set_password(who, ada, PasswordChange { password: GOOD })) is .Some(.Refused(_))

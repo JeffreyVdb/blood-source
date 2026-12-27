@@ -1,0 +1,105 @@
+/// The list `codes.txt` has every code as it is in the code. Translations are checked against it.
+namespace bs.errors
+
+priv const LIST: str = "server/src/errors/codes.txt"
+priv const SOURCES: str = "server/src/errors"
+
+/// Every error, with each word that it can have. Numbers and other facts are examples.
+priv fn samples() -> Vec<Code> {
+    let all: Vec<Code> = [
+        .NotFound, .NoSuchAddress, .BadMethod, .BadChunks, .SlowBody, .BadBody, .TookTooLong, .AnswerTooLarge,
+        .Stopping, .Failed, .NoAnswer, .DatabaseFailed, .NotReady, .SignIn, .Permission, .InPerson, .NoSudo,
+        .TwoAuthorizations, .BadAuthorization, .BadCredentials, .SessionEnded, .OtherSite, .OtherAccount, .NoName, .NameCharacters,
+        .NameMarks, .NameEnding, .NameReserved, .BadEmail, .EmailTaken, .PrimaryEmail, .WrongAccountKind,
+        .LastAdministrator, .LastOwner, .PersonDeleted, .NoOwner, .AlreadyMember, .AgentBeyondPerson, .HigherRole,
+        .NoSuchAccount, .AccountRenamed, .NoPasswordByAdministrator, .NoRestricting, .ProfilePublic, .NoPronouns,
+        .EmailHidden, .ActivityShown, .NoOrganisationEmail, .BadRole, .BadVisibility, .BadInvitation,
+        .InvitationForEmail, .NeedsInvitation, .ExpiryPast, .BadSignIn, .WrongPassword, .Disabled, .BadPassword,
+        .BadReturnAddress, .SignInAgain, .IdentityTaken, .LastWayIn, .NoProvider, .ProviderDown, .ProviderRefused,
+        .ProviderUntrusted, .ProviderSetup, .BadScope, .TokenNameTaken, .TokenForSome, .KeyFormat, .KeyType,
+        .KeyDamaged, .KeyWeak, .KeyTaken, .NoReadOnlyKeys, .Archived, .RepositoryRenamed, .EmptyRepository,
+        .BadReceiver, .BadCollaborator, .BadPermission, .NoTeamRepositories, .BadDirection, .BadSort, .BadOrder,
+        .BadObjectFormat, .NoLicenceTemplates, .NoLabels, .NoTemplates, .NoMirrors, .NoForks, .YearOrDay, .BadDay,
+        .BadYear, .NoSuchBranch, .NoDefaultBranch, .BadBranchName, .BadTagName, .BadRefName, .BranchExists, .TagExists,
+        .NewBranchExists, .BranchInTheWay, .TagInTheWay, .DefaultBranchStays, .ReservedRef, .RefTwice, .RefBusy,
+        .Undecided, .AmbiguousId, .Unrelated, .WrongKind, .NoAnnotatedTag, .NoMergePatch, .BadRefKind, .BadArchive,
+        .NoSuchFile, .FileExists, .NotAFile, .BadPath, .NoPath, .NothingChanged, .BadOperation, .BadFileCount,
+        .TooManyBlobs, .TooLargeForJson, .NotBase64, .NulInMessage, .BadDate, .EarlyDate,
+        .TooLargeBody { most: 65_536 }, .BadField { field: "name" }, .LongName { most: 39 }, .OwnsRepositories { count: 3 },
+        .BadExpiry { most: 30 }, .Throttled { seconds: 7 }, .OtherFormat { is: .Sha1, sent: .Sha256 },
+        .OtherFormat { is: .Sha256, sent: .Sha1 },
+    ]
+    for field in [Needed.Content, .Files, .Sha] { all.push(.Missing { field }) }
+    for with in [Work.Anything, .Requests, .Pushes] { all.push(.Busy { with }) }
+    for by in [Taken.Name, .Repository] { all.push(.NameTaken { by }) }
+    for what in [Text.FullName, .Description, .Location, .KeyTitle, .TokenName] { all.push(.BadText { what, most: 100 }) }
+    for field in [Text.Description, .Website] { all.push(.LongText { field, most: 255 }) }
+    for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
+    for what in [Things.Agents, .EmailAddresses] { all.push(.TooMany { what, most: 50 }) }
+    for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
+    for what in [Changed.Ref, .Branch, .File] { all.push(.Outdated { what }) }
+    for of in [IdAt.Object, .Target, .Sha, .Commit, .Head, .Base, .Blob] { all.push(.BadId { of }) }
+    for (area, _) in bs.tokens.areas() {
+        for write in [false, true] { all.push(.TokenScope { needs: bs.access.Scope { area, write } }) }
+    }
+    all
+}
+
+/// The texts between the quotes after `start`, one for each line that has it.
+priv fn quoted_after(source: str, start: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in source.lines() {
+        let parts = std.text.splitn(line, start, 2)
+        if parts.len() == 2 { out.push(parts[1].split("\"")[0].clone()) }
+    }
+    out
+}
+
+test "codes.txt has every error as it is in the code" {
+    provide { std.sys.Host } {
+        let lines: Vec<str> = []
+        for c in samples() {
+            let s = c.said()
+            lines.push("${s.code} ${s.values.encode()} ${s.message}")
+        }
+        lines.sort()
+        let want = "# Each error that the server answers in JSON: its code, its values as an example, and its message.\n"
+        want.push("# A code that was released is never renamed, and never gets another meaning. docs/WEB.md says more.\n")
+        for line in lines { want.push("$line\n") }
+        let found = std.sys.Fs.read_text(LIST)?
+        if found != want { std.sys.Stdio.eprintln("The errors differ from $LIST. Do not rename a code that was released.\nOtherwise the file has to be:\n$want") }
+        assert found == want
+    }
+}
+
+// The compiler makes sure that every error has a code. This makes sure that the list has them all.
+test "no code and no word is missing in codes.txt" {
+    provide { std.sys.Host } {
+        let list = std.sys.Fs.read_text(LIST)?
+        let source = std.sys.Fs.read_text("$SOURCES/codes.blood")?
+        let codes = quoted_after(source, "said(\"")
+        for code in quoted_after(source, "said_with(\"") { codes.push(code.clone()) }
+        assert codes.len() > 100
+        let once: Map<str, bool> = Map.new()
+        for code in codes {
+            if !list.contains("\n$code {") { std.test.fail_msg("$code is missing in samples()") }
+            if once.contains(code) { std.test.fail_msg("two errors have the code $code") }
+            once.insert(code.clone(), true)
+        }
+        let words = quoted_after(std.sys.Fs.read_text("$SOURCES/words.blood")?, "=> term(\"")
+        assert words.len() > 20
+        for word in words { if !list.contains(":\"$word\"") { std.test.fail_msg("the word $word is missing in samples()") } }
+    }
+}
+
+test "codes are in kebab-case, and a sentence has no gaps" {
+    for c in samples() {
+        let s = c.said()
+        assert !s.code.is_empty() && !s.code.starts_with("-") && !s.code.ends_with("-")
+        for i in 0..s.code.len() {
+            let b = s.code.byte(i)
+            assert (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '-'
+        }
+        assert s.message.ends_with(".") && !s.message.contains("  ")
+    }
+}

@@ -1,0 +1,100 @@
+/// Reading files as text, whatever their encoding.
+namespace bs.browse
+
+/// Text that was made from the bytes of a file.
+pub struct Decoded {
+    pub text: str,
+    /// `UTF-8`, `UTF-8 with BOM`, `UTF-16` or `Windows-1252`.
+    pub encoding: str,
+}
+
+/// How much of a file says whether it is text, as in Git.
+priv const LOOK_BYTES: u64 = 8000
+
+/// The text of a file, or `None` if it is none. What is not UTF-8 and does not say what it is, is read as
+/// Windows-1252, where nearly every byte is a character: whoever shows it has to say so, because it is a guess.
+pub fn decode(move bytes: Vec<u8>) -> Option<Decoded> {
+    let n = bytes.len()
+    if n >= 2 && ((bytes[0] == 0xff && bytes[1] == 0xfe) || (bytes[0] == 0xfe && bytes[1] == 0xff)) {
+        return .Some(Decoded { text: from_utf16(bytes[2..n], bytes[0] == 0xfe)?, encoding: "UTF-16" })
+    }
+    let start = bytes[0..std.num.min(n, LOOK_BYTES)]
+    if std.bytes.find_byte(start, 0, start.len(), 0) < start.len() { return .None }
+    if n >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf {
+        if (try std.text.from_utf8_slice(bytes[3..n])) is .Ok(text) { return .Some(Decoded { text, encoding: "UTF-8 with BOM" }) }
+    }
+    if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { return .Some(Decoded { text, encoding: "UTF-8" }) }
+    // Text has next to no control characters.
+    let strange: u64 = 0
+    for b in start { if b < 32 && b != '\t' && b != '\n' && b != '\r' && b != 12 && b != 27 { strange += 1 } }
+    if strange * 100 > start.len() { return .None }
+    .Some(Decoded { text: std.text.from_windows_1252(bytes), encoding: "Windows-1252" })
+}
+
+/// How much of the beginning of a text is left without a character that was cut in two. Half of one would
+/// make a whole text look like another encoding, or like none.
+pub fn whole_letters(b: [u8]) -> u64 {
+    let n = b.len()
+    if n >= 2 && ((b[0] == 0xff && b[1] == 0xfe) || (b[0] == 0xfe && b[1] == 0xff)) {
+        let even = n - n % 2
+        let last = if even >= 4 { unit_at(b, even - 2, b[0] == 0xfe) } else { 0 }
+        return if last >= 0xd800 && last <= 0xdbff { even - 2 } else { even }
+    }
+    // Where the last character begins, and how long it says that it is.
+    let at = n
+    while at > 0 && n - at < 4 {
+        at -= 1
+        if b[at] < 0x80 || b[at] >= 0xc0 { break }
+    }
+    if at == n || b[at] < 0xc0 { return n }
+    let long: u64 = if b[at] >= 0xf0 { 4 } else if b[at] >= 0xe0 { 3 } else { 2 }
+    if n - at < long { at } else { n }
+}
+
+/// `None` if halves of characters stand alone, or there is an odd byte.
+priv fn from_utf16(b: [u8], big: bool) -> Option<str> {
+    if b.len() % 2 != 0 { return .None }
+    let out = std.bytes.Bytes.with_capacity(b.len())
+    let i: u64 = 0
+    while i + 1 < b.len() {
+        let unit = unit_at(b, i, big)
+        i += 2
+        if unit == 0 { return .None }
+        if unit < 0xd800 || unit > 0xdfff { put_char(mut out, unit); continue }
+        if unit > 0xdbff || i + 1 >= b.len() { return .None }
+        let low = unit_at(b, i, big)
+        if low < 0xdc00 || low > 0xdfff { return .None }
+        i += 2
+        put_char(mut out, 0x10000 + ((unit - 0xd800) << 10) + (low - 0xdc00))
+    }
+    (try out.to_str()).ok()
+}
+
+priv fn unit_at(b: [u8], i: u64, big: bool) -> u32 {
+    let (one, two) = (b[i].to_u32(), b[i + 1].to_u32())
+    if big { (one << 8) | two } else { (two << 8) | one }
+}
+
+priv fn put_char(mut out: std.bytes.Bytes, c: u32) {
+    if c < 0x80 { out.push_byte(c.to_u8()); return }
+    if c < 0x800 { out.push_byte((0xc0 | (c >> 6)).to_u8()) } else {
+        if c < 0x10000 { out.push_byte((0xe0 | (c >> 12)).to_u8()) } else {
+            out.push_byte((0xf0 | (c >> 18)).to_u8())
+            out.push_byte((0x80 | ((c >> 12) & 0x3f)).to_u8())
+        }
+        out.push_byte((0x80 | ((c >> 6) & 0x3f)).to_u8())
+    }
+    out.push_byte((0x80 | (c & 0x3f)).to_u8())
+}
+
+/// The start of a text that was cut at some byte: without the first bytes of a character whose rest is gone.
+pub fn whole_characters(b: [u8]) -> [u8] {
+    let n = b.len()
+    for back in 1..std.num.min<u64>(n, 3) + 1 {
+        let c = b[n - back]
+        if c >= 0x80 && c < 0xc0 { continue }
+        let size: u64 = if c >= 0xf0 { 4 } else if c >= 0xe0 { 3 } else if c >= 0xc0 { 2 } else { 1 }
+        return if size > back { b[0..n - back] } else { b }
+    }
+    b
+}

@@ -1,0 +1,77 @@
+/// That activity counts what somebody may see, and nothing else. It is here because of the random
+/// accounts and repositories of this namespace, which are private to it.
+namespace bs.repositories
+
+priv const BUSY_DAY: i64 = 20_260_301
+
+/// Somebody commits `2^id` times to each repository, so that a sum says which ones it has.
+priv fn fill_activity() needs { sql.Db } fails { sql.Error } {
+    let _ = sql"INSERT INTO emails (account_id, address, address_key, is_primary, verified_at, created_at) VALUES (2, 'N2@example.org', 'n2@example.org', 1, 1, 1)".exec()?
+    let _ = sql"INSERT INTO commit_addresses (id, address_key) VALUES (1, 'n2@example.org'), (2, 'somebody@example.org')".exec()?
+    let _ = sql"INSERT INTO commit_tallies (id, repository_id, counted_to) SELECT id + 100, id, 'x' FROM repositories".exec()?
+    let _ = sql"INSERT INTO commit_counts (address_id, day, tally_id, commits) SELECT 1, $BUSY_DAY, id + 100, 1 << id FROM repositories".exec()?
+    let _ = sql"INSERT INTO commit_counts (address_id, day, tally_id, commits) SELECT 2, $BUSY_DAY, id + 100, 1 << (id + 31) FROM repositories".exec()?
+}
+
+/// The same with a token that may also read accounts, as one has to for this.
+priv fn with_accounts(who: bs.access.Subject) -> bs.access.Subject {
+    let .Known { account, credential: .Token { id, scopes, limited } } = who else { return who.clone() }
+    let more = scopes.clone()
+    more.push(bs.access.Scope { area: .User, write: false })
+    .Known { account, credential: .Token { id, scopes: more, limited } }
+}
+
+test "activity counts what decide allows, for everybody and everything" {
+    provide { std.sys.Host, csqlite.Sys } {
+        let (whole, partly, refused, organisations) = (0u64, 0u64, 0u64, 0u64)
+        for seed in 0u64..8 {
+            let rng = std.rand.seeded(seed)
+            provide { csqlite.Open("", .{ access: .Memory }), bs.accounts.Accounts.Live, bs.activity.Activity.Live } {
+                let _ = sql.migrate(bs.store.migrations())?
+                fill(mut rng)?
+                fill_activity()?
+                for one in everybody()? {
+                    // A key is for Git only.
+                    if one is .Known { credential: .SshKey, .. } { continue }
+                    let who = with_accounts(one)
+                    let (seen, sum, all) = (Set<str>.new(), 0i64, 0i64)
+                    let owned: std.Map<i64, i64> = std.Map.new()
+                    for id in 1i64..=30 {
+                        let .Some(k) = look_up(who, id)? else { fail sql.Error.NotFound }
+                        let bit = 1i64 << id
+                        all += bit
+                        if bs.access.decide(who, .ReadRepository, .Repository(k.facts)) != .Allow { continue }
+                        seen.insert("r$id")
+                        sum += bit
+                        let owner = sql"SELECT owner_id FROM repositories WHERE id = $id".scalar<i64>()?
+                        owned.insert(owner, (owned.lookup(owner) ?? 0) + bit + (bit << 31))
+                    }
+                    let year = try bs.activity.Activity.overview(who, 2, "@noreply.here", .Year(2026))
+                    let day = try bs.activity.Activity.on_day(who, 2, "@noreply.here", BUSY_DAY)
+                    if bs.access.may_list(who) != .Allow {
+                        assert year is .Err(.Refused(.TokenScope { .. })) && day is .Err(.Refused(.TokenScope { .. }))
+                        refused += 1
+                        continue
+                    }
+                    let (year, day) = (year?, day?)
+                    assert (seed, who.clone(), year.total, day.total) == (seed, who.clone(), sum, sum)
+                    assert day.repositories.len() == seen.len() && !day.repositories.any({ r => !seen.contains(r.name) }) && !day.more
+                    assert year.years == (if sum > 0 { [2026i64] } else { [] })
+                    if sum == all { whole += 1 } else { partly += 1 }
+                    for organisation in 10i64..=12 {
+                        match try bs.activity.Activity.overview(who, organisation, "@noreply.here", .Year(2026)) {
+                            .Ok(o) => {
+                                assert (seed, who.clone(), organisation, o.total) == (seed, who.clone(), organisation, owned.lookup(organisation) ?? 0)
+                                organisations += 1
+                            },
+                            // A private organisation does not exist for the others.
+                            .Err(e) => assert (try bs.accounts.Accounts.get(who, organisation)).err() == .Some(e),
+                        }
+                    }
+                }
+            }
+        }
+        assert partly > 100 && refused > 50 && organisations > 100
+        assert whole + partly > 200
+    }
+}

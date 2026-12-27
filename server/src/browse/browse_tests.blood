@@ -1,0 +1,168 @@
+namespace bs.browse
+
+priv fn keys(from: u64, to: u64) -> Vec<str> { ["key-$n" for n in from..to] }
+
+test "what was used longest ago goes first" {
+    // Room for four entries of 100 bytes, and each may have an eighth.
+    let one = weight("key-1", [7u8; 100].to_vec())
+    provide { Cache.Live(one * 8) } {
+        for k in keys(0, 8) { Cache.put(k, [7u8; 100]) }
+        assert Cache.state().entries == 8 && Cache.state().bytes == one * 8 && Cache.state().dropped == 0
+        // Reading one saves it.
+        assert (Cache.get("key-0") ?? []).len() == 100
+        Cache.put("key-8", [7u8; 100])
+        assert Cache.get("key-1") is .None && Cache.get("key-0") is .Some(_) && Cache.get("key-8") is .Some(_)
+        let s = Cache.state()
+        assert s.entries == 8 && s.dropped == 1 && s.hits == 3 && s.misses == 1 && s.bytes <= s.limit
+        // A new value takes the place of the old one, and pushes nothing out.
+        Cache.put("key-8", [1u8; 50])
+        assert (Cache.get("key-8") ?? []) == [1u8; 50].to_vec()
+        assert Cache.state().entries == 8 && Cache.state().bytes == one * 8 - 50 && Cache.state().dropped == 1
+    }
+}
+
+test "a long life leaves the chain whole" {
+    provide { Cache.Live(40_000) } {
+        for round in 0u64..20 {
+            for n in 0u64..200 {
+                let key = "k${(n * 7 + round * 13) % 97}"
+                if n % 3 == 0 { let _ = Cache.get(key) } else { Cache.put(key, [n.to_u8(); 300].to_vec()) }
+            }
+        }
+        let s = Cache.state()
+        assert s.bytes <= s.limit && s.entries > 50 && s.dropped > 0
+        let there: u64 = 0
+        for n in 0u64..97 { if Cache.get("k$n") is .Some(v) { assert v.len() == 300; there += 1 } }
+        assert there == s.entries
+    }
+}
+
+test "a cache of nothing and what is too large" {
+    provide { Cache.Live(0) } {
+        Cache.put("a", b"x")
+        assert Cache.get("a") is .None && Cache.state().entries == 0
+    }
+    provide { Cache.Live(8000) } {
+        Cache.put("a", [0u8; 1001].to_vec())
+        assert Cache.get("a") is .None
+    }
+}
+
+test "what is kept is made once" {
+    provide { Cache.Live(100_000) } {
+        let made: u64 = 0
+        for _ in 0..3 {
+            let w = kept<Word>("w", { => made += 1; Word { text: "x\"y" } })
+            assert w.text == "x\"y"
+        }
+        assert made == 1
+    }
+}
+
+priv fn put_ref(repository: i64, name: str, target: str) needs { sql.Db } fails { bs.accounts.Problem } {
+    let _ = bs.db.run(sql"INSERT INTO refs (repository_id, name, target) VALUES ($repository, $name, $target)")?
+}
+
+test "the table says where a branch ends" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        sql.Db.exec_script("CREATE TABLE refs (repository_id INTEGER, name TEXT, target TEXT, PRIMARY KEY (repository_id, name))")?
+        for name in ["refs/heads/main", "refs/heads/feature/x", "refs/heads/feature/y/z", "refs/tags/v1.0", "refs/tags/v1_0", "refs/heads/100%"] { put_ref(1, name, "t")? }
+        put_ref(2, "refs/heads/other", "t")?
+        provide { Refs.Live } {
+            let cases: Vec<(str, RefKind, str, str)> = [
+                ("main", .Branch, "main", ""), ("main/", .Branch, "main", ""), ("main/lib/a", .Branch, "main", "lib/a"),
+                ("feature/x/lib", .Branch, "feature/x", "lib"), ("feature/y/z", .Branch, "feature/y/z", ""), ("v1.0/x", .Tag, "v1.0", "x"),
+                ("100%/a", .Branch, "100%", "a"),
+            ]
+            for (text, kind, name, rest) in cases {
+                let s = Refs.split(1, kind, std.bytes.of_str(text))? ?? { std.test.fail_msg(text); return }
+                assert s.found.name == name && s.rest == std.bytes.of_str(rest)
+            }
+            for text in ["", "/", "mai", "maine", "feature", "feature/y", "other", "v1.0"] { assert Refs.split(1, .Branch, std.bytes.of_str(text))? is .None }
+            // Not UTF-8, and longer than anything.
+            assert (Refs.split(1, .Branch, b"main/\xff\xfe")? ?? { return }).rest == b"\xff\xfe".to_vec()
+            assert Refs.split(1, .Branch, b"\xff/main")? is .None
+            assert Refs.split(1, .Branch, std.bytes.of_str("a/".repeat(100_000)))? is .None
+
+            // Git takes a name of any number of parts.
+            let deep = "p/".repeat(200)
+            put_ref(1, "refs/heads/${deep}end", "t")?
+            put_ref(1, "refs/heads/${deep}end-of-another", "t")?
+            for (text, rest) in [("${deep}end", ""), ("${deep}end/lib/a", "lib/a")] {
+                let s = Refs.split(1, .Branch, std.bytes.of_str(text))? ?? { std.test.fail_msg(text); return }
+                assert s.found.name == "${deep}end" && s.rest == std.bytes.of_str(rest)
+            }
+            assert Refs.split(1, .Branch, std.bytes.of_str("${deep}en"))? is .None && Refs.split(1, .Branch, std.bytes.of_str(deep))? is .None
+            // What lies between in the order of names is no hindrance: `-` and `.` come before `/`.
+            for name in ["dev", "dev-1", "dev.x"] { put_ref(3, "refs/heads/$name", "t")? }
+            assert (Refs.split(3, .Branch, b"dev/x")? ?? { return }).found.name == "dev"
+            let _ = bs.db.run(sql"DELETE FROM refs WHERE repository_id = 3 OR name LIKE 'refs/heads/p/%'")?
+
+            assert Refs.count(1)? == RefCount { branches: 4, tags: 2 } && Refs.count(3)? == RefCount { branches: 0, tags: 0 }
+            let all = Refs.list(1, RefQuery { kind: .Branch, first: "main" })?
+            assert [r.name.clone() for r in all.items] == ["main", "100%", "feature/x", "feature/y/z"] && !all.more
+            // What begins with the text comes first, and nothing in it is a pattern.
+            assert [r.name.clone() for r in Refs.list(1, RefQuery { kind: .Branch, text: "A" })?.items] == ["feature/x", "feature/y/z", "main"].to_vec()
+            assert [r.name.clone() for r in Refs.list(1, RefQuery { kind: .Tag, text: "1_" })?.items] == ["v1_0"]
+            let some = Refs.list(1, RefQuery { kind: .Branch, limit: 1, skip: 1 })?
+            assert some.items.len() == 1 && some.more
+        }
+    }
+}
+
+test "the subject of a message" {
+    let cases: Vec<(str, str)> = [
+        ("One line", "One line"), ("One\nand two\n\nThe rest", "One and two"), ("\n\n  Late \n", "Late"), ("", ""), ("a\r\n\r\nb", "a"),
+    ]
+    for (message, want) in cases { assert subject_of(bs.vcs.Text.of(message)) == want }
+    let long = subject_of(bs.vcs.Text.of("ä".repeat(5000)))
+    assert long.len() <= LONGEST_SUBJECT + 3 && long.ends_with("…")
+}
+
+test "names that are not UTF-8 have a link" {
+    assert link_of(bs.vcs.Text.of("a b")) is .None
+    assert link_of(bs.vcs.Text.of_bytes(b"caf\xe9")) == Option.Some("caf%E9")
+}
+
+test "every branch that was deleted lately can be found" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        let _ = sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES (1, 'person', 'Ada', 'ada', 1, 1)".exec()?
+        for id in [1i64, 2] {
+            let key = "$id".repeat(32)
+            let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at) VALUES ($id, $key, 1, $key, $key, 0, 'main', 1, 1)".exec()?
+        }
+        let day_ms: i64 = 86_400_000
+        provide { Refs.Live } {
+            let event: i64 = 0
+            let target = "a".repeat(40)
+            for n in 0i64..45 {
+                let name = "refs/heads/old/$n"
+                event = bs.events.record("push", .Some(1), .None, .None, "{}")?
+                let _ = sql"UPDATE events SET happened_at = ${(100 - 45 + n) * day_ms} WHERE id = $event".exec()?
+                let _ = sql"INSERT INTO ref_changes (event_id, name, old_target, is_forced) VALUES ($event, $name, $target, 0)".exec()?
+            }
+            // Thousands of pushes since then, here and elsewhere.
+            let _ = sql"WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 6000) INSERT INTO events (kind, repository_id, happened_at, detail)
+                SELECT 'push', 1 + i % 2, ${100 * day_ms}, '{}' FROM n".exec()?
+            let names: Vec<str> = []
+            let skip: u64 = 0
+            loop {
+                let found = Refs.deleted(1, DeletedQuery { since: 70 * day_ms, skip })?
+                for d in found.items { names.push(d.name.clone()) }
+                skip += 20
+                if !found.more { break }
+            }
+            assert names == ["old/${44 - n}" for n in 0i64..30] && skip == 40
+            assert [d.name.clone() for d in Refs.deleted(1, DeletedQuery { since: 70 * day_ms, text: "LD/2" })?.items] == ["old/29", "old/28", "old/27", "old/26", "old/25", "old/24", "old/23", "old/22", "old/21", "old/20"].to_vec()
+            assert Refs.deleted(1, DeletedQuery { since: 0, text: "%" })?.items.is_empty() && Refs.deleted(2, DeletedQuery { since: 0 })?.items.is_empty()
+            // Deleted twice, it is there once, as it was at last. One that is there again is not.
+            event = bs.events.record("push", .Some(1), .None, .None, "{}")?
+            let _ = sql"INSERT INTO ref_changes (event_id, name, old_target, is_forced) VALUES ($event, 'refs/heads/old/40', ${"b".repeat(40)}, 0)".exec()?
+            let twice = Refs.deleted(1, DeletedQuery { since: 0, text: "old/40" })?.items
+            assert twice.len() == 1 && twice[0].target == "b".repeat(40)
+            put_ref(1, "refs/heads/old/40", "t")?
+            assert Refs.deleted(1, DeletedQuery { since: 0, text: "old/40" })?.items.is_empty()
+        }
+    }
+}

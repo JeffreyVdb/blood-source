@@ -116,7 +116,7 @@ def with_repositories():
     def test(top, disk):
         data, there, new = top + "/with", disk.path + "/b", disk.path + "/new"
         repos.installation(data)
-        r = repos.Repository(data, "one", 0)
+        r = repos.Repository(data, "one", 0, "sha256")
         for n in range(3):
             r.commit(n, 400_000)
             r.push()

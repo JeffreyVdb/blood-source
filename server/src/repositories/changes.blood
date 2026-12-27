@@ -12,8 +12,8 @@ priv fn create_new(who: bs.access.Subject, new: New) -> Repository needs { sql.D
     if !is_branch_name(new.default_branch) { fail Failure.BadBranch }
     // Once before the work, for an early answer, and once more in the transaction.
     let _ = room_for(who, new)?
-    let key = std.text.to_hex(bs.secrets.Secrets.random(16).into_vec())
-    Storage.create(key, new.default_branch) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
+    let key = new_key()
+    Storage.create(key, new.default_branch, new.object_format) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
     write({ tx => provide { sql.InTx(tx) } { insert(who, new, key)? } }) catch {
         e => {
             give_up(key)
@@ -21,6 +21,8 @@ priv fn create_new(who: bs.access.Subject, new: New) -> Repository needs { sql.D
         },
     }
 }
+
+priv fn new_key() -> str needs { bs.secrets.Secrets } { std.text.to_hex(bs.secrets.Secrets.random(16).into_vec()) }
 
 /// Where the new repository goes. Fails if it may not go there or the name is taken.
 priv fn room_for(who: bs.access.Subject, new: New) -> Owner needs { sql.Db } fails { Failure } {
@@ -51,9 +53,9 @@ priv fn insert(who: bs.access.Subject, new: New, key: str) -> Repository needs {
     let owner = room_for(who, new)?
     let (owner_id, name_key, by, at) = (owner.id, bs.names.key(new.name), doer(who), now())
     let row = sql"INSERT INTO repositories (storage_key, owner_id, name, name_key, description, website, is_private,
-            default_branch, created_by, created_at, updated_at)
+            default_branch, object_format, created_by, created_at, updated_at)
         VALUES ($key, $owner_id, ${new.name}, $name_key, ${new.description}, ${new.website}, ${new.is_private},
-            ${new.default_branch}, $by, $at, $at) RETURNING id".returning_one<Id>() catch {
+            ${new.default_branch}, ${new.object_format.name()}, $by, $at, $at) RETURNING id".returning_one<Id>() catch {
         sql.Error.UniqueViolation => fail Failure.NameTaken,
         e => fail Failure.Database(e),
     }
@@ -102,8 +104,8 @@ priv fn leave_redirect(r: Repository) needs { sql.Db, std.sys.Clock } fails { Fa
 }
 
 priv fn check_texts(description: str, website: str) fails { Failure } {
-    if description.len() > MOST_IN_DESCRIPTION { fail Failure.TooLong { field: "description", most: MOST_IN_DESCRIPTION } }
-    if website.len() > MOST_IN_WEBSITE { fail Failure.TooLong { field: "website", most: MOST_IN_WEBSITE } }
+    if description.len() > MOST_IN_DESCRIPTION { fail Failure.TooLong { field: .Description, most: MOST_IN_DESCRIPTION } }
+    if website.len() > MOST_IN_WEBSITE { fail Failure.TooLong { field: .Website, most: MOST_IN_WEBSITE } }
     if website.is_empty() { return }
     // It becomes a link, so nothing like "javascript:".
     let low = std.text.ascii_lower_str(website)
@@ -167,6 +169,33 @@ pub fn adopt_branch(id: i64, branch: str) needs { sql.Db, std.sys.Clock } fails 
     let detail = std.json.encode(Changed { changed: ["default_branch"], is_private })
     // Nobody asked for it: the server decided.
     let _ = bs.events.record("repository.updated", .Some(id), .None, .None, detail)?
+}
+
+/// Gives an empty repository a new directory in another object format, because the first push has that
+/// one. `None` if something was pushed to it already, and then nothing changes. Only for `bs.pushes`,
+/// which holds the lock of `r`, has decided that `who` may push, and has seen that Git has no refs in it.
+///
+/// As with a new repository, the directory comes first. A crash before the transaction leaves one that
+/// nobody refers to. The old one goes with the next purge and not at once: whoever found it a moment
+/// ago may still read it, and a backup may be about to copy it.
+pub fn change_format(who: bs.access.Subject, r: Repository, format: bs.vcs.HashKind) -> Option<Repository>
+needs { sql.Db, Storage, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
+    let key = new_key()
+    Storage.create(key, r.default_branch, format) catch { StorageFailed { reason } => fail Failure.Storage { reason } }
+    let done = try write({ tx => provide { sql.InTx(tx) } { exchange(who, r, key, format)? } })
+    if !(done is .Ok(true)) { give_up(key) }
+    if done? { .Some(seen(who, r.id)?) } else { .None }
+}
+
+/// The new directory for the old one. `false` if the repository is no longer as it was in `r`, or not empty.
+priv fn exchange(who: bs.access.Subject, r: Repository, key: str, format: bs.vcs.HashKind) -> bool needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let (id, old, at) = (r.id, r.storage_key.clone(), now())
+    let changed = run(sql"UPDATE repositories SET storage_key = $key, object_format = ${format.name()}, updated_at = $at
+        WHERE id = $id AND storage_key = $old AND pushed_at IS NULL AND NOT EXISTS (SELECT 1 FROM refs WHERE repository_id = $id)")?
+    if changed == 0 { return false }
+    let _ = run(sql"INSERT INTO purges (storage_key, created_at) VALUES ($old, $at)")?
+    note("updated", id, who, std.json.encode(Changed { changed: ["object_format"], is_private: r.is_private }))?
+    true
 }
 
 priv fn pick(wanted: Option<str>, now: str, field: str, mut changed: Vec<str>) -> str {

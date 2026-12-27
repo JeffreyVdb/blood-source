@@ -1,0 +1,34 @@
+/* Whose work is in Blood Source: a list of names that open. */
+.notices details + details {
+  border-top: 1px solid var(--line);
+}
+.notices summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2) var(--s3);
+  min-height: 48px;
+  padding: var(--s3) var(--s5);
+  cursor: pointer;
+}
+.notices summary strong {
+  overflow-wrap: anywhere;
+}
+.notices summary .icon {
+  margin-inline-start: auto;
+}
+.notices [open] > summary .icon {
+  rotate: 180deg;
+}
+.notices details > p {
+  padding: 0 var(--s5) var(--s4);
+  overflow-wrap: anywhere;
+}
+.notices pre {
+  max-height: 60vh;
+  padding: var(--s4) var(--s5);
+  overflow: auto;
+  border-top: 1px solid var(--line);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

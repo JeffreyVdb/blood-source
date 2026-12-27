@@ -1,0 +1,548 @@
+/// The tables for the languages that `code.blood` reads: words, comments, strings and a few habits.
+/// The words of Blood itself are those of its own `pkg/syntax` (MIT, Copyright (c) 2026 Anomaly).
+namespace highlight
+
+// What a word is. 1 to 7 are the classes; these say more than a class.
+/// A keyword only where another word, a string or a bracket follows: Blood's `test "..."`, but not `test = 1`.
+priv const SOFT: u64 = 8
+/// The next name is a function that is defined here.
+priv const DEFINES: u64 = 9
+/// The next name is a type.
+priv const NAMES_TYPE: u64 = 10
+/// `new`: the next name is a type, although a bracket follows.
+priv const CREATES: u64 = 11
+/// A keyword that stands for a value, such as `self`. A `/` behind it divides.
+priv const ITSELF: u64 = 12
+
+/// What a string can have inside that is code again.
+@derive(Copy, Eq)
+priv enum Hole {
+    None,
+    /// `$name` and `${...}`, and `$$` is a dollar.
+    Dollar,
+    /// Only `${...}`.
+    DollarBrace,
+    /// `#{...}`
+    Hash,
+    /// `{...}`, and `{{` is a brace.
+    Brace,
+    /// `\(...)`
+    Swift,
+    /// `$name`, `${name}` and `{$...}`.
+    Php,
+}
+
+@derive(Copy)
+priv struct Quote {
+    priv open: view str
+    priv close: view str
+    /// A backslash takes the next character along.
+    priv escape: bool = true
+    /// Writing the end twice means the character itself.
+    priv twice: bool = false
+    /// It may go over several lines.
+    priv lines: bool = false
+    /// Blood's `"""`: it opens at the end of a line and closes at the start of one.
+    priv block: bool = false
+    priv hole: Hole = .None
+}
+
+/// How strings with letters in front, such as `r"..."`, work.
+@derive(Copy, Eq)
+priv enum Prefix { None, Python, Rust, Blood, Cpp, Dart }
+
+/// What `#` means where it does not begin a comment.
+@derive(Copy, Eq)
+priv enum Sharp { None, Directive, Anywhere, Attribute }
+
+@derive(Copy, Eq)
+priv enum Tick {
+    /// `'` is a quote like others, or nothing.
+    Plain,
+    /// `'a'` is a character and `'a` a lifetime.
+    Lifetime,
+    /// `'a'` is a character, everything else is part of something else.
+    Character,
+}
+
+/// Bits of `Rules.kind`.
+priv const STARTS: u8 = 1
+priv const GOES_ON: u8 = 2
+priv const DIGIT: u8 = 4
+priv const SPACE: u8 = 8
+/// A comment or a string may begin with this byte.
+priv const SPECIAL: u8 = 16
+
+priv struct Rules {
+    /// What each byte can be.
+    priv kind: Vec<u8>
+    /// Slots of a hash table: offset in `text`, length, class.
+    priv slots: Vec<u32>
+    priv text: std.bytes.Bytes
+    priv any_case: bool = false
+    priv line: view str = "//"
+    priv line2: view str = ""
+    priv open: view str = "/*"
+    priv close: view str = "*/"
+    priv nested: bool = false
+    priv quotes: Vec<Quote>
+    priv prefix: Prefix = .None
+    priv sharp: Sharp = .None
+    priv tick: Tick = .Plain
+    /// Names that begin with a capital are types.
+    priv capitals: bool = true
+    /// `Print(` is a function, not a type that is built.
+    priv capital_calls: bool = false
+    /// `f<T>(x)` calls `f`.
+    priv angle_calls: bool = false
+    /// `@name` is an attribute.
+    priv attributes: bool = true
+    /// `/x/` is a regular expression where a value may begin.
+    priv regex: bool = false
+    priv jsx: bool = false
+    /// Names that end in `_t` are types.
+    priv t_types: bool = false
+    /// A string or name with a colon behind it is a key.
+    priv keys: bool = false
+    priv language: Language
+}
+
+priv const SLOTS: u64 = 1024
+priv const LONGEST_WORD: u64 = 24
+
+priv fn word_hash(s: [u8], from: u64, to: u64, any_case: bool) -> u64 {
+    let h: u64 = to - from
+    for i in from..to {
+        let c = if any_case { lower(s[i]) } else { s[i] }
+        h = (h * 31 + c.to_u64()) & 0xffff_ffff
+    }
+    (h ^ (h >> 11)) & (SLOTS - 1)
+}
+
+/// Adds the words of a list with spaces between them.
+priv fn add(mut r: Rules, list: str, class: u64) {
+    let b: [u8] = list
+    let i: u64 = 0
+    while i < b.len {
+        while i < b.len && b[i] == ' ' { i += 1 }
+        let from = i
+        while i < b.len && b[i] != ' ' { i += 1 }
+        if i > from { add_word(mut r, b[from..i], class) }
+    }
+}
+
+priv fn add_word(mut r: Rules, word: [u8], class: u64) {
+    assert word.len <= LONGEST_WORD
+    let slot = word_hash(word, 0, word.len, false)
+    while r.slots[slot] != 0 { slot = (slot + 1) & (SLOTS - 1) }
+    r.slots[slot] = ((r.text.len() << 12) | (word.len << 4) | class).to_u32()
+    r.text.push_bytes(word)
+}
+
+/// The class of a word, or 0. The first list that has it counts.
+priv fn look_up(r: Rules, s: [u8], from: u64, to: u64) -> u64 {
+    if to - from > LONGEST_WORD { return 0 }
+    let slot = word_hash(s, from, to, r.any_case)
+    let text = r.text.view_of()
+    while true {
+        let e = r.slots[slot].to_u64()
+        if e == 0 { return 0 }
+        if ((e >> 4) & 255) == to - from {
+            let k = e >> 12
+            let same = for i in from..to {
+                let c = if r.any_case { lower(s[i]) } else { s[i] }
+                if c != text[k] { break false }
+                k += 1
+            } else { true }
+            if same { return e & 15 }
+        }
+        slot = (slot + 1) & (SLOTS - 1)
+    }
+    0
+}
+
+priv fn mark(mut r: Rules, bytes: str, bits: u8) {
+    let b: [u8] = bytes
+    for c in b { r.kind[c.to_u64()] = r.kind[c.to_u64()] | bits }
+}
+
+priv fn blank_rules(language: Language) -> Rules {
+    let kind = Vec.filled<u8>(256, 0)
+    for i in 0..256 {
+        let c = i.to_u8()
+        let k: u8 = 0
+        if is_word(c) { k = GOES_ON }
+        if is_word(c) && !is_digit(c) { k = k | STARTS }
+        if is_digit(c) { k = k | DIGIT }
+        if is_space(c) { k = SPACE }
+        kind[i] = k
+    }
+    Rules { kind, slots: Vec.filled<u32>(SLOTS, 0), text: std.bytes.Bytes.with_capacity(2048), quotes: [], language }
+}
+
+/// Called once everything is set: marks the first bytes of comments and strings.
+priv fn ready(mut r: Rules) {
+    let first: Vec<u8> = []
+    for w in [r.line, r.line2, r.open] { let b: [u8] = w; if b.len > 0 { first.push(b[0]) } }
+    for q in r.quotes { let b: [u8] = q.open; if b.len > 0 { first.push(b[0]) } }
+    if !(r.sharp is .None) { first.push('#') }
+    if !(r.tick is .Plain) { first.push('\'') }
+    if r.attributes { first.push('@') }
+    if r.regex { first.push('/') }
+    if r.jsx { first.push('<') }
+    for c in first { r.kind[c.to_u64()] = r.kind[c.to_u64()] | SPECIAL }
+}
+
+priv fn double() -> Quote { Quote { open: "\"", close: "\"" } }
+priv fn single() -> Quote { Quote { open: "'", close: "'" } }
+
+/// The rules of a language that `lex_code` reads. Others give rules without words.
+priv fn rules_of(language: Language) -> Rules {
+    let r = blank_rules(language)
+    match language {
+        .Blood => blood_rules(mut r),
+        .Rust => {
+            add(mut r, "as async await break const continue crate dyn else extern for if impl in let loop match mod move mut pub ref return static super unsafe use where while yield", KW)
+            add(mut r, "union auto default macro_rules raw safe", SOFT)
+            add(mut r, "fn", DEFINES)
+            add(mut r, "enum struct trait type", NAMES_TYPE)
+            add(mut r, "self", ITSELF)
+            add(mut r, "Self bool char f32 f64 i8 i16 i32 i64 i128 isize str u8 u16 u32 u64 u128 usize", TY)
+            add(mut r, "true false", NU)
+            r.nested = true
+            r.quotes = [Quote { lines: true, ..double() }]
+            r.prefix = .Rust
+            r.sharp = .Attribute
+            r.tick = .Lifetime
+            r.angle_calls = true
+        },
+        .C | .Cpp => c_rules(mut r, language is .Cpp),
+        .Go => {
+            add(mut r, "break case chan const continue default defer else fallthrough for go goto if import interface map package range return select struct switch var", KW)
+            add(mut r, "func", DEFINES)
+            add(mut r, "type", NAMES_TYPE)
+            add(mut r, "any bool byte comparable complex64 complex128 error float32 float64 int int8 int16 int32 int64 rune string uint uint8 uint16 uint32 uint64 uintptr", TY)
+            add(mut r, "true false nil iota", NU)
+            r.quotes = [double(), single(), Quote { open: "`", close: "`", escape: false, lines: true }]
+            r.attributes = false
+            r.capital_calls = true
+            r.angle_calls = false
+        },
+        .Java => {
+            add(mut r, "abstract assert break case catch const continue default do else exports extends final finally for goto if implements import instanceof native package private", KW)
+            add(mut r, "protected public return static strictfp switch synchronized throw throws transient try volatile while", KW)
+            add(mut r, "module non-sealed open opens permits provides requires sealed to transitive uses var when with yield", SOFT)
+            add(mut r, "class enum interface record", NAMES_TYPE)
+            add(mut r, "new", CREATES)
+            add(mut r, "this super", ITSELF)
+            add(mut r, "boolean byte char double float int long short void", TY)
+            add(mut r, "true false null", NU)
+            r.quotes = [Quote { open: "\"\"\"", close: "\"\"\"", lines: true }, double(), single()]
+            r.angle_calls = true
+        },
+        .Kotlin => {
+            add(mut r, "as break by catch constructor continue do else finally for get if import in init is out package return set throw try typealias val var vararg when where while", KW)
+            add(mut r, "abstract actual annotation companion const crossinline data delegate enum expect external final infix inline inner internal lateinit noinline open", SOFT)
+            add(mut r, "operator override private protected public reified sealed suspend tailrec value", SOFT)
+            add(mut r, "fun", DEFINES)
+            add(mut r, "class interface object", NAMES_TYPE)
+            add(mut r, "this super", ITSELF)
+            add(mut r, "true false null", NU)
+            r.nested = true
+            r.quotes = [Quote { open: "\"\"\"", close: "\"\"\"", escape: false, lines: true, hole: .Dollar }, Quote { hole: .Dollar, ..double() }, single()]
+            r.angle_calls = true
+        },
+        .CSharp => {
+            add(mut r, "abstract as async await base break case catch checked const continue default delegate do else event explicit extern finally fixed for foreach goto if implicit in", KW)
+            add(mut r, "internal is lock namespace operator out override params private protected public readonly ref return sealed sizeof stackalloc static switch throw try typeof", KW)
+            add(mut r, "unchecked unsafe using virtual volatile while yield", KW)
+            add(mut r, "add alias ascending by descending dynamic equals file from get global group init into join let managed nameof not on or and orderby partial", SOFT)
+            add(mut r, "remove required scoped select set unmanaged value var when where with", SOFT)
+            add(mut r, "class enum interface record struct", NAMES_TYPE)
+            add(mut r, "new", CREATES)
+            add(mut r, "this", ITSELF)
+            add(mut r, "bool byte char decimal double float int long nint nuint object sbyte short string uint ulong ushort void", TY)
+            add(mut r, "true false null", NU)
+            r.quotes = [
+                Quote { open: "$\"\"\"", close: "\"\"\"", escape: false, lines: true, hole: .Brace },
+                Quote { open: "\"\"\"", close: "\"\"\"", escape: false, lines: true },
+                Quote { open: "$@\"", close: "\"", escape: false, twice: true, lines: true, hole: .Brace },
+                Quote { open: "@$\"", close: "\"", escape: false, twice: true, lines: true, hole: .Brace },
+                Quote { open: "@\"", close: "\"", escape: false, twice: true, lines: true },
+                Quote { open: "$\"", close: "\"", hole: .Brace },
+                double(), single(),
+            ]
+            r.sharp = .Directive
+            r.capital_calls = true
+            r.angle_calls = true
+        },
+        .Swift => {
+            add(mut r, "as associatedtype await borrowing break case catch consuming continue convenience default defer deinit didSet do dynamic else extension fallthrough", KW)
+            add(mut r, "fileprivate final for get guard if import in indirect infix init inout internal is isolated lazy let mutating nonisolated nonmutating open operator", KW)
+            add(mut r, "optional override postfix precedencegroup prefix private public repeat required rethrows return set some any static subscript switch throw throws", KW)
+            add(mut r, "try unowned var weak where while willSet async package macro", KW)
+            add(mut r, "func", DEFINES)
+            add(mut r, "actor class enum protocol struct typealias", NAMES_TYPE)
+            add(mut r, "self super", ITSELF)
+            add(mut r, "Self", TY)
+            add(mut r, "true false nil", NU)
+            r.nested = true
+            r.quotes = [
+                Quote { open: "#\"\"\"", close: "\"\"\"#", escape: false, lines: true },
+                Quote { open: "\"\"\"", close: "\"\"\"", lines: true, hole: .Swift },
+                Quote { open: "#\"", close: "\"#", escape: false },
+                Quote { hole: .Swift, ..double() },
+            ]
+            r.sharp = .Anywhere
+            r.angle_calls = true
+        },
+        .JavaScript | .TypeScript | .Tsx => {
+            add(mut r, "async await break case catch const continue debugger default delete do else export extends finally for from if import in instanceof let", KW)
+            add(mut r, "return static switch throw try typeof var void while with yield", KW)
+            add(mut r, "get of set as using", SOFT)
+            add(mut r, "function", DEFINES)
+            add(mut r, "class", NAMES_TYPE)
+            add(mut r, "new", CREATES)
+            add(mut r, "this super", ITSELF)
+            add(mut r, "true false null undefined NaN Infinity", NU)
+            if !(language is .JavaScript) {
+                add(mut r, "abstract accessor asserts declare infer is keyof module namespace out override private protected public readonly satisfies unique", SOFT)
+                add(mut r, "implements", KW)
+                add(mut r, "enum interface type", SOFT)
+                add(mut r, "any bigint boolean never number object string symbol unknown", TY)
+                r.angle_calls = true
+            }
+            r.quotes = [double(), single(), Quote { open: "`", close: "`", lines: true, hole: .DollarBrace }]
+            r.regex = true
+            r.jsx = !(language is .TypeScript)
+            mark(mut r, "$#", STARTS)
+            mark(mut r, "$", GOES_ON)
+        },
+        .Python => {
+            add(mut r, "and as assert async await break continue del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield", KW)
+            add(mut r, "case match type", SOFT)
+            add(mut r, "def", DEFINES)
+            add(mut r, "class", NAMES_TYPE)
+            add(mut r, "self cls", ITSELF)
+            add(mut r, "bool bytearray bytes complex dict float frozenset int list object set str tuple", TY)
+            add(mut r, "True False None NotImplemented Ellipsis", NU)
+            r.line = "#"
+            r.open = ""
+            r.quotes = [Quote { open: "\"\"\"", close: "\"\"\"", lines: true }, Quote { open: "'''", close: "'''", lines: true }, double(), single()]
+            r.prefix = .Python
+        },
+        .Ruby => {
+            add(mut r, "BEGIN END alias and begin break case do else elsif end ensure for if in loop next not or redo rescue retry return super then undef unless until when while yield", KW)
+            add(mut r, "attr_accessor attr_reader attr_writer extend include module_function prepend private protected public raise require require_relative", KW)
+            add(mut r, "def", DEFINES)
+            add(mut r, "class module", NAMES_TYPE)
+            add(mut r, "self", ITSELF)
+            add(mut r, "true false nil __FILE__ __LINE__ __dir__", NU)
+            r.line = "#"
+            r.open = ""
+            r.quotes = [Quote { lines: true, hole: .Hash, ..double() }, Quote { lines: true, ..single() }, Quote { open: "`", close: "`", hole: .Hash }]
+            r.regex = true
+            r.attributes = false
+            mark(mut r, "@$", STARTS)
+        },
+        .Php => {
+            add(mut r, "abstract and as break callable case catch clone const continue declare default do echo else elseif empty enddeclare endfor endforeach endif endswitch endwhile", KW)
+            add(mut r, "exit extends final finally for foreach global goto if implements include include_once instanceof insteadof isset list match namespace or print private", KW)
+            add(mut r, "protected public readonly require require_once return static switch throw try unset use var while xor yield", KW)
+            add(mut r, "from", SOFT)
+            add(mut r, "fn function", DEFINES)
+            add(mut r, "class enum interface trait", NAMES_TYPE)
+            add(mut r, "new", CREATES)
+            add(mut r, "array bool float int iterable mixed never object parent self string void", TY)
+            add(mut r, "true false null", NU)
+            r.any_case = true
+            r.line2 = "#"
+            r.quotes = [Quote { lines: true, hole: .Php, ..double() }, Quote { lines: true, ..single() }, Quote { open: "`", close: "`", hole: .Php }]
+            r.sharp = .Attribute
+            mark(mut r, "$", STARTS)
+        },
+        .Lua => {
+            add(mut r, "and break do else elseif end for goto if in local not or repeat return then until while", KW)
+            add(mut r, "function", DEFINES)
+            add(mut r, "self", ITSELF)
+            add(mut r, "true false nil", NU)
+            r.line = "--"
+            r.open = ""
+            r.quotes = [double(), single()]
+            r.attributes = false
+        },
+        .Sql => sql_rules(mut r),
+        .Json => {
+            add(mut r, "true false null", NU)
+            r.quotes = [double(), single()]
+            r.capitals = false
+            r.attributes = false
+            r.keys = true
+        },
+        .Nix => {
+            add(mut r, "assert else if in inherit let or rec then with", KW)
+            add(mut r, "true false null", NU)
+            add(mut r, "abort baseNameOf builtins derivation dirOf fetchTarball import map removeAttrs throw toString", FN)
+            r.line = "#"
+            r.quotes = [Quote { lines: true, hole: .DollarBrace, ..double() }, Quote { open: "''", close: "''", escape: false, lines: true, hole: .DollarBrace }]
+            r.capitals = false
+            r.attributes = false
+            mark(mut r, "'-", GOES_ON)
+        },
+        .Zig => {
+            add(mut r, "addrspace align allowzero and asm async await break callconv catch comptime const continue defer else errdefer export extern for if inline", KW)
+            add(mut r, "linksection noalias noinline nosuspend opaque or orelse packed pub resume return suspend switch test threadlocal try unreachable usingnamespace var volatile while", KW)
+            add(mut r, "enum error struct union", KW)
+            add(mut r, "fn", DEFINES)
+            add(mut r, "anyerror anyframe anyopaque anytype bool c_char c_int c_long c_uint c_ulong comptime_float comptime_int f16 f32 f64 f80 f128", TY)
+            add(mut r, "i8 i16 i32 i64 i128 isize noreturn type u1 u2 u3 u4 u5 u6 u7 u8 u16 u21 u29 u32 u64 u128 usize void", TY)
+            add(mut r, "true false null undefined", NU)
+            r.open = ""
+            r.quotes = [double(), single()]
+        },
+        .Haskell => {
+            add(mut r, "case class data default deriving do else family forall foreign if import in infix infixl infixr instance let mdo module newtype of pattern proc qualified rec then type where", KW)
+            add(mut r, "as hiding stock anyclass via", SOFT)
+            r.line = "--"
+            r.open = "{-"
+            r.close = "-}"
+            r.nested = true
+            r.quotes = [double()]
+            r.tick = .Character
+            r.attributes = false
+            mark(mut r, "'", GOES_ON)
+        },
+        .Scala => {
+            add(mut r, "abstract case catch do else export extends final finally for forSome given if implicit import lazy match override package private protected return sealed then throw", KW)
+            add(mut r, "try using val var while with yield", KW)
+            add(mut r, "as derives end extension infix inline opaque open transparent", SOFT)
+            add(mut r, "def", DEFINES)
+            add(mut r, "class enum object trait type", NAMES_TYPE)
+            add(mut r, "new", CREATES)
+            add(mut r, "this super", ITSELF)
+            add(mut r, "true false null", NU)
+            r.nested = true
+            r.quotes = [Quote { open: "\"\"\"", close: "\"\"\"", escape: false, lines: true, hole: .Dollar }, Quote { hole: .Dollar, ..double() }]
+            r.tick = .Character
+        },
+        .Dart => {
+            add(mut r, "abstract as assert async await base break case catch const continue covariant default deferred do else export extends external factory final finally for if implements", KW)
+            add(mut r, "import in interface is late library mixin on part required rethrow return sealed static switch sync throw try var when while with yield", KW)
+            add(mut r, "get hide of set show operator", SOFT)
+            add(mut r, "class enum extension typedef", NAMES_TYPE)
+            add(mut r, "new", CREATES)
+            add(mut r, "this super", ITSELF)
+            add(mut r, "bool double dynamic int num void", TY)
+            add(mut r, "true false null", NU)
+            r.nested = true
+            r.quotes = [
+                Quote { open: "\"\"\"", close: "\"\"\"", lines: true, hole: .Dollar }, Quote { open: "'''", close: "'''", lines: true, hole: .Dollar },
+                Quote { hole: .Dollar, ..double() }, Quote { hole: .Dollar, ..single() },
+            ]
+            r.prefix = .Dart
+            r.angle_calls = true
+        },
+        .Groovy => {
+            add(mut r, "abstract as assert break case catch const continue default do else extends final finally for goto if implements import in instanceof native package private protected", KW)
+            add(mut r, "public return static switch synchronized throw throws transient try var volatile while", KW)
+            add(mut r, "def", KW)
+            add(mut r, "class enum interface trait", NAMES_TYPE)
+            add(mut r, "new", CREATES)
+            add(mut r, "this super", ITSELF)
+            add(mut r, "boolean byte char double float int long short void", TY)
+            add(mut r, "true false null", NU)
+            r.quotes = [
+                Quote { open: "\"\"\"", close: "\"\"\"", lines: true, hole: .Dollar }, Quote { open: "'''", close: "'''", lines: true },
+                Quote { hole: .Dollar, ..double() }, single(),
+            ]
+        },
+        .Protobuf => {
+            add(mut r, "edition extend extensions import max oneof option optional package public repeated required reserved returns stream syntax to weak", SOFT)
+            add(mut r, "rpc", DEFINES)
+            add(mut r, "enum message service", NAMES_TYPE)
+            add(mut r, "bool bytes double fixed32 fixed64 float int32 int64 map sfixed32 sfixed64 sint32 sint64 string uint32 uint64", TY)
+            add(mut r, "true false", NU)
+            r.quotes = [double(), single()]
+        },
+        .GraphQl => {
+            add(mut r, "directive enum extend fragment implements input interface mutation on query repeatable scalar schema subscription type union", SOFT)
+            add(mut r, "Boolean Float ID Int String", TY)
+            add(mut r, "true false null", NU)
+            r.line = "#"
+            r.open = ""
+            r.quotes = [Quote { open: "\"\"\"", close: "\"\"\"", lines: true }, double()]
+        },
+        .Hcl => {
+            add(mut r, "check data dynamic for if import in locals module moved output provider removed resource terraform variable", SOFT)
+            add(mut r, "any bool list map number object set string tuple", TY)
+            add(mut r, "true false null", NU)
+            r.line2 = "#"
+            r.quotes = [Quote { hole: .DollarBrace, ..double() }]
+            r.capitals = false
+            r.attributes = false
+            mark(mut r, "-", GOES_ON)
+        },
+        _ => (),
+    }
+    ready(mut r)
+    r
+}
+
+priv fn blood_rules(mut r: Rules) {
+    add(mut r, "assert break catch const continue defer else errdefer fail for if impl let loop match move mut namespace priv provide pub return struct enum trait try while in is", KW)
+    add(mut r, "all bundle default dyn ensures extern fails fork from layer linear needs prop quote race race_ok requires scope service shareable test type view where", SOFT)
+    add(mut r, "with_timeout", SOFT)
+    add(mut r, "fn", DEFINES)
+    add(mut r, "self", ITSELF)
+    add(mut r, "Self bool f16 f32 f64 i8 i16 i32 i64 str u8 u16 u32 u64", TY)
+    add(mut r, "true false", NU)
+    r.open = ""
+    r.quotes = [Quote { open: "\"\"\"", close: "\"\"\"", lines: true, block: true, hole: .Dollar }, Quote { lines: true, hole: .Dollar, ..double() }]
+    r.prefix = .Blood
+    r.tick = .Character
+    r.angle_calls = true
+}
+
+priv fn c_rules(mut r: Rules, plus: bool) {
+    add(mut r, "break case const continue default do else extern for goto if inline register restrict return sizeof static switch typedef volatile while", KW)
+    add(mut r, "_Alignas _Alignof _Atomic _Generic _Noreturn _Static_assert _Thread_local alignas alignof constexpr static_assert thread_local typeof", KW)
+    add(mut r, "enum struct union", NAMES_TYPE)
+    add(mut r, "_Bool bool char double float int long short signed unsigned void FILE", TY)
+    add(mut r, "true false NULL nullptr", NU)
+    if plus {
+        add(mut r, "and asm auto catch co_await co_return co_yield concept consteval constinit const_cast decltype delete dynamic_cast explicit export friend mutable", KW)
+        add(mut r, "namespace noexcept not operator or private protected public reinterpret_cast requires static_cast template throw try typeid typename using virtual xor", KW)
+        add(mut r, "final import module override", SOFT)
+        add(mut r, "class", NAMES_TYPE)
+        add(mut r, "new", CREATES)
+        add(mut r, "this", ITSELF)
+        add(mut r, "char8_t char16_t char32_t wchar_t", TY)
+        // Objective-C, whose files come here too.
+        add(mut r, "nil YES NO", NU)
+        r.angle_calls = true
+    }
+    r.quotes = [double(), single()]
+    r.prefix = .Cpp
+    r.sharp = .Directive
+    r.capital_calls = true
+    r.t_types = true
+}
+
+priv fn sql_rules(mut r: Rules) {
+    add(mut r, "add after all alter analyze and any as asc before begin between by cascade case check collate column commit concurrently conflict constraint create cross current", KW)
+    add(mut r, "database declare default deferrable delete desc distinct do drop each else end escape except exclude execute exists explain extension fetch filter first following for", KW)
+    add(mut r, "foreign from full function generated grant group having if ignore ilike immediate in index inner insert instead intersect into is isnull join key last lateral left", KW)
+    add(mut r, "like limit materialized natural no not nothing notnull nulls of offset on only or order outer over partition plpgsql pragma preceding primary procedure range", KW)
+    add(mut r, "recursive references reindex rename replace restrict return returning returns revoke right rollback row rows savepoint schema select sequence set similar strict", KW)
+    add(mut r, "table temp temporary then to transaction trigger truncate unbounded union unique update using vacuum values view virtual when where window with within without", KW)
+    add(mut r, "language security definer immutable stable volatile owner type exec go use top elsif while loop raise perform", KW)
+    add(mut r, "bigint bigserial binary bit blob boolean bool bytea char character cidr clob date datetime decimal double float inet int int2 int4 int8 integer interval json", TY)
+    add(mut r, "jsonb money nchar numeric nvarchar precision real serial smallint text time timestamp timestamptz tinyint tsvector uuid varbinary varchar varying xml", TY)
+    add(mut r, "true false null", NU)
+    r.any_case = true
+    r.line = "--"
+    r.quotes = [Quote { open: "'", close: "'", escape: false, twice: true, lines: true }]
+    r.capitals = false
+    r.attributes = false
+    mark(mut r, "$", SPECIAL)
+}

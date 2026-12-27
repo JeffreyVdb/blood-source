@@ -12,6 +12,7 @@ node_modules/
 # Builds
 /build/
 /web/dist/
+/web/src/texts/
 /server/generated/
 /server/src/generated/
 __pycache__/

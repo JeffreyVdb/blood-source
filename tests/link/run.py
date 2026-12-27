@@ -25,6 +25,9 @@ import tempfile
 import threading
 import time
 
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+from programs import copy_program, write_program  # noqa: E402
+
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 USER = getpass.getuser()
 CLEAN = {"PATH": os.environ["PATH"], "LC_ALL": "C"}
@@ -211,7 +214,7 @@ def the_line_for_sshd_has_only_checked_parts():
         assert done.returncode == 1 and done.stdout == b"" and b"ssh.user" in done.stderr, done
         # A path that a shell or sshd could misread never gets into the line.
         os.mkdir(p.top + '/a "b')
-        strange = shutil.copy(BINARY, p.top + '/a "b/blood-source')
+        strange = copy_program(BINARY, p.top + '/a "b/blood-source')
         done = run("ssh", "keys", "--socket", p.ssh, USER, kind, content, binary=strange)
         assert done.returncode == 1 and done.stdout == b"" and b"not safe" in done.stderr, done
         os.unlink(p.keys)
@@ -240,9 +243,7 @@ def git_works_through_it():
         p.desk()
         home = p.top + "/home"
         os.makedirs(home)
-        with open(p.top + "/ssh", "w") as f:
-            f.write(f'#!/bin/sh\nwhile [ "$1" = -o ]; do shift 2; done\nshift\nSSH_ORIGINAL_COMMAND="$*" exec {BINARY} ssh session --socket {p.ssh} --key 1\n')
-        os.chmod(p.top + "/ssh", 0o755)
+        write_program(p.top + "/ssh", f'#!/bin/sh\nwhile [ "$1" = -o ]; do shift 2; done\nshift\nSSH_ORIGINAL_COMMAND="$*" exec {BINARY} ssh session --socket {p.ssh} --key 1\n')
         env = {**CLEAN, "HOME": home, "GIT_SSH": p.top + "/ssh", "GIT_SSH_VARIANT": "ssh", "GIT_CONFIG_NOSYSTEM": "1"}
         for who in ("AUTHOR", "COMMITTER"):
             env |= {f"GIT_{who}_NAME": "Ada", f"GIT_{who}_EMAIL": "ada@example.com"}

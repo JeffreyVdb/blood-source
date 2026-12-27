@@ -1,0 +1,46 @@
+/// Which files may be a licence, by their names.
+namespace bs.licences
+
+/// Whether a file in the top directory may hold a licence: `LICENSE`, `Licence.md`, `COPYING.LESSER`,
+/// `LICENSE-MIT`, `LICENSE.APACHE`, `UNLICENSE`, `MIT-LICENSE.txt`, in any case. Code and pictures, such as
+/// `license.go`, are none. Ask only for ordinary files.
+pub fn is_candidate(name: str) -> bool {
+    if name.len() > 100 { return false }
+    let lower = std.text.ascii_lower_str(name)
+    let stem = without_ending(lower)
+    for word in ["license", "licence", "copying", "unlicense", "unlicence"] {
+        if lower == word || stem.ends_with("-$word") || stem.ends_with("_$word") { return !is_code(lower) }
+        if lower.starts_with(word) {
+            let next = byte_at(lower, word.len())
+            if next == '.' || next == '-' || next == '_' || next == ' ' { return !is_code(lower) }
+        }
+    }
+    false
+}
+
+/// Whether a directory in the top directory is the one of REUSE, in which every file is a licence. Its files
+/// are named after the SPDX identifier: `LICENSES/MIT.txt`.
+pub fn is_licence_directory(name: str) -> bool { name.eq_ignore_ascii_case("licenses") || name.eq_ignore_ascii_case("licences") }
+
+/// Whether the name ends as code, pictures and data do.
+priv fn is_code(lower: str) -> bool {
+    let ending = lower[without_last(lower).len()..]
+    ending != "" && " .bat .blood .c .cc .cfg .class .cpp .cs .css .csv .exe .gif .go .gz .h .hpp .ico .ini .jar .java .jpeg .jpg .js .json .jsx .kt .lock .lua .map .mjs .php .pl .png .py .rb .rs .sh .sig .svelte .svg .swift .tmpl .toml .ts .tsx .vue .webp .xml .yaml .yml .zip ".contains(" $ending ")
+}
+
+/// A name without `.txt` and the like. Other endings may belong to the name, as in `GPL-3.0` and `LICENSE.MIT`.
+priv fn without_ending(name: str) -> view str {
+    let base = without_last(name)
+    let ending = name[base.len()..]
+    for known in [".txt", ".md", ".markdown", ".rst", ".adoc", ".text"] {
+        if ending.eq_ignore_ascii_case(known) { return base }
+    }
+    name[..]
+}
+
+/// A name up to its last dot.
+priv fn without_last(name: str) -> view str {
+    let end = name.len()
+    for i in 0..name.len() { if name.byte(i) == '.' { end = i } }
+    name[0..end]
+}

@@ -17,16 +17,18 @@ pub enum BadName {
     Reserved,
 }
 
-pub fn BadName.message(b: BadName) -> str {
+pub fn BadName.code(b: BadName) -> bs.errors.Code {
     match b {
-        .Empty => "A name is needed.",
-        .TooLong { most } => "The name is longer than $most characters.",
-        .Character => "A name can have the letters a to z, digits, and the characters - _ and . only.",
-        .Marks => "A name has to begin and end with a letter or a digit, without two of - _ and . in a row.",
-        .Ending => "A name cannot end in .git, .wiki, .atom, .rss or .lock.",
-        .Reserved => "This name is reserved. Choose another one.",
+        .Empty => .NoName,
+        .TooLong { most } => .LongName { most },
+        .Character => .NameCharacters,
+        .Marks => .NameMarks,
+        .Ending => .NameEnding,
+        .Reserved => .NameReserved,
     }
 }
+
+pub fn BadName.message(b: BadName) -> str { b.code().message() }
 
 pub const MOST_IN_ACCOUNT: u64 = 39
 pub const MOST_IN_REPOSITORY: u64 = 100
@@ -86,7 +88,7 @@ priv fn reserved() -> Vec<str> {
     [
         "admin", "api", "app.webmanifest", "assets", "attachments", "avatar", "avatars", "blood-source",
         "brand", "captcha", "commits", "debug", "devtest", "error", "explore", "favicon.ico", "ghost",
-        "healthz", "help", "index.html", "install", "invite", "issues", "login", "logout", "manifest.json",
+        "healthz", "help", "index.html", "install", "invite", "issues", "licences", "licences.txt", "login", "logout", "manifest.json",
         "metrics", "milestones", "new", "notifications", "org", "pulls", "raw", "readyz", "repo", "repo-avatars",
         "robots.txt", "search", "settings", "sitemap.xml", "ssh_info", "stars", "swagger.v1.json", "system",
         "user", "users", "v2",

@@ -40,20 +40,45 @@ pub enum Received {
 
 /// Lets a client push. `act` is that of [[bs.vcs.pump]].
 ///
+/// If nothing was ever pushed to the repository, the push may be in either object format, and the
+/// repository takes that of the push. So the server reads the first line of it before it starts Git,
+/// and over SSH, it says itself what Git would say first. Over HTTP the client has asked for that before.
+///
 /// From the moment the hook asks, Git may change refs, so nothing that it says is passed on before all
 /// of it is on disk and in the database. If this fails, nothing was changed and nothing was sent.
 pub fn receive<P>(o: Incoming, mut peer: P, act: (mut P, bs.vcs.Turn, mut std.bytes.Bytes) -> bs.vcs.PeerRead) -> Received from {}
 needs { Pushes, Underway, HookPlace, bs.vcs.VersionControl } fails { Failure } {
-    let begun = Pushes.begin(o.who, o.repository, o.via)?
+    let (first, format) = (std.bytes.Bytes.new(), Option<bs.vcs.HashKind>.None)
+    let has_greeted = o.stateless
+    if Pushes.undecided(o.who, o.repository)? is .Some(path) {
+        if !has_greeted {
+            let offer = bs.vcs.offer_formats(bs.vcs.Repository.at(path), o.protocol) catch { e => fail failure_of(e) }
+            while !offer.is_empty() { if act(mut peer, .Write, mut offer) is .Gone { return left() } }
+            has_greeted = true
+        }
+        let opening = bs.vcs.opening_of(first)
+        while opening is .Partial {
+            match act(mut peer, .Read, mut first) {
+                .Some => (),
+                // Then Git says what is wrong.
+                .End => break,
+                .Nothing => if act(mut peer, .Wait, mut first) is .Gone { return left() },
+                .Gone => return left(),
+            }
+            opening = bs.vcs.opening_of(first)
+        }
+        if opening is .Uses(hash) { format = .Some(hash) }
+    }
+    let begun = Pushes.begin(o.who, o.repository, o.via, format)?
     let push = begun.push
-    let session = bs.vcs.VersionControl.open_session(bs.vcs.Repository.at(begun.path), .Push, options_for(o, begun)) catch {
+    let session = bs.vcs.VersionControl.open_session(bs.vcs.Repository.at(begun.path), .Push, options_for(o, has_greeted, begun)) catch {
         e => {
             let _ = (try Pushes.abandon(push)).is_ok()
             fail failure_of(e)
         },
     }
     // Git says nothing that depends on the answer to its hook before the hook has asked.
-    let done = try bs.vcs.pump(move session, mut peer, o.pump, act, || Underway.has_asked(push))
+    let done = try bs.vcs.pump_after(move session, move first, mut peer, o.pump, act, || Underway.has_asked(push))
 
     // The processes are gone now, whichever way.
     let ended = if done is .Ok(d) { d.code < 256 } else { false }
@@ -71,10 +96,13 @@ needs { Pushes, Underway, HookPlace, bs.vcs.VersionControl } fails { Failure } {
     .Answered { code, errors }
 }
 
-priv fn options_for(o: Incoming, begun: Begun) -> bs.vcs.ExchangeOptions needs { HookPlace } {
+/// The client went before it began. `peer` knows why.
+priv fn left() -> Received { .Answered { code: 0, errors: bs.vcs.Text.of("") } }
+
+priv fn options_for(o: Incoming, has_greeted: bool, begun: Begun) -> bs.vcs.ExchangeOptions needs { HookPlace } {
     bs.vcs.ExchangeOptions {
         protocol: o.protocol.clone(),
-        stateless: o.stateless,
+        stateless: has_greeted,
         hooks: .Some(HookPlace.directory()),
         vars: [(bs.link.HOOK_SOCKET.clone(), HookPlace.socket()), (bs.link.HOOK_PUSH.clone(), "${begun.push}"), (bs.link.HOOK_SECRET.clone(), begun.secret.clone())],
     }

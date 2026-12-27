@@ -1,0 +1,27 @@
+import { lazy } from 'solid-js';
+import * as t from '#texts/repository-settings';
+import { sectionPage, type Section } from '../settings/SettingsPage';
+
+/**
+ * The sections of the settings of a repository, in the order of the list beside them. The server has
+ * the same list with who may see each, in server/src/web/page/repository_settings.blood, and a
+ * link shows only when both know a section. docs/WEB.md says how to add one.
+ */
+export const SECTIONS: Section[] = [
+  {
+    name: 'general',
+    words: t.general,
+    title: t.generalTitle,
+    component: sectionPage(lazy(() => import('./GeneralSection'))),
+  },
+  {
+    name: 'people',
+    words: t.people,
+    component: sectionPage(lazy(() => import('./PeopleSection'))),
+  },
+  {
+    name: 'danger',
+    words: t.danger,
+    component: sectionPage(lazy(() => import('./DangerSection'))),
+  },
+];

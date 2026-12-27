@@ -4,6 +4,8 @@
 //   scripts/pack-web           packs web/dist, which `npm run build` in web/ makes
 //   scripts/pack-web --empty   packs one page that says the interface was not built
 //
+// Both also pack THIRD-PARTY-NOTICES.md, as /licences.txt: no copy of the binary goes without it.
+//
 // It writes server/generated/web.inc, for server/src/assets/embedded.c. The same input gives the same output.
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
@@ -96,6 +98,8 @@ const empty = args.length === 1 && args[0] === '--empty';
 if (args.length > 0 && !empty) stop('usage: scripts/pack-web [--empty]');
 
 const files = empty ? [['/index.html', Buffer.from(NOT_BUILT)]] : builtFiles();
+files.push(['/licences.txt', readFileSync(join(root, 'THIRD-PARTY-NOTICES.md'))]);
+files.sort(([a], [b]) => (a < b ? -1 : 1));
 const data = [];
 const table = [];
 const total = [0, 0, 0];

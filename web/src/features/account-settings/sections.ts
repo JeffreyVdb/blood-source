@@ -1,0 +1,49 @@
+import { lazy } from 'solid-js';
+import * as t from '#texts/account-settings';
+import * as settings from '#texts/settings';
+import { sectionPage, type Section } from '../settings/SettingsPage';
+
+/** The sections of one's own settings. The server has them in server/src/web/page/own.blood. */
+export const SECTIONS: Section[] = [
+  {
+    name: 'profile',
+    words: t.profile,
+    component: sectionPage(lazy(() => import('./ProfileSection'))),
+  },
+  {
+    name: 'emails',
+    words: settings.emailAddresses,
+    component: sectionPage(lazy(() => import('./EmailsSection'))),
+  },
+  {
+    name: 'sign-in',
+    words: t.signIn,
+    component: sectionPage(lazy(() => import('./SignInSection'))),
+  },
+  {
+    name: 'keys',
+    words: t.keys,
+    component: sectionPage(lazy(() => import('./KeysSection'))),
+  },
+  {
+    name: 'tokens',
+    words: t.tokens,
+    component: sectionPage(lazy(() => import('./TokensSection'))),
+  },
+  {
+    name: 'agents',
+    words: settings.agents,
+    component: sectionPage(lazy(() => import('./AgentsSection'))),
+  },
+  {
+    name: 'agent',
+    words: t.oneAgent,
+    below: 'agents',
+    component: sectionPage(lazy(() => import('./AgentSection'))),
+  },
+  {
+    name: 'deleted',
+    words: t.deleted,
+    component: sectionPage(lazy(() => import('./DeletedSection'))),
+  },
+];

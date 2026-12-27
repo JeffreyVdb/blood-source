@@ -1,9 +1,15 @@
 /// The names of objects: a hash that Git computed from their content.
 namespace bs.vcs
 
-/// Which hash a repository uses. It is chosen when the repository is made and never changes.
+/// Which hash a repository uses, its "object format". It is chosen when the directory is made and never changes there.
 @derive(Copy, Eq, Show)
 pub enum HashKind { Sha1, Sha256 }
+
+/// Its name, as Git, the database and the API write it.
+pub fn HashKind.name(h: HashKind) -> str { match h { .Sha1 => "sha1", .Sha256 => "sha256" } }
+
+/// The one with this name.
+pub fn hash_named(name: str) -> Option<HashKind> { match name { "sha1" => .Some(.Sha1), "sha256" => .Some(.Sha256), _ => .None } }
 
 /// The name of an object: 40 hexadecimal digits for SHA-1, 64 for SHA-256. It is only made from
 /// text that is exactly that, so it can stand in any command. That the object exists is another matter.

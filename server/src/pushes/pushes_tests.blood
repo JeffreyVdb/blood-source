@@ -2,7 +2,7 @@
 namespace bs.pushes
 
 /// One repository of the pretended Git, and what really happened to it.
-priv struct Shelf {
+pub struct Shelf {
     head: str,
     targets: Map<str, str>,
     kept: Vec<Kept>,
@@ -14,7 +14,7 @@ priv struct Shelf {
 }
 
 /// The repositories by the last digit of their path, for any thread.
-priv shareable service Pretend {
+pub shareable service Pretend {
     fn look(path: str) -> Refs;
     fn truth(path: str) -> Vec<(i64, Change)>;
     fn kept(path: str) -> Vec<Kept>;
@@ -29,7 +29,7 @@ priv shareable service Pretend {
     fn is_broken(path: str, what: str) -> bool;
 }
 
-priv layer Pretend.Live: Pretend {
+pub layer Pretend.Live: Pretend {
     let all: std.sync.Shared<std.sync.Mutex<Map<str, Shelf>>> = new_shelves()
     defer drop_shelves(move all)
 
@@ -96,6 +96,10 @@ priv layer PretendGit: Git needs { Pretend } {
         broken(path, "keep")?
         Pretend.keep(path, refs)
     }
+    fn has_refs(path: str) -> bool fails { GitFailed } {
+        let s = Pretend.look(path)
+        s.targets.len() > 0 || !Pretend.kept(path).is_empty()
+    }
     fn change(path: str, changes: [Change]) fails { GitFailed } {
         broken(path, "change")?
         for c in changes { if !Pretend.change(path, 0, c) { fail GitFailed { reason: "changed" } } }
@@ -105,7 +109,7 @@ priv layer PretendGit: Git needs { Pretend } {
 /// The path is the key.
 priv layer Shelves: bs.repositories.Storage needs { Pretend } {
     fn path(key: str) -> str fails { bs.repositories.StorageFailed } { key.clone() }
-    fn create(key: str, branch: str) fails { bs.repositories.StorageFailed } { () }
+    fn create(key: str, branch: str, format: bs.vcs.HashKind) fails { bs.repositories.StorageFailed } { () }
     fn set_head(key: str, branch: str) fails { bs.repositories.StorageFailed } { Pretend.set_head(key, "refs/heads/$branch") }
     fn remove(key: str) -> bs.repositories.Removal fails { bs.repositories.StorageFailed } { .Gone }
 }
@@ -135,7 +139,7 @@ priv fn add_repositories() needs { sql.Db } fails { sql.Error } {
     let _ = sql.exec("INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES (1, 2, 'write', 1)", [])?
 }
 
-priv fn begun(who: i64) -> Begun needs { Pushes } fails { Failure } { Pushes.begin(bs.repositories.person(who), 1, .Http)? }
+priv fn begun(who: i64) -> Begun needs { Pushes } fails { Failure } { Pushes.begin(bs.repositories.person(who), 1, .Http, .None)? }
 
 /// Begins a push of `c` and gets a yes for it.
 priv fn announced(who: i64, c: Change) -> Begun needs { Pushes } fails { Failure } {
@@ -195,7 +199,7 @@ test "what a push may not do" {
         add_repositories()?
         provide { PretendGit, Shelves, bs.repositories.TestSecrets, Pushes.Live } {
             assert (try begun(3)).err() == .Some(Failure.NotFound)
-            assert (try Pushes.begin(.Stranger, 9, .Http)).err() == .Some(Failure.NotFound)
+            assert (try Pushes.begin(.Stranger, 9, .Http, .None)).err() == .Some(Failure.NotFound)
             let good = to(MAIN, "", "a")
             let b = begun(1)?
             assert (try Pushes.propose(b.push, "0", .None, [good.clone()])).err() == .Some(Failure.NotUnderWay)

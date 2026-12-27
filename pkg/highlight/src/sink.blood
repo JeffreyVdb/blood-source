@@ -1,0 +1,100 @@
+/// What the lexers write: pieces of the text with a class, in the order of the text.
+namespace highlight
+
+/// The classes of DESIGN.md, with the numbers that docs/WEB.md gives them.
+priv const KW: u64 = 1
+priv const TY: u64 = 2
+priv const AT: u64 = 3
+priv const FN: u64 = 4
+priv const ST: u64 = 5
+priv const NU: u64 = 6
+priv const CO: u64 = 7
+
+/// Each piece is one number: start in the upper 32 bits, then 28 bits of length, then the class.
+/// `MOST_TEXT` keeps both within their bits.
+priv struct Sink {
+    priv pieces: Vec<u64>
+    /// Where the last piece ends. A piece never begins before it.
+    priv end: u64 = 0
+    /// How many blocks of another language were read. Each costs its tables, however short it is.
+    priv blocks: u64 = 0
+}
+
+/// Blocks of code in one page that get colours.
+priv const MOST_BLOCKS: u64 = 500
+
+priv fn put(mut w: Sink, from: u64, to: u64, class: u64) {
+    let start = std.num.max(from, w.end)
+    if start >= to || class == 0 { return }
+    // Pieces of one class that touch are one piece.
+    let last = w.pieces.len()
+    if last > 0 && start == w.end {
+        let p = w.pieces[last - 1]
+        if (p & 15) == class {
+            w.pieces[last - 1] = p + ((to - start) << 4)
+            w.end = to
+            return
+        }
+    }
+    w.pieces.push((start << 32) | ((to - start) << 4) | class)
+    w.end = to
+}
+
+priv fn piece_start(p: u64) -> u64 { p >> 32 }
+priv fn piece_len(p: u64) -> u64 { (p >> 4) & 0x0fff_ffff }
+priv fn piece_class(p: u64) -> u64 { p & 15 }
+
+/// The byte at `i`, or 0 behind the end. No lexer reads a byte in another way unless it has just
+/// compared `i` with the length.
+@inline
+priv fn at(s: [u8], i: u64) -> u8 { if i < s.len { s[i] } else { 0 } }
+
+@inline
+priv fn starts(s: [u8], i: u64, what: str) -> bool {
+    let w: [u8] = what
+    if w.len == 0 || i >= s.len || w.len > s.len - i { return false }
+    for k in 0..w.len { if s[i + k] != w[k] { return false } }
+    true
+}
+
+/// The same for ASCII letters in either case. `what` is in lower case.
+priv fn starts_any_case(s: [u8], i: u64, what: str) -> bool {
+    let w: [u8] = what
+    if w.len == 0 || i >= s.len || w.len > s.len - i { return false }
+    for k in 0..w.len { if lower(s[i + k]) != w[k] { return false } }
+    true
+}
+
+@inline
+priv fn lower(c: u8) -> u8 { if c >= 'A' && c <= 'Z' { c + 32 } else { c } }
+@inline
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+@inline
+priv fn is_letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+/// Letters, digits, `_` and everything outside ASCII.
+@inline
+priv fn is_word(c: u8) -> bool { is_letter(c) || is_digit(c) || c == '_' || c >= 0x80 }
+@inline
+priv fn is_blank(c: u8) -> bool { c == ' ' || c == '\t' }
+@inline
+priv fn is_space(c: u8) -> bool { c == ' ' || (c >= 9 && c <= 13) }
+
+/// Where the line of `i` ends: at its line feed or at the end.
+@inline
+priv fn line_end(s: [u8], i: u64) -> u64 { if i >= s.len { s.len } else { std.bytes.find_byte(s, i, s.len, 10) } }
+
+@inline
+priv fn skip_blanks(s: [u8], i: u64) -> u64 {
+    let k = i
+    while k < s.len && is_blank(s[k]) { k += 1 }
+    k
+}
+
+/// Where `what` begins at or after `i`, or the end.
+priv fn find(s: [u8], i: u64, what: str) -> u64 { if i >= s.len { s.len } else { std.bytes.find(s, i, s.len, what) } }
+
+/// Behind `what`, or the end if it does not come.
+priv fn after(s: [u8], i: u64, what: str) -> u64 {
+    let k = find(s, i, what)
+    if k >= s.len { s.len } else { k + what.len() }
+}

@@ -1,0 +1,279 @@
+# The web interface: how it works
+
+Decided for phase 3 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where code goes, [DESIGN.md](../DESIGN.md) how things look. This file says what the server and the interface promise each other. Whoever changes one side changes it here too.
+
+## One page, one question
+
+**The data for the page at an address is at `/api/blood-source/v1/page` followed by the same address**, with the same query. `/ada/engine/src/branch/main/lib` asks `/api/blood-source/v1/page/ada/engine/src/branch/main/lib`. So:
+
+- Opening a page takes one question, not five. What a page shows first is all in that answer.
+- Any link can be fetched before it is clicked, because its address says what to ask.
+- The server can tell the browser to fetch the data together with the page, by a `Link: <...>; rel=preload; as=fetch` header, before any script runs.
+- The status of the page is known: 404 for what does not exist, also for what one may not see. The HTML is 404 too for an account or a repository that does not exist or that one may not see, and for `/admin`. For something missing in a repository that one may see, such as a branch, a file or a commit, the HTML answers 200 and only its data 404: finding out would take a question to Git before the first byte of the page.
+- After a rename the data answers 307. The interface follows, and corrects the address in the browser.
+
+These answers are for our own interface and can change with it. Programs use `/api/v1` and the other addresses of `/api/blood-source/v1`. Changes (create, rename, delete and so on) use those too, not `/page`.
+
+An answer is an object with `page`, the name of its kind, and what that kind needs. Every page of a repository has `repo`. Times are RFC 3339, ids are complete (40 or 64 characters).
+
+```ts
+interface Repo { id; owner; owner_kind: 'person'|'agent'|'organisation'; name; description; website; private; archived;
+  empty; default_branch; object_format: 'sha1'|'sha256'; permission: 'read'|'write'|'admin'|'owner';
+  clone_http; clone_ssh; branches: number; tags: number; pushed_at: string|null }
+interface Point { kind: 'branch'|'tag'|'commit'; name: string; commit: string }   // name is the id for a commit
+interface Person { name: string; account: string|null; agent: boolean }           // as the commit says, and whose address it is
+interface CommitLine { id; subject; author: Person; authored_at; committer: Person; committed_at }
+interface Entry { name; link?; kind: 'dir'|'file'|'program'|'link'|'submodule'; id; size?; last?: number }
+interface Tree { entries: Entry[]; total: number; last: CommitLine|null; last_commits: { complete: boolean; commits: CommitLine[] }|null }
+interface Code { lines: string[]; marks: number[][] }
+interface Readme { name; link; html: string|null; images: Image[] }               // null: too large, or not text
+interface Image { src; width?; height?; pointer?: Pointer }                        // src as in the HTML
+interface Pointer { sha256; size: number }                                         // Git LFS has the file, we don't
+interface File { kind: 'file'|'program'|'link'|'submodule'; mode; id; size; what: 'text'|'empty'|'picture'|'binary'|'large'|'pointer'|'link'|'submodule';
+  language; encoding; crlf: boolean; lines: number; open_end: boolean; picture: { format; width: number|null; height: number|null }|null;
+  target: { text; link: string|null; kind; outside: boolean }|null; pointer: Pointer|null; address: string|null; code?: Code }
+interface Range { first; lines; commit: number; original; before?: { commit; link } }
+interface Licence { id; name; osi: boolean; fsf: boolean; about; versions; permitted: string[]; required: string[]; excluded: string[] }  // codes, see below
+```
+
+`web/src/api/shapes.ts` and `shapes-source.ts` have them in full.
+
+What a licence means comes as codes, because answers have no language. The interface has the words, in `web/src/features/licence/rules.ts`. A code never gets another meaning, and new ones can be added.
+
+| Field | Codes |
+|---|---|
+| `permitted` | `commercial`, `change`, `share`, `private`, `patents`, `in-others`, `later-licence` |
+| `required` | `notice`, `notice-in-source`, `state-changes`, `notice-file`, `same-licence`, `same-licence-files`, `same-licence-library`, `same-licence-source`, `share-alike`, `network-source`, `service-source`, `share-or-rename`, `rename`, `attribution`, `no-claim`, `send-changes`, `protect-others`, `buy-for-more`, `licence-text`, `licence-text-or-link`, `describe-changes`, `changed-network-source` |
+| `excluded` | `warranty`, `liability`, `trademarks`, `patents`, `endorsement`, `production`, `service`, `licence-keys`, `sell-alone` |
+| `versions` | `unsaid`, `only`, `or-later`, `both`: whether later versions of a GNU licence count too. Empty for all other licences |
+
+A **`Tree`** has at most 10,000 entries, and `total` says how many there are. `entry.last` is a place in `last_commits.commits`. `last_commits` and `last` are `null` when finding them took too long. `entry.link` is there only for a name that is not UTF-8, and is how its address is written.
+
+**Code** is text, never HTML. `marks[i]` belongs to `lines[i]` and is flat: start, length, class, start, length, class… Start and length count UTF-16 units, as JavaScript does. The classes are 1 `kw`, 2 `ty`, 3 `at`, 4 `fn`, 5 `st`, 6 `nu`, 7 `co` from DESIGN.md. The interface makes elements out of it with `textContent`, so a file cannot bring markup along. An empty `marks` means plain text.
+
+A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A drawing (SVG) is `text` with a `picture`. Text is UTF-8, UTF-16 or Windows-1252, and `encoding` says which; anything else is `binary`. Files over 5,000,000 bytes or 200,000 lines are `large`. `link` beside a `path` is there only for a path that is not UTF-8, as for an entry. A link's `target.link` is null when it leads out of the repository (`outside`) or to nothing.
+
+**Contents are read with `bs.files.read` and `bs.files.open`**, never from `bs.vcs` directly, because phase 4b swaps pointers of Git LFS for their files there. Until then a pointer is shown as what it is, never as the image that its name promises.
+
+**HTML** comes from the server in one place only: rendered Markdown, cleaned there. The interface puts it into the page through one component, `<Rendered>`, and nowhere else is `innerHTML` allowed (lint).
+
+### Addresses with a branch and a path
+
+`/src/branch/feature/x/lib/a.blood` does not say where the branch ends. The server decides: the longest existing branch or tag that fits. The answer has the `point` and the `path`, and the interface never guesses. The `/` in a name stays as it is; everything else is encoded (`encodePath` in `web/src/app/addresses.ts`).
+
+| Address below `/{owner}/{repo}` | `page` | Beside `repo` |
+|---|---|---|
+| (nothing) | `home`, or `empty` | `point`, `Tree`, `commits` (number, or `null` if counting took too long), `readme` (or null), `licences: { known: id[], custom: { path, link }[] }` |
+| `/src/{branch,tag,commit}/...` | `dir` or `file` | `point`, `path`, `link?`, and `Tree`, `readme`, or `file`, `last` (or `null` if it took too long), and for Markdown `html`, `images` |
+| `/blame/{branch,tag,commit}/...` | `blame` | `point`, `path`, `link?`, `file`, `blame: { complete, ranges: Range[], commits: CommitLine[] }`, `null` while the server needs longer |
+| `/raw/...`, `/media/...`, `/archive/...` | none | Files and archives, for browsers: see [untrusted content](#untrusted-content) |
+| `/commits/{branch,tag,commit}/...`, `/graph` | `commits` | [Commits, diffs, branches and tags](#commits-diffs-branches-and-tags) |
+| `/commit/{id}` | `commit` | the same |
+| `/compare/{base}...{head}` | `compare` | the same |
+| `/branches`, `/tags` | `branches`, `tags` | the same |
+| `/licence` | `licence` | `point` or null, `licences: Licence[]`, `files: { path, link, reading: 'known'\|'custom'\|'empty', licences, text, complete }[]` |
+| `/settings/...` | `settings` | `section`, `sections`, and what the section shows: see [Settings](#settings-and-administration) |
+
+The pages outside repositories are [below](#people-organisations-and-exploring), and settings and administration have [their own part](#settings-and-administration).
+
+`/issues`, `/pulls`, `/projects`, `/actions` and `/releases` belong to later phases. Nothing links there yet.
+
+### Commits, diffs, branches and tags
+
+The shapes are in [`shapes-history.ts`](../web/src/api/shapes-history.ts), each field with what it means. What they promise:
+
+- **What takes long** is `null` at first, or `complete` is `false`: see [`?patient=1`](#fast-answers). A `diff` that is still `null` then takes more than 20 seconds or is too large, and the page says so.
+- **`commits`** has 100 commits and `next: { at, skip, order }`, or `null` at the end. The next page is the same address with `?at=&skip=&order=`. `order` is `graph` or `date`, and a list stays in the one it began with: in the other one, commits would be missing or come twice. If the graph takes too long for the first page, the list begins by date, and the patient answer brings the graph. `at` stands for the tips that the list began with, so a push in between moves nothing. When they are gone, `changed` is `true` and the list has to begin again.
+- With `graph: true` no parent comes before its child, whatever the dates say. `parents`, `refs` and `trunk`, the place of the default branch, are what the interface needs to draw. The server knows no lanes. `/graph` takes the 1,000 branches that changed last, and `branches` says how many it took.
+- The history of a path has no graph and is in the order of dates. That of a file follows its renames: `path` in a commit is what it was called then.
+- **`commit`**: everything of the message that is longer than 64 KB is cut, and `cut` says so. `signature` names the kind of a signature. Nobody has checked it, and the page has to say that.
+- **`diff`** has the first 1,000 changed files of `total`. The `state` of each is `here` if its `hunks` are complete, `large` or `later` if they have to be asked for, `cut` if it is too large to be shown at all. A merge is compared with its first parent. `?w=1` ignores blanks.
+- `hunks` have `signs`, `lines`, `marks` as in `Code`, and `words`, the changed parts of each line as start and length. Colours come from the whole file, so a comment that began far above is right.
+- A file in Git LFS has `lfs: true` and the size of the real file. Its pointer is an ordinary file with hunks.
+- **`compare`** has at most 300 `commits`, and `complete` is `false` if finding them took too long. It answers 200 also for names that do not exist: `point` is then `null` on that side. `merge_base` is `null` if there is no common history. With `...` it shows what `head` brought since the two parted, with `..` the difference between the two. Links of ours always have both names.
+- **`branches`** and **`tags`** have 50 to a page, `?page=` and `?q=`. The default branch is first, then the last change decides. `apart` is `null` for the default branch and when counting took too long. `deleted` lists branches of the last 30 days, only for those who may write and on the first page: 20 to a page of their own, `?deleted=`, with `deleted_number` and `deleted_more`. `?q=` searches them too.
+
+### Addresses beside the pages
+
+Below `/api/blood-source/v1`:
+
+| Address | Answer |
+|---|---|
+| `/repos/{owner}/{repo}/files?commit=` | All paths of a commit, for go to file. At most 100,000, and `complete` is `false` when there are more |
+| `/repos/{owner}/{repo}/refs?kind=&q=&page=&limit=` | `{ names, more }`: branches or tags with `q` in their name, for the switcher |
+| `/repos/{owner}/{repo}/commit-count?commit=` | How many commits led to one, with up to 10 s to count them |
+| `/repos/{owner}/{repo}/last-commits?ref=&path=` | The last commit of each entry of a directory, with up to 10 s to find them. An entry whose name is not UTF-8 has a `link` |
+| `/repos/{owner}/{repo}/diff?head=&base=&w=&from=` | The next 1,000 files of a diff, from number `from`. Without `base` it is what a first commit brought |
+| `/repos/{owner}/{repo}/diff-file?head=&base=&w=&path=&old=` | One file of a diff with its hunks. `old` is its name before, if that was another |
+| `/repos/{owner}/{repo}/file-lines?blob=&path=&from=&to=` | Lines of a file with their colours, for what a diff leaves out |
+| `/repos/{owner}/{repo}/licences?ref=` | `{ commit, licences: Licence[], files }`, also for other programs |
+| `/find/repositories?q=` | Repositories by a part of their name, for the palette |
+| `/admin/cache` | Size, hits and misses of the cache, for administrators |
+
+`commit`, `head`, `base` and `blob` are complete ids.
+
+`/{owner}/{repo}/commit/{id}.diff` and `.patch` are text, outside `/api`, as on Forgejo.
+
+### People, organisations and exploring
+
+`server/src/web/page/people*.blood` answers these, and `web/src/api/shapes-people.ts` has every field.
+
+| Address | `page` | What is in it |
+|---|---|---|
+| `/` signed in | `start` | `repositories` one owns or has a part in, the last pushed first, with `?q=` and `?page=`; `pushes`, `organisations`; `server` for administrators, else `null` |
+| `/` for a stranger | `front` | `host`, a few public `repositories` and their `total` |
+| `/explore/{repos,users,organizations}` | `explore` | `section`, a list, and `q`, `sort`, `show` as the address has them |
+| `/{name}` | `account` | `account`, `may`, `repositories`, `organisations`, `members` of an organisation, `activity` for `?year=` or the last 12 months |
+| `/repo/create?owner=` | `new-repository` | `owners` where one may create, and the `owner` to begin with |
+| `/org/create` | `new-organisation` | |
+| `/org/{org}/settings[/{members,deleted,danger}]` | `organisation-settings` | `section`, and what it shows. For owners. Others get 404 or 403 as the rules say |
+
+- A list is `{ items, total, page, more }`, and `total` counts only what whoever asks may see.
+- `may` is for showing buttons. The server decides again when one is pressed.
+- `pushes` come from the events, and only from repositories that are public or that one has a part in. An administrator could read more, but it would bury their own.
+- `activity` counts a commit only if whoever asks may read its repository. For an organisation it is `null`, and the page asks for it afterwards.
+- A disabled account looks like any other to everybody but administrators. A missing one, a deleted one and a private organisation are the same 404. An earlier name answers 307.
+
+Beside the pages, for people who are signed in:
+
+| Address | Answer |
+|---|---|
+| `/find/accounts?q=&organisation=` | At most 8 people and agents with `q` in their name. Strangers get 401. With `organisation`, for those who may see its members, it says who is in it already |
+| `/check-name/account?name=&account=` | `{ name, problem }`: whether a new account, or this one, can have the name. `problem` is `null` if so |
+| `/check-name/repository?name=&owner=` | The same for a repository, only for those who may create one there |
+
+## Fast answers
+
+- Which commit a branch or tag means comes from the table `refs`, not from Git.
+- Everything else about a commit never changes, so it is kept: `bs.browse` has a cache in memory, bounded in bytes, keyed by the repository's storage key, the commit or object, the path and the kind of answer. **Rights are never cached**: `bs.web.repository_at` runs first, for every request.
+- **What can take long does not hold up a page.** Each such thing gets a short time, and then it is `null`, or `complete` is `false`. The page is shown without it, and the interface asks for the same address once more with **`?patient=1`**. That answer waits, and it is the page: the interface puts it in the place of the first. It does not ask a third time, so nothing depends on whether the cache has room for what was found, or whether there is a cache at all.
+
+  | What | At first | With `patient=1` |
+  |---|---|---|
+  | Last commits of a directory and of a file, count of commits, branches and tags that have a commit, how far branches are apart | 40 ms each | 20 s |
+  | Blame | 100 ms | 30 s |
+  | Commits of a list | 150 ms for the graph, then 150 ms by date if there is nothing yet | 20 s for the graph, then 20 s by date |
+  | Diff of a commit or a comparison | 200 ms, see [PERFORMANCE.md](PERFORMANCE.md#commits-diffs-branches-and-tags) | 20 s |
+  | Sizes of images in Markdown | 40 ms for all, and those not reached have none | the same |
+
+- That something took too long is remembered while there is room, so the next page does not wait for it either.
+- How far the two sides of a comparison are apart has no such limit: the page is nothing without it.
+- JSON over 1 KiB is compressed if the client accepts it. Answers have an `ETag` and `Cache-Control: private, no-cache`, so a repeated question costs a 304.
+- `cache.memory_mb` limits the cache. What was used longest ago goes first.
+
+## In the browser
+
+- **Before any script runs**, the browser already fetches what the page needs: the `Link` headers name its data and the session (not on a 404), and the HTML has `modulepreload` for the code of a repository's first page (`web/build/early.ts`). The tests check that nothing is fetched twice.
+- **Router and cache.** `web/src/api/page.ts` keeps the last answers by address in memory. A page that is there shows at once, and is asked for again in the background. What differs replaces it, without moving what somebody reads.
+- **Intent.** Pointing at a link for a moment, focusing it, or touching it fetches the page's data and code. Clicking then shows it without a wait.
+- **No spinners for fast answers.** While a page loads, the one before stays. After 200 ms a thin bar shows that something happens; after a second, a placeholder in the shape of the page.
+- **Long files and diffs** are split into blocks of lines. Every block has its text in the document, so searching in the page, selecting and screen readers work. Colours are added to blocks near the screen, and blocks far away cost no layout (`content-visibility`).
+- **The graph** is drawn by the browser. `Lanes` in `web/src/features/commits/lanes.ts` reads commit after commit and only remembers which lanes are open, so a further page never moves what is above it. Each block of 50 rows has a drawing of its own, made when it comes near the screen.
+- **A diff** is a list of things for each file: lines, and gaps that open (`itemsOf` in `web/src/features/diff/rows.ts`). Comments at lines are to become a third kind there.
+- **Long directories** are made in pieces of 100 rows: what is near the screen at once, the rest while the browser is idle. A piece works out its rows once. A row must not read the answer of the page by itself: thousands of readers would wait for the next answer whenever somebody goes elsewhere, and that made leaving a directory slow.
+- **The file tree** has only the lines near what one sees in the document. The focus stays on the tree, and the file under the arrow keys is fetched before Enter.
+- **Images** in Markdown load when they come near the screen and are decoded beside everything else. Their size is in the answer, so nothing moves when they arrive.
+- **After a change** the interface forgets what it knows about the repository or account, and asks again. What lists of others show too, such as a name or a description, makes it forget everything: the start page has it as well. Of two answers for one address, only the one that was asked for last counts.
+- **What comes later can fail.** Where a page says that something is still being looked for, it also says when that failed or took too long, with a button to try again (`<Awaited>`). A directory without its last commits says nothing, because it did not promise any.
+- **Who it is for.** Answers of pages and of `session` have the header `Blood-Source-Account`: the id of the account, or `0` for nobody. A browser has one session for all its tabs, so another tab can sign in as somebody else. The interface compares the header of every answer, asks `session` again when somebody comes back to the tab, and never shows an answer for another account. It loads the page anew, or, if something was typed, leaves it there and says so. Its own changes send the header too, and the server refuses them with 412 and `other-account` if they are meant for somebody else than the session. Programs with a token don't need it. Signing in and accepting an invitation are not refused: they say themselves which account is meant, and end the session that was there.
+- **Go to file** and the file tree use one list of all paths of a commit: `/api/blood-source/v1/repos/{owner}/{repo}/files?commit=`.
+
+## How to add a page
+
+The router and the server already have every address of phase 3. Most pages are there as placeholders, so adding one means filling in both sides.
+
+**On the server**, in `server/src/web/page/`: `browse.blood` for files, `history.blood` for commits and refs, `people.blood` for everything outside repositories, `repository_settings.blood`, `own.blood` and `site.blood` for settings. Nobody needs to touch another's file.
+
+1. A new address gets a constant and a `page_at` in `routes()`. If it is outside `/{owner}/{repo}`, its first word goes into `reserved()` of `server/src/names/names.blood`. A test compares that list with the router.
+2. In `handle`, begin with `bs.web.page.show(call, .ReadRepository)`. It checks the rights and gives `repo` and the `place` for `bs.browse`. For an address with a branch and a path, `point_in(call, s)` finds both.
+3. Ask `bs.browse` for what belongs to a commit. For something new, write a function there: `kept<T>(key, { => ... })` looks into the cache first. The key begins with `place.key` and holds everything that the result depends on, and never who asks. What rights, names or the database decide does not go into the cache.
+4. What can take longer than some tens of milliseconds gets a limit, as `last_commits(…, PAGE_MS)` has, and an address of its own for the patient question.
+5. People in commits go through one `Faces` for each answer. End with `bs.web.page.reply(mut call, shape)`: ETag, 304, HEAD and gzip come with it.
+6. Say who gets what in the tests over all routes, `decisions()` or `repository_decisions()`. They fail until you do.
+
+**In the interface**, in the directory of the page in `web/src/features/`:
+
+1. Write the shape of the answer in `web/src/api/shapes.ts`, and here.
+2. Replace `<NotMadePage>`. A page is this:
+
+   ```tsx
+   export default function BranchesPage() {
+     const page = usePage<BranchesData>();
+     return (
+       <Answered page={page()} waiting={<RowsShape />}>
+         {(data) => <Page title="Branches">…{data().repo.name}…</Page>}
+       </Answered>
+     );
+   }
+   ```
+
+   Inside a repository, `RepoFrame` has drawn the head and the tabs around it. Loading, errors, 404, being offline, focus and the scroll position are done.
+3. A new address is a line in `web/src/app/router.ts`. With `page(...)` its data and code are fetched when somebody points at a link.
+4. Add tests to `tests/web/pages.mjs`, and look at it: `tests/web/shoot.py /ada/engine/branches`.
+
+[web/README.md](../web/README.md) has the shared parts, forms, shortcuts and pictures.
+
+## Errors
+
+Every error in JSON has a `code` that never changes, and in `values` the facts that its `message` contains:
+
+```json
+{"message": "There can be at most 50 agents.", "url": "...", "code": "too-many", "values": {"what": "agents", "most": 50}}
+```
+
+`ApiError` in `web/src/api/client.ts` has both. Tell errors apart by `code`, never by the words of `message`. What the browser finds itself is `unreachable` or `bad-format`, and an answer of a proxy has no code.
+
+`server/src/errors/codes.txt` lists every code with its values and its sentence, one line for each word that can stand in it, so a translation can be checked against it. Numbers there are examples. A fixed number, such as the 12 characters of a password, is a part of the sentence and not in `values`.
+
+To add an error, write a variant and its arm in `server/src/errors/codes.blood`, and add it to `samples()` in the test beside it. The test prints the new list. Then give it a text in `locales/en-GB.po`, as `errors.` and the code, with one text for each word that can stand in `what`, `of`, `by` and the like. The interface shows that text instead of `message`, and loads those texts only when an error arrives. An error that only programs can get goes into the list in `web/src/api/codes.test.ts` instead. A code that was released is not renamed and gets no other meaning. It may not say more than its sentence: what is hidden and what is missing are both `not-found`.
+
+## Settings and administration
+
+`web/src/api/shapes-settings.ts` has the complete shapes. Every answer has `page` and `section`. A section is a page with an address of its own, and the first one is also there without its name in the address.
+
+| Address | `page` | Sections |
+|---|---|---|
+| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `people` (`collaborators`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
+| `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `deleted`. `/agents/{name}` is `agent` |
+| `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `server`. `/people/{name}` is `person` |
+
+- The settings of a repository are for `Admin` and `Owner`, and stay readable while it is archived, because that is where one unarchives it. Renaming, transferring, archiving, deleting and making public need `Owner`. The page says so instead of leaving them out.
+- `/admin` answers 404 to everybody who is not an administrator, in the HTML and in the data.
+- Sessions, tokens, keys and what else lets somebody in are shown to a person with a session, or as far as `bs.access.decide` allows it to a token. A token never changes them.
+- Changes use `/api/v1` where Forgejo has an address for them. Our own, below `/api/blood-source/v1`:
+
+| Request | For |
+|---|---|
+| `POST accounts/{name}/rename` with `name` | Renaming oneself. Answers `name` |
+| `PUT accounts/{name}/emails/{id}/main` | Another main address |
+| `PUT accounts/{name}/emails/{id}/confirmed` | Administrators vouch for an address |
+| `POST identities` with `password`, `DELETE identities` with `issuer`, `subject`, `password` | Connecting and disconnecting the identity provider: [SIGN-IN.md](SIGN-IN.md) |
+
+### How to add a section to the settings of a repository
+
+[SETTINGS.md](SETTINGS.md) lists what is still to come. A section is one line in a list on each side:
+
+1. **Server**, `server/src/web/page/repository_settings.blood`: a `Section` in `all_sections()` with its name and the permission that it needs, an arm in `reply_section`, and a function with the shape of its answer. The answer has `page`, `section`, `sections` and `repo` like the others. What somebody may change is still decided for each request.
+2. **Interface**, `web/src/features/repository-settings/sections.ts`: the same name, the words for the list from `locales/en-GB.po`, and `sectionPage(lazy(() => import('./...')))`. That makes it a chunk of its own.
+3. The component gets `data`. It is made of `<Part>`s, with forms from `createSettingsForm`: they say when something was saved, put errors at the field, and ask before somebody leaves with something that was not sent. `<NotOffered>` says why something is missing, `<Confirm>` and `<ConfirmByName>` ask before something dangerous.
+4. The shape goes into `shapes-settings.ts`, a test into `tests/web/settings.mjs`, and the row in SETTINGS.md is marked.
+
+A link shows when both lists have the section, so neither side can show a page that the other lacks. `/user/settings` and `/admin` work the same way, with `own.blood` and `site.blood` on the server.
+
+In `<Show when={x()}>` around something that disappears, such as a dialog about a row, write `keyed` and use the value. The build turns `<Show>` into a plain condition, and what is inside may read the accessor once more after it is empty. That stops the page, and vitest does not show it, only the browser does.
+
+## Untrusted content
+
+Everything in a repository is hostile: contents, file names, branch names, commit messages, authors.
+
+- Text goes in as text. There is no `innerHTML` but `<Rendered>`.
+- `raw` and `media` never answer with a type that a browser runs: text is `text/plain`, everything else a download, with `nosniff` and a policy of `sandbox; default-src 'none'`. Images get their real type only when their first bytes prove one of PNG, JPEG, GIF, WebP or AVIF.
+- These rules are for the web addresses. The API's `raw` never names an image type at all.
+- SVG is shown with `<img>`, which runs no scripts. Only `raw` and `media` of the web addresses send it as `image/svg+xml`, with that same policy and `style-src 'unsafe-inline'` for its own colours. Opened directly it has an origin of its own and runs nothing: `tests/web/source.mjs` tries it.
+- Links in Markdown may be `http`, `https`, `mailto` or relative. Those to other hosts get `rel="nofollow noopener noreferrer"`. Images of other hosts are not loaded: they would tell strangers who reads what. They become links.
+- The content policy of the interface forbids inline scripts, inline styles and other hosts.
+- Changes with a cookie have to come from our own pages: `bs.web.caller` checks `Sec-Fetch-Site` and `Origin`.
+
+## Budget
+
+[PERFORMANCE.md](PERFORMANCE.md) has the numbers, how they are measured, and what CI fails on.

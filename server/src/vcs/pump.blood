@@ -61,6 +61,8 @@ pub enum Turn {
     Write,
     /// Nothing moves: answer `Gone` if it has gone.
     Look,
+    /// Only for a client with a descriptor, after reading gave nothing: wait a moment for more.
+    Wait,
 }
 
 /// Copies until Git has ended. The buffers hold two pieces of 64 KiB, so a slow side slows down the
@@ -76,8 +78,15 @@ pub enum Turn {
 pub fn pump<P>(
     move session: Session, mut peer: P, options: PumpOptions, act: (mut P, Turn, mut std.bytes.Bytes) -> PeerRead, is_held: () -> bool,
 ) -> Pumped from {} needs { VersionControl } fails { Error } {
+    pump_after(move session, std.bytes.Bytes.new(), mut peer, options, act, is_held)?
+}
+
+/// As [[pump]], when `first` was read from the client already.
+pub fn pump_after<P>(
+    move session: Session, move first: std.bytes.Bytes, mut peer: P, options: PumpOptions, act: (mut P, Turn, mut std.bytes.Bytes) -> PeerRead, is_held: () -> bool,
+) -> Pumped from {} needs { VersionControl } fails { Error } {
     let s = session
-    let p = Pump { fd: options.fd, moved_ns: now_ns() }
+    let p = Pump { up: first, fd: options.fd, moved_ns: now_ns() }
     let failure: Option<Error> = .None
     let unused = std.bytes.Bytes.new()
     while !p.is_done(s.what) {

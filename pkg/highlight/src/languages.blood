@@ -1,0 +1,170 @@
+/// Which language a file is in: by its name, by its first line, or by what stands behind the fence
+/// of a Markdown code block.
+namespace highlight
+
+/// To add one: a variant here, its line in `known()`, and its arm in `rules_of` or `lex`.
+/// docs/HIGHLIGHTING.md has the steps.
+@derive(Copy, Eq, Show)
+pub enum Language {
+    Plain, Blood, Rust, C, Cpp, Go, Java, Kotlin, CSharp, Swift, JavaScript, TypeScript, Tsx, Python, Ruby, Php, Shell,
+    Lua, Sql, Html, Xml, Css, Scss, Json, Yaml, Toml, Ini, Markdown, Dockerfile, Makefile, Nix, Zig, Haskell, Diff,
+    Scala, Dart, Groovy, Protobuf, GraphQl, Hcl,
+}
+
+/// `words` are endings of files and names used in Markdown. `files` are whole names, `programs`
+/// what a first line `#!/usr/bin/env ...` starts. All in lower case, between spaces.
+priv struct Known {
+    priv language: Language
+    priv title: str
+    priv words: str
+    priv files: str = ""
+    priv programs: str = ""
+}
+
+priv fn known() -> Vec<Known> {
+    [
+        Known { language: .Blood, title: "Blood", words: " blood ", files: " package.lock ", programs: " blood " },
+        Known { language: .Rust, title: "Rust", words: " rs rust ", programs: " rust-script " },
+        Known { language: .C, title: "C", words: " c h " },
+        Known { language: .Cpp, title: "C++", words: " cpp cc cxx c++ hpp hh hxx h++ ipp tpp inl ino cu cuh m mm objc objective-c " },
+        Known { language: .Go, title: "Go", words: " go golang " },
+        Known { language: .Java, title: "Java", words: " java " },
+        Known { language: .Kotlin, title: "Kotlin", words: " kt kts kotlin " },
+        Known { language: .CSharp, title: "C#", words: " cs csx c# csharp " },
+        Known { language: .Swift, title: "Swift", words: " swift ", programs: " swift " },
+        Known { language: .JavaScript, title: "JavaScript", words: " js mjs cjs jsx javascript node es6 ", files: " jakefile ", programs: " node bun " },
+        Known { language: .TypeScript, title: "TypeScript", words: " ts mts cts typescript ", programs: " deno ts-node tsx " },
+        Known { language: .Tsx, title: "TSX", words: " tsx " },
+        Known {
+            language: .Python, title: "Python", words: " py pyi pyw py3 python python3 bzl star starlark ",
+            files: " sconstruct sconscript wscript build.bazel workspace.bazel snakefile ", programs: " python uv ",
+        },
+        Known {
+            language: .Ruby, title: "Ruby", words: " rb ruby rake gemspec podspec ru ",
+            files: " gemfile rakefile podfile vagrantfile brewfile fastfile guardfile ", programs: " ruby ",
+        },
+        Known { language: .Php, title: "PHP", words: " php phtml php5 php7 php8 ", programs: " php " },
+        Known {
+            language: .Shell, title: "Shell", words: " sh bash zsh ksh fish shell console shellsession shell-session command bats ebuild ",
+            files: " .bashrc .bash_profile .bash_aliases .bash_logout .profile .zshrc .zshenv .zprofile .kshrc .envrc pkgbuild apkbuild .xinitrc .env ",
+            programs: " sh bash dash zsh ksh ash fish bats ",
+        },
+        Known { language: .Lua, title: "Lua", words: " lua luau rockspec ", files: " .luacheckrc ", programs: " lua luajit " },
+        Known { language: .Sql, title: "SQL", words: " sql psql pgsql mysql sqlite postgres postgresql plsql tsql ddl dml " },
+        Known { language: .Html, title: "HTML", words: " html htm xhtml vue svelte astro hbs handlebars mustache ejs jinja j2 " },
+        Known {
+            language: .Xml, title: "XML",
+            words: " xml xsd xsl xslt svg plist rss atom wsdl csproj fsproj vbproj props targets resx xaml storyboard xib kml gpx dtd ",
+            files: " pom.xml nuget.config ",
+        },
+        Known { language: .Css, title: "CSS", words: " css pcss postcss " },
+        Known { language: .Scss, title: "SCSS", words: " scss sass less " },
+        Known {
+            language: .Json, title: "JSON", words: " json jsonc json5 jsonl ndjson geojson webmanifest map ipynb har tfstate ",
+            files: " .babelrc .eslintrc .prettierrc .swcrc composer.lock flake.lock deno.lock bun.lock ",
+        },
+        Known { language: .Yaml, title: "YAML", words: " yml yaml cff ", files: " .clang-format .clang-tidy .clangd .yamllint " },
+        Known { language: .Toml, title: "TOML", words: " toml ", files: " cargo.lock poetry.lock uv.lock pipfile " },
+        Known {
+            language: .Ini, title: "INI",
+            words: " ini cfg conf cnf properties prefs service socket timer mount target network desktop reg editorconfig gitconfig inf ",
+            files: " .editorconfig .gitconfig .gitmodules .npmrc .pylintrc .flake8 .coveragerc .wgetrc .curlrc ",
+        },
+        Known { language: .Markdown, title: "Markdown", words: " md markdown mdown mkd mkdn mdx gfm " },
+        Known { language: .Dockerfile, title: "Dockerfile", words: " dockerfile containerfile docker ", files: " dockerfile containerfile " },
+        Known { language: .Makefile, title: "Makefile", words: " mk mak make makefile ", files: " makefile gnumakefile bsdmakefile kbuild ", programs: " make " },
+        Known { language: .Nix, title: "Nix", words: " nix " },
+        Known { language: .Zig, title: "Zig", words: " zig zon " },
+        Known { language: .Haskell, title: "Haskell", words: " hs lhs haskell hsc ", programs: " runhaskell runghc stack " },
+        Known { language: .Diff, title: "Diff", words: " diff patch udiff rej " },
+        Known { language: .Scala, title: "Scala", words: " scala sc sbt ", programs: " scala " },
+        Known { language: .Dart, title: "Dart", words: " dart ", programs: " dart " },
+        Known { language: .Groovy, title: "Groovy", words: " groovy gradle gvy ", files: " jenkinsfile ", programs: " groovy " },
+        Known { language: .Protobuf, title: "Protocol Buffers", words: " proto protobuf " },
+        Known { language: .GraphQl, title: "GraphQL", words: " graphql gql graphqls " },
+        Known { language: .Hcl, title: "HCL", words: " tf tfvars hcl terraform nomad ", files: " .terraformrc " },
+    ]
+}
+
+/// The name for people, such as "C++". Empty for plain text.
+pub fn Language.title(l: Language) -> str {
+    for k in known() { if k.language == l { return k.title.clone() } }
+    ""
+}
+
+/// The longest word that is looked up. A longer one is no language.
+priv const LONGEST: u64 = 40
+
+priv fn has_word(list: str, word: str) -> bool {
+    if word.is_empty() || word.len() > LONGEST || word.contains(" ") { return false }
+    list.contains(" $word ")
+}
+
+/// The language of a file. `name` may have directories in front. `first_line` is only used if
+/// the name says nothing; an empty one is fine.
+pub fn language_of(name: str, first_line: str) -> Language {
+    let base = std.text.ascii_lower_str(after_last(name, '/'))
+    let all = known()
+    for k in all { if has_word(k.files, base) { return k.language } }
+    // "Dockerfile.dev", "Makefile.am" and "GNUmakefile.in", but not "docker.md".
+    let whole = after_last(base, '.')
+    if whole.len() < base.len() {
+        for k in all { if has_word(k.words, whole) { return k.language } }
+        let front = before_first(base, '.')
+        if front == "dockerfile" || front == "containerfile" { return .Dockerfile }
+        if front == "makefile" || front == "gnumakefile" { return .Makefile }
+    }
+    by_first_line(first_line, all)
+}
+
+/// The language of a fenced code block, from the text behind the fence: "blood", "rust,ignore",
+/// "{.python}" or "js title=...".
+pub fn language_of_fence(info: str) -> Language {
+    let b: [u8] = info
+    let from: u64 = 0
+    while from < b.len && (b[from] == ' ' || b[from] == '{' || b[from] == '.') { from += 1 }
+    let to = from
+    while to < b.len && b[to] > ' ' && b[to] != ',' && b[to] != '{' && b[to] != '}' && b[to] != ':' && b[to] < 0x80 { to += 1 }
+    if to == from || to - from > LONGEST { return .Plain }
+    let word = std.text.ascii_lower_str(info[from..to].clone())
+    for k in known() { if has_word(k.words, word) { return k.language } }
+    .Plain
+}
+
+priv fn after_last(s: str, mark: u8) -> str {
+    let b: [u8] = s
+    let i = b.len
+    while i > 0 {
+        if b[i - 1] == mark { return s[i..b.len].clone() }
+        i -= 1
+    }
+    s.clone()
+}
+
+priv fn before_first(s: str, mark: u8) -> str {
+    let b: [u8] = s
+    s[0..std.bytes.find_byte(b, 0, b.len, mark)].clone()
+}
+
+/// `#!/usr/bin/env -S python3 -u`, `#!/bin/sh`, `<?xml ...` and `<!doctype html>`.
+priv fn by_first_line(line: str, all: Vec<Known>) -> Language {
+    let short = line[0..line.floor_char_boundary(std.num.min(line.len(), 200))].clone()
+    if !short.starts_with("#!") {
+        let low = std.text.ascii_lower_str(short)
+        if low.starts_with("<?xml") { return .Xml }
+        if low.starts_with("<?php") { return .Php }
+        if low.starts_with("<!doctype html") || low.starts_with("<html") { return .Html }
+        return .Plain
+    }
+    for part in short[2..short.len()].clone().split(" ") {
+        let program = std.text.ascii_lower_str(after_last(part.trim(), '/'))
+        if program.is_empty() || program == "env" || program.starts_with("-") || program.contains("=") { continue }
+        // python3.12 is python.
+        let b: [u8] = program
+        let end = b.len
+        while end > 0 && ((b[end - 1] >= '0' && b[end - 1] <= '9') || b[end - 1] == '.') { end -= 1 }
+        for k in all { if has_word(k.programs, program[0..end]) { return k.language } }
+        return .Plain
+    }
+    .Plain
+}

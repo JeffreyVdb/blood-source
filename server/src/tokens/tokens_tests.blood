@@ -54,8 +54,8 @@ test "what a new token needs" {
         let all: Vec<str> = ["all"]
         let bad: Vec<(bs.tokens.NewToken, bs.accounts.Problem)> = [
             (bs.tokens.NewToken { name: "ci", scopes: all.clone() }, .TokenNameTaken),
-            (bs.tokens.NewToken { name: " ", scopes: all.clone() }, .BadText { what: "name of a token", most: 100 }),
-            (bs.tokens.NewToken { name: "a\nb", scopes: all.clone() }, .BadText { what: "name of a token", most: 100 }),
+            (bs.tokens.NewToken { name: " ", scopes: all.clone() }, .BadText { what: .TokenName, most: 100 }),
+            (bs.tokens.NewToken { name: "a\nb", scopes: all.clone() }, .BadText { what: .TokenName, most: 100 }),
             (bs.tokens.NewToken { name: "x", scopes: [] }, .BadScope { scope: "" }),
             (bs.tokens.NewToken { name: "x", scopes: all.clone(), expires_at: .Some(bs.db.now()) }, .BadExpiry { most_days: .None }),
             (bs.tokens.NewToken { name: "x", scopes: all.clone(), repositories: .Some([99]) }, .NotFound),

@@ -1,12 +1,17 @@
 import { useLocation } from '@solidjs/router';
 import { createSignal, Match, Show, Switch } from 'solid-js';
-import { signOut } from '../api/session';
+import * as t from '#texts/common';
+import { signOut, type Person } from '../api/session';
+import { Avatar } from '../design/Avatar';
 import { Icon } from '../design/Icon';
+import { Menu } from '../design/Menu';
+import { useActions } from './actions';
+import { accountAddress } from './addresses';
 import { leaveTo } from './leave';
 import { useSession } from './session';
 
 /** The end of the bar: who is signed in and signing out, or the way to sign in. */
-export function AccountMenu() {
+export function AccountMenu(props: { onHelp: () => void }) {
   const { session } = useSession();
   const location = useLocation();
   // These two pages are about signing in already.
@@ -18,36 +23,113 @@ export function AccountMenu() {
 
   return (
     <Switch>
-      <Match when={session().person}>{(person) => <Menu name={person().name} />}</Match>
+      <Match when={session().person}>
+        {(person) => <OwnMenu person={person()} onHelp={() => props.onHelp()} />}
+      </Match>
       <Match when={session().state === 'nobody' && !signsIn()}>
-        <a class="bar-link account" href={`/user/login${back()}`}>
-          Sign in
+        <a class="bar-link" href={`/user/login${back()}`}>
+          {t.signIn}
         </a>
       </Match>
     </Switch>
   );
 }
 
-function Menu(props: { name: string }) {
+function OwnMenu(props: { person: Person; onHelp: () => void }) {
+  useActions(() => [
+    { words: t.yourPage, group: t.goTo, icon: 'person', to: accountAddress(props.person.name) },
+    { words: t.yourSettings, group: t.goTo, icon: 'gear', to: '/user/settings' },
+    ...(props.person.is_admin
+      ? ([{ words: t.administration, group: t.goTo, icon: 'lock', to: '/admin' }] as const)
+      : []),
+  ]);
   return (
-    <div class="account">
-      <button
-        class="bar-link account-button"
-        type="button"
-        popovertarget="account-menu"
-        aria-label={`Account: ${props.name}`}
-      >
-        <Icon name="person" />
-        <span class="account-name">{props.name}</span>
-      </button>
-      {/* The browser closes it on Escape and on a click elsewhere, and gives the focus back. */}
-      <div id="account-menu" class="sheet float account-menu on-serum" popover="auto">
-        <p>
-          Signed in as <strong class="address">{props.name}</strong>
-        </p>
-        <SignOutButton />
-      </div>
-    </div>
+    <Menu
+      class="bar-link account-button"
+      label={t.account({ name: props.person.name })}
+      align="end"
+      button={
+        <>
+          <Avatar account={props.person.name} name={props.person.full_name} />
+          <span class="account-name">{props.person.name}</span>
+        </>
+      }
+    >
+      {(close) => (
+        <>
+          <p class="menu-note">
+            {t.signedInAs({ name: () => <strong class="address">{props.person.name}</strong> })}
+          </p>
+          <a href={accountAddress(props.person.name)}>
+            <Icon name="person" />
+            {t.yourPage}
+          </a>
+          <a href="/user/settings">
+            <Icon name="gear" />
+            {t.settings}
+          </a>
+          <Show when={props.person.is_admin}>
+            <a href="/admin">
+              <Icon name="lock" />
+              {t.administration}
+            </a>
+          </Show>
+          <button
+            type="button"
+            onClick={() => {
+              close();
+              props.onHelp();
+            }}
+          >
+            <Icon name="keyboard" />
+            {t.keyboardShortcuts}
+          </button>
+          <div class="menu-end">
+            <SignOutButton />
+          </div>
+        </>
+      )}
+    </Menu>
+  );
+}
+
+/** What somebody who is signed in can make. */
+export function CreateMenu() {
+  const { session } = useSession();
+  return (
+    <Show when={session().person}>
+      <CreateList />
+    </Show>
+  );
+}
+
+function CreateList() {
+  useActions(() => [
+    { words: t.newRepository, group: t.create, icon: 'plus', to: '/repo/create' },
+    { words: t.newOrganisation, group: t.create, icon: 'plus', to: '/org/create' },
+  ]);
+  return (
+    <Menu
+      class="bar-link"
+      label={t.newOne}
+      title={t.newOne}
+      align="end"
+      button={
+        <>
+          <Icon name="plus" />
+          <span class="bar-words">{t.newOne}</span>
+        </>
+      }
+    >
+      <a href="/repo/create">
+        <Icon name="repo" />
+        {t.newRepository}
+      </a>
+      <a href="/org/create">
+        <Icon name="people" />
+        {t.newOrganisation}
+      </a>
+    </Menu>
   );
 }
 
@@ -58,7 +140,7 @@ export function SignOutButton(props: { then?: string }) {
     setState('busy');
     try {
       await signOut();
-      leaveTo(props.then ?? '/');
+      await leaveTo(props.then ?? '/');
     } catch {
       setState('failed');
     }
@@ -72,13 +154,13 @@ export function SignOutButton(props: { then?: string }) {
         aria-busy={state() === 'busy' ? 'true' : 'false'}
         onClick={leave}
       >
-        Sign out
+        {t.signOut}
       </button>
       <div role="alert">
         <Show when={state() === 'failed'}>
           <p class="error">
             <Icon name="issue" />
-            You are still signed in, because the server did not answer. Try again.
+            {t.stillSignedIn}
           </p>
         </Show>
       </div>

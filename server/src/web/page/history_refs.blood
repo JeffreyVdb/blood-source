@@ -1,0 +1,152 @@
+/// The pages of branches and tags.
+namespace bs.web.page.history
+
+/// How many branches or tags a page has.
+priv const PAGE_REFS: u64 = 50
+
+@derive(std.Json)
+priv struct BranchRow {
+    name: str,
+    commit: bs.web.page.CommitLine,
+    /// Compared with the default branch. `None` for that one, and if counting took too long for the page.
+    apart: Option<bs.browse.Apart>,
+}
+
+/// A branch that can be brought back.
+@derive(std.Json)
+priv struct DeletedRow { name: str, commit: bs.web.page.CommitLine, deleted_at: str }
+
+@derive(std.Json)
+priv struct BranchesPage {
+    page: str,
+    repo: bs.web.page.RepoShape,
+    /// What the names are searched for.
+    q: str,
+    number: u64,
+    size: u64,
+    /// How many branches there are, or fit `q`.
+    total: u64,
+    /// The first of them is the default branch, on the first page.
+    items: Vec<BranchRow>,
+    /// Those of the last 30 days that fit `q`, for whoever may write, on the first page. They have pages
+    /// of their own, with `?deleted=`.
+    deleted: Vec<DeletedRow>,
+    deleted_number: u64,
+    deleted_more: bool,
+}
+
+/// Which page, counted from 1, and what is searched for.
+priv fn part_in(call: httpd.Call) -> (u64, str) {
+    let n = std.num.parse_u64(call.query("page") ?? "1") ?? 1
+    (std.num.clamp<u64>(n, 1, 1_000_000), call.query("q") ?? "")
+}
+
+/// The branches or tags whose name has `q` in it, those that changed last first. `first` is before them.
+priv fn found_refs(s: bs.web.page.Shown, kind: bs.browse.RefKind, q: str, first: str) -> Vec<bs.browse.Dated> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let part = std.text.lower(q.trim())
+    let out: Vec<bs.browse.Dated> = []
+    let rest: Vec<bs.browse.Dated> = []
+    for r in bs.web.from_git(try bs.browse.by_date(s.place, bs.browse.Refs.version(s.repo.id)?, kind))? {
+        if !part.is_empty() && !std.text.lower(r.name).contains(part) { continue }
+        if r.name == first { out.push(r.clone()) } else { rest.push(r.clone()) }
+    }
+    for r in rest { out.push(r.clone()) }
+    out
+}
+
+priv fn commits_of(s: bs.web.page.Shown, refs: [bs.browse.Dated]) -> std.Map<str, bs.browse.Line> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let ids: Vec<bs.vcs.ObjectId> = []
+    for r in refs { if r.commit is .Some(text) && bs.vcs.ObjectId.parse(text) is .Some(id) { ids.push(id) } }
+    bs.web.from_git(try bs.browse.lines_of(s.place, ids))?
+}
+
+priv const THIRTY_DAYS_MS: i64 = 2_592_000_000
+priv const PAGE_DELETED: u64 = 20
+
+priv fn branches(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (number, q) = part_in(call)
+    let all = found_refs(s, .Branch, q, s.repo.default_branch)?
+    let from = std.num.min((number - 1) * PAGE_REFS, all.len())
+    let shown = all[from..std.num.min(from + PAGE_REFS, all.len())].to_vec()
+    let lines = commits_of(s, shown)?
+    let main = bs.web.page.default_point(s)?
+    let distances: Vec<Option<bs.browse.Apart>> = if main is .Some(here) {
+        bs.web.from_git(try bs.browse.apart(s.place, shown, here.commit, bs.web.page.time_for(call)))?
+    } else { [.None for _ in shown] }
+    let faces = bs.web.page.Faces.new(call)
+    let items: Vec<BranchRow> = []
+    for i in 0..shown.len() {
+        let .Some(l) = lines.lookup(shown[i].target) else { continue }
+        items.push(BranchRow { name: shown[i].name.clone(), commit: faces.line(l)?, apart: if shown[i].name == s.repo.default_branch { .None } else { distances[i] } })
+    }
+    let deleted: Vec<DeletedRow> = []
+    let deleted_number = std.num.clamp<u64>(std.num.parse_u64(call.query("deleted") ?? "1") ?? 1, 1, 1_000_000)
+    let deleted_more = false
+    if number == 1 && s.at.it.permission.includes(.Write) && s.at.it.archived_at is .None {
+        let found = bs.browse.Refs.deleted(s.repo.id, bs.browse.DeletedQuery {
+            since: bs.db.now() - THIRTY_DAYS_MS, text: q.trim(), skip: (deleted_number - 1) * PAGE_DELETED, limit: PAGE_DELETED,
+        })?
+        deleted_more = found.more
+        for d in found.items {
+            // Offered only if its commit is really there.
+            let id = bs.vcs.ObjectId.parse(d.target) ?? continue
+            let known = try bs.browse.lines_of(s.place, [id])
+            if known is .Ok(found) && found.lookup(d.target) is .Some(l) {
+                deleted.push(DeletedRow { name: d.name.clone(), commit: faces.line(l)?, deleted_at: bs.web.time_text(d.deleted_at) })
+            }
+        }
+    }
+    bs.web.page.reply(mut call, BranchesPage { page: "branches", repo: s.repo, q, number, size: PAGE_REFS, total: all.len(), items, deleted, deleted_number, deleted_more })?
+}
+
+@derive(std.Json)
+priv struct TagRow {
+    name: str,
+    /// `None` for the rare tag of something that is no commit.
+    commit: Option<bs.web.page.CommitLine>,
+    /// What an annotated tag says.
+    note: Option<Note>,
+}
+
+@derive(std.Json)
+priv struct Note {
+    message: str,
+    cut: bool,
+    /// As in a commit: nobody has checked it.
+    signature: str,
+    /// Tags of long ago have none.
+    tagger: Option<bs.web.page.PersonShape>,
+    tagged_at: Option<str>,
+}
+
+@derive(std.Json)
+priv struct TagsPage { page: str, repo: bs.web.page.RepoShape, q: str, number: u64, size: u64, total: u64, items: Vec<TagRow> }
+
+priv fn tags(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (number, q) = part_in(call)
+    let all = found_refs(s, .Tag, q, "")?
+    let from = std.num.min((number - 1) * PAGE_REFS, all.len())
+    let shown = all[from..std.num.min(from + PAGE_REFS, all.len())].to_vec()
+    let lines = commits_of(s, shown)?
+    let annotated: Vec<bs.vcs.ObjectId> = []
+    for r in shown { if (r.commit ?? "") != r.target && bs.vcs.ObjectId.parse(r.target) is .Some(id) { annotated.push(id) } }
+    let texts = bs.web.from_git(try bs.browse.tag_texts(s.place, annotated))?
+    let faces = bs.web.page.Faces.new(call)
+    let items: Vec<TagRow> = []
+    for r in shown {
+        let commit: Option<bs.web.page.CommitLine> = .None
+        if r.commit is .Some(id) && lines.lookup(id) is .Some(l) { commit = .Some(faces.line(l)?) }
+        let note: Option<Note> = .None
+        if texts.lookup(r.target) is .Some(t) {
+            let tagger: Option<bs.web.page.PersonShape> = .None
+            let tagged_at: Option<str> = .None
+            if t.tagger is .Some(who) {
+                tagger = .Some(faces.person(who)?)
+                tagged_at = .Some(bs.web.time_there(who.seconds, who.zone))
+            }
+            note = .Some(Note { message: t.message.clone(), cut: t.is_cut, signature: t.signature.clone(), tagger, tagged_at })
+        }
+        items.push(TagRow { name: r.name.clone(), commit, note })
+    }
+    bs.web.page.reply(mut call, TagsPage { page: "tags", repo: s.repo, q, number, size: PAGE_REFS, total: all.len(), items })?
+}

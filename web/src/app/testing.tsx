@@ -24,8 +24,8 @@ export function serve(answers: Record<string, Handler>) {
   return fetch;
 }
 
-export const problem = (status: number, message: string) =>
-  Response.json({ message, url: '' }, { status });
+export const problem = (status: number, message: string, code?: string) =>
+  Response.json({ message, url: '', code, values: {} }, { status });
 
 let close: (() => void) | undefined;
 

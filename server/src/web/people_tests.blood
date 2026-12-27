@@ -1,0 +1,112 @@
+/// The pages about people, in memory on a real store with real Git: who sees what of whom.
+namespace bs.web
+
+priv const PAGES: str = "/api/blood-source/v1/page"
+
+/// The answer behind a page. Fails the test if its status is not the one that is wanted.
+priv fn page_of(t: Town, who: Who, path: str, want: u16) -> str needs {
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host, std.test.Asserts,
+} fails { http.RouteConflict } {
+    expect(t, who, "GET", "$PAGES$path", "", want)?
+}
+
+test "pages about people say no more than their viewer may know" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+
+        let front = page_of(t, stranger(), "/", 200)?
+        assert field(front, "page") == "front" && front.contains("\"square\"") && !front.contains("vault") && field(front, "total") == "1"
+        let start = page_of(t, t.bob, "/", 200)?
+        assert field(start, "page") == "start" && start.contains("\"vault\"") && start.contains("\"hidden\"") && field(start, "server") == "null"
+        // What was pushed to a repository that somebody has no part in shows if it is public.
+        let carols = page_of(t, t.carol, "/", 200)?
+        assert carols.contains("\"square\"") && !carols.contains("vault") && !carols.contains("shed") && !carols.contains("hidden")
+        assert page_of(t, t.ada, "/", 200)?.contains("\"schema\":") && !page_of(t, t.ada, "/", 200)?.contains("vault")
+        assert page_of(t, v.dave, "/?q=vau", 200)?.contains("\"q\":\"vau\"") && field(page_of(t, v.dave, "/?q=bob/vau", 200)?, "total") == "1"
+
+        for (who, count) in [(stranger(), "1"), (t.carol.clone(), "1"), (v.dave.clone(), "3"), (t.bob.clone(), "3"), (t.ada.clone(), "3")] {
+            assert field(page_of(t, who, "/explore/repos?sort=name", 200)?, "total") == count
+            assert field(page_of(t, who, "/bob", 200)?, "total") == count
+        }
+        assert field(page_of(t, t.bob, "/explore/repos?show=private", 200)?, "total") == "2"
+        assert field(page_of(t, t.carol, "/explore/organizations", 200)?, "total") == "1"
+        assert field(page_of(t, t.bob, "/explore/organizations?sort=newest", 200)?, "name") == "hidden"
+        assert field(page_of(t, t.carol, "/explore/users?show=agents", 200)?, "agent_of") == "bob"
+        let _ = page_of(t, t.carol, "/explore/nothing", 404)?
+        assert page_of(t, t.carol, "/explore/repos?q=%25&page=99999999999999999999", 200)?.contains("\"items\":[]")
+
+        // Bob is in two organisations, and says so to nobody.
+        assert page_of(t, t.carol, "/bob", 200)?.contains("\"organisations\":[]") && page_of(t, t.bob, "/bob", 200)?.contains("\"hidden\"")
+        assert field(page_of(t, stranger(), "/bot", 200)?, "agent_of") == "bob"
+        let _ = page_of(t, t.carol, "/hidden", 404)?
+        assert page_of(t, t.carol, "/hidden", 404)? == page_of(t, t.carol, "/nothing", 404)?
+        let acme = page_of(t, t.bob, "/acme", 200)?
+        assert field(acme, "role") == "owner" && field(acme, "settings") == "true" && field(acme, "activity") == "null"
+        let outside = page_of(t, t.carol, "/acme", 200)?
+        assert outside.contains("\"role\":null") && field(outside, "create") == "false" && !outside.contains("\"bob\"")
+        for year in ["2025", "-1", "x", "99999999999999999999", "2100"] { let _ = page_of(t, t.carol, "/bob?year=$year", 200)? }
+
+        // Only administrators read that an account is disabled, and lists leave it out.
+        let _ = expect(t, t.ada, "PATCH", "/api/v1/admin/users/dave", r#"{"active":false}"#, 200)?
+        assert field(page_of(t, t.carol, "/dave", 200)?, "disabled") == "false" && field(page_of(t, t.ada, "/dave", 200)?, "disabled") == "true"
+        assert !page_of(t, t.carol, "/explore/users", 200)?.contains("\"dave\"") && page_of(t, t.ada, "/explore/users", 200)?.contains("\"dave\"")
+
+        let _ = expect(t, t.bob, "POST", "/api/v1/orgs/acme/rename", r#"{"new_name":"apex"}"#, 204)?
+        let moved = send(t, t.carol, "GET", "$PAGES/acme?q=x", "")?
+        assert moved.status == 307 && moved.header("Location") == Option.Some("$PAGES/apex?q=x")
+    }
+}
+
+test "making repositories and the settings of organisations" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+
+        assert field(page_of(t, t.bob, "/repo/create?owner=ACME", 200)?, "owner") == "acme"
+        // An owner that is not possible is no secret and no error: it is oneself.
+        for owner in ["acme", "hidden", "nobody", "bob"] {
+            let made = page_of(t, t.carol, "/repo/create?owner=$owner", 200)?
+            assert field(made, "owner") == "carol" && !made.contains(owner)
+        }
+        // An administrator may create one in any organisation.
+        assert field(page_of(t, t.ada, "/repo/create?owner=hidden", 200)?, "owner") == "hidden"
+
+        let roles = "/api/blood-source/v1/organisations/acme/members"
+        let _ = expect(t, t.bob, "PUT", "$roles/carol", r#"{"role":"reader"}"#, 200)?
+        assert field(page_of(t, t.carol, "/repo/create?owner=acme", 200)?, "owner") == "carol"
+        let _ = page_of(t, t.carol, "/org/acme/settings", 403)?
+        let _ = page_of(t, t.carol, "/org/hidden/settings", 404)?
+        assert page_of(t, t.carol, "/acme", 200)?.contains("\"bob\"")
+        let _ = expect(t, t.bob, "PUT", "$roles/carol", r#"{"role":"writer"}"#, 200)?
+        assert field(page_of(t, t.carol, "/repo/create?owner=acme", 200)?, "owner") == "acme"
+
+        let _ = expect(t, t.carol, "POST", "/api/v1/orgs/acme/repos", r#"{"name":"one"}"#, 201)?
+        let _ = expect(t, t.bob, "POST", "/api/v1/orgs/acme/repos", r#"{"name":"two"}"#, 201)?
+        let _ = expect(t, t.bob, "DELETE", "/api/v1/repos/acme/two", "", 204)?
+        assert page_of(t, t.bob, "/org/acme/settings/members", 200)?.contains("\"carol\"")
+        assert page_of(t, t.bob, "/org/acme/settings/deleted", 200)?.contains("\"name\":\"two\"")
+        let danger = page_of(t, t.bob, "/org/acme/settings/danger", 200)?
+        assert field(danger, "repositories") == "2" && field(danger, "deleted_repositories") == "1"
+        let _ = page_of(t, t.bob, "/org/acme/settings/nothing", 404)?
+
+        let names = "/api/blood-source/v1/check-name"
+        assert expect(t, t.carol, "GET", "$names/repository?owner=acme&name=ONE", "", 200)?.contains("\"code\":\"name-taken\"")
+        assert expect(t, t.carol, "GET", "$names/repository?name=one", "", 200)?.contains("\"problem\":null,\"code\":null,\"values\":{}")
+        assert expect(t, t.carol, "GET", "$names/repository?name=a%20b", "", 200)?.contains("\"code\":\"name-characters\"")
+        let _ = expect(t, t.carol, "GET", "$names/repository?owner=bob&name=vault", "", 403)?
+        let _ = expect(t, t.carol, "GET", "$names/repository?owner=hidden&name=x", "", 404)?
+        assert expect(t, t.carol, "GET", "$names/account?name=explore", "", 200)?.contains("reserved")
+        let found = expect(t, t.bob, "GET", "/api/blood-source/v1/find/accounts?q=car&organisation=acme", "", 200)?
+        assert field(found, "name") == "carol" && field(found, "is_member") == "true"
+        let _ = expect(t, t.carol, "GET", "/api/blood-source/v1/find/accounts?q=b&organisation=hidden", "", 404)?
+    }
+}

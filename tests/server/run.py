@@ -27,6 +27,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "build" / "blood-source"
 STATUS = "/api/blood-source/v1/status"
+CODES = (ROOT / "server" / "src" / "errors" / "codes.txt").read_text()
 
 
 def run(*words, cwd):
@@ -168,7 +169,9 @@ class Case(unittest.TestCase):
     def is_error(self, reply, status):
         """An error as the API gives it."""
         self.assertEqual((reply.status, reply["Content-Type"]), (status, "application/json"))
-        self.assertEqual(set(reply.json()), {"message", "url"})
+        self.assertEqual(set(reply.json()), {"message", "url", "code", "values"})
+        self.assertIn("\n%s {" % reply.json()["code"], CODES)
+        self.assertIsInstance(reply.json()["values"], dict)
         self.assertTrue(reply.json()["message"])
 
     def tree(self):
@@ -305,6 +308,10 @@ class Answers(Case):
             plain = server.ask(path, headers={"Accept-Encoding": "identity"})
             self.assertEqual((plain.status, plain["Content-Encoding"]), (200, None))
             zipped = server.ask(path, headers={"Accept-Encoding": "gzip"})
+            if len(plain.body) < 1000 and zipped["Content-Encoding"] is None:
+                # Some chunks are so small that packing makes them larger.
+                self.assertEqual(zipped.body, plain.body)
+                continue
             self.assertEqual(zipped["Content-Encoding"], "gzip")
             self.assertEqual(gzip.decompress(zipped.body), plain.body)
             brotli = server.ask(path, headers={"Accept-Encoding": "gzip, deflate, br"})
@@ -333,7 +340,7 @@ class Answers(Case):
 
         tag = server.ask("/", headers={"Accept-Encoding": "identity"})["ETag"]
         self.assertEqual(ask("/", 'If-None-Match: "other"', f"If-None-Match: {tag}")[0], 304)
-        self.assertEqual(ask("/ada/engine", "Accept: application/json", "Accept: text/html")[0], 200)
+        self.assertEqual(ask("/explore/repos", "Accept: application/json", "Accept: text/html")[0], 200)
         self.assertEqual(ask("/", "Accept-Encoding: zstd", "Accept-Encoding: gzip"), (200, "gzip"))
         self.stop(server)
 
@@ -512,8 +519,8 @@ class Trouble(Case):
         self.assertFalse(server.ask(STATUS).json()["ready"])
         server.signal()
         self.assertEqual(server.end(), 0, server.text())
-        # Maintenance begins with the server, and says for itself what it could not do.
-        loud = [entry for entry in server.log() if entry["level"] == "error" and entry["target"] != "maintenance"]
+        # Maintenance and counting commits begin with the server, and say for themselves what they could not do.
+        loud = [entry for entry in server.log() if entry["level"] == "error" and entry["target"] not in ("maintenance", "activity")]
         self.assertEqual(len(loud), 1, server.text())
         self.assertIn("stopped accepting writes", loud[0]["msg"])
         self.assertIn("damaged", loud[0]["fields"]["reason"])

@@ -1,0 +1,21 @@
+/* A form that makes something, in one column. */
+.new {
+  max-width: 560px;
+}
+.new .field,
+.new .choices-field {
+  max-width: none;
+}
+.new .more {
+  margin-block: var(--s1) var(--s3);
+}
+.new .more summary {
+  width: max-content;
+  min-height: 32px;
+  color: var(--act);
+  font-weight: 600;
+  cursor: pointer;
+}
+.new .more > .form {
+  margin-top: var(--s3);
+}

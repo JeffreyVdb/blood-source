@@ -104,6 +104,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     let served = provide {
         bs.secrets.Secrets.Live, bs.oidc.Provider.Live(config.oidc),
         bs.vcs.Engine.Of(git), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.maintenance.Orders.Live,
+        bs.browse.Cache.Live(config.cache.memory_mb * 1_048_576),
     } {
         try serve_all(move listener, move doors, store.handle(), address, stopper, limits, config)
     }
@@ -229,6 +230,7 @@ priv fn serve_all(
         // Besides the pushes that were open, anything can differ after a backup was restored.
         let comparing = fork { compare_all(db, config.data, comparing_ends) }
         let house = fork { maintain_until_halted(db, bs.store.Layout.new(config.data)) }
+        let counter = fork { count_until_halted(db, bs.store.Layout.new(config.data)) }
         let served = provide { bs.web.Site(db, setup) } { try httpd.serve(move listener, stopper, limits) }
         stopper.stop()
         stop.cancel()
@@ -242,6 +244,7 @@ priv fn serve_all(
         }
         std.tasks.Task.join_ok(move link)
         std.tasks.Task.join_ok(move house)
+        std.tasks.Task.join_ok(move counter)
         served
     }
     bs.link.end(move entry)
@@ -307,12 +310,19 @@ priv fn maintain_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
     }
 }
 
+/// The thread that counts commits for the activity of accounts.
+priv fn count_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
+    csqlite.Sys, std.sys.Clock, std.sys.Random, std.Log, bs.vcs.VersionControl, bs.vcs.Engine,
+} {
+    provide { bs.store.Database(db) } { bs.activity.follow_repositories(l) }
+}
+
 /// The socket for sshd, if there is to be one. Before the store, as the port, so that a mistake in the
 /// settings does not update the database.
 priv fn open_ssh(config: bs.config.Config) -> Vec<bs.link.Door> needs { Machine } fails { Problem } {
     let doors = Vec.new_linear<bs.link.Door>()
-    // One more for maintenance.
-    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 1
+    // One for maintenance, and one that counts commits.
+    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 2
     let most = std.tasks.Tasks.carrier_limit()
     if need > most {
         close_doors(move doors)

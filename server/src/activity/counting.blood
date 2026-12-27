@@ -1,0 +1,237 @@
+/// Counting the commits of one repository.
+///
+/// A whole count goes into a tally of its own that nobody reads yet, in many small transactions. The last
+/// one puts it in the place of the old one. New commits are added to the tally in one transaction,
+/// together with the commit up to which it counts. So whatever stops this, no commit counts twice.
+namespace bs.activity
+
+/// What counting needs.
+pub bundle Parts = { sql.Db, bs.vcs.VersionControl, bs.vcs.Engine, std.sys.Clock, std.sys.Random, std.Log }
+
+/// Why a repository was not counted.
+@derive(Eq, Show)
+priv enum Trouble {
+    /// The server is stopping.
+    Stopping,
+    /// The repository cannot be read. `reason` is a sentence for whoever runs the server.
+    Unreadable { reason: str },
+    Database(bs.accounts.Problem),
+}
+
+priv fn from_git(e: bs.vcs.Error) -> Trouble { if e is .Halted { .Stopping } else { .Unreadable { reason: e.what() } } }
+
+/// A repository, what its default branch leads to, and what is counted of it.
+@derive(sql.Row, Eq, Show)
+priv struct State {
+    id: i64,
+    storage_key: str,
+    owner: str,
+    name: str,
+    /// The commit of the default branch. `None` if there is no such branch.
+    target: Option<str>,
+    tally: Option<i64>,
+    counted_to: Option<str>,
+    is_wanted: bool,
+    failures: i64,
+    last_error_at: Option<i64>,
+}
+
+priv fn title_of(s: State) -> str { "${s.owner}/${s.name}" }
+
+/// Whether nothing is missing in the counts.
+priv fn is_current(s: State) -> bool { !s.is_wanted && s.target == s.counted_to }
+
+priv fn states(condition: sql.Query) -> Vec<State> needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.db.all<State>(sql"SELECT r.id, r.storage_key, a.name AS owner, r.name, f.target, t.id AS tally, t.counted_to,
+        COALESCE(w.is_wanted, 0) AS is_wanted, COALESCE(w.failures, 0) AS failures, w.last_error_at
+        FROM repositories r JOIN accounts a ON a.id = r.owner_id
+        LEFT JOIN refs f ON f.repository_id = r.id AND f.name = 'refs/heads/' || r.default_branch
+        LEFT JOIN commit_tallies t ON t.repository_id = r.id
+        LEFT JOIN commit_count_work w ON w.repository_id = r.id
+        WHERE r.deleted_at IS NULL AND $condition ORDER BY r.id")?
+}
+
+/// Repositories whose counts are not those of their default branch, whatever the reason: never counted,
+/// restored, a branch that was replaced, a crash.
+priv fn behind() -> Vec<State> needs { sql.Db } fails { bs.accounts.Problem } {
+    states(sql"(COALESCE(t.counted_to, '') <> COALESCE(f.target, '') OR w.is_wanted = 1)")?
+}
+
+/// Commits by day and address: the key is `yyyymmdd address`. A push says what the addresses are, so
+/// they must not be able to slow down a table.
+priv struct Pairs { all: std.SecureMap<str, i64> }
+
+priv fn new_pairs() -> Pairs needs { std.sys.Random } fails { Trouble } {
+    let all: std.SecureMap<str, i64> = std.SecureMap.new() catch { e => fail Trouble.Unreadable { reason: "The system gave no random numbers: ${e.kind.message()}." } }
+    Pairs { all: move all }
+}
+
+/// The longest address that is kept. An account can have at most 254 characters.
+priv const LONGEST_ADDRESS: u64 = 320
+
+priv fn add_author(mut p: Pairs, a: bs.vcs.Authored) {
+    let .Some(day) = day_of(a) else { return }
+    let address = if a.email.bytes().len() > LONGEST_ADDRESS { "" } else { bs.accounts.email_key(a.email.lossy()) }
+    let key = "$day $address"
+    let before = p.all.get_cloned_str(key) ?? 0
+    p.all.insert(key, before + 1)
+}
+
+/// Adds them to a tally, in the transaction of the caller.
+priv fn store_pairs(p: Pairs, tally: i64) needs { sql.Db } fails { bs.accounts.Problem } {
+    let (keys, commits) = (p.all.keys_view(), p.all.values_view())
+    for i in 0..keys.len() {
+        let day = (try std.num.parse_i64(keys[i][0..8])).ok() ?? continue
+        let (address, n) = (keys[i][9..keys[i].len()].clone(), commits[i])
+        let _ = bs.db.run(sql"INSERT INTO commit_addresses (address_key) SELECT $address WHERE NOT EXISTS (SELECT 1 FROM commit_addresses WHERE address_key = $address)")?
+        let _ = bs.db.run(sql"INSERT INTO commit_counts (address_id, day, tally_id, commits)
+            SELECT id, $day, $tally, $n FROM commit_addresses WHERE address_key = $address
+            ON CONFLICT (address_id, day, tally_id) DO UPDATE SET commits = commits + excluded.commits")?
+    }
+}
+
+/// The most that one push may add in one transaction. With more, the repository is counted as a whole,
+/// which writes in small pieces.
+priv const MOST_ADDED: u64 = 5_000
+
+/// Counts what is new since the last count, and moves the position in the events to `upto` in the same
+/// transaction. `false` if that is not possible, because the old commit is not a part of the new history
+/// or because it is too much.
+priv fn add_new(l: bs.store.Layout, s: State, upto: Option<i64>) -> bool needs { Parts } fails { Trouble } {
+    let (.Some(tally), .Some(old), .Some(new)) = (s.tally, s.counted_to.clone(), s.target.clone()) else { return false }
+    let (.Some(from), .Some(to)) = (bs.vcs.ObjectId.parse(old), bs.vcs.ObjectId.parse(new)) else { return false }
+    let repo = bs.vcs.Repository.at(l.repository(s.storage_key))
+    if !(bs.vcs.VersionControl.contains_commit(repo, to, from) catch { e => fail from_git(e) }) { return false }
+    let pairs = new_pairs()?
+    let stream = bs.vcs.VersionControl.open_authors(repo, to, .Some(from)) catch { e => fail from_git(e) }
+    let read = try {
+        loop {
+            let some = bs.vcs.VersionControl.read_authors(mut stream)?
+            if some.is_empty() { break true }
+            for a in some { add_author(mut pairs, a) }
+            if pairs.all.len() > MOST_ADDED { break false }
+        }
+    }
+    bs.vcs.VersionControl.close_authors(move stream)
+    match read {
+        .Ok(whole) => if !whole { return false },
+        .Err(e) => fail from_git(e),
+    }
+    let id = s.id
+    try {
+        bs.db.write(|tx: u64| {
+            provide { sql.InTx(tx) } {
+                // It is another one if the repository was purged in the meantime.
+                if bs.db.run(sql"UPDATE commit_tallies SET counted_to = $new WHERE id = $tally AND repository_id = $id AND counted_to = $old")? == 1 {
+                    store_pairs(pairs, tally)?
+                    let _ = bs.db.run(sql"DELETE FROM commit_count_work WHERE repository_id = $id AND is_wanted = 0")?
+                }
+                if upto is .Some(event) { move_position(event)? }
+            }
+        })?
+    } catch { p => fail Trouble.Database(p) }
+    true
+}
+
+priv fn move_position(event: i64) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    bs.events.advance(CONSUMER, event) catch { e => fail bs.accounts.Problem.Database(e) }
+}
+
+/// How many pairs of a day and an address are in memory while a repository is counted as a whole. A
+/// transaction writes no more than that, so that a push waits only a moment for it.
+priv const PIECE: u64 = 1_000
+
+/// How often pushes to other repositories are looked at while a large one is counted.
+priv const LOOK_ASIDE_NS: u64 = 1_000_000_000
+
+/// Counts a repository from the start. Answers how many commits it has.
+priv fn count_all(l: bs.store.Layout, s: State) -> i64 needs { Parts } fails { Trouble } {
+    let id = s.id
+    let .Some(target) = s.target.clone() else {
+        // No commits. The old tally becomes rubbish.
+        put_in_place(id, .None, "")?
+        return 0
+    }
+    let .Some(to) = bs.vcs.ObjectId.parse(target) else { fail Trouble.Unreadable { reason: "The record has no valid commit for its default branch." } }
+    let tally = bs.db.insert(sql"INSERT INTO commit_tallies (repository_id, counted_to) VALUES (NULL, '') RETURNING id", .NameTaken) catch { p => fail Trouble.Database(p) }
+    let repo = bs.vcs.Repository.at(l.repository(s.storage_key))
+    let stream = bs.vcs.VersionControl.open_authors(repo, to, .None) catch { e => fail from_git(e) }
+    let read = try read_all(l, mut stream, tally)
+    bs.vcs.VersionControl.close_authors(move stream)
+    let commits = read?
+    put_in_place(id, .Some(tally), target)?
+    commits
+}
+
+priv fn read_all(l: bs.store.Layout, mut stream: bs.vcs.AuthorStream, tally: i64) -> i64 needs { Parts } fails { Trouble } {
+    let commits: i64 = 0
+    let pairs = new_pairs()?
+    let aside_at = std.sys.Clock.now() + LOOK_ASIDE_NS
+    loop {
+        let some = bs.vcs.VersionControl.read_authors(mut stream) catch { e => fail from_git(e) }
+        for a in some {
+            add_author(mut pairs, a)
+            if pairs.all.len() >= PIECE { empty_into(mut pairs, tally)? }
+        }
+        commits += some.len().to_i64()
+        if some.is_empty() { break }
+        if std.sys.Clock.now() >= aside_at {
+            let _ = follow(l) catch { p => fail Trouble.Database(p) }
+            aside_at = std.sys.Clock.now() + LOOK_ASIDE_NS
+        }
+    }
+    empty_into(mut pairs, tally)?
+    commits
+}
+
+priv fn empty_into(mut pairs: Pairs, tally: i64) needs { sql.Db } fails { Trouble } {
+    try { bs.db.write(|tx: u64| { provide { sql.InTx(tx) } { store_pairs(pairs, tally)? } })? } catch { p => fail Trouble.Database(p) }
+    pairs.all.clear()
+}
+
+/// Makes `tally` the count of a repository, instead of the one it had.
+priv fn put_in_place(repository: i64, tally: Option<i64>, counted_to: str) needs { sql.Db } fails { Trouble } {
+    try {
+        bs.db.write(|tx: u64| {
+            provide { sql.InTx(tx) } {
+                let _ = bs.db.run(sql"UPDATE commit_tallies SET repository_id = NULL WHERE repository_id = $repository")?
+                if tally is .Some(new) {
+                    // Not if it was purged in the meantime.
+                    let _ = bs.db.run(sql"UPDATE commit_tallies SET repository_id = $repository, counted_to = $counted_to
+                        WHERE id = $new AND EXISTS (SELECT 1 FROM repositories WHERE id = $repository)")?
+                }
+                let _ = bs.db.run(sql"DELETE FROM commit_count_work WHERE repository_id = $repository")?
+            }
+        })?
+    } catch { p => fail Trouble.Database(p) }
+}
+
+@derive(Copy, sql.Row)
+priv struct Address { address_id: i64 }
+
+/// Deletes some counts that belong to no repository any more, and addresses that nothing uses then.
+/// Answers whether there was anything. Only when nothing is being counted.
+priv fn clear_some() -> bool needs { sql.Db } fails { bs.accounts.Problem } {
+    let .Some(old) = bs.db.first<Number>(sql"SELECT id AS n FROM commit_tallies WHERE repository_id IS NULL ORDER BY id LIMIT 1")? else { return false }
+    let tally = old.n
+    bs.db.write(|tx: u64| {
+        provide { sql.InTx(tx) } {
+            let gone = sql"DELETE FROM commit_counts WHERE tally_id = $tally AND (address_id, day) IN
+                (SELECT address_id, day FROM commit_counts WHERE tally_id = $tally LIMIT $PIECE) RETURNING address_id".returning_all<Address>() catch {
+                e => fail bs.accounts.Problem.Database(e),
+            }
+            if gone.is_empty() { let _ = bs.db.run(sql"DELETE FROM commit_tallies WHERE id = $tally")? }
+            let seen: std.Set<i64> = std.Set.new()
+            for g in gone {
+                let address = g.address_id
+                if seen.contains(address) { continue }
+                seen.insert(address)
+                let _ = bs.db.run(sql"DELETE FROM commit_addresses WHERE id = $address AND NOT EXISTS (SELECT 1 FROM commit_counts WHERE address_id = $address)")?
+            }
+        }
+    })?
+    true
+}
+
+@derive(Copy, sql.Row)
+priv struct Number { n: i64 }

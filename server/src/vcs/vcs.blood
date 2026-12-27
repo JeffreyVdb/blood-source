@@ -43,10 +43,14 @@ pub shareable service VersionControl {
     fn directory(repo: Repository, commit: ObjectId, path: TreePath, most: u64) -> Directory fails { Error };
     /// Everything in a directory and the directories in it, or in a commit. `root` can be either.
     fn list_tree(repo: Repository, root: ObjectId, query: TreeQuery) -> TreePage fails { Error };
+    /// The paths of all files of a commit, at most `most`.
+    fn paths(repo: Repository, commit: ObjectId, most: u64) -> PathPage fails { Error };
     /// What is at `path`, or `None`.
     fn find(repo: Repository, commit: ObjectId, path: TreePath) -> Option<Entry> fails { Error };
     /// The commit that last changed each entry of a directory. Stops after `limit_ms` with what it has.
     fn last_commits(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits fails { Error };
+    /// The commit that last changed what is at `path`, or `None` if it was not found within `limit_ms`.
+    fn last_change(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> Option<ObjectId> fails { Error };
     /// Size and kind of the file with this id, and at most `most` bytes starting at `from`.
     fn read_file(repo: Repository, file: ObjectId, from: u64, most: u64) -> FilePart fails { Error };
     /// The whole file, whatever its size.
@@ -60,10 +64,34 @@ pub shareable service VersionControl {
     fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error };
     fn read_tag(repo: Repository, id: ObjectId) -> Tag fails { Error };
     fn history(repo: Repository, query: HistoryQuery) -> History fails { Error };
+    /// A part of the history that ends in time, see [[WalkQuery]].
+    fn walk(repo: Repository, query: WalkQuery) -> Walk fails { Error };
+    /// The newest commit on the line of first parents from `trunk` that also led to `tip`. `None` if
+    /// there is none, or if finding it takes longer than `limit_ms`.
+    fn entry_of(repo: Repository, trunk: ObjectId, tip: ObjectId, limit_ms: u64) -> Option<ObjectId> fails { Error };
+    /// The first `most` branches or tags that `id` led to, or `None` if that takes longer than `limit_ms`.
+    fn holders(repo: Repository, id: ObjectId, kind: RefKind, most: u64, limit_ms: u64) -> Option<Holders> fails { Error };
+    /// As `ahead_behind`, but only for refs that are where the caller thinks, so that the answer can be
+    /// kept, and `None` if it takes longer than `limit_ms`.
+    fn apart(repo: Repository, refs: Vec<(RefName, ObjectId)>, base: ObjectId, limit_ms: u64) -> Option<Vec<Option<AheadBehind>>> fails { Error };
+    /// These annotated tags, `None` for an id that is no tag.
+    fn read_tags(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<Tag>> fails { Error };
+    /// The content of these files at once. `None` for one of more than `each` bytes, for what is no
+    /// file, and for what is beyond `total` bytes together.
+    fn read_files(repo: Repository, ids: Vec<ObjectId>, each: u64, total: u64) -> Vec<Option<Vec<u8>>> fails { Error };
+    /// The sizes of these files, `None` for what is no file.
+    fn sizes(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<u64>> fails { Error };
     /// How many commits led to `from`, itself included, without those that led to `without`.
     /// With a path, only those that changed it. Stops counting at `most`.
     fn count_commits(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count fails { Error };
+    /// How many commits led to `from`, itself included, or `None` if that takes longer than `limit_ms`.
+    fn count_all(repo: Repository, from: ObjectId, limit_ms: u64) -> Option<u64> fails { Error };
     fn compare(repo: Repository, base: ObjectId, head: ObjectId) -> Comparison fails { Error };
+    /// The authors of all commits that `from` leads to and `without` does not. [[Engine.halt]] ends it.
+    fn open_authors(repo: Repository, from: ObjectId, without: Option<ObjectId>) -> AuthorStream fails { Error };
+    /// The next ones, in no particular order. None is the end, and everything was fine.
+    fn read_authors(mut a: AuthorStream) -> Vec<Authored> fails { Error };
+    fn close_authors(move a: AuthorStream);
     fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error };
     /// Whether `old` led to `new`: moving a branch from one to the other loses nothing.
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error };
@@ -156,9 +184,13 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
         read_directory(repo, commit, path, most)?
     }
     fn list_tree(repo: Repository, root: ObjectId, query: TreeQuery) -> TreePage fails { Error } { page_of_tree(repo, root, query)? }
+    fn paths(repo: Repository, commit: ObjectId, most: u64) -> PathPage fails { Error } { list_paths(repo, commit, most)? }
     fn find(repo: Repository, commit: ObjectId, path: TreePath) -> Option<Entry> fails { Error } { find_entry(repo, commit, path)? }
     fn last_commits(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits fails { Error } {
         find_last_commits(repo, commit, path, limit_ms)?
+    }
+    fn last_change(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> Option<ObjectId> fails { Error } {
+        find_last_change(repo, commit, path, limit_ms)?
     }
     fn read_file(repo: Repository, file: ObjectId, from: u64, most: u64) -> FilePart fails { Error } { read_file_part(repo, file, from, most)? }
     fn open_file(repo: Repository, file: ObjectId) -> Stream fails { Error } { stream_file(repo, file)? }
@@ -169,10 +201,27 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error } { read_commits(repo, ids)? }
     fn read_tag(repo: Repository, id: ObjectId) -> Tag fails { Error } { read_annotated_tag(repo, id)? }
     fn history(repo: Repository, query: HistoryQuery) -> History fails { Error } { read_history(repo, query)? }
+    fn walk(repo: Repository, query: WalkQuery) -> Walk fails { Error } { walk_nodes(repo, query)? }
+    fn entry_of(repo: Repository, trunk: ObjectId, tip: ObjectId, limit_ms: u64) -> Option<ObjectId> fails { Error } { find_entry_of(repo, trunk, tip, limit_ms)? }
+    fn holders(repo: Repository, id: ObjectId, kind: RefKind, most: u64, limit_ms: u64) -> Option<Holders> fails { Error } {
+        find_holders(repo, id, kind, most, limit_ms)?
+    }
+    fn apart(repo: Repository, refs: Vec<(RefName, ObjectId)>, base: ObjectId, limit_ms: u64) -> Option<Vec<Option<AheadBehind>>> fails { Error } {
+        find_apart(repo, refs, base, limit_ms)?
+    }
+    fn read_tags(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<Tag>> fails { Error } { read_tags(repo, ids)? }
+    fn read_files(repo: Repository, ids: Vec<ObjectId>, each: u64, total: u64) -> Vec<Option<Vec<u8>>> fails { Error } {
+        read_blobs(repo, ids, each, total)?
+    }
+    fn sizes(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<u64>> fails { Error } { read_sizes(repo, ids)? }
     fn count_commits(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count fails { Error } {
         count_history(repo, from, without, path, most)?
     }
+    fn count_all(repo: Repository, from: ObjectId, limit_ms: u64) -> Option<u64> fails { Error } { count_in_time(repo, from, limit_ms)? }
     fn compare(repo: Repository, base: ObjectId, head: ObjectId) -> Comparison fails { Error } { compare_commits(repo, base, head)? }
+    fn open_authors(repo: Repository, from: ObjectId, without: Option<ObjectId>) -> AuthorStream fails { Error } { stream_authors(repo, from, without)? }
+    fn read_authors(mut a: AuthorStream) -> Vec<Authored> fails { Error } { next_authors(mut a)? }
+    fn close_authors(move a: AuthorStream) { close_author_stream(move a) }
     fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error } { find_merge_base(repo, a, b)? }
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error } { leads_to(repo, old, new)? }
     fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error } { both_lead_to(repo, old, new)? }

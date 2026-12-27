@@ -71,7 +71,19 @@ Who may use this client is up to the provider. Somebody whom it lets in still ge
 
 Accepted through the provider, the account gets a name close to the one at the provider. Accepted with a password, people choose it.
 
-**An account is never found by its email address.** If somebody signs in through the provider for the first time without an invitation, they are refused, also when an account with the same address exists. There is no page yet to connect the provider to an account that has a password.
+**An account is never found by its email address.** If somebody signs in through the provider for the first time without an invitation, they are refused, also when an account with the same address exists. Whoever has an account connects the provider to it, as follows.
+
+## Connect the provider to an account that exists
+
+Under Settings, *Signing in*, a person starts it, signs in at the provider, and comes back to the same page.
+
+- It asks for the password once more. An account without a password needs a session that is at most 10 minutes old: sign out and in again if it says so.
+- It has to end in the session that began it, within 10 minutes, and works once. Signing out in between ends it.
+- An identity belongs to one account. If another one has it, nothing changes.
+- The address that the provider confirms is added to the account as confirmed, unless somebody else has it confirmed.
+- Disconnecting asks for the same proof, and ends all other sessions of the account. It is refused for the only way in: set a password first.
+
+If the provider lets people in without asking them, "sign in again" proves less: whoever sits at an open browser can do it too. Set a password, or let the provider ask every time.
 
 ## When the provider is down
 
@@ -125,6 +137,7 @@ blood-source admin restore ada
 | There is no account for you here yet | They need an invitation |
 | The invitation is for another email address | The provider has another address for the person, or does not call it verified |
 | The sign-in took longer than 10 minutes, was used already, or began in another browser | They sign in again. If it happens every time, they do not open the server at `public_url`, or the browser refuses cookies |
+| This identity belongs to another account here | The person has two accounts. They disconnect it in the other one first |
 | The provider is not responding | The log of the server, target `oidc` |
 | The sign-in with the provider is not set up correctly | The same. Most often the client id, the secret, the issuer or the redirect address |
 | The answer of the provider could not be verified | The same, and the clocks of both machines |
@@ -146,4 +159,6 @@ These addresses belong to the web interface, under `/api/blood-source/v1/`. Prog
 | `DELETE session` | 204 |
 | `POST invitation` with `code` | `email` or `null`, `is_admin`, `expires_at` |
 | `POST invitation/accept` with `code`, `name`, `password`, and optionally `full_name`, `email` | 201, `name`, `return_to`, and the cookie |
-| `PUT password` with `current`, `password` | 204 |
+| `PUT password` with `current`, `password` | 204. Without a password so far, `current` is left out, and the session has to be at most 10 minutes old |
+| `POST identities` with `password` | `address`: where to send the browser to connect the provider |
+| `DELETE identities` with `issuer`, `subject`, `password` | 204 |

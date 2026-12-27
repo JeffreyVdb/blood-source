@@ -68,16 +68,18 @@ test "last commits agree with asking for each path, with both ways to find them"
         provide { Engine.Of(test_git()?), Git } {
             let tmp = std.r#test.TempDir.with_prefix("vcs")?
             defer { tmp.close()? }
-            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
-            let l = grow(repo)?
-            let odd = commit_on(repo, .Some(l.last), 5, "odd", [write_file(odd_path(b"d/\xff\n\""), "o"), write_file(path("d/z/deep"), "o")])?
-            for dir in [TreePath.top(), path("d")] {
-                let ways = [VersionControl.last_commits(repo, odd, dir, 10_000)?, walk_last_commits(repo, odd, dir, 10_000)?]
-                for found in ways {
-                    assert !found.is_cut && found.found.len() == VersionControl.directory(repo, odd, dir, 100)?.total
-                    for one in found.found {
-                        let q = HistoryQuery { from: odd, path: dir.join(one.name), limit: 1 }
-                        assert VersionControl.history(repo, q)?.steps[0].commit.id == one.commit
+            for hash in [HashKind.Sha1, HashKind.Sha256] {
+                let repo = VersionControl.create(tmp.join("$hash.git")?, branch("main"), hash)?
+                let l = grow(repo)?
+                let odd = commit_on(repo, .Some(l.last), 5, "odd", [write_file(odd_path(b"d/\xff\n\""), "o"), write_file(path("d/z/deep"), "o")])?
+                for dir in [TreePath.top(), path("d")] {
+                    let ways = [VersionControl.last_commits(repo, odd, dir, 10_000)?, walk_last_commits(repo, odd, dir, 10_000)?]
+                    for found in ways {
+                        assert !found.is_cut && found.found.len() == VersionControl.directory(repo, odd, dir, 100)?.total
+                        for one in found.found {
+                            let q = HistoryQuery { from: odd, path: dir.join(one.name), limit: 1 }
+                            assert VersionControl.history(repo, q)?.steps[0].commit.id == one.commit
+                        }
                     }
                 }
             }

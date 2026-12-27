@@ -15,31 +15,32 @@ pub fn from_git<T>(move r: Result<T, bs.vcs.Error>) -> T fails { Refusal } {
 }
 
 pub fn refusal_of_repository(f: bs.repositories.Failure) -> Refusal {
-    let message = f.message()
+    let code = f.code()
     match f {
         .NotFound => missing(),
         .Refused(reason) => refusal_of_reason(reason),
-        .BadName(_) | .TooLong { .. } | .BadWebsite | .BadBranch | .NoSuchBranch | .BadReceiver | .BadCollaborator => refuse(422, message),
-        .NameTaken => refuse(409, message),
-        .NoSuchAccount => refuse(404, message),
+        .BadName(_) | .TooLong { .. } | .BadWebsite | .BadBranch | .NoSuchBranch | .BadReceiver | .BadCollaborator => refuse(422, code),
+        .NameTaken => refuse(409, code),
+        .NoSuchAccount => refuse(404, code),
         .Storage { reason } => broken(reason),
         .Database(e) => refusal_of_database(e),
     }
 }
 
 pub fn refusal_of_push(f: bs.pushes.Failure) -> Refusal {
-    let message = f.message()
+    let code = f.code()
     match f {
         .NotFound => missing(),
         .Refused(reason) => refusal_of_reason(reason),
-        .ReservedRef { .. } => refuse(403, "Only the server itself changes refs of this name."),
-        .BadRef { .. } => refuse(422, "This cannot be the name of a branch or tag."),
-        .TwiceInOne { .. } => refuse(422, "One ref cannot be changed twice at once."),
-        .BadTarget { .. } => refuse(422, "This is not the id of an object."),
-        .Outdated { .. } => refuse(409, "The branch or tag has changed in the meantime. Look at it again and retry."),
-        .Busy { .. } => Refusal { status: 503, message: "Somebody else is changing this branch or tag. Try again in a moment.", wait: .Some(1) },
-        .TooMany => Refusal { status: 503, message: "The server is busy with other pushes. Try again in a moment.", wait: .Some(5) },
-        .NotUnderWay => broken(message),
+        .ReservedRef { .. } => refuse(403, code),
+        .BadRef { .. } => refuse(422, code),
+        .TwiceInOne { .. } => refuse(422, code),
+        .BadTarget { .. } => refuse(422, code),
+        .Outdated { .. } => refuse(409, code),
+        .Busy { .. } => Refusal { status: 503, code, wait: .Some(1) },
+        .OtherFormat { .. } | .Undecided => refuse(409, code),
+        .TooMany => Refusal { status: 503, code, wait: .Some(5) },
+        .NotUnderWay => broken(f.message()),
         .Git { reason } => broken(reason),
         .Database(e) => refusal_of_database(e),
     }
@@ -48,12 +49,12 @@ pub fn refusal_of_push(f: bs.pushes.Failure) -> Refusal {
 pub fn refusal_of_git(e: bs.vcs.Error) -> Refusal {
     match e {
         .NotFound => missing(),
-        .WrongKind => refuse(422, "This exists, but it is of another kind, for example a file where a directory was asked for."),
-        .Ambiguous => refuse(422, "This short id fits several commits. Write more of it."),
-        .Unrelated => refuse(422, "The two commits have no common history."),
-        .Busy => Refusal { status: 503, message: "The server is busy with other requests. Try again in a moment.", wait: .Some(1) },
-        .TooSlow => Refusal { status: 503, message: "This took too long. Ask for less at once, or try again.", wait: .Some(5) },
-        .TooLarge { .. } => refuse(413, "The answer would be too large. Ask for less at once."),
+        .WrongKind => refuse(422, .WrongKind),
+        .Ambiguous => refuse(422, .AmbiguousId),
+        .Unrelated => refuse(422, .Unrelated),
+        .Busy => Refusal { status: 503, code: .Busy { with: .Requests }, wait: .Some(1) },
+        .TooSlow => Refusal { status: 503, code: .TookTooLong, wait: .Some(5) },
+        .TooLarge { .. } => refuse(413, .AnswerTooLarge),
         _ => broken("$e"),
     }
 }
@@ -74,5 +75,5 @@ priv fn refusal_of_database(e: sql.Error) -> Refusal {
 
 /// Nothing that the client could change. The reason goes to the log.
 pub fn broken(reason: str) -> Refusal {
-    Refusal { status: 500, message: "The server could not do this. Its log says why.", reason: .Some(reason.clone()) }
+    Refusal { status: 500, code: .Failed, reason: .Some(reason.clone()) }
 }

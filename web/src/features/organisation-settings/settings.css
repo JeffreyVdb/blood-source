@@ -1,0 +1,30 @@
+/* The settings of an organisation. */
+.settings-of {
+  font: 600 var(--t-title) / 1.4 var(--sans);
+}
+.settings-of a {
+  text-decoration: none;
+}
+.settings-of a:hover {
+  text-decoration: underline;
+}
+.settings-form {
+  max-width: 640px;
+}
+.settings-form .field {
+  max-width: none;
+}
+.members > li {
+  flex-wrap: wrap;
+}
+.members .entry {
+  flex-basis: 160px;
+}
+.member-tools {
+  display: flex;
+  gap: var(--s2);
+  margin-inline-start: auto;
+}
+.member-tools .input {
+  width: auto;
+}

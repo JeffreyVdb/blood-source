@@ -82,6 +82,23 @@ fi
 use_blood
 [[ "$(cd / && "$toolchain/blood" --version)" == "blood $version "* ]] || die "$toolchain/blood is not Blood $version"
 
+# --- Texts for the tests of bs.licences ---
+
+list_tag=$(sed -n 's/.* at the tag \(v[0-9.]*\)\..*/\1/p' "$root/scripts/licences.lock")
+licences=https://raw.githubusercontent.com/spdx/license-list-data/$list_tag
+# GitHub refuses some of many small requests at times. The hashes make any source as good as another.
+licences_mirror=https://cdn.jsdelivr.net/gh/spdx/license-list-data@$list_tag
+jobs=()
+while read -r sum path; do
+    fetch "$sum" "$build_dir/downloads/licences/$(basename "$path")" "$licences/$path" "$licences_mirror/$path" &
+    jobs+=("$!")
+    if [ "${#jobs[@]}" -eq 10 ]; then
+        for job in "${jobs[@]}"; do wait "$job"; done
+        jobs=()
+    fi
+done < <(grep -v '^#' "$root/scripts/licences.lock")
+for job in "${jobs[@]}"; do wait "$job"; done
+
 # --- Packages and generated files ---
 
 (cd "$root" && blood pkg fetch)

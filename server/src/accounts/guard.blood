@@ -45,13 +45,18 @@ pub fn viewer(who: bs.access.Subject) -> Viewer {
 }
 
 /// Checks a text of one line for people. It may be empty.
-pub fn check_text(what: str, text: str, most: u64) fails { Problem } {
+pub fn check_text(what: bs.errors.Text, text: str, most: u64) fails { Problem } {
+    if !is_line(text, most) { fail Problem.BadText { what, most } }
+}
+
+/// Whether `text` is one line for people, with at most `most` characters.
+priv fn is_line(text: str, most: u64) -> bool {
     let count: u64 = 0
     for c in text.chars() {
         count += 1
-        if c < 0x20 || c == 0x7f { fail Problem.BadText { what: what.clone(), most } }
+        if c < 0x20 || c == 0x7f { return false }
     }
-    if count > most || bs.system.without_hazards(text) != text { fail Problem.BadText { what: what.clone(), most } }
+    count <= most && bs.system.without_hazards(text) == text
 }
 
 /// A text from elsewhere made to pass `check_text`: for what nobody can be asked to correct.

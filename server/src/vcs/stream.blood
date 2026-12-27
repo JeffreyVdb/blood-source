@@ -27,7 +27,9 @@ pub fn Stream.size(s: Stream) -> Option<u64> { s.size }
 priv fn open_stream(repo: Repository, move cmd: Command) -> Stream needs { Machine } fails { Error } {
     cmd.slot = .Long
     cmd.limit_ms = STREAM_MS
+    if cmd.stoppable && Engine.is_halted() { fail .Halted }
     let child = start_git(.Some(repo.clone()), cmd)?
+    child.stoppable = cmd.stoppable
     child.close_input()
     let s = Stream { child: .Some(move child), command: cmd.args[0].clone(), dir: repo.dir.clone() }
     let first = std.bytes.Bytes.new()

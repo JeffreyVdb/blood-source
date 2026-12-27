@@ -1,0 +1,72 @@
+namespace bs.browse
+
+test "a picture is what its bytes say" {
+    let cases: Vec<(Vec<u8>, str, u64, u64)> = [
+        (b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x02\x80\0\0\x01\xe0".to_vec(), "PNG", 640, 480),
+        (b"GIF89a\x40\x01\xf0\0".to_vec(), "GIF", 320, 240),
+        (b"\xff\xd8\xff\xe0\0\x04ab\xff\xc0\0\x11\x08\x01\xe0\x02\x80\x03".to_vec(), "JPEG", 640, 480),
+        (b"RIFF\0\0\0\0WEBPVP8X\0\0\0\0\0\0\0\0\x7f\x02\0\xdf\x01\0".to_vec(), "WebP", 640, 480),
+        (b"\0\0\0\x1cftypavif....ispe\0\0\0\0\0\0\0\x02\0\0\0\x03 ispe\0\0\0\0\0\0\x02\x80\0\0\x01\xe0".to_vec(), "AVIF", 640, 480),
+    ]
+    for (bytes, format, width, height) in cases {
+        let p = picture_of(bytes) ?? { std.test.fail_msg(format); return }
+        assert p == Picture { format: format.clone(), width: .Some(width), height: .Some(height) }
+        // Cut anywhere, it is a picture without a size, or none. Never a trap.
+        for end in 0..bytes.len() { let _ = picture_of(bytes[0..end]) }
+    }
+    for none in [b"<svg onload=alert(1)>".to_vec(), b"<html>".to_vec(), b"BM".to_vec(), b"%PDF-1.7".to_vec()] { assert picture_of(none) is .None }
+    assert picture_of(b"\xff\xd8\xff\xe0\0\0\xff\xe0\0\0\xff\xe0\0\0\0\0\0\0\0\0\0").is_some()
+    assert is_svg(b"a.SVG", b"<?xml version=\"1.0\"?><svg>") && !is_svg(b"a.svg", b"<html>") && !is_svg(b"a.html", b"<svg>")
+}
+
+test "text in several encodings" {
+    let cases: Vec<(Vec<u8>, str, str)> = [
+        (b"plain".to_vec(), "plain", "UTF-8"), (b"\xef\xbb\xbfcaf\xc3\xa9".to_vec(), "café", "UTF-8 with BOM"), (b"caf\xe9 \x80".to_vec(), "café €", "Windows-1252"),
+        (b"\xff\xfea\0\xac\x20\x3d\xd8\x00\xde".to_vec(), "a€😀", "UTF-16"), (b"\xfe\xff\0a\x20\xac\xd8\x3d\xde\x00".to_vec(), "a€😀", "UTF-16"),
+        (b"a\nb\0".to_vec(), "", ""), (b"\xff\xfea".to_vec(), "", ""), (b"\xff\xfe\0\0a\0\0\0".to_vec(), "", ""), (b"\xff\xfe\x3d\xd8a\0".to_vec(), "", ""),
+        (b"\x01\x02\x03\xff\xe0".to_vec(), "", ""),
+    ]
+    for (bytes, text, encoding) in cases {
+        match decode(bytes.clone()) {
+            .Some(d) => { assert d.text == text && d.encoding == encoding },
+            .None => { assert encoding == "" },
+        }
+    }
+}
+
+test "a text that is cut keeps whole characters" {
+    let cases: Vec<(Vec<u8>, u64)> = [
+        (b"ab".to_vec(), 2), (b"a\xc3".to_vec(), 1), (b"a\xc3\xa9".to_vec(), 3), (b"a\xe2\x82".to_vec(), 1), (b"a\xe2\x82\xac".to_vec(), 4),
+        (b"a\xf0\x9f\x98".to_vec(), 1), (b"a\xf0\x9f\x98\x80".to_vec(), 5), (b"\x80\x80\x80\x80\x80".to_vec(), 5),
+        (b"\xff\xfea\0b".to_vec(), 4), (b"\xff\xfea\0\x3d\xd8".to_vec(), 4), (b"\xfe\xff\0a\xd8\x3d\xde".to_vec(), 4), (b"\xff\xfe".to_vec(), 2),
+    ]
+    for (bytes, whole) in cases { assert whole_letters(bytes) == whole }
+}
+
+priv fn place(path: str, text: [u8]) -> str {
+    if place_of_link(bs.vcs.TreePath.of(path) ?? return "?", text) is .Some(p) { "/${p.lossy()}" } else { "" }
+}
+
+test "where symbolic links lead" {
+    assert place("docs/a", b"b") == "/docs/b" && place("docs/a", b"../README.md") == "/README.md" && place("a", b"./x/../y/") == "/y"
+    assert place("a", b".") == "/" && place("d/a", b"..") == "/"
+    // Out of the repository, or nowhere.
+    for out in [b"/etc/passwd".to_vec(), b"..".to_vec(), b"../../x".to_vec(), b"x/../../y".to_vec(), b"a\0b".to_vec()] { assert place("a", out) == "" }
+}
+
+test "where a submodule comes from" {
+    let text = "[submodule \"a\"]\n\tpath = lib/a\n\turl = https://example.org/a.git\n[submodule \"b\"]\n  url=../b\n  path=lib/b\n[submodule \"c\"]\npath = lib/c\n"
+    assert address_in_modules(text, "lib/a") == .Some("https://example.org/a.git") && address_in_modules(text, "lib/b") == .Some("../b")
+    assert address_in_modules(text, "lib/c") is .None && address_in_modules(text, "lib") is .None && address_in_modules("=\n[", "") is .None
+}
+
+test "addresses and fields" {
+    assert encoded(b"a b/\xe9#?.md") == "a%20b/%E9%23%3F.md" && decoded("a%20b/%E9%23%3F.md%2") == b"a b/\xe9#?.md%2".to_vec()
+    assert with_field(b"{}", "a", b"1") == b"{\"a\":1}".to_vec() && with_field(b"{\"b\":2}", "a", b"[]") == b"{\"b\":2,\"a\":[]}".to_vec()
+}
+
+test "images in Markdown" {
+    let html = "<p><img src=\"/a/b/media/branch/main/x%20y.png\" alt=\"\"><img src=\"/a/b/media/branch/main/c&amp;d.png\"> <img src=\"/other/x.png\"><img src=\"/a/b/media/branch/main/e.png?x\"> <img src=\"/a/b/media/branch/main/cut"
+    assert sources_in(html, "/a/b/media/branch/main/") == ["/a/b/media/branch/main/x%20y.png", "/a/b/media/branch/main/c&d.png", "/a/b/media/branch/main/cut"]
+    assert sources_in("", "/a/").is_empty()
+}
