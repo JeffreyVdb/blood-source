@@ -72,7 +72,7 @@ priv fn answer_no(mut call: httpd.Call, n: No) needs { httpd.Io } fails { httpd.
 
 // Who asks, and for what
 
-priv const TOKEN_HELP: str = "Git needs a token here, not the password of your account. Create one through the API, or ask an administrator, and give it as the password with any user name."
+priv const TOKEN_HELP: str = "Git needs a token here, not the password of your account. Create one in your settings, under Access tokens, and give it as the password with any user name."
 
 /// The one who asks. Only the header `Authorization` counts.
 priv fn who_asks(call: httpd.Call) -> bs.access.Subject needs { bs.web.Services } fails { No } {

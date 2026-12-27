@@ -119,9 +119,9 @@ pub fn is_known_address(address: str) -> bool needs { sql.Db, std.sys.Clock } fa
     if from == "" { return false }
     if bs.db.number(sql"SELECT EXISTS (SELECT 1 FROM sessions s WHERE s.address = $from AND ${valid()})")? == 1 { return true }
     if !from.contains(":") { return false }
-    let mine = bs.signin.customer(from)
+    let mine = bs.signin.network(from)
     for a in bs.db.all<Address>(sql"SELECT DISTINCT s.address FROM sessions s WHERE s.address LIKE '%:%' AND ${valid()} LIMIT $MOST_ADDRESSES")? {
-        if bs.signin.customer(a.address) == mine { return true }
+        if bs.signin.network(a.address) == mine { return true }
     }
     false
 }

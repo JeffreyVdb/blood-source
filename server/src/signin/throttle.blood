@@ -34,12 +34,12 @@ priv fn attempt(name: str, account: Option<i64>, address: str) -> Attempt needs 
     let known = bs.sessions.is_used_at(account ?? 0, address)?
     Attempt {
         name: if known { .None } else { .Some(bs.secrets.stored("name ${bs.names.key(name)}")) },
-        address: bs.secrets.stored("address ${customer(address)}"),
+        address: bs.secrets.stored("address ${network(address)}"),
     }
 }
 
 /// What counts as one address. With IPv6, a single customer has at least a /64.
-pub fn customer(address: str) -> str {
+pub fn network(address: str) -> str {
     let ip = std.sys.IpAddr.parse(address) catch { std.Malformed { .. } => return address.clone() }
     match ip {
         .V4(_) => address.clone(),

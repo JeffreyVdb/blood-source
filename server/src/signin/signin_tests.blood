@@ -455,7 +455,7 @@ test "one customer of the internet is one address" {
         ("192.0.2.1", "192.0.2.1", true), ("192.0.2.1", "192.0.2.2", false), ("2001:db8::1", "2001:db8::ffff:1", true), ("2001:db8::1", "2001:db8:0:1::1", false),
         ("::ffff:192.0.2.1", "::ffff:192.0.2.2", false), ("::ffff:192.0.2.1", "::ffff:c000:201", true), ("proxy", "proxy", true),
     ]
-    for (a, b, one) in same { assert (a.clone(), b.clone(), customer(a) == customer(b)) == (a.clone(), b.clone(), one) }
+    for (a, b, one) in same { assert (a.clone(), b.clone(), network(a) == network(b)) == (a.clone(), b.clone(), one) }
 }
 
 test "a busy server counts nothing against anybody" {

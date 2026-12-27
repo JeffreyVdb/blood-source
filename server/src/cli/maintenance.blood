@@ -92,7 +92,8 @@ priv fn maintain_without_server(config: bs.config.Config, name: Option<str>, ful
     git.leash = leash.end()
     let done = provide {
         bs.secrets.Secrets.Live, bs.store.Database(store.handle()), bs.vcs.Engine.Of(git), bs.vcs.Git, bs.repositories.Locks.Live,
-        bs.pushes.Underway.Live, bs.maintenance.Orders.Live, bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live,
+        bs.pushes.Underway.Live, bs.maintenance.Orders.Live, bs.browse.Cache.Live(0), bs.browse.Answers.On(l, bs.browse.AnswerLimits {}),
+        bs.repositories.Git.Real, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live,
     } {
         try { bs.maintenance.maintain_here(l, bs.admin.to_maintain(name)?, full) }
     }

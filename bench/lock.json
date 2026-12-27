@@ -1,0 +1,52 @@
+{
+  "date": "2026-12-27",
+  "forgejo": {
+    "version": "17.0.5",
+    "from": "https://codeberg.org/forgejo/forgejo/releases/download/v17.0.5/forgejo-17.0.5-linux-{arch}.xz",
+    "sha256": {
+      "amd64": "8ed13ff1343998ccb25faf31c4d9b9673ad10035ac7e2111c07c5556d7a1b8df",
+      "arm64": "8b0116247be2ad26032dc4e5c81ca05aa0d6038ec13f30cb03be9cfc5503b992"
+    },
+    "signed_by": "EB114F5E6C0DC2BCDD183550A4B61A2DC5923710"
+  },
+  "gitea": {
+    "version": "28.5.0",
+    "from": "https://github.com/go-gitea/gitea/releases/download/v28.5.0/gitea-28.5.0-linux-{arch}.xz",
+    "sha256": {
+      "amd64": "8acbab92d1a01ddb256898d361377423d5a2da6b937845f5d5b192a28eead023",
+      "arm64": "c2806f479d41556798d35ed75da2207b6d764a8421b12e940a5314bb6e9465b3"
+    },
+    "signed_by": "7C9E68152594688862D62AF62D9AE806EC1592E2"
+  },
+  "fj": {
+    "version": "0.7.0",
+    "from": "https://codeberg.org/forgejo-contrib/forgejo-cli/releases/download/v0.7.0/forgejo-cli-{machine}-linux.tar.gz",
+    "sha256": {
+      "amd64": "6803c12eed17bfadb40ba95da2a6ab58f9b4a7dc10eabfe3512fce7e2fe6216f",
+      "arm64": "198987908e194704b4a350119596547bc95cd9b6518024d6d02c26f061cfce83"
+    }
+  },
+  "gt": {
+    "version": "2.3.0",
+    "from": "https://gitea.com/gitea/cli/releases/download/v2.3.0/gitea-cli-2.3.0-linux-{arch}.xz",
+    "sha256": {
+      "amd64": "75ec6a309b9594c4aad0b36dfd64ebd0e8563ac0cdb51bc000371a247bcb2ef0",
+      "arm64": "83617a4a56ac34288f03bc09e0e7d656d503e31b3300eb1bcee9d2cd0297d408"
+    },
+    "signed_by": "7C9E68152594688862D62AF62D9AE806EC1592E2"
+  },
+  "image": {
+    "base": "docker.io/library/debian@sha256:faa19aad47c2bab02ff384beff2e98af8a452d6a089015a639b502e123d48979",
+    "snapshot": "20261226T000000Z",
+    "git": "2.54.1",
+    "git_sha256": "ca988eb9af7d8770339df7cdc38106fec8244664ff886840767cb9be3ef0e16c",
+    "older_git": "2.47.3"
+  },
+  "tokeniser": {"package": "tiktoken", "version": "0.14.0", "encoding": "o200k_base"},
+  "repositories": {
+    "git": {"from": "https://github.com/git/git.git", "tag": "v2.56.0", "commit": "a018953688f1b10bddf91bff8747068f5f4746a4"},
+    "small": "edacbd53f02a2d6c733d67bc70221404382fea51",
+    "many": "c4a5555614e707dff52cd71b23487fdf235a20a5",
+    "images": "ccec73584fc50dce654c68fc76d608ffddad10ae"
+  }
+}

@@ -42,15 +42,16 @@ In `server/src/`, one directory per namespace:
 | `bs.errors` | The code and the sentence of every error in JSON | 3 |
 | `bs.accounts`, `bs.organisations` | People, agents, organisations, members, email addresses | 2 |
 | `bs.invitations`, `bs.signin`, `bs.sessions`, `bs.tokens`, `bs.keys` | What lets somebody in | 2 |
+| `bs.setup` | The first administrator of a new server: the code from the log, only in memory, and how many wrong ones may be tried | 3b |
 | `bs.identify` | Turns a credential into the subject that `bs.access` asks about | 2 |
 | `bs.secrets` | Random values, hashes, passwords, and secrets that are encrypted in the database (`Vault`) | 2 |
 | `bs.db`, `bs.events` | Transactions and pages for services, and the record of what happened | 2 |
 | `bs.repositories` | Finding, listing, creating, changing, deleting and purging repositories, and their directories | 2 |
 | `bs.pushes` | The record of every change of a ref | 2 |
 | `bs.edits` | Changes files without a clone: a commit, and a branch that moves to it | 2 |
-| `bs.browse` | What pages show of a repository: directories, files with colours, READMEs, licences, blame, histories in the order of a graph, diffs with their changed words, distances between branches. With a bounded cache in memory. It knows nothing of rights: ask only after `repository_at` | 3 |
+| `bs.browse` | What pages show of a repository: directories, files with colours, READMEs, licences, blame, histories in the order of a graph, diffs with their changed words, distances between branches. With a bounded cache in memory, and bounded files for who last changed what in slow directories (`answers.blood`, `earlier.blood`). It knows nothing of rights: ask only after `repository_at` | 3 |
 | `bs.oversight` | What administrators see of the whole server: counts, repositories that could not be packed or counted | 3 |
-| `bs.maintenance` | Packing repositories in the background, and deleting what has expired: old sessions, purged repositories, leftovers | 2 |
+| `bs.maintenance` | Packing repositories in the background, preparing their first page after a push, and deleting what has expired: old sessions, purged repositories, leftovers | 2 |
 | `bs.activity` | Counting commits by address and day in the background, and answering when an account was active | 3 |
 | `bs.files` | The one place where the content of a file in a repository is read for people, so that large files can come later | 3 |
 | `bs.people` | What the pages about people ask beside accounts and repositories: the latest pushes one may see, whether a name can be had, and suggestions for an account | 3 |
@@ -84,6 +85,8 @@ In `server/src/`, one directory per namespace:
   restore-unfinished         there while a restore runs, or after one was cut short. The store refuses such a directory
   repositories/              <k[0..2]>/<k>.git for each repository, k being its storage_key
     maintenance.lock         held with flock while files of repositories are deleted or backed up
+  cache/last-commits/        <k>/<hash of a path>: who last changed what in a directory that Git takes long for.
+                             Checked by a hash when read, written without a sync, and never missed: it can go at any time
 ```
 
 The first start of a new version makes one snapshot and then runs all its migrations. Each is a transaction of its own, so one that fails leaves the ones before it in place. The snapshot holds the database as it was before the update.
@@ -117,7 +120,7 @@ Only the holder of `lock` writes. Another process may open the database for read
 
 ## Start and stop
 
-`serve` loads OpenSSL and opens its port first, then looks for Git, then opens the store, and answers only after that. So a missing OpenSSL, an old Git, a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. With the store open it ends every Git that an earlier server left, clears away what killed ones left, and repairs the record of pushes that were cut short, all before the first answer ([why](GIT-AND-ACCOUNTS.md#when-the-server-dies-while-git-runs)). After that it compares all other repositories with the database, in the background. On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
+`serve` loads OpenSSL and opens its port first, then looks for Git, then opens the store, and answers only after that. So a missing OpenSSL, an old Git, a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. With the store open it ends every Git that an earlier server left, clears away what killed ones left, and repairs the record of pushes that were cut short, all before the first answer ([why](GIT-AND-ACCOUNTS.md#when-the-server-dies-while-git-runs)). After that it compares all other repositories with the database, in the background. If there has never been an account, it makes a setup code and writes it to the log just before it answers ([why at every level](CONFIGURATION.md#logs)). On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
 
 The socket for sshd is opened between the port and the store, and `control.sock` after the store, because only the holder of `lock` may have it. A socket that a crash left is replaced; one that a living server answers on, and anything that is no socket, stops the start. When the server stops, sshd's socket goes at once. Sessions of Git over SSH get `http.drain_seconds` too, then they are ended. `control.sock` stays until the last session and the last request are done, because a push that is under way still needs its hook.
 
@@ -180,6 +183,7 @@ A push that is cut that way was not taken, as with any connection that ends earl
 | `/api/blood-source/v1/...` | Our own API, for what Forgejo has no address for |
 | `/{owner}/{repo}/commit/{id}.diff`, `.patch` | A commit as text, at the addresses of Forgejo |
 | `/user/login`, `/invite#<code>` | The pages for signing in and for accepting an invitation. The code stays in the browser: no address that is requested ever has it |
+| `/setup#<code>` | The page for creating the first administrator. Closed once there has been an account |
 | `/user/oauth2/oidc`, `/user/oauth2/oidc/callback` | To the identity provider and back, with the addresses of Forgejo. See [SIGN-IN.md](SIGN-IN.md) |
 | `/assets/...` | Embedded files with a hash in their name, cached for a year |
 | everything else | The web interface, which reads the address itself. `/{owner}/{repo}/...` keeps the addresses of Forgejo. |

@@ -11,7 +11,7 @@ pub struct Place {
 }
 
 /// What reading a repository needs.
-pub bundle Reading = { Cache, bs.vcs.VersionControl }
+pub bundle Reading = { Cache, Answers, bs.vcs.VersionControl }
 
 priv fn key_of(p: Place, kind: str, id: str, path: [u8]) -> str {
     let key = "${p.key}/$kind/$id/"
@@ -186,7 +186,7 @@ pub fn last_commits(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, li
         if (try std.json.decode_bytes<LastCommits>(bytes)) is .Ok(found) { return .Some(found) }
         if limit_ms <= PAGE_MS { return .None }
     }
-    let found = bs.vcs.VersionControl.last_commits(p.git, commit, path, limit_ms)?
+    let found = search_last_commits(p, commit, path, bs.vcs.Effort.awaited(limit_ms), RENEW_FROM)?
     if found.is_cut && limit_ms <= PAGE_MS {
         took_too_long(key)
         return .None

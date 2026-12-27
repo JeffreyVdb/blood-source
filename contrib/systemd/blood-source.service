@@ -1,0 +1,85 @@
+# The service of Blood Source. install.sh puts it into /usr/lib/systemd/system and replaces it on every
+# upgrade. Do not change it there: "systemctl edit blood-source" keeps your own lines in a file beside it.
+# docs/INSTALL.md says what each part is for.
+
+[Unit]
+Description=Blood Source
+Documentation=https://github.com/JeffreyVdb/blood-source
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+User=blood-source
+Group=blood-source
+ExecStart=/usr/bin/blood-source serve
+Restart=on-failure
+RestartSec=1
+# A mistake in the settings does not go away by trying again.
+RestartPreventExitStatus=2
+
+# If the machine runs out of memory, the kernel ends one process, mostly a Git that packs a large repository.
+# Without this, systemd would then stop the whole server. If the kernel picks the server itself, Restart=
+# brings it back.
+OOMPolicy=continue
+# The server and all its Gits together, of the memory of this machine. If they need more, one of them ends, and
+# not another program of this machine.
+MemoryMax=80%
+# Threads and processes: one for each request, and those of Git. Some systems allow a service far fewer,
+# and the server then refuses to start.
+TasksMax=4096
+
+# /var/lib/blood-source, for this user only.
+StateDirectory=blood-source
+StateDirectoryMode=0700
+# /run/blood-source, where sshd finds the socket. The server checks who connects.
+RuntimeDirectory=blood-source
+RuntimeDirectoryMode=0755
+
+# Only the server is told to stop, not the Git it runs, so that pushes can finish. This has to be longer
+# than http.drain_seconds.
+KillMode=mixed
+TimeoutStopSec=60
+
+# The server can write to its data directory and nowhere else. If "data" is another one than
+# /var/lib/blood-source, "systemctl edit blood-source" and put these two lines there:
+# [Service]
+# ReadWritePaths=/srv/blood-source
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+UMask=0077
+
+# It gets no rights that an ordinary user does not have, and no program it starts can get any.
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictSUIDSGID=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+
+# The rest of the machine is none of its business.
+ProtectClock=yes
+ProtectControlGroups=yes
+ProtectHostname=yes
+ProtectKernelLogs=yes
+ProtectKernelModules=yes
+ProtectKernelTunables=yes
+ProtectProc=invisible
+
+# HTTP and the identity provider, the sockets for hooks and sshd, and what the C library asks the
+# kernel about addresses.
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+SystemCallErrorNumber=EPERM
+
+# There is no PrivateUsers= here: with it, the server could not see that the user git is asking when
+# sshd connects to its socket.
+
+[Install]
+WantedBy=multi-user.target

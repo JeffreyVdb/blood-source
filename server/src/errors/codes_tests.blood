@@ -13,7 +13,7 @@ priv fn samples() -> Vec<Code> {
         .NameMarks, .NameEnding, .NameReserved, .BadEmail, .EmailTaken, .PrimaryEmail, .WrongAccountKind,
         .LastAdministrator, .LastOwner, .PersonDeleted, .NoOwner, .AlreadyMember, .AgentBeyondPerson, .HigherRole,
         .NoSuchAccount, .AccountRenamed, .NoPasswordByAdministrator, .NoRestricting, .ProfilePublic, .NoPronouns,
-        .EmailHidden, .ActivityShown, .NoOrganisationEmail, .BadRole, .BadVisibility, .BadInvitation,
+        .EmailHidden, .ActivityShown, .NoOrganisationEmail, .BadRole, .BadVisibility, .BadInvitation, .BadSetupCode, .SetupClosed,
         .InvitationForEmail, .NeedsInvitation, .ExpiryPast, .BadSignIn, .WrongPassword, .Disabled, .BadPassword,
         .BadReturnAddress, .SignInAgain, .IdentityTaken, .LastWayIn, .NoProvider, .ProviderDown, .ProviderRefused,
         .ProviderUntrusted, .ProviderSetup, .BadScope, .TokenNameTaken, .TokenForSome, .KeyFormat, .KeyType,

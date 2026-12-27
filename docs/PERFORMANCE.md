@@ -8,8 +8,8 @@ What pages cost, how that is measured, and what a check fails on. No number here
 
 | Page | Budget | On 2026-12-27 |
 |---|---|---|
-| Start page | 54 KB | 53.1 KB |
-| First page of a repository | 62 KB | 58.4 KB |
+| Start page | 54 KB | 53.2 KB |
+| First page of a repository | 62 KB | 58.6 KB |
 
 The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The start page had 48 KB while it only showed the state of the server. Now it has repositories with a search, pushes and organisations, and needs what every other page needs for its answer, rows and times. The palette, the help sheet, go to file, the list of branches and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
 
@@ -84,7 +84,7 @@ scripts/build && tests/web/measure.py --repository /tmp/git.git build/linux-x64/
 
 - **Cold** is the first question after a start of the server, 5 times. Its cache is empty, the files are in the memory of the system. Most of it is waiting on purpose: a page gives the last commits and the count of commits 40 ms each, then leaves them out.
 - **Warm** is 300 questions over one connection, with those facts in the cache. The size is with gzip.
-- What was left out is fetched once for each commit: the count in 334 ms, the last commits in 453 ms at the top and 975 ms in `t/`.
+- What was left out is fetched once for each commit: the count in 334 ms, the last commits in 453 ms at the top and 975 ms in `t/`. These times are from before [answers were kept in files](#the-first-page-of-a-large-repository).
 
 | In Chrome, until the files are drawn | Median | Worst |
 |---|---|---|
@@ -95,6 +95,41 @@ scripts/build && tests/web/measure.py --repository /tmp/git.git build/linux-x64/
 | The same after the pointer has rested on it | 21 ms | 59 ms |
 
 11 times each. A click on `t/` took 169 ms until its 1,204 rows were made in pieces, and until a row no longer read the answer of the page by itself.
+
+### The first page of a large repository
+
+On 2026-12-27, x86-64, Git 2.56.1, `git.git` with 82,327 commits after its maintenance, and `cache.memory_mb = 0`, so that nothing comes from memory. Medians of 5 questions, over HTTP on the same machine, which others used too. "Whole" is the answer with who last changed what, asked with `?patient=1`.
+
+| Who last changed what is | Page | Whole, before | Whole, now | First answer, before | First answer, now |
+|---|---|---|---|---|---|
+| kept for this commit | top | 212 ms | 12 ms | 71 ms, without it | 14 ms |
+| | `t/` | 606 ms | 14 ms | 51 ms, without it | 14 ms |
+| kept for the commit before | top | 219 ms | 20 ms | 73 ms, without it | 20 ms |
+| | `t/` | 624 ms | 21 ms | 51 ms, without it | 21 ms |
+| kept for 20 commits before, on the first line | top | 215 ms | 29 ms | 73 ms, without it | 28 ms |
+| | `t/` | 615 ms | 31 ms | 51 ms, without it | 31 ms |
+| kept for 100 commits before | top | not measured | 62 ms | not measured | 50 ms, without it |
+| | `t/` | not measured | 73 ms | not measured | 50 ms, without it |
+| not known | top | 216 ms | 189 ms | 70 ms, without it | 50 ms, without it |
+| | `t/` | 613 ms | 668 ms | 51 ms, without it | 51 ms, without it |
+
+With the way for Git before 2.52, which has no `last-modified`, on the same Git and with medians of 3: 16 to 19 ms if it is kept, 19 to 20 ms from the commit before, 34 to 37 ms from 20 before, and 1.3 to 1.5 s if it is not known, which was 2.0 to 2.7 s.
+
+- **Kept in files.** An answer whose search took 40 ms or more, which is what a page waits, goes to a file in `cache/last-commits/`. One for each directory, and only for the commit that the default branch is at. For `git.git` the top takes 53 KB and `t/` 127 KB.
+- **From an earlier commit** only what came after it is looked at, up to 1,000 commits. Each entry is followed through the merges as `git log -1` does, to the first parent that has it as it is. If that leads around the earlier commit, the whole search runs. An answer is written anew once 20 commits have come after it.
+- **After a push** to a repository with kept answers, they are brought up to date and the one for the top is made. The server looks for such repositories once a minute, and several pushes in that minute are one. The push does not wait, and this work has one process of its own, apart from those for pushes and pages. It gets 60 seconds for each repository, so what does not fit waits for the next push or visit. A repository without kept answers gets its first one from its maintenance.
+- **Limits:** 20,000 entries for a directory, 2 MiB for a file, 8 MiB for a repository, 64 MiB for all. What was written longest ago goes first. Old commits and other branches never leave a file behind, so nobody can fill the disk by opening them. If the server cannot list its files, it writes none.
+- **The count of commits** uses the bitmap that the maintenance writes.
+- **Not quicker:** a directory that nobody has opened before, except the top. Those who open it at the same time share one search: 16 at once had `t/` after 0.7 s.
+
+Memory at its highest with 16 questions at once for four seconds, the server and its Git processes together (Pss):
+
+| | Before | Now, kept | Now, not known |
+|---|---|---|---|
+| Top, whole | 1,450 MB, 59 pages a second | 123 MB, 712 a second | 231 MB, 84 a second |
+| `t/`, whole | 1,922 MB, 21 a second | 131 MB, 513 a second | 274 MB, 28 a second |
+
+Nearly all of it was the memory of `git last-modified`: about 100 MB for each, mostly old objects that Git keeps for the next ones. That is now limited to 16 MiB for each search, which made none slower. The searches that are shared save the rest.
 
 ### Files, blame and long directories
 

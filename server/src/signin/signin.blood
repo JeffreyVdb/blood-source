@@ -213,7 +213,7 @@ priv fn go_away(return_to: str, invitation: Option<i64>, connecting: Option<Conn
         },
         .None => (.None, .None),
     }
-    let from = bs.secrets.stored("address ${customer(address)}")
+    let from = bs.secrets.stored("address ${network(address)}")
     let out = Begun { state: bs.secrets.new_text(), nonce: bs.secrets.new_text(), verifier: bs.secrets.new_text(), browser: bs.secrets.new_text() }
     let _ = bs.db.run(sql"INSERT INTO sign_ins(state_hash, browser_hash, nonce, verifier, return_to, invitation_id, account_id, session_id, expires_at, address_hash)
         VALUES(${bs.secrets.stored(out.state)}, ${bs.secrets.stored(out.browser)}, ${out.nonce}, ${out.verifier}, $return_to,

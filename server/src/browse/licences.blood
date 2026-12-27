@@ -44,14 +44,15 @@ pub struct LicenceFile {
 @derive(Eq, Show, std.Json)
 pub struct Licences { pub licences: Vec<LicenceOffer>, pub files: Vec<LicenceFile> }
 
-pub fn licences(p: Place, commit: bs.vcs.ObjectId) -> Licences needs { Reading } fails { bs.vcs.Error } {
-    kept<Licences>(key_of(p, "licences", commit.hex(), []), { => find_licences(p, commit)? })?
+/// `top` is the directory at the top of that commit, for whoever has it already.
+pub fn licences(p: Place, commit: bs.vcs.ObjectId, top: Option<Directory> = .None) -> Licences needs { Reading } fails { bs.vcs.Error } {
+    kept<Licences>(key_of(p, "licences", commit.hex(), []), { => find_licences(p, commit, top ?? directory(p, commit, bs.vcs.TreePath.top())?)? })?
 }
 
-priv fn find_licences(p: Place, commit: bs.vcs.ObjectId) -> Licences needs { Reading } fails { bs.vcs.Error } {
+priv fn find_licences(p: Place, commit: bs.vcs.ObjectId, whole: Directory) -> Licences needs { Reading } fails { bs.vcs.Error } {
     let top = bs.vcs.TreePath.top()
     let asked: Vec<(bs.vcs.TreePath, Entry)> = []
-    for e in directory(p, commit, top)?.entries {
+    for e in whole.entries {
         if e.link is .Some(_) { continue }
         let at = top.join(bs.vcs.Text.of(e.name)) ?? continue
         if e.kind == "dir" {

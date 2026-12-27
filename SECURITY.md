@@ -2,7 +2,7 @@
 
 ## State of the project
 
-Blood Source is pre-alpha. There is no release yet. Do not trust it with data or secrets that you cannot afford to lose.
+Blood Source is pre-alpha. There is no release yet: [docs/RELEASING.md](docs/RELEASING.md) says what has to happen first, and how releases will be signed. Do not trust it with data or secrets that you cannot afford to lose.
 
 It is written in Blood, which is itself early pre-alpha. Blood's cryptography and TLS have not been audited, and Blood's own documentation says not to use them in production. Put a proxy that does TLS, such as Caddy, in front of Blood Source.
 
@@ -22,7 +22,7 @@ We make no promise about how fast we answer or fix.
 
 ## What counts
 
-In scope is the code in this repository, on the `main` branch: the server, its web interface, its command line, and the scripts and workflows that build it. Examples:
+In scope is the code in this repository, on the `main` branch: the server, its web interface, its command line, and the scripts and workflows that build and install it. Examples:
 
 - reading or changing something without the right to
 - running commands or code on the server

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# What the benchmark needs beyond scripts/ci-prepare on a machine of GitHub. It changes the system, so
+# it refuses to run anywhere else.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/../scripts/lib/common.sh"
+
+[ "${GITHUB_ACTIONS:-}" = true ] || die "bench/ci-prepare changes the system and is only for GitHub's machines."
+
+# Rootless containers get control groups of their own only below a session of systemd, and may count
+# reads and writes only if that is handed down.
+sudo mkdir -p /etc/systemd/system/user@.service.d
+printf '[Service]\nDelegate=cpu cpuset io memory pids\n' | sudo tee /etc/systemd/system/user@.service.d/delegate.conf > /dev/null
+sudo systemctl daemon-reload
+sudo loginctl enable-linger "$(id -un)"
+sudo systemctl restart "user@$(id -u).service"
+# bench/load.c unpacks answers.
+[ -e /usr/include/zlib.h ] || { sudo apt-get update --quiet=2 && sudo apt-get install --quiet=2 --yes zlib1g-dev; }
+# Nothing of the machine's own should start in the middle of a measurement.
+sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer man-db.timer fstrim.timer unattended-upgrades.service 2> /dev/null || true
+
+# Only what asks for pages needs a browser, and only the agents' part counts tokens.
+case ",${PARTS:-}," in *,resources,* | *,pages,* | *,browser,* | *,new-git,* | *,after-push,* | *,restart,*) ;; *) no_browser=1 ;; esac
+[ -n "${no_browser:-}" ] || (cd "$root/web" && npm ci --no-audit --no-fund --loglevel=error && npx --no-install playwright-core install --with-deps --only-shell chromium)
+python3 -m venv "$build_dir/bench/venv" 2> /dev/null || {
+    sudo apt-get install --quiet=2 --yes python3-venv
+    python3 -m venv "$build_dir/bench/venv"
+}
+"$build_dir/bench/venv/bin/pip" install --quiet --require-hashes --only-binary :all: -r "$root/bench/requirements.txt"

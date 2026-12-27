@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Puts a built binary and what belongs to it into the archive that install.sh installs.
+#
+#   scripts/pack-release <binary> linux-x64|linux-arm64 <directory>
+#
+# The same binary and the same commit give the same archive, byte for byte.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+[ "$#" -eq 3 ] || die "usage: scripts/pack-release <binary> linux-x64|linux-arm64 <directory>"
+binary=$1 target=$2 out=$3
+case $target in linux-x64 | linux-arm64) ;; *) die "unknown target $target" ;; esac
+[ -f "$binary" ] || die "no such file: $binary"
+[ -d "$out" ] || die "no such directory: $out"
+
+version=$(manifest_field "$root/server/package.blood" version)
+name=blood-source-$version-$target
+work=$(mktemp -d "$build_dir/.release-XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+put() { install -D -m "$1" -- "$2" "$work/$name/$3"; }
+put 755 "$binary" blood-source
+put 755 "$root/install.sh" install.sh
+for unit in "$root"/contrib/systemd/*.service; do put 644 "$unit" "$(basename "$unit")"; done
+put 644 "$root/contrib/config.toml" config.toml
+put 644 "$root/contrib/sshd/40-blood-source.conf" sshd/40-blood-source.conf
+put 644 "$root/contrib/selinux/blood-source.cil" selinux/blood-source.cil
+put 644 "$root/LICENSE" LICENSE
+put 644 "$root/THIRD-PARTY-NOTICES.md" THIRD-PARTY-NOTICES.md
+
+# The time of the commit, so that packing it again gives the same bytes.
+time=$(git -C "$root" log -1 --format=%ct 2>/dev/null) || time=0
+tar --create --sort=name --format=ustar --mtime="@$time" --owner=0 --group=0 --numeric-owner --mode=u+rwX,go+rX,go-w \
+    --directory "$work" "$name" | gzip --no-name --best > "$out/$name.tar.gz.new"
+mv "$out/$name.tar.gz.new" "$out/$name.tar.gz"
+say "$out/$name.tar.gz ($(stat -c %s "$out/$name.tar.gz") bytes)"

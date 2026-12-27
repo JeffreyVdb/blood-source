@@ -152,6 +152,13 @@ class Case(unittest.TestCase):
         self.assertGreater(server.port, 0)
         return server
 
+    def lived_in(self, *options):
+        """A server with an account. The start page of a new one leads to its setup (tests/setup)."""
+        server = self.serve(*options)
+        r = run("admin", "person", "create", "ada", "--data", self.data, cwd=self.dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return server
+
     def stop(self, server):
         """A clean end: exit code 0, whole log lines, and nothing left in SQLite's own log."""
         server.signal()
@@ -292,7 +299,7 @@ class Answers(Case):
         self.assertEqual([entry["path"] for entry in server.requests()], ["/healthz"])
 
     def test_page(self):
-        server = self.serve()
+        server = self.lived_in()
         page = server.ask("/")
         self.assertEqual((page.status, page["Content-Type"]), (200, "text/html; charset=utf-8"))
         self.assertIn("script-src 'self'", page["Content-Security-Policy"])
@@ -330,7 +337,7 @@ class Answers(Case):
         self.stop(server)
 
     def test_headers_in_several_lines(self):
-        server = self.serve()
+        server = self.lived_in()
 
         def ask(path, *lines):
             got = server.raw("\r\n".join([f"GET {path} HTTP/1.1", "Host: x", "Connection: close", *lines, "", ""]).encode())
@@ -353,7 +360,7 @@ class Answers(Case):
         self.stop(server)
 
     def test_no_way_out_of_the_files(self):
-        server = self.serve()
+        server = self.lived_in()
         page = server.ask("/").body
         ups = ["..", "%2e%2e", "%2E%2e", ".%2e", "..%2f..", "..%5c..", "..\\..", "%252e%252e", "%c0%ae%c0%ae", "..%00"]
         for up in ups:
@@ -406,7 +413,7 @@ class Log(Case):
         # `log` fails if a line is not JSON.
         entries = server.log()
         self.assertGreaterEqual(sum(entry["path"].startswith("/byte") for entry in server.requests()), 60)
-        self.assertTrue(all(entry["target"] in ("serve", "git", "store", "http", "secrets", "tasks") for entry in entries))
+        self.assertTrue(all(entry["target"] in ("serve", "setup", "git", "store", "http", "secrets", "tasks") for entry in entries))
         self.assertNotIn("error", {entry["level"] for entry in entries})
         self.assertNotIn("SECRET", server.text())
         self.assertFalse(re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", server.text()))
@@ -431,7 +438,7 @@ class Stop(Case):
         return s
 
     def test_running_request_finishes(self):
-        server = self.serve()
+        server = self.lived_in()
         s = self.slow(server)
         idle = socket.create_connection(("127.0.0.1", server.port), timeout=20)
         self.addCleanup(idle.close)
@@ -462,7 +469,7 @@ class Stop(Case):
         self.assertFalse((self.data / "blood-source.db-wal").exists())
 
     def test_waiting_has_an_end(self):
-        server = self.serve("--drain-seconds", "1")
+        server = self.lived_in("--drain-seconds", "1")
         self.slow(server)
         server.signal(signal.SIGINT)
         began = time.monotonic()
@@ -493,7 +500,7 @@ class Stop(Case):
         self.assertLess(min(waited), 1.5, waited)
 
     def test_second_signal(self):
-        server = self.serve()
+        server = self.lived_in()
         self.slow(server)
         server.signal()
         time.sleep(.5)
@@ -570,7 +577,7 @@ class Load(Case):
         self.assertEqual(len(server.requests()), clients * each)
 
     def test_nothing_grows(self):
-        server = self.serve("--workers", "8")
+        server = self.lived_in("--workers", "8")
 
         def some(count):
             link = http.client.HTTPConnection("127.0.0.1", server.port, timeout=30)
