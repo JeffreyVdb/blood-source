@@ -741,6 +741,14 @@ class Limits(Case):
         w.git("bob", "push", "-q", w.url("bob/pub", "bob", "http"), "main", cwd=here)
         commit = w.git(None, "rev-parse", "main", cwd=here).stdout.strip()
         address, asks = w.server.address, measure_slow.requests(commit)
+        # Of archives there can be few at a time, by the memory of the machine: 4 with 8 GB. So a handful of slow ones
+        # is enough to have all places, without anybody else in the way.
+        few = measure_slow.slow(address, asks["archive"], 8, 1)
+        time.sleep(1)
+        with urllib.request.urlopen(f"http://{address}/bob/pub/archive/main.tar.gz", timeout=40) as answer:
+            self.assertGreater(len(answer.read()), 15_000_000)
+        for s in few:
+            s.close()
         # Somebody with a slow line, who began before them: some 200 KB a second.
         line = socket.socket()
         line.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
@@ -769,9 +777,6 @@ class Limits(Case):
         while piece := line.recv(1 << 20):
             got += len(piece)
         self.assertGreater(got, 16_000_000)
-        # Of archives there can be only a few at a time.
-        with urllib.request.urlopen(f"http://{address}/bob/pub/archive/main.tar.gz", timeout=40) as answer:
-            self.assertGreater(len(answer.read()), 15_000_000)
         for s in (line, *crowd):
             s.close()
 
