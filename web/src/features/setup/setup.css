@@ -1,0 +1,21 @@
+.setup-code .input {
+  font-family: var(--mono);
+}
+/* The help belongs to the field above it, and the next field begins something else. */
+.setup-help {
+  margin-bottom: var(--s3);
+}
+.setup-help dl {
+  display: grid;
+  gap: var(--s1);
+  margin: var(--s3) 0;
+}
+.setup-help dt:not(:first-child) {
+  margin-top: var(--s2);
+}
+.setup-help dd {
+  margin: 0;
+}
+.setup-help pre {
+  white-space: pre-wrap;
+}

@@ -672,6 +672,85 @@ msgctxt "sign-in-reasons.other"
 msgid "The sign-in did not work. Try again. If it keeps failing, ask an administrator of this server."
 msgstr ""
 
+#. Title of the page on which the first administrator of a new server is created. A verb.
+msgctxt "setup.title"
+msgid "Set up this server"
+msgstr ""
+
+#. Below the title.
+msgctxt "setup.lead"
+msgid "Create the first account. It administers the server."
+msgstr ""
+
+#. When the server has an account already. The link leads to the page for signing in.
+msgctxt "setup.closed"
+msgid "This server is set up already. <link>Sign in</link>"
+msgstr ""
+
+#. Label of a field. The code proves that somebody runs this server.
+msgctxt "setup.code"
+msgid "Setup code"
+msgstr ""
+
+#. Below the field for the code, when it is empty.
+msgctxt "setup.codeHint"
+msgid "It proves that this server is yours. Upper and lower case and dashes do not matter."
+msgstr ""
+
+#. Below the field for the code, when the link that somebody opened had it.
+msgctxt "setup.codeGiven"
+msgid "Your link had it."
+msgstr ""
+
+#. An error at the field for the code, which was left empty.
+msgctxt "setup.enterCode"
+msgid "Enter the code from the log of the server."
+msgstr ""
+
+#. Opens an explanation. “It” is the setup code.
+msgctxt "setup.where"
+msgid "Where do I find it?"
+msgstr ""
+
+#. A log is the text that a program writes about what it does. <end/> is how the link ends, such as /setup#…
+msgctxt "setup.whereLog"
+msgid "The server writes a link with the code to its log when it starts. Look for the line with <end/> and open the link, or copy what stands behind the #."
+msgstr ""
+
+#. Above a command. systemd is the name of a program.
+msgctxt "setup.asService"
+msgid "Installed as a service (systemd)"
+msgstr ""
+
+#. Above commands for Docker and Podman.
+msgctxt "setup.inContainer"
+msgid "In a container"
+msgstr ""
+
+#. Above a sentence about a server that somebody started by hand in a terminal.
+msgctxt "setup.inTerminal"
+msgid "Started in a terminal"
+msgstr ""
+
+msgctxt "setup.sameWindow"
+msgid "It is in the window where the server runs."
+msgstr ""
+
+#. The last sentence of the explanation.
+msgctxt "setup.newest"
+msgid "Every start makes a new code, so take the last one."
+msgstr ""
+
+#. For screen readers: names a command that one can copy.
+msgctxt "setup.command"
+msgid "Command"
+msgstr ""
+
+#. On the button that sends the form. A verb.
+msgctxt "setup.create"
+msgid "Create administrator"
+msgstr ""
+
 #. Title of the page. A verb.
 msgctxt "invite.title"
 msgid "Accept your invitation"
@@ -1880,6 +1959,11 @@ msgctxt "errors.bad-role"
 msgid "The role can be owner, writer or reader."
 msgstr ""
 
+#. An error at the field for the setup code of a new server.
+msgctxt "errors.bad-setup-code"
+msgid "This code is not right. Take the last one from the log: every start of the server makes a new one."
+msgstr ""
+
 msgctxt "errors.bad-scope"
 msgid "The token needs at least one scope, and only scopes that exist."
 msgstr ""
@@ -2200,6 +2284,11 @@ msgstr ""
 
 msgctxt "errors.sign-in-again"
 msgid "You signed in a while ago. Sign in again to do this."
+msgstr ""
+
+#. When somebody else created the first account of a new server a moment ago.
+msgctxt "errors.setup-closed"
+msgid "This server is set up already."
 msgstr ""
 
 msgctxt "errors.sign-in-first"

@@ -1,0 +1,49 @@
+/// The first administrator of a new server, for the page at `/setup`. The code is only ever in the body
+/// of a request, never in an address.
+namespace bs.web.setup
+
+priv const LOOK: u32 = 1
+priv const CREATE: u32 = 2
+
+priv const PAGE: str = "/setup"
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/setup", id: LOOK },
+        bs.web.Route { method: .Post, path: "/api/blood-source/v1/setup", id: CREATE },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    match id {
+        LOOK => bs.web.reply_json(mut call, 200, SetupReply { open: bs.setup.Setup.is_open()? })?,
+        CREATE => create(mut call)?,
+        _ => (),
+    }
+}
+
+@derive(std.Json)
+priv struct SetupReply { open: bool }
+
+@derive(std.Json)
+priv struct FirstBody { code: str, name: str, password: str }
+
+priv fn create(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    bs.web.require_this_site(call)?
+    let body = bs.web.read_json<FirstBody>(mut call)?
+    let first = bs.setup.First { code: body.code, name: body.name, password: body.password }
+    bs.web.signin.welcome(mut call, 201, bs.setup.Setup.create(first, bs.web.client_of(call))?)?
+}
+
+/// Sends whoever opens the start page or signs in to the setup, while there is nobody who could sign in.
+/// Says whether it did.
+pub fn leads_there(mut call: httpd.Call) -> bool needs { bs.web.Services } fails { httpd.Error } {
+    let path = call.raw_path()
+    if path != "/" && path != "/user/login" { return false }
+    match call.method() { .Get | .Head => (), _ => return false }
+    // If the database does not answer, the page itself says so.
+    if !(bs.setup.Setup.is_open() catch { _ => false }) { return false }
+    let _ = call.set_header("Location", PAGE)
+    call.start_sized(303, http.HeaderBuf.new(), 0)?
+    true
+}
