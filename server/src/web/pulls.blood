@@ -111,82 +111,58 @@ priv fn one(at: bs.web.At, number: i64) -> bs.merges.Shown needs { bs.merges.Mer
 
 /// `PRBranchInfo`. `repo` is null for a fork that is gone, or that whoever asks may not read.
 @derive(std.Json)
-priv struct BranchShape { label: str, r#ref: str, sha: str, repo_id: i64, repo: Option<bs.web.RepositoryShape> }
+pub struct BranchShape { pub label: str, pub r#ref: str, pub sha: str, pub repo_id: i64, pub repo: Option<bs.web.RepositoryShape> }
 
 /// `PullRequestAutoMerge`, which only Gitea has.
 @derive(std.Json)
-priv struct AutoShape { commit_message: str, commit_title: str, enabled_by: bs.web.UserShape, merge_method: str }
+pub struct AutoShape { pub commit_message: str, pub commit_title: str, pub enabled_by: bs.web.UserShape, pub merge_method: str }
 
 /// `PullRequest`, with the fields of Forgejo and of Gitea.
 @derive(std.Json)
-priv struct PullShape {
-    id: i64,
-    url: str,
-    number: i64,
-    user: bs.web.UserShape,
-    title: str,
-    body: str,
-    labels: Vec<bs.web.LabelShape>,
-    milestone: Option<bs.web.MilestoneShape>,
-    assignee: Option<bs.web.UserShape>,
-    assignees: Option<Vec<bs.web.UserShape>>,
-    requested_reviewers: Vec<bs.web.UserShape>,
-    requested_reviewers_teams: Vec<bs.web.Never>,
-    state: str,
-    draft: bool,
-    is_locked: bool,
-    comments: i64,
-    review_comments: i64,
+pub struct PullShape {
+    pub id: i64,
+    pub url: str,
+    pub number: i64,
+    pub user: bs.web.UserShape,
+    pub title: str,
+    pub body: str,
+    pub labels: Vec<bs.web.LabelShape>,
+    pub milestone: Option<bs.web.MilestoneShape>,
+    pub assignee: Option<bs.web.UserShape>,
+    pub assignees: Option<Vec<bs.web.UserShape>>,
+    pub requested_reviewers: Vec<bs.web.UserShape>,
+    pub requested_reviewers_teams: Vec<bs.web.Never>,
+    pub state: str,
+    pub draft: bool,
+    pub is_locked: bool,
+    pub comments: i64,
+    pub review_comments: i64,
     /// These three are null if Git took too long to count.
-    additions: Option<u64>,
-    deletions: Option<u64>,
-    changed_files: Option<u64>,
-    html_url: str,
-    diff_url: str,
-    patch_url: str,
-    mergeable: bool,
-    merged: bool,
-    merged_at: Option<str>,
-    merge_commit_sha: Option<str>,
-    merged_by: Option<bs.web.UserShape>,
-    allow_maintainer_edit: bool,
-    base: BranchShape,
-    head: BranchShape,
-    merge_base: str,
-    due_date: Option<str>,
-    created_at: str,
-    updated_at: str,
-    closed_at: Option<str>,
-    pin_order: i64,
+    pub additions: Option<u64>,
+    pub deletions: Option<u64>,
+    pub changed_files: Option<u64>,
+    pub html_url: str,
+    pub diff_url: str,
+    pub patch_url: str,
+    pub mergeable: bool,
+    pub merged: bool,
+    pub merged_at: Option<str>,
+    pub merge_commit_sha: Option<str>,
+    pub merged_by: Option<bs.web.UserShape>,
+    pub allow_maintainer_edit: bool,
+    pub base: BranchShape,
+    pub head: BranchShape,
+    pub merge_base: str,
+    pub due_date: Option<str>,
+    pub created_at: str,
+    pub updated_at: str,
+    pub closed_at: Option<str>,
+    pub pin_order: i64,
     /// Forgejo's. 0 is the usual way, with a branch.
-    flow: i64,
+    pub flow: i64,
     /// Gitea's.
-    auto_merge: Option<AutoShape>,
-    content_version: i64,
-}
-
-/// The people of a list, each looked up once.
-priv struct People { site: str, known: Map<i64, bs.web.UserShape> }
-
-priv fn user(mut p: People, id: i64) -> bs.web.UserShape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
-    if p.known.lookup(id) is .Some(found) { return found.clone() }
-    let shape = match try bs.accounts.Accounts.get(.Stranger, id) {
-        .Ok(a) => bs.web.user_shape(a, "", p.site),
-        // The account is gone. What it did stays.
-        .Err(.NotFound) | .Err(.Refused(_)) => bs.web.user_shape(bs.accounts.Account {
-            id: -1, kind: .Person, name: "deleted", full_name: "Deleted account", description: "", website: "", location: "", owner_id: .None, is_admin: false,
-            is_private: false, created_at: 0, updated_at: 0, disabled_at: .None,
-        }, "", p.site),
-        .Err(e) => fail e,
-    }
-    p.known.insert(id, shape.clone())
-    shape
-}
-
-priv fn users(mut p: People, ids: Vec<i64>) -> Vec<bs.web.UserShape> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
-    let out: Vec<bs.web.UserShape> = []
-    for id in ids { out.push(user(mut p, id)?) }
-    out
+    pub auto_merge: Option<AutoShape>,
+    pub content_version: i64,
 }
 
 /// How long one answer may count changed lines.
@@ -197,58 +173,83 @@ priv const MOST_FILES: u64 = 3000
 
 priv fn shapes(call: httpd.Call, at: bs.web.At, all: Vec<bs.merges.Shown>) -> Vec<PullShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let site = bs.web.site_url(call)
-    let people = People { site: site.clone(), known: Map.new() }
+    let ids: Vec<i64> = []
+    for s in all { ids.append_move(people_in(s)) }
+    let people = bs.web.persons(ids, site)?
     let here = bs.web.show_repository(call, at.who, at.it)?
     let until = std.sys.Clock.now() + COUNT_MS * 1_000_000
     let out: Vec<PullShape> = []
     for s in all {
-        let m = s.it.clone()
         let left = std.u64.saturating_sub(until, std.sys.Clock.now()) / 1_000_000
-        let counted = count(at, m, left)?
-        let api = "${bs.web.api_url(site, at.it)}/pulls/${m.number}"
+        let counted = bs.web.from_work(try count(at.git, s.it, left))?
         let from: Option<bs.web.RepositoryShape> = match s.head {
             .Some(r) => if r.id == at.it.id { .Some(here.clone()) } else { .Some(bs.web.show_repository(call, at.who, r)?) },
             .None => .None,
         }
-        let assignees = users(mut people, s.assignees)?
-        out.push(PullShape {
-            id: m.id, url: api.clone(), number: m.number, user: user(mut people, m.author_id)?, title: bs.merges.shown_title(m.title, m.is_draft), body: m.body.clone(),
-            labels: [bs.web.label_shape(l, at.it.owner, at.it.name, site) for l in s.labels], milestone: if s.milestone is .Some(found) { .Some(bs.web.milestone_shape(found)) } else { .None },
-            assignee: if assignees.is_empty() { .None } else { .Some(assignees[0].clone()) }, assignees: if assignees.is_empty() { .None } else { .Some(assignees.clone()) },
-            requested_reviewers: users(mut people, s.reviewers)?, requested_reviewers_teams: [],
-            state: if m.is_open() { "open" } else { "closed" }, draft: m.is_draft, is_locked: m.locked_at is .Some(_), comments: m.comments, review_comments: s.line_comments,
-            additions: if counted is .Some(c) { .Some(c.additions) } else { .None }, deletions: if counted is .Some(c) { .Some(c.deletions) } else { .None },
-            changed_files: if counted is .Some(c) { .Some(c.files) } else { .None },
-            html_url: "${bs.web.page_url(site, at.it)}/pulls/${m.number}", diff_url: "$api.diff", patch_url: "$api.patch",
-            mergeable: m.is_open() && !m.is_draft && m.fits(), merged: m.merged_at is .Some(_), merged_at: bs.web.time_or_none(m.merged_at), merge_commit_sha: m.merge_commit.clone(),
-            merged_by: if m.merged_by is .Some(id) { .Some(user(mut people, id)?) } else { .None }, allow_maintainer_edit: m.maintainers_may_edit,
-            base: BranchShape { label: m.base_branch.clone(), r#ref: m.base_branch.clone(), sha: s.base_tip.clone() ?? m.merge_base.clone(), repo_id: at.it.id, repo: .Some(here.clone()) },
-            head: BranchShape {
-                // As Forgejo answers when the branch is gone: the ref that is still there.
-                label: m.head_branch.clone(), r#ref: if m.head_gone_at is .Some(_) { "refs/pull/${m.number}/head" } else { m.head_branch.clone() },
-                sha: m.head_commit.clone(), repo_id: if s.head is .Some(r) { r.id } else { 0 }, repo: from,
-            },
-            merge_base: m.merge_base.clone(), due_date: bs.web.time_or_none(m.due_at), created_at: bs.web.time_text(m.created_at), updated_at: bs.web.time_text(m.updated_at),
-            closed_at: bs.web.time_or_none(m.closed_at), pin_order: m.pinned ?? 0, flow: 0,
-            auto_merge: if s.asked is .Some(a) {
-                .Some(AutoShape { commit_message: a.message.clone(), commit_title: a.title.clone(), enabled_by: user(mut people, a.account_id)?, merge_method: a.method.clone() })
-            } else { .None },
-            content_version: m.version,
-        })
+        out.push(pull_shape(s, at.it, here, from, people, counted, site))
     }
     out
 }
 
-@derive(Copy)
-priv struct Counted { additions: u64, deletions: u64, files: u64 }
+/// Everybody that a merge request speaks of, for [[bs.web.persons]].
+pub fn people_in(s: bs.merges.Shown) -> Vec<i64> {
+    let ids: Vec<i64> = [s.it.author_id]
+    for id in s.assignees { ids.push(id) }
+    for id in s.reviewers { ids.push(id) }
+    if s.it.merged_by is .Some(id) { ids.push(id) }
+    if s.asked is .Some(a) { ids.push(a.account_id) }
+    ids
+}
 
-priv fn count(at: bs.web.At, m: bs.merges.MergeRequest, left_ms: u64) -> Option<Counted> needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+/// A merge request of the repository `r`, which looks like `here`. `from` is where its head is, if that may be told.
+pub fn pull_shape(
+    s: bs.merges.Shown, r: bs.repositories.Repository, here: bs.web.RepositoryShape, from: Option<bs.web.RepositoryShape>, people: bs.web.Persons,
+    counted: Option<Counted>, site: str,
+) -> PullShape {
+    let m = s.it.clone()
+    let api = "${bs.web.api_url(site, r)}/pulls/${m.number}"
+    let assignees = [people.shape(.Some(id)) for id in s.assignees]
+    PullShape {
+        id: m.id, url: api.clone(), number: m.number, user: people.shape(.Some(m.author_id)), title: bs.merges.shown_title(m.title, m.is_draft), body: m.body.clone(),
+        labels: [bs.web.label_shape(l, r.owner, r.name, site) for l in s.labels], milestone: if s.milestone is .Some(found) { .Some(bs.web.milestone_shape(found)) } else { .None },
+        assignee: if assignees.is_empty() { .None } else { .Some(assignees[0].clone()) }, assignees: if assignees.is_empty() { .None } else { .Some(assignees.clone()) },
+        requested_reviewers: [people.shape(.Some(id)) for id in s.reviewers], requested_reviewers_teams: [],
+        state: if m.is_open() { "open" } else { "closed" }, draft: m.is_draft, is_locked: m.locked_at is .Some(_), comments: m.comments, review_comments: s.line_comments,
+        additions: if counted is .Some(c) { .Some(c.additions) } else { .None }, deletions: if counted is .Some(c) { .Some(c.deletions) } else { .None },
+        changed_files: if counted is .Some(c) { .Some(c.files) } else { .None },
+        html_url: "${bs.web.page_url(site, r)}/pulls/${m.number}", diff_url: "$api.diff", patch_url: "$api.patch",
+        mergeable: m.is_open() && !m.is_draft && m.fits(), merged: m.merged_at is .Some(_), merged_at: bs.web.time_or_none(m.merged_at), merge_commit_sha: m.merge_commit.clone(),
+        merged_by: if m.merged_by is .Some(_) { .Some(people.shape(m.merged_by)) } else { .None }, allow_maintainer_edit: m.maintainers_may_edit,
+        base: BranchShape { label: m.base_branch.clone(), r#ref: m.base_branch.clone(), sha: s.base_tip.clone() ?? m.merge_base.clone(), repo_id: r.id, repo: .Some(here.clone()) },
+        head: BranchShape {
+            // As Forgejo answers when the branch is gone: the ref that is still there.
+            label: m.head_branch.clone(), r#ref: if m.head_gone_at is .Some(_) { "refs/pull/${m.number}/head" } else { m.head_branch.clone() },
+            sha: m.head_commit.clone(), repo_id: if from is .Some(f) { f.id } else { 0 }, repo: from.clone(),
+        },
+        merge_base: m.merge_base.clone(), due_date: bs.web.time_or_none(m.due_at), created_at: bs.web.time_text(m.created_at), updated_at: bs.web.time_text(m.updated_at),
+        closed_at: bs.web.time_or_none(m.closed_at), pin_order: m.pinned ?? 0, flow: 0,
+        auto_merge: if s.asked is .Some(a) {
+            .Some(AutoShape { commit_message: a.message.clone(), commit_title: a.title.clone(), enabled_by: people.shape(.Some(a.account_id)), merge_method: a.method.clone() })
+        } else { .None },
+        content_version: m.version,
+    }
+}
+
+/// How much a merge request changes.
+@derive(Copy)
+pub struct Counted { pub additions: u64, pub deletions: u64, pub files: u64 }
+
+/// `None` if Git cannot say it in `left_ms`.
+pub fn count(git: bs.vcs.Repository, m: bs.merges.MergeRequest, left_ms: u64) -> Option<Counted> needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
     if left_ms == 0 { return .None }
     let limits = bs.vcs.DiffLimits { files: MOST_FILES, file_lines: 0, lines: 0, bytes: 0 }
-    match try bs.vcs.VersionControl.diff(at.git, bs.vcs.DiffQuery { head: id_of(m.head_commit)?, base: .Commit(id_of(m.merge_base)?), context: 0, limits, limit_ms: left_ms }) {
+    let (.Some(head), .Some(base)) = (bs.vcs.ObjectId.parse(m.head_commit), bs.vcs.ObjectId.parse(m.merge_base)) else {
+        fail bs.work.Failure.Git { reason: "${m.head_commit} or ${m.merge_base} is no commit" }
+    }
+    match try bs.vcs.VersionControl.diff(git, bs.vcs.DiffQuery { head, base: .Commit(base), context: 0, limits, limit_ms: left_ms }) {
         .Ok(d) => .Some(Counted { additions: d.additions, deletions: d.deletions, files: d.total_files }),
         .Err(.TooSlow) | .Err(.Busy) => .None,
-        .Err(e) => fail bs.web.refusal_of_git(e),
+        .Err(e) => fail bs.work.Failure.Git { reason: "$e" },
     }
 }
 

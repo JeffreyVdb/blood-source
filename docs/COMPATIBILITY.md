@@ -366,7 +366,7 @@ Our own addresses, under `/api/blood-source/v1` and `P`: `conversations` with ev
 
 ### Webhooks: what is the same, and what differs from Forgejo and Gitea
 
-Every operation on `/hooks` of both descriptions exists: for repositories, organisations, oneself and the server, with `tests` of Forgejo and `deliveries` of Gitea. An answer has the fields of both. Receivers get the headers and signatures that the documentation of both names. `tests/hooks` compares the answers with the descriptions and checks the signatures on its own. No receiver that somebody else wrote was tried yet.
+Every operation on `/hooks` of both descriptions exists: for repositories, organisations, oneself and the server, with `tests` of Forgejo and `deliveries` of Gitea. An answer has the fields of both. Receivers get the headers and signatures that the documentation of both names. `tests/hooks` compares the answers with the descriptions and checks the signatures on its own. It also plays about 60 steps with real issues, merge requests, reviews and pushes, and checks what is sent for each. The same steps were played on Forgejo 17.0.5 and Gitea 28.5.0, and the table has what differed. No receiver that somebody else wrote was tried yet.
 
 | Area | Difference |
 |---|---|
@@ -381,12 +381,20 @@ Every operation on `/hooks` of both descriptions exists: for repositories, organ
 | `tests` | Sends a push of the newest commit of `ref`. The webhook gets it whatever it asked for, also if it is off |
 | `deliveries` | The headers in `request` show that there was an `Authorization`, and not what it was |
 | Payloads | Fields that nobody can fill are there and empty. A repository looks as it does to a stranger, also in `permissions`. A push has at most 15 commits, `total_commits` counts all. New and deleted branches of one push are told one by one, at most 100 |
+| `ref` of `create` and `delete` | The whole name, such as `refs/heads/main`, as Forgejo sends it. Gitea sends `main` |
+| `status`, `repository` with `renamed`, `issues` with `deleted` | Sent, as Gitea does. Forgejo 17.0.5 sent nothing for these |
+| `changes.ref.from` | The base branch before the change. Forgejo and Gitea sent the new one there |
+| Deleted comments and issues | Without their text. Forgejo and Gitea send it |
+| Comments at lines | `review_comment` beside `comment` says where it is, with the fields of `PullReviewComment` |
+| `pull_request.diff_url`, `patch_url` | Lead to the API. In Forgejo and Gitea they lead to the page |
+| A source branch in a private fork | `head.repo` is null and `head.repo_id` 0. A private fork is not told of at all |
+| Transferred and restored repositories, resolved conversations, dismissed reviews | [Our own words](ISSUES-AND-MERGE-REQUESTS.md#webhooks). Forgejo and Gitea send nothing |
 | Internal addresses | Refused with 422 (`webhook-internal`), unless [`webhooks.allowed_hosts`](CONFIGURATION.md#webhooks) has them |
 
-Our own addresses, under `/api/blood-source/v1/repos/{owner}/{repo}/hooks`, have the same operations with fields of our own, and besides:
+Our own addresses, under `/api/blood-source/v1`, have the same operations with fields of our own: `repos/{owner}/{repo}/hooks`, `organisations/{org}/hooks`, `user/hooks` and `admin/hooks`. Besides, all four have:
 - `has_secret`, `has_authorization`, `last_state` (`done`, `failed` or null) and `last_at` for each webhook
 - `deliveries` with `state` (`waiting`, `done`, `failed`), `attempts`, `next_at`, `took_ms`, `problem` and `repeats`
-- `POST …/{id}/tests` answers 201 with the delivery
+- `POST …/{id}/tests` answers 201 with the delivery. Only that of a repository takes a `ref`. Without any repository it is 422 (`webhook-nothing-to-test`)
 - `POST …/{id}/deliveries/{uuid}/repeat` sends the same again, and answers 201 with the new delivery
 
 ### Errors

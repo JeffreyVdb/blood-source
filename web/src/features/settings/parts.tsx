@@ -176,7 +176,7 @@ export function EmailState(props: { email: Email }) {
 }
 
 /** Asks somebody who goes elsewhere with something in a form that was not saved. */
-function AskBeforeLeaving() {
+export function AskBeforeLeaving() {
   const location = useLocation();
   const [leaving, setLeaving] = createSignal<BeforeLeaveEventArgs>();
 

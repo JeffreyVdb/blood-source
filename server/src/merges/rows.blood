@@ -160,6 +160,28 @@ priv fn shown(who: bs.access.Subject, m: MergeRequest) -> Shown needs { sql.Db }
     }
 }
 
+/// The merge request `issue`, also a deleted one, as everybody sees it who may read its repository. Its head is there
+/// only if everybody may read that. Asks for no rights, writes nothing, and asks Git in `git` whether it fits if nobody
+/// has looked yet.
+pub fn seen_by_all(issue: i64, git: bs.vcs.Repository) -> Option<Shown> needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let .Some(m) = bs.work.first<MergeRequest>(sql"${select()} WHERE i.id = $issue")? else { return .None }
+    let s = shown(.Stranger, m)?
+    if !m.is_open() || m.checked_head == .Some(m.head_commit.clone()) && m.checked_base == s.base_tip { return .Some(s) }
+    let .Some(base) = s.base_tip.clone() else { return .Some(s) }
+    let settings = bs.settings.of(m.repository_id)?
+    match try fit_of(m, git, id_of(base)?, id_of(m.head_commit)?, settings.ignore_blanks) {
+        .Ok(f) => {
+            s.it.checked_head = .Some(m.head_commit.clone())
+            s.it.checked_result = .Some(f.result.clone())
+            s.it.merge_base = f.merge_base.clone()
+        },
+        .Err(.Database(e)) => fail bs.work.Failure.Database(e),
+        // What else there is to say about it is still right.
+        .Err(_) => (),
+    }
+    .Some(s)
+}
+
 priv fn find_one(who: bs.access.Subject, repository: i64, base: str, head: Head) -> Shown needs { Parts } fails { bs.work.Failure } {
     let r = open_to(who, repository, .ReadRepository)?
     let found = bs.work.ids(sql"SELECT i.id FROM issues i JOIN merge_requests m ON m.issue_id = i.id

@@ -20,6 +20,7 @@ pub fn all_sections() -> Vec<Section> {
         Section { name: "merging", needs: .Admin },
         Section { name: "branches", needs: .Admin },
         Section { name: "people", needs: .Admin },
+        Section { name: "hooks", needs: .Admin },
         Section { name: "danger", needs: .Admin },
     ]
 }
@@ -51,6 +52,10 @@ pub fn reply_section(mut call: httpd.Call, wanted: str) needs { bs.web.Services 
         "merging" => merging(mut call, move head, me, r)?,
         "branches" => branches(mut call, move head, me, r)?,
         "people" => people(mut call, move head, me, r)?,
+        "hooks" => {
+            let (at, view) = bs.web.page.hooks.look(call, me.subject, .Repository(r.id))?
+            bs.web.page.reply(mut call, Hooks { page: PAGE, section: at, sections: head.sections, repo: head.repo, hooks: view })?
+        },
         "danger" => danger(mut call, move head, me, r)?,
         _ => fail bs.web.missing(),
     }
@@ -143,6 +148,11 @@ priv fn branches(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: 
     let checks = bs.web.from_work(try bs.statuses.Statuses.contexts(me.subject, r.id))?
     bs.web.page.reply(mut call, Protected { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, rules, checks })?
 }
+
+// Webhooks
+
+@derive(std.Json)
+priv struct Hooks { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape, hooks: bs.web.page.hooks.View }
 
 // People
 

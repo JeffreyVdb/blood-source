@@ -16,6 +16,10 @@ pub fn reply_section(mut call: httpd.Call, section: str) needs { bs.web.Services
         "people" => people(mut call, me)?,
         "invitations" => invitations(mut call, me)?,
         "repositories" => repositories(mut call, me)?,
+        "hooks" => {
+            let (section, view) = bs.web.page.hooks.look(call, me.subject, .Server)?
+            bs.web.page.reply(mut call, Hooks { page: PAGE, section, hooks: view })?
+        },
         "tasks" => tasks(mut call, me)?,
         "server" => server(mut call, me)?,
         _ => fail bs.web.missing(),
@@ -159,6 +163,9 @@ priv fn repositories(mut call: httpd.Call, me: bs.identify.Caller) needs { bs.we
     ]
     bs.web.page.reply(mut call, Repositories { page: PAGE, section: "repositories", q, deleted, repositories: lines, total: found.total, at: page.page, size: page.size() })?
 }
+
+@derive(std.Json)
+priv struct Hooks { page: str, section: str, hooks: bs.web.page.hooks.View }
 
 @derive(std.Json)
 priv struct Tasks {

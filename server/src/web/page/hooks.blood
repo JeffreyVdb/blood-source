@@ -1,0 +1,69 @@
+/// The pages of webhooks: the list, one webhook with its log, and one delivery. They are the same in the
+/// settings of a repository, of an organisation and of an account, and in the administration, so those
+/// four put a [[View]] into their answers. What changes something is at the addresses of `bs.web.hooks`.
+namespace bs.web.page.hooks
+
+/// How many deliveries of the log an answer has. The request and the answer of each are on its own page.
+priv const ON_PAGE: u64 = 10
+
+/// One line of the log.
+@derive(std.Json)
+pub struct Line {
+    uuid: str,
+    /// Whether it repeats another one.
+    repeats: bool,
+    event: str,
+    state: str,
+    attempts: i64,
+    created_at: str,
+    tried_at: Option<str>,
+    next_at: Option<str>,
+    took_ms: Option<i64>,
+    /// The status of the last answer, if there was one.
+    status: Option<i64>,
+    problem: str,
+}
+
+/// What the section shows is there, and the rest is `None`.
+@derive(std.Json)
+pub struct View {
+    most: u64,
+    list: Option<Vec<bs.web.hooks.OwnHook>>,
+    /// Of the section `hook` and `hook-delivery`.
+    hook: Option<bs.web.hooks.OwnHook>,
+    deliveries: Option<Vec<Line>>,
+    total: i64, at: u64, size: u64,
+    delivery: Option<bs.web.hooks.OwnDelivery>,
+}
+
+/// The section that the address asks for, and what it shows: `hooks`, or below it `hook-new`, `hook` and
+/// `hook-delivery`. The service decides who may.
+pub fn look(call: httpd.Call, who: bs.access.Subject, home: bs.hooks.Home) -> (str, View) needs { bs.hooks.Hooks } fails { bs.web.Refusal } {
+    let view = View { most: bs.hooks.MOST_HOOKS, list: .None, hook: .None, deliveries: .None, total: 0, at: 1, size: ON_PAGE, delivery: .None }
+    let id = call.param_named("id") ?? ""
+    if id == "" || id == "new" {
+        // Also for the form of a new one: whoever may not make one is told so here.
+        let found = bs.web.from_work(try bs.hooks.Hooks.list(who, home, bs.db.Page { page: 1, limit: bs.hooks.MOST_HOOKS }))?
+        view.list = .Some([bs.web.hooks.own_shape(h) for h in found.items])
+        return (if id == "" { "hooks" } else { "hook-new" }, view)
+    }
+    let hook = bs.web.from_work(try bs.hooks.Hooks.get(who, home, bs.web.number(call, "id")?))?
+    view.hook = .Some(bs.web.hooks.own_shape(hook))
+    if call.param_named("uuid") is .Some(uuid) {
+        view.delivery = .Some(bs.web.hooks.own_delivery(bs.web.from_work(try bs.hooks.Hooks.delivery(who, home, hook.id, uuid.clone()))?))
+        return ("hook-delivery", view)
+    }
+    view.at = std.num.min<u64>(bs.web.wanted_page(call).page, 1_000_000)
+    let found = bs.web.from_work(try bs.hooks.Hooks.deliveries(who, home, hook.id, bs.db.Page { page: view.at, limit: ON_PAGE }))?
+    view.total = found.total
+    view.deliveries = .Some([line(d) for d in found.items])
+    ("hook", view)
+}
+
+priv fn line(d: bs.hooks.Delivery) -> Line {
+    Line {
+        uuid: d.uuid.clone(), repeats: d.repeats is .Some(_), event: d.event.clone(), state: d.state.clone(), attempts: d.attempts,
+        created_at: bs.web.time_text(d.created_at), tried_at: bs.web.time_or_none(d.tried_at), next_at: bs.web.time_or_none(d.next_at), took_ms: d.took_ms,
+        status: d.status, problem: d.problem.clone(),
+    }
+}

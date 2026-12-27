@@ -1,5 +1,6 @@
 /** The answers about people, organisations and exploring. docs/WEB.md has the promise. */
 
+import type { HooksView } from './shapes-hooks';
 import type { LabelCount } from './shapes-issues';
 
 export type AccountKind = 'person' | 'agent' | 'organisation';
@@ -177,11 +178,22 @@ export interface DeletedRepository {
 
 export interface OrganisationSettingsData {
   page: 'organisation-settings';
-  section: 'profile' | 'members' | 'labels' | 'deleted' | 'danger';
+  /** `hooks` is only the first of those in features/hooks/sections.ts. */
+  section:
+    | 'profile'
+    | 'members'
+    | 'labels'
+    | 'hooks'
+    | 'hook-new'
+    | 'hook'
+    | 'hook-delivery'
+    | 'deleted'
+    | 'danger';
   account: Account;
   may: May;
   members: ListOf<Member> | null;
   labels: LabelCount[] | null;
+  hooks: HooksView | null;
   deleted: DeletedRepository[] | null;
   /** How many keep the organisation from being deleted, and how many of those are deleted. */
   repositories: number;

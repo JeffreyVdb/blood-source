@@ -224,6 +224,14 @@ pub fn one_comment(c: bs.issues.Comment, r: bs.repositories.Repository, site: st
     comment_shape(c, page_url(site, r), persons([c.author ?? -1], site)?)
 }
 
+/// A comment at lines of the merge request `number`, as clients of Forgejo and Gitea find it among the others.
+pub fn line_as_comment(c: bs.reviews.LineComment, number: i64) -> bs.issues.Comment {
+    bs.issues.Comment {
+        id: c.id, issue_id: 0, number, is_merge: true, author: .Some(c.author_id), body: c.body.clone(), version: c.version,
+        created_at: c.created_at, updated_at: c.updated_at, edited_at: c.edited_at, deleted_at: .None, purge_after: .None,
+    }
+}
+
 priv fn comment_shape(c: bs.issues.Comment, page: str, people: Persons) -> IssueCommentShape {
     let (issue_url, pull_request_url) = urls_of(page, c.number, c.is_merge)
     IssueCommentShape {

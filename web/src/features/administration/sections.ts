@@ -1,5 +1,6 @@
 import { lazy } from 'solid-js';
 import * as t from '#texts/administration';
+import { HOOK_SECTIONS } from '../hooks/sections';
 import { sectionPage, type Section } from '../settings/SettingsPage';
 
 /** The sections of the administration. The server has them in server/src/web/page/site.blood. */
@@ -25,6 +26,7 @@ export const SECTIONS: Section[] = [
     words: t.repositories,
     component: sectionPage(lazy(() => import('./RepositoriesSection'))),
   },
+  ...HOOK_SECTIONS,
   {
     name: 'tasks',
     words: t.backgroundWork,

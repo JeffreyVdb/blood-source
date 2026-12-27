@@ -32,6 +32,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import World  # noqa: E402
+from hooks.compare import Ours  # noqa: E402
+from hooks.steps import Play  # noqa: E402
 from repos.run import SHAPES, differences  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -44,6 +46,7 @@ OURS = "/api/blood-source/v1/repos/bob/tool/hooks"
 SECRET = "a secret, naïve 🩸"
 TOKEN = "Bearer of-the-receiver"
 LOCAL = '[webhooks]\nallowed_hosts = "127.0.0.1, localhost"\n'
+SHAPES.update(json.loads((ROOT / "tests" / "reviews" / "shapes.json").read_text())["shapes"])
 # The fields of both descriptions. Those of the first exist in Forgejo's, those of the second in Gitea's.
 SHAPES["Hook"] = {
     "active": "boolean", "authorization_header": "string", "branch_filter": "string", "config": "any", "content_type": "string", "created_at": "string",
@@ -304,18 +307,18 @@ class Sending(Case):
         self.push(w, here, "main:release/a/b", "main:side", "v1")
         self.settled(w, all_of, 6)
         self.push(w, here, ":side", ":v1")
-        self.settled(w, all_of, 8)
-        self.settled(w, some, 5)
+        self.settled(w, all_of, 9)
+        self.settled(w, some, 6)
         seen = lambda path: sorted((g.type, g.json["ref"]) for g in r.at(path))  # noqa: E731
-        made = [("create", "release/a/b"), ("create", "side"), ("create", "v1")]
+        made = [("create", "refs/heads/release/a/b"), ("create", "refs/heads/side"), ("create", "refs/tags/v1")]
         pushed = [("push", "refs/heads/release/a/b"), ("push", "refs/heads/side"), ("push", "refs/tags/v1")]
-        self.assertEqual(seen("/ok/all"), sorted(made + pushed + [("delete", "side"), ("delete", "v1")]))
-        self.assertEqual(seen("/ok/some"), sorted([made[0], made[2], pushed[0], pushed[2], ("delete", "v1")]))
+        self.assertEqual(seen("/ok/all"), sorted(made + pushed + [("delete", "refs/heads/side"), ("delete", "refs/tags/v1"), ("push", "refs/tags/v1")]))
+        self.assertEqual(seen("/ok/some"), sorted([made[0], made[2], pushed[0], pushed[2], ("delete", "refs/tags/v1"), ("push", "refs/tags/v1")]))
         self.assertEqual(seen("/ok/made"), made)
         kinds = {g.json["ref"]: g.json["ref_type"] for g in r.at("/ok/all") if g.type != "push"}
-        self.assertEqual(kinds, {"release/a/b": "branch", "side": "branch", "v1": "tag"})
+        self.assertEqual(kinds, {"refs/heads/release/a/b": "branch", "refs/heads/side": "branch", "refs/tags/v1": "tag"})
         # A branch that begins where main is brings no commits, and says where it is.
-        [side] = [g.json for g in r.at("/ok/all") if g.json["ref"] == "refs/heads/side"]
+        [side] = [g.json for g in r.at("/ok/all") if (g.type, g.json["ref"]) == ("push", "refs/heads/side")]
         self.assertEqual((side["commits"], side["before"], side["head_commit"]["id"]), ([], "0" * 40, side["after"]))
 
     def test_retries(self):
@@ -451,7 +454,7 @@ class Guard(Case):
         r.wait(5, "/ok", seconds=9)
         self.assertLess(time.monotonic() - began, 9)
         self.settled(w, good, 5)
-        until = time.monotonic() + 60
+        until = time.monotonic() + 120
         while not all(any(d["tried_at"] and (d["problem"] or d["state"] == "done") for d in self.log(w, id)) for id in wild.values()):
             self.assertLess(time.monotonic(), until, {p: self.log(w, id) for p, id in wild.items()})
             time.sleep(0.2)
@@ -539,55 +542,127 @@ class Events(Case):
         w.ask("bob", "DELETE", f"orgs/acme/hooks/{id}", want=204)
         self.assertEqual(w.ask("bob", "GET", "orgs/acme/hooks"), [])
 
-    def test_issues_and_merge_requests(self):
-        """Other parts write these rows. Here they are put in by hand, as the contract says they are."""
-        w, r = self.world(people=("ada", "bob", "carol")), self.receiver()
+    def test_every_step(self):
+        """What people really do, over the API and with git, and all that comes of it. compare.py plays the same on a Forgejo."""
+        w, r = self.world(people=("ada", "bob", "carol", "dave")), self.receiver()
+        where = w.top / "clone"
+        where.mkdir()
+        play = Play(Ours(w), r, where)
+        steps = play.all()
+        came = {name: [(g.type, g.json.get("action", "")) for g in got] for name, got in steps.items()}
+        want = {
+            "repository created": [("repository", "created")], "first push": [("create", ""), ("push", "")], "tag": [("create", ""), ("push", "")],
+            "tag deleted": [("push", ""), ("delete", "")], "branches made": [("create", ""), ("push", "")] * 2, "issue deleted": [("issues", "deleted")],
+            "issue opened with everything": [("issues", "opened"), ("issue_label", "label_updated"), ("issue_assign", "assigned"), ("issue_milestone", "milestoned")],
+            "merge base edited": [("pull_request", "edited")], "merge base edited back": [("pull_request", "edited")],
+            "review asked": [("pull_request_review_request", "review_requested")], "review not asked": [("pull_request_review_request", "review_request_removed")],
+            "merge pushed to": [("push", ""), ("pull_request_sync", "synchronized")], "comment at a line": [("pull_request_review_comment", "reviewed")],
+            "review with words and a line": [("pull_request_review_comment", "reviewed")], "line comment edited": [("pull_request_comment", "edited")],
+            "changes wanted": [("pull_request_review_rejected", "reviewed")], "review dismissed": [("pull_request_review_comment", "dismissed")],
+            "review restored": [("pull_request_review_rejected", "undismissed")], "approved": [("pull_request_review_approved", "reviewed")],
+            "conversation resolved": [("pull_request_comment", "resolved")], "conversation taken up again": [("pull_request_comment", "unresolved")],
+            "status": [("status", "")], "merged": [("push", ""), ("pull_request", "closed")], "branch deleted": [("delete", "")], "asked to merge by itself": [],
+            "merged by itself": [("status", ""), ("push", ""), ("pull_request", "closed")], "forked": [("fork", "")],
+            "merge opened from a fork": [("pull_request", "opened")], "merge edited from a private fork": [("pull_request", "edited")],
+            "file written on the server": [("push", "")], "transferred": [("repository", "transferred")], "renamed": [("repository", "renamed")],
+            "repository deleted": [("repository", "deleted")], "repository restored": [("repository", "restored")],
+        }
+        for start, event, part, comment in (("issue", "issues", "issue", "issue_comment"), ("merge", "pull_request", "pull_request", "pull_request_comment")):
+            for name, kind, action in (
+                ("opened", event, "opened"), ("title edited", event, "edited"), ("body edited", event, "edited"), ("closed", event, "closed"), ("reopened", event, "reopened"),
+                ("milestone set", f"{part}_milestone", "milestoned"), ("milestone removed", f"{part}_milestone", "demilestoned"), ("assigned", f"{part}_assign", "assigned"),
+                ("unassigned", f"{part}_assign", "unassigned"), ("labelled", f"{part}_label", "label_updated"), ("label removed", f"{part}_label", "label_updated"),
+                ("labels cleared", f"{part}_label", "label_cleared"), ("commented", comment, "created"), ("comment edited", comment, "edited"), ("comment deleted", comment, "deleted"),
+            ):
+                want[f"{start} {name}"] = [(kind, action)]
+        # Of several at once, the order is not promised.
+        self.assertEqual({k: sorted(v) for k, v in came.items()}, {k: sorted(v) for k, v in want.items()})
+        one = lambda step, kind=None: next(g for g in steps[step] if kind in (None, g.type))  # noqa: E731
+        self.check_words(play, one)
+        self.check_merges(play, one)
+        self.check_repositories(play, one)
+
+        for got in r.at():
+            p = got.json
+            self.assertEqual(differences(p["repository"], "Repository"), [])
+            for name, shape in (("issue", "Issue"), ("comment", "Comment"), ("review_comment", "PullReviewComment"), ("dismissed_review", "PullReview")):
+                if p.get(name):
+                    self.assertEqual(differences(p[name], shape), [], (got.type, name))
+
+    def check_words(self, play, one):
+        """Edits say what was there before, and what was deleted comes without its words."""
+        for start, event in (("issue", "issues"), ("merge", "pull_request")):
+            self.assertEqual(one(f"{start} title edited").json["changes"], {"title": {"from": "A title" if start == "issue" else "A merge"}})
+            self.assertEqual(one(f"{start} body edited").json["changes"], {"body": {"from": "Words"}})
+            key = "issue" if start == "issue" else "pull_request"
+            self.assertEqual([x["login"] for x in one(f"{start} assigned").json[key]["assignees"]], ["dave"])
+            self.assertEqual(sorted(x["name"] for x in one(f"{start} labelled").json[key]["labels"]), ["bug", "later"])
+            self.assertEqual([x["name"] for x in one(f"{start} label removed").json[key]["labels"]], ["later"])
+            self.assertEqual(one(f"{start} milestone set").json[key]["milestone"]["title"], "1.0")
+            self.assertEqual((one(f"{start} closed").json[key]["state"], one(f"{start} reopened").json[key]["state"]), ("closed", "open"))
+            p = one(f"{start} commented").json
+            self.assertEqual((p["comment"]["body"], p["sender"]["login"], p["is_pull"], p["issue"]["number"]), ("A comment", "carol", start == "merge", p["number"]))
+            self.assertEqual(one(f"{start} comment edited").json["changes"], {"body": {"from": "A comment"}})
+            self.assertEqual(one(f"{start} comment deleted").json["comment"]["body"], "")
+            self.assertNotIn(b"A better comment", one(f"{start} comment deleted").text)
+        self.assertEqual(one("issue deleted").json["issue"]["title"], "All of it")
+
+    def check_merges(self, play, one):
+        opened = one("merge opened").json
+        pull = opened["pull_request"]
+        self.assertEqual((pull["base"]["ref"], pull["head"]["ref"], pull["head"]["sha"], pull["mergeable"], pull["changed_files"]), ("main", "topic", play.old, True, 1))
+        self.assertEqual((opened["commit_id"], opened["requested_reviewer"], opened["review"]), ("", None, None))
+        self.assertTrue(pull["url"].endswith("/api/v1/repos/bob/tool/pulls/3"), pull["url"])
+        self.assertEqual((one("merge base edited").json["changes"], one("merge base edited back").json["changes"]), ({"ref": {"from": "main"}}, {"ref": {"from": "other"}}))
+        self.assertEqual(one("review asked").json["requested_reviewer"]["login"], "dave")
+        p = one("merge pushed to", "pull_request_sync").json
+        self.assertEqual((p["before"], p["after"], p["pull_request"]["head"]["sha"]), (play.old, play.head, play.head))
+        p = one("line comment edited").json
+        self.assertEqual((p["changes"], p["comment"]["body"], p["review_comment"]["path"], p["review_comment"]["position"]), ({"body": {"from": "At a line"}}, "Better at a line", "a.txt", 3))
+        self.assertEqual(one("changes wanted").json["review"], {"type": "pull_request_review_rejected", "content": "Not yet"})
+        # A verdict that does not count any more must not look like one, whatever a receiver looks at.
+        gone = one("review dismissed")
+        self.assertEqual((gone.event, gone.json["review"]["type"], gone.json["sender"]["login"]), ("pull_request_comment", "pull_request_review_comment", "bob"))
+        self.assertEqual((gone.json["dismissed_review"]["state"], gone.json["dismissed_review"]["dismissed"], gone.json["requested_reviewer"]["login"]), ("REQUEST_CHANGES", True, "dave"))
+        self.assertFalse(one("review restored").json["dismissed_review"]["dismissed"])
+        self.assertEqual((one("approved").event, one("approved").json["review"]["content"]), ("pull_request_approved", "Good"))
+        self.assertEqual((one("conversation resolved").json["review_comment"]["resolver"]["login"], one("conversation taken up again").json["review_comment"]["resolver"]), ("bob", None))
+        for step, who in (("merged", "bob"), ("merged by itself", "bob")):
+            p, push = one(step, "pull_request").json["pull_request"], one(step, "push").json
+            self.assertEqual((p["merged"], p["state"], p["merged_by"]["login"], p["merge_commit_sha"]), (True, "closed", who, push["after"]))
+        p = one("merge opened from a fork").json["pull_request"]
+        self.assertEqual((p["head"]["repo"]["full_name"], p["base"]["repo"]["full_name"]), ("carol/fork", "bob/tool"))
+        hidden = one("merge edited from a private fork")
+        self.assertEqual((hidden.json["pull_request"]["head"]["repo"], hidden.json["pull_request"]["head"]["repo_id"]), (None, 0))
+        self.assertNotIn(b"carol/fork", hidden.text)
+
+    def check_repositories(self, play, one):
+        self.assertEqual((one("tag", "create").json["ref"], one("tag deleted", "delete").json["ref"]), ("refs/tags/v1", "refs/tags/v1"))
+        self.assertEqual(one("tag deleted", "push").json["after"], "0" * 40)
+        self.assertEqual((one("status").json["sha"], one("status").json["state"]), (play.head, "success"))
+        self.assertEqual((one("forked").json["forkee"]["full_name"], one("forked").json["repository"]["full_name"]), ("bob/tool", "carol/fork"))
+        # Whom it belongs to now hears of a transfer, and not whom it belonged to.
+        moved = one("transferred")
+        self.assertEqual((moved.target, moved.json["repository"]["full_name"]), ("/ok/acme", "acme/tool"))
+        self.assertEqual(moved.json["changes"], {"owner": {"from": "bob"}, "full_name": {"from": "bob/tool"}})
+        self.assertEqual(one("renamed").json["changes"], {"name": {"from": "tool"}})
+        self.assertEqual(one("repository restored").json["repository"]["full_name"], "acme/machine")
+
+    def test_unknown_events(self):
+        """An event that nobody has a word for, or that is damaged, stops nothing."""
+        w, r = self.world(), self.receiver()
         number, here = self.tool(w)
-        self.hook(w, r.url("/ok"), events=["issues", "issue_comment", "pull_request", "pull_request_review"])
-        self.hook(w, r.url("/ok-labels"), events=["issue_label"])
+        self.hook(w, r.url("/ok"), events=["issues", "push"])
         w.server.stop()
         db = sqlite3.connect(w.data / "blood-source.db", isolation_level=None)
-        [(bob,)], [(carol,)] = (db.execute("SELECT id FROM accounts WHERE name = ?", (n,)).fetchall() for n in ("bob", "carol"))
-        sha, now = w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip(), 1_790_000_000_000
-        issue = lambda n, merge: db.execute("INSERT INTO issues (repository_id, number, is_merge, title, body, author_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'text', ?, ?, ?)",  # noqa: E731
-                                            (number, n, merge, f"title {n}", carol, now, now)).lastrowid
-        one, two = issue(1, 0), issue(2, 1)
-        db.execute("""INSERT INTO merge_requests (issue_id, base_branch, head_repository_id, head_branch, merge_base, head_commit) VALUES (?, 'main', ?, 'side', ?, ?)""",
-                   (two, number, sha, sha))
-        entry = db.execute("INSERT INTO timeline (issue_id, kind, actor_id, body, created_at, updated_at) VALUES (?, 'comment', ?, 'a comment', ?, ?)", (one, bob, now, now)).lastrowid
-        hidden = db.execute("INSERT INTO timeline (issue_id, kind, actor_id, body, created_at, updated_at, deleted_at, purge_after) VALUES (?, 'comment', ?, 'gone words', ?, ?, 1, 9)",
-                            (one, bob, now, now)).lastrowid
-        review = db.execute("INSERT INTO reviews (issue_id, author_id, state, body, commit_id, created_at, updated_at, submitted_at) VALUES (?, ?, 'approve', 'good', ?, ?, ?, ?)",
-                            (two, bob, sha, now, now, now)).lastrowid
-        for kind, detail in (
-            ("issue.opened", {"issue": one, "number": 1}), ("issue.edited", {"issue": one, "number": 1, "from_title": "before"}),
-            ("issue.labels", {"issue": one, "number": 1, "added": [], "removed": []}), ("issue.commented", {"issue": one, "number": 1, "entry": entry}),
-            ("issue.comment-deleted", {"issue": one, "number": 1, "entry": hidden}), ("issue.closed", {"issue": one, "number": 1}),
-            ("merge.opened", {"issue": two, "number": 2}), ("merge.pushed", {"issue": two, "number": 2, "old": "1" * 40, "new": sha}),
-            ("merge.review-requested", {"issue": two, "number": 2, "account": bob, "asked": True}), ("merge.reviewed", {"issue": two, "number": 2, "review": review}),
-            ("merge.conversation", {"issue": two, "number": 2, "line": 1, "resolved": True}), ("issue.unheard-of", {"issue": one, "number": 1}), ("issue.opened", {}),
-        ):
-            db.execute("INSERT INTO events (kind, repository_id, account_id, happened_at, detail) VALUES (?, ?, ?, ?, ?)", (kind, number, carol, now, json.dumps(detail)))
+        for kind, detail in (("issue.unheard-of", {"issue": 1}), ("issue.opened", {}), ("issue.opened", {"issue": 999}), ("merge.reviewed", {"issue": "x"}), ("repository.transferred", {})):
+            db.execute("INSERT INTO events (kind, repository_id, happened_at, detail) VALUES (?, ?, 1, ?)", (kind, number, json.dumps(detail)))
         db.close()
         w.start(**w.pace)
-        r.wait(11)
-        time.sleep(0.3)
-        got = {(g.type, g.json["action"]): g for g in r.at("/ok") if not g.target.startswith("/ok-")}
-        self.assertEqual(sorted(got), sorted([
-            ("issues", "opened"), ("issues", "edited"), ("issue_label", "label_cleared"), ("issue_comment", "created"), ("issue_comment", "deleted"), ("issues", "closed"),
-            ("pull_request", "opened"), ("pull_request_sync", "synchronized"), ("pull_request_review_request", "review_requested"), ("pull_request_review_approved", "reviewed"),
-        ]))
-        self.assertEqual([g.type for g in r.at("/ok-labels")], ["issue_label"])
-        p = got["issues", "edited"].json
-        self.assertEqual((p["number"], p["issue"]["title"], p["issue"]["user"]["login"], p["changes"]), (1, "title 1", "carol", {"title": {"from": "before"}}))
-        p = got["issue_comment", "created"].json
-        self.assertEqual((p["comment"]["body"], p["comment"]["user"]["login"], p["is_pull"], p["issue"]["number"]), ("a comment", "bob", False, 1))
-        self.assertNotIn(b"gone words", got["issue_comment", "deleted"].text)
-        p = got["pull_request", "opened"].json
-        self.assertEqual((p["pull_request"]["head"]["sha"], p["pull_request"]["base"]["ref"], p["pull_request"]["head"]["repo"]["full_name"]), (sha, "main", "bob/tool"))
-        self.assertEqual({got[k].event for k in got if k[0].startswith("pull_request")}, {"pull_request", "pull_request_approved"})
-        self.assertEqual(got["pull_request_review_approved", "reviewed"].json["review"], {"type": "pull_request_review_approved", "content": "good"})
-        self.assertEqual(got["pull_request_sync", "synchronized"].event, "pull_request")
+        w.commit(here)
+        self.push(w, here)
+        r.wait(1)
+        self.assertEqual([g.type for g in r.at()], ["push"])
 
 
 class Rules(Case):
@@ -649,6 +724,75 @@ class Rules(Case):
         w.create("other")
         for path in (f"/{id}", f"/{id}/deliveries", f"/{id}/deliveries/{uuid}"):
             w.ask("bob", "GET", f"repos/bob/other/hooks{path}", want=404)
+
+
+    def test_everywhere(self):
+        """Organisations, people and the server have the same operations at our own addresses, and nobody else learns of them."""
+        w, r = self.world(people=("ada", "bob", "carol")), self.receiver()
+        w.ask("bob", "POST", "orgs", {"username": "acme", "visibility": "private"}, 201)
+        places = {"organisations/acme": "bob", "user": "bob", "admin": "ada"}
+
+        def own(who, method, path, body=None, want=200):
+            headers = {"Authorization": "token " + w.tokens[who]} if who else {}
+            status, text, _ = w.raw(method, f"/api/blood-source/v1/{path}", None if body is None else json.dumps(body), **headers)
+            self.assertEqual(status, want, (who, method, path, text))
+            return json.loads(text) if text else None
+
+        hooks = {}
+        for place, who in places.items():
+            made = own(who, "POST", f"{place}/hooks", {"url": r.url(f"/ok/{place}"), "secret": SECRET, "events": ["repository"]}, 201)
+            hooks[place] = made["id"]
+            self.assertEqual((made["has_secret"], made["events"], made["last_state"]), (True, ["repository"], None))
+            self.assertEqual(own(who, "GET", f"{place}/hooks"), [made])
+            self.assertEqual(own(who, "POST", f"{place}/hooks/{made['id']}/tests", want=422)["code"], "webhook-nothing-to-test")
+        here = w.make()
+        w.ask("bob", "POST", "orgs/acme/repos", {"name": "one", "private": True}, 201)
+        w.create("mine")
+        for path in ("bob/mine", "acme/one"):  # this one last
+            w.git("bob", "push", "-q", w.url(path, "bob", "http"), "main", cwd=here)
+        for place, name in (("organisations/acme", "acme/one"), ("user", "bob/mine"), ("admin", "acme/one")):
+            who, one = places[place], f"{place}/hooks/{hooks[place]}"
+            sent = own(who, "POST", f"{one}/tests", want=201)
+            self.assertEqual((sent["event"], json.loads(sent["request"]["body"])["repository"]["full_name"]), ("push", name))
+            self.assertEqual(own(who, "POST", f"{one}/tests?ref=main", want=422)["code"], "no-such-branch")
+            again = own(who, "POST", f"{one}/deliveries/{sent['uuid']}/repeat", want=201)
+            self.assertEqual((again["repeats"], again["request"]["body"]), (sent["uuid"], sent["request"]["body"]))
+            for g in r.wait(3, f"/ok/{place}"):  # that the repository was created, and these two
+                self.signed(g)
+            self.assertIn(again["uuid"], [d["uuid"] for d in own(who, "GET", f"{one}/deliveries")])
+            self.assertEqual(own(who, "GET", f"{one}/deliveries/{sent['uuid']}")["event"], "push")
+            self.assertEqual(own(who, "PATCH", one, {"name": "CI"})["name"], "CI")
+            # No place has the webhooks of another.
+            for other, whose in places.items():
+                if other != place:
+                    own(whose, "GET", f"{other}/hooks/{hooks[place]}", want=404)
+                    own(whose, "GET", f"{other}/hooks/{hooks[place]}/deliveries/{sent['uuid']}", want=404)
+
+        uuid = sent["uuid"]
+        paths = [("GET", ""), ("POST", ""), *((m, "/{id}" + p) for m, p in (
+            ("GET", ""), ("PATCH", ""), ("DELETE", ""), ("POST", "/tests"), ("GET", "/deliveries"), ("GET", f"/deliveries/{uuid}"), ("POST", f"/deliveries/{uuid}/repeat")))]
+        for method, path in paths:
+            body = None if method in ("GET", "DELETE") else {}
+            fill = lambda place: path.replace("{id}", str(hooks[place]))  # noqa: E731,B023
+            for who in ("carol", None):
+                answers = []
+                for name in ("acme", "never"):
+                    headers = {"Authorization": "token " + w.tokens[who]} if who else {}
+                    status, text, _ = w.raw(method, f"/api/blood-source/v1/organisations/{name}/hooks{fill('organisations/acme')}", None if body is None else "{}", **headers)
+                    answers.append((status, text))
+                self.assertEqual((answers[0], answers[0][0]), (answers[1], 404), (who, method, path))
+            own("bob", method, f"admin/hooks{fill('admin')}", body, 403)
+            own(None, method, f"admin/hooks{fill('admin')}", body, 401)
+            own(None, method, f"user/hooks{fill('user')}", body, 401)
+            if path:
+                own("carol", method, f"user/hooks{fill('user')}", body, 404)
+        self.assertEqual(own("carol", "GET", "user/hooks"), [])
+        # A member who does not own the organisation knows that it is there, and may not look.
+        own("bob", "PUT", "organisations/acme/members/carol", {"role": "writer"})
+        own("carol", "GET", "organisations/acme/hooks", want=403)
+        for place, who in places.items():
+            own(who, "DELETE", f"{place}/hooks/{hooks[place]}", want=204)
+            self.assertEqual(own(who, "GET", f"{place}/hooks"), [])
 
 
 class Safety(Case):

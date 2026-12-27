@@ -189,9 +189,17 @@ Deleting the branch afterwards is a change of its own. It does not happen to the
 - **Internal addresses are refused**: loopback, link-local, private, shared (100.64/10), multicast, reserved, and all of these inside IPv6. The name is looked up when a webhook is saved and again before every try. Every address in the answer is checked, and the connection goes to one that was checked, so DNS that changes its mind in between changes nothing. Redirects are not followed. The log shows them as failed, with where they would have led. `webhooks.allowed_hosts` in the configuration names hosts and networks that are allowed all the same.
 - **The payload has only what belongs to the repository of the webhook, or what everybody may read.** Whoever may set up a webhook may read all of that. A fork or a source branch in a repository that not everybody may read is not named, and `repository.forked` with a private fork is not sent at all. Accounts look as they do to strangers.
 - **Secrets are encrypted** with AES-256-GCM and the key in `<data>/secret-key`, which the first start makes. The backup has that file. It protects a copy of the database alone, not one of the whole data directory. They are never shown again. This holds for the header `Authorization` too, which goes away when only the address changes.
-- **Not sent, because receivers have no word for it:** transferred and restored repositories, changed settings, restored comments, conversations that are resolved, reviews that are dismissed, and changed texts of reviews. A draft that becomes ready is an `edited` merge request.
+- **One JSON for each thing.** Issues, merge requests, comments and reviews look in a payload as the API answers them to a stranger. `bs.web` has the shapes (`issue_shapes.blood`, `pulls.blood`, `reviews.blood`), and `bs.hooks` has none of its own.
+- **Our own words.** Forgejo 17.0.5 and Gitea 28.5.0 send nothing for these, so receivers may ignore them:
+  - `repository` with `transferred` (`changes.owner.from`, `changes.full_name.from`) and `restored`. Whoever had the repository before a transfer hears nothing of it, because it is not theirs any more.
+  - `pull_request_comment` with `resolved` and `unresolved` for a conversation.
+  - A review with `dismissed` and `undismissed`, with the whole review in `dismissed_review`. A dismissed approval is sent as `pull_request_comment`, not as `pull_request_approved`: some receivers look at that word alone, and would take it for an approval.
+- **Not sent, because receivers have no word for it:** changed settings, restored issues and comments, and changed texts of reviews. A draft that becomes ready is an `edited` merge request.
+- **Compared with real servers.** `tests/hooks/steps.py` does what people do with a repository, step by step. `tests/hooks/run.py` checks what comes of each step. `tests/hooks/compare.py record forgejo` (or `gitea`) plays the same steps on that server in Podman, and `compare.py with forgejo` prints what differs. It does not run in CI.
 
-Whoever administers a repository sets up its webhooks, and sees their log also while it is archived. Those of an organisation belong to its owners, those of a person to that person, and those of the server to its administrators. One place can have 50.
+The pages are in the settings of each place: [WEB.md](WEB.md#webhooks).
+
+Whoever administers a repository sets up its webhooks, and sees their log also while it is archived. Those of an organisation belong to its owners, those of a person to that person, and those of the server to its administrators. One place can have 50. A test sends a push of the newest commit. For an organisation, a person or the server, it is one of the repository there that was pushed to last, and without any repository there is nothing to test.
 
 ## Events
 

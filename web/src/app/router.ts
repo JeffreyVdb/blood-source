@@ -65,6 +65,8 @@ export const ROUTES = [
   page('/admin', loadAdministration),
   page('/admin/:section', loadAdministration),
   page('/admin/people/:name', loadAdministration),
+  page('/admin/hooks/:hook', loadAdministration),
+  page('/admin/hooks/:hook/deliveries/:uuid', loadAdministration),
   page('/explore/:what', () => import('../features/explore/ExplorePage')),
   { path: '/licences', component: lazy(() => import('../features/licences/LicencesPage')) },
   page('/repo/create', () => import('../features/new-repository/NewRepositoryPage')),
