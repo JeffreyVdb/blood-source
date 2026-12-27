@@ -1,4 +1,5 @@
 import { createMemo, lazy, Match, Show, Switch } from 'solid-js';
+import { number } from '../../app/language';
 import type { EmptyData } from '../../api/shapes';
 import type { HomeAnswer } from '../../api/shapes-source';
 import { Answered } from '../../app/Answered';
@@ -56,7 +57,7 @@ function Home(props: { data: HomeAnswer }) {
             <Icon name="commit" />
             <Show when={commits() !== null} fallback="Commits">
               <span>
-                <strong class="num">{commits()?.toLocaleString('en-GB')}</strong>{' '}
+                <strong class="num">{number(commits() ?? 0)}</strong>{' '}
                 {commits() === 1 ? 'commit' : 'commits'}
               </span>
             </Show>

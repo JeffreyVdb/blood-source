@@ -23,7 +23,7 @@
 .member-tools {
   display: flex;
   gap: var(--s2);
-  margin-left: auto;
+  margin-inline-start: auto;
 }
 .member-tools .input {
   width: auto;

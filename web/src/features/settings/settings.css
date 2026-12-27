@@ -127,7 +127,8 @@
   display: flex;
   align-items: center;
   gap: var(--s2);
-  padding: var(--s1) var(--s1) var(--s1) var(--s4);
+  padding-block: var(--s1);
+  padding-inline: var(--s4) var(--s1);
   border-radius: var(--r-control);
   background: var(--paper);
 }
@@ -200,7 +201,7 @@ details[open] > summary {
 .steps {
   display: grid;
   gap: var(--s3);
-  padding-left: 1.3em;
+  padding-inline-start: 1.3em;
   list-style: decimal;
 }
 .steps > li > :not(:first-child) {
@@ -239,7 +240,7 @@ details[open] > summary {
   gap: var(--s2);
 }
 .collected-list li {
-  padding-right: 2px;
+  padding-inline-end: 2px;
   overflow-wrap: anywhere;
 }
 .collected-list button {
@@ -276,11 +277,11 @@ details[open] > summary {
 .search .icon {
   position: absolute;
   top: calc(50% - 0.625em);
-  left: 12px;
+  inset-inline-start: 12px;
   pointer-events: none;
 }
 .search .input {
-  padding-left: 42px;
+  padding-inline-start: 42px;
 }
 .person-head,
 .agent-head {

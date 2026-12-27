@@ -6,7 +6,7 @@
   gap: var(--s2);
 }
 .compare-tools > nav {
-  margin-left: var(--s3);
+  margin-inline-start: var(--s3);
 }
 .compare-words {
   overflow-wrap: anywhere;
@@ -25,6 +25,6 @@
 }
 @media (max-width: 640px) {
   .compare-tools > nav {
-    margin-left: 0;
+    margin-inline-start: 0;
   }
 }

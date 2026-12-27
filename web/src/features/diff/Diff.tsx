@@ -1,4 +1,5 @@
 import { useLocation, useNavigate, usePreloadRoute } from '@solidjs/router';
+import { number } from '../../app/language';
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
 import type { Repo } from '../../api/shapes';
 import type { Diff as DiffData } from '../../api/shapes-history';
@@ -184,10 +185,7 @@ export function Diff(props: { repo: Repo; diff: DiffData; ignoresSpace: boolean 
       ref={(element) => (box = element)}
     >
       <div class="diff-tools">
-        <h2>
-          {props.diff.total === 1 ? '1 file' : `${props.diff.total.toLocaleString('en-GB')} files`}{' '}
-          changed
-        </h2>
+        <h2>{props.diff.total === 1 ? '1 file' : `${number(props.diff.total)} files`} changed</h2>
         <Counts additions={props.diff.additions} deletions={props.diff.deletions} />
         <div class="diff-tools-end">
           <button
@@ -301,8 +299,8 @@ function FileList(props: { files: FileState[]; total: number; onGo: (path: strin
         </ul>
         <Show when={props.files.length < props.total}>
           <p class="diff-words muted">
-            The first {props.files.length.toLocaleString('en-GB')} of{' '}
-            {props.total.toLocaleString('en-GB')} files. The others follow below.
+            The first {number(props.files.length)} of {number(props.total)} files. The others follow
+            below.
           </p>
         </Show>
       </Show>
@@ -374,7 +372,7 @@ function MoreFiles(props: { left: number; busy: boolean; wrong: string; onMore: 
         aria-busy={props.busy ? 'true' : 'false'}
         onClick={() => props.onMore()}
       >
-        {props.wrong ? 'Try again' : `Show ${props.left.toLocaleString('en-GB')} more files`}
+        {props.wrong ? 'Try again' : `Show ${number(props.left)} more files`}
       </button>
     </div>
   );

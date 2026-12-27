@@ -1,3 +1,4 @@
+import { dateAndMinute } from '../../app/language';
 import { useLocation } from '@solidjs/router';
 import { createMemo, createSignal, Match, onSettled, Show, Switch } from 'solid-js';
 import { ApiError, inWords } from '../../api/client';
@@ -101,11 +102,7 @@ export default function InvitePage() {
 }
 
 function Accept(props: { code: string; invitation: Invitation; provider: Provider | null }) {
-  const until = () =>
-    props.invitation.expires_at.toLocaleString(undefined, {
-      dateStyle: 'long',
-      timeStyle: 'short',
-    });
+  const until = () => dateAndMinute(props.invitation.expires_at);
 
   return (
     <div class="sign-in">

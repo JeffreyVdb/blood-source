@@ -151,6 +151,11 @@ def beside_a_server_that_works():
             ops.run("maintenance", "run", "ann/two", "--data", data, *(["--full"] if n % 2 else []))
 
         threads = [threading.Thread(target=guarded(step)) for step in (push, create, maintain)]
+        # It counts the commits that were there before it, and doctor says so until that is done.
+        settled = time.monotonic() + 30
+        while any("not counted yet" in text for _, text in said(data)):
+            assert time.monotonic() < settled, "the server does not count the commits"
+            time.sleep(0.1)
         try:
             for t in threads:
                 t.start()

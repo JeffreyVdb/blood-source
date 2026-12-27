@@ -1,3 +1,4 @@
+import { fullDate } from '../../app/language';
 import type { CommitRow } from '../../api/shapes-history';
 
 export interface Day {
@@ -6,15 +7,13 @@ export interface Day {
   rows: CommitRow[];
 }
 
-const words = new Intl.DateTimeFormat('en-GB', { dateStyle: 'full' });
-
 /** Commits that follow each other and are of the same day, by the clock of whoever looks. */
 export function byDay(rows: readonly CommitRow[]): Day[] {
   const days: Day[] = [];
   let last = '';
   for (const row of rows) {
     const date = new Date(row.committed_at);
-    const day = Number.isNaN(date.getTime()) ? 'Unknown day' : words.format(date);
+    const day = Number.isNaN(date.getTime()) ? 'Unknown day' : fullDate(date);
     // The clocks of people differ, so a day can come more than once.
     if (day !== last) days.push({ id: row.id, words: day, rows: [] });
     last = day;

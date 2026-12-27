@@ -1,4 +1,5 @@
 import type { Activity } from '../../api/shapes-people';
+import { calendar, number } from '../../app/language';
 
 /** The days of a heat map: where each one lies, how much was done, and what to call it. */
 
@@ -65,29 +66,14 @@ export function daysOf(activity: Activity, scale: Scale): Day[] {
   return days;
 }
 
-export const WEEKDAYS = [
-  'Monday',
-  'Tuesday',
-  'Wednesday',
-  'Thursday',
-  'Friday',
-  'Saturday',
-  'Sunday',
-];
-
-const monthName = new Intl.DateTimeFormat('en-GB', { month: 'short', timeZone: 'UTC' });
-const monthAndYear = new Intl.DateTimeFormat('en-GB', {
-  month: 'long',
-  year: 'numeric',
-  timeZone: 'UTC',
-});
-const whole = new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeZone: 'UTC' });
-const plain = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeZone: 'UTC' });
+/** 5 January 1970 was a Monday. */
+export const weekdays = (): string[] =>
+  Array.from({ length: 7 }, (_, at) => calendar.weekday((4 + at) * DAY_MS));
 
 /** 'Sunday 1 March 2026' */
-export const dayInFull = (date: string) => whole.format(parse(date)).replace(',', '');
+export const dayInFull = (date: string) => calendar.full(parse(date)).replace(',', '');
 /** '1 March 2026' */
-export const dayPlain = (date: string) => plain.format(parse(date));
+export const dayPlain = (date: string) => calendar.long(parse(date));
 
 /** Where the names of the months go. One without room before the next is left out. */
 export function monthsOf(days: Day[]): { words: string; week: number }[] {
@@ -100,7 +86,7 @@ export function monthsOf(days: Day[]): { words: string; week: number }[] {
     // A month that begins within a week is named at the next column, where its days are most.
     const week = day.weekday === 0 || months.length === 0 ? day.week : day.week + 1;
     if (months.length === 1 && week - (months[0]?.week ?? 0) < 3) months.pop();
-    months.push({ words: monthName.format(parse(day.date)), week });
+    months.push({ words: calendar.month(parse(day.date)), week });
   }
   const end = days.at(-1)?.week ?? 0;
   return months.filter((month) => month.week <= end - 1);
@@ -121,7 +107,7 @@ export function byMonth(activity: Activity): Month[] {
     const key = date.slice(0, 7);
     const now = months.get(key) ?? {
       month: key,
-      words: monthAndYear.format(parse(date)),
+      words: calendar.monthAndYear(parse(date)),
       commits: 0,
       days: 0,
     };
@@ -134,9 +120,7 @@ export function byMonth(activity: Activity): Month[] {
 }
 
 export const commitsInWords = (count: number) =>
-  count === 0
-    ? 'No commits'
-    : `${count.toLocaleString('en-GB')} ${count === 1 ? 'commit' : 'commits'}`;
+  count === 0 ? 'No commits' : `${number(count)} ${count === 1 ? 'commit' : 'commits'}`;
 
 /** The heading of the map in a sentence or two. */
 export function summary(activity: Activity): string {

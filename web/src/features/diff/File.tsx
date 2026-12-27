@@ -1,4 +1,5 @@
 import { createEffect, createMemo, createSignal, Match, onSettled, Show, Switch } from 'solid-js';
+import { number } from '../../app/language';
 import type { Repo } from '../../api/shapes';
 import type { Diff, FileChange } from '../../api/shapes-history';
 import { encodePath, repoAddress } from '../../app/addresses';
@@ -6,6 +7,7 @@ import { sizeInWords } from '../../app/size';
 import { sizes } from '../../design/sizes';
 import { CopyButton } from '../../design/CopyButton';
 import { Icon, type IconName } from '../../design/Icon';
+import { LINE } from '../../design/lines';
 import { soon, watchNear } from '../../design/near';
 import { Images } from './Images';
 import { Lines } from './Lines';
@@ -24,8 +26,8 @@ export const KINDS: Record<FileChange['kind'], { icon: IconName; words: string }
 export function Counts(props: { additions: number; deletions: number }) {
   return (
     <span class="counts num">
-      <span class="plus">+{props.additions.toLocaleString('en-GB')}</span>{' '}
-      <span class="minus">−{props.deletions.toLocaleString('en-GB')}</span>
+      <span class="plus">+{number(props.additions)}</span>{' '}
+      <span class="minus">−{number(props.deletions)}</span>
     </span>
   );
 }
@@ -55,7 +57,7 @@ export function File(props: Props) {
     if (state === 'large') return 130;
     if (binary && isImage(file().new ?? file().old)) return 400;
     const lines = hunks.reduce((sum, hunk) => sum + hunk.lines.length + 2, 0);
-    return 52 + 22 * Math.max(2, lines || Math.min(additions + deletions, 1000));
+    return 52 + LINE * Math.max(2, lines || Math.min(additions + deletions, 1000));
   };
   const [asked, setAsked] = createSignal(false);
   const isMade = () => props.isFirst || asked();
@@ -179,7 +181,7 @@ function Body(props: Props) {
   const isLfs = () => Boolean(file().old?.lfs || file().new?.lfs);
   const hasImage = () => file().binary && (isImage(file().old) || isImage(file().new));
   const hasLines = () => file().hunks.length > 0;
-  const changed = () => (file().additions + file().deletions).toLocaleString('en-GB');
+  const changed = () => number(file().additions + file().deletions);
   const lines = () => (
     <Lines
       state={props.state}

@@ -1,16 +1,14 @@
 import { createEffect, createMemo, For, onSettled, Show } from 'solid-js';
+import { number } from '../../app/language';
 import { sizes } from '../../design/sizes';
 import { Icon } from '../../design/Icon';
-import { widest } from '../../design/lines';
+import { LINE, widest } from '../../design/lines';
 import { isPhone } from '../../design/media';
 import { watchNear } from '../../design/near';
 import { putGutter, putLines } from './paint';
 import type { Place } from './place';
 import { blocks, itemsOf, pairs, type Gap, type Item, type Line } from './rows';
 import { STEP, type FileState } from './state';
-
-/** The height of a line, as LINE in design/Code.tsx. */
-const LINE = 22;
 
 type Marked = Pick<Place, 'side' | 'from' | 'to'>;
 type Column = 'both' | 'old' | 'new';
@@ -121,7 +119,7 @@ function Side(
 }
 
 function GapRow(props: { state: FileState; gap: Gap; column: Column }) {
-  const many = () => `${props.gap.count.toLocaleString('en-GB')} unchanged lines`;
+  const many = () => `${number(props.gap.count)} unchanged lines`;
   const open = (which: 'above' | 'below' | 'all') => void props.state.open(props.gap, which);
   return (
     <div class="gap">

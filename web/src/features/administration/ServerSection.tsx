@@ -1,4 +1,5 @@
 import { For, Show } from 'solid-js';
+import { number } from '../../app/language';
 import type { ServerData, Trouble } from '../../api/shapes-settings';
 import { repoAddress } from '../../app/addresses';
 import { Icon, State } from '../../design/Icon';
@@ -6,8 +7,6 @@ import { Time } from '../../design/Time';
 import { NotOffered, Part } from '../settings/parts';
 import { sizeInWords } from '../../app/size';
 import { counted } from '../settings/words';
-
-const number = (value: number) => value.toLocaleString('en-GB');
 
 export default function ServerSection(props: { data: ServerData }) {
   const status = () => props.data.status;

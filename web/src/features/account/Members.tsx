@@ -1,4 +1,5 @@
 import { createSignal, For, Show } from 'solid-js';
+import { number } from '../../app/language';
 import { inWords } from '../../api/client';
 import { change } from '../../api/page';
 import type { ListOf, May, Member } from '../../api/shapes-people';
@@ -17,7 +18,7 @@ export function Members(props: { organisation: string; members: ListOf<Member>; 
     <section class="sheet">
       <header>
         <h2>
-          Members <span class="count num">{props.members.total.toLocaleString('en-GB')}</span>
+          Members <span class="count num">{number(props.members.total)}</span>
         </h2>
         <Show when={props.may.settings}>
           <a href={base()}>Manage</a>
@@ -47,7 +48,7 @@ export function Members(props: { organisation: string; members: ListOf<Member>; 
         </ul>
         <Show when={props.members.more}>
           <p class="panel small muted">
-            And {(props.members.total - props.members.items.length).toLocaleString('en-GB')} more.
+            And {number(props.members.total - props.members.items.length)} more.
           </p>
         </Show>
       </Show>

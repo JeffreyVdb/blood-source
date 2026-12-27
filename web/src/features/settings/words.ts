@@ -1,4 +1,5 @@
 import { sizeInWords } from '../../app/size';
+import { dateInWords, number } from '../../app/language';
 import type { ApiError } from '../../api/client';
 import type { Wrong } from '../../app/form';
 
@@ -12,14 +13,12 @@ export const belongsTo =
 export const measuredInWords = (bytes: number) =>
   bytes > 0 ? sizeInWords(bytes) : 'Not measured yet';
 
-const day = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long' });
-
 /** '3 March 2026', in the clock of the browser. */
-export const dayInWords = (at: string) => day.format(Date.parse(at));
+export const dayInWords = (at: string) => dateInWords(Date.parse(at));
 
 /** `2 people`, `1 person`. */
 export const counted = (count: number, one: string, many = `${one}s`) =>
-  `${count.toLocaleString('en-GB')} ${count === 1 ? one : many}`;
+  `${number(count)} ${count === 1 ? one : many}`;
 
 /** What a browser calls itself, in words that people know. */
 export function browserInWords(agent: string): string {

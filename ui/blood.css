@@ -17,6 +17,8 @@ a:hover{color:var(--act-hover);text-decoration-thickness:3px}
 code,kbd,samp,pre{font-family:var(--mono);font-size:var(--t-code)}
 .num{font-variant-numeric:tabular-nums}
 .sr{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+/* What points along the line, and the graph, which begins where lines begin */
+[dir=rtl] :is(.toward,.graph){transform:scaleX(-1)}
 .icon{width:1.25em;height:1.25em;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 
 /* Type */
@@ -35,7 +37,7 @@ code,kbd,samp,pre{font-family:var(--mono);font-size:var(--t-code)}
 .wordmark img{width:34px;height:34px}
 
 /* Skip link: the first thing in a page, seen only with keyboard focus */
-.skip{position:absolute;top:8px;left:8px;z-index:9;transform:translateY(-200%)}
+.skip{position:absolute;top:8px;inset-inline-start:8px;z-index:9;transform:translateY(-200%)}
 .skip:focus{transform:none}
 
 /* Bar */
@@ -45,15 +47,15 @@ code,kbd,samp,pre{font-family:var(--mono);font-size:var(--t-code)}
 .bar nav a:hover,.bar-link:hover{background:var(--hover);color:var(--ink)}
 .bar nav a[aria-current]{background:var(--clot);color:var(--bone)}
 /* The way to everything else, in the middle of the bar: it looks like the field that it opens */
-.bar-search{display:flex;align-items:center;gap:var(--s2);flex:0 1 380px;min-width:0;height:var(--control);margin-left:auto;padding:0 6px 0 var(--s3);border:1.5px solid var(--line);border-radius:var(--r-full);background:var(--hover);color:var(--ink);text-align:left;cursor:pointer}
+.bar-search{display:flex;align-items:center;gap:var(--s2);flex:0 1 380px;min-width:0;height:var(--control);margin-inline-start:auto;padding-block:0;padding-inline:var(--s3) 6px;border:1.5px solid var(--line);border-radius:var(--r-full);background:var(--hover);color:var(--ink);text-align:start;cursor:pointer}
 .bar-search:hover{border-color:var(--ink)}
 .bar-search-words{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bar-search kbd{padding:2px 8px;border-radius:var(--r-full);background:var(--ground);white-space:nowrap}
-.bar-end{display:flex;align-items:center;gap:var(--s1);margin-left:auto}
+.bar-end{display:flex;align-items:center;gap:var(--s1);margin-inline-start:auto}
 .bar-link{border:0;background:none;cursor:pointer;white-space:nowrap}
 .bar-link[aria-expanded=true],.bar-link:has(+:popover-open){background:var(--hover)}
 /* Whoever is signed in. On a phone the name is only in the menu. */
-.account-button{padding-left:6px}
+.account-button{padding-inline-start:6px}
 .account-name{max-width:14em;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 /* A question is on its way. Only seen when the answer takes longer than 200 ms. */
 .progress{position:fixed;inset:0 0 auto;z-index:8;height:4px;background:var(--plasma);opacity:0;transform:scaleX(0);transform-origin:0 0;pointer-events:none}
@@ -98,7 +100,7 @@ kbd{font-size:.8125rem}
 .input:hover{border-color:var(--ink)}
 .input:focus-visible{outline-offset:0;border-radius:var(--r-control)}
 .input[aria-invalid=true]{padding:7px 11px;border:2.5px solid var(--clot)}
-select.input{appearance:none;padding-right:36px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(-45deg,transparent 50%,currentColor 50%);background-size:6px 6px;background-position:right 18px center,right 12px center;background-repeat:no-repeat}
+select.input{appearance:none;padding-inline-end:36px;background-image:linear-gradient(45deg,transparent 50%,currentColor 50%),linear-gradient(-45deg,transparent 50%,currentColor 50%);background-size:6px 6px;background-position:right 18px center,right 12px center;background-repeat:no-repeat}
 .hint{color:var(--muted);font-size:var(--t-small)}
 .error{display:flex;gap:6px;align-items:start;font-size:var(--t-small);font-weight:600}
 /* The line under a field. It is always there, so an error moves nothing. */
@@ -123,40 +125,40 @@ textarea.input{line-height:1.5;resize:vertical}
 /* Sheets and rows */
 .sheet{background:var(--sheet);color:var(--ink);border:1px solid var(--line);border-radius:var(--r-sheet);overflow:hidden}
 .sheet>header{display:flex;align-items:center;gap:var(--s3);min-height:52px;padding:var(--s2) var(--s4);border-bottom:1px solid var(--line);font-weight:650}
-.sheet>header>:last-child:not(:first-child){margin-left:auto}
+.sheet>header>:last-child:not(:first-child){margin-inline-start:auto}
 .rows>li{display:flex;align-items:center;gap:var(--s3);min-height:44px;padding:var(--s2) var(--s4)}
 .rows>li+li{border-top:1px solid var(--line)}
 @media (max-width:640px){.rows>li{flex-wrap:wrap}.bar nav:not(footer nav){order:3;flex:1 0 100%;flex-wrap:nowrap;overflow-x:auto}}
 .rows a{color:var(--ink);font-weight:600;text-decoration:none}
 .rows a:hover{text-decoration:underline}
-.rows .end{margin-left:auto;color:var(--muted)}
+.rows .end{margin-inline-start:auto;color:var(--muted)}
 .float{box-shadow:var(--float);border-color:var(--control-edge)}
 .panel{padding:var(--s4) var(--s5)}
 
 /* A table in a sheet. It scrolls sideways in itself, never the page. */
 .table{overflow-x:auto}
 .table table,.tree table{width:100%;border-collapse:collapse}
-.table th{padding:var(--s2) var(--s4);color:var(--muted);font-size:var(--t-small);font-weight:600;text-align:left;white-space:nowrap}
+.table th{padding:var(--s2) var(--s4);color:var(--muted);font-size:var(--t-small);font-weight:600;text-align:start;white-space:nowrap}
 .table td{padding:10px var(--s4);border-top:1px solid var(--line);vertical-align:top}
-.table .num{text-align:right}
+.table .num{text-align:end}
 
 /* Files: the name, the commit that changed it last, and when */
 .tree table{table-layout:fixed}
 .tree tr+tr td{border-top:1px solid var(--line)}
 .tree tbody tr:hover{background:var(--hover)}
-.tree td{height:40px;padding:0 var(--s4) 0 0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tree td{height:40px;padding-block:0;padding-inline:0 var(--s4);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .tree a{color:var(--ink);text-decoration:none}
 .tree a:hover{text-decoration:underline}
 .tree a:focus-visible{outline-offset:-3px}
 .tree-name{width:34%}
-.tree .tree-name{padding-left:var(--s4)}
+.tree .tree-name{padding-inline-start:var(--s4)}
 .tree-name a{display:inline-block;max-width:calc(100% - 32px);overflow:hidden;text-overflow:ellipsis;font-weight:600;line-height:38px;vertical-align:middle}
 .tree-name>a:only-child{max-width:100%}
 .tree-commit a{display:block;overflow:hidden;text-overflow:ellipsis;color:var(--muted);line-height:38px}
 .tree-commit a:hover{color:var(--ink)}
-.tree .tree-time{width:9.5em;color:var(--muted);text-align:right}
+.tree .tree-time{width:9.5em;color:var(--muted);text-align:end}
 .tree-cut{padding:var(--s3) var(--s4);border-top:1px solid var(--line);color:var(--muted)}
-.file-icon{display:inline-block;width:20px;margin-right:var(--s3);color:var(--muted);vertical-align:middle}
+.file-icon{display:inline-block;width:20px;margin-inline-end:var(--s3);color:var(--muted);vertical-align:middle}
 .file-icon .icon{width:20px;height:20px}
 .file-icon.dir .icon,.file-icon.submodule .icon{fill:var(--hover);color:var(--act)}
 .last-commit a{color:var(--ink);text-decoration:none}
@@ -187,7 +189,7 @@ textarea.input{line-height:1.5;resize:vertical}
 .menu.list{min-width:220px;padding:var(--s2)}
 .menu.panel{width:min(440px,calc(100vw - 16px));padding:var(--s4)}
 .menu.panel:popover-open{display:grid;gap:var(--s3)}
-.menu.list>a,.menu.list>button{display:flex;align-items:center;gap:10px;width:100%;min-height:var(--control);padding:0 var(--s3);border:0;border-radius:var(--r-control);background:none;color:var(--ink);font-weight:500;text-align:left;text-decoration:none;cursor:pointer}
+.menu.list>a,.menu.list>button{display:flex;align-items:center;gap:10px;width:100%;min-height:var(--control);padding:0 var(--s3);border:0;border-radius:var(--r-control);background:none;color:var(--ink);font-weight:500;text-align:start;text-decoration:none;cursor:pointer}
 .menu.list>a:hover,.menu.list>button:hover{background:var(--hover)}
 .menu.list>:focus-visible{outline-offset:-3px}
 .menu-note{padding:var(--s2) var(--s3) var(--s3);margin-bottom:var(--s2);border-bottom:1px solid var(--line)}
@@ -199,7 +201,7 @@ textarea.input{line-height:1.5;resize:vertical}
 .dialog::backdrop{background:rgb(58 5 16/.45)}
 .dialog-body{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s3);padding:var(--s4) var(--s5) var(--s5)}
 .dialog-body>header{display:flex;align-items:center;justify-content:space-between}
-.dialog-body>header>.icon-button{margin-right:-10px}
+.dialog-body>header>.icon-button{margin-inline-end:-10px}
 .dialog.top{width:min(680px,calc(100vw - 24px));margin-top:max(12px,10vh);overflow:hidden}
 .dialog.top .dialog-body{gap:0;padding:0}
 .help{display:grid;gap:var(--s4)}
@@ -220,12 +222,12 @@ textarea.input{line-height:1.5;resize:vertical}
 .picker-choice[aria-selected=true]{background:var(--hover);box-shadow:inset 0 0 0 1.5px var(--control-edge)}
 .picker-words{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .picker-more{flex:1;min-width:0;overflow:hidden;color:var(--muted);font-size:var(--t-small);text-overflow:ellipsis;white-space:nowrap}
-.picker-choice .keys,.picker-choice .label{margin-left:auto}
+.picker-choice .keys,.picker-choice .label{margin-inline-start:auto}
 .picker-none>p{padding:var(--s4) var(--s5) var(--s5)}
 
 /* What was just done, for a moment, in a corner */
-.toasts{position:fixed;right:var(--s4);bottom:var(--s4);z-index:7;display:grid;gap:var(--s2);max-width:min(420px,calc(100vw - 32px))}
-.toast{display:flex;align-items:center;gap:var(--s3);padding:var(--s2) var(--s2) var(--s2) var(--s4);border-radius:var(--r-sheet);animation:rise .2s var(--ease)}
+.toasts{position:fixed;inset-inline-end:var(--s4);bottom:var(--s4);z-index:7;display:grid;gap:var(--s2);max-width:min(420px,calc(100vw - 32px))}
+.toast{display:flex;align-items:center;gap:var(--s3);padding-block:var(--s2);padding-inline:var(--s4) var(--s2);border-radius:var(--r-sheet);animation:rise .2s var(--ease)}
 .toast p{flex:1}
 @keyframes rise{from{opacity:0;transform:translateY(8px)}}
 
@@ -263,7 +265,7 @@ textarea.input{line-height:1.5;resize:vertical}
 .crumbs a:hover{text-decoration:underline}
 /* Where in the history, and what one can do with the files there */
 .source-tools{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s4)}
-.source-tools-end{display:flex;gap:var(--s2);margin-left:auto}
+.source-tools-end{display:flex;gap:var(--s2);margin-inline-start:auto}
 .ref-button{min-width:0;max-width:min(100%,360px);padding:0 14px}
 .ref-name{overflow:hidden;text-overflow:ellipsis}
 .count-link{display:inline-flex;align-items:center;gap:var(--s2);min-height:var(--control);color:var(--ink);text-decoration:none}
@@ -289,7 +291,7 @@ textarea.input{line-height:1.5;resize:vertical}
 /* States: each has its own shape, lightness and word */
 .state{display:inline-flex;align-items:center;gap:var(--s2);font-weight:600;white-space:nowrap}
 .state svg{width:22px;height:22px;flex:none}
-.pill{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding:0 12px 0 9px;border-radius:var(--r-full);font-size:var(--t-small);font-weight:650;white-space:nowrap}
+.pill{display:inline-flex;align-items:center;gap:6px;min-height:28px;padding-block:0;padding-inline:9px 12px;border-radius:var(--r-full);font-size:var(--t-small);font-weight:650;white-space:nowrap}
 .pill.open{border:1.5px solid var(--pass);color:var(--pass);background:var(--paper)}
 .pill.merged{background:var(--scarlet);color:var(--bone)}
 .pill.closed{background:var(--clot);color:var(--bone)}
@@ -311,11 +313,11 @@ pre.code{padding:var(--s4)}
 .code i,.diff i{font-style:normal}
 .kw{color:var(--syn-keyword);font-weight:700}.ty,.at{color:var(--syn-type)}.fn{color:var(--syn-function);font-weight:700}
 .st{color:var(--syn-string)}.nu{color:var(--syn-number)}.co{color:var(--syn-comment)}
-.code>.n{display:inline-block;width:3em;padding-right:1.2em;color:var(--muted);text-align:right;user-select:none}
+.code>.n{display:inline-block;width:3em;padding-inline-end:1.2em;color:var(--muted);text-align:end;user-select:none}
 .diff{display:grid;grid-template-columns:auto auto 1fr;min-width:max-content;font-family:var(--mono);font-size:var(--t-code)}
 .diff>div{display:grid;grid-template-columns:subgrid;grid-column:1/-1}
 .diff span{padding:1px 10px;white-space:pre}
-.diff .n{color:var(--muted);text-align:right;user-select:none}
+.diff .n{color:var(--muted);text-align:end;user-select:none}
 .diff .add{background:var(--added)}.diff .del{background:var(--removed)}
 .diff mark{color:inherit;border-radius:3px;background:var(--added-word)}.diff .del mark{background:var(--removed-word)}
 .hit{background:var(--plasma);color:var(--clot);border-radius:3px}
@@ -324,27 +326,27 @@ pre.code{padding:var(--s4)}
    the width of the widest line have to be said here. */
 .lines-box{position:relative}
 .code-sheet{overflow:clip}
-.lines{position:relative;overflow-x:auto;background:var(--sheet);font:400 var(--t-code)/22px var(--mono);tab-size:4}
+.lines{direction:ltr;position:relative;overflow-x:auto;background:var(--sheet);font:400 var(--t-code)/var(--code-line) var(--mono);tab-size:4}
 .lines:focus-visible{outline-offset:-3px}
-.lines .block{display:flex;width:max-content;min-width:max(100%,calc((var(--digits) + var(--columns))*1ch + 56px));height:calc(var(--lines)*22px);content-visibility:auto;contain-intrinsic-size:auto none auto calc(var(--lines)*22px)}
-.lines .numbers{position:sticky;left:0;z-index:1;flex:none;width:calc(var(--digits)*1ch + 32px);padding-right:16px;background:var(--sheet);color:var(--muted);text-align:right;white-space:pre;user-select:none;cursor:pointer}
+.lines .block{display:flex;width:max-content;min-width:max(100%,calc((var(--digits) + var(--columns))*1ch + 56px));height:calc(var(--lines)*var(--code-line));content-visibility:auto;contain-intrinsic-size:auto none auto calc(var(--lines)*var(--code-line))}
+.lines .numbers{position:sticky;inset-inline-start:0;z-index:1;flex:none;width:calc(var(--digits)*1ch + 32px);padding-inline-end:16px;background:var(--sheet);color:var(--muted);text-align:end;white-space:pre;user-select:none;cursor:pointer}
 .lines .numbers:hover{color:var(--ink)}
-.lines pre{flex:1;margin:0;padding-right:24px;white-space:pre;font:inherit}
+.lines pre{flex:1;margin:0;padding-inline-end:24px;white-space:pre;font:inherit}
 .lines i{font-style:normal}
-.lines .marked-lines{position:absolute;left:0;top:calc(var(--from)*22px);z-index:1;width:max(100%,calc((var(--digits) + var(--columns))*1ch + 56px));height:calc(var(--count)*22px);background:var(--plasma);opacity:.35;mix-blend-mode:multiply;pointer-events:none}
-.marked-tools{position:sticky;bottom:var(--s4);display:flex;align-items:center;gap:var(--s2);width:max-content;margin:var(--s2) var(--s4) var(--s4) auto;padding-left:var(--s4)}
+.lines .marked-lines{position:absolute;inset-inline-start:0;top:calc(var(--from)*var(--code-line));z-index:1;width:max(100%,calc((var(--digits) + var(--columns))*1ch + 56px));height:calc(var(--count)*var(--code-line));background:var(--plasma);opacity:.35;mix-blend-mode:multiply;pointer-events:none}
+.marked-tools{position:sticky;bottom:var(--s4);display:flex;align-items:center;gap:var(--s2);width:max-content;margin-block:var(--s2) var(--s4);margin-inline:auto var(--s4);padding-inline-start:var(--s4)}
 /* Markdown from the server. The only markup in the interface that somebody else wrote. */
 .rendered{max-width:78ch;overflow-wrap:break-word}
 .rendered>*+*{margin-top:var(--s4)}
 .rendered :is(h1,h2,h3,h4,h5,h6){font:650 1.125rem/1.35 var(--sans)}
 .rendered h1{font-size:1.75rem}.rendered h2{font-size:1.375rem}.rendered>*+:is(h1,h2){margin-top:var(--s6)}
 .rendered>*+:is(h3,h4,h5,h6){margin-top:var(--s5)}
-.rendered ul,.rendered ol{padding-left:1.6em}.rendered ul{list-style:disc}.rendered ol{list-style:decimal}
+.rendered ul,.rendered ol{padding-inline-start:1.6em}.rendered ul{list-style:disc}.rendered ol{list-style:decimal}
 .rendered li+li{margin-top:var(--s1)}
 .rendered pre{padding:var(--s3) var(--s4);overflow-x:auto;border:1px solid var(--line);border-radius:var(--r-control);line-height:1.6;tab-size:4}
 .rendered :not(pre)>code{padding:2px 5px;border-radius:5px;background:var(--hover)}
 .rendered table{display:block;max-width:100%;overflow-x:auto;border-collapse:collapse}
-.rendered :is(th,td){padding:6px var(--s3);border:1px solid var(--line);text-align:left}
+.rendered :is(th,td){padding:6px var(--s3);border:1px solid var(--line);text-align:start}
 .rendered blockquote{margin-inline:0;margin-bottom:0;padding:var(--s3) var(--s4);border-radius:var(--r-control);background:var(--hover)}
 .rendered blockquote>*+*{margin-top:var(--s2)}
 .rendered hr{height:1px;border:0;background:var(--line)}
@@ -356,23 +358,23 @@ pre.code{padding:var(--s4)}
 .segments a[aria-current]{background:var(--ink);color:var(--sheet)}
 /* Under which licence one may use this */
 .licences{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2)}
-.licence{display:inline-flex;align-items:center;gap:var(--s2);min-height:32px;padding:0 14px 0 10px;border:1.5px solid var(--control-edge);border-radius:var(--r-full);background:var(--sheet);color:var(--ink);font-weight:650;text-decoration:none;overflow-wrap:anywhere}
+.licence{display:inline-flex;align-items:center;gap:var(--s2);min-height:32px;padding-block:0;padding-inline:10px 14px;border:1.5px solid var(--control-edge);border-radius:var(--r-full);background:var(--sheet);color:var(--ink);font-weight:650;text-decoration:none;overflow-wrap:anywhere}
 a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)}
 .licence.none{border-style:dashed}
 /* A long directory in pieces of 100 rows. One that is far from the screen is not laid out. */
 .tree-piece.far{min-height:calc(var(--rows)*41px);content-visibility:auto;contain-intrinsic-size:auto none auto calc(var(--rows)*41px)}
 .tree-piece+.tree-piece{border-top:1px solid var(--line)}
 /* A window along the left edge, for the files on a phone */
-.dialog.side{width:min(420px,calc(100vw - 40px));height:100dvh;max-height:none;margin:0 auto 0 0;border-radius:0 var(--r-sheet) var(--r-sheet) 0;overflow:hidden}
+.dialog.side{width:min(420px,calc(100vw - 40px));height:100dvh;max-height:none;margin-block:0;margin-inline:0 auto;border-radius:0;border-start-end-radius:var(--r-sheet);border-end-end-radius:var(--r-sheet);overflow:hidden}
 .dialog.side .dialog-body{grid-template-rows:auto minmax(0,1fr);height:100%;padding:var(--s3) 0 0}
-.dialog.side .dialog-body>header{padding:0 var(--s5) 0 var(--s4)}
+.dialog.side .dialog-body>header{padding-block:0;padding-inline:var(--s4) var(--s5)}
 .dialog.side .files-tree{height:100%}
 /* A README below a long list is laid out when it comes near */
 .readme{content-visibility:auto;contain-intrinsic-size:auto none auto 1200px}
 /* What the server makes of Markdown: the classes are listed in pkg/markdown/src/markdown.blood */
 .readme .markdown{padding:var(--s5) clamp(16px,4vw,48px) var(--s6)}
 .rendered :is(h1,h2,h3,h4,h5,h6):focus,.rendered li:focus{outline:none}
-.rendered .anchor{margin-left:.35em;color:var(--muted);font-weight:450;text-decoration:none;opacity:0}
+.rendered .anchor{margin-inline-start:.35em;color:var(--muted);font-weight:450;text-decoration:none;opacity:0}
 .rendered .anchor::before{content:"#"}
 .rendered :is(h1,h2,h3,h4,h5,h6):hover .anchor,.rendered .anchor:focus-visible{opacity:1}
 .rendered .anchor:hover{color:var(--act)}
@@ -380,9 +382,9 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
 .rendered .table table{display:table;width:auto;max-width:none}
 .rendered .table th{padding:6px var(--s3);color:inherit;font-size:inherit;white-space:normal}
 .rendered .table td{padding:6px var(--s3)}
-.rendered [align=right]{text-align:right}.rendered [align=center]{text-align:center}
+.rendered [align=right]{text-align:end}.rendered [align=center]{text-align:center}
 .rendered .task{list-style:none}
-.rendered .task>input{width:16px;height:16px;margin:0 .4em 0 -1.5em;vertical-align:-2px}
+.rendered .task>input{width:16px;height:16px;margin-block:0;margin-inline:-1.5em .4em;vertical-align:-2px}
 .rendered i{font-style:normal}
 .rendered em{font-style:italic}
 .rendered .alert{min-height:0;font-size:inherit;line-height:inherit;padding:var(--s3) var(--s4);border:1.5px solid var(--control-edge);border-radius:var(--r-control)}
@@ -411,10 +413,10 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
 .sheet>header>:is(h2,h3){font-size:1rem;font-weight:650;min-width:0}
 /* What stands above a list: a search, and how it is sorted */
 .list-tools{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3)}
-.list-tools>.title{margin-right:auto}
+.list-tools>.title{margin-inline-end:auto}
 .list-search{position:relative;flex:1 1 220px;max-width:480px}
-.list-search .icon{position:absolute;left:12px;top:calc(50% - .625em);color:var(--muted);pointer-events:none}
-.list-search .input{padding-left:40px}
+.list-search .icon{position:absolute;inset-inline-start:12px;top:calc(50% - .625em);color:var(--muted);pointer-events:none}
+.list-search .input{padding-inline-start:40px}
 .list-tools>.title+.list-search{max-width:300px}
 .list-count{font-size:var(--t-small)}
 .menu.list>.pick{justify-content:space-between}
@@ -436,16 +438,16 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
 .suggest-list{position:absolute;inset:calc(100% + 4px) 0 auto;z-index:3;max-height:320px;overflow-y:auto;padding:var(--s2)}
 .suggest-list>li{display:flex;align-items:center;gap:var(--s2);min-height:var(--control);padding:var(--s1) var(--s3);border-radius:var(--r-control);cursor:pointer}
 .suggest-list>li[aria-selected=true]{background:var(--hover);box-shadow:inset 0 0 0 1.5px var(--control-edge)}
-.suggest-list>li>.label,.suggest-list>li>.agent{margin-left:auto}
+.suggest-list>li>.label,.suggest-list>li>.agent{margin-inline-start:auto}
 /* The heat map: a year of commits as cells in a vessel */
 .heat{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s3)}
 .heat-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s4)}
-.heat-years{margin-left:auto}
+.heat-years{margin-inline-start:auto}
 /* As wide as the vessel, so that both ends are in line */
 .heat{max-width:1070px}.heat.small{max-width:800px}
-.heat-none{height:44px;border:4px solid #f3c3bb;border-left:0;border-radius:0 22px 22px 0}
-.heat-map{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);max-width:max-content}
-.heat-weekdays{display:grid;grid-auto-rows:19px;margin-top:35px;padding-right:var(--s2);color:var(--muted);font-size:.8125rem;line-height:19px}
+.heat-none{height:44px;border:4px solid #f3c3bb;border-inline-start:0;border-radius:0 22px 22px 0}
+.heat-map{direction:ltr;position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);max-width:max-content}
+.heat-weekdays{display:grid;grid-auto-rows:19px;margin-top:35px;padding-inline-end:var(--s2);color:var(--muted);font-size:.8125rem;line-height:19px}
 .heat-scroll{overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
 .heat svg{max-width:none}
 .heat text{fill:var(--muted);font-size:13px}
@@ -456,7 +458,7 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
 .flow-0{fill:#8a3a49}.flow-1{fill:var(--flow-1)}.flow-2{fill:var(--flow-2)}.flow-3{fill:var(--flow-3)}.flow-4{fill:var(--flow-4)}.flow-5{fill:var(--flow-5)}
 .heat-told,.heat-chosen{fill:none;stroke:var(--bone);stroke-width:1.5;pointer-events:none}
 .heat-chosen,.heat-vessel:focus-within .heat-told{stroke-width:2.5}
-.heat-told-words{position:absolute;top:-10px;left:0;z-index:2;padding:4px 12px;border-radius:var(--r-control);background:var(--clot);color:var(--bone);font-size:var(--t-small);white-space:nowrap}
+.heat-told-words{position:absolute;top:-10px;inset-inline-start:0;z-index:2;padding:4px 12px;border-radius:var(--r-control);background:var(--clot);color:var(--bone);font-size:var(--t-small);white-space:nowrap}
 .heat-foot{display:flex;flex-wrap:wrap;align-items:start;justify-content:space-between;gap:var(--s3) var(--s5)}
 .heat-legend{display:flex;align-items:start;gap:var(--s3);color:var(--muted)}
 .heat-legend figcaption{line-height:27px}
@@ -473,7 +475,7 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
   .list-tools>.title{flex:1 0 100%}
   .list-tools>.list-search,.list-tools>.title+.list-search{flex:1 1 180px;max-width:none}
   .entries>li{flex-wrap:wrap;row-gap:2px}
-  .entries>li>.end{flex-basis:100%;margin-left:calc(20px + var(--s3))}
+  .entries>li>.end{flex-basis:100%;margin-inline-start:calc(20px + var(--s3))}
   .heat-legend{flex-wrap:wrap}
   .heat-place{min-height:330px}
 }
@@ -493,7 +495,7 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
   .bar{flex-wrap:nowrap;gap:var(--s1);padding-inline:var(--s4)}
   .wordmark-words,.bar-words,.account-name,.bar-search kbd,.wide-words{display:none}
   .narrow-words{display:inline}
-  .bar-search{flex:1;margin-left:var(--s3)}
+  .bar-search{flex:1;margin-inline-start:var(--s3)}
   .bar-link{justify-content:center;min-width:var(--control);padding:0 var(--s1)}
   .page{padding-top:var(--s5)}
   .tabs{scrollbar-width:none;margin-inline:calc(-1*clamp(16px,4vw,40px));padding-inline:clamp(16px,4vw,40px)}
@@ -506,7 +508,7 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
   .source-tools>:is(.count-link,.crumbs){order:3;flex-basis:100%}
   .licence{min-height:var(--control)}
   .dialog-body{padding-inline:var(--s4)}
-  .toasts{left:var(--s4);max-width:none}
+  .toasts{inset-inline-start:var(--s4);max-width:none}
 }
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 @media (forced-colors:active){.pill,.button,.sheet{border:1px solid}}

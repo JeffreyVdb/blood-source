@@ -26,7 +26,7 @@
 @media (min-width: 960px) {
   .front {
     align-content: center;
-    padding-left: max(40px, calc((100vw - 1180px) / 2 + 40px));
+    padding-inline-start: max(40px, calc((100vw - 1180px) / 2 + 40px));
   }
 }
 /* On a phone there is no room beside the words, and a vessel never passes behind them. */

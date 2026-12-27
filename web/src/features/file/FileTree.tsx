@@ -1,4 +1,5 @@
 import { useNavigate } from '@solidjs/router';
+import { number } from '../../app/language';
 import { createEffect, createMemo, createSignal, createUniqueId, For, Show } from 'solid-js';
 import { inWords } from '../../api/client';
 import { fetchPage } from '../../api/page';
@@ -217,7 +218,7 @@ export function FileTree(props: {
         </div>
       </div>
       <Show when={isCut()}>
-        <p class="files-note">Only the first {(100_000).toLocaleString('en-GB')} files are here.</p>
+        <p class="files-note">Only the first {number(100_000)} files are here.</p>
       </Show>
     </Show>
   );

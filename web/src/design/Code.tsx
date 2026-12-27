@@ -11,6 +11,7 @@ import { whenNear } from './near';
 import { sizes } from './sizes';
 import {
   blocksOf,
+  LINE,
   paintLine,
   readRange,
   widest,
@@ -19,8 +20,6 @@ import {
   type Range,
 } from './lines';
 
-/** The height of a line in CSS pixels, as in ui/blood.css. */
-export const LINE = 22;
 /** Lines above the one that a link points to. */
 const ABOVE = 5;
 

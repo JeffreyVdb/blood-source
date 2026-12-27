@@ -1,4 +1,5 @@
 import { useLocation } from '@solidjs/router';
+import { number } from '../../app/language';
 import { createEffect, createMemo, For, onSettled, Show } from 'solid-js';
 import { forget, pageAddress } from '../../api/page';
 import { usePatience } from '../../api/patient';
@@ -167,7 +168,7 @@ function More(props: { list: Loaded; isWhole: boolean }) {
       <Show when={state() === 'end' && props.list.count() > 20}>
         <p class="muted small">
           {props.isWhole
-            ? `These are all ${props.list.count().toLocaleString('en-GB')} commits.`
+            ? `These are all ${number(props.list.count())} commits.`
             : 'There was no time to look further back.'}
         </p>
       </Show>

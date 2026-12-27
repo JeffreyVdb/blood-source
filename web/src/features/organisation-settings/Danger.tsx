@@ -1,4 +1,5 @@
 import { useNavigate } from '@solidjs/router';
+import { number } from '../../app/language';
 import { createSignal, Show } from 'solid-js';
 import { change, forgetOnLeaving } from '../../api/page';
 import type { OrganisationSettingsData } from '../../api/shapes-people';
@@ -114,8 +115,8 @@ function Delete(props: { data: OrganisationSettingsData }) {
             This is not possible yet: it owns{' '}
             {counted(props.data.repositories, 'repository', 'repositories')}
             <Show when={deleted() > 0}>
-              , of which {deleted().toLocaleString('en-GB')} {deleted() === 1 ? 'is' : 'are'}{' '}
-              deleted but can still come back
+              , of which {number(deleted())} {deleted() === 1 ? 'is' : 'are'} deleted but can still
+              come back
             </Show>
             . Nothing is deleted along with an organisation, so transfer or delete each repository
             first.

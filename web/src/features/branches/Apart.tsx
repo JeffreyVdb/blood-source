@@ -1,4 +1,5 @@
 import type { Repo } from '../../api/shapes';
+import { number } from '../../app/language';
 import type { Apart as Numbers } from '../../api/shapes-history';
 import { encodePath, repoAddress } from '../../app/addresses';
 
@@ -16,7 +17,7 @@ export function Apart(props: { repo: Repo; name: string; of: Numbers }) {
     const { ahead, behind } = props.of;
     const main = props.repo.default_branch;
     if (!ahead && !behind) return `The same as ${main}`;
-    return `${ahead.toLocaleString('en-GB')} ahead of ${main}, ${behind.toLocaleString('en-GB')} behind`;
+    return `${number(ahead)} ahead of ${main}, ${number(behind)} behind`;
   };
   const line = (count: number, side: 1 | -1) => `M${HALF} 12H${HALF + side * reach(count)}`;
   return (
@@ -26,14 +27,14 @@ export function Apart(props: { repo: Repo; name: string; of: Numbers }) {
       href={`${repoAddress(props.repo)}/compare/${encodePath(props.repo.default_branch)}...${encodePath(props.name)}`}
     >
       <span class="sr">{words()}</span>
-      <span aria-hidden="true">{props.of.behind.toLocaleString('en-GB')} behind</span>
+      <span aria-hidden="true">{number(props.of.behind)} behind</span>
       <svg viewBox={`0 0 ${2 * HALF} 24`} width={2 * HALF} height="24" aria-hidden="true">
         <path class="behind" d={line(props.of.behind, -1)} />
         <path class="ahead" d={line(props.of.ahead, 1)} />
         <path class="ahead-in" d={line(props.of.ahead, 1)} />
         <circle cx={HALF} cy="12" r="5" />
       </svg>
-      <span aria-hidden="true">{props.of.ahead.toLocaleString('en-GB')} ahead</span>
+      <span aria-hidden="true">{number(props.of.ahead)} ahead</span>
     </a>
   );
 }

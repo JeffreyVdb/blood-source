@@ -1,4 +1,5 @@
 import { createSignal, Show } from 'solid-js';
+import { number } from '../../app/language';
 import { usePatience } from '../../api/patient';
 import type { CompareData, CompareSide } from '../../api/shapes-history';
 import { commitAddress, encodePath, pointName, repoAddress, shortId } from '../../app/addresses';
@@ -26,7 +27,7 @@ export default function ComparePage() {
 
 const FEW = 10;
 const count = (many: number, one: string, more: string) =>
-  many === 1 ? `1 ${one}` : `${many.toLocaleString('en-GB')} ${more}`;
+  many === 1 ? `1 ${one}` : `${number(many)} ${more}`;
 
 function Compare(props: { data: CompareData }) {
   const repo = () => props.data.repo;
@@ -158,8 +159,7 @@ function Compare(props: { data: CompareData }) {
               </Show>
               <Show when={all() && props.data.more}>
                 <p class="muted">
-                  These are the last {props.data.commits.length} of{' '}
-                  {props.data.ahead.toLocaleString('en-GB')}.
+                  These are the last {props.data.commits.length} of {number(props.data.ahead)}.
                 </p>
               </Show>
             </section>

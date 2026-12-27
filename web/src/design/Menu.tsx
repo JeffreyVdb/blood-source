@@ -1,3 +1,4 @@
+import { isRightToLeft } from '../app/language';
 import type { JSX } from '@solidjs/web';
 import { createUniqueId, onCleanup } from 'solid-js';
 
@@ -95,7 +96,8 @@ function place(panel: HTMLElement, button: HTMLElement, align: 'start' | 'end') 
   const at = button.getBoundingClientRect();
   const { width } = panel.getBoundingClientRect();
   const most = document.documentElement.clientWidth - width - EDGE;
-  const left = Math.max(EDGE, Math.min(most, align === 'start' ? at.left : at.right - width));
+  const isAtLeft = (align === 'start') !== isRightToLeft();
+  const left = Math.max(EDGE, Math.min(most, isAtLeft ? at.left : at.right - width));
   panel.style.setProperty('left', `${left}px`);
   panel.style.setProperty('top', `${at.bottom + GAP}px`);
   panel.style.setProperty(

@@ -1,4 +1,5 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
+import { number } from '../../app/language';
 import type { Entry } from '../../api/shapes';
 import { Icon } from '../../design/Icon';
 import { sizeInWords } from '../../app/size';
@@ -22,7 +23,7 @@ export default function Pictures(props: { entries: Entry[]; base: string }) {
       </ul>
       <Show when={all().length > most()}>
         <p class="tree-cut">
-          {most().toLocaleString('en-GB')} of {all().length.toLocaleString('en-GB')} pictures.{' '}
+          {number(most())} of {number(all().length)} pictures.{' '}
           <button class="as-link" type="button" onClick={() => setMost((now) => now + PAGE)}>
             Show more
           </button>

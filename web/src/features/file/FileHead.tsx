@@ -1,4 +1,5 @@
 import type { JSX } from '@solidjs/web';
+import { number } from '../../app/language';
 import { Show } from 'solid-js';
 import type { AtFile, FileFacts } from '../../api/shapes-source';
 import { placeAddress } from '../../app/addresses';
@@ -125,11 +126,11 @@ function Facts(props: { file: FileFacts }) {
       </Show>
       <Show when={isText()}>
         <li class="num">
-          {lines().toLocaleString('en-GB')} {lines() === 1 ? 'line' : 'lines'}
+          {number(lines())} {lines() === 1 ? 'line' : 'lines'}
         </li>
       </Show>
       <Show when={props.file.kind !== 'submodule' && props.file.kind !== 'link'}>
-        <li class="num" title={`${props.file.size.toLocaleString('en-GB')} bytes`}>
+        <li class="num" title={`${number(props.file.size)} bytes`}>
           {sizeInWords(props.file.size)}
         </li>
       </Show>

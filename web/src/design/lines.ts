@@ -71,6 +71,9 @@ export interface Block {
 
 export const BLOCK_LINES = 100;
 
+/** The height of a line in pixels, `--code-line` in ui/tokens.css. */
+export const LINE = 24;
+
 export function blocksOf(code: Code): Block[] {
   const blocks: Block[] = [];
   for (let at = 0; at < code.lines.length; at += BLOCK_LINES) {

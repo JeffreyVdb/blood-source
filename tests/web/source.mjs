@@ -309,7 +309,7 @@ describe("a file", { concurrency: 4 }, () => {
     await page
       .locator(".numbers")
       .first()
-      .click({ position: { x: 10, y: 22 * 8 + 5 }, modifiers: ["Shift"] });
+      .click({ position: { x: 10, y: 24 * 8 + 5 }, modifiers: ["Shift"] });
     await page.keyboard.press("y");
     await page.waitForFunction(() =>
       location.pathname.includes("/src/commit/"),

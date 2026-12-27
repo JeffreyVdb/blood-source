@@ -156,7 +156,7 @@ function Row(props: { repo: Repo; tag: TagLine; onDelete: () => void }) {
             aria-label={`Delete ${props.tag.name}`}
             onClick={() => props.onDelete()}
           >
-            <Icon name="close" />
+            <Icon name="bin" />
           </button>
         </Show>
       </div>

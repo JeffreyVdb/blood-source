@@ -28,6 +28,7 @@ export type IconName =
   | 'plus'
   | 'check'
   | 'close'
+  | 'bin'
   | 'down'
   | 'keyboard'
   | 'wait'
@@ -52,7 +53,7 @@ export type StateName = 'passed' | 'failed' | 'running' | 'skipped';
 /** An icon beside words. It says nothing to a screen reader, so the words have to. */
 export function Icon(props: { name: IconName }) {
   return (
-    <svg class="icon" aria-hidden="true">
+    <svg class={['icon', { toward: props.name === 'arrow' }]} aria-hidden="true">
       <use href={`${icons}#${props.name}`} />
     </svg>
   );

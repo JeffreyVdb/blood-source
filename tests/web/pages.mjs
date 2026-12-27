@@ -468,10 +468,10 @@ describe("code", { concurrency: 4 }, () => {
   inPage("makes links to lines", {}, async (page) => {
     await visit(page, FILE);
     const numbers = page.locator(".numbers").first();
-    await numbers.click({ position: { x: 10, y: 22 * 3 + 5 } });
+    await numbers.click({ position: { x: 10, y: 24 * 3 + 5 } });
     assert.equal(await path(page), `${FILE}#L4`);
     await numbers.click({
-      position: { x: 10, y: 22 * 8 + 5 },
+      position: { x: 10, y: 24 * 8 + 5 },
       modifiers: ["Shift"],
     });
     assert.equal(await path(page), `${FILE}#L4-L9`);

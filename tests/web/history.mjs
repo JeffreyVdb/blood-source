@@ -282,10 +282,10 @@ describe("a commit", { concurrency: 6 }, () => {
     async (page) => {
       await visit(page, at("strange", "Change every kind"));
       const numbers = file(page, "src/pump.blood").locator(".numbers").first();
-      await numbers.click({ position: { x: 20, y: 4.5 * 22 } });
+      await numbers.click({ position: { x: 20, y: 4.5 * 24 } });
       await page.waitForFunction(() => location.hash === "#src/pump.blood:R4");
       await numbers.click({
-        position: { x: 20, y: 6.5 * 22 },
+        position: { x: 20, y: 6.5 * 24 },
         modifiers: ["Shift"],
       });
       await page.waitForFunction(
@@ -294,7 +294,7 @@ describe("a commit", { concurrency: 6 }, () => {
       await page.reload();
       const marked = page.locator(".marked-lines");
       await marked.waitFor();
-      assert.equal(await marked.evaluate((one) => one.offsetHeight), 66);
+      assert.equal(await marked.evaluate((one) => one.offsetHeight), 3 * 24);
       await page.waitForFunction(
         () =>
           document.querySelector(".marked-lines").getBoundingClientRect().top <

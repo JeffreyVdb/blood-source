@@ -1,10 +1,5 @@
 import { createSignal } from 'solid-js';
-
-/** Words are British, wherever somebody is. The day and the hour are those of their clock. */
-const words = new Intl.RelativeTimeFormat('en-GB');
-/** 'Yesterday' is clear. 'Last year' could be eleven months or two years. */
-const days = new Intl.RelativeTimeFormat('en-GB', { numeric: 'auto' });
-const complete = new Intl.DateTimeFormat('en-GB', { dateStyle: 'full', timeStyle: 'long' });
+import { distance, fullTime } from '../app/language';
 
 const MINUTE = 60;
 const HOUR = 60 * MINUTE;
@@ -27,7 +22,7 @@ export function howLongAgo(at: number, from: number): string {
   const seconds = Math.round((at - from) / 1000);
   for (const [unit, length] of UNITS) {
     if (Math.abs(seconds) < length) continue;
-    return (unit === 'day' ? days : words).format(Math.trunc(seconds / length), unit);
+    return distance(Math.trunc(seconds / length), unit);
   }
   return seconds > 0 ? 'in a moment' : 'just now';
 }
@@ -42,4 +37,4 @@ export function Time(props: { at: string }) {
   );
 }
 
-const full = (time: number) => (Number.isNaN(time) ? undefined : complete.format(time));
+const full = (time: number) => (Number.isNaN(time) ? undefined : fullTime(time));

@@ -62,7 +62,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
-  padding-right: var(--s2);
+  padding-inline-end: var(--s2);
 }
 .begin-commands .icon-button {
   margin-top: var(--s2);

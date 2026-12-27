@@ -1,4 +1,5 @@
 import { useLocation, useNavigate } from '@solidjs/router';
+import { number } from '../../app/language';
 import { createSignal, Match, Show, Switch } from 'solid-js';
 import type { FileAnswer } from '../../api/shapes-source';
 import { useActions } from '../../app/actions';
@@ -168,7 +169,7 @@ function Body(props: { data: FileAnswer }) {
                 <dl class="named">
                   <div>
                     <dt>Size</dt>
-                    <dd class="num" title={`${pointer().size.toLocaleString('en-GB')} bytes`}>
+                    <dd class="num" title={`${number(pointer().size)} bytes`}>
                       {sizeInWords(pointer().size)}
                     </dd>
                   </div>
@@ -218,8 +219,7 @@ function PictureView(props: { data: FileAnswer }) {
       <figcaption class="num">
         {picture()?.format}
         <Show when={picture()?.width}>
-          , {picture()?.width?.toLocaleString('en-GB')} ×{' '}
-          {picture()?.height?.toLocaleString('en-GB')} pixels
+          , {number(picture()?.width ?? 0)} × {number(picture()?.height ?? 0)} pixels
         </Show>
       </figcaption>
     </figure>

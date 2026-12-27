@@ -1,4 +1,5 @@
 import { useLocation, useNavigate } from '@solidjs/router';
+import { number } from '../../app/language';
 import {
   createEffect,
   createMemo,
@@ -24,7 +25,7 @@ import {
   step,
   stepWords,
   summary,
-  WEEKDAYS,
+  weekdays,
   type Day,
   type Scale,
 } from './days';
@@ -137,7 +138,7 @@ export function HeatMap(props: {
       <Show when={props.activity.days.length > 0} fallback={<EmptyVessel />}>
         <div class="heat-map">
           <div class="heat-weekdays" aria-hidden="true">
-            <For each={WEEKDAYS}>
+            <For each={weekdays()}>
               {(name, row) => <span>{row() % 2 ? '' : name.slice(0, 3)}</span>}
             </For>
           </div>
@@ -177,7 +178,7 @@ export function HeatMap(props: {
               onFocusOut={() => setTold(undefined)}
             >
               <Vessel {...size()} closed={!isOver()} />
-              <For each={WEEKDAYS}>
+              <For each={weekdays()}>
                 {(name, row) => (
                   <g role="row" aria-label={name}>
                     <For each={days().filter((day) => day.weekday === row())}>
@@ -422,7 +423,7 @@ function Months(props: { activity: Activity }) {
               {(month) => (
                 <tr>
                   <th scope="row">{month.words}</th>
-                  <td class="num">{month.commits.toLocaleString('en-GB')}</td>
+                  <td class="num">{number(month.commits)}</td>
                   <td class="num">{month.days}</td>
                   <td>
                     {month.most

@@ -1,3 +1,5 @@
+import { number, withOneDigit } from './language';
+
 /** Sizes as people say them, in units of 1,000. */
 export function sizeInWords(bytes: number): string {
   if (bytes < 1000) return bytes === 1 ? '1 byte' : `${bytes} bytes`;
@@ -8,5 +10,5 @@ export function sizeInWords(bytes: number): string {
     value /= 1000;
     unit += 1;
   }
-  return `${value < 10 ? value.toFixed(1) : value.toFixed(0)} ${units[unit]}`;
+  return `${value < 10 ? withOneDigit(value) : number(Math.round(value))} ${units[unit]}`;
 }

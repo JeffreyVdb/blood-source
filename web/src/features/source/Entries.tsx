@@ -1,4 +1,5 @@
 import { useLocation } from '@solidjs/router';
+import { number } from '../../app/language';
 import { createMemo, createSignal, For, lazy, onSettled, Show } from 'solid-js';
 import { pageAddress } from '../../api/page';
 import type { Entry, Tree } from '../../api/shapes';
@@ -80,9 +81,8 @@ export function Entries(props: { tree: Tree; path: string }) {
       </Show>
       <Show when={props.tree.total > props.tree.entries.length}>
         <p class="tree-cut">
-          These are the first {props.tree.entries.length.toLocaleString('en-GB')} of{' '}
-          {props.tree.total.toLocaleString('en-GB')} entries. Press <kbd>T</kbd> to find any other
-          by its name.
+          These are the first {number(props.tree.entries.length)} of {number(props.tree.total)}{' '}
+          entries. Press <kbd>T</kbd> to find any other by its name.
         </p>
       </Show>
     </div>

@@ -1,4 +1,5 @@
 import { createEffect, For, Show } from 'solid-js';
+import { number } from '../app/language';
 import { Icon, type IconName } from './Icon';
 
 export interface Tab {
@@ -29,7 +30,7 @@ export function Tabs(props: { label: string; tabs: Tab[] }) {
             <Show when={tab().icon}>{(icon) => <Icon name={icon()} />}</Show>
             {tab().words}
             <Show when={tab().count !== undefined}>
-              <span class="count num">{tab().count?.toLocaleString('en-GB')}</span>
+              <span class="count num">{number(tab().count ?? 0)}</span>
             </Show>
           </a>
         )}

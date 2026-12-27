@@ -6,6 +6,9 @@ const NO_HTML = 'Everything is text. HTML from the server goes through <Rendered
 /** The content policy of the server forbids them, and the browser ignores them. */
 const NO_STYLE = 'Inline styles are not allowed. Use a class, or setProperty in a ref.';
 
+/** Other languages come later, so what depends on one is in one file. */
+const ONE_LANGUAGE = 'Numbers, dates and the language are up to src/app/language.ts.';
+
 export default tseslint.config(
   { ignores: ['dist'] },
   tseslint.configs.recommended,
@@ -24,7 +27,16 @@ export default tseslint.config(
           message: NO_HTML,
         },
         { selector: 'JSXAttribute[name.name="style"]', message: NO_STYLE },
+        {
+          selector: 'MemberExpression[property.name=/^(toLocale.*String|localeCompare)$/]',
+          message: ONE_LANGUAGE,
+        },
+        { selector: 'NewExpression[callee.object.name="Intl"]', message: ONE_LANGUAGE },
       ],
     },
+  },
+  {
+    files: ['src/app/language.ts'],
+    rules: { 'no-restricted-syntax': 'off' },
   },
 );

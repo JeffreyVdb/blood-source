@@ -14,12 +14,12 @@
 .search-field .icon {
   position: absolute;
   top: 50%;
-  left: 12px;
+  inset-inline-start: 12px;
   transform: translateY(-50%);
   pointer-events: none;
 }
 .search-field .input {
-  padding-left: 40px;
+  padding-inline-start: 40px;
 }
 .ref-list > li {
   display: grid;
@@ -27,7 +27,8 @@
   align-items: center;
   gap: 0 var(--s4);
   min-height: 68px;
-  padding: var(--s2) var(--s3) var(--s2) var(--s4);
+  padding-block: var(--s2);
+  padding-inline: var(--s4) var(--s3);
   content-visibility: auto;
   contain-intrinsic-size: auto 68px;
 }
@@ -118,7 +119,7 @@
   text-decoration: none;
 }
 .apart > .sr + span {
-  text-align: right;
+  text-align: end;
 }
 .apart:hover {
   text-decoration: underline;
