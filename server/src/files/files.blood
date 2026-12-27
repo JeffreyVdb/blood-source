@@ -31,6 +31,17 @@ pub fn read(repo: bs.vcs.Repository, file: bs.vcs.ObjectId, most: u64) -> Conten
     Content { size: part.size, is_binary: part.is_binary, bytes: part.bytes.clone(), pointer }
 }
 
+/// The same for many files at once, whole. `None` for one of more than `each` bytes, for what is no
+/// file, and for all beyond `total` bytes.
+pub fn read_all(repo: bs.vcs.Repository, files: Vec<bs.vcs.ObjectId>, each: u64, total: u64) -> Vec<Option<Content>> needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
+    let out: Vec<Option<Content>> = []
+    for one in bs.vcs.VersionControl.read_files(repo, files, each, total)? {
+        let .Some(bytes) = one else { out.push(.None); continue }
+        out.push(.Some(Content { size: bytes.len(), is_binary: bs.vcs.is_binary(bytes), bytes: bytes.clone(), pointer: pointer_in(bytes) }))
+    }
+    out
+}
+
 /// The whole file, whatever its size.
 pub fn open(repo: bs.vcs.Repository, file: bs.vcs.ObjectId) -> bs.vcs.Stream needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
     bs.vcs.VersionControl.open_file(repo, file)?

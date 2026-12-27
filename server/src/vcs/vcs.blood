@@ -79,6 +79,8 @@ pub shareable service VersionControl {
     /// The content of these files at once. `None` for one of more than `each` bytes, for what is no
     /// file, and for what is beyond `total` bytes together.
     fn read_files(repo: Repository, ids: Vec<ObjectId>, each: u64, total: u64) -> Vec<Option<Vec<u8>>> fails { Error };
+    /// The sizes of these files, `None` for what is no file.
+    fn sizes(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<u64>> fails { Error };
     /// How many commits led to `from`, itself included, without those that led to `without`.
     /// With a path, only those that changed it. Stops counting at `most`.
     fn count_commits(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count fails { Error };
@@ -211,6 +213,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn read_files(repo: Repository, ids: Vec<ObjectId>, each: u64, total: u64) -> Vec<Option<Vec<u8>>> fails { Error } {
         read_blobs(repo, ids, each, total)?
     }
+    fn sizes(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<u64>> fails { Error } { read_sizes(repo, ids)? }
     fn count_commits(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count fails { Error } {
         count_history(repo, from, without, path, most)?
     }

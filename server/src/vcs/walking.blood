@@ -188,6 +188,18 @@ priv fn read_blobs(repo: Repository, ids: Vec<ObjectId>, each: u64, total: u64) 
     out
 }
 
+/// The sizes of these files, `None` for what is missing or no file.
+priv fn read_sizes(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<u64>> needs { Machine } fails { Error } {
+    let out: Vec<Option<u64>> = []
+    if ids.is_empty() { return out }
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    for id in ids { ask_object(mut t, true, std.bytes.of_str(id.hex())) }
+    flush_questions(mut t)
+    for _ in ids { out.push(match read_head(mut t)? { .Some(head) if head.kind is .Blob => .Some(head.size), _ => .None }) }
+    out
+}
+
 /// These annotated tags, in the same order. `None` for what is none.
 priv fn read_tags(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<Tag>> needs { Machine } fails { Error } {
     let out: Vec<Option<Tag>> = []

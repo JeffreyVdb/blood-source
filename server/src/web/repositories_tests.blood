@@ -119,6 +119,10 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /files", 422, 422, 422, 422),
         ("GET /commit-count", 422, 422, 422, 422),
         ("GET /refs", 200, 200, 200, 200),
+        // Without the ids they need. What they answer with them is in tests/web/history.py.
+        ("GET /diff", 422, 422, 422, 422),
+        ("GET /diff-file", 422, 422, 422, 422),
+        ("GET /file-lines", 422, 422, 422, 422),
 
         // Pages of the interface.
         ("PAGE ", 200, 200, 200, 200),
