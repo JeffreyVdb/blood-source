@@ -31,7 +31,7 @@ priv fn set(path: str, branch: str) needs { std.sys.Fs } fails { StorageFailed }
     std.sys.write_text(std.path.join(path, "HEAD"), "ref: refs/heads/$branch\n") catch { _ => fail StorageFailed { reason: "HEAD" } }
 }
 
-priv fn prepare(l: bs.store.Layout) needs { sql.Db, std.sys.Fs, std.sys.Clock } fails { sql.Error, std.sys.IoError } {
+priv fn prepare(l: bs.store.Layout) needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
     let _ = sql.migrate(bs.store.migrations())?
     std.sys.Fs.create_dir_mode(l.tmp, 448)?
     std.sys.Fs.create_dir_mode(l.repositories, 448)?
@@ -330,7 +330,7 @@ priv fn padded(s: str) -> str {
     out
 }
 
-@derive(sql.Row)
+@derive(Copy, sql.Row)
 priv struct Tied { id: i64, owner_id: Option<i64>, is_admin: bool }
 
 priv fn everybody() -> Vec<bs.access.Subject> needs { sql.Db } fails { sql.Error } {

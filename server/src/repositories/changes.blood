@@ -44,7 +44,7 @@ priv fn own_name(who: bs.access.Subject) -> str needs { sql.Db } fails { Failure
     name ?? fail Failure.NoSuchAccount
 }
 
-@derive(sql.Row)
+@derive(Copy, sql.Row)
 priv struct Id { id: i64 }
 
 priv fn insert(who: bs.access.Subject, new: New, key: str) -> Repository needs { sql.Db, std.sys.Clock } fails { Failure } {

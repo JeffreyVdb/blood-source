@@ -6,7 +6,10 @@ namespace bs.pushes
 pub const WAIT_MS: i64 = 10_000
 priv const PAUSE_MS: i64 = 20
 
-pub layer Pushes.Live: Pushes needs { sql.Db, Git, Underway, bs.repositories.Locks, bs.repositories.Storage, bs.secrets.Secrets, std.sys.Clock } {
+/// What a push goes through.
+priv bundle Parts = { sql.Db, Git, Underway, bs.repositories.Locks, bs.repositories.Storage, std.sys.Clock }
+
+pub layer Pushes.Live: Pushes needs { Parts, bs.secrets.Secrets } {
     fn begin(who: bs.access.Subject, repository: i64, via: Via) -> Begun fails { Failure } { begin_push(who, repository, via)? }
     fn propose(push: i64, secret: str, quarantine: Option<str>, changes: Vec<Change>) fails { Failure } {
         let running = Underway.find(push) ?? fail Failure.NotUnderWay
@@ -53,10 +56,10 @@ priv fn path_of(key: str) -> str needs { bs.repositories.Storage } fails { Failu
     bs.repositories.Storage.path(key) catch { bs.repositories.StorageFailed { reason } => fail Failure.Git { reason } }
 }
 
-@derive(sql.Row)
+@derive(Copy, sql.Row)
 priv struct Id { id: i64 }
 
-priv fn begin_push(who: bs.access.Subject, repository: i64, via: Via) -> Begun needs { sql.Db, Underway, bs.repositories.Locks, bs.repositories.Storage, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
+priv fn begin_push(who: bs.access.Subject, repository: i64, via: Via) -> Begun needs { Parts, bs.secrets.Secrets } fails { Failure } {
     let secret = std.text.to_hex(bs.secrets.Secrets.random(32).into_vec())
     // A comparison must not see the row without the entry in memory: it would take the push for
     // one that a crash cut short.
@@ -92,7 +95,7 @@ priv fn check(changes: [Change]) -> Vec<Change> fails { Failure } {
     out
 }
 
-priv fn announce(running: Running, quarantine: Option<str>, changes: [Change]) needs { sql.Db, Git, Underway, bs.repositories.Locks, bs.repositories.Storage, std.sys.Clock } fails { Failure } {
+priv fn announce(running: Running, quarantine: Option<str>, changes: [Change]) needs { Parts } fails { Failure } {
     let wanted = check(changes)?
     let path = path_of(writable(running.who, running.repository)?.storage_key)?
     // This can take a while in a long history, so nobody waits for it.
@@ -111,7 +114,7 @@ priv fn announce(running: Running, quarantine: Option<str>, changes: [Change]) n
 }
 
 /// Writes down what the push is about to do, or answers a ref that it has to wait for.
-priv fn try_announce(running: Running, path: str, wanted: [Change]) -> Option<str> needs { sql.Db, Git, Underway, bs.repositories.Locks, bs.repositories.Storage, std.sys.Clock } fails { Failure } {
+priv fn try_announce(running: Running, path: str, wanted: [Change]) -> Option<str> needs { Parts } fails { Failure } {
     let (push, repository) = (running.push, running.repository)
     bs.repositories.Locks.enter(repository)
     defer bs.repositories.Locks.leave(repository)
@@ -152,7 +155,7 @@ priv fn insert_proposed(push: i64, wanted: [Change]) needs { sql.Db } fails { Fa
 priv struct PushRow { repository_id: i64, state: str }
 
 /// Closes a push whose process is gone. `unchanged` is its state if it changed nothing.
-priv fn end(push: i64, unchanged: str) -> Outcome needs { sql.Db, Git, Underway, bs.repositories.Locks, bs.repositories.Storage, std.sys.Clock } fails { Failure } {
+priv fn end(push: i64, unchanged: str) -> Outcome needs { Parts } fails { Failure } {
     let row = sql"SELECT repository_id, state FROM pushes WHERE id = $push".query_opt<PushRow>() catch { e => fail database(e) }
     let .Some(p) = row else {
         // The repository was purged, and its pushes with it.
@@ -178,7 +181,7 @@ priv fn changes_of(push: i64) -> Vec<Change> needs { sql.Db } fails { Failure } 
     [Change { name: r.name.clone(), old: r.old_target.clone(), new: r.new_target.clone(), forced: r.is_forced } for r in rows]
 }
 
-priv fn change_ourselves(who: bs.access.Subject, repository: i64, changes: [Change]) -> Outcome needs { sql.Db, Git, Underway, bs.repositories.Locks, bs.repositories.Storage, bs.secrets.Secrets, std.sys.Clock } fails { Failure } {
+priv fn change_ourselves(who: bs.access.Subject, repository: i64, changes: [Change]) -> Outcome needs { Parts, bs.secrets.Secrets } fails { Failure } {
     let begun = begin_push(who, repository, .Api)?
     let done = try {
         let running = Underway.find(begun.push) ?? fail Failure.NotUnderWay

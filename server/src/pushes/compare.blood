@@ -126,7 +126,7 @@ priv fn write_event(repository: i64, push: i64, changes: [Change], at: i64) need
 }
 
 /// Compares one repository that nobody else is in.
-priv fn compare_alone(repository: i64) -> u64 needs { sql.Db, Git, Underway, bs.repositories.Locks, bs.repositories.Storage, std.sys.Clock } fails { Failure } {
+priv fn compare_alone(repository: i64) -> u64 needs { Parts } fails { Failure } {
     bs.repositories.Locks.enter(repository)
     defer bs.repositories.Locks.leave(repository)
     compare(repository, .None)?.written
@@ -134,7 +134,7 @@ priv fn compare_alone(repository: i64) -> u64 needs { sql.Db, Git, Underway, bs.
 
 /// As [[compare_alone]]. One repository that is broken must not keep the others from being
 /// compared, but a database that fails ends it.
-priv fn compare_one(repository: i64) -> Compared needs { sql.Db, Git, Underway, bs.repositories.Locks, bs.repositories.Storage, std.sys.Clock } fails { Failure } {
+priv fn compare_one(repository: i64) -> Compared needs { Parts } fails { Failure } {
     match try compare_alone(repository) {
         .Ok(missing) => Compared { repository, missing, problem: .None },
         // It was purged a moment ago.
@@ -144,14 +144,14 @@ priv fn compare_one(repository: i64) -> Compared needs { sql.Db, Git, Underway, 
     }
 }
 
-priv fn repair_all_open() -> Repaired needs { sql.Db, Git, Underway, bs.repositories.Locks, bs.repositories.Storage, std.sys.Clock } fails { Failure } {
+priv fn repair_all_open() -> Repaired needs { Parts } fails { Failure } {
     let ids = sql"SELECT DISTINCT repository_id AS id FROM pushes WHERE state = 'open' ORDER BY repository_id".query_as<Id>() catch { e => fail database(e) }
     let out = Repaired { repositories: 0, changes: 0, problems: [] }
     for i in ids { add(mut out, compare_one(i.id)?) }
     out
 }
 
-priv fn compare_next(after: i64) -> Option<Compared> needs { sql.Db, Git, Underway, bs.repositories.Locks, bs.repositories.Storage, std.sys.Clock } fails { Failure } {
+priv fn compare_next(after: i64) -> Option<Compared> needs { Parts } fails { Failure } {
     let next = sql"SELECT id FROM repositories WHERE id > $after ORDER BY id LIMIT 1".scalar_opt<i64>() catch { e => fail database(e) }
     match next { .Some(id) => .Some(compare_one(id)?), .None => .None }
 }
