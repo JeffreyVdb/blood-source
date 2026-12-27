@@ -175,6 +175,33 @@ pub enum Code {
     NulInMessage,
     BadDate,
     EarlyDate,
+
+    // Issues, labels, milestones and the settings of a repository
+    NoTitle,
+    NoCommentText,
+    NulInText,
+    NotPossible { what: Feature },
+    BadLabelColor,
+    LabelScope,
+    LabelArchived,
+    NoSuchLabel,
+    NoSuchMilestone,
+    NotAssignable,
+    BadReaction,
+    ConversationLocked,
+    AlreadyLocked,
+    NotLocked,
+    NotPinned,
+    MergedStays,
+    BadIssueState,
+    BadCloseReason,
+    BadIssueSort,
+    BadIssueType,
+    BadMergeStyle,
+    BadUpdateStyle,
+    NoMergeMethod,
+    MethodOff,
+    UpdateOff,
 }
 
 /// The code, the facts and the sentence. A code never says more than its sentence.
@@ -377,6 +404,36 @@ pub fn Code.said(c: Code) -> Said {
         .NulInMessage => said("nul-in-message", "A message cannot hold a NUL."),
         .BadDate => said("bad-date", "A date has to look like 2026-01-31T12:00:00Z."),
         .EarlyDate => said("date-too-early", "A date cannot be before 1970."),
+
+        // Issues, labels, milestones and the settings of a repository
+        .NoTitle => said("title-missing", "A title is needed."),
+        .NoCommentText => said("comment-empty", "A comment needs some text."),
+        .NulInText => said("nul-in-text", "A text cannot hold a NUL."),
+        .NotPossible { what } => {
+            let term = what.term()
+            said_with("not-possible-yet", [("what", .Word(term.code.clone()))], "Blood Source does not have ${term.english} yet.")
+        },
+        .BadLabelColor => said("bad-label-color", "The colour of a label has to look like #1a2b3c."),
+        .LabelScope => said("label-scope-missing", "An exclusive label needs a scope in its name, such as priority/high."),
+        .LabelArchived => said("label-archived", "This label is archived, so nothing can get it any more."),
+        .NoSuchLabel => said("no-such-label", "There is no such label here."),
+        .NoSuchMilestone => said("no-such-milestone", "There is no such milestone here."),
+        .NotAssignable => said("not-assignable", "Only somebody who may write to the repository can be assigned."),
+        .BadReaction => said("bad-reaction", "A reaction can be +1, -1, laugh, hooray, confused, heart, rocket or eyes."),
+        .ConversationLocked => said("conversation-locked", "The conversation is locked. Only those who may write to the repository can comment."),
+        .AlreadyLocked => said("already-locked", "The conversation is locked already."),
+        .NotLocked => said("not-locked", "The conversation is not locked."),
+        .NotPinned => said("not-pinned", "This is not pinned."),
+        .MergedStays => said("merged-stays", "This merge request was merged. It cannot be closed, opened again or deleted."),
+        .BadIssueState => said("bad-issue-state", "The state can be open or closed."),
+        .BadCloseReason => said("bad-close-reason", "The reason for closing can be done, not-planned or duplicate."),
+        .BadIssueSort => said("bad-issue-sort", "Issues can be sorted by relevance, latest, oldest, recentupdate, leastupdate, mostcomment, leastcomment, nearduedate and farduedate."),
+        .BadIssueType => said("bad-issue-type", "The type can be issues or pulls."),
+        .BadMergeStyle => said("bad-merge-style", "The usual way to merge can be merge, rebase, rebase-merge, squash or fast-forward-only."),
+        .BadUpdateStyle => said("bad-update-style", "The usual way to update can be merge or rebase."),
+        .NoMergeMethod => said("no-merge-method", "At least one way to merge has to be allowed."),
+        .MethodOff => said("merge-method-off", "The usual way to merge has to be one that is allowed."),
+        .UpdateOff => said("update-method-off", "Updating by rebase is not allowed here, so it cannot be the usual way."),
     }
 }
 

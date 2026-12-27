@@ -1,0 +1,216 @@
+/// Reading issues: where they are, whether somebody may see them, and everything that belongs to one.
+namespace bs.issues
+
+/// A repository whose issues or merge requests `who` may read. Public only because the methods of something
+/// private stay in their file.
+pub struct Place {
+    who: bs.access.Subject,
+    repository: bs.repositories.Repository,
+    facts: bs.access.Repository,
+    settings: bs.settings.Kept,
+}
+
+/// Every operation begins here. A repository that has neither issues nor merge requests answers like none.
+priv fn enter(who: bs.access.Subject, repository: i64) -> Place needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.repositories.look_up(who, repository) catch { e => fail bs.work.Failure.Database(e) }
+    let .Some(k) = found else { fail bs.work.Failure.NotFound }
+    bs.work.require(bs.access.decide(who, .ReadIssues, .Repository(k.facts)))?
+    let settings = bs.settings.of(repository)?
+    if !settings.has_issues && !settings.has_merge_requests { fail bs.work.Failure.NotFound }
+    Place { who: who.clone(), repository: k.repository.clone(), facts: k.facts, settings }
+}
+
+pub fn Place.require(p: Place, action: bs.access.Action) fails { bs.work.Failure } { bs.work.require(bs.access.decide(p.who, action, .Repository(p.facts)))? }
+pub fn Place.may(p: Place, action: bs.access.Action) -> bool { bs.access.decide(p.who, action, .Repository(p.facts)) == .Allow }
+/// Whether the repository has this kind at all.
+pub fn Place.has(p: Place, is_merge: bool) -> bool { if is_merge { p.settings.has_merge_requests } else { p.settings.has_issues } }
+
+/// The row of an issue or merge request, for changing it. Public as [[Place]] is.
+@derive(sql.Row, Eq, Show)
+pub struct Core {
+    id: i64, repository_id: i64, number: i64, is_merge: bool, title: str, body: str, version: i64, author_id: i64,
+    milestone_id: Option<i64>, due_at: Option<i64>, closed_at: Option<i64>, locked_at: Option<i64>, pinned: Option<i64>,
+    deleted_at: Option<i64>, merged_at: Option<i64>,
+}
+
+priv fn cores() -> sql.Query {
+    sql"SELECT i.id, i.repository_id, i.number, i.is_merge, i.title, i.body, i.version, i.author_id, i.milestone_id, i.due_at, i.closed_at, i.locked_at,
+        i.pinned, i.deleted_at, (SELECT m.merged_at FROM merge_requests m WHERE m.issue_id = i.id) AS merged_at FROM issues i"
+}
+
+/// The issue with this number, deleted or not as `is_deleted` says.
+pub fn Place.find(p: Place, number: i64, is_deleted: bool) -> Core needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Core>(sql"${cores()} WHERE i.repository_id = ${p.repository.id} AND i.number = $number AND (i.deleted_at IS NOT NULL) = $is_deleted")?
+    let .Some(c) = move found else { fail bs.work.Failure.NotFound }
+    if !p.has(c.is_merge) { fail bs.work.Failure.NotFound }
+    c
+}
+
+/// The same by the number of the row, for what asks nobody.
+priv fn core(issue: i64) -> Core needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Core>(sql"${cores()} WHERE i.id = $issue")?
+    if move found is .Some(c) { c } else { fail bs.work.Failure.NotFound }
+}
+
+priv fn among(ids: [i64]) -> sql.Query { sql"(${sql.join_queries([sql"$id" for id in ids], ", ")})" }
+
+@derive(sql.Row)
+priv struct Row {
+    id: i64, repository_id: i64, owner: str, repository: str, number: i64, is_merge: bool, title: str, body: str, version: i64, author_id: i64,
+    milestone_id: Option<i64>, due_at: Option<i64>, created_at: i64, updated_at: i64, edited_at: Option<i64>, closed_at: Option<i64>,
+    closed_by: Option<i64>, close_reason: Option<str>, locked_at: Option<i64>, lock_reason: str, pinned: Option<i64>, comments: i64,
+    deleted_at: Option<i64>, purge_after: Option<i64>, merged_at: Option<i64>, is_draft: bool,
+}
+
+@derive(sql.Row)
+priv struct LabelOn {
+    issue_id: i64, id: i64, repository_id: Option<i64>, account_id: Option<i64>, name: str, color: str, description: str, is_exclusive: bool,
+    archived_at: Option<i64>,
+}
+
+@derive(sql.Row, Copy)
+priv struct AssigneeOn { issue_id: i64, account_id: i64 }
+
+/// These issues with everything that belongs to them, in this order. Asks for no rights: for services
+/// that did. Numbers of rows that are gone are left out.
+pub fn load_many(ids: Vec<i64>) -> Vec<Issue> needs { sql.Db } fails { bs.work.Failure } {
+    if ids.is_empty() { return [] }
+    let rows = bs.work.all<Row>(sql"SELECT i.id, i.repository_id, o.name AS owner, r.name AS repository, i.number, i.is_merge, i.title, i.body, i.version,
+            i.author_id, i.milestone_id, i.due_at, i.created_at, i.updated_at, i.edited_at, i.closed_at, i.closed_by, i.close_reason, i.locked_at,
+            i.lock_reason, i.pinned, i.comments, i.deleted_at, i.purge_after, m.merged_at, COALESCE(m.is_draft, 0) AS is_draft
+        FROM issues i JOIN repositories r ON r.id = i.repository_id JOIN accounts o ON o.id = r.owner_id
+        LEFT JOIN merge_requests m ON m.issue_id = i.id WHERE i.id IN ${among(ids)}")?
+    let labels: Map<i64, Vec<Label>> = Map.new()
+    for l in bs.work.all<LabelOn>(sql"SELECT il.issue_id, l.id, l.repository_id, l.account_id, l.name, l.color, l.description, l.is_exclusive, l.archived_at
+        FROM issue_labels il JOIN labels l ON l.id = il.label_id WHERE il.issue_id IN ${among(ids)} ORDER BY lower(l.name), l.id")? {
+        let those = labels.lookup(l.issue_id) ?? []
+        those.push(Label {
+            id: l.id, repository_id: l.repository_id, account_id: l.account_id, name: l.name.clone(), color: l.color.clone(),
+            description: l.description.clone(), is_exclusive: l.is_exclusive, archived_at: l.archived_at,
+        })
+        labels.insert(l.issue_id, those)
+    }
+    let assignees: Map<i64, Vec<i64>> = Map.new()
+    for a in bs.work.all<AssigneeOn>(sql"SELECT issue_id, account_id FROM issue_assignees WHERE issue_id IN ${among(ids)} ORDER BY assigned_at, account_id")? {
+        let those = assignees.lookup(a.issue_id) ?? []
+        those.push(a.account_id)
+        assignees.insert(a.issue_id, those)
+    }
+    let wanted: Set<i64> = Set.new()
+    for r in rows { if r.milestone_id is .Some(m) { let _ = wanted.insert(m) } }
+    let milestones: Map<i64, Milestone> = Map.new()
+    if wanted.len() > 0 {
+        for m in bs.work.all<Milestone>(sql"${select_milestones()} WHERE m.id IN ${among(wanted.items_view())}")? { milestones.insert(m.id, m.clone()) }
+    }
+    let known: Map<i64, Issue> = Map.new()
+    for r in rows {
+        let milestone: Option<Milestone> = if r.milestone_id is .Some(m) { milestones.lookup(m) } else { .None }
+        known.insert(r.id, Issue {
+            id: r.id, repository_id: r.repository_id, owner: r.owner.clone(), repository: r.repository.clone(), number: r.number, is_merge: r.is_merge,
+            title: r.title.clone(), body: r.body.clone(), version: r.version, author: r.author_id, milestone, due_at: r.due_at,
+            created_at: r.created_at, updated_at: r.updated_at, edited_at: r.edited_at, closed_at: r.closed_at, closed_by: r.closed_by,
+            close_reason: reason_named(r.close_reason ?? ""), locked_at: r.locked_at, lock_reason: r.lock_reason.clone(), pinned: r.pinned,
+            comments: r.comments, labels: labels.lookup(r.id) ?? [], assignees: assignees.lookup(r.id) ?? [],
+            merge: if r.is_merge { .Some(Merge { merged_at: r.merged_at, is_draft: r.is_draft }) } else { .None },
+            deleted_at: r.deleted_at, purge_after: r.purge_after,
+        })
+    }
+    [i for id in ids if known.lookup(id) is .Some(i)]
+}
+
+/// One of them, as [[load_many]].
+pub fn load(issue: i64) -> Issue needs { sql.Db } fails { bs.work.Failure } {
+    let found = load_many([issue])?
+    if found.get_view(0) is .Some(i) { i.to_owned() } else { fail bs.work.Failure.NotFound }
+}
+
+/// Milestones `m` with their counts. A `WHERE` follows it.
+priv fn select_milestones() -> sql.Query {
+    sql"SELECT m.id, m.repository_id, m.title, m.description, m.due_at, m.created_at, m.updated_at, m.closed_at,
+        (SELECT count(*) FROM issues i WHERE i.milestone_id = m.id AND i.deleted_at IS NULL AND i.closed_at IS NULL) AS open,
+        (SELECT count(*) FROM issues i WHERE i.milestone_id = m.id AND i.deleted_at IS NULL AND i.closed_at IS NOT NULL) AS closed FROM milestones m"
+}
+
+priv fn get_one(who: bs.access.Subject, repository: i64, number: i64) -> Issue needs { sql.Db } fails { bs.work.Failure } {
+    load(enter(who, repository)?.find(number, false)?.id)?
+}
+
+priv fn list_pinned(who: bs.access.Subject, repository: i64, is_merge: bool) -> Vec<Issue> needs { sql.Db } fails { bs.work.Failure } {
+    if !enter(who, repository)?.has(is_merge) { fail bs.work.Failure.NotFound }
+    load_many(pinned_ids(repository, is_merge)?)?
+}
+
+priv fn pinned_ids(repository: i64, is_merge: bool) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.ids(sql"SELECT id FROM issues WHERE repository_id = $repository AND is_merge = $is_merge AND pinned IS NOT NULL AND deleted_at IS NULL ORDER BY pinned, id")?
+}
+
+/// Whoever may delete issues sees them.
+priv fn list_deleted(who: bs.access.Subject, repository: i64, page: bs.db.Page) -> bs.db.Listed<Issue> needs { sql.Db } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    p.require(.AdminRepository)?
+    let gone = sql"FROM issues i WHERE i.repository_id = $repository AND i.purge_after IS NOT NULL AND ${kinds(p)}"
+    let total = bs.work.number(sql"SELECT count(*) $gone")?
+    let ids = bs.work.ids(sql"SELECT i.id $gone ORDER BY i.deleted_at DESC, i.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items: load_many(ids)?, total }
+}
+
+/// That the repository has the kind of `i`.
+priv fn kinds(p: Place) -> sql.Query {
+    if !p.settings.has_issues { sql"i.is_merge = 1" } else if !p.settings.has_merge_requests { sql"i.is_merge = 0" } else { sql"i.is_merge IN (0, 1)" }
+}
+
+/// The same for issues of many repositories, `s` being the settings of theirs.
+priv fn kinds_anywhere() -> sql.Query {
+    sql"((i.is_merge = 0 AND COALESCE(s.has_issues, 1) = 1) OR (i.is_merge = 1 AND COALESCE(s.has_merge_requests, 1) = 1))"
+}
+
+/// Which of these issues `who` may read. For what one repository says about another.
+pub fn visible_among(who: bs.access.Subject, ids: Vec<i64>) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
+    if ids.is_empty() { return [] }
+    bs.work.ids(sql"SELECT i.id FROM issues i JOIN repositories r ON r.id = i.repository_id LEFT JOIN repository_settings s ON s.repository_id = r.id
+        WHERE i.id IN ${among(ids)} AND i.deleted_at IS NULL AND ${kinds_anywhere()} AND ${bs.access.repositories_with_visible_issues(who)}")?
+}
+
+priv fn load_people(ids: Vec<i64>) -> Vec<bs.accounts.Account> needs { sql.Db } fails { bs.work.Failure } {
+    if ids.is_empty() { return [] }
+    bs.work.all<bs.accounts.Account>(sql"SELECT a.id, a.kind, a.name, a.full_name, a.description, a.website, a.location, NULL AS owner_id, 0 AS is_admin,
+        a.is_private, a.created_at, a.updated_at, NULL AS disabled_at FROM accounts a WHERE a.id IN ${among(ids)} AND a.deleted_at IS NULL")?
+}
+
+/// The number of the account with this name. Everybody may know that it exists.
+priv fn account_named(name: str) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let key = bs.names.key(name)
+    let found = bs.work.ids(sql"SELECT a.id FROM accounts a WHERE a.name_key = $key AND a.deleted_at IS NULL AND a.kind <> 'organisation'")?
+    if found.get_view(0) is .Some(id) { .Some(id.to_owned()) } else { .None }
+}
+
+/// Whether the account may write to the repository, so that it can work on issues there.
+priv fn is_writer(account: i64, repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.accounts.load_actor(account) catch { bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e), _ => fail bs.work.Failure.NotFound }
+    let .Some(a) = found else { return false }
+    let them = bs.access.Subject.Known { account: bs.access.Account { id: a.id, is_admin: a.is_admin, belongs_to: a.owner_id }, credential: .Person }
+    let there = bs.repositories.look_up(them, repository) catch { e => fail bs.work.Failure.Database(e) }
+    if there is .Some(k) { k.repository.permission.includes(.Write) } else { false }
+}
+
+priv fn is_assignable(who: bs.access.Subject, repository: i64, name: str) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    enter(who, repository)?.require(.ManageIssues)?
+    if account_named(name)? is .Some(id) { is_writer(id, repository)? } else { false }
+}
+
+/// Deletes for good what was deleted long enough ago, in small steps so that others can write in
+/// between. Answers how many issues and comments went.
+pub fn purge_expired() -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = bs.db.now()
+    let gone: i64 = 0
+    while true {
+        let some = sql"DELETE FROM timeline WHERE id IN (SELECT id FROM timeline WHERE purge_after <= $now LIMIT 200)".exec()?
+        some += sql"DELETE FROM issues WHERE id IN (SELECT id FROM issues WHERE purge_after <= $now LIMIT 10)".exec()?
+        if some == 0 { return gone }
+        gone += some
+    }
+    gone
+}
+
+/// A number, if the text is one.
+priv fn whole(text: str) -> Option<i64> { (try std.num.parse_i64(text)).ok() }

@@ -19,15 +19,17 @@ it('knows only codes that the server has', () => {
 // text here: should one arrive all the same, the sentence of the server is shown.
 const ONLY_PROGRAMS = new Set(
   `
-  activity-always-shown bad-archive bad-authorization bad-chunked-body bad-date bad-direction
-  bad-file-count bad-id bad-operation bad-order bad-permission bad-ref-kind bad-sort
-  date-too-early email-always-hidden field-missing file-exists file-too-large
-  new-branch-exists no-annotated-tag no-forks no-labels no-licence-templates
+  activity-always-shown bad-archive bad-authorization bad-chunked-body bad-close-reason
+  bad-date bad-direction bad-file-count bad-id bad-issue-sort bad-issue-state bad-issue-type
+  bad-merge-style bad-operation bad-order bad-permission bad-reaction bad-ref-kind bad-sort
+  bad-update-style date-too-early email-always-hidden field-missing file-exists
+  file-too-large new-branch-exists no-annotated-tag no-forks no-labels no-licence-templates
   no-limited-token-here no-merge-patch no-mirrors no-organisation-email
   no-password-by-administrator no-pronouns no-read-only-keys no-restricted-accounts no-sudo
-  no-team-repositories no-template-repositories not-base64 not-there-yet nothing-changed
-  nul-in-message object-format-undecided other-object-format path-missing
-  profile-always-public ref-changed-twice several-authorizations token-scope-missing
+  no-team-repositories no-template-repositories not-base64 not-pinned not-possible-yet
+  not-there-yet nothing-changed nul-in-message nul-in-text object-format-undecided
+  other-object-format path-missing profile-always-public ref-changed-twice
+  several-authorizations token-scope-missing
   `.match(/\S+/g),
 );
 

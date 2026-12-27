@@ -85,6 +85,7 @@ CREATE TABLE reviews (
     CHECK ((state = 'pending') = (submitted_at IS NULL))
 ) STRICT;
 CREATE INDEX reviews_by_issue ON reviews (issue_id, id);
+CREATE INDEX reviews_by_entry ON reviews (timeline_id) WHERE timeline_id IS NOT NULL;
 CREATE UNIQUE INDEX reviews_pending ON reviews (issue_id, author_id) WHERE state = 'pending';
 
 CREATE TABLE review_requests (
