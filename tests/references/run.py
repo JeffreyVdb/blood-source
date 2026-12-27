@@ -149,16 +149,23 @@ class Pushes(Case):
         ids = self.issues(r, 400)
         tip, wanted, n, kills, behind = self.commit("start"), {}, 0, 0, 0
         self.push("bob/x", tip)
-        end = time.monotonic() + SECONDS
-        # A busy machine needs longer for as many.
-        while (time.monotonic() < end or len(wanted) <= 20 and time.monotonic() < end + 3 * SECONDS) and n < 390:
-            killer = threading.Timer(choose.uniform(0.05, 0.8), self.w.server.kill)
-            killer.start()
+        end, took = time.monotonic() + SECONDS, 0.05
+        # A busy machine needs longer for as many, and a fast one has read a push before most kills come.
+        while (time.monotonic() < end or (len(wanted) <= 20 or not behind) and time.monotonic() < end + 3 * SECONDS) and n < 390:
+            # Every second kill aims at the end of the first push, where its reading begins.
+            aimed = kills % 2 == 1
+            killer = threading.Timer(took * choose.uniform(0.5, 1.2) if aimed else choose.uniform(0.05, 0.8), self.w.server.kill)
+            if not aimed:
+                killer.start()
             while self.w.server.process.poll() is None and n < 390:
                 n += 1
                 following = self.commit(f"Work {n}\n\ncloses #{n}, #{choose.randrange(1, 400)}", tip)
+                if aimed and not killer.is_alive() and not killer.finished.is_set():
+                    killer.start()
+                began = time.monotonic()
                 done = self.push("bob/x", following, ok=None)
                 if done.returncode == 0:
+                    took = time.monotonic() - began
                     tip = following
                     wanted[n] = tip
             killer.join()
