@@ -77,7 +77,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 1. **Foundation.** Done on 2026-12-27; see [what it decided](#decided-in-phase-1). Package layout, pinned Blood version, SQLite binding and `sql.Db` adapter, migrations with snapshots, configuration, HTTP server, structured logs, health, `doctor`, graceful shutdown, backup and restore of what exists, embedded web shell, builds for x86-64 and arm64. CI on GitHub for pull requests: format, lint, tests, sanitizers, both builds. `CONTRIBUTING.md`, `SECURITY.md`, templates.
 2. **Git and accounts.** Done on 2026-12-27; see [what it decided](#decided-in-phase-2). Version control interface and Git implementation. Accounts, OpenID Connect, invitations, sessions, tokens, SSH keys. Organisations. Public and private repositories. Push, fetch and clone over SSH and HTTPS. Maintenance and repacking. Backup of repositories. Crash tests.
 3. **Web interface.** Done on 2026-12-27; see [what it decided](#decided-in-phase-3). Sign-in, repository lists and creation, source browser with rendered README, licence and highlighted code including Blood (see below), history with the commit graph, diffs, blame, branches, tags, profile with commit heat map, settings, keyboard navigation and command palette. Performance budget, tested in CI.
-   **3b. First impression.** The README as a shop window, installation in one step, and a fair benchmark against Forgejo and Gitea (see below). Runs beside phase 4, because it touches other files.
+   **3b. First impression.** Done on 2026-12-27; see [what it decided](#decided-in-phase-3b). The README as a shop window, installation in one step, and a fair benchmark against Forgejo and Gitea (see below). Runs beside phase 4, because it touches other files.
 4. **Issues and merge requests.** Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks. Forks, and merge requests from them. The settings marked 4 in [SETTINGS.md](SETTINGS.md).
    **Then it is deployed, and the project moves onto itself.** GitHub becomes a mirror. Later phases are pushed to Blood Source.
    **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates, topics, stars and notifications, chat webhooks. It is built after the first deployment. Then `blood-source import` for [moving from Forgejo or Gitea](#moving-from-forgejo-or-gitea), which each later phase extends.
@@ -137,6 +137,18 @@ How it is built is in [WEB.md](WEB.md), and how it looks in [DESIGN.md](../DESIG
 - **Merges are compared with their first parent.**
 - **New organisations are private** unless somebody chooses otherwise.
 - **Errors have codes.** `server/src/errors/codes.txt` is the list, and the interface words them.
+
+### Decided in phase 3b
+
+How to install is in [INSTALL.md](INSTALL.md), how a release is made in [RELEASING.md](RELEASING.md), and what was measured in [BENCHMARK.md](BENCHMARK.md).
+
+- **Nothing is published yet.** The release workflow builds, signs and tests, and was run without its last steps. The first release waits for the security review. Until then `install.sh` says so and changes nothing, and the README shows the container that is built from source.
+- **The first administrator** is created in the browser with a link from the server's log. Its code has 120 random bits, is compared in constant time, and works once and only while there is no account. Checking it and creating the account are one step in the database, so of two at once only one wins. Strangers who guess cannot keep the owner out. [SIGN-IN.md](SIGN-IN.md#the-first-administrator) has the limits.
+- **An upgrade makes two backups with the old program**, one while the server runs and one after it stopped, so that nothing confirmed is missing. The script never deletes a backup, and going back never deletes data: it moves it aside.
+- **The script starts nothing if in doubt.** If the settings or the data are not those of the server that ran before, it leaves the server stopped and says why, because an empty server would take pushes.
+- **Releases are signed with an OpenSSH key** whose public half is in the script. There is no option to go on without the check.
+- **The container is based on AlmaLinux 9**, the system our tests use. INSTALL.md has the comparison of sizes.
+- **The benchmark's tasks were fixed before anything was measured**, in `bench/TASKS.md`. Numbers with too much spread are left out.
 
 ### Languages (from phase 3)
 
@@ -373,3 +385,15 @@ From phase 3:
 - Two tabs with different accounts were tested, but not real focus between two windows, nor the browser's back button after the account changed.
 - Tested in Chrome only, by machine and by eye. Not in Firefox or Safari, not on a real phone, and not with a real screen reader. The tests in the browser run on x86-64 only.
 - English is the only language, and there is no way to choose one yet.
+
+From phase 3b:
+
+*Installation*
+- The jobs that sign and draft a release have not run on GitHub, nor has the script downloaded from a real release: it was tested with files from a test run and with a server of our own.
+- Not tested: SELinux in enforcing mode with containers, machines in FIPS mode, RHEL, Rocky and Oracle Linux themselves (AlmaLinux 9 was), a power cut, a really full disk while the settings of sshd are put back.
+- How long the server is away during an upgrade was measured with small repositories only.
+- If the kernel runs out of memory, it ended the server together with Git in 9 of 30 tries in CI. systemd started it again. Raising `oom_score_adj` for the Git processes could spare the server; nobody has tried that yet.
+
+*The first administrator*
+- Behind a proxy that is missing from `http.trusted_proxies`, everybody shares one count of wrong codes, so a stranger can make the owner wait. The command line needs no code.
+- The setup page was not tried behind a real proxy, nor with a real screen reader.
