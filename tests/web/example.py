@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -194,26 +195,37 @@ REPOSITORIES = [
 class Example(World):
     """The server with everybody and everything. `ada` administers it."""
 
-    def __init__(self, top, big=0, config="", history=False):
-        super().__init__(top, people=PEOPLE, config=config, ssh=False, passwords=True)
+    def __init__(self, top, big=0, config="", history=False, extras=True):
+        super().__init__(top, people=("ada",), config=config, ssh=False, passwords=True)
         self.start()
+        with ThreadPoolExecutor(2) as pool:
+            for job in [pool.submit(self.add_person, name) for name in PEOPLE if name != "ada"]:
+                job.result()
         for name, (full_name, _) in PEOPLE.items():
             self.ask(name, "PATCH", "user/settings", {"full_name": full_name})
         # The value of the cookie of each, for a browser.
-        self.sessions = {name: self.sign_in(name) for name in PEOPLE}
+        with ThreadPoolExecutor(2) as pool:
+            self.sessions = dict(pool.map(lambda name: (name, self.sign_in(name)), PEOPLE))
         self.post("ada", "agents", {"name": "mender", "full_name": "Mender"})
         self.ask("ada", "POST", "orgs", {"username": "blood-bank", "full_name": "The Blood Bank", "visibility": "public"}, 201)
         for name, role in (("bo", "reader"), ("cleo", "writer")):
             self.post("ada", f"organisations/blood-bank/members/{name}", {"role": role}, "PUT")
-        for owner, name, about, private, commits in REPOSITORIES:
-            self.add(owner, name, about, private, commits and commits())
-        source_example.add(self, sys.modules[__name__])
-        example_people.add(self, sys.modules[__name__])
-        if big:
-            self.add("ada", "atlas", "A large tree of files", False, large(big))
-        example_settings.add(self)
-        if history:
-            example_history.add_to(self)
+
+        def people_and_settings():
+            example_people.add(self, sys.modules[__name__])
+            example_settings.add(self)
+
+        with ThreadPoolExecutor(4) as pool:
+            jobs = [pool.submit(lambda o=o, n=n, a=a, p=p, c=c: self.add(o, n, a, p, c and c())) for o, n, a, p, c in REPOSITORIES]
+            if extras:
+                jobs.append(pool.submit(source_example.add, self, sys.modules[__name__]))
+                jobs.append(pool.submit(people_and_settings))
+                if big:
+                    jobs.append(pool.submit(lambda: self.add("ada", "atlas", "A large tree of files", False, large(big))))
+            if history:
+                jobs.append(pool.submit(example_history.add_to, self))
+            for job in jobs:
+                job.result()
 
     def sign_in(self, name):
         status, text, headers = self.raw("POST", "/api/blood-source/v1/session", json.dumps({"name": name, "password": accounts.PASSWORD}), Sec_Fetch_Site="same-origin")
@@ -237,9 +249,11 @@ class Example(World):
         work = self.work / f"{owner}-{name}"
         self.git(None, "init", "-q", "--bare", "-b", "main", work)
         subprocess.run(["git", "-C", str(work), "fast-import", "--quiet", "--done"], input=commits, env=self.env(None, GIT_CEILING_DIRECTORIES=str(self.top)), check=True, timeout=120)
-        self.git(who, "push", "-q", self.url(f"{owner}/{name}.git", who, "http"), "refs/heads/main:refs/heads/main", cwd=work)
-        self.git(who, "push", "-q", "--all", self.url(f"{owner}/{name}.git", who, "http"), cwd=work)
-        self.git(who, "push", "-q", "--tags", self.url(f"{owner}/{name}.git", who, "http"), cwd=work)
+        address = self.url(f"{owner}/{name}.git", who, "http")
+        self.git(who, "push", "-q", address, "refs/heads/main:refs/heads/main", cwd=work)
+        refs = self.git(None, "for-each-ref", "--format=%(refname)", cwd=work).stdout.splitlines()
+        if any(ref != "refs/heads/main" for ref in refs):
+            self.git(who, "push", "-q", address, "refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*", cwd=work)
 
 
 def main():

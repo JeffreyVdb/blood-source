@@ -11,6 +11,7 @@ place. Names after BINARY, such as people.mjs, run only those files.
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -50,14 +51,23 @@ def main():
         build_made_up()
     with ThreadPoolExecutor(2) as pool:
         beside = [
-            pool.submit(on_an_example, [[HISTORY]], history.check, None, history=True),
+            pool.submit(on_an_example, [[HISTORY]], history.check, None, history=True, extras=False),
             pool.submit(on_an_example, [[PATIENCE]], patience.check, None, patience.Forgetful),
         ]
         # Machines of CI have four cores. A browser and a server more would only make everything wait.
         if (os.cpu_count() or 1) < 8:
             wait(beside)
-        failed = on_an_example([TESTS, [SPEED]], None, lambda: [one.result() for one in beside], big=60_000)
+        big = 60_000 if not ONLY or set(ONLY) & {"pages.mjs", "speed.mjs"} else 0
+        failed = on_an_example([TESTS, [SPEED]], None, lambda: [one.result() for one in beside], big=big)
         return int(failed or any(one.result() for one in beside))
+
+
+def scratch_dir():
+    """Browser tests prove nothing about disk durability, so tmpfs avoids slow fsyncs when roomy."""
+    shm = Path("/dev/shm")
+    if shm.is_dir() and os.access(shm, os.W_OK) and shutil.disk_usage(shm).free >= 1 << 30:
+        return str(shm)
+    return None
 
 
 def build_made_up():
@@ -75,7 +85,7 @@ def on_an_example(groups, check, before_last, kind=example.Example, **example_of
     groups = [[file for file in files if not ONLY or Path(file).name in ONLY] for files in groups]
     if not any(groups):
         return False
-    with tempfile.TemporaryDirectory(prefix="blood-source-web-") as top:
+    with tempfile.TemporaryDirectory(prefix="blood-source-web-", dir=scratch_dir()) as top:
         w = kind(Path(top).resolve(), **example_of)
         try:
             if check:
@@ -87,7 +97,7 @@ def on_an_example(groups, check, before_last, kind=example.Example, **example_of
                     before_last()
                 if not files:
                     continue
-                words = ["node", "--test", "--test-reporter=spec", *files]
+                words = ["node", "--test", "--test-concurrency=2", "--test-reporter=spec", *files]
                 done = subprocess.run(words, env=env, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
                 print(done.stdout, flush=True)
                 failed |= done.returncode != 0
