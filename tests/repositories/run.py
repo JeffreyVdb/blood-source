@@ -62,14 +62,17 @@ def run_and_kill(binary, data, threads, after, rng):
     p.wait()
     reader.join()
     p.stdout.close()
-    wrong = [line for line in lines if not re.match(r"ready$|[CRDPd] ", line)]
+    wrong = [line for line in lines if not re.match(r"ready$|[CARDPd] ", line)]
     assert not wrong, wrong[:3]
     return lines
 
 
+def git(path, *words):
+    return subprocess.run(["git", f"--git-dir={path}", *words], env=GIT, capture_output=True, text=True, check=True).stdout
+
+
 def git_refs(path):
-    out = subprocess.run(["git", "-C", path, "for-each-ref", "--format=%(refname) %(objectname)"], env=GIT, capture_output=True, text=True, check=True)
-    refs = dict(line.split(" ") for line in out.stdout.splitlines())
+    refs = dict(line.split(" ") for line in git(path, "for-each-ref", "--format=%(refname) %(objectname)").splitlines())
     return {name: target for name, target in refs.items() if not name.startswith("refs/blood-source/")}
 
 
@@ -77,6 +80,7 @@ def check(data, acked, doomed):
     """Compares what is there with itself and with what was acknowledged."""
     db = sqlite3.connect(f"file:{data}/blood-source.db?mode=ro", uri=True)
     rows = {i: (key, name) for i, key, name in db.execute("SELECT id, storage_key, name FROM repositories")}
+    formats = dict(db.execute("SELECT id, object_format FROM repositories"))
     assert db.execute("SELECT count(*) FROM pushes WHERE state = 'open'").fetchone() == (0,)
     assert db.execute("SELECT count(*) FROM pushes WHERE state = 'repaired'").fetchone() == (0,), "a change without its author"
     assert db.execute("SELECT count(*) FROM purges").fetchone() == (0,)
@@ -84,6 +88,9 @@ def check(data, acked, doomed):
         path = f"{data}/repositories/{key[:2]}/{key}.git"
         table = dict(db.execute("SELECT name, target FROM refs WHERE repository_id = ?", (i,)))
         assert git_refs(path) == table, i
+        # The directory is of the format that the table says, also after a kill while it was exchanged.
+        assert git(path, "rev-parse", "--show-object-format").strip() == formats[i], i
+        assert {len(target) for target in table.values()} <= {{"sha1": 40, "sha256": 64}[formats[i]]}, i
         # The changes lead from nothing to there, without a gap.
         now = {}
         changes = db.execute("SELECT c.name, old_target, new_target FROM ref_changes c JOIN events e ON e.id = event_id WHERE repository_id = ? ORDER BY e.id", (i,))
@@ -100,6 +107,8 @@ def check(data, acked, doomed):
         i = int(i)
         if kind == "C":
             assert i in rows or i in doomed, line
+        if kind == "A":
+            assert i in doomed or formats[i] == "sha256", line
         if kind == "R":
             assert i in doomed or rows[i][1].endswith("-done"), line
         if kind == "D":
@@ -126,7 +135,7 @@ def torment(binary, top, number):
         lines = run_and_kill(binary, data, rng.randint(1, 6), after, rng)
         kills += 1
         doomed |= {int(line.split(" ")[1]) for line in lines if line.startswith("d ")}
-        acked += [line for line in lines if line[0] in "CRDP"]
+        acked += [line for line in lines if line[0] in "CARDP"]
         done = subprocess.run([binary, "settle", data], capture_output=True, text=True, timeout=60)
         assert (done.returncode, done.stdout) == (0, "ready\n"), done.stdout + done.stderr
         left = check(data, acked, doomed)
@@ -141,7 +150,7 @@ def main():
     try:
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
             results = list(pool.map(lambda n: torment(binary, top, n), range(SIDE_BY_SIDE)))
-        kinds = {kind: sum(line[0] == kind for _, acked, _ in results for line in acked) for kind in "CPRD"}
+        kinds = {kind: sum(line[0] == kind for _, acked, _ in results for line in acked) for kind in "CAPRD"}
         assert min(kinds.values()) > 3, f"too little happened to prove anything: {kinds}"
         print(f"ok      {sum(r[0] for r in results)} kills, acknowledged {kinds}, {sum(r[2] for r in results)} directories without a row")
     except BaseException:

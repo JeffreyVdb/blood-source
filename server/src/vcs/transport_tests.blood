@@ -27,7 +27,7 @@ pub fn Socket.write(mut s: Socket, mut from: std.bytes.Bytes) -> bool needs { st
 }
 
 pub fn Socket.act(mut s: Socket, turn: Turn, mut bytes: std.bytes.Bytes) -> PeerRead needs { std.os.Libc } {
-    match turn { .Read => Socket.read(mut s, mut bytes), .Write => if Socket.write(mut s, mut bytes) { .Some } else { .Gone }, .Look => .Nothing }
+    match turn { .Read => Socket.read(mut s, mut bytes), .Write => if Socket.write(mut s, mut bytes) { .Some } else { .Gone }, .Look | .Wait => .Nothing }
 }
 
 /// Serves the client at the other end of `raw`.

@@ -10,7 +10,12 @@ priv const PAUSE_MS: i64 = 20
 priv bundle Parts = { sql.Db, Git, Underway, bs.repositories.Locks, bs.repositories.Storage, std.sys.Clock }
 
 pub layer Pushes.Live: Pushes needs { Parts, bs.secrets.Secrets } {
-    fn begin(who: bs.access.Subject, repository: i64, via: Via) -> Begun fails { Failure } { begin_push(who, repository, via)? }
+    fn undecided(who: bs.access.Subject, repository: i64) -> Option<str> fails { Failure } {
+        let r = writable(who, repository)?
+        let path = path_of(r.storage_key)?
+        if is_untouched(r, path)? { .Some(path) } else { .None }
+    }
+    fn begin(who: bs.access.Subject, repository: i64, via: Via, format: Option<bs.vcs.HashKind>) -> Begun fails { Failure } { begin_push(who, repository, via, format)? }
     fn propose(push: i64, secret: str, quarantine: Option<str>, changes: Vec<Change>) fails { Failure } {
         let running = Underway.find(push) ?? fail Failure.NotUnderWay
         if !std.crypto.ct_eq(secret, running.secret) { fail Failure.NotUnderWay }
@@ -59,13 +64,41 @@ priv fn path_of(key: str) -> str needs { bs.repositories.Storage } fails { Failu
 @derive(Copy, sql.Row)
 priv struct Id { id: i64 }
 
-priv fn begin_push(who: bs.access.Subject, repository: i64, via: Via) -> Begun needs { Parts, bs.secrets.Secrets } fails { Failure } {
+/// Whether nothing was ever pushed to it, as far as the record and Git know. A repository whose
+/// branches were all deleted is not such a one: the server still keeps what they had.
+priv fn is_untouched(r: bs.repositories.Repository, path: str) -> bool needs { Git } fails { Failure } {
+    // Cheap, and true for nearly every push.
+    if r.pushed_at is .Some(_) { return false }
+    let has = Git.has_refs(path) catch { GitFailed { reason } => fail Failure.Git { reason } }
+    !has
+}
+
+/// Makes the empty repository `r` one of the other format. Only while holding its lock.
+priv fn adopt(who: bs.access.Subject, r: bs.repositories.Repository, format: bs.vcs.HashKind) -> bs.repositories.Repository needs { Parts, bs.secrets.Secrets } fails { Failure } {
+    let other = Failure.OtherFormat { is: r.object_format, sent: format }
+    if r.pushed_at is .Some(_) { fail other }
+    // Its process works in the directory that would go.
+    if !Underway.of(r.id).is_empty() { fail Failure.Undecided }
+    // Closes what a failure left open, and records what that did.
+    let _ = compare(r.id, .None)?
+    if !is_untouched(r, path_of(r.storage_key)?)? { fail other }
+    let changed = bs.repositories.change_format(who, r, format) catch {
+        bs.repositories.Failure.Storage { reason } => fail Failure.Git { reason },
+        bs.repositories.Failure.Database(e) => fail database(e),
+        bs.repositories.Failure.NotFound => fail Failure.NotFound,
+        e => fail Failure.Git { reason: "$e" },
+    }
+    changed ?? fail other
+}
+
+priv fn begin_push(who: bs.access.Subject, repository: i64, via: Via, format: Option<bs.vcs.HashKind>) -> Begun needs { Parts, bs.secrets.Secrets } fails { Failure } {
     let secret = std.text.to_hex(bs.secrets.Secrets.random(32).into_vec())
     // A comparison must not see the row without the entry in memory: it would take the push for
     // one that a crash cut short.
     bs.repositories.Locks.enter(repository)
     defer bs.repositories.Locks.leave(repository)
     let r = writable(who, repository)?
+    if format is .Some(sent) && sent != r.object_format { r = adopt(who, r, sent)? }
     let path = path_of(r.storage_key)?
     let (by, at) = (bs.repositories.doer(who), now())
     let token: Option<i64> = if who is .Known { credential: .Token { id, .. }, .. } && id > 0 { .Some(id) } else { .None }
@@ -182,7 +215,7 @@ priv fn changes_of(push: i64) -> Vec<Change> needs { sql.Db } fails { Failure } 
 }
 
 priv fn change_ourselves(who: bs.access.Subject, repository: i64, changes: [Change]) -> Outcome needs { Parts, bs.secrets.Secrets } fails { Failure } {
-    let begun = begin_push(who, repository, .Api)?
+    let begun = begin_push(who, repository, .Api, .None)?
     let done = try {
         let running = Underway.find(begun.push) ?? fail Failure.NotUnderWay
         // There is no hook, so nobody else may ask for it either.

@@ -23,6 +23,10 @@ pub layer Git.Real: Git needs { bs.vcs.VersionControl } {
         for k in refs { changes.push(bs.vcs.RefChange { name: ref_of(k.name)?, before: .Missing, after: .Some(object_of(k.target)?) }) }
         update(path, changes, "keep what a push replaced")?
     }
+    fn has_refs(path: str) -> bool fails { GitFailed } {
+        let all = bs.vcs.VersionControl.packed_refs(bs.vcs.Repository.at(path)) catch { e => fail failed(e) }
+        !all.is_empty()
+    }
     fn change(path: str, changes: [Change]) fails { GitFailed } {
         let all: Vec<bs.vcs.RefChange> = []
         for c in changes {

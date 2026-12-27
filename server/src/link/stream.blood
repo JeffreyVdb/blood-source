@@ -132,6 +132,9 @@ pub fn Stream.try_read(s: Stream, mut into: std.bytes.Bytes, most: u64) -> Optio
     s.reading.with { mut r => read_some(s, mut r, mut into, most)? }
 }
 
+/// Waits a moment for more input, after [[Stream.try_read]] had none. It can come back without any.
+pub fn Stream.await_input(s: Stream) needs { Wire } fails { Lost } { s.reading.with { mut r => pause(s, mut r.waiter, .Readable)? } }
+
 /// Sends what Git wrote to its standard output.
 pub fn Stream.output(s: Stream, bytes: [u8]) needs { Wire } fails { Lost } { send_all(s, .Output, bytes)? }
 

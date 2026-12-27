@@ -1,0 +1,120 @@
+/// The object format of a first push. An empty repository takes either, although it was made with one.
+///
+/// Git lets a server name several formats before a push: the first is the one that the ids in this list
+/// have, and the client uses the one of its own repository if it is among them. Its first line then
+/// says which. See `object-format` in gitprotocol-capabilities. Tried with Git 2.43 and 2.56.
+namespace bs.vcs
+
+/// What the server says before a push to an empty repository, over SSH and over HTTP: that of Git, and
+/// that the other format is fine too. If the client then uses that one, give it a repository of that
+/// format, and let Git answer with [[ExchangeOptions.stateless]], because it has said this already.
+pub fn offer_formats(repo: Repository, protocol: Option<str>) -> std.bytes.Bytes needs { VersionControl } fails { Error } {
+    let out = std.bytes.Bytes.new()
+    let s = VersionControl.advertise(repo, .Push, ExchangeOptions { protocol: protocol.clone(), stateless: true })?
+    let read = try read_offer(mut s, mut out)
+    VersionControl.close(move s)
+    read?
+    with_both_formats(out)
+}
+
+/// Without refs there are two short lines.
+priv const MOST_OFFERED: u64 = 65_536
+
+priv fn read_offer(mut s: Stream, mut out: std.bytes.Bytes) needs { VersionControl } fails { Error } {
+    while VersionControl.read(mut s, mut out, MOST_OFFERED)? > 0 {
+        if out.len() > MOST_OFFERED { fail .TooLarge { max: MOST_OFFERED } }
+    }
+}
+
+/// A line of the protocol: four hexadecimal digits with the length of all of it, and the content.
+@derive(Copy)
+priv enum Packet {
+    /// `next` is where the next one starts.
+    Line { from: u64, next: u64 },
+    /// "0000", the end of a part.
+    Flush { next: u64 },
+    /// There is more to come.
+    Partial,
+    Broken,
+}
+
+priv fn packet_at(bytes: [u8], at: u64) -> Packet {
+    let size: u64 = 0
+    for i in at..std.num.min(at + 4, bytes.len()) { size = size * 16 + (std.enc.hex_nibble(bytes[i]) ?? return .Broken).to_u64() }
+    if bytes.len() - at < 4 { return .Partial }
+    if size == 0 { return .Flush { next: at + 4 } }
+    if size <= 4 { return .Broken }
+    if bytes.len() - at < size { return .Partial }
+    .Line { from: at + 4, next: at + size }
+}
+
+priv const FORMAT: str = "object-format="
+
+/// The format that a list of capabilities names.
+priv fn format_in(capabilities: [u8]) -> Option<str> {
+    for word in split_bytes(capabilities, ' ') {
+        if std.bytes.starts_with(word, FORMAT) { return .Some(std.text.from_utf8_lossy(word[FORMAT.len()..word.len()]).trim().clone()) }
+    }
+    .None
+}
+
+/// Adds the other format right behind the one that is there. What it does not understand stays.
+priv fn with_both_formats(offer: [u8]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    let at: u64 = 0
+    let done = false
+    while !done && packet_at(offer, at) is .Line { from, next } {
+        let line = offer[from..next]
+        let mark = std.bytes.find_byte(line, 0, line.len(), 0)
+        if mark < line.len() && hash_named(format_in(line[mark + 1..line.len()]) ?? "") is .Some(has) {
+            let other: HashKind = if has is .Sha1 { .Sha256 } else { .Sha1 }
+            let (old, both) = (" $FORMAT${has.name()}", " $FORMAT${has.name()} $FORMAT${other.name()}")
+            // The capabilities are ASCII, and what is before them stays as it is.
+            let capabilities = std.text.from_utf8_lossy(line[mark..line.len()]).replace(old, both)
+            let size = 4 + mark + capabilities.len()
+            let digits = ""
+            std.enc.push_hex(mut digits, [(size / 256).to_u8(), (size % 256).to_u8()], 2)
+            out.push_str(digits)
+            out.push_bytes(line[0..mark])
+            out.push_str(capabilities)
+            done = true
+        } else {
+            out.push_bytes(offer[at..next])
+        }
+        at = next
+    }
+    out.push_bytes(offer[at..offer.len()])
+    out
+}
+
+/// What the first bytes of a push say about its format.
+@derive(Copy, Eq, Show)
+pub enum Opening {
+    /// It takes more of them.
+    Partial,
+    Uses(HashKind),
+    /// It changes nothing, or Git has to say what is wrong with it.
+    Unclear,
+}
+
+/// Reads the start of what a client sends to `git receive-pack`: `<old> <new> <name>`, NUL and the
+/// capabilities. Before that come the ends of its history, if that is cut off. A line has less than
+/// 64 KiB, so this never needs more than that.
+pub fn opening_of(bytes: [u8]) -> Opening {
+    match packet_at(bytes, 0) {
+        .Partial => .Partial,
+        .Broken | .Flush { .. } => .Unclear,
+        .Line { from, next } => {
+            let line = bytes[from..next]
+            let mark = std.bytes.find_byte(line, 0, line.len(), 0)
+            if mark < line.len() {
+                // Clients from before there were two formats name none.
+                let name = format_in(line[mark + 1..line.len()]) ?? "sha1"
+                return match hash_named(name) { .Some(hash) => .Uses(hash), .None => .Unclear }
+            }
+            let shallow = "shallow "
+            if !std.bytes.starts_with(line, shallow) { return .Unclear }
+            match ObjectId.parse(std.text.from_utf8_lossy(line[shallow.len()..line.len()]).trim()) { .Some(id) => .Uses(id.hash()), .None => .Unclear }
+        },
+    }
+}

@@ -116,7 +116,8 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 
 | Area | Difference |
 |---|---|
-| Creating | Private unless `private: false` is sent. `gitignores`, `license`, `issue_labels`, `template: true` and `sha256` are refused with 422. `auto_init` makes a README |
+| Creating | Private unless `private: false` is sent. `gitignores`, `license`, `issue_labels` and `template: true` are refused with 422. `auto_init` makes a README |
+| Object format | `object_format_name` is `sha1`, as without it, or `sha256`; anything else is 422. Every id of a repository in SHA-256 has 64 digits, and 40 digits are only the beginning of one. The first push to an empty repository can change its format, see [Object formats](GIT-AND-ACCOUNTS.md#object-formats) |
 | Changing | `has_wiki: true` and the like, `template: true` and `mirror_interval` are refused, because there is none of that yet. Settings for merging are ignored |
 | What a repository has | `has_issues`, `has_wiki`, `has_pull_requests`, `has_releases`, `has_packages`, `has_projects`, `has_actions` and all `allow_*` are false until they exist |
 | `size` | In KiB, as last measured |

@@ -1,0 +1,79 @@
+/// An empty repository takes the object format of its first push.
+namespace bs.pushes
+
+/// What the table has for repository 1.
+@derive(sql.Row, Eq, Show)
+priv struct Kind { storage_key: str, object_format: str }
+
+priv fn kind() -> Kind needs { sql.Db } fails { sql.Error } {
+    sql"SELECT storage_key, object_format FROM repositories WHERE id = 1".query_one<Kind>()?
+}
+
+priv fn begin_in(who: i64, format: bs.vcs.HashKind) -> Begun needs { Pushes } fails { Failure } { Pushes.begin(bs.repositories.person(who), 1, .Http, .Some(format))? }
+
+priv fn number(q: sql.Query) -> i64 needs { sql.Db } fails { sql.Error } { q.scalar<i64>()? }
+
+test "an empty repository takes the format of its first push, and no other does" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { PretendGit, Shelves, bs.repositories.TestSecrets, Pushes.Live } {
+            let old = kind()?
+            assert old.object_format == "sha1" && Pushes.undecided(bs.repositories.person(2), 1)? == .Some(old.storage_key.clone())
+            // Rights come first.
+            assert (try begin_in(3, .Sha256)).err() == .Some(Failure.NotFound) && (try Pushes.undecided(bs.repositories.person(3), 1)).err() == .Some(Failure.NotFound)
+            assert kind()? == old
+            // The same format changes nothing.
+            let same = begin_in(1, .Sha1)?
+            assert kind()? == old && same.path == old.storage_key
+            // While that one is under way, it stays so.
+            assert (try begin_in(2, .Sha256)).err() == .Some(Failure.Undecided)
+            assert Pushes.finish(same.push)?.changes.is_empty() && kind()? == old
+
+            let b = begin_in(2, .Sha256)?
+            let new = kind()?
+            assert new.object_format == "sha256" && new.storage_key != old.storage_key && b.path == new.storage_key
+            assert number(sql"SELECT count(*) FROM purges WHERE storage_key = ${old.storage_key}")? == 1
+            assert number(sql"SELECT count(*) FROM events WHERE kind = 'repository.updated' AND account_id = 2 AND detail LIKE '%object_format%'")? == 1
+            // The other way round too, because that push did nothing.
+            assert Pushes.finish(b.push)?.changes.is_empty()
+            let back = begin_in(1, .Sha1)?
+            assert kind()?.object_format == "sha1" && number(sql"SELECT count(*) FROM purges")? == 2
+            let c = to(MAIN, "", "a")
+            Pushes.propose(back.push, back.secret, .None, [c.clone()])?
+            assert Pretend.change(back.path, back.push, c) && Pushes.finish(back.push)?.changes.len() == 1
+
+            // Now it has something.
+            let last = kind()?
+            assert Pushes.undecided(bs.repositories.person(1), 1)? is .None
+            assert (try begin_in(1, .Sha256)).err() == .Some(Failure.OtherFormat { is: .Sha1, sent: .Sha256 })
+            // Also when its last branch is gone again: what it had can be brought back.
+            let _ = Pushes.change_refs(bs.repositories.person(1), 1, [to(MAIN, "a", "")])?
+            assert (try begin_in(1, .Sha256)).err() == .Some(Failure.OtherFormat { is: .Sha1, sent: .Sha256 })
+            assert kind()? == last && Underway.of(1).is_empty()
+        }
+    }
+}
+
+test "refs that only Git knows keep the format" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { PretendGit, Shelves, bs.repositories.TestSecrets, Pushes.Live } {
+            let old = kind()?
+            // One of the server itself.
+            Pretend.keep(old.storage_key, [Kept { name: "refs/blood-source/kept/1-1-0", target: id("a") }])
+            assert Pushes.undecided(bs.repositories.person(1), 1)? is .None
+            assert (try begin_in(1, .Sha256)).err() == .Some(Failure.OtherFormat { is: .Sha1, sent: .Sha256 })
+            // One that somebody made without the server. It is recorded on the way.
+            assert Pretend.change(old.storage_key, 0, to(MAIN, "", "a"))
+            assert (try begin_in(1, .Sha256)).err() == .Some(Failure.OtherFormat { is: .Sha1, sent: .Sha256 })
+            assert recorded(1)?.len() == 1 && kind()? == old && number(sql"SELECT count(*) FROM purges")? == 0
+            // If Git cannot say, nothing changes either.
+            let _ = sql"DELETE FROM refs".exec()?
+            let _ = sql"UPDATE repositories SET pushed_at = NULL".exec()?
+            Pretend.break_next(old.storage_key, "refs")
+            assert (try begin_in(1, .Sha256)) is .Err(.Git { .. }) && kind()? == old && Underway.of(1).is_empty()
+        }
+    }
+}

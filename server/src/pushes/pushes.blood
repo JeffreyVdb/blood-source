@@ -23,6 +23,8 @@ pub service Git {
     /// Creates refs under `refs/blood-source/kept/`, so that what they point to stays. Durable
     /// when it returns.
     fn keep(path: str, refs: [Kept]) fails { GitFailed };
+    /// Whether there is any ref at all, also one of the server itself.
+    fn has_refs(path: str) -> bool fails { GitFailed };
     /// Changes all of these refs or none, and only from `old` to `new`. Runs no hooks.
     fn change(path: str, changes: [Change]) fails { GitFailed };
 }
@@ -100,6 +102,10 @@ pub enum Failure {
     Outdated { name: str },
     /// Another push changes the ref, and did not end in time.
     Busy { name: str },
+    /// The push has objects in another format than the repository, which is not empty.
+    OtherFormat { is: bs.vcs.HashKind, sent: bs.vcs.HashKind },
+    /// As before, and the repository is empty, but another push to it is under way.
+    Undecided,
     /// The server handles as many as it can already.
     TooMany,
     /// Git or the disk refused. The reason is for the log.
@@ -119,6 +125,8 @@ pub fn Failure.message(f: Failure) -> str {
         .BadTarget { name } => "The push names no valid object for $name.",
         .Outdated { name } => "$name has changed in the meantime. Fetch and try again.",
         .Busy { name } => "Another push is changing $name. Try again in a moment.",
+        .OtherFormat { is, sent } => "The repository has objects in the format ${is.name()}, and this push has ${sent.name()}. Git cannot mix them. Create another repository for it.",
+        .Undecided => "Another push to this empty repository is under way, in another object format. Try again when it is over.",
         .TooMany => "The server is busy with other pushes. Try again in a moment.",
         .Git { .. } => "The server could not work on the repository. Its log says why.",
         .Database(_) => "The database did not answer. Try again.",
@@ -126,8 +134,13 @@ pub fn Failure.message(f: Failure) -> str {
 }
 
 pub service Pushes {
-    /// Allows a push and writes down that it began.
-    fn begin(who: bs.access.Subject, repository: i64, via: Via) -> Begun fails { Failure };
+    /// Where the repository is if a push to it may be in either object format, because nothing was
+    /// ever pushed to it. `None` if it may not. `begin` looks again.
+    fn undecided(who: bs.access.Subject, repository: i64) -> Option<str> fails { Failure };
+    /// Allows a push and writes down that it began. `format` is that of its objects, if it is known.
+    /// If the repository has another one and is empty, it changes to this one, which gives it another
+    /// directory. After that it is an empty repository like any other, whatever becomes of the push.
+    fn begin(who: bs.access.Subject, repository: i64, via: Via, format: Option<bs.vcs.HashKind>) -> Begun fails { Failure };
     /// Decides about what the hook of a push announces. If this returns, Git may do it. What it
     /// deletes or replaces is kept, and other pushes leave these refs alone until `finish` or
     /// `abandon`. Waits up to [[WAIT_MS]] for others that do the same to this one.
