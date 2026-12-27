@@ -19,16 +19,16 @@ it('knows only codes that the server has', () => {
 // text here: should one arrive all the same, the sentence of the server is shown.
 const ONLY_PROGRAMS = new Set(
   `
-  activity-always-shown bad-archive bad-authorization bad-chunked-body bad-date bad-direction
-  bad-file-count bad-id bad-operation bad-order bad-permission bad-reaction bad-ref-kind bad-sort
-  bad-verdict
-  date-too-early email-always-hidden field-missing file-exists file-too-large
-  new-branch-exists no-annotated-tag no-forks no-labels no-licence-templates
-  no-limited-token-here no-merge-patch no-mirrors no-organisation-email
-  no-password-by-administrator no-pronouns no-read-only-keys no-restricted-accounts no-sudo
-  no-team-repositories no-team-reviewers no-template-repositories not-base64 not-there-yet nothing-changed
-  nul-in-message object-format-undecided other-object-format path-missing
-  profile-always-public ref-changed-twice several-authorizations token-scope-missing
+  activity-always-shown bad-archive bad-authorization bad-check-address bad-check-name
+  bad-check-state bad-chunked-body bad-date bad-direction bad-file-count bad-id bad-operation
+  bad-order bad-permission bad-reaction bad-ref-kind bad-rule-order bad-sort bad-verdict
+  date-too-early email-always-hidden field-missing fields-contradict file-exists file-too-large
+  new-branch-exists no-annotated-tag no-labels no-licence-templates no-limited-token-here
+  no-merge-patch no-mirrors no-organisation-email no-password-by-administrator no-pronouns
+  no-read-only-keys no-restricted-accounts no-sudo no-team-repositories no-team-reviewers
+  no-template-repositories not-base64 not-there-yet nothing-changed nul-in-message
+  object-format-undecided other-object-format path-missing profile-always-public ref-changed-twice
+  rule-not-enforced several-authorizations token-scope-missing too-many-checks
   `.match(/\S+/g),
 );
 

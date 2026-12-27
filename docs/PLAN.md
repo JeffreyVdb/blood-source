@@ -314,7 +314,7 @@ From phase 2:
 - `PATCH /api/v1/admin/users/{name}` makes its changes one after the other, so an error can leave the first ones in place.
 - A crash in the middle of creating a repository with `auto_init` can leave it empty, without the README.
 - Transfers happen at once, and only to oneself or to an organisation.
-- Topics, forks, stars, watchers and languages are always empty. `editorconfig` has no address.
+- Topics, stars, watchers and languages are always empty. `editorconfig` has no address.
 - `fj` was tested, but not T3 Code or `gt`, and not `fj repo clone --ssh`.
 
 From phase 3:

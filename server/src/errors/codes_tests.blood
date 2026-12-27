@@ -19,7 +19,7 @@ priv fn samples() -> Vec<Code> {
         .ProviderUntrusted, .ProviderSetup, .BadScope, .TokenNameTaken, .TokenForSome, .KeyFormat, .KeyType,
         .KeyDamaged, .KeyWeak, .KeyTaken, .NoReadOnlyKeys, .Archived, .RepositoryRenamed, .EmptyRepository,
         .BadReceiver, .BadCollaborator, .BadPermission, .NoTeamRepositories, .BadDirection, .BadSort, .BadOrder,
-        .BadObjectFormat, .NoLicenceTemplates, .NoLabels, .NoTemplates, .NoMirrors, .NoForks, .YearOrDay, .BadDay,
+        .BadObjectFormat, .NoLicenceTemplates, .NoLabels, .NoTemplates, .NoMirrors, .YearOrDay, .BadDay,
         .BadYear, .NoSuchBranch, .NoDefaultBranch, .BadBranchName, .BadTagName, .BadRefName, .BranchExists, .TagExists,
         .NewBranchExists, .BranchInTheWay, .TagInTheWay, .DefaultBranchStays, .ReservedRef, .RefTwice, .RefBusy,
         .Undecided, .AmbiguousId, .Unrelated, .WrongKind, .NoAnnotatedTag, .NoMergePatch, .BadRefKind, .BadArchive,
@@ -32,6 +32,15 @@ priv fn samples() -> Vec<Code> {
         .NotInDiff, .NoLineComments, .NotOfMerge, .OwnWork, .MergeClosed, .MergeLocked, .ReviewSubmitted, .ReviewStays,
         .ReviewEmpty, .BadVerdict, .NoVerdict, .BadReviewer, .AuthorReviews, .NoTeamReviewers, .CommentEmpty, .BadReaction,
     ]
+    // Forks
+    for code in [Code.ForkStaysPrivate, .AlreadyForked, .OwnFork, .DiskFull, .NotAFork, .ForkDiverged, .OriginalPrivate] { all.push(code.clone()) }
+    // Checks of commits
+    for code in [Code.BadCheckState, .BadCheckName { most: 255 }, .BadCheckAddress { most: 2048 }, .TooManyChecks { most: 1000 }] { all.push(code.clone()) }
+    // Protected branches
+    for code in [Code.RuleExists, .BadPattern, .BadFilePatterns, .BadChecks, .NoRolesHere, .BadRuleOrder] { all.push(code.clone()) }
+    all.push(.NotEnforced { field: "require_signed_commits" })
+    all.push(.SameSwitch { one: "apply_to_admins", other: "block_admin_merge_override" })
+    for from in [Guarded.Push, .Create, .Force, .Delete, .Files] { all.push(.BranchProtected { from }) }
     for field in [Needed.Content, .Files, .Sha] { all.push(.Missing { field }) }
     for with in [Work.Anything, .Requests, .Pushes] { all.push(.Busy { with }) }
     for by in [Taken.Name, .Repository] { all.push(.NameTaken { by }) }

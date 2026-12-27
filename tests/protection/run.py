@@ -1,0 +1,302 @@
+#!/usr/bin/env python3
+"""Protected branches and checks of commits, with the real git over HTTP and SSH, and through the API.
+
+    tests/protection/run.py [binary] [name...]    the tests whose name contains one of the names
+
+Every test has a directory and a server of its own (see tests/git/world.py). Python's standard library,
+git and OpenSSH only.
+"""
+
+import sys
+import tempfile
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from accounts import run as accounts  # noqa: E402
+from git.world import SSHD, World  # noqa: E402
+from repos.run import differences  # noqa: E402
+
+ONE = "repos/bob/tool"
+RULES = f"{ONE}/branch_protections"
+
+
+class Case(accounts.unittest.TestCase):
+    maxDiff = None
+
+    def world(self, people=("ada", "bob", "carol", "dave"), **more):
+        temporary = tempfile.TemporaryDirectory(prefix="bs-prot-", ignore_cleanup_errors=True)
+        self.addCleanup(temporary.cleanup)
+        w = World(Path(temporary.name).resolve(), people=people, **more)
+        self.addCleanup(w.close)
+        w.start()
+        return w
+
+    def tool(self, w):
+        """`bob/tool` with one commit on `main`. Carol may write to it and Dave read it."""
+        made = w.create("tool")["id"]
+        here = w.make()
+        w.git("bob", "push", "-q", w.url("bob/tool", "bob", "http"), "main", cwd=here)
+        w.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "write"}, 204)
+        w.ask("bob", "PUT", f"{ONE}/collaborators/dave", {"permission": "read"}, 204)
+        return made, here
+
+    def shaped(self, value, shape):
+        self.assertEqual(differences(value, shape), [])
+        return value
+
+    def refused(self, w, who, method, path, body, status, code):
+        answer = w.ask(who, method, path, body, status)
+        self.assertEqual(answer["code"], code, answer)
+        return answer["message"]
+
+
+class Pushing(Case):
+    def push(self, w, who, way, here, *words, says=None):
+        """Pushes, and expects a refusal with `says` in what the terminal shows, or else success."""
+        r = w.git(who, "push", w.url("bob/tool", who, way), *words, cwd=here, ok=says is None)
+        if says:
+            self.assertIn(says, " ".join(line.removeprefix("remote:").strip() for line in r.stderr.splitlines()))
+
+    def rules(self, way):
+        w = self.world(ssh=way == "ssh")
+        made, here = self.tool(w)
+        first = w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip()
+        rule = self.shaped(w.ask("bob", "POST", RULES, {"rule_name": "main", "enable_push": False}, 201), "BranchProtection")
+        self.assertEqual((rule["rule_name"], rule["enable_push"], rule["enable_force_push"], rule["enable_deletion"]), ("main", False, False, False))
+        change = lambda **wish: w.ask("bob", "PATCH", f"{RULES}/main", wish, 200)  # noqa: E731
+
+        # Pushing: not even the owner and the administrator of the site. Other branches are free.
+        second = w.commit(here, "second")
+        for who in ("bob", "ada", "carol"):
+            self.push(w, who, way, here, "main", says='The branch "main" is protected, and you may not push to it.')
+        self.assertEqual(w.check(made)["refs/heads/main"], first)
+        self.push(w, "carol", way, here, "main:topic")
+        # One refusal refuses all.
+        self.push(w, "carol", way, here, "main:other", "main:main", says="is protected")
+        self.assertNotIn("refs/heads/other", w.check(made))
+
+        # Only those in the list.
+        change(enable_push=True, enable_push_whitelist=True, push_whitelist_usernames=["carol"])
+        self.push(w, "bob", way, here, "main", says="you may not push to it")
+        self.push(w, "carol", way, here, "main")
+        self.assertEqual(w.check(made)["refs/heads/main"], second)
+
+        # Rewriting.
+        w.git(None, "commit", "-q", "--amend", "-m", "again", cwd=here)
+        third = w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip()
+        self.push(w, "carol", way, here, "--force", "main", says="its history cannot be rewritten")
+        change(enable_force_push=True, enable_force_push_allowlist=True, force_push_allowlist_usernames=["bob"])
+        self.push(w, "carol", way, here, "--force", "main", says="its history cannot be rewritten")
+        change(enable_force_push_allowlist=False)
+        self.push(w, "carol", way, here, "--force", "main")
+        self.assertEqual(w.check(made)["refs/heads/main"], third)
+
+        # Creating and deleting, with a pattern.
+        w.ask("bob", "POST", RULES, {"rule_name": "release/*", "enable_push": True, "enable_push_whitelist": True, "push_whitelist_usernames": ["bob"]}, 201)
+        self.push(w, "carol", way, here, "main:release/1", says="you may not create this branch")
+        self.push(w, "bob", way, here, "main:release/1")
+        self.push(w, "carol", way, here, "main:release/1/deeper-is-no-match-but-in-the-way", says="")
+        self.push(w, "bob", way, here, ":release/1", says="you may not delete it")
+        w.ask("bob", "PATCH", f"{RULES}/release%2F%2A", {"enable_deletion": True, "enable_deletion_allowlist": True, "deletion_allowlist_usernames": ["carol"]})
+        self.push(w, "bob", way, here, ":release/1", says="you may not delete it")
+        self.push(w, "carol", way, here, ":release/1")
+        self.assertNotIn("refs/heads/release/1", w.check(made))
+
+        # Files.
+        change(protected_file_patterns="secret/**;*.lock")
+        (here / "secret").mkdir()
+        (here / "secret" / "key").write_text("x")
+        w.commit(here, "with a secret")
+        self.push(w, "carol", way, here, "main", says='these files cannot be changed in it: "secret/key"')
+        self.push(w, "carol", way, here, "main:elsewhere")
+        w.git(None, "reset", "-q", "--hard", "HEAD~1", cwd=here)
+        w.commit(here, "without")
+        self.push(w, "carol", way, here, "main")
+        change(protected_file_patterns="", unprotected_file_patterns="docs/**", enable_push=False)
+        (here / "docs").mkdir()
+        (here / "docs" / "a").write_text("x")
+        w.git(None, "add", "-A", cwd=here)
+        w.git(None, "commit", "-q", "-m", "docs", cwd=here)
+        self.push(w, "carol", way, here, "main")
+        w.commit(here, "not only docs")
+        self.push(w, "carol", way, here, "main", says="you may not push to it")
+
+        # Without the rule, everything goes again.
+        w.ask("bob", "DELETE", f"{RULES}/main", None, 204)
+        self.push(w, "carol", way, here, "main")
+        w.check(made)
+
+    def test_over_http(self):
+        self.rules("http")
+
+    def test_over_ssh(self):
+        self.rules("ssh")
+
+    def test_through_the_api(self):
+        w = self.world(ssh=False)
+        made, _ = self.tool(w)
+        w.ask("bob", "POST", f"{ONE}/branches", {"new_branch_name": "release/1"}, 201)
+        w.ask("bob", "POST", f"{ONE}/branches", {"new_branch_name": "free"}, 201)
+        for name in ("main", "release/*"):
+            w.ask("bob", "POST", RULES, {"rule_name": name}, 201)
+        before = w.check(made)
+        protected = "branch-protected"
+        self.assertIn("protected", self.refused(w, "bob", "POST", f"{ONE}/contents/new", {"content": "eA==", "branch": "main"}, 403, protected))
+        self.refused(w, "bob", "POST", f"{ONE}/contents", {"files": [{"operation": "create", "path": "n", "content": ""}], "branch": "release/1"}, 403, protected)
+        self.refused(w, "ada", "POST", f"{ONE}/branches", {"new_branch_name": "release/2"}, 403, protected)
+        self.refused(w, "bob", "DELETE", f"{ONE}/branches/release%2F1", None, 403, protected)
+        # Renaming deletes one name and creates another.
+        self.refused(w, "bob", "PATCH", f"{ONE}/branches/release%2F1", {"name": "loose"}, 403, protected)
+        self.refused(w, "bob", "PATCH", f"{ONE}/branches/free", {"name": "release/3"}, 403, protected)
+        self.refused(w, "bob", "PATCH", f"{ONE}/branches/main", {"name": "trunk"}, 403, protected)
+        self.assertEqual(w.check(made), before)
+        self.assertEqual(w.ask("bob", "GET", ONE)["default_branch"], "main")
+        w.ask("bob", "PATCH", f"{ONE}/branches/free", {"name": "freer"}, 204)
+        # The new name of the default branch can be protected too.
+        w.ask("bob", "PATCH", f"{RULES}/main", {"enable_deletion": True})
+        w.ask("bob", "POST", RULES, {"rule_name": "trunk"}, 201)
+        self.refused(w, "bob", "PATCH", f"{ONE}/branches/main", {"name": "trunk"}, 403, protected)
+        w.ask("bob", "PATCH", f"{ONE}/branches/main", {"name": "stem"}, 204)
+        self.assertEqual(w.ask("bob", "GET", ONE)["default_branch"], "stem")
+        # Making another branch the default changes no branch, so no rule is in the way.
+        w.ask("bob", "PATCH", ONE, {"default_branch": "release/1"})
+        w.check(made)
+
+
+class Rules(Case):
+    def test_branches_say_what_holds(self):
+        w = self.world(ssh=False)
+        self.tool(w)
+        free = w.ask("carol", "GET", f"{ONE}/branches/main")
+        self.assertEqual((free["protected"], free["user_can_push"], free["user_can_merge"], free["effective_branch_protection_name"]), (False, True, True, ""))
+        w.ask("bob", "POST", RULES, {"rule_name": "ma*", "enable_push": True, "enable_push_whitelist": True, "push_whitelist_usernames": ["bob"],
+                                     "required_approvals": 2, "enable_status_check": True, "status_check_contexts": ["ci/*"]}, 201)
+        for who, push, merge, name in (("bob", True, True, "ma*"), ("carol", False, True, "ma*"), ("dave", False, False, "")):
+            for b in (w.ask(who, "GET", f"{ONE}/branches/main"), w.ask(who, "GET", f"{ONE}/branches")[0]):
+                self.shaped(b, "Branch")
+                self.assertEqual((b["protected"], b["user_can_push"], b["user_can_merge"], b["effective_branch_protection_name"]), (True, push, merge, name), who)
+                self.assertEqual((b["required_approvals"], b["enable_status_check"], b["status_check_contexts"]), (2, True, ["ci/*"]))
+
+    def test_order(self):
+        w = self.world(ssh=False)
+        self.tool(w)
+        ids = [w.ask("bob", "POST", RULES, {"rule_name": name, "enable_push": push}, 201)["id"] for name, push in (("m*", False), ("*n", True), ("priority", False))]
+        names = lambda: [(r["rule_name"], r["priority"]) for r in w.ask("bob", "GET", RULES)]  # noqa: E731
+        self.assertEqual(names(), [("priority", 3), ("m*", 1), ("*n", 2)], "names come before patterns")
+        self.assertFalse(w.ask("bob", "GET", f"{ONE}/branches/main")["user_can_push"])
+        w.ask("bob", "POST", f"{RULES}/priority", {"ids": [ids[1], ids[0], ids[2]]}, 204)
+        self.assertEqual(names(), [("priority", 3), ("*n", 1), ("m*", 2)])
+        self.assertTrue(w.ask("bob", "GET", f"{ONE}/branches/main")["user_can_push"])
+        self.refused(w, "bob", "POST", f"{RULES}/priority", {"ids": [ids[0], ids[0]]}, 422, "bad-rule-order")
+        self.refused(w, "carol", "POST", f"{RULES}/priority", {"ids": ids}, 403, "no-permission")
+        # A rule can be called like that address.
+        self.assertEqual(w.ask("bob", "GET", f"{RULES}/priority")["rule_name"], "priority")
+
+    def test_nothing_is_stored_that_does_not_hold(self):
+        w = self.world(ssh=False)
+        self.tool(w)
+        w.ask("bob", "POST", RULES, {"rule_name": "kept", "required_approvals": 1}, 201)
+        kept = w.ask("bob", "GET", f"{RULES}/kept")
+        for field, on in (("require_signed_commits", True), ("push_whitelist_deploy_keys", True), ("force_push_allowlist_deploy_keys", True),
+                          ("block_on_codeowner_reviews", True), ("require_merge_queue", True), ("merge_queue", {"max_entries_to_build": 5})):
+            for method, path, more in (("POST", RULES, {"rule_name": "new"}), ("PATCH", f"{RULES}/kept", {})):
+                message = self.refused(w, "bob", method, path, {**more, "required_approvals": 5, field: on}, 422, "rule-not-enforced")
+                self.assertIn(field, message)
+            # Off is fine, as clients send it that read a rule and write it back.
+            w.ask("bob", "PATCH", f"{RULES}/kept", {field: None if field == "merge_queue" else False})
+        one, other = {"apply_to_admins": True}, {"block_admin_merge_override": True}
+        self.refused(w, "bob", "PATCH", f"{RULES}/kept", {**one, "block_admin_merge_override": False}, 422, "fields-contradict")
+        for body, code in (({"rule_name": "kept"}, "rule-exists"), ({"rule_name": "a?"}, "bad-pattern"), ({"rule_name": "x", "protected_file_patterns": "[a]"}, "bad-file-patterns"),
+                           ({"rule_name": "x", "push_whitelist_teams": ["Owners"]}, "no-roles-here"), ({"rule_name": "x", "push_whitelist_usernames": ["nobody"]}, "no-such-account"),
+                           ({"rule_name": "x", "required_approvals": -1}, "bad-field")):
+            status, text, _ = w.raw("POST", f"/api/v1/{RULES}", accounts.json.dumps(body), Authorization="token " + w.tokens["bob"])
+            self.assertIn(status, (409, 422), text)
+            self.assertEqual(accounts.json.loads(text)["code"], code)
+        left = w.ask("bob", "GET", RULES)
+        self.assertEqual([r["rule_name"] for r in left], ["kept"])
+        self.assertEqual({k: v for k, v in left[0].items() if k != "updated_at"}, {k: v for k, v in kept.items() if k != "updated_at"})
+        # Both names of the one switch.
+        for wish in (one, other, {**one, **other}):
+            r = w.ask("bob", "PATCH", f"{RULES}/kept", wish)
+            self.assertEqual((r["apply_to_admins"], r["block_admin_merge_override"]), (True, True))
+            w.ask("bob", "PATCH", f"{RULES}/kept", {k: False for k in wish})
+        r = w.ask("bob", "PATCH", f"{RULES}/kept", {"enable_bypass_allowlist": True, "bypass_allowlist_usernames": ["carol"]})
+        self.assertEqual((r["enable_bypass_allowlist"], r["bypass_allowlist_usernames"]), (True, ["carol"]))
+
+    def test_roles_of_an_organisation(self):
+        w = self.world(ssh=False)
+        w.ask("bob", "POST", "orgs", {"username": "acme"}, 201)
+        teams = {t["name"]: t["id"] for t in w.ask("bob", "GET", "orgs/acme/teams")}
+        w.ask("bob", "PUT", f"teams/{teams['Writers']}/members/carol", None, 204)
+        w.ask("bob", "POST", "orgs/acme/repos", {"name": "tool", "private": True, "auto_init": True}, 201)
+        rule = w.ask("bob", "POST", "repos/acme/tool/branch_protections", {"rule_name": "main", "enable_push": True, "enable_push_whitelist": True, "push_whitelist_teams": ["Owners"]}, 201)
+        self.assertEqual(rule["push_whitelist_teams"], ["Owners"])
+        body = {"content": "eA==", "branch": "main"}
+        self.refused(w, "carol", "POST", "repos/acme/tool/contents/a", body, 403, "branch-protected")
+        w.ask("bob", "POST", "repos/acme/tool/contents/b", body, 201)
+        w.ask("bob", "PATCH", "repos/acme/tool/branch_protections/main", {"push_whitelist_teams": ["Writers"]})
+        w.ask("carol", "POST", "repos/acme/tool/contents/a", body, 201)
+        w.ask("bob", "POST", "repos/acme/tool/contents/c", body, 201)
+
+
+class Statuses(Case):
+    def test_reporting_and_reading(self):
+        w = self.world(ssh=False)
+        _, here = self.tool(w)
+        sha = w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip()
+        at = f"{ONE}/statuses/{sha}"
+        none = self.shaped(w.ask("dave", "GET", f"{ONE}/commits/main/status"), "CombinedStatus")
+        self.assertEqual((none["total_count"], none["statuses"], none["sha"]), (0, [], sha))
+        made = self.shaped(w.ask("carol", "POST", at, {"state": "pending", "context": "ci/a", "target_url": "https://ci.example.org/1", "description": "it runs"}, 201), "CommitStatus")
+        self.assertEqual((made["status"], made["context"], made["creator"]["login"]), ("pending", "ci/a", "carol"))
+        w.ask("carol", "POST", at, {"state": "success", "context": "ci/a"}, 201)
+        w.ask("carol", "POST", at, {"state": "failure", "context": "ci/b"}, 201)
+        for name in ("main", sha, sha[:10]):
+            now = self.shaped(w.ask("dave", "GET", f"{ONE}/commits/{name}/status"), "CombinedStatus")
+            self.assertEqual((now["state"], now["total_count"], {s["context"]: s["status"] for s in now["statuses"]}), ("failure", 2, {"ci/a": "success", "ci/b": "failure"}))
+        for path in (f"{at}?sort=recentupdate", f"{ONE}/commits/main/statuses?sort=recentupdate"):
+            self.assertEqual([s["status"] for s in self.shaped(w.ask("dave", "GET", path), ["CommitStatus"])], ["failure", "success", "pending"])
+            status, text, headers = w.raw("GET", f"/api/v1/{path}&limit=1&page=2", Authorization="token " + w.tokens["dave"])
+            self.assertEqual((status, [s["status"] for s in accounts.json.loads(text)], headers["X-Total-Count"]), (200, ["success"], "3"))
+            self.assertIn('rel="next"', headers["Link"])
+        events = w.query("SELECT kind FROM events WHERE kind = 'status.created'")
+        self.assertEqual(len(events), 3)
+
+        self.refused(w, "dave", "POST", at, {"state": "success"}, 403, "no-permission")
+        self.refused(w, "carol", "POST", f"{ONE}/statuses/{'1' * 40}", {"state": "success"}, 404, "not-found")
+        self.refused(w, "carol", "POST", f"{ONE}/statuses/main", {"state": "success"}, 404, "not-found")
+        self.refused(w, "carol", "POST", at, {"state": "fine"}, 422, "bad-check-state")
+        for url in ("javascript:alert(1)", "ftp://a/", "data:text/html,x", "//a.example", "https://a b"):
+            self.refused(w, "carol", "POST", at, {"state": "success", "target_url": url}, 422, "bad-check-address")
+        self.assertEqual(w.query("SELECT count(*) FROM commit_statuses"), [(3,)])
+
+
+class Privacy(Case):
+    def test_tells_nobody(self):
+        """Every address about a private repository answers what it answers for one that does not exist."""
+        w = self.world(ssh=False)
+        _, here = self.tool(w)
+        sha = w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip()
+        w.ask("bob", "POST", RULES, {"rule_name": "main"}, 201)
+        w.ask("bob", "POST", f"{ONE}/statuses/{sha}", {"state": "success"}, 201)
+        for method, path in (("GET", "branch_protections"), ("POST", "branch_protections"), ("POST", "branch_protections/priority"), ("GET", "branch_protections/main"),
+                             ("PATCH", "branch_protections/main"), ("DELETE", "branch_protections/main"), ("GET", f"statuses/{sha}"), ("POST", f"statuses/{sha}"),
+                             ("GET", "commits/main/status"), ("GET", "commits/main/statuses"), ("GET", f"commits/{sha}/status")):
+            for who in ("eve", None):
+                if who and who not in w.tokens:
+                    w.add_person(who)
+                headers = {"Authorization": "token " + w.tokens[who]} if who else {}
+                body = None if method == "GET" else '{"rule_name": "x", "state": "success", "ids": [1]}'
+                there = w.raw(method, f"/api/v1/repos/bob/tool/{path}", body, **headers)
+                never = w.raw(method, f"/api/v1/repos/bob/never/{path}", body, **headers)
+                self.assertEqual((there[0], there[1]), (404, never[1]), (who, method, path))
+                self.assertEqual(sorted(k for k in there[2] if k != "X-Request-Id"), sorted(k for k in never[2] if k != "X-Request-Id"))
+        # Whoever reads may not see the rules, but what holds for a branch.
+        self.refused(w, "dave", "GET", RULES, None, 403, "no-permission")
+        self.refused(w, "carol", "GET", RULES, None, 403, "no-permission")
+
+
+if __name__ == "__main__":
+    if not SSHD:
+        sys.exit("These tests need sshd: install openssh-server.")
+    accounts.main(__name__)

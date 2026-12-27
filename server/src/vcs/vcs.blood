@@ -97,6 +97,18 @@ pub shareable service VersionControl {
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error };
     /// As `is_ancestor` for any objects. False if one is no commit, also a tag of one, or is missing.
     fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error };
+    // For forks.
+    /// Copies all branches and tags into the empty repository `into`, which nobody uses yet, and answers
+    /// them. The caller syncs all of it.
+    fn copy_all(from: Repository, into: Repository) -> AllRefs fails { Error };
+    /// Copies what `branch` leads to. Durable, but no ref leads to it. `NotFound` if `commit` is not in it.
+    fn copy_branch(from: Repository, into: Repository, branch: RefName, commit: ObjectId) fails { Error };
+    /// How many commits only `mine` has, and how many only `theirs`, which is in another repository.
+    fn distance(repo: Repository, mine: ObjectId, other: Repository, theirs: ObjectId) -> AheadBehind fails { Error };
+    // For protected branches.
+    /// The paths of all files that differ between two commits. Without `old`, all files of `new`. A file
+    /// that was moved is there with both names. Bytes that are no UTF-8 are replaced.
+    fn changed_paths(repo: Repository, old: Option<ObjectId>, new: ObjectId) -> Vec<str> fails { Error };
 
     // Changes.
 
@@ -230,6 +242,10 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error } { find_merge_base(repo, a, b)? }
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error } { leads_to(repo, old, new)? }
     fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error } { both_lead_to(repo, old, new)? }
+    fn copy_all(from: Repository, into: Repository) -> AllRefs fails { Error } { copy_everything(from, into)? }
+    fn copy_branch(from: Repository, into: Repository, branch: RefName, commit: ObjectId) fails { Error } { copy_branch(from, into, branch, commit)? }
+    fn distance(repo: Repository, mine: ObjectId, other: Repository, theirs: ObjectId) -> AheadBehind fails { Error } { distance_between(repo, mine, other, theirs)? }
+    fn changed_paths(repo: Repository, old: Option<ObjectId>, new: ObjectId) -> Vec<str> fails { Error } { paths_between(repo, old, new)? }
 
     fn diff(repo: Repository, query: DiffQuery) -> Diff fails { Error } { make_diff(repo, query)? }
     fn open_diff(repo: Repository, base: DiffBase, head: ObjectId, format: PatchFormat) -> Stream fails { Error } {

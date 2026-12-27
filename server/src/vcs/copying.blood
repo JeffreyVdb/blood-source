@@ -1,0 +1,52 @@
+/// Bringing commits from one repository on this disk into another one. Nothing is shared between them
+/// afterwards: each has its own objects.
+namespace bs.vcs
+
+/// Copying takes as long as the repository is large, and somebody waits for it.
+priv const COPY_MS: u64 = 1_800_000
+
+/// Copies all branches and tags with everything they lead to into the empty repository `into`, which nobody
+/// uses yet. Leaves out what the server keeps for itself. Not durable: the caller syncs all of `into`,
+/// before it gets its place.
+priv fn copy_everything(from: Repository, into: Repository) -> AllRefs needs { Machine } fails { Error } {
+    // Syncing each ref by itself would take minutes for thousands of them.
+    let settings: Vec<str> = ["core.fsync=none", "core.logAllRefUpdates=false", "fetch.unpackLimit=1"]
+    let refs: Vec<str> = ["+refs/heads/*:refs/heads/*", "+refs/tags/*:refs/tags/*"]
+    fetch_from(from, into, settings.clone(), refs)?
+    let _ = ask(into, Command { args: ["pack-refs", "--all"], settings, limit_ms: COPY_MS, slot: .Long }, [])?
+    read_all_refs(into)?
+}
+
+/// Brings the present commits of one branch into `into`. No ref leads to them yet. Fails with `NotFound` if
+/// `commit` is not among them, because somebody changed the branch.
+priv fn copy_branch(from: Repository, into: Repository, branch: RefName, commit: ObjectId) needs { Machine } fails { Error } {
+    fetch_from(from, into, ["fetch.unpackLimit=1"], [branch.full()])?
+    sync_objects(into)?
+    // The fetch has checked that nothing is missing behind what it brought.
+    if !leads_to(into, commit, commit)? { fail .NotFound }
+}
+
+priv fn fetch_from(from: Repository, into: Repository, move settings: Vec<str>, refs: Vec<str>) needs { Machine } fails { Error } {
+    if !from.dir.starts_with("/") { fail invalid("The directory of a repository has to be absolute.") }
+    let args: Vec<str> = [
+        "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance", "--end-of-options", from.dir.clone(),
+    ]
+    for r in refs { args.push(r.clone()) }
+    let _ = ask(into, Command { args, settings, limit_ms: COPY_MS, slot: .Long }, [])?
+}
+
+/// How many commits only `mine` in `repo` has, and how many only `theirs` in `other`, without copying any.
+priv fn distance_between(repo: Repository, mine: ObjectId, other: Repository, theirs: ObjectId) -> AheadBehind needs { Machine } fails { Error } {
+    let place = "${other.dir}/objects"
+    if place.contains("\"") || place.contains("\\") || place.contains("\n") { fail invalid("The directory of a repository has characters that Git would misread.") }
+    let cmd = Command {
+        args: ["rev-list", "--count", "--left-right", "--end-of-options", "${mine.hex()}...${theirs.hex()}"],
+        vars: ["GIT_ALTERNATE_OBJECT_DIRECTORIES=\"$place\""],
+    }
+    let said = std.text.from_utf8_lossy(ask(repo, cmd, [])?).trim().split("\t")
+    if said.len() != 2 { fail Error.Git { command: "rev-list", code: 0, detail: "it did not answer two numbers" } }
+    AheadBehind {
+        ahead: std.num.parse_u64(said[0]) ?? fail Error.Git { command: "rev-list", code: 0, detail: "it did not answer a number" },
+        behind: std.num.parse_u64(said[1]) ?? fail Error.Git { command: "rev-list", code: 0, detail: "it did not answer a number" },
+    }
+}

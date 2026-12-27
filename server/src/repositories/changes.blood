@@ -150,7 +150,10 @@ priv fn settings_in(who: bs.access.Subject, id: i64, c: Change) -> (Repository, 
     if branch != before.default_branch { require_branch(id, branch)? }
     let is_private = c.is_private ?? before.is_private
     if is_private != before.is_private {
-        if !is_private { let _ = allowed_to_own(who, id)? }
+        if !is_private {
+            let _ = allowed_to_own(who, id)?
+            if stays_private(id)? { fail Failure.StaysPrivate }
+        }
         changed.push("is_private")
     }
     if changed.is_empty() { return (before.clone(), before) }

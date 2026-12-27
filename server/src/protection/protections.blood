@@ -1,0 +1,301 @@
+/// Looking at rules and changing them.
+namespace bs.protection
+
+/// How a client describes who has a right. What is `None` stays as it is, or is off in a new rule.
+@derive(Eq, Show)
+pub struct Door {
+    /// Whether anybody has it at all.
+    pub is_open: Option<bool> = .None,
+    /// Whether only those who are listed have it. Otherwise everybody who may write.
+    pub only_listed: Option<bool> = .None,
+    /// Names of people and agents.
+    pub people: Option<Vec<str>> = .None,
+    /// `Owners`, `Writers` or `Readers` of the organisation.
+    pub teams: Option<Vec<str>> = .None,
+}
+
+/// What a rule should say. What is `None` stays as it is, or is off in a new rule.
+@derive(Eq, Show)
+pub struct Wish {
+    pub priority: Option<i64> = .None,
+    pub push: Door = Door {},
+    pub force_push: Door = Door {},
+    pub deletion: Door = Door {},
+    pub merge: Door = Door {},
+    pub approve: Door = Door {},
+    pub bypass: Door = Door {},
+    pub approvals: Option<i64> = .None,
+    pub dismiss_stale: Option<bool> = .None,
+    pub ignore_stale: Option<bool> = .None,
+    pub block_on_changes: Option<bool> = .None,
+    pub block_on_requests: Option<bool> = .None,
+    pub block_on_outdated: Option<bool> = .None,
+    pub needs_checks: Option<bool> = .None,
+    pub checks: Option<Vec<str>> = .None,
+    pub protected_files: Option<str> = .None,
+    pub unprotected_files: Option<str> = .None,
+    pub applies_to_admins: Option<bool> = .None,
+}
+
+/// What rules mean for one branch and whoever asks.
+@derive(Eq, Show)
+pub struct Standing {
+    /// `None` if no rule fits.
+    pub rule: Option<Rule>,
+    pub may_push: bool,
+    pub may_merge: bool,
+    pub may_delete: bool,
+}
+
+pub service Protections {
+    /// All rules in the order in which they count. For administrators, also while it is archived.
+    fn list(who: bs.access.Subject, repository: i64) -> Vec<Rule> fails { bs.work.Failure };
+    /// The rule with exactly this name or pattern.
+    fn get(who: bs.access.Subject, repository: i64, pattern: str) -> Rule fails { bs.work.Failure };
+    fn create(who: bs.access.Subject, repository: i64, pattern: str, wish: Wish) -> Rule fails { bs.work.Failure };
+    fn change(who: bs.access.Subject, repository: i64, pattern: str, wish: Wish) -> Rule fails { bs.work.Failure };
+    fn delete(who: bs.access.Subject, repository: i64, pattern: str) fails { bs.work.Failure };
+    /// Puts the rules with these numbers first, in this order. The others follow as they were.
+    fn reorder(who: bs.access.Subject, repository: i64, ids: Vec<i64>) fails { bs.work.Failure };
+    /// For each of these branches, by its short name, what the rules mean for whoever asks. For everybody
+    /// who may read the repository: `rule` is for the handler, which shows only what is meant for all.
+    fn standings(who: bs.access.Subject, repository: i64, branches: Vec<str>) -> Vec<Standing> fails { bs.work.Failure };
+}
+
+pub layer Protections.Live: Protections needs { sql.Db, std.sys.Clock } {
+    fn list(who: bs.access.Subject, repository: i64) -> Vec<Rule> fails { bs.work.Failure } {
+        require_seeing(who, repository)?
+        rules_of(repository)?
+    }
+    fn get(who: bs.access.Subject, repository: i64, pattern: str) -> Rule fails { bs.work.Failure } {
+        require_seeing(who, repository)?
+        rule_named(repository, pattern)?
+    }
+    fn create(who: bs.access.Subject, repository: i64, pattern: str, wish: Wish) -> Rule fails { bs.work.Failure } { create_rule(who, repository, pattern, wish)? }
+    fn change(who: bs.access.Subject, repository: i64, pattern: str, wish: Wish) -> Rule fails { bs.work.Failure } { change_rule(who, repository, pattern, wish)? }
+    fn delete(who: bs.access.Subject, repository: i64, pattern: str) fails { bs.work.Failure } { delete_rule(who, repository, pattern)? }
+    fn reorder(who: bs.access.Subject, repository: i64, ids: Vec<i64>) fails { bs.work.Failure } { put_first(who, repository, ids)? }
+    fn standings(who: bs.access.Subject, repository: i64, branches: Vec<str>) -> Vec<Standing> fails { bs.work.Failure } { standings_of(who, repository, branches)? }
+}
+
+priv fn require_seeing(who: bs.access.Subject, repository: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .AdminRepository) catch {
+        // That it is archived is no reason to hide how it is protected.
+        bs.work.Failure.Refused(.Archived) => return,
+        e => fail e,
+    }
+}
+
+priv fn rule_named(repository: i64, pattern: str) -> Rule needs { sql.Db } fails { bs.work.Failure } {
+    for r in rules_of(repository)? { if r.pattern == pattern { return r.clone() } }
+    fail bs.work.Failure.NotFound
+}
+
+priv fn standings_of(who: bs.access.Subject, repository: i64, branches: [str]) -> Vec<Standing> needs { sql.Db } fails { bs.work.Failure } {
+    let r = bs.work.allowed(who, repository, .ReadRepository)?
+    let writes = (try bs.work.allowed(who, repository, .WriteRepository)).is_ok()
+    let rules = rules_of(r.id)?
+    // Most branches have the same rule.
+    let known: Map<i64, Standing> = Map.new()
+    let out: Vec<Standing> = []
+    for b in branches {
+        let .Some(rule) = rule_for(rules, b) else {
+            out.push(Standing { rule: .None, may_push: writes, may_merge: writes, may_delete: writes })
+            continue
+        }
+        if known.lookup(rule.id) is .Some(s) { out.push(s); continue }
+        let one = Standing {
+            may_push: has_right(rule, .Push, who, writes)?, may_merge: has_right(rule, .Merge, who, writes)?,
+            may_delete: has_right(rule, .Delete, who, writes)?, rule: .Some(rule.clone()),
+        }
+        known.insert(rule.id, one.clone())
+        out.push(one)
+    }
+    out
+}
+
+/// A rule before anybody wished for something.
+priv fn new_rule(repository: i64, pattern: str, at: i64) -> Rule {
+    Rule {
+        id: 0, repository, pattern: pattern.clone(), priority: 0, push: .Nobody, force_push: .Nobody, deletion: .Nobody, merge: .Writers, approve: .Writers,
+        bypass: .Nobody, approvals: 0, dismiss_stale: false, ignore_stale: false, block_on_changes: false, block_on_requests: false,
+        block_on_outdated: false, needs_checks: false, checks: [], protected_files: "", unprotected_files: "", applies_to_admins: false,
+        created_at: at, updated_at: at, lists: [Listing { right, people: [], roles: [] } for right in RIGHTS],
+    }
+}
+
+/// `rule` as somebody wishes it. Fails before anything is stored.
+priv fn wished(before: Rule, wish: Wish) -> Rule needs { sql.Db } fails { bs.work.Failure } {
+    let rule = before.clone()
+    if wish.approvals is .Some(n) && n < 0 { fail bs.work.Failure.Bad(.BadField { field: "required_approvals" }) }
+    if wish.priority is .Some(n) && n < 0 { fail bs.work.Failure.Bad(.BadField { field: "priority" }) }
+    for text in [wish.protected_files.clone(), wish.unprotected_files.clone()] {
+        if text is .Some(t) && file_patterns(t) is .None { fail bs.work.Failure.Bad(.BadFilePatterns) }
+    }
+    let lists: Vec<Listing> = []
+    for right in RIGHTS {
+        let (holders, list) = match right {
+            .Push => opened(before, right, wish.push)?, .ForcePush => opened(before, right, wish.force_push)?,
+            .Delete => opened(before, right, wish.deletion)?, .Merge => opened(before, right, wish.merge)?,
+            .Approve => opened(before, right, wish.approve)?, .Bypass => opened(before, right, wish.bypass)?,
+        }
+        lists.push(list)
+        match right {
+            .Push => { rule.push = holders }, .ForcePush => { rule.force_push = holders }, .Delete => { rule.deletion = holders },
+            .Merge => { rule.merge = holders }, .Approve => { rule.approve = holders }, .Bypass => { rule.bypass = holders },
+        }
+    }
+    rule.lists = lists
+    if wish.priority is .Some(n) && n > 0 { rule.priority = n }
+    rule.approvals = wish.approvals ?? rule.approvals
+    rule.dismiss_stale = wish.dismiss_stale ?? rule.dismiss_stale
+    rule.ignore_stale = wish.ignore_stale ?? rule.ignore_stale
+    rule.block_on_changes = wish.block_on_changes ?? rule.block_on_changes
+    rule.block_on_requests = wish.block_on_requests ?? rule.block_on_requests
+    rule.block_on_outdated = wish.block_on_outdated ?? rule.block_on_outdated
+    rule.needs_checks = wish.needs_checks ?? rule.needs_checks
+    if wish.checks is .Some(names) { rule.checks = checks_from(names)? }
+    if wish.protected_files is .Some(files) { rule.protected_files = files.clone() }
+    if wish.unprotected_files is .Some(files) { rule.unprotected_files = files.clone() }
+    rule.applies_to_admins = wish.applies_to_admins ?? rule.applies_to_admins
+    rule
+}
+
+priv const MOST_CHECKS: u64 = 100
+
+priv fn checks_from(names: [str]) -> Vec<str> fails { bs.work.Failure } {
+    let out: Vec<str> = []
+    for n in names {
+        if n == "" || n.len() > bs.statuses.MOST_CONTEXT { fail bs.work.Failure.Bad(.BadChecks) }
+        if !out.contains(n) { out.push(n.clone()) }
+    }
+    if out.len() > MOST_CHECKS { fail bs.work.Failure.Bad(.BadChecks) }
+    out
+}
+
+/// Who has `right` after a wish. In doubt it is given to fewer: names without the word that only those
+/// are meant mean only those, and a list that was there counts again when the right is switched on.
+priv fn opened(before: Rule, right: Right, door: Door) -> (Holders, Listing) needs { sql.Db } fails { bs.work.Failure } {
+    let now = before.given(right)
+    let old = before.listing(right)
+    let named = !(door.people ?? []).is_empty() || !(door.teams ?? []).is_empty()
+    let only_listed = door.only_listed ?? (named || now is .Listed || old.has_any())
+    let holders: Holders = if !(door.is_open ?? !(now is .Nobody)) { .Nobody } else if only_listed { .Listed } else { .Writers }
+    if !only_listed { return (holders, Listing { right, people: [], roles: [] }) }
+    let people = if door.people is .Some(names) { people_named(names)? } else { old.people.clone() }
+    let roles = if door.teams is .Some(names) { roles_named(before.repository, names)? } else { old.roles.clone() }
+    (holders, Listing { right, people, roles })
+}
+
+pub fn Listing.has_any(l: Listing) -> bool { !l.people.is_empty() || !l.roles.is_empty() }
+
+@derive(sql.Row)
+priv struct Named { id: i64, name: str }
+
+priv fn people_named(names: [str]) -> Vec<(i64, str)> needs { sql.Db } fails { bs.work.Failure } {
+    let out: Vec<(i64, str)> = []
+    for n in names {
+        let key = bs.names.key(n)
+        let row = bs.work.first<Named>(sql"SELECT id, name FROM accounts WHERE name_key = $key AND deleted_at IS NULL AND kind <> 'organisation'")?
+        let .Some(a) = row else { fail bs.work.Failure.Bad(.NoSuchAccount) }
+        if !out.any({ p => p.0 == a.id }) { out.push((a.id, a.name.clone())) }
+    }
+    out
+}
+
+priv fn roles_named(repository: i64, names: [str]) -> Vec<bs.access.Role> needs { sql.Db } fails { bs.work.Failure } {
+    if names.is_empty() { return [] }
+    let owned = bs.work.number(sql"SELECT count(*) FROM repositories r JOIN accounts o ON o.id = r.owner_id
+        WHERE r.id = $repository AND o.kind = 'organisation'")?
+    if owned == 0 { fail bs.work.Failure.Bad(.NoRolesHere) }
+    let out: Vec<bs.access.Role> = []
+    for n in names {
+        let role: bs.access.Role = match std.text.ascii_lower_str(n) {
+            "owners" => .Owner,
+            "writers" => .Writer,
+            "readers" => .Reader,
+            _ => fail bs.work.Failure.Bad(.NoRolesHere),
+        }
+        if !out.contains(role) { out.push(role) }
+    }
+    out
+}
+
+/// The name of a role as a team, which the API shows.
+pub fn team_name(r: bs.access.Role) -> str { match r { .Owner => "Owners", .Writer => "Writers", .Reader => "Readers" } }
+
+priv fn now_ms() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+priv fn create_rule(who: bs.access.Subject, repository: i64, pattern: str, wish: Wish) -> Rule needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let r = bs.work.allowed(who, repository, .AdminRepository)?
+        if !is_branch_pattern(pattern) { fail bs.work.Failure.Bad(.BadPattern) }
+        let at = now_ms()
+        let rule = wished(new_rule(r.id, pattern, at), wish)?
+        if rule.priority == 0 { rule.priority = bs.work.number(sql"SELECT COALESCE(max(priority), 0) FROM protected_branches WHERE repository_id = $repository")? + 1 }
+        let _ = bs.work.run_unique(sql"INSERT INTO protected_branches (repository_id, pattern, priority, created_at, updated_at)
+            VALUES ($repository, $pattern, ${rule.priority}, $at, $at)", .Conflict(.RuleExists))?
+        rule.id = bs.work.number(sql"SELECT id FROM protected_branches WHERE repository_id = $repository AND pattern = $pattern")?
+        store_rule(rule)?
+        bs.work.tell("protection.changed", repository, .Some(bs.work.doer(who)?), "{}")?
+        rule
+    } })?
+}
+
+priv fn change_rule(who: bs.access.Subject, repository: i64, pattern: str, wish: Wish) -> Rule needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let _ = bs.work.allowed(who, repository, .AdminRepository)?
+        let rule = wished(rule_named(repository, pattern)?, wish)?
+        rule.updated_at = now_ms()
+        store_rule(rule)?
+        bs.work.tell("protection.changed", repository, .Some(bs.work.doer(who)?), "{}")?
+        rule
+    } })?
+}
+
+/// Writes everything of a rule that has a row.
+priv fn store_rule(r: Rule) needs { sql.Db } fails { bs.work.Failure } {
+    let checks = std.json.encode(r.checks)
+    let _ = bs.work.run(sql"UPDATE protected_branches SET priority = ${r.priority}, push = ${r.push.word()}, force_push = ${r.force_push.word()},
+            deletion = ${r.deletion.word()}, merge = ${r.merge.word()}, approve = ${r.approve.word()}, bypass = ${r.bypass.word()},
+            approvals = ${r.approvals}, dismiss_stale = ${r.dismiss_stale}, ignore_stale = ${r.ignore_stale}, block_on_changes = ${r.block_on_changes},
+            block_on_requests = ${r.block_on_requests}, block_on_outdated = ${r.block_on_outdated}, needs_checks = ${r.needs_checks}, checks = $checks,
+            protected_files = ${r.protected_files}, unprotected_files = ${r.unprotected_files}, applies_to_admins = ${r.applies_to_admins},
+            updated_at = ${r.updated_at}
+        WHERE id = ${r.id}")?
+    let _ = bs.work.run(sql"DELETE FROM protected_branch_lists WHERE protection_id = ${r.id}")?
+    for l in r.lists {
+        let what = l.right.word()
+        for (id, _) in l.people { let _ = bs.work.run(sql"INSERT INTO protected_branch_lists (protection_id, what, account_id) VALUES (${r.id}, $what, $id)")? }
+        for role in l.roles { let _ = bs.work.run(sql"INSERT INTO protected_branch_lists (protection_id, what, role) VALUES (${r.id}, $what, ${role.word()})")? }
+    }
+}
+
+priv fn delete_rule(who: bs.access.Subject, repository: i64, pattern: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let _ = bs.work.allowed(who, repository, .AdminRepository)?
+        let gone = bs.work.run(sql"DELETE FROM protected_branches WHERE repository_id = $repository AND pattern = $pattern")?
+        if gone == 0 { fail bs.work.Failure.NotFound }
+        bs.work.tell("protection.changed", repository, .Some(bs.work.doer(who)?), "{}")?
+    } })?
+}
+
+@derive(sql.Row, Copy)
+priv struct Numbered { id: i64 }
+
+priv fn put_first(who: bs.access.Subject, repository: i64, ids: [i64]) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let _ = bs.work.allowed(who, repository, .AdminRepository)?
+        let known = [n.id for n in bs.work.all<Numbered>(sql"SELECT id FROM protected_branches WHERE repository_id = $repository ORDER BY priority, id")?]
+        let order: Vec<i64> = []
+        for id in ids {
+            if !known.contains(id) || order.contains(id) { fail bs.work.Failure.Bad(.BadRuleOrder) }
+            order.push(id)
+        }
+        for id in known { if !order.contains(id) { order.push(id) } }
+        for i in 0..order.len() {
+            let _ = bs.work.run(sql"UPDATE protected_branches SET priority = ${i.to_i64() + 1} WHERE id = ${order[i]}")?
+        }
+        bs.work.tell("protection.changed", repository, .Some(bs.work.doer(who)?), "{}")?
+    } })?
+}

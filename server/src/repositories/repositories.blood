@@ -47,7 +47,7 @@ pub struct Found {
 
 /// What a list is sorted by. Equal ones are in the order in which they were created.
 @derive(Copy, Eq, Show)
-pub enum Sort { Name, Created, Updated, Pushed, Size }
+pub enum Sort { Name, Created, Updated, Pushed, Size, Forks }
 
 /// Which repositories somebody wants to see. The defaults are all that they may see.
 @derive(Eq, Show)
@@ -63,6 +63,10 @@ pub struct Filter {
     pub in_description: bool = false,
     pub is_private: Option<bool> = .None,
     pub is_archived: Option<bool> = .None,
+    /// Whether it is a fork, as far as the subject may know: only if they may read the original too.
+    pub is_fork: Option<bool> = .None,
+    /// Only forks of the repository with this number.
+    pub fork_of: Option<i64> = .None,
     pub sort: Sort = Sort.Name,
     pub descending: bool = false,
     /// From 1.
@@ -155,6 +159,16 @@ pub enum Failure {
     BadReceiver,
     /// Organisations and the owner cannot be collaborators.
     BadCollaborator,
+    /// It has commits of a private repository, so it can never be public.
+    StaysPrivate,
+    /// The owner has a fork of it already.
+    AlreadyForked,
+    /// Nobody can have a fork of what they own.
+    OwnFork,
+    /// Too much is going on. Trying again helps.
+    Busy,
+    /// There is no room for a copy.
+    DiskFull,
     /// The disk or Git refused. The reason is for the log: it has paths in it.
     Storage { reason: str },
     Database(sql.Error),
@@ -174,6 +188,11 @@ pub fn Failure.code(f: Failure) -> bs.errors.Code {
         .NoSuchAccount => .NoSuchAccount,
         .BadReceiver => .BadReceiver,
         .BadCollaborator => .BadCollaborator,
+        .StaysPrivate => .ForkStaysPrivate,
+        .AlreadyForked => .AlreadyForked,
+        .OwnFork => .OwnFork,
+        .Busy => .Busy { with: .Requests },
+        .DiskFull => .DiskFull,
         .Storage { .. } => .Failed,
         .Database(e) => bs.accounts.Problem.Database(e).code(),
     }

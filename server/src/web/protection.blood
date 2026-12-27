@@ -1,6 +1,233 @@
-/// Protected branches.
+/// Protected branches. Requests and answers have the fields of Forgejo and those of Gitea.
+///
+/// What Blood Source would not enforce is refused by the name of its field, and nothing is stored: a rule
+/// that seems to protect and does not is worse than none.
 namespace bs.web.protection
 
-pub fn routes() -> Vec<bs.web.Route> { [] }
+priv const LIST: u32 = 1
+priv const CREATE: u32 = 2
+priv const REORDER: u32 = 3
+priv const GET: u32 = 4
+priv const CHANGE: u32 = 5
+priv const DELETE: u32 = 6
+// A rule can be called "priority" like the address for the order. Its ids are this much larger.
+priv const PRIORITY: u32 = 10
 
-pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } { () }
+pub fn routes() -> Vec<bs.web.Route> {
+    let base = "/api/v1/repos/{owner}/{repo}/branch_protections"
+    let all: Vec<bs.web.Route> = [
+        bs.web.Route { method: .Get, path: base.clone(), id: LIST },
+        bs.web.Route { method: .Post, path: base.clone(), id: CREATE },
+        bs.web.Route { method: .Post, path: "$base/priority", id: REORDER },
+        bs.web.Route { method: .Get, path: "$base/priority", id: GET + PRIORITY },
+        bs.web.Route { method: .Patch, path: "$base/priority", id: CHANGE + PRIORITY },
+        bs.web.Route { method: .Delete, path: "$base/priority", id: DELETE + PRIORITY },
+    ]
+    for (method, id) in [(http.Method.Get, GET), (.Patch, CHANGE), (.Delete, DELETE)] {
+        for r in bs.web.wide_routes(method, base, "name", id, .None) { all.push(r.clone()) }
+    }
+    all
+}
+
+pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    // The service asks for more, and lets administrators look also while the repository is archived.
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    let id = bs.web.plain_id(wide_id) % PRIORITY
+    // Before the body is read: whoever may not do it hears that, and not what is wrong with the body.
+    if id != LIST && id != GET { let _ = bs.web.repository_at(call, .AdminRepository)? }
+    match id {
+        LIST => {
+            let all = bs.web.from_work(try bs.protection.Protections.list(at.who, at.it.id))?
+            bs.web.reply_json(mut call, 200, [shape_of(r) for r in all])?
+        },
+        CREATE => {
+            let body = bs.web.read_json<RuleBody>(mut call)?
+            let name = if (body.rule_name ?? "") != "" { (body.rule_name ?? "").clone() } else { (body.branch_name ?? "").clone() }
+            if name == "" { fail bs.web.refuse(422, .BadField { field: "rule_name" }) }
+            let made = bs.web.from_work(try bs.protection.Protections.create(at.who, at.it.id, name, wish_of(body)?))?
+            bs.web.reply_json(mut call, 201, shape_of(made))?
+        },
+        REORDER => {
+            let order = bs.web.read_json<Order>(mut call)?
+            bs.web.from_work(try bs.protection.Protections.reorder(at.who, at.it.id, order.ids))?
+            bs.web.reply_nothing(mut call)?
+        },
+        GET => bs.web.reply_json(mut call, 200, shape_of(bs.web.from_work(try bs.protection.Protections.get(at.who, at.it.id, name_at(call)))?))?,
+        CHANGE => {
+            let name = name_at(call)
+            // 404 before anything is said about the body.
+            let _ = bs.web.from_work(try bs.protection.Protections.get(at.who, at.it.id, name))?
+            let body = bs.web.read_json<RuleBody>(mut call)?
+            bs.web.reply_json(mut call, 200, shape_of(bs.web.from_work(try bs.protection.Protections.change(at.who, at.it.id, name, wish_of(body)?))?))?
+        },
+        _ => {
+            bs.web.from_work(try bs.protection.Protections.delete(at.who, at.it.id, name_at(call)))?
+            bs.web.reply_nothing(mut call)?
+        },
+    }
+}
+
+priv fn name_at(call: httpd.Call) -> str { (call.param(2) ?? "priority").clone() }
+
+/// `UpdateBranchProtectionPriories` of Gitea.
+@derive(std.Json)
+priv struct Order { ids: Vec<i64> }
+
+/// `CreateBranchProtectionOption` and `EditBranchProtectionOption` of both.
+@derive(std.Json)
+priv struct RuleBody {
+    rule_name: Option<str>,
+    branch_name: Option<str>,
+    priority: Option<i64>,
+    enable_push: Option<bool>,
+    enable_push_whitelist: Option<bool>,
+    push_whitelist_usernames: Option<Vec<str>>,
+    push_whitelist_teams: Option<Vec<str>>,
+    push_whitelist_deploy_keys: Option<bool>,
+    enable_force_push: Option<bool>,
+    enable_force_push_allowlist: Option<bool>,
+    force_push_allowlist_usernames: Option<Vec<str>>,
+    force_push_allowlist_teams: Option<Vec<str>>,
+    force_push_allowlist_deploy_keys: Option<bool>,
+    enable_deletion: Option<bool>,
+    enable_deletion_allowlist: Option<bool>,
+    deletion_allowlist_usernames: Option<Vec<str>>,
+    deletion_allowlist_teams: Option<Vec<str>>,
+    enable_merge_whitelist: Option<bool>,
+    merge_whitelist_usernames: Option<Vec<str>>,
+    merge_whitelist_teams: Option<Vec<str>>,
+    enable_bypass_allowlist: Option<bool>,
+    bypass_allowlist_usernames: Option<Vec<str>>,
+    bypass_allowlist_teams: Option<Vec<str>>,
+    enable_approvals_whitelist: Option<bool>,
+    approvals_whitelist_username: Option<Vec<str>>,
+    approvals_whitelist_teams: Option<Vec<str>>,
+    required_approvals: Option<i64>,
+    enable_status_check: Option<bool>,
+    status_check_contexts: Option<Vec<str>>,
+    block_on_rejected_reviews: Option<bool>,
+    block_on_official_review_requests: Option<bool>,
+    block_on_outdated_branch: Option<bool>,
+    block_on_codeowner_reviews: Option<bool>,
+    dismiss_stale_approvals: Option<bool>,
+    ignore_stale_approvals: Option<bool>,
+    require_signed_commits: Option<bool>,
+    protected_file_patterns: Option<str>,
+    unprotected_file_patterns: Option<str>,
+    apply_to_admins: Option<bool>,
+    block_admin_merge_override: Option<bool>,
+    require_merge_queue: Option<bool>,
+    merge_queue: Option<bs.web.Never>,
+}
+
+/// Fails for what we would not enforce.
+priv fn wish_of(b: RuleBody) -> bs.protection.Wish fails { bs.web.Refusal } {
+    for (field, asked) in [
+        ("require_signed_commits", b.require_signed_commits ?? false),
+        ("push_whitelist_deploy_keys", b.push_whitelist_deploy_keys ?? false),
+        ("force_push_allowlist_deploy_keys", b.force_push_allowlist_deploy_keys ?? false),
+        ("block_on_codeowner_reviews", b.block_on_codeowner_reviews ?? false),
+        ("require_merge_queue", b.require_merge_queue ?? false),
+        ("merge_queue", b.merge_queue is .Some(_)),
+    ] { if asked { fail bs.web.refuse(422, .NotEnforced { field: field.clone() }) } }
+    if b.apply_to_admins is .Some(one) && b.block_admin_merge_override is .Some(other) && one != other {
+        fail bs.web.refuse(422, .SameSwitch { one: "apply_to_admins", other: "block_admin_merge_override" })
+    }
+    bs.protection.Wish {
+        priority: b.priority,
+        push: door(b.enable_push, b.enable_push_whitelist, b.push_whitelist_usernames, b.push_whitelist_teams),
+        force_push: door(b.enable_force_push, b.enable_force_push_allowlist, b.force_push_allowlist_usernames, b.force_push_allowlist_teams),
+        deletion: door(b.enable_deletion, b.enable_deletion_allowlist, b.deletion_allowlist_usernames, b.deletion_allowlist_teams),
+        merge: door(.Some(true), b.enable_merge_whitelist, b.merge_whitelist_usernames, b.merge_whitelist_teams),
+        approve: door(.Some(true), b.enable_approvals_whitelist, b.approvals_whitelist_username, b.approvals_whitelist_teams),
+        // Nobody can let everybody past a rule.
+        bypass: door(b.enable_bypass_allowlist, .Some(true), b.bypass_allowlist_usernames, b.bypass_allowlist_teams),
+        approvals: b.required_approvals, dismiss_stale: b.dismiss_stale_approvals, ignore_stale: b.ignore_stale_approvals,
+        block_on_changes: b.block_on_rejected_reviews, block_on_requests: b.block_on_official_review_requests,
+        block_on_outdated: b.block_on_outdated_branch, needs_checks: b.enable_status_check, checks: b.status_check_contexts.clone(),
+        protected_files: b.protected_file_patterns.clone(), unprotected_files: b.unprotected_file_patterns.clone(),
+        applies_to_admins: if b.apply_to_admins is .Some(on) { .Some(on) } else { b.block_admin_merge_override },
+    }
+}
+
+priv fn door(is_open: Option<bool>, only_listed: Option<bool>, people: Option<Vec<str>>, teams: Option<Vec<str>>) -> bs.protection.Door {
+    bs.protection.Door { is_open, only_listed, people: people.clone(), teams: teams.clone() }
+}
+
+/// `BranchProtection` of both.
+@derive(std.Json)
+priv struct RuleShape {
+    id: i64,
+    rule_name: str,
+    branch_name: str,
+    priority: i64,
+    enable_push: bool,
+    enable_push_whitelist: bool,
+    push_whitelist_usernames: Vec<str>,
+    push_whitelist_teams: Vec<str>,
+    push_whitelist_deploy_keys: bool,
+    enable_force_push: bool,
+    enable_force_push_allowlist: bool,
+    force_push_allowlist_usernames: Vec<str>,
+    force_push_allowlist_teams: Vec<str>,
+    force_push_allowlist_deploy_keys: bool,
+    enable_deletion: bool,
+    enable_deletion_allowlist: bool,
+    deletion_allowlist_usernames: Vec<str>,
+    deletion_allowlist_teams: Vec<str>,
+    enable_merge_whitelist: bool,
+    merge_whitelist_usernames: Vec<str>,
+    merge_whitelist_teams: Vec<str>,
+    enable_bypass_allowlist: bool,
+    bypass_allowlist_usernames: Vec<str>,
+    bypass_allowlist_teams: Vec<str>,
+    enable_approvals_whitelist: bool,
+    approvals_whitelist_username: Vec<str>,
+    approvals_whitelist_teams: Vec<str>,
+    required_approvals: i64,
+    enable_status_check: bool,
+    status_check_contexts: Vec<str>,
+    block_on_rejected_reviews: bool,
+    block_on_official_review_requests: bool,
+    block_on_outdated_branch: bool,
+    block_on_codeowner_reviews: bool,
+    dismiss_stale_approvals: bool,
+    ignore_stale_approvals: bool,
+    require_signed_commits: bool,
+    protected_file_patterns: str,
+    unprotected_file_patterns: str,
+    apply_to_admins: bool,
+    block_admin_merge_override: bool,
+    require_merge_queue: bool,
+    merge_queue: Option<bs.web.Never>,
+    created_at: str,
+    updated_at: str,
+}
+
+/// Whether only those who are listed have it, or would have it if it were switched on.
+priv fn is_listing(r: bs.protection.Rule, right: bs.protection.Right) -> bool {
+    r.given(right) is .Listed || (r.given(right) is .Nobody && r.listing(right).has_any())
+}
+priv fn people(r: bs.protection.Rule, right: bs.protection.Right) -> Vec<str> { [p.1.clone() for p in r.listing(right).people] }
+priv fn teams(r: bs.protection.Rule, right: bs.protection.Right) -> Vec<str> { [bs.protection.team_name(role) for role in r.listing(right).roles] }
+
+priv fn shape_of(r: bs.protection.Rule) -> RuleShape {
+    RuleShape {
+        id: r.id, rule_name: r.pattern.clone(), branch_name: r.pattern.clone(), priority: r.priority,
+        enable_push: !(r.push is .Nobody), enable_push_whitelist: is_listing(r, .Push), push_whitelist_usernames: people(r, .Push),
+        push_whitelist_teams: teams(r, .Push), push_whitelist_deploy_keys: false,
+        enable_force_push: !(r.force_push is .Nobody), enable_force_push_allowlist: is_listing(r, .ForcePush),
+        force_push_allowlist_usernames: people(r, .ForcePush), force_push_allowlist_teams: teams(r, .ForcePush), force_push_allowlist_deploy_keys: false,
+        enable_deletion: !(r.deletion is .Nobody), enable_deletion_allowlist: is_listing(r, .Delete),
+        deletion_allowlist_usernames: people(r, .Delete), deletion_allowlist_teams: teams(r, .Delete),
+        enable_merge_whitelist: is_listing(r, .Merge), merge_whitelist_usernames: people(r, .Merge), merge_whitelist_teams: teams(r, .Merge),
+        enable_bypass_allowlist: r.bypass is .Listed, bypass_allowlist_usernames: people(r, .Bypass), bypass_allowlist_teams: teams(r, .Bypass),
+        enable_approvals_whitelist: is_listing(r, .Approve), approvals_whitelist_username: people(r, .Approve),
+        approvals_whitelist_teams: teams(r, .Approve), required_approvals: r.approvals, enable_status_check: r.needs_checks,
+        status_check_contexts: r.checks.clone(), block_on_rejected_reviews: r.block_on_changes, block_on_official_review_requests: r.block_on_requests,
+        block_on_outdated_branch: r.block_on_outdated, block_on_codeowner_reviews: false, dismiss_stale_approvals: r.dismiss_stale,
+        ignore_stale_approvals: r.ignore_stale, require_signed_commits: false, protected_file_patterns: r.protected_files.clone(),
+        unprotected_file_patterns: r.unprotected_files.clone(), apply_to_admins: r.applies_to_admins, block_admin_merge_override: r.applies_to_admins,
+        require_merge_queue: false, merge_queue: .None, created_at: bs.web.time_text(r.created_at), updated_at: bs.web.time_text(r.updated_at),
+    }
+}

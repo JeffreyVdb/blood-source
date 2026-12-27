@@ -1,6 +1,104 @@
 /// What checks say about commits.
 namespace bs.web.statuses
 
-pub fn routes() -> Vec<bs.web.Route> { [] }
+priv const LIST: u32 = 1
+priv const ADD: u32 = 2
+priv const LIST_OF_REF: u32 = 3
+priv const COMBINED: u32 = 4
 
-pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } { () }
+pub fn routes() -> Vec<bs.web.Route> {
+    let named = http.RoutePolicy { encoding: .Encoded }
+    let all: Vec<bs.web.Route> = [
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/commits/{ref}/statuses", id: LIST_OF_REF, policy: named },
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/commits/{ref}/status", id: COMBINED, policy: named },
+    ]
+    for (method, id) in [(http.Method.Get, LIST), (.Post, ADD)] {
+        for r in bs.web.wide_routes(method, "/api/v1/repos/{owner}/{repo}/statuses", "sha", id, .None) { all.push(r.clone()) }
+    }
+    all
+}
+
+pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let id = bs.web.plain_id(wide_id)
+    let at = bs.web.repository_at(call, if id == ADD { .WriteRepository } else { .ReadRepository })?
+    let name = call.param(2) ?? fail bs.web.missing()
+    match id {
+        ADD => add(mut call, at, name)?,
+        COMBINED => combined(mut call, at, bs.web.find_point(at, name)?.commit)?,
+        _ => list(mut call, at, bs.web.find_point(at, name)?.commit)?,
+    }
+}
+
+/// `CommitStatus`. Nobody changes one, so it was updated when it was created.
+@derive(std.Json)
+priv struct StatusShape {
+    id: i64, context: str, status: str, description: str, target_url: str, url: str, creator: Option<bs.web.UserShape>, created_at: str, updated_at: str,
+}
+
+priv fn shapes_of(call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, all: [bs.statuses.Status]) -> Vec<StatusShape> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    let site = bs.web.site_url(call)
+    let url = "${bs.web.api_url(site, at.it)}/statuses/${commit.hex()}"
+    let known: Map<i64, bs.web.UserShape> = Map.new()
+    let out: Vec<StatusShape> = []
+    for s in all {
+        if s.creator_id is .Some(id) && !known.contains(id) {
+            match try bs.accounts.Accounts.get(.Stranger, id) {
+                .Ok(a) => known.insert(id, bs.web.user_shape(a, "", site)),
+                .Err(.NotFound) => (),
+                .Err(e) => fail e,
+            }
+        }
+        let when = bs.web.time_text(s.created_at)
+        out.push(StatusShape {
+            id: s.id, context: s.context.clone(), status: s.state.clone(), description: s.description.clone(), target_url: s.target_url.clone(),
+            url: url.clone(), creator: known.lookup(s.creator_id ?? 0), created_at: when.clone(), updated_at: when,
+        })
+    }
+    out
+}
+
+/// `CreateStatusOption`.
+@derive(std.Json)
+priv struct NewStatus { state: str, context: Option<str>, description: Option<str>, target_url: Option<str> }
+
+/// Only for the id of a commit: a branch can move between the check and its report.
+priv fn add(mut call: httpd.Call, at: bs.web.At, sha: str) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let commit = bs.web.from_git(try bs.vcs.VersionControl.resolve(at.git, .Commit(sha.clone())))?
+    let new = bs.web.read_json<NewStatus>(mut call)?
+    let made = bs.web.from_work(try bs.statuses.Statuses.add(at.who, at.it.id, commit.hex(), bs.statuses.New {
+        state: new.state.clone(), context: (new.context ?? "").clone(), description: (new.description ?? "").clone(), target_url: (new.target_url ?? "").clone(),
+    }))?
+    let shapes = shapes_of(call, at, commit, [made])?
+    bs.web.reply_json(mut call, 201, shapes[0])?
+}
+
+priv fn list(mut call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let order: bs.statuses.Order = match call.query("sort") ?? "" {
+        "" | "recentupdate" | "highestindex" => .NewestFirst,
+        "oldest" | "leastupdate" | "leastindex" => .OldestFirst,
+        _ => fail bs.web.refuse(422, .BadOrder),
+    }
+    let page = bs.web.wanted_page(call)
+    let found = bs.web.from_work(try bs.statuses.Statuses.list(at.who, at.it.id, commit.hex(), call.query("state") ?? "", order, page))?
+    bs.web.set_page_headers(mut call, page, found.total)
+    bs.web.reply_json(mut call, 200, shapes_of(call, at, commit, found.items)?)?
+}
+
+/// `CombinedStatus`. The state and the count are about all contexts, the list is one page of them.
+@derive(std.Json)
+priv struct CombinedShape {
+    state: str, sha: str, total_count: i64, statuses: Vec<StatusShape>, repository: bs.web.RepositoryShape, commit_url: str, url: str,
+}
+
+priv fn combined(mut call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let all = bs.web.from_work(try bs.statuses.Statuses.last(at.who, at.it.id, commit.hex()))?
+    let page = bs.web.wanted_page(call)
+    let total = all.len().to_i64()
+    bs.web.set_page_headers(mut call, page, total)
+    let url = "${bs.web.api_url(bs.web.site_url(call), at.it)}/commits/${commit.hex()}"
+    let out = CombinedShape {
+        state: bs.statuses.together(all), sha: commit.hex(), total_count: total, statuses: shapes_of(call, at, commit, bs.web.on_page(all, page))?,
+        repository: bs.web.show_repository(call, at.who, at.it)?, commit_url: url.clone(), url: "$url/status",
+    }
+    bs.web.reply_json(mut call, 200, out)?
+}

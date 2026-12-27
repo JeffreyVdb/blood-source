@@ -42,3 +42,5 @@ required file tests/crash/run.py
 required file tests/activity/run.py
 required file tests/reviews/run.py
 required file tests/reviews/shapes.json
+required file tests/protection/run.py
+required file tests/forks/run.py

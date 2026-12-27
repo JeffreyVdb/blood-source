@@ -75,8 +75,6 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 
         ("GET /topics", 200, 200, 200, 200),
         ("GET /languages", 200, 200, 200, 200),
-        ("GET /forks", 200, 200, 200, 200),
-        ("POST /forks", 401, 422, 422, 422),
         ("GET /subscription", 401, 404, 404, 404),
         ("GET /stargazers", 200, 200, 200, 200),
         ("GET /subscribers", 200, 200, 200, 200),
@@ -165,6 +163,32 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /pulls/{index}/line-comments/{id}/revisions", 404, 404, 404, 404),
         ("POST /pulls/{index}/line-comments/{id}/reactions", 401, 404, 404, 404),
         ("DELETE /pulls/{index}/line-comments/{id}/reactions", 401, 404, 404, 404),
+        // Protected branches. There is no rule `side/x`, and the body has no numbers of rules.
+        ("GET /branch_protections", 401, 403, 403, 200),
+        ("POST /branch_protections", 401, 403, 403, 422),
+        ("POST /branch_protections/priority", 401, 403, 403, 422),
+        // A rule can have this name. There is none.
+        ("GET /branch_protections/priority", 401, 403, 403, 404),
+        ("PATCH /branch_protections/priority", 401, 403, 403, 404),
+        ("DELETE /branch_protections/priority", 401, 403, 403, 404),
+        ("GET /branch_protections/{name}", 401, 403, 403, 404),
+        ("PATCH /branch_protections/{name}", 401, 403, 403, 404),
+        ("DELETE /branch_protections/{name}", 401, 403, 403, 404),
+
+        // Checks of commits. One can be reported only by the id of a commit, and this is a branch.
+        ("GET /statuses/{sha}", 200, 200, 200, 200),
+        ("POST /statuses/{sha}", 401, 403, 404, 404),
+        ("GET /commits/{ref}/status", 200, 200, 200, 200),
+        ("GET /commits/{ref}/statuses", 200, 200, 200, 200),
+
+        // Forks. None of these is one.
+        ("GET /forks", 200, 200, 200, 200),
+        ("POST /forks", 401, 202, 202, 202),
+        ("GET /sync_fork", 400, 400, 400, 400),
+        ("POST /sync_fork", 401, 403, 400, 400),
+        ("GET /sync_fork/{branch}", 400, 400, 400, 400),
+        ("POST /sync_fork/{branch}", 401, 403, 400, 400),
+        ("POST /merge-upstream", 401, 403, 400, 400),
 
         // Pages of the interface.
         ("PAGE ", 200, 200, 200, 200),
@@ -217,13 +241,14 @@ priv fn address_in(name: str, r: Route) -> str {
         "{comment}" => "1000000000001",
         "{section}" => "people",
         "{archive}" | "*archive" => "side/x.zip",
-        "{sha}" | "*sha" => if r.path.contains("/trees/") || r.path.contains("/commits/") { "side/x" } else { FILE.clone() },
+        "{name}" | "*name" => "side/x",
+        "{sha}" | "*sha" => if r.path.contains("/statuses/") || r.path.contains("/trees/") || r.path.contains("/commits/") { "side/x" } else { FILE.clone() },
         _ => last.clone(),
     }
     // The first route takes the slashes only written like this, and the second one only as they are.
     let written = if last.starts_with("{") { value.replace("/", "%2F") } else { value }
     let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
-        .replace("{index}", "7").replace("/{id}", "/1000000000001")
+        .replace("{index}", "7").replace("/{id}", "/1000000000001").replace("{ref}", "side%2Fx")
     if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }
 }
 
