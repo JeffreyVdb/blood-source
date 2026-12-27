@@ -100,6 +100,8 @@ pub enum Failure {
     Outdated { name: str },
     /// Another push changes the ref, and did not end in time.
     Busy { name: str },
+    /// The server handles as many as it can already.
+    TooMany,
     /// Git or the disk refused. The reason is for the log.
     Git { reason: str },
     Database(sql.Error),
@@ -117,6 +119,7 @@ pub fn Failure.message(f: Failure) -> str {
         .BadTarget { name } => "The push names no valid object for $name.",
         .Outdated { name } => "$name has changed in the meantime. Fetch and try again.",
         .Busy { name } => "Another push is changing $name. Try again in a moment.",
+        .TooMany => "The server is busy with others. Try again in a moment.",
         .Git { .. } => "The server could not work on the repository. Its log says why.",
         .Database(_) => "The database did not answer. Try again.",
     }
@@ -159,12 +162,12 @@ pub struct Compared {
     pub problem: Option<str>,
 }
 
-/// Compares every repository, one after the other, until `stop` is cancelled. For the background:
+/// Compares every repository, one after the other, until `is_stopping`. For the background:
 /// after a start, and so after a restore, the record can lack what no open push explains.
-pub fn reconcile_all(stop: std.tasks.CancelToken) -> Repaired needs { Pushes, std.tasks.Tasks } fails { Failure } {
+pub fn reconcile_all(is_stopping: () -> bool) -> Repaired needs { Pushes } fails { Failure } {
     let out = Repaired { repositories: 0, changes: 0, problems: [] }
     let after: i64 = 0
-    while !stop.is_cancelled() {
+    while !is_stopping() {
         let .Some(c) = Pushes.reconcile_next(after)? else { break }
         after = c.repository
         add(mut out, c)

@@ -33,14 +33,34 @@ priv fn compare(repository: i64, ending: Option<(i64, str)>) -> Comparison needs
         // A crash came between the database and Git when somebody chose another default branch.
         bs.repositories.Storage.set_head(r.storage_key, r.default_branch) catch { bs.repositories.StorageFailed { reason } => fail Failure.Git { reason } }
     }
-    let found = attribute(known_refs(repository)?, git.targets, open)
+    let known = known_refs(repository)?
+    let found = attribute(known, git.targets, open)
     mark_forced(path, mut found.unknown)?
     let names = names_in(found)
     if !names.is_empty() { Git.sync(path, names) catch { GitFailed { reason } => fail Failure.Git { reason } } }
     if !names.is_empty() || !found.ended.is_empty() {
-        write({ tx => provide { sql.InTx(tx) } { write_findings(repository, found, ending)? } })?
+        let first = first_branch(known, found, r.default_branch)
+        write({ tx => provide { sql.InTx(tx) } { write_findings(repository, found, ending, first)? } })?
+        // It is recorded already, and the next comparison sets it if this fails.
+        if first is .Some(branch) { let _ = (try bs.repositories.Storage.set_head(r.storage_key, branch)).is_ok() }
     }
     Comparison { refs: git.targets.clone(), written: names.len() }
+}
+
+/// The new default branch, if these changes bring the first branches of a repository and not the one
+/// that it is set to. Otherwise a clone of it would check out nothing. Either there is only one new
+/// branch, or `main` or `master` is among them. If neither is so, a person has to choose.
+priv fn first_branch(known: Map<str, str>, found: Findings, default_branch: str) -> Option<str> {
+    let start = "refs/heads/"
+    for name in known.keys_view() { if name.starts_with(start) { return .None } }
+    let fresh: Vec<str> = []
+    let all = [c.clone() for c in found.unknown]
+    for e in found.ended { for c in e.changes { all.push(c.clone()) } }
+    for c in all { if c.new is .Some(_) && c.name.starts_with(start) { fresh.push(c.name[start.len()..c.name.len()].clone()) } }
+    if fresh.contains(default_branch) { return .None }
+    if fresh.len() == 1 { return .Some(fresh[0].clone()) }
+    for usual in ["main", "master"] { if fresh.contains(usual) { return .Some(usual.clone()) } }
+    .None
 }
 
 /// Nobody asked Git about these before. If it cannot tell, the old value counts as replaced.
@@ -92,8 +112,9 @@ priv fn open_pushes(repository: i64) -> Vec<Open> needs { sql.Db, Underway } fai
 }
 
 /// Writes the findings of one comparison, all or none.
-priv fn write_findings(repository: i64, found: Findings, ending: Option<(i64, str)>) needs { sql.Db, std.sys.Clock } fails { Failure } {
+priv fn write_findings(repository: i64, found: Findings, ending: Option<(i64, str)>, first: Option<str>) needs { sql.Db, std.sys.Clock } fails { Failure } {
     let at = now()
+    if first is .Some(branch) { bs.repositories.adopt_branch(repository, branch) catch { e => fail database(e) } }
     for e in found.ended {
         let push = e.push
         let state = if !e.changes.is_empty() { "done" } else if ending is .Some((p, unchanged)) && p == push { unchanged.clone() } else { "failed" }

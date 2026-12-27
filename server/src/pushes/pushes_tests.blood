@@ -271,25 +271,48 @@ test "after a crash the next start knows who changed what" {
         let path = std.text.join(["0000000000000000000000000000000", "1"], "")
         // Somebody at work in the directory without us, and a default branch that did not reach Git.
         assert Pretend.change(path, 0, to("refs/tags/v1", "", "c"))
-        let _ = sql.exec("UPDATE repositories SET default_branch = 'dev' WHERE id = 1", [])?
+        assert Pretend.change(path, 0, to("refs/heads/trunk", "", "d"))
+        let _ = sql.exec("UPDATE repositories SET default_branch = 'trunk' WHERE id = 1", [])?
         provide { PretendGit, Shelves, bs.repositories.TestSecrets, Underway.Live, bs.repositories.Locks.Live, Pushes.Live } {
             Pretend.break_next(path, "refs")
             let failed = Pushes.repair_open()?
             assert failed.problems == [(1i64, "refs")] && recorded(1)?.is_empty()
-            assert Pushes.repair_open()? == Repaired { repositories: 1, changes: 2, problems: [] }
+            assert Pushes.repair_open()? == Repaired { repositories: 1, changes: 3, problems: [] }
             assert Pushes.repair_open()? == Repaired { repositories: 0, changes: 0, problems: [] }
             assert (state_of(one)?, state_of(two)?, state_of(three)?) == ("done", "failed", "failed")
             let all = recorded(1)?
             assert all[0] == line(one, .Some(1), to(MAIN, "", "a"))
-            assert all[1] == line(all[1].push_id, .None, to("refs/tags/v1", "", "c")) && state_of(all[1].push_id)? == "repaired"
-            assert Pretend.look(path).head == "refs/heads/dev"
+            assert all[2] == line(all[2].push_id, .None, to("refs/tags/v1", "", "c")) && state_of(all[2].push_id)? == "repaired"
+            assert Pretend.look(path).head == "refs/heads/trunk"
             // The other repository had no push, and is compared in the background.
             let other = std.text.join(["0000000000000000000000000000000", "2"], "")
             assert Pretend.change(other, 0, to(MAIN, "", "a"))
-            let stop = std.tasks.CancelSource.new()
-            defer stop.close()
-            assert reconcile_all(stop.token())? == Repaired { repositories: 2, changes: 1, problems: [] }
+            assert reconcile_all(|| true)? == Repaired { repositories: 0, changes: 0, problems: [] }
+            assert reconcile_all(|| false)? == Repaired { repositories: 2, changes: 1, problems: [] }
             assert recorded(2)?.len() == 1
+        }
+    }
+}
+
+test "the first push chooses the default branch if it does not bring the one that is set" {
+    for (branches, chosen) in [("trunk", "trunk"), ("a master", "master"), ("master main z", "main"), ("a b", "main"), ("", "main")] {
+        provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live } {
+            let _ = sql.migrate(bs.store.migrations())?
+            add_repositories()?
+            provide { PretendGit, Shelves, bs.repositories.TestSecrets, Pushes.Live } {
+                let first = begun(1)?
+                for b in branches.split(" ") { if b != "" { assert Pretend.change(first.path, first.push, to("refs/heads/$b", "", "a")) } }
+                assert Pretend.change(first.path, first.push, to("refs/tags/v1", "", "a"))
+                let _ = Pushes.finish(first.push)?
+                assert Pretend.look(first.path).head == "refs/heads/$chosen"
+                assert sql"SELECT default_branch FROM repositories WHERE id = 1".scalar<str>()? == chosen
+                // Only the first one.
+                if branches == "" { continue }
+                let second = begun(1)?
+                assert Pretend.change(second.path, second.push, to("refs/heads/later", "", "a"))
+                let _ = Pushes.finish(second.push)?
+                assert Pretend.look(first.path).head == "refs/heads/$chosen"
+            }
         }
     }
 }
