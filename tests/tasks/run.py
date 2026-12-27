@@ -139,6 +139,10 @@ class World:
     def errors(self):
         return [line for line in self.log.read_text().splitlines() if '"level":"error"' in line]
 
+    def refusals(self):
+        """How often a thread said that the database did not work."""
+        return self.log.read_text().count('"target":"tasks","msg":"could not ')
+
     def check_sound(self):
         assert self.query("PRAGMA integrity_check") == [("ok",)]
         assert self.query("PRAGMA foreign_key_check") == []
@@ -191,7 +195,7 @@ def finish_marks(world, quiet=True):
     wait(lambda: not world.query("SELECT 1 FROM tasks"), what=lambda: world.query("SELECT * FROM tasks"))
     assert world.stop()[0] == 0
     world.check_sound()
-    assert not quiet or not world.errors(), world.errors()[:3]
+    assert not quiet or not (world.errors() or world.refusals()), world.log.read_text()[-3000:]
     return check_marks(world)
 
 
@@ -481,7 +485,7 @@ def test_full_disk(world):
             # After a refusal a thread rests for ten seconds, and says only once that it was refused.
             before = finished()
             wait(lambda: finished() > before + 10, seconds=30)
-            refused = sum("could not" in line for line in world.errors())
+            refused = world.refusals()
             # Somebody who reads all the while. Without them SQLite may begin its log anew, and writes on in it.
             reader = sqlite3.connect(world.data / "blood-source.db", isolation_level=None)
             reader.execute("BEGIN")
@@ -491,7 +495,7 @@ def test_full_disk(world):
                 while f.write(bytes(4096)):
                     pass
             # Until nothing can be committed any more.
-            wait(lambda: sum("could not" in line for line in world.errors()) > refused, what=lambda: world.log.read_text()[-3000:])
+            wait(lambda: world.refusals() > refused, what=lambda: world.log.read_text()[-3000:])
             time.sleep(1)
             assert world.process.poll() is None
             reader.close()
