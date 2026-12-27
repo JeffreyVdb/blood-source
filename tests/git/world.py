@@ -266,7 +266,7 @@ class World:
         assert {k: v for k, v in now.items() if v} == refs, "the history does not lead to the refs"
         where = self.readable(repository)
         self.git(None, f"--git-dir={where}", "fsck", "--full", "--strict", "--no-dangling")
-        assert not list(where.rglob("*.lock")), "a lock was left"
+        assert not [*where.rglob("*.lock"), *where.rglob("*.keep")], "a lock or the mark on a pack was left"
         return refs
 
 

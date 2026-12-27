@@ -63,15 +63,18 @@ test "what killed processes left is cleared away, and nothing else" {
                 std.sys.Fs.write("$repo/$name", b"x")?
             }
         }
+        std.sys.Fs.write("$repo/objects/pack/pack-1.keep", std.bytes.of_str("receive-pack 123 on host\n"))?
+        std.sys.Fs.write("$repo/objects/pack/pack-2.keep", std.bytes.of_str("Large files, do not repack.\n"))?
         std.sys.Fs.make_dir_all("$top/ab/notes")?
         std.sys.Fs.write("$top/ab/notes/HEAD.lock", b"x")?
         std.sys.Fs.write("$top/maintenance.lock", b"")?
         let done = clear_abandoned(top)
-        assert done.problems.is_empty() && done.removed.len() == left.len()
+        assert done.problems.is_empty() && done.removed.len() == left.len() + 1
         for name in left { assert !std.sys.Fs.exists("$repo/$name")? }
         for name in stays { assert std.sys.Fs.exists("$repo/$name")? }
         assert std.sys.Fs.exists("$top/ab/notes/HEAD.lock")? && std.sys.Fs.exists("$top/maintenance.lock")?
         assert !std.sys.Fs.exists("$repo/objects/tmp_objdir-incoming-a1")?
+        assert !std.sys.Fs.exists("$repo/objects/pack/pack-1.keep")? && std.sys.Fs.exists("$repo/objects/pack/pack-2.keep")?
         assert clear_abandoned("$top/missing").problems.len() == 1
     }
 }
