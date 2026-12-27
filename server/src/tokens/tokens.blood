@@ -1,0 +1,169 @@
+/// Access tokens, for programs that act for somebody.
+namespace bs.tokens
+
+/// Every token begins like this, so that people and scanners for leaked secrets recognise it.
+pub const PREFIX: str = "bs_pat_"
+
+@derive(Eq, Show)
+pub struct Token {
+    pub id: i64,
+    pub name: str,
+    /// The end of the secret.
+    pub last_eight: str,
+    pub scopes: Vec<bs.access.Scope>,
+    /// The only repositories it is for. `None` when it is for all.
+    pub repositories: Option<Vec<i64>>,
+    pub created_at: i64,
+    pub expires_at: Option<i64>,
+    pub last_used_at: Option<i64>,
+}
+
+@derive(Eq, Show)
+pub struct NewToken {
+    pub name: str,
+    /// As Forgejo names them. See [[parse_scopes]].
+    pub scopes: Vec<str>,
+    pub expires_at: Option<i64> = .None,
+    /// `None` for all. The person has to be able to read each one.
+    pub repositories: Option<Vec<i64>> = .None,
+}
+
+/// A token that was just made.
+@derive(Eq, Show)
+pub struct Created {
+    pub token: Token,
+    /// Shown this once. The database has only its hash.
+    pub secret: str,
+}
+
+/// The tokens of a person, and of the agents that belong to them.
+pub service Tokens {
+    fn create(who: bs.access.Subject, account: i64, token: NewToken) -> Created fails { bs.accounts.Problem };
+    /// The newest first.
+    fn list(who: bs.access.Subject, account: i64, page: bs.db.Page) -> bs.db.Listed<Token> fails { bs.accounts.Problem };
+    fn delete(who: bs.access.Subject, account: i64, token: i64) fails { bs.accounts.Problem };
+}
+
+/// [[Tokens]] on the database.
+pub layer Tokens.Live: Tokens needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } {
+    fn create(who: bs.access.Subject, account: i64, token: NewToken) -> Created fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> Created { provide { sql.InTx(tx) } { create_in(who, account, token)? } })?
+    }
+    fn list(who: bs.access.Subject, account: i64, page: bs.db.Page) -> bs.db.Listed<Token> fails { bs.accounts.Problem } {
+        let _ = bs.accounts.load_managed(who, account)?
+        let total = bs.db.number(sql"SELECT count(*) FROM tokens WHERE account_id = $account")?
+        let rows = bs.db.all<Row>(sql"SELECT ${columns()} FROM tokens WHERE account_id = $account
+            ORDER BY id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?
+        let items: Vec<Token> = []
+        for r in move rows { items.push(to_token(r)?) }
+        bs.db.Listed { items, total }
+    }
+    fn delete(who: bs.access.Subject, account: i64, token: i64) fails { bs.accounts.Problem } {
+        let _ = bs.accounts.load_managed(who, account)?
+        if bs.db.run(sql"DELETE FROM tokens WHERE id = $token AND account_id = $account")? == 0 { fail bs.accounts.Problem.NotFound }
+    }
+}
+
+@derive(sql.Row)
+priv struct Row {
+    id: i64,
+    account_id: i64,
+    name: str,
+    last_eight: str,
+    scopes: str,
+    is_limited: bool,
+    created_at: i64,
+    expires_at: Option<i64>,
+    last_used_at: Option<i64>,
+}
+
+priv fn columns() -> sql.Query { sql.frag("id, account_id, name, last_eight, scopes, is_limited, created_at, expires_at, last_used_at") }
+
+priv fn to_token(move r: Row) -> Token needs { sql.Db } fails { bs.accounts.Problem } {
+    let repositories: Option<Vec<i64>> = .None
+    if r.is_limited {
+        repositories = .Some(bs.db.ids(sql"SELECT repository_id AS id FROM token_repositories WHERE token_id = ${r.id} ORDER BY repository_id")?)
+    }
+    let scopes = parse_scopes(r.scopes.split(","))?
+    let Row { id, name, last_eight, created_at, expires_at, last_used_at, .. } = move r
+    Token { id, name, last_eight, scopes, repositories, created_at, expires_at, last_used_at }
+}
+
+priv const MOST_IN_NAME: u64 = 100
+
+priv fn create_in(who: bs.access.Subject, account: i64, t: NewToken) -> Created needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    let a = bs.accounts.load_managed(who, account)?
+    let NewToken { name, scopes, expires_at, repositories } = t.clone()
+    if name.trim().is_empty() { fail bs.accounts.Problem.BadText { what: "name of a token", most: MOST_IN_NAME } }
+    bs.accounts.check_text("name of a token", name, MOST_IN_NAME)?
+    let kept = std.text.join(scope_names(parse_scopes(scopes)?), ",")
+    let now = bs.db.now()
+    if expires_at is .Some(at) && at <= now { fail bs.accounts.Problem.BadExpiry { most_days: .None } }
+    let secret = "$PREFIX${bs.secrets.new_text()}"
+    let last_eight = secret[secret.len() - 8..secret.len()].clone()
+    let limited = repositories.is_some()
+    let id = bs.db.insert(sql"INSERT INTO tokens(account_id, name, secret_hash, last_eight, scopes, is_limited, created_at, expires_at)
+        VALUES($account, $name, ${bs.secrets.stored(secret)}, $last_eight, $kept, $limited, $now, $expires_at) RETURNING id", .TokenNameTaken)?
+    if repositories is .Some(ids) {
+        // An agent has at most what its person has, so the person is who has to be able to read.
+        let person = a.owner_id ?? a.id
+        for r in ids {
+            if !can_read(person, r)? { fail bs.accounts.Problem.NotFound }
+            let _ = bs.db.run(sql"INSERT INTO token_repositories(token_id, repository_id) VALUES($id, $r) ON CONFLICT DO NOTHING")?
+        }
+    }
+    let row = bs.db.first<Row>(sql"SELECT ${columns()} FROM tokens WHERE id = $id")?
+    let .Some(made) = move row else { fail bs.accounts.Problem.NotFound }
+    Created { token: to_token(made)?, secret }
+}
+
+@derive(sql.Row)
+priv struct Facts {
+    is_private: bool,
+    owns: bool,
+    role: Option<bs.access.Role>,
+    given: Option<str>,
+}
+
+/// Whether the person `person` may read the repository `id`. They own what their agents own. Missing and hidden ones are the same.
+priv fn can_read(person: i64, id: i64) -> bool needs { sql.Db } fails { bs.accounts.Problem } {
+    let .Some(a) = bs.accounts.load_actor(person)? else { return false }
+    let found = bs.db.first<Facts>(sql"SELECT r.is_private, (r.owner_id = $person OR COALESCE(o.owner_id = $person, FALSE)) AS owns, m.role AS role, c.permission AS given
+        FROM repositories r JOIN accounts o ON o.id = r.owner_id
+        LEFT JOIN organisation_members m ON m.organisation_id = r.owner_id AND m.account_id = $person
+        LEFT JOIN collaborators c ON c.repository_id = r.id AND c.account_id = $person
+        WHERE r.id = $id AND r.deleted_at IS NULL")?
+    let .Some(f) = found else { return false }
+    // Every kind of collaborator may read.
+    let given: bs.access.Permission = if f.given.is_some() { .Read } else { .None }
+    let ties = bs.access.Ties { is_admin: a.is_admin, owns: f.owns, role: f.role, given }
+    let who = bs.access.Subject.Known { account: bs.access.Account { id: person, is_admin: a.is_admin, belongs_to: .None }, credential: .Person }
+    bs.accounts.may(who, .ReadRepository, .Repository(bs.access.Repository { is_private: f.is_private, ties }))
+}
+
+/// A token as [[bs.identify]] needs it.
+pub struct Known {
+    pub id: i64,
+    pub account: i64,
+    pub scopes: Vec<bs.access.Scope>,
+    pub is_limited: bool,
+    priv last_used_at: Option<i64>,
+}
+
+/// The token with this secret, if it has not expired. Asks nobody for permission.
+pub fn find(secret: str) -> Option<Known> needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    if !secret.starts_with(PREFIX) || secret.len() != PREFIX.len() + 43 { return .None }
+    if !secret.is_char_boundary(PREFIX.len()) || !bs.secrets.is_text(secret[PREFIX.len()..secret.len()]) { return .None }
+    let row = bs.db.first<Row>(sql"SELECT ${columns()} FROM tokens WHERE secret_hash = ${bs.secrets.stored(secret)}
+        AND (expires_at IS NULL OR expires_at > ${bs.db.now()})")?
+    let .Some(r) = move row else { return .None }
+    .Some(Known { id: r.id, account: r.account_id, scopes: parse_scopes(r.scopes.split(","))?, is_limited: r.is_limited, last_used_at: r.last_used_at })
+}
+
+/// Notes that the token was used, at most once in 5 minutes.
+pub fn note_use(t: Known) needs { sql.Db, std.sys.Clock } {
+    let now = bs.db.now()
+    if t.last_used_at is .Some(at) && at > now - 5 * bs.db.MINUTE { return }
+    // Reading has to work also while the database cannot write, so a failure here stops nobody.
+    let _ = (try bs.db.run(sql"UPDATE tokens SET last_used_at = $now WHERE id = ${t.id}")).ok()
+}

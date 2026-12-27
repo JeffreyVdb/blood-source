@@ -1,0 +1,95 @@
+/// Slows down who guesses passwords, without shutting anybody out for long.
+///
+/// Failures are counted for each account name and for each address. After a few, the next attempt
+/// has to wait, at first a second and at most a minute. So a program gets about one guess in a
+/// minute, and somebody who only wants to lock an account of others gets little: the wait is
+/// short, signing in through the identity provider goes on, and an address where the account has
+/// a session is not held up by what happens elsewhere.
+///
+/// Names that do not exist are counted too. If they were not, the waiting would tell which do.
+namespace bs.signin
+
+/// How many failures cost nothing.
+priv const FREE_FOR_NAME: i64 = 10
+/// An office can share one address.
+priv const FREE_FOR_ADDRESS: i64 = 30
+/// The longest wait, in seconds.
+priv const LONGEST_WAIT: i64 = 60
+/// After this time without another one, failures are forgotten.
+priv const FORGET: i64 = 15 * bs.db.MINUTE
+
+/// What an attempt is counted under.
+priv struct Attempt {
+    /// `None` at an address where the account has a session.
+    name: Option<Vec<u8>>,
+    address: Vec<u8>,
+}
+
+/// `account` is the one called `name`, if there is one.
+priv fn attempt(name: str, account: Option<i64>, address: str) -> Attempt needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    let known = bs.sessions.is_used_at(account ?? 0, address)?
+    Attempt {
+        name: if known { .None } else { .Some(bs.secrets.stored("name ${bs.names.key(name)}")) },
+        address: bs.secrets.stored("address ${network(address)}"),
+    }
+}
+
+/// What counts as one address. With IPv6, a single customer has at least a /64.
+priv fn network(address: str) -> str {
+    let ip = std.sys.IpAddr.parse(address) catch { std.Malformed { .. } => return address.clone() }
+    match ip {
+        .V4(_) => address.clone(),
+        .V6(v6) => {
+            // An IPv4 address as a socket for both kinds shows it, ::ffff:192.0.2.1, is one customer.
+            if v6.text().starts_with("::ffff:") { return v6.text() }
+            let octets = v6.octets()
+            std.text.to_hex(octets[0..8].to_vec())
+        },
+    }
+}
+
+@derive(sql.Row, Copy)
+priv struct Failures { count: i64, last_at: i64 }
+
+/// Fails with `Throttled` if it is too early. Otherwise it counts the attempt as failed until
+/// [[forgive]] or [[succeed]] takes that back. Counting first means that many attempts at the
+/// same moment do not slip through.
+priv fn admit(a: Attempt) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { admit_in(a)? } })?
+}
+
+priv fn admit_in(a: Attempt) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let now = bs.db.now()
+    let _ = bs.db.run(sql"DELETE FROM sign_in_failures WHERE last_at < ${now - FORGET}")?
+    if a.name is .Some(key) { check_wait(key, FREE_FOR_NAME, now)? }
+    check_wait(a.address, FREE_FOR_ADDRESS, now)?
+    if a.name is .Some(key) { count(key, now)? }
+    count(a.address, now)?
+}
+
+priv fn check_wait(key: Vec<u8>, free: i64, now: i64) needs { sql.Db } fails { bs.accounts.Problem } {
+    let .Some(f) = bs.db.first<Failures>(sql"SELECT count, last_at FROM sign_in_failures WHERE key_hash = $key")? else { return }
+    if f.count < free { return }
+    // 1, 2, 4 and so on. The shift is limited, because the count is not.
+    let seconds = std.num.min(LONGEST_WAIT, 1i64 << std.num.min(f.count - free, 10))
+    let left = f.last_at + seconds * 1000 - now
+    if left > 0 { fail bs.accounts.Problem.Throttled { seconds: std.num.clamp((left + 999) / 1000, 1, LONGEST_WAIT) } }
+}
+
+priv fn count(key: Vec<u8>, now: i64) needs { sql.Db } fails { bs.accounts.Problem } {
+    let _ = bs.db.run(sql"INSERT INTO sign_in_failures(key_hash, count, last_at) VALUES($key, 1, $now)
+        ON CONFLICT (key_hash) DO UPDATE SET count = sign_in_failures.count + 1, last_at = excluded.last_at")?
+}
+
+/// Takes one attempt back, because the password was not looked at.
+priv fn forgive(a: Attempt) needs { sql.Db } fails { bs.accounts.Problem } {
+    let none: Vec<u8> = []
+    let _ = bs.db.run(sql"UPDATE sign_in_failures SET count = count - 1 WHERE count > 0 AND key_hash IN (${a.address}, ${a.name ?? none})")?
+}
+
+/// Forgets the failures of the name. Those of the address stay, except for this attempt: else
+/// somebody with an account of their own could wipe them out between guesses at others.
+priv fn succeed(a: Attempt) needs { sql.Db } fails { bs.accounts.Problem } {
+    forgive(a)?
+    if a.name is .Some(key) { let _ = bs.db.run(sql"DELETE FROM sign_in_failures WHERE key_hash = $key")? }
+}

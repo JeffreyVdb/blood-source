@@ -1,0 +1,81 @@
+/// How long sessions last, and who ends them.
+namespace bs.sessions.tests
+
+priv fn why<T>(move r: Result<T, bs.accounts.Problem>) -> Option<bs.accounts.Problem> { r.err() }
+
+priv const DAY: i64 = 86_400
+
+test "a session lasts 30 days after its last use, and 90 days at most" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let idle = bs.sessions.start(ada, bs.sessions.Client {})?
+        let busy = bs.sessions.start(ada, bs.sessions.Client { user_agent: "Browser\n\u{202e}1.0", address: "192.0.2.1" })?
+        assert busy.secret.len() == 43 && busy.secret != idle.secret
+        assert bs.sessions.find(busy.secret)? is .Some(s) && s.user_agent == "Browser1.0" && s.address == "192.0.2.1"
+        for wrong in ["", "x", "A".repeat(43), "${busy.secret}=", busy.secret[0..42].clone()] { assert bs.sessions.find(wrong)? is .None }
+        for _ in 0..4u64 {
+            bs.fixtures.pass(20 * DAY)
+            if bs.sessions.find(busy.secret)? is .Some(s) { bs.sessions.note_use(s) } else { assert false }
+        }
+        assert bs.sessions.find(idle.secret)? is .None
+        bs.fixtures.pass(10 * DAY - 1)
+        assert bs.sessions.find(busy.secret)? is .Some(_)
+        bs.fixtures.pass(1)
+        assert bs.sessions.find(busy.secret)? is .None
+        // The next sign-in tidies up.
+        let _ = bs.sessions.start(ada, bs.sessions.Client {})?
+        assert bs.db.number(sql"SELECT count(*) FROM sessions")? == 1
+    }
+}
+
+test "idle for exactly 30 days is over" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let s = bs.sessions.start(bs.fixtures.person("ada")?, bs.sessions.Client {})?
+        bs.fixtures.pass(30 * DAY - 1)
+        assert bs.sessions.find(s.secret)? is .Some(_)
+        bs.fixtures.pass(1)
+        assert bs.sessions.find(s.secret)? is .None
+    }
+}
+
+test "the last use is written once in 5 minutes" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let s = bs.sessions.start(bs.fixtures.person("ada")?, bs.sessions.Client {})?
+        let begin = bs.db.now()
+        let steps: Vec<(i64, i64)> = [(0, 0), (299, 0), (1, 300), (100, 300), (200, 600)]
+        for (seconds, seen) in steps {
+            bs.fixtures.pass(seconds)
+            if bs.identify.Identify.caller(.Session { secret: s.secret.clone() })? is .None { assert false }
+            assert bs.db.number(sql"SELECT last_seen_at FROM sessions")? == begin + seen * 1000
+        }
+    }
+}
+
+test "people end their own sessions" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let ada = bs.fixtures.person("ada")?
+        let bob = bs.fixtures.person("bob")?
+        let me = bs.fixtures.signed_in(ada)?
+        let ids: Vec<i64> = []
+        for _ in 0..4u64 {
+            bs.fixtures.pass(1)
+            ids.push(bs.sessions.start(ada, bs.sessions.Client {})?.id)
+        }
+        let other = bs.sessions.start(bob, bs.sessions.Client {})?
+        assert [s.id for s in bs.sessions.Sessions.list(me, ada)?] == [ids[3], ids[2], ids[1], ids[0]]
+        assert why(try bs.sessions.Sessions.list(me, bob)) == .Some(.Refused(.Permission))
+        assert why(try bs.sessions.Sessions.end(me, bob, other.id)) == .Some(.Refused(.Permission))
+        // The number of a session of somebody else does not help either.
+        assert why(try bs.sessions.Sessions.end(me, ada, other.id)) == .Some(.NotFound)
+        assert why(try bs.sessions.Sessions.end_others(bs.fixtures.with_token(ada, ["all"])?, ada, .None)) == .Some(.Refused(.InPerson))
+        bs.sessions.Sessions.end(me, ada, ids[0])?
+        assert bs.sessions.Sessions.end_others(me, ada, .Some(ids[2]))? == 2
+        assert [s.id for s in bs.sessions.Sessions.list(me, ada)?] == [ids[2]]
+        assert bs.sessions.Sessions.end_others(me, ada, .None)? == 1
+        assert bs.sessions.find(other.secret)? is .Some(_)
+    }
+}

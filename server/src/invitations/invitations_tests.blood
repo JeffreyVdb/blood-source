@@ -1,0 +1,122 @@
+/// Invitations: who makes them, how long they last, and that each is used once.
+namespace bs.invitations.tests
+
+priv fn why<T>(move r: Result<T, bs.accounts.Problem>) -> Option<bs.accounts.Problem> { r.err() }
+
+priv fn newcomer(name: str) -> bs.invitations.Newcomer { bs.invitations.Newcomer { name: name.clone(), password: "correct horse battery" } }
+
+priv fn invite(who: bs.access.Subject) -> bs.invitations.Created needs { bs.fixtures.World } fails { bs.accounts.Problem } {
+    bs.invitations.Invitations.create(who, bs.invitations.NewInvitation {})?
+}
+
+test "administrators invite, for 1 to 30 days" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let root = bs.fixtures.administrator("root")?
+        let ada = bs.fixtures.person("ada")?
+        assert why(try invite(.Stranger)) == .Some(.Refused(.SignIn))
+        assert why(try invite(bs.fixtures.signed_in(ada)?)) == .Some(.Refused(.Permission))
+        assert why(try bs.invitations.Invitations.list(bs.fixtures.signed_in(ada)?, bs.db.Page {})) == .Some(.Refused(.Permission))
+        let me = bs.fixtures.signed_in(root)?
+        for days in [-1i64, 0, 31, std.i64.MAX] {
+            let bad = bs.invitations.NewInvitation { days }
+            assert why(try bs.invitations.Invitations.create(me, bad)) == .Some(.BadExpiry { most_days: .Some(30) })
+        }
+        assert why(try bs.invitations.Invitations.create(me, bs.invitations.NewInvitation { email: .Some("nobody") })) == .Some(.BadEmail)
+        let made = invite(me)?
+        assert made.code.len() == 43 && made.invitation.created_by == .Some(root)
+        assert made.invitation.expires_at == made.invitation.created_at + 7 * bs.db.DAY
+        assert invite(bs.fixtures.operator())?.invitation.created_by is .None
+        assert bs.invitations.Invitations.look_up(made.code)? == made.invitation
+        assert bs.invitations.Invitations.list(me, bs.db.Page { limit: 1 })?.total == 2
+        bs.fixtures.pass(7 * 86_400 - 1)
+        assert bs.invitations.Invitations.look_up(made.code)?.id == made.invitation.id
+        bs.fixtures.pass(1)
+        assert why(try bs.invitations.Invitations.look_up(made.code)) == .Some(.BadInvitation)
+        assert why(try bs.invitations.Invitations.accept(made.code, newcomer("late"))) == .Some(.BadInvitation)
+    }
+}
+
+test "an invitation makes one account" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let me = bs.fixtures.signed_in(bs.fixtures.administrator("root")?)?
+        let made = bs.invitations.Invitations.create(me, bs.invitations.NewInvitation { is_admin: true })?
+        // What goes wrong first leaves the invitation as it was.
+        assert why(try bs.invitations.Invitations.accept(made.code, newcomer("ROOT"))) == .Some(.NameTaken)
+        assert why(try bs.invitations.Invitations.accept(made.code, newcomer("a b"))) == .Some(.BadName(.Character))
+        assert why(try bs.invitations.Invitations.accept(made.code, bs.invitations.Newcomer { password: "short", ..newcomer("ada") })) == .Some(.BadPassword)
+        assert why(try bs.invitations.Invitations.accept(made.code, bs.invitations.Newcomer { email: .Some("x"), ..newcomer("ada") })) == .Some(.BadEmail)
+        assert bs.accounts.load_named("ada")? is .None
+        let ada = bs.invitations.Invitations.accept(made.code, bs.invitations.Newcomer { email: .Some("ada@example.org"), ..newcomer("ada") })?
+        assert ada.is_admin && ada.kind == .Person
+        // Nobody checked the address.
+        assert bs.accounts.Accounts.account_for_email("ada@example.org")? is .None
+        assert why(try bs.invitations.Invitations.accept(made.code, newcomer("eve"))) == .Some(.BadInvitation)
+        assert why(try bs.invitations.Invitations.revoke(me, made.invitation.id)) == .Some(.BadInvitation)
+        let kept = bs.invitations.Invitations.list(me, bs.db.Page {})?.items[0].clone()
+        assert kept.accepted_by == .Some(ada.id) && kept.accepted_at is .Some(_)
+        let _ = bs.signin.SignIn.with_password("ada", "correct horse battery", "/", bs.sessions.Client {})?
+    }
+}
+
+test "codes that are no good" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let root = bs.fixtures.administrator("root")?
+        let other = bs.fixtures.administrator("other")?
+        let me = bs.fixtures.signed_in(root)?
+        let revoked = invite(me)?
+        bs.invitations.Invitations.revoke(me, revoked.invitation.id)?
+        bs.invitations.Invitations.revoke(me, revoked.invitation.id)?
+        assert why(try bs.invitations.Invitations.revoke(me, 99)) == .Some(.NotFound)
+        for code in [revoked.code.clone(), "", "x", "A".repeat(43), "' OR 1=1 --"] {
+            assert why(try bs.invitations.Invitations.look_up(code)) == .Some(.BadInvitation)
+            assert why(try bs.invitations.Invitations.accept(code, newcomer("eve"))) == .Some(.BadInvitation)
+        }
+        // Nobody comes back with an invitation they made while they were an administrator.
+        let old = invite(bs.fixtures.signed_in(other)?)?
+        let _ = bs.accounts.Accounts.set_admin(me, other, false)?
+        assert why(try bs.invitations.Invitations.accept(old.code, newcomer("eve"))) == .Some(.BadInvitation)
+        // For an address, only a sign-in that confirms it will do.
+        let bound = bs.invitations.Invitations.create(me, bs.invitations.NewInvitation { email: .Some("Eve@example.org") })?
+        assert bound.invitation.email == .Some("eve@example.org")
+        assert why(try bs.invitations.Invitations.accept(bound.code, bs.invitations.Newcomer { email: .Some("eve@example.org"), ..newcomer("eve") })) == .Some(.InvitationForEmail)
+    }
+}
+
+/// One of several who accept at the same moment, each with a connection to the same database.
+priv fn race(db: csqlite.Handle, code: str, who: u64) -> bool needs { csqlite.Sys, std.sys.Clock, bs.secrets.Secrets } {
+    provide { csqlite.On(db), bs.invitations.Invitations.Live } {
+        match try bs.invitations.Invitations.accept(code, newcomer("racer$who")) {
+            .Ok(_) => true,
+            .Err(why) => {
+                assert why == .BadInvitation
+                false
+            },
+        }
+    }
+}
+
+test "when several accept at the same time, one succeeds" {
+    provide { std.sys.Host, csqlite.Sys, std.tasks.PoolTasks, bs.secrets.Secrets.Testing, bs.access.Operator.Local } {
+        let dir = std.r#test.TempDir.with_prefix("accounts")?
+        defer { dir.close()? }
+        let pool = csqlite.Pool.open(dir.join("a.db")?, .{ readers: 4, wait_ms: 20000 })?
+        defer csqlite.Pool.close(move pool)
+        let db = pool.handle()
+        for round in 0..5u64 {
+            let code = ""
+            provide { csqlite.On(db), bs.invitations.Invitations.Live } {
+                let _ = sql.migrate(bs.store.migrations())?
+                code = bs.invitations.Invitations.create(bs.access.Operator.subject(), bs.invitations.NewInvitation {})?.code.clone()
+            }
+            let won: u64 = 0
+            let results = std.tasks.run_workers(8) { who => race(db, code, round * 10 + who) }
+            for ok in results { if ok { won += 1 } }
+            assert won == 1
+            // The others left no account behind.
+            provide { csqlite.On(db) } { assert bs.db.number(sql"SELECT count(*) FROM accounts")? == round.to_i64() + 1 }
+        }
+    }
+}

@@ -1,0 +1,92 @@
+/// Turns what somebody sends to prove who they are into a [[bs.access.Subject]]. Every way into
+/// the server goes through here, so an account that is disabled, an agent of somebody who is, and
+/// whatever expired or was deleted are kept out in one place.
+///
+/// The one who runs the server does not come this way: see [[bs.access.Operator]].
+namespace bs.identify
+
+/// What somebody sends.
+@derive(Eq, Show)
+pub enum Proof {
+    /// The secret of a session, from the cookie.
+    Session { secret: str },
+    /// `Authorization: token ...` or `Bearer ...`.
+    Token { secret: str },
+    /// `Authorization: Basic ...`. The password can be a token, and then the name does not matter,
+    /// because Git asks for both.
+    Password { name: str, password: str, address: str },
+    /// The number of a key that sshd has checked.
+    SshKey { id: i64 },
+}
+
+/// What somebody came in with. The numbers are for facts that hang on it, such as the
+/// repositories of a token.
+@derive(Copy, Eq, Show)
+pub enum Via {
+    Session { id: i64 },
+    Token { id: i64 },
+    Password,
+    SshKey { id: i64 },
+}
+
+/// Somebody who proved who they are.
+@derive(Eq, Show)
+pub struct Caller {
+    pub subject: bs.access.Subject,
+    pub account: i64,
+    pub name: str,
+    pub via: Via,
+}
+
+pub service Identify {
+    /// `None` is nobody: answer 401, not as to a stranger who sent nothing. Fails with `Throttled`
+    /// or `Busy` when a password was not looked at, and when the database does not answer.
+    fn caller(proof: Proof) -> Option<Caller> fails { bs.accounts.Problem };
+}
+
+/// [[Identify]] on the database.
+pub layer Identify.Live: Identify needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } {
+    fn caller(proof: Proof) -> Option<Caller> fails { bs.accounts.Problem } {
+        match proof {
+            .Session { secret } => by_session(secret)?,
+            .Token { secret } => by_token(secret)?,
+            .Password { name, password, address } => {
+                if password.starts_with(bs.tokens.PREFIX) { by_token(password)? } else { by_password(name, password, address)? }
+            },
+            .SshKey { id } => by_key(id)?,
+        }
+    }
+}
+
+/// The account as a subject, if it may do anything at all.
+priv fn known(account: i64, move credential: bs.access.Credential, via: Via) -> Option<Caller> needs { sql.Db } fails { bs.accounts.Problem } {
+    let .Some(a) = bs.accounts.load_actor(account)? else { return .None }
+    let as_account = bs.access.Account { id: a.id, is_admin: a.is_admin, belongs_to: a.owner_id }
+    .Some(Caller { subject: .Known { account: as_account, credential }, account, name: a.name.clone(), via })
+}
+
+priv fn by_session(secret: str) -> Option<Caller> needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    let .Some(s) = bs.sessions.find(secret)? else { return .None }
+    let out = known(s.account_id, .Person, .Session { id: s.id })?
+    if out is .Some(_) { bs.sessions.note_use(s) }
+    out
+}
+
+priv fn by_token(secret: str) -> Option<Caller> needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    let .Some(t) = bs.tokens.find(secret)? else { return .None }
+    let out = known(t.account, .Token { id: t.id, scopes: t.scopes.clone(), limited: t.is_limited }, .Token { id: t.id })?
+    if out is .Some(_) { bs.tokens.note_use(t) }
+    out
+}
+
+priv fn by_password(name: str, password: str, address: str) -> Option<Caller> needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    let .Some(id) = bs.signin.check_password(name, password, address)? else { return .None }
+    known(id, .Person, .Password)?
+}
+
+priv fn by_key(id: i64) -> Option<Caller> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let .Some(k) = bs.keys.find(id)? else { return .None }
+    let out = known(k.account_id, .SshKey, .SshKey { id })?
+    if out is .Some(_) { bs.keys.note_use(k) }
+    out
+}

@@ -1,0 +1,288 @@
+/// Signing in: with a password, or through an identity provider (OpenID Connect).
+///
+/// An identity that is not known yet becomes an account with an invitation only. It is **never**
+/// connected to an existing account because the email address is the same. Addresses are given to
+/// other people, some providers confirm what they did not check, and whoever runs or takes over a
+/// provider could take every account whose address they can guess. So a person who is signed in
+/// connects an identity, or an invitation creates an account with it.
+namespace bs.signin
+
+/// A sign-in that begins and goes away to the identity provider.
+@derive(Eq, Show)
+pub struct Begin {
+    /// Where to go afterwards: a path on this server.
+    pub return_to: str = "/",
+    /// The code of an invitation, if somebody came with one.
+    pub invitation: Option<str> = .None,
+    /// Connect the identity to the account that asks, instead of signing in.
+    pub connect: bool = false,
+}
+
+/// What the browser and the provider get.
+@derive(Eq, Show)
+pub struct Begun {
+    /// For the provider, which gives it back.
+    pub state: str,
+    pub nonce: str,
+    /// For PKCE. The provider gets its hash now, and the verifier itself later.
+    pub verifier: str,
+    /// For a cookie of this browser, so that nobody can be made to finish the sign-in of another.
+    pub browser: str,
+}
+
+/// A sign-in that came back. Only [[SignIn.resume]] makes one, and only once for each.
+@derive(Eq, Show)
+pub struct Returned {
+    /// The ID token has to have this one.
+    pub nonce: str,
+    pub verifier: str,
+    pub return_to: str,
+    priv invitation_id: Option<i64>,
+    priv account_id: Option<i64>,
+}
+
+/// What an ID token says. The caller has checked its signature, issuer, audience, time and nonce.
+@derive(Eq, Show)
+pub struct Claims {
+    pub issuer: str,
+    pub subject: str,
+    pub email: Option<str> = .None,
+    pub email_verified: bool = false,
+    pub name: Option<str> = .None,
+    pub preferred_username: Option<str> = .None,
+}
+
+@derive(Eq, Show)
+pub struct SignedIn {
+    pub account: bs.accounts.Account,
+    /// `None` when an identity was connected, because then there is a session already.
+    pub session: Option<bs.sessions.Started>,
+    pub return_to: str,
+    /// Whether the account was created just now.
+    pub is_new: bool,
+}
+
+@derive(Eq, Show)
+pub struct PasswordChange {
+    /// Needed if there is a password already.
+    pub current: Option<str> = .None,
+    pub password: str,
+    /// Where the request comes from, as in [[bs.sessions.Client]].
+    pub address: str = "",
+    /// The session that goes on. All others end.
+    pub keep_session: Option<i64> = .None,
+}
+
+@derive(sql.Row, Eq, Show)
+pub struct Identity {
+    pub issuer: str,
+    pub subject: str,
+    pub created_at: i64,
+    pub last_used_at: Option<i64>,
+}
+
+/// How somebody can sign in to an account.
+@derive(Eq, Show)
+pub struct WaysIn {
+    pub has_password: bool,
+    pub identities: Vec<Identity>,
+}
+
+/// Signing in, and what it needs.
+pub service SignIn {
+    /// `who` matters only for connecting an identity.
+    fn begin(who: bs.access.Subject, how: Begin) -> Begun fails { bs.accounts.Problem };
+    /// Takes a sign-in back up, once, in the browser that began it and within 10 minutes. Fails
+    /// with `BadSignIn` otherwise. Then the caller asks the provider for the ID token.
+    fn resume(state: str, browser: str) -> Returned fails { bs.accounts.Problem };
+    /// Signs in with the claims of the ID token, or creates the account of an invitation, or
+    /// connects the identity.
+    fn finish(returned: Returned, claims: Claims, client: bs.sessions.Client) -> SignedIn fails { bs.accounts.Problem };
+    /// Fails with `WrongPassword` whatever is wrong, and with `Throttled` after many failures.
+    fn with_password(name: str, password: str, return_to: str, client: bs.sessions.Client) -> SignedIn fails { bs.accounts.Problem };
+    fn set_password(who: bs.access.Subject, account: i64, change: PasswordChange) fails { bs.accounts.Problem };
+    fn ways_in(who: bs.access.Subject, account: i64) -> WaysIn fails { bs.accounts.Problem };
+    /// Takes an identity away from the account. The last way in stays.
+    fn disconnect(who: bs.access.Subject, account: i64, issuer: str, subject: str) fails { bs.accounts.Problem };
+}
+
+/// [[SignIn]] on the database.
+pub layer SignIn.Live: SignIn needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } {
+    fn begin(who: bs.access.Subject, how: Begin) -> Begun fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> Begun { provide { sql.InTx(tx) } { begin_in(who, how)? } })?
+    }
+    fn resume(state: str, browser: str) -> Returned fails { bs.accounts.Problem } { take_back(state, browser)? }
+    fn finish(returned: Returned, claims: Claims, client: bs.sessions.Client) -> SignedIn fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> SignedIn { provide { sql.InTx(tx) } { finish_in(returned, claims, client)? } })?
+    }
+    fn with_password(name: str, password: str, return_to: str, client: bs.sessions.Client) -> SignedIn fails { bs.accounts.Problem } {
+        check_return_to(return_to)?
+        let .Some(id) = check_password(name, password, client.address)? else { fail bs.accounts.Problem.WrongPassword }
+        bs.db.write(|tx: u64| -> SignedIn { provide { sql.InTx(tx) } { start_with_password(id, return_to, client)? } })?
+    }
+    fn set_password(who: bs.access.Subject, account: i64, change: PasswordChange) fails { bs.accounts.Problem } {
+        set_password_of(who, account, change)?
+    }
+    fn ways_in(who: bs.access.Subject, account: i64) -> WaysIn fails { bs.accounts.Problem } {
+        let _ = bs.accounts.load_managed(who, account)?
+        load_ways_in(account)?
+    }
+    fn disconnect(who: bs.access.Subject, account: i64, issuer: str, subject: str) fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { disconnect_in(who, account, issuer, subject)? } })?
+    }
+}
+
+/// Fails unless `path` leads to a page of this server. Browsers take `//host` and `/\host` for
+/// another server, and drop line ends and tabs before they look.
+pub fn check_return_to(path: str) fails { bs.accounts.Problem } {
+    let bad = bs.accounts.Problem.BadReturnAddress
+    if !path.starts_with("/") || path.starts_with("//") || path.starts_with("/\\") || path.len() > 2048 { fail bad }
+    for c in path.chars() { if c < 0x20 || (c >= 0x7f && c <= 0x9f) { fail bad } }
+}
+
+/// How long a sign-in may stay at the provider.
+priv const SIGN_IN_TIME: i64 = 10 * bs.db.MINUTE
+
+priv fn begin_in(who: bs.access.Subject, how: Begin) -> Begun needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    check_return_to(how.return_to)?
+    let now = bs.db.now()
+    let _ = bs.db.run(sql"DELETE FROM sign_ins WHERE expires_at <= $now")?
+    let account: Option<i64> = .None
+    if how.connect {
+        let .Some(id) = who.account_id() else { fail bs.accounts.Problem.Refused(.SignIn) }
+        if bs.accounts.load_managed(who, id)?.kind != .Person { fail bs.accounts.Problem.WrongKind }
+        account = .Some(id)
+    }
+    let invitation: Option<i64> = .None
+    if how.invitation is .Some(code) {
+        let .Some(found) = bs.invitations.find(code)? else { fail bs.accounts.Problem.BadInvitation }
+        invitation = .Some(found.id)
+    }
+    let out = Begun { state: bs.secrets.new_text(), nonce: bs.secrets.new_text(), verifier: bs.secrets.new_text(), browser: bs.secrets.new_text() }
+    let _ = bs.db.run(sql"INSERT INTO sign_ins(state_hash, browser_hash, nonce, verifier, return_to, invitation_id, account_id, expires_at)
+        VALUES(${bs.secrets.stored(out.state)}, ${bs.secrets.stored(out.browser)}, ${out.nonce}, ${out.verifier}, ${how.return_to},
+            $invitation, $account, ${now + SIGN_IN_TIME})")?
+    out
+}
+
+@derive(sql.Row)
+priv struct Away { nonce: str, verifier: str, return_to: str, invitation_id: Option<i64>, account_id: Option<i64> }
+
+priv fn take_back(state: str, browser: str) -> Returned needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    if !bs.secrets.is_text(state) || !bs.secrets.is_text(browser) { fail bs.accounts.Problem.BadSignIn }
+    // Deleting and reading are one step, so a second request with the same state finds nothing.
+    let row = bs.db.changed<Away>(sql"DELETE FROM sign_ins WHERE state_hash = ${bs.secrets.stored(state)}
+        AND browser_hash = ${bs.secrets.stored(browser)} AND expires_at > ${bs.db.now()}
+        RETURNING nonce, verifier, return_to, invitation_id, account_id")?
+    let .Some(away) = move row else { fail bs.accounts.Problem.BadSignIn }
+    let Away { nonce, verifier, return_to, invitation_id, account_id } = move away
+    Returned { nonce, verifier, return_to, invitation_id, account_id }
+}
+
+@derive(sql.Row, Copy)
+priv struct Holder { account_id: i64 }
+
+priv fn finish_in(r: Returned, claims: Claims, client: bs.sessions.Client) -> SignedIn needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    // Without them, everybody would be the same person.
+    if claims.issuer.is_empty() || claims.subject.is_empty() || claims.subject.len() > 255 { fail bs.accounts.Problem.BadSignIn }
+    let known = bs.db.first<Holder>(sql"SELECT account_id FROM identities WHERE issuer = ${claims.issuer} AND subject = ${claims.subject}")?
+    if r.account_id is .Some(id) {
+        if known is .Some(h) && h.account_id != id { fail bs.accounts.Problem.IdentityTaken }
+        // It could have been disabled while the person was away.
+        if bs.accounts.load_actor(id)? is .None { fail bs.accounts.Problem.Disabled }
+        if known is .None { connect(id, claims)? }
+        return SignedIn { account: bs.accounts.load(id)?, session: .None, return_to: r.return_to.clone(), is_new: false }
+    }
+    if known is .Some(h) {
+        if bs.accounts.load_actor(h.account_id)? is .None { fail bs.accounts.Problem.Disabled }
+        let _ = bs.db.run(sql"UPDATE identities SET last_used_at = ${bs.db.now()} WHERE issuer = ${claims.issuer} AND subject = ${claims.subject}")?
+        if confirmed_email(claims) is .Some(address) { bs.accounts.confirm_email(h.account_id, address, false)? }
+        return start(h.account_id, r.return_to, client, false)?
+    }
+    let .Some(invitation) = r.invitation_id else { fail bs.accounts.Problem.NeedsInvitation }
+    let id = accept(invitation, claims)?
+    start(id, r.return_to, client, true)?
+}
+
+priv fn start(id: i64, return_to: str, client: bs.sessions.Client, is_new: bool) -> SignedIn needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    let session = bs.sessions.start(id, client)?
+    SignedIn { account: bs.accounts.load(id)?, session: .Some(session), return_to: return_to.clone(), is_new }
+}
+
+/// The password was checked before the transaction. The account may have been disabled since.
+priv fn start_with_password(id: i64, return_to: str, client: bs.sessions.Client) -> SignedIn needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    if bs.accounts.load_actor(id)? is .None { fail bs.accounts.Problem.WrongPassword }
+    start(id, return_to, client, false)?
+}
+
+/// The address, if the provider says that it checked it.
+priv fn confirmed_email(claims: Claims) -> Option<str> { if claims.email_verified { claims.email.clone() } else { .None } }
+
+/// Gives the identity to the account.
+priv fn connect(id: i64, claims: Claims) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let now = bs.db.now()
+    let _ = bs.db.run_unique(sql"INSERT INTO identities(issuer, subject, account_id, created_at, last_used_at)
+        VALUES(${claims.issuer}, ${claims.subject}, $id, $now, $now)", .IdentityTaken)?
+    if confirmed_email(claims) is .Some(address) { bs.accounts.confirm_email(id, address, true)? }
+}
+
+/// Creates the account of an invitation, with the identity in `claims`.
+priv fn accept(invitation: i64, claims: Claims) -> i64 needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    let .Some(i) = bs.invitations.find_open(invitation)? else { fail bs.accounts.Problem.BadInvitation }
+    if i.email is .Some(wanted) {
+        let given = confirmed_email(claims) ?? ""
+        if bs.accounts.email_key(given) != wanted { fail bs.accounts.Problem.InvitationForEmail }
+    }
+    let full_name = bs.accounts.tidy_text(claims.name ?? "", bs.accounts.MOST_IN_FULL_NAME)
+    let made = bs.accounts.insert(bs.accounts.Draft { kind: .Person, name: free_name(claims)?, full_name, is_admin: i.is_admin }, i.created_by)?
+    connect(made.id, claims)?
+    bs.invitations.use_up(i.id, made.id)?
+    made.id
+}
+
+/// A name for a new account, as close as possible to what the provider says. Not an earlier name
+/// of somebody else: people choose to end such a redirect, a program should not.
+priv fn free_name(claims: Claims) -> str needs { sql.Db, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    let base = "user"
+    let wanted: Vec<str> = []
+    if claims.preferred_username is .Some(text) { wanted.push(text.clone()) }
+    if claims.email is .Some(text) { wanted.push(text.clone()) }
+    if claims.name is .Some(text) { wanted.push(text.clone()) }
+    for w in wanted {
+        if move bs.names.make_valid(w) is .Some(name) {
+            base = name
+            break
+        }
+    }
+    if base != "user" && is_free(base)? { return base }
+    for number in 2..20u64 {
+        let name = bs.names.numbered(base, number)
+        if is_free(name)? { return name }
+    }
+    // Many people want this one. Any high number is most likely free.
+    let number: u64 = 1
+    for b in bs.secrets.Secrets.random(3).view_of() { number = number * 256 + b.to_u64() }
+    bs.names.numbered(base, number)
+}
+
+priv fn is_free(name: str) -> bool needs { sql.Db } fails { bs.accounts.Problem } {
+    let key = bs.names.key(name)
+    bs.db.number(sql"SELECT (SELECT count(*) FROM accounts WHERE name_key = $key AND deleted_at IS NULL)
+        + (SELECT count(*) FROM account_redirects WHERE name_key = $key)")? == 0
+}
+
+priv fn load_ways_in(account: i64) -> WaysIn needs { sql.Db } fails { bs.accounts.Problem } {
+    let has_password = bs.db.number(sql"SELECT count(*) FROM passwords WHERE account_id = $account")? > 0
+    let identities = bs.db.all<Identity>(sql"SELECT issuer, subject, created_at, last_used_at FROM identities
+        WHERE account_id = $account ORDER BY created_at, issuer, subject")?
+    WaysIn { has_password, identities }
+}
+
+priv fn disconnect_in(who: bs.access.Subject, account: i64, issuer: str, subject: str) needs { sql.Db } fails { bs.accounts.Problem } {
+    let _ = bs.accounts.load_managed(who, account)?
+    if bs.db.run(sql"DELETE FROM identities WHERE account_id = $account AND issuer = $issuer AND subject = $subject")? == 0 {
+        fail bs.accounts.Problem.NotFound
+    }
+    let left = load_ways_in(account)?
+    if !left.has_password && left.identities.is_empty() { fail bs.accounts.Problem.LastWayIn }
+}

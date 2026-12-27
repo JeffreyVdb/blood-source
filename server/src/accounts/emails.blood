@@ -1,0 +1,109 @@
+/// Email addresses. There is no mail server, so nothing here proves that somebody owns an address:
+/// only the identity provider or an administrator can say so.
+namespace bs.accounts
+
+@derive(sql.Row, Eq, Show)
+pub struct Email {
+    pub id: i64,
+    pub address: str,
+    pub is_primary: bool,
+    pub verified_at: Option<i64>,
+    pub created_at: i64,
+}
+
+pub const MOST_EMAILS: u64 = 20
+
+/// How addresses are compared: upper and lower case do not count.
+pub fn email_key(address: str) -> str { std.text.ascii_lower_str(address) }
+
+/// Checks an address. It is stricter than the standard, which allows quotes, comments and spaces:
+/// addresses appear in commits and headers, where those are used to deceive.
+pub fn check_email(address: str) fails { Problem } {
+    let bad = Problem.BadEmail
+    if address.len() > 254 { fail bad }
+    let parts = address.split("@")
+    if parts.len() != 2 { fail bad }
+    let (local, domain) = (parts[0].clone(), parts[1].clone())
+    if local.is_empty() || local.len() > 64 || local.starts_with(".") || local.ends_with(".") || local.contains("..") { fail bad }
+    for i in 0..local.len() {
+        let c = local.byte(i)
+        if !std.text.is_ascii_alnum(c) && !"!#$$%&'*+-/=?^_`{|}~.".contains(std.text.from_scalar(c.to_u32())) { fail bad }
+    }
+    for label in domain.split(".") {
+        if label.is_empty() || label.len() > 63 || label.starts_with("-") || label.ends_with("-") { fail bad }
+        for i in 0..label.len() { if !std.text.is_ascii_alnum(label.byte(i)) && label.byte(i) != '-' { fail bad } }
+    }
+}
+
+priv fn list_emails(id: i64) -> Vec<Email> needs { sql.Db } fails { Problem } {
+    bs.db.all<Email>(sql"SELECT id, address, is_primary, verified_at, created_at FROM emails
+        WHERE account_id = $id ORDER BY is_primary DESC, id")?
+}
+
+/// Adds an address, in a transaction of the caller. The first one is the main address.
+pub fn insert_email(account: i64, address: str, verified: bool) -> Email needs { sql.Db, std.sys.Clock } fails { Problem } {
+    check_email(address)?
+    let has = list_emails(account)?
+    if has.len() >= MOST_EMAILS { fail Problem.TooMany { what: "email addresses", most: MOST_EMAILS } }
+    let now = bs.db.now()
+    let verified_at: Option<i64> = if verified { .Some(now) } else { .None }
+    let first = has.is_empty()
+    let id = bs.db.insert(sql"INSERT INTO emails(account_id, address, address_key, is_primary, verified_at, created_at)
+        VALUES($account, $address, ${email_key(address)}, $first, $verified_at, $now) RETURNING id", .EmailTaken)?
+    Email { id, address: address.clone(), is_primary: first, verified_at, created_at: now }
+}
+
+/// Notes that the identity provider confirmed `address` for `account`, in a transaction of the
+/// caller. If another account has it already, it stays there: who confirmed first keeps it.
+///
+/// `add` also adds an address that the account does not have. Without it, somebody who removed
+/// an address would get it back with the next sign-in.
+pub fn confirm_email(account: i64, address: str, add: bool) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    if (try check_email(address)).is_err() { return }
+    let key = email_key(address)
+    let taken = bs.db.number(sql"SELECT count(*) FROM emails WHERE address_key = $key AND verified_at IS NOT NULL")? > 0
+    let has = bs.db.number(sql"SELECT count(*) FROM emails WHERE address_key = $key AND account_id = $account")? > 0
+    if has {
+        if !taken { let _ = bs.db.run(sql"UPDATE emails SET verified_at = ${bs.db.now()} WHERE account_id = $account AND address_key = $key")? }
+        return
+    }
+    if !add || list_emails(account)?.len() >= MOST_EMAILS { return }
+    let _ = insert_email(account, address, !taken)?
+}
+
+/// Fails unless `who` may change the addresses of `account`.
+priv fn require_addresses(who: bs.access.Subject, account: i64) needs { sql.Db } fails { Problem } {
+    let a = load_user(account)?
+    require_or_admin(who, .WriteOwnAccount, .Account { id: a.id, belongs_to: a.owner_id })?
+}
+
+priv fn add_email_in(who: bs.access.Subject, account: i64, address: str) -> Email needs { sql.Db, std.sys.Clock } fails { Problem } {
+    require_addresses(who, account)?
+    insert_email(account, address, false)?
+}
+
+priv fn remove_email_in(who: bs.access.Subject, account: i64, id: i64) needs { sql.Db } fails { Problem } {
+    require_addresses(who, account)?
+    let all = list_emails(account)?
+    for e in all {
+        if e.id != id { continue }
+        if e.is_primary && all.len() > 1 { fail Problem.PrimaryEmail }
+        let _ = bs.db.run(sql"DELETE FROM emails WHERE id = $id")?
+        return
+    }
+    fail Problem.NotFound
+}
+
+priv fn set_primary_email_in(who: bs.access.Subject, account: i64, id: i64) needs { sql.Db } fails { Problem } {
+    require_addresses(who, account)?
+    // One after the other: only one may be the main address at any time.
+    let _ = bs.db.run(sql"UPDATE emails SET is_primary = 0 WHERE account_id = $account AND is_primary = 1")?
+    if bs.db.run(sql"UPDATE emails SET is_primary = 1 WHERE account_id = $account AND id = $id")? == 0 { fail Problem.NotFound }
+}
+
+priv fn verify_email_in(account: i64, id: i64) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let _ = load_user(account)?
+    let now = bs.db.now()
+    let changed = bs.db.run_unique(sql"UPDATE emails SET verified_at = COALESCE(verified_at, $now) WHERE account_id = $account AND id = $id", .EmailTaken)?
+    if changed == 0 { fail Problem.NotFound }
+}

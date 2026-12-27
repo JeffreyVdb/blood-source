@@ -1,0 +1,51 @@
+/// The scopes of tokens in Forgejo's words, such as `write:repository`.
+namespace bs.tokens
+
+priv fn areas() -> Vec<(bs.access.Area, str)> {
+    [
+        (.Activitypub, "activitypub"), (.Admin, "admin"), (.Issue, "issue"), (.Misc, "misc"), (.Notification, "notification"),
+        (.Organization, "organization"), (.Package, "package"), (.Repository, "repository"), (.User, "user"),
+    ]
+}
+
+/// The name of one scope.
+pub fn scope_name(s: bs.access.Scope) -> str {
+    let access = if s.write { "write" } else { "read" }
+    for (area, word) in areas() { if area == s.area { return "$access:$word" } }
+    access
+}
+
+/// Reads the names of scopes. Each area comes out once, with writing if any of them has it. There
+/// has to be at least one, and a name that is not known fails rather than being left out.
+pub fn parse_scopes(names: [str]) -> Vec<bs.access.Scope> fails { bs.accounts.Problem } {
+    let out: Vec<bs.access.Scope> = []
+    let known = areas()
+    for name in names { if !is_scope(name) { fail bs.accounts.Problem.BadScope { scope: name.clone() } } }
+    for (area, word) in known {
+        let write = false
+        let read = false
+        for name in names {
+            if name == "all" || name == "write:$word" { write = true }
+            if name == "read:$word" { read = true }
+        }
+        if write || read { out.push(bs.access.Scope { area, write }) }
+    }
+    if out.is_empty() { fail bs.accounts.Problem.BadScope { scope: "" } }
+    out
+}
+
+priv fn is_scope(name: str) -> bool {
+    if name == "all" { return true }
+    for (_, word) in areas() { if name == "read:$word" || name == "write:$word" { return true } }
+    false
+}
+
+/// The names of `scopes`, as short as possible: `all` if they are all there.
+pub fn scope_names(scopes: [bs.access.Scope]) -> Vec<str> {
+    let writes: u64 = 0
+    for s in scopes { if s.write { writes += 1 } }
+    if writes == areas().len() { return ["all"] }
+    let out: Vec<str> = []
+    for s in scopes { out.push(scope_name(s)) }
+    out
+}

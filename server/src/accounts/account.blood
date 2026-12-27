@@ -1,0 +1,165 @@
+/// An account and what can be asked about it. The functions here ask nobody for permission: they
+/// are for the services, which do.
+namespace bs.accounts
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Person, Agent, Organisation }
+
+pub fn Kind.word(k: Kind) -> str {
+    match k { .Person => "person", .Agent => "agent", .Organisation => "organisation" }
+}
+
+impl sql.FromVal for Kind {
+    fn from_val(v: sql.Val) -> Kind fails { sql.Error } {
+        match v.as_str() ?? "" {
+            "person" => .Person,
+            "agent" => .Agent,
+            "organisation" => .Organisation,
+            _ => fail sql.Error.Decode,
+        }
+    }
+}
+
+/// A person, an agent or an organisation.
+@derive(sql.Row, Eq, Show)
+pub struct Account {
+    pub id: i64,
+    pub kind: Kind,
+    pub name: str,
+    pub full_name: str,
+    pub description: str,
+    pub website: str,
+    pub location: str,
+    /// The person an agent belongs to.
+    pub owner_id: Option<i64>,
+    /// Shown to the account itself and to administrators only. False for everybody else.
+    pub is_admin: bool,
+    /// For organisations: strangers do not learn that it exists.
+    pub is_private: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// Shown as `is_admin` is.
+    pub disabled_at: Option<i64>,
+}
+
+priv fn columns() -> sql.Query {
+    sql.frag("a.id, a.kind, a.name, a.full_name, a.description, a.website, a.location, a.owner_id, a.is_admin, a.is_private, a.created_at, a.updated_at, a.disabled_at")
+}
+
+/// The account with this number, disabled or not. Deleted ones are gone.
+pub fn load(id: i64) -> Account needs { sql.Db } fails { Problem } {
+    let found = bs.db.first<Account>(sql"SELECT ${columns()} FROM accounts a WHERE a.id = $id AND a.deleted_at IS NULL")?
+    if move found is .Some(account) { account } else { fail Problem.NotFound }
+}
+
+/// The account called `name` now, in upper or lower case.
+pub fn load_named(name: str) -> Option<Account> needs { sql.Db } fails { Problem } {
+    let key = bs.names.key(name)
+    bs.db.first<Account>(sql"SELECT ${columns()} FROM accounts a WHERE a.name_key = $key AND a.deleted_at IS NULL")?
+}
+
+/// The account that was called `name` before it got another name.
+priv fn load_renamed(name: str) -> Option<Account> needs { sql.Db } fails { Problem } {
+    let key = bs.names.key(name)
+    bs.db.first<Account>(sql"SELECT ${columns()} FROM account_redirects r JOIN accounts a ON a.id = r.account_id
+        WHERE r.name_key = $key AND a.deleted_at IS NULL")?
+}
+
+/// Whether the account may do anything at all: neither it nor its person is disabled or deleted.
+/// Organisations do nothing by themselves. This is the only place that says so.
+pub fn acting() -> sql.Query {
+    sql.frag("a.kind <> 'organisation' AND a.deleted_at IS NULL AND a.disabled_at IS NULL AND NOT EXISTS (SELECT 1 FROM accounts p WHERE p.id = a.owner_id AND (p.deleted_at IS NOT NULL OR p.disabled_at IS NOT NULL))")
+}
+
+/// The account as [[bs.access.decide]] knows it, and its name.
+@derive(sql.Row, Eq, Show)
+pub struct Actor {
+    pub id: i64,
+    pub name: str,
+    pub is_admin: bool,
+    pub owner_id: Option<i64>,
+}
+
+/// The account, if it may do anything at all.
+pub fn load_actor(id: i64) -> Option<Actor> needs { sql.Db } fails { Problem } {
+    bs.db.first<Actor>(sql"SELECT a.id, a.name, a.is_admin, a.owner_id FROM accounts a WHERE a.id = $id AND ${acting()}")?
+}
+
+/// `a` as a target of actions, with the ties of `who` if it is an organisation.
+pub fn target_of(who: bs.access.Subject, a: Account) -> bs.access.Target needs { sql.Db } fails { Problem } {
+    if a.kind == .Organisation { return .Organisation(bs.organisations.facts(who, a)?) }
+    .Account { id: a.id, belongs_to: a.owner_id }
+}
+
+/// `a` as `who` may see it. Fails with `NotFound` if they may not know of it.
+priv fn show(who: bs.access.Subject, move a: Account) -> Account needs { sql.Db } fails { Problem } {
+    let target = target_of(who, a)?
+    require(who, if a.kind == .Organisation { .ReadOrganisation } else { .ReadAccount }, target)?
+    if !may(who, .ReadOwnAccount, target) && !may(who, .AdminSite, .Site) {
+        a.is_admin = false
+        a.disabled_at = .None
+    }
+    a
+}
+
+/// What a new account begins with.
+@derive(Eq, Show)
+pub struct Draft {
+    pub kind: Kind,
+    pub name: str,
+    pub full_name: str = "",
+    pub description: str = "",
+    pub owner_id: Option<i64> = .None,
+    pub is_admin: bool = false,
+    pub is_private: bool = false,
+}
+
+/// Creates an account, in a transaction of the caller. `by` is who did it, for the record.
+pub fn insert(draft: Draft, by: Option<i64>) -> Account needs { sql.Db, std.sys.Clock } fails { Problem } {
+    let Draft { kind, name, full_name, description, owner_id, is_admin, is_private } = draft.clone()
+    check_name(name)?
+    check_text("full name", full_name, MOST_IN_FULL_NAME)?
+    check_text("description", description, MOST_IN_DESCRIPTION)?
+    let key = bs.names.key(name)
+    let now = bs.db.now()
+    // The name leads to the new account from now on.
+    let _ = bs.db.run(sql"DELETE FROM account_redirects WHERE name_key = $key")?
+    let id = bs.db.insert(sql"INSERT INTO accounts(kind, name, name_key, full_name, description, owner_id, is_admin, is_private, created_at, updated_at)
+        VALUES(${kind.word()}, $name, $key, $full_name, $description, $owner_id, $is_admin, $is_private, $now, $now) RETURNING id", .NameTaken)?
+    record("account.created", by, id)?
+    load(id)?
+}
+
+pub const MOST_IN_FULL_NAME: u64 = 100
+pub const MOST_IN_DESCRIPTION: u64 = 500
+pub const MOST_IN_LOCATION: u64 = 100
+priv const MOST_IN_WEBSITE: u64 = 255
+
+pub fn check_name(name: str) fails { Problem } {
+    match try bs.names.check_account(name) {
+        .Ok(_) => (),
+        .Err(why) => fail Problem.BadName(why),
+    }
+}
+
+priv fn check_website(website: str) fails { Problem } {
+    if website.is_empty() { return }
+    // Anything else, such as javascript:, would run when somebody clicks on it.
+    if !website.starts_with("https://") && !website.starts_with("http://") { fail Problem.BadWebsite }
+    let plain = website.len() <= MOST_IN_WEBSITE && !website.contains(" ")
+    if !plain || (try check_text("website", website, MOST_IN_WEBSITE)).is_err() { fail Problem.BadWebsite }
+}
+
+@derive(std.Json, Copy)
+priv struct About { account: i64 }
+
+/// Writes an event about the account `id` that `by` caused.
+priv fn record(kind: str, by: Option<i64>, id: i64) needs { sql.Db, std.sys.Clock } fails { Problem } {
+    bs.db.record(kind, by, std.json.encode(About { account: id }))?
+}
+
+/// Fails if nobody is left who administers the site. Call it after a change that took one away.
+priv fn keep_an_administrator() needs { sql.Db } fails { Problem } {
+    let left = bs.db.number(sql"SELECT count(*) FROM accounts a WHERE a.is_admin = 1 AND ${acting()}")?
+    if left == 0 { fail Problem.LastAdministrator }
+}

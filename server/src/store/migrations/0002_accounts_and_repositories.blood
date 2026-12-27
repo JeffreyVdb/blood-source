@@ -99,6 +99,14 @@ CREATE TABLE sign_ins (
     expires_at    INTEGER NOT NULL
 ) STRICT, WITHOUT ROWID;
 
+-- Wrong passwords of the last minutes, to slow down guessing. The key is the SHA-256 of the name or
+-- the address, because people sometimes type a password where the name belongs.
+CREATE TABLE sign_in_failures (
+    key_hash      BLOB    PRIMARY KEY CHECK (length(key_hash) = 32),
+    count         INTEGER NOT NULL,
+    last_at       INTEGER NOT NULL
+) STRICT, WITHOUT ROWID;
+
 CREATE TABLE sessions (
     id           INTEGER PRIMARY KEY AUTOINCREMENT,
     secret_hash  BLOB    NOT NULL UNIQUE CHECK (length(secret_hash) = 32),

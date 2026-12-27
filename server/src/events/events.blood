@@ -1,0 +1,59 @@
+/// The record of what happened, which later parts of the program follow. See the table `events`.
+///
+/// The numbers of events go up in the order in which they are committed, because only one
+/// transaction can write at a time. So whoever has read up to a number has missed nothing before it.
+namespace bs.events
+
+/// Something that happened.
+@derive(sql.Row, Eq, Show)
+pub struct Event {
+    pub id: i64,
+    /// Such as `push` or `repository.created`.
+    pub kind: str,
+    pub repository_id: Option<i64>,
+    /// Who did it. `None` when nobody knows, and for the server itself.
+    pub account_id: Option<i64>,
+    pub push_id: Option<i64>,
+    /// In milliseconds since 1970.
+    pub happened_at: i64,
+    /// JSON, depending on the kind.
+    pub detail: str,
+}
+
+/// Writes down that something happened, and answers its number. Call it in the transaction of the
+/// change itself, so that one is never there without the other.
+pub fn record(kind: str, repository: Option<i64>, account: Option<i64>, push: Option<i64>, detail: str) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    sql"INSERT INTO events (kind, repository_id, account_id, push_id, happened_at, detail)
+        VALUES ($kind, $repository, $account, $push, $now, $detail) RETURNING id AS n".returning_one<Number>()?.n
+}
+
+@derive(sql.Row)
+priv struct Number { n: i64 }
+
+/// The next events for the part of the program called `consumer`, at most `most`, oldest first.
+///
+/// Read, do the work and call [[advance]] in one transaction that writes:
+///
+/// ```blood
+/// for e in bs.events.unread("search", 100)? { index(e)?; last = e.id }
+/// bs.events.advance("search", last)?
+/// ```
+pub fn unread(consumer: str, most: u64) -> Vec<Event> needs { sql.Db } fails { sql.Error } {
+    let after = position(consumer)?
+    sql"SELECT id, kind, repository_id, account_id, push_id, happened_at, detail FROM events
+        WHERE id > $after ORDER BY id LIMIT $most".query_as<Event>()?
+}
+
+/// The number of the last event that `consumer` is done with. 0 before the first.
+pub fn position(consumer: str) -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT position FROM event_consumers WHERE name = $consumer".scalar_opt<i64>()? ?? 0
+}
+
+/// Notes that `consumer` is done with every event up to `last`. It never goes back.
+pub fn advance(consumer: str, last: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    let _ = sql"INSERT INTO event_consumers (name, position, updated_at) VALUES ($consumer, $last, $now)
+        ON CONFLICT (name) DO UPDATE SET position = excluded.position, updated_at = excluded.updated_at
+        WHERE excluded.position > event_consumers.position".exec()?
+}
