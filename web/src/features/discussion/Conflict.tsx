@@ -12,14 +12,16 @@ export function Conflict(props: {
   /** What was written here. */
   mine: string;
   onTake: () => void;
+  /** What happened, if it was not somebody else. */
+  title?: string;
 }) {
   return (
-    <section class="conflict" aria-label={t.changedMeanwhile} role="alert">
+    <section class="conflict" aria-label={props.title ?? t.changedMeanwhile} role="alert">
       <div class="notice wait">
         <Icon name="wait" />
         <div>
           <p>
-            <strong>{t.changedMeanwhile}</strong>
+            <strong>{props.title ?? t.changedMeanwhile}</strong>
           </p>
           <p>{t.nothingSaved}</p>
         </div>

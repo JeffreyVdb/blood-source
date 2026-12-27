@@ -155,8 +155,11 @@ class Columns(Case):
         self.assertEqual(self.cards(made["id"]), [3, 2, 1])
         # Into the column for what is done: the issues close, the merge request does not.
         self.call("bob", "PUT", f"{at}/cards/11", {"column": made["id"]})
+        # Somebody opened an issue again that was done, and that stays as it is.
+        self.call("bob", "PUT", f"{at}/cards/5", {"column": columns["Done"]})
+        self.sql(("UPDATE issues SET closed_at = NULL, closed_by = NULL, close_reason = NULL WHERE number = 5",))
         self.call("bob", "DELETE", f"{at}/columns/{made['id']}?to={columns['Done']}", None, 204)
-        self.assertEqual([(c["number"], c["state"]) for c in self.board()["columns"][0]["cards"]], [(3, "closed"), (2, "closed"), (1, "closed"), (11, "open")])
+        self.assertEqual([(c["number"], c["state"]) for c in self.board()["columns"][0]["cards"]], [(5, "open"), (3, "closed"), (2, "closed"), (1, "closed"), (11, "open")])
         self.call("bob", "DELETE", f"{at}/columns/{columns['To do']}", None, 204)
         self.refused("bob", "DELETE", f"{at}/columns/{columns['Done']}", None, 409, "last-column")
         for n in range(49):

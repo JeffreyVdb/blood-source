@@ -362,7 +362,7 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 - `POST P/requested_reviewers` answers with one entry for each account, with the state `REQUEST_REVIEW`. The same entries are at the end of `GET P/reviews`, until the review is there. Their ids do not change, and `GET P/reviews/{id}` knows them.
 - `html_url` ends in `#issuecomment-` and a number, which for a review is that of its entry in the timeline.
 
-Our own addresses, under `/api/blood-source/v1` and `P`: `conversations` with everything that is said at lines and where it is now, `/{id}/replies`, `/resolve` and `/unresolve`; `pending-review` for the review that one is writing; `line-comments/{id}` with `/restore`, `/revisions` and `/reactions`; `reviews/{id}` and `/revisions`.
+Our own addresses, under `/api/blood-source/v1` and `P`: `conversations` with everything that is said at lines and where it is now, `/{id}/replies`, `/resolve` and `/unresolve`; `pending-review` for the review that one is writing (with `?review=ID&version=N` it is only changed, sent or thrown away if it still is what was seen, comments included; `review=0` says that there was none); `line-comments/{id}` with `/restore`, `/revisions` and `/reactions`; `reviews/{id}` and `/revisions`.
 
 ### Webhooks: what is the same, and what differs from Forgejo and Gitea
 

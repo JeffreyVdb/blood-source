@@ -66,24 +66,29 @@ priv fn follow() -> bool needs { Following } fails { bs.work.Failure } {
         if who.is_empty() { continue }
         let parcels = Payloads.of_event(e)?
         if parcels.is_empty() { continue }
-        let id = e.id
-        bs.work.write({ tx => provide { sql.InTx(tx) } {
-            for p in parcels {
-                let payload: i64 = 0
-                for l in who {
-                    if !is_wanted(wanted_by(l), p.event) { continue }
-                    if p.ref is .Some(ref) && !passes(l.branch_filter, ref) { continue }
-                    // It can be gone by now, or switched off.
-                    let hook = l.id
-                    if bs.work.number(sql"SELECT count(*) FROM webhooks WHERE id = $hook AND is_active = 1")? == 0 { continue }
-                    if payload == 0 { payload = add_payload(p.payload)? }
-                    let _ = add_delivery(hook, .Some(id), .None, p.event, payload)?
-                }
-            }
-            bs.events.advance(CONSUMER, id) catch { e => fail bs.work.Failure.Database(e) }
-        } })?
+        write_down_for(e.id, who, parcels)?
         open = 0
     }
     if open > 0 { bs.events.advance(CONSUMER, open) catch { e => fail bs.work.Failure.Database(e) } }
     events.len() == MOST_EVENTS
+}
+
+/// Writes down what the webhooks `who` get of the event `id`, and that it is done with.
+priv fn write_down_for(id: i64, who: [Listener], parcels: [Parcel]) needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        for p in parcels {
+            let payload: i64 = 0
+            for one in who {
+                let hook = one.id
+                // It can be another one since Git was asked: gone, switched off, or off and on again, and then it hears
+                // of what comes after that.
+                let .Some(l) = bs.work.first<Listener>(sql"SELECT id, events, branch_filter FROM webhooks WHERE id = $hook AND is_active = 1 AND since_event < $id")? else { continue }
+                if !is_wanted(wanted_by(l), p.event) { continue }
+                if p.ref is .Some(ref) && !passes(l.branch_filter, ref) { continue }
+                if payload == 0 { payload = add_payload(p.payload)? }
+                let _ = add_delivery(hook, .Some(id), .None, p.event, payload)?
+            }
+        }
+        bs.events.advance(CONSUMER, id) catch { e => fail bs.work.Failure.Database(e) }
+    } })?
 }

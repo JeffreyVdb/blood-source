@@ -160,3 +160,25 @@ test "the log keeps the last hundred for thirty days, and all that waits" {
         assert clear_log()? == 1
     }
 }
+
+test "a webhook that changes while Git is asked hears what it wants now" {
+    for (change, told) in [("nothing", 1i64), ("off and on", 0), ("off", 0), ("events", 0), ("branches", 0)] {
+        provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, csqlite.Open("", .{ access: .Memory }) } {
+            let _ = settle()?
+            let _ = bs.work.run(sql"DELETE FROM webhook_deliveries")?
+            let r = bs.work.number(sql"SELECT max(id) FROM repositories")?
+            bs.work.tell("issue.opened", r, .None, "{}")?
+            let id = bs.work.number(sql"SELECT max(id) FROM events")?
+            let who = bs.work.all<Listener>(sql"SELECT id, events, branch_filter FROM webhooks")?
+            let _ = match change {
+                "off and on" => bs.work.run(sql"UPDATE webhooks SET since_event = $id")?,
+                "off" => bs.work.run(sql"UPDATE webhooks SET is_active = 0")?,
+                "events" => bs.work.run(sql"UPDATE webhooks SET events = '[\"issues\"]'")?,
+                "branches" => bs.work.run(sql"UPDATE webhooks SET branch_filter = 'stable'")?,
+                _ => 0,
+            }
+            write_down_for(id, who, [Parcel { event: "push", ref: .Some("refs/heads/main"), payload: "{}" }])?
+            assert bs.work.number(sql"SELECT count(*) FROM webhook_deliveries")? == told
+        }
+    }
+}

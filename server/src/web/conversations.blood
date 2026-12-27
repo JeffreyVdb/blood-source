@@ -311,12 +311,15 @@ priv fn handle_own(mut call: httpd.Call, id: u32) needs { bs.web.Services } fail
 }
 
 priv fn draft(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let seen = seen_in(call)?
     if id == KEEP_DRAFT {
         let b = bs.web.read_large_json<Body>(mut call, MOST_WORDS)?
-        reply_own(mut call, at, of, bs.web.from_work(try bs.reviews.Reviews.draft(at.who, of, b.body))?)?
+        reply_own(mut call, at, of, bs.web.from_work(try bs.reviews.Reviews.draft(at.who, of, b.body, seen))?)?
         return
     }
     let mine = bs.web.from_work(try bs.reviews.Reviews.pending(at.who, of))?
+    // Another window may have sent it or thrown it away. Whether it changed is asked again where it is written.
+    if id != DRAFT { bs.web.from_work(try bs.reviews.check_seen(seen, mine.clone()))? }
     match id {
         DRAFT => {
             let names = Names { known: Map.new() }
@@ -329,7 +332,7 @@ priv fn draft(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, id: u32) n
             if state == .Pending { fail bs.web.refuse(422, .BadVerdict) }
             let commit = b.commit.clone() ?? ""
             let review = if mine is .Some(r) {
-                bs.web.from_work(try bs.reviews.Reviews.submit(at.who, at.git, of, r.id, state, b.body, commit))?
+                bs.web.from_work(try bs.reviews.Reviews.submit(at.who, at.git, of, r.id, state, b.body, commit, seen))?
                 r.id
             } else {
                 // Nothing was drafted: a verdict needs no draft.
@@ -338,10 +341,18 @@ priv fn draft(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, id: u32) n
             reply_own(mut call, at, of, review)?
         },
         _ => {
-            if mine is .Some(r) { bs.web.from_work(try bs.reviews.Reviews.discard(at.who, of, r.id))? }
+            if mine is .Some(r) { bs.web.from_work(try bs.reviews.Reviews.discard(at.who, of, r.id, seen))? }
             bs.web.reply_nothing(mut call)?
         },
     }
+}
+
+/// `?review=ID&version=N`: the pending review that is on the screen, or `review=0` if there is none.
+priv fn seen_in(call: httpd.Call) -> Option<bs.reviews.Seen> fails { bs.web.Refusal } {
+    let .Some(review) = call.query("review") else { return .None }
+    let id = std.num.parse_i64(review) ?? fail bs.web.refuse(422, .BadField { field: "review" })
+    let version = std.num.parse_i64(call.query("version") ?? "0") ?? fail bs.web.refuse(422, .BadField { field: "version" })
+    .Some(bs.reviews.Seen { id, version })
 }
 
 /// The conversation that the comment `id` is in.

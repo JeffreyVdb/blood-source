@@ -10502,6 +10502,16 @@ msgid_plural "Nobody has seen it, and it cannot come back. {count} comments go w
 msgstr[0] ""
 msgstr[1] ""
 
+#. Above a comparison of two texts of the same person.
+msgctxt "one-merge.reviewChangedTitle"
+msgid "This review has changed in another window"
+msgstr ""
+
+#. After sending a review or throwing it away. The same person was quicker in another window.
+msgctxt "one-merge.reviewChanged"
+msgid "You have changed this review in another window, so nothing was done here. Look at it again, and then decide."
+msgstr ""
+
 msgctxt "one-merge.discarded"
 msgid "Your review is gone."
 msgstr ""

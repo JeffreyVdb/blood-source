@@ -171,6 +171,11 @@ pub struct Talks {
 @derive(Eq, Show)
 pub struct NewText { pub body: str, pub version: Option<i64> = .None }
 
+/// The pending review as whoever changes it has seen it, with everything in it. With `id` 0 they saw none. It fails
+/// with `Conflict` if another window has changed it since.
+@derive(Copy, Eq, Show)
+pub struct Seen { pub id: i64, pub version: i64 }
+
 pub service Reviews {
     /// Those that were submitted, in that order, and then the pending one of the subject.
     fn list(who: bs.access.Subject, of: Of) -> Vec<Review> fails { bs.work.Failure };
@@ -178,13 +183,13 @@ pub service Reviews {
     /// Writes a review and answers its number.
     fn create(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, new: NewReview) -> i64 fails { bs.work.Failure };
     /// Submits a pending one. `body` replaces its text, `commit` says which head its author looked at in the end.
-    fn submit(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str) fails { bs.work.Failure };
+    fn submit(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str, seen: Option<Seen>) fails { bs.work.Failure };
     /// The pending review of the subject.
     fn pending(who: bs.access.Subject, of: Of) -> Option<Review> fails { bs.work.Failure };
     /// Keeps a text for the review that the subject is still writing, and answers its number.
-    fn draft(who: bs.access.Subject, of: Of, body: str) -> i64 fails { bs.work.Failure };
+    fn draft(who: bs.access.Subject, of: Of, body: str, seen: Option<Seen>) -> i64 fails { bs.work.Failure };
     /// Throws a pending review away, with its comments.
-    fn discard(who: bs.access.Subject, of: Of, id: i64) fails { bs.work.Failure };
+    fn discard(who: bs.access.Subject, of: Of, id: i64, seen: Option<Seen>) fails { bs.work.Failure };
     /// Changes the text of a review.
     fn rewrite(who: bs.access.Subject, of: Of, id: i64, text: NewText) fails { bs.work.Failure };
     fn review_revisions(who: bs.access.Subject, of: Of, id: i64) -> Vec<Revision> fails { bs.work.Failure };
@@ -227,15 +232,15 @@ pub layer Reviews.Live: Reviews needs { sql.Db, std.sys.Clock, bs.vcs.VersionCon
     fn list(who: bs.access.Subject, of: Of) -> Vec<Review> fails { bs.work.Failure } { list_reviews(who, of)? }
     fn get(who: bs.access.Subject, of: Of, id: i64) -> Review fails { bs.work.Failure } { one_review(who, open(who, of, .ReadRepository)?, id)? }
     fn create(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, new: NewReview) -> i64 fails { bs.work.Failure } { create_review(who, git, of, new)? }
-    fn submit(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str) fails { bs.work.Failure } {
-        submit_pending(who, git, of, id, state, body, commit)?
+    fn submit(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str, seen: Option<Seen>) fails { bs.work.Failure } {
+        submit_pending(who, git, of, id, state, body, commit, seen)?
     }
     fn pending(who: bs.access.Subject, of: Of) -> Option<Review> fails { bs.work.Failure } { pending_of(who, open(who, of, .ReadRepository)?)? }
-    fn draft(who: bs.access.Subject, of: Of, body: str) -> i64 fails { bs.work.Failure } {
-        bs.work.write(|tx: u64| -> i64 { provide { sql.InTx(tx) } { keep_draft(who, of, body)? } })?
+    fn draft(who: bs.access.Subject, of: Of, body: str, seen: Option<Seen>) -> i64 fails { bs.work.Failure } {
+        bs.work.write(|tx: u64| -> i64 { provide { sql.InTx(tx) } { keep_draft(who, of, body, seen)? } })?
     }
-    fn discard(who: bs.access.Subject, of: Of, id: i64) fails { bs.work.Failure } {
-        bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { discard_in(who, of, id)? } })?
+    fn discard(who: bs.access.Subject, of: Of, id: i64, seen: Option<Seen>) fails { bs.work.Failure } {
+        bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { discard_in(who, of, id, seen)? } })?
     }
     fn rewrite(who: bs.access.Subject, of: Of, id: i64, text: NewText) fails { bs.work.Failure } {
         bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { rewrite_in(who, of, id, text)? } })?

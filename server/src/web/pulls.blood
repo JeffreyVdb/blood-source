@@ -86,7 +86,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         CANCEL => {
             match try bs.merges.Merges.cancel(at.who, at.it.id, index(call)?) {
                 .Ok(_) => bs.web.reply_nothing(mut call)?,
-                .Err(.Conflict(code)) => fail bs.web.refuse(404, code),
+                .Err(.Conflict(.MergeNotAsked)) => fail bs.web.refuse(404, .MergeNotAsked),
                 .Err(e) => fail bs.web.refusal_of_work(e),
             }
         },

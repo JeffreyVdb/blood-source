@@ -154,6 +154,8 @@ priv fn cancel_asked(who: bs.access.Subject, repository: i64, number: i64) needs
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         let asked_by = bs.work.ids(sql"SELECT account_id AS id FROM auto_merges WHERE issue_id = ${m.id}")?
         if !may_write && !asked_by.contains(by) { fail bs.work.Failure.Refused(.Permission) }
+        // Too late: Git may have merged it already.
+        check_quiet(m.id)?
         if !end_asked(m, .Some(by), "cancelled")? { fail bs.work.Failure.Conflict(.MergeNotAsked) }
     } })?
 }

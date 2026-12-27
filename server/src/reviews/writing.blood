@@ -105,6 +105,7 @@ priv fn insert_comment(m: Merge, me: i64, review: i64, at: Compared, place: Meas
     let is_now = base == m.merge_base && head == m.head_commit
     let (path, first, last): (Option<str>, Option<i64>, Option<i64>) = if is_now { (.Some(s.path.clone()), .Some(s.range.first), .Some(s.range.last)) } else { (.None, .None, .None) }
     let placed = if is_now { m.head_version } else { 0 }
+    touch_pending(review)?
     bs.work.insert(sql"INSERT INTO line_comments (review_id, issue_id, author_id, body, path, side, base_commit, head_commit, first_line, last_line, hunk,
             now_path, now_first, now_last, placed_at, placed_base, created_at, updated_at)
         VALUES ($review, ${m.id}, $me, $body, ${s.path}, ${s.side.word()}, $base, $head, ${s.range.first}, ${s.range.last}, ${place.hunk},
@@ -146,20 +147,21 @@ priv fn refer(who: bs.access.Subject, m: Merge, review: i64) needs { sql.Db, std
 /// Whether a text could refer to something. If neither the old nor the new one does, nothing has to be looked up again.
 priv fn may_refer(text: str) -> bool { text.contains("#") || text.contains("!") || text.contains("://") }
 
-priv fn submit_pending(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str)
+priv fn submit_pending(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str, seen: Option<Seen>)
     needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } fails { bs.work.Failure }
 {
     let before = open(who, of, .Propose)?
     let looked_at: Option<str> = if commit == "" { .None } else { .Some(compared(git, before, commit)?.head.hex()) }
     if body is .Some(text) { check_text(text, .Review)? }
-    bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { submit_in(who, of, id, state, body, looked_at)? } })?
+    bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { submit_in(who, of, id, state, body, looked_at, seen)? } })?
 }
 
-priv fn submit_in(who: bs.access.Subject, of: Of, id: i64, state: State, body: Option<str>, looked_at: Option<str>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+priv fn submit_in(who: bs.access.Subject, of: Of, id: i64, state: State, body: Option<str>, looked_at: Option<str>, seen: Option<Seen>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let m = open(who, of, .Propose)?
     let me = bs.work.doer(who)?
     let r = one_review(who, m, id)?
     if r.state != .Pending { fail bs.work.Failure.Conflict(.ReviewSubmitted) }
+    check_seen(seen, .Some(r.clone()))?
     check_lock(who, m)?
     check_verdict(m, me, state)?
     if state == .Pending { fail bs.work.Failure.Bad(.BadVerdict) }
@@ -179,20 +181,34 @@ priv fn drop_deleted(review: i64) needs { sql.Db } fails { bs.work.Failure } {
         AND NOT EXISTS (SELECT 1 FROM line_comments a WHERE a.thread_id = line_comments.id AND a.deleted_at IS NULL)")?
 }
 
-priv fn keep_draft(who: bs.access.Subject, of: Of, body: str) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+/// Fails if the pending review is another one than was seen, or has changed since: its text or one of its comments.
+pub fn check_seen(seen: Option<Seen>, now: Option<Review>) fails { bs.work.Failure } {
+    let .Some(s) = seen else { return }
+    let is_same = if now is .Some(r) { s == Seen { id: r.id, version: r.version } } else { s.id == 0 }
+    if !is_same { fail bs.work.Failure.Conflict(.Outdated { what: .Review }) }
+}
+
+/// Counts a change of a comment as one of the pending review that it is in.
+priv fn touch_pending(review: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"UPDATE reviews SET version = version + 1 WHERE id = $review AND state = 'pending'")?
+}
+
+priv fn keep_draft(who: bs.access.Subject, of: Of, body: str, seen: Option<Seen>) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let m = open(who, of, .Propose)?
     let me = bs.work.doer(who)?
     check_lock(who, m)?
     check_text(body, .Review)?
+    check_seen(seen, pending_of(who, m)?)?
     let id = pending_for(m, me, "")?
     let _ = bs.work.run(sql"UPDATE reviews SET body = $body, updated_at = ${bs.db.now()}, version = version + 1 WHERE id = $id")?
     id
 }
 
-priv fn discard_in(who: bs.access.Subject, of: Of, id: i64) needs { sql.Db } fails { bs.work.Failure } {
+priv fn discard_in(who: bs.access.Subject, of: Of, id: i64, seen: Option<Seen>) needs { sql.Db } fails { bs.work.Failure } {
     let m = open(who, of, .Propose)?
     let r = one_review(who, m, id)?
     if r.state != .Pending { fail bs.work.Failure.Forbidden(.ReviewStays) }
+    check_seen(seen, .Some(r.clone()))?
     for table in [sql"DELETE FROM reactions", sql"DELETE FROM revisions"] {
         let _ = bs.work.run(sql"$table WHERE line_id IN (SELECT c.id FROM line_comments c WHERE c.review_id = $id)")?
     }
@@ -355,7 +371,7 @@ priv fn reply_in(who: bs.access.Subject, of: Of, to: i64, body: str, is_pending:
             placed_at, placed_base, created_at, updated_at)
         VALUES ($review, ${m.id}, $me, ${root.id}, $body, ${root.path}, ${root.side}, ${root.base_commit}, ${root.head_commit}, ${root.first_line}, ${root.last_line}, '',
             0, '', $now, $now) RETURNING id")?
-    if !stays_mine { say_comment(who, m, me, review, id, body)? }
+    if stays_mine { touch_pending(review)? } else { say_comment(who, m, me, review, id, body)? }
     id
 }
 
@@ -411,7 +427,7 @@ priv fn edit_in(who: bs.access.Subject, of: Of, id: i64, text: NewText) needs { 
     let now = bs.db.now()
     let edited: Option<i64> = if c.is_pending { .None } else { .Some(now) }
     let _ = bs.work.run(sql"UPDATE line_comments SET body = ${text.body}, version = version + 1, updated_at = $now, edited_at = $edited WHERE id = $id")?
-    if c.is_pending { return }
+    if c.is_pending { return touch_pending(c.review_id)? }
     let _ = bs.work.run(sql"INSERT INTO revisions (issue_id, line_id, body, edited_by, edited_at) VALUES (${m.id}, $id, ${c.body}, $me, $now)")?
     if may_refer(c.body) || may_refer(text.body) { refer(who, m, c.review_id)? }
     tell("merge.comment-edited", m, me, About { line: .Some(id), ..about(m) })?
@@ -424,7 +440,7 @@ priv fn delete_in(who: bs.access.Subject, of: Of, id: i64) needs { sql.Db, std.s
     if c.deleted_at is .Some(_) { fail bs.work.Failure.NotFound }
     let now = bs.db.now()
     let _ = bs.work.run(sql"UPDATE line_comments SET deleted_at = $now, deleted_by = $me, purge_after = ${now + bs.issues.GRACE_DAYS * bs.db.DAY} WHERE id = $id")?
-    if c.is_pending { return }
+    if c.is_pending { return touch_pending(c.review_id)? }
     count_comments(m, -1)?
     if may_refer(c.body) { refer(who, m, c.review_id)? }
     tell("merge.comment-deleted", m, me, About { line: .Some(id), ..about(m) })?
@@ -437,7 +453,7 @@ priv fn restore_in(who: bs.access.Subject, of: Of, id: i64) needs { sql.Db, std.
     if c.deleted_at is .None { return }
     let changed = bs.work.run(sql"UPDATE line_comments SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL WHERE id = $id AND purge_after > ${bs.db.now()}")?
     if changed == 0 { fail bs.work.Failure.NotFound }
-    if c.is_pending { return }
+    if c.is_pending { return touch_pending(c.review_id)? }
     count_comments(m, 1)?
     refer(who, m, c.review_id)?
     tell("merge.comment-restored", m, me, About { line: .Some(id), ..about(m) })?

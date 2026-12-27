@@ -149,15 +149,24 @@ priv fn note_found(m: MergeRequest, git: bs.vcs.Repository, base: str, ours: bs.
     // `entry` is where the branch was before it had these commits, or none of them came through a merge.
     let commit = if entry is .Some(_) { first_with(git, ours, theirs, entry)? } else { base.clone() }
     // Changed settings make us forget what was checked, and Git still knows it.
-    let onto: Option<str> = if m.checked_base is .Some(b) { .Some(b.clone()) } else if entry is .Some(e) { .Some(e.hex()) } else { .None }
+    let onto: Option<str> = if m.checked_base is .Some(b) { .Some(b.clone()) } else if entry is .Some(e) && e != theirs { .Some(e.hex()) } else { .None }
     note_by_hand(m, Merged { by, method: Method.ByHand.word(), head: m.head_commit.clone(), commit, onto, by_hand: true })?
 }
 
 /// The oldest commit on the line of `trunk` after `before`: the one that brought `tip`.
 priv fn first_with(git: bs.vcs.Repository, trunk: bs.vcs.ObjectId, tip: bs.vcs.ObjectId, before: Option<bs.vcs.ObjectId>) -> str needs { bs.vcs.VersionControl } fails { bs.work.Failure } {
     if before == .Some(trunk) || trunk == tip { return trunk.hex() }
+    // The branch was moved onto it, without a commit of its own.
+    if before == .Some(tip) { return tip.hex() }
     let h = asked(try bs.vcs.VersionControl.history(git, bs.vcs.HistoryQuery { from: trunk, without: .Some(tip), first_parent: true, limit: bs.vcs.MAX_COMMITS }))?
-    if h.more || h.steps.is_empty() { trunk.hex() } else { h.steps[h.steps.len() - 1].commit.id.hex() }
+    if h.more || h.steps.is_empty() { return trunk.hex() }
+    // The newest first. Others may have pushed before the merge, so the oldest that has `tip` is somewhere in between.
+    let (has, lacks) = (0u64, h.steps.len())
+    while has + 1 < lacks {
+        let middle = (has + lacks) / 2
+        if asked(try bs.vcs.VersionControl.is_ancestor(git, tip, h.steps[middle].commit.id))? { has = middle } else { lacks = middle }
+    }
+    h.steps[has].commit.id.hex()
 }
 
 /// Marks it as merged without moving a branch, unless it changed since `m` was read. Answers whether it did.

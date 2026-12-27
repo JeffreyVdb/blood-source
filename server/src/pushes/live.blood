@@ -231,6 +231,7 @@ priv fn insert_merge(repository: i64, push: i64, wanted: [Change], m: Merge) nee
         SELECT $push, i.id, ${m.method}, m.head_commit, $new, ${m.delete_branch} FROM issues i JOIN merge_requests m ON m.issue_id = i.id
         WHERE i.id = ${m.issue} AND i.repository_id = $repository AND i.closed_at IS NULL AND i.deleted_at IS NULL AND m.merged_at IS NULL
             AND m.is_draft = 0 AND m.head_commit = ${m.head} AND 'refs/heads/' || m.base_branch = $name
+            AND (${m.order} IS NULL OR EXISTS (SELECT 1 FROM auto_merges a WHERE a.issue_id = i.id AND a.created_at = ${m.order}))
             AND NOT EXISTS (SELECT 1 FROM merge_intents o WHERE o.issue_id = i.id)")?
     if written != 1 { fail Failure.MergeChanged }
     // If this ends halfway without the server ending, because the disk is full for example, that finishes it.

@@ -324,10 +324,12 @@ priv fn differences(l: bs.store.Layout, r: KnownRepository) -> Difference needs 
         let now = bs.vcs.VersionControl.all_refs(repo)?.targets
         // One that belongs to no merge request any more is in nobody's way.
         let heads: std.Set<str> = std.Set.new()
-        for k in table { if k.name.starts_with(HEADS_OF_MERGES) { heads.insert(k.name.clone()) } }
+        for k in table { if k.name.starts_with(HEADS_OF_MERGES) || k.name.starts_with(ALL_HEADS_OF_MERGES) { heads.insert(k.name.clone()) } }
         if !heads.is_empty() {
-            for r in bs.vcs.VersionControl.list_refs(repo, bs.vcs.RefQuery { prefix: HEADS_OF_MERGES, limit: 1_000_000 })?.refs {
-                if heads.contains(r.name.full()) { now.insert(r.name.full(), r.target.hex()) }
+            for prefix in [HEADS_OF_MERGES, ALL_HEADS_OF_MERGES] {
+                for r in bs.vcs.VersionControl.list_refs(repo, bs.vcs.RefQuery { prefix: prefix.clone(), limit: 1_000_000 })?.refs {
+                    if heads.contains(r.name.full()) { now.insert(r.name.full(), r.target.hex()) }
+                }
             }
         }
         // What a push replaced is not where it was, and that is right. It only must not be lost.

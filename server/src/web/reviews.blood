@@ -76,7 +76,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         },
         SUBMIT => submit(mut call, at)?,
         DELETE => {
-            sent(try bs.reviews.Reviews.discard(at.who, of(call, at)?, bs.web.number(call, "id")?))?
+            sent(try bs.reviews.Reviews.discard(at.who, of(call, at)?, bs.web.number(call, "id")?, .None))?
             bs.web.reply_nothing(mut call)?
         },
         REWRITE => {
@@ -322,7 +322,7 @@ priv fn submit(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fa
     let b = bs.web.read_large_json<Submitted>(mut call, MOST_WORDS)?
     // Clients send an empty text for "none", and it must not wipe out what was drafted.
     let body: Option<str> = if (b.body ?? "") == "" { .None } else { b.body.clone() }
-    sent(try bs.reviews.Reviews.submit(at.who, at.git, of, id, read_event(b.event)?, body, ""))?
+    sent(try bs.reviews.Reviews.submit(at.who, at.git, of, id, read_event(b.event)?, body, "", .None))?
     reply_review(mut call, at, of, id)?
 }
 

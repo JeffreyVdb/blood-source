@@ -85,6 +85,8 @@ pub struct Merge {
     pub delete_branch: bool = false,
     /// To merge although the rules are against it, if they let this account do that.
     pub by_force: bool = false,
+    /// The wish in `auto_merges` that this is for, by its time. If that is not there any more, nothing is merged.
+    pub order: Option<i64> = .None,
 }
 
 /// How a push ended.

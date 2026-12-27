@@ -97,7 +97,7 @@ References from elsewhere are not in the timeline: they are found in `issue_refe
 
 A merge request is an issue (`is_merge`) with a row in `merge_requests`.
 
-**The commits stay in the base repository.** `refs/pull/<number>/head` leads to the present head, and `refs/blood-source/heads/<number>/<version>` to each head there was. So nothing is lost if the branch or the fork goes, or if somebody forces a push. Clients see and can fetch the first; the second ones are hidden like all of `refs/blood-source/`. `refs/pull/` is not in the table `refs`: the server alone writes it, and `doctor` and `backup verify` compare it with `merge_requests.head_commit`.
+**The commits stay in the base repository.** `refs/pull/<number>/head` leads to the present head, and `refs/blood-source/heads/<number>/<version>` to each head there was. So nothing is lost if the branch or the fork goes, or if somebody forces a push. Clients see and can fetch the first; the second ones are hidden like all of `refs/blood-source/`. `refs/pull/` is not in the table `refs`: the server alone writes it, and `doctor` and `backup verify` compare it with `merge_requests.head_commit`. They also look for the earlier heads, which the entries `pushed` of the timeline name. After a start the server makes again what is missing, as long as the commits are there.
 
 **Order.** Never is there a row whose commits are missing.
 - A new head: objects first, then in one step of Git `refs/blood-source/heads/…` and `refs/pull/…`, then the rows. After a crash in between there is a ref too many, and the next look goes on from there.

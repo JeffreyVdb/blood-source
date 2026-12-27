@@ -68,6 +68,8 @@ priv fn known_repositories(path: str) -> Vec<KnownRepository> needs { csqlite.Sy
 /// The first version of the database with merge requests, and where the refs with their heads are.
 priv const WITH_MERGE_REQUESTS: i64 = 7
 priv const HEADS_OF_MERGES: str = "refs/pull/"
+/// Each head that a merge request ever had: `<number>/<version>`.
+priv const ALL_HEADS_OF_MERGES: str = "refs/blood-source/heads/"
 
 /// What refs have to lead to: where the database says that they are, and what pushes replaced in the
 /// last days. Nothing but these pushes knows that the server's own refs were there, if a disk loses one.
@@ -89,6 +91,14 @@ priv fn known_refs(path: str, repository: i64) -> Vec<KnownRef> needs { csqlite.
                 let heads = sql"SELECT $HEADS_OF_MERGES || i.number || '/head' AS name, m.head_commit AS target, 0 AS is_replaced
                     FROM merge_requests m JOIN issues i ON i.id = m.issue_id WHERE i.repository_id = $repository ORDER BY i.number".query_as<KnownRef>()?
                 all.append_move(move heads)
+                // Those that pushes replaced are only told by the timeline.
+                let versions = sql"SELECT $ALL_HEADS_OF_MERGES || i.number || '/' || h.version AS name, h.target, 0 AS is_replaced
+                    FROM (SELECT issue_id, head_version AS version, head_commit AS target FROM merge_requests
+                        UNION SELECT issue_id, detail ->> 'version', detail ->> 'new' FROM timeline WHERE kind = 'pushed'
+                        UNION SELECT issue_id, (detail ->> 'version') - 1, detail ->> 'old' FROM timeline WHERE kind = 'pushed') h
+                    JOIN merge_requests m ON m.issue_id = h.issue_id JOIN issues i ON i.id = m.issue_id
+                    WHERE i.repository_id = $repository ORDER BY i.number, h.version".query_as<KnownRef>()?
+                all.append_move(move versions)
             }
             all
         } catch {

@@ -187,6 +187,8 @@ pub struct Wish {
     pub when_ready: bool = false,
     /// For [[Method.ByHand]]: the commit of the base branch that did it.
     pub commit: Option<str> = .None,
+    /// The wish in `auto_merges` that this is for, by its time. If that is not there any more, nothing is merged.
+    pub order: Option<i64> = .None,
     /// Who merges, as commits have it.
     pub committer: bs.vcs.Person,
 }

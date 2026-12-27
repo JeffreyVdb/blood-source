@@ -326,6 +326,42 @@ class Own(Case):
         self.own("dave", "DELETE", path, want=204)
         self.assertEqual(len(self.own("dave", "GET", f"{pull}/conversations")["reviews"]), 2)
 
+    def test_two_windows_with_one_review(self):
+        """Neither the text nor a comment of another window is sent, replaced or thrown away unseen."""
+        pull = self.merge_request()
+        path, start = f"{pull}/pending-review", {"path": "a.txt", "side": "old", "first": 3, "body": "Was good", "pending": True}
+
+        def seen(now):
+            return f"{path}?review={now['id']}&version={now['version']}" if now else f"{path}?review=0&version=0"
+
+        def pending():
+            return self.own("dave", "GET", path)["pending_review"]
+
+        def refused(before):
+            now = pending()
+            for method, body in (("PUT", {"body": "other"}), ("POST", {"verdict": "approve", "body": "other"}), ("DELETE", None)):
+                self.assertEqual(self.own("dave", method, seen(before), body, 409)["code"], "outdated")
+            self.assertEqual(pending(), now)
+            return now
+
+        self.own("dave", "PUT", seen(None), {"body": "one"})
+        first = refused(None)
+        self.own("dave", "PUT", seen(first), {"body": "two"})
+        second = refused(first)
+        talk = self.own("dave", "POST", f"{pull}/conversations", start, 201)
+        third = refused(second)
+        line = f"{pull}/line-comments/{talk['comments'][0]['id']}"
+        self.own("dave", "PATCH", line, {"body": "Is good"})
+        fourth = refused(third)
+        self.own("dave", "DELETE", line, want=204)
+        fifth = refused(fourth)
+        self.own("dave", "POST", seen(fifth), {"verdict": "comment"})
+        self.assertIsNone(pending())
+        refused(fifth)
+        for bad in ("review=x", "review=1&version=x", "review=99999999999999999999"):
+            self.own("dave", "DELETE", f"{path}?{bad}", want=422)
+        self.own("dave", "DELETE", seen(None), want=204)
+
 
 class Secrets(Case):
     def requests(self, pull, review, line):

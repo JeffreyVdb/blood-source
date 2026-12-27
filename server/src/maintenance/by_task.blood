@@ -2,7 +2,7 @@
 namespace bs.maintenance
 
 /// How long to wait when a backup is copying the repositories.
-priv const IN_THE_WAY_MS: i64 = bs.db.MINUTE
+priv const IN_THE_WAY_MS: i64 = 10_000
 
 /// Deletes what is over. Doing it twice does no harm: the second time finds nothing.
 pub fn clean_up(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.Repositories } {

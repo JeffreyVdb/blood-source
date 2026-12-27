@@ -1,5 +1,6 @@
 """The heads of merge requests: nothing but refs/pull and refs/blood-source/heads leads to some of them."""
 
+import json
 import os
 import shutil
 
@@ -17,6 +18,9 @@ def propose(data, r, number, heads):
     issue = db.execute("INSERT INTO issues (repository_id, number, is_merge, title, author_id, created_at, updated_at) VALUES (?, ?, 1, 'm', 1, 1, 1)", (r.id, number)).lastrowid
     db.execute("INSERT INTO merge_requests (issue_id, base_branch, head_repository_id, head_branch, merge_base, head_commit, head_version) VALUES (?, 'main', ?, 'gone', ?, ?, ?)",
                (issue, r.id, heads[0], heads[-1], len(heads)))
+    for n in range(1, len(heads)):
+        db.execute("INSERT INTO timeline (issue_id, kind, actor_id, created_at, updated_at, detail) VALUES (?, 'pushed', 1, 1, 1, ?)",
+                   (issue, json.dumps({"old": heads[n - 1], "new": heads[n], "forced": True, "version": n + 1, "commits": None})))
     db.close()
     for n, head in enumerate(heads):
         repos.git("-C", r.path, "update-ref", f"refs/blood-source/heads/{number}/{n + 1}", head)
@@ -59,6 +63,12 @@ def heads_are_kept_copied_and_missed(format):
         assert not good["damaged"] and ops.answer("backup", "verify", good["path"])["ok"]
         ops.run("restore", good["path"], "--data", top + "/new")
         assert repos.refs(repos.copy_checked(r, top + "/new")) == before
+        # So does the one that a push replaced, and nothing else knows of it.
+        repos.git("-C", r.path, "update-ref", "-d", "refs/blood-source/heads/1/1")
+        problem({"repositories": said(data, code=3)}, "repositories", '"refs/blood-source/heads/1/1"')
+        made = ops.answer("backup", top + "/b", "--data", data, code=3)
+        assert '"refs/blood-source/heads/1/1"' in made["damaged"][0]["reason"], made
+        repos.git("-C", r.path, "update-ref", "refs/blood-source/heads/1/1", heads[0])
         # The ref that people fetch is gone, and the commit is not: the server makes it again.
         repos.git("-C", r.path, "update-ref", "-d", "refs/pull/1/head")
         notes = said(data)

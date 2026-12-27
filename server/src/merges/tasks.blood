@@ -50,7 +50,7 @@ pub fn follow_events() needs { Listening } {
 priv fn take_news() -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let news = read_news()?
     if news.last == 0 { return false }
-    let known = if news.repositories.is_empty() { [] } else { with_merge_requests()? }
+    let known = if news.repositories.is_empty() { [] } else { with_branches_of_merge_requests()? }
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         for r in news.repositories { if known.contains(r) { add(FOLLOW, r)? } }
         note_followed(news.last)?

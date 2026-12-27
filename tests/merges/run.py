@@ -466,7 +466,29 @@ def merged_by_hand(w):
     p.write("main", {"later": "x\n"}, start=None, push=True)
     wait(lambda: p.timeline(2))
     assert p.timeline(2) == [("merged", "bob", {"method": "manually-merged", "commit": merged, "onto": onto, "by_hand": True})], p.timeline(2)
-    assert [k for k, _ in p.events()].count("merge.merged") == 2
+    # In one push with commits of others before and after it.
+    p.write("fix3", {"c.txt": "fix3\n"}, push=True)
+    p.open("fix3")
+    p.git("checkout", "-q", "main")
+    onto = p.git("rev-parse", "main")
+    p.write("main", {"before-1": "x\n"}, start=None)
+    p.write("main", {"before-2": "x\n"}, start=None)
+    p.git("merge", "-q", "--no-ff", "-m", "by hand", "fix3")
+    merged = p.git("rev-parse", "HEAD")
+    for n in range(3):
+        p.write("main", {f"after-{n}": "x\n"}, start=None)
+    p.push("main")
+    wait(lambda: p.timeline(3))
+    assert p.timeline(3) == [("merged", "bob", {"method": "manually-merged", "commit": merged, "onto": onto, "by_hand": True})], p.timeline(3)
+    # The branch was only moved up.
+    head = p.write("fix4", {"d.txt": "fix4\n"}, push=True)
+    p.open("fix4")
+    p.git("checkout", "-q", "main")
+    p.git("merge", "-q", "--ff-only", "fix4")
+    p.push("main")
+    wait(lambda: p.timeline(4))
+    assert p.timeline(4)[0][2]["commit"] == head, p.timeline(4)
+    assert [k for k, _ in p.events()].count("merge.merged") == 4
     p.check()
 
 
@@ -523,6 +545,8 @@ def forks(w):
     for n, way in enumerate(WAYS):
         head = fork.write("fix", {f"bob-{n}": "1\n"}, start=None)
         fork.push("fix", who="bob", way=way)
+        # The server follows it although nobody looks, and the fork has no merge request of its own.
+        wait(lambda: w.query("SELECT head_commit FROM merge_requests") == [(head,)])
         for refused in ("fix:other", "fix:main", ":fix", "fix:refs/tags/t"):
             assert fork.push(refused, who="bob", way=way, ok=False).returncode, refused
     assert p.pull(1)["head"]["sha"] == head and p.timeline(1)[-1][1] == "bob"
@@ -699,6 +723,77 @@ def automatically(w):
     status("success", head)
     wait(lambda: p.kinds(2)[-1] == "auto-merge-ended")
     assert p.timeline(2)[-1][2] == {"reason": "rights"} and not p.pull(2)["merged"]
+    # A way to merge that was switched off does not wait for the day when it is switched on again.
+    status("pending", head)
+    p.merge(2, "rebase", want=201, merge_when_checks_succeed=True)
+    w.ask("bob", "PATCH", p.path, {"allow_rebase": False}, 200)
+    status("success", head)
+    wait(lambda: p.kinds(2)[-1] == "auto-merge-ended")
+    assert p.timeline(2)[-1][2] == {"reason": "method"} and not p.pull(2)["merged"] and w.query("SELECT count(*) FROM auto_merges") == [(0,)]
+    p.check()
+
+
+def nothing_changes_during_a_merge(w):
+    """Git may have merged it already, and only the database does not know yet."""
+    p = Place(w, "during")
+    head = p.write("fix", {"a": "1\n"}, push=True)
+    p.open("fix")
+    p.ask("POST", f"statuses/{head}", {"context": "test", "state": "pending"}, 201)
+    p.merge(1, want=201, merge_when_checks_succeed=True)
+    wait(lambda: followed(w))
+    [(issue,)] = w.query("SELECT issue_id FROM merge_requests")
+    [(by,)] = w.query("SELECT id FROM accounts WHERE name = 'bob'")
+    # As a merge leaves it between Git and the database.
+    push = execute(w, "INSERT INTO pushes (repository_id, account_id, via, started_at, state) VALUES (?, ?, 'api', 1, 'done')", p.id, by)
+    execute(w, "INSERT INTO merge_intents (push_id, issue_id, method, head_commit, new_target) VALUES (?, ?, 'merge', ?, ?)", push, issue, head, head)
+    assert p.ask("DELETE", "issues/1", want=409) and p.ask("DELETE", "pulls/1/merge", want=409)
+    assert w.query("SELECT deleted_at FROM issues WHERE id = ?", issue) == [(None,)] and w.query("SELECT count(*) FROM auto_merges") == [(1,)]
+    execute(w, "DELETE FROM merge_intents WHERE push_id = ?", push)
+    execute(w, "DELETE FROM pushes WHERE id = ?", push)
+    p.ask("DELETE", "pulls/1/merge", want=204)
+    p.ask("DELETE", "issues/1", want=204)
+    p.check()
+
+
+def taken_back_in_time(w):
+    """Whoever is told that it does not merge by itself any more can rely on it, however close it was."""
+    p = Place(w, "back")
+    kept = 0
+    for n in range(1, 13):
+        head = p.write(f"b{n}", {f"b{n}": "1\n"}, push=True)
+        p.open(f"b{n}")
+        p.ask("POST", f"statuses/{head}", {"context": "test", "state": "pending"}, 201)
+        p.merge(n, want=201, merge_when_checks_succeed=True)
+        p.ask("POST", f"statuses/{head}", {"context": "test", "state": "success"}, 201)
+        time.sleep(n * 0.02)
+        status, _, _ = w.raw("DELETE", f"/api/v1/{p.path}/pulls/{n}/merge", None, Authorization="token " + w.tokens["bob"])
+        assert status in (204, 404, 409), status
+        if status == 204:
+            kept += 1
+            time.sleep(0.3)
+            assert p.kinds(n)[-1] == "auto-merge-ended" and not p.pull(n)["merged"], (n, p.kinds(n))
+        else:
+            wait(lambda: p.kinds(n)[-1] == "merged")
+    print(f"        {kept} of 12 taken back", flush=True)
+    p.check()
+
+
+def earlier_heads_come_back(w):
+    """What a push replaced is still shown, so the refs that keep it are made again after a disk lost them."""
+    p = Place(w, "earlier")
+    first = p.write("fix", {"a": "1\n"}, push=True)
+    p.open("fix")
+    p.git("checkout", "-q", "main")
+    p.git("branch", "-q", "-D", "fix")
+    second = p.write("fix", {"a": "2\n"})
+    p.push("+fix")
+    wait(lambda: w.query("SELECT head_version FROM merge_requests") == [(2,)])
+    git = ("git", f"--git-dir={w.directory(p.id)}")
+    w.server.stop()
+    subprocess.run([*git, "update-ref", "-d", "refs/blood-source/heads/1/1"], check=True)
+    w.start()
+    wait(lambda: subprocess.run([*git, "rev-parse", "-q", "--verify", "refs/blood-source/heads/1/1"], capture_output=True, text=True).stdout.strip() == first)
+    assert subprocess.run([*git, "rev-parse", "refs/pull/1/head"], capture_output=True, text=True, check=True).stdout.strip() == second
     p.check()
 
 
@@ -772,7 +867,8 @@ def main():
         sys.exit("This test needs sshd: install openssh-server.")
     tests = [*both_formats(every_method), *both_formats(what_git_refuses), *both_formats(blanks_can_be_ignored), *both_formats(races)]
     tests += [(t.__name__, t) for t in (opening, lists_and_reading, following, branches, merged_by_hand, closing_issues, forks, nobody_gives_away_what_is_not_theirs,
-                                        strangers_learn_nothing, automatically, deleted_for_good, a_killed_server_still_merges_by_itself)]
+                                        strangers_learn_nothing, automatically, nothing_changes_during_a_merge, taken_back_in_time,
+                                        earlier_heads_come_back, deleted_for_good, a_killed_server_still_merges_by_itself)]
     tests = [(name, test) for name, test in tests if not words or any(word in name for word in words)]
     top = Path(tempfile.mkdtemp(prefix="bs-merges-"))
 

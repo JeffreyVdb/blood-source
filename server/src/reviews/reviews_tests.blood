@@ -79,7 +79,7 @@ test "nobody else learns of a pending review" {
             let line = Reviews.start(s.bob, s.git, s.of, third("Another."), "", .Pending)?
             let _ = Reviews.start(s.bob, s.git, s.of, third("And one."), "", .Review(id))?
             let answer = Reviews.reply(s.bob, s.of, line, "To myself.", false)?
-            assert Reviews.draft(s.bob, s.of, "Still secret.")? == id
+            assert Reviews.draft(s.bob, s.of, "Still secret.", .None)? == id
             assert Reviews.comment(s.bob, s.of, answer)?.is_pending
             Reviews.edit(s.bob, s.of, answer, NewText { body: "Changed." })?
             assert Reviews.revisions(s.bob, s.of, answer)?.is_empty()
@@ -100,8 +100,8 @@ test "nobody else learns of a pending review" {
                 assert (try Reviews.merge_of(who, s.repository, line)).err() == .Some(bs.work.Failure.NotFound)
             }
             for who in [s.ada.clone(), s.owner.clone(), s.eve.clone(), s.bob_bot.clone()] {
-                assert (try Reviews.submit(who, s.git, s.of, id, .Comment, .None, "")).err() == .Some(bs.work.Failure.NotFound)
-                assert (try Reviews.discard(who, s.of, id)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.submit(who, s.git, s.of, id, .Comment, .None, "", .None)).err() == .Some(bs.work.Failure.NotFound)
+                assert (try Reviews.discard(who, s.of, id, .None)).err() == .Some(bs.work.Failure.NotFound)
                 assert (try Reviews.rewrite(who, s.of, id, NewText { body: "x" })).err() == .Some(bs.work.Failure.NotFound)
                 assert (try Reviews.dismiss(who, s.of, id, "", false)).err() == .Some(bs.work.Failure.NotFound)
                 assert (try Reviews.reply(who, s.of, line, "x", false)).err() == .Some(bs.work.Failure.NotFound)
@@ -117,21 +117,21 @@ test "nobody else learns of a pending review" {
             // One of the comments goes again before it is submitted, and then everybody has the rest at once.
             Reviews.delete(s.bob, s.of, answer)?
             bs.fixtures.pass(3600)
-            Reviews.submit(s.bob, s.git, s.of, id, .Changes, .None, "")?
+            Reviews.submit(s.bob, s.git, s.of, id, .Changes, .None, "", .None)?
             let r = Reviews.get(bs.access.Subject.Stranger, s.of, id)?
             assert r.state == .Changes && r.comments == 3 && r.body == "Still secret." && r.submitted_at == .Some(bs.db.now())
             assert Reviews.comments(s.eve, s.git, s.of, id)?.all({ c => c.created_at == bs.db.now() && !c.is_pending })
             assert Reviews.talks(s.eve, s.git, s.of)?.comments.len() == 3
             assert comments_counted(s.of)? == 3 && [1u64 for k in bs.fixtures.events()? if k == "merge.reviewed"].len() == 1
-            assert (try Reviews.submit(s.bob, s.git, s.of, id, .Approve, .None, "")).err() == .Some(bs.work.Failure.Conflict(.ReviewSubmitted))
-            assert (try Reviews.discard(s.bob, s.of, id)).err() == .Some(bs.work.Failure.Forbidden(.ReviewStays))
+            assert (try Reviews.submit(s.bob, s.git, s.of, id, .Approve, .None, "", .None)).err() == .Some(bs.work.Failure.Conflict(.ReviewSubmitted))
+            assert (try Reviews.discard(s.bob, s.of, id, .None)).err() == .Some(bs.work.Failure.Forbidden(.ReviewStays))
 
             // What is thrown away leaves nothing.
             let at_first = traces(s.of)?
             let other = Reviews.create(s.eve, s.git, s.of, NewReview { state: .Pending, comments: [third("x")] })?
             let mine = Reviews.comments(s.eve, s.git, s.of, other)?[0].id
             Reviews.react(s.eve, s.of, mine, "eyes", true)?
-            Reviews.discard(s.eve, s.of, other)?
+            Reviews.discard(s.eve, s.of, other, .None)?
             assert Reviews.pending(s.eve, s.of)? is .None && traces(s.of)? == at_first
             assert bs.work.number(sql"SELECT count(*) FROM reactions")? == 0 && bs.work.number(sql"SELECT count(*) FROM line_comments WHERE review_id = $other")? == 0
         }
@@ -151,7 +151,7 @@ test "nobody approves their own work, and the last verdict of each counts" {
                 let _ = Reviews.create(who, s.git, s.of, verdict(.Comment))?
                 // Also not in two steps.
                 let id = Reviews.create(who, s.git, s.of, NewReview { state: .Pending, body: "x" })?
-                assert (try Reviews.submit(who, s.git, s.of, id, .Approve, .None, "")).err() == .Some(own.clone())
+                assert (try Reviews.submit(who, s.git, s.of, id, .Approve, .None, "", .None)).err() == .Some(own.clone())
             }
             // The other way round: what an agent proposes, its person does not approve, and neither does another agent of theirs.
             let of_bot = merge_request(s.repository, me(s.ada_bot), s.base, s.head)?
