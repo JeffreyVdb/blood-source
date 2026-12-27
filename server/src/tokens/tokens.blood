@@ -94,8 +94,8 @@ priv const MOST_IN_NAME: u64 = 100
 priv fn create_in(who: bs.access.Subject, account: i64, t: NewToken) -> Created needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
     let a = bs.accounts.load_managed(who, account)?
     let NewToken { name, scopes, expires_at, repositories } = t.clone()
-    if name.trim().is_empty() { fail bs.accounts.Problem.BadText { what: "name of a token", most: MOST_IN_NAME } }
-    bs.accounts.check_text("name of a token", name, MOST_IN_NAME)?
+    if name.trim().is_empty() { fail bs.accounts.Problem.BadText { what: .TokenName, most: MOST_IN_NAME } }
+    bs.accounts.check_text(.TokenName, name, MOST_IN_NAME)?
     let kept = std.text.join(scope_names(parse_scopes(scopes)?), ",")
     let now = bs.db.now()
     if expires_at is .Some(at) && at <= now { fail bs.accounts.Problem.BadExpiry { most_days: .None } }

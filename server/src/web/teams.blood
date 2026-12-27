@@ -71,7 +71,7 @@ priv fn on_member(
         },
         // In Forgejo, one more team never takes anything away. So nobody gets a lower role like this.
         ADD => if found is .Some(m) && rank(m.role) > rank(role) {
-            fail bs.web.refuse(409, "The account has a higher role in this organisation already. Remove it from that team first.")
+            fail bs.web.refuse(409, .HigherRole)
         } else { bs.web.orgs.set_role(who, o, account, role)? },
         REMOVE => if found is .Some(m) && m.role == role { bs.organisations.Organisations.remove(who, o, account)? } else { fail bs.web.missing() },
         _ => return,

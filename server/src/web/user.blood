@@ -88,9 +88,9 @@ priv struct SettingsChange {
 
 /// What people would miss is refused rather than dropped without a word.
 priv fn read_changes(s: SettingsChange) -> bs.accounts.Changes fails { bs.web.Refusal } {
-    if s.pronouns is .Some(text) && text != "" { fail bs.web.refuse(422, "Blood Source does not keep pronouns. You can write them into the description.") }
-    if s.hide_email == .Some(false) { fail bs.web.refuse(422, "Email addresses are always hidden from others here.") }
-    if s.hide_activity == .Some(true) { fail bs.web.refuse(422, "Activity cannot be hidden here.") }
+    if s.pronouns is .Some(text) && text != "" { fail bs.web.refuse(422, .NoPronouns) }
+    if s.hide_email == .Some(false) { fail bs.web.refuse(422, .EmailHidden) }
+    if s.hide_activity == .Some(true) { fail bs.web.refuse(422, .ActivityShown) }
     bs.accounts.Changes {
         full_name: s.full_name.clone(), description: s.description.clone(), website: s.website.clone(), location: s.location.clone(),
     }

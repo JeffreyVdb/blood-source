@@ -44,7 +44,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             reply_kept(mut call, found ?? fail bs.web.missing())?
         },
         _ => {
-            let blob = at.object(call.query("blob") ?? "") ?? fail bs.web.refuse(422, "The parameter blob has to be the full id of a file.")
+            let blob = at.object(call.query("blob") ?? "") ?? fail bs.web.refuse(422, .BadId { of: .Blob })
             let from = number_in(call, "from", 1)
             reply_kept(mut call, bs.web.from_git(try bs.browse.file_lines(place, blob, path_in(call)?, from, number_in(call, "to", std.u64.saturating_add(from, 100))))?)?
         },
@@ -66,15 +66,15 @@ priv fn number_in(call: httpd.Call, name: str, usual: u64) -> u64 { std.num.min<
 
 priv fn path_in(call: httpd.Call) -> bs.vcs.TreePath fails { bs.web.Refusal } {
     let path = bs.web.path_in_query(call)?
-    if path.is_top() { fail bs.web.refuse(422, "The parameter path has to name a file.") }
+    if path.is_top() { fail bs.web.refuse(422, .NoPath) }
     path
 }
 
 priv fn query_in(call: httpd.Call, at: bs.web.At, place: bs.browse.Place) -> bs.browse.ChangeQuery needs { bs.web.Services } fails { bs.web.Refusal } {
-    let head = at.object(call.query("head") ?? "") ?? fail bs.web.refuse(422, "The parameter head has to be the full id of a commit.")
+    let head = at.object(call.query("head") ?? "") ?? fail bs.web.refuse(422, .BadId { of: .Head })
     let text = call.query("base") ?? ""
     let base: Option<bs.vcs.ObjectId> = if text == "" { .None } else {
-        .Some(at.object(text) ?? fail bs.web.refuse(422, "The parameter base has to be the full id of a commit."))
+        .Some(at.object(text) ?? fail bs.web.refuse(422, .BadId { of: .Base }))
     }
     let commit = bs.web.from_git(try bs.browse.commit_of(place, head))?
     if base is .Some(id) { base = .Some(bs.web.from_git(try bs.browse.commit_of(place, id))?) }

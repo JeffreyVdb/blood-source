@@ -12,7 +12,7 @@ pub enum Problem {
     BadName(bs.names.BadName),
     NameTaken,
     /// A text for people that is too long, or has characters that do not show or that mislead.
-    BadText { what: str, most: u64 },
+    BadText { what: bs.errors.Text, most: u64 },
     BadWebsite,
     BadEmail,
     EmailTaken,
@@ -20,7 +20,7 @@ pub enum Problem {
     PrimaryEmail,
     /// The kind of account does not fit, such as a password for an organisation.
     WrongKind,
-    TooMany { what: str, most: u64 },
+    TooMany { what: bs.errors.Things, most: u64 },
 
     OwnsRepositories { count: i64 },
     LastAdministrator,
@@ -105,57 +105,49 @@ pub fn Problem.sort(p: Problem) -> Sort {
     }
 }
 
-/// A sentence for people. It repeats nothing that the client sent.
-pub fn Problem.message(p: Problem) -> str {
+/// What it is called in an answer. The compiler asks for one here for each new problem.
+pub fn Problem.code(p: Problem) -> bs.errors.Code {
     match p {
-        .NotFound => "This does not exist, or you may not see it.",
-        .Refused(reason) => explain_reason(reason),
-        .BadName(why) => why.message(),
-        .NameTaken => "This name is taken. Choose another one.",
-        .BadText { what, most } => "The $what has more than $most characters, or characters that cannot be shown.",
-        .BadWebsite => "The website has to begin with https:// or http://, with at most 255 characters and no spaces.",
-        .BadEmail => "This is not an email address that can be used here.",
-        .EmailTaken => "This email address is already in use.",
-        .PrimaryEmail => "This is the main address. Make another one the main address first.",
-        .WrongKind => "This is not possible for this kind of account.",
-        .TooMany { what, most } => "There can be at most $most $what.",
-        .OwnsRepositories { count } => "The account still owns $count repositories, counting deleted ones that can be restored. Transfer them first.",
-        .LastAdministrator => "This is the last administrator. Make somebody else an administrator first.",
-        .LastOwner { .. } => "This is the last owner of an organisation. Give it another owner first.",
-        .PersonDeleted => "The person this agent belongs to is deleted. Bring that person back first.",
-        .NoOwner => "None of the owners of this organisation is active. Bring one back, or enable one, first.",
-        .AlreadyMember => "The account is a member already.",
-        .AgentBeyondPerson => "An agent can only be where its person is a member, and with no higher role.",
-        .BadInvitation => "This invitation is not valid. It may have expired or been used. Ask for a new one.",
-        .InvitationForEmail => "This invitation is for one email address. Sign in through the identity provider with that address.",
-        .NeedsInvitation => "There is no account for this sign-in. You need an invitation to create one.",
-        .BadExpiry { most_days: .Some(days) } => "It can be valid for 1 to $days days.",
-        .BadExpiry { most_days: .None } => "The end of its validity has to be in the future.",
-        .BadSignIn => "This sign-in is no longer valid. Start again.",
-        .WrongPassword => "The name or the password is wrong.",
-        .Disabled => "This account is disabled. Ask an administrator of this server.",
-        .Throttled { seconds } => "Too many failed attempts. Try again in $seconds seconds.",
-        .BadPassword => "A password needs at least 12 characters, and at most 1024 bytes.",
-        .BadReturnAddress => "The address to return to has to be a path on this server.",
-        .SignInAgain => "You signed in a while ago. Sign in again, then you can do this.",
-        .IdentityTaken => "This identity belongs to another account.",
-        .LastWayIn => "Without this, nobody could sign in to the account. Add another way first.",
-        .BadScope { .. } => "The token needs at least one scope, and only scopes that exist.",
-        .TokenNameTaken => "There is a token with this name already.",
-        .BadKey(why) => why.message(),
-        .KeyTaken => "This key is already in use. A key can belong to one account only.",
-        .Busy => "The server is busy. Try again in a moment.",
-        .Database(.Busy) | .Database(.Timeout) => "The server is busy. Try again in a moment.",
-        .Database(_) => "The database did not answer. The log of the server says why.",
+        .NotFound => .NotFound,
+        .Refused(reason) => reason.code(),
+        .BadName(why) => why.code(),
+        .NameTaken => .NameTaken { by: .Name },
+        .BadText { what, most } => .BadText { what, most },
+        .BadWebsite => .BadWebsite { of: .Account },
+        .BadEmail => .BadEmail,
+        .EmailTaken => .EmailTaken,
+        .PrimaryEmail => .PrimaryEmail,
+        .WrongKind => .WrongAccountKind,
+        .TooMany { what, most } => .TooMany { what, most },
+        .OwnsRepositories { count } => .OwnsRepositories { count },
+        .LastAdministrator => .LastAdministrator,
+        .LastOwner { .. } => .LastOwner,
+        .PersonDeleted => .PersonDeleted,
+        .NoOwner => .NoOwner,
+        .AlreadyMember => .AlreadyMember,
+        .AgentBeyondPerson => .AgentBeyondPerson,
+        .BadInvitation => .BadInvitation,
+        .InvitationForEmail => .InvitationForEmail,
+        .NeedsInvitation => .NeedsInvitation,
+        .BadExpiry { most_days: .Some(most) } => .BadExpiry { most },
+        .BadExpiry { most_days: .None } => .ExpiryPast,
+        .BadSignIn => .BadSignIn,
+        .WrongPassword => .WrongPassword,
+        .Disabled => .Disabled,
+        .Throttled { seconds } => .Throttled { seconds },
+        .BadPassword => .BadPassword,
+        .BadReturnAddress => .BadReturnAddress,
+        .SignInAgain => .SignInAgain,
+        .IdentityTaken => .IdentityTaken,
+        .LastWayIn => .LastWayIn,
+        .BadScope { .. } => .BadScope,
+        .TokenNameTaken => .TokenNameTaken,
+        .BadKey(why) => why.code(),
+        .KeyTaken => .KeyTaken,
+        .Busy | .Database(.Busy) | .Database(.Timeout) => .Busy { with: .Anything },
+        .Database(_) => .DatabaseFailed,
     }
 }
 
-priv fn explain_reason(reason: bs.access.Reason) -> str {
-    match reason {
-        .SignIn => "Sign in first.",
-        .Permission => "You do not have the permission to do this.",
-        .TokenScope { needs } => "The token needs the scope ${bs.tokens.scope_name(needs)}.",
-        .InPerson => "Sign in to do this. A token or a key is not enough.",
-        .Archived => "The repository is archived. Unarchive it first.",
-    }
-}
+/// A sentence for people. It repeats nothing that the client sent.
+pub fn Problem.message(p: Problem) -> str { p.code().message() }

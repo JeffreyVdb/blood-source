@@ -37,7 +37,7 @@ priv fn tag_of(call: httpd.Call, at: bs.web.At, what: str) -> str needs { bs.web
 }
 
 /// 400 is what the description says for an id that cannot be one.
-priv fn id_of(at: bs.web.At, text: str) -> bs.vcs.ObjectId fails { bs.web.Refusal } { at.object(text.trim()) ?? fail bs.web.refuse(400, "This is not the full id of an object.") }
+priv fn id_of(at: bs.web.At, text: str) -> bs.vcs.ObjectId fails { bs.web.Refusal } { at.object(text.trim()) ?? fail bs.web.refuse(400, .BadId { of: .Object }) }
 
 /// `GitEntry`.
 @derive(std.Json)
@@ -96,7 +96,7 @@ priv const MOST_BLOBS: u64 = 50
 /// Several at once: `shas` with commas between them. Together they are no larger than one may be.
 priv fn blobs(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let wanted = [s.clone() for s in (call.query("shas") ?? "").split(",") if s.trim() != ""]
-    if wanted.len() > MOST_BLOBS { fail bs.web.refuse(400, "At most 50 files can be asked for at once.") }
+    if wanted.len() > MOST_BLOBS { fail bs.web.refuse(400, .TooManyBlobs) }
     let site = bs.web.site_url(call)
     let out: Vec<Blob> = []
     let bytes: u64 = 0
@@ -130,7 +130,7 @@ priv fn tag(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails
     let id = id_of(at, call.param(2) ?? "")?
     let t = match try bs.vcs.VersionControl.read_tag(at.git, id) {
         .Ok(t) => t,
-        .Err(.WrongKind) => fail bs.web.refuse(400, "This is no annotated tag. A tag without a message of its own is only a name for a commit."),
+        .Err(.WrongKind) => fail bs.web.refuse(400, .NoAnnotatedTag),
         .Err(e) => fail bs.web.refusal_of_git(e),
     }
     let api = "${bs.web.api_url(bs.web.site_url(call), at.it)}/git"

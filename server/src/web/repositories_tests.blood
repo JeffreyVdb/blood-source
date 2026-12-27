@@ -264,6 +264,32 @@ priv fn try_changes(db: bs.store.Handle, data: str, as_admin: bool) needs { Mach
     assert wrong.is_empty() && n > 9
 }
 
+test "what is hidden and what is missing are the same bytes" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town
+        let want = std.json.encode(error_reply(.NotFound))
+        assert want.contains("\"code\":\"not-found\",\"values\":{}")
+        for who in [stranger(), t.carol.clone(), t.bot.clone(), v.narrow.clone()] {
+            for path in [
+                "/api/v1/repos/bob/vault", "/api/v1/repos/bob/never", "/api/v1/repos/nobody/vault",
+                "/api/v1/repos/bob/vault/branches/no", "/api/v1/repos/bob/never/branches/no",
+                "/api/blood-source/v1/page/bob/vault", "/api/blood-source/v1/page/bob/never",
+            ] { assert expect(t, who, "GET", path, "", 404)? == want }
+        }
+        for who in [stranger(), t.carol.clone()] {
+            for name in ["hidden", "nobody"] {
+                assert expect(t, who, "GET", "/api/v1/orgs/$name", "", 404)? == want
+                assert expect(t, who, "GET", "/api/blood-source/v1/page/$name", "", 404)? == want
+            }
+        }
+    }
+}
+
 test "a writer can change what writers may" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web")?

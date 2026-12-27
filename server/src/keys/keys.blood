@@ -75,7 +75,7 @@ priv fn add_in(who: bs.access.Subject, account: i64, title: Option<str>, line: s
     let _ = bs.accounts.load_managed(who, account)?
     let key = parse(line) catch { why => fail bs.accounts.Problem.BadKey(why) }
     let called = (title ?? "").clone()
-    bs.accounts.check_text("title", called, MOST_IN_TITLE)?
+    bs.accounts.check_text(.KeyTitle, called, MOST_IN_TITLE)?
     if called.trim().is_empty() { called = bs.accounts.tidy_text(key.comment, MOST_IN_TITLE) }
     if called.is_empty() { called = key.kind.clone() }
     let print = fingerprint(key)

@@ -50,7 +50,7 @@ priv struct Count { commit: str, commits: Option<u64> }
 priv fn commit_in_query(call: httpd.Call) -> (bs.browse.Place, bs.vcs.ObjectId) needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let at = bs.web.repository_at(call, .ReadRepository)?
     let place = bs.browse.Place { git: at.git.clone(), key: at.it.storage_key.clone() }
-    let id = bs.vcs.ObjectId.parse(call.query("commit") ?? "") ?? fail bs.web.refuse(422, "The parameter commit has to be the full id of a commit.")
+    let id = bs.vcs.ObjectId.parse(call.query("commit") ?? "") ?? fail bs.web.refuse(422, .BadId { of: .Commit })
     let commit = bs.web.from_git(try bs.browse.commit_of(place, id))?
     (place, commit)
 }
@@ -74,7 +74,7 @@ priv fn refs(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error
     let kind: bs.browse.RefKind = match call.query("kind") ?? "branch" {
         "branch" => .Branch,
         "tag" => .Tag,
-        _ => fail bs.web.refuse(422, "The parameter kind can be branch or tag."),
+        _ => fail bs.web.refuse(422, .BadRefKind),
     }
     let page = bs.web.wanted_page(call)
     let found = bs.browse.Refs.list(at.it.id, bs.browse.RefQuery { kind, text: call.query("q") ?? "", first: at.it.default_branch.clone(), skip: page.offset(), limit: page.size() })?

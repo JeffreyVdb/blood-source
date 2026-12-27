@@ -23,9 +23,10 @@ priv struct Candidate { name: str, full_name: str, agent_of: Option<str>, is_mem
 @derive(std.Json)
 priv struct Candidates { accounts: Vec<Candidate> }
 
-/// `problem` is a sentence, or `null` if the name can be had.
+/// `problem` is a sentence, or `null` if the name can be had. `code` and `values` belong to it, as
+/// in an error.
 @derive(std.Json)
-priv struct Verdict { name: str, problem: Option<str> }
+priv struct Verdict { name: str, problem: Option<str>, code: Option<str>, values: std.json.Value }
 
 pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let me = bs.web.signed_in(call)?
@@ -58,11 +59,15 @@ priv fn named(who: bs.access.Subject, name: Option<str>) -> Option<i64> needs { 
 }
 
 priv fn reply_verdict(mut call: httpd.Call, name: str, move verdict: Result<(), bs.accounts.Problem>) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
-    let problem: Option<str> = match move verdict {
+    let problem: Option<bs.errors.Code> = match move verdict {
         .Ok(_) => .None,
-        .Err(.NameTaken) => .Some("This name is taken. Choose another one."),
-        .Err(.BadName(why)) => .Some(why.message()),
+        .Err(.NameTaken) => .Some(.NameTaken { by: .Name }),
+        .Err(.BadName(why)) => .Some(why.code()),
         .Err(p) => fail p,
     }
-    bs.web.reply_json(mut call, 200, Verdict { name: name.clone(), problem })?
+    let said: Option<bs.errors.Said> = if problem is .Some(code) { .Some(code.said()) } else { .None }
+    bs.web.reply_json(mut call, 200, match said {
+        .Some(s) => Verdict { name: name.clone(), problem: .Some(s.message.clone()), code: .Some(s.code.clone()), values: s.values.clone() },
+        .None => Verdict { name: name.clone(), problem: .None, code: .None, values: std.json.object().finish() },
+    })?
 }

@@ -1,0 +1,195 @@
+# Each error that the server answers in JSON: its code, its values as an example, and its message.
+# A code that was released is never renamed, and never gets another meaning. docs/WEB.md says more.
+account-disabled {} This account is disabled. Ask an administrator of this server.
+account-renamed {} The account has another name now.
+activity-always-shown {} Activity cannot be hidden here.
+agent-beyond-person {} An agent can only be where its person is a member, and with no higher role.
+already-member {} The account is a member already.
+ambiguous-id {} This short id fits several commits. Write more of it.
+answer-too-large {} The answer would be too large. Ask for less at once.
+bad-archive {} An archive can be a .zip or a .tar.gz.
+bad-authorization {} The Authorization header is not valid. Use "token", "Bearer" or "Basic".
+bad-body {} The body has to be a JSON object with the documented fields.
+bad-branch-name {} This cannot be the name of a branch.
+bad-chunked-body {} The request body uses invalid chunked encoding.
+bad-collaborator {} Organisations and the owner cannot be collaborators.
+bad-credentials {} The token, name or password is wrong, or it is no longer valid.
+bad-date {} A date has to look like 2026-01-31T12:00:00Z.
+bad-day {} The day has to be a date from 1970 to 2099, such as 2026-03-01.
+bad-direction {} The order can be asc or desc.
+bad-email {} This is not an email address that can be used here.
+bad-expiry {"most":30} It can be valid for 1 to 30 days.
+bad-field {"field":"name"} The field name is missing or has the wrong type.
+bad-file-count {} One request can change 1 to 1000 files.
+bad-id {"of":"base"} The parameter base has to be the full id of a commit.
+bad-id {"of":"blob"} The parameter blob has to be the full id of a file.
+bad-id {"of":"commit"} The parameter commit has to be the full id of a commit.
+bad-id {"of":"head"} The parameter head has to be the full id of a commit.
+bad-id {"of":"object"} This is not the full id of an object.
+bad-id {"of":"sha"} The field sha has to be the full id of the file.
+bad-id {"of":"target"} This is not the id of an object.
+bad-invitation {} This invitation is not valid. It may have expired or been used. Ask for a new one.
+bad-object-format {} The object format can be sha1 or sha256.
+bad-operation {} An operation can be create, update or delete.
+bad-order {} This is not one of the documented orders, such as name, newest or recentupdate.
+bad-password {} A password needs at least 12 characters, and at most 1024 bytes.
+bad-path {} No file can have this path.
+bad-permission {} The permission can be read, write or admin.
+bad-receiver {} A repository can be transferred to yourself or to an organisation.
+bad-ref-kind {} The parameter kind can be branch or tag.
+bad-ref-name {} This cannot be the name of a branch or tag.
+bad-return-address {} The address to return to has to be a path on this server.
+bad-role {} The role can be owner, writer or reader.
+bad-scope {} The token needs at least one scope, and only scopes that exist.
+bad-sign-in {} This sign-in is no longer valid. Start again.
+bad-sort {} Repositories can be sorted by alpha, created, updated, size, git_size, lfs_size, stars, forks and id.
+bad-tag-name {} This cannot be the name of a tag.
+bad-text {"what":"description","most":100} The description has more than 100 characters, or characters that cannot be shown.
+bad-text {"what":"full-name","most":100} The full name has more than 100 characters, or characters that cannot be shown.
+bad-text {"what":"location","most":100} The location has more than 100 characters, or characters that cannot be shown.
+bad-text {"what":"title","most":100} The title has more than 100 characters, or characters that cannot be shown.
+bad-text {"what":"token-name","most":100} The name of a token has more than 100 characters, or characters that cannot be shown.
+bad-visibility {} The visibility can be public or private.
+bad-website {"of":"account"} The website has to begin with https:// or http://, with at most 255 characters and no spaces.
+bad-website {"of":"repository"} The website has to begin with http:// or https://.
+bad-year {} The year has to be a number from 1970 to 2099.
+body-too-large {"most":65536} The request body is larger than the 65536-byte limit.
+branch-exists {} There is a branch of this name already.
+branch-in-the-way {} Another branch is in the way. If one is called "fix", no other can begin with "fix/".
+busy {"with":"anything"} The server is busy. Try again in a moment.
+busy {"with":"pushes"} The server is busy with other pushes. Try again in a moment.
+busy {"with":"requests"} The server is busy with other requests. Try again in a moment.
+database-failed {} The database did not answer. The log of the server says why.
+database-not-ready {} The database is not ready. To see why, look at the server's log: on standard error, or with journalctl under systemd.
+date-too-early {} A date cannot be before 1970.
+default-branch-missing {} There is no such branch. Push it first.
+default-branch-stays {} The default branch cannot be deleted. Make another one the default first.
+email-always-hidden {} Email addresses are always hidden from others here.
+email-taken {} This email address is already in use.
+expiry-in-the-past {} The end of its validity has to be in the future.
+field-missing {"field":"content"} The field content is missing.
+field-missing {"field":"files"} The field files is missing.
+field-missing {"field":"sha"} The field sha is missing. Send the sha that the file had when you read it.
+file-exists {} There is a file of this name already. To change it, use PUT and send its sha.
+file-too-large {} The file is too large for JSON, where it can have at most 6,000,000 bytes. Get it from /raw/ instead of /contents/ or /git/blobs/.
+higher-role {} The account has a higher role in this organisation already. Remove it from that team first.
+identity-taken {} This identity belongs to another account.
+invitation-for-email {} This invitation is for one email address. Sign in through the identity provider with that address.
+key-damaged {} The key is damaged. Copy the whole line of the .pub file again.
+key-format {} This is not a public key. Paste the one line of a .pub file.
+key-taken {} This key is already in use. A key can belong to one account only.
+key-type {} This type of key is not supported. Use ssh-ed25519, ecdsa-sha2-nistp256, 384 or 521, ssh-rsa, or a security key (sk-).
+key-weak {} RSA keys need at least 2048 bits. A key of type ssh-ed25519 is shorter and safer.
+last-administrator {} This is the last administrator. Make somebody else an administrator first.
+last-owner {} This is the last owner of an organisation. Give it another owner first.
+last-way-in {} Without this, nobody could sign in to the account. Add another way first.
+method-not-allowed {} This HTTP method is not allowed for this address.
+name-characters {} A name can have the letters a to z, digits, and the characters - _ and . only.
+name-ending {} A name cannot end in .git, .wiki, .atom, .rss or .lock.
+name-marks {} A name has to begin and end with a letter or a digit, without two of - _ and . in a row.
+name-missing {} A name is needed.
+name-reserved {} This name is reserved. Choose another one.
+name-taken {"by":"name"} This name is taken. Choose another one.
+name-taken {"by":"repository"} There is already a repository of this name. Choose another one.
+name-too-long {"most":39} The name is longer than 39 characters.
+needs-invitation {} There is no account for this sign-in. You need an invitation to create one.
+new-branch-exists {} The new branch exists already. Choose another name, or set force_overwrite_new_branch.
+no-active-owner {} None of the owners of this organisation is active. Bring one back, or enable one, first.
+no-annotated-tag {} This is no annotated tag. A tag without a message of its own is only a name for a commit.
+no-common-history {} The two commits have no common history.
+no-forks {} Blood Source cannot fork yet. Create a repository and push to it.
+no-labels {} There are no labels yet. Leave issue_labels out.
+no-licence-templates {} Blood Source has no templates for licences and .gitignore files. Leave them out and add the files afterwards.
+no-limited-token-here {} Create a token that is limited to some repositories at /api/blood-source/v1/accounts/{username}/tokens.
+no-merge-patch {} A merge commit has no patch. Ask for .diff to see what it changed against its first parent.
+no-mirrors {} There are no mirrors yet. Leave mirror_interval out.
+no-organisation-email {} An organisation has no email address here. You can write one into the description.
+no-password-by-administrator {} Administrators cannot set passwords here. Send an invitation, or run "blood-source admin person set-password" on the server.
+no-permission {} You do not have the permission to do this.
+no-pronouns {} Blood Source does not keep pronouns. You can write them into the description.
+no-provider {} This server has no identity provider.
+no-read-only-keys {} Keys that can only read are not supported. Use a token with the scope read:repository instead.
+no-restricted-accounts {} Accounts cannot be restricted here. They can be disabled.
+no-such-account {} There is no such account.
+no-such-address {} There is nothing at this address.
+no-such-branch {} There is no such branch.
+no-such-file {} There is no such file.
+no-sudo {} Acting for others with sudo is not possible here. Use a token of that account.
+no-team-repositories {} Teams cannot be given a repository here. Everybody in the organisation has the rights of their role.
+no-template-repositories {} There are no template repositories. Leave template out.
+not-a-file {} This is a directory or a submodule, or a part of the path is a file.
+not-base64 {} The content has to be base64.
+not-found {} This does not exist, or you may not see it.
+not-in-person {} Sign in to do this. A token or a key is not enough.
+not-there-yet {"what":"actions"} Blood Source does not have actions yet. Leave the field out.
+not-there-yet {"what":"issues"} Blood Source does not have issues yet. Leave the field out.
+not-there-yet {"what":"merge-requests"} Blood Source does not have merge requests yet. Leave the field out.
+not-there-yet {"what":"packages"} Blood Source does not have packages yet. Leave the field out.
+not-there-yet {"what":"projects"} Blood Source does not have projects yet. Leave the field out.
+not-there-yet {"what":"releases"} Blood Source does not have releases yet. Leave the field out.
+not-there-yet {"what":"templates"} Blood Source does not have templates yet. Leave the field out.
+not-there-yet {"what":"wiki"} Blood Source does not have a wiki yet. Leave the field out.
+nothing-changed {} The files are like this already, so there is nothing to commit.
+nul-in-message {} A message cannot hold a NUL.
+object-format-undecided {} Another push to this empty repository is under way, in another object format. Try again when it is over.
+other-object-format {"repository":"sha1","push":"sha256"} The repository has objects in the format sha1, and this push has sha256. Git cannot mix them. Create another repository for it.
+other-object-format {"repository":"sha256","push":"sha1"} The repository has objects in the format sha256, and this push has sha1. Git cannot mix them. Create another repository for it.
+other-site {} This request did not come from a page of this server. If it did, check that public_url in the settings is the address in the browser.
+outdated {"what":"branch"} Others changed the branch at the same time. Look at it again and retry.
+outdated {"what":"file"} The file has changed: its sha is another one now. Look at it again and retry.
+outdated {"what":"ref"} The branch or tag has changed in the meantime. Look at it again and retry.
+owns-repositories {"count":3} The account still owns 3 repositories, counting deleted ones that can be restored. Transfer them first.
+path-missing {} The parameter path has to name a file.
+person-deleted {} The person this agent belongs to is deleted. Bring that person back first.
+primary-email {} This is the main address. Make another one the main address first.
+profile-always-public {} The profile of an account is always public here.
+provider-down {} The provider is not responding. Try again in a moment.
+provider-refused {} The provider refused this sign-in. Try again.
+provider-setup {} The sign-in with the provider is not set up correctly. An administrator finds the reason in the log of the server.
+provider-untrusted {} The answer of the provider could not be verified. An administrator finds the reason in the log of the server.
+ref-busy {} Somebody else is changing this branch or tag. Try again in a moment.
+ref-changed-twice {} One ref cannot be changed twice at once.
+ref-reserved {} Only the server itself changes refs of this name.
+repository-archived {} The repository is archived. Unarchive it first.
+repository-empty {} The repository is empty.
+repository-renamed {} The repository has another name now.
+request-too-slow {} The request took too long to arrive.
+server-failed {} The server could not do this. Its log says why.
+server-mistake {} The server made a mistake.
+server-stopping {} The server is stopping.
+session-ended {} The session has ended. Sign in again.
+several-authorizations {} The request has more than one Authorization header.
+sign-in-again {} You signed in a while ago. Sign in again, then you can do this.
+sign-in-first {} Sign in first.
+tag-exists {} There is a tag of this name already.
+tag-in-the-way {} Another tag is in the way. If one is called "fix", no other can begin with "fix/".
+text-too-long {"field":"description","most":255} The description is longer than 255 bytes.
+text-too-long {"field":"website","most":255} The website is longer than 255 bytes.
+token-name-taken {} There is a token with this name already.
+token-scope-missing {"scope":"read:activitypub"} The token needs the scope read:activitypub.
+token-scope-missing {"scope":"read:admin"} The token needs the scope read:admin.
+token-scope-missing {"scope":"read:issue"} The token needs the scope read:issue.
+token-scope-missing {"scope":"read:misc"} The token needs the scope read:misc.
+token-scope-missing {"scope":"read:notification"} The token needs the scope read:notification.
+token-scope-missing {"scope":"read:organization"} The token needs the scope read:organization.
+token-scope-missing {"scope":"read:package"} The token needs the scope read:package.
+token-scope-missing {"scope":"read:repository"} The token needs the scope read:repository.
+token-scope-missing {"scope":"read:user"} The token needs the scope read:user.
+token-scope-missing {"scope":"write:activitypub"} The token needs the scope write:activitypub.
+token-scope-missing {"scope":"write:admin"} The token needs the scope write:admin.
+token-scope-missing {"scope":"write:issue"} The token needs the scope write:issue.
+token-scope-missing {"scope":"write:misc"} The token needs the scope write:misc.
+token-scope-missing {"scope":"write:notification"} The token needs the scope write:notification.
+token-scope-missing {"scope":"write:organization"} The token needs the scope write:organization.
+token-scope-missing {"scope":"write:package"} The token needs the scope write:package.
+token-scope-missing {"scope":"write:repository"} The token needs the scope write:repository.
+token-scope-missing {"scope":"write:user"} The token needs the scope write:user.
+too-many {"what":"agents","most":50} There can be at most 50 agents.
+too-many {"what":"email-addresses","most":50} There can be at most 50 email addresses.
+too-many-attempts {"seconds":7} Too many failed attempts. Try again in 7 seconds.
+too-many-files {} At most 50 files can be asked for at once.
+took-too-long {} This took too long. Ask for less at once, or try again.
+wrong-account-kind {} This is not possible for this kind of account.
+wrong-kind {} This exists, but it is of another kind, for example a file where a directory was asked for.
+wrong-password {} The name or the password is wrong.
+year-or-day {} Ask for a year or for a day, not for both.

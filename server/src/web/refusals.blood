@@ -1,4 +1,4 @@
-/// Why a request was not done, as a status and a sentence. This is the one place that translates
+/// Why a request was not done, as a status and a code with its sentence. This is the one place that translates
 /// what the services and `bs.access` say.
 namespace bs.web
 
@@ -6,8 +6,8 @@ namespace bs.web
 @derive(Eq, Show)
 pub struct Refusal {
     pub status: u16,
-    /// A sentence for people, without anything the client sent.
-    pub message: str,
+    /// What went wrong, for the client. Its sentence comes from [[bs.errors.Code.said]].
+    pub code: bs.errors.Code,
     /// For `Retry-After`, in seconds.
     pub wait: Option<i64> = .None,
     /// For `Location`: something has another address now.
@@ -18,7 +18,7 @@ pub struct Refusal {
     pub reason: Option<str> = .None,
 }
 
-pub fn refuse(status: u16, message: str) -> Refusal { Refusal { status, message: message.clone() } }
+pub fn refuse(status: u16, move code: bs.errors.Code) -> Refusal { Refusal { status, code } }
 
 /// For something that is missing, or that has to look as if it were.
 pub fn missing() -> Refusal { refusal_of(.NotFound, false) }
@@ -45,7 +45,7 @@ pub fn refusal_of(p: bs.accounts.Problem, as_forgejo: bool) -> Refusal {
         _ => if sort == .Later { .Some(1) } else { .None },
     }
     let status = if as_forgejo && sort == .Conflict { 422 } else { status_of(sort) }
-    Refusal { status, message: p.message(), wait }
+    Refusal { status, code: p.code(), wait }
 }
 
 /// Answers with `p`, and writes to the log what belongs there.
@@ -66,5 +66,5 @@ pub fn reply_refusal(mut call: httpd.Call, r: Refusal) needs { httpd.Io, std.Log
     // Not Basic: a browser would ask for a password in a window of its own.
     if r.status == 401 { let _ = call.set_header("WWW-Authenticate", "Bearer realm=\"Blood Source\"") }
     if r.forget_session { let _ = call.set_header("Set-Cookie", ended_session_cookie()) }
-    reply_error(mut call, r.status, r.message)?
+    reply_error(mut call, r.status, r.code)?
 }

@@ -47,7 +47,7 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
         RENAME_BRANCH => rename_branch(mut call, at)?,
         DELETE_BRANCH => {
             let found = existing(at, branch_at(call)?)?
-            if found.name.short() == at.it.default_branch { fail bs.web.refuse(403, "The default branch cannot be deleted. Make another one the default first.") }
+            if found.name.short() == at.it.default_branch { fail bs.web.refuse(403, .DefaultBranchStays) }
             change(at, [gone(found)])?
             bs.web.reply_nothing(mut call)?
         },
@@ -135,7 +135,7 @@ priv struct NewBranch { new_branch_name: str, old_branch_name: Option<str>, old_
 
 priv fn create_branch(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let new = bs.web.read_json<NewBranch>(mut call)?
-    let name = bs.vcs.RefName.branch(new.new_branch_name) ?? fail bs.web.refuse(422, "This cannot be the name of a branch.")
+    let name = bs.vcs.RefName.branch(new.new_branch_name) ?? fail bs.web.refuse(422, .BadBranchName)
     let from = bs.web.find_point(at, new.old_ref_name ?? new.old_branch_name ?? "")?
     require_free(at, name)?
     change(at, [made(name, from.commit)])?
@@ -149,8 +149,8 @@ priv fn create_branch(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Servic
 /// directory of the same name do not go together, so neither do the branches `a` and `a/b`. Git would
 /// refuse both, but could not say it as well.
 priv fn require_free(at: bs.web.At, name: bs.vcs.RefName) needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
-    let kind = if name.kind() is .Tag { "tag" } else { "branch" }
-    if bs.web.from_git(try bs.vcs.VersionControl.read_ref(at.git, name))? is .Some(_) { fail bs.web.refuse(409, "There is a $kind of this name already.") }
+    let is_tag = name.kind() is .Tag
+    if bs.web.from_git(try bs.vcs.VersionControl.read_ref(at.git, name))? is .Some(_) { fail bs.web.refuse(409, if is_tag { .TagExists } else { .BranchExists }) }
     let full = name.full()
     let parts = full.split("/")
     let above: str = "refs/${parts[1]}"
@@ -158,14 +158,14 @@ priv fn require_free(at: bs.web.At, name: bs.vcs.RefName) needs { bs.vcs.Version
         above.push("/")
         above.push(part)
         let .Some(outer) = bs.vcs.RefName.parse(above) else { continue }
-        if bs.web.from_git(try bs.vcs.VersionControl.read_ref(at.git, outer))? is .Some(_) { fail beside(kind) }
+        if bs.web.from_git(try bs.vcs.VersionControl.read_ref(at.git, outer))? is .Some(_) { fail beside(is_tag) }
     }
     let below = bs.web.from_git(try bs.vcs.VersionControl.list_refs(at.git, bs.vcs.RefQuery { prefix: "$full/", limit: 1 }))?
-    if !below.refs.is_empty() { fail beside(kind) }
+    if !below.refs.is_empty() { fail beside(is_tag) }
 }
 
-priv fn beside(kind: str) -> bs.web.Refusal {
-    bs.web.refuse(409, "Another $kind is in the way. If one is called \"fix\", no other can begin with \"fix/\".")
+priv fn beside(is_tag: bool) -> bs.web.Refusal {
+    bs.web.refuse(409, if is_tag { .TagInTheWay } else { .BranchInTheWay })
 }
 
 @derive(std.Json)
@@ -176,7 +176,7 @@ priv struct Renamed { name: str }
 /// both are there and nothing is lost.
 priv fn rename_branch(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let old = existing(at, branch_at(call)?)?
-    let name = bs.vcs.RefName.branch(bs.web.read_json<Renamed>(mut call)?.name) ?? fail bs.web.refuse(422, "This cannot be the name of a branch.")
+    let name = bs.vcs.RefName.branch(bs.web.read_json<Renamed>(mut call)?.name) ?? fail bs.web.refuse(422, .BadBranchName)
     if name == old.name { return bs.web.reply_nothing(mut call)? }
     let is_default = old.name.short() == at.it.default_branch
     if is_default {
@@ -251,12 +251,12 @@ priv struct NewTag { tag_name: str, message: Option<str>, target: Option<str> }
 priv fn create_tag(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let me = at.signed_in()?
     let new = bs.web.read_json<NewTag>(mut call)?
-    let name = bs.vcs.RefName.tag(new.tag_name) ?? fail bs.web.refuse(422, "This cannot be the name of a tag.")
+    let name = bs.vcs.RefName.tag(new.tag_name) ?? fail bs.web.refuse(422, .BadTagName)
     let commit = bs.web.find_point(at, new.target ?? "")?.commit
     require_free(at, name)?
     let site = bs.web.site_url(call)
     let message = new.message ?? ""
-    if std.text.contains(message, "\0") { fail bs.web.refuse(422, "A message cannot hold a NUL.") }
+    if std.text.contains(message, "\0") { fail bs.web.refuse(422, .NulInMessage) }
     let (target, kind): (bs.vcs.ObjectId, bs.vcs.ObjectKind) = if message == "" { (commit, .Commit) } else {
         let tag = bs.vcs.NewTag { name: name.clone(), target: commit, kind: .Commit, tagger: bs.web.signature_of(me, site)?, message }
         (bs.web.from_git(try bs.vcs.VersionControl.write_tag(at.git, tag))?, .Tag)

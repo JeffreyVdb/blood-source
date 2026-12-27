@@ -230,11 +230,11 @@ priv fn disconnect(mut call: httpd.Call) needs { bs.web.Services } fails { httpd
 
 priv fn provider_refusal(kind: bs.oidc.Kind) -> bs.web.Refusal {
     match kind {
-        .Off => bs.web.refuse(409, "This server has no identity provider."),
-        .Unreachable => bs.web.refuse(503, "The provider is not responding. Try again in a moment."),
-        .Refused => bs.web.refuse(502, "The provider refused this sign-in. Try again."),
-        .Untrusted => bs.web.refuse(502, "The answer of the provider could not be verified. An administrator finds the reason in the log of the server."),
-        .Misconfigured => bs.web.refuse(502, "The sign-in with the provider is not set up correctly. An administrator finds the reason in the log of the server."),
+        .Off => bs.web.refuse(409, .NoProvider),
+        .Unreachable => bs.web.refuse(503, .ProviderDown),
+        .Refused => bs.web.refuse(502, .ProviderRefused),
+        .Untrusted => bs.web.refuse(502, .ProviderUntrusted),
+        .Misconfigured => bs.web.refuse(502, .ProviderSetup),
     }
 }
 

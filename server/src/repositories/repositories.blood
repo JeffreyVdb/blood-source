@@ -144,7 +144,7 @@ pub enum Failure {
     BadName(bs.names.BadName),
     /// The owner has another repository of this name.
     NameTaken,
-    TooLong { field: str, most: u64 },
+    TooLong { field: bs.errors.Text, most: u64 },
     BadWebsite,
     BadBranch,
     /// The default branch has to exist, unless the repository is empty.
@@ -160,22 +160,33 @@ pub enum Failure {
     Database(sql.Error),
 }
 
-/// What happened and what to do, in words for whoever asked.
+/// What it is called in an answer in JSON. The reasons of `Storage` and `Database` are for the log.
+pub fn Failure.code(f: Failure) -> bs.errors.Code {
+    match f {
+        .NotFound => .NotFound,
+        .Refused(reason) => reason.code(),
+        .BadName(bad) => bad.code(),
+        .NameTaken => .NameTaken { by: .Repository },
+        .TooLong { field, most } => .LongText { field, most },
+        .BadWebsite => .BadWebsite { of: .Repository },
+        .BadBranch => .BadBranchName,
+        .NoSuchBranch => .NoDefaultBranch,
+        .NoSuchAccount => .NoSuchAccount,
+        .BadReceiver => .BadReceiver,
+        .BadCollaborator => .BadCollaborator,
+        .Storage { .. } => .Failed,
+        .Database(e) => bs.accounts.Problem.Database(e).code(),
+    }
+}
+
+/// What happened and what to do, in words for whoever uses Git.
 pub fn Failure.message(f: Failure) -> str {
     match f {
         .NotFound => "There is no such repository.",
         .Refused(reason) => explain(reason),
-        .BadName(bad) => bad.message(),
-        .NameTaken => "There is already a repository of this name. Choose another one.",
-        .TooLong { field, most } => "The $field is longer than $most bytes.",
-        .BadWebsite => "The website has to begin with http:// or https://.",
-        .BadBranch => "This cannot be the name of a branch.",
-        .NoSuchBranch => "There is no such branch. Push it first.",
-        .NoSuchAccount => "There is no such account.",
-        .BadReceiver => "A repository can be transferred to yourself or to an organisation.",
-        .BadCollaborator => "Organisations and the owner cannot be collaborators.",
         .Storage { .. } => "The server could not change the files of the repository. Its log says why.",
         .Database(_) => "The database did not answer. Try again.",
+        _ => f.code().message(),
     }
 }
 

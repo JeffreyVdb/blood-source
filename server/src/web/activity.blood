@@ -51,8 +51,8 @@ priv fn reply_activity(mut call: httpd.Call, who: bs.access.Subject, a: bs.accou
 } {
     let (year, day) = (call.query("year"), call.query("day"))
     if day is .Some(text) {
-        if year is .Some(_) { fail bs.web.refuse(422, "Ask for a year or for a day, not for both.") }
-        let wanted = bs.activity.parse_day(text) ?? fail bs.web.refuse(422, "The day has to be a date from 1970 to 2099, such as 2026-03-01.")
+        if year is .Some(_) { fail bs.web.refuse(422, .YearOrDay) }
+        let wanted = bs.activity.parse_day(text) ?? fail bs.web.refuse(422, .BadDay)
         let found = bs.activity.Activity.on_day(who, a.id, noreply, wanted)?
         let repositories = [
             Share { owner: r.owner.clone(), name: r.name.clone(), full_name: "${r.owner}/${r.name}", private: r.is_private, commits: r.commits }
@@ -64,7 +64,7 @@ priv fn reply_activity(mut call: httpd.Call, who: bs.access.Subject, a: bs.accou
     let wanted: Option<i64> = .None
     if year is .Some(text) {
         let n = (try std.num.parse_i64(text)).ok() ?? 0
-        if n < bs.activity.FIRST_YEAR || n > bs.activity.LAST_YEAR { fail bs.web.refuse(422, "The year has to be a number from 1970 to 2099.") }
+        if n < bs.activity.FIRST_YEAR || n > bs.activity.LAST_YEAR { fail bs.web.refuse(422, .BadYear) }
         wanted = .Some(n)
     }
     let found = bs.activity.Activity.overview(who, a.id, noreply, if wanted is .Some(n) { .Year(n) } else { .Recent })?

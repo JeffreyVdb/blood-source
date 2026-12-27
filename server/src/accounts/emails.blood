@@ -44,7 +44,7 @@ priv fn list_emails(id: i64) -> Vec<Email> needs { sql.Db } fails { Problem } {
 pub fn insert_email(account: i64, address: str, verified: bool) -> Email needs { sql.Db, std.sys.Clock } fails { Problem } {
     check_email(address)?
     let has = list_emails(account)?
-    if has.len() >= MOST_EMAILS { fail Problem.TooMany { what: "email addresses", most: MOST_EMAILS } }
+    if has.len() >= MOST_EMAILS { fail Problem.TooMany { what: .EmailAddresses, most: MOST_EMAILS } }
     let now = bs.db.now()
     let verified_at: Option<i64> = if verified { .Some(now) } else { .None }
     let first = has.is_empty()

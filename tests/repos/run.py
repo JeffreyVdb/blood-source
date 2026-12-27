@@ -102,7 +102,7 @@ class Case(accounts.Case):
         self.assertEqual(status, want, f"{method} {path}: {text[:500]}")
         value = json.loads(text) if text else None
         if status >= 400:
-            self.assertEqual(sorted(value), ["message", "url"], path)
+            self.assertEqual(sorted(value), ["code", "message", "url", "values"], path)
         if shape:
             self.assertIsNotNone(value)
             self.assertEqual(differences(value, shape), [], path)

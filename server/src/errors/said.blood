@@ -1,0 +1,36 @@
+/// What an error says: a code for programs that translate, its facts, and the sentence in English.
+namespace bs.errors
+
+pub struct Said {
+    /// In kebab-case. Once released it stays: see `codes.txt`.
+    pub code: str,
+    /// The facts in `message` that differ between two errors with this code, as an object in JSON.
+    pub values: std.json.Value,
+    /// For people, and for programs that show it. It has nothing in it that the client sent.
+    pub message: str,
+}
+
+/// A fact in a sentence.
+priv enum Value {
+    Count(i64),
+    /// A word of ours, never one of the client.
+    Word(str),
+}
+
+priv fn said(code: str, message: str) -> Said { said_with(code, [], message) }
+
+priv fn said_with(code: str, values: Vec<(str, Value)>, message: str) -> Said {
+    let all = std.json.object()
+    for (name, value) in values {
+        all.push(name, match value {
+            .Count(n) => std.json.Value.from_i64(n),
+            .Word(text) => std.json.Value.Str { value: text.clone() },
+        })
+    }
+    Said { code: code.clone(), values: all.finish(), message: message.clone() }
+}
+
+/// A word that stands in a sentence: its code for `values`, and what it is in English.
+pub struct Term { pub code: str, pub english: str }
+
+priv fn term(code: str, english: str) -> Term { Term { code: code.clone(), english: english.clone() } }

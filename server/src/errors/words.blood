@@ -1,0 +1,120 @@
+/// The words that stand in sentences about errors. Each has a code, because a translation needs
+/// words of its own for them.
+namespace bs.errors
+
+/// What there can be too many of.
+@derive(Copy, Eq, Show)
+pub enum Things { Agents, EmailAddresses }
+
+pub fn Things.term(t: Things) -> Term {
+    match t {
+        .Agents => term("agents", "agents"),
+        .EmailAddresses => term("email-addresses", "email addresses"),
+    }
+}
+
+/// A text that people write.
+@derive(Copy, Eq, Show)
+pub enum Text { FullName, Description, Location, Website, KeyTitle, TokenName }
+
+pub fn Text.term(t: Text) -> Term {
+    match t {
+        .FullName => term("full-name", "full name"),
+        .Description => term("description", "description"),
+        .Location => term("location", "location"),
+        .Website => term("website", "website"),
+        .KeyTitle => term("title", "title"),
+        .TokenName => term("token-name", "name of a token"),
+    }
+}
+
+/// What Forgejo has and Blood Source does not have yet.
+@derive(Copy, Eq, Show)
+pub enum Feature { Issues, Wiki, MergeRequests, Projects, Releases, Packages, Actions, Templates }
+
+pub fn Feature.term(f: Feature) -> Term {
+    match f {
+        .Issues => term("issues", "issues"),
+        .Wiki => term("wiki", "a wiki"),
+        .MergeRequests => term("merge-requests", "merge requests"),
+        .Projects => term("projects", "projects"),
+        .Releases => term("releases", "releases"),
+        .Packages => term("packages", "packages"),
+        .Actions => term("actions", "actions"),
+        .Templates => term("templates", "templates"),
+    }
+}
+
+/// What the server has too much of at this moment. The English is the end of the sentence.
+@derive(Copy, Eq, Show)
+pub enum Work { Anything, Requests, Pushes }
+
+pub fn Work.term(w: Work) -> Term {
+    match w {
+        .Anything => term("anything", ""),
+        .Requests => term("requests", " with other requests"),
+        .Pushes => term("pushes", " with other pushes"),
+    }
+}
+
+/// What has the name that somebody wants. The English is the start of the sentence.
+@derive(Copy, Eq, Show)
+pub enum Taken { Name, Repository }
+
+pub fn Taken.term(t: Taken) -> Term {
+    match t {
+        .Name => term("name", "This name is taken."),
+        .Repository => term("repository", "There is already a repository of this name."),
+    }
+}
+
+/// Whose website something is.
+@derive(Copy, Eq, Show)
+pub enum Owner { Account, Repository }
+
+pub fn Owner.term(o: Owner) -> Term {
+    match o {
+        .Account => term("account", "account"),
+        .Repository => term("repository", "repository"),
+    }
+}
+
+/// Where a full id was expected. The English is the whole sentence.
+@derive(Copy, Eq, Show)
+pub enum IdAt { Object, Target, Sha, Commit, Head, Base, Blob }
+
+pub fn IdAt.term(i: IdAt) -> Term {
+    match i {
+        .Object => term("object", "This is not the full id of an object."),
+        .Target => term("target", "This is not the id of an object."),
+        .Sha => term("sha", "The field sha has to be the full id of the file."),
+        .Commit => term("commit", "The parameter commit has to be the full id of a commit."),
+        .Head => term("head", "The parameter head has to be the full id of a commit."),
+        .Base => term("base", "The parameter base has to be the full id of a commit."),
+        .Blob => term("blob", "The parameter blob has to be the full id of a file."),
+    }
+}
+
+/// A field of a request that has to be there. The English is the whole sentence.
+@derive(Copy, Eq, Show)
+pub enum Needed { Content, Files, Sha }
+
+pub fn Needed.term(n: Needed) -> Term {
+    match n {
+        .Content => term("content", "The field content is missing."),
+        .Files => term("files", "The field files is missing."),
+        .Sha => term("sha", "The field sha is missing. Send the sha that the file had when you read it."),
+    }
+}
+
+/// What others changed in the meantime. The English is the start of the sentence.
+@derive(Copy, Eq, Show)
+pub enum Changed { Ref, Branch, File }
+
+pub fn Changed.term(c: Changed) -> Term {
+    match c {
+        .Ref => term("ref", "The branch or tag has changed in the meantime."),
+        .Branch => term("branch", "Others changed the branch at the same time."),
+        .File => term("file", "The file has changed: its sha is another one now."),
+    }
+}

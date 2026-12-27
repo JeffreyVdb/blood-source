@@ -6,7 +6,7 @@ namespace bs.web
 pub const MOST_IN_JSON: u64 = 6_000_000
 
 pub fn too_large_for_json() -> Refusal {
-    refuse(413, "The file is too large for JSON, where it can have at most 6,000,000 bytes. Get it from /raw/ instead of /contents/ or /git/blobs/.")
+    refuse(413, .TooLargeForJson)
 }
 
 /// A whole file for an answer in JSON.
