@@ -71,7 +71,6 @@ export function Chooser(props: {
       setWords('');
       if (search) search.value = '';
       void load();
-      search?.focus({ preventScroll: true });
     } else if (props.many && !props.to) {
       const same =
         now().length === props.chosen.length && now().every((key) => props.chosen.includes(key));
@@ -142,6 +141,8 @@ export function Chooser(props: {
             </p>
             <input
               ref={(element) => (search = element)}
+              // The list is still hidden when we hear of it, so the browser gives this the focus.
+              autofocus
               class="input"
               type="search"
               aria-label={t.search}

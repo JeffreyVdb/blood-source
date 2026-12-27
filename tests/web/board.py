@@ -121,9 +121,13 @@ class Boards(example.Example):
             self.db.execute("UPDATE issues SET comments = ? WHERE id = ?", (int(comments or 0), issue))
             for n in range(int(comments or 0)):
                 self.db.execute("INSERT INTO timeline (issue_id, kind, actor_id, body, created_at, updated_at) VALUES (?, 'comment', ?, 'Yes.', ?, ?)", (issue, self.ids["bo"], self.now + n, self.now + n))
+        # The server follows merge requests, so their commits have to be there.
+        work = self.make(commits=2)
+        base, head = (self.git(None, "rev-parse", what, cwd=work).stdout.strip() for what in ("main~1", "main"))
+        self.git("ada", "push", "-q", self.url("ada/engine-room.git", "ada", "http"), f"{base}:refs/heads/main", *(f"{head}:refs/heads/try-{n}" for n in (0, 1)), cwd=work)
         for n, (issue, draft) in enumerate(((ids[15], 0), (ids[16], 1))):
             self.db.execute("INSERT INTO merge_requests (issue_id, base_branch, head_repository_id, head_branch, merge_base, head_commit, is_draft) VALUES (?, 'main', ?, ?, ?, ?, ?)",
-                            (issue, repository, f"try-{n}", "0" * 40, "1" * 40, draft))
+                            (issue, repository, f"try-{n}", base, head, draft))
         self.columns(repository, [
             ("Ideas", "17568c", None, 0, [ids[n] for n in (1, 5, 8, 9)]),
             ("Next", "", 5, 0, [ids[n] for n in (0, 2, 3)]),

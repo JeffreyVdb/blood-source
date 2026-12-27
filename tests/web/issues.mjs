@@ -197,6 +197,8 @@ describe("the list", { concurrency: 4 }, () => {
         (name) => name === "Search",
       );
       await search.fill("ide");
+      // The labels may still be on their way.
+      await page.locator(".option", { hasText: "idea" }).waitFor();
       await page.keyboard.press("ArrowDown");
       await page.keyboard.press("Enter");
       await page.waitForURL(/labels=\d+/);
