@@ -11,17 +11,25 @@ export type IconName =
   | 'repo'
   | 'folder'
   | 'file'
+  | 'program'
+  | 'link'
+  | 'submodule'
   | 'search'
   | 'run'
   | 'play'
   | 'pause'
   | 'agent'
   | 'person'
+  | 'people'
   | 'copy'
   | 'lock'
   | 'gear'
   | 'arrow'
   | 'plus'
+  | 'check'
+  | 'close'
+  | 'down'
+  | 'keyboard'
   | 'wait'
   | 'more';
 
@@ -45,6 +53,26 @@ export function State(props: { name: StateName; word: string }) {
         <use href={`${icons}#${props.name}`} />
       </svg>
       {props.word}
+    </span>
+  );
+}
+
+const KINDS = {
+  dir: ['folder', 'Directory'],
+  file: ['file', 'File'],
+  program: ['program', 'Program'],
+  link: ['link', 'Symbolic link'],
+  submodule: ['submodule', 'Submodule'],
+} as const;
+
+/** What an entry of a directory is. Only what is not a plain file or directory is read out. */
+export function FileIcon(props: { kind: keyof typeof KINDS }) {
+  return (
+    <span class={['file-icon', props.kind]}>
+      <Icon name={KINDS[props.kind][0]} />
+      {props.kind === 'file' || props.kind === 'dir' ? null : (
+        <span class="sr">{KINDS[props.kind][1]}: </span>
+      )}
     </span>
   );
 }

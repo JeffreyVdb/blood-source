@@ -1,13 +1,21 @@
+#!/usr/bin/env python3
 """An example server for the tests in the browser: people, organisations and repositories with a past.
 
 Everything is made up. Every name, address and commit is an example, and the same each time, so that
-two pictures of a page differ only where the page does. `Example(top)` makes it all in a directory of
-its own and starts the server; `large` is a repository for tests that need many files.
+two pictures of a page differ only where the page does. `Example(top)` makes it all in the directory
+`top` and starts the server. With `big`, there is also ada/atlas, which has that many files.
+
+    tests/web/example.py [--big FILES] BINARY
+
+runs it until Ctrl+C, to look around in it, or for `npm run dev`.
 """
 
+import argparse
 import json
 import subprocess
 import sys
+import tempfile
+import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -202,6 +210,9 @@ class Example(World):
         assert status < 300, (status, text)
         return headers["Set-Cookie"].split(";")[0].split("=", 1)[1]
 
+    def people_for_browsers(self):
+        return {name: {"cookie": f"blood_source={value}", "token": self.tokens[name]} for name, value in self.sessions.items()}
+
     def post(self, who, path, body, method="POST"):
         """Our own addresses, as the browser of `who` asks them."""
         status, text, _ = self.raw(method, "/api/blood-source/v1/" + path, json.dumps(body), Cookie="blood_source=" + self.sessions[who], Sec_Fetch_Site="same-origin")
@@ -219,3 +230,25 @@ class Example(World):
         self.git(who, "push", "-q", self.url(f"{owner}/{name}.git", who, "http"), "refs/heads/main:refs/heads/main", cwd=work)
         self.git(who, "push", "-q", "--all", self.url(f"{owner}/{name}.git", who, "http"), cwd=work)
         self.git(who, "push", "-q", "--tags", self.url(f"{owner}/{name}.git", who, "http"), cwd=work)
+
+
+def main():
+    parse = argparse.ArgumentParser(description="Runs a server with examples until Ctrl+C.")
+    parse.add_argument("--big", type=int, default=0, metavar="FILES", help="add ada/atlas, a repository with this many files")
+    parse.add_argument("binary", type=Path)
+    said = parse.parse_args()
+    accounts.BINARY = said.binary.resolve()
+    with tempfile.TemporaryDirectory(prefix="blood-source-example-") as top:
+        w = Example(Path(top).resolve(), said.big)
+        try:
+            print(json.dumps({"address": f"http://{w.server.address}", "password": accounts.PASSWORD, "people": w.people_for_browsers()}, indent=2), flush=True)
+            while w.server.process.poll() is None:
+                time.sleep(0.5)
+        except KeyboardInterrupt:
+            pass
+        finally:
+            w.close()
+
+
+if __name__ == "__main__":
+    main()

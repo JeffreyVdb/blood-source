@@ -3,16 +3,15 @@ import { createSignal, Match, onSettled, Show, Switch } from 'solid-js';
 import { ApiError } from '../../api/client';
 import { signIn } from '../../api/session';
 import { getOffer, type Offer } from '../../api/sign-in';
+import { createForm } from '../../app/form';
 import { leaveTo } from '../../app/leave';
 import { Page } from '../../app/Page';
 import { Problem } from '../../app/Problem';
 import { useSession } from '../../app/session';
 import { SignOutButton } from '../../app/AccountMenu';
-import { NameField, PasswordField } from '../../design/Field';
+import { FormError, NameField, PasswordField } from '../../design/Field';
 import { Icon } from '../../design/Icon';
-import { FormError } from './FormError';
 import { reason } from './reasons';
-import { createSubmit } from './submit';
 import './sign-in.css';
 
 export default function SignInPage() {
@@ -94,13 +93,14 @@ function Ways(props: { offer: Offer; returnTo: string }) {
 }
 
 function PasswordForm(props: { returnTo: string; quiet: boolean }) {
-  const { busy, at, submit } = createSubmit({
-    check: (name, password) => {
-      if (!name) return { at: 'name', text: 'Enter the name of your account.' };
+  const { busy, at, submit } = createForm<'name' | 'password'>({
+    check: ({ name, password }) => {
+      if (!name.trim()) return { at: 'name', text: 'Enter the name of your account.' };
       if (!password) return { at: 'password', text: 'Enter your password.' };
       return undefined;
     },
-    send: async (name, password) => leaveTo(await signIn(name, password, props.returnTo)),
+    send: async ({ name, password }) =>
+      leaveTo(await signIn(name.trim(), password, props.returnTo)),
     explain: (error) =>
       error.status === 401
         ? { at: 'password', text: error.message }

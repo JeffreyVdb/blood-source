@@ -1,12 +1,16 @@
 import { useLocation } from '@solidjs/router';
 import { createSignal, Match, Show, Switch } from 'solid-js';
-import { signOut } from '../api/session';
+import { signOut, type Person } from '../api/session';
+import { Avatar } from '../design/Avatar';
 import { Icon } from '../design/Icon';
+import { Menu } from '../design/Menu';
+import { useActions } from './actions';
+import { accountAddress } from './addresses';
 import { leaveTo } from './leave';
 import { useSession } from './session';
 
 /** The end of the bar: who is signed in and signing out, or the way to sign in. */
-export function AccountMenu() {
+export function AccountMenu(props: { onHelp: () => void }) {
   const { session } = useSession();
   const location = useLocation();
   // These two pages are about signing in already.
@@ -18,9 +22,11 @@ export function AccountMenu() {
 
   return (
     <Switch>
-      <Match when={session().person}>{(person) => <Menu name={person().name} />}</Match>
+      <Match when={session().person}>
+        {(person) => <OwnMenu person={person()} onHelp={() => props.onHelp()} />}
+      </Match>
       <Match when={session().state === 'nobody' && !signsIn()}>
-        <a class="bar-link account" href={`/user/login${back()}`}>
+        <a class="bar-link" href={`/user/login${back()}`}>
           Sign in
         </a>
       </Match>
@@ -28,26 +34,101 @@ export function AccountMenu() {
   );
 }
 
-function Menu(props: { name: string }) {
+function OwnMenu(props: { person: Person; onHelp: () => void }) {
+  useActions(() => [
+    { words: 'Your page', group: 'Go to', icon: 'person', to: accountAddress(props.person.name) },
+    { words: 'Your settings', group: 'Go to', icon: 'gear', to: '/user/settings' },
+    ...(props.person.is_admin
+      ? ([{ words: 'Administration', group: 'Go to', icon: 'lock', to: '/admin' }] as const)
+      : []),
+  ]);
   return (
-    <div class="account">
-      <button
-        class="bar-link account-button"
-        type="button"
-        popovertarget="account-menu"
-        aria-label={`Account: ${props.name}`}
-      >
-        <Icon name="person" />
-        <span class="account-name">{props.name}</span>
-      </button>
-      {/* The browser closes it on Escape and on a click elsewhere, and gives the focus back. */}
-      <div id="account-menu" class="sheet float account-menu on-serum" popover="auto">
-        <p>
-          Signed in as <strong class="address">{props.name}</strong>
-        </p>
-        <SignOutButton />
-      </div>
-    </div>
+    <Menu
+      class="bar-link account-button"
+      label={`Account: ${props.person.name}`}
+      align="end"
+      button={
+        <>
+          <Avatar account={props.person.name} name={props.person.full_name} />
+          <span class="account-name">{props.person.name}</span>
+        </>
+      }
+    >
+      {(close) => (
+        <>
+          <p class="menu-note">
+            Signed in as <strong class="address">{props.person.name}</strong>
+          </p>
+          <a href={accountAddress(props.person.name)}>
+            <Icon name="person" />
+            Your page
+          </a>
+          <a href="/user/settings">
+            <Icon name="gear" />
+            Settings
+          </a>
+          <Show when={props.person.is_admin}>
+            <a href="/admin">
+              <Icon name="lock" />
+              Administration
+            </a>
+          </Show>
+          <button
+            type="button"
+            onClick={() => {
+              close();
+              props.onHelp();
+            }}
+          >
+            <Icon name="keyboard" />
+            Keyboard shortcuts
+          </button>
+          <div class="menu-end">
+            <SignOutButton />
+          </div>
+        </>
+      )}
+    </Menu>
+  );
+}
+
+/** What somebody who is signed in can make. */
+export function CreateMenu() {
+  const { session } = useSession();
+  return (
+    <Show when={session().person}>
+      <CreateList />
+    </Show>
+  );
+}
+
+function CreateList() {
+  useActions(() => [
+    { words: 'New repository', group: 'Create', icon: 'plus', to: '/repo/create' },
+    { words: 'New organisation', group: 'Create', icon: 'plus', to: '/org/create' },
+  ]);
+  return (
+    <Menu
+      class="bar-link"
+      label="Create"
+      title="Create"
+      align="end"
+      button={
+        <>
+          <Icon name="plus" />
+          <span class="bar-words">New</span>
+        </>
+      }
+    >
+      <a href="/repo/create">
+        <Icon name="repo" />
+        New repository
+      </a>
+      <a href="/org/create">
+        <Icon name="people" />
+        New organisation
+      </a>
+    </Menu>
   );
 }
 
@@ -58,7 +139,7 @@ export function SignOutButton(props: { then?: string }) {
     setState('busy');
     try {
       await signOut();
-      leaveTo(props.then ?? '/');
+      await leaveTo(props.then ?? '/');
     } catch {
       setState('failed');
     }
