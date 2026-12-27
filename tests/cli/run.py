@@ -205,21 +205,6 @@ class Configuration(Case):
             self.assertIn("error:", text)
 
 
-class NotBuiltYet(Case):
-    """Commands without their work behind them must say so. Add one to BUILT when it works."""
-
-    BUILT = {"serve", "migrate"}
-
-    def test_they_fail_honestly(self):
-        for command, words in COMMANDS.items():
-            if command in self.BUILT:
-                continue
-            with self.subTest(command=command):
-                r = self.run_it(*command.split(), *words, "--data", "d")
-                self.assertEqual((r.returncode, r.stdout), (1, ""))
-                self.assertIn(f'"blood-source {command}" is not built yet', r.stderr)
-                self.assertEqual(list(self.dir.iterdir()), [])
-
 
 def main():
     global BINARY

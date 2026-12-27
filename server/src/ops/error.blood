@@ -1,0 +1,31 @@
+/// Why a backup or a restore did not work.
+namespace bs.ops
+
+/// A failure in words, for the person at the command line.
+@derive(Eq, Show)
+pub struct Error {
+    /// What happened, in one sentence.
+    pub what: str,
+    /// More of it, one sentence each.
+    pub details: Vec<str> = [],
+    /// What to do now.
+    pub next: str,
+}
+
+priv const ENOSPC: i32 = 28
+priv const EDQUOT: i32 = 122
+
+/// The system refused something. `doing` completes "Could not ...". `result` says what that means for
+/// the person, such as "No backup was made."
+priv fn refused(doing: str, e: std.sys.IoError, result: str) -> Error {
+    let next = match e.kind {
+        .Other { code } if code == ENOSPC || code == EDQUOT => "The disk is full. Free some space and try again.",
+        .Denied | .NotPermitted => "Run the command as a user who may do that, or choose another place.",
+        .NotFound => "Check the path and try again.",
+        _ => "Check that path and the disk it is on, then try again.",
+    }
+    Error { what: "Could not $doing: $e.", next: "$result $next" }
+}
+
+/// The store refused. Its words already say what to do.
+priv fn from_store(e: bs.store.Error, result: str) -> Error { Error { what: e.explain(), next: result.clone() } }

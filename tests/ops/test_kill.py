@@ -1,0 +1,228 @@
+"""Kill backup and restore at any moment. A backup with its final name is complete, and a data
+directory is untouched, refused or complete."""
+
+import concurrent.futures
+import os
+import random
+import shutil
+import subprocess
+import time
+
+import harness as h
+import ops
+
+WORKERS = 4
+
+
+def killed(words, seconds):
+    """Runs blood-source and kills it after a while. Returns whether it was still running."""
+    process = subprocess.Popen(ops.command(*words), stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    try:
+        process.wait(seconds)
+        return False
+    except subprocess.TimeoutExpired:
+        process.kill()
+        process.wait()
+        return True
+
+
+def duration(words, before=lambda: None):
+    """How long the command takes when nobody kills it, in this moment's load."""
+    before()
+    begin = time.monotonic()
+    ops.run(*words)
+    return time.monotonic() - begin
+
+
+def side_by_side(work):
+    """Runs `work(who, random numbers, end)` in a few threads and adds up what they return."""
+    end = time.monotonic() + h.SECONDS
+    with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+        jobs = [pool.submit(work, who, random.Random(f"{h.SEED}-{who}"), end) for who in range(WORKERS)]
+        return [sum(numbers) for numbers in zip(*(job.result() for job in jobs))]
+
+
+def a_backup_with_its_name_is_complete():
+    with h.scratch() as top:
+        data = top + "/data"
+        acked = ops.filled(data, 300)
+        w = ops.server(data, "b", 1)
+
+        def work(who, rng, end):
+            there = f"{top}/backups{who}"
+            os.mkdir(there)
+            words = ("backup", there, "--data", data)
+            usual = duration(words)
+            kills = 0
+            while time.monotonic() < end:
+                kills += killed(words, rng.random() * usual * 1.2)
+            for path in ops.finished(there):
+                assert ops.answer("backup", "verify", path)["ok"]
+            left = ops.partial(there)
+            if left:
+                notes = ops.answer("backup", there, "--data", data)["notes"]
+                assert len(notes) == 1 and all(p in notes[0] for p in left), notes
+                assert ops.partial(there) == left, "somebody deleted an unfinished backup"
+                assert "never finished" in ops.run("backup", "verify", left[0], code=3)
+                assert "never finished" in ops.run("restore", left[0], "--data", f"{top}/no{who}", code=1)
+            return kills, len(ops.finished(there)), len(left)
+
+        kills, whole, left = side_by_side(work)
+        w.kill()
+        h.merge(acked, h.acknowledged(w.lines))
+        h.check_ledger(data, acked)
+        assert kills > 10, f"only {kills} kills, that proves little"
+        return f"{kills} kills, {left} unfinished and {whole} finished backups"
+
+
+def check_restored(data, backup, original):
+    """Whatever state a killed restore left: says which, and that it is a safe one."""
+    entries = os.listdir(data) if os.path.exists(data) else []
+    if entries in ([], ["lock"]):
+        kind = 0
+    elif "restore-unfinished" in entries:
+        kind = 1
+        before = ops.state(data).keys() | {"lock"}
+        status, lines = h.run("start", data)
+        assert status == 1 and "RestoreUnfinished" in lines[0], lines
+        assert "did not finish" in ops.run("restore", backup, "--data", data, code=1)
+        assert "did not finish" in ops.run("doctor", "--data", data, code=3)
+        assert "did not finish" in ops.run("backup", os.path.dirname(data), "--data", data, code=1)
+        assert ops.state(data).keys() | {"lock"} == before
+    else:
+        kind = 2
+        assert ops.dump(data) == original, "a restore that looks complete is not"
+        status, lines = h.run("start", data)
+        assert status == 0, lines
+    shutil.rmtree(data, ignore_errors=True)
+    return kind
+
+
+def prepared(top, rounds=600):
+    data = top + "/data"
+    ops.filled(data, rounds)
+    os.mkdir(top + "/b")
+    backup = ops.answer("backup", top + "/b", "--data", data)["path"]
+    return backup, ops.dump(data)
+
+
+def a_restore_is_refused_or_complete():
+    with h.scratch() as top:
+        backup, original = prepared(top)
+        before = ops.state(backup)
+
+        def work(who, rng, end):
+            data = f"{top}/new{who}"
+            words = ("restore", backup, "--data", data)
+            usual = duration(words)
+            shutil.rmtree(data)
+            kills = 0
+            seen = [0, 0, 0]
+            while time.monotonic() < end:
+                if rng.random() < 0.5:
+                    os.mkdir(data, 0o700)
+                kills += killed(words, rng.random() * usual * 1.2)
+                seen[check_restored(data, backup, original)] += 1
+            return kills, *seen
+
+        kills, untouched, refused, complete = side_by_side(work)
+        assert ops.state(backup) == before, "a restore changed the backup"
+        assert kills > 10 and refused > 0, f"{kills} kills, {refused} refused: that proves little"
+        return f"{kills} kills: {untouched} untouched, {refused} refused, {complete} complete"
+
+
+SHIM = r"""
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+/* Counts the calls that change files. Before call number SHIM_AT it kills the process, or with
+ * SHIM_FAIL that call fails and does nothing. */
+static atomic_long calls;
+static int stop(void) {
+    if (atomic_fetch_add(&calls, 1) + 1 != atol(getenv("SHIM_AT"))) return 0;
+    if (!getenv("SHIM_FAIL")) kill(getpid(), SIGKILL);
+    errno = EIO;
+    return 1;
+}
+#define REAL(name) ((__typeof__(&name))dlsym(RTLD_NEXT, #name))
+#define WRAP(type, name, args, pass) type name args { return stop() ? -1 : REAL(name) pass; }
+WRAP(int, mkdir, (const char *p, mode_t m), (p, m))
+WRAP(int, mkdirat, (int d, const char *p, mode_t m), (d, p, m))
+WRAP(int, rename, (const char *a, const char *b), (a, b))
+WRAP(int, unlink, (const char *p), (p))
+WRAP(int, unlinkat, (int d, const char *p, int f), (d, p, f))
+WRAP(int, fsync, (int fd), (fd))
+WRAP(int, fdatasync, (int fd), (fd))
+WRAP(int, ftruncate, (int fd, off_t n), (fd, n))
+WRAP(int, ftruncate64, (int fd, off64_t n), (fd, n))
+WRAP(ssize_t, write, (int fd, const void *b, size_t n), (fd, b, n))
+WRAP(ssize_t, pwrite, (int fd, const void *b, size_t n, off_t at), (fd, b, n, at))
+WRAP(ssize_t, pwrite64, (int fd, const void *b, size_t n, off64_t at), (fd, b, n, at))
+#define MODE(flags) mode_t m = 0; if (flags & O_CREAT) { va_list l; va_start(l, flags); m = va_arg(l, mode_t); va_end(l); if (stop()) return -1; }
+int open(const char *p, int flags, ...) { MODE(flags) return REAL(open)(p, flags, m); }
+int open64(const char *p, int flags, ...) { MODE(flags) return REAL(open64)(p, flags, m); }
+int openat(int d, const char *p, int flags, ...) { MODE(flags) return REAL(openat)(d, p, flags, m); }
+"""
+
+
+def at_every_step(fail):
+    """Stops backup and restore at every call that changes a file, one after another."""
+    compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if not compiler:
+        raise h.Skipped("no C compiler to build the library that stops the program")
+    with h.scratch() as top:
+        backup, original = prepared(top, 20)
+        with open(top + "/shim.c", "w") as f:
+            f.write(SHIM)
+        subprocess.run([compiler, "-O1", "-shared", "-fPIC", "-o", top + "/shim.so", top + "/shim.c", "-ldl"], check=True)
+
+        def at(what, n):
+            """Stops the command at call number `n`. Returns how it ended and what it left."""
+            place = f"{top}/{what}{n}"
+            if what == "backup":
+                os.mkdir(place)
+            words = ("restore", backup, "--data", place) if what == "restore" else ("backup", place, "--data", top + "/data")
+            env = {"LD_PRELOAD": top + "/shim.so", "SHIM_AT": str(n), **({"SHIM_FAIL": "1"} if fail else {})}
+            done = subprocess.run(ops.command(*words), capture_output=True, text=True, env=env, timeout=60)
+            assert done.returncode in ((0, 1) if fail else (0, -9)) and "trap" not in done.stderr, done
+            if what == "restore":
+                kind = check_restored(place, backup, original)
+            else:
+                kind = 1 if ops.partial(place) else 2 if ops.finished(place) else 0
+                for path in ops.finished(place):
+                    assert ops.answer("backup", "verify", path)["ok"]
+                shutil.rmtree(place)
+            assert done.returncode != 0 or kind == 2, f"{what} answered that all is well, and it is not"
+            return kind
+
+        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+            notes = []
+            for what in ("backup", "restore"):
+                # The first number that no call has is found by looking for it.
+                kinds = []
+                while kinds[-8:] != [2] * 8:
+                    kinds += pool.map(at, [what] * 8, range(len(kinds) + 1, len(kinds) + 9))
+                    assert len(kinds) < 1000, "it never ends"
+                assert set(kinds) >= {0, 2}, kinds
+                notes.append(f"{what}: {''.join(map(str, kinds))}")
+        return ", ".join(notes)
+
+
+def killed_at_every_step():
+    return at_every_step(fail=False)
+
+
+def every_step_can_fail():
+    return at_every_step(fail=True)
+
+
+if __name__ == "__main__":
+    h.main([a_backup_with_its_name_is_complete, a_restore_is_refused_or_complete, killed_at_every_step, every_step_can_fail])

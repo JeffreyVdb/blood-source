@@ -202,6 +202,39 @@ test "names of snapshots can be read back" {
     }
 }
 
+test "a directory that a restore is filling is refused until the restore is finished" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("store")?
+        defer { tmp.close()? }
+        let dir = tmp.join("new")?
+        {
+            let work = begin_restore(dir)?
+            defer Restoring.abandon(move work)
+            assert restore_unfinished(dir)?
+            assert lock_state(dir)? is .Held { .. }
+            assert refusal(dir, migrations()) is .Some(.Locked { .. })
+            assert (try begin_restore_and_abandon(dir)).err() is .Some(.RestoreUnfinished { .. })
+        }
+        assert lock_state(dir)? == LockState.Free
+        assert refusal(dir, migrations()) is .Some(.RestoreUnfinished { .. })
+        assert (try open_and_close_read_only(dir)).err() is .Some(.RestoreUnfinished { .. })
+        assert (try check_restore_target(dir)).err() is .Some(.RestoreUnfinished { .. })
+        std.sys.Fs.remove(tmp.join("new/restore-unfinished")?)?
+        // Only the lock file is left, and nobody holds it.
+        let again = begin_restore(dir)?
+        let made = try csqlite.create(again.layout().database)
+        Restoring.finish(move again)?
+        made?
+        assert !restore_unfinished(dir)?
+        assert refusal(dir, migrations()) is .None
+        assert (try check_restore_target(dir)).err() is .Some(.NotEmpty { .. })
+    }
+}
+
+priv fn begin_restore_and_abandon(dir: str) needs { Machine } fails { Error } { Restoring.abandon(begin_restore(dir)?) }
+
+priv fn open_and_close_read_only(dir: str) needs { Machine } fails { Error } { Store.close(open_read_only(dir, .{})?) }
+
 test "messages say what to do" {
     let locked = Error.Locked { path: "/data", pid: .Some(7), since: .Some("2026-12-27T09:30:00Z") }
     assert locked.explain() == "The data directory /data is in use by process 7, running since 2026-12-27T09:30:00Z. Only one server can use it. Stop the other one first."

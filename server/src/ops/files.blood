@@ -1,0 +1,143 @@
+/// Files: reading them with a hash, copying them so that they are on disk, and listing them.
+namespace bs.ops
+
+/// One file of a backup.
+@derive(Eq, Show, std.Json)
+pub struct File {
+    /// Relative to the backup, with `/` between names.
+    pub path: str,
+    pub size: u64,
+    /// SHA-256 as 64 lower-case hexadecimal digits.
+    pub sha256: str,
+}
+
+priv const PRIVATE_FILE: u32 = 384 // 0600
+priv const PRIVATE_DIR: u32 = 448 // 0700
+priv const CHUNK: u64 = 1_048_576
+
+/// What was read from a file.
+@derive(Eq, Show)
+priv struct Digest {
+    size: u64,
+    sha256: str,
+}
+
+/// Reads the file at `path` to its end and hands each piece to `use_chunk`. Does not follow a link.
+priv fn read_through<E>(path: str, use_chunk: [u8] -> () fails E) -> Digest needs { std.sys.Fs } fails { std.sys.IoError, E } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let hash = std.crypto.Sha256.new()
+    let chunk = std.bytes.Bytes.with_capacity(CHUNK)
+    let size: u64 = 0
+    while true {
+        chunk.clear()
+        let n = std.sys.Fs.read_at(fd, size, CHUNK, mut chunk) catch {
+            std.sys.IoError { kind, .. } => fail std.sys.io(kind, path),
+        }
+        if n == 0 { break }
+        hash.update(chunk)
+        use_chunk(chunk)?
+        size += n
+    }
+    Digest { size, sha256: std.enc.hex_str(hash.finish()) }
+}
+
+priv fn digest(path: str) -> Digest needs { std.sys.Fs } fails { std.sys.IoError } {
+    read_through<std.sys.IoError>(path) { _ => () }?
+}
+
+/// Copies `from` to the new file `to`, and returns once the content is on disk. The entry in the
+/// directory is not: sync the directory after its last file.
+priv fn copy_file(from: str, to: str) -> Digest needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(to), .CreateNew, PRIVATE_FILE)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let read = read_through<std.sys.IoError>(from) { chunk => write_chunk(fd, to, chunk)? }?
+    std.sys.Fs.sync(fd, .Stable) catch { std.sys.IoError { kind, .. } => fail std.sys.io(kind, to) }
+    read
+}
+
+/// As `std.sys.Fs.write_all`, with the name of the file in the failure.
+priv fn write_chunk(fd: std.os.Fd, path: str, bytes: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_all(fd, bytes) catch { std.sys.IoError { kind, .. } => fail std.sys.io(kind, path) }
+}
+
+/// Writes the new file `path` and returns once its content is on disk.
+priv fn write_file(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, PRIVATE_FILE)?
+    defer std.sys.Fs.close_quiet(move fd)
+    write_chunk(fd, path, text)?
+    std.sys.Fs.sync(fd, .Stable) catch { std.sys.IoError { kind, .. } => fail std.sys.io(kind, path) }
+}
+
+priv fn sync_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))?
+}
+
+/// An ordinary file below a directory.
+priv struct Found {
+    /// From the top directory.
+    path: str,
+    size: u64,
+}
+
+/// What is below a directory.
+priv struct Tree {
+    /// In order of their paths.
+    files: Vec<Found>,
+    /// Sentences about what does not belong in a backup: links, devices, names that are not text.
+    problems: Vec<str>,
+}
+
+/// Lists everything below `top`. Follows no links.
+priv fn walk(top: str) -> Tree needs { std.sys.Fs } fails { std.sys.IoError } {
+    let files: Vec<Found> = []
+    let problems: Vec<str> = []
+    let open: Vec<str> = [""]
+    while !open.is_empty() {
+        let dir = open.pop() ?? ""
+        let found = std.sys.Fs.list_lossless("$top/$dir")?
+        let before = if dir == "" { "" } else { "$dir/" }
+        for entry in found.entries {
+            let path = "$before${entry.name}"
+            let st = std.sys.Fs.stat(std.path.join(top, path))?
+            match st.kind {
+                .File => files.push(Found { path, size: st.len }),
+                .Dir => open.push(path),
+                .Symlink => problems.push("${bs.system.quoted(path)} is a symbolic link. A backup has none."),
+                .Other => problems.push("${bs.system.quoted(path)} is not an ordinary file."),
+            }
+        }
+        for name in found.invalid {
+            problems.push("${bs.system.quoted(std.path.OsPath.from_bytes(name).to_str_lossy())} has a name that is not text in UTF-8.")
+        }
+    }
+    files.sort_by({ (a: Found, b: Found) -> Ordering => a.path.cmp(b.path) })
+    Tree { files, problems }
+}
+
+/// Whether `path` is or lies inside the directory `dir`, however either is spelled. Both have to be
+/// resolved and `path` has to exist.
+priv fn is_inside(path: str, dir: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let wanted = std.sys.Fs.stat(dir)?.file_id()
+    let here = path.clone()
+    while true {
+        let id = std.sys.Fs.stat(here)?.file_id()
+        if id is .Some(a) && wanted is .Some(b) && a == b { return true }
+        if here == "/" { return false }
+        here = std.path.parent(here) ?? "/"
+    }
+    false
+}
+
+/// A size for people: `512 bytes`, `1.4 MB`.
+pub fn size_text(bytes: u64) -> str {
+    if bytes < 1000 { return "$bytes bytes" }
+    let units = ["kB", "MB", "GB", "TB", "PB", "EB"]
+    let unit: u64 = 0
+    let tenths = bytes / 100
+    while tenths >= 10_000 && unit + 1 < units.len() {
+        tenths = tenths / 1000
+        unit += 1
+    }
+    "${tenths / 10}.${tenths % 10} ${units[unit]}"
+}

@@ -11,9 +11,9 @@ Package {
         Dep { name: "log", source: .Blood, caps: [.Clock, .Env, .Fs, .Stdio] }
         Dep { name: "toml", source: .Blood, caps: [] }
     ]
-    // Also for std.os.Libc: bs.store asks who owns the data directory.
+    // Also for std.os.Libc: bs.store asks who owns the data directory. bs.ops asks for free space.
     ffi: Ffi {
-        symbols: ["bs_web_*"]
+        symbols: ["bs_web_*", "statvfs"]
         common: Link {
             c_sources: ["src/assets/embedded.c"]
             include_dirs: ["generated"]

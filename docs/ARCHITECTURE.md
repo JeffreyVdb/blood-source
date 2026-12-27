@@ -48,6 +48,7 @@ In `server/src/`, one directory per namespace:
   blood-source.db (-wal, -shm)
   snapshots/                 one copy of the database before each migration
   tmp/                       emptied on start
+  restore-unfinished         only while a restore runs, or after one was cut off: the store refuses such a directory
   repositories/              phase 2
 ```
 
@@ -70,6 +71,10 @@ After an I/O error or damage in the file the database stops writing until the ne
 **A migration.** `server/src/store/migrations/<version>_<name>.blood`, a line in `migrations()`, and the line in `migrations.lock` that the test asks for. A merged one never changes.
 
 **A command.** A file in `server/src/cli/` with its arguments and one function, a variant in `Command` and an arm in `dispatch`. It ends with an `Exit` or fails with a `Problem`, which says what happened and what to do next. What it needs of the machine goes into `Machine` and `main`.
+
+**A part of the backup** (repositories, logs): a variant in `bs.ops.Part`, its place in `parts()`, and a file with its functions to copy, restore and check. The database is copied first, then what it refers to, so that a copy can have too much but never too little. Raise `FORMAT` if an older program would restore the new part wrongly.
+
+**A check of `doctor`.** A function that returns findings, and a line in `examine`.
 
 **An error of the API** has the shape that Forgejo documents, `{"message": "...", "url": "..."}`, for `/api/v1` and for our own addresses. `message` is a fixed sentence without anything the client sent.
 

@@ -37,13 +37,16 @@ priv fn list_snapshots(l: Layout) -> Vec<Snapshot> needs { std.sys.Fs } fails { 
 }
 
 /// `20261227T093000123Z-v3.db`
-priv fn snapshot_name(at: std.time.Timestamp, version: i64) -> str {
+priv fn snapshot_name(at: std.time.Timestamp, version: i64) -> str { "${stamp(at)}-v$version.db" }
+
+/// A moment as `20261227T093000123Z`, in UTC, for names that sort by time.
+pub fn stamp(at: std.time.Timestamp) -> str {
     let digits = ""
     for c in std.time.format_rfc3339(std.time.Timestamp { ns: at.ns / 1_000_000_000 * 1_000_000_000 }).chars() {
         if c != 45 && c != 58 && c != 90 { std.text.push_scalar(mut digits, c) }
     }
     let ms = "${1000 + at.ns / 1_000_000 % 1000}"
-    "$digits${ms[1..4]}Z-v$version.db"
+    "$digits${ms[1..4]}Z"
 }
 
 priv const STAMP: u64 = 19

@@ -9,6 +9,8 @@ pub struct Layout {
     pub database: str,
     pub snapshots: str,
     pub tmp: str,
+    /// Is there from the first moment of a restore until everything is in place.
+    pub restoring: str,
 }
 
 pub fn Layout.new(dir: str) -> Layout {
@@ -18,6 +20,7 @@ pub fn Layout.new(dir: str) -> Layout {
         database: std.path.join(dir, "blood-source.db"),
         snapshots: std.path.join(dir, "snapshots"),
         tmp: std.path.join(dir, "tmp"),
+        restoring: std.path.join(dir, "restore-unfinished"),
     }
 }
 
@@ -112,18 +115,28 @@ priv linear struct Lock {
     priv fd: std.os.Fd,
 }
 
-/// Takes the lock without waiting, and writes down who has it.
+/// How often `take_lock` tries, and how long it waits in between. `lock_state` holds the lock for a
+/// moment to look at it, and that must not stop a server from starting.
+priv const LOCK_TRIES: u64 = 5
+priv const LOCK_PAUSE_MS: i64 = 40
+
+/// Takes the lock, and writes down who has it. Gives up after a fraction of a second.
 priv fn take_lock(l: Layout) -> Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Error } {
     let doing = "lock the data directory ${l.root}"
     let fd = std.sys.Fs.open(l.lock, .ReadWriteCreateNoFollow) catch { e => fail system(doing, e) }
     errdefer std.sys.Fs.close_quiet(move fd)
-    match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
-        .Ok(_) => (),
-        .Err(e) => {
-            if !(e.kind is .WouldBlock) { fail system(doing, e) }
-            let (pid, since) = read_holder(fd)
-            fail Error.Locked { path: l.root.clone(), pid, since }
-        },
+    for attempt in 1..=LOCK_TRIES {
+        match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
+            .Ok(_) => break,
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail system(doing, e) }
+                if attempt == LOCK_TRIES {
+                    let (pid, since) = read_holder(fd)
+                    fail Error.Locked { path: l.root.clone(), pid, since }
+                }
+            },
+        }
+        std.time.sleep(std.time.millis(LOCK_PAUSE_MS))
     }
     let now = std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns / 1_000_000_000 * 1_000_000_000 })
     try {
@@ -133,6 +146,35 @@ priv fn take_lock(l: Layout) -> Lock needs { std.sys.Fs, std.sys.Clock, std.sys.
         e => fail system(doing, e),
     }
     Lock { fd }
+}
+
+/// Whether a process holds the lock of a data directory.
+@derive(Eq, Show)
+pub enum LockState {
+    Free,
+    /// The id and start time are missing if that process had not written them yet.
+    Held { pid: Option<u64>, since: Option<str> },
+}
+
+/// Looks at the lock of the data directory `dir` without creating or changing anything.
+pub fn lock_state(dir: str) -> LockState needs { std.sys.Fs } fails { Error } {
+    let l = Layout.new(dir)
+    try {
+        if !std.sys.Fs.exists(l.lock)? { return .Free }
+        let fd = std.sys.Fs.open(l.lock, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        match try std.sys.Fs.lock(fd, .SharedNonBlocking) {
+            // Closing the file gives it back.
+            .Ok(_) => .Free,
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { fail e }
+                let (pid, since) = read_holder(fd)
+                .Held { pid, since }
+            },
+        }
+    } catch {
+        e => fail system("look at the lock ${l.lock}", e),
+    }
 }
 
 /// Who wrote the lock file. It may be empty, if that process has only just started.

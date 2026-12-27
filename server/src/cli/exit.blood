@@ -34,14 +34,6 @@ pub struct Problem {
     pub exit: Exit = .Failed,
 }
 
-/// The problem of a command that exists in the help but not yet in the program.
-pub fn not_built_yet(command: str) -> Problem {
-    Problem {
-        what: "\"blood-source $command\" is not built yet. Nothing was done.",
-        next: "Follow the project for a version that has it.",
-    }
-}
-
 /// Writes `p` to standard error.
 priv fn print_problem(p: Problem) needs { std.sys.Env, std.sys.Stdio } {
     let text = mark("error:", "31")

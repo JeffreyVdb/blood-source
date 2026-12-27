@@ -25,11 +25,11 @@ test "a reader that has gone is fine, a full disk is not" {
 
 test "a problem is coloured on a terminal only" {
     provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
-        print_problem(not_built_yet("x"))
-        assert std.sys.Stdio.Capture.stderr_text()?.starts_with("error: \"blood-source x\"")
+        print_problem(Problem { what: "x failed.", next: "Try again." })
+        assert std.sys.Stdio.Capture.stderr_text()?.starts_with("error: x failed.")
         std.sys.Stdio.Capture.clear_stderr()
         std.sys.Stdio.Capture.set_tty(true)
-        print_problem(not_built_yet("x"))
+        print_problem(Problem { what: "x failed.", next: "Try again." })
         assert std.sys.Stdio.Capture.stderr_text()?.starts_with("\u{1b}[1;31merror:\u{1b}[0m")
     }
 }

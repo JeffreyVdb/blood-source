@@ -1,0 +1,155 @@
+/// Checking and restoring a backup. Both do the same work, in a different place.
+namespace bs.ops
+
+/// The answer of `backup verify`.
+@derive(Eq, Show, std.Json)
+pub struct Verified {
+    pub backup: str,
+    pub ok: bool,
+    /// One sentence each. Empty if the backup is good.
+    pub problems: Vec<str>,
+    /// From the manifest, if that can be read.
+    pub created: Option<str>,
+    pub schema: Option<i64>,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// Checks the backup at `path`: its files against the manifest, then by restoring it into a new
+/// directory inside `tmp` and looking at that as a server would. Without `tmp` the directory that
+/// holds the backup is used, because a disk with one copy more likely has space for another than
+/// `/tmp` does. The backup itself is only read.
+pub fn verify(path: str, tmp: Option<str>) -> Verified needs { Machine } fails { Error } {
+    let nothing = "The backup was not checked."
+    let dir = find_backup(path, nothing)?
+    let Inspected { manifest, problems } = inspect(dir)?
+    if problems.is_empty() && manifest is .Some(m) {
+        let doing = "restore the backup to a temporary place"
+        let hint = "$nothing Another place can be named with --tmp DIR."
+        let base = std.sys.Fs.resolve(tmp ?? (std.path.parent(dir) ?? "/")) catch { e => fail refused(doing, e, hint) }
+        let inside = is_inside(base, dir) catch { e => fail refused(doing, e, hint) }
+        if inside { fail Error { what: "The temporary place is inside the backup. $nothing", next: "Name another directory with --tmp." } }
+        let place = std.path.join(base, "${BACKUP_NAME}verify-${bs.store.stamp(std.sys.Clock.wall())}$PARTIAL")
+        std.sys.Fs.create_dir_mode(place, PRIVATE_DIR) catch { e => fail refused(doing, e, hint) }
+        errdefer remove_quietly(place)
+        // What `fill` advises is about a data directory. This place goes away by itself.
+        problems = fill(dir, m, place, hint) catch { e => fail Error { what: e.what.clone(), details: e.details.clone(), next: hint } }
+        std.sys.Fs.remove_tree(place) catch {
+            e => fail refused("remove the temporary copy $place", e, "The check itself is done. Delete that directory: it holds a copy of your data."),
+        }
+    }
+    let (created, schema, files, bytes) = match manifest {
+        .Some(m) => (Option<str>.Some(bs.system.without_hazards(m.created)), Option<i64>.Some(m.schema), m.files.len(), m.bytes()),
+        .None => (Option<str>.None, Option<i64>.None, 0u64, 0u64),
+    }
+    Verified { backup: dir, ok: problems.is_empty(), problems, created, schema, files, bytes }
+}
+
+/// The answer of `restore`.
+@derive(Eq, Show, std.Json)
+pub struct Restored {
+    pub data: str,
+    pub created: str,
+    pub schema: i64,
+    pub files: u64,
+    pub bytes: u64,
+}
+
+/// Fills the data directory `data`, which has to be missing or empty, from the backup at `path`. The
+/// backup is compared with its manifest first, and only read.
+///
+/// While this works, `bs.store` refuses the directory. If it does not end well, that stays so.
+pub fn restore(path: str, data: str) -> Restored needs { Machine } fails { Error } {
+    let nothing = "Nothing was restored."
+    let dir = find_backup(path, nothing)?
+    // Again below, but nobody wants to wait for a big backup to hear this.
+    bs.store.check_restore_target(data) catch { e => fail from_store(e, nothing) }
+    let Inspected { manifest, problems } = inspect(dir)?
+    let next = "Nothing was restored, and the backup was not changed. Restore another backup, or another copy of this one."
+    let .Some(m) = manifest else { fail Error { what: "The backup $dir cannot be used.", details: problems, next } }
+    if !problems.is_empty() { fail Error { what: "The backup $dir cannot be used.", details: problems, next } }
+    problems = fill(dir, m, data, nothing)?
+    if !problems.is_empty() {
+        fail Error {
+            what: "The backup $dir is as it was made, but a server cannot use what is in it.",
+            details: problems,
+            next: "The server refuses to start on $data. Delete everything in it and restore another backup.",
+        }
+    }
+    Restored { data: data.clone(), created: m.created.clone(), schema: m.schema, files: m.files.len(), bytes: m.bytes() }
+}
+
+/// The backup as a full path.
+priv fn find_backup(path: str, result: str) -> str needs { std.sys.Fs } fails { Error } {
+    let doing = "open the backup ${bs.system.quoted(path)}"
+    let dir = std.sys.Fs.resolve(path) catch { e => fail refused(doing, e, result) }
+    let st = std.sys.Fs.stat(dir) catch { e => fail refused(doing, e, result) }
+    if !(st.kind is .Dir) {
+        fail Error { what: "${bs.system.quoted(path)} is not a directory. $result", next: "Name a directory that \"blood-source backup\" made." }
+    }
+    dir
+}
+
+/// Restores the backup at `from` into `to` and checks the result. Returns what is wrong with it; then
+/// `to` stays marked as unfinished. `result` says what a failure means before anything is written.
+priv fn fill(from: str, m: Manifest, to: str, result: str) -> Vec<str> needs { Machine } fails { Error } {
+    check_space(to, m.bytes(), result)?
+    let work = bs.store.begin_restore(to) catch { e => fail from_store(e, result) }
+    match try fill_parts(from, m, work.layout()) {
+        .Ok(problems) => {
+            if problems.is_empty() {
+                bs.store.Restoring.finish(move work) catch {
+                    e => fail from_store(e, "Everything was copied, but the last step failed. Check the disk, then run \"blood-source doctor\" before you start the server.")
+                }
+            } else {
+                bs.store.Restoring.abandon(move work)
+            }
+            problems
+        },
+        .Err(e) => {
+            bs.store.Restoring.abandon(move work)
+            fail e
+        },
+    }
+}
+
+priv fn fill_parts(from: str, m: Manifest, to: bs.store.Layout) -> Vec<str> needs { Machine } fails { Error } {
+    for part in parts() { restore_part(part, from, m.files, to)? }
+    let problems: Vec<str> = []
+    for part in parts() { problems.append_move(check_part(part, m, to)) }
+    problems
+}
+
+/// A disk that is too small is better noticed before anything is written.
+priv fn check_space(to: str, needed: u64, result: str) needs { std.sys.Fs, Disk } fails { Error } {
+    try {
+        let place = to.clone()
+        while !std.sys.Fs.exists(place)? { place = std.path.parent(place) ?? "/" }
+        let free = free_space(place)?
+        if free < needed {
+            fail Error {
+                what: "There is not enough space at $place: the backup needs ${size_text(needed)}, and ${size_text(free)} are free.",
+                next: "$result Free some space or choose another place.",
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail refused("look for free space", std.sys.io(kind, path), result),
+        e => fail e,
+    }
+}
+
+/// Copies one file of the backup at `from` to `to`, and makes sure that it still is what `inspect` saw.
+priv fn restore_file(from: str, f: File, to: str) needs { std.sys.Fs } fails { Error } {
+    let source = std.path.join(from, f.path)
+    let copied = copy_file(source, to) catch { e => fail refused("restore $source", e, unfinished_advice(std.path.parent(to) ?? to)) }
+    if copied.size != f.size || copied.sha256 != f.sha256 {
+        fail Error {
+            what: "The file $source changed while it was being restored.",
+            next: "Make sure that nothing writes to the backup. ${unfinished_advice(std.path.parent(to) ?? to)}",
+        }
+    }
+}
+
+priv fn unfinished_advice(dir: str) -> str {
+    "The restore into $dir is not complete, and the server refuses to start on it. Delete everything in it before you try again."
+}

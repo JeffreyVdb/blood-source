@@ -19,3 +19,4 @@ required file tests/cli/run.py
 required file tests/store/run.py
 required file tests/httpd/run.py
 required file tests/server/run.py
+required file tests/ops/run.py
