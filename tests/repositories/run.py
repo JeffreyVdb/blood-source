@@ -129,7 +129,8 @@ def torment(binary, top, number):
     data = f"{top}/{number}"
     acked, doomed, kills, left = [], set(), 0, 0
     end = time.monotonic() + SECONDS
-    while time.monotonic() < end:
+    # A busy machine takes longer to get to a few of each kind.
+    while time.monotonic() < end or (any(sum(line[0] == kind for line in acked) < 4 for kind in "CAPRD") and time.monotonic() < end + 60):
         # Now and then the kill hits the start, with its repairs.
         after = None if kills % 5 == 4 else rng.random() * 1.2
         lines = run_and_kill(binary, data, rng.randint(1, 6), after, rng)
