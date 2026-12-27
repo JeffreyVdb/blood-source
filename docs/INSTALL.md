@@ -62,30 +62,38 @@ BLOOD_SOURCE_HTTP_TRUSTED_PROXIES=172.18.0.0/16
 
 ### Upgrade the container
 
-The new version updates the database when it starts, and the old one refuses it afterwards. So make a backup with the old version first:
+The new version updates the database when it starts, and the old one refuses it afterwards. So the last step before that is a backup, made with the old version after the server has stopped: then it has everything that anybody pushed. The new version is built before that, while the server still runs.
 
 ```sh
-docker compose exec blood-source blood-source backup /var/backups/blood-source
-docker compose exec blood-source blood-source backup verify /var/backups/blood-source/blood-source-20261227T093000123Z
-git pull
-docker compose build
+docker tag "$(docker compose images --quiet | head -n 1)" localhost/blood-source:before &&
+git pull &&
+docker compose build &&
+docker compose stop &&
+BLOOD_SOURCE_IMAGE=localhost/blood-source:before docker compose run --rm --no-deps blood-source backup /var/backups/blood-source
+```
+
+The last command prints the name of the backup. Check it, and start the new version if it is good:
+
+```sh
+BLOOD_SOURCE_IMAGE=localhost/blood-source:before docker compose run --rm --no-deps blood-source backup verify /var/backups/blood-source/blood-source-20261227T093000123Z &&
+docker compose up --detach --wait --force-recreate
+```
+
+If anything fails before the new version starts, go on with the old one, and nothing is lost: `docker tag localhost/blood-source:before localhost/blood-source`, then `docker compose up --detach --wait --force-recreate`.
+
+The backup is in another volume on the same disk. Copy it to another machine with `docker compose cp blood-source:/var/backups/blood-source ./backups`.
+
+**To go back**, restore the backup into a new volume and start the old version with that. The volume of the new version stays as it is, with whatever was pushed since.
+
+```sh
+docker compose down &&
+docker tag localhost/blood-source:before localhost/blood-source &&
+BLOOD_SOURCE_DATA_VOLUME=blood-source_data-before docker compose run --rm --no-deps blood-source restore /var/backups/blood-source/blood-source-20261227T093000123Z &&
+echo BLOOD_SOURCE_DATA_VOLUME=blood-source_data-before >> .env &&
 docker compose up --detach --wait
 ```
 
-The second command gets the name that the first one printed. If either fails, stop there. That backup is in another volume on the same disk; copy it to another machine with `docker compose cp blood-source:/var/backups/blood-source ./backups`.
-
-To go back, stop everything, put the backup into an empty volume, and start the version from before. What was pushed or changed after the backup is not in it.
-
-```sh
-docker compose down
-docker volume rm blood-source_data
-git checkout THE-COMMIT-FROM-BEFORE
-docker compose build
-docker compose run --rm --no-deps blood-source restore /var/backups/blood-source/blood-source-20261227T093000123Z
-docker compose up --detach --wait
-```
-
-The second line deletes the data of the new version. If somebody may have used it already, make a backup of that first, too.
+From then on the line in `.env` says where the data is, so leave it there. The next upgrade goes as above. If you ever go back a second time, choose another name for the volume.
 
 ### The image
 
@@ -117,7 +125,7 @@ sudo bash install.sh
 It looks at your machine first and says what is missing. Until everything is right, it changes nothing. Then it downloads a release and checks its signature and its SHA-256, installs it, starts it, and prints the link for the first administrator. `sudo bash install.sh --help` lists the options:
 
 - `--public-url https://git.example.com` puts that address into the new configuration file.
-- `--ssh` also sets up Git over SSH with the sshd of the machine, as [SSH.md](SSH.md) describes. It is off by default because it touches the way people log in. It asks sshd whether the settings are right, and takes them back if not.
+- `--ssh` also sets up Git over SSH with the sshd of the machine, as [SSH.md](SSH.md) describes. It is off by default because it touches the way people log in. It asks sshd about the new settings before they are in place and again afterwards, and takes them back if they are not right. If it is cut short in between, the next run of the script puts them back first, whatever its options are.
 - `--version 1.2.3` installs that release instead of the newest.
 - `--from DIR` takes the files of a release from a directory, for machines without internet. You need `SHA256SUMS`, `SHA256SUMS.sig` and the archive for your machine. They are checked all the same.
 
@@ -144,13 +152,15 @@ Get the new script and run it again, in the same way. It
 
 If something goes wrong before step 4, the old version goes on as before. In our tests with small repositories nobody waited longer than a second or two for a push. With large ones the second backup takes longer, because it reads the packs of the first one again.
 
-**The backups are never deleted**, unless you say how many to keep with `--keep 5`. They share the files that did not change, so each needs little space at first. `--backup-dir DIR` puts them on another disk; the directory above it has to exist. Give your nightly backups another directory, or their `--keep` counts these as well.
+**The backups are never deleted**, unless you say how many to keep with `--keep 5`. An upgrade makes two. Older ones go only at the very end, when the new version is ready, so that an upgrade that fails never costs you the backup you need. They share the files that did not change, so each needs little space at first. `--backup-dir DIR` puts them on another disk; the directory above it has to exist, and it cannot be inside the data or the other way round. Give your nightly backups another directory, or their `--keep` counts these as well.
 
 If the script is cut short, by a lost connection or a power cut, run it again. It finishes the job, whatever step it was at. Before that, it starts the server if the first run had left it stopped. Only one can run at a time. An older version than the one that is installed is refused.
 
+The script also refuses to go on if the settings do not lead to the data that the running server uses, for example because somebody changed `data` and did not restart. If settings change in the middle of an upgrade, it stops, leaves the server stopped, and says so: with the wrong directory it would start as a new, empty server.
+
 ### Going back
 
-If the new version does not become ready, the script changes nothing further. It says where the old program and the backup are, and prints the commands for going back. There are two cases:
+If the new version does not become ready, the script changes nothing further. It says where the old program and the backup are, and prints the commands for going back. There are two cases, and if the old program cannot read the data for another reason, it says that instead:
 
 - **The database was not updated yet.** Then the old program simply goes on, and nothing is lost.
 - **It was.** The old program refuses a newer database, so the backup has to be restored. It has everything up to the moment the old server stopped. What people pushed or changed in the new version is not in it, which is why no program should decide this for you. The commands move the data away and do not delete it.
@@ -158,13 +168,20 @@ If the new version does not become ready, the script changes nothing further. It
 This is the second case, with the names that the script fills in:
 
 ```sh
+(
+set -e
 systemctl stop blood-source
-mv -T /var/lib/blood-source /var/lib/blood-source.moved-away
+mv -T /var/lib/blood-source /var/lib/blood-source.moved-away-…
 install -d -m 700 -o blood-source -g blood-source /var/lib/blood-source
 install -m 755 /usr/lib/blood-source/previous/…/blood-source /usr/bin/blood-source
+install -m 644 /usr/lib/blood-source/previous/…/blood-source.service /usr/lib/systemd/system/blood-source.service
+systemctl daemon-reload
 runuser -u blood-source -- /usr/bin/blood-source restore /var/backups/blood-source/blood-source-…
 systemctl start blood-source
+)
 ```
+
+Paste it as one piece. It stops at the first command that fails, and then starts nothing.
 
 ### Remove it
 

@@ -78,6 +78,8 @@ services:
 
 volumes:
   data:
+    # Another one after going back to a backup, so that this one stays as it is: docs/INSTALL.md.
+    name: ${BLOOD_SOURCE_DATA_VOLUME:-${COMPOSE_PROJECT_NAME:-blood-source}_data}
   backups:
   run:
   ssh-keys:
