@@ -4,6 +4,7 @@ Every setting that is not the default of its program has a reason in bench/TASKS
 """
 
 import json
+import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -40,8 +41,11 @@ LEAN = {
     "cron.cleanup_packages": {"ENABLED": "false"},
     "cron.cleanup_actions": {"ENABLED": "false"},
 }
+# Blood Source keeps finished answers in memory. Without that, every page view is work.
+NO_CACHE = f"{OURS}-nocache"
 VARIANTS = {
     OURS: (OURS, []),
+    NO_CACHE: (OURS, []),
     FORGEJO: (FORGEJO, []),
     GITEA: (GITEA, []),
     "forgejo-durable": (FORGEJO, [DURABLE]),
@@ -50,6 +54,11 @@ VARIANTS = {
     "gitea-lean": (GITEA, [LEAN]),
 }
 PLAIN = [OURS, FORGEJO, GITEA]
+
+
+def plain_of(variant):
+    """The variant with default settings whose data this one uses."""
+    return re.sub("-(durable|lean|nocache)$", "", variant)
 
 
 def ini(extra, secrets, ports):

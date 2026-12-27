@@ -23,11 +23,11 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bench"))
 from lib import machine, pages, parts, prepare, repos, server  # noqa: E402
 from lib.prepare import say  # noqa: E402
-from lib.products import LOCK, OURS, PLAIN, VARIANTS, binary  # noqa: E402
+from lib.products import FORGEJO, GITEA, LOCK, NO_CACHE, OURS, PLAIN, VARIANTS, binary, plain_of  # noqa: E402
 
 LEAN = [v for v in VARIANTS if v.endswith("-lean")]
 DURABLE = [v for v in VARIANTS if v.endswith("-durable")]
-WHO = {"web": PLAIN + LEAN, "old-git": PLAIN, "browser": PLAIN, "git": PLAIN + DURABLE, "agents": PLAIN, "cycles": PLAIN}
+WHO = {"web": [*PLAIN, NO_CACHE, *LEAN], "old-git": [NO_CACHE, FORGEJO, GITEA], "browser": [*PLAIN, NO_CACHE], "git": PLAIN + DURABLE, "agents": PLAIN, "cycles": PLAIN}
 
 
 def stop_all():
@@ -80,7 +80,7 @@ def main():
     if said.fetch:
         server.podman("save", "-q", "-o", saved, server.IMAGE)
         return 0
-    needed = sorted({v.split("-durable")[0].split("-lean")[0] for part in which for v in WHO[part] if v in only}, key=PLAIN.index)
+    needed = sorted({plain_of(v) for part in which for v in WHO[part] if v in only}, key=PLAIN.index)
     sizes = {}
     for program in needed:
         if not (said.keep and (server.STATE / program / "bench.json").exists()):

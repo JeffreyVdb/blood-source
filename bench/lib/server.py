@@ -12,7 +12,7 @@ import time
 from pathlib import Path
 
 from . import machine
-from .products import LOCK, OURS, ROOT, VARIANTS, binary, ini
+from .products import LOCK, NO_CACHE, OURS, ROOT, VARIANTS, binary, ini
 
 STATE = ROOT / "build" / "bench" / "state"
 IMAGE = "bs3b-bench-image"
@@ -113,6 +113,8 @@ class Server:
         env = {}
         if self.program == OURS:
             env["BLOOD_SOURCE_PUBLIC_URL"] = f"http://127.0.0.1:{PORT}"
+            if self.variant == NO_CACHE:
+                env["BLOOD_SOURCE_CACHE_MEMORY_MB"] = "0"
             if self.ssh:
                 env |= {"BLOOD_SOURCE_SSH_SOCKET": "/run/blood-source/ssh.sock", "BLOOD_SOURCE_SSH_HOST": "127.0.0.1", "BLOOD_SOURCE_SSH_PORT": str(SSH_PORT)}
         words = ["run", "-d", "--name", self.name, "--network", "host", "--memory", LIMIT, "--memory-swap", LIMIT, "--pids-limit", "4096"]

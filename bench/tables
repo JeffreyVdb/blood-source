@@ -22,6 +22,11 @@ NAMES = {OURS: "Blood Source", FORGEJO: "Forgejo", GITEA: "Gitea"}
 ARCHES = {"amd64": "x86-64", "arm64": "arm64"}
 PAGES = ["home", "home-small", "home-many", "home-images", "dir", "dir-many", "file", "history", "history-file", "diff", "diff-wide", "blame"]
 ONCE = ["file-once", "diff-once"]
+NO_CACHE = ("blood-source-nocache", FORGEJO, GITEA)
+
+
+def plain_of(variant):
+    return re.sub("-(durable|lean|nocache)$", "", variant)
 
 
 class Results:
@@ -101,7 +106,7 @@ def verdict(r, where, name, better, variants=PLAIN):
         found = differ(r.get(where, name, variants[0]), r.get(where, name, other))
         if found is not None:
             word = "no difference" if found == 0 else "better" if found == better else "worse"
-            parts.setdefault(word, []).append(NAMES[other.split("-")[0]])
+            parts.setdefault(word, []).append(NAMES[plain_of(other)])
     if not parts:
         return "–"
     if len(parts) == 1 and len(next(iter(parts.values()))) == 2:
@@ -123,7 +128,7 @@ def compare(r, rows, show, better=-1, variants=PLAIN, first="", wheres=ARCHES):
                 shown = show[name] if isinstance(show, dict) else show
                 out.append([label, arch, *(cell(c, shown) for c in cells), verdict(r, where, name, better, variants)])
                 JUDGED.append((label, first, arch, name, out[-1][-1]))
-    return table([first, "", *(NAMES[v.split("-")[0]] for v in variants), "Blood Source is"], out)
+    return table([first, "", *(NAMES[plain_of(v)] for v in variants), "Blood Source is"], out)
 
 
 JUDGED = []
@@ -154,12 +159,12 @@ def memory(r):
     return compare(r, rows, size, first="Memory")
 
 
-def pages(kind, show, better=-1, first="Page"):
-    return lambda r: compare(r, [(f"page/{p}/{kind}", CODE(p)) for p in PAGES + ONCE], show, better, first=first)
+def pages(kind, show, first, variants=PLAIN):
+    return lambda r: compare(r, [(f"page/{p}/{kind}", CODE(p)) for p in PAGES + (ONCE if variants == PLAIN else [])], show, variants=variants, first=first)
 
 
-def browser(which, moment, first):
-    return lambda r: compare(r, [(f"browser/{p}/{which}/{moment}", CODE(p)) for p in PAGES], ms, first=first)
+def browser(which, moment, first, variants=PLAIN):
+    return lambda r: compare(r, [(f"browser/{p}/{which}/{moment}", CODE(p)) for p in PAGES], ms, variants=variants, first=first)
 
 
 def browser_after(r):
@@ -177,10 +182,10 @@ def travels(r):
     return compare(r, rows, show, first="What travels")
 
 
-def load(name):
+def load(name, title="16 at once", variants=PLAIN):
     def make(r):
-        more = compare(r, [(f"load/{name}/views_per_s", "Page views per second")], plain, 1, first="16 at once")
-        less = compare(r, [(f"load/{name}/{k}", l) for k, l in (("p50_ms", "Median"), ("p95_ms", "95%"), ("p99_ms", "99%"), ("cpu_ms", "CPU for each page view"))], ms, first="16 at once")
+        more = compare(r, [(f"load/{name}/views_per_s", "Page views per second")], plain, 1, variants, title)
+        less = compare(r, [(f"load/{name}/{k}", l) for k, l in (("p50_ms", "Median"), ("p95_ms", "95%"), ("p99_ms", "99%"), ("cpu_ms", "CPU for each page view"))], ms, -1, variants, title)
         return more + "\n" + less.split("\n", 2)[2]
     return make
 
@@ -231,7 +236,7 @@ def durable(r):
 
 def old_git(r):
     rows = [(f"{prefix}page/{p}/server_ms", f"`{p}`, Git {version}") for p in ("home", "dir", "dir-many") for prefix, version in (("", "2.54.1"), ("old-git/", "2.47.3"))]
-    return compare(r, rows, ms, first="Server time")
+    return compare(r, rows, ms, variants=NO_CACHE, first="Server time, nothing kept")
 
 
 def fixed(r, get, rows, show):
@@ -250,7 +255,7 @@ def sizes(r):
 
 
 def programs(r):
-    return fixed(r, lambda files, key, p: files[0]["programs"][p][key], [("program", "Program"), ("download", "Download, `xz`")], size)
+    return fixed(r, lambda files, key, p: next((f["programs"][p][key] for f in files), None), [("program", "Program"), ("download", "Download, `xz`")], size)
 
 
 AGENT = ["find-and-read", "find-and-read-git", "branch-and-diff", "file-history", "private-token", "errors", "merge-request", "command-line-create", "command-line-history", "command-line-merge-request"]
@@ -315,9 +320,11 @@ TABLES = {
     "machines": machines, "start": start, "lean": lean_all, "memory": memory,
     "idle-cpu": lambda r: compare(r, [("idle/cpu_ms_per_s", "CPU for each second")], ms, first="Doing nothing"),
     "page-time": pages("server_ms", ms, first="Server time"), "page-cpu": pages("cpu_ms", ms, first="CPU time for a page view"), "page-bytes": pages("bytes", size, first="Answers for a page view"),
+    "page-time-nocache": pages("server_ms", ms, "Server time, nothing kept", NO_CACHE), "page-cpu-nocache": pages("cpu_ms", ms, "CPU time for a page view, nothing kept", NO_CACHE),
+    "visit-first-nocache": browser("visit", "first", "First visit, first screen, nothing kept", NO_CACHE), "visit-complete-nocache": browser("visit", "complete", "First visit, complete, nothing kept", NO_CACHE),
     "visit-first": browser("visit", "first", "First visit, first screen"), "visit-complete": browser("visit", "complete", "First visit, complete"), "visit-largest": browser("visit", "largest", "First visit, largest contentful paint"),
     "again-first": browser("again", "first", "Again, first screen"), "again-complete": browser("again", "complete", "Again, complete"), "after-start": browser_after, "travels": travels,
-    "load-mixed": load("mixed"), "load-once": load("once"), "limits": limits,
+    "load-mixed": load("mixed"), "load-once": load("once", "16 at once, every page once"), "load-mixed-nocache": load("mixed", "16 at once, nothing kept", NO_CACHE), "limits": limits,
     "git-time": git_time, "git-cpu": git_cpu, "git-disk": git_disk, "git-memory": git_memory, "durable": durable, "old-git": old_git,
     "sizes": sizes, "programs": programs,
     "agents-requests": agents("requests", plain), "agents-bytes": agents("bytes", size), "agents-tokens": agents("tokens", plain), "agents-time": agents("ms", ms),
@@ -334,10 +341,16 @@ SUMMARY = [
 ]
 
 
+def number(value):
+    return None if value is None or value["noisy"] else {k: round(value[k], 3) for k in ("median", "min", "max")}
+
+
 def summary(r):
     out = {"date": min(f["begun"] for f in r.files)[:10], "rules": "bench/TASKS.md", "versions": r.files[0]["lock"], "numbers": {}}
     for name, key, unit in SUMMARY:
-        out["numbers"][name] = {"unit": unit} | {arch: {v: (lambda x: None if x is None or x["noisy"] else {k: round(x[k], 3) for k in ("median", "min", "max")})(r.get(arch, key, v)) for v in PLAIN} for arch in ARCHES}
+        out["numbers"][name] = {"unit": unit} | {arch: {v: number(r.get(arch, key, v)) for v in PLAIN} for arch in ARCHES}
+    for name, key in (("home_cpu_nocache_ms", "page/home/cpu_ms"), ("home_server_nocache_ms", "page/home/server_ms")):
+        out["numbers"][name] = {"unit": "ms"} | {arch: {plain_of(v): number(r.get(arch, key, v)) for v in NO_CACHE} for arch in ARCHES}
     out["numbers"]["repositories_bytes"] = {"unit": "bytes"} | {arch: {v: next((f["sizes"][v]["repositories"] for f in r.files if f["where"] == arch and v in f["sizes"]), None) for v in PLAIN} for arch in ARCHES}
     return json.dumps(out, indent=2) + "\n"
 

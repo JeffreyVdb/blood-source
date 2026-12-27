@@ -11,7 +11,7 @@ import time
 
 from . import machine, pages, prepare
 from .prepare import say
-from .products import OURS
+from .products import NO_CACHE, OURS, plain_of
 from .repos import git
 from .server import PORT, SSH_PORT, STATE, Sampler, Server, podman
 
@@ -110,6 +110,14 @@ def under_load(server, out, name, lines, seconds, connections=16):
         out[f"load/{name}/memory/{key}"] = value
 
 
+def requests_of(server, tools):
+    """What a browser asks for each page. A server that keeps nothing always gets our patient question too."""
+    found = tools["requests"][server.program]
+    if server.variant != NO_CACHE:
+        return found
+    return {name: [one for ask in asks for one in ([ask, [200, ask[1] + "?patient=1"]] if "/v1/page/" in ask[1] else [ask])] for name, asks in found.items()}
+
+
 def web(server, tools):
     """Start, memory, pages and load."""
     out, quick = {}, tools["quick"]
@@ -121,7 +129,7 @@ def web(server, tools):
     time.sleep(max(0, (4 if quick else 60) - (time.monotonic() - begin)))
     out["idle/cpu_ms_per_s"] = (server.cpu() - cpu) / (time.monotonic() - begin - (2 if quick else 30))
     out |= {f"idle/{k}": v for k, v in server.memory().items()}
-    requests = tools["requests"][server.program]
+    requests = requests_of(server, tools)
     count = 5 if quick else 40
     if not server.variant.endswith("-lean"):
         for name in requests:
@@ -142,7 +150,7 @@ def old_git(server, tools):
     """Directories with the Git of Debian 13."""
     out = {}
     server.start("/ada/small")
-    requests = tools["requests"][server.program]
+    requests = requests_of(server, tools)
     for name in ("home", "dir", "dir-many"):
         page_views(server, requests, out, name, pages.lines(requests, [name]), 2 if tools["quick"] else 10, 5 if tools["quick"] else 40)
     return {f"old-git/{k}": v for k, v in out.items()}
@@ -167,7 +175,7 @@ def cycles(server, tools):
     server.start("/ada/small")
     server.settle(30)
     cpu, before = server.cpu(), machine.ticks()
-    requests = tools["requests"][server.program]
+    requests = requests_of(server, tools)
     for name in requests:
         page_views(server, requests, out, name, pages.lines(requests, [name]), 5, 5 if quick else 20, cycles=True)
     for kind, names in zip(("file", "diff"), tools["once"]):
@@ -314,7 +322,7 @@ def visit(variant, part, tools):
     """One server from start to stop. The programs that change something get a fresh copy of the data."""
     from .server import remove
     changing = part in ("git", "cycles", "agents")
-    base = variant.split("-durable")[0].split("-lean")[0]
+    base = plain_of(variant)
     server = Server(variant, ssh=part == "git", cycles=part == "cycles", old_git=part == "old-git", state=f"{variant}-visit" if changing or variant != base else None)
     if changing or variant != base:
         prepare.remove_and_copy(STATE / base, server.place)

@@ -49,6 +49,7 @@ Blood Source has its defaults. Forgejo and Gitea have their defaults too, except
 |---|---|
 | `forgejo`, `gitea`, `blood-source` | As above. This is what is compared first |
 | `forgejo-durable`, `gitea-durable` | `[git.config] core.fsync = all`, `core.fsyncMethod = fsync`. Blood Source always has Git sync everything to disk that it writes. By default they leave this to Git's own default, which syncs objects but not loose ones, and not refs. All three have Git check what a push brings (`fsckObjects`), Forgejo and Gitea by default too. Only pushes are measured |
+| `blood-source-nocache` | `cache.memory_mb = 0`. Blood Source keeps finished answers in memory and gives them out again until something is pushed. In this variant each page view is work, as if the page had just changed. The second request, with `?patient=1`, is always made, so some work is done twice that a browser would get once: to our disadvantage. Pages, the mixed load and the browser are measured this way too, and the comparison of the two Gits only this way |
 | `forgejo-lean`, `gitea-lean` | What Blood Source does not have yet is switched off, as far as a documented setting does it: units of repositories (issues, pull requests, wiki, projects, packages, actions, releases), Actions, packages, mirrors, the search index for issues, the OAuth2 provider, API documentation, and the timed tasks for mirrors, packages and Actions. Only start and memory are measured |
 
 Issues, merge requests, Actions, packages, a wiki and much more are in Forgejo and Gitea and not in Blood Source. They cost memory and start-up time, also when nobody uses them. Every table of memory or start-up time says so.
@@ -172,7 +173,7 @@ Requests and bytes are counted by a small proxy in between, in a pass of its own
 
 ## The few numbers for a chart
 
-Chosen now, whoever wins, always for the plain variants and in this order, and for both architectures: start until the first answer, idle memory (`anon`), memory under load (`anon`), CPU time for `home`, server time for `home`, first visit of `home` until the first screen, `clone`, `push-first`, `push`, server time for `file-once` and `diff-once`, size of the repositories after maintenance. [results/summary.json](results/) has them. One that is too noisy stays in the list, without a number.
+Chosen now, whoever wins, always for the plain variants and in this order, and for both architectures: start until the first answer, idle memory (`anon`), memory under load (`anon`), CPU time for `home`, server time for `home`, first visit of `home` until the first screen, `clone`, `push-first`, `push`, server time for `file-once` and `diff-once`, CPU time and server time for `home` with `blood-source-nocache`, size of the repositories after maintenance. [results/summary.json](results/) has them. One that is too noisy stays in the list, without a number.
 
 ## Known differences
 
