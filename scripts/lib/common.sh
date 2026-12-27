@@ -1,0 +1,114 @@
+# shellcheck shell=bash
+# Shared by the scripts in scripts/. Source it, do not run it.
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
+build_dir=$root/build
+# Used by the scripts that source this file.
+# shellcheck disable=SC2034
+generated_file=$root/server/src/generated/build_info.blood
+
+say() { printf '%s\n' "$*"; }
+warn() { printf 'warning: %s\n' "$*" >&2; }
+die() {
+    printf 'error: %s\n' "$*" >&2
+    exit 1
+}
+have() { command -v "$1" >/dev/null 2>&1; }
+
+# The value of a string field in a Blood manifest.
+manifest_field() { # file, field
+    local value
+    value=$(sed -nE 's/^[[:space:]]*'"$2"':[[:space:]]*"([^"]*)".*/\1/p' "$1" | head -n 1)
+    [ -n "$value" ] || die "no $2 in ${1#"$root"/}"
+    printf '%s\n' "$value"
+}
+
+# The target name of this machine.
+host_target() {
+    case $(uname -sm) in
+        "Linux x86_64") echo linux-x64 ;;
+        "Linux aarch64") echo linux-arm64 ;;
+        *) die "Blood Source is built on Linux, on x86-64 or arm64. This is $(uname -sm)." ;;
+    esac
+}
+
+# Downloads to a file and accepts it only with the expected SHA-256.
+fetch() { # sha256, output, url...
+    local sum=$1 out=$2 url
+    shift 2
+    if [ -f "$out" ] && printf '%s  %s\n' "$sum" "$out" | sha256sum --check --status; then return; fi
+    mkdir -p "$(dirname "$out")"
+    for url in "$@"; do
+        if ! curl --fail --silent --show-error --location --proto '=http,https' --retry 3 \
+            --connect-timeout 20 --max-time 600 --output "$out.part" "$url"; then
+            warn "could not download $url"
+            continue
+        fi
+        if printf '%s  %s\n' "$sum" "$out.part" | sha256sum --check --status; then
+            mv "$out.part" "$out"
+            return
+        fi
+        warn "$url has another SHA-256 than expected ($sum)"
+        rm -f "$out.part"
+    done
+    die "no source gave $(basename "$out") with the expected SHA-256"
+}
+
+blood_version() { manifest_field "$root/workspace.blood" toolchain; }
+
+# Makes the pinned compiler the `blood` of this script, whatever PATH says.
+use_blood() {
+    local dir
+    dir=$HOME/.blood/toolchains/v$(blood_version)
+    [ -x "$dir/blood" ] || die "Blood $(blood_version) is not installed. Run scripts/setup."
+    export PATH="$dir:$PATH"
+}
+
+# Writes the version and commit that the program reports. The file is not in Git.
+write_build_info() {
+    local version commit new
+    version=$(manifest_field "$root/server/package.blood" version)
+    commit=$(git -C "$root" rev-parse --short=12 HEAD 2>/dev/null) || commit=unknown
+    if [ "$commit" != unknown ] && [ -n "$(git -C "$root" status --porcelain 2>/dev/null)" ]; then
+        commit=$commit-dirty
+    fi
+    new=$(
+        cat <<END
+/// Which source this program was built from. Written by scripts/, do not edit.
+namespace bs.build_info
+
+pub const VERSION: str = "$version"
+pub const COMMIT: str = "$commit"
+END
+    )
+    if [ ! -f "$generated_file" ] || [ "$(cat "$generated_file")" != "$new" ]; then
+        mkdir -p "$(dirname "$generated_file")"
+        # A rename, so that a compiler that runs at the same time never reads half a file.
+        printf '%s\n' "$new" > "$build_dir/build_info.$$"
+        mv "$build_dir/build_info.$$" "$generated_file"
+    fi
+}
+
+# Installs the web interface's packages, unless those of this lock file are there already.
+install_web() {
+    local sum
+    [ -f "$root/web/package.json" ] || return 0
+    have npm || die "npm is needed for web/. Run scripts/setup for help."
+    sum=$(sha256sum < "$root/web/package-lock.json")
+    if [ "$(cat "$root/web/node_modules/.blood-source-lock" 2>/dev/null)" != "$sum" ]; then
+        (cd "$root/web" && npm ci --no-audit --no-fund)
+        mkdir -p "$root/web/node_modules"
+        printf '%s\n' "$sum" > "$root/web/node_modules/.blood-source-lock"
+    fi
+}
+
+# Builds the web interface and packs it for the server.
+build_web() {
+    [ -f "$root/web/package.json" ] || return 0
+    install_web
+    (cd "$root/web" && npm run build)
+    [ -x "$root/scripts/pack-web" ] || die "web/ is there but scripts/pack-web is not, so the binary would lack the web interface"
+    "$root/scripts/pack-web"
+}
+
+mkdir -p "$build_dir"
