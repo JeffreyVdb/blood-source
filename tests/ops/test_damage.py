@@ -127,7 +127,7 @@ def hostile_manifests_are_refused():
             ({**good, "files": [{**good["files"][0], "size": -1}]}, "manifest.json is not valid"),
             ({**good, "files": [{**good["files"][0], "size": 2**64}]}, "manifest.json is not valid"),
             ({**good, "files": None}, "manifest.json is not valid"),
-            ({**good, "format": 2}, "format 2"),
+            ({**good, "format": 99}, "format 99"),
             ({"format": 2**64 - 1}, "Use a newer version of Blood Source"),
             ({**good, "schema": 99}, "newer than this program"),
             ({**good, "schema": 0}, "but the manifest says 0"),

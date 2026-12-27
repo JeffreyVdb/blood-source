@@ -44,6 +44,10 @@ pub struct Patient {
     pub config_file: Option<str>,
     /// Where backups are kept, if the person said so.
     pub backups: Option<str>,
+    /// Which Git to use.
+    pub git: bs.vcs.EngineOptions,
+    /// Let Git read every object of every repository.
+    pub full: bool = false,
 }
 
 /// Runs every check, also while a server is running.

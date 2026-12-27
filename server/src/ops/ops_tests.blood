@@ -1,7 +1,7 @@
 /// Backup and restore from inside. `tests/ops` kills them, fills their disk and feeds them bad input.
 namespace bs.ops
 
-bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, Disk }
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, Disk, bs.vcs.Sys }
 
 test "paths of a manifest stay inside the backup" {
     for good in ["a", "database/blood-source.db", "repositories/a/b..c/.d", "é/🩸"] { assert is_plain_path(good) }
@@ -21,7 +21,7 @@ test "sizes are short and never too big to say" {
 
 test "sizes in a manifest add up without a trap" {
     let file = File { path: "x", size: std.u64.MAX, sha256: "" }
-    let m = Manifest { format: 1, program: "", schema: 1, instance: "", created: "", files: [file.clone(), file] }
+    let m = Manifest { format: 1, program: "", schema: 1, instance: "", created: "", files: [file.clone(), file], damaged: [] }
     assert m.bytes() == std.u64.MAX
 }
 
@@ -41,15 +41,15 @@ test "a file is copied with its hash, and never over another" {
         defer { tmp.close()? }
         write_file(tmp.join("a")?, "abc")?
         let want = Digest { size: 3, sha256: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }
-        assert copy_file(tmp.join("a")?, tmp.join("b")?)? == want
+        assert copy_file(tmp.join("a")?, tmp.join("b")?, true)? == want
         assert digest(tmp.join("b")?)? == want
         assert std.sys.Fs.stat(tmp.join("b")?)?.mode & 511 == 384
-        assert (try copy_file(tmp.join("a")?, tmp.join("b")?)).err() is .Some(std.sys.IoError { kind: .Exists, .. })
+        assert (try copy_file(tmp.join("a")?, tmp.join("b")?, true)).err() is .Some(std.sys.IoError { kind: .Exists, .. })
         // More than one piece.
         let big = Vec.filled<u8>(2_500_000, 7)
         let hash = std.enc.hex_str(std.crypto.sha256(big))
         std.sys.Fs.write(tmp.join("big")?, big)?
-        let copied = copy_file(tmp.join("big")?, tmp.join("big2")?)?
+        let copied = copy_file(tmp.join("big")?, tmp.join("big2")?, true)?
         assert copied.size == 2_500_000 && copied.sha256 == hash
     }
 }
@@ -86,17 +86,17 @@ test "a backup is made, verified and restored" {
         let data = tmp.join("data")?
         start(data)?
         std.sys.Fs.create_dir_mode(tmp.join("backups")?, 448)?
-        let made = backup(data, tmp.join("backups")?, .None)?
+        let made = backup(data, tmp.join("backups")?, .None, .{})?
         assert made.schema == newest_known() && made.files == 1 && made.notes == []
-        let checked = verify(made.path, .None)?
+        let checked = verify(made.path, .None, .{})?
         assert checked.ok && checked.problems == [] && checked.bytes == made.bytes
         assert [e.name.clone() for e in std.sys.Fs.list(tmp.join("backups")?)?] == [TARGET_LOCK, made.path[made.path.len() - 32..made.path.len()].clone()]
-        let done = restore(made.path, tmp.join("new")?)?
+        let done = restore(made.path, tmp.join("new")?, .{})?
         assert done.bytes == made.bytes
         start(tmp.join("new")?)?
-        assert (try restore(made.path, tmp.join("new")?)).err() is .Some(e) && e.what.contains("is not empty")
-        assert (try backup(data, tmp.join("missing")?, .None)).err() is .Some(e) && e.what.contains("does not exist")
-        let seen = examine(Patient { data: tmp.join("new")?, config_file: .None, backups: .Some(tmp.join("backups")?) })
+        assert (try restore(made.path, tmp.join("new")?, .{})).err() is .Some(e) && e.what.contains("is not empty")
+        assert (try backup(data, tmp.join("missing")?, .None, .{})).err() is .Some(e) && e.what.contains("does not exist")
+        let seen = examine(Patient { data: tmp.join("new")?, config_file: .None, backups: .Some(tmp.join("backups")?), git: .{} })
         assert !seen.findings.any({ f => f.check == "database" && f.level != .Ok })
     }
 }

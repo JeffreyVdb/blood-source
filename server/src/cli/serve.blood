@@ -53,7 +53,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     let git = bs.vcs.find_git(bs.vcs.EngineOptions { program: config.git.program.clone(), processes: config.git.processes }) catch {
         e => {
             httpd.Listener.close(move listener)
-            fail git_refused(e)
+            fail Problem { what: e.what(), next: e.next() }
         },
     }
     let version = "${git.version.major}.${git.version.minor}"
@@ -231,25 +231,6 @@ priv fn log_opened(done: bs.store.Migrated) needs { std.Log } {
     }
     if done.cleanup_failed is .Some(reason) {
         std.Log.log(.Warn, "store", "could not delete old snapshots", [.Str("reason", reason)])
-    }
-}
-
-/// Why this machine's Git cannot be used, and what to do about it.
-priv fn git_refused(e: bs.vcs.EngineProblem) -> Problem {
-    let oldest = "${bs.vcs.OLDEST.major}.${bs.vcs.OLDEST.minor}"
-    match e {
-        .Missing { program } => Problem {
-            what: "Could not find the program ${bs.system.quoted(program)}. Blood Source needs Git $oldest or newer.",
-            next: "Install Git, or set git.program to where it is, such as /usr/bin/git.",
-        },
-        .Unusable { program, reason } => Problem {
-            what: "$program does not work as Git: $reason.",
-            next: "Run \"$program version\" as the user of the server to see what is wrong, or set git.program to another Git.",
-        },
-        .TooOld { program, found } => Problem {
-            what: "$program is Git ${found.major}.${found.minor}, which is too old. Blood Source needs $oldest or newer.",
-            next: "Update Git, or install a newer one beside it and set git.program to it.",
-        },
     }
 }
 
