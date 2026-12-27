@@ -190,7 +190,7 @@ export interface BranchLine {
 
 export interface DeletedBranch {
   name: string;
-  commit: string;
+  commit: CommitLine;
   deleted_at: string;
 }
 

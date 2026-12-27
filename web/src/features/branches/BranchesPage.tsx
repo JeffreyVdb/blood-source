@@ -218,7 +218,7 @@ function Deleted(props: { repo: Repo; branches: DeletedBranch[] }) {
     setBusy(branch.name);
     setWrong('');
     try {
-      await bringBack(props.repo, branch.name, branch.commit);
+      await bringBack(props.repo, branch.name, branch.commit.id);
     } catch (error) {
       setWrong(`${branch.name} could not be brought back. ${inWords(error)}`);
     }
@@ -242,8 +242,8 @@ function Deleted(props: { repo: Repo; branches: DeletedBranch[] }) {
                 <div class="ref-about">
                   <span>
                     was at{' '}
-                    <a href={commitAddress(props.repo, branch.commit)}>
-                      <code>{shortId(branch.commit)}</code>
+                    <a href={commitAddress(props.repo, branch.commit.id)}>
+                      <code>{shortId(branch.commit.id)}</code>
                     </a>
                   </span>
                   <span>

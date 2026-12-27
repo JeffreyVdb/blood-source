@@ -94,7 +94,7 @@ function Side(
   return (
     <div
       class="lines changed-lines"
-      role="region"
+      role="group"
       aria-label={props.label + words[props.column]}
       tabindex="0"
       onScroll={(event) => props.onScroll(event)}
@@ -229,7 +229,13 @@ function Block(props: {
       class="block"
       ref={[(element) => (block = element), sizes(() => ({ lines: props.rows.length }))]}
     >
-      <div class="numbers" ref={(element) => (gutter = element)} onClick={pick} />
+      {/* That lines came or went is in the text too, as insertions and deletions. */}
+      <div
+        class="numbers"
+        aria-hidden="true"
+        ref={(element) => (gutter = element)}
+        onClick={pick}
+      />
       <pre ref={(element) => (text = element)} />
       <Show when={lit()}>
         {(lit) => (

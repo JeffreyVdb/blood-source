@@ -70,9 +70,8 @@ export function File(props: Props) {
   createEffect(height, (height) => section?.style.setProperty('--height', `${height}px`));
 
   return (
-    <section
+    <div
       class="sheet diff-file"
-      aria-label={props.state.path}
       data-path={props.state.path}
       ref={(element) => (section = element)}
     >
@@ -87,7 +86,7 @@ export function File(props: Props) {
           <Body {...props} place={isHere() ? props.place : undefined} />
         </Show>
       </Show>
-    </section>
+    </div>
   );
 }
 

@@ -1,5 +1,5 @@
 import { useLocation, useNavigate, usePreloadRoute } from '@solidjs/router';
-import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
+import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from 'solid-js';
 import type { Repo } from '../../api/shapes';
 import type { Diff as DiffData } from '../../api/shapes-history';
 import { remember, remembered, useActions } from '../../app/actions';
@@ -18,6 +18,45 @@ const SPLIT = 'blood-source.diff-side-by-side';
 const [wantsSplit, setWantsSplit] = createSignal(remembered(SPLIT) !== null);
 /** So many files are made at once. The others follow when the browser has time. */
 const FIRST = 6;
+/** A file that begins above this is the one that somebody looks at. It is scrolled to 88 pixels. */
+const TOP = 100;
+
+const TOUCHED = ['wheel', 'touchstart', 'keydown', 'pointerdown'] as const;
+/** So many frames in one place, and it stays there. */
+const STILL = 5;
+const MOST_FRAMES = 60;
+
+/**
+ * Scrolls to something and keeps it there until the page is still. Files that were never near the
+ * screen have a guessed height, and move what is below them once they are drawn. Whoever does
+ * something in between goes first.
+ */
+function leadTo(to: () => Element | null | undefined, block: ScrollLogicalPosition) {
+  let [frame, still, frames, last] = [0, 0, 0, NaN];
+  let isOver = false;
+  const end = () => {
+    isOver = true;
+    cancelAnimationFrame(frame);
+    for (const kind of TOUCHED) window.removeEventListener(kind, end);
+  };
+  const look = () => {
+    const target = to();
+    if (!target?.isConnected) return end();
+    const top = target.getBoundingClientRect().top;
+    still = Math.abs(top - last) < 1 ? still + 1 : 0;
+    if (still >= STILL || ++frames > MOST_FRAMES) return end();
+    target.scrollIntoView({ block, behavior: 'instant' });
+    last = target.getBoundingClientRect().top;
+    frame = requestAnimationFrame(look);
+  };
+  look();
+  // The key or the click that led here is still on its way.
+  setTimeout(() => {
+    if (isOver) return;
+    for (const kind of TOUCHED) window.addEventListener(kind, end, { passive: true });
+  });
+  return end;
+}
 
 /**
  * What changed between two commits: the list of the files, and each with its lines. `#path` in
@@ -56,27 +95,35 @@ export function Diff(props: { repo: Repo; diff: DiffData; ignoresSpace: boolean 
     [...(box?.querySelectorAll<HTMLElement>('.diff-file') ?? [])].find(
       (section) => section.dataset.path === path,
     );
-  const goTo = (path: string, focus = true) => {
-    const section = sectionOf(path);
-    section?.scrollIntoView({ block: 'start' });
-    if (focus) section?.querySelector<HTMLElement>('.fold')?.focus({ preventScroll: true });
+  let letGo: (() => void) | undefined;
+  onCleanup(() => letGo?.());
+  const lead = (to: () => Element | null | undefined, block: ScrollLogicalPosition) => {
+    letGo?.();
+    letGo = leadTo(to, block);
   };
-  // A link to a file or a line leads there when the page opens. A click on a number does not.
+  const goTo = (path: string) => {
+    const section = sectionOf(path);
+    lead(() => section, 'start');
+    section?.querySelector<HTMLElement>('.fold')?.focus({ preventScroll: true });
+  };
+  // A link to a file or a line leads there when the page opens. A click on a number does not,
+  // and neither do files that are loaded after somebody was there.
+  let reached: Place | undefined;
   createEffect(
     () => ({ to: place(), known: files().length, total: props.diff.total }),
     ({ to, known, total }) => {
-      if (!to) return;
+      if (!to || to === reached) return;
       const frame = requestAnimationFrame(() => {
         const section = sectionOf(to.path);
         if (!section) {
           if (known < total) void state().more();
           return;
         }
-        const lit = section.querySelector('.marked-lines');
-        const at = (lit ?? section).getBoundingClientRect();
+        reached = to;
+        const lit = () => section.querySelector('.marked-lines');
+        const at = (lit() ?? section).getBoundingClientRect();
         if (at.top >= 0 && at.top < window.innerHeight - 60) return;
-        if (lit) lit.scrollIntoView({ block: 'center' });
-        else section.scrollIntoView({ block: 'start' });
+        lead(() => lit() ?? section, lit() ? 'center' : 'start');
       });
       return () => cancelAnimationFrame(frame);
     },
@@ -85,9 +132,9 @@ export function Diff(props: { repo: Repo; diff: DiffData; ignoresSpace: boolean 
   /** The file at the upper edge of the window, by its place in the list. */
   const current = () => {
     const sections = [...(box?.querySelectorAll<HTMLElement>('.diff-file') ?? [])];
-    const at = sections.findIndex((section) => section.getBoundingClientRect().bottom > 60);
+    const at = sections.findIndex((section) => section.getBoundingClientRect().bottom > TOP);
     const top = sections[at]?.getBoundingClientRect().top ?? 0;
-    return { at: at < 0 ? sections.length : at, isAbove: top < -4, isBelow: top > 60 };
+    return { at: at < 0 ? sections.length : at, isAbove: top < -4, isBelow: top > TOP };
   };
   const step = (by: 1 | -1) => {
     const { at, isAbove, isBelow } = current();
