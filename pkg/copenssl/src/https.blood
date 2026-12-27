@@ -26,6 +26,7 @@ pub struct Request {
     pub body: str = "",
 }
 
+@derive(Copy, Eq, Show)
 pub struct Limits {
     /// For everything together, from the lookup of the name to the last byte.
     pub time_ms: u32 = 10_000,
