@@ -352,6 +352,7 @@ All branches and tags of two public repositories were pushed at once into a new 
 | Small pushes to another repository, alone and during that count | median 0.17 s and 0.19 s |
 | One more commit in that repository | counted 0.02 s after the push, in one try. At most about 0.3 s later is expected, as the thread looks every 0.25 s |
 | Stopping the server during a count | 0.1 s |
+| First start with 5,000 repositories of two commits that nobody had counted | about 20 repositories a second, while other programs used the disk |
 | Answer for a person, over HTTP, with 8.2 million commits in 4.0 million rows and 3,000 repositories | median 0.8 to 1.3 ms for a year, 0.3 ms for a day. The first ones took up to 45 ms |
 | The same for an organisation with 1,000 of these repositories | median 41 to 74 ms for a year, 2 ms for a day |
 

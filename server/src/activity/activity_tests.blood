@@ -75,10 +75,14 @@ priv fn push(branch: str, to: bs.vcs.ObjectId) -> i64 needs { sql.Db, std.sys.Cl
 }
 
 /// Does everything that the thread would do now. Answers how many repositories it counted as a whole.
-priv fn catch_up(l: bs.store.Layout) -> u64 needs { Parts } fails { bs.accounts.Problem } {
+priv fn settle(l: bs.store.Layout) -> u64 needs { Parts } fails { bs.accounts.Problem } {
     let n: u64 = 0
     let _ = follow(l)?
-    while next_behind()? is .Some(s) { bring_up(l, s)?; n += 1 }
+    loop {
+        let more = catch_up(l)?
+        if more == 0 { break }
+        n += more
+    }
     while clear_some()? {}
     n
 }
@@ -105,11 +109,11 @@ test "pushes add what is new, and everything else counts anew" {
             provide { bs.vcs.Engine.Of(git()?), bs.vcs.Git, csqlite.Open("", .{ access: .Memory }) } {
                 let repo = furnish(l, hash)?
                 // Nothing there: nothing to do.
-                assert catch_up(l)? == 0 && counted()? == ""
+                assert settle(l)? == 0 && counted()? == ""
                 let one = commit(repo, .None, "ada@example.org", 1)?
                 let two = commit(repo, .Some(one), "ADA@Example.org", 1)?
                 let _ = push("main", two)?
-                assert catch_up(l)? == 1 && counted()? == "ada@example.org 1 2"
+                assert settle(l)? == 1 && counted()? == "ada@example.org 1 2"
                 let first = tally()?
 
                 // A push adds, and moves the position with it.
@@ -118,22 +122,22 @@ test "pushes add what is new, and everything else counts anew" {
                 assert !follow(l)? && counted()? == "ada@example.org 1 2, bob@example.org 2 1" && position()? == last
                 // The same events once more, as after a crash or a restore.
                 let _ = sql"UPDATE event_consumers SET position = 0".exec()?
-                assert !follow(l)? && catch_up(l)? == 0 && counted()? == "ada@example.org 1 2, bob@example.org 2 1" && tally()? == first
+                assert !follow(l)? && settle(l)? == 0 && counted()? == "ada@example.org 1 2, bob@example.org 2 1" && tally()? == first
                 // Another branch does not count.
                 let side = commit(repo, .Some(one), "eve@example.org", 3)?
                 let _ = push("side", side)?
-                assert catch_up(l)? == 0 && counted()? == "ada@example.org 1 2, bob@example.org 2 1"
+                assert settle(l)? == 0 && counted()? == "ada@example.org 1 2, bob@example.org 2 1"
 
                 // A forced push.
                 let _ = push("main", side)?
-                assert follow(l)? && catch_up(l)? == 1 && counted()? == "ada@example.org 1 1, eve@example.org 3 1" && tally()? != first
+                assert follow(l)? && settle(l)? == 1 && counted()? == "ada@example.org 1 1, eve@example.org 3 1" && tally()? != first
                 assert sql"SELECT COUNT(*) FROM commit_tallies".scalar<i64>()? == 1 && sql"SELECT COUNT(*) FROM commit_addresses".scalar<i64>()? == 2
                 // Another default branch, one that is not there, and back.
                 let _ = push("next", three)?
                 for (branch, want) in [("next", "ada@example.org 1 2, bob@example.org 2 1"), ("none", ""), ("main", "ada@example.org 1 1, eve@example.org 3 1")] {
                     let _ = sql"UPDATE repositories SET default_branch = $branch".exec()?
                     let _ = bs.events.record("repository.updated", .Some(1), .None, .None, "{}")?
-                    let _ = catch_up(l)?
+                    let _ = settle(l)?
                     assert (branch.clone(), counted()?) == (branch.clone(), want.clone())
                 }
 
@@ -141,23 +145,23 @@ test "pushes add what is new, and everything else counts anew" {
                 let gone = "1".repeat(two.hex().len())
                 let _ = sql"UPDATE commit_tallies SET counted_to = $gone".exec()?
                 let _ = sql"DELETE FROM commit_counts WHERE day % 100 = 3".exec()?
-                assert catch_up(l)? == 1 && counted()? == "ada@example.org 1 1, eve@example.org 3 1"
+                assert settle(l)? == 1 && counted()? == "ada@example.org 1 1, eve@example.org 3 1"
                 // Somebody asks for it.
                 let _ = sql"UPDATE commit_counts SET commits = 99".exec()?
-                assert catch_up(l)? == 0 && want(.Some("ADA/Site"))? == 1 && want(.Some("ada/other"))? == 0 && want(.Some("ada"))? == 0
-                assert progress(.None)?.left == 1 && catch_up(l)? == 1 && counted()? == "ada@example.org 1 1, eve@example.org 3 1"
+                assert settle(l)? == 0 && want(.Some("ADA/Site"))? == 1 && want(.Some("ada/other"))? == 0 && want(.Some("ada"))? == 0
+                assert progress(.None)?.left == 1 && settle(l)? == 1 && counted()? == "ada@example.org 1 1, eve@example.org 3 1"
                 assert progress(.Some("ada/site"))? == Progress { repositories: 1, left: 0, problems: [] }
 
                 // Pushed while it was deleted, then restored.
                 let _ = sql"UPDATE repositories SET deleted_at = 1, purge_after = 2".exec()?
                 let _ = push("main", three)?
-                assert catch_up(l)? == 0
+                assert settle(l)? == 0
                 let _ = sql"UPDATE repositories SET deleted_at = NULL, purge_after = NULL".exec()?
-                let _ = catch_up(l)?
+                let _ = settle(l)?
                 assert counted()? == "ada@example.org 1 2, bob@example.org 2 1"
                 // Purged.
                 let _ = sql"DELETE FROM repositories".exec()?
-                assert catch_up(l)? == 0
+                assert settle(l)? == 0
                 for table in ["commit_tallies", "commit_counts", "commit_addresses", "commit_count_work"] {
                     assert sql"SELECT COUNT(*) FROM ${sql.ident(table)}".scalar<i64>()? == 0
                 }
@@ -174,15 +178,15 @@ test "a repository that cannot be read waits, and says why" {
         provide { bs.vcs.Engine.Of(git()?), bs.vcs.Git, csqlite.Open("", .{ access: .Memory }) } {
             let repo = furnish(l, .Sha1)?
             let _ = push("main", bs.vcs.ObjectId.parse("1".repeat(40)) ?? fail sql.Error.NotFound)?
-            assert catch_up(l)? == 1 && catch_up(l)? == 0 && counted()? == ""
+            assert settle(l)? == 1 && settle(l)? == 0 && counted()? == ""
             let p = progress(.None)?
             assert p.left == 0 && p.problems.len() == 1 && p.problems[0].repository == "Ada/site" && p.problems[0].reason != ""
             // A push that helps is counted when it is tried again.
             let one = commit(repo, .None, "ada@example.org", 1)?
             let _ = push("main", one)?
-            assert catch_up(l)? == 0
+            assert settle(l)? == 0
             let _ = sql"UPDATE commit_count_work SET last_error_at = last_error_at - $RETRY_MS".exec()?
-            assert catch_up(l)? == 1 && counted()? == "ada@example.org 1 1" && progress(.None)?.problems.is_empty()
+            assert settle(l)? == 1 && counted()? == "ada@example.org 1 1" && progress(.None)?.problems.is_empty()
         }
     }
 }

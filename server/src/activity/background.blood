@@ -22,13 +22,9 @@ pub fn follow_repositories(l: bs.store.Layout) needs { Parts } {
             if follow(l)? { compare_at = 0 }
             if std.sys.Clock.now() >= compare_at || is_somebody_waiting()? {
                 rubbish = true
-                if next_behind()? is .Some(s) {
-                    bring_up(l, s)?
-                    true
-                } else {
-                    compare_at = std.sys.Clock.now() + COMPARE_NS
-                    false
-                }
+                let more = catch_up(l)? > 0
+                if !more { compare_at = std.sys.Clock.now() + COMPARE_NS }
+                more
             } else if rubbish {
                 rubbish = clear_some()?
                 rubbish
@@ -95,14 +91,22 @@ priv fn is_somebody_waiting() -> bool needs { sql.Db } fails { bs.accounts.Probl
         WHERE w.is_wanted = 1 AND w.failures = 0 AND r.deleted_at IS NULL)")? == 1
 }
 
-/// The first repository that has to be counted and did not just fail.
-priv fn next_behind() -> Option<State> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
-    let now = bs.db.now()
-    for s in behind()? {
-        if s.failures > 0 && now < (s.last_error_at ?? 0) + distance(s.failures) { continue }
-        return .Some(s.clone())
+/// Counts every repository that is behind and did not just fail, and what is pushed meanwhile. Answers
+/// how many it took on. Afterwards some can be behind again.
+priv fn catch_up(l: bs.store.Layout) -> u64 needs { Parts } fails { bs.accounts.Problem } {
+    let n: u64 = 0
+    for old in behind()? {
+        if bs.vcs.Engine.is_halted() { break }
+        if old.failures > 0 && bs.db.now() < (old.last_error_at ?? 0) + distance(old.failures) { continue }
+        let _ = follow(l)?
+        // Much can have happened since the list was made.
+        let id = old.id
+        let now = states(sql"(r.id = $id)")?
+        if now.is_empty() || is_current(now[0]) { continue }
+        bring_up(l, now[0].clone())?
+        n += 1
     }
-    .None
+    n
 }
 
 /// How long to wait after so many failures in a row.
