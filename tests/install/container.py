@@ -251,12 +251,13 @@ def test(c, asked, home):
     all_of(acknowledged)
     print(f"        upgraded: {len(at_the_stop)} pushes acknowledged before it stopped, {len(acknowledged)} at the end, none lost")
 
-    def healthy():
-        said = json.loads(c.run(*c.engine, "inspect", c.container()).stdout)[0]["State"]
+    def healthy(service="blood-source"):
+        said = json.loads(c.run(*c.engine, "inspect", c.container(service)).stdout)[0]["State"]
         return said.get("Health", said.get("Healthcheck", {})).get("Status") == "healthy"
 
     c.run(*c.engine, "exec", c.container(), "/usr/libexec/blood-source/healthcheck")
     c.wait_until(healthy)
+    c.wait_until(lambda: healthy("ssh"))
 
     # Back to the old version, with everything up to the moment when it stopped.
     c.documented(2, made)
