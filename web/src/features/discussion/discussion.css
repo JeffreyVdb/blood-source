@@ -580,6 +580,7 @@ button.reaction:hover {
 @media (max-width: 640px) {
   .writing-buttons {
     flex-wrap: nowrap;
+    min-width: 0;
   }
   .writing-buttons > .icon-button {
     flex: 0 1 40px;

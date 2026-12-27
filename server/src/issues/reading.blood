@@ -184,18 +184,17 @@ priv fn account_named(name: str) -> Option<i64> needs { sql.Db } fails { bs.work
     if found.get_view(0) is .Some(id) { .Some(id.to_owned()) } else { .None }
 }
 
-/// Whether the account may write to the repository, so that it can work on issues there.
-priv fn is_writer(account: i64, repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    let found = bs.accounts.load_actor(account) catch { bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e), _ => fail bs.work.Failure.NotFound }
-    let .Some(a) = found else { return false }
-    let them = bs.access.Subject.Known { account: bs.access.Account { id: a.id, is_admin: a.is_admin, belongs_to: a.owner_id }, credential: .Person }
+/// Whether the account may write to the repository, so that it can work on issues there, as far as `asker` may know it.
+priv fn is_writer(asker: Option<i64>, account: i64, repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.accounts.subject_for(asker, account) catch { bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e), _ => fail bs.work.Failure.NotFound }
+    let .Some(them) = found else { return false }
     let there = bs.repositories.look_up(them, repository) catch { e => fail bs.work.Failure.Database(e) }
     if there is .Some(k) { k.repository.permission.includes(.Write) } else { false }
 }
 
 priv fn is_assignable(who: bs.access.Subject, repository: i64, name: str) -> bool needs { sql.Db } fails { bs.work.Failure } {
     enter(who, repository)?.require(.ManageIssues)?
-    if account_named(name)? is .Some(id) { is_writer(id, repository)? } else { false }
+    if account_named(name)? is .Some(id) { is_writer(who.account_id(), id, repository)? } else { false }
 }
 
 /// Deletes for good what was deleted long enough ago, in small steps so that others can write in

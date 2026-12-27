@@ -21,6 +21,8 @@ import { LOOKS } from './Glance';
 import { MergeForm } from './MergeForm';
 import { offerOf, quoted, standingOf, type Standing } from './standing';
 
+type Method = 'POST' | 'PUT' | 'DELETE' | 'PATCH';
+
 const HEADINGS: Record<Standing, string> = {
   merged: t.isMerged,
   closed: t.isClosed,
@@ -35,6 +37,13 @@ const HEADINGS: Record<Standing, string> = {
   ready: t.isReady,
 };
 
+/** Why it does not follow its branch, by the code of the server. */
+const PAUSES: Record<string, string> = {
+  'head-private': t.pausedPrivate,
+  'head-stays-private': t.pausedForGood,
+  'head-unreadable': t.pausedUnreadable,
+};
+
 /** Says whether it can be merged, what is missing, and lets those who may do something about it. */
 export function MergeBox(props: { data: MergeData }) {
   const { run, busy, error } = createAct();
@@ -45,12 +54,14 @@ export function MergeBox(props: { data: MergeData }) {
   const standing = () => standingOf(props.data);
   const isOpen = () => merge().state === 'open';
   const pull = () => `${forgejo(repo())}/pulls/${merge().number}`;
-  const act = (key: string, method: 'POST' | 'DELETE' | 'PATCH', path: string, body?: object) => {
+  const act = (key: string, method: Method, path: string, body?: object) => {
     const of = repo();
     return run(key, () => changeIn(of, method, path, body));
   };
   const branch = (method: 'POST' | 'DELETE') =>
     act('branch', method, `${ours(repo())}/pulls/${merge().number}/branch`);
+  const share = (method: 'PUT' | 'DELETE') =>
+    act('share', method, `${ours(repo())}/pulls/${merge().number}/shared-head`);
   const head = () => headName(repo(), merge().head);
 
   return (
@@ -109,6 +120,37 @@ export function MergeBox(props: { data: MergeData }) {
               }
             >
               <p>{t.draftAbout}</p>
+            </Point>
+          </Show>
+          <Show when={merge().head.paused}>
+            {(code) => (
+              <Point
+                look="running"
+                end={
+                  <Show when={merging().may_share_head}>
+                    <ActButton busy={busy('share')} onClick={() => void share('PUT')}>
+                      {t.shareHead}
+                    </ActButton>
+                  </Show>
+                }
+              >
+                <p>{PAUSES[code()] ?? t.paused}</p>
+                <Show when={merging().may_share_head}>
+                  <p class="muted">{t.shareHeadAbout({ branch: () => <code>{head()}</code> })}</p>
+                </Show>
+              </Point>
+            )}
+          </Show>
+          <Show when={merging().may_unshare_head}>
+            <Point
+              look="skipped"
+              end={
+                <ActButton busy={busy('share')} onClick={() => void share('DELETE')}>
+                  {t.unshareHead}
+                </ActButton>
+              }
+            >
+              <p>{t.isShared}</p>
             </Point>
           </Show>
           <Fit data={props.data} />

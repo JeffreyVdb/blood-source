@@ -71,8 +71,9 @@ export function GiveReview(props: { here: Here; onClose: () => void }) {
         await changeIn(here.repo(), 'POST', at(), {
           verdict: said,
           body: review,
-          // What was looked at. If somebody pushed since, the server says so.
+          // What was looked at. If somebody pushed or changed the base since, the server says so.
           commit: here.talks().head,
+          base: here.merge().base,
         });
       } catch (error) {
         return lookAgain(error, review);

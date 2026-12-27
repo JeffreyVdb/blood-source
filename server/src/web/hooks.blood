@@ -248,6 +248,10 @@ pub struct OwnHook {
     /// Of the last delivery that is over: `done` or `failed`.
     last_state: Option<str>,
     last_at: Option<str>,
+    /// Who made it, or changed its address last. The server sends what they may read.
+    maker: Option<str>,
+    /// Why the server switched it off: `maker`, who may not administer this place any more. Nothing if somebody did.
+    off_because: Option<str>,
 }
 
 pub fn own_shape(h: bs.hooks.Hook) -> OwnHook {
@@ -256,6 +260,7 @@ pub fn own_shape(h: bs.hooks.Hook) -> OwnHook {
         has_secret: h.has_secret, has_authorization: h.has_authorization, events: h.wanted(), branch_filter: h.branch_filter.clone(), is_active: h.is_active,
         created_at: bs.web.time_text(h.created_at), updated_at: bs.web.time_text(h.updated_at),
         last_state: if h.last_state == "" { .None } else { .Some(h.last_state.clone()) }, last_at: bs.web.time_or_none(h.last_at),
+        maker: h.maker.clone(), off_because: h.off_because.clone(),
     }
 }
 

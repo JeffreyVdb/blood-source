@@ -197,12 +197,12 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Changing | `has_wiki: true` and the like, `template: true` and `mirror_interval` are refused, because there is none of that yet. The settings are in [a table of their own](#settings-of-a-repository-where-blood-source-differs) |
 | What a repository has | `has_wiki`, `has_releases`, `has_packages` and `has_actions` are false until they exist |
 | `size` | In KiB, as last measured |
-| Transferring | Happens at once, with 202. The receiver is yourself or an organisation in which you may create repositories. `transfer/accept` and `reject` do not exist, and `team_ids` is refused |
+| Transferring | Happens at once, with 202. The receiver is yourself or an organisation in which you may create repositories. `transfer/accept` and `reject` do not exist, and `team_ids` is refused. Orders to merge automatically end, and roles go from the lists of protected branches |
 | Deleting | Hides it for 30 days, see below |
 | An earlier name | 307 to the same address with the new name, for all methods and only for those who may read it. Not 301, because another repository can take the name |
 | Archived | Changes are refused with 423 |
 | Search | `uid` finds only what the account owns. That somebody helps elsewhere is not told. Nothing is a mirror, template, starred, or has a topic. `mode=fork` finds forks and `mode=source` everything else, as far as you may know that something is a fork |
-| Collaborators | Only administrators of the repository see the list. Others can ask for their own `permission` |
+| Collaborators | Only administrators of the repository see the list. Others can ask for their own `permission`. `permission` says `none` for a disabled account, and for an administrator of the server unless an administrator asks |
 | `assignees` | The people and agents who may write, for those who may write themselves |
 | `stargazers`, `subscribers`, `topics`, `languages` | Empty. `languages` is an empty object, because nobody counts them yet |
 | Branches | `user_can_push` and `user_can_merge` say what the rule allows whoever asks, without what a merge request needs besides. `effective_branch_protection_name` is only for those who may write. `POST` and `PATCH` check whether another name is in the way: 409, and 422 when renaming. Renaming the default branch makes the new one the default |
@@ -214,7 +214,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Comparing | At most 250 commits, `total_commits` counts all. `base...head` starts where the two parted, `base..head` compares them directly |
 | Forks | 202 when the copy is complete. One for each owner, 409 for another; one's own repository cannot be forked, 422. A fork of a private repository is private for ever: `private: false` is 422. `fork`, `parent` and `forks_count` count only what you may read, so a fork of a repository that is hidden from you looks like any other. The `parent` of a `parent` is null |
 | `sync_fork`, `merge-upstream` | Both do the same: move a branch of the fork to where the original has it, only if that loses nothing, or create it. It is a push of whoever asks, so the rules of the fork hold. If the fork has commits of its own there, `sync_fork` answers 400 and `merge-upstream` 409, also with `ff_only: false`: merge with Git and push. `merge_type` is `fast-forward` or `up-to-date`. A repository that is no fork, or whose original is hidden from you, answers 400 |
-| `branch_protections` | The fields of Forgejo and of Gitea. `apply_to_admins` and `block_admin_merge_override` are one switch, and two different values are 422. What is not enforced cannot be switched on: `require_signed_commits`, `push_whitelist_deploy_keys`, `force_push_allowlist_deploy_keys`, `block_on_codeowner_reviews`, `require_merge_queue` and `merge_queue` are refused with 422, and nothing is stored. The rules are for administrators of the repository. Teams are the roles of the organisation, and one that is listed includes those above it. An `id` is there besides, for `branch_protections/priority` |
+| `branch_protections` | The fields of Forgejo and of Gitea. `apply_to_admins` and `block_admin_merge_override` are one switch, and two different values are 422. What is not enforced cannot be switched on: `require_signed_commits`, `push_whitelist_deploy_keys`, `force_push_allowlist_deploy_keys`, `block_on_codeowner_reviews`, `require_merge_queue` and `merge_queue` are refused with 422, and nothing is stored. The rules are for administrators of the repository. Teams are the roles of the organisation, and one that is listed includes those above it. An `id` is there besides, for `branch_protections/priority`. `ignore_pusher_approvals` is ours: the approval of whoever pushed the newest version does not count. Without it nothing changes for a client |
 | Patterns of branches and files | `*` is anything but `/`, `**` anything. `?`, brackets, braces and backslashes are refused with 422 rather than read in another way than expected |
 | `statuses/{sha}`, `commits/{ref}/status`, `commits/{ref}/statuses` | Reporting needs the full id of a commit that is in the repository. `target_url` has to begin with `http://` or `https://`. For each commit there are at most 1000 contexts (422), and the last 100 reports of each: older ones go. A warning or a skipped check does not stop a merge |
 | `git/trees` | `per_page` up to 10,000. By name, or by the id of a commit or directory |
@@ -288,7 +288,7 @@ Where Forgejo and Gitea ask for different things, both are accepted:
 | Where | Forgejo | Gitea |
 |---|---|---|
 | Listing | `base` | `base_branch` |
-| Creating | | `allow_maintainer_edit`. `reviewers` and `team_reviewers` are refused with 422 for now |
+| Creating | | `allow_maintainer_edit`. `reviewers`. `team_reviewers` with a name in it is refused with 422 |
 | Changing | | `content_version`: 409 if somebody changed the title or text since then, and nothing is changed |
 | Merging | `Do`, `MergeTitleField`, `MergeMessageField`, `MergeCommitID` | `do`, `merge_title_field`, `merge_message_field`, `merge_commit_id` |
 | The answer to merging | 200 | 200, or 201 if it waits for checks: here the same |
@@ -303,6 +303,10 @@ Where Forgejo and Gitea ask for different things, both are accepted:
 | Messages of merges | Ours: `Merge !5: title`, with `Merge-request:` and `Reviewed-by:` below. For a squash `title (!5)`, the subjects of the commits and `Co-authored-by:` |
 | `additions`, `deletions`, `changed_files` | Null if counting took longer than 5 seconds for one answer |
 | `head.ref` | `refs/pull/{index}/head` if the branch is gone. `head.repo` is null if the fork is gone, or if whoever asks may not read it |
+| From a private fork into a public repository | `POST P` answers 403 with `head-private`, because everybody could read those commits then. At our own address, `share_head: true` agrees to it. [Commits between repositories](ISSUES-AND-MERGE-REQUESTS.md#commits-between-repositories) says when a merge request stops following its branch. `head.sha` is then what was shown last |
+| `Do: manually-merged` | Whoever may not merge by the rules of the branch cannot record a merge by hand either, and `MergeCommitID` has to be able to have done it: 405 with `commit-too-old` for one from before the merge request. The public documentation of Forgejo and Gitea does not say what they do in these cases, and we have not compared it |
+| Orders to merge automatically | End when the token that gave them is revoked or has ended, when somebody without write access changes title or text, when it becomes a draft, and with a transfer. `auto_merge` is null then |
+| Reviews | `stale` is also true if the merge request goes into another branch than the one that the review was given for |
 | `diff_url`, `patch_url` | Lead to the addresses in the API |
 | `files` | At most 3000. All values of `whitespace` but `show-all` do the same |
 
@@ -331,6 +335,8 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 | `repos/{owner}/{repo}/issues/{n}/tick`, `.../issues/comments/{id}/tick` | `POST {"task", "done", "content_version"}` ticks one box of a text, counted from 0. 409 if the text changed meanwhile |
 | `repos/{owner}/{repo}/issue-choices`, `.../find-issues?q=` | What an issue can get, and issues by number or title: for lists to choose from. [WEB.md](WEB.md#issues-labels-and-milestones) has them |
 | `repos/{owner}/{repo}/deleted-issues`, `.../issues/{n}/deleted-comments` | What you may bring back |
+| `repos/{owner}/{repo}/pulls` | `POST` as at `/api/v1`, with `share_head`: that everybody who can read this repository may read the commits of the private one that they come from |
+| `repos/{owner}/{repo}/pulls/{index}/shared-head` | `PUT` agrees to the same later, and `DELETE` takes it back. For those who may write to the repository of the branch |
 | `repos/{owner}/{repo}/pulls/{index}/branch` | `DELETE` deletes the branch of a merge request, if nothing was pushed to it that the server has not seen, and `POST` brings it back |
 | `repos/{owner}/{repo}/issues/{index}/brief`, `repos/{owner}/{repo}/pulls/{index}/brief`, `waiting` | One issue, one merge request and what waits for whoever asks, each in one request: [AGENT-ACCESS.md](AGENT-ACCESS.md#one-request-for-each-question) |
 | `invitations`, `invitations/{id}` | For administrators: list, create, revoke. The code is shown once |
@@ -347,10 +353,10 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 | `GET P/reviews/{id}/comments` | both | Yes |
 | `POST P/reviews/{id}/comments`, `GET`, `DELETE P/reviews/{id}/comments/{comment}` | Forgejo | Yes. Adding is for the author of the review |
 | `POST P/reviews/{id}/dismissals`, `/undismissals` | both | Yes, for administrators and for one's own |
-| `POST`, `DELETE P/requested_reviewers` | both | Yes, for people and agents. `team_reviewers` with a name in it is refused with 422 |
+| `POST`, `DELETE P/requested_reviewers` | both | Yes, for people and agents. `team_reviewers` with a name in it is refused with 422. Whoever may not write can only name people that they can know of there, see [Rights](ISSUES-AND-MERGE-REQUESTS.md#rights) |
 | `POST P/comments/{id}/replies` | Gitea | Yes |
 | `POST repos/{owner}/{repo}/pulls/comments/{id}/resolve`, `/unresolve` | Gitea | Yes |
-| `GET repos/{owner}/{repo}/reviewers` | both | The people and agents who may write, for whoever may write. Everybody who can read can be asked |
+| `GET repos/{owner}/{repo}/reviewers` | both | The people and agents who may write, for whoever may write. Everybody who can read can be asked by those who may write |
 
 - The shared operations name the same success codes in both descriptions, so nothing had to be decided. Gitea names no codes for failures. We answer with those of Forgejo's description, also where our own addresses say 409: here that is 422.
 - `position` and `original_position` are the **first** line on the new and on the old side, and the other one is 0. `extra_lines_count` is the number of lines after it, as in Forgejo. Gitea does not have this field.

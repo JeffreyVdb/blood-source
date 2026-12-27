@@ -747,6 +747,55 @@ class Trouble(Case):
                 w.git("bob", "push", "-q", w.url(f"bob/{way}", "bob", way), "main", cwd=w.work / way)
                 self.assertEqual(len(w.check(r)), 1)
 
+    def test_rights_that_end_during_a_push(self):
+        """Who pushes is looked up again when everything has arrived, also what they came in with."""
+        w = self.world(passwords=True)
+        w.add_person("ann")
+
+        def change(text, *values):
+            db = sqlite3.connect(w.data / "blood-source.db", timeout=20)
+            with db:
+                db.execute(text, values)
+            db.close()
+
+        of = lambda name: w.query("SELECT id FROM accounts WHERE name = ?", name)[0][0]
+        ways = {
+            "nothing": lambda who, way: None,
+            "credential": lambda who, way: change(f"DELETE FROM {'tokens' if way == 'http' else 'ssh_keys'} WHERE account_id = ?", of(who)),
+            "expiry": lambda who, way: change("UPDATE tokens SET expires_at = 1 WHERE account_id = ?", of(who)),
+            "scopes": lambda who, way: change("UPDATE tokens SET scopes = 'read:repository' WHERE account_id = ?", of(who)),
+            "account": lambda who, way: w.admin("person", "disable", who),
+            "administrator": lambda who, way: w.admin("person", "unset-admin", who),
+            "collaborator": lambda who, way: w.ask("bob", "DELETE", f"repos/bob/{who}/collaborators/{who}", want=204),
+        }
+        here = w.make("late", size=20_000_000)
+        jobs = []
+        for way in WAYS:
+            for what in ways:
+                if way == "ssh" and what in ("expiry", "scopes"):
+                    continue
+                who = f"{what}-{way}"
+                w.add_person(who, password=False)
+                r = w.create(who)["id"]
+                if what == "administrator":
+                    w.admin("person", "set-admin", who)
+                else:
+                    w.ask("bob", "PUT", f"repos/bob/{who}/collaborators/{who}", {"permission": "write"}, 204)
+                job = w.start_git(who, "push", "-q", w.url(f"bob/{who}", who, way), "main", cwd=here)
+                where = w.directory(r)
+                until(lambda: any(f.stat().st_size > 200_000 for f in where.rglob("tmp_pack_*")))
+                os.killpg(job.pid, signal.SIGSTOP)
+                jobs.append((what, way, who, r, job))
+        for what, way, who, _, _ in jobs:
+            ways[what](who, way)
+        for what, way, who, r, job in jobs:
+            with self.subTest(what=what, way=way):
+                os.killpg(job.pid, signal.SIGCONT)
+                out, _ = job.communicate(timeout=60)
+                self.assertEqual(job.returncode == 0, what == "nothing", out)
+                until(lambda: w.query("SELECT count(*) FROM pushes WHERE state = 'open' AND repository_id = ?", r) == [(0,)])
+                self.assertEqual(len(w.check(r)), int(what == "nothing"))
+
     def test_a_server_that_stops(self):
         for way in WAYS:
             with self.subTest(way=way):

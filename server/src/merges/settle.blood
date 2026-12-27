@@ -16,16 +16,31 @@ pub fn settle(repository: i64, push: i64, changes: [bs.pushes.Change]) needs { s
     if m.repository_id != repository || m.merged_at is .Some(_) { return }
     for c in changes {
         if c.name != "$BRANCHES${m.base_branch}" || c.new != .Some(t.new_target.clone()) { continue }
-        let by = bs.work.first<Actor>(sql"SELECT account_id FROM pushes WHERE id = $push")?
+        let by = bs.work.first<Giver>(sql"SELECT account_id, token_id FROM pushes WHERE id = $push")?
         mark_merged(m, Merged {
-            by: if by is .Some(a) { a.account_id } else { .None }, method: t.method.clone(), head: t.head_commit.clone(), commit: t.new_target.clone(),
+            by: if by is .Some(a) { a.account_id } else { .None }, who: if by is .Some(a) { right_now(a)? } else { .None },
+            method: t.method.clone(), head: t.head_commit.clone(), commit: t.new_target.clone(),
             onto: c.old.clone(), by_hand: false,
         })?
     }
 }
 
+/// Who gave the order for a merge or moved a branch, as the push has it.
+@derive(sql.Row, Copy)
+priv struct Giver { account_id: Option<i64>, token_id: Option<i64> }
+
+/// With the rights that they have now, and with no more than the token has that they came with. `None` if they may do
+/// nothing any more, or the token is gone.
+priv fn right_now(g: Giver) -> Option<bs.access.Subject> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let account = g.account_id ?? return .None
+    let person = subject_of(account)? ?? return .None
+    with_token(person, g.token_id)?
+}
+
 priv struct Merged {
     by: Option<i64>,
+    /// Who closes the issues that it names.
+    who: Option<bs.access.Subject>,
     method: str,
     head: str,
     commit: str,
@@ -46,27 +61,24 @@ priv fn mark_merged(m: MergeRequest, d: Merged) needs { sql.Db, std.sys.Clock } 
     let _ = bs.issues.note(id, "merged", d.by, "{$what}")?
     bs.board.follow_state(id, true)?
     bs.work.tell("merge.merged", m.repository_id, d.by, "{${about(m)},$what}")?
-    close_issues(m, d.by)?
+    close_issues(m, d.who, d.by)?
 }
 
 /// Closes what the merge request says that it closes, if it was merged into the default branch and whoever
-/// merged it may close that.
-priv fn close_issues(m: MergeRequest, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+/// merged it may close that, with the token they used if there was one. The merge is done, whether they may or not.
+priv fn close_issues(m: MergeRequest, merger: Option<bs.access.Subject>, by: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let is_default = bs.work.number(sql"SELECT count(*) FROM repositories WHERE id = ${m.repository_id} AND default_branch = ${m.base_branch}")? == 1
     if !is_default { return }
-    let .Some(account) = by else { return }
-    let .Some(who) = subject_of(account)? else { return }
+    let .Some(who) = merger else { return }
     for issue in bs.references.to_close(who, m.id)? { let _ = bs.issues.close(issue, by, .Done, .Merge { issue: m.id })? }
 }
 
 /// An account as if it asked in person, with the rights that it has at this moment. `None` if it may do
 /// nothing any more.
 priv fn subject_of(account: i64) -> Option<bs.access.Subject> needs { sql.Db } fails { bs.work.Failure } {
-    let found = bs.accounts.load_actor(account) catch {
+    bs.accounts.subject_of(account) catch {
         bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
         // Nothing else happens when a row is read.
         _ => fail bs.work.Failure.Git { reason: "the account $account cannot be read" },
     }
-    let .Some(a) = found else { return .None }
-    .Some(.Known { account: bs.access.Account { id: a.id, is_admin: a.is_admin, belongs_to: a.owner_id }, credential: .Person })
 }

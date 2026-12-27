@@ -98,6 +98,7 @@ export function EditText(props: {
         label={props.label}
         labelled="hidden"
         value={body}
+        hint={body ? t.staysVisible : undefined}
         people={props.people}
         busy={busy()}
         error={at(name)}

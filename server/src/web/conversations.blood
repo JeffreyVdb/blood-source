@@ -54,7 +54,7 @@ priv struct NewAnswer { body: str, pending: Option<bool> }
 @derive(std.Json)
 priv struct Changed { body: str, version: Option<i64> }
 @derive(std.Json)
-priv struct Verdict { verdict: str, body: Option<str>, commit: Option<str> }
+priv struct Verdict { verdict: str, body: Option<str>, commit: Option<str>, base: Option<str> }
 @derive(std.Json)
 priv struct Reacted { content: str }
 
@@ -143,22 +143,23 @@ priv struct DraftShape { pending_review: Option<OwnReview> }
 @derive(std.Json)
 priv struct RevisionShape { body: str, edited_by: Option<str>, edited_at: str }
 
-/// Names of accounts that were looked up for an answer.
+/// Names of accounts that were looked up for an answer. Whoever may read what somebody wrote may know who that is, also
+/// with a token that is for repositories only and not for accounts.
 priv struct Names { priv known: Map<i64, Option<str>> }
 
-priv fn Names.find(mut n: Names, who: bs.access.Subject, id: i64) -> Option<str> needs { bs.web.Services } fails { bs.accounts.Problem } {
+priv fn Names.find(mut n: Names, id: i64) -> Option<str> needs { bs.web.Services } fails { bs.accounts.Problem } {
     if n.known.lookup(id) is .Some(found) { return found }
-    let found: Option<str> = match try bs.accounts.Accounts.get(who, id) {
-        .Ok(a) => .Some(a.name.clone()),
-        .Err(.NotFound) => .None,
-        .Err(e) => fail e,
+    let found: Option<str> = match try bs.issues.Issues.people([id]) {
+        .Ok(all) => if all.get_view(0) is .Some(a) { .Some(a.name.clone()) } else { .None },
+        .Err(.Database(e)) => fail bs.accounts.Problem.Database(e),
+        .Err(_) => .None,
     }
     n.known.insert(id, found.clone())
     found
 }
 
-priv fn Names.maybe(mut n: Names, who: bs.access.Subject, id: Option<i64>) -> Option<str> needs { bs.web.Services } fails { bs.accounts.Problem } {
-    if id is .Some(one) { n.find(who, one)? } else { .None }
+priv fn Names.maybe(mut n: Names, id: Option<i64>) -> Option<str> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    if id is .Some(one) { n.find(one)? } else { .None }
 }
 
 /// Texts as people write them, as HTML that is safe to put into our page. What they mention becomes links, as
@@ -177,9 +178,9 @@ priv fn own_reviews(call: httpd.Call, at: bs.web.At, all: Vec<bs.reviews.Review>
 
 priv fn own_review(at: bs.web.At, r: bs.reviews.Review, html: str, mut names: Names) -> OwnReview needs { bs.web.Services } fails { bs.accounts.Problem } {
     OwnReview {
-        id: r.id, author: names.find(at.who, r.author_id)?, state: r.state.word(), body: r.body.clone(), html: html.clone(), version: r.version,
+        id: r.id, author: names.find(r.author_id)?, state: r.state.word(), body: r.body.clone(), html: html.clone(), version: r.version,
         commit: r.commit_id.clone(), stale: r.is_stale, comments: r.comments, submitted_at: bs.web.time_or_none(r.submitted_at),
-        edited_at: bs.web.time_or_none(r.edited_at), dismissed_at: bs.web.time_or_none(r.dismissed_at), dismissed_by: names.maybe(at.who, r.dismissed_by)?,
+        edited_at: bs.web.time_or_none(r.edited_at), dismissed_at: bs.web.time_or_none(r.dismissed_at), dismissed_by: names.maybe(r.dismissed_by)?,
         dismiss_reason: r.dismiss_reason.clone(),
     }
 }
@@ -189,7 +190,7 @@ priv fn talk_shapes(call: httpd.Call, at: bs.web.At, t: bs.reviews.Talks, mut na
     let html = html_of(call, at, [c.body.clone() for c in t.comments])?
     let reactions: Map<i64, Vec<Reactions>> = Map.new()
     for r in t.reactions {
-        let Some(name) = names.find(at.who, r.account_id)? else { continue }
+        let Some(name) = names.find(r.account_id)? else { continue }
         let all = reactions.lookup(r.line_id) ?? []
         let there = false
         for i in 0..all.len() {
@@ -212,7 +213,7 @@ priv fn talk_shapes(call: httpd.Call, at: bs.web.At, t: bs.reviews.Talks, mut na
             let spot: Option<Now> = if c.now() is .Some(s) { .Some(Now { path: s.path.clone(), first: s.range.first, last: s.range.last }) } else { .None }
             out.push(Talk {
                 id: c.id, path: c.path.clone(), side: c.side.clone(), first: c.first_line, last: c.last_line, commit: c.head_commit.clone(), base_commit: c.base_commit.clone(),
-                hunk: c.hunk.clone(), outdated: spot is .None, now: spot, resolved: c.resolved_at is .Some(_), resolved_by: names.maybe(at.who, c.resolved_by)?,
+                hunk: c.hunk.clone(), outdated: spot is .None, now: spot, resolved: c.resolved_at is .Some(_), resolved_by: names.maybe(c.resolved_by)?,
                 resolved_at: bs.web.time_or_none(c.resolved_at),
                 can_resolve: !c.is_pending && living.contains(c.thread) && me is .Some(_) && (t.is_author || t.may_moderate || me == .Some(c.author_id)),
                 pending: c.is_pending, comments: [],
@@ -221,7 +222,7 @@ priv fn talk_shapes(call: httpd.Call, at: bs.web.At, t: bs.reviews.Talks, mut na
         if out.is_empty() { continue }
         let deleted = c.deleted_at is .Some(_)
         let mine = me is .Some(_) && (me == .Some(c.author_id) || t.may_moderate)
-        let author: Option<str> = if deleted { .None } else { names.find(at.who, c.author_id)? }
+        let author: Option<str> = if deleted { .None } else { names.find(c.author_id)? }
         let last = out.len() - 1
         out[last].comments.push(Said {
             id: c.id, review: c.review_id, author, body: c.body.clone(), html: html[i].clone(), version: c.version, created_at: bs.web.time_text(c.created_at),
@@ -330,13 +331,13 @@ priv fn draft(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, id: u32) n
             let b = bs.web.read_large_json<Verdict>(mut call, MOST_WORDS)?
             let state = bs.reviews.state_named(b.verdict) ?? fail bs.web.refuse(422, .BadVerdict)
             if state == .Pending { fail bs.web.refuse(422, .BadVerdict) }
-            let commit = b.commit.clone() ?? ""
+            let (commit, base) = (b.commit.clone() ?? "", b.base.clone() ?? "")
             let review = if mine is .Some(r) {
-                bs.web.from_work(try bs.reviews.Reviews.submit(at.who, at.git, of, r.id, state, b.body, commit, seen))?
+                bs.web.from_work(try bs.reviews.Reviews.submit(at.who, at.git, of, r.id, state, b.body, commit, base, seen))?
                 r.id
             } else {
                 // Nothing was drafted: a verdict needs no draft.
-                bs.web.from_work(try bs.reviews.Reviews.create(at.who, at.git, of, bs.reviews.NewReview { state, body: b.body.clone() ?? "", commit }))?
+                bs.web.from_work(try bs.reviews.Reviews.create(at.who, at.git, of, bs.reviews.NewReview { state, body: b.body.clone() ?? "", commit, base }))?
             }
             reply_own(mut call, at, of, review)?
         },
@@ -378,6 +379,6 @@ priv fn reply_own(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, id: i6
 priv fn reply_revisions(mut call: httpd.Call, at: bs.web.At, all: Vec<bs.reviews.Revision>) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
     let names = Names { known: Map.new() }
     let out: Vec<RevisionShape> = []
-    for r in all { out.push(RevisionShape { body: r.body.clone(), edited_by: names.maybe(at.who, r.edited_by)?, edited_at: bs.web.time_text(r.edited_at) }) }
+    for r in all { out.push(RevisionShape { body: r.body.clone(), edited_by: names.maybe(r.edited_by)?, edited_at: bs.web.time_text(r.edited_at) }) }
     bs.web.reply_json(mut call, 200, out)?
 }

@@ -25,4 +25,6 @@ Source: the API description that Forgejo 17.0.4 publishes under the MIT licence 
 | Actions | On, secrets, variables, runners, approval for outside contributors | 5 |
 | Packages | On, linked packages | 7b |
 
+**What a transfer ends**: orders to merge automatically, roles in the rules of branches, and that maintainers may push to the branches of open merge requests from forks. Webhooks stay if whoever made them administers the repository afterwards too. Otherwise they are switched off, and the settings say why. The page says all this before one confirms. The reasons are in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md).
+
 **Left out on purpose:** Git hooks that administrators type in on a page. They run any command on the server, and Forgejo's own documentation warns about them. Webhooks and Actions do the same work more safely.

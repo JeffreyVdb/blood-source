@@ -254,11 +254,13 @@ priv fn on_repository(who: Subject, action: Action, r: Repository) -> Verdict {
         _ => return .Refuse(.Permission),
     }
     if !has.includes(needs) { return if who is .Stranger { .Refuse(.SignIn) } else { .Refuse(.Permission) } }
+    // A token for some repositories writes nowhere else, not even an issue in a public one.
+    let is_reading = action == .ReadRepository || action == .ReadIssues
+    if is_limited(who) && !r.in_token && !is_reading { return .Refuse(.Permission) }
     let area: Area = match action { .ReadIssues | .Discuss | .ManageIssues => .Issue, _ => .Repository }
-    let reads = action == .ReadRepository || action == .ReadIssues
-    let scoped = with_scope(who, area, !reads)
+    let scoped = with_scope(who, area, !is_reading)
     if scoped != .Allow { return scoped }
-    if r.is_archived && !reads && action != .ArchiveRepository && action != .OwnRepository { return .Refuse(.Archived) }
+    if r.is_archived && !is_reading && action != .ArchiveRepository && action != .OwnRepository { return .Refuse(.Archived) }
     .Allow
 }
 

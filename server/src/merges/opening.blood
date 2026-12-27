@@ -36,7 +36,13 @@ priv fn see_prospect(who: bs.access.Subject, repository: i64, base: str, h: Head
     if from.id != r.id { git.beside = .Some(place_of(from.id)?.dir.clone()) }
     let (b, h_id) = (id_of(base_tip)?, id_of(head_tip)?)
     let merge_base = asked(try bs.vcs.VersionControl.merge_base(git, b, h_id))?
-    Prospect { git, base: b, head: h_id, merge_base, existing: open_one(r.id, base, from.id, h.branch, 0)? }
+    let barrier: Option<bs.repositories.Barrier> = if from.id == r.id { .None } else {
+        barred(bs.repositories.Passage { from: from.id, to: r.id, who: .Some(who.clone()), shared_by: .None, is_proposed: true })?
+    }
+    Prospect {
+        git, base: b, head: h_id, merge_base, existing: open_one(r.id, base, from.id, h.branch, 0)?, barrier,
+        may_share: barrier == .Some(.Private) && able(who, from.id, .WriteRepository)?,
+    }
 }
 
 /// The number of an open merge request for these two branches, other than `not`.
@@ -50,7 +56,8 @@ priv fn open_one(repository: i64, base: str, from: i64, branch: str, not: i64) -
 /// 1. Rights on both repositories, both branches, and whether there is anything to merge.
 /// 2. The commits of a fork are fetched. A ref of the server keeps the head from now on, for as long as
 ///    everything that a push replaced.
-/// 3. The rows, in one transaction.
+/// 3. The rows, in one transaction. All of it was tried before step 2, so that nothing is fetched and kept for a merge
+///    request that cannot be. If it does not work now, the ref goes again.
 /// 4. The refs that belong to the merge request. If the server dies before this, the thread makes them
 ///    after the next start, and until then step 2 keeps the commits.
 priv fn open_new(who: bs.access.Subject, repository: i64, n: New) -> i64 needs { Parts } fails { bs.work.Failure } {
@@ -71,23 +78,33 @@ priv fn open_new(who: bs.access.Subject, repository: i64, n: New) -> i64 needs {
     if merge_base == p.head { fail bs.work.Failure.Bad(.NothingToMerge) }
 
     let git = place_of(r.id)?
-    if from.id != r.id { asked(try bs.vcs.VersionControl.fetch(git, place_of(from.id)?, p.head))? }
-    keep(git, p.head)?
-
+    let way = bs.repositories.Passage { from: from.id, to: r.id, who: .Some(who.clone()), shared_by: if n.shares_head { .Some(who.clone()) } else { .None }, is_proposed: true }
+    // A token has to be good for writing there, too.
+    if p.barrier == .Some(.Private) && !(n.shares_head && p.may_share) { fail kept_out(.Private) }
     // Nobody lets others push to a branch to which they may not push themselves.
     let may_edit = (n.maintainers_may_edit ?? bs.settings.of(r.id)?.maintainers_may_edit) && able(who, from.id, .WriteRepository)?
-    let placed = bs.work.write({ tx => provide { sql.InTx(tx) } {
-        let _ = open_to(who, repository, .Propose)?
-        if open_one(r.id, n.base, from.id, n.head.branch, 0)? is .Some(number) { fail bs.work.Failure.Conflict(.MergeRequestExists { number }) }
-        let p2 = bs.issues.begin(who, r.id, true, bs.issues.New {
-            title: n.title.clone(), body: n.body.clone(), labels: [bs.issues.Which.Id(id) for id in n.labels], assignees: n.assignees.clone(), due_at: n.due_at,
-            milestone: if n.milestone is .Some(id) && id > 0 { .Some(id) } else { .None },
-        })?
-        let _ = bs.work.run(sql"INSERT INTO merge_requests (issue_id, base_branch, head_repository_id, head_branch, merge_base, head_commit, is_draft, maintainers_may_edit)
-            VALUES (${p2.id}, ${n.base}, ${from.id}, ${n.head.branch}, ${merge_base.hex()}, ${p.head.hex()}, ${n.is_draft}, $may_edit)")?
-        if !n.reviewers.is_empty() { let _ = bs.reviews.ask_in(who, bs.reviews.Of { repository: r.id, number: p2.number }, n.reviewers, true)? }
-        p2
-    } })?
+    let row = Opening { base: r.id, from: from.id, merge_base: merge_base.hex(), head: p.head.hex(), may_edit, way }
+    let is_possible = false
+    let tried: Result<(), bs.work.Failure> = try bs.work.write({ tx => provide { sql.InTx(tx) } {
+        let _ = insert_new(who, n, row)?
+        is_possible = true
+        // Takes all of it back.
+        fail bs.work.Failure.Busy
+    } })
+    if !is_possible && tried is .Err(e) { fail e.clone() }
+
+    if carry(row.way, git, p.head)? is .Some(b) { fail kept_out(b) }
+    let kept = keep(git, p.head)?
+    let placed = bs.work.write({ tx => provide { sql.InTx(tx) } { insert_new(who, n, row)? } }) catch {
+        // It may be there all the same, and then nothing else leads to its commits yet.
+        bs.work.Failure.Database(e) => fail bs.work.Failure.Database(e),
+        e => {
+            // Only this call knows the name. Whoever else needs the commits has a ref of their own.
+            let gone = try point_to(git, [bs.vcs.RefChange { name: kept, before: .Is(p.head), after: .None }], "it was not proposed")
+            if gone is .Err(why) { note_trouble(0, "commits stay for a while that nobody proposed", why) }
+            fail e
+        },
+    }
     // It is open now, whatever happens here. The thread does what is missing.
     match try hold_present(placed.id) {
         .Ok(_) => { let _ = fresh(again(placed.id)?)? },
@@ -96,12 +113,33 @@ priv fn open_new(who: bs.access.Subject, repository: i64, n: New) -> i64 needs {
     placed.number
 }
 
-/// Makes a commit safe from maintenance until the rows and refs are there.
-priv fn keep(git: bs.vcs.Repository, id: bs.vcs.ObjectId) needs { bs.vcs.VersionControl, std.sys.Clock } fails { bs.work.Failure } {
+/// What a new merge request has besides what its author says.
+priv struct Opening { base: i64, from: i64, merge_base: str, head: str, may_edit: bool, way: bs.repositories.Passage }
+
+/// Writes the rows of a new merge request, in a transaction, if everything is still as it has to be.
+priv fn insert_new(who: bs.access.Subject, n: New, o: Opening) -> bs.issues.Placed needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = open_to(who, o.base, .Propose)?
+    if open_one(o.base, n.base, o.from, n.head.branch, 0)? is .Some(number) { fail bs.work.Failure.Conflict(.MergeRequestExists { number }) }
+    let p2 = bs.issues.begin(who, o.base, true, bs.issues.New {
+        title: n.title.clone(), body: n.body.clone(), labels: [bs.issues.Which.Id(id) for id in n.labels], assignees: n.assignees.clone(), due_at: n.due_at,
+        milestone: if n.milestone is .Some(id) && id > 0 { .Some(id) } else { .None },
+    })?
+    // Copying took a while, and who may read the two can have changed.
+    if admitted(o.way)? is .Some(b) { fail kept_out(b) }
+    let shared_by: Option<i64> = if barred(bs.repositories.Passage { shared_by: .None, ..o.way.clone() })? is .Some(_) { who.account_id() } else { .None }
+    let _ = bs.work.run(sql"INSERT INTO merge_requests (issue_id, base_branch, head_repository_id, head_branch, merge_base, head_commit, is_draft, maintainers_may_edit, shared_by)
+        VALUES (${p2.id}, ${n.base}, ${o.from}, ${n.head.branch}, ${o.merge_base}, ${o.head}, ${n.is_draft}, ${o.may_edit}, $shared_by)")?
+    if !n.reviewers.is_empty() { let _ = bs.reviews.ask_in(who, bs.reviews.Of { repository: o.base, number: p2.number }, n.reviewers, true)? }
+    p2
+}
+
+/// Makes a commit safe from maintenance until the rows and refs are there. Answers the ref that does it.
+priv fn keep(git: bs.vcs.Repository, id: bs.vcs.ObjectId) -> bs.vcs.RefName needs { bs.vcs.VersionControl, std.sys.Clock } fails { bs.work.Failure } {
     // Maintenance reads the time in the name, and removes the ref when it is old.
     let nanos = std.sys.Clock.wall().ns
     let name = ref_named("refs/blood-source/kept/${nanos / 1_000_000}-0-${nanos % 1_000_000}")?
-    point_to(git, [bs.vcs.RefChange { name, before: .Any, after: .Some(id) }], "keep what is proposed")?
+    point_to(git, [bs.vcs.RefChange { name: name.clone(), before: .Missing, after: .Some(id) }], "keep what is proposed")?
+    name
 }
 
 priv fn ref_named(name: str) -> bs.vcs.RefName fails { bs.work.Failure } {

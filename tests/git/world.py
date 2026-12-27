@@ -97,8 +97,10 @@ MaxStartups 500
 class World:
     """A data directory, its server and its people. `people` get a token and an SSH key each."""
 
-    def __init__(self, top, people=("ada", "bob"), config="", ssh=True, passwords=False):
+    def __init__(self, top, people=("ada", "bob"), config="", ssh=True, passwords=False, binary=None):
         self.top = Path(top)
+        # Another program than the one under test, for data of an older version.
+        self.binary = binary
         self.data, self.home, self.work = self.top / "data", self.top / "home", self.top / "work"
         self.home.mkdir()
         self.work.mkdir()
@@ -108,16 +110,19 @@ class World:
         self.config = self.top / "config.toml"
         port = 22
         if ssh:
-            self.sshd = Sshd(self.top, accounts.BINARY, run / "ssh.sock")
+            self.sshd = Sshd(self.top, self.program(), run / "ssh.sock")
             port = self.sshd.port
         self.config.write_text(f'[ssh]\nsocket = "{run}/ssh.sock"\nuser = "{ME}"\nhost = "127.0.0.1"\nport = {port}\nsessions = 32\n{config}')
         for name in people:
             self.add_person(name)
 
+    def program(self):
+        return self.binary or accounts.BINARY
+
     # People
 
     def admin(self, *words, stdin="", ok=True):
-        r = subprocess.run([str(accounts.BINARY), "admin", *map(str, words), "--data", str(self.data)], env={}, input=stdin,
+        r = subprocess.run([str(self.program()), "admin", *map(str, words), "--data", str(self.data)], env={}, input=stdin,
                            capture_output=True, encoding="utf-8", timeout=30)
         assert not ok or r.returncode == 0, (words, r.stderr)
         return r.stdout.strip()
@@ -148,7 +153,7 @@ class World:
 
     def command(self):
         """How to run the server, for Popen."""
-        return [str(accounts.BINARY), "serve", "--data", str(self.data), "--config", str(self.config), "--listen", "127.0.0.1:0", "--log-format", "json"]
+        return [str(self.program()), "serve", "--data", str(self.data), "--config", str(self.config), "--listen", "127.0.0.1:0", "--log-format", "json"]
 
     def close(self):
         if self.server and self.server.process.poll() is None:

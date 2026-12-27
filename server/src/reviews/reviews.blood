@@ -73,6 +73,8 @@ pub struct NewReview {
     pub body: str = "",
     /// The head that its author looked at. Empty is the present one.
     pub commit: str = "",
+    /// The base branch that its author saw. Another one by now is a conflict. Empty is the present one.
+    pub base: str = "",
     pub comments: Vec<NewComment> = [],
 }
 
@@ -182,8 +184,9 @@ pub service Reviews {
     fn get(who: bs.access.Subject, of: Of, id: i64) -> Review fails { bs.work.Failure };
     /// Writes a review and answers its number.
     fn create(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, new: NewReview) -> i64 fails { bs.work.Failure };
-    /// Submits a pending one. `body` replaces its text, `commit` says which head its author looked at in the end.
-    fn submit(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str, seen: Option<Seen>) fails { bs.work.Failure };
+    /// Submits a pending one. `body` replaces its text, `commit` says which head its author looked at in the end,
+    /// and `base` which base branch: another one by now is a conflict.
+    fn submit(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str, base: str, seen: Option<Seen>) fails { bs.work.Failure };
     /// The pending review of the subject.
     fn pending(who: bs.access.Subject, of: Of) -> Option<Review> fails { bs.work.Failure };
     /// Keeps a text for the review that the subject is still writing, and answers its number.
@@ -232,8 +235,8 @@ pub layer Reviews.Live: Reviews needs { sql.Db, std.sys.Clock, bs.vcs.VersionCon
     fn list(who: bs.access.Subject, of: Of) -> Vec<Review> fails { bs.work.Failure } { list_reviews(who, of)? }
     fn get(who: bs.access.Subject, of: Of, id: i64) -> Review fails { bs.work.Failure } { one_review(who, open(who, of, .ReadRepository)?, id)? }
     fn create(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, new: NewReview) -> i64 fails { bs.work.Failure } { create_review(who, git, of, new)? }
-    fn submit(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str, seen: Option<Seen>) fails { bs.work.Failure } {
-        submit_pending(who, git, of, id, state, body, commit, seen)?
+    fn submit(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str, base: str, seen: Option<Seen>) fails { bs.work.Failure } {
+        submit_pending(who, git, of, id, state, body, commit, base, seen)?
     }
     fn pending(who: bs.access.Subject, of: Of) -> Option<Review> fails { bs.work.Failure } { pending_of(who, open(who, of, .ReadRepository)?)? }
     fn draft(who: bs.access.Subject, of: Of, body: str, seen: Option<Seen>) -> i64 fails { bs.work.Failure } {

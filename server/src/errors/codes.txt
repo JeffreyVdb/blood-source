@@ -13,6 +13,7 @@ answer-not-number {"question":2} The answer to question 2 of the form has to be 
 answer-not-offered {"question":2} The form does not offer this answer to question 2.
 answer-too-large {} The answer would be too large. Ask for less at once.
 approvals-missing {"has":1,"needs":2} It has 1 of the 2 approvals that it needs.
+asked-too-often {"seconds":7} You have asked for many names. Try again in 7 seconds.
 author-as-reviewer {} The author of a merge request cannot be asked to review it. An agent counts as the person it belongs to.
 bad-archive {} An archive can be a .zip or a .tar.gz.
 bad-authorization {} The Authorization header is not valid. Use "token", "Bearer" or "Basic".
@@ -89,6 +90,7 @@ bad-webhook-url {"most":2048} The address of a webhook has to begin with https:/
 bad-website {"of":"account"} The website has to begin with https:// or http://, with at most 255 characters and no spaces.
 bad-website {"of":"repository"} The website has to begin with http:// or https://.
 bad-year {} The year has to be a number from 1970 to 2099.
+base-private {} The base is private, and more people can read the repository of the branch. They would see its commits, so nothing was copied.
 body-too-large {"most":65536} The request body is larger than the 65536-byte limit.
 branch-exists {} There is a branch of this name already.
 branch-in-the-way {} Another branch is in the way. If one is called "fix", no other can begin with "fix/".
@@ -106,6 +108,7 @@ checks-missing {"count":2} 2 checks have not passed yet.
 closed-to-reviews {} The merge request is closed. You can still comment on it.
 comment-empty {} A comment needs a text.
 commit-not-in-merge-request {} This commit does not belong to the merge request.
+commit-too-old {} This commit was there before the merge request. Give the one with which it was merged.
 conversation-locked {} The conversation is locked. Only those who may write to the repository can comment.
 database-failed {} The database did not answer. The log of the server says why.
 database-not-ready {} The database is not ready. To see why, look at the server's log: on standard error, or with journalctl under systemd.
@@ -124,6 +127,10 @@ file-exists {} There is a file of this name already. To change it, use PUT and s
 file-too-large {} The file is too large for JSON, where it can have at most 6,000,000 bytes. Get it from /raw/ instead of /contents/ or /git/blobs/.
 fork-diverged {} This branch has commits that the original does not have, so it cannot be fast-forwarded. Merge the two with Git and push.
 fork-stays-private {} This repository has commits of a private one, so it can never be public.
+head-not-followed {} The merge request does not follow its branch at the moment, because of who may read the two repositories.
+head-private {} The branch is in a private repository, and more people can read this one. Somebody who may write to the branch has to agree that they see its commits.
+head-stays-private {} The branch is in a fork of a private repository, so its commits cannot go to one that is public.
+head-unreadable {} Whoever opened the merge request may not read its branch any more, so the merge request does not follow it.
 higher-role {} The account has a higher role in this organisation already. Remove it from that team first.
 identity-taken {} This identity belongs to another account.
 invitation-for-email {} This invitation is for one email address. Sign in through the identity provider with that address.

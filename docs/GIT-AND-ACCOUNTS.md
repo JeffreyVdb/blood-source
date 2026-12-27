@@ -21,13 +21,13 @@ Decided for phase 2 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 
 Site administrators may create repositories for other people, with a token only if it has `write:admin`.
 
-Everybody may ask what they may do themselves, and `Admin` may ask about others. Who may write is told to those who may write too, because it says who is in an organisation.
+Everybody may ask what they may do themselves, and `Admin` may ask about others. That somebody can do something only because they run the server is told to those who run it. A disabled account may do nothing. Who may write is told to those who may write too, because it says who is in an organisation.
 
 `Admin` changes settings and collaborators. Only `Owner` renames, transfers, deletes, or makes a private repository public.
 
 **Then it is limited:**
 - An agent has at most what the person it belongs to has. It gets nothing by itself: give it a role or make it a collaborator. It never administers the site.
-- A token has scopes, named as in Forgejo: `read:repository`, `write:repository`, `read:user`, `write:user`, `read:organization`, `write:organization`, `read:admin`, `write:admin`, `read:issue`, `write:issue`, `read:misc`, `all` and so on. A token may be limited to named repositories. Others then look to it as they look to a stranger.
+- A token has scopes, named as in Forgejo: `read:repository`, `write:repository`, `read:user`, `write:user`, `read:organization`, `write:organization`, `read:admin`, `write:admin`, `read:issue`, `write:issue`, `read:misc`, `all` and so on. A token may be limited to named repositories. Others then look to it as they look to a stranger: it reads what is public, and changes nothing there, not even by opening an issue or making a fork.
 - An archived repository takes no changes except unarchiving, transferring and deleting. Renaming one, or making it public, needs `AdminRepository` besides `OwnRepository`, and that is refused while it is archived.
 - A disabled account, an agent of a disabled person, and an expired token or session are nobody at all: 401.
 
@@ -143,7 +143,7 @@ One function, `bs.pushes.receive`, does this for SSH and HTTP.
 
 1. `bs.access` allows it. A row in `pushes` with state `open` is committed.
 2. `git receive-pack` runs. Its input goes from the client through a pipe, never held as a whole. New objects are in Git's quarantine.
-3. The `pre-receive` hook asks the server over `control.sock`, with a secret that only this push has and that the server keeps in memory only. The server refuses names under `refs/blood-source/` and `refs/pull/`, invalid names, `HEAD`, and two changes of one ref. It looks at the rights again, because an upload can take hours. While another push is between its own step 3 and 7 with one of the same refs, this one waits, for ten seconds at most. Then the server compares the repository as in step 7, and refuses a ref that is not what the client thinks it is. For each ref that is deleted or forced it keeps the old commit in `refs/blood-source/kept/<milliseconds>-<push>-<n>`, durably. Then it commits the proposed changes to `proposed_changes`, and answers yes. Phase 4 puts protected branches here.
+3. The `pre-receive` hook asks the server over `control.sock`, with a secret that only this push has and that the server keeps in memory only. The server refuses names under `refs/blood-source/` and `refs/pull/`, invalid names, `HEAD`, and two changes of one ref. It looks up again who pushes, because an upload can take hours: whether the account is disabled, whether the token or the SSH key is still there and good for this, whether they still administer the site, and what they may do in this repository. For a change of refs by the API it is the same. While another push is between its own step 3 and 7 with one of the same refs, this one waits, for ten seconds at most. Then the server compares the repository as in step 7, and refuses a ref that is not what the client thinks it is. For each ref that is deleted or forced it keeps the old commit in `refs/blood-source/kept/<milliseconds>-<push>-<n>`, durably. Then it commits the proposed changes to `proposed_changes`, and answers yes. Phase 4 puts protected branches here.
 4. From the moment the hook asked, nothing that Git says is passed to the client yet.
 5. Git moves the objects in and updates the refs. The process ends. If the client goes away meanwhile, Git is not killed: its input ends, and it either gives up or finishes.
 6. The server compares the refs with the table `refs`, and syncs the directories of those that differ, because Git syncs files but not the entries of refs in their directories.
@@ -213,7 +213,7 @@ Tried with Git 2.43.0 and 2.56.1 as clients, over HTTP and SSH, with protocol 0,
 - `git` sends a token only after a 401. So on a public repository a wrong token goes unnoticed until somebody pushes.
 - An old name of a repository answers `info/refs` with 301, for those who may read it. `git` follows that and uses the new address for the rest, also for a push. Over SSH the old name works, with a note.
 - Bodies are streamed, chunked ones too. Compressed ones are unpacked in pieces, up to 64 MiB for a request, because a small one can become very large. Git compresses only what it asks for in a fetch, never a push. A push has no limit yet.
-- A client may be silent for ten minutes, because it can take that long to look for what to send. When Git needs long, nothing is sent. A proxy in front has to allow for both, and must not collect whole requests or answers before it passes them on.
+- A client may be silent for ten minutes, because it can take that long to look for what to send. Over SSH it is half an hour. After that the push is cut, and nothing of it is there. When Git needs long, nothing is sent. A proxy in front has to allow for both, and must not collect whole requests or answers before it passes them on.
 
 **What everybody should know:** with protocol 2, whoever may read a repository can fetch every object in it by its hash, also one that no ref holds any more. A forced push or a deleted branch does not make a secret disappear: what was replaced is kept for 30 days on purpose. Whoever pushed a password has to change it.
 
@@ -403,3 +403,9 @@ All branches and tags of two public repositories were pushed at once into a new 
 ## Names
 
 `bs.names` checks account and repository names. Account names and organisation names share one space. 1 to 39 characters, ASCII letters, digits, `-`, `_`, `.`; starting and ending with a letter or digit; no two of `-`, `_` and `.` in a row. Repository names: 1 to 100 of the same characters, not `.` or `..`, not ending in `.git`, `.atom`, `.rss`, `.wiki` or `.lock`. Upper and lower case are kept and do not count when comparing. Reserved account names: every first part of an address that the server or the web interface uses.
+
+### Names are not secret
+
+Accounts and organisations share one space of names, and a name that is taken has to be refused. So whoever wants a name learns that it is taken, also by a private organisation. What is private is everything else about it: its page, its members and its repositories are 404.
+
+To keep people from trying a whole dictionary, a person can hear "taken" 60 times in a minute, together with their agents. After that, creating and renaming answer 429 with `asked-too-often` until the minute is over. The one who runs the server is not counted.

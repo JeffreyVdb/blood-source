@@ -95,46 +95,91 @@ pub enum Obstacle {
 
 /// What stands in the way of merging the merge request `issue`. `is_override` is whether `who` could merge
 /// all the same: as an administrator to whom the rules do not apply, or because the rule names them.
-pub struct Ruling { pub obstacles: Vec<Obstacle>, pub is_override: bool }
+pub struct Ruling {
+    pub obstacles: Vec<Obstacle>,
+    pub is_override: bool,
+    /// The rule that was asked, if there is one for the branch.
+    pub rule: Option<Rule> = .None,
+}
 
 @derive(sql.Row)
-priv struct Wanted { base_branch: str, head_commit: str, author_id: i64 }
+priv struct Wanted { base_branch: str, head_commit: str, head_version: i64, head_branch: str, head_repository_id: Option<i64>, author_id: i64 }
 
 /// Asks the rules of the base branch. Conflicts, drafts and the state are for `bs.merges`. `git` is the
 /// repository `r`, which has the commits of the merge request.
 pub fn check_merge(who: bs.access.Subject, r: bs.repositories.Repository, git: bs.vcs.Repository, issue: i64) -> Ruling needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure } {
-    let row = bs.work.first<Wanted>(sql"SELECT m.base_branch, m.head_commit, i.author_id FROM merge_requests m JOIN issues i ON i.id = m.issue_id
+    let (ruling, wanted) = ask_rows(who, r, issue)?
+    if ruling.rule is .Some(rule) { add_history(mut ruling.obstacles, r, git, rule, wanted)? }
+    ruling
+}
+
+/// Asks once more in the transaction that begins a merge, or notes one, because [[check_merge]] took a while. Git is not
+/// asked again: the commits are the same, and if the rule is another one, everything has to be.
+pub fn check_again(who: bs.access.Subject, r: bs.repositories.Repository, issue: i64, seen: Ruling, by_force: bool) -> Again needs { sql.Db } fails { bs.work.Failure } {
+    let (now, _) = ask_rows(who, r, issue)?
+    if now.rule != seen.rule { return .Changed }
+    // Without a rule there is nothing to force, and nothing that anybody could have lost.
+    let is_forced = by_force && seen.is_override && (now.rule is .None || now.is_override)
+    // What Git said is in the first answer only.
+    if is_forced || (now.obstacles.is_empty() && seen.obstacles.is_empty()) { .Same } else { .Blocked }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Again { Same, Changed, Blocked }
+
+/// All that the database knows.
+priv fn ask_rows(who: bs.access.Subject, r: bs.repositories.Repository, issue: i64) -> (Ruling, Wanted) needs { sql.Db } fails { bs.work.Failure } {
+    let row = bs.work.first<Wanted>(sql"SELECT m.base_branch, m.head_commit, m.head_version, m.head_branch, m.head_repository_id, i.author_id
+        FROM merge_requests m JOIN issues i ON i.id = m.issue_id
         WHERE m.issue_id = $issue AND i.repository_id = ${r.id}")?
     let .Some(wanted) = row else { fail bs.work.Failure.NotFound }
     let can_write = r.permission.includes(.Write)
     let .Some(rule) = rule_for(rules_of(r.id)?, wanted.base_branch) else {
-        return Ruling { obstacles: if can_write { [] } else { [.NotAllowed] }, is_override: false }
+        return (Ruling { obstacles: if can_write { [] } else { [.NotAllowed] }, is_override: false }, wanted)
     }
     let out: Vec<Obstacle> = []
     if !has_right(rule, .Merge, who, can_write)? { out.push(.NotAllowed) }
-    add_reviews(mut out, r, rule, issue, wanted.author_id, bs.reviews.verdicts(issue)?)?
+    let pusher: Option<i64> = if rule.ignore_pusher { pusher_of(issue, wanted)? } else { .None }
+    add_reviews(mut out, r, rule, issue, wanted.author_id, pusher, bs.reviews.verdicts(issue)?)?
     if rule.needs_checks { if missing_checks(rule, bs.statuses.latest(r.id, wanted.head_commit)?) is .Some(missing) { out.push(.Checks { missing }) } }
-    add_history(mut out, r, git, rule, wanted)?
     let is_override = can_write && ((!rule.applies_to_admins && r.permission.includes(.Admin)) || has_right(rule, .Bypass, who, can_write)?)
-    Ruling { obstacles: out, is_override }
+    (Ruling { obstacles: out, is_override, rule: .Some(rule) }, wanted)
+}
+
+@derive(sql.Row, Copy)
+priv struct Pusher { account_id: Option<i64> }
+
+/// Who brought the newest version of the merge request: whoever pushed it, also by bringing the branch up to date. For
+/// the first version, who moved the branch there before it was proposed. `None` if nobody knows, and then nobody is left out.
+priv fn pusher_of(issue: i64, w: Wanted) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let found = if w.head_version > 1 {
+        bs.work.first<Pusher>(sql"SELECT actor_id AS account_id FROM timeline WHERE issue_id = $issue AND kind = 'pushed' ORDER BY id DESC LIMIT 1")?
+    } else {
+        bs.work.first<Pusher>(sql"SELECT e.account_id FROM ref_changes c JOIN events e ON e.id = c.event_id
+            WHERE e.repository_id = ${w.head_repository_id} AND c.name = ${"$BRANCHES${w.head_branch}"} AND c.new_target = ${w.head_commit} ORDER BY e.id DESC LIMIT 1")?
+    }
+    match found { .Some(p) => p.account_id, .None => .None }
 }
 
 @derive(sql.Row, Copy)
 priv struct Asked { account_id: i64, is_open: bool }
 
-priv fn add_reviews(mut out: Vec<Obstacle>, r: bs.repositories.Repository, rule: Rule, issue: i64, author: i64, given: [bs.reviews.Verdict]) needs { sql.Db } fails { bs.work.Failure } {
+priv fn add_reviews(mut out: Vec<Obstacle>, r: bs.repositories.Repository, rule: Rule, issue: i64, author: i64, pusher: Option<i64>, given: [bs.reviews.Verdict])
+    needs { sql.Db } fails { bs.work.Failure } {
     if rule.approvals > 0 || rule.block_on_changes {
         let behind = person_of(author)?
-        // An agent counts as its person, so two of them are one approval.
+        let brought: Option<i64> = if pusher is .Some(p) { .Some(person_of(p)?) } else { .None }
+        // An agent counts as its person, so two of them are one approval. One for another base branch is none, but
+        // whoever asked for changes still waits for them: moving the merge request does not answer that.
         let approving: Set<i64> = Set.new()
         let changes = false
         for v in given {
             if !does_count(r, rule, v.account)? { continue }
             if !v.approves {
                 changes = true
-            } else if !(v.is_stale && (rule.ignore_stale || rule.dismiss_stale)) {
+            } else if !v.is_elsewhere && !(v.is_stale && (rule.ignore_stale || rule.dismiss_stale)) {
                 let person = person_of(v.account)?
-                if person != behind { let _ = approving.insert(person) }
+                if person != behind && brought != .Some(person) { let _ = approving.insert(person) }
             }
         }
         let has = approving.len().to_i64()
@@ -165,13 +210,12 @@ priv fn person_of(account: i64) -> i64 needs { sql.Db } fails { bs.work.Failure 
 /// Whether the review of an account counts for this rule now. One that lost its rights, or is disabled
 /// or deleted, does not.
 priv fn does_count(r: bs.repositories.Repository, rule: Rule, account: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
-    let actor = bs.accounts.load_actor(account) catch {
+    let actor = bs.accounts.subject_of(account) catch {
         bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
         // It says no other thing.
         e => fail bs.work.Failure.Conflict(e.code()),
     }
-    let .Some(a) = actor else { return false }
-    let who = bs.access.Subject.Known { account: bs.access.Account { id: a.id, is_admin: a.is_admin, belongs_to: a.owner_id }, credential: .Person }
+    let .Some(who) = actor else { return false }
     let found = bs.repositories.look_up(who, r.id) catch { e => fail bs.work.Failure.Database(e) }
     let can_write = found is .Some(k) && k.repository.permission.includes(.Write)
     has_right(rule, .Approve, who, can_write)?
