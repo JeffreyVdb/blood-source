@@ -146,11 +146,25 @@ step_texts() {
 step_web() {
     install_web
     scripts/pack-i18n
-    local script
-    for script in check test; do
-        npm --prefix web run "$script"
+    local name bad=
+    local -A jobs=()
+    # tsc, eslint, prettier, vitest and vite build share no outputs; run them side by side.
+    (cd "$root/web" && node_modules/.bin/tsc) > "$build_dir/web-tsc.log" 2>&1 &
+    jobs[tsc]=$!
+    (cd "$root/web" && node_modules/.bin/eslint --max-warnings 0 .) > "$build_dir/web-eslint.log" 2>&1 &
+    jobs[eslint]=$!
+    (cd "$root/web" && node_modules/.bin/prettier --check .) > "$build_dir/web-prettier.log" 2>&1 &
+    jobs[prettier]=$!
+    (cd "$root/web" && node_modules/.bin/vitest run) > "$build_dir/web-vitest.log" 2>&1 &
+    jobs[vitest]=$!
+    (cd "$root/web" && node_modules/.bin/vite build) > "$build_dir/web-build.log" 2>&1 &
+    jobs[build]=$!
+    for name in tsc eslint prettier vitest build; do
+        wait "${jobs[$name]}" || bad="$bad $name"
+        cat "$build_dir/web-$name.log"
     done
-    build_web
+    [ -z "$bad" ] || die "web failed:${bad}"
+    "$root/scripts/pack-web"
 }
 
 # After web, which writes down whose packages are in the bundle.
