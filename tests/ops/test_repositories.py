@@ -313,7 +313,8 @@ def killed_at_any_moment():
         before = {r.below: repos.refs(r.path) for r in there}
         kills, whole = [0, 0], [0, 0]
         end = time.monotonic() + h.SECONDS
-        while time.monotonic() < end:
+        # A busy machine takes longer to get to a few kills.
+        while time.monotonic() < end or (min(kills) <= 3 and time.monotonic() < end + 60):
             kills[0] += killed(("backup", top + "/b", "--data", data), random.random() * first["milliseconds"] / 800)
             new = top + "/new"
             kills[1] += killed(("restore", first["path"], "--data", new), random.random() * first["milliseconds"] / 800)

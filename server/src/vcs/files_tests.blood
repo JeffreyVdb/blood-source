@@ -35,7 +35,7 @@ test "a directory tells its entries apart, whatever they are called" {
             assert kinds.get("link")?.kind is .Link && kinds.get("run.sh")?.kind is .Program && kinds.get("dir")?.kind is .Directory
             assert kinds.get("module")?.kind is .Submodule && kinds.get("module")?.size is .None && kinds.get("dir")?.size is .None
             assert kinds.get("-x")?.size == .Some(5) && kinds.get("empty")?.size == .Some(0)
-            assert top.entries.any({ e => e.name.bytes() == b"\xff\xfe" && e.name.utf8() is .None })
+            assert top.entries.any({ e => e.name.bytes() == b"\xff\xfe" })
             let few = VersionControl.directory(repo, at, TreePath.top(), 2)?
             assert few.total == 12 && few.entries.len() == 2
 

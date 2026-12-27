@@ -266,7 +266,11 @@ class World:
         assert {k: v for k, v in now.items() if v} == refs, "the history does not lead to the refs"
         where = self.readable(repository)
         self.git(None, f"--git-dir={where}", "fsck", "--full", "--strict", "--no-dangling")
-        assert not [*where.rglob("*.lock"), *where.rglob("*.keep")], "a lock or the mark on a pack was left"
+        # The server maintains repositories meanwhile, which takes locks too. Those go again.
+        until = time.monotonic() + 20
+        while left := [*where.rglob("*.lock"), *where.rglob("*.keep")]:
+            assert time.monotonic() < until, f"a lock or the mark on a pack was left: {left}"
+            time.sleep(0.05)
         return refs
 
 

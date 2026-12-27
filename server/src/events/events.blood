@@ -33,25 +33,28 @@ priv struct Number { n: i64 }
 
 /// The next events for the part of the program called `consumer`, at most `most`, oldest first.
 ///
+/// Private until the first part of the program follows events, because `blood lint` refuses what only
+/// tests use. Make it and [[advance]] public then.
+///
 /// Read, do the work and call [[advance]] in one transaction that writes:
 ///
 /// ```blood
 /// for e in bs.events.unread("search", 100)? { index(e)?; last = e.id }
 /// bs.events.advance("search", last)?
 /// ```
-pub fn unread(consumer: str, most: u64) -> Vec<Event> needs { sql.Db } fails { sql.Error } {
+priv fn unread(consumer: str, most: u64) -> Vec<Event> needs { sql.Db } fails { sql.Error } {
     let after = position(consumer)?
     sql"SELECT id, kind, repository_id, account_id, push_id, happened_at, detail FROM events
         WHERE id > $after ORDER BY id LIMIT $most".query_as<Event>()?
 }
 
 /// The number of the last event that `consumer` is done with. 0 before the first.
-pub fn position(consumer: str) -> i64 needs { sql.Db } fails { sql.Error } {
+priv fn position(consumer: str) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"SELECT position FROM event_consumers WHERE name = $consumer".scalar_opt<i64>()? ?? 0
 }
 
 /// Notes that `consumer` is done with every event up to `last`. It never goes back.
-pub fn advance(consumer: str, last: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+priv fn advance(consumer: str, last: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let now = std.sys.Clock.wall().ns / 1_000_000
     let _ = sql"INSERT INTO event_consumers (name, position, updated_at) VALUES ($consumer, $last, $now)
         ON CONFLICT (name) DO UPDATE SET position = excluded.position, updated_at = excluded.updated_at

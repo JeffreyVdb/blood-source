@@ -107,6 +107,8 @@ priv fn start(db: bs.store.Handle, l: bs.store.Layout) -> bool needs { Around } 
         let person = try sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES ($ANN, 'person', 'ann', 'ann', 1, 1)
             ON CONFLICT DO NOTHING".exec()
         if person is .Err(e) { say("E start $e") }
+        // The test ended every Git of the one before.
+        let _ = bs.vcs.clear_abandoned(l.repositories)
         let open = try bs.pushes.Pushes.repair_open()
         let all = try bs.pushes.reconcile_all(|| false)
         let purged = try bs.repositories.Repositories.purge()

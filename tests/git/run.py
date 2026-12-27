@@ -671,6 +671,65 @@ class Trouble(Case):
         self.assertEqual(len(w.kept(r)), 1)
 
 
+class Backup(Case):
+    """Backups and maintenance of a server at work, and a restored one."""
+
+    def tool(self, *words, **more):
+        r = subprocess.run([str(accounts.BINARY), *map(str, words)], env={"PATH": os.environ["PATH"]}, capture_output=True, encoding="utf-8", timeout=120, **more)
+        self.assertEqual(r.returncode, 0, (words, r.stdout, r.stderr))
+        return r.stdout
+
+    def test_beside_pushes_and_back(self):
+        w = self.world()
+        places = [(n, WAYS[n % 2], w.create(f"tool{n}")["id"], w.make(f"work{n}")) for n in range(4)]
+        told = {n: [] for n, *_ in places}
+        stop = threading.Event()
+
+        def push(place):
+            n, way, _, here = place
+            url = w.url(f"bob/tool{n}", "bob", way)
+            while not stop.is_set():
+                # Half of them replace the commit before, so that there is something to keep.
+                if len(told[n]) % 2:
+                    w.git(None, "reset", "-q", "--hard", "HEAD~1", cwd=here)
+                made = w.commit(here, f"{n} {len(told[n])}")
+                w.git("bob", "push", "-q", "--force", url, f"HEAD:refs/heads/b{len(told[n])}", "HEAD:refs/heads/main", cwd=here)
+                told[n].append(made)
+
+        backups = []
+        (w.top / "backups").mkdir()
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            pushing = [pool.submit(push, p) for p in places]
+            try:
+                for n in range(3):
+                    until(lambda n=n: min(map(len, told.values())) > n * 2 + 1 or any(p.done() for p in pushing), 60)
+                    before = {k: list(v) for k, v in told.items()}
+                    self.tool("backup", w.top / "backups", "--data", w.data)
+                    backups.append((sorted((w.top / "backups").iterdir())[-1], before))
+                    self.tool("maintenance", "run", *(["--full"] if n else []), "--data", w.data)
+            finally:
+                stop.set()
+            for p in pushing:
+                p.result()
+        for _, _, r, _ in places:
+            w.check(r)
+        for path, _ in backups:
+            self.tool("backup", "verify", path)
+        w.server.stop()
+        # The oldest is the one that was made with the most still to come.
+        path, before = backups[0]
+        w.data = w.top / "restored"
+        self.tool("restore", path, "--data", w.data)
+        w.start()
+        for n, way, r, here in places:
+            until(lambda r=r: w.query("SELECT count(*) FROM refs WHERE repository_id = ?", r)[0][0] == len(w.refs(r)))
+            refs = w.check(r)
+            for i, commit in enumerate(before[n]):
+                self.assertEqual(refs[f"refs/heads/b{i}"], commit)
+            w.git("bob", "push", "-q", "--force", w.url(f"bob/tool{n}", "bob", way), "HEAD:refs/heads/after", cwd=here)
+            w.check(r)
+
+
 class Shell(Case):
     def test_greeting_and_refusals(self):
         w = self.world()

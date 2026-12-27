@@ -96,14 +96,18 @@ test "what a crash left is removed when it is old, and nothing else" {
             std.sys.Fs.make_dir_all("${repo.dir}/objects/tmp_objdir-incoming-x/pack")?
             std.sys.Fs.write("${repo.dir}/objects/pack/tmp_pack_new", [])?
             for name in left {
-                std.sys.Fs.write("${repo.dir}/$name", [])?
+                std.sys.Fs.write("${repo.dir}/$name", if name.ends_with(".keep") { b"receive-pack 7 on host" } else { b"" })?
                 std.sys.Fs.set_times("${repo.dir}/$name", old, old)?
             }
+            // An administrator made this one.
+            std.sys.Fs.write("${repo.dir}/objects/pack/pack-b.keep", b"")?
+            std.sys.Fs.set_times("${repo.dir}/objects/pack/pack-b.keep", old, old)?
             std.sys.Fs.set_times("${repo.dir}/objects/tmp_objdir-incoming-x", old, old)?
             std.sys.Fs.set_times("${repo.dir}/refs/heads/tmp_x", old, old)?
             assert VersionControl.remove_stale(repo, 172_800)?.len() == left.len() + 1
             for name in left { assert !std.sys.Fs.exists("${repo.dir}/$name")? }
             assert !std.sys.Fs.exists("${repo.dir}/objects/tmp_objdir-incoming-x")? && std.sys.Fs.exists("${repo.dir}/objects/pack/tmp_pack_new")?
+            assert std.sys.Fs.exists("${repo.dir}/objects/pack/pack-b.keep")?
             assert VersionControl.read_ref(repo, branch("tmp_x"))? is .Some(_)
         }
     }

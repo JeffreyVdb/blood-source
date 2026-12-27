@@ -26,12 +26,6 @@ pub fn ObjectId.hex(id: ObjectId) -> str {
 
 pub fn ObjectId.hash(id: ObjectId) -> HashKind { if id.size == 32 { .Sha256 } else { .Sha1 } }
 
-/// Whether it is all zeros, which Git writes where there is no object.
-pub fn ObjectId.is_zero(id: ObjectId) -> bool {
-    for b in id.bytes { if b != 0 { return false } }
-    true
-}
-
 impl std.Show for ObjectId {
     fn show(id: Self, mut s: str) { s.push(id.hex()) }
 }

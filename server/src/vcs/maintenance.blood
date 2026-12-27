@@ -333,7 +333,7 @@ priv fn stale_in(root: str, below: str, before: i64, mut removed: Vec<str>) need
         let name = "$below${e.name}"
         let path = "$root/$name"
         let is_dir = e.kind is .Dir
-        if !is_leftover(below, e.name, is_dir) {
+        if !is_leftover(below, e.name, is_dir) && (is_dir || !is_keep_of_push(below, e.name, path)) {
             if is_dir { stale_in(root, "$name/", before, mut removed)? }
             continue
         }
@@ -350,7 +350,5 @@ priv fn is_leftover(below: str, name: str, is_dir: bool) -> bool {
     if is_dir { return below == "objects/" && name.starts_with("tmp_objdir-") }
     if name.ends_with(".lock") || (below.is_empty() && name == "packed-refs.new") { return true }
     if below == "objects/" && name.starts_with("bitmap-ref-tips_") { return true }
-    // Git protects the pack of a push with this until the refs lead to it.
-    if below == "objects/pack/" && name.starts_with("pack-") && name.ends_with(".keep") { return true }
     below.starts_with("objects/") && (name.starts_with("tmp_") || name.starts_with(".tmp-"))
 }

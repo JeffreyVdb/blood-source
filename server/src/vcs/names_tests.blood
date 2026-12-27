@@ -4,10 +4,10 @@ namespace bs.vcs
 test "ids are only taken whole" {
     let hex = "0123456789abcdef0123456789ABCDEF01234567"
     let id = must(ObjectId.parse(hex))?
-    assert id.hex() == hex.lower() && id.hash() is .Sha1 && !id.is_zero()
+    assert id.hex() == hex.lower() && id.hash() is .Sha1
     assert must(ObjectId.parse("ab".repeat(32)))?.hash() is .Sha256
     for bad in ["", "0123", "${hex}0", "g".repeat(40), "-".repeat(40), " ${"0".repeat(39)}"] { assert ObjectId.parse(bad) is .None }
-    assert zero_id(.Sha256).is_zero() && zero_id(.Sha256).hex().len() == 64
+    assert zero_id(.Sha256).hex() == "0".repeat(64)
 }
 
 test "paths in a tree cannot lead out of it" {
@@ -29,10 +29,10 @@ test "names that change a working copy cannot be written" {
     assert !TreePath.top().is_writable()
 }
 
-test "text says when it is not UTF-8" {
+test "text that is not UTF-8 keeps its bytes" {
     let bad = Text.of_bytes(b"a\xffb")
-    assert bad.utf8() is .None && bad.lossy() == "a\u{fffd}b" && bad.bytes() == b"a\xffb"
-    assert Text.of("ü").utf8() == .Some("ü")
+    assert bad.lossy() == "a\u{fffd}b" && bad.bytes() == b"a\xffb"
+    assert Text.of("ü").lossy() == "ü"
 }
 
 test "is_ref_format agrees with git check-ref-format" {

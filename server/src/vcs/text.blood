@@ -12,10 +12,6 @@ pub fn Text.of(text: str) -> Text { Text { raw: std.bytes.of_str(text) } }
 pub fn Text.of_bytes(bytes: [u8]) -> Text { Text { raw: bytes.to_vec() } }
 
 pub fn Text.bytes(t: Text) -> [u8] { t.raw }
-pub fn Text.is_empty(t: Text) -> bool { t.raw.is_empty() }
-
-/// The text, or `None` if it is not UTF-8.
-pub fn Text.utf8(t: Text) -> Option<str> { .Some(std.bytes.to_str(t.raw) ?? return .None) }
 
 /// The text with U+FFFD in place of what is not UTF-8.
 pub fn Text.lossy(t: Text) -> str { std.text.from_utf8_lossy(t.raw) }

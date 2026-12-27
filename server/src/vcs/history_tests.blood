@@ -91,13 +91,13 @@ test "commits of other times and tools can be read" {
     let latin = std.bytes.of_str("${head}author J")
     for b in b"\xf6rg <j@x> 1 +0000\ncommitter J <j@x> -5 -0130\nencoding ISO-8859-1\ngpgsig -----BEGIN\n \n line\n -----END\nmergetag x\n y\n\nGr\xfc\xdfe\n" { latin.push(b) }
     let c = must(commit_of(id, latin, false))?
-    assert c.author.name.utf8() == .Some("Jörg") && c.message.utf8() == .Some("Grüße\n") && c.committer.zone == 0 - 90 && c.committer.seconds == 0 - 5
+    assert c.author.name == Text.of("Jörg") && c.message == Text.of("Grüße\n") && c.committer.zone == 0 - 90 && c.committer.seconds == 0 - 5
     assert must(c.signature)?.lossy() == "-----BEGIN\n\nline\n-----END" && c.parents.len() == 1
     for broken in ["author", "author ", "author x", "author <", "author > <", "author <a> b c d", "author n <a> 99999999999999999999 +99999"] {
         let _ = must(commit_of(id, std.bytes.of_str("$head$broken\n\nm"), false))?
     }
     assert commit_of(id, b"", false) is .None && commit_of(id, b"tree x\n\n", false) is .None
-    assert must(commit_of(id, std.bytes.of_str(head), false))?.message.is_empty()
+    assert must(commit_of(id, std.bytes.of_str(head), false))?.message == Text.of("")
 }
 
 test "blame names the commit of each line" {
