@@ -2,13 +2,14 @@ import { createEffect, createMemo, createSignal, Match, onSettled, Show, Switch 
 import type { Repo } from '../../api/shapes';
 import type { Diff, FileChange } from '../../api/shapes-history';
 import { encodePath, repoAddress } from '../../app/addresses';
-import { sizes } from '../../design/Code';
+import { sizeInWords } from '../../app/size';
+import { sizes } from '../../design/sizes';
 import { CopyButton } from '../../design/CopyButton';
 import { Icon, type IconName } from '../../design/Icon';
-import { soon, whenNear } from '../../design/near';
+import { soon, watchNear } from '../../design/near';
 import { Images } from './Images';
 import { Lines } from './Lines';
-import { isImage, sizeInWords, writePlace, type Place } from './place';
+import { isImage, writePlace, type Place } from './place';
 import type { FileState } from './state';
 
 export const KINDS: Record<FileChange['kind'], { icon: IconName; words: string }> = {
@@ -60,7 +61,7 @@ export function File(props: Props) {
   const isMade = () => props.isFirst || asked();
   onSettled(() => {
     if (!section || isMade()) return;
-    const leave = whenNear(section, (near) => near && setAsked(true));
+    const leave = watchNear(section, (near) => near && setAsked(true));
     const forgo = soon(() => setAsked(true));
     return () => {
       leave();
@@ -254,7 +255,7 @@ function Later(props: { state: FileState }) {
   const [isNear, setNear] = createSignal(false);
   onSettled(() =>
     box
-      ? whenNear(box, (near) => {
+      ? watchNear(box, (near) => {
           setNear(near);
           if (near && !props.state.wrong()) void props.state.load();
         })

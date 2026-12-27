@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'so
 import type { Repo } from '../../api/shapes';
 import { useActions } from '../../app/actions';
 import { isPhone } from '../../design/media';
-import { soon, whenNear } from '../../design/near';
+import { soon, watchNear } from '../../design/near';
 import { CommitRow } from './CommitRow';
 import { columnWidth, drawGraph, type Look } from './draw';
 import { MOST_LANES } from './lanes';
@@ -97,7 +97,7 @@ function Block(props: { repo: Repo; list: Loaded; path?: string; at: number; loo
   const [near, setNear] = createSignal(false);
   onSettled(() => {
     if (!block) return;
-    const leave = whenNear(block, (near) => {
+    const leave = watchNear(block, (near) => {
       setNear(near);
       if (near) setAsked(true);
     });

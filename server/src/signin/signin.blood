@@ -14,8 +14,17 @@ pub struct Begin {
     pub return_to: str = "/",
     /// The code of an invitation, if somebody came with one.
     pub invitation: Option<str> = .None,
-    /// Connect the identity to the account that asks, instead of signing in.
-    pub connect: bool = false,
+}
+
+/// What shows that the person at an open browser is still the one who signed in there. An account
+/// with a password needs it, any other one a session that began a moment ago.
+@derive(Eq, Show)
+pub struct Proof {
+    /// The session of the browser. The command line has none, and needs no proof.
+    pub session: Option<i64> = .None,
+    pub password: Option<str> = .None,
+    /// Where the request comes from, as in [[bs.sessions.Client]].
+    pub address: str = "",
 }
 
 /// What the browser and the provider get.
@@ -38,8 +47,13 @@ pub struct Returned {
     pub verifier: str,
     pub return_to: str,
     priv invitation_id: Option<i64>,
+    /// Set together, when an identity is to be connected.
     priv account_id: Option<i64>,
+    priv session_id: Option<i64>,
 }
+
+/// Whether an identity is to be connected, so that there is a session already.
+pub fn Returned.is_connecting(r: Returned) -> bool { r.account_id is .Some(_) }
 
 /// What an ID token says. The caller has checked its signature, issuer, audience, time and nonce.
 @derive(Eq, Show)
@@ -90,32 +104,38 @@ pub struct WaysIn {
 
 /// Signing in, and what it needs.
 pub service SignIn {
-    /// `who` matters only for connecting an identity.
-    fn begin(who: bs.access.Subject, how: Begin) -> Begun fails { bs.accounts.Problem };
+    fn begin(how: Begin) -> Begun fails { bs.accounts.Problem };
+    /// Begins to connect an identity to the account that asks. Only the session in `proof` can
+    /// finish it.
+    fn begin_connecting(who: bs.access.Subject, return_to: str, proof: Proof) -> Begun fails { bs.accounts.Problem };
     /// Takes a sign-in back up, once, in the browser that began it and within 10 minutes. Fails
     /// with `BadSignIn` otherwise. Then the caller asks the provider for the ID token.
     fn resume(state: str, browser: str) -> Returned fails { bs.accounts.Problem };
     /// Signs in with the claims of the ID token, or creates the account of an invitation, or
-    /// connects the identity.
-    fn finish(returned: Returned, claims: Claims, client: bs.sessions.Client) -> SignedIn fails { bs.accounts.Problem };
+    /// connects the identity. `session` is the one that the browser came back with.
+    fn finish(returned: Returned, claims: Claims, client: bs.sessions.Client, session: Option<i64>) -> SignedIn fails { bs.accounts.Problem };
     /// Whether anybody can sign in with a password.
     fn has_passwords() -> bool fails { bs.accounts.Problem };
     /// Fails with `WrongPassword` whatever is wrong, and with `Throttled` after many failures.
     fn with_password(name: str, password: str, return_to: str, client: bs.sessions.Client) -> SignedIn fails { bs.accounts.Problem };
     fn set_password(who: bs.access.Subject, account: i64, change: PasswordChange) fails { bs.accounts.Problem };
     fn ways_in(who: bs.access.Subject, account: i64) -> WaysIn fails { bs.accounts.Problem };
-    /// Takes an identity away from the account. The last way in stays.
-    fn disconnect(who: bs.access.Subject, account: i64, issuer: str, subject: str) fails { bs.accounts.Problem };
+    /// Takes an identity away from the account, and ends all sessions but the one in `proof`. The
+    /// last way in stays.
+    fn disconnect(who: bs.access.Subject, account: i64, issuer: str, subject: str, proof: Proof) fails { bs.accounts.Problem };
 }
 
 /// [[SignIn]] on the database.
 pub layer SignIn.Live: SignIn needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } {
-    fn begin(who: bs.access.Subject, how: Begin) -> Begun fails { bs.accounts.Problem } {
-        bs.db.write(|tx: u64| -> Begun { provide { sql.InTx(tx) } { begin_in(who, how)? } })?
+    fn begin(how: Begin) -> Begun fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> Begun { provide { sql.InTx(tx) } { begin_in(how)? } })?
+    }
+    fn begin_connecting(who: bs.access.Subject, return_to: str, proof: Proof) -> Begun fails { bs.accounts.Problem } {
+        begin_to_connect(who, return_to, proof)?
     }
     fn resume(state: str, browser: str) -> Returned fails { bs.accounts.Problem } { take_back(state, browser)? }
-    fn finish(returned: Returned, claims: Claims, client: bs.sessions.Client) -> SignedIn fails { bs.accounts.Problem } {
-        bs.db.write(|tx: u64| -> SignedIn { provide { sql.InTx(tx) } { finish_in(returned, claims, client)? } })?
+    fn finish(returned: Returned, claims: Claims, client: bs.sessions.Client, session: Option<i64>) -> SignedIn fails { bs.accounts.Problem } {
+        bs.db.write(|tx: u64| -> SignedIn { provide { sql.InTx(tx) } { finish_in(returned, claims, client, session)? } })?
     }
     fn has_passwords() -> bool fails { bs.accounts.Problem } {
         bs.db.number(sql"SELECT count(*) FROM (SELECT 1 FROM passwords w JOIN accounts a ON a.id = w.account_id WHERE ${bs.accounts.acting()} LIMIT 1) t")? > 0
@@ -132,8 +152,10 @@ pub layer SignIn.Live: SignIn needs { sql.Db, std.sys.Clock, bs.secrets.Secrets 
         let _ = bs.accounts.load_managed(who, account)?
         load_ways_in(account)?
     }
-    fn disconnect(who: bs.access.Subject, account: i64, issuer: str, subject: str) fails { bs.accounts.Problem } {
-        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { disconnect_in(who, account, issuer, subject)? } })?
+    fn disconnect(who: bs.access.Subject, account: i64, issuer: str, subject: str, proof: Proof) fails { bs.accounts.Problem } {
+        // Checking a password is slow on purpose, so it comes before the transaction.
+        prove(who, bs.accounts.load_managed(who, account)?, proof)?
+        bs.db.write(|tx: u64| -> () { provide { sql.InTx(tx) } { disconnect_in(who, account, issuer, subject, proof.session)? } })?
     }
 }
 
@@ -148,54 +170,84 @@ pub fn check_return_to(path: str) fails { bs.accounts.Problem } {
 /// How long a sign-in may stay at the provider.
 priv const SIGN_IN_TIME: i64 = 10 * bs.db.MINUTE
 
-priv fn begin_in(who: bs.access.Subject, how: Begin) -> Begun needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+priv fn begin_in(how: Begin) -> Begun needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
     check_return_to(how.return_to)?
-    let now = bs.db.now()
-    let _ = bs.db.run(sql"DELETE FROM sign_ins WHERE expires_at <= $now")?
-    let account: Option<i64> = .None
-    if how.connect {
-        let .Some(id) = who.account_id() else { fail bs.accounts.Problem.Refused(.SignIn) }
-        if bs.accounts.load_managed(who, id)?.kind != .Person { fail bs.accounts.Problem.WrongKind }
-        account = .Some(id)
-    }
     let invitation: Option<i64> = .None
     if how.invitation is .Some(code) {
         let .Some(found) = bs.invitations.find(code)? else { fail bs.accounts.Problem.BadInvitation }
         invitation = .Some(found.id)
     }
+    go_away(how.return_to, invitation, .None)?
+}
+
+/// Who connects an identity, and in which session.
+@derive(Copy)
+priv struct Connecting { account: i64, session: i64 }
+
+priv fn begin_to_connect(who: bs.access.Subject, return_to: str, proof: Proof) -> Begun needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    check_return_to(return_to)?
+    let .Some(id) = who.account_id() else { fail bs.accounts.Problem.Refused(.SignIn) }
+    let a = bs.accounts.load_managed(who, id)?
+    if a.kind != .Person { fail bs.accounts.Problem.WrongKind }
+    let .Some(session) = proof.session else { fail bs.accounts.Problem.Refused(.InPerson) }
+    prove(who, a, proof)?
+    bs.db.write(|tx: u64| -> Begun { provide { sql.InTx(tx) } { go_away(return_to, .None, .Some(Connecting { account: id, session }))? } })?
+}
+
+/// Notes a sign-in that goes to the provider, in a transaction of the caller.
+priv fn go_away(return_to: str, invitation: Option<i64>, connecting: Option<Connecting>) -> Begun needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    let now = bs.db.now()
+    let _ = bs.db.run(sql"DELETE FROM sign_ins WHERE expires_at <= $now")?
+    let (account, session): (Option<i64>, Option<i64>) = match connecting {
+        .Some(c) => {
+            // It could have ended while the password was checked.
+            if !bs.sessions.is_open(c.session, c.account)? { fail bs.accounts.Problem.BadSignIn }
+            (.Some(c.account), .Some(c.session))
+        },
+        .None => (.None, .None),
+    }
     let out = Begun { state: bs.secrets.new_text(), nonce: bs.secrets.new_text(), verifier: bs.secrets.new_text(), browser: bs.secrets.new_text() }
-    let _ = bs.db.run(sql"INSERT INTO sign_ins(state_hash, browser_hash, nonce, verifier, return_to, invitation_id, account_id, expires_at)
-        VALUES(${bs.secrets.stored(out.state)}, ${bs.secrets.stored(out.browser)}, ${out.nonce}, ${out.verifier}, ${how.return_to},
-            $invitation, $account, ${now + SIGN_IN_TIME})")?
+    let _ = bs.db.run(sql"INSERT INTO sign_ins(state_hash, browser_hash, nonce, verifier, return_to, invitation_id, account_id, session_id, expires_at)
+        VALUES(${bs.secrets.stored(out.state)}, ${bs.secrets.stored(out.browser)}, ${out.nonce}, ${out.verifier}, $return_to,
+            $invitation, $account, $session, ${now + SIGN_IN_TIME})")?
     out
 }
 
 @derive(sql.Row)
-priv struct Away { nonce: str, verifier: str, return_to: str, invitation_id: Option<i64>, account_id: Option<i64> }
+priv struct Away { nonce: str, verifier: str, return_to: str, invitation_id: Option<i64>, account_id: Option<i64>, session_id: Option<i64> }
 
 priv fn take_back(state: str, browser: str) -> Returned needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
     if !bs.secrets.is_text(state) || !bs.secrets.is_text(browser) { fail bs.accounts.Problem.BadSignIn }
     // Deleting and reading are one step, so a second request with the same state finds nothing.
     let row = bs.db.changed<Away>(sql"DELETE FROM sign_ins WHERE state_hash = ${bs.secrets.stored(state)}
         AND browser_hash = ${bs.secrets.stored(browser)} AND expires_at > ${bs.db.now()}
-        RETURNING nonce, verifier, return_to, invitation_id, account_id")?
+        RETURNING nonce, verifier, return_to, invitation_id, account_id, session_id")?
     let .Some(away) = move row else { fail bs.accounts.Problem.BadSignIn }
-    let Away { nonce, verifier, return_to, invitation_id, account_id } = move away
-    Returned { nonce, verifier, return_to, invitation_id, account_id }
+    let Away { nonce, verifier, return_to, invitation_id, account_id, session_id } = move away
+    Returned { nonce, verifier, return_to, invitation_id, account_id, session_id }
 }
 
 @derive(sql.Row, Copy)
 priv struct Holder { account_id: i64 }
 
-priv fn finish_in(r: Returned, claims: Claims, client: bs.sessions.Client) -> SignedIn needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+priv fn finish_in(r: Returned, claims: Claims, client: bs.sessions.Client, session: Option<i64>) -> SignedIn needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
     // Without them, everybody would be the same person.
     if claims.issuer.is_empty() || claims.subject.is_empty() || claims.subject.len() > 255 { fail bs.accounts.Problem.BadSignIn }
     let known = bs.db.first<Holder>(sql"SELECT account_id FROM identities WHERE issuer = ${claims.issuer} AND subject = ${claims.subject}")?
     if r.account_id is .Some(id) {
+        // Only the session that asked for it, and only while it lasts. So nobody can be sent an address
+        // that connects the identity of somebody else to the account they are signed in to.
+        let same = r.session_id is .Some(began) && session == .Some(began) && bs.sessions.is_open(began, id)?
+        if !same { fail bs.accounts.Problem.BadSignIn }
         if known is .Some(h) && h.account_id != id { fail bs.accounts.Problem.IdentityTaken }
         // It could have been disabled while the person was away.
         if bs.accounts.load_actor(id)? is .None { fail bs.accounts.Problem.Disabled }
-        if known is .None { connect(id, claims)? }
+        if known is .None {
+            give_identity(id, claims)?
+            // An address that somebody else has confirmed stays with them, and is not even listed here.
+            if confirmed_email(claims) is .Some(address) && !bs.accounts.is_confirmed(address)? { bs.accounts.confirm_email(id, address, true)? }
+            bs.db.record("account.identity_connected", .Some(id), std.json.encode(IdentityEvent { account: id, issuer: claims.issuer.clone() }))?
+        }
         return SignedIn { account: bs.accounts.load(id)?, session: .None, return_to: r.return_to.clone(), is_new: false }
     }
     if known is .Some(h) {
@@ -224,12 +276,15 @@ priv fn start_with_password(id: i64, return_to: str, client: bs.sessions.Client)
 /// The address, if the provider says that it checked it.
 priv fn confirmed_email(claims: Claims) -> Option<str> { if claims.email_verified { claims.email.clone() } else { .None } }
 
-/// Gives the identity to the account.
-priv fn connect(id: i64, claims: Claims) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+/// For the record of what happened. The subject stays out: it says who somebody is at the provider.
+@derive(std.Json)
+priv struct IdentityEvent { account: i64, issuer: str }
+
+/// Notes that the identity belongs to the account.
+priv fn give_identity(id: i64, claims: Claims) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let now = bs.db.now()
     let _ = bs.db.run_unique(sql"INSERT INTO identities(issuer, subject, account_id, created_at, last_used_at)
         VALUES(${claims.issuer}, ${claims.subject}, $id, $now, $now)", .IdentityTaken)?
-    if confirmed_email(claims) is .Some(address) { bs.accounts.confirm_email(id, address, true)? }
 }
 
 /// Creates the account of an invitation, with the identity in `claims`.
@@ -241,7 +296,8 @@ priv fn accept(invitation: i64, claims: Claims) -> i64 needs { sql.Db, std.sys.C
     }
     let full_name = bs.accounts.tidy_text(claims.name ?? "", bs.accounts.MOST_IN_FULL_NAME)
     let made = bs.accounts.insert(bs.accounts.Draft { kind: .Person, name: free_name(claims)?, full_name, is_admin: i.is_admin }, i.created_by)?
-    connect(made.id, claims)?
+    give_identity(made.id, claims)?
+    if confirmed_email(claims) is .Some(address) { bs.accounts.confirm_email(made.id, address, true)? }
     bs.invitations.use_up(i.id, made.id)?
     made.id
 }
@@ -284,11 +340,31 @@ priv fn load_ways_in(account: i64) -> WaysIn needs { sql.Db } fails { bs.account
     WaysIn { has_password, identities }
 }
 
-priv fn disconnect_in(who: bs.access.Subject, account: i64, issuer: str, subject: str) needs { sql.Db } fails { bs.accounts.Problem } {
+/// How long after signing in a session alone is proof enough.
+priv const FRESH: i64 = 10 * bs.db.MINUTE
+
+/// Fails unless `proof` shows that the person of the account `a` is there. Whoever finds an open
+/// browser must not be able to add or remove a way in. Slow on purpose, like every check of a
+/// password: never call it in a transaction.
+priv fn prove(who: bs.access.Subject, a: bs.accounts.Account, proof: Proof) needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    if who.is_operator() { return }
+    if load_ways_in(a.id)?.has_password {
+        let .Some(password) = proof.password else { fail bs.accounts.Problem.WrongPassword }
+        if check_password(a.name, password, proof.address)? != .Some(a.id) { fail bs.accounts.Problem.WrongPassword }
+        return
+    }
+    let .Some(session) = proof.session else { fail bs.accounts.Problem.SignInAgain }
+    if !bs.sessions.began_within(session, a.id, FRESH)? { fail bs.accounts.Problem.SignInAgain }
+}
+
+priv fn disconnect_in(who: bs.access.Subject, account: i64, issuer: str, subject: str, keep: Option<i64>) needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let _ = bs.accounts.load_managed(who, account)?
     if bs.db.run(sql"DELETE FROM identities WHERE account_id = $account AND issuer = $issuer AND subject = $subject")? == 0 {
         fail bs.accounts.Problem.NotFound
     }
     let left = load_ways_in(account)?
     if !left.has_password && left.identities.is_empty() { fail bs.accounts.Problem.LastWayIn }
+    // Whoever has the identity may have used it to sign in.
+    let _ = bs.sessions.end_all(account, keep)?
+    bs.db.record("account.identity_disconnected", who.account_id(), std.json.encode(IdentityEvent { account, issuer: issuer.clone() }))?
 }

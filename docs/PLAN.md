@@ -157,8 +157,7 @@ From phase 2:
 - Nobody independent looked for security holes. The reviewers compared the code with what the documents demand, and declined to search for vulnerabilities. This should happen before the server is open to the internet.
 - If more than 500 things did not come back with a deleted account, `admin restore` names 500 and counts the rest.
 - OpenID Connect was tested with a provider made for the tests, not with Pocket ID or another real one.
-- Nobody can connect a provider to an account that exists already. Changing a password has an address but no page. Both belong to the settings of phase 3.
-- Of two sign-ins with a provider that are begun in one browser at the same time, only the later one works.
+- Connecting a provider to an account that exists was tested with the provider made for the tests, at the level of HTTP, and its page with answers made up in tests. No browser went to a provider and back.
 - The sign-in pages were not tried with a real screen reader.
 - Behind a proxy that is missing from `http.trusted_proxies`, all clients share one count of failed sign-ins.
 
@@ -182,3 +181,12 @@ From phase 2:
 - Transfers happen at once, and only to oneself or to an organisation.
 - Topics, forks, stars, watchers and languages are always empty. `editorconfig` has no address.
 - `fj` was tested, but not T3 Code or `gt`, and not `fj repo clone --ssh`.
+
+From phase 3:
+
+*Reading source*
+- The file tree and "Go to file" leave out paths that are not UTF-8. Those files open from their folder.
+- There is no `raw/blob/{id}`.
+- Previews in the grid of pictures are the files themselves, up to 3 MB each and 60 at a time. There are no thumbnails.
+- A file of Git LFS is shown as the pointer that it is in Git, until phase 4b.
+- The links beside the lines of blame are 22 pixels high.

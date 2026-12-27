@@ -2,7 +2,8 @@ import { createSignal, createUniqueId, Show } from 'solid-js';
 import type { Repo } from '../../api/shapes';
 import type { Diff, FileChange, Side } from '../../api/shapes-history';
 import { encodePath, repoAddress } from '../../app/addresses';
-import { isImage, sizeInWords } from './place';
+import { sizeInWords } from '../../app/size';
+import { isImage } from './place';
 
 /** Where the bytes of a file are, as they were at a commit. */
 const rawAddress = (repo: Repo, commit: string, side: Side) =>

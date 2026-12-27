@@ -1,0 +1,68 @@
+/// Hints for somebody who types: which accounts a few letters could mean, and whether a name can be had.
+/// Only for people who are signed in. The same is checked again when something is made.
+namespace bs.web.accountnames
+
+priv const ACCOUNTS: u32 = 1
+priv const ACCOUNT_NAME: u32 = 2
+priv const REPOSITORY_NAME: u32 = 3
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        // `q` is a part of a name. `organisation` marks those who are in it, for its members.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/find/accounts", id: ACCOUNTS },
+        // `account` is the one that wants another name, if it is not for a new one.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/check-name/account", id: ACCOUNT_NAME },
+        // `owner` is whoever asks if it is not there.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/check-name/repository", id: REPOSITORY_NAME },
+    ]
+}
+
+@derive(std.Json)
+priv struct Candidate { name: str, full_name: str, agent_of: Option<str>, is_member: bool }
+
+@derive(std.Json)
+priv struct Candidates { accounts: Vec<Candidate> }
+
+/// `problem` is a sentence, or `null` if the name can be had.
+@derive(std.Json)
+priv struct Verdict { name: str, problem: Option<str> }
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let who = me.subject.clone()
+    let name = call.query("name") ?? ""
+    match id {
+        ACCOUNTS => {
+            let organisation = named(who, call.query("organisation"))?
+            let found = bs.people.People.candidates(who, call.query("q") ?? "", organisation)?
+            let accounts = [
+                Candidate { name: c.name.clone(), full_name: c.full_name.clone(), agent_of: c.agent_of.clone(), is_member: c.is_member }
+                for c in found
+            ]
+            bs.web.reply_json(mut call, 200, Candidates { accounts })?
+        },
+        ACCOUNT_NAME => {
+            let account = named(who, call.query("account"))?
+            reply_verdict(mut call, name, try bs.people.People.check_account_name(who, name, account))?
+        },
+        _ => {
+            let owner = named(who, call.query("owner"))? ?? me.account
+            reply_verdict(mut call, name, try bs.people.People.check_repository_name(who, owner, name))?
+        },
+    }
+}
+
+/// The number of an account in the query.
+priv fn named(who: bs.access.Subject, name: Option<str>) -> Option<i64> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    if name is .Some(text) && text != "" { .Some(bs.accounts.Accounts.find(who, text)?.account.id) } else { .None }
+}
+
+priv fn reply_verdict(mut call: httpd.Call, name: str, move verdict: Result<(), bs.accounts.Problem>) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let problem: Option<str> = match move verdict {
+        .Ok(_) => .None,
+        .Err(.NameTaken) => .Some("This name is taken. Choose another one."),
+        .Err(.BadName(why)) => .Some(why.message()),
+        .Err(p) => fail p,
+    }
+    bs.web.reply_json(mut call, 200, Verdict { name: name.clone(), problem })?
+}

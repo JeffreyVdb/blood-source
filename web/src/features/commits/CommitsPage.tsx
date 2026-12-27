@@ -9,7 +9,7 @@ import { Answered } from '../../app/Answered';
 import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { Icon } from '../../design/Icon';
-import { whenNear } from '../../design/near';
+import { watchNear } from '../../design/near';
 import { RowsShape } from '../../design/Shape';
 import { Crumbs } from '../repository/Crumbs';
 import { RefSwitcher } from '../repository/RefSwitcher';
@@ -117,7 +117,7 @@ function More(props: { list: Loaded; isWhole: boolean }) {
   const load = () => props.list.load(pageAddress(location.pathname));
   onSettled(() =>
     end
-      ? whenNear(end, (near) => {
+      ? watchNear(end, (near) => {
           isNear = near;
           if (near && !props.list.wrong()) void load();
         })

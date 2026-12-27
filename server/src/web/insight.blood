@@ -33,7 +33,11 @@ priv struct Last { commit: str, entries: Vec<Entry>, commits: Vec<bs.web.CommitS
 priv fn last(mut call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     // The next page that shows this directory finds it in the cache.
     let place = bs.browse.Place { git: at.git.clone(), key: at.it.storage_key.clone() }
-    let found = bs.web.from_git(try bs.browse.last_commits(place, commit, path, LOOK_MS))? ?? bs.browse.LastCommits { found: [], is_cut: true }
+    let is_file = false
+    let all = try bs.browse.last_commits(place, commit, path, LOOK_MS)
+    // The path of a file: it has no entries, only a last commit of its own.
+    if all is .Err(e) && e is .WrongKind { all = .Ok(.None); is_file = true }
+    let found = bs.web.from_git(all)? ?? bs.browse.LastCommits { found: [], is_cut: !is_file }
     // So is the last commit of the directory itself, which that page shows too.
     let _ = bs.web.from_git(try bs.browse.last_change(place, commit, path, LOOK_MS))?
     let commits = show(call, at, [id for f in found.found if bs.vcs.ObjectId.parse(f.commit) is .Some(id)])?

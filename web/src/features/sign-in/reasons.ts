@@ -12,6 +12,8 @@ export const REASONS: Record<string, string> = {
     'This invitation is no longer valid. It may have expired or been used. Ask for a new one.',
   'other-email':
     'The invitation is for another email address, or the provider has not confirmed yours. Open the link of the invitation again and choose the right account.',
+  'identity-taken':
+    'This identity belongs to another account here, so it was not connected. Sign in to that account and disconnect it there first.',
   disabled: 'Your account is disabled. Ask an administrator of this server.',
   'provider-down':
     'The provider is not responding. Try again in a moment, or sign in with a password if you have one.',

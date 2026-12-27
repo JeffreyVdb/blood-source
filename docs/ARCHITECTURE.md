@@ -46,10 +46,12 @@ In `server/src/`, one directory per namespace:
 | `bs.repositories` | Finding, listing, creating, changing, deleting and purging repositories, and their directories | 2 |
 | `bs.pushes` | The record of every change of a ref | 2 |
 | `bs.edits` | Changes files without a clone: a commit, and a branch that moves to it | 2 |
-| `bs.browse` | What pages show of a repository, with a bounded cache in memory: files, histories in the order of a graph, diffs with their changed words, distances between branches. It knows nothing of rights: ask only after `repository_at` | 3 |
+| `bs.browse` | What pages show of a repository: directories, files with colours, READMEs, licences, blame, histories in the order of a graph, diffs with their changed words, distances between branches. With a bounded cache in memory. It knows nothing of rights: ask only after `repository_at` | 3 |
+| `bs.oversight` | What administrators see of the whole server: counts, repositories that could not be packed or counted | 3 |
 | `bs.maintenance` | Packing repositories in the background, and deleting what has expired: old sessions, purged repositories, leftovers | 2 |
 | `bs.activity` | Counting commits by address and day in the background, and answering when an account was active | 3 |
 | `bs.files` | The one place where the content of a file in a repository is read for people, so that large files can come later | 3 |
+| `bs.people` | What the pages about people ask beside accounts and repositories: the latest pushes one may see, whether a name can be had, and suggestions for an account | 3 |
 | `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
 | `bs.admin` | What the one who runs the server can do to accounts: one function, for the command and for the control socket | 2 |
 | `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the server's side for commands | 2 |

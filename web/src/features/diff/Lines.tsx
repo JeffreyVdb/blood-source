@@ -1,9 +1,9 @@
 import { createEffect, createMemo, For, onSettled, Show } from 'solid-js';
-import { sizes } from '../../design/Code';
+import { sizes } from '../../design/sizes';
 import { Icon } from '../../design/Icon';
 import { widest } from '../../design/lines';
 import { isPhone } from '../../design/media';
-import { whenNear } from '../../design/near';
+import { watchNear } from '../../design/near';
 import { putGutter, putLines } from './paint';
 import type { Place } from './place';
 import { blocks, itemsOf, pairs, type Gap, type Item, type Line } from './rows';
@@ -189,7 +189,7 @@ function Block(props: {
   );
   onSettled(() => {
     if (!block) return;
-    const leave = whenNear(block, (near) => {
+    const leave = watchNear(block, (near) => {
       if (!near || inColour || !text) return;
       inColour = true;
       if (props.rows.some((row) => row?.marks || row?.words)) putLines(text, props.rows, true);

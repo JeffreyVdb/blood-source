@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import type { FileChange } from '../../api/shapes-history';
 import { putGutter, putLines } from './paint';
-import { isImage, readPlace, sizeInWords, writePlace } from './place';
+import { isImage, readPlace, writePlace } from './place';
 import { itemsOf, pairs, piecesOf, type Line } from './rows';
 
 const side = (path: string) => ({ path, kind: 'file' as const, id: 'a'.repeat(40) });
@@ -147,11 +147,4 @@ it('knows images by their names, and never takes a pointer for one', () => {
   expect(isImage({ ...side('a.png'), lfs: true })).toBe(false);
   expect(isImage({ ...side('a.png'), kind: 'link' })).toBe(false);
   expect(isImage(side('png'))).toBe(false);
-  expect([1, 999, 1000, 148_920, 3_100_000].map(sizeInWords)).toEqual([
-    '1 byte',
-    '999 bytes',
-    '1.0 kB',
-    '149 kB',
-    '3.1 MB',
-  ]);
 });

@@ -98,17 +98,24 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/v1/repositories/{id}", 404, 404),
 
         ("GET /api/blood-source/v1/find/repositories", 200, 200),
+        // Without a name. What they say about one is in people_tests.blood.
+        ("GET /api/blood-source/v1/find/accounts", 401, 200),
+        ("GET /api/blood-source/v1/check-name/account", 401, 200),
+        ("GET /api/blood-source/v1/check-name/repository", 401, 200),
 
         // Pages of the interface.
         ("GET /api/blood-source/v1/page/", 200, 200),
         ("GET /api/blood-source/v1/page/explore/{section}", 200, 200),
         ("GET /api/blood-source/v1/page/{owner}", 200, 200),
         ("GET /api/blood-source/v1/page/user/settings", 401, 200),
-        ("GET /api/blood-source/v1/page/user/settings/{section}", 401, 200),
+        ("GET /api/blood-source/v1/page/user/settings/{section}", 401, 404),
         ("GET /api/blood-source/v1/page/org/{org}/settings", 401, 404),
         ("GET /api/blood-source/v1/page/org/{org}/settings/{section}", 401, 404),
-        ("GET /api/blood-source/v1/page/admin", 401, 403),
-        ("GET /api/blood-source/v1/page/admin/{section}", 401, 403),
+        ("GET /api/blood-source/v1/page/admin", 404, 404),
+        ("GET /api/blood-source/v1/page/admin/{section}", 404, 404),
+        ("GET /api/blood-source/v1/page/admin/people/{username}", 404, 404),
+        // Bob is no agent of hers.
+        ("GET /api/blood-source/v1/page/user/settings/agents/{username}", 401, 404),
         ("GET /api/blood-source/v1/page/repo/create", 401, 200),
         ("GET /api/blood-source/v1/page/org/create", 401, 200),
 
@@ -153,7 +160,10 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("DELETE /api/blood-source/v1/session", 204, 204),
         ("POST /api/blood-source/v1/invitation", 403, 403),
         ("POST /api/blood-source/v1/invitation/accept", 403, 403),
+        // The account has no password, and the session is new.
         ("PUT /api/blood-source/v1/password", 401, 204),
+        ("POST /api/blood-source/v1/identities", 401, 409),
+        ("DELETE /api/blood-source/v1/identities", 401, 422),
 
         // Of another account.
         ("GET /api/v1/users/{username}/orgs", 200, 200),
@@ -170,6 +180,9 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("POST /api/blood-source/v1/accounts/{username}/tokens", 401, 403),
         ("DELETE /api/blood-source/v1/accounts/{username}/tokens/{token}", 401, 403),
         ("DELETE /api/blood-source/v1/agents/{username}", 401, 404),
+        ("POST /api/blood-source/v1/accounts/{username}/rename", 401, 403),
+        ("PUT /api/blood-source/v1/accounts/{username}/emails/{id}/main", 401, 403),
+        ("PUT /api/blood-source/v1/accounts/{username}/emails/{id}/confirmed", 401, 403),
 
         // Of an organisation that neither may know of.
         ("GET /api/v1/orgs/{org}", 404, 404),

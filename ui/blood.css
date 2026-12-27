@@ -102,7 +102,8 @@ select.input{appearance:none;padding-right:36px;background-image:linear-gradient
 .hint{color:var(--muted);font-size:var(--t-small)}
 .error{display:flex;gap:6px;align-items:start;font-size:var(--t-small);font-weight:600}
 /* The line under a field. It is always there, so an error moves nothing. */
-.note{min-height:1.55em;font-size:var(--t-small);line-height:1.55}
+.note:not(:has(*)){margin-top:-6px}
+.note{font-size:var(--t-small);line-height:1.55}
 .check{display:flex;gap:10px;align-items:center;min-height:32px}
 .check input{width:20px;height:20px;margin:0}
 
@@ -246,6 +247,8 @@ textarea.input{line-height:1.5;resize:vertical}
 .address{overflow-wrap:anywhere}
 
 /* The head of a repository: whose it is, its name, and its parts */
+/* All pages of a repository have one width, so that its header stays where it is */
+.page:has(.repo-head){max-width:1480px}
 .repo-head{display:grid;gap:var(--s2);min-width:0}
 .repo-name{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);font-size:var(--t-title)}
 .repo-name p{min-width:0;overflow-wrap:anywhere}
@@ -346,6 +349,141 @@ pre.code{padding:var(--s4)}
 .rendered blockquote>*+*{margin-top:var(--s2)}
 .rendered hr{height:1px;border:0;background:var(--line)}
 
+/* Reading source (phase 3): what more than one of its pages needs */
+/* Segments can be links, too, where each has an address */
+.segments a{display:inline-flex;align-items:center;min-height:32px;padding:0 14px;border-radius:var(--r-full);color:var(--ink);font-weight:600;text-decoration:none}
+.segments a:hover{background:var(--hover)}
+.segments a[aria-current]{background:var(--ink);color:var(--sheet)}
+/* Under which licence one may use this */
+.licences{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2)}
+.licence{display:inline-flex;align-items:center;gap:var(--s2);min-height:32px;padding:0 14px 0 10px;border:1.5px solid var(--control-edge);border-radius:var(--r-full);background:var(--sheet);color:var(--ink);font-weight:650;text-decoration:none;overflow-wrap:anywhere}
+a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)}
+.licence.none{border-style:dashed}
+/* A long directory in pieces of 100 rows. One that is far from the screen is not laid out. */
+.tree-piece.far{min-height:calc(var(--rows)*41px);content-visibility:auto;contain-intrinsic-size:auto none auto calc(var(--rows)*41px)}
+.tree-piece+.tree-piece{border-top:1px solid var(--line)}
+/* A window along the left edge, for the files on a phone */
+.dialog.side{width:min(420px,calc(100vw - 40px));height:100dvh;max-height:none;margin:0 auto 0 0;border-radius:0 var(--r-sheet) var(--r-sheet) 0;overflow:hidden}
+.dialog.side .dialog-body{grid-template-rows:auto minmax(0,1fr);height:100%;padding:var(--s3) 0 0}
+.dialog.side .dialog-body>header{padding:0 var(--s5) 0 var(--s4)}
+.dialog.side .files-tree{height:100%}
+/* A README below a long list is laid out when it comes near */
+.readme{content-visibility:auto;contain-intrinsic-size:auto none auto 1200px}
+/* What the server makes of Markdown: the classes are listed in pkg/markdown/src/markdown.blood */
+.readme .markdown{padding:var(--s5) clamp(16px,4vw,48px) var(--s6)}
+.rendered :is(h1,h2,h3,h4,h5,h6):focus,.rendered li:focus{outline:none}
+.rendered .anchor{margin-left:.35em;color:var(--muted);font-weight:450;text-decoration:none;opacity:0}
+.rendered .anchor::before{content:"#"}
+.rendered :is(h1,h2,h3,h4,h5,h6):hover .anchor,.rendered .anchor:focus-visible{opacity:1}
+.rendered .anchor:hover{color:var(--act)}
+.rendered img{display:inline-block;height:auto;vertical-align:middle}
+.rendered .table table{display:table;width:auto;max-width:none}
+.rendered .table th{padding:6px var(--s3);color:inherit;font-size:inherit;white-space:normal}
+.rendered .table td{padding:6px var(--s3)}
+.rendered [align=right]{text-align:right}.rendered [align=center]{text-align:center}
+.rendered .task{list-style:none}
+.rendered .task>input{width:16px;height:16px;margin:0 .4em 0 -1.5em;vertical-align:-2px}
+.rendered i{font-style:normal}
+.rendered em{font-style:italic}
+.rendered .alert{min-height:0;font-size:inherit;line-height:inherit;padding:var(--s3) var(--s4);border:1.5px solid var(--control-edge);border-radius:var(--r-control)}
+.rendered .alert>*+*{margin-top:var(--s2)}
+.rendered .alert-title{font-weight:700}
+.rendered .alert.important{border-color:var(--scarlet)}
+.rendered .alert.warning{border-color:var(--plasma);background:var(--plasma);color:var(--clot)}
+.rendered .alert.caution{border-color:var(--clot);background:var(--clot);color:var(--bone)}
+.rendered .alert.warning a{color:var(--clot)}.rendered .alert.caution a{color:var(--blush)}
+.rendered .alert.caution :not(pre)>code{background:var(--crimson)}.rendered .alert.warning :not(pre)>code{background:var(--paper)}
+.rendered .alert pre{background:var(--paper);color:var(--clot)}
+/* A picture on another host is not loaded, and is a link instead */
+.rendered .remote-image{padding:1px 8px;border:1px dashed var(--control-edge);border-radius:6px;font-size:var(--t-small)}
+.rendered .footnotes{padding-top:var(--s4);border-top:1px solid var(--line);color:var(--muted);font-size:var(--t-small)}
+.rendered sup{line-height:0}
+.rendered :is(.footnote-ref,.footnote-back){padding:0 3px}
+/* A README that is not Markdown */
+.rendered .plain{border:0;padding:0;white-space:pre-wrap;overflow-wrap:anywhere}
+
+/* People: the start page, exploring, accounts and organisations. One block, for that part. */
+/* A list with something beside it, which goes below on a narrow window */
+.beside{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,320px);gap:var(--s5);align-items:start}
+:is(.stack,.form)>[role=alert]:empty{display:none}
+:is(.beside,.settings-form) .sheet>header~.panel{padding-inline:var(--s4)}
+.stack{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:var(--s4);min-width:0}
+.sheet>header>:is(h2,h3){font-size:1rem;font-weight:650;min-width:0}
+/* What stands above a list: a search, and how it is sorted */
+.list-tools{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3)}
+.list-tools>.title{margin-right:auto}
+.list-search{position:relative;flex:1 1 220px;max-width:480px}
+.list-search .icon{position:absolute;left:12px;top:calc(50% - .625em);color:var(--muted);pointer-events:none}
+.list-search .input{padding-left:40px}
+.list-tools>.title+.list-search{max-width:300px}
+.list-count{font-size:var(--t-small)}
+.menu.list>.pick{justify-content:space-between}
+.menu.list>.pick[aria-current]{font-weight:700}
+/* Entries of a list: a name with its labels, a line about it, and when */
+.entries>li{align-items:start;flex-wrap:nowrap;padding-block:var(--s3)}
+.entries>li>.icon{margin-top:2px;color:var(--muted)}
+.entries>li>.end{flex:none;line-height:1.5rem}
+.entry{flex:1;min-width:0}
+.entry-name{display:flex;flex-wrap:wrap;align-items:center;gap:2px var(--s2);overflow-wrap:anywhere}
+.entry-name>*{min-width:0}
+.entry-owner{font-weight:450}
+.entry-full{color:var(--muted)}
+.entry-about{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--muted);font-size:var(--t-small);overflow-wrap:anywhere}
+.nothing-fits{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s2) var(--s4)}
+.cut{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* A person or agent by some letters of the name, with a list below the field */
+.suggest{position:relative}
+.suggest-list{position:absolute;inset:calc(100% + 4px) 0 auto;z-index:3;max-height:320px;overflow-y:auto;padding:var(--s2)}
+.suggest-list>li{display:flex;align-items:center;gap:var(--s2);min-height:var(--control);padding:var(--s1) var(--s3);border-radius:var(--r-control);cursor:pointer}
+.suggest-list>li[aria-selected=true]{background:var(--hover);box-shadow:inset 0 0 0 1.5px var(--control-edge)}
+.suggest-list>li>.label,.suggest-list>li>.agent{margin-left:auto}
+/* The heat map: a year of commits as cells in a vessel */
+.heat{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s3)}
+.heat-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s4)}
+.heat-years{margin-left:auto}
+/* As wide as the vessel, so that both ends are in line */
+.heat{max-width:1070px}.heat.small{max-width:800px}
+.heat-none{height:44px;border:4px solid #f3c3bb;border-left:0;border-radius:0 22px 22px 0}
+.heat-map{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);max-width:max-content}
+.heat-weekdays{display:grid;grid-auto-rows:19px;margin-top:35px;padding-right:var(--s2);color:var(--muted);font-size:.8125rem;line-height:19px}
+.heat-scroll{overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
+.heat svg{max-width:none}
+.heat text{fill:var(--muted);font-size:13px}
+.heat-inside{fill:var(--clot)}
+.heat-wall{fill:none;stroke:var(--crimson)}
+.heat-vessel{outline:none}
+.heat-vessel [role=gridcell]{outline:none}
+.flow-0{fill:#8a3a49}.flow-1{fill:var(--flow-1)}.flow-2{fill:var(--flow-2)}.flow-3{fill:var(--flow-3)}.flow-4{fill:var(--flow-4)}.flow-5{fill:var(--flow-5)}
+.heat-told,.heat-chosen{fill:none;stroke:var(--bone);stroke-width:1.5;pointer-events:none}
+.heat-chosen,.heat-vessel:focus-within .heat-told{stroke-width:2.5}
+.heat-told-words{position:absolute;top:-10px;left:0;z-index:2;padding:4px 12px;border-radius:var(--r-control);background:var(--clot);color:var(--bone);font-size:var(--t-small);white-space:nowrap}
+.heat-foot{display:flex;flex-wrap:wrap;align-items:start;justify-content:space-between;gap:var(--s3) var(--s5)}
+.heat-legend{display:flex;align-items:start;gap:var(--s3);color:var(--muted)}
+.heat-legend figcaption{line-height:27px}
+.heat-table[open]{flex:1 0 100%}
+.heat-table summary{width:max-content;color:var(--act);font-size:var(--t-small);font-weight:600;line-height:27px;cursor:pointer}
+.heat-table[open] summary{margin-bottom:var(--s2)}
+.heat-table tbody th{padding-block:10px;border-top:1px solid var(--line);color:var(--ink);font-size:1rem}
+.heat.small .heat-weekdays{grid-auto-rows:14px;font-size:.75rem;line-height:14px}
+.heat-day{max-width:640px}
+/* Kept free while the numbers of an organisation are on their way */
+.heat-place{min-height:260px}
+@media (max-width:900px){.beside{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:640px){
+  .list-tools>.title{flex:1 0 100%}
+  .list-tools>.list-search,.list-tools>.title+.list-search{flex:1 1 180px;max-width:none}
+  .entries>li{flex-wrap:wrap;row-gap:2px}
+  .entries>li>.end{flex-basis:100%;margin-left:calc(20px + var(--s3))}
+  .heat-legend{flex-wrap:wrap}
+  .heat-place{min-height:330px}
+}
+@media (forced-colors:active){
+  .heat-inside{fill:Canvas;stroke:CanvasText}.heat-wall{stroke:CanvasText}.heat text{fill:CanvasText}
+  .flow-0{fill:GrayText}.flow-1,.flow-2,.flow-3,.flow-4,.flow-5{fill:CanvasText}
+  .heat-told,.heat-chosen{stroke:Highlight}.heat-told-words{border:1px solid}
+  .suggest-list>li[aria-selected=true]{outline:2px solid Highlight}
+}
+
 /* Nothing here yet: an empty vessel */
 .empty{display:grid;justify-items:start;gap:var(--s3);padding:var(--s6);background:var(--scarlet) url(art/empty.webp) center calc(100% + 90px)/cover no-repeat;color:var(--bone);min-height:300px;align-content:start}
 
@@ -366,6 +504,7 @@ pre.code{padding:var(--s4)}
   .sheet>.last-commit{flex-wrap:wrap;gap:2px var(--s3);padding-block:var(--s3)}
   .last-subject{order:3;flex:1 0 100%}
   .source-tools>:is(.count-link,.crumbs){order:3;flex-basis:100%}
+  .licence{min-height:var(--control)}
   .dialog-body{padding-inline:var(--s4)}
   .toasts{left:var(--s4);max-width:none}
 }

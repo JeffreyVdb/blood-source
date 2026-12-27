@@ -19,7 +19,7 @@ priv const LARGE: u64 = 1000
 priv const FIRST_LINES: u64 = 12_000
 priv const FIRST_BYTES: u64 = 2_097_152
 /// How many lines of one file are shown at all.
-priv const MOST_LINES: u64 = 20_000
+priv const MOST_DIFF_LINES: u64 = 20_000
 priv const LONGEST_LINE: u64 = 4096
 /// How much is read to find colours: of each file, and of all together.
 priv const COLOURED: u64 = 1_048_576
@@ -126,7 +126,7 @@ pub fn change_of(p: Place, q: ChangeQuery, path: bs.vcs.TreePath, other: Option<
     if other is .Some(o) { name.push(0); for b in o.bytes() { name.push(b) } }
     let key = change_key(p, "diff-file", q, name)
     if Cache.get(key) is .Some(bytes) { return .Some(std.text.from_utf8_lossy(bytes)) }
-    let limits = bs.vcs.DiffLimits { files: 10, file_lines: MOST_LINES, lines: MOST_LINES, bytes: 2 * FIRST_BYTES, line_bytes: LONGEST_LINE }
+    let limits = bs.vcs.DiffLimits { files: 10, file_lines: MOST_DIFF_LINES, lines: MOST_DIFF_LINES, bytes: 2 * FIRST_BYTES, line_bytes: LONGEST_LINE }
     let query = bs.vcs.DiffQuery { head: q.head, base: base_for(q), path: .Some(path.clone()), other_path: other.clone(), ignore_space: q.ignore_space, limits, limit_ms: DIFF_MS }
     let d = bs.vcs.VersionControl.diff(p.git, query)?
     for f in d.files {
@@ -302,12 +302,12 @@ priv fn add_words(mut out: HunkShape, mut work: u64) {
 pub fn file_lines(p: Place, file: bs.vcs.ObjectId, path: bs.vcs.TreePath, from: u64, to: u64) -> str needs { Reading } fails { bs.vcs.Error } {
     let key = "${key_of(p, "file-lines", file.hex(), path.bytes())}/$from-$to"
     if Cache.get(key) is .Some(bytes) { return std.text.from_utf8_lossy(bytes) }
-    let part = bs.files.read(p.git, file, MOST_SHOWN)?
-    if part.is_binary || part.size > MOST_SHOWN { fail .TooLarge { max: MOST_SHOWN } }
+    let part = bs.files.read(p.git, file, MOST_DIFF_SHOWN)?
+    if part.is_binary || part.size > MOST_DIFF_SHOWN { fail .TooLarge { max: MOST_DIFF_SHOWN } }
     let text = highlight.text_of(part.bytes)
     let language = language_in(path, text)
     let start = std.num.max<u64>(from, 1) - 1
-    let wanted = highlight.Lines { from: start, to: std.num.max(start, std.num.min(to, std.u64.saturating_add(start, MOST_LINES))) }
+    let wanted = highlight.Lines { from: start, to: std.num.max(start, std.num.min(to, std.u64.saturating_add(start, MOST_DIFF_LINES))) }
     let m = highlight.highlight_lines(move text, language, [wanted])
     let total = lines_in(m)
     let out = std.bytes.Bytes.new()
@@ -318,4 +318,4 @@ pub fn file_lines(p: Place, file: bs.vcs.ObjectId, path: bs.vcs.TreePath, from: 
     std.text.from_utf8_lossy(out.view_of())
 }
 
-priv const MOST_SHOWN: u64 = 8_388_608
+priv const MOST_DIFF_SHOWN: u64 = 8_388_608

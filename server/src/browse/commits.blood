@@ -112,7 +112,7 @@ pub struct Directory {
 }
 
 /// More entries than this are not shown.
-pub const MOST_ENTRIES: u64 = 3000
+pub const MOST_ENTRIES: u64 = 10_000
 
 pub fn kind_word(k: bs.vcs.EntryKind) -> str {
     match k { .Directory => "dir", .File => "file", .Program => "program", .Link => "link", .Submodule => "submodule" }

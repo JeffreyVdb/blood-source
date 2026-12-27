@@ -85,7 +85,8 @@ export async function openTab(
 /** Opens an address and waits until the page of the interface is there. */
 export async function visit(page, path) {
   const response = await page.goto(path);
-  await page.locator("main h1").waitFor({ state: "attached" });
+  // The first is that of the page. A README can bring more.
+  await page.locator("main h1").first().waitFor({ state: "attached" });
   await page.evaluate(() => document.fonts.ready);
   await page.waitForLoadState("networkidle");
   return response;

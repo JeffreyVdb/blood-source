@@ -6,7 +6,7 @@ import { remember, remembered, useActions } from '../../app/actions';
 import { Dialog } from '../../design/Dialog';
 import { Icon } from '../../design/Icon';
 import { isPhone } from '../../design/media';
-import { whenNear } from '../../design/near';
+import { watchNear } from '../../design/near';
 import { Picker, type Choice } from '../../design/Picker';
 import { Counts, File, KINDS } from './File';
 import { readPlace, writePlace, type Place } from './place';
@@ -361,7 +361,7 @@ function PickFile(props: {
 function MoreFiles(props: { left: number; busy: boolean; wrong: string; onMore: () => void }) {
   let box: HTMLElement | undefined;
   onSettled(() =>
-    box ? whenNear(box, (near) => near && !props.wrong && props.onMore()) : undefined,
+    box ? watchNear(box, (near) => near && !props.wrong && props.onMore()) : undefined,
   );
   return (
     <div class="list-end" ref={(element) => (box = element)}>

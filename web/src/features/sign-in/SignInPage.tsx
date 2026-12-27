@@ -5,14 +5,13 @@ import { signIn } from '../../api/session';
 import { getOffer, type Offer } from '../../api/sign-in';
 import { createForm } from '../../app/form';
 import { leaveTo } from '../../app/leave';
-import { Page } from '../../app/Page';
 import { Problem } from '../../app/Problem';
 import { useSession } from '../../app/session';
 import { SignOutButton } from '../../app/AccountMenu';
 import { FormError, NameField, PasswordField } from '../../design/Field';
 import { Icon } from '../../design/Icon';
+import { Front } from './Front';
 import { reason } from './reasons';
-import './sign-in.css';
 
 export default function SignInPage() {
   const location = useLocation();
@@ -23,8 +22,8 @@ export default function SignInPage() {
   const known = () => (session().state === 'asking' ? undefined : offer());
 
   return (
-    <Page title="Sign in">
-      <Switch fallback={<p class="muted">Loading…</p>}>
+    <Front title="Sign in" say="One account for Git, for the web and for your agents.">
+      <Switch fallback={<p class="muted late">Loading…</p>}>
         <Match when={session().person}>
           {(person) => (
             <div class="sign-in">
@@ -60,7 +59,7 @@ export default function SignInPage() {
           )}
         </Match>
       </Switch>
-    </Page>
+    </Front>
   );
 }
 

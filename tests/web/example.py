@@ -23,6 +23,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import World  # noqa: E402
 from web import example_history  # noqa: E402
+from web import source_example  # noqa: E402
+from web import example_people  # noqa: E402
+from web import example_settings  # noqa: E402
 
 PEOPLE = {
     "ada": ("Ada Fox", "ada@example.org"),
@@ -204,8 +207,11 @@ class Example(World):
             self.post("ada", f"organisations/blood-bank/members/{name}", {"role": role}, "PUT")
         for owner, name, about, private, commits in REPOSITORIES:
             self.add(owner, name, about, private, commits and commits())
+        source_example.add(self, sys.modules[__name__])
+        example_people.add(self, sys.modules[__name__])
         if big:
             self.add("ada", "atlas", "A large tree of files", False, large(big))
+        example_settings.add(self)
         if history:
             example_history.add_to(self)
 

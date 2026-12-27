@@ -5,7 +5,7 @@ const known = new WeakMap<Element, (near: boolean) => void>();
 let observer: IntersectionObserver | undefined;
 
 /** Says when an element comes near the screen and when it leaves. Returns how to stop. */
-export function whenNear(element: Element, say: (near: boolean) => void): () => void {
+export function watchNear(element: Element, say: (near: boolean) => void): () => void {
   if (typeof IntersectionObserver === 'undefined') {
     say(true);
     return () => {};
@@ -22,6 +22,19 @@ export function whenNear(element: Element, say: (near: boolean) => void): () => 
     known.delete(element);
     observer?.unobserve(element);
   };
+}
+
+/** Calls `then` once, when the element comes near the screen. Returns how to stop waiting. */
+export function whenNear(element: Element, then: () => void): () => void {
+  let isDone = false;
+  const stop = watchNear(element, (near) => {
+    if (!near || isDone) return;
+    isDone = true;
+    // Later, because without an observer this runs before `stop` is there.
+    queueMicrotask(() => stop());
+    then();
+  });
+  return stop;
 }
 
 /** Does things one after the other when the browser has nothing else to do. */

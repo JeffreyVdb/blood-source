@@ -28,38 +28,42 @@ New CSS goes into `ui/blood.css`, with an example in `ui/system.html`. What only
 
 ## A page
 
-[docs/WEB.md](../docs/WEB.md#how-to-add-a-page) has the steps for both sides. `grep -rl NotMadePage src/features` lists the pages that are still to be made. `file/FileView.tsx` is there in a plain form, and `HomePage.tsx` and `SourcePage.tsx` say where README and licence go.
+[docs/WEB.md](../docs/WEB.md#how-to-add-a-page) has the steps for both sides. `grep -rl NotMadePage src/features` lists the pages that are still to be made.
 
-| Part                                              | For                                                                                                                                        |
-| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `usePage<T>()`                                    | The answer for the address on the screen, from memory first                                                                                |
-| `<Answered page waiting>`                         | The page, its shape while it takes long, or why there is none                                                                              |
-| `<Page title heading>`, `<Heading>`               | The heading and the title of the window. `heading="hidden"` is for screen readers only, `"own"` if the page has a `<Heading>` in it        |
-| `useRepo()`                                       | `repo()`, `point()` and `findFile()` inside `/{owner}/{repo}`                                                                              |
-| `repoAddress`, `pointAddress`, `commitAddress`, … | Addresses. Don't put them together by hand: names have characters that need encoding                                                       |
-| `change(method, path, body, { forget })`          | Every POST, PUT, PATCH and DELETE. `forget` names the addresses above the pages that may show it, such as `['/ada/engine']`. `['']` is all |
-| `inWords(error)`                                  | What went wrong, for people                                                                                                                |
-| `useActions(() => [...])`                         | Commands of the page. The palette lists them, `keys` makes a shortcut, and the help sheet (`?`) shows it                                   |
+| Part                                              | For                                                                                                                                            |
+| ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `usePage<T>()`                                    | The answer for the address on the screen, from memory first                                                                                    |
+| `<Answered page waiting>`                         | The page, its shape while it takes long, or why there is none                                                                                  |
+| `<Page title heading>`, `<Heading>`               | The heading and the title of the window. `heading="hidden"` is for screen readers only, `"own"` if the page has a `<Heading>` in it            |
+| `useRepo()`                                       | `repo()`, `point()` and `findFile()` inside `/{owner}/{repo}`                                                                                  |
+| `repoAddress`, `pointAddress`, `commitAddress`, … | Addresses, and `placeAddress` for a `path` that comes with a `link`. Don't put them together by hand: names have characters that need encoding |
+| `change(method, path, body, { forget })`          | Every POST, PUT, PATCH and DELETE. `forget` names the addresses above the pages that may show it, such as `['/ada/engine']`. `['']` is all     |
+| `inWords(error)`                                  | What went wrong, for people                                                                                                                    |
+| `forgetOnLeaving()`                               | Before a `navigate` away from something that is gone or has another name. The page on the screen is not asked for again                        |
+| `withQuery(location, { q })`                      | The same address with other words in its query                                                                                                 |
+| `createNameCheck(kind)`                           | Whether a name can be had, while somebody types it                                                                                             |
+| `useActions(() => [...])`                         | Commands of the page. The palette lists them, `keys` makes a shortcut, and the help sheet (`?`) shows it                                       |
 
 ## Shared parts
 
 In `src/design/`. The comment above each says how it behaves.
 
-| Part                                                                                                                       | For                                                                                           |
-| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `<Code code label>`                                                                                                        | `Code` of docs/WEB.md, with line numbers and links to lines                                   |
-| `<Rendered html>`                                                                                                          | Markdown that the server has cleaned. The only place with `innerHTML`, and the linter says so |
-| `<Time at>`, `<Author of>`, `<Avatar account name>`                                                                        | "3 days ago" with the full date, and people                                                   |
-| `<Menu button>`, `<Dialog title onClose>`, `<ConfirmByName name action act>`                                               | What opens above a page. Escape and focus are done. A dialog goes into a `<Show>`             |
-| `<Picker>`                                                                                                                 | A field with a list below, by keyboard                                                        |
-| `<Tabs>`, `<Pages page more>`, `<Empty title>`                                                                             | Parts of something, `?page=`, nothing here yet                                                |
-| `<RowsShape>`, `<CodeShape>`, `<TextShape>`                                                                                | For `waiting`                                                                                 |
-| `<TextField>`, `<TextArea>`, `<SelectField>`, `<Choices>`, `<NameField>`, `<PasswordField>`, `<FormError>`, `<SendButton>` | Forms, with `createForm` below                                                                |
-| `<Diff repo diff ignoresSpace>` in `features/diff/`                                                                        | Every diff. `#path:R10-R12` in the address leads to lines, `L` are those of the old file      |
-| `<CommitRow>`, `<CommitList>` in `features/commits/`                                                                       | Commits, with the graph or without                                                            |
-| `<RefSwitcher>` in `features/repository/`                                                                                  | Choosing a branch or tag                                                                      |
-| `whenNear(element, act)`, `isPhone()`, `usePatience(lacks)`                                                                | Work for what is near the screen, narrow windows, and what an answer left out                 |
-| `<Icon name>`, `<FileIcon kind>`, `<State name word>`, `<CopyButton text label>`, `toast(words)`                           | A toast says what was done. Errors stay where they happened                                   |
+| Part                                                                                                                       | For                                                                                                                                                      |
+| -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<Code code label beside>`                                                                                                 | `Code` of docs/WEB.md, with line numbers and links to lines. `beside` puts something next to each block, as blame does                                   |
+| `<Rendered html>`                                                                                                          | Markdown that the server has cleaned. The only place with `innerHTML`, and the linter says so                                                            |
+| `<Time at>`, `<Author of>`, `<Avatar account name>`                                                                        | "3 days ago" with the full date, and people                                                                                                              |
+| `<Menu button>`, `<Dialog title onClose>`, `<ConfirmByName name action act>`                                               | What opens above a page. Escape and focus are done. A dialog goes into a `<Show>`. `ConfirmByName` has its own file, because it brings the code of forms |
+| `<AccountField>`                                                                                                           | A field for an account, with suggestions. For members and collaborators                                                                                  |
+| `<Picker>`                                                                                                                 | A field with a list below, by keyboard                                                                                                                   |
+| `<Tabs>`, `<Pages page more>`, `<Empty title>`                                                                             | Parts of something, `?page=`, nothing here yet                                                                                                           |
+| `<RowsShape>`, `<CodeShape>`, `<TextShape>`                                                                                | For `waiting`                                                                                                                                            |
+| `<TextField>`, `<TextArea>`, `<SelectField>`, `<Choices>`, `<NameField>`, `<PasswordField>`, `<FormError>`, `<SendButton>` | Forms, with `createForm` below                                                                                                                           |
+| `<Diff repo diff ignoresSpace>` in `features/diff/`                                                                        | Every diff. `#path:R10-R12` in the address leads to lines, `L` are those of the old file                                                                 |
+| `<CommitRow>`, `<CommitList>` in `features/commits/`                                                                       | Commits, with the graph or without                                                                                                                       |
+| `<RefSwitcher>` in `features/repository/`                                                                                  | Choosing a branch or tag                                                                                                                                 |
+| `whenNear(element, then)`, `isPhone()`, `usePatience(lacks)`                                                               | Work for what is near the screen, narrow windows, and what an answer left out                                                                            |
+| `<Icon name>`, `<FileIcon kind>`, `<State name word>`, `<CopyButton text label>`, `toast(words)`                           | A toast says what was done. Errors stay where they happened                                                                                              |
 
 A form checks, sends once at a time, puts errors at their field and moves the focus there:
 
@@ -83,12 +87,12 @@ const { busy, at, submit } = createForm<'name'>({
 These need the installed Chrome, and a binary with the interface in it (`scripts/build --dev`).
 
 ```sh
-tests/web/run.py build/linux-x64-dev/blood-source     # the tests in tests/web/pages.mjs and history.mjs
+tests/web/run.py build/linux-x64-dev/blood-source     # the tests in all .mjs files of tests/web
 tests/web/shoot.py /ada/engine /ada/engine/branches   # pictures at 1440 and 390, in build/pictures
 tests/web/shoot.py --as bo --press t --press type:pump --width 320 /ada/engine
 ```
 
-`tests/web/example.py BINARY` runs a server with examples until Ctrl+C and prints its address and people. To see changes at once, leave it running, start `npm run dev` with its address in `BLOOD_SOURCE_URL`, and add `--running FILE --at http://localhost:5173` to `shoot.py`. `--help` says more. `tests/web/measure.py` makes the numbers of [docs/PERFORMANCE.md](../docs/PERFORMANCE.md).
+`tests/web/example.py BINARY` runs a server with examples until Ctrl+C and prints its address and people. `example_people.py` has those with a full year, with nothing at all, and with names that are hard to show. To see changes at once, leave it running, start `npm run dev` with its address in `BLOOD_SOURCE_URL`, and add `--running FILE --at http://localhost:5173` to `shoot.py`. `--help` says more. `tests/web/measure.py`, also with `--people`, makes the numbers of [docs/PERFORMANCE.md](../docs/PERFORMANCE.md).
 
 ## Rules
 

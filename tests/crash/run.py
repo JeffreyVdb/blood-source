@@ -154,10 +154,12 @@ def orphans(top, way, stage):
             assert time.monotonic() < end, "Git never got there"
             time.sleep(0.01)
         w.server.kill()
-        assert processes(w), "Git did not outlive the server, so this shows nothing"
+        lived_on = set(processes(w))
+        assert lived_on, "Git did not outlive the server, so this shows nothing"
         hook.unlink()
         w.start()
-        assert not processes(w)
+        # The new server may have started a Git of its own by now, to count the commits of a push.
+        assert not lived_on & set(processes(w)), "a Git of the dead server was still alive after a restart"
         refs = w.check(r)
         if stage == "prepared":
             assert refs == before

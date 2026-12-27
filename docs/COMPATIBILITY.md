@@ -142,7 +142,9 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | `contents` of a directory | At most 5000 entries, with `X-Total-Count`. `last_commit_sha` is null for what was not found within 5 seconds |
 | Changing files | Bodies up to 16 MiB, and 1000 files at once: all of them or none. `sha` is needed for everything but creating, and 409 says that the file is another one now. If only `author` or `committer` is given, it counts for both |
 | Who committed | The name of the account and its main address if that is confirmed, else `<account>@noreply.<host>` |
-| `raw`, `media`, `archive` | Text is sent as `text/plain` and the rest as `application/octet-stream`, never as what the name of the file says, with `nosniff` and a sandbox. `media` is the same as `raw`: there is no LFS yet. A symbolic link is sent as the text it is |
+| Licences | Forgejo's API description (Codeberg, 17.0.0) has no field for the licences of a repository. Ours are at `/api/blood-source/v1/repos/{owner}/{repo}/licences?ref=`: identifiers of SPDX, what each permits, requires and excludes, and the files |
+| `/{owner}/{repo}/raw`, `media` and `archive` on the web | Forgejo's addresses: `raw/{branch,tag,commit}/{ref}/{path}`, `archive/{ref}.zip` and `.tar.gz`. Images have their real type if their first bytes prove it, SVG is sandboxed. `raw/blob/{id}` is not there |
+| `raw`, `media`, `archive` in the API | Text is sent as `text/plain` and the rest as `application/octet-stream`, never as what the name of the file says, with `nosniff` and a sandbox. `media` is the same as `raw`: there is no LFS yet. A symbolic link is sent as the text it is |
 | Names that are not UTF-8 | In JSON with U+FFFD for each wrong byte. The addresses in the answer have the real bytes (`caf%E9.txt`) and work |
 | Commits that no branch leads to | Can be read by their id by whoever may read the repository, as long as Git has them |
 

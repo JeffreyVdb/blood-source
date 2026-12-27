@@ -39,7 +39,12 @@ export type IconName =
   | 'moved'
   | 'unfold'
   | 'unfold-up'
-  | 'unfold-down';
+  | 'unfold-down'
+  | 'licence'
+  | 'download'
+  | 'history'
+  | 'blame'
+  | 'sidebar';
 
 /** The symbols that show a state. They bring their own colours. */
 export type StateName = 'passed' | 'failed' | 'running' | 'skipped';

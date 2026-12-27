@@ -23,6 +23,11 @@ colors:
   syn-type: "#17568c"
   syn-string: "#7f4300"
   syn-comment: "#75505a"
+  flow-1: "#ba3a4b"
+  flow-2: "#db4350"
+  flow-3: "#ff6661"
+  flow-4: "#ff8f88"
+  flow-5: "#ffbab1"
   hairline: "#e9bdb8"
   edge: "#a9545f"
 typography:
@@ -72,6 +77,7 @@ It is bright, flat, round and printed. It keeps away from the black pages with o
 | Clot, a dark lump that blocks a vessel | A merge conflict or a failed check. |
 | White cells arriving at a clot | Somebody is working on it. |
 | Pale, thin, empty vessel | Nothing here yet, or a stale branch. |
+| Cells in the heat map | The commits of one day: larger and brighter with more. A day without any is a speck of the wall. |
 | Platelets, the small fragments | Decoration only. |
 
 ### Imagery
@@ -105,6 +111,7 @@ A few inks on scarlet, as if each cost a separate screen.
 
 ### Secondary
 - **Coral** (#ff5257) with **Dimple** (#c40f27): red cells. On Scarlet, Coral has only 1.8:1, so a cell that carries information always lies in a dark vessel (5.5:1).
+- **Flow 1 to 5** (#ba3a4b, #db4350, #ff6661, #ff8f88, #ffbab1): the cells of the heat map, from few commits to many. One hue that gets lighter, only on Clot, and always together with the size of the cell.
 - **Nucleus** (#6f3f98): the violet of stained white cells. It belongs to releases and tags, and to nothing else.
 
 ### Tertiary
@@ -200,6 +207,9 @@ Leave a quarter of its width free around it. It is not turned, outlined, or put 
 - **Repository head**, **crumbs**, **tree**: owner and name, the path as a heading of links, and files with who last changed them. On a phone the commits beside the files are left out.
 - **Menu**, **dialog**, **palette**, **toast**: what lies above a page. A toast says what was done, never what went wrong.
 - **Cell**: somebody with their initials. Form and colour come from the account's name.
+- **Heat map**: a year of commits as one vessel, a row for each weekday with Monday first, a cell for each day. The end is closed where it is today, as the tip of a branch is, and open where a year is over and time went on. The steps are fixed (1, 2, 5, 10 and 25 commits for a person; 1, 5, 20, 50 and 200 for an organisation), so a cell means the same for everybody, in every year and for everybody who looks. Quantiles would make a quiet year look like a busy one. Size says the same as brightness, for every kind of colour vision and for forced colours. The legend, the sentence with the total and the longest streak, and the table of months say it in words. It is one stop for the Tab key: arrows go by day and week, Home and End to the first and the last day. Nothing in it moves.
+- **Entries**: rows with a name, a sentence and a time, for repositories, accounts and members. On a phone the time goes below.
+- **Suggestions**: a field for an account, with those that fit below it.
 - **Shape**: grey lines in the form of a page that takes longer than a second. It does not move.
 - **Icons**: `ui/icons.svg`, 24 by 24, round ends, colour from the text.
 

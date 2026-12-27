@@ -11,7 +11,11 @@
   --added:#d3e2fc; --added-word:#a9c8fb; --removed:#ffd2b8; --removed-word:#ffb184;
   /* syntax */
   --syn-keyword:#a30d22; --syn-type:#17568c; --syn-function:#3a0510; --syn-string:#7f4300; --syn-number:#7f4300; --syn-comment:#75505a;
+  /* the heat map: days with more and more commits, on Clot */
+  --flow-1:#ba3a4b; --flow-2:#db4350; --flow-3:#ff6661; --flow-4:#ff8f88; --flow-5:#ffbab1;
   --hairline:#e9bdb8; --edge:#a9545f;
+  /* below pictures that other people made */
+  --neutral:#cdcdcd;
 
   /* type */
   --display:"Bagel Fat One",system-ui,sans-serif;

@@ -1,7 +1,5 @@
 import type { JSX } from '@solidjs/web';
-import { createSignal, createUniqueId, onSettled } from 'solid-js';
-import { FormError, SendButton, TextField } from './Field';
-import { createForm } from '../app/form';
+import { createUniqueId, onSettled } from 'solid-js';
 import { Icon } from './Icon';
 
 const FIELD = 'input:not([type=checkbox], [type=radio]), textarea, select';
@@ -13,8 +11,11 @@ const FIELD = 'input:not([type=checkbox], [type=radio]), textarea, select';
 export function Dialog(props: {
   title: string;
   onClose: () => void;
-  /** `top` sits near the upper edge and shows no title: for the palette. */
-  kind?: 'top';
+  /**
+   * `top` sits near the upper edge and shows no title: for the palette. `side` is as high as the
+   * window, at its left edge: for files on a phone.
+   */
+  kind?: 'top' | 'side';
   children: JSX.Element;
 }) {
   const id = createUniqueId();
@@ -60,46 +61,4 @@ export function Dialog(props: {
   );
 }
 
-/**
- * Asks before something that can't be undone, by the name of what it is about. `act` does it and
- * fails with an ApiError. Closing it afterwards is up to `act`, which usually goes elsewhere.
- */
-export function ConfirmByName(props: {
-  title: string;
-  /** What has to be typed, such as `ada/engine`. */
-  name: string;
-  /** What will happen, in full. */
-  children: JSX.Element;
-  /** The words on the button: 'Delete this repository'. */
-  action: string;
-  act: () => Promise<unknown>;
-  onClose: () => void;
-}) {
-  const [typed, setTyped] = createSignal('');
-  const { busy, at, submit } = createForm<'confirm'>({
-    check: ({ confirm }) =>
-      confirm.trim() === props.name
-        ? undefined
-        : { at: 'confirm', text: `This is not the name. Type ${props.name}` },
-    send: () => props.act(),
-  });
-  return (
-    <Dialog title={props.title} onClose={() => props.onClose()}>
-      <form class="form" onSubmit={submit} onInput={(event) => setTyped(valueOf(event))} novalidate>
-        <FormError text={at('form')} />
-        <div>{props.children}</div>
-        <TextField name="confirm" label={`Type ${props.name} to confirm`} error={at('confirm')} />
-        <div class="choices">
-          <SendButton busy={busy()} disabled={typed().trim() !== props.name}>
-            {props.action}
-          </SendButton>
-          <button class="button quiet" type="button" onClick={() => props.onClose()}>
-            Cancel
-          </button>
-        </div>
-      </form>
-    </Dialog>
-  );
-}
-
-const valueOf = (event: InputEvent) => (event.target as HTMLInputElement).value;
+/** In a file of its own: it brings the code of forms, which most pages with a dialog don't need. */

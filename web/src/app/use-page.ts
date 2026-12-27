@@ -20,7 +20,7 @@ export function usePage<T>(): () => PageState<T> {
   // What is on the screen is asked for again when it changes, and is never dropped.
   createEffect(entry, (shown) => {
     shown.shown += 1;
-    return () => void (shown.shown -= 1);
+    return () => shown.hide();
   });
   // An old name leads here. The address becomes the one it has now.
   createEffect(

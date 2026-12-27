@@ -41,12 +41,3 @@ export const isImage = (side?: Side) =>
   side.kind !== 'link' &&
   side.kind !== 'submodule' &&
   IMAGES.test(side.path);
-
-/** Sizes as people read them, in thousands. */
-export function sizeInWords(bytes: number): string {
-  if (bytes < 1000) return `${bytes} ${bytes === 1 ? 'byte' : 'bytes'}`;
-  const units = ['kB', 'MB', 'GB', 'TB'];
-  let [value, unit] = [bytes / 1000, 0];
-  while (value >= 999.5 && unit < units.length - 1) [value, unit] = [value / 1000, unit + 1];
-  return `${value < 10 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
-}

@@ -1,0 +1,10 @@
+/// Which session connects an identity to its account.
+namespace bs.store
+
+// The sign-ins of a session go with it: whoever signs out while the browser is at the provider
+// comes back to nothing.
+priv const M0005: str = r#"
+-- Set together with account_id: only this session can finish what it began.
+ALTER TABLE sign_ins ADD COLUMN session_id INTEGER REFERENCES sessions (id) ON DELETE CASCADE;
+CREATE INDEX sign_ins_by_session ON sign_ins (session_id) WHERE session_id IS NOT NULL;
+"#

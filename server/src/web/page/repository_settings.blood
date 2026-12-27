@@ -1,0 +1,136 @@
+/// The settings of a repository: `/{owner}/{repo}/settings/{section}`.
+///
+/// To add a section, name it in `all_sections`, answer for it in `reply_section`, and give it a page in
+/// web/src/features/repository-settings/sections.ts. docs/WEB.md has the steps.
+namespace bs.web.page.repository_settings
+
+/// A part of the settings, with an address and a page of its own.
+pub struct Section {
+    /// The end of its address, and what the interface knows it by.
+    name: str,
+    /// Who may see it. What somebody may change there, the services say for each thing.
+    needs: bs.access.Permission,
+}
+
+/// All of them, in the order in which people see them. The first one is there without a name in the address.
+pub fn all_sections() -> Vec<Section> {
+    [
+        Section { name: "general", needs: .Admin },
+        Section { name: "people", needs: .Admin },
+        Section { name: "danger", needs: .Admin },
+    ]
+}
+
+/// What every section says.
+priv struct Head {
+    section: str,
+    /// The names of those that this person may see, for the links to them.
+    sections: Vec<str>,
+    repo: bs.web.page.RepoShape,
+}
+
+/// They stay readable while the repository is archived, although `decide` refuses to change most of
+/// them: how else would somebody find out how to unarchive it?
+pub fn reply_section(mut call: httpd.Call, wanted: str) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let shown = bs.web.page.show(call, .ReadRepository)?
+    if shown.at.caller is .None { fail bs.accounts.Problem.Refused(.SignIn) }
+    let r = shown.at.it.clone()
+    let sections = [s.name.clone() for s in all_sections() if r.permission.includes(s.needs)]
+    if sections.is_empty() { fail bs.accounts.Problem.Refused(.Permission) }
+    let section = if wanted == "" { sections[0].clone() } else { wanted.clone() }
+    if !sections.contains(section) { fail bs.web.missing() }
+    let me = shown.at.signed_in()?
+    let head = Head { section: section.clone(), sections, repo: shown.repo }
+    match section {
+        "general" => general(mut call, move head, r)?,
+        "people" => people(mut call, move head, me, r)?,
+        "danger" => danger(mut call, move head, me, r)?,
+        _ => fail bs.web.missing(),
+    }
+}
+
+priv const PAGE: str = "settings"
+
+// General
+
+/// What nobody can change.
+@derive(std.Json)
+priv struct Facts {
+    size: i64,
+    created_at: str,
+    /// When Git last packed new objects together, and when it last packed everything.
+    packed_at: Option<str>,
+    packed_all_at: Option<str>,
+    /// When that last failed, if it has not worked since.
+    failed_at: Option<str>,
+}
+
+@derive(std.Json)
+priv struct Branches {
+    names: Vec<str>,
+    /// Whether there are others.
+    more: bool,
+}
+
+@derive(std.Json)
+priv struct General { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape, facts: Facts, branches: Branches }
+
+priv fn general(mut call: httpd.Call, move h: Head, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let found = bs.browse.Refs.list(r.id, bs.browse.RefQuery { kind: .Branch, text: "", first: r.default_branch.clone(), skip: 0, limit: bs.db.MOST_ON_PAGE })?
+    let branches = Branches { names: [b.name.clone() for b in found.items], more: found.more }
+    bs.web.page.reply(mut call, General { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, facts: facts_of(r)?, branches })?
+}
+
+priv fn facts_of(r: bs.repositories.Repository) -> Facts needs { bs.oversight.Oversight } fails { bs.accounts.Problem } {
+    let kept = bs.oversight.Oversight.upkeep(r.id)?
+    let (packed, all, failed): (Option<i64>, Option<i64>, Option<i64>) = match kept {
+        .Some(u) => (u.last_repack_at, u.last_full_at, u.last_error_at),
+        .None => (.None, .None, .None),
+    }
+    Facts {
+        size: r.size, created_at: bs.web.time_text(r.created_at), packed_at: bs.web.time_or_none(packed), packed_all_at: bs.web.time_or_none(all),
+        failed_at: bs.web.time_or_none(failed),
+    }
+}
+
+// People
+
+@derive(std.Json)
+priv struct Collaborator { name: str, full_name: str, agent: bool, permission: str }
+
+@derive(std.Json)
+priv struct People { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape, collaborators: Vec<Collaborator> }
+
+priv fn people(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let collaborators: Vec<Collaborator> = []
+    for c in bs.web.from_repositories(try bs.repositories.Repositories.collaborators(me.subject, r.id))? {
+        let a = bs.accounts.Accounts.get(me.subject, c.account_id)?
+        let permission = match c.permission { .Admin => "admin", .Write => "write", .Read => "read" }
+        collaborators.push(Collaborator { name: a.name.clone(), full_name: a.full_name.clone(), agent: a.kind is .Agent, permission })
+    }
+    bs.web.page.reply(mut call, People { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, collaborators })?
+}
+
+// Danger zone
+
+/// Who could get the repository.
+@derive(std.Json)
+priv struct Receiver { name: str, organisation: bool }
+
+@derive(std.Json)
+priv struct Danger { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape, receivers: Vec<Receiver> }
+
+priv fn danger(mut call: httpd.Call, move h: Head, me: bs.identify.Caller, r: bs.repositories.Repository) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let receivers = if r.permission is .Owner { receivers_for(me, r)? } else { [] }
+    bs.web.page.reply(mut call, Danger { page: PAGE, section: h.section, sections: h.sections, repo: h.repo, receivers })?
+}
+
+/// Oneself, and the organisations where one may create repositories. Not the owner of now.
+priv fn receivers_for(me: bs.identify.Caller, r: bs.repositories.Repository) -> Vec<Receiver> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    let out: Vec<Receiver> = []
+    if me.account != r.owner_id { out.push(Receiver { name: me.name.clone(), organisation: false }) }
+    for m in bs.web.page.organisations_of(me)? {
+        if m.role != .Reader && m.id != r.owner_id { out.push(Receiver { name: m.name.clone(), organisation: true }) }
+    }
+    out
+}

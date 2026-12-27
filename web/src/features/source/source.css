@@ -2,7 +2,8 @@
 .about {
   display: flex;
   flex-wrap: wrap;
-  gap: var(--s1) var(--s5);
+  align-items: center;
+  gap: var(--s2) var(--s5);
 }
 .begin {
   display: grid;
@@ -15,4 +16,54 @@
 }
 .begin .clone {
   max-width: 640px;
+}
+
+/* A directory of pictures. */
+.tree-views {
+  padding: var(--s2) var(--s4);
+  border-bottom: 1px solid var(--line);
+}
+.pictures {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(150px, 40%), 1fr));
+  gap: var(--s4);
+  padding: var(--s4);
+}
+.pictures a {
+  display: grid;
+  gap: 2px;
+  font-size: var(--t-small);
+}
+.pictures .preview {
+  display: grid;
+  place-items: center;
+  height: 130px;
+  overflow: hidden;
+  border-radius: var(--r-control);
+  background: var(--neutral);
+  color: var(--clot);
+}
+.pictures img {
+  max-width: 100%;
+  max-height: 130px;
+}
+.preview-name {
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.begin-way {
+  display: grid;
+  gap: var(--s2);
+}
+/* Commands, with the button to copy them in the corner. */
+.begin-commands {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  padding-right: var(--s2);
+}
+.begin-commands .icon-button {
+  margin-top: var(--s2);
 }

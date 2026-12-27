@@ -1,0 +1,92 @@
+/// Making a repository, and the settings of an organisation. What changes something is at the
+/// addresses of `bs.web.repos` and `bs.web.orgs`.
+namespace bs.web.page.people
+
+/// Somebody for whom whoever asks may create a repository.
+@derive(std.Json)
+priv struct OwnerLine { name: str, full_name: str, kind: str }
+
+/// `owner` is the one that the address asks for, if that is possible.
+@derive(std.Json)
+priv struct NewRepository { page: str, owners: Vec<OwnerLine>, owner: str }
+
+/// More organisations than anybody is in.
+priv const MOST_OWNER_PAGES: u64 = 20
+
+priv fn new_repository(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let who = me.subject.clone()
+    let myself = bs.accounts.Accounts.get(who, me.account)?
+    let owners: Vec<OwnerLine> = [OwnerLine { name: myself.name.clone(), full_name: myself.full_name.clone(), kind: myself.kind.word() }]
+    for page in 1..MOST_OWNER_PAGES + 1 {
+        let found = bs.organisations.Organisations.of_account(who, me.account, bs.db.Page { page })?
+        for m in found.items {
+            if m.role != .Reader { owners.push(OwnerLine { name: m.name.clone(), full_name: m.full_name.clone(), kind: "organisation" }) }
+        }
+        if (page * bs.db.MOST_ON_PAGE).to_i64() >= found.total { break }
+    }
+    let owner = myself.name.clone()
+    if call.query("owner") is .Some(text) && text != "" {
+        let key = bs.names.key(text)
+        if owners.find({ o => bs.names.key(o.name) == key }) is .Some(o) { owner = o.name.clone() }
+        // An administrator may create one for any organisation.
+        else if (try bs.accounts.Accounts.find(who, text)) is .Ok(found) && found.account.kind == .Organisation && may_in(who, found.account, me.account)?.create {
+            let o = found.account
+            owners.push(OwnerLine { name: o.name.clone(), full_name: o.full_name.clone(), kind: "organisation" })
+            owner = o.name.clone()
+        }
+    }
+    bs.web.page.reply(mut call, NewRepository { page: "new-repository", owners, owner })?
+}
+
+@derive(std.Json)
+priv struct DeletedLine { id: i64, name: str, description: str, private: bool, deleted_at: Option<str>, purge_after: Option<str> }
+
+/// What the section shows is there, and the rest is `None`.
+@derive(std.Json)
+priv struct OrganisationSettings {
+    page: str,
+    /// `profile`, `members`, `deleted` or `danger`.
+    section: str,
+    account: AccountShape,
+    may: May,
+    members: Option<MemberList>,
+    deleted: Option<Vec<DeletedLine>>,
+    /// How many repositories keep it from being deleted, and how many of them are deleted themselves.
+    repositories: i64,
+    deleted_repositories: i64,
+}
+
+priv fn organisation_settings(mut call: httpd.Call, asked: str) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let who = me.subject.clone()
+    let o = bs.web.organisation_at(call, who, "org")?
+    let may = may_in(who, o, me.account)?
+    if !may.settings { fail bs.accounts.Problem.Refused(.Permission) }
+    let section: str = match asked { "" => "profile", "members" | "deleted" | "danger" => asked.clone(), _ => fail bs.web.missing() }
+    let out = OrganisationSettings {
+        page: "organisation-settings", section: section.clone(), account: account_shape(who, o)?, may, members: .None, deleted: .None,
+        repositories: 0, deleted_repositories: 0,
+    }
+    if section == "members" {
+        let page = page_number(call)
+        let found = bs.organisations.Organisations.members(who, o.id, bs.organisations.MemberFilter {}, bs.db.Page { page, limit: ON_PAGE })?
+        out.members = .Some(MemberList { items: [member_line(m) for m in found.items], total: found.total, page, more: more_after(page, found.total) })
+    }
+    if section == "deleted" || section == "danger" {
+        let gone = bs.web.from_repositories(try bs.repositories.Repositories.deleted(who, o.name))?
+        out.deleted_repositories = gone.len().to_i64()
+        if section == "deleted" {
+            out.deleted = .Some([
+                DeletedLine {
+                    id: r.id, name: r.name.clone(), description: r.description.clone(), private: r.is_private,
+                    deleted_at: bs.web.time_or_none(r.deleted_at), purge_after: bs.web.time_or_none(r.purge_after),
+                } for r in gone
+            ])
+        } else {
+            let there = bs.web.from_repositories(try bs.repositories.Repositories.list(who, bs.repositories.Filter { owner_id: .Some(o.id), limit: 1 }))?
+            out.repositories = there.total + out.deleted_repositories
+        }
+    }
+    bs.web.page.reply(mut call, out)?
+}

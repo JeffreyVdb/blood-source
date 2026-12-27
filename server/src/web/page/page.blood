@@ -52,7 +52,11 @@ priv const KEEP_FROM: u64 = 16_384
 
 /// Answers with the data of a page. The client gets it only if it does not have the same already.
 pub fn reply<T: std.Json>(mut call: httpd.Call, data: T) needs { httpd.Io, bs.browse.Cache } fails { httpd.Error } {
-    let body = std.bytes.of_str(std.json.encode(data))
+    reply_encoded(mut call, std.bytes.of_str(std.json.encode(data)))?
+}
+
+/// The same for JSON that is written already.
+pub fn reply_encoded(mut call: httpd.Call, move body: Vec<u8>) needs { httpd.Io, bs.browse.Cache } fails { httpd.Error } {
     let hash: [u8; 32] = [0; 32]
     std.crypto.sha256_into(body, mut hash)
     let tag = std.text.to_hex(hash[0..16].to_vec())
@@ -151,6 +155,20 @@ priv fn owner_kind(who: bs.access.Subject, id: i64) -> str needs { bs.accounts.A
 
 pub fn permission_word(p: bs.access.Permission) -> str {
     match p { .Owner => "owner", .Admin => "admin", .Write => "write", .Read | .None => "read" }
+}
+
+/// How many pages of organisations [[organisations_of]] reads. Nobody is in that many.
+priv const MOST_PAGES: u64 = 10
+
+/// The organisations that whoever asks belongs to.
+pub fn organisations_of(me: bs.identify.Caller) -> Vec<bs.organisations.Membership> needs { bs.organisations.Organisations } fails { bs.accounts.Problem } {
+    let out: Vec<bs.organisations.Membership> = []
+    for page in 1..MOST_PAGES + 1 {
+        let found = bs.organisations.Organisations.of_account(me.subject, me.account, bs.db.Page { page, limit: bs.db.MOST_ON_PAGE })?
+        for m in found.items { out.push(m.clone()) }
+        if out.len().to_i64() >= found.total || found.items.is_empty() { break }
+    }
+    out
 }
 
 /// A commit, and a path in it.

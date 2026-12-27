@@ -36,6 +36,8 @@ export class PageEntry {
   size = 0;
   /** How many parts of the interface show it now. */
   shown = 0;
+  /** What it is about is gone, so nobody may find it here once it is off the screen. */
+  isLast = false;
   private etag: string | null = null;
   private asked = -Infinity;
   private flight?: Promise<PageState>;
@@ -91,6 +93,14 @@ export class PageEntry {
   hurry() {
     const { data, error, slow } = this.now;
     if (!data && !error && !slow) this.set({ slow: true });
+  }
+
+  /** A part of the interface shows it no longer. */
+  hide() {
+    this.shown -= 1;
+    if (this.shown === 0 && this.isLast && entries.get(this.address) === this) {
+      entries.delete(this.address);
+    }
   }
 
   /** Takes over the answer that was given for an address that led here. */
@@ -197,6 +207,17 @@ export async function forget(below = ''): Promise<void> {
     }
   }
   await Promise.all(again);
+}
+
+/**
+ * Forgets everything, and what is on the screen when it leaves it. For after something is gone
+ * whose page is still there: asking for that again would only show an error on the way out.
+ */
+export function forgetOnLeaving(): void {
+  for (const [address, entry] of entries) {
+    if (entry.shown > 0) entry.isLast = true;
+    else entries.delete(address);
+  }
 }
 
 /** After the network comes back: asks for what is on the screen without a good answer. */

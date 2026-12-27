@@ -43,15 +43,6 @@ function inPage(name, options, run) {
       page.problems.push(`a script ran: ${dialog.message()}`);
       return dialog.dismiss();
     });
-    // The addresses of raw files are built elsewhere. The API has the same bytes.
-    await page.route(/\/raw\/commit\//, (route) => {
-      const path = new URL(route.request().url()).pathname;
-      const [, repo, id, file] =
-        /^(\/.+?\/.+?)\/raw\/commit\/(\w+)\/(.*)$/.exec(path);
-      return route.continue({
-        url: `${address}/api/v1/repos${repo}/raw/${file}?ref=${id}`,
-      });
-    });
     try {
       await run(page);
       assert.deepEqual(page.problems, []);
