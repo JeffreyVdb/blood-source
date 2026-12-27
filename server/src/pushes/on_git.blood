@@ -1,0 +1,56 @@
+/// What the record needs of Git, from `bs.vcs`.
+namespace bs.pushes
+
+pub layer Git.Real: Git needs { bs.vcs.VersionControl } {
+    fn refs(path: str) -> Refs fails { GitFailed } {
+        let all = bs.vcs.VersionControl.all_refs(bs.vcs.Repository.at(path)) catch { e => fail failed(e) }
+        let bs.vcs.AllRefs { head, targets } = move all
+        Refs { head, targets }
+    }
+    fn sync(path: str, names: [str]) fails { GitFailed } {
+        let refs: Vec<bs.vcs.RefName> = []
+        for n in names { refs.push(ref_of(n)?) }
+        bs.vcs.VersionControl.sync_push(bs.vcs.Repository.at(path), refs) catch { e => fail failed(e) }
+    }
+    fn is_forced(path: str, quarantine: Option<str>, old: str, new: str) -> bool fails { GitFailed } {
+        let repo = bs.vcs.Repository { dir: path.clone(), incoming: quarantine.clone() }
+        let (from, to) = (object_of(old)?, object_of(new)?)
+        let contained = bs.vcs.VersionControl.contains_commit(repo, to, from) catch { e => fail failed(e) }
+        !contained
+    }
+    fn keep(path: str, refs: [Kept]) fails { GitFailed } {
+        let changes: Vec<bs.vcs.RefChange> = []
+        for k in refs { changes.push(bs.vcs.RefChange { name: ref_of(k.name)?, before: .Missing, after: .Some(object_of(k.target)?) }) }
+        update(path, changes, "keep what a push replaced")?
+    }
+    fn change(path: str, changes: [Change]) fails { GitFailed } {
+        let all: Vec<bs.vcs.RefChange> = []
+        for c in changes {
+            let before: bs.vcs.Before = match c.old { .Some(id) => .Is(object_of(id)?), .None => .Missing }
+            let after: Option<bs.vcs.ObjectId> = match c.new { .Some(id) => .Some(object_of(id)?), .None => .None }
+            all.push(bs.vcs.RefChange { name: ref_of(c.name)?, before, after })
+        }
+        update(path, all, "changed through Blood Source")?
+    }
+}
+
+priv fn update(path: str, move changes: Vec<bs.vcs.RefChange>, message: str) needs { bs.vcs.VersionControl } fails { GitFailed } {
+    bs.vcs.VersionControl.change_refs(bs.vcs.Repository.at(path), changes, message) catch {
+        bs.vcs.RefProblem.Changed { name } => fail GitFailed { reason: "$name is not what it should be" },
+        bs.vcs.RefProblem.Exists { name } => fail GitFailed { reason: "$name exists already" },
+        bs.vcs.RefProblem.Conflict { reason, .. } => fail GitFailed { reason },
+        bs.vcs.RefProblem.Locked { name } => fail GitFailed { reason: "$name is locked" },
+        bs.vcs.RefProblem.BadTarget { name } => fail GitFailed { reason: "$name cannot point to that" },
+        e => fail failed(e),
+    }
+}
+
+priv fn failed(e: bs.vcs.Error) -> GitFailed { GitFailed { reason: "$e" } }
+
+priv fn ref_of(name: str) -> bs.vcs.RefName fails { GitFailed } {
+    bs.vcs.RefName.parse(name) ?? fail GitFailed { reason: "${bs.system.quoted(name)} cannot be a ref." }
+}
+
+priv fn object_of(id: str) -> bs.vcs.ObjectId fails { GitFailed } {
+    bs.vcs.ObjectId.parse(id) ?? fail GitFailed { reason: "${bs.system.quoted(id)} is no object." }
+}

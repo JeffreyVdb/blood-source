@@ -89,7 +89,10 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
 
     let stopper = httpd.Stopper.new()
     let limits = httpd.Config { workers: config.http.workers, drain_ms: config.http.drain_seconds * 1000 }
-    let served = provide { bs.secrets.Secrets.Live, bs.oidc.Provider.Live(config.oidc) } {
+    let served = provide {
+        bs.secrets.Secrets.Live, bs.oidc.Provider.Live(config.oidc),
+        bs.vcs.Engine.Of(git), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+    } {
         serve_all(move listener, move doors, store.handle(), address, stopper, limits, config)
     }
     stopper.release()
@@ -117,7 +120,7 @@ priv fn serve_all(
     stopper: httpd.Stopper,
     limits: httpd.Config,
     config: bs.config.Config,
-) -> Result<(), httpd.StartError> needs { Machine, bs.secrets.Secrets, bs.oidc.Provider } {
+) -> Result<(), httpd.StartError> needs { Machine, bs.secrets.Secrets, bs.oidc.Provider, bs.web.Shared } {
     // Before any thread starts, so that they all leave SIGINT and SIGTERM to the web server.
     let signals = std.sys.Signals.open([.Int, .Term]) catch {
         e => {
@@ -133,6 +136,7 @@ priv fn serve_all(
     let entry = bs.link.begin(move doors, config.ssh.user, stopper, finish, link_limits)
     let setup = bs.web.Setup {
         address: address.clone(), public_url: config.public_url.clone(), trusted_proxies: config.http.trusted_proxies.clone(),
+        data: config.data.clone(),
     }
     let served = scope {
         let link = fork {

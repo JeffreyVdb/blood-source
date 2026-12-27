@@ -1,0 +1,45 @@
+/// The adapters between the record of pushes and the real Git.
+namespace bs.pushes
+
+priv fn commit(path: str, parent: Option<bs.vcs.ObjectId>, message: str) -> bs.vcs.ObjectId needs { bs.vcs.VersionControl } fails { bs.vcs.Error, bs.vcs.EditProblem } {
+    let ada = bs.vcs.Person { name: bs.vcs.Text.of("Ada"), email: bs.vcs.Text.of("ada@example.org"), seconds: 1_700_000_000, zone: 0 }
+    let edit = bs.vcs.Edit.Create { path: bs.vcs.TreePath.of(message) ?? fail bs.vcs.Error.NotFound, content: [], kind: .File }
+    let new = bs.vcs.NewCommit { parent, edits: [edit], author: ada.clone(), committer: ada, message: message.clone() }
+    bs.vcs.VersionControl.commit(bs.vcs.Repository.at(path), new)?.commit
+}
+
+test "the record sees and changes the refs of a real repository" {
+    provide { std.sys.Host, std.os.Libc, bs.vcs.Sys } {
+        let found = bs.vcs.find_git(bs.vcs.EngineOptions {})?
+        provide { bs.vcs.Engine.Of(found), bs.vcs.Git, Git.Real, bs.repositories.Git.Real } {
+            let tmp = std.r#test.TempDir.with_prefix("on-git")?
+            defer { tmp.close()? }
+            let path = tmp.join("r.git")?
+            bs.repositories.Git.init(path, "main")?
+            assert Git.refs(path)? == Refs { head: MAIN, targets: Map.new() }
+            bs.repositories.Git.set_head(path, "trunk")?
+
+            let one = commit(path, .None, "one")?
+            let two = commit(path, .Some(one), "two")?
+            let (a, b) = (one.hex(), two.hex())
+            Git.change(path, [Change { name: MAIN.clone(), old: .None, new: .Some(a.clone()) }])?
+            assert !Git.is_forced(path, .None, a, b)? && Git.is_forced(path, .None, b, a)?
+            assert Git.is_forced(path, .None, a, id("e"))?
+            Git.keep(path, [Kept { name: "refs/blood-source/kept/1-1-0", target: b.clone() }])?
+            Git.sync(path, [MAIN.clone(), DEV.clone()])?
+
+            // Those of the server are left out.
+            let seen = Git.refs(path)?
+            assert seen.head == "refs/heads/trunk" && seen.targets.len() == 1 && seen.targets.lookup(MAIN) == .Some(a.clone())
+
+            // All or none, and only from what they were.
+            let stale = try Git.change(path, [Change { name: DEV.clone(), old: .None, new: .Some(a.clone()) }, Change { name: MAIN.clone(), old: .Some(b.clone()), new: .None }])
+            assert stale.is_err() && Git.refs(path)? == seen
+
+            // One that cannot be read is a failure, and not a deletion.
+            std.sys.Fs.write("$path/refs/heads/broken", b"")?
+            assert (try Git.refs(path)).is_err()
+            assert (try Git.refs(tmp.join("missing")?)).is_err()
+        }
+    }
+}

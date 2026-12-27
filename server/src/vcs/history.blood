@@ -146,3 +146,21 @@ priv fn leads_to(repo: Repository, old: ObjectId, new: ObjectId) -> bool needs {
     if done.code > 1 { fail failure_of(repo, cmd, done) }
     done.code == 0
 }
+
+priv fn both_lead_to(repo: Repository, old: ObjectId, new: ObjectId) -> bool needs { Machine } fails { Error } {
+    if old == new { return true }
+    // `merge-base` would look through a tag, and then moving it would seem to lose nothing.
+    let t = open_objects(repo)?
+    let kinds = try read_kinds(mut t, [old, new])
+    Talk.stop(move t)
+    for k in kinds? { if k != .Some(.Commit) { return false } }
+    leads_to(repo, old, new)?
+}
+
+priv fn read_kinds(mut t: Talk, ids: [ObjectId]) -> Vec<Option<ObjectKind>> needs { Machine } fails { Error } {
+    for id in ids { ask_object(mut t, true, std.bytes.of_str(id.hex())) }
+    flush_questions(mut t)
+    let out: Vec<Option<ObjectKind>> = []
+    for _ in ids { out.push(match read_head(mut t)? { .Some(head) => .Some(head.kind), .None => .None }) }
+    out
+}
