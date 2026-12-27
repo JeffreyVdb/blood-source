@@ -53,6 +53,8 @@ pub layer Storage.On(layout: bs.store.Layout): Storage needs { std.sys.Fs, Git }
     fn set_head(key: str, branch: str) fails { StorageFailed } { Git.set_head(place(layout, key)?, branch)? }
     fn remove(key: str) -> Removal fails { StorageFailed } {
         let path = place(layout, key)?
+        // Only copies, so nobody waits for them. Maintenance removes what stays behind.
+        let _ = (try std.sys.Fs.remove_tree(layout.answers_of(key))).is_ok()
         remove_locked(layout, path) catch { e => fail refused("delete $path", e) }
     }
 }

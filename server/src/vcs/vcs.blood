@@ -49,6 +49,10 @@ pub shareable service VersionControl {
     fn find(repo: Repository, commit: ObjectId, path: TreePath) -> Option<Entry> fails { Error };
     /// The commit that last changed each entry of a directory. Stops after `limit_ms` with what it has.
     fn last_commits(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits fails { Error };
+    /// The same from the answer for an earlier commit, which is quick if little happened since. `None` if it does not help.
+    fn last_commits_since(repo: Repository, earlier: DatedDirectory, commit: ObjectId, path: TreePath, limit_ms: u64) -> Option<Continued> fails { Error };
+    /// Makes of an answer what the question above takes. `None` if it is not complete.
+    fn date_entries(repo: Repository, commit: ObjectId, path: TreePath, found: LastCommits) -> Option<DatedDirectory> fails { Error };
     /// The commit that last changed what is at `path`, or `None` if it was not found within `limit_ms`.
     fn last_change(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> Option<ObjectId> fails { Error };
     /// Size and kind of the file with this id, and at most `most` bytes starting at `from`.
@@ -188,6 +192,12 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn find(repo: Repository, commit: ObjectId, path: TreePath) -> Option<Entry> fails { Error } { find_entry(repo, commit, path)? }
     fn last_commits(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits fails { Error } {
         find_last_commits(repo, commit, path, limit_ms)?
+    }
+    fn last_commits_since(repo: Repository, earlier: DatedDirectory, commit: ObjectId, path: TreePath, limit_ms: u64) -> Option<Continued> fails { Error } {
+        continue_last_commits(repo, earlier, commit, path, limit_ms)?
+    }
+    fn date_entries(repo: Repository, commit: ObjectId, path: TreePath, found: LastCommits) -> Option<DatedDirectory> fails { Error } {
+        date_directory(repo, commit, path, found)?
     }
     fn last_change(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> Option<ObjectId> fails { Error } {
         find_last_change(repo, commit, path, limit_ms)?

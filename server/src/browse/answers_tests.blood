@@ -1,0 +1,205 @@
+/// The files with answers: limits, damage, and what is never touched. Then the answers in them.
+namespace bs.browse
+
+priv const KEY: str = "0123456789abcdef0123456789abcdef"
+priv const OTHER: str = "fedcba9876543210fedcba9876543210"
+
+priv fn name(n: u64) -> str { "$n".repeat(32)[0..32].clone() }
+priv fn filled(n: u64, size: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    while out.len() < size { out.push(n.to_u8()) }
+    out
+}
+
+priv fn with_repositories(l: bs.store.Layout) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for key in [KEY, OTHER] { std.sys.Fs.make_dir_all(l.repository(key))? }
+}
+
+test "answers stay within their limits, and the oldest goes first" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("answers")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        with_repositories(l)?
+        let limits = AnswerLimits { all: 10 * 4096, each: 4 * 4096, one: 8192 }
+        provide { Answers.On(l, limits) } {
+            for n in 1u64..7 {
+                Answers.write(KEY, name(n), filled(n, 100))
+                // The first is the oldest, however quick this goes.
+                let then = std.sys.FileTime.At(std.time.Timestamp { ns: 1_600_000_000_000_000_000 + n.to_i64() })
+                std.sys.Fs.set_times("${l.answers_of(KEY)}/${name(n)}", then, then)?
+            }
+            assert Answers.names(KEY).len() == 4 && Answers.read(KEY, name(2)) is .None && Answers.read(KEY, name(6)) == .Some(filled(6, 100))
+            // The new one takes the place of the old one, and nothing else goes.
+            Answers.write(KEY, name(6), filled(7, 5000))
+            assert Answers.read(KEY, name(6)) == .Some(filled(7, 5000)) && Answers.names(KEY).len() == 3
+            Answers.write(KEY, name(5), filled(1, 8193))
+            assert Answers.read(KEY, name(5)) == .Some(filled(5, 100))
+            // Not for what is not there, and no other names.
+            Answers.write("0".repeat(32), name(1), filled(1, 1))
+            for bad in ["..", "", "../../blood-source.db", "unfinished", "A".repeat(32)] {
+                Answers.write(KEY, bad, filled(1, 1))
+                Answers.write(bad, name(1), filled(1, 1))
+                assert Answers.read(KEY, bad) is .None && Answers.read(bad, name(1)) is .None && Answers.names(bad).is_empty()
+                Answers.remove(KEY, bad)
+            }
+            assert std.sys.Fs.list(l.root)?.len() == 2 && std.sys.Fs.list(l.answers())?.len() == 1
+        }
+        // All together have a limit too, also for a process that finds them there.
+        let keys = ["${n + 1}".repeat(32) for n in 0u64..8]
+        for key in keys { std.sys.Fs.make_dir_all(l.repository(key))? }
+        provide { Answers.On(l, limits) } {
+            for key in keys { for n in 1u64..4 { Answers.write(key, name(n), filled(n, 4096)) } }
+            assert sum_of(all_answers(l)) <= limits.all && Answers.read(keys[7], name(3)) is .Some(_) && Answers.names(KEY).is_empty()
+            Answers.tidy({ key => key != keys[7] })
+            assert Answers.names(keys[7]).is_empty() && !std.sys.Fs.exists(l.answers_of(keys[7]))? && Answers.names(keys[6]).len() == 3
+        }
+    }
+}
+
+test "a link in the place of a directory or file is not followed" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("answers")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.join("data")?)
+        with_repositories(l)?
+        let away = tmp.join("away")?
+        std.sys.Fs.make_dir_all(away)?
+        std.sys.Fs.write("$away/file", b"theirs".to_vec())?
+        std.sys.Fs.symlink(away, l.cache)?
+        provide { Answers.On(l, AnswerLimits {}) } {
+            Answers.write(KEY, name(1), b"mine".to_vec())
+            assert Answers.read(KEY, name(1)) is .None && std.sys.Fs.list(away)?.len() == 1
+            std.sys.Fs.remove(l.cache)?
+            std.sys.Fs.make_dir_all(l.answers_of(KEY))?
+            std.sys.Fs.symlink("$away/file", "${l.answers_of(KEY)}/${name(1)}")?
+            std.sys.Fs.symlink("$away/file", "${l.answers()}/$UNFINISHED")?
+            assert Answers.read(KEY, name(1)) is .None
+            Answers.write(KEY, name(1), b"mine".to_vec())
+            assert Answers.read(KEY, name(1)) == .Some(b"mine".to_vec()) && std.sys.Fs.read("$away/file")? == b"theirs".to_vec()
+        }
+    }
+}
+
+test "whoever reads while others write gets a whole answer" {
+    provide { std.sys.Host, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("answers")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        with_repositories(l)?
+        provide { Answers.On(l, AnswerLimits {}) } {
+            Answers.write(KEY, name(1), filled(1, 60_000))
+            let wrong = scope {
+                let one = fork { for _ in 0..150 { Answers.write(KEY, name(1), filled(1, 60_000)) } }
+                let two = fork { for _ in 0..150 { Answers.write(KEY, name(1), filled(2, 30_000)) } }
+                let bad: u64 = 0
+                for _ in 0..300 {
+                    let got = Answers.read(KEY, name(1)) ?? []
+                    if got != filled(1, 60_000) && got != filled(2, 30_000) { bad += 1 }
+                }
+                std.tasks.Task.join_ok(move one)
+                std.tasks.Task.join_ok(move two)
+                bad
+            }
+            assert wrong == 0 && Answers.names(KEY).len() == 1 && std.sys.Fs.list(l.answers())?.len() == 1
+        }
+    }
+}
+
+priv fn move_main(repo: bs.vcs.Repository, from: bs.vcs.ObjectId, to: bs.vcs.ObjectId) needs { bs.vcs.VersionControl } fails { bs.vcs.Error, bs.vcs.RefProblem } {
+    let name = bs.vcs.RefName.branch("main") ?? return
+    bs.vcs.VersionControl.change_refs(repo, [bs.vcs.RefChange { name, before: .Is(from), after: .Some(to) }], "test")?
+}
+
+/// Who changed the entries last, in the order of their names.
+priv fn touched(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -> Vec<str> needs { Reading } fails { bs.vcs.Error } {
+    let out = ["${t.key()} ${t.commit}" for t in (last_commits(p, commit, path, PATIENT_MS)? ?? { return [] }).found]
+    out.sort()
+    out
+}
+
+priv fn kept_at(p: Place, path: bs.vcs.TreePath) -> Option<bs.vcs.ObjectId> needs { Answers } {
+    match read_kept(p, answer_name(path)) { .Some((_, d)) => .Some(d.commit), .None => .None }
+}
+
+test "an answer outlives the process, helps later commits, and never says anything wrong" {
+    provide { TestMachine } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git } {
+            let tmp = std.r#test.TempDir.with_prefix("browse")?
+            defer { tmp.close()? }
+            let l = bs.store.Layout.new(tmp.path())
+            let top = bs.vcs.TreePath.top()
+            for (hash, key) in [(bs.vcs.HashKind.Sha1, KEY), (bs.vcs.HashKind.Sha256, OTHER)] {
+                std.sys.Fs.make_dir_all("${l.repositories}/${key[0..2]}")?
+                let repo = bs.vcs.VersionControl.create(l.repository(key), bs.vcs.RefName.branch("main") ?? { return }, hash)?
+                let p = Place { git: repo.clone(), key: key.clone(), hash }
+                let one = made(repo, .None, "one", [put("a", "1\n"), put("d/x", "1\n"), .Create { path: bs.vcs.TreePath.parse(b"caf\xe9\n") ?? { return }, content: b"1".to_vec(), kind: .File }])?
+                let two = made(repo, .Some(one), "two", [change("a", "2\n")])?
+                let three = made(repo, .Some(two), "three", [change("d/x", "3\n")])?
+                let forced = made(repo, .Some(one), "forced", [put("b", "2\n")])?
+                bs.vcs.VersionControl.change_refs(repo, [bs.vcs.RefChange { name: bs.vcs.RefName.branch("main") ?? { return }, before: .Missing, after: .Some(two) }], "test")?
+                let want: std.Map<str, Vec<str>> = std.Map.new()
+                provide { Cache.Live(0), Answers.Nowhere } { for c in [one, two, three, forced] { want.insert(c.hex(), touched(p, c, top)?) } }
+
+                // Nothing is kept in memory, so all that helps is in files. What is quick is not kept.
+                provide { Cache.Live(0), Answers.On(l, AnswerLimits {}) } {
+                    let _ = touched(p, two, top)?
+                    assert kept_at(p, top) is .None
+                }
+                let always = AnswerLimits { slow_ms: 0 }
+                provide { Cache.Live(0), Answers.On(l, always) } {
+                    // Old commits and those of other branches are answered, and not kept.
+                    for c in [one, three, forced] { assert touched(p, c, top)? == (want.lookup(c.hex()) ?? []) && kept_at(p, top) is .None }
+                    assert touched(p, two, top)? == (want.lookup(two.hex()) ?? []) && kept_at(p, top) == .Some(two)
+                    let _ = touched(p, two, at("d"))?
+                    assert Answers.names(key).len() == 2 && kept_at(p, at("d")) == .Some(two)
+                }
+                // As after a restart.
+                provide { Cache.Live(0), Answers.On(l, always) } {
+                    for c in [one, two, three, forced] { assert touched(p, c, top)? == (want.lookup(c.hex()) ?? []) && kept_at(p, top) == .Some(two) }
+                    move_main(repo, two, three)?
+                    assert touched(p, three, top)? == (want.lookup(three.hex()) ?? [])
+                    // One commit is no reason to write a file. It helps the next time as well.
+                    assert kept_at(p, top) == .Some(two)
+                    // A forced push: the old commit did not lead to this one, and the answer is replaced.
+                    move_main(repo, three, forced)?
+                    assert touched(p, forced, top)? == (want.lookup(forced.hex()) ?? []) && kept_at(p, top) == .Some(forced)
+
+                    // Whatever is in the file, the answer is the same, and a good file is there again.
+                    let path = "${l.answers_of(key)}/${answer_name(top)}"
+                    let good = std.sys.Fs.read(path)?
+                    let bad: Vec<Vec<u8>> = [[], b"x".to_vec(), std.bytes.of_str(FORM), good[0..good.len() - 1].to_vec(), good[0..good.len() / 2].to_vec(), [0u8; 5000].to_vec()]
+                    for at in [0u64, 26, 40, 95, 130, good.len() - 2] {
+                        let other = good.clone()
+                        other[at] = other[at] ^ 1
+                        bad.push(other)
+                    }
+                    let more = good.clone()
+                    more.push(0)
+                    bad.push(more)
+                    // Whole, but of another repository, another directory, and in another form.
+                    let (_, d) = read_kept(p, answer_name(top)) ?? { return }
+                    bad.push(encode_answer("0".repeat(32), top, d))
+                    bad.push(encode_answer(key, at("d"), d))
+                    let newer = good.clone()
+                    newer[25] = '2'
+                    bad.push(newer)
+                    for bytes in bad {
+                        std.sys.Fs.write(path, bytes)?
+                        assert touched(p, forced, top)? == (want.lookup(forced.hex()) ?? [])
+                        assert std.sys.Fs.read(path)? == good
+                    }
+
+                    // After a push everything is brought up to date, and what is gone goes.
+                    let last = made(repo, .Some(forced), "last", [.Delete { path: at("d/x"), before: .None }, put("e", "1")])?
+                    move_main(repo, forced, last)?
+                    std.sys.Fs.remove(path)?
+                    Answers.write(key, name(3), b"nothing of ours".to_vec())
+                    assert Answers.names(key).len() == 2
+                    prepare(repo, key, { => false })?
+                    assert Answers.names(key) == [answer_name(top)] && kept_at(p, top) == .Some(last)
+                }
+            }
+        }
+    }
+}

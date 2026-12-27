@@ -20,7 +20,7 @@ priv fn clear_rows() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.
 }
 
 /// Everything that is over. A failure is for the log, and the next time tries again. Answers whether nothing is left.
-priv fn clean() -> bool needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.Repositories } {
+priv fn clean(l: bs.store.Layout) -> bool needs { sql.Db, std.sys.Clock, std.sys.Fs, std.Log, bs.repositories.Repositories, bs.browse.Answers } {
     let all = true
     match try clear_rows() {
         .Ok(gone) => if gone > 0 { std.Log.log(.Info, "maintenance", "deleted what had expired", [.Int("rows", gone)]) },
@@ -40,5 +40,7 @@ priv fn clean() -> bool needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.
             std.Log.log(.Error, "maintenance", "could not remove deleted repositories", [.Str("reason", e.message())])
         },
     }
+    // If the disk does not say, it is as if the repository were there.
+    bs.browse.Answers.tidy({ key => !((try std.sys.Fs.exists(l.repository(key))) is .Ok(false)) })
     all
 }
