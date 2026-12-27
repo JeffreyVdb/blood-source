@@ -1,0 +1,145 @@
+/// `/api/v1/user`: the account that asks.
+namespace bs.web.user
+
+priv const GET: u32 = 1
+priv const SETTINGS: u32 = 2
+priv const CHANGE_SETTINGS: u32 = 3
+priv const EMAILS: u32 = 4
+priv const ADD_EMAILS: u32 = 5
+priv const REMOVE_EMAILS: u32 = 6
+priv const ORGANISATIONS: u32 = 7
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/v1/user", id: GET },
+        bs.web.Route { method: .Get, path: "/api/v1/user/settings", id: SETTINGS },
+        bs.web.Route { method: .Patch, path: "/api/v1/user/settings", id: CHANGE_SETTINGS },
+        bs.web.Route { method: .Get, path: "/api/v1/user/emails", id: EMAILS },
+        bs.web.Route { method: .Post, path: "/api/v1/user/emails", id: ADD_EMAILS },
+        bs.web.Route { method: .Delete, path: "/api/v1/user/emails", id: REMOVE_EMAILS },
+        bs.web.Route { method: .Get, path: "/api/v1/user/orgs", id: ORGANISATIONS },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let who = me.subject.clone()
+    match id {
+        GET => {
+            let a = bs.accounts.Accounts.get(who, me.account)?
+            bs.web.reply_json(mut call, 200, bs.web.show_user(call, who, a)?)?
+        },
+        SETTINGS => bs.web.reply_json(mut call, 200, settings_of(bs.accounts.Accounts.get(who, me.account)?))?,
+        CHANGE_SETTINGS => {
+            let changes = read_changes(bs.web.read_json<SettingsChange>(mut call)?)?
+            bs.web.reply_json(mut call, 200, settings_of(bs.accounts.Accounts.update(who, me.account, changes)?))?
+        },
+        EMAILS => bs.web.reply_json(mut call, 200, email_shapes(bs.accounts.Accounts.emails(who, me.account)?, me))?,
+        ADD_EMAILS => {
+            let wanted = bs.web.read_json<Addresses>(mut call)?.emails
+            bs.web.reply_json(mut call, 201, email_shapes(add_emails(me, wanted)?, me))?
+        },
+        REMOVE_EMAILS => {
+            let wanted = bs.web.read_json<Addresses>(mut call)?.emails
+            remove_emails(me, wanted)?
+            bs.web.reply_nothing(mut call)?
+        },
+        ORGANISATIONS => bs.web.users.reply_organisations(mut call, who, me.account)?,
+        _ => (),
+    }
+}
+
+/// `UserSettings`. The fields about looks are for Forgejo's own pages.
+@derive(std.Json)
+priv struct Settings {
+    full_name: str,
+    website: str,
+    description: str,
+    location: str,
+    language: str,
+    theme: str,
+    diff_view_style: str,
+    pronouns: str,
+    enable_repo_unit_hints: bool,
+    /// Always: nobody else sees the addresses of an account.
+    hide_email: bool,
+    hide_activity: bool,
+    hide_pronouns: bool,
+}
+
+priv fn settings_of(a: bs.accounts.Account) -> Settings {
+    Settings {
+        full_name: a.full_name.clone(), website: a.website.clone(), description: a.description.clone(), location: a.location.clone(),
+        language: "", theme: "", diff_view_style: "", pronouns: "", enable_repo_unit_hints: false,
+        hide_email: true, hide_activity: false, hide_pronouns: false,
+    }
+}
+
+@derive(std.Json)
+priv struct SettingsChange {
+    full_name: Option<str>,
+    website: Option<str>,
+    description: Option<str>,
+    location: Option<str>,
+    pronouns: Option<str>,
+    hide_activity: Option<bool>,
+}
+
+/// What people would miss is refused rather than dropped without a word.
+priv fn read_changes(s: SettingsChange) -> bs.accounts.Changes fails { bs.web.Refusal } {
+    if s.pronouns is .Some(text) && text != "" { fail bs.web.refuse(422, "Blood Source does not keep pronouns. You can write them into the description.") }
+    if s.hide_activity == .Some(true) { fail bs.web.refuse(422, "Activity cannot be hidden here.") }
+    bs.accounts.Changes {
+        full_name: s.full_name.clone(), description: s.description.clone(), website: s.website.clone(), location: s.location.clone(),
+    }
+}
+
+@derive(std.Json)
+priv struct Addresses { emails: Vec<str> }
+
+/// `Email`.
+@derive(std.Json)
+priv struct EmailShape { email: str, verified: bool, primary: bool, user_id: i64, username: str }
+
+priv fn email_shapes(all: Vec<bs.accounts.Email>, me: bs.identify.Caller) -> Vec<EmailShape> {
+    let out: Vec<EmailShape> = []
+    for e in all {
+        out.push(EmailShape {
+            email: e.address.clone(), verified: e.verified_at is .Some(_), primary: e.is_primary, user_id: me.account, username: me.name.clone(),
+        })
+    }
+    out
+}
+
+/// Adds all or none, as far as that can be known before.
+priv fn add_emails(me: bs.identify.Caller, wanted: Vec<str>) -> Vec<bs.accounts.Email> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let keys: Vec<str> = []
+    for e in bs.accounts.Accounts.emails(me.subject, me.account)? { keys.push(bs.accounts.email_key(e.address)) }
+    for address in wanted {
+        bs.accounts.check_email(address)?
+        let key = bs.accounts.email_key(address)
+        if keys.contains(key) { fail bs.accounts.Problem.EmailTaken }
+        keys.push(key)
+    }
+    if keys.len() > bs.accounts.MOST_EMAILS { fail bs.accounts.Problem.TooMany { what: "email addresses", most: bs.accounts.MOST_EMAILS } }
+    let out: Vec<bs.accounts.Email> = []
+    for address in wanted { out.push(bs.accounts.Accounts.add_email(me.subject, me.account, address)?) }
+    out
+}
+
+/// Removes all or none. The main address goes last, because it can only go when it is alone.
+priv fn remove_emails(me: bs.identify.Caller, wanted: Vec<str>) needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let all = bs.accounts.Accounts.emails(me.subject, me.account)?
+    let ids: Vec<i64> = []
+    let primary: Option<i64> = .None
+    for address in wanted {
+        let key = bs.accounts.email_key(address)
+        let .Some(e) = all.find({ e => bs.accounts.email_key(e.address) == key }) else { fail bs.accounts.Problem.NotFound }
+        if e.is_primary { primary = .Some(e.id) } else if !ids.contains(e.id) { ids.push(e.id) }
+    }
+    if primary is .Some(id) {
+        if ids.len() + 1 < all.len() { fail bs.accounts.Problem.PrimaryEmail }
+        ids.push(id)
+    }
+    for id in ids { bs.accounts.Accounts.remove_email(me.subject, me.account, id)? }
+}

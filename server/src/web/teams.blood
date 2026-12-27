@@ -1,0 +1,112 @@
+/// The three roles in an organisation as the teams that clients of Forgejo know. They are always
+/// there and cannot be changed, only who is in them. A member is in exactly one.
+namespace bs.web.teams
+
+priv const OF_ORGANISATION: u32 = 1
+priv const GET: u32 = 2
+priv const MEMBERS: u32 = 3
+priv const IS_MEMBER: u32 = 4
+priv const ADD: u32 = 5
+priv const REMOVE: u32 = 6
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.Route { method: .Get, path: "/api/v1/orgs/{org}/teams", id: OF_ORGANISATION },
+        bs.web.Route { method: .Get, path: "/api/v1/teams/{id}", id: GET },
+        bs.web.Route { method: .Get, path: "/api/v1/teams/{id}/members", id: MEMBERS },
+        bs.web.Route { method: .Get, path: "/api/v1/teams/{id}/members/{username}", id: IS_MEMBER },
+        bs.web.Route { method: .Put, path: "/api/v1/teams/{id}/members/{username}", id: ADD },
+        bs.web.Route { method: .Delete, path: "/api/v1/teams/{id}/members/{username}", id: REMOVE },
+    ]
+}
+
+/// The number of a team is that of its organisation, and one digit for the role.
+priv fn team_number(o: i64, role: bs.access.Role) -> i64 { o * 10 + match role { .Owner => 1, .Writer => 2, .Reader => 3 } }
+
+priv fn role_of(number: i64) -> Option<bs.access.Role> {
+    match number % 10 { 1 => .Some(.Owner), 2 => .Some(.Writer), 3 => .Some(.Reader), _ => .None }
+}
+
+priv fn rank(role: bs.access.Role) -> u32 { match role { .Owner => 3, .Writer => 2, .Reader => 1 } }
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = bs.web.signed_in(call)?.subject.clone()
+    if id == OF_ORGANISATION {
+        let o = bs.web.organisation_at(call, who, "org")?
+        let page = bs.web.wanted_page(call)
+        let out: Vec<Team> = []
+        let all: Vec<bs.access.Role> = [.Owner, .Writer, .Reader]
+        for i in page.offset()..std.num.min(page.offset() + page.size(), all.len()) { out.push(team(o, all[i])) }
+        bs.web.set_page_headers(mut call, page, all.len().to_i64())
+        bs.web.reply_json(mut call, 200, out)?
+        return
+    }
+    let number = bs.web.number(call, "id")?
+    let .Some(role) = role_of(number) else { fail bs.web.missing() }
+    let o = bs.accounts.Accounts.get(who, number / 10)?
+    if o.kind != .Organisation { fail bs.web.missing() }
+    match id {
+        GET => bs.web.reply_json(mut call, 200, team(o, role))?,
+        MEMBERS => {
+            let page = bs.web.wanted_page(call)
+            let found = bs.organisations.Organisations.members(who, o.id, bs.organisations.MemberFilter { role: .Some(role) }, page)?
+            bs.web.set_page_headers(mut call, page, found.total)
+            let site = bs.web.site_url(call)
+            bs.web.reply_json(mut call, 200, [bs.web.member_shape(m, site) for m in found.items])?
+        },
+        _ => on_member(mut call, id, who, o.id, role, bs.web.person_at(call, "username")?.id)?,
+    }
+}
+
+priv fn on_member(
+    mut call: httpd.Call, id: u32, who: bs.access.Subject, o: i64, role: bs.access.Role, account: i64,
+) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let found = bs.web.orgs.find_member(who, o, account, false)?
+    match id {
+        IS_MEMBER => {
+            if found is .Some(m) && m.role == role {
+                bs.web.reply_json(mut call, 200, bs.web.member_shape(m, bs.web.site_url(call)))?
+            } else { fail bs.web.missing() }
+            return
+        },
+        // In Forgejo, one more team never takes anything away. So nobody gets a lower role like this.
+        ADD => if found is .Some(m) && rank(m.role) > rank(role) {
+            fail bs.web.refuse(409, "The account has a higher role in this organisation already. Remove it from that team first.")
+        } else { bs.web.orgs.set_role(who, o, account, role)? },
+        REMOVE => if found is .Some(m) && m.role == role { bs.organisations.Organisations.remove(who, o, account)? } else { fail bs.web.missing() },
+        _ => return,
+    }
+    bs.web.reply_nothing(mut call)?
+}
+
+/// `Team`.
+@derive(std.Json)
+priv struct Team {
+    id: i64,
+    name: str,
+    description: str,
+    organization: bs.web.OrganisationShape,
+    permission: str,
+    units: Vec<str>,
+    units_map: std.Map<str, str>,
+    includes_all_repositories: bool,
+    can_create_org_repo: bool,
+}
+
+/// What a repository has in the words of Forgejo, as far as it exists here.
+priv const CODE: str = "repo.code"
+
+priv fn team(o: bs.accounts.Account, role: bs.access.Role) -> Team {
+    let (name, description, permission): (str, str, str) = match role {
+        .Owner => ("Owners", "Members with the role owner: they can do everything.", "owner"),
+        .Writer => ("Writers", "Members with the role writer: they can push and create repositories.", "write"),
+        .Reader => ("Readers", "Members with the role reader: they can read all repositories.", "read"),
+    }
+    let units_map = std.Map.new<str, str>()
+    let access: str = if role == .Reader { "read" } else { "write" }
+    units_map.insert(CODE.clone(), move access)
+    Team {
+        id: team_number(o.id, role), name, description, organization: bs.web.organisation_shape(o), permission, units: [CODE], units_map,
+        includes_all_repositories: true, can_create_org_repo: role != .Reader,
+    }
+}
