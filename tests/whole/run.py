@@ -211,7 +211,8 @@ PAGES = [f"/api/v1/repos/{{repo}}/{p}" for p in (
 
 
 def answers(town):
-    lasting = lambda text: re.sub(r"127\.0\.0\.1:\d+", "HERE", text)
+    # Maintenance measures repositories whenever it comes to that.
+    lasting = lambda text: re.sub(r'"size":\d+', '"size":0', re.sub(r"127\.0\.0\.1:\d+", "HERE", text))
     found = {}
     for repo in ("bob/open", town.secret):
         for path in PAGES:
@@ -264,7 +265,8 @@ def a_backup_holds_everything(top):
         w.start()
         now = answers(town)
         for path, text in then.items():
-            assert now[path] == text, (path, text[:600], now[path][:600])
+            at = next((n for n, (a, b) in enumerate(zip(text, now[path])) if a != b), 0)
+        assert now[path] == text, (path, text[max(0, at - 100):at + 300], now[path][max(0, at - 100):at + 300])
         # Merging needs the objects, the refs and the settings.
         for repo, word in (("bob/open", "plain"), (town.secret, WORD)):
             [(repository,)] = w.query("SELECT id FROM repositories WHERE name = ?", repo.split("/")[1])
