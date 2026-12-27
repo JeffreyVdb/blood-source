@@ -245,7 +245,9 @@ class Rebuilding(Case):
         self.w.create("empty", who="ada")
         self.w.server.stop()
         self.change("""DROP TABLE commit_counts; DROP TABLE commit_tallies; DROP TABLE commit_addresses; DROP TABLE commit_count_work;
-                       DROP INDEX account_redirects_by_account; DELETE FROM event_consumers; DELETE FROM schema_migrations WHERE version = 4;""")
+                       DROP INDEX account_redirects_by_account; DELETE FROM event_consumers;
+                       DROP INDEX sign_ins_by_session; ALTER TABLE sign_ins DROP COLUMN session_id;
+                       DELETE FROM schema_migrations WHERE version >= 4;""")
         self.w.start()
         self.wait(*there)
         self.w.server.stop()
