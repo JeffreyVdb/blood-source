@@ -185,7 +185,7 @@ def what_verify_rejects_is_neither_counted_nor_deleted():
         entry = {"path": "", "size": 1, "sha256": hashlib.sha256(b"x").hexdigest()}
         cases = {
             "names no database": ({"files": []}, []),
-            "does not belong to any backup part": ({"files": manifest["files"] + [{**entry, "path": "secrets/x"}]}, ["secrets/x"]),
+            "does not belong to any backup part": ({"files": manifest["files"] + [{**entry, "path": "elsewhere/x"}]}, ["elsewhere/x"]),
             "is not a database file": ({"files": manifest["files"] + [{**entry, "path": "database/y"}]}, ["database/y"]),
             "newer than this program": ({"schema": 99}, []),
             "no valid time": ({"created": "yesterday"}, []),

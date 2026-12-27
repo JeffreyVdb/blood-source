@@ -122,7 +122,7 @@ def hostile_manifests_are_refused():
             ({**good, "files": good["files"] * 2}, "twice"),
             ({**good, "files": []}, "names no database"),
             ({**good, "files": good["files"] + [{**entry, "path": "database/other.db"}]}, "not a database file"),
-            ({**good, "files": good["files"] + [{**entry, "path": "secrets/x"}]}, "not belong to any backup part"),
+            ({**good, "files": good["files"] + [{**entry, "path": "elsewhere/x"}]}, "not belong to any backup part"),
             ({**good, "files": [{**good["files"][0], "size": 2**64 - 1}, {**good["files"][0], "path": "database/x", "size": 2**64 - 1}]}, "bytes, but it had"),
             ({**good, "files": [{**good["files"][0], "size": -1}]}, "manifest.json is not valid"),
             ({**good, "files": [{**good["files"][0], "size": 2**64}]}, "manifest.json is not valid"),

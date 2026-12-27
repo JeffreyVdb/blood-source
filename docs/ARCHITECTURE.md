@@ -42,7 +42,7 @@ In `server/src/`, one directory per namespace:
 | `bs.accounts`, `bs.organisations` | People, agents, organisations, members, email addresses | 2 |
 | `bs.invitations`, `bs.signin`, `bs.sessions`, `bs.tokens`, `bs.keys` | What lets somebody in | 2 |
 | `bs.identify` | Turns a credential into the subject that `bs.access` asks about | 2 |
-| `bs.secrets` | Random values, hashes, passwords | 2 |
+| `bs.secrets` | Random values, hashes, passwords, and secrets that are encrypted in the database (`Vault`) | 2 |
 | `bs.db`, `bs.events` | Transactions and pages for services, and the record of what happened | 2 |
 | `bs.repositories` | Finding, listing, creating, changing, deleting and purging repositories, and their directories | 2 |
 | `bs.pushes` | The record of every change of a ref | 2 |
@@ -76,6 +76,7 @@ In `server/src/`, one directory per namespace:
   git.lock                   held with flock by the server and by every Git that it started
   hooks/                     what Git asks during a push. Every start writes it anew
   installation               the id of the installation, written once the database is there
+  secret-key                 32 random bytes that encrypt secrets in the database. Written once, never replaced
   blood-source.db (-wal, -shm)
   snapshots/                 one copy of the database before each update
   tmp/                       unfinished files. The next start deletes those that Blood Source made there, and nothing else
@@ -104,6 +105,8 @@ Only the holder of `lock` writes. Another process may open the database for read
 **One database, one directory.** The lock belongs to the directory. If a database had a second name in another data directory, by a hard link or a symbolic one, two servers would each hold a lock and write a log of their own for the same file, and acknowledged changes would be lost. So everything that opens a database in a data directory refuses such a file first: `serve`, `migrate`, `migrate --status`, `backup` and `doctor`. The data directory itself may be a symbolic link, because the lock is then the same file under both names. A bind mount of the database file alone is not noticed.
 
 **A lost database is not replaced by an empty one.** `installation` holds the same id as the database and is durable after the first start. If it is there, or a `-wal` file, a snapshot or a repository, and the database is not, the start fails and says what to do. If the first start is cut short after it created the database, the next start writes `installation`. A backup does not contain the file, because `restore` writes it again.
+
+**A lost key is not replaced by a new one.** The first start writes `secret-key`, before anything is encrypted with it. If it is missing or damaged later and something in the database needs it, the server runs, but it says so in its log, `doctor` reports it, and webhooks with a secret fail with that reason. What is encrypted begins with the name of its key, so a wrong key is noticed as well. Everything that holds something encrypted has to be named in `bs.store.keys_in_use`.
 
 **A database of another installation is refused.** If `installation` names another id than the database, somebody mixed up two data directories. `serve` and `migrate` then stop before they clean up, copy or migrate anything, and `migrate --status`, `backup` and `doctor` report it. A damaged `installation` is refused as well. The server does not write it again from the database, because that would hide such a mix-up. Only `backup` goes on then, with a warning: the database is sound, and a backup is better than none.
 
