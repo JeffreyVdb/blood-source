@@ -1,0 +1,67 @@
+#!/usr/bin/env python3
+"""Run every store test: tests/store/run.py [path to store_writer]
+
+Without a path, the program is built first. The files run at the same time.
+
+BLOOD_SOURCE_TEST_SECONDS   how long each random test runs, 6 by default
+BLOOD_SOURCE_TEST_SEED      repeat the choices of an earlier run
+"""
+
+import concurrent.futures
+import glob
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(os.path.dirname(HERE))
+NATIVE = os.path.join(ROOT, "pkg", "csqlite", "native")
+
+
+def build():
+    path = os.path.join(ROOT, "build", "store_writer")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    subprocess.run(["blood", "build", "bs.testing.store_writer.main", "-o", path], cwd=ROOT, check=True)
+    return path
+
+
+def compile_strictly():
+    """Our own C code gives no warnings."""
+    compiler = shutil.which("cc") or shutil.which("gcc") or shutil.which("clang")
+    if not compiler:
+        return 0, "SKIPPED: no C compiler, so the C code was not checked for warnings\n"
+    with tempfile.TemporaryDirectory() as out:
+        command = [compiler, "-std=c11", "-Wall", "-Wextra", "-Werror", "-O2", "-c", "-I", NATIVE + "/sqlite", NATIVE + "/csqlite.c", "-o", out + "/csqlite.o"]
+        done = subprocess.run(command, capture_output=True, text=True)
+    return done.returncode, done.stderr or "ok      csqlite.c compiles without warnings\n"
+
+
+def run_file(path, binary, env):
+    done = subprocess.run([sys.executable, path, binary], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    return done.returncode, done.stdout
+
+
+def main():
+    binary = os.path.abspath(sys.argv[1]) if len(sys.argv) > 1 else build()
+    env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
+    env.setdefault("BLOOD_SOURCE_TEST_SEED", str(random.randrange(1 << 32)))
+    files = sorted(glob.glob(os.path.join(HERE, "test_*.py")))
+    failed = []
+    with concurrent.futures.ThreadPoolExecutor(len(files) + 1) as pool:
+        jobs = {"csqlite.c": pool.submit(compile_strictly)}
+        jobs.update({os.path.basename(f): pool.submit(run_file, f, binary, env) for f in files})
+        for name, job in jobs.items():
+            status, text = job.result()
+            print(f"== {name}\n{text}", end="", flush=True)
+            if status != 0:
+                failed.append(name)
+    if failed:
+        print(f"FAILED: {', '.join(failed)}. Repeat with BLOOD_SOURCE_TEST_SEED={env['BLOOD_SOURCE_TEST_SEED']}")
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()
