@@ -26,6 +26,8 @@ priv struct Command {
     /// 0 for no limit.
     priv limit_ms: u64 = QUICK_MS,
     priv slot: Slot = Slot.Short,
+    /// [[Engine.halt]] ends it. For work that can be done again later.
+    priv stoppable: bool = false,
 }
 
 /// How long a question may take, and how large its answer may be, if nothing else is said.
@@ -147,7 +149,9 @@ priv fn run_git(cmd: Command) -> Done needs { Machine } fails { Error } {
 
 /// Runs a command in `repo` and waits for its end, whatever that is.
 priv fn attempt(repo: Repository, cmd: Command, input: [u8], max: u64) -> Done needs { Machine } fails { Error } {
+    if cmd.stoppable && Engine.is_halted() { fail .Halted }
     let child = start_git(.Some(repo.clone()), cmd)?
+    child.stoppable = cmd.stoppable
     capture(move child, input, max)?
 }
 

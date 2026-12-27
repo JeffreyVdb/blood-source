@@ -21,6 +21,8 @@ pub enum Error {
     Busy,
     /// It took longer than it may.
     TooSlow,
+    /// The server is stopping, and this can be done again later.
+    Halted,
     /// The answer is larger than it may be.
     TooLarge { max: u64 },
     /// Objects are missing or damaged. `detail` is what Git said, for the log.
@@ -33,7 +35,7 @@ pub enum Error {
 }
 
 /// Whether trying the same again later can help.
-pub fn Error.is_temporary(e: Error) -> bool { e is .Busy | .TooSlow }
+pub fn Error.is_temporary(e: Error) -> bool { e is .Busy | .TooSlow | .Halted }
 
 priv fn system(doing: str, reason: std.sys.IoError) -> Error { .System { doing: doing.clone(), reason: reason.clone() } }
 priv fn invalid(what: str) -> Error { .Invalid { what: what.clone() } }

@@ -152,3 +152,38 @@ priv fn pair_in(text: [u8], b: u8) -> Option<AheadBehind> {
     if parts.len() != 2 { return .None }
     .Some(AheadBehind { ahead: number_in(parts[0]) ?? return .None, behind: number_in(parts[1]) ?? return .None })
 }
+
+/// All refs, also those of the server itself, as Git writes them into `packed-refs`: one per line, in
+/// the order of their names. Fails with `Damaged` if one of them cannot be read.
+priv fn list_all_refs(repo: Repository) -> Vec<u8> needs { Machine } fails { Error } {
+    let cmd = Command { args: ["for-each-ref", "--format=%(objectname) %(refname)"], slot: .Long, limit_ms: LONG_MS }
+    let done = attempt(repo, cmd, [], MOST_REFS)?
+    if done.cut { fail .TooLarge { max: MOST_REFS } }
+    if done.code != 0 { fail failure_of(repo, cmd, done) }
+    // Git leaves out what it cannot read, and only warns.
+    if !done.errors.is_empty() { fail .Damaged { detail: detail_of(done.errors) } }
+    let Done { output, .. } = move done
+    output
+}
+
+/// More than any repository should have: some ten million refs.
+priv const MOST_REFS: u64 = 1_073_741_824
+
+/// What the refs lead to, each once.
+priv fn tips_of(repo: Repository) -> Vec<str> needs { Machine } fails { Error } {
+    let seen: std.Set<str> = std.Set.new()
+    let out: Vec<str> = []
+    for line in split_bytes(list_all_refs(repo)?, '\n') {
+        let id = id_of_digits(split_bytes(line, ' ')[0]) ?? continue
+        if seen.insert(id.hex()) { out.push(id.hex()) }
+    }
+    out
+}
+
+/// Whether any ref leads to this object, which can also be a tag.
+priv fn is_led_to(repo: Repository, id: ObjectId) -> bool needs { Machine } fails { Error } {
+    let cmd = Command { args: ["rev-list", "--max-count=1", id.hex(), "--not", "--all"], slot: .Long, limit_ms: LONG_MS }
+    let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    // Git fails if the object is missing. If something else is wrong, nobody can rely on it either.
+    done.code == 0 && done.output.is_empty()
+}

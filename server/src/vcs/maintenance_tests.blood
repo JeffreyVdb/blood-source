@@ -8,9 +8,8 @@ test "packing keeps everything that a ref leads to, and drops the rest in time" 
             defer { tmp.close()? }
             let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
             // An empty repository can be maintained too.
-            VersionControl.repack(repo)?
-            VersionControl.repack_all(repo, 0)?
-            VersionControl.write_commit_graph(repo)?
+            assert VersionControl.repack(repo)?.new.is_empty() && VersionControl.repack_all(repo, 0)?.new.is_empty()
+            VersionControl.write_commit_graph(repo, true)?
             let main = branch("main")
             let tip = commit_on(repo, .None, 0, "0", [write_file(path("f0"), "0")])?
             for i in 1..6 { tip = commit_on(repo, .Some(tip), i.to_i64(), "$i", [write_file(path("f$i"), "$i")])? }
@@ -19,20 +18,66 @@ test "packing keeps everything that a ref leads to, and drops the rest in time" 
             VersionControl.change_refs(repo, [point(main, .Any, .Some(tip))], "")?
             let loose = VersionControl.count_objects(repo)?
             assert loose.loose > 15 && loose.packs == 0 && loose.bytes > 0
-            VersionControl.repack(repo)?
-            VersionControl.write_commit_graph(repo)?
+            let first = VersionControl.repack(repo)?
+            assert first.old.is_empty() && first.new.len() == 1
+            VersionControl.drop_packed(repo)?
+            assert VersionControl.count_objects(repo)?.loose == 0
+            VersionControl.write_commit_graph(repo, false)?
             let packed = VersionControl.count_objects(repo)?
             assert packed.packs >= 1 && packed.packed > 15
             assert std.sys.Fs.exists("${repo.dir}/objects/pack/multi-pack-index")?
             // The log of the branch still leads to it, and it is young.
-            VersionControl.repack_all(repo, 1_000_000_000)?
+            let kept = VersionControl.repack_all(repo, 1_000_000_000)?
+            assert kept.new.len() == 1 && !kept.old.contains(kept.new[0])
+            assert VersionControl.can_drop(repo, kept)?
+            VersionControl.drop_replaced(repo, kept)?
             assert VersionControl.commits(repo, [lost])?.len() == 1
             // Nothing is young enough. Git takes a time in the future for now, and its times are seconds.
             let _ = capture(shell("sleep 1.1", 9000)?, [], 10)?
-            VersionControl.repack_all(repo, 9_000_000_000)?
+            let less = VersionControl.repack_all(repo, 9_000_000_000)?
+            assert VersionControl.can_drop(repo, less)? && less.old == kept.new
+            // A ref that leads to what would go is noticed.
+            VersionControl.change_refs(repo, [point(branch("found"), .Any, .Some(lost))], "")?
+            assert !VersionControl.can_drop(repo, less)?
+            VersionControl.change_refs(repo, [point(branch("found"), .Any, .None)], "")?
+            let more = commit_on(repo, .Some(tip), 10, "more", [write_file(path("more"), "more")])?
+            VersionControl.change_refs(repo, [point(branch("more"), .Any, .Some(more))], "")?
+            assert VersionControl.can_drop(repo, less)?
+            VersionControl.write_commit_graph(repo, true)?
+            VersionControl.drop_replaced(repo, less)?
             assert (try VersionControl.commits(repo, [lost])) is .Err(.NotFound)
             assert VersionControl.count_commits(repo, tip, .None, .None, 99)?.number == 6
             assert VersionControl.fsck(repo, .Full)?.is_empty() && VersionControl.fsck(repo, .Connectivity)?.is_empty()
+        }
+    }
+}
+
+test "small packs become one, and large ones stay" {
+    assert small_packs([]) == 0 && small_packs([5]) == 0 && small_packs([1, 2, 4, 8]) == 0
+    assert small_packs([1, 1]) == 2 && small_packs([3, 3, 100]) == 2 && small_packs([3, 3, 10, 21, 100]) == 4
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let tip: Option<ObjectId> = .None
+            let dropped: u64 = 0
+            for i in 0..12 {
+                tip = .Some(commit_on(repo, tip, i.to_i64(), "$i", [write_file(path("f$i"), "$i")])?)
+                VersionControl.change_refs(repo, [point(branch("main"), .Any, tip)], "")?
+                let r = VersionControl.repack(repo)?
+                assert !r.new.is_empty() && !r.old.any({ name => r.new.contains(name) })
+                VersionControl.drop_replaced(repo, r)?
+                VersionControl.drop_packed(repo)?
+                dropped += r.old.len()
+                assert VersionControl.count_objects(repo)?.packs <= 5
+            }
+            assert dropped > 5 && VersionControl.fsck(repo, .Full)?.is_empty()
+            assert VersionControl.count_commits(repo, must(tip)?, .None, .None, 99)?.number == 12
+            // The server stops: nothing more begins, and other work goes on.
+            Engine.halt()
+            assert (try VersionControl.repack_all(repo, 0)) is .Err(.Halted)
+            assert VersionControl.fsck(repo, .Connectivity)?.is_empty()
         }
     }
 }
@@ -46,7 +91,7 @@ test "what a crash left is removed when it is old, and nothing else" {
             let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
             VersionControl.change_refs(repo, [point(branch("tmp_x"), .Any, .Some(one))], "")?
             let old = std.sys.FileTime.At(std.time.Timestamp { ns: 1_600_000_000_000_000_000 })
-            let left = ["objects/pack/tmp_pack_abc", "objects/pack/.tmp-12-pack-x.idx", "objects/aa/tmp_obj_1", "refs/heads/main.lock", "packed-refs.lock", "packed-refs.new", "objects/bitmap-ref-tips_a"]
+            let left = ["objects/pack/tmp_pack_abc", "objects/pack/.tmp-12-pack-x.idx", "objects/aa/tmp_obj_1", "refs/heads/main.lock", "packed-refs.lock", "packed-refs.new", "objects/bitmap-ref-tips_a", "objects/pack/pack-a.keep"]
             std.sys.Fs.make_dir_all("${repo.dir}/objects/aa")?
             std.sys.Fs.make_dir_all("${repo.dir}/objects/tmp_objdir-incoming-x/pack")?
             std.sys.Fs.write("${repo.dir}/objects/pack/tmp_pack_new", [])?

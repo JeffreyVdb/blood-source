@@ -65,6 +65,9 @@ pub shareable service Engine {
     /// Waits for a free place, and answers whether it got one. Then it has to be given back.
     fn take(slot: Slot) -> bool;
     fn give_back(slot: Slot);
+    /// Ends maintenance that is running, within a moment, and lets none begin. The server is stopping.
+    fn halt();
+    fn is_halted() -> bool;
 }
 
 /// The places that are free. The two kinds are apart, so that slow clones do not keep a page from
@@ -72,6 +75,7 @@ pub shareable service Engine {
 priv struct Slots {
     priv short: std.sync.Semaphore,
     priv long: std.sync.Semaphore,
+    priv halted: std.sync.Atomic<bool>,
 }
 
 /// How long a command waits for another one to end before it gives up.
@@ -86,11 +90,13 @@ pub layer Engine.Of(git: Found): Engine {
         slots.with { all => all.of(slot).acquire_timeout(1, std.time.millis(SLOT_WAIT_MS)) }
     }
     fn give_back(slot: Slot) { slots.with { all => all.of(slot).release(1) } }
+    fn halt() { slots.with { all => all.halted.store(true, .Release) } }
+    fn is_halted() -> bool { slots.with { all => all.halted.load(.Acquire) } }
 }
 
 // A layer can only call plain functions for its own state, not generic ones.
 priv fn new_slots(git: Found) -> std.sync.Shared<Slots> {
-    std.sync.Shared.new(Slots { short: std.sync.Semaphore.new(git.short), long: std.sync.Semaphore.new(git.long) })
+    std.sync.Shared.new(Slots { short: std.sync.Semaphore.new(git.short), long: std.sync.Semaphore.new(git.long), halted: std.sync.Atomic.new(false) })
 }
 priv fn release_slots(move slots: std.sync.Shared<Slots>) { std.sync.Shared.release(move slots) }
 
