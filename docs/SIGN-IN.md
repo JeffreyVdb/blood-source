@@ -46,7 +46,7 @@ blood-source admin invite --admin
 The code has 120 random bits. Nobody can guess it, however often they try, so the limits on wrong codes only save work. That is why they are made so that strangers cannot use them to keep you out:
 
 - After 10 wrong codes from one address, the next attempt from there has to wait, from 1 second up to 60. Until then no code is looked at, not even the right one.
-- After 100 wrong codes from all addresses together, each address has one free attempt instead of 10. An address that never sent a wrong code never waits, so the link from the log works at the first try, whatever others do.
+- After 100 wrong codes from all addresses together, each address has one free attempt instead of 10. An address that never sent a wrong code never waits, so the link from the log works at the first try, whatever others do. With IPv6, a whole /64 counts as one address, because that is the least that one customer gets.
 - Attempts that have to wait are not counted. After 15 minutes without a wrong code all is forgotten, and a restart forgets it too.
 
 If you share an address with somebody who keeps trying, you may have to wait for as long as they go on. That happens behind a proxy that is not in `http.trusted_proxies`. The command line helps then: it needs no code.
