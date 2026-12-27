@@ -21,7 +21,7 @@ msgstr ""
 
 #. On the search button in the bar at the top. A verb.
 msgctxt "common.goSomewhere"
-msgid "Go to a repository or page"
+msgid "Go to…"
 msgstr ""
 
 #. Name of the window that opens with Ctrl+K, and of its field: it searches, and goes to what was found.
@@ -136,7 +136,7 @@ msgstr ""
 
 #. After common.noResponse, above a page that is still there.
 msgctxt "common.saidBefore"
-msgid "This is what it said before."
+msgid "This is what was here when it last answered."
 msgstr ""
 
 #. After common.noResponse. <program>blood-source</program> is the name of the program and stays as it is.
@@ -170,12 +170,12 @@ msgid "This page did not load"
 msgstr ""
 
 msgctxt "common.wentWrong"
-msgid "Something went wrong in the web interface. If the server was just updated, loading the page again fixes it."
+msgid "Something went wrong in the web interface. If the server was just updated, reloading the page fixes it."
 msgstr ""
 
 #. On a button: loads the page again. A verb.
 msgctxt "common.loadAgain"
-msgid "Load again"
+msgid "Reload the page"
 msgstr ""
 
 msgctxt "common.goToStart"
@@ -233,7 +233,7 @@ msgstr ""
 
 #. Title of the page. The reason is below it.
 msgctxt "no-answer.mayNotSee"
-msgid "You may not see this page"
+msgid "You do not have permission to see this page"
 msgstr ""
 
 #. Title of the page for an address that does not exist, or that is hidden.
@@ -243,7 +243,7 @@ msgstr ""
 
 #. <address/> is the address of the page.
 msgctxt "no-answer.nothingAt"
-msgid "There is nothing at <address/>, or you may not see it."
+msgid "There is nothing at <address/>, or you do not have permission to see it."
 msgstr ""
 
 #. After no-answer.nothingAt. The link leads to the page for signing in.
@@ -331,7 +331,7 @@ msgstr ""
 
 #. Read out: the name of the list of suggestions below a field for an account.
 msgctxt "fields.accountsThatFit"
-msgid "Accounts that fit"
+msgid "Matching accounts"
 msgstr ""
 
 #. Beside an account in that list, which is in the organisation already.
@@ -346,7 +346,7 @@ msgstr ""
 
 #. An error at that field. There is no full stop, because it could seem to be a part of the name.
 msgctxt "fields.notTheName"
-msgid "This is not the name. Type {name}"
+msgid "This does not match. Type {name}"
 msgstr ""
 
 #. While a part of a page is on its way.
@@ -515,7 +515,7 @@ msgstr ""
 
 #. When a search finds nothing. <words/> is what was searched for.
 msgctxt "browse.noRepositoryFits"
-msgid "No repository here fits <words/>."
+msgid "No repository here matches <words/>."
 msgstr ""
 
 #. Read out after the name of a repository that only some people see.
@@ -639,7 +639,7 @@ msgid "This identity belongs to another account here, so it was not connected. S
 msgstr ""
 
 msgctxt "sign-in-reasons.disabled"
-msgid "Your account is disabled. Ask an administrator of this server."
+msgid "Your account is disabled. Ask an administrator of this server to enable it."
 msgstr ""
 
 msgctxt "sign-in-reasons.providerDown"
@@ -647,7 +647,7 @@ msgid "The provider is not responding. Try again in a moment, or sign in with a 
 msgstr ""
 
 msgctxt "sign-in-reasons.providerSetup"
-msgid "The sign-in with the provider is not set up correctly. An administrator finds the reason in the log of the server."
+msgid "The sign-in with the provider is not set up correctly. Ask an administrator to look at the server’s log."
 msgstr ""
 
 msgctxt "sign-in-reasons.providerRefused"
@@ -655,7 +655,7 @@ msgid "The provider did not accept this sign-in. Try again."
 msgstr ""
 
 msgctxt "sign-in-reasons.providerUntrusted"
-msgid "The answer of the provider could not be verified, so nobody was signed in. An administrator finds the reason in the log of the server."
+msgid "The answer of the provider could not be verified. Ask an administrator to look at the server’s log."
 msgstr ""
 
 msgctxt "sign-in-reasons.busy"
@@ -774,12 +774,12 @@ msgstr ""
 
 #. <log>journalctl</log> is a command and stays as it is, and systemd is a name.
 msgctxt "start.notReady"
-msgid "<strong>The server is not ready.</strong> It is running, but something it needs is missing. Its log says what: on standard error, or with <log>journalctl</log> under systemd."
+msgid "<strong>The server is not ready.</strong> It is running, but something it needs is missing. To see what, look at its log: on standard error, or with <log>journalctl</log> under systemd."
 msgstr ""
 
 #. Label of a field, and in the list of commands. A verb.
 msgctxt "start.find"
-msgid "Find one of your repositories"
+msgid "Find a repository"
 msgstr ""
 
 #. On the button for a new repository, where there is no room for common.newRepository.
@@ -793,7 +793,7 @@ msgstr ""
 
 #. When a search finds nothing. <words/> is what was searched for.
 msgctxt "start.noneFits"
-msgid "No repository of yours here fits <words/>."
+msgid "None of your repositories matches <words/>."
 msgstr ""
 
 #. Heading.
@@ -834,7 +834,7 @@ msgstr ""
 
 #. In a list of what was pushed lately. In all of these <who/> is an account, <ref/> the name of a branch or tag, and <repo/> a repository such as ada/engine.
 msgctxt "start.pushed"
-msgid "<who/> pushed in <repo/>"
+msgid "<who/> pushed to <repo/>"
 msgstr ""
 
 msgctxt "start.pushedTo"
@@ -843,8 +843,8 @@ msgstr ""
 
 #. {count} is how many other branches and tags changed with the same push, also in all the texts below.
 msgctxt "start.pushedToMore"
-msgid "<who/> pushed to <ref/> and {count} other in <repo/>"
-msgid_plural "<who/> pushed to <ref/> and {count} others in <repo/>"
+msgid "<who/> pushed to <ref/> and {count} other branch or tag in <repo/>"
+msgid_plural "<who/> pushed to <ref/> and {count} other branches or tags in <repo/>"
 msgstr[0] ""
 msgstr[1] ""
 
@@ -1034,7 +1034,7 @@ msgid "Agents"
 msgstr ""
 
 msgctxt "explore.noRepositories"
-msgid "There are no repositories that you may see."
+msgid "There are no repositories that you can see."
 msgstr ""
 
 #. Label of a field, and in the list of commands. A verb.
@@ -1062,7 +1062,7 @@ msgstr[0] ""
 msgstr[1] ""
 
 msgctxt "explore.noOrganisations"
-msgid "There are no organisations that you may see."
+msgid "There are no organisations that you can see."
 msgstr ""
 
 #. When a filter leaves nothing.
@@ -1072,7 +1072,7 @@ msgstr ""
 
 #. When a search finds nothing. <words/> is what was searched for.
 msgctxt "explore.noAccountFits"
-msgid "No account here fits <words/>."
+msgid "No account here matches <words/>."
 msgstr ""
 
 msgctxt "explore.noSuchOrganisation"
@@ -1081,7 +1081,7 @@ msgstr ""
 
 #. When a search finds nothing. <words/> is what was searched for.
 msgctxt "explore.noOrganisationFits"
-msgid "No organisation here fits <words/>."
+msgid "No organisation here matches <words/>."
 msgstr ""
 
 #. In the list of commands. “Here” is the account whose page it is.
@@ -1115,7 +1115,7 @@ msgid "No repositories yet"
 msgstr ""
 
 msgctxt "account.noneToSee"
-msgid "There are no repositories here that you may see."
+msgid "There are no repositories here that you can see."
 msgstr ""
 
 #. Heading above the organisations of a person.
@@ -1156,7 +1156,7 @@ msgstr ""
 
 #. After the box was emptied. “One” is a member.
 msgctxt "account.nowHidden"
-msgid "Only members see that you are one."
+msgid "Only members can see that you are a member."
 msgstr ""
 
 #. On a button: ends one’s own membership in an organisation. A verb.
@@ -1170,7 +1170,7 @@ msgid "Leave {organisation}"
 msgstr ""
 
 msgctxt "members.leaveHint"
-msgid "You and your agents lose what you may do here as members. Repositories, commits and all else that you made stay. To come back, an owner has to add you again."
+msgid "You and your agents lose your access as members. Repositories, commits and everything else that you created stay. To come back, an owner has to add you again."
 msgstr ""
 
 #. Said for a moment afterwards.
@@ -1274,7 +1274,7 @@ msgstr ""
 
 #. On the button that closes the list of the repositories of a day. A verb.
 msgctxt "heat-map.closeDay"
-msgid "Close the day"
+msgid "Close the list of this day"
 msgstr ""
 
 #. On the button that chooses the period, and in its menu.
@@ -1386,7 +1386,7 @@ msgstr ""
 
 #. Below new-repository.asPublic.
 msgctxt "new-repository.publicHint"
-msgid "Everybody who can reach this server can read and clone it, also without an account."
+msgid "Everybody who can reach this server can read and clone it, even without an account."
 msgstr ""
 
 #. A box to tick. README is the name of a file.
@@ -1449,7 +1449,7 @@ msgstr ""
 
 #. Below the field for the full name.
 msgctxt "new-organisation.fullNameHint"
-msgid "Optional. It can have blanks and any characters."
+msgid "Optional. It can have spaces and any characters."
 msgstr ""
 
 #. Below the field for the description, which can stay empty.
@@ -1539,12 +1539,12 @@ msgstr ""
 
 #. In that window, about a person. <name/> is the member.
 msgctxt "organisation-settings.removeHint"
-msgid "<name/> and their agents lose what a member may do in {organisation}. What they have pushed stays."
+msgid "<name/> and their agents lose their access as members of {organisation}. What they have pushed stays."
 msgstr ""
 
 #. In that window, about an agent. <name/> is the member.
 msgctxt "organisation-settings.removeAgentHint"
-msgid "<name/> loses what a member may do in {organisation}. What they have pushed stays."
+msgid "<name/> loses its access as a member of {organisation}. What they have pushed stays."
 msgstr ""
 
 #. Said for a moment afterwards.
@@ -1591,7 +1591,7 @@ msgid "Nobody here has this name."
 msgstr ""
 
 msgctxt "organisation-settings.keptFor"
-msgid "A deleted repository is kept for 30 days. Until then it can come back as it was, with everything in it."
+msgid "A deleted repository is kept for 30 days. Until then it can be restored with everything in it."
 msgstr ""
 
 msgctxt "organisation-settings.noneDeleted"
@@ -1605,17 +1605,17 @@ msgstr ""
 
 #. The same, when it is known until when it can come back. <until/> is such as “in 27 days”.
 msgctxt "organisation-settings.deletedUntil"
-msgid "Deleted <time/>, gone for good <until/>"
+msgid "Deleted <time/>, permanently deleted <until/>"
 msgstr ""
 
 #. On a button: makes a deleted repository exist again. A verb.
 msgctxt "organisation-settings.bringBack"
-msgid "Bring back"
+msgid "Restore"
 msgstr ""
 
 #. The name of that button, and the title of the window it opens. {name} is a repository.
 msgctxt "organisation-settings.bringBackRepository"
-msgid "Bring back {name}"
+msgid "Restore {name}"
 msgstr ""
 
 #. Below the field for its name, in that window. “One” is a name.
@@ -1653,7 +1653,7 @@ msgid "Delete {name}"
 msgstr ""
 
 msgctxt "organisation-settings.delete.hint"
-msgid "Its page and its memberships go, and nobody can work in it any more. An administrator of this server can bring it back for a while."
+msgid "Its page and its memberships are removed, and nobody can work in it any more. An administrator of this server can restore it for 30 days."
 msgstr ""
 
 #. In the window that asks. “It” is the organisation.
@@ -1670,8 +1670,8 @@ msgstr[1] ""
 
 #. After organisation-settings.delete.owns. “Them” are those repositories.
 msgctxt "organisation-settings.delete.ofThem"
-msgid "{count} of them is deleted but can still come back."
-msgid_plural "{count} of them are deleted but can still come back."
+msgid "{count} of them is deleted but can still be restored."
+msgid_plural "{count} of them are deleted but can still be restored."
 msgstr[0] ""
 msgstr[1] ""
 
@@ -1754,14 +1754,14 @@ msgstr ""
 
 #. At the end of the list. It is shown for more than 20 commits.
 msgctxt "commits.end"
-msgid "This is the {count} commit."
+msgid "This is the only commit."
 msgid_plural "These are all {count} commits."
 msgstr[0] ""
 msgstr[1] ""
 
 #. At the end of the list, when the server stopped looking.
 msgctxt "commits.noTime"
-msgid "There was no time to look further back."
+msgid "This took too long, so older commits are missing here."
 msgstr ""
 
 #. {status} is a number such as 502.
@@ -1847,7 +1847,7 @@ msgid "The object format can be sha1 or sha256."
 msgstr ""
 
 msgctxt "errors.bad-password"
-msgid "A password needs at least 12 characters, and at most 1024 bytes."
+msgid "Use at least 12 characters. The password can also be too long: 1,024 bytes are the most."
 msgstr ""
 
 msgctxt "errors.bad-path"
@@ -1949,7 +1949,7 @@ msgid "The server is busy with other requests. Try again in a moment."
 msgstr ""
 
 msgctxt "errors.database-failed"
-msgid "The database did not answer. The log of the server says why."
+msgid "The database did not answer. Try again. If it happens again, ask an administrator to look at the server’s log."
 msgstr ""
 
 msgctxt "errors.database-not-ready"
@@ -1973,7 +1973,7 @@ msgid "The end of its validity has to be in the future."
 msgstr ""
 
 msgctxt "errors.higher-role"
-msgid "The account has a higher role in this organisation already. Remove it from that team first."
+msgid "This account already has a higher role in this organisation. Remove that role first."
 msgstr ""
 
 msgctxt "errors.identity-taken"
@@ -2013,7 +2013,7 @@ msgid "This is the last owner of an organisation. Give it another owner first."
 msgstr ""
 
 msgctxt "errors.last-way-in"
-msgid "Without this, nobody could sign in to the account. Add another way first."
+msgid "This is the only way to sign in to the account. Set a password or connect an identity provider first."
 msgstr ""
 
 msgctxt "errors.method-not-allowed"
@@ -2058,7 +2058,7 @@ msgid "There is no account for this sign-in. You need an invitation to create on
 msgstr ""
 
 msgctxt "errors.no-active-owner"
-msgid "None of the owners of this organisation is active. Bring one back, or enable one, first."
+msgid "This organisation has no active owner. Restore a deleted owner, or enable a disabled one, first."
 msgstr ""
 
 msgctxt "errors.no-common-history"
@@ -2094,7 +2094,7 @@ msgid "This is a directory or a submodule, or a part of the path is a file."
 msgstr ""
 
 msgctxt "errors.not-found"
-msgid "This does not exist, or you may not see it."
+msgid "This does not exist, or you do not have permission to see it."
 msgstr ""
 
 msgctxt "errors.not-in-person"
@@ -2110,7 +2110,7 @@ msgid "Others changed the branch at the same time. Look at it again and retry."
 msgstr ""
 
 msgctxt "errors.outdated.file"
-msgid "The file has changed: its sha is another one now. Look at it again and retry."
+msgid "The file has changed since you read it. Look at it again and retry."
 msgstr ""
 
 msgctxt "errors.outdated.ref"
@@ -2125,7 +2125,7 @@ msgstr[0] ""
 msgstr[1] ""
 
 msgctxt "errors.person-deleted"
-msgid "The person this agent belongs to is deleted. Bring that person back first."
+msgid "The person this agent belongs to is deleted. Restore that person first."
 msgstr ""
 
 msgctxt "errors.primary-email"
@@ -2141,11 +2141,11 @@ msgid "The provider refused this sign-in. Try again."
 msgstr ""
 
 msgctxt "errors.provider-setup"
-msgid "The sign-in with the provider is not set up correctly. An administrator finds the reason in the log of the server."
+msgid "The sign-in with the provider is not set up correctly. Ask an administrator to look at the server’s log."
 msgstr ""
 
 msgctxt "errors.provider-untrusted"
-msgid "The answer of the provider could not be verified. An administrator finds the reason in the log of the server."
+msgid "The answer of the provider could not be verified. Ask an administrator to look at the server’s log."
 msgstr ""
 
 msgctxt "errors.ref-busy"
@@ -2153,7 +2153,7 @@ msgid "Somebody else is changing this branch or tag. Try again in a moment."
 msgstr ""
 
 msgctxt "errors.ref-reserved"
-msgid "Only the server itself changes refs of this name."
+msgid "Names like this are reserved for the server. Choose another one."
 msgstr ""
 
 msgctxt "errors.repository-archived"
@@ -2177,11 +2177,11 @@ msgid "The server could not do this. Its log says why."
 msgstr ""
 
 msgctxt "errors.server-mistake"
-msgid "The server made a mistake."
+msgid "Something went wrong on the server. Try again. If it happens again, ask an administrator to look at the server’s log."
 msgstr ""
 
 msgctxt "errors.server-stopping"
-msgid "The server is stopping."
+msgid "The server is shutting down. Try again in a moment."
 msgstr ""
 
 msgctxt "errors.session-ended"
@@ -2189,7 +2189,7 @@ msgid "The session has ended. Sign in again."
 msgstr ""
 
 msgctxt "errors.sign-in-again"
-msgid "You signed in a while ago. Sign in again, then you can do this."
+msgid "You signed in a while ago. Sign in again to do this."
 msgstr ""
 
 msgctxt "errors.sign-in-first"
@@ -2248,7 +2248,7 @@ msgid "This is not possible for this kind of account."
 msgstr ""
 
 msgctxt "errors.wrong-kind"
-msgid "This exists, but it is of another kind, for example a file where a directory was asked for."
+msgid "This exists, but it is something else, for example a file and not a directory."
 msgstr ""
 
 msgctxt "errors.wrong-password"
@@ -2365,7 +2365,7 @@ msgstr ""
 
 #. Below the command.
 msgctxt "repository-clone.fasterHint"
-msgid "Helps with a long history or many images. Git fetches the files of old versions when you need them, so you need a connection then."
+msgid "Helps with a long history or large files. Git fetches old versions of files only when you need them, so you need a connection then."
 msgstr ""
 
 #. Heading of the first page of a new repository.
@@ -2385,7 +2385,7 @@ msgstr ""
 
 #. Below an address with HTTPS. The link leads to the settings of the account.
 msgctxt "repository-empty.needsToken"
-msgid "Git asks for a password: give it an access token. <link>Make a token</link>"
+msgid "Git asks for a password: give it an access token. <link>Create a token</link>"
 msgstr ""
 
 #. Below an address with SSH. The link leads to the settings of the account.
@@ -2415,7 +2415,7 @@ msgstr ""
 
 #. A heading above commands: for somebody who has a repository on their computer already.
 msgctxt "repository-empty.existing"
-msgid "A repository you have"
+msgid "A repository that you already have"
 msgstr ""
 
 #. Below repository-empty.existing: what the commands do.
@@ -2450,7 +2450,7 @@ msgstr ""
 
 #. In the empty field: what to type.
 msgctxt "repository-find.placeholder"
-msgid "Some letters of a path"
+msgid "Part of a path"
 msgstr ""
 
 #. A heading above the files that were found, when a commit has so many that only a part is searched.
@@ -2460,7 +2460,7 @@ msgstr ""
 
 #. In place of the files.
 msgctxt "repository-find.none"
-msgid "No path has these letters in this order."
+msgid "No path has these characters in this order."
 msgstr ""
 
 #. In place of the files, when nobody has pushed the default branch.
@@ -2576,7 +2576,7 @@ msgstr ""
 
 #. A choice: the files of a directory as small pictures. A noun.
 msgctxt "source.asPictures"
-msgid "Pictures"
+msgid "Images"
 msgstr ""
 
 #. Heading of a column with the names of files and directories. For screen readers.
@@ -2643,8 +2643,8 @@ msgstr ""
 
 #. Below the pictures of a directory. {count} is how many there are, and {shown} how many of them the page has.
 msgctxt "source-pictures.isCut"
-msgid "{shown} of {count} picture."
-msgid_plural "{shown} of {count} pictures."
+msgid "{shown} of {count} image."
+msgid_plural "{shown} of {count} images."
 msgstr[0] ""
 msgstr[1] ""
 
@@ -2680,7 +2680,7 @@ msgstr ""
 
 #. A short message, after file.lastingLink. {id} is the short id of a commit.
 msgctxt "file.addressStays"
-msgid "The address now stays with commit {id}."
+msgid "The address of this page now always shows commit {id}."
 msgstr ""
 
 #. Above a file, until its last commit is known.
@@ -2784,7 +2784,7 @@ msgstr ""
 
 #. A choice beside file.asSource: a drawing as one sees it. A noun.
 msgctxt "file.asPicture"
-msgid "Picture"
+msgid "Image"
 msgstr ""
 
 #. A choice beside file.asSource: a text with its headings and links. A noun.
@@ -2809,7 +2809,7 @@ msgstr ""
 
 #. On a button, beside the SHA-256 of a file.
 msgctxt "file.copyHash"
-msgid "Copy the hash"
+msgid "Copy the SHA-256"
 msgstr ""
 
 #. Above the few lines that the repository has instead of a file. “Its” is the file.
@@ -2819,7 +2819,7 @@ msgstr ""
 
 #. In place of a picture.
 msgctxt "file.pictureNotShown"
-msgid "The browser can’t show this picture."
+msgid "The browser can’t show this image."
 msgstr ""
 
 #. Below a picture. {format} is such as PNG, {width} and {height} are numbers. A sign such as “px” is fine, too.
@@ -2884,7 +2884,7 @@ msgstr ""
 
 #. In place of the address of a repository. .gitmodules is a file, and its name stays.
 msgctxt "file.notNamed"
-msgid "Not named in .gitmodules"
+msgid "It has no address in .gitmodules"
 msgstr ""
 
 #. Heading of the page while it is loading. What Git calls it: who wrote each line. A noun.
@@ -3076,7 +3076,7 @@ msgstr ""
 
 #. Beside the name of a file. {names} are the identifiers of licences whose text is in it.
 msgctxt "licence.withMore"
-msgid "{names} with other words added"
+msgid "{names} with additional text"
 msgstr ""
 
 #. On a button. {path} is a file.
@@ -3611,7 +3611,7 @@ msgstr[1] ""
 
 #. On a button that is on or off: whether changes of spaces and tabs are left out.
 msgctxt "diff.ignoreBlanks"
-msgid "Ignore blanks"
+msgid "Ignore spaces"
 msgstr ""
 
 #. Name of the two buttons diff.oneColumn and diff.sideBySide, for screen readers.
@@ -3667,12 +3667,12 @@ msgstr ""
 
 #. In the list of commands. Blanks are spaces and tabs.
 msgctxt "diff.showBlankChanges"
-msgid "Show changes of blanks"
+msgid "Show changes of spaces and tabs"
 msgstr ""
 
 #. In the list of commands. Blanks are spaces and tabs.
 msgctxt "diff.ignoreBlankChanges"
-msgid "Ignore changes of blanks"
+msgid "Ignore changes of spaces and tabs"
 msgstr ""
 
 #. In the list of commands. A folded file shows only its name.
@@ -3748,12 +3748,12 @@ msgstr ""
 #. What happened to a file that became, for example, a symbolic link, when the pointer rests on the
 #. sign before its name.
 msgctxt "diff.retyped"
-msgid "Changed its kind"
+msgid "Changed its type"
 msgstr ""
 
 #. The same for screen readers. The path of the file follows.
 msgctxt "diff.retyped.label"
-msgid "Changed its kind:"
+msgid "Changed its type:"
 msgstr ""
 
 #. On a button that opens and closes the changes of one file. A verb. {path} is the path of the
@@ -3904,7 +3904,7 @@ msgstr ""
 
 #. In the place of the changed lines, for a file that only has another name now.
 msgctxt "diff.binaryMoved"
-msgid "A binary file, moved as it was."
+msgid "A binary file, moved without changes."
 msgstr ""
 
 #. In the place of the changed lines. The sizes of the file before and after the change, such as
@@ -3930,7 +3930,7 @@ msgstr ""
 
 #. In the place of the changed lines, for a file that only has another name now.
 msgctxt "diff.moved"
-msgid "Moved as it was."
+msgid "Moved without changes."
 msgstr ""
 
 #. In the place of the changed lines. The mode says whether a file is executable.
@@ -3946,7 +3946,7 @@ msgstr ""
 #. In the place of the changed lines of a file, or of all changes of a commit, while
 #. diff.ignoreBlanks is on. Blanks are spaces and tabs.
 msgctxt "diff.onlyBlanks"
-msgid "Only blanks changed."
+msgid "Only spaces or tabs changed."
 msgstr ""
 
 #. In the place of the changed lines.
@@ -4002,8 +4002,8 @@ msgstr[1] ""
 #. The same button for screen readers. “The ones above” are the lines on the screen above the
 #. button.
 msgctxt "diff.moreLinesBelow"
-msgid "Show {count} more line below the ones above"
-msgid_plural "Show {count} more lines below the ones above"
+msgid "Show the next {count} line"
+msgid_plural "Show the next {count} lines"
 msgstr[0] ""
 msgstr[1] ""
 
@@ -4018,8 +4018,8 @@ msgstr[1] ""
 #. The same button for screen readers. “The ones below” are the lines on the screen below the
 #. button.
 msgctxt "diff.linesAbove"
-msgid "Show {count} line above the ones below"
-msgid_plural "Show {count} lines above the ones below"
+msgid "Show the previous {count} line"
+msgid_plural "Show the previous {count} lines"
 msgstr[0] ""
 msgstr[1] ""
 
@@ -4030,7 +4030,7 @@ msgstr ""
 
 #. In small grey letters behind the last line of a file that does not end with a line feed.
 msgctxt "diff.noLineFeed"
-msgid "no line feed at the end"
+msgid "no line break at the end"
 msgstr ""
 
 #. Name of the two buttons diff.sideBySide and diff.onTop, for screen readers.
@@ -4080,7 +4080,7 @@ msgstr ""
 
 #. In the place of an image.
 msgctxt "diff.noImage"
-msgid "This is no image that a browser can show."
+msgid "The browser can’t show this image."
 msgstr ""
 
 #. The last of the facts below an image, behind its size. See diff.facts.
@@ -4172,18 +4172,18 @@ msgstr ""
 
 #. On a link: only what happened on one side since the two have different commits.
 msgctxt "compare.sinceParted"
-msgid "Since they parted"
+msgid "Since they split"
 msgstr ""
 
 #. When the pointer rests on compare.sinceParted. The side is that of compare.head, which is at the
 #. left in a language that is written from right to left.
 msgctxt "compare.sinceParted.title"
-msgid "What happened on the right side since both parted"
+msgid "What changed on the branch that is compared, since the two split"
 msgstr ""
 
 #. On a link: compares the files of both sides as they are.
 msgctxt "compare.ends"
-msgid "The two ends"
+msgid "All differences"
 msgstr ""
 
 #. When the pointer rests on compare.ends.
@@ -4204,28 +4204,28 @@ msgstr ""
 #. Above the commits. <head/> and <base/> are names of branches or tags, or ids of commits.
 #. compare.behind and compare.parted can follow.
 msgctxt "compare.ahead"
-msgid "<head/> has {count} commit more than <base/>."
-msgid_plural "<head/> has {count} commits more than <base/>."
+msgid "<head/> is {count} commit ahead of <base/>."
+msgid_plural "<head/> is {count} commits ahead of <base/>."
 msgstr[0] ""
 msgstr[1] ""
 
 #. In the place of compare.ahead.
 msgctxt "compare.notAhead"
-msgid "<head/> has no commit more than <base/>."
+msgid "<head/> has no commits that <base/> does not have."
 msgstr ""
 
 #. Behind compare.ahead or compare.notAhead. “It” is the branch, tag or commit <head/> in that
 #. sentence.
 msgctxt "compare.behind"
-msgid "It lacks {count} commit of <base/>."
-msgid_plural "It lacks {count} commits of <base/>."
+msgid "It is {count} commit behind <base/>."
+msgid_plural "It is {count} commits behind <base/>."
 msgstr[0] ""
 msgstr[1] ""
 
 #. Behind the sentences above. <commit/> is the short id of the last commit that both have, as a
 #. link.
 msgctxt "compare.parted"
-msgid "They parted at <commit/>."
+msgid "They split at <commit/>."
 msgstr ""
 
 #. Below compare.ahead. <strong> is bold, and <ends> is a link to what compare.ends says.
@@ -4257,13 +4257,13 @@ msgstr[1] ""
 
 #. In the place of the changes, while diff.ignoreBlanks is on. Blanks are spaces and tabs.
 msgctxt "compare.onlyBlanks"
-msgid "Only blanks differ."
+msgid "Only spaces or tabs differ."
 msgstr ""
 
 #. In the place of the changes. “It” is {base}. Both are names of branches or tags, or ids of
 #. commits.
 msgctxt "compare.nothingNew"
-msgid "{base} has everything that {head} has. Swap the two sides to see what it has more."
+msgid "{base} has every commit of {head} already. Swap the two sides to see what {base} has on top."
 msgstr ""
 
 #. In the place of the changes.
@@ -4391,22 +4391,22 @@ msgstr ""
 
 #. A verb. On a button behind a deleted branch.
 msgctxt "branches.bringBack"
-msgid "Bring back"
+msgid "Restore"
 msgstr ""
 
 #. The same button for screen readers.
 msgctxt "branches.bringBackName"
-msgid "Bring back {branch}"
+msgid "Restore {branch}"
 msgstr ""
 
 #. Said after branches.bringBack.
 msgctxt "branches.broughtBack"
-msgid "Brought back the branch {branch}"
+msgid "Restored the branch {branch}"
 msgstr ""
 
 #. Said after branches.bringBack. {reason} is a whole sentence.
 msgctxt "branches.notBroughtBack"
-msgid "{branch} could not be brought back. {reason}"
+msgid "{branch} could not be restored. {reason}"
 msgstr ""
 
 #. Label of a field: where a new branch begins. branches.refHint is below it.
@@ -4471,7 +4471,7 @@ msgstr ""
 
 #. Below branches.askDelete.
 msgctxt "branches.kept"
-msgid "Its commits are kept for 30 days. Until then you can bring the branch back from the list of deleted branches."
+msgid "Its commits are kept for 30 days. Until then you can restore the branch from the list of deleted branches."
 msgstr ""
 
 #. A verb. On the button below branches.kept.
@@ -4560,7 +4560,7 @@ msgstr ""
 
 #. Below the field tags.message. “One” is a message.
 msgctxt "tags.messageHint"
-msgid "With one, Git also keeps who made the tag and when."
+msgid "With one, Git also keeps who created the tag and when."
 msgstr ""
 
 #. A verb. On the button that sends the form tags.create.
@@ -4580,12 +4580,12 @@ msgstr ""
 
 #. Below tags.askDelete. <commit/> is the short id of the commit of the tag.
 msgctxt "tags.gone"
-msgid "The tag and its message are gone for good. You can make a new one at <commit/>."
+msgid "The tag and its message are permanently deleted. You can create a new one at <commit/>."
 msgstr ""
 
 #. The same for a tag that names no commit.
 msgctxt "tags.goneFromPlace"
-msgid "The tag and its message are gone for good. You can make a new one at the same place."
+msgid "The tag and its message are permanently deleted. You can create a new one at the same place."
 msgstr ""
 
 #. A verb. On the button below tags.gone.
@@ -4669,7 +4669,7 @@ msgstr ""
 
 #. Of a deleted repository: until {date}, such as “3 March 2026”, it can be restored.
 msgctxt "settings.goneAfter"
-msgid "Gone for good after {date}"
+msgid "Permanently deleted after {date}"
 msgstr ""
 
 #. Error at the field settings.newName, when another repository has the old name of a deleted one.
@@ -4818,7 +4818,7 @@ msgid "About you"
 msgstr ""
 
 msgctxt "account-settings.aboutAbout"
-msgid "Everybody who reaches this server can see these."
+msgid "Everybody who can reach this server can see these details."
 msgstr ""
 
 #. Label of a field: where somebody lives or works.
@@ -4873,7 +4873,7 @@ msgid "Why confirming matters"
 msgstr ""
 
 msgctxt "account-settings.whyConfirmAbout"
-msgid "Commits carry the email address of who wrote them. Only a confirmed address links them to you: your name beside a commit, and your days on the calendar of commits. Otherwise anybody could claim the work of somebody else."
+msgid "Every commit has the email address of its author. Only a confirmed address links your commits to you, so that they show your name and count on your profile. Otherwise anybody could claim the work of somebody else."
 msgstr ""
 
 #. On a server without an identity provider.
@@ -4991,7 +4991,7 @@ msgid "You can then no longer sign in with <provider/> as <subject/>. All your o
 msgstr ""
 
 msgctxt "account-settings.connectPasswordHint"
-msgid "Asked once more, so that nobody else can do this in a browser that you left open."
+msgid "We ask again, so that nobody else can do this in a browser that you left open."
 msgstr ""
 
 #. On a button. {provider} is what the server calls the identity provider, such as “Sign in with Example”.
@@ -5217,7 +5217,7 @@ msgstr ""
 
 #. Below the field for the name of an SSH key.
 msgctxt "account-settings.keyNameHint"
-msgid "Which device it is on. Left empty, it is what stands at the end of the key."
+msgid "Which device it is on. If you leave it empty, it becomes the comment at the end of the key."
 msgstr ""
 
 #. On a button.
@@ -5232,7 +5232,7 @@ msgstr ""
 
 #. Opens an explanation, about an SSH key.
 msgctxt "account-settings.howToMakeKey"
-msgid "How to make a key"
+msgid "How to create a key"
 msgstr ""
 
 #. Above a command.
@@ -5266,7 +5266,7 @@ msgid "Your tokens"
 msgstr ""
 
 msgctxt "account-settings.yourTokensAbout"
-msgid "A token stands for you in a program: as the password for Git over HTTP, or for the API. It can’t change how you sign in, and it can never do more than you."
+msgid "A token lets a program act for you: as the password for Git over HTTP, or for the API. It can’t change how you sign in, and it can never do more than you."
 msgstr ""
 
 msgctxt "account-settings.noTokens"
@@ -5275,7 +5275,7 @@ msgstr ""
 
 #. Heading above a form for an access token.
 msgctxt "account-settings.makeTokenTitle"
-msgid "Make a token"
+msgid "Create a token"
 msgstr ""
 
 #. About an access token: {part} is a part of the server, such as account-settings.repositories.
@@ -5354,12 +5354,12 @@ msgstr ""
 
 #. In the dialog. <token/> is what somebody calls the access token.
 msgctxt "account-settings.deleteTokenAbout"
-msgid "Whatever uses <token/> stops working at once. This can’t be undone, but you can make a new token."
+msgid "Whatever uses <token/> stops working at once. This can’t be undone, but you can create a new token."
 msgstr ""
 
 #. Above a new access token. {name} is what somebody calls it.
 msgctxt "account-settings.tokenMade"
-msgid "The token {name} is made."
+msgid "The token {name} is created."
 msgstr ""
 
 #. After account-settings.tokenMade.
@@ -5474,7 +5474,7 @@ msgstr ""
 
 #. On a button.
 msgctxt "account-settings.makeToken"
-msgid "Make the token"
+msgid "Create the token"
 msgstr ""
 
 #. Above a list in which one chooses what an access token may do with each part.
@@ -5484,7 +5484,7 @@ msgstr ""
 
 #. Opens a list. A scope is a right of an access token.
 msgctxt "account-settings.unusedScopes"
-msgid "Scopes that change nothing yet"
+msgid "Scopes without effect so far"
 msgstr ""
 
 msgctxt "account-settings.unusedScopesHint"
@@ -5594,7 +5594,7 @@ msgstr ""
 
 #. For screen readers, on a button with a cross. {name} is a repository, which is taken out of a list.
 msgctxt "account-settings.takeOut"
-msgid "Take out {name}"
+msgid "Remove {name}"
 msgstr ""
 
 #. Heading above a list, and a link to it.
@@ -5612,12 +5612,12 @@ msgstr ""
 
 #. When an agent was created. <time/> is such as “3 days ago”.
 msgctxt "account-settings.agentMadeAt"
-msgid "Made <time/>"
+msgid "Created <time/>"
 msgstr ""
 
 #. Heading above a form.
 msgctxt "account-settings.makeAgentTitle"
-msgid "Make an agent"
+msgid "Create an agent"
 msgstr ""
 
 #. In place of the form, when nobody can have more agents.
@@ -5633,7 +5633,7 @@ msgid "Enter a name for the agent."
 msgstr ""
 
 msgctxt "account-settings.agentMade"
-msgid "The agent is made. Now give it a token or a key."
+msgid "The agent is created. Now give it a token or a key."
 msgstr ""
 
 #. Below the field for the description of an agent.
@@ -5643,7 +5643,7 @@ msgstr ""
 
 #. On a button.
 msgctxt "account-settings.makeAgent"
-msgid "Make the agent"
+msgid "Create the agent"
 msgstr ""
 
 msgctxt "account-settings.agentDisabled"
@@ -5667,7 +5667,7 @@ msgstr ""
 
 #. Heading above a form: “it” is an agent.
 msgctxt "account-settings.agentMakeToken"
-msgid "Make a token for it"
+msgid "Create a token for it"
 msgstr ""
 
 #. Heading above the SSH keys of an agent.
@@ -5691,7 +5691,7 @@ msgid "Delete the agent"
 msgstr ""
 
 msgctxt "account-settings.deleteAgentAbout"
-msgid "Its tokens and keys stop working at once. What it did stays, under its name."
+msgid "Its tokens and keys stop working at once. What it did stays, under its name. An administrator can restore it for 30 days."
 msgstr ""
 
 #. On a button.
@@ -5706,7 +5706,7 @@ msgstr ""
 
 #. In the dialog.
 msgctxt "account-settings.deleteAgentQuestionAbout"
-msgid "Its tokens and keys stop working at once, and its roles in repositories and organisations end. Its commits stay."
+msgid "Its tokens and keys stop working at once, and its roles in repositories and organisations end. Its commits stay. An administrator can restore it for 30 days."
 msgstr ""
 
 #. {name} is the name of the agent.
@@ -5720,7 +5720,7 @@ msgid "Can still be restored"
 msgstr ""
 
 msgctxt "account-settings.canBeRestoredAbout"
-msgid "Yours, those of your agents and those of organisations that you own. They come back with everything that was in them."
+msgid "Yours, those of your agents and those of organisations that you own. They are restored with everything that was in them."
 msgstr ""
 
 msgctxt "account-settings.nothingDeleted"
@@ -5754,7 +5754,7 @@ msgstr ""
 
 #. <link> goes to the section repository-settings.danger.
 msgctxt "repository-settings.archivedNotice"
-msgid "This repository is archived, so nothing about it can be changed. Unarchive it in the <link>danger zone</link> first."
+msgid "This repository is archived, so its files and settings can’t be changed. Unarchive it in the <link>danger zone</link> first."
 msgstr ""
 
 #. Heading.
@@ -5815,7 +5815,7 @@ msgstr ""
 
 #. Below a field: what can be in the name of a repository.
 msgctxt "repository-settings.nameHint"
-msgid "Letters, digits, dots, dashes and underscores."
+msgid "Letters and digits, with - _ or . between them."
 msgstr ""
 
 #. Heading above what is known about the repository.
@@ -5865,7 +5865,7 @@ msgstr ""
 
 #. <time/> is such as “3 days ago”.
 msgctxt "repository-settings.tidyingFailedAt"
-msgid "<time/>. The administrators of this server see why."
+msgid "<time/>. The administrators of this server can see why."
 msgstr ""
 
 #. Heading: the accounts that were given a role in the repository.
@@ -5951,7 +5951,7 @@ msgstr ""
 
 #. After a change. {name} is an account, “Administer” is repository-settings.roleAdmin.
 msgctxt "repository-settings.hasRoleAdmin"
-msgid "{name} has the role Administer now."
+msgid "{name} can now administer this repository."
 msgstr ""
 
 #. After somebody was taken out of the list. {name} is an account.
@@ -5980,12 +5980,12 @@ msgstr ""
 
 #. What repository-settings.roleRead means.
 msgctxt "repository-settings.roleReadAbout"
-msgid "See and clone it, also while it is private"
+msgid "See and clone it, even while it is private"
 msgstr ""
 
 #. What repository-settings.roleWrite means, more than roleReadAbout.
 msgctxt "repository-settings.roleWriteAbout"
-msgid "Also push, and make and delete branches and tags"
+msgid "Also push, and create and delete branches and tags"
 msgstr ""
 
 #. What repository-settings.roleAdmin means, more than roleWriteAbout.
@@ -6030,7 +6030,7 @@ msgstr ""
 
 #. In the dialog.
 msgctxt "repository-settings.makePrivateAbout"
-msgid "From then on, only its owner, its collaborators and the administrators of the server can read it. For everybody else it looks as if it did not exist."
+msgid "From then on, only its owner, its collaborators and the administrators of the server can read it, and the members if it belongs to an organisation. For everybody else it looks as if it did not exist."
 msgstr ""
 
 #. In the dialog.
@@ -6049,7 +6049,7 @@ msgstr ""
 
 #. In the dialog.
 msgctxt "repository-settings.makePublicAbout"
-msgid "Everybody who reaches this server can then read all files, all branches and the whole history, also what was deleted in a later commit. Check it for passwords and keys."
+msgid "Everybody who can reach this server can then read all files, all branches and the whole history, including what was deleted in a later commit. Check it for passwords and keys."
 msgstr ""
 
 #. In the dialog.
@@ -6168,7 +6168,7 @@ msgid "Delete"
 msgstr ""
 
 msgctxt "repository-settings.deleteAbout"
-msgid "Takes the repository away for everybody. For 30 days it can be restored with everything that was in it. After that it is gone for good."
+msgid "Takes the repository away for everybody. For 30 days it can be restored with everything that was in it. After that it is permanently deleted."
 msgstr ""
 
 msgctxt "repository-settings.onlyOwnerDeletes"
@@ -6192,7 +6192,7 @@ msgstr ""
 
 #. In the dialog. “Deleted repositories” is account-settings.deleted.
 msgctxt "repository-settings.deleteQuestionAbout"
-msgid "Nobody can read it, clone it or push to it from then on. Within 30 days you can restore it from your settings, under “Deleted repositories”."
+msgid "Nobody can read it, clone it or push to it from then on. For 30 days its owner can restore it in the settings, under “Deleted repositories”."
 msgstr ""
 
 msgctxt "repository-settings.deleted"
@@ -6275,7 +6275,7 @@ msgstr[1] ""
 
 #. In place of a list, when nothing was found.
 msgctxt "administration.noAccountFits"
-msgid "No account fits."
+msgid "No account matches."
 msgstr ""
 
 #. When an account was created. <time/> is such as “3 days ago”.
@@ -6354,7 +6354,7 @@ msgid "{name} administers this server."
 msgstr ""
 
 msgctxt "administration.administratorsAbout"
-msgid "Administrators see and change every repository, also private ones, and all accounts. They can’t sign in as somebody else."
+msgid "Administrators see and change every repository, including private ones, and all accounts. They can’t sign in as somebody else."
 msgstr ""
 
 #. In place of the button administration.takeAway, on one’s own account.
@@ -6399,7 +6399,7 @@ msgstr ""
 
 #. In the dialog administration.makeAdministratorTitle. <name/> is an account.
 msgctxt "administration.makeAdministratorAbout"
-msgid "<name/> can then read and change everything on this server, also private repositories, and take your role away."
+msgid "<name/> can then read and change everything on this server, including private repositories, and take your role away."
 msgstr ""
 
 #. In the dialog administration.takeAwayTitle. <name/> is an account.
@@ -6507,7 +6507,7 @@ msgstr ""
 
 #. In the dialog.
 msgctxt "administration.deleteQuestionAbout"
-msgid "It is signed out everywhere, its tokens and SSH keys stop working, and its agents go with it."
+msgid "The account is signed out everywhere, its tokens and SSH keys stop working, and its agents are deleted too. You can restore it for 30 days."
 msgstr ""
 
 #. {name} is an account.
@@ -6535,12 +6535,12 @@ msgstr ""
 
 #. About an invitation. <time/> is such as “3 days ago”, {name} the account that made it.
 msgctxt "administration.invitationMadeBy"
-msgid "Made <time/> by {name}"
+msgid "Created <time/> by {name}"
 msgstr ""
 
 #. About an invitation. <time/> is such as “3 days ago”.
 msgctxt "administration.invitationMade"
-msgid "Made <time/> by the command line, or somebody who is gone"
+msgid "Created <time/> with the command line, or by a deleted account"
 msgstr ""
 
 #. On a button: an invitation no longer works from then on.
@@ -6574,7 +6574,7 @@ msgstr ""
 
 #. In the dialog.
 msgctxt "administration.revokeAbout"
-msgid "Its link stops working at once. You can make a new invitation at any time."
+msgid "Its link stops working at once. You can create a new invitation at any time."
 msgstr ""
 
 #. State of an invitation: it can still be accepted. <time/> is such as “in 3 days”.
@@ -6604,7 +6604,7 @@ msgstr ""
 
 #. Above a new link.
 msgctxt "administration.invitationIsMade"
-msgid "The invitation is made."
+msgid "The invitation is created."
 msgstr ""
 
 #. After administration.invitationIsMade.
@@ -6633,7 +6633,7 @@ msgstr ""
 
 #. One of the choices for administration.become.
 msgctxt "administration.becomePerson"
-msgid "A person like others"
+msgid "An ordinary person, not an administrator"
 msgstr ""
 
 #. One of the choices for administration.become.
@@ -6664,7 +6664,7 @@ msgstr[1] ""
 
 #. On a button.
 msgctxt "administration.makeInvitation"
-msgid "Make an invitation"
+msgid "Create an invitation"
 msgstr ""
 
 #. In an empty field that looks for repositories.
@@ -6717,7 +6717,7 @@ msgstr[1] ""
 
 #. In place of a list, when nothing was found.
 msgctxt "administration.noRepositoryFits"
-msgid "No repository fits."
+msgid "No repository matches."
 msgstr ""
 
 msgctxt "administration.nothingDeleted"
@@ -6760,7 +6760,7 @@ msgstr ""
 
 #. About administration.state.
 msgctxt "administration.stateFailed"
-msgid "The database takes no changes"
+msgid "The database is read-only. The server’s log says why."
 msgstr ""
 
 #. Name of a fact, before a number such as 0.1.0.
@@ -6780,7 +6780,7 @@ msgstr ""
 
 #. About administration.publicAddress. “public_url” is the name of a setting and stays as it is.
 msgctxt "administration.noPublicAddress"
-msgid "Not set: public_url in the settings of the server"
+msgid "Not set. Set public_url in the settings of the server."
 msgstr ""
 
 #. About settings.identityProvider: there is none.
@@ -6843,7 +6843,7 @@ msgid "Counting commits"
 msgstr ""
 
 msgctxt "administration.countingAbout"
-msgid "Pushes are counted for the calendars of commits. A repository that can’t be counted is missing there."
+msgid "Pushes are counted for the heat maps of commits. A repository that can’t be counted is missing there."
 msgstr ""
 
 #. About administration.counting.
@@ -6867,24 +6867,24 @@ msgstr ""
 
 #. About administration.cacheUsed. {size} and {limit} are such as “1.5 MB”. The answers are those for pages, which the cache keeps.
 msgctxt "administration.cacheUsedOf"
-msgid "{size} of {limit}, for {count} answer"
-msgid_plural "{size} of {limit}, for {count} answers"
+msgid "{size} of {limit}, for {count} saved answer"
+msgid_plural "{size} of {limit}, for {count} saved answers"
 msgstr[0] ""
 msgstr[1] ""
 
 #. Name of a fact about the cache: how often it had what was asked for.
 msgctxt "administration.cacheFound"
-msgid "Found there"
+msgid "Answered from the cache"
 msgstr ""
 
 #. About administration.cacheFound.
 msgctxt "administration.cacheNotAsked"
-msgid "Nothing was asked yet"
+msgid "No requests yet"
 msgstr ""
 
 #. About administration.cacheFound. {number} is how often something was asked.
 msgctxt "administration.cacheFoundOf"
-msgid "{percent} % of {number}"
+msgid "{percent}% of {number}"
 msgstr ""
 
 #. Name of a number: what the cache threw away.

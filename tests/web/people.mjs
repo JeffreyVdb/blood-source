@@ -132,7 +132,7 @@ describe("lists", { concurrency: 4 }, () => {
         "sext",
       );
       await page.keyboard.type("zzz");
-      await page.getByText("fits").waitFor();
+      await page.getByText("matches").waitFor();
       await page.getByRole("link", { name: "Show all" }).click();
       await page.getByRole("link", { name: "Next" }).waitFor();
       assert.equal(await page.getByRole("searchbox").inputValue(), "");
@@ -241,7 +241,7 @@ describe("heat map", { concurrency: 4 }, () => {
       const words = await panel.locator("h3").textContent();
       assert.ok(words.startsWith(label.split(" in ")[0]), `${words} ${label}`);
       await checkAxe(page);
-      await page.getByRole("button", { name: "Close the day" }).click();
+      await page.getByRole("button", { name: "Close the list of this day" }).click();
       await panel.waitFor({ state: "detached" });
       await day.focus();
       await page.keyboard.press("Enter");
@@ -400,15 +400,15 @@ describe("making", { concurrency: 4 }, () => {
 
   inPage("brings a deleted repository back", { who: "finn" }, async (page) => {
     await visit(page, "/org/lighthouse/settings/deleted");
-    await page.getByRole("button", { name: "Bring back gone-dark" }).click();
+    await page.getByRole("button", { name: "Restore gone-dark" }).click();
     const dialog = page.getByRole("dialog");
     const name = dialog.getByLabel("Name");
     assert.equal(await name.inputValue(), "gone-dark");
     await name.fill("lamp");
-    await dialog.getByRole("button", { name: "Bring back" }).click();
+    await dialog.getByRole("button", { name: "Restore" }).click();
     await dialog.locator(".error").waitFor();
     await name.fill("relit");
-    await dialog.getByRole("button", { name: "Bring back" }).click();
+    await dialog.getByRole("button", { name: "Restore" }).click();
     await page.waitForURL("**/lighthouse/relit");
   });
 

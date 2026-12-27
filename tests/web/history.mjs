@@ -238,7 +238,7 @@ describe("a commit", { concurrency: 6 }, () => {
     assert.doesNotMatch(await text(), /number 2 \*\//);
     const gaps = await pump.locator(".gap").count();
     await pump
-      .getByRole("button", { name: /below the ones above/ })
+      .getByRole("button", { name: /Show the next/ })
       .first()
       .click();
     await page.waitForFunction(() =>
@@ -360,8 +360,8 @@ describe("a commit", { concurrency: 6 }, () => {
   inPage("blanks are ignored when somebody asks for it", {}, async (page) => {
     await visit(page, at("strange", "Only blanks"));
     await file(page, "src/valve.blood").locator("pre ins").first().waitFor();
-    await page.getByRole("button", { name: "Ignore blanks" }).click();
-    await page.getByText("Only blanks changed.").waitFor();
+    await page.getByRole("button", { name: "Ignore spaces" }).click();
+    await page.getByText("Only spaces or tabs changed.").waitFor();
     assert.match(page.url(), /\?w=1$/);
   });
 
@@ -467,7 +467,7 @@ describe("comparisons", { concurrency: 4 }, () => {
     );
     await page.keyboard.press("Enter");
     await page.waitForURL(/compare\/main\.\.\.fix\/two$/);
-    await page.getByText("has no commit more than").waitFor();
+    await page.getByText("has no commits that").waitFor();
     await page.keyboard.press("s");
     await page.waitForURL(/compare\/fix\/two\.\.\.main$/);
     await page.locator(".diff-file").first().waitFor();
@@ -516,7 +516,7 @@ describe("branches and tags", () => {
       await checkPage(page);
       await page.getByRole("button", { name: "Delete branch" }).click();
       await page
-        .getByRole("button", { name: "Bring back work/renamed" })
+        .getByRole("button", { name: "Restore work/renamed" })
         .click();
       await branch("work/renamed")
         .getByRole("button", { name: /^More/ })
@@ -528,7 +528,7 @@ describe("branches and tags", () => {
       await menu("work/renamed", "Delete");
       await page.getByRole("button", { name: "Delete branch" }).click();
       await page
-        .getByRole("button", { name: "Bring back work/renamed" })
+        .getByRole("button", { name: "Restore work/renamed" })
         .waitFor();
     },
   );

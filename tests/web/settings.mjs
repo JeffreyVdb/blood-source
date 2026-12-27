@@ -169,7 +169,7 @@ describe("who sees settings", { concurrency: 4 }, () => {
       await visit(page, `/dot/${LONG}/settings`);
       assert.equal(
         await page.locator("main h1").textContent(),
-        "You may not see this page",
+        "You do not have permission to see this page",
       );
     },
   );
@@ -248,7 +248,7 @@ describe("settings of a repository", { concurrency: 4 }, () => {
       await says(page, "The collaborator is added.");
       assert.equal(await name.inputValue(), "");
       await field(page, "Role of dora").selectOption("admin");
-      await says(page, "dora has the role Administer now.");
+      await says(page, "dora can now administer this repository.");
       await button(page, "Remove dora").click();
       await says(page, "Nobody was added to this repository.");
       // The row is gone, and with it the button. The focus is still near.
@@ -435,18 +435,18 @@ describe("settings of an account", { concurrency: 4 }, () => {
     { who: "dot" },
     async (page) => {
       await visit(page, "/user/settings/tokens");
-      await button(page, "Make the token").click();
+      await button(page, "Create the token").click();
       await says(page, "Enter a name that says what the token is for.");
       await field(page, "Name").fill("backup");
-      await button(page, "Make the token").click();
+      await button(page, "Create the token").click();
       await says(page, "There is a token with this name already.");
       await field(page, "Name").fill("builds");
       await page.getByRole("radio", { name: "Something else" }).check();
-      await button(page, "Make the token").click();
+      await button(page, "Create the token").click();
       await says(page, "Choose at least one thing that the token may do.");
       await page.locator("#scope-repository").selectOption("read");
       await page.getByRole("radio", { name: "Only some repositories" }).check();
-      await button(page, "Make the token").click();
+      await button(page, "Create the token").click();
       await says(page, "Add at least one repository.");
       const repository = field(page, "Repository");
       await repository.fill("ada/notes");
@@ -457,9 +457,9 @@ describe("settings of an account", { concurrency: 4 }, () => {
       );
       await repository.fill("dot/valves");
       await repository.press("Enter");
-      await button(page, "Take out dot/valves").waitFor();
+      await button(page, "Remove dot/valves").waitFor();
       await checkAxe(page);
-      await button(page, "Make the token").click();
+      await button(page, "Create the token").click();
       const token = await page.locator(".shown-once code").textContent();
       const ask = (path) =>
         fetch(address + path, {
@@ -532,15 +532,15 @@ describe("settings of an account", { concurrency: 4 }, () => {
   inPage("an agent from beginning to end", { who: "dora" }, async (page) => {
     await visit(page, "/user/settings/agents");
     await field(page, "Account name").fill("dot");
-    await button(page, "Make the agent").click();
+    await button(page, "Create the agent").click();
     await says(page, "This name is taken.");
     await field(page, "Account name").fill("dora-helper");
-    await button(page, "Make the agent").click();
+    await button(page, "Create the agent").click();
     await page.waitForURL("**/user/settings/agents/dora-helper");
     await part(page, "Its tokens")
       .getByLabel("Name", { exact: true })
       .fill("t");
-    await button(page, "Make the token").click();
+    await button(page, "Create the token").click();
     await page.locator(".shown-once code").waitFor();
     await button(page, "Delete this agent").click();
     await page.keyboard.type("dora-helper");
@@ -568,10 +568,10 @@ describe("administration", { concurrency: 4 }, () => {
     async (page) => {
       await visit(page, "/admin/invitations");
       await field(page, "Only for this email address").fill("nonsense");
-      await button(page, "Make an invitation").click();
+      await button(page, "Create an invitation").click();
       await page.locator(".note .error").first().waitFor();
       await field(page, "Only for this email address").fill("");
-      await button(page, "Make an invitation").click();
+      await button(page, "Create an invitation").click();
       const link = await page.locator(".shown-once code").textContent();
       assert.ok(link.startsWith(`${address}/invite#`), link);
 
