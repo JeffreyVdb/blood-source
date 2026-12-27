@@ -11,7 +11,7 @@ of the entries and the count of commits. It then opens and follows links in Chro
 
     scripts/build && tests/web/measure.py --people build/linux-x64/blood-source
 
-measures the start page, exploring and a profile instead, on a server with 5,000 repositories.
+measures the start page, exploring and a profile instead, on a server with 5,000 repositories, and `--issues` the pages of a repository with 10,000 issues.
 """
 
 import argparse
@@ -28,7 +28,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[0]))
-from web import example, measure_history  # noqa: E402
+from web import example, measure_history, measure_issues  # noqa: E402
 
 V1 = "/api/blood-source/v1"
 
@@ -164,6 +164,7 @@ def main():
     parse.add_argument("binary", type=Path)
     parse.add_argument("--repository", type=Path, help="a bare repository; it is only read")
     parse.add_argument("--people", action="store_true", help="the pages about people instead")
+    parse.add_argument("--issues", action="store_true", help="the pages about issues instead")
     parse.add_argument("--branch", default="master")
     parse.add_argument("--directory", default="t", help="a large directory in it")
     parse.add_argument("--small", default="xdiff", help="an ordinary directory in it")
@@ -171,12 +172,14 @@ def main():
     parse.add_argument("--only-history", action="store_true", help="only commits, diffs, branches and tags")
     parse.add_argument("--releases", nargs=2, default=["v2.40.0", "v2.50.0"], help="two tags to compare, the older one first")
     said = parse.parse_args()
-    if not said.people and not said.repository:
-        parse.error("--repository or --people is needed")
+    if not (said.people or said.issues or said.repository):
+        parse.error("--repository, --people or --issues is needed")
     example.accounts.BINARY = said.binary.resolve()
     with tempfile.TemporaryDirectory(prefix="blood-source-measure-") as top:
         if said.people:
             return measure_people(Path(top).resolve())
+        if said.issues:
+            return measure_issues.measure(Path(top).resolve(), example, measure, restart, V1)
         w = example.Example(Path(top).resolve(), big=0 if said.only_history else 60_000)
         try:
             w.add("ada", "measured", "A public repository", False, None)

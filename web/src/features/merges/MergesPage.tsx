@@ -16,7 +16,7 @@ import { RowsShape } from '../../design/Shape';
 import { SearchList } from '../explore/ListTools';
 import { Chosen, Filters, NARROWS, type Having } from '../issues/Filters';
 import { IssueRows } from '../issues/IssueRows';
-import { StateLinks } from '../issues/ListParts';
+import { StateLinks } from '../issues/IssueRows';
 import { headName, newMergeAddress } from './addresses';
 import { Glance, Way } from './Glance';
 import './merges.css';

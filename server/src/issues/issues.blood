@@ -112,6 +112,8 @@ pub struct New {
     pub title: str,
     pub body: str = "",
     pub labels: Vec<Which> = [],
+    /// Labels that a template of the repository gives. Whoever uses it need not have the right to choose labels.
+    pub template_labels: Vec<Which> = [],
     pub milestone: Option<i64> = .None,
     /// Names of accounts.
     pub assignees: Vec<str> = [],

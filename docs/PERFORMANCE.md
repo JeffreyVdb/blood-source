@@ -8,8 +8,8 @@ What pages cost, how that is measured, and what a check fails on. No number here
 
 | Page | Budget | On 2026-12-27 |
 |---|---|---|
-| Start page | 53 KB | 52.3 KB |
-| First page of a repository | 60 KB | 59.8 KB |
+| Start page | 53 KB | 52.9 KB |
+| First page of a repository | 60 KB | 58.3 KB |
 
 The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The start page had 48 KB while it only showed the state of the server. Now it has repositories with a search, pushes and organisations, and needs what every other page needs for its answer, rows and times. The palette, the help sheet, go to file, the list of branches and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
 
@@ -20,6 +20,8 @@ Noticing that the browser is signed in as somebody else now, so that nothing is 
 The board has 14.8 KB of JavaScript and 2.0 KB of CSS of its own, with gzip, which load only with its page. On the first pages it is a tab, an address and five icons. The CSS of issues (`ui/issues.css`) and of the heat map (`ui/heat.css`) loads with the pages that show them.
 
 `tests/web/board.mjs` opens a board of 1,000 cards, loads 850 of them, and carries one up and down a column of 599. Nine of ten steps, until the next frame is there, took at most 20 to 55 ms in several runs beside other tests. The test fails above 150 ms.
+
+The tab for issues, the addresses of their pages and the way to one's own issues are on every page. They fit into the budget because the files got short names, `assets/x4k2p9a.js` instead of `assets/RepoFrame-Cx81kq2D.js`: the entry lists every chunk by its name, and random letters do not compress. The tab for merge requests came after that, and what made room was a spread: `<Part {...props} />` brings 2.1 KB of Solid's code for merging properties. Two components of the first page did that and name their properties now. The start page is at its limit.
 
 ## Limits that CI tests
 
@@ -149,6 +151,47 @@ Cold 5 times, warm 200 times. Nothing of these answers is kept in memory: rights
 | A profile with its heat map, opened again | 33 ms | 43 ms |
 
 11 times each.
+
+## Issues
+
+On 2026-12-27, the same machine and software, release build, on a busy machine (load average 24 to 28 with 32 threads). The repository has 10,000 issues, 6,000 of them open, with 25,876 comments, 40 labels and 20 milestones, written straight into the database. One issue has 1,000 comments.
+
+```sh
+scripts/build && tests/web/measure.py --issues build/linux-x64/blood-source
+```
+
+| Answer | Cold, median | Cold, worst | Warm, median | Warm, 95% | Size |
+|---|---|---|---|---|---|
+| The list, signed in | 8.0 ms | 13.5 ms | 4.43 ms | 6.40 ms | 2.3 KB |
+| The last page of the open ones | 8.7 ms | 10.2 ms | 4.86 ms | 6.97 ms | 2.4 KB |
+| With a label and a milestone | 8.2 ms | 11.4 ms | 6.41 ms | 8.42 ms | 0.9 KB |
+| Assigned to ada, by the last change | 10.6 ms | 10.8 ms | 4.69 ms | 6.86 ms | 2.3 KB |
+| Open and closed, by the number of comments | 10.3 ms | 12.1 ms | 6.96 ms | 10.52 ms | 2.5 KB |
+| A search for a word that is in many | 10.4 ms | 14.5 ms | 8.83 ms | 13.55 ms | 2.3 KB |
+| A search for a word that is in none | 19.8 ms | 24.5 ms | 16.20 ms | 19.55 ms | 0.8 KB |
+| An issue with a few comments | 3.4 ms | 3.8 ms | 1.69 ms | 2.20 ms | 1.4 KB |
+| An issue with 1,000 comments | 7.4 ms | 8.7 ms | 4.15 ms | 5.21 ms | 6.6 KB |
+| A new issue | 3.5 ms | 3.6 ms | 2.05 ms | 2.18 ms | 0.7 KB |
+| Labels | 12.7 ms | 17.3 ms | 9.24 ms | 13.38 ms | 1.0 KB |
+| Milestones | 3.2 ms | 3.3 ms | 1.48 ms | 1.75 ms | 0.7 KB |
+| `/issues`, assigned to ada | 6.4 ms | 6.5 ms | 2.87 ms | 3.51 ms | 2.0 KB |
+| `#` and a word, the suggestions | 1.7 ms | 1.7 ms | 0.49 ms | 0.59 ms | 0.8 KB |
+
+Cold 3 times, warm 50 to 200 times. A page of the list has 30 issues. An issue with 1,000 comments shows the first 50 and the last 50. A search reads titles, texts and comments one after the other, so its time grows with them. The same goes for the numbers beside the labels.
+
+| In Chrome, until it is drawn | Median | Worst |
+|---|---|---|
+| The list, nothing in the browser | 87 ms | 105 ms |
+| The list, opened again | 39 ms | 49 ms |
+| A click from the list to an issue | 30 ms | 41 ms |
+| An issue with a few comments, nothing in the browser | 85 ms | 99 ms |
+| An issue with a few comments, opened again | 34 ms | 45 ms |
+| An issue with 1,000 comments, nothing in the browser | 145 ms | 181 ms |
+| An issue with 1,000 comments, opened again | 93 ms | 107 ms |
+
+11 times each.
+
+The first measurement found that an issue took 14.2 ms, warm. For every `#1` in a text the server read all issues of the repository, because SQLite chose that order for the query. The order is now fixed in `server/src/references/finding.blood`, and that query went from 10.6 to 0.02 ms.
 
 ## Commits, diffs, branches and tags
 

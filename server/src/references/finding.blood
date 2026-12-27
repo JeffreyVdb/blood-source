@@ -58,6 +58,7 @@ priv fn issues_meant(repository: i64, wanted: Vec<Wanted>, visible: sql.Query) -
         list.push(Given { word: w.text.clone(), owner: bs.names.key(owner), name: bs.names.key(name), number: w.number })
     }
     let given = std.json.encode(list)
+    // CROSS JOIN keeps SQLite to this order. Its own would read all issues of the repository for a single `#1`.
     bs.work.all<Meant>(sql"WITH given AS (
             SELECT value ->> 'word' AS word, value ->> 'owner' AS owner_key, value ->> 'name' AS repo_key, value ->> 'number' AS number FROM json_each($given)
         ), places AS (
@@ -72,9 +73,9 @@ priv fn issues_meant(repository: i64, wanted: Vec<Wanted>, visible: sql.Query) -
             FROM places
         )
         SELECT g.word, i.id, i.number, i.title, i.is_merge, r.id AS repository_id, o.name AS owner, r.name, i.author_id, i.created_at
-        FROM given g JOIN found f ON f.owner_key = g.owner_key AND f.repo_key = g.repo_key
-        JOIN repositories r ON r.id = f.id JOIN accounts o ON o.id = r.owner_id
-        JOIN issues i ON i.repository_id = r.id AND i.number = g.number
+        FROM given g CROSS JOIN found f ON f.owner_key = g.owner_key AND f.repo_key = g.repo_key
+        CROSS JOIN repositories r ON r.id = f.id CROSS JOIN accounts o ON o.id = r.owner_id
+        CROSS JOIN issues i ON i.repository_id = r.id AND i.number = g.number
         WHERE ${is_there()} AND r.deleted_at IS NULL AND $visible")?
 }
 

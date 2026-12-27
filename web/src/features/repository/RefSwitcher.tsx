@@ -75,7 +75,8 @@ export function RefSwitcher(props: SwitcherProps) {
       </button>
       <Loading fallback={null}>
         <Show when={open()}>
-          <SwitchRef {...props} onClose={() => setOpen(false)} />
+          {/* Not spread: the code for that alone is 2 KB on the first page. */}
+          <SwitchRef of={props} onClose={() => setOpen(false)} />
         </Show>
       </Loading>
     </>

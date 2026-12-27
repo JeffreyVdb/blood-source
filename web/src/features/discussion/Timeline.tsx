@@ -1,6 +1,6 @@
 import { useLocation, useNavigate } from '@solidjs/router';
 import type { JSX } from '@solidjs/web';
-import { createEffect, createMemo, createSignal, For, Match, Show, Switch } from 'solid-js';
+import { createEffect, createMemo, For, Match, Show, Switch, untrack } from 'solid-js';
 import * as t from '#texts/discussion';
 import type { Repo, Someone } from '../../api/shapes';
 import type { TimelineData, TimelineEntry } from '../../api/shapes-issues';
@@ -39,7 +39,7 @@ export function Timeline(props: {
   const last = () => props.timeline.parts.at(-1)?.part ?? 1;
 
   // The entry of the address. What comes later must not move whoever reads on.
-  const [asked, setAsked] = createSignal('');
+  let asked = '';
   let reached = '';
   createEffect(
     () => ({ hash: location.hash, timeline: props.timeline }),
@@ -51,9 +51,9 @@ export function Timeline(props: {
         reached = hash;
         there.scrollIntoView();
         there.focus({ preventScroll: true });
-      } else if (asked() !== hash) {
-        setAsked(hash);
-        const to = withQuery(location, { comment: found[2], parts: undefined });
+      } else if (asked !== hash) {
+        asked = hash;
+        const to = untrack(() => withQuery(location, { comment: found[2], parts: undefined }));
         navigate(to + hash, { replace: true, scroll: false });
       }
     },

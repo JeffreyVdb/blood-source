@@ -29,7 +29,7 @@ interface Names {
 const NONE: Names = { names: [], more: false };
 
 /** What [RefSwitcher] opens: a list of branches and tags to choose from. */
-export default function SwitchRef(props: SwitcherProps & { onClose: () => void }) {
+export default function SwitchRef(props: { of: SwitcherProps; onClose: () => void }) {
   const navigate = useNavigate();
   const [text, setText] = createSignal('');
   const search = createSearch(
@@ -37,10 +37,10 @@ export default function SwitchRef(props: SwitcherProps & { onClose: () => void }
     async (words, signal) => {
       const ask = (kind: 'branch' | 'tag') =>
         getJson(
-          `${BASE}/repos${repoAddress(props.repo)}/refs?kind=${kind}&q=${encodeURIComponent(words)}&limit=${SHOWN}`,
+          `${BASE}/repos${repoAddress(props.of.repo)}/refs?kind=${kind}&q=${encodeURIComponent(words)}&limit=${SHOWN}`,
           { read: (json) => json as Names, signal },
         );
-      const [branch, tag] = await Promise.all([ask('branch'), props.only ? NONE : ask('tag')]);
+      const [branch, tag] = await Promise.all([ask('branch'), props.of.only ? NONE : ask('tag')]);
       return { branch, tag };
     },
   );
@@ -60,7 +60,8 @@ export default function SwitchRef(props: SwitcherProps & { onClose: () => void }
    * stays open, so that nobody goes elsewhere below it and is taken away from there.
    */
   const go = async (to: string, picked: string) => {
-    const { path, onClose, repo } = untrack(() => ({ ...props }));
+    const { path, repo } = untrack(() => props.of);
+    const { onClose } = props;
     forgo();
     const mine = turn;
     const [kind = '', ...rest] = picked.split('/');
@@ -84,10 +85,10 @@ export default function SwitchRef(props: SwitcherProps & { onClose: () => void }
   };
 
   const choice = (kind: PointKind, name: string): Choice => {
-    const isHere = props.point?.kind === kind && props.point.name === name;
+    const isHere = props.of.point?.kind === kind && props.of.point.name === name;
     return {
       id: `${kind}/${name}`,
-      to: props.to({ kind, name }),
+      to: props.of.to({ kind, name }),
       content: (
         <>
           <Icon name={isHere ? 'check' : ICONS[kind]} />
@@ -95,7 +96,7 @@ export default function SwitchRef(props: SwitcherProps & { onClose: () => void }
             {kind === 'commit' ? t.commit({ id: name }) : name}
             {isHere ? <span class="sr"> {t.here}</span> : null}
           </span>
-          {kind === 'branch' && name === props.repo.default_branch ? (
+          {kind === 'branch' && name === props.of.repo.default_branch ? (
             <span class="label">{t.isDefault}</span>
           ) : null}
         </>
@@ -111,22 +112,26 @@ export default function SwitchRef(props: SwitcherProps & { onClose: () => void }
   };
   const groups = createMemo(() => {
     const now = text().trim();
-    if (props.only) return [group('branch')];
+    if (props.of.only) return [group('branch')];
     const id = ID.test(now) ? [choice('commit', now.toLowerCase())] : [];
     return [group('branch'), group('tag'), { name: repository.commits, choices: id }];
   });
 
   return (
-    <Dialog title={props.label ?? repository.switchRef} kind="top" onClose={() => props.onClose()}>
+    <Dialog
+      title={props.of.label ?? repository.switchRef}
+      kind="top"
+      onClose={() => props.onClose()}
+    >
       <Picker
-        label={props.label ?? repository.switchRef}
-        placeholder={props.only ? t.branchPlaceholder : t.placeholder}
+        label={props.of.label ?? repository.switchRef}
+        placeholder={props.of.only ? t.branchPlaceholder : t.placeholder}
         text={text()}
         onText={setText}
         groups={groups()}
         busy={search.busy() || looking()}
         failed={search}
-        none={<p>{props.only ? t.noBranch : t.none}</p>}
+        none={<p>{props.of.only ? t.noBranch : t.none}</p>}
         onPick={(picked) => {
           if (picked.to) void go(picked.to, picked.id);
         }}

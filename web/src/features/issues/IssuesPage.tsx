@@ -14,8 +14,7 @@ import { Pages } from '../../design/Pages';
 import { RowsShape } from '../../design/Shape';
 import { SearchList } from '../explore/ListTools';
 import { Chosen, Filters, NARROWS, type Having } from './Filters';
-import { IssueRows } from './IssueRows';
-import { StateLinks } from './ListParts';
+import { IssueRows, StateLinks } from './IssueRows';
 import './issues.css';
 
 /** `/{owner}/{repo}/issues`. Everything that is chosen here is in the address. */

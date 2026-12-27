@@ -151,13 +151,16 @@ export function MarkdownEditor(props: {
   let list: HTMLUListElement | undefined;
   let left: AbortController | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const close = () => {
+  const stopAsking = () => {
     clearTimeout(timer);
     left?.abort();
+  };
+  onCleanup(stopAsking);
+  const close = () => {
+    stopAsking();
     setMention(undefined);
     setFound([]);
   };
-  onCleanup(close);
   const suggest = () => {
     const now =
       field.selectionStart === field.selectionEnd

@@ -19,7 +19,8 @@ An answer is an object with `page`, the name of its kind, and what that kind nee
 ```ts
 interface Repo { id; owner; owner_kind: 'person'|'agent'|'organisation'; name; description; website; private; archived;
   empty; default_branch; object_format: 'sha1'|'sha256'; permission: 'read'|'write'|'admin'|'owner';
-  clone_http; clone_ssh; branches: number; tags: number; pushed_at: string|null }
+  clone_http; clone_ssh; branches: number; tags: number; pushed_at: string|null;
+  has: { issues, merge_requests, board: boolean }; open: { issues, merge_requests: number } }
 interface Point { kind: 'branch'|'tag'|'commit'; name: string; commit: string }   // name is the id for a commit
 interface Person { name: string; account: string|null; agent: boolean }           // as the commit says, and whose address it is
 interface CommitLine { id; subject; author: Person; authored_at; committer: Person; committed_at }
@@ -74,13 +75,14 @@ A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A
 | `/licence` | `licence` | `point` or null, `licences: Licence[]`, `files: { path, link, reading: 'known'\|'custom'\|'empty', licences, text, complete }[]` |
 | `/board` | `board` | `columns`, `unplaced`, `stored`, `editable`: see [The board](#the-board) |
 | `/projects`, `/projects/...` | none | 307 to `/board`, as Forgejo's addresses of projects |
+| `/issues/...`, `/labels`, `/milestones` | `issues` and others | [Issues, labels and milestones](#issues-labels-and-milestones) |
 | `/settings/...` | `settings` | `section`, `sections`, and what the section shows: see [Settings](#settings-and-administration) |
 
 The pages outside repositories are [below](#people-organisations-and-exploring), and settings and administration have [their own part](#settings-and-administration).
 
 `repo.has` says which parts a repository has: `issues`, `merge_requests`, `board`. The tab of the board is there only with `board`, and the address answers 404 without it.
 
-`/issues`, `/pulls`, `/actions` and `/releases` belong to later work. The cards of the board link to `/issues/{number}` and `/pulls/{number}` already.
+`/actions` and `/releases` belong to later work. Nothing links there yet.
 
 ### Commits, diffs, branches and tags
 
@@ -140,7 +142,7 @@ Below `/api/blood-source/v1`:
 | `/{name}` | `account` | `account`, `may`, `repositories`, `organisations`, `members` of an organisation, `activity` for `?year=` or the last 12 months |
 | `/repo/create?owner=` | `new-repository` | `owners` where one may create, and the `owner` to begin with |
 | `/org/create` | `new-organisation` | |
-| `/org/{org}/settings[/{members,deleted,danger}]` | `organisation-settings` | `section`, and what it shows. For owners. Others get 404 or 403 as the rules say |
+| `/org/{org}/settings[/{members,labels,deleted,danger}]` | `organisation-settings` | `section`, and what it shows. For owners. Others get 404 or 403 as the rules say |
 
 - A list is `{ items, total, page, more }`, and `total` counts only what whoever asks may see.
 - `may` is for showing buttons. The server decides again when one is pressed.
@@ -155,6 +157,33 @@ Beside the pages, for people who are signed in:
 | `/find/accounts?q=&organisation=` | At most 8 people and agents with `q` in their name. Strangers get 401. With `organisation`, for those who may see its members, it says who is in it already |
 | `/check-name/account?name=&account=` | `{ name, problem }`: whether a new account, or this one, can have the name. `problem` is `null` if so |
 | `/check-name/repository?name=&owner=` | The same for a repository, only for those who may create one there |
+
+### Issues, labels and milestones
+
+`server/src/web/page/issues*.blood` answers these, and [`shapes-issues.ts`](../web/src/api/shapes-issues.ts) has every field.
+
+| Address | `page` | What is in it |
+|---|---|---|
+| `/issues` | `all-issues` | Issues of all repositories, for people who are signed in. `type` is `assigned`, `created_by` or `mentioned`; also `q`, `state`, `sort`, `page` |
+| `/{owner}/{repo}/issues` | `issues` | `list`, the numbers of `open` and `closed` ones with the same filter, `pinned` ones on the first page without a filter, `deleted` as a number for administrators, and `filter`: what the address asks for, with the names of what it means |
+| `.../issues/deleted` | `deleted-issues` | For administrators of the repository. Others get 403 |
+| `.../issues/{n}` | `issue` | `issue`, its `text`, `closed`, `locked`, `pinned`, `timeline`, `may`. The number of a merge request answers 307 to `/pulls/{n}` |
+| `.../issues/new` | `new-issue` | `templates`, and `given`: what `?labels=`, `?milestone=` and `?assignees=` mean. `title`, `body` and `template` stay in the address |
+| `/{owner}/{repo}/labels` | `labels` | Those of the repository, and `shared` ones of its organisation, with their open issues |
+| `/{owner}/{repo}/milestones` | `milestones` | `?q=`, `?state=`, `?page=` |
+
+- **The filter** is in the address: `q`, `state`, `sort`, `page`, `labels` (numbers or names with commas between them; an issue has all of them), `milestone` (number or title), `assignee`, `author`, `mentions` (names). `labels=0`, `milestone=0` and `assignee=0` mean none. What nothing here has is in `filter.unknown`, and the list is then empty and says so, instead of ignoring it.
+- **The timeline** comes in parts of 50. The first and the last are always there, `?parts=2,3` brings others, and `?comment=` the one with that entry. At most 20 come at once. `total` counts only what whoever asks may see: a reference from a repository that is hidden from them is missing.
+- **A text** has `html`, and its `body` only for those who may change it, with the `version` that they send back.
+- With the issues of a repository switched off, all of these are 404, also for its owner. The settings are where one switches them on.
+
+Beside the pages, below `/repos/{owner}/{repo}`:
+
+| Address | Answer |
+|---|---|
+| `/issue-choices[?type=pulls]` | Labels, milestones (open ones first), authors and assignees for the lists to choose from. `writers`, who can be assigned, only for those who may assign |
+| `/find-issues?q=` | At most a few issues and merge requests by number or title, for `#` in a text |
+| `POST /issues/{n}/tick`, `POST /issues/comments/{id}/tick` | `{ task, done, content_version }` ticks a box of a text. The server changes that box and nothing else. 409 `outdated` if the text is another by now |
 
 ## Fast answers
 
@@ -190,6 +219,8 @@ Beside the pages, for people who are signed in:
 - **After a change** the interface forgets what it knows about the repository or account, and asks again. What lists of others show too, such as a name or a description, makes it forget everything: the start page has it as well. Of two answers for one address, only the one that was asked for last counts.
 - **What comes later can fail.** Where a page says that something is still being looked for, it also says when that failed or took too long, with a button to try again (`<Awaited>`). A directory without its last commits says nothing, because it did not promise any.
 - **Who it is for.** Answers of pages and of `session` have the header `Blood-Source-Account`: the id of the account, or `0` for nobody. A browser has one session for all its tabs, so another tab can sign in as somebody else. The interface compares the header of every answer, asks `session` again when somebody comes back to the tab, and never shows an answer for another account. It loads the page anew, or, if something was typed, leaves it there and says so. Its own changes send the header too, and the server refuses them with 412 and `other-account` if they are meant for somebody else than the session. Programs with a token don't need it. Signing in and accepting an invitation are not refused: they say themselves which account is meant, and end the session that was there.
+- **A text that was not sent stays in the browser**, in `localStorage`, for this account and this place only: a comment, a new issue, a change of a text. A failed request keeps it on the page, and coming back later finds it again, with a line that says so and a button to throw it away. Sending removes it. At most 60 are kept, for 90 days. Signing out does not remove them: whoever can read the profile of that browser can read them.
+- **Two people change one text.** Whoever sends second gets 409, sees both texts with their differences, and decides. Nothing is merged by itself.
 - **Go to file** and the file tree use one list of all paths of a commit: `/api/blood-source/v1/repos/{owner}/{repo}/files?commit=`.
 
 ## How to add a page
@@ -247,7 +278,7 @@ To add an error, write a variant and its arm in `server/src/errors/codes.blood`,
 
 | Address | `page` | Sections |
 |---|---|---|
-| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `people` (`collaborators`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
+| `/{owner}/{repo}/settings` | `settings` | `general` (`facts`, `branches`), `issues` (issues and board on or off), `people` (`collaborators`), `danger` (`receivers`: who the repository can go to, for its owner). `sections` names those that this person may see |
 | `/user/settings` | `account-settings` | `profile`, `emails`, `sign-in` (provider, password, sessions), `tokens`, `keys`, `agents`, `deleted`. `/agents/{name}` is `agent` |
 | `/admin` | `admin` | `people` (`?q=`, `?state=administrators`, `disabled` or `agents`), `invitations`, `repositories` (`?q=`, `?state=deleted`), `server`. `/people/{name}` is `person` |
 

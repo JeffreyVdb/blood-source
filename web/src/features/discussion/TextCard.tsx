@@ -1,8 +1,11 @@
 import type { JSX } from '@solidjs/web';
-import { createEffect, createSignal, flush, lazy, Loading, Show } from 'solid-js';
+import { createEffect, createSignal, flush, Show, untrack } from 'solid-js';
 import * as t from '#texts/discussion';
+import { ApiError } from '../../api/client';
+import { forget } from '../../api/page';
 import type { Someone } from '../../api/shapes';
 import type { Text } from '../../api/shapes-issues';
+import { repoAddress } from '../../app/addresses';
 import { useSession } from '../../app/session';
 import { copyText } from '../../design/copy';
 import { Icon } from '../../design/Icon';
@@ -17,10 +20,9 @@ import { EditText } from './EditText';
 import { Person } from './Person';
 import { Reactions } from './Reactions';
 import { RenderedText } from './RenderedText';
+import { Versions } from './Versions';
 import { WritingIcon } from './WritingIcon';
 import './discussion.css';
-
-const Versions = lazy(() => import('./Versions'));
 
 /**
  * What somebody wrote: the text of an issue or merge request, or a comment. It can be changed,
@@ -83,12 +85,18 @@ export function TextCard(props: {
     const link = `${window.location.origin}${window.location.pathname}#${props.id}`;
     if (await copyText(link)) toast(t.linkCopied);
   };
-  const tick = (task: number, done: boolean) =>
-    changeIn(props.place.repo, 'POST', `${oursOf(props.place)}/tick`, {
-      task,
-      done,
-      content_version: props.text.version,
-    });
+  const tick = async (task: number, done: boolean) => {
+    const { place, text } = untrack(() => ({ ...props }));
+    try {
+      const body = { task, done, content_version: text.version };
+      await changeIn(place.repo, 'POST', `${oursOf(place)}/tick`, body);
+    } catch (error) {
+      // Somebody else changed the text. It is shown beside the words that say so.
+      if (error instanceof ApiError && error.code === 'outdated')
+        await forget(repoAddress(place.repo));
+      throw error;
+    }
+  };
 
   return (
     <article
@@ -186,11 +194,9 @@ export function TextCard(props: {
           />
         </Show>
       </div>
-      <Loading fallback={null}>
-        <Show when={showsVersions()}>
-          <Versions place={props.place} onClose={() => setVersions(false)} />
-        </Show>
-      </Loading>
+      <Show when={showsVersions()}>
+        <Versions place={props.place} onClose={() => setVersions(false)} />
+      </Show>
       <Show when={isDeleting()}>
         <Confirm
           title={t.deleteCommentTitle}

@@ -51,6 +51,7 @@ export function Reactions(props: { place: TextPlace; reactions: Reaction[]; may:
                 <span class="num" aria-hidden="true">
                   {number(reaction().count)}
                 </span>
+                <span class="sr">{words()}</span>
               </>
             );
             return (
@@ -59,7 +60,6 @@ export function Reactions(props: { place: TextPlace; reactions: Reaction[]; may:
                 fallback={
                   <span class="reaction" title={words()}>
                     {content()}
-                    <span class="sr">{words()}</span>
                   </span>
                 }
               >
@@ -67,7 +67,6 @@ export function Reactions(props: { place: TextPlace; reactions: Reaction[]; may:
                   class="reaction"
                   type="button"
                   title={words()}
-                  aria-label={words()}
                   aria-pressed={reaction().mine ? 'true' : 'false'}
                   aria-busy={busy(reaction().content) ? 'true' : 'false'}
                   onClick={() => void react(reaction().content, !reaction().mine)}

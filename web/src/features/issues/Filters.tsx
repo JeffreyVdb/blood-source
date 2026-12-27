@@ -13,7 +13,7 @@ import { Chooser, type Option } from '../discussion/Chooser';
 import { labelOption, milestoneOption, optionsOf, personOption } from '../discussion/choices';
 import { LabelColor } from '../discussion/LabelChip';
 import { Pick } from '../explore/Pick';
-import { sortsFor } from './ListParts';
+import { sortsFor } from './IssueRows';
 
 /** What narrows a list of issues or merge requests down, by its name in the address. */
 export const NARROWS = ['q', 'labels', 'milestone', 'assignee', 'author', 'mentions', 'asked'];
