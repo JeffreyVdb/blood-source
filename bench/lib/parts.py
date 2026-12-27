@@ -242,7 +242,10 @@ def operation(server, out, name, script, count, wait=None, cycles=False):
     server.settle(120)
     counters = server.counters() if cycles else None
     cpu, disk = server.cpu(), server.disk()
-    for key, took in on_client(script).items():
+    before = machine.ticks()
+    times = on_client(script)
+    out[f"git/{name}/client_share"] = machine.used(before, machine.ticks(), machine.CLIENT)
+    for key, took in times.items():
         out[f"git/{key}/ms"] = middle(took)
     server.settle(120)
 
@@ -282,9 +285,7 @@ def git_operations(server, tools, which=("clone", "push"), cycles=False):
             go("clone-small-ssh", f"for i in $(seq {small}); do t clone-small-ssh git clone -q --bare {ssh}/small.git a; rm -rf a; done", small)
             go("clone-images", f"t clone-images git clone -q --bare {http}/images.git a; rm -rf a")
             with Sampler(server) as sampler:
-                before = machine.ticks()
                 go("shallow-8", f"cat > eight <<'END'\nfor i in 1 2 3 4 5 6 7 8; do git clone -q --bare --depth 1 {http}/git.git e$i & all=\"${{all:-}} $!\"; done\nfor p in $all; do wait $p || exit 1; done\nEND\nt shallow-8 sh eight; rm -rf e?")
-                out["git/shallow-8/client_share"] = machine.used(before, machine.ticks(), machine.CLIENT)
             out |= {f"git/shallow-8/memory/{k}": v for k, v in sampler.most.items()}
     if "push" in which:
         # Small pushes go to a copy of "small", and somebody else fetches each of them.

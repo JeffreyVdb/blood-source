@@ -33,6 +33,7 @@ RUN apt-get update -qq && \
 COPY --from=git /out/ /
 # Forgejo and Gitea run as "git", as their documentation says. Blood Source has a user of its own, and
 # people log in as "git" (docs/SSH.md).
-RUN groupadd -g 1500 git && useradd -u 1500 -g git -m -d /home/git -s /bin/bash git && \
+# Without PAM, sshd takes an account with a locked password for a locked account. '*' is neither.
+RUN groupadd -g 1500 git && useradd -u 1500 -g git -m -d /home/git -s /bin/bash git && usermod -p '*' git && \
     groupadd -g 1501 blood-source && useradd -u 1501 -g blood-source -M -d /var/lib/blood-source -s /usr/sbin/nologin blood-source && \
     mkdir -p /run/sshd /run/blood-source /state && chown blood-source: /run/blood-source

@@ -51,17 +51,21 @@ async function open(browser, page, again) {
     timezoneId: "UTC",
   });
   const tab = await context.newPage();
-  tab.setDefaultTimeout(20_000);
+  tab.setDefaultTimeout(60_000);
   await tab.addInitScript(watch, page);
   const wire = await context.newCDPSession(tab);
   await wire.send("Network.enable");
   let running = [];
+  const waiting = new Map();
+  let last = Date.now();
   const byId = new Map();
   wire.on("Network.requestWillBeSent", (event) => {
     if (!event.request.url.startsWith("http")) return;
     const request = { url: event.request.url, bytes: 0, method: event.request.method };
     byId.set(event.requestId, request);
     running.push(request);
+    waiting.set(event.requestId, request.url);
+    last = Date.now();
   });
   wire.on("Network.responseReceived", (event) => {
     const request = byId.get(event.requestId);
@@ -75,10 +79,25 @@ async function open(browser, page, again) {
   });
   wire.on("Network.loadingFinished", (event) => {
     if (byId.has(event.requestId)) byId.get(event.requestId).bytes = event.encodedDataLength;
+    waiting.delete(event.requestId);
+    last = Date.now();
   });
+  wire.on("Network.loadingFailed", (event) => {
+    waiting.delete(event.requestId);
+    last = Date.now();
+  });
+  // Until every request has its answer and half a second has passed without another one.
+  const quiet = async () => {
+    const end = Date.now() + 60_000;
+    while (waiting.size > 0 || Date.now() - last < 500) {
+      if (Date.now() > end) throw new Error(`${page.name} still waits for ${[...waiting.values()].join(" ")}`);
+      await new Promise((done) => setTimeout(done, 50));
+    }
+  };
   const visits = [];
   for (let visit = 0; visit < (again ? 2 : 1); visit += 1) {
     running = [];
+    waiting.clear();
     const answer = await tab.goto(address + page.path, { waitUntil: "load" });
     if (answer.status() !== 200) throw new Error(`${page.path}: ${answer.status()}`);
     await tab
@@ -97,7 +116,7 @@ async function open(browser, page, again) {
           `${page.name} was not drawn: ${JSON.stringify([page, state])} ${error}`,
         );
       });
-    await tab.waitForLoadState("networkidle");
+    await quiet();
     const seen = await tab.evaluate(() => window.benchSeen);
     const sent = running.filter((r) => !r.kept);
     visits.push({

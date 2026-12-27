@@ -194,12 +194,12 @@ def limits(r):
     """Rule 6: where the client was the limit."""
     found = []
     for where, arch in ARCHES.items():
-        for name in ("load/mixed", "load/once", "git/shallow-8"):
+        for name in ("load/mixed", "load/once", *(f"git/{k}" for k, _ in GIT_OPS + [("push-first", "")])):
             for v in PLAIN:
                 value = r.get(where, f"{name}/client_share", v)
                 if value and value["median"] > 0.8:
                     found.append(f"- {arch}, `{name.split('/')[1]}`, {NAMES[v]}: the client used {value['median']:.0%} of its processors, so the server could have done more.")
-    return "\n".join(found) or "In no load did the client use more than 80% of its processors."
+    return "\n".join(found) or "Nowhere did the client use more than 80% of its processors."
 
 
 GIT_OPS = [("clone", "`clone`"), ("clone-ssh", "`clone-ssh`"), ("shallow", "`shallow`"), ("clone-small", "`clone-small`"), ("clone-small-ssh", "`clone-small-ssh`"), ("clone-images", "`clone-images`"), ("shallow-8", "8 × `shallow` at once")]
