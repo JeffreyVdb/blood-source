@@ -46,12 +46,17 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     ])
     let version = copenssl.load() catch { e => fail no_openssl(e) }
     std.Log.log(.Info, "serve", "loaded OpenSSL", [.Str("version", version)])
+    let limits = http_limits(config)
+    let asked = limits.workers + limits.exchanges + limits.downloads + limits.costly
     let most = httpd.most_workers()
-    if config.http.workers > most { fail not_started(.BadWorkers { requested: config.http.workers, limit: most }) }
+    if asked > most { fail not_started(.BadWorkers { requested: asked, limit: most }) }
     bs.system.give_memory_back()
     let listener = httpd.bind(config.http.listen.text()) catch { e => fail not_started(e) }
     let address = listener.address().text()
-    let git = bs.vcs.find_git(git_options(config)) catch {
+    let options = git_options(config)
+    options.clients = clients_of(config, limits)
+    options.files = limits.downloads
+    let git = bs.vcs.find_git(options) catch {
         e => {
             httpd.Listener.close(move listener)
             fail Problem { what: e.what(), next: e.next() }
@@ -67,7 +72,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     if bs.vcs.Sys.can_limit() == 0 {
         std.Log.log(.Warn, "git", "the system does not let the server limit the memory and the processor time of Git: allow it the call prlimit64", [])
     }
-    let doors = open_ssh(config) catch {
+    let doors = open_ssh(config, asked) catch {
         e => {
             httpd.Listener.close(move listener)
             fail e
@@ -107,7 +112,6 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     keep_secret_key(store.handle(), layout)
 
     let stopper = httpd.Stopper.new()
-    let limits = httpd.Config { workers: config.http.workers, drain_ms: config.http.drain_seconds * 1000 }
     let served = provide {
         bs.secrets.Secrets.Live, bs.oidc.Provider.Live(config.oidc),
         bs.vcs.Engine.Of(git), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.maintenance.Orders.Live,
@@ -124,6 +128,24 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     if served is .Err(e) { fail e }
     std.Log.log(.Info, "serve", "stopped")
     .Fine
+}
+
+/// The most files that the server uses, and the most connections.
+priv const MOST_FILES: u64 = 65_536
+priv const MOST_CONNECTIONS: u64 = 8_192
+
+/// How the web server shares itself out. docs/ARCHITECTURE.md says why.
+priv fn http_limits(config: bs.config.Config) -> httpd.Config needs { bs.link.Users, bs.vcs.Sys, std.os.Libc } {
+    // A fetch costs a process and mostly waits for its client. Small machines get enough for a few people.
+    let exchanges = if config.http.exchanges > 0 { config.http.exchanges } else { std.num.clamp<u64>(std.sys.default_width() * 2, 16, 48) }
+    // The other half is for repositories, pipes to Git and the database.
+    let connections = std.num.clamp<u64>(bs.link.open_files(MOST_FILES) / 2, 64, MOST_CONNECTIONS)
+    httpd.Config { workers: config.http.workers, exchanges, downloads: config.http.downloads, costly: bs.vcs.most_streams(), max_connections: connections, drain_ms: config.http.drain_seconds * 1000 }
+}
+
+/// How many clones, pushes and archives over SSH clients can have going at once.
+priv fn clients_of(config: bs.config.Config, limits: httpd.Config) -> u64 {
+    limits.exchanges + if config.ssh.socket is .Some(_) { config.ssh.sessions } else { 0 }
 }
 
 /// Makes sure that nothing of an earlier server works on the repositories any more, clears away what it
@@ -317,6 +339,9 @@ priv fn repair(db: bs.store.Handle, data: str) needs { Machine, bs.secrets.Secre
     let done = provide {
         bs.store.Database(db), bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(data)), bs.pushes.Git.Real, bs.pushes.Pushes.Live,
     } {
+        bs.tasks.begin_steps() catch {
+            e => fail Problem { what: "What the last server was doing could not be looked up. ${bs.accounts.Problem.Database(e).message()}", next: "Correct this, then start the server again." },
+        }
         bs.pushes.Pushes.repair_open() catch {
             e => {
                 let reason = "$e"
@@ -408,16 +433,16 @@ priv fn follow_until_halted(db: bs.store.Handle, l: bs.store.Layout, setup: bs.w
 
 /// The socket for sshd, if there is to be one. Before the store, as the port, so that a mistake in the
 /// settings does not update the database.
-priv fn open_ssh(config: bs.config.Config) -> Vec<bs.link.Door> needs { Machine } fails { Problem } {
+priv fn open_ssh(config: bs.config.Config, http_threads: u64) -> Vec<bs.link.Door> needs { Machine } fails { Problem } {
     let doors = Vec.new_linear<bs.link.Door>()
     // For maintenance, for counting commits, for webhooks, for reading what commits speak of, for listening for merge
     // requests, and those that do tasks.
-    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 5 + bs.tasks.threads(bs.tasks.known_kinds())
+    let need = http_threads + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 5 + bs.tasks.threads(bs.tasks.known_kinds())
     let most = std.tasks.Tasks.carrier_limit()
     if need > most {
         close_doors(move doors)
         fail Problem {
-            what: "http.workers and ssh.sessions together need $need threads. On this machine the server can have at most $most.",
+            what: "http.workers, http.exchanges, http.downloads and ssh.sessions together need $need threads. On this machine the server can have at most $most.",
             next: "Lower one of them. A session of Git over SSH counts twice.",
             exit: .Misused,
         }
@@ -501,7 +526,7 @@ priv fn not_started(e: httpd.StartError) -> Problem {
         },
         .BadWorkers { requested, limit } => Problem {
             what: "On this machine the server can answer at most $limit requests at the same time, not $requested.",
-            next: "Set http.workers (or --workers) to $limit or less.",
+            next: "Set http.workers (or --workers), http.exchanges and http.downloads so that they are $limit or less together.",
             exit: .Misused,
         },
         // A mistake in this program. A test looks for it.

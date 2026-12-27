@@ -16,10 +16,36 @@ priv fn make_repository(dir: str, default_branch: RefName, hash: HashKind) -> Re
     ]
     let done = run_git(Command { args })?
     if done.code != 0 { fail git_failure("init", done.code, done.errors, dir) }
+    std.sys.Fs.write("$dir/config", std.bytes.of_str(config_text(hash))) catch { e => fail system("write the settings of a new repository", e) }
     sync_all(dir) catch { e => fail system("sync a new repository", e) }
     sync_if_there(std.path.parent(dir) ?? "/")?
     Repository.at(dir)
 }
+
+/// The whole file `config` of a repository. Everything else that Git should know comes with each call, see
+/// [[SETTINGS]]. A setting in this file can start programs, under names that nobody can list, so nothing from
+/// elsewhere may ever get into it.
+pub fn config_text(hash: HashKind) -> str {
+    let (version, more) = if hash == .Sha256 { ("1", "[extensions]\n\tobjectformat = sha256\n") } else { ("0", "") }
+    "$more[core]\n\trepositoryformatversion = $version\n\tfilemode = true\n\tbare = true\n"
+}
+
+/// Whether the file `config` says the same as [[config_text]]. The order does not matter: it differs
+/// between versions of Git.
+pub fn is_own_config(text: str, hash: HashKind) -> bool { lines_in(text) == lines_in(config_text(hash)) }
+
+priv fn lines_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in text.lines() { if line.trim() != "" { out.push(line.trim().clone()) } }
+    out.sort()
+    out
+}
+
+/// What else in a repository changes how Git works on it. The server makes none of these.
+pub const FOREIGN_FILES: [str; 10] = [
+    "hooks", "info/attributes", "info/grafts", "info/sparse-checkout", "objects/info/alternates", "objects/info/http-alternates",
+    "shallow", "config.worktree", "commondir", "worktrees",
+]
 
 /// The branch that `HEAD` names. It does not need to exist. `None` if `HEAD` names no branch.
 priv fn read_default_branch(repo: Repository) -> Option<RefName> needs { Machine } fails { Error } {

@@ -366,8 +366,10 @@ priv fn set_time(mut p: bs.vcs.Person, text: Option<str>) fails { bs.web.Refusal
 /// The minutes of `+01:30` at the end.
 priv fn zone_in(time: str) -> i32 {
     if time.len() < 6 { return 0 }
+    // slice: a time that was read is ASCII, and it is long enough.
     let end = time[time.len() - 6..time.len()].clone()
     if !(end.starts_with("+") || end.starts_with("-")) { return 0 }
+    // slice: six characters of ASCII, see above.
     let minutes = (std.num.parse_i64(end[1..3]) ?? 0) * 60 + (std.num.parse_i64(end[4..6]) ?? 0)
     (if end.starts_with("-") { 0 - minutes } else { minutes }).to_i32()
 }

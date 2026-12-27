@@ -8,6 +8,7 @@ and they run side by side. Needs Python and the `openssl` program. When a server
 passwords, codes, tokens and cookies of its test may be in its log.
 """
 
+import collections
 import concurrent.futures
 import hashlib
 import http.client
@@ -15,6 +16,7 @@ import http.cookies
 import json
 import os
 import re
+import random
 import secrets
 import sqlite3
 import subprocess
@@ -60,13 +62,13 @@ class Reply:
 class Server:
     """A running server with its data, whose log is searched for secrets when it ends."""
 
-    def __init__(self, provider=None, public_url=PUBLIC):
+    def __init__(self, provider=None, public_url=PUBLIC, more=None):
         self.directory = tempfile.TemporaryDirectory(prefix="blood-source-signin-")
         self.data = Path(self.directory.name) / "data"
         self.public_url = public_url
         self.secrets = [PASSWORD]
         self.provider = provider
-        env = {}
+        env = dict(more or {})
         if public_url:
             env["BLOOD_SOURCE_PUBLIC_URL"] = public_url
         if provider:
@@ -411,6 +413,53 @@ class SignIn(unittest.TestCase):
             self.assertEqual(replies[-1].status, 429, [r.status for r in replies])
             self.assertGreaterEqual(int(replies[-1]["Retry-After"]), 1)
             self.assertIn("Try again in", replies[-1].json()["message"])
+
+    def test_many_guesses_from_many_addresses(self):
+        """Whoever is at an address where somebody is signed in goes first, and nobody else has to wait for the guesses."""
+        def ask(s, method, path, address, body=None):
+            link = http.client.HTTPConnection("127.0.0.1", s.port, timeout=30)
+            try:
+                began = time.monotonic()
+                link.request(method, path, None if body is None else json.dumps(body), {
+                    "X-Forwarded-For": address, "Content-Type": "application/json", "Origin": PUBLIC})
+                answer = link.getresponse()
+                answer.read()
+                return answer.status, time.monotonic() - began
+            finally:
+                link.close()
+
+        with Server(more={"BLOOD_SOURCE_HTTP_TRUSTED_PROXIES": "127.0.0.1"}) as s:
+            s.person("ada")
+            s.sql("UPDATE sessions SET address = '192.0.2.7'")
+            stop, seen = threading.Event(), collections.Counter()
+
+            def guess(n):
+                while not stop.is_set():
+                    status, _ = ask(s, "POST", API + "session", f"198.51.{n}.{random.randrange(250)}", {"name": f"n{random.random()}", "password": "wrong password here"})
+                    seen[status] += 1
+                    time.sleep(0.01)
+            threads = [threading.Thread(target=guess, args=(n,), daemon=True) for n in range(60)]
+            for t in threads:
+                t.start()
+            time.sleep(1.5)
+            mine, passed = [], []
+            for _ in range(5):
+                before = seen[401]
+                mine.append(ask(s, "POST", API + "session", "192.0.2.7", {"name": "ada", "password": PASSWORD}))
+                passed.append(seen[401] - before)
+            pages = [ask(s, "GET", "/healthz", "198.51.100.200") for _ in range(20)]
+            stop.set()
+            for t in threads:
+                t.join(30)
+            self.assertEqual([status for status, _ in mine], [200] * 5, (mine, seen))
+            # Two passwords are checked at once. So only those being checked already are done before, and one or
+            # two more beside it, and not the dozens that wait. How long it takes says more about the machine.
+            self.assertLessEqual(max(passed), 10, (passed, mine, seen))
+            self.assertEqual({status for status, _ in pages}, {200})
+            self.assertLess(max(took for _, took in pages), 1, pages)
+            # The others are told to come back later, and leave nothing behind.
+            self.assertGreater(seen[503], 0, seen)
+            self.assertLess(s.sql("SELECT count(*) FROM sign_in_failures")[0][0], 2 * seen[401] + 130)
 
     def test_cookies(self):
         session = "blood_source"

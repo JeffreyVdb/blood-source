@@ -126,6 +126,7 @@ priv fn read_content(p: Place, name: bs.vcs.Text, e: Entry) -> Vec<u8> needs { R
         if !part.is_binary { facts.language = highlight.language_of(title, "").title() }
         return std.bytes.of_str(std.json.encode(facts))
     }
+    // slice: bytes, and never more than there are.
     let is_drawing = is_svg(name.bytes(), part.bytes[0..std.num.min(part.bytes.len(), PICTURE_BYTES)])
     let bs.files.Content { bytes, .. } = move part
     let .Some(decoded) = decode(move bytes) else { return std.bytes.of_str(std.json.encode(facts_of(e, "binary"))) }
@@ -170,7 +171,7 @@ pub fn with_field(json: [u8], name: str, value: [u8]) -> Vec<u8> {
 
 priv fn first_line(text: str) -> str {
     let end = std.bytes.find_byte(text, 0, std.num.min(text.len(), 200), '\n')
-    text[0..text.floor_char_boundary(end)].clone()
+    bs.system.beginning(text, end)
 }
 
 /// What `e`, a symbolic link at `path`, leads to. Only the last step is followed: a link to a link is one.
@@ -257,7 +258,7 @@ priv fn address_in_modules(text: str, wanted: str) -> Option<str> {
         let value = one[at + 1..one.len()].clone().trim().clone()
         match one[0..at].clone().trim().clone() {
             "path" => { is_it = value == wanted },
-            "url" => { address = .Some(value[0..value.floor_char_boundary(std.num.min(value.len(), MOST_TARGET))].clone()) },
+            "url" => { address = .Some(bs.system.beginning(value, MOST_TARGET)) },
             _ => (),
         }
     }

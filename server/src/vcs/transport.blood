@@ -22,7 +22,8 @@ pub struct ExchangeOptions {
     pub vars: Vec<(str, str)> = [],
     /// Whether it answers one request of HTTP, instead of talking until the end.
     pub stateless: bool = false,
-    /// After this it is ended, whatever it does. A large clone over a slow line takes hours.
+    /// After this it is ended, whatever it does. A large clone over a slow line takes hours. An
+    /// archive gets an hour at most, as over HTTP.
     pub limit_ms: u64 = 21_600_000,
 }
 
@@ -71,7 +72,7 @@ priv fn start_session(repo: Repository, what: Exchange, o: ExchangeOptions) -> S
     Session { child, what }
 }
 
-priv fn exchange_command(repo: Repository, what: Exchange, o: ExchangeOptions, flags: Vec<str>) -> Command needs { Sys } fails { Error } {
+priv fn exchange_command(repo: Repository, what: Exchange, o: ExchangeOptions, flags: Vec<str>) -> Command needs { Sys, Engine } fails { Error } {
     let args: Vec<str> = [program_of(what)]
     // Only this directory, not one inside of it.
     if what is .Fetch { args.push("--strict") }
@@ -90,7 +91,12 @@ priv fn exchange_command(repo: Repository, what: Exchange, o: ExchangeOptions, f
         if !is_variable(name) { fail invalid("A variable for hooks has a name that it cannot have.") }
         vars.push("$name=$value")
     }
-    Command { args, settings, vars, slot: .Long, limit_ms: o.limit_ms }
+    let cmd = Command { args, settings, vars, slot: .Long, limit_ms: o.limit_ms }
+    if what is .Archive {
+        cmd.limit_ms = std.num.min(o.limit_ms, STREAM_MS)
+        cmd.quota = .Some(archive_quota())
+    }
+    cmd
 }
 
 /// Whether Git would run the hook at `path`.
@@ -123,5 +129,10 @@ priv fn stream_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat
     args.push(commit.hex())
     check_extent(repo, .None, commit, [], MOST_ARCHIVED)?
     // A large file goes through in pieces, where it is not stored as a difference.
-    open_stream(repo, Command { args, settings: ["tar.umask=0022", BIG_IN_PIECES] }, .Stream)?
+    open_stream(repo, Command { args, settings: ["tar.umask=0022", BIG_IN_PIECES], quota: .Some(archive_quota()) }, .Stream)?
+}
+
+priv fn archive_quota() -> Quota needs { Engine } {
+    let limits = Engine.found().archives
+    Quota { work_ns: ns_of(limits.work_ms), most: limits.bytes, left: limits.bytes }
 }

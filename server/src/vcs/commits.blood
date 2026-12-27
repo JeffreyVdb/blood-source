@@ -137,6 +137,7 @@ priv fn Headers.feed(mut h: Headers, piece: [u8]) -> Option<u64> {
     while at < piece.len() {
         let end = std.bytes.find_byte(piece, at, piece.len(), '\n')
         let room = std.u64.saturating_sub(MAX_HEADER, h.line.len())
+        // slice: bytes, and never behind `end`.
         for b in piece[at..std.num.min(end, at + room)] { h.line.push(b) }
         h.length += end - at
         if end == piece.len() { return .None }
@@ -279,7 +280,10 @@ priv fn person_of(line: [u8]) -> Person {
     }
 }
 
-priv fn shown(name: [u8]) -> Text { Text.of_bytes(name[0..std.num.min(name.len(), MAX_NAME_SHOWN)]) }
+priv fn shown(name: [u8]) -> Text {
+    // slice: bytes, and never more than there are.
+    Text.of_bytes(name[0..std.num.min(name.len(), MAX_NAME_SHOWN)])
+}
 
 priv fn trimmed(bytes: [u8]) -> [u8] {
     let from: u64 = 0

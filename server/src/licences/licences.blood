@@ -151,9 +151,11 @@ priv fn from_spdx(id: str) -> Option<Found> {
     let said: Said = .Unsaid
     if ends_with_any_case(base, "-or-later") {
         said = .OrLater
+        // slice: as long as "-or-later", which it ends with.
         base = base[0..base.len() - 9].clone()
     } else if ends_with_any_case(base, "-only") {
         said = .Only
+        // slice: as long as "-only", which it ends with.
         base = base[0..base.len() - 5].clone()
     } else if base.ends_with("+") {
         said = .OrLater

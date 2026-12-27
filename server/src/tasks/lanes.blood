@@ -4,12 +4,12 @@ namespace bs.tasks
 
 /// How many threads a lane has.
 ///
-/// - Network: 4. They only wait, so they cost nothing, and three slow receivers still leave one free.
+/// - Network: 6. They only wait, so they cost nothing. [[bs.hooks.Wire]] says how many one receiver gets.
 /// - Data: 2. SQLite lets one write at a time, so more would not be quicker. The second one is there so
 ///   that merging does not wait for a long clean-up.
 /// - Heavy: 1. Git uses several cores by itself, and two at once would need the memory twice.
 pub fn Lane.threads(l: Lane) -> u64 {
-    match l { .Network => 4, .Data => 2, .Heavy => 1 }
+    match l { .Network => 6, .Data => 2, .Heavy => 1 }
 }
 
 /// How many threads have to call [[keep]].
@@ -102,7 +102,7 @@ priv fn do_one(kinds: [Kind], w: Work) needs { Keeping } {
     let about: Vec<std.log.Field> = [.Str("kind", w.kind), .Str("subject", w.subject), .Int("attempt", w.attempt), .Int("milliseconds", ms)]
     let broken = false
     loop {
-        match try settle(w, most, outcome) {
+        match try settle(w, most, .Some(outcome.clone())) {
             .Ok(.Some(.Fail { reason })) => return log_failed(w, reason),
             .Ok(_) => break,
             .Err(e) => {

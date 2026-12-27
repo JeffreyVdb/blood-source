@@ -14,6 +14,8 @@ pub struct Begin {
     pub return_to: str = "/",
     /// The code of an invitation, if somebody came with one.
     pub invitation: Option<str> = .None,
+    /// Where the request comes from, as in [[bs.sessions.Client]].
+    pub address: str = "",
 }
 
 /// What shows that the person at an open browser is still the one who signed in there. An account
@@ -177,7 +179,7 @@ priv fn begin_in(how: Begin) -> Begun needs { sql.Db, std.sys.Clock, bs.secrets.
         let .Some(found) = bs.invitations.find(code)? else { fail bs.accounts.Problem.BadInvitation }
         invitation = .Some(found.id)
     }
-    go_away(how.return_to, invitation, .None)?
+    go_away(how.return_to, invitation, .None, how.address)?
 }
 
 /// Who connects an identity, and in which session.
@@ -191,11 +193,16 @@ priv fn begin_to_connect(who: bs.access.Subject, return_to: str, proof: Proof) -
     if a.kind != .Person { fail bs.accounts.Problem.WrongKind }
     let .Some(session) = proof.session else { fail bs.accounts.Problem.Refused(.InPerson) }
     prove(who, a, proof)?
-    bs.db.write(|tx: u64| -> Begun { provide { sql.InTx(tx) } { go_away(return_to, .None, .Some(Connecting { account: id, session }))? } })?
+    bs.db.write(|tx: u64| -> Begun { provide { sql.InTx(tx) } { go_away(return_to, .None, .Some(Connecting { account: id, session }), proof.address)? } })?
 }
 
+/// How many sign-ins may be away at the same time, from one address and in all. Beginning one needs no account,
+/// and each is a row. The oldest make room: whoever begins many only loses their own.
+priv const MOST_AWAY_AT_ADDRESS: i64 = 100
+priv const MOST_AWAY: i64 = 20_000
+
 /// Notes a sign-in that goes to the provider, in a transaction of the caller.
-priv fn go_away(return_to: str, invitation: Option<i64>, connecting: Option<Connecting>) -> Begun needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+priv fn go_away(return_to: str, invitation: Option<i64>, connecting: Option<Connecting>, address: str) -> Begun needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
     let now = bs.db.now()
     let _ = bs.db.run(sql"DELETE FROM sign_ins WHERE expires_at <= $now")?
     let (account, session): (Option<i64>, Option<i64>) = match connecting {
@@ -206,10 +213,17 @@ priv fn go_away(return_to: str, invitation: Option<i64>, connecting: Option<Conn
         },
         .None => (.None, .None),
     }
+    let from = bs.secrets.stored("address ${network(address)}")
     let out = Begun { state: bs.secrets.new_text(), nonce: bs.secrets.new_text(), verifier: bs.secrets.new_text(), browser: bs.secrets.new_text() }
-    let _ = bs.db.run(sql"INSERT INTO sign_ins(state_hash, browser_hash, nonce, verifier, return_to, invitation_id, account_id, session_id, expires_at)
+    let _ = bs.db.run(sql"INSERT INTO sign_ins(state_hash, browser_hash, nonce, verifier, return_to, invitation_id, account_id, session_id, expires_at, address_hash)
         VALUES(${bs.secrets.stored(out.state)}, ${bs.secrets.stored(out.browser)}, ${out.nonce}, ${out.verifier}, $return_to,
-            $invitation, $account, $session, ${now + SIGN_IN_TIME})")?
+            $invitation, $account, $session, ${now + SIGN_IN_TIME}, $from)")?
+    let too_many = bs.db.number(sql"SELECT count(*) FROM sign_ins WHERE address_hash = $from")? - MOST_AWAY_AT_ADDRESS
+    if too_many > 0 {
+        let _ = bs.db.run(sql"DELETE FROM sign_ins WHERE state_hash IN (SELECT state_hash FROM sign_ins WHERE address_hash = $from ORDER BY expires_at LIMIT $too_many)")?
+    }
+    let over = bs.db.number(sql"SELECT count(*) FROM sign_ins")? - MOST_AWAY
+    if over > 0 { let _ = bs.db.run(sql"DELETE FROM sign_ins WHERE state_hash IN (SELECT state_hash FROM sign_ins ORDER BY expires_at LIMIT $over)")? }
     out
 }
 

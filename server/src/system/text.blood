@@ -21,6 +21,13 @@ pub fn without_hazards(text: str) -> str {
     out
 }
 
+/// The beginning of `text`, at most `most` bytes, without a character that would be cut in two. Use it for all
+/// text that is shortened: `text[0..most]` ends the server if somebody sends the right character.
+pub fn beginning(text: str, most: u64) -> str { text[0..text.floor_char_boundary(most)].clone() }
+
+/// The same, with `…` behind it if something is missing.
+pub fn shortened(text: str, most: u64) -> str { if text.len() <= most { text.clone() } else { "${beginning(text, most)}…" } }
+
 /// `text` between double quotes, on one line and safe for a terminal. Messages use it for every
 /// word that a person, a file or a client supplied.
 pub fn quoted(text: str) -> str {

@@ -34,7 +34,13 @@ priv struct KnownRepository {
     storage_key: str,
     owner: str,
     name: str,
+    object_format: str,
 }
+
+/// The first version of the database that knows of SHA-256.
+priv const WITH_FORMATS: i64 = 3
+
+priv fn kind_of_hash(r: KnownRepository) -> bs.vcs.HashKind { if r.object_format == "sha256" { .Sha256 } else { .Sha1 } }
 
 /// Where it is in a data directory and in a backup.
 priv fn KnownRepository.path(r: KnownRepository) -> str { "$REPOSITORIES/${r.storage_key[0..2]}/${r.storage_key}.git" }
@@ -56,8 +62,10 @@ priv fn known_repositories(path: str) -> Vec<KnownRepository> needs { csqlite.Sy
     defer csqlite.Pool.close(move pool)
     provide { csqlite.On(pool.handle()) } {
         try {
-            if sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()? < WITH_REPOSITORIES { return [] }
-            sql"SELECT r.id, r.storage_key, a.name AS owner, r.name FROM repositories r JOIN accounts a ON a.id = r.owner_id ORDER BY r.storage_key"
+            let version = sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()?
+            if version < WITH_REPOSITORIES { return [] }
+            let format = if version < WITH_FORMATS { sql"'sha1'" } else { sql"r.object_format" }
+            sql"SELECT r.id, r.storage_key, a.name AS owner, r.name, $format AS object_format FROM repositories r JOIN accounts a ON a.id = r.owner_id ORDER BY r.storage_key"
                 .query_as<KnownRepository>()?
         } catch {
             _ => fail csqlite.Control.last_failure(),
@@ -151,6 +159,7 @@ priv struct Older {
 /// The directory of the repository that a file with objects in a backup belongs to.
 priv fn owner_of(path: str) -> Option<str> {
     let at = path.find(".git/objects/") ?? return .None
+    // slice: the ".git" that was found.
     .Some(path[0..at + 4].clone())
 }
 
@@ -532,6 +541,9 @@ priv enum Purpose {
 priv fn restore_repositories(from: str, files: Vec<File>, to: bs.store.Layout, purpose: Purpose) needs { Machine } fails { Error } {
     let made: std.Set<str> = std.Set.new()
     let any = false
+    // The database is a part of its own, and was restored before. If it cannot be read, the check says so.
+    let formats: std.Map<str, bs.vcs.HashKind> = std.Map.new()
+    for r in known_repositories(to.database) ?? [] { formats.insert(r.path(), kind_of_hash(r)) }
     for f in files {
         if !f.path.starts_with("$REPOSITORIES/") { continue }
         any = true
@@ -543,6 +555,12 @@ priv fn restore_repositories(from: str, files: Vec<File>, to: bs.store.Layout, p
         // Git wants these, also when there is nothing in them.
         for name in ["refs", "objects/pack"] { dirs.push("$repository/$name") }
         for dir in dirs { if made.insert(dir.clone()) { make_private(to.root, dir) catch { e => fail refused("create $dir", e, unfinished_advice(to.root)) } } }
+        // Settings can start programs. So nothing of that file is taken over, and the server's own is written.
+        if made.insert("$repository/config") {
+            let hash = formats.lookup("${parts[0]}/${parts[1]}/${parts[2]}") ?? bs.vcs.HashKind.Sha1
+            write_bytes("$repository/config", std.bytes.of_str(bs.vcs.config_text(hash))) catch { e => fail refused("write $repository/config", e, unfinished_advice(to.root)) }
+        }
+        if target == "$repository/config" { continue }
         if purpose == .Check && f.path.contains("/objects/pack/") {
             let source = std.path.join(from, f.path)
             if (try std.sys.Fs.link_os(std.path.OsPath.from_str(source), std.path.OsPath.from_str(target))).is_ok() { continue }

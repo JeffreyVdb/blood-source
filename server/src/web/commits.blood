@@ -42,6 +42,7 @@ pub fn reply_patch(mut call: httpd.Call, at: bs.web.At, name: str, format: bs.vc
         fail bs.web.refuse(422, .NoMergePatch)
     }
     if bs.web.is_known(mut call, "${point.commit.hex()}-$kind")? { return }
+    bs.web.leave_pages(mut call, .None)?
     let content = bs.web.opened(try bs.vcs.VersionControl.open_diff(at.git, .Parent, point.commit, format))?
     bs.web.reply_stream(mut call, move content, bs.web.Sent { content_type: "text/plain; charset=utf-8" })?
 }

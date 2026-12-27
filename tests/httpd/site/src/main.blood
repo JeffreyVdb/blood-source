@@ -37,6 +37,12 @@ priv fn set(mut c: httpd.Config, arg: str) -> bool {
     let n = std.num.parse_u64(pair.after) ?? return false
     match pair.before {
         "workers" => c.workers = n,
+        "exchanges" => c.exchanges = n,
+        "downloads" => c.downloads = n,
+        "costly" => c.costly = n,
+        "place_ms" => c.place_ms = n,
+        "max_behind" => c.max_behind = n,
+        "max_held" => c.max_held = n,
         "max_connections" => c.max_connections = n,
         "max_queue" => c.max_queue = n,
         "queue_ms" => c.queue_ms = n,
@@ -58,12 +64,15 @@ priv const SMALL: u32 = 5
 priv const IGNORE: u32 = 6
 priv const STREAM: u32 = 7
 priv const SIZED: u32 = 8
+priv const COSTLY: u32 = 100
 priv const SLEEP: u32 = 9
 priv const EVENTS: u32 = 10
 priv const NOTHING: u32 = 11
 priv const BROKEN: u32 = 12
 priv const INJECT: u32 = 13
 priv const EMPTY: u32 = 14
+priv const PAGE: u32 = 15
+priv const UPLOAD: u32 = 16
 
 priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -73,15 +82,18 @@ priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
         b.add(.Post, "/echo", ECHO, any_length)?
         b.add(.Post, "/count", COUNT, any_length)?
         b.add(.Post, "/small", SMALL, http.RoutePolicy { max_body: .Some(1000) })?
+        b.add(.Post, "/upload", UPLOAD, http.RoutePolicy { max_body: .Some(20_000_000) })?
         b.add(.Post, "/ignore", IGNORE, any_length)?
         b.add(.Get, "/stream/{bytes}", STREAM)?
         b.add(.Get, "/sized/{bytes}", SIZED)?
+        b.add(.Get, "/costly/{bytes}", COSTLY)?
         b.add(.Get, "/sleep/{ms}", SLEEP)?
         b.add(.Get, "/events", EVENTS)?
         b.add(.Get, "/nothing", NOTHING)?
         b.add(.Get, "/broken", BROKEN)?
         b.add(.Get, "/inject", INJECT)?
         b.add(.Get, "/empty", EMPTY)?
+        b.add(.Get, "/page/{bytes}", PAGE)?
     }
 
     fn handle(mut call: httpd.Call) fails { httpd.Error } {
@@ -92,6 +104,7 @@ priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
                 call.reply(http.Response.text(200, "${call.param_named("name") ?? "?"} ${call.query("q") ?? "-"} $peer\n"))?
             },
             ECHO => {
+                call.move_to(.Exchange)?
                 call.start(200, http.HeaderBuf.new())?
                 let buffer = std.bytes.Bytes.new()
                 while call.read(mut buffer, 65_536)? > 0 {
@@ -100,6 +113,7 @@ priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
                 }
             },
             COUNT => {
+                call.move_to(.Exchange)?
                 // The sum shows that no byte was lost, doubled or moved to another place.
                 let total: u64 = 0
                 let sum: u64 = 0
@@ -111,14 +125,24 @@ priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
                 }
                 call.reply(http.Response.text(200, "$total $sum\n"))?
             },
+            UPLOAD => {
+                if call.query("may") != .Some("yes") {
+                    call.reply(http.Response.text(403, "no\n"))?
+                    return
+                }
+                let body = call.read_all(20_000_000)?
+                call.reply(http.Response.text(200, "${body.len()} ${std.hash.crc32_from(0, body)}\n"))?
+            },
             SMALL => {
                 let body = call.read_all(1_000_000)?
                 call.reply(http.Response.text(200, "${body.len()}\n"))?
             },
             IGNORE => call.reply(http.Response.text(200, "ignored\n"))?,
-            STREAM | SIZED => {
+            STREAM | SIZED | COSTLY | PAGE => {
+                // A page is a reply that comes from a worker for short requests, however long it is.
+                if call.route_id() != PAGE { call.move_to(if call.route_id() == COSTLY { .Costly } else { .Download })? }
                 let left = std.num.parse_u64(call.param(0) ?? "") ?? 0
-                if call.route_id() == SIZED { call.start_sized(200, http.HeaderBuf.new(), left)? } else { call.start(200, http.HeaderBuf.new())? }
+                if call.route_id() != STREAM { call.start_sized(200, http.HeaderBuf.new(), left)? } else { call.start(200, http.HeaderBuf.new())? }
                 let block = std.bytes.Bytes.new()
                 while block.len() < 65_536 { block.push_str("0123456789abcdef") }
                 while left > 0 {
@@ -133,6 +157,7 @@ priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
                 call.reply(http.Response.text(200, "slept\n"))?
             },
             EVENTS => {
+                call.move_to(.Exchange)?
                 call.start_events()?
                 let n: u64 = 0
                 let out = std.bytes.Bytes.new()

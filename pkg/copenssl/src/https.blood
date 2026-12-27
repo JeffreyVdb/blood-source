@@ -57,10 +57,15 @@ priv const MOST_ADDRESSES: u64 = 64
 
 /// All addresses of `host`, in the order of the system, within `limit_ms`. An address stands for itself,
 /// however it is written: `0x7f.1` is 127.0.0.1.
-pub fn look_up(host: str, limit_ms: u32) -> Vec<std.sys.IpAddr> needs { Sys } fails { Failure } {
+///
+/// A lookup that takes longer goes on in the background until the system gives up. `owner` is the one who
+/// chose the name, as a number: one owner has at most 4 lookups going, all together have 24, and beyond that it
+/// fails with [[Kind.Busy]]. The names of [[send]] do not count, and neither does the owner 0, which stands for
+/// the program itself.
+pub fn look_up(host: str, limit_ms: u32, owner: i64 = 0) -> Vec<std.sys.IpAddr> needs { Sys } fails { Failure } {
     let space = MOST_ADDRESSES * 17
     let raw = std.bytes.Bytes.zeroed(space)
-    let got = Sys.cos_look_up(host, limit_ms, mut raw.slice_mut(0, space))
+    let got = Sys.cos_look_up(host, limit_ms, owner, mut raw.slice_mut(0, space))
     if got < 0 { fail failure_now((0 - got).to_i32()) }
     let out: Vec<std.sys.IpAddr> = []
     let at: u64 = 0
@@ -229,7 +234,10 @@ priv fn parse_head(head: std.bytes.Bytes) -> Option<(u64, Vec<(str, str)>)> {
         let colon = line.find(":") ?? return .None
         let name = line[0..colon].clone()
         if name == "" || name.contains(" ") || name.contains("\t") || name.contains("\n") || name.contains("\r") { return .None }
-        headers.push((std.text.ascii_lower_str(name), line[colon + 1..line.len()].trim().clone()))
+        let value = line[colon + 1..line.len()].trim()
+        // Whoever passes a value on must not start a line with it. RFC 9110, 5.5: such an answer is invalid.
+        for j in 0..value.len() { if value.byte(j) == '\r' || value.byte(j) == '\n' || value.byte(j) == 0 { return .None } }
+        headers.push((std.text.ascii_lower_str(name), value.clone()))
     }
     .Some((status, headers))
 }

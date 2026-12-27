@@ -18,7 +18,9 @@ priv layer NoSecrets: bs.secrets.Secrets {
     fn random(count: u64) -> std.bytes.Bytes { std.bytes.Bytes.new() }
     fn digest(bytes: [u8]) -> std.bytes.Bytes { std.bytes.Bytes.new() }
     fn hash_password(password: str) -> str fails { bs.secrets.Busy } { "" }
-    fn check_password(password: str, hash: Option<str>) -> bool fails { bs.secrets.Busy } { false }
+    fn enter(is_known: bool) -> bool { true }
+    fn leave(is_known: bool) {}
+    fn check_password(password: str, hash: Option<str>, is_known: bool) -> bool fails { bs.secrets.Busy } { false }
 }
 
 priv fn row() -> Candidate {
@@ -214,6 +216,21 @@ test "kept pages follow a push, without a whole maintenance" {
             let second = bs.browse.Answers.read(KEY, names[0])
             assert second is .Some(_) && second != first && sql"SELECT pushes_since FROM maintenance".scalar<i64>()? == 1
             assert std.text.from_utf8_lossy(second ?? []).contains(two.hex())
+            assert !bs.tasks.is_marked("pages", 1)?
+
+            // If that ended the server each time, it is left out, and the server stays.
+            for n in 0..4 {
+                assert (n, bs.tasks.enter("pages", 1)?) == (n, .Go)
+                bs.tasks.begin_steps()?
+                let _ = sql"UPDATE careful_steps SET at = 0".exec()?
+            }
+            let three = commit(repo, .Some(two), "three")?
+            point(repo, "refs/heads/main", .Some(three))?
+            let _ = sql"UPDATE repositories SET pushed_at = pushed_at + 1".exec()?
+            for _ in 0..2 {
+                let _ = look(l, mut resting, mut ready, false)
+                assert bs.browse.Answers.read(KEY, names[0]) == second && bs.tasks.is_marked("pages", 1)?
+            }
         }
     }
 }

@@ -259,6 +259,8 @@ int32_t bs_vcs_has_ended(int32_t pid) {
 int32_t bs_vcs_end(int32_t pid) {
     int status = 0;
     pid_t done;
+    /* 0 would be our own group, and -1 everybody. */
+    if (pid <= 1) return 256;
     kill(-pid, SIGKILL);
     do {
         done = waitpid(pid, &status, 0);

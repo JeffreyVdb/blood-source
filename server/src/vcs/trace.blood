@@ -152,6 +152,7 @@ priv fn list_commits(repo: Repository, args: Vec<str>, from: str, effort: Effort
         let ids: Vec<ObjectId> = []
         for word in split_bytes(line, ' ') { if !word.is_empty() { ids.push(id_of_digits(word) ?? fail unreadable("log")) } }
         if ids.len() < 2 { fail unreadable("log") }
+        // slice: there are at least two, see above.
         out.push(Listed { id: ids[0], tree: ids[1], parents: ids[2..ids.len()].to_vec() })
     }
     out

@@ -21,11 +21,13 @@ import sys
 import tempfile
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from programs import write_program  # noqa: E402
+from git import measure_slow  # noqa: E402
 from git.world import FORMATS, ME, SSHD, WAYS, ZERO, World, processes  # noqa: E402
 
 LARGE = int(os.environ.get("BLOOD_SOURCE_TEST_LARGE_MB", "300")) * 1_000_000
@@ -203,6 +205,20 @@ class Exchange(Case):
                     self.assertGreaterEqual(missing, 20)
                     if version == "2":
                         self.assertEqual(w.git("bob", *v, "show", "HEAD~5:file", cwd=there).stdout, "commit 14\n")
+                    # Only small files, and no directories either.
+                    for n, (filter, least) in enumerate((("blob:limit=5", 20), ("blob:limit=1m", 0), ("tree:0", 20))):
+                        there = w.work / f"partial-{way}{version}-{n}"
+                        w.git("bob", *v, "clone", "-q", f"--filter={filter}", "--no-checkout", url, there)
+                        missing = w.git(None, "rev-list", "--objects", "--all", "--missing=print", cwd=there).stdout.count("\n?")
+                        self.assertTrue(missing >= least if least else missing == 0, (filter, missing))
+                        # The older protocol cannot fetch what is missing: nobody may ask for objects without a name.
+                        if version == "2":
+                            w.git("bob", *v, "checkout", "-q", "main", cwd=there)
+                            self.assertTrue((there / "file").exists())
+                    # Those that nobody uses and that cost much are refused.
+                    for n, filter in enumerate(("tree:1", "tree:3", "object:type=blob", "sparse:oid=main:file", "combine:blob:none+tree:3")):
+                        said = w.git("bob", *v, "clone", "-q", f"--filter={filter}", "--no-checkout", url, w.work / f"refused-{way}{version}-{n}", ok=False).stderr
+                        self.assertIn("not supported" if "tree" not in filter or "combine" in filter else "tree filter allows max depth 0", said, filter)
         w.check(r)
 
     def test_submodules_with_relative_addresses(self):
@@ -714,6 +730,56 @@ class Limits(Case):
             out, _ = job.communicate(timeout=60)
             self.assertEqual(job.returncode, 0, (way, out))
 
+    def test_slow_clients_keep_nobody_waiting(self):
+        """More of them than there are threads, of every kind, all from one address and without an account."""
+        w = self.world()
+        w.create("pub", private=False)
+        here = w.make(size=8_000_000)
+        w.git("bob", "push", "-q", w.url("bob/pub", "bob", "http"), "main", cwd=here)
+        (here / "big.bin").write_bytes(os.urandom(8_000_000))
+        w.commit(here)
+        w.git("bob", "push", "-q", w.url("bob/pub", "bob", "http"), "main", cwd=here)
+        commit = w.git(None, "rev-parse", "main", cwd=here).stdout.strip()
+        address, asks = w.server.address, measure_slow.requests(commit)
+        # Of archives there can be few at a time, by the memory of the machine: 4 with 8 GB. So a handful of slow ones
+        # is enough to have all places, without anybody else in the way.
+        few = measure_slow.slow(address, asks["archive"], 8, 1)
+        time.sleep(1)
+        with urllib.request.urlopen(f"http://{address}/bob/pub/archive/main.tar.gz", timeout=40) as answer:
+            self.assertGreater(len(answer.read()), 15_000_000)
+        for s in few:
+            s.close()
+        # Somebody with a slow line, who began before them: some 200 KB a second.
+        line = socket.socket()
+        line.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 65536)
+        line.settimeout(20)
+        line.connect((address.split(":")[0], int(address.split(":")[1])))
+        line.sendall(asks["clone"].replace(b"\r\n\r\n", b"\r\nConnection: close\r\n\r\n", 1))
+        crowd = []
+        for kind, ask in asks.items():
+            crowd += measure_slow.slow(address, ask, 100, 1)
+            for path in ("/healthz", "/api/blood-source/v1/page/bob/pub"):
+                began = time.monotonic()
+                self.assertTrue(measure_slow.get(address, path), (kind, path))
+                self.assertLess(time.monotonic() - began, 3, (kind, path))
+        got = w.git(None, "ls-remote", w.url("bob/pub", None, "http"), timeout=10).stdout
+        self.assertIn(commit, got)
+        # What needs a place gets one too, also from the address that has the most of them.
+        end = time.monotonic() + 15
+        clone = w.start_git("bob", "clone", "-q", w.url("bob/pub", "bob", "http"), "fresh")
+        got = 0
+        while time.monotonic() < end or clone.poll() is None:
+            got += len(line.recv(20_000))
+            time.sleep(0.1)
+            self.assertLess(time.monotonic(), end + 25)
+        self.assertEqual(clone.returncode, 0, clone.communicate())
+        w.git(None, "fsck", "--strict", cwd=w.work / "fresh")
+        while piece := line.recv(1 << 20):
+            got += len(piece)
+        self.assertGreater(got, 16_000_000)
+        for s in (line, *crowd):
+            s.close()
+
 
 def memory(pid):
     """The most memory that a process ever had, in bytes."""
@@ -825,6 +891,35 @@ class Trouble(Case):
             self.assertEqual(w.server.process.wait(30), 0)
             w.start()
             self.assertEqual(len(w.check(r)), 1)
+
+    def test_a_push_that_ends_after_progress(self):
+        """Git spoke to the client but stopped before it could report what became of the refs."""
+        w = self.world(ssh=False)
+        r = w.create("tool")["id"]
+        here = w.make()
+        url = w.url("bob/tool", "bob", "http")
+        w.git("bob", "push", "-q", url, "main", cwd=here)
+        before = w.check(r)
+        hooks = w.data / "hooks"
+        pre = hooks / "pre-receive"
+        pre.write_text("#!/bin/sh\necho checking >&2\n" + pre.read_text())
+        hook = hooks / "reference-transaction"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        job = w.start_git("bob", "push", "-q", url, "main:other", cwd=here)
+        try:
+            out, _ = job.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            os.killpg(job.pid, signal.SIGKILL)
+            job.communicate()
+            raise AssertionError("git push still waits for the report") from None
+        self.assertNotEqual(job.returncode, 0)
+        self.assertIn("checking", out)
+        self.assertEqual(w.check(r), before)
+        hook.unlink()
+        sent = w.git("bob", "push", "-q", url, "main:other", cwd=here)
+        self.assertNotIn("error:", sent.stderr)
+        self.assertEqual(w.check(r)["refs/heads/other"], before["refs/heads/main"])
 
     def test_a_hook_that_cannot_ask(self):
         """Without an answer to the hook, nothing changes."""
@@ -1007,6 +1102,28 @@ class Shell(Case):
         w.git("bob", "push", "-q", w.url("bob/tool", "bob", "ssh"), "main", cwd=here)
         w.git("bob", "archive", "-o", w.work / "a.tar", f"--remote={w.url('bob/tool', 'bob', 'ssh')}", "main")
         self.assertIn(b"commit 0", (w.work / "a.tar").read_bytes())
+        # What is in it can grow it to any size, up to what this server allows.
+        (here / ".gitattributes").write_text("*.txt export-subst\nhidden export-ignore\n")
+        (here / "hidden").write_text("x")
+        (here / "a.txt").write_text("$Format:%H$\n")
+        w.git("bob", "add", ".", cwd=here)
+        w.git("bob", "commit", "-qm", "words " * 20_000, cwd=here)
+        w.git("bob", "tag", "fine", cwd=here)
+        (here / "b.txt").write_text("$Format:%B$" * 100)
+        w.git("bob", "add", ".", cwd=here)
+        w.git("bob", "commit", "-qm", "words " * 20_000, cwd=here)
+        w.git("bob", "push", "-q", w.url("bob/tool", "bob", "ssh"), "main", "fine", cwd=here)
+        w.server.stop()
+        w.config.write_text(w.config.read_text() + "\n[git]\narchive_mb = 1\n")
+        w.start()
+        remote = f"--remote={w.url('bob/tool', 'bob', 'ssh')}"
+        w.git("bob", "archive", "-o", w.work / "b.tar", remote, "fine")
+        listed = subprocess.run(["tar", "-xOf", w.work / "b.tar", "a.txt"], capture_output=True, encoding="ascii", check=True).stdout
+        self.assertEqual(listed.strip(), w.git(None, "rev-parse", "fine", cwd=here).stdout.strip())
+        self.assertNotIn(b"hidden", (w.work / "b.tar").read_bytes().replace(b"hidden export-ignore", b""))
+        said = w.git("bob", "archive", "-o", w.work / "c.tar", remote, "main", ok=False).stderr
+        self.assertIn("larger than the server makes them", said)
+        self.assertLess((w.work / "c.tar").stat().st_size, 3 << 20)
         # The key of a disabled account opens nothing.
         w.admin("person", "disable", "bob")
         self.assertEqual(ssh("").returncode, 255)
@@ -1017,6 +1134,7 @@ if __name__ == "__main__":
         sys.exit("These tests need sshd: install openssh-server.")
     accounts.main(__name__, first=(
         "Limits.test_a_client_that_pauses",
+        "Limits.test_slow_clients_keep_nobody_waiting",
         "Limits.test_a_git_that_takes_its_time",
         "Limits.test_a_large_file",
         "Trouble.test_a_server_that_stops",

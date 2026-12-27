@@ -5,15 +5,16 @@ namespace bs.hooks
 pub shareable service Wire {
     /// The internal hosts that webhooks may reach all the same.
     fn allowed() -> bs.config.Hosts;
-    /// All addresses of a name.
-    fn look_up(host: str, limit_ms: u32) -> Vec<std.sys.IpAddr> fails { copenssl.Failure };
+    /// All addresses of a name. `owner` is as for [[copenssl.look_up]].
+    fn look_up(host: str, limit_ms: u32, owner: i64) -> Vec<std.sys.IpAddr> fails { copenssl.Failure };
     fn send(request: copenssl.Request, limits: copenssl.Limits) -> copenssl.Reply fails { copenssl.Failure };
     /// Takes a turn at `host` at the time `now`, or answers that it is not the time for that: too many are
-    /// at it, or it did not answer a moment ago. The latter does not hold up who is in a `hurry`, because a
-    /// person waits for it. After a turn, call `leave`.
-    fn enter(host: str, now: i64, hurry: bool) -> bool;
-    /// `answered` is whether anything came back, whatever it was.
-    fn leave(host: str, now: i64, answered: bool);
+    /// at it, `owner` has too many, only slow hosts are being asked already, or it did not answer a moment
+    /// ago. The last does not hold up who is in a `hurry`, because a person waits for it. After a turn, call
+    /// `leave`.
+    fn enter(host: str, owner: i64, now: i64, hurry: bool) -> bool;
+    /// `answered` is whether anything came back, whatever it was, and `is_quick` whether it came soon.
+    fn leave(host: str, owner: i64, now: i64, answered: bool, is_quick: bool);
 }
 
 /// How long to wait before something is tried again. In `blood-source` it is always [[Pace.Usual]].
@@ -28,49 +29,93 @@ pub layer Pace.Usual: Pace {
 /// How many deliveries go to one host at the same time. Fewer than there are threads for them, so that a
 /// host that never answers leaves some for the others.
 priv const AT_ONCE: u64 = 2
+/// The same for the webhooks of one owner, for whom any number of names can lead to one slow host. One more
+/// than for a host, so that a slow receiver does not hold up another one of the same owner.
+priv const AT_ONCE_OF_ONE: u64 = 3
+/// And for all hosts that were not quick the last time or are new. One thread is always there for those
+/// that are known to answer.
+priv const AT_ONCE_UNPROVEN: u64 = 5
+/// How many hosts are remembered.
+priv const MOST_KNOWN: u64 = 1000
 /// How long a host that did not answer is left alone. Many deliveries to it would otherwise keep a thread
 /// busy all the time.
 priv const REST_MS: i64 = 30_000
 
-/// A host that somebody is at, or that did not answer the last time.
-priv struct Turn { host: str, busy: u64, silent_at: Option<i64> }
+/// A host: how many are at it, when it was left last, and how that went.
+priv struct Turn { host: str, busy: u64, silent_at: Option<i64>, is_quick: bool = false, unproven: u64 = 0, left_at: i64 = 0 }
+
+priv struct Turns { hosts: Vec<Turn>, owners: Vec<(i64, u64)> }
 
 /// One for the whole server.
 pub layer Wire.Real(hosts: bs.config.Hosts): Wire needs { copenssl.Sys, Pace } {
-    let turns: std.sync.Shared<std.sync.Mutex<Vec<Turn>>> = new_turns()
+    let turns: std.sync.Shared<std.sync.Mutex<Turns>> = new_turns()
     defer drop_turns(move turns)
 
     fn allowed() -> bs.config.Hosts { hosts.clone() }
-    fn look_up(host: str, limit_ms: u32) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } { copenssl.look_up(host, limit_ms)? }
+    fn look_up(host: str, limit_ms: u32, owner: i64) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } { copenssl.look_up(host, limit_ms, owner)? }
     fn send(request: copenssl.Request, limits: copenssl.Limits) -> copenssl.Reply fails { copenssl.Failure } { copenssl.send(request, .None, limits)? }
-    fn enter(host: str, now: i64, hurry: bool) -> bool {
+    fn enter(host: str, owner: i64, now: i64, hurry: bool) -> bool {
         let rest = Pace.wait(REST_MS)
-        turns.with_mutex({ mut all => take_turn(mut all, host, now, hurry, rest) })
+        turns.with_mutex({ mut all => take_turn(mut all, host, owner, now, hurry, rest) })
     }
-    fn leave(host: str, now: i64, answered: bool) { turns.with_mutex({ mut all => give_back(mut all, host, now, answered) }) }
+    fn leave(host: str, owner: i64, now: i64, answered: bool, is_quick: bool) {
+        turns.with_mutex({ mut all => give_back(mut all, host, owner, now, answered, is_quick) })
+    }
 }
 
-priv fn take_turn(mut all: Vec<Turn>, host: str, now: i64, hurry: bool, rest: i64) -> bool {
-    for i in 0..all.len() {
-        if all[i].host != host { continue }
-        if all[i].busy >= AT_ONCE { return false }
-        if all[i].silent_at is .Some(at) && !hurry && (all[i].busy > 0 || (now >= at && now - at < rest)) { return false }
-        all[i].busy += 1
-        return true
+priv fn take_turn(mut all: Turns, host: str, owner: i64, now: i64, hurry: bool, rest: i64) -> bool {
+    let (unproven, at): (u64, Option<u64>) = (0, .None)
+    for i in 0..all.hosts.len() {
+        unproven += all.hosts[i].unproven
+        if all.hosts[i].host == host { at = .Some(i) }
     }
-    all.push(Turn { host: host.clone(), busy: 1, silent_at: .None })
+    let mine: Option<u64> = .None
+    for i in 0..all.owners.len() { if all.owners[i].0 == owner { mine = .Some(i) } }
+    if mine is .Some(i) && all.owners[i].1 >= AT_ONCE_OF_ONE { return false }
+    let is_proven = at is .Some(i) && all.hosts[i].is_quick
+    if !is_proven && unproven >= AT_ONCE_UNPROVEN { return false }
+    if at is .Some(i) {
+        let t = all.hosts[i].clone()
+        if t.busy >= AT_ONCE { return false }
+        if t.silent_at is .Some(was) && !hurry && (t.busy > 0 || (now >= was && now - was < rest)) { return false }
+    }
+    let place = at ?? {
+        all.hosts.push(Turn { host: host.clone(), busy: 0, silent_at: .None })
+        all.hosts.len() - 1
+    }
+    all.hosts[place].busy += 1
+    // Nobody asks later whether it was proven: it may have changed by then.
+    if !is_proven { all.hosts[place].unproven += 1 }
+    if mine is .Some(i) { all.owners[i].1 += 1 } else { all.owners.push((owner, 1)) }
     true
 }
 
-priv fn give_back(mut all: Vec<Turn>, host: str, now: i64, answered: bool) {
-    for i in 0..all.len() {
-        if all[i].host != host { continue }
-        if all[i].busy > 0 { all[i].busy -= 1 }
-        all[i].silent_at = if answered { .None } else { .Some(now) }
+priv fn give_back(mut all: Turns, host: str, owner: i64, now: i64, answered: bool, is_quick: bool) {
+    for i in 0..all.hosts.len() {
+        if all.hosts[i].host != host { continue }
+        if all.hosts[i].busy > 0 { all.hosts[i].busy -= 1 }
+        // The turns of a host are all alike, so it does not matter which one ends.
+        all.hosts[i].unproven = std.num.min(all.hosts[i].unproven, all.hosts[i].busy)
+        all.hosts[i].silent_at = if answered { .None } else { .Some(now) }
+        all.hosts[i].is_quick = answered && is_quick
+        all.hosts[i].left_at = now
     }
-    // What was silent a day ago says nothing any more, and its host may never be asked again.
-    all.retain({ t => t.busy > 0 || (t.silent_at is .Some(at) && now - at < bs.db.DAY) })
+    for i in 0..all.owners.len() { if all.owners[i].0 == owner && all.owners[i].1 > 0 { all.owners[i].1 -= 1 } }
+    all.owners.retain({ o => o.1 > 0 })
+    // What was a day ago says nothing any more, and the host may never be asked again.
+    all.hosts.retain({ t => t.busy > 0 || now - t.left_at < bs.db.DAY })
+    while all.hosts.len() > MOST_KNOWN {
+        let (oldest, at): (Option<i64>, u64) = (.None, 0)
+        for i in 0..all.hosts.len() {
+            if all.hosts[i].busy == 0 && (oldest is .None || all.hosts[i].left_at < (oldest ?? now)) {
+                oldest = .Some(all.hosts[i].left_at)
+                at = i
+            }
+        }
+        if oldest is .None { return }
+        if (try all.hosts.remove(at)).is_err() { return }
+    }
 }
 
-priv fn new_turns() -> std.sync.Shared<std.sync.Mutex<Vec<Turn>>> { std.sync.Shared.new_mutex<Vec<Turn>>([]) }
-priv fn drop_turns(move b: std.sync.Shared<std.sync.Mutex<Vec<Turn>>>) { std.sync.Shared.release_mutex(move b) }
+priv fn new_turns() -> std.sync.Shared<std.sync.Mutex<Turns>> { std.sync.Shared.new_mutex<Turns>(Turns { hosts: [], owners: [] }) }
+priv fn drop_turns(move b: std.sync.Shared<std.sync.Mutex<Turns>>) { std.sync.Shared.release_mutex(move b) }

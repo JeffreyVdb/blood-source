@@ -353,6 +353,7 @@ priv const MOST_MISSING: u64 = 500
 
 priv fn shortened(all: Vec<bs.accounts.Missing>) -> Vec<bs.accounts.Missing> {
     if all.len() <= MOST_MISSING { return all.clone() }
+    // slice: a list that is longer than this.
     let out = all[0..MOST_MISSING].to_vec()
     let rest = all.len() - MOST_MISSING
     out.push(bs.accounts.Missing { what: "more", name: "", message: "$rest more things did not come back as they were, mostly memberships of deleted accounts." })

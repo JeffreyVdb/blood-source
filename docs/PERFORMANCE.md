@@ -373,3 +373,46 @@ tests/tasks/measure_idle.py --seconds 60 BEFORE AFTER
 | Processor time | 37 to 41 ms | 2.9 ms |
 
 120 of the 145 are two threads that wait for connections: Blood's library ends each such wait after a second.
+
+## Slow clients
+
+How long others wait while many connections without an account, all from one address, send or read as good as nothing. The slowest of three tries. "None" is no answer in 10 seconds. The first program was the one before slow clients got [places of their own](ARCHITECTURE.md#slow-clients).
+
+```sh
+tests/git/measure_slow.py --counts 70,300,1000 BEFORE AFTER
+```
+
+| Slow connections | `/healthz` before | after | Page before | after | `git ls-remote` before | after |
+|---|---|---|---|---|---|---|
+| Half a head: 70 | 0 ms | 1 ms | 1 ms | 1 ms | 8 ms | 9 ms |
+| Half a head: 300 | 0 ms | 1 ms | 1 ms | 1 ms | 9 ms | 9 ms |
+| Half a head: 1,000 | 1 ms | 1 ms | 0 ms | 1 ms | 10 ms | 10 ms |
+| A body that does not come: 70 | 999 ms | 0 ms | 1 ms | 1 ms | 8 ms | 10 ms |
+| A body that does not come: 300 | 6999 ms | 1 ms | 1 ms | 1 ms | 8 ms | 9 ms |
+| A body that does not come: 1,000 | none | 1 ms | 4985 ms | 1 ms | 8 ms | 10 ms |
+| The same for a fetch: 70 | none | 0 ms | none | 1 ms | none | 8 ms |
+| The same for a fetch: 300 | none | 1 ms | none | 1 ms | none | 10 ms |
+| The same for a fetch: 1,000 | none | 1 ms | none | 1 ms | none | 10 ms |
+| A file of 30 MB, not read: 70 | none | 1 ms | none | 1 ms | 9060 ms | 10 ms |
+| A file of 30 MB, not read: 300 | none | 1 ms | none | 1 ms | 9078 ms | 9 ms |
+| A file of 30 MB, not read: 1,000 | none | 1 ms | none | 1 ms | 9006 ms | 9 ms |
+| An archive, not read: 70 | none | 0 ms | none | 1 ms | 9765 ms | 9 ms |
+| An archive, not read: 300 | none | 0 ms | none | 1 ms | 9729 ms | 8 ms |
+| An archive, not read: 1,000 | none | 1 ms | none | 1 ms | 9496 ms | 9 ms |
+| A clone, not read: 70 | none | 0 ms | none | 1 ms | none | 9 ms |
+| A clone, not read: 300 | none | 1 ms | none | 1 ms | none | 9 ms |
+| A clone, not read: 1,000 | none | 0 ms | none | 1 ms | none | 9 ms |
+
+A clone of a small repository from the same address took 157 to 258 ms beside all of these, and 160 ms alone.
+
+**Without slow clients** nothing got slower that could be told from noise, except the smallest answer. Both programs in turn, ten rounds, the median, on a machine with 32 cores that others used too:
+
+| | Before | After |
+|---|---|---|
+| `/healthz` over 16 connections | 219,000 a second | 204,000 a second |
+| The data of a page over 1 connection | 0.24 ms | 0.23 ms |
+| The same over 16 | 20,300 a second | 20,000 a second |
+| Clone of 30 MB over HTTP | 162 ms | 163 ms |
+| 4 of them at once | 205 ms | 201 ms |
+| 16 small clones at once | 58 ms | 60 ms |
+| Clone of 30 MB over SSH | 324 ms | 324 ms |

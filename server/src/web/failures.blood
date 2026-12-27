@@ -27,6 +27,7 @@ pub fn refusal_of_work(f: bs.work.Failure) -> Refusal {
         .Conflict(code) => refuse(409, code.clone()),
         .Forbidden(code) => refuse(403, code.clone()),
         .Busy => Refusal { status: 503, code: f.code(), wait: .Some(1) },
+        .TooOften { seconds } => Refusal { status: 429, code: f.code(), wait: .Some(seconds) },
         .Git { reason } => broken(reason),
         .Database(e) => refusal_of_database(e),
     }

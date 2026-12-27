@@ -173,8 +173,13 @@ class Torment:
     def start(self):
         server = self.w.start()
         for line in server.problems():
-            assert line["msg"].startswith(("repaired the record", "the last server ended during this task")), f"the start had a problem: {line}"
+            assert line["msg"].startswith(("repaired the record", "the last server ended during")), f"the start had a problem: {line}"
             self.counts["changes that a start wrote down"] += line["fields"].get("missing_changes", 0)
+        # A start that was cut short several times in a row leaves the repair to the background.
+        until = time.monotonic() + 60
+        while self.w.query("SELECT count(*) FROM careful_steps WHERE name = 'pushes'") != [(0,)]:
+            assert time.monotonic() < until, self.w.query("SELECT * FROM careful_steps")
+            time.sleep(0.05)
 
     def round(self):
         self.stop.clear()

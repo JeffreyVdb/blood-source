@@ -126,8 +126,8 @@ class Server:
         fields = open(f"/proc/{self.process.pid}/stat").read().rsplit(")", 1)[1].split()
         return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
 
-    def client(self, host="127.0.0.1", timeout=20):
-        return Client(host, self.port, timeout)
+    def client(self, host="127.0.0.1", timeout=20, source=None, buffer=None):
+        return Client(host, self.port, timeout, source, buffer)
 
     def get(self, path):
         with self.client() as c:
@@ -136,8 +136,15 @@ class Server:
 
 
 class Client:
-    def __init__(self, host, port, timeout):
-        self.socket = socket.create_connection((host, port), timeout)
+    def __init__(self, host, port, timeout, source=None, buffer=None):
+        self.socket = socket.socket(socket.AF_INET6 if ":" in host else socket.AF_INET)
+        self.socket.settimeout(timeout)
+        if buffer:
+            # Set before connecting, or the system promises more than this.
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, buffer)
+        if source:
+            self.socket.bind((source, 0))
+        self.socket.connect((host, port))
         self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         self.rest = b""
 
@@ -311,12 +318,12 @@ def expect_continue():
         assert c.until(b"\r\n\r\n") == b"HTTP/1.1 100 Continue"
         c.send("abc")
         assert c.reply()[2].startswith(b"3 ")
-        # This handler starts its reply before it reads. Nothing of it has left, so the client is told to go on.
+        # This handler starts its reply before it reads. The client is told to go on before that.
         c.send("POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\n")
         assert c.until(b"\r\n\r\n") == b"HTTP/1.1 100 Continue"
         c.send("abc")
         status, _, body = c.reply()
-        assert (status, body) == (200, b"abc") and c.closed()
+        assert (status, body) == (200, b"abc") and c.get("/hello")[0] == 200
     with Server() as s, s.client() as c:
         # Too long is said before the client sends anything.
         c.send("POST /small HTTP/1.1\r\nHost: a\r\nContent-Length: 5000\r\nExpect: 100-continue\r\n\r\n")
@@ -379,9 +386,171 @@ def slow_bodies_give_workers_back():
         assert "TooSlow" in s.log("/stream/1000000000")
 
 
+def quick(s, path="/hello", source=None, limit=0.5):
+    """One request that nobody may hold up."""
+    began = time.monotonic()
+    with s.client(source=source) as c:
+        assert c.get(path)[0] == 200
+    took = time.monotonic() - began
+    assert took < limit, f"{path} took {took:.2f}s"
+
+
+@case
+def slow_clients_hold_no_worker():
+    """Many more of each kind than there are workers, and all of them stay."""
+    with Server(workers=2, exchanges=2, downloads=2, drain_ms=200) as s:
+        slow = []
+        for _ in range(100):
+            c = s.client()
+            c.send("POST /small HTTP/1.1\r\nHost: a\r\nContent-Length: 1000\r\n\r\nx")
+            slow.append(c)
+            c = s.client()
+            c.send("POST /small HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nab")
+            slow.append(c)
+            c = s.client(buffer=4096)
+            c.send("GET /page/2000000 HTTP/1.1\r\nHost: a\r\n\r\n")
+            slow.append(c)
+        for _ in range(5):
+            quick(s)
+            time.sleep(0.1)
+        # Being slow is no mistake: each still gets its answer, whole.
+        slow[0].send("x" * 999)
+        assert slow[0].reply()[2] == b"1000\n"
+        slow[1].send("cde\r\n0\r\n\r\n")
+        assert slow[1].reply()[2] == b"5\n"
+        status, _, body = slow[2].reply()
+        assert status == 200 and body == b"0123456789abcdef" * 125_000
+        # The log has them once the client has them.
+        s.log("[/page/2000000]")
+
+
+@case
+def who_may_not_send_hears_it_first():
+    """The handler can refuse a large body before it comes, and still nobody holds a worker with one."""
+    with Server(workers=1, drain_ms=200) as s:
+        for how in ("Content-Length: 15000000\r\n", "Content-Length: 3\r\nExpect: 100-continue\r\n", "Transfer-Encoding: chunked\r\nExpect: 100-continue\r\n"):
+            with s.client() as c:
+                c.send(f"POST /upload HTTP/1.1\r\nHost: a\r\n{how}\r\n")
+                assert c.reply()[0] == 403, how
+        slow = [s.client() for _ in range(20)]
+        for n, c in enumerate(slow):
+            more = "Expect: 100-continue\r\n" if n % 2 else ""
+            c.send(f"POST /upload?may=yes HTTP/1.1\r\nHost: a\r\nContent-Length: 2000000\r\n{more}\r\n" + ("" if n % 2 else "x"))
+        time.sleep(0.2)
+        quick(s)
+        body = random.Random(5).randbytes(2_000_000)
+        assert slow[1].until(b"\r\n\r\n") == b"HTTP/1.1 100 Continue"
+        slow[1].send(body)
+        assert slow[1].reply()[2] == b"2000000 %d\n" % zlib.crc32(body)
+        assert slow[1].get("/hello")[0] == 200
+        slow[0].send(b"x" * 1_999_999)
+        assert slow[0].reply()[2] == b"2000000 %d\n" % zlib.crc32(b"x" * 2_000_000)
+
+
+@case
+def long_requests_take_turns():
+    """Slow clients in a lane neither shut out other addresses nor, for long, others of their own."""
+    with Server(exchanges=4, downloads=4, workers=2, drain_ms=200) as s:
+        slow = [s.client(buffer=4096) for _ in range(12)]
+        for c in slow:
+            c.send("GET /stream/100000000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        time.sleep(0.5)
+        quick(s)
+        quick(s, "/stream/1000", source="127.0.0.2")
+        began = time.monotonic()
+        quick(s, "/stream/1000", limit=15)
+        took = time.monotonic() - began
+        assert took > 1, "one address had the whole lane"
+        s.log("TooSlow")
+        return f"{took:.1f}s with one address"
+
+
+@case
+def costly_replies_have_a_lane_of_their_own():
+    """However many wait for one of the few places, other downloads have theirs, and the places change hands."""
+    with Server(costly=2, downloads=1, workers=2, drain_ms=200) as s:
+        slow = [s.client(buffer=4096) for _ in range(12)]
+        for c in slow:
+            c.send("GET /costly/100000000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        time.sleep(0.5)
+        quick(s)
+        quick(s, "/stream/1000")
+        quick(s, "/costly/1000", source="127.0.0.2")
+        quick(s, "/costly/1000", limit=15)
+
+
+@case
+def slow_downloads_go_on():
+    """As long as nobody needs their place, slow ones keep it."""
+    with Server(downloads=4) as s:
+        slow = [s.client(buffer=4096) for _ in range(3)]
+        for c in slow:
+            c.send("GET /sized/3000000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        end = time.monotonic() + 12
+        while time.monotonic() < end:
+            for c in slow:
+                c.more()
+            time.sleep(0.5)
+        for c in slow:
+            assert len(c.reply()[2]) == 3_000_000
+
+
+@case
+def waiting_for_a_place_ends():
+    with Server(downloads=1, place_ms=600) as s, s.client(buffer=4096) as first, s.client() as second, s.client() as gone:
+        first.send("GET /stream/100000000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        first.head()
+        gone.send("GET /stream/9 HTTP/1.1\r\nHost: a\r\n\r\n")
+        gone.socket.close()
+        second.send("GET /stream/10 HTTP/1.1\r\nHost: a\r\n\r\n")
+        status, headers, _ = second.reply()
+        assert status == 503 and headers["retry-after"] == "2" and second.closed()
+
+
+@case
+def kept_replies_have_a_limit():
+    with Server(max_held=20_000_000, workers=4, drain_ms=200) as s:
+        slow = [s.client(buffer=4096) for _ in range(40)]
+        for c in slow:
+            c.send("GET /page/4000000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        s.log("TooSlow", 10)
+        other = s.client(buffer=4096, source="127.0.0.2")
+        other.send("GET /page/4000000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        time.sleep(1)
+        quick(s)
+        # The one with little keeps it, whatever the others do.
+        assert len(other.reply()[2]) == 4_000_000
+        peak = s.status("VmHWM") // 1024
+        assert peak < 200 or OPTIONS.asan or OPTIONS.tsan, f"{peak} MiB at the peak"
+        return f"{peak} MiB at the peak"
+
+
+@case
+def full_of_quiet_connections():
+    with Server(max_connections=50) as s:
+        crowd = [s.client() for _ in range(80)]
+        time.sleep(1)
+        # Those that are quiet for longest make room for the others.
+        with s.client(source="127.0.0.2") as c:
+            assert c.get("/hello")[0] == 200
+        assert crowd[0].closed()
+
+
+@case
+def drain_lets_clients_finish_reading():
+    with Server() as s, s.client(buffer=4096) as c:
+        c.send("GET /page/3000000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        time.sleep(0.5)
+        s.signal()
+        time.sleep(0.5)
+        assert len(c.reply()[2]) == 3_000_000
+        c.socket.close()
+        assert s.wait() == 0
+
+
 @case
 def many_idle_connections():
-    with Server(workers=4) as s:
+    with Server(workers=4, exchanges=2, downloads=2) as s:
         clients = [s.client() for _ in range(2000)]
         for c in clients[::10]:
             assert c.get("/hello")[0] == 200

@@ -311,13 +311,14 @@ class Locks(Case):
         here = self.repository(w)
         before = w.check(1)
         lock = w.directory(1) / "refs" / "heads" / "main.lock"
-        # A push of which only the first bytes arrive.
+        # A push of which only the first bytes arrive. It has to be over 1 MiB: the server collects a smaller one
+        # before it starts Git.
         head = self.head(w, here)
         line = f"{head} {'1' * 40} refs/heads/main\0 report-status object-format=sha1".encode()
         link = http.client.HTTPConnection(w.server.address, timeout=30)
         self.addCleanup(link.close)
         link.putrequest("POST", "/ada/odd.git/git-receive-pack")
-        for name, value in {"Authorization": accounts.basic("x", w.tokens["ada"]), "Content-Type": "application/x-git-receive-pack-request", "Content-Length": "100000"}.items():
+        for name, value in {"Authorization": accounts.basic("x", w.tokens["ada"]), "Content-Type": "application/x-git-receive-pack-request", "Content-Length": "2000000"}.items():
             link.putheader(name, value)
         link.endheaders()
         link.send(b"%04x" % (len(line) + 4) + line + b"0000PACK")

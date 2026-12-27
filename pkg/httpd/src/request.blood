@@ -98,7 +98,7 @@ priv fn play(r: Request, router: http.Router, config: Config) -> (std.bytes.Byte
         link: Link {
             fd: .None,
             poll: .None,
-            control: std.sync.Shared.new<Control>(new_control()),
+            control: std.sync.Shared.new<Control>(new_control(0)),
             script: Script { input: r.wire(), step: r.step, leaves_after: r.leaves_after, stopping: r.stopping },
             reading: Patience { ms: config.body_ms, min_bytes: config.min_progress },
             writing: Patience { ms: config.write_ms, min_bytes: config.min_progress },
@@ -108,7 +108,13 @@ priv fn play(r: Request, router: http.Router, config: Config) -> (std.bytes.Byte
         rest: std.bytes.Bytes.new(),
         req: blank_request(),
     }
-    let next = converse(mut c, router, config)
+    let next = converse(mut c, .Short, router, config)
+    // The poller would wait for the client. This one has said all it ever will.
+    while next is .Body | .Drain {
+        c.link.script.now_ns = std.u64.saturating_add(c.link.script.now_ns, left_of(c.link.reading))
+        c.link.late = true
+        next = converse(mut c, .Short, router, config)
+    }
     let Call { link, .. } = move c
     let Link { control, script, fd, poll, .. } = move link
     release_control(move control)
@@ -180,8 +186,10 @@ priv fn read_replies(wire: std.bytes.Bytes, to_head: bool) -> Vec<Reply> {
         let rest = wire.view_range(at, wire.len())
         let end = std.bytes.find(rest, 0, rest.len(), b"\r\n\r\n")
         if end >= rest.len() { break }
+        // slice: only tests read answers here, and these are the bytes that were found.
         let head = bytes_of(rest[0..end + 2]).to_str() ?? break
         let line_end = http.line_end_of(head, 0, head.len())
+        // slice: only tests read answers here.
         let status = if line_end >= 12 { std.num.parse_u64(head[9..12]) ?? 0 } else { 0 }
         at += end + 4
         if status < 200 {
@@ -190,6 +198,7 @@ priv fn read_replies(wire: std.bytes.Bytes, to_head: bool) -> Vec<Reply> {
         }
         let r = no_reply()
         r.status = status.to_u16()
+        // slice: behind the end of a line that was found.
         r.headers = head[std.num.min(line_end + 2, head.len())..].clone()
         r.continued = continued
         continued = false

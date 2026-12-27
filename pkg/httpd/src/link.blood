@@ -17,6 +17,8 @@ pub enum Error {
     ClientGone,
     /// The server is ending and no longer waits for this request.
     Stopping,
+    /// The request goes on in another lane: see [[Call.move_to]]. Only the server acts on it.
+    Elsewhere,
     /// The handler broke the order of a reply: wrote before `start`, started twice, or wrote more
     /// or less than the length it declared. Answered with 500.
     Misuse,
@@ -45,6 +47,8 @@ priv struct Control {
     priv active: std.sync.Atomic<u64>,
     priv open: std.sync.Atomic<u64>,
     priv serial: std.sync.Atomic<u64>,
+    /// One for each place in the lanes that have places.
+    priv meters: Meters,
     /// Threads that sleep and want to know when the server is told to stop.
     priv sleepers: std.sync.Channel<std.sys.Waker>,
 }
@@ -56,8 +60,19 @@ priv const DRAINING: u32 = 1
 /// Requests that are still running fail at their next read, write or wait.
 priv const ENDING: u32 = 2
 
-priv fn new_control() -> Control {
+/// What the poller has to know of requests that run in a lane, by the number of their place.
+priv struct Meters {
+    /// Bytes that went to or came from the client.
+    priv moved: Vec<std.sync.Atomic<u64>>,
+    /// Milliseconds that the handler waited for the client.
+    priv waited: Vec<std.sync.Atomic<u64>>,
+    /// 1 when others need the place more: the next wait for the client fails.
+    priv cut: Vec<std.sync.Atomic<u64>>,
+}
+
+priv fn new_control(places: u64) -> Control {
     Control {
+        meters: Meters { moved: Vec.zeroed_atomic_u64(places), waited: Vec.zeroed_atomic_u64(places), cut: Vec.zeroed_atomic_u64(places) },
         stage: std.sync.Atomic.new<u32>(RUNNING),
         active: std.sync.Atomic.new<u64>(0),
         open: std.sync.Atomic.new<u64>(0),
@@ -137,6 +152,27 @@ pub linear struct Link {
     priv writing: Patience,
     /// The client is known to have closed its side, or the connection failed.
     priv ended: bool = false,
+    /// Its place in a lane, if it has one.
+    priv place: Option<u64> = .None,
+    /// The client has used up its time while nobody worked on the connection.
+    priv late: bool = false,
+    /// When it was given to the poller.
+    priv parked_ns: u64 = 0,
+}
+
+/// Counts bytes that the client sent, and those that it took.
+priv fn link_received(mut l: Link, n: u64) {
+    l.reading.credit(n)
+    l.count(n)
+}
+
+priv fn link_sent(mut l: Link, n: u64) {
+    l.writing.credit(n)
+    l.count(n)
+}
+
+priv fn Link.count(l: Link, n: u64) {
+    if l.place is .Some(p) { l.control.with { c => { let _ = c.meters.moved[p].fetch_add(n, .Relaxed) } } }
 }
 
 /// The network calls behind a [[Call]]. A handler that reads or answers a [[Call]] declares
@@ -278,6 +314,8 @@ priv fn link_is_stopping(l: Link) -> bool {
 /// Waits until `want`, charging the time to the client's patience.
 priv fn link_wait(mut l: Link, want: Want) needs { Io } fails { Error } {
     if stage_of(l.control) == ENDING { fail .Stopping }
+    if l.late { fail .TooSlow }
+    if l.place is .Some(place) && l.control.with({ c => c.meters.cut[place].load(.Relaxed) }) > 0 { fail .TooSlow }
     let p = if want is .Write { l.writing } else { l.reading }
     let limit_ns = ms_to_ns(p.ms)
     if p.spent_ns >= limit_ns { fail .TooSlow }
@@ -290,6 +328,7 @@ priv fn link_wait(mut l: Link, want: Want) needs { Io } fails { Error } {
     } else {
         l.reading.spent_ns = std.u64.saturating_add(l.reading.spent_ns, spent)
     }
+    if l.place is .Some(place) { l.control.with { c => { let _ = c.meters.waited[place].fetch_add(spent / 1_000_000, .Relaxed) } } }
 }
 
 /// Appends at least one and at most `max` bytes to `into`, waiting for them. `0` is the end of the
@@ -297,7 +336,7 @@ priv fn link_wait(mut l: Link, want: Want) needs { Io } fails { Error } {
 priv fn link_recv(mut l: Link, mut into: std.bytes.Bytes, max: u64) -> u64 needs { Io } fails { Error } {
     loop {
         if Io.try_recv(mut l, mut into, max)? is .Some(n) {
-            l.reading.credit(n)
+            link_received(mut l, n)
             if n == 0 { l.ended = true }
             break n
         }
@@ -314,7 +353,7 @@ priv fn link_send(mut l: Link, bytes: std.bytes.Bytes) needs { Io } fails { Erro
             link_wait(mut l, .Write)?
         } else {
             at += n
-            l.writing.credit(n)
+            link_sent(mut l, n)
         }
     }
 }

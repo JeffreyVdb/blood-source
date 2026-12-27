@@ -84,6 +84,16 @@ An invitation is valid for 7 days, at most 30, and is used once. It ends with th
 
 Failed passwords are counted per account name and per address (per /64 with IPv6), in the table `sign_in_failures`. After 10 for a name or 30 for an address, the next attempt has to wait, from 1 second up to 60. The count of a name does not matter at an address where the account has a session, so others cannot keep somebody out there. After 15 minutes without a failure it is forgotten. The address comes from `X-Forwarded-For` only if the connection comes from one of `http.trusted_proxies`. If a proxy is not among them, all its clients share one count.
 
+**Many addresses at once.** Checking a password costs 128 MB and a third of a second, on purpose, and two are checked at a time. So guesses from enough addresses use up all of it, and a limit for each address does not help. Three things keep that from shutting everybody out:
+
+- Whoever comes from an address where anybody is signed in goes first. Only the address counts. If the name did, the time would tell which names exist.
+- At most ten passwords of such addresses and ten of others are looked at or waiting. The next one is told "busy" at once, before anything is written, so neither the threads of the web server nor the database fill up.
+- Sessions, tokens, SSH keys and the identity provider need no password, and go on as always.
+
+What stays: during such an attack, somebody at a new address who has only a password may have to try several times.
+
+**Rows for people without an account have a limit.** `sign_in_failures` keeps at most 20,000 names and addresses, and those with the fewest failures go first. `sign_ins` keeps at most 100 sign-ins under way for one address and 20,000 in all, and the oldest go first, so whoever begins many loses their own. An attempt that nobody had time for leaves no row. The daily clean-up deletes what is over.
+
 A session ends 30 days after its last use, and after 90 days in any case. Changing a password needs the old one and ends the other sessions.
 
 ## Secrets
@@ -123,6 +133,8 @@ A connection that ends without one of the ends was cut: the outcome is unknown. 
 | `<data>/control.sock`, mode 0600 | The user of the server, root | Hooks of Git, `blood-source admin ...` |
 | `ssh.socket`, mode 0666 in a directory of its own | Checked by `SO_PEERCRED`: root, the server's user, `ssh.user` | `keys` and `session` |
 
+Every user of the machine can connect to `ssh.socket`, because sshd may run its command as another user than the server's, and is then turned away. So that nobody fills the log that way, it gets each kind of refusal once a minute, with the number of those it did not get (`not_logged`).
+
 When no server runs, `blood-source admin` takes the lock and does the work itself, with the same function, `bs.admin.run`. If it finds no database, only `admin person create` and `admin invite` make a new one, so that a mistyped directory does not become an installation.
 
 Passwords are read from a file or from standard input, never from an argument, because other users of the machine can see those. `admin token create` writes the token to standard output and nothing else. A name that an account had before is refused, because somebody else may have it tomorrow.
@@ -136,6 +148,8 @@ restrict,command="/usr/bin/blood-source ssh session --socket S --key 12" ssh-ed2
 ```
 
 `ssh session` only passes bytes. It sends the key's number, `SSH_ORIGINAL_COMMAND`, `GIT_PROTOCOL` and `SSH_CONNECTION`, and the **server** reads the command, asks `bs.access`, and runs Git. So the SSH user needs no rights on the data directory, and pushes over SSH and HTTP take the same path. The server knows exactly `git-upload-pack`, `git-receive-pack` and `git-upload-archive`, with one path. `git-upload-archive` does not know `transfer.hideRefs`: whoever may read a repository and knows the full name of a kept ref can ask for its files. With no command it says hello. Everything else is refused.
+
+Sessions are counted for accounts, not for keys, so more keys give nobody more places: one account has three quarters of `ssh.sessions` at most. An account can have 100 keys. If it had more before, it keeps them. When no place is free, a session that has stood still for longest gives way, as over HTTP. There are no deploy keys yet.
 
 ## A push
 
@@ -219,6 +233,11 @@ Tried with Git 2.43.0 and 2.56.1 as clients, over HTTP and SSH, with protocol 0,
 - An old name of a repository answers `info/refs` with 301, for those who may read it. `git` follows that and uses the new address for the rest, also for a push. Over SSH the old name works, with a note.
 - Bodies are streamed, chunked ones too. Compressed ones are unpacked in pieces, up to 64 MiB for a request, because a small one can become very large. Git compresses only what it asks for in a fetch, never a push. The size of a push has no limit yet, but [its memory and its processor time](#what-git-may-use) have.
 - A client may be silent for ten minutes, because it can take that long to look for what to send. Over SSH it is half an hour. After that the push is cut, and nothing of it is there. When Git needs long, nothing is sent. A proxy in front has to allow for both, and must not collect whole requests or answers before it passes them on.
+- Fetches and pushes have places of their own (`http.exchanges`), so they never keep pages from being answered, nor the other way round. [ARCHITECTURE.md](ARCHITECTURE.md#slow-clients) says who has to wait or give way.
+
+**Partial clones** work with `blob:none`, `blob:limit=<size>` and `tree:0`. Others are refused by Git with a sentence. For them it would look at every directory of every commit for each fetch, and `combine:` does that several times over. Measured with 60,000 files and 300 commits, on one thread: 2 ms without a filter and with the filters for files, 1 ms for `tree:0`, 49 ms for `tree:2`, 56 ms for `tree:3`, and 505 ms for a combination. With protocol 0, a checkout after such a clone fails, because nobody may ask for objects by their hash there. Git uses 2 by itself.
+
+**Archives** come from `git archive`, over HTTP and with `git archive --remote` over SSH. Git obeys `.gitattributes` in the repository: `export-ignore` leaves files out, and `export-subst` writes facts about the commit into them. People rely on both, so they work. But with `export-subst` a small file can become any size: in a probe a repository of 3.3 KB made a tar of 1.2 GB in 0.6 seconds. So an archive ends at `git.archive_mb`, or when Git has worked on it for `git.archive_seconds`. Only the time counts in which the server waits for Git, so a slow line takes nothing away. An hour is the most in any case, over SSH too. Git keeps each file whole in memory while it writes facts into it; these limits do not change that.
 
 **What everybody should know:** with protocol 2, whoever may read a repository can fetch every object in it by its hash, also one that no ref holds any more. A forced push or a deleted branch does not make a secret disappear: what was replaced is kept for 30 days on purpose. Whoever pushed a password has to change it.
 
@@ -232,8 +251,8 @@ What a repository holds decides how much memory Git needs, and it can be far mor
 | Listing | All files of a commit | 256 MiB | Half of `git.processes` |
 | Heavy | The same question once more, if that was not enough | 1.5 GiB | A quarter of the memory of the machine, 1 to 8 |
 | Stream | Archives, `.diff`, `.patch`, files over 48 MiB | 1.5 GiB | Half of the memory, 4 to 24 |
-| File | Other files | 256 MiB | As many as long ones |
-| Long | Clones, pushes, forks, maintenance, backups | `git.memory_mb` | Twice `git.processes`, at least 16 |
+| File | Other files | 256 MiB | `http.downloads` |
+| Long | Clones, pushes, forks, maintenance, backups | `git.memory_mb` | One for each that `http.exchanges` and `ssh.sessions` let in, and for the server itself `git.processes`, at least 8 |
 | Aside | What prepares pages after a push, first to go when memory runs out | 1.5 GiB | One |
 
 - **The limit counts what a process writes** (`RLIMIT_DATA`), not the packs that it maps. Those can be larger than the memory, and the system takes them back when it needs room. So a large repository does not fail for its size. [The measurements](PERFORMANCE.md#memory-of-git).
@@ -269,6 +288,7 @@ Such a commit has the full name of the account, or its name, and its main email 
 - **Redirects:** earlier names of owners and repositories lead to the present ones, for those who may read the repository. For others there is nothing. Whatever takes a name ends its redirect.
 - **Delete:** sets `deleted_at` and `purge_after` (30 days). Undelete clears them. Purging commits a row in `purges` together with the deletion of the repository's row, then removes the directory, then the row in `purges`. If a backup holds `maintenance.lock`, the directory waits for the next time.
 - Git's configuration of each repository comes from the server with every command (`-c`), not from files that a push could change. `core.fsync=all`, `core.fsyncMethod=fsync`, `receive.fsckObjects=true`, `transfer.hideRefs=refs/blood-source/`, `receive.unpackLimit=1`, `gc.auto=0`, `maintenance.auto=false`, `receive.autogc=false`, `core.logAllRefUpdates=always`, `uploadpack.allowFilter=true`, `core.hooksPath` (ours for a push, `/dev/null` for everything else). The whole list with everything else that a call gets is in `server/src/vcs/run.blood`.
+- **The file `config` of a repository is the server's own, to the letter** (`bs.vcs.config_text`): the format, `bare` and `filemode`. Git obeys what is in it, and settings such as `filter.<name>.smudge`, `diff.<name>.textconv` and `merge.<name>.driver` start programs under names that anybody can choose, so `-c` cannot switch them off. Those with a fixed name are set with every call all the same, and `GIT_ALLOW_PROTOCOL=file` keeps Git from going anywhere else. A restore writes this file anew. `doctor` reports a file that differs, and files that the server never makes: `hooks`, `info/attributes`, `info/grafts`, `objects/info/alternates`, `shallow` and a few more.
 - Git gets an environment made from nothing: no `GIT_*` of the server, no configuration of the user or the system.
 
 **What Git syncs, and what we do.** Seen with `strace` on Git 2.43 and 2.56, with `core.fsync=all`:

@@ -38,7 +38,7 @@ priv layer TestSite: Site needs { Io } {
         b.add(.Get, "/{owner}/{repo}/raw", PARAMS)?
         b.add(.Get, "/events", EVENTS)?
         b.add(.Get, "/bare/{status}", BARE)?
-        b.add(.Post, "/early", EARLY)?
+        b.add(.Post, "/early", EARLY, any_length)?
         b.add(.Get, "/lists", LISTS)?
         b.add(.Post, "/discard", DISCARD, http.RoutePolicy { body_plan: http.BodyPlan.Discard })?
     }

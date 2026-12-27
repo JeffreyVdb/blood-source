@@ -16,10 +16,12 @@ pub bundle Following = { sql.Db, std.sys.Clock, std.Log, bs.secrets.Secrets, bs.
 /// after a crash no event is left out, and none is there twice.
 pub fn follow_events() needs { Following } {
     let broken = false
+    // What was there at the start may be what ended the server.
+    let old = bs.events.newest() ?? std.i64.MAX
     while !bs.vcs.Engine.is_halted() {
         let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
         let wait = try {
-            while !bs.vcs.Engine.is_halted() && follow()? { }
+            while !bs.vcs.Engine.is_halted() && follow(old)? { }
             broken = false
             bs.store.LONGEST_MS
         } catch {
@@ -54,8 +56,9 @@ priv fn listeners(e: bs.events.Event) -> Vec<Listener> needs { sql.Db } fails { 
 
 priv fn wanted_by(l: Listener) -> Vec<str> { std.json.decode<Vec<str>>(l.events) catch { std.json.Bad { .. } => [] } }
 
-/// Goes through the next events. Answers whether there may be more.
-priv fn follow() -> bool needs { Following } fails { bs.work.Failure } {
+/// Goes through the next events. Answers whether there may be more. Those up to `old` are done with care, see
+/// [[bs.tasks.enter]].
+priv fn follow(old: i64) -> bool needs { Following } fails { bs.work.Failure } {
     let events = bs.events.unread(CONSUMER, MOST_EVENTS) catch { e => fail bs.work.Failure.Database(e) }
     // Events that nobody listens to move the position with the next one that somebody does, or at the end.
     let open: i64 = 0
@@ -64,9 +67,19 @@ priv fn follow() -> bool needs { Following } fails { bs.work.Failure } {
         open = e.id
         let who = listeners(e)?
         if who.is_empty() { continue }
-        let parcels = Payloads.of_event(e)?
-        if parcels.is_empty() { continue }
-        write_down_for(e.id, who, parcels)?
+        if e.id <= old {
+            match bs.tasks.enter_in_order(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } {
+                .Go => (),
+                .LeftOut => continue,
+                .Stopping => return false,
+            }
+        }
+        let parcels = try Payloads.of_event(e)
+        // Also if it failed: that is no end of the server.
+        if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } }
+        let some = parcels?
+        if some.is_empty() { continue }
+        write_down_for(e.id, who, some)?
         open = 0
     }
     if open > 0 { bs.events.advance(CONSUMER, open) catch { e => fail bs.work.Failure.Database(e) } }

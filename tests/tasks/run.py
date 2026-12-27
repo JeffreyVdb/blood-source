@@ -198,7 +198,7 @@ def test_random_kills(world):
     choose = random.Random(SEED)
     world.make()
     world.add("test.feed")
-    kills, states = 0, collections.Counter()
+    kills, ahead, states = 0, 0, collections.Counter()
     end = time.monotonic() + SECONDS
     enough = lambda: kills >= SECONDS / 3 and states["running"] and states["running and wanted again"]
     # A busy machine takes longer to get to as many.
@@ -207,8 +207,15 @@ def test_random_kills(world):
         time.sleep(choose.uniform(0, 0.7))
         world.kill()
         kills += 1
+        # What was cut short several times in a row waits up to an hour.
+        ahead += HOUR
+        world.clock.write_text(str(ahead))
         for state, again, n in world.query("SELECT state, again_at IS NOT NULL, count(*) FROM tasks WHERE kind = 'test.mark' GROUP BY 1, 2"):
             states[state + (" and wanted again" if again else "")] += n
+    # Only a start finds out what the last kill cut short, and from then on that waits.
+    world.start()
+    assert world.stop()[0] == 0
+    world.clock.write_text(str(ahead + HOUR))
     added, done = finish_marks(world)
     assert enough(), (kills, states)
     return f"{kills} kills, {added} tasks asked for, {done} times done; found after the kills: {dict(states)}"
@@ -235,12 +242,16 @@ def test_kills_at_each_step(world):
 
 
 def test_a_task_that_ends_the_server(world):
-    """It gets its tries and no more. Then the server stays up."""
+    """It gets its tries and no more, and waits longer before each of them. In between the server is there."""
     world.make()
     world.add("test.crash")
-    for n in range(3):
-        world.start(ready=False)
+    for n, wait_s in enumerate((0, 1, 4)):
+        began = time.monotonic()
+        world.start(ready=n > 0)
+        if n:
+            assert world.task("test.crash")[:2] == ("waiting", n)
         assert world.process.wait(30) != 0
+        assert time.monotonic() - began >= wait_s, (n, time.monotonic() - began)
         assert world.task("test.crash")[:2] == ("running", n + 1)
     world.start()
     wait(lambda: world.task("test.crash")[0] == "failed")
@@ -253,6 +264,70 @@ def test_a_task_that_ends_the_server(world):
     world.start()
     time.sleep(0.5)
     assert world.stop()[0] == 0 and "crash 4" not in world.lines()
+
+
+def deadly_git(top, repository):
+    """A Git that ends the server whenever it is to look into one repository, while the file `deadly` is there."""
+    write_program(top / "git", f"""#!/bin/sh
+if [ -e '{top}/deadly' ]; then
+    case "$*" in *{repository}*) kill -9 $PPID; exit 1;; esac
+fi
+exec {shutil.which("git")} "$@"
+""")
+    return top / "git"
+
+
+def test_a_repository_that_ends_the_server(world):
+    """Whatever the server does with it by itself after a start: each of that is left out after a few times."""
+    accounts.BINARY = Path(BINARY)
+    w = GitWorld(world.top, people=("ada", "bob"), ssh=False)
+    text = w.config.read_text()
+    try:
+        w.start()
+        w.create("good")
+        w.create("bad")
+        w.ask("bob", "POST", "repos/bob/good/issues", {"title": "one"}, 201)
+        w.ask("bob", "POST", "user/hooks", {"type": "gitea", "config": {"url": "https://hooks.example.org/", "content_type": "json"}, "events": ["push"], "active": True}, 201)
+        here = w.make("here", commits=2)
+        for name in ("bad", "good"):
+            w.git("bob", "push", "-q", w.url(f"bob/{name}", "bob", "http"), "main", cwd=here)
+        assert w.server.stop() == 0
+        [(key,)] = w.query("SELECT storage_key FROM repositories WHERE name = 'bad'")
+        w.config.write_text(text + f'\n[git]\nprogram = "{deadly_git(world.top, key)}"\n')
+        # As if all of it was still to be done when the server ended.
+        db = sqlite3.connect(w.data / "blood-source.db", isolation_level=None)
+        for change in ("UPDATE event_consumers SET position = 0", "DELETE FROM webhook_deliveries", "DELETE FROM commit_counts", "DELETE FROM commit_tallies",
+                       "UPDATE pushes SET state = 'open' WHERE repository_id = (SELECT id FROM repositories WHERE name = 'bad')"):
+            db.execute(change)
+        db.close()
+        (world.top / "deadly").touch()
+        ends, began, longest = 0, time.monotonic(), 0
+        while longest < 25:
+            assert ends < 40 and time.monotonic() < began + 200, (ends, w.query("SELECT * FROM careful_steps"))
+            up = time.monotonic()
+            try:
+                w.start()
+                while time.monotonic() < up + 25 and w.server.process.poll() is None:
+                    time.sleep(0.05)
+            except AssertionError:
+                assert w.server.process.poll() is not None
+            longest = time.monotonic() - up
+            ends += w.server.process.poll() is not None
+        assert ends >= 4, ends
+        # The other repository has everything it should have.
+        assert w.raw("GET", "/healthz")[0] == 200
+        w.git("bob", "clone", "-q", w.url("bob/good", "bob", "http"), w.work / "clone")
+        [(good,)] = w.query("SELECT id FROM repositories WHERE name = 'good'")
+        assert w.query("SELECT count(*) FROM webhook_deliveries") == [(1,)], w.query("SELECT * FROM webhook_deliveries")
+        assert (good,) in w.query("SELECT repository_id FROM commit_tallies")
+        left = {name for name, _ in w.query("SELECT DISTINCT name, 1 FROM careful_steps")}
+        # And once its cause is gone, so does this one.
+        (world.top / "deadly").unlink()
+        w.git("bob", "clone", "-q", w.url("bob/bad", "bob", "http"), w.work / "clone2")
+        assert w.server.stop() == 0
+        return f"the server ended {ends} times in {time.monotonic() - began:.0f} s, left out: {sorted(left)}"
+    finally:
+        w.close()
 
 
 def test_tries(world):

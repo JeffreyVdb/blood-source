@@ -64,9 +64,9 @@ test "a task is done once, in the order in which it was due, and each lane sees 
             assert take(data)? is .Due(due) && due == T0 + 5000
             set(at, T0 + 5000)
             assert must_take(data)?.subject == "later" && finds_nothing(data)?
-            assert settle(first, 2, .Done)? == .Some(.Gone) && row("tidy", "")? is .None
+            assert settle(first, 2, .Some(.Done))? == .Some(.Gone) && row("tidy", "")? is .None
             // Somebody took it away in the meantime.
-            assert settle(first, 2, .Done)? is .None
+            assert settle(first, 2, .Some(.Done))? is .None
         }
     }
 }
@@ -91,11 +91,11 @@ test "asking again counts for one that waits, one that runs and one that failed"
             add("hook", "7", T0 + 70)?
             assert finds_nothing(hooks)?
             assert row("hook", "7")? == .Some(Row { state: "running", due_at: T0, again_at: .Some(T0 + 20), attempts: 1, step: "half", last_error: "" })
-            assert settle(w, 3, .Done)? is .Some(.Wait { .. })
+            assert settle(w, 3, .Some(.Done))? is .Some(.Wait { .. })
             assert row("hook", "7")? == .Some(Row { state: "waiting", due_at: T0 + 20, again_at: .None, attempts: 0, step: "", last_error: "" })
             // One that failed: all its tries again.
             set(at, T0 + 20)
-            assert settle(must_take(hooks)?, 3, .Failed { reason: "gone" })? == .Some(.Fail { reason: "gone" })
+            assert settle(must_take(hooks)?, 3, .Some(.Failed { reason: "gone" }))? == .Some(.Fail { reason: "gone" })
             assert row("hook", "7")? == .Some(Row { state: "failed", due_at: T0 + 20, again_at: .None, attempts: 1, step: "", last_error: "gone" })
             assert finds_nothing(hooks)?
             add("hook", "7", T0 + 30)?
@@ -116,24 +116,24 @@ test "a task that does not work is tried so often, and one that was put off keep
                 let w = must_take(hooks)?
                 assert w.attempt == n && next_try(w, 1000) == bs.db.now() + n * 1000
                 save_step(w, "step $n")?
-                assert settle(w, 3, .Again { at: next_try(w, 1000), reason: "no answer" })? is .Some(.Wait { fresh: false, .. })
+                assert settle(w, 3, .Some(.Again { at: next_try(w, 1000), reason: "no answer" }))? is .Some(.Wait { fresh: false, .. })
                 assert take(hooks)? is .Due(due) && due == bs.db.now() + n * 1000
                 set(at, bs.db.now() + n * 1000)
             }
             let third = must_take(hooks)?
             assert third.attempt == 3 && third.step == "step 2"
             // Asking for a time that has passed is a pause of a second, not a race.
-            assert settle(third, 3, .Later { at: 0 })? is .Some(.Wait { .. })
+            assert settle(third, 3, .Some(.Later { at: 0 }))? is .Some(.Wait { .. })
             assert due_of("hook", "1")? == bs.db.now() + 1000
             set(at, bs.db.now() + 1000)
             let last = must_take(hooks)?
             assert last.attempt == 3 && last.step == "step 2"
-            assert settle(last, 3, .Again { at: 0, reason: "no answer" })? == .Some(.Fail { reason: "no answer" })
+            assert settle(last, 3, .Some(.Again { at: 0, reason: "no answer" }))? == .Some(.Fail { reason: "no answer" })
             // What was asked for during the last try is not lost with it.
             add("hook", "2", T0)?
             let other = must_take(hooks)?
             add("hook", "2", bs.db.now() + 7)?
-            assert settle(other, 1, .Again { at: 0, reason: "no" })? == .Some(.Wait { due: bs.db.now() + 7, fresh: true, reason: "no" })
+            assert settle(other, 1, .Some(.Again { at: 0, reason: "no" }))? == .Some(.Wait { due: bs.db.now() + 7, fresh: true, reason: "no" })
         }
     }
 }
@@ -150,14 +150,101 @@ test "a start puts back what was running, and gives up after so many tries" {
             for n in [1i64, 2i64, 3i64] {
                 let w = must_take(hooks)?
                 assert w.attempt == n
+                // Asking for it makes the wait no shorter, and gives no new tries.
+                if n < 3 { add("hook", "1", T0)? }
                 begin(all)?
+                if n < 3 {
+                    let wait: i64 = if n == 1 { 1000 } else { 4000 }
+                    let now = bs.db.now()
+                    assert due_of("hook", "1")? == now + wait
+                    add("hook", "1", now)?
+                    assert take(hooks)? is .Due(_)
+                    set(at, now + wait)
+                }
             }
             assert finds_nothing(hooks)?
-            assert row("hook", "1")? == .Some(Row { state: "failed", due_at: T0, again_at: .None, attempts: 3, step: "", last_error: CUT_SHORT })
+            assert row("hook", "1")? == .Some(Row { state: "failed", due_at: T0 + 5000, again_at: .None, attempts: 3, step: "", last_error: CUT_SHORT })
+            // What asks for it at every start gets one more try after an hour, not at once.
+            add("hook", "1", bs.db.now())?
+            assert take(hooks)? is .Due(_) && due_of("hook", "1")? == T0 + 5000 + HOUR
+            set(at, T0 + 5000 + HOUR)
+            let _ = must_take(hooks)?
+            begin(all)?
+            assert row("hook", "1")? is .Some(r) && r.state == "failed" && r.attempts == 4
+            // A person does not wait.
+            assert begin_now("hook", "1")?.attempts == 0 && must_take(hooks)?.attempt == 1
             // A kind that this version does not know stays there, for the one that does.
             add("unknown", "1", T0)?
             begin(all)?
             assert row("unknown", "1")? is .Some(r) && r.state == "waiting"
+        }
+    }
+}
+
+test "a step that ends the server waits longer each time, and is left out in the end" {
+    provide { std.sys.Host, csqlite.Sys, std.Log.Null, csqlite.Open("", .{ access: .Memory }) } {
+        let at = clock()
+        defer std.sync.Shared.release_atomic(move at)
+        provide { Set(at) } {
+            let _ = sql.migrate(bs.store.migrations())?
+            // One that comes to its end leaves nothing.
+            assert enter("hooks", 1)? == .Go
+            leave("hooks", 1)?
+            begin_steps()?
+            assert enter("hooks", 1)? == .Go
+            // From here on, each one that begins is cut short.
+            let now = T0
+            for wait in [1000i64, 4000, 16_000] {
+                begin_steps()?
+                assert enter("hooks", 1)? == .Wait(wait)
+                // Others do not wait for it.
+                assert enter("hooks", 2)? == .Go && enter("pushes", 1)? == .Go
+                leave("hooks", 2)?
+                leave("pushes", 1)?
+                now += wait
+                set(at, now)
+                assert enter("hooks", 1)? == .Go
+            }
+            begin_steps()?
+            assert enter("hooks", 1)? == .Over && enter("hooks", 1)? == .Out
+            set(at, now + LEFT_OUT_MS - 1)
+            assert clear_steps()? == 0
+            set(at, now + LEFT_OUT_MS)
+            assert clear_steps()? == 1 && enter("hooks", 1)? == .Go
+            // A clock that was ahead makes nothing wait for days.
+            begin_steps()?
+            set(at, T0)
+            begin_steps()?
+            assert enter("hooks", 1)? == .Wait(CUT_MOST_MS)
+        }
+    }
+}
+
+test "of what was going on when the server ended, one thing at a time is done again" {
+    provide { std.sys.Host, csqlite.Sys, std.Log.Null, csqlite.Open("", .{ access: .Memory }) } {
+        let at = clock()
+        defer std.sync.Shared.release_atomic(move at)
+        provide { Set(at) } {
+            let _ = sql.migrate(bs.store.migrations())?
+            let all = some_kinds()
+            let hooks = [all[0].clone()]
+            add("hook", "1", T0)?
+            let _ = must_take(hooks)?
+            assert enter("hooks", 1)? == .Go && enter("pushes", 1)? == .Go
+            begin_steps()?
+            begin(all)?
+            set(at, T0 + 1000)
+            assert enter("hooks", 1)? == .Go
+            assert enter("pushes", 1)? == .Wait(LOOK_AGAIN_MS) && take(hooks)? is .Due(_)
+            // What is new does not wait.
+            assert enter("pushes", 2)? == .Go
+            leave("hooks", 1)?
+            let w = must_take(hooks)?
+            assert enter("pushes", 1)? == .Wait(LOOK_AGAIN_MS)
+            // One that takes long does not hold the others up for ever.
+            set(at, T0 + 1000 + ALONE_MS)
+            assert enter("pushes", 1)? == .Go
+            assert settle(w, 3, .Some(.Done))? == .Some(.Gone)
         }
     }
 }
@@ -175,7 +262,8 @@ test "what repeats runs when it is due, and once if it was missed" {
             assert sql"SELECT count(*) FROM schedules".scalar<i64>()? == 3
             assert make_due()? == .Some(T0 + HOUR) && must_take(data)?.kind == "tidy" && finds_nothing(data)?
             begin(all)?
-            assert settle(must_take(data)?, 2, .Done)? == .Some(.Gone)
+            set(at, T0 + 1000)
+            assert settle(must_take(data)?, 2, .Some(.Done))? == .Some(.Gone)
             // The same rules at the next start change nothing.
             begin(all)?
             assert make_due()? == .Some(T0 + HOUR) && finds_nothing(data)?
@@ -186,7 +274,7 @@ test "what repeats runs when it is due, and once if it was missed" {
             assert sql"SELECT count(*) FROM tasks".scalar<i64>()? == 2
             let (a, b) = (must_take(data)?, must_take(data)?)
             assert a.kind != b.kind && finds_nothing(data)? && make_due()? == .Some(T0 + 10 * DAY + HOUR)
-            assert settle(if a.kind == "tidy" { a } else { b }, 2, .Failed { reason: "broken" })? is .Some(.Fail { .. })
+            assert settle(if a.kind == "tidy" { a } else { b }, 2, .Some(.Failed { reason: "broken" }))? is .Some(.Fail { .. })
             // The one that was cut short was a run too.
             assert sql"SELECT runs FROM schedules WHERE kind = 'tidy'".scalar<i64>()? == 3
             assert sql"SELECT last_result FROM schedules WHERE kind = 'tidy'".scalar<str>()? == "failed"

@@ -55,7 +55,15 @@ priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, mut ready: std.
             prepare_after_push(l, c, mut ready)
             continue
         }
-        let .Some(r) = maintain(l, c, kind) else { continue }
+        match try bs.tasks.enter("maintenance", c.id) {
+            .Ok(.Go) => (),
+            .Ok(.Over) => { bs.tasks.log_left_out("maintenance", "repository", c.id); continue },
+            // The database has to be repaired first, or the disk is full.
+            .Ok(_) | .Err(_) => continue,
+        }
+        let done = maintain(l, c, kind)
+        let _ = (try bs.tasks.leave("maintenance", c.id)).is_ok()
+        let .Some(r) = done else { continue }
         match r.result {
             .Done => log_done(r),
             // `maintain` has said so.
@@ -74,8 +82,19 @@ priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, mut ready: std.
 priv fn prepare_after_push(l: bs.store.Layout, c: Candidate, mut ready: std.Map<i64, i64>) needs { House } {
     let .Some(at) = c.pushed_at else { return }
     if ready.lookup(c.id) == .Some(at) { return }
+    if bs.browse.is_kept(c.storage_key) {
+        // It is done again after every start, so it must not end the server each time.
+        match try bs.tasks.enter("pages", c.id) {
+            .Ok(.Go) => {
+                prepare_pages(bs.vcs.Repository.at(l.repository(c.storage_key)), c)
+                let _ = (try bs.tasks.leave("pages", c.id)).is_ok()
+            },
+            .Ok(.Over) => bs.tasks.log_left_out("pages", "repository", c.id),
+            .Ok(.Out) => (),
+            .Ok(.Wait(_)) | .Err(_) => return,
+        }
+    }
     let _ = ready.insert(c.id, at)
-    if bs.browse.is_kept(c.storage_key) { prepare_pages(bs.vcs.Repository.at(l.repository(c.storage_key)), c) }
 }
 
 /// What to do with a repository, if anything. After a start, one without its indexes gets them: a
@@ -119,7 +138,10 @@ priv fn fill(l: bs.store.Layout, order: (i64, Vec<i64>, bool)) needs { House } {
         let .Ok(found) = try candidates(.Some(id)) else { continue }
         // It may have been deleted since the order was given.
         if found.is_empty() { continue }
-        if maintain(l, found[0], if full { .Full } else { .Quick }) is .Some(r) {
+        // Somebody asked for it, so it is done at once, also if it ended the server before.
+        let done = maintain(l, found[0], if full { .Full } else { .Quick })
+        let _ = (try bs.tasks.leave("maintenance", id)).is_ok()
+        if done is .Some(r) {
             if r.result == .Done { log_done(r) }
             Orders.report(number, r)
         }

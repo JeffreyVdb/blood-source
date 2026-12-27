@@ -172,6 +172,7 @@ priv fn Guard.message(g: Guard, branch: str) -> str {
         .Force => "The branch $name is protected, and its history cannot be rewritten. Fetch, bring your changes on top, and push without force.",
         .Delete => "The branch $name is protected, and you may not delete it.",
         .Files { paths } => {
+            // slice: a list, and never more than there are.
             let named = std.text.join([bs.system.quoted(p) for p in paths[0..std.num.min(paths.len(), FILES_NAMED)]], ", ")
             let more = if paths.len() > FILES_NAMED { " and ${paths.len() - FILES_NAMED} more" } else { "" }
             "The branch $name is protected, and these files cannot be changed in it: $named$more."
@@ -268,22 +269,35 @@ pub struct Compared {
     pub missing: u64,
     /// Why it could not be compared.
     pub problem: Option<str>,
+    /// It was not compared, because it ended the server before. It can be after so many milliseconds.
+    pub wait_ms: i64 = 0,
 }
 
 /// Compares every repository, one after the other, until `is_stopping`. For the background:
 /// after a start, and so after a restore, the record can lack what no open push explains.
-pub fn reconcile_all(is_stopping: () -> bool) -> Repaired needs { Pushes } fails { Failure } {
+pub fn reconcile_all(is_stopping: () -> bool) -> Repaired needs { Pushes, std.sys.Clock } fails { Failure } {
     let out = Repaired { repositories: 0, changes: 0, problems: [] }
     let after: i64 = 0
+    let later: Vec<i64> = []
     while !is_stopping() {
         let .Some(c) = Pushes.reconcile_next(after)? else { break }
         after = c.repository
-        add(mut out, c)
+        if c.wait_ms > 0 { later.push(c.repository) } else { add(mut out, c) }
+    }
+    for id in later {
+        while !is_stopping() {
+            let .Some(c) = Pushes.reconcile_next(id - 1)? else { break }
+            // It was purged a moment ago, and this is another one.
+            if c.repository != id { break }
+            if c.wait_ms == 0 { add(mut out, c); break }
+            std.time.sleep(std.time.millis(200))
+        }
     }
     out
 }
 
 priv fn add(mut out: Repaired, c: Compared) {
+    if c.wait_ms > 0 { return }
     out.repositories += 1
     out.changes += c.missing
     if c.problem is .Some(reason) { out.problems.push((c.repository, reason.clone())) }

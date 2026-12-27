@@ -83,6 +83,7 @@ priv const SPELLINGS: [Spelling; 52] = [
 
 /// The bytes to work on: UTF-16 becomes UTF-8 as far as it matters, and the rest beyond `MOST_BYTES` is gone.
 priv fn readable(content: [u8]) -> std.bytes.Bytes {
+    // slice: bytes, and never more than there are.
     let part = content[0..std.num.min(content.len(), MOST_BYTES)]
     let first = byte_at(part, 0)
     let second = byte_at(part, 1)

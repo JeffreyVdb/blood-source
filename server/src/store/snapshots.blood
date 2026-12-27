@@ -66,10 +66,13 @@ priv fn parse_name(name: str) -> Option<(str, i64)> {
     for i in 0..n {
         if name.byte(i) >= 128 { return .None }
     }
+    // slice: it is ASCII and long enough, see above.
     if !is_stamp(name[0..STAMP]) || name[STAMP..STAMP + 2] != "-v" { return .None }
+    // slice: as in the line above.
     let number: Option<u64> = try std.num.parse_u64(name[STAMP + 2..n - 3])
     let .Some(version) = number else { return .None }
     if version > 1_000_000 { return .None }
+    // slice: as above.
     .Some((name[0..STAMP].clone(), version.to_i64()))
 }
 

@@ -37,6 +37,7 @@ priv fn file(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fail
     if entry.kind is .Directory | .Submodule { fail bs.web.missing() }
     if bs.web.is_known(mut call, entry.id.hex())? { return }
     let start = bs.web.from_git(try bs.files.read(at.git, entry.id, LOOK_BYTES))?
+    bs.web.leave_pages(mut call, .Some(start.size))?
     let content = bs.web.opened(try bs.files.open(at.git, entry.id))?
     bs.web.reply_stream(mut call, move content, bs.web.Sent {
         content_type: type_of(start), disposition: bs.web.disposition("inline", entry.name.bytes()),
@@ -60,6 +61,7 @@ priv fn page_file(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.
         sent.content_type = "image/svg+xml"
         sent.policy = bs.web.NOTHING_RUNS_IN_SVG
     } else if start.is_binary { sent.disposition = bs.web.disposition("attachment", name.bytes()) }
+    bs.web.leave_pages(mut call, .Some(start.size))?
     let content = bs.web.opened(try bs.files.open(s.at.git, id))?
     bs.web.reply_stream(mut call, move content, sent)?
 }
@@ -86,6 +88,7 @@ priv fn archive(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } f
     let ref = name[0..name.len() - end.len()].clone()
     let point = bs.web.find_point(at, ref)?
     if bs.web.is_known(mut call, "${point.commit.hex()}-${at.it.name}$end")? { return }
+    bs.web.leave_pages(mut call, .None)?
     let content = bs.web.opened(try bs.vcs.VersionControl.open_archive(at.git, point.commit, format, at.it.name))?
     let file = "${at.it.name}-${ref.replace("/", "-")}$end"
     bs.web.reply_stream(mut call, move content, bs.web.Sent { content_type, disposition: bs.web.disposition("attachment", std.bytes.of_str(file)) })?

@@ -148,7 +148,7 @@ priv fn before_first(s: str, mark: u8) -> str {
 
 /// `#!/usr/bin/env -S python3 -u`, `#!/bin/sh`, `<?xml ...` and `<!doctype html>`.
 priv fn by_first_line(line: str, all: Vec<Known>) -> Language {
-    let short = line[0..line.floor_char_boundary(std.num.min(line.len(), 200))].clone()
+    let short = line[0..line.floor_char_boundary(200)].clone()
     if !short.starts_with("#!") {
         let low = std.text.ascii_lower_str(short)
         if low.starts_with("<?xml") { return .Xml }
@@ -156,6 +156,7 @@ priv fn by_first_line(line: str, all: Vec<Known>) -> Language {
         if low.starts_with("<!doctype html") || low.starts_with("<html") { return .Html }
         return .Plain
     }
+    // slice: it begins with "#!".
     for part in short[2..short.len()].clone().split(" ") {
         let program = std.text.ascii_lower_str(after_last(part.trim(), '/'))
         if program.is_empty() || program == "env" || program.starts_with("-") || program.contains("=") { continue }

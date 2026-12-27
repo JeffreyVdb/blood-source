@@ -73,13 +73,18 @@ pub enum Outcome {
 ///
 /// There is one task for each kind and subject. One that waits comes at the earlier time. One that runs
 /// is done once more afterwards. One that failed gets all its tries again.
+///
+/// One that ended the server keeps the time that it has to wait, and one that failed that way gets one more
+/// try after an hour: a server asks for some tasks at every start, and would end again right after it.
 pub fn add(kind: str, subject: str, due: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
     let now = bs.db.now()
     let _ = sql"INSERT INTO tasks (kind, subject, due_at, created_at) VALUES ($kind, $subject, $due, $now)
         ON CONFLICT (kind, subject) DO UPDATE SET
             again_at = CASE state WHEN 'running' THEN min(COALESCE(again_at, excluded.due_at), excluded.due_at) END,
-            due_at = CASE state WHEN 'running' THEN due_at WHEN 'waiting' THEN min(due_at, excluded.due_at) ELSE excluded.due_at END,
-            attempts = CASE state WHEN 'failed' THEN 0 ELSE attempts END,
+            due_at = CASE state WHEN 'running' THEN due_at
+                WHEN 'waiting' THEN CASE WHEN cut_short > 0 THEN due_at ELSE min(due_at, excluded.due_at) END
+                ELSE CASE WHEN cut_short > 0 THEN max(excluded.due_at, min(failed_at, $now) + $CUT_MOST_MS) ELSE excluded.due_at END END,
+            attempts = CASE WHEN state = 'failed' AND cut_short = 0 THEN 0 ELSE attempts END,
             step = CASE state WHEN 'failed' THEN '' ELSE step END,
             state = CASE state WHEN 'failed' THEN 'waiting' ELSE state END,
             failed_at = NULL".exec()?

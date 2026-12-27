@@ -9,8 +9,15 @@ priv const REACH_MS: u32 = 5000
 /// What is kept of an answer, in bytes.
 priv const MOST_BODY: u64 = 8192
 priv const MOST_HEADERS: u64 = 4096
-/// When all turns at a host are taken.
+/// When all turns are taken: at least this long, and longer the more deliveries wait. Otherwise a long queue
+/// for a slow host would do nothing but write down that it still waits.
 priv const TURN_MS: i64 = 2000
+priv const TURN_EACH_MS: i64 = 20
+priv const MOST_WAITING: i64 = 3000
+/// An answer within this time is quick, see [[Wire.leave]].
+priv const QUICK_MS: i64 = 3000
+/// Stands for the owner of a webhook that nobody is known to have set up.
+priv const NOBODY: i64 = -1
 /// After the database did not work.
 priv const BROKEN_AGAIN_MS: i64 = bs.db.MINUTE
 
@@ -19,7 +26,10 @@ priv const BROKEN_AGAIN_MS: i64 = bs.db.MINUTE
 priv struct Letter {
     id: i64, uuid: str, event: str, payload: str, state: str, attempts: i64, by_person: bool,
     hook: i64, repository_id: Option<i64>, account_kind: Option<str>, kind: str, url: str, method: str, content_type: str,
-    secret: Option<str>, authorization: Option<str>, is_active: bool, is_past: bool, account_id: Option<i64>, maker: Option<i64>,
+    secret: Option<str>, authorization: Option<str>, is_active: bool, is_past: bool,
+    /// Whoever set up the webhook, and for an agent its person.
+    owner: i64,
+    account_id: Option<i64>, maker: Option<i64>,
 }
 
 pub bundle Sending = { sql.Db, std.sys.Clock, std.Log, bs.secrets.Vault, copenssl.Sys, Wire, Pace }
@@ -41,7 +51,9 @@ priv fn send_letter(id: i64) -> bs.tasks.Outcome needs { Sending } fails { bs.wo
     let found = bs.work.first<Letter>(sql"SELECT d.id, d.uuid, d.event, p.content AS payload, d.state, d.attempts, (d.event_id IS NULL OR d.repeats IS NOT NULL) AS by_person,
             h.id AS hook, h.repository_id, (SELECT a.kind FROM accounts a WHERE a.id = h.account_id) AS account_kind, h.kind, h.url, h.method, h.content_type,
             hex(h.secret) AS secret, hex(h.authorization) AS authorization, h.is_active,
-            (d.event_id IS NOT NULL AND d.event_id <= h.since_event) AS is_past, h.account_id, h.created_by AS maker
+            (d.event_id IS NOT NULL AND d.event_id <= h.since_event) AS is_past,
+            COALESCE((SELECT COALESCE(a.owner_id, a.id) FROM accounts a WHERE a.id = h.created_by), h.account_id,
+                (SELECT r.owner_id FROM repositories r WHERE r.id = h.repository_id), $NOBODY) AS owner, h.account_id, h.created_by AS maker
         FROM webhook_deliveries d JOIN webhooks h ON h.id = d.webhook_id JOIN webhook_payloads p ON p.id = d.payload_id WHERE d.id = $id")?
     // The webhook was deleted, and its log with it.
     let .Some(l) = move found else { return .Done }
@@ -54,10 +66,12 @@ priv fn send_letter(id: i64) -> bs.tasks.Outcome needs { Sending } fails { bs.wo
         return give_up(l, "Whoever set up the webhook may no longer administer what it hears of, so it was switched off.")?
     }
     let .Some(place) = read_url(l.url) else { return give_up(l, "The address of the webhook cannot be used.")? }
-    if !Wire.enter(place.host, bs.db.now(), l.by_person && l.attempts == 0) { return .Later { at: bs.db.now() + TURN_MS } }
-    let answered = true
-    let done = try try_once(l, place, mut answered)
-    Wire.leave(place.host, bs.db.now(), answered)
+    // Tries are counted before they begin. So more than there may be means that the last one ended the server.
+    if l.attempts.to_u64() > DISTANCES.len() { return give_up(l, "The server ended while it sent this, and it was tried too often.")? }
+    if !Wire.enter(place.host, l.owner, bs.db.now(), l.by_person && l.attempts == 0) { return .Later { at: next_turn()? } }
+    let went = Went {}
+    let done = try try_once(l, place, mut went)
+    Wire.leave(place.host, l.owner, bs.db.now(), went.answered, went.is_quick)
     done?
 }
 
@@ -65,8 +79,16 @@ priv fn database<T>(move r: Result<T, sql.Error>) -> T fails { bs.work.Failure }
     match move r { .Ok(value) => value, .Err(e) => fail bs.work.Failure.Database(e) }
 }
 
-/// `answered` becomes false if the host did not.
-priv fn try_once(l: Letter, place: Place, mut answered: bool) -> bs.tasks.Outcome needs { Sending } fails { bs.work.Failure } {
+/// When to ask for a turn again.
+priv fn next_turn() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let waiting = bs.work.number(sql"SELECT count(*) FROM (SELECT 1 FROM tasks WHERE kind = $DELIVER AND state = 'waiting' LIMIT $MOST_WAITING)")?
+    bs.db.now() + std.num.max<i64>(TURN_MS, waiting * TURN_EACH_MS)
+}
+
+/// How a host behaved.
+priv struct Went { answered: bool = true, is_quick: bool = true }
+
+priv fn try_once(l: Letter, place: Place, mut went: Went) -> bs.tasks.Outcome needs { Sending } fails { bs.work.Failure } {
     let secret = open_secret(l.secret, secret_of(l.hook)) catch { bs.secrets.Sealed { reason } => return give_up(l, reason)? }
     let authorization = open_secret(l.authorization, authorization_of(l.hook)) catch { bs.secrets.Sealed { reason } => return give_up(l, reason)? }
     let headers = headers_of(l, secret)?
@@ -82,8 +104,13 @@ priv fn try_once(l: Letter, place: Place, mut answered: bool) -> bs.tasks.Outcom
         status = NULL, took_ms = NULL, answer_headers = '', answer_body = '', problem = '' WHERE id = ${l.id}")?
     let clock = std.sys.Clock.now()
     let answer = send_to(l, place, headers)
-    answered = !answer.is_silent
-    let took = ((std.sys.Clock.now() - clock) / 1_000_000).to_i64()
+    let took = (std.u64.saturating_sub(std.sys.Clock.now(), clock) / 1_000_000).to_i64()
+    went = Went { answered: !answer.is_silent, is_quick: took < QUICK_MS }
+    if answer.is_put_off {
+        // Nothing went out, so it was no try.
+        let _ = bs.work.run(sql"UPDATE webhook_deliveries SET attempts = ${l.attempts} WHERE id = ${l.id}")?
+        return .Later { at: next_turn()? }
+    }
     let (problem, is_final): (str, bool) = match answer.problem { .None => ("", true), .Some(p) => (p.clone(), answer.is_final) }
     let now = bs.db.now()
     let is_over = is_final || attempt.to_u64() > DISTANCES.len()
@@ -170,15 +197,17 @@ priv struct Answer {
     is_final: bool = false,
     /// The host was tried, and nothing came back.
     is_silent: bool = false,
+    /// The name could not even be looked up, because too many names of the same owner are.
+    is_put_off: bool = false,
 }
 
 priv fn send_to(l: Letter, place: Place, headers: Vec<(str, str)>) -> Answer needs { Wire, std.sys.Clock } {
     let end = std.sys.Clock.now() + TIME_MS.to_u64() * 1_000_000
-    let addresses = find_place(place, REACH_MS) catch {
+    let addresses = find_place(place, REACH_MS, l.owner) catch {
         NoWay.Internal => return Answer {
             problem: .Some("${place.host} leads to an internal address, and webhooks may not go there. An administrator can allow it with webhooks.allowed_hosts."), is_final: true,
         },
-        NoWay.Lookup(f) => return Answer { problem: .Some("The host ${place.host} cannot be looked up: ${f.why}.") },
+        NoWay.Lookup(f) => return Answer { is_silent: f.kind == .Timeout, is_put_off: f.kind == .Busy, problem: .Some("The host ${place.host} cannot be looked up: ${f.why}.") },
     }
     let target = place.target.clone()
     if l.method == "GET" { target.push("${if target.contains("?") { "&" } else { "?" }}payload=${escaped(l.payload)}") }
@@ -213,11 +242,12 @@ priv fn read_answer(reply: copenssl.Reply) -> Answer {
         lines.push("${h.0}: ${h.1}")
     }
     let bytes = reply.body.view_of()
+    // slice: bytes, and never more than there are.
     let body = std.text.from_utf8_lossy(bytes[0..std.num.min(bytes.len(), MOST_BODY)])
     let problem: Option<str> = if reply.status >= 200 && reply.status < 300 {
         .None
     } else if reply.status >= 300 && reply.status < 400 && reply.header("location") is .Some(to) {
-        .Some("The answer was a redirect to ${bs.system.without_hazards(to[0..std.num.min(to.len(), 500)].clone())}, and redirects are not followed.")
+        .Some("The answer was a redirect to ${bs.system.without_hazards(bs.system.beginning(to, 500))}, and redirects are not followed.")
     } else {
         .Some("The answer had the status ${reply.status}.")
     }

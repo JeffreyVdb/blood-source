@@ -71,7 +71,7 @@ priv fn with_client(dir: str, args: Vec<str>, repo: Repository, what: Exchange, 
         std.sys.Fs.write(script, std.bytes.of_str(BRIDGE))?
         std.sys.Fs.write("$dir/ssh", std.bytes.of_str("exec python3 '$script'\n"))?
     }
-    let vars: Vec<str> = ["GIT_SSH_COMMAND=sh '$dir/ssh'", "GIT_SSH_VARIANT=simple", "BRIDGE=$at"]
+    let vars: Vec<str> = ["GIT_SSH_COMMAND=sh '$dir/ssh'", "GIT_SSH_VARIANT=simple", "GIT_ALLOW_PROTOCOL=ssh", "BRIDGE=$at"]
     let client = start_git(.None, Command { args: args.clone(), vars })?
     let served = try serve_one(listener, repo, what, o)
     let done = capture(move client, [], 100_000)?
@@ -299,10 +299,12 @@ test "objects of a push that is being checked can be read, and nothing of elsewh
 }
 
 test "only what we know gets into the environment" {
-    provide { TestMachine } { check_environment() }
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?) } { check_environment() }
+    }
 }
 
-priv fn check_environment() needs { Sys, std.test.Asserts } {
+priv fn check_environment() needs { Sys, Engine, std.test.Asserts } {
     for good in ["version=0", "version=1", "version=2"] { assert known_protocol(good) == .Some(good.clone()) }
     for bad in ["", "version=3", "version=2:x", "VERSION=2", "version=2\n", "2"] { assert known_protocol(bad) is .None }
     let repo = Repository.at("/x")

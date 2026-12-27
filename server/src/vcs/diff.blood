@@ -198,6 +198,7 @@ priv fn check_sizes(repo: Repository, old: Option<ObjectId>, new: ObjectId) need
             let _ = names.until(0)? ?? fail names.broken()
             let words = split_bytes(l.view_of(), ' ')
             if words.len() != 5 { fail names.broken() }
+            // slice: a list of five, see above.
             for word in words[2..4] { sides.push(id_of_digits(word) ?? fail names.broken()) }
         }
         if sides.len() < 1000 && line is .Some(_) { continue }

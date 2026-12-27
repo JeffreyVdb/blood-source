@@ -1,0 +1,102 @@
+/// The places of sessions, and who has to give one up.
+///
+/// - One account has at most three quarters of them, with all its keys together.
+/// - When a place is wanted and none is free, sessions that stand still have at most half of them, and half of
+///   what one account may have. The one that stands still for longest ends. So whoever only holds places keeps
+///   nobody out, and a slow line is left alone as long as there are not many of them.
+///
+/// The accepting thread gives places out, the threads of the sessions give them back.
+namespace bs.link
+
+/// Numbers about each place. A session that was put out needs a moment to end, and its successor has a place
+/// meanwhile, so there are twice as many as sessions.
+priv struct Places {
+    /// The account that has it, 0 if nobody does.
+    priv owner: Vec<std.sync.Atomic<u64>>,
+    /// When it began or when [[PACE_BYTES]] had moved again, and how much moved since.
+    priv mark_ns: Vec<std.sync.Atomic<u64>>,
+    priv moved: Vec<std.sync.Atomic<u64>>,
+    /// How much Git said since the client last sent something.
+    priv said: Vec<std.sync.Atomic<u64>>,
+    /// 1 for a session that has to end.
+    priv cut: Vec<std.sync.Atomic<u64>>,
+}
+
+/// A session that moves less than this in [[PACE_NS]] stands still, if it is the client's turn.
+priv const PACE_BYTES: u64 = 131_072
+priv const PACE_NS: u64 = 8_000_000_000
+/// From so many bytes on, what Git says is an answer and not only a sign of life, so the turn is the
+/// client's.
+priv const ANSWER_BYTES: u64 = 1_024
+/// Git may work for so long before its session counts as standing still too. Only then does it matter whether
+/// the client or Git is slow, because nobody can tell.
+priv const WORK_NS: u64 = 300_000_000_000
+
+priv fn new_places(sessions: u64) -> Places {
+    let n = sessions * 2
+    Places { owner: Vec.zeroed_atomic_u64(n), mark_ns: Vec.zeroed_atomic_u64(n), moved: Vec.zeroed_atomic_u64(n), said: Vec.zeroed_atomic_u64(n), cut: Vec.zeroed_atomic_u64(n) }
+}
+
+priv fn note_moved(p: Places, place: u64, bytes: u64, is_input: bool, now: u64) {
+    if is_input { p.said[place].store(0, .Relaxed) } else { let _ = p.said[place].fetch_add(bytes, .Relaxed) }
+    if p.moved[place].fetch_add(bytes, .Relaxed) + bytes >= PACE_BYTES {
+        p.moved[place].store(0, .Relaxed)
+        p.mark_ns[place].store(now, .Relaxed)
+    }
+}
+
+/// How long a session has stood still, or 0 if it does not. At the beginning it is the client's turn.
+priv fn still_for(p: Places, place: u64, now: u64) -> u64 {
+    let since = std.u64.saturating_sub(now, p.mark_ns[place].load(.Relaxed))
+    let is_clients_turn = p.said[place].load(.Relaxed) >= ANSWER_BYTES
+    if since >= WORK_NS || (is_clients_turn && since >= PACE_NS) { since } else { 0 }
+}
+
+/// A place for a session of `owner`, or `None` if there is none for it now.
+priv fn take_place(p: Places, owner: u64, most: u64, now: u64) -> Option<u64> {
+    let most_of_one = std.num.max<u64>(1, most * 3 / 4)
+    if count_of(p, .Some(owner)) >= most_of_one && !put_one_out(p, .Some(owner), most_of_one / 2, now) { return .None }
+    if count_of(p, .None) >= most && !put_one_out(p, .None, most / 2, now) { return .None }
+    for i in 0..p.owner.len() {
+        if p.owner[i].load(.Acquire) != 0 { continue }
+        p.mark_ns[i].store(now, .Relaxed)
+        p.moved[i].store(0, .Relaxed)
+        p.said[i].store(ANSWER_BYTES, .Relaxed)
+        p.cut[i].store(0, .Relaxed)
+        p.owner[i].store(owner, .Release)
+        return .Some(i)
+    }
+    .None
+}
+
+priv fn free_place(p: Places, place: u64) { p.owner[place].store(0, .Release) }
+
+/// The sessions of one account or of all, without those that are about to end.
+priv fn count_of(p: Places, only: Option<u64>) -> u64 {
+    let n: u64 = 0
+    for i in 0..p.owner.len() { if is_in(p, i, only) { n += 1 } }
+    n
+}
+
+priv fn is_in(p: Places, place: u64, only: Option<u64>) -> bool {
+    let owner = p.owner[place].load(.Acquire)
+    owner != 0 && p.cut[place].load(.Relaxed) == 0 && (only is .None || only == .Some(owner))
+}
+
+/// Ends the session that stands still for longest, if more than `left` do.
+priv fn put_one_out(p: Places, only: Option<u64>, left: u64, now: u64) -> bool {
+    let (count, longest, worst): (u64, u64, u64) = (0, 0, 0)
+    for i in 0..p.owner.len() {
+        if !is_in(p, i, only) { continue }
+        let still = still_for(p, i, now)
+        if still == 0 { continue }
+        count += 1
+        if still > longest {
+            longest = still
+            worst = i
+        }
+    }
+    if count <= left { return false }
+    p.cut[worst].store(1, .Relaxed)
+    true
+}

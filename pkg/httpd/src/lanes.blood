@@ -1,0 +1,167 @@
+/// The places in the lanes for long requests, and who has to give one up.
+///
+/// A request in one of these lanes keeps a thread, and mostly a process too, for as long as its client
+/// takes. So:
+///
+/// - One address has at most three quarters of a lane.
+/// - While others wait, clients that are slow have at most half of a lane, and half of what one address may
+///   have. The slowest of those with the most places end first. So the other half always goes from hand to
+///   hand, and somebody with a slow line is left alone as long as there are not many of them.
+namespace httpd
+
+/// More places than this make no sense, because each needs a thread.
+priv const MOST_PLACES: u64 = 1024
+
+/// How long a request is watched before it counts as slow, and how much its client has to move meanwhile.
+priv const WINDOW_NS: u64 = 8_000_000_000
+priv const WINDOW_BYTES: u64 = 131_072
+/// A client that moves nothing at all is found out sooner.
+priv const SILENT_NS: u64 = 4_000_000_000
+
+/// A request that has a place.
+priv struct Holder {
+    priv who: str,
+    /// Its numbers in [[Meters]] when the window began.
+    priv from_ns: u64,
+    priv moved: u64 = 0,
+    priv waited: u64 = 0,
+    priv is_slow: bool = false,
+    /// What it moved in the last window.
+    priv pace: u64 = 0,
+    priv is_cut: bool = false,
+}
+
+priv struct Lanes {
+    /// The first `exchanges` belong to that lane, the next up to `long` to the downloads, the others to the costly ones.
+    priv holders: Vec<Option<Holder>>,
+    priv exchanges: u64,
+    priv long: u64,
+    /// The slots of those who wait for a place.
+    priv waiting: Vec<u64> = [],
+    /// Somebody new waits, or a place is free.
+    priv has_news: bool = false,
+}
+
+priv fn new_lanes(config: Config) -> Lanes {
+    let holders: Vec<Option<Holder>> = []
+    for _ in 0..places_of(config) { holders.push(.None) }
+    Lanes { holders, exchanges: config.exchanges, long: config.exchanges + config.downloads }
+}
+
+/// How many threads the lanes need besides the workers.
+priv fn places_of(config: Config) -> u64 { std.u64.saturating_add(std.u64.saturating_add(config.exchanges, config.downloads), config.costly) }
+
+/// The lane of the thread with this number.
+priv fn lane_of(thread: u64, config: Config) -> Lane {
+    if thread < config.workers { return .Short }
+    let place = thread - config.workers
+    if place < config.exchanges { .Exchange } else if place < config.exchanges + config.downloads { .Download } else { .Costly }
+}
+
+priv fn lanes_range(l: Lanes, lane: Lane) -> (u64, u64) {
+    match lane { .Short => (0, 0), .Exchange => (0, l.exchanges), .Download => (l.exchanges, l.long), .Costly => (l.long, l.holders.len()) }
+}
+
+priv fn lanes_most_of_one(l: Lanes, lane: Lane) -> u64 {
+    let (from, to) = lanes_range(l, lane)
+    std.num.max<u64>(1, (to - from) * 3 / 4)
+}
+
+priv fn lanes_wait(mut l: Lanes, slot: u64) {
+    l.waiting.push(slot)
+    l.has_news = true
+}
+
+priv fn lanes_forget(mut l: Lanes, slot: u64) { l.waiting.retain({ s => s != slot }) }
+
+priv fn lanes_free(mut l: Lanes, place: u64) {
+    if place < l.holders.len() { l.holders[place] = .None }
+    l.has_news = true
+}
+
+priv fn lanes_free_place(l: Lanes, lane: Lane) -> Option<u64> {
+    let (from, to) = lanes_range(l, lane)
+    for i in from..to { if l.holders[i] is .None { return .Some(i) } }
+    .None
+}
+
+priv fn lanes_places_of(l: Lanes, lane: Lane, who: str) -> u64 {
+    let (from, to) = lanes_range(l, lane)
+    let n: u64 = 0
+    for i in from..to { if l.holders[i] is .Some(h) && h.who == who { n += 1 } }
+    n
+}
+
+priv fn lanes_take(mut l: Lanes, place: u64, who: str, now: u64, control: std.sync.Shared<Control>) {
+    control.with { c =>
+        c.meters.moved[place].store(0, .Relaxed)
+        c.meters.waited[place].store(0, .Relaxed)
+        c.meters.cut[place].store(0, .Relaxed)
+    }
+    l.holders[place] = .Some(Holder { who: who.clone(), from_ns: now })
+}
+
+/// Measures who is slow, and ends some of them if others wait.
+priv fn lanes_look(mut l: Lanes, control: std.sync.Shared<Control>, now: u64) {
+    for i in 0..l.holders.len() {
+        let (moved, waited) = control.with { c => (c.meters.moved[i].load(.Relaxed), c.meters.waited[i].load(.Relaxed)) }
+        if l.holders[i] is .Some(h) {
+            let next = h.clone()
+            next.measure(moved, waited, now)
+            l.holders[i] = .Some(next)
+        }
+    }
+    if l.waiting.is_empty() { return }
+    // Those who wait may be able to go on now that some have lasted long enough.
+    l.has_news = true
+    for lane in PLACED {
+        if lanes_free_place(l, lane) is .None {
+            let (from, to) = lanes_range(l, lane)
+            lanes_end_slowest(mut l, lane, .None, (to - from) / 2, control)
+        }
+        let most = lanes_most_of_one(l, lane)
+        let seen: Vec<str> = []
+        let (from, to) = lanes_range(l, lane)
+        for i in from..to {
+            let who = if l.holders[i] is .Some(h) { h.who.clone() } else { continue }
+            if seen.contains(who) { continue }
+            seen.push(who.clone())
+            if lanes_places_of(l, lane, who) >= most { lanes_end_slowest(mut l, lane, .Some(who), most / 2, control) }
+        }
+    }
+}
+
+priv fn Holder.measure(mut h: Holder, moved: u64, waited: u64, now: u64) {
+    let passed = std.u64.saturating_sub(now, h.from_ns)
+    let bytes = std.u64.saturating_sub(moved, h.moved)
+    // It is the client's doing only if the handler waited for it most of the time, and not for Git.
+    let waits = std.u64.saturating_sub(waited, h.waited) * 2_000_000 >= passed
+    if bytes == 0 && waits && passed >= SILENT_NS { h.is_slow = true }
+    if passed < WINDOW_NS { return }
+    h.is_slow = waits && bytes < WINDOW_BYTES
+    h.pace = bytes
+    h.from_ns = now
+    h.moved = moved
+    h.waited = waited
+}
+
+/// Ends slow requests in a lane, of one address or of all, until no more than `left` of them are there.
+priv fn lanes_end_slowest(mut l: Lanes, lane: Lane, only: Option<str>, left: u64, control: std.sync.Shared<Control>) {
+    let (from, to) = lanes_range(l, lane)
+    loop {
+        let count: u64 = 0
+        let worst: Option<(u64, u64, u64)> = .None
+        for i in from..to {
+            let .Some(h) = l.holders[i] else { continue }
+            if !h.is_slow || h.is_cut || (only is .Some(who) && h.who != who) { continue }
+            count += 1
+            let has = lanes_places_of(l, lane, h.who)
+            let is_worse = if worst is .Some((most, pace, _)) { has > most || (has == most && h.pace < pace) } else { true }
+            if is_worse { worst = .Some((has, h.pace, i)) }
+        }
+        if count <= left { return }
+        let .Some((_, _, place)) = worst else { return }
+        control.with { c => c.meters.cut[place].store(1, .Relaxed) }
+        if l.holders[place] is .Some(h) { l.holders[place] = .Some(Holder { is_cut: true, ..h.clone() }) }
+    }
+}

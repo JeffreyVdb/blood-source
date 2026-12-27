@@ -27,6 +27,7 @@ priv fn put_html(mut p: Page, place: Place, s: [u8]) {
             i = start_tag(mut p, place, s, lt + 1)
         } else if c == '/' && std.text.is_ascii_alpha(at(s, lt + 2)) {
             let end = name_end(s, lt + 2)
+            // slice: `name_end` begins to look there.
             if element_of(lower_of(s[lt + 2..end])) is .Some(el) { end_raw(mut p, el) }
             i = std.bytes.find_byte(s, end, s.len, '>') + 1
         } else {
@@ -123,6 +124,7 @@ priv fn behind_end_tag(s: [u8], from: u64, name: str) -> Option<u64> {
         i = std.bytes.find_byte(s, i, s.len, '<')
         if i >= s.len { return .None }
         let end = i + 2 + name.len
+        // slice: the end is compared in the same line.
         if at(s, i + 1) == '/' && end <= s.len && lower_of(s[i + 2..end]) == name {
             return .Some(std.num.min(std.bytes.find_byte(s, end, s.len, '>') + 1, s.len))
         }

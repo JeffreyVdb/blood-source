@@ -126,6 +126,21 @@ The socket for sshd is opened between the port and the store, and `control.sock`
 
 After an I/O error or damage in the file the database stops writing until the next start. `/readyz` then answers 503, `ready` is false in the status, and the log says why, once. `/healthz` stays 200, because a restart by a supervisor does not repair a disk.
 
+## Slow clients
+
+A client that sends or reads slowly must not keep others from an answer, however many connections it has. A limit for each address alone does not do that: many people can share one, and somebody hostile can have many. So waiting costs as little as possible, and what does cost something is shared out.
+
+- **Pages and the API** (`http.workers`) never wait for a client. One thread of `httpd` collects the body of a request before a worker gets it, and passes on the rest of a reply after the worker is done. A slow client costs some memory, with an upper limit for all together.
+- **Fetches and pushes** (`http.exchanges`), **files over 1 MiB** (`http.downloads`), and **archives, patches and files over 48 MiB** need a thread and a process of Git for as long as they take. So they have threads and places of their own, and none uses up another's or those of pages. Of the last kind there are as many as [the memory allows](GIT-AND-ACCOUNTS.md#what-git-may-use), 4 to 24, and that has to be the same number: a client that waits for a Git inside of a request does not count as waiting here, and then nobody slow would give way. A handler goes there before it opens anything: `bs.web.leave_pages` for downloads, `call.move_to(.Exchange)` for Git.
+- **One address** gets three quarters of the places of a kind at most, so that there is always room for somebody else. It is the address that a [trusted proxy](CONFIGURATION.md#behind-a-proxy) names. Three quarters and not less, because an office or a CI can be behind one.
+- **A lowest speed counts only when somebody waits.** Whoever moves less than 128 KiB in 8 seconds may go on as long as there is room. When there is none, slow ones have at most half of the places, and the slowest ends first. So a large clone over a thin line works on a quiet server, and a hundred of them do not stop a busy one. A lowest speed at all times would cut off the thin line for nothing.
+- **SSH** (`ssh.sessions`) follows the same rules, with accounts instead of addresses.
+- **Webhooks and sign-in** look up names apart from each other, and one receiver or owner cannot use up the threads for webhooks. [BACKGROUND-WORK.md](BACKGROUND-WORK.md) has the numbers.
+
+A push that is cut that way was not taken, as with any connection that ends early: nothing of it is there. Once Git has the whole pack, the server finishes it.
+
+[PERFORMANCE.md](PERFORMANCE.md#slow-clients) has the measurements, `tests/httpd/run.py` and `tests/git/run.py` the tests.
+
 ## How to add something
 
 **A route.** In the file of its subject, `server/src/web/<subject>.blood`: a constant for its id, a line in `routes()`, an arm in `handle`. The handler asks who sent the request with `bs.web.who_asks`, or `bs.web.signed_in` if strangers get nothing. Then it reads the request, calls a service with that subject and ends with `bs.web.reply_json`. What cannot be done it fails with, as a `Refusal` or the `Problem` of the service, and `bs.web` turns that into status and message. Lists use `wanted_page` and `set_page_headers`. HEAD, 405, 404, the request id, security headers and the access log come by themselves. A new subject is such a file with a namespace of its own, a number in `web.blood`, and a line each in `all_routes` and `dispatch`. The test "no two addresses clash" names both addresses when two have the same id or pattern. Another test walks over all addresses as a stranger and as somebody unrelated: it fails until `decisions()` in `routes_tests.blood` says what they get.

@@ -300,14 +300,14 @@ impl Answer for Lines {
             if l.state == "open" && l.fits == .Some(false) && l.draft != .Some(true) { notes.push("does not fit") }
             if l.head is .Some(h) && l.base is .Some(b) { notes.push("$h -> $b") }
             for name in l.labels { notes.push(name.clone()) }
-            rows.push(["#${l.number}", cut_title(l.title), l.author.clone(), l.updated_at[0..std.num.min(l.updated_at.len(), 10)].clone(), std.text.join(notes, ", ")])
+            rows.push(["#${l.number}", cut_title(l.title), l.author.clone(), bs.system.beginning(l.updated_at, 10), std.text.join(notes, ", ")])
         }
         let more = if a.total > a.items.len().to_i64() { "\n${a.items.len()} of ${a.total}, page ${a.page}. Use --page for others." } else { "" }
         "${columns(rows)}$more"
     }
 }
 
-priv fn cut_title(text: str) -> str { if text.len() <= 80 { text.clone() } else { "${text[0..text.floor_char_boundary(79)]}…" } }
+priv fn cut_title(text: str) -> str { if text.len() <= 80 { text.clone() } else { bs.system.shortened(text, 79) } }
 
 priv fn list_work(d: Desk, path: str, part: ListPart, are_merges: bool, output: Output) -> Exit needs { Machine } fails { Problem } {
     let reply = d.forge.ask(.Get, "/api/v1${d.path()}/$path", "")?

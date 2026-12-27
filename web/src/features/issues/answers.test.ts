@@ -1,4 +1,4 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { TemplateField } from '../../api/shapes-issues';
 import { mistakeIn, valuesOf } from './answers';
 
@@ -26,27 +26,40 @@ it('gives the server every answer by its id', () => {
   ]);
 });
 
-it('finds the first answer that is missing', () => {
+it('finds the first answer that is missing', async () => {
   const fields = [
     field('name', 'input'),
     field('text', 'textarea', { required: true }),
     field('kind', 'dropdown', { required: true }),
     field('rules', 'checkboxes', { options: [option('one'), option('two', true)] }),
   ];
-  const at = (...entries: [string, string][]) => mistakeIn(fields, form(...entries))?.at;
-  expect(at(['name', ''], ['text', ' '])).toBe('field-text');
-  expect(at(['text', 'x'], ['kind', ''])).toBe('field-kind');
-  expect(at(['text', 'x'], ['kind', 'a'], ['rules', 'one'])).toBe('field-rules');
-  expect(at(['text', 'x'], ['kind', 'a'], ['rules', 'two'])).toBeUndefined();
+  const at = async (...entries: [string, string][]) =>
+    (await mistakeIn(fields, form(...entries)))?.at;
+  expect(await at(['name', ''], ['text', ' '])).toBe('field-text');
+  expect(await at(['text', 'x'], ['kind', ''])).toBe('field-kind');
+  expect(await at(['text', 'x'], ['kind', 'a'], ['rules', 'one'])).toBe('field-rules');
+  expect(await at(['text', 'x'], ['kind', 'a'], ['rules', 'two'])).toBeUndefined();
 });
 
-it('looks at numbers and patterns only when there is an answer', () => {
+it('looks at numbers only when there is an answer', async () => {
   const number = [field('n', 'input', { number: true })];
-  expect(mistakeIn(number, form(['n', '-1.5e3']))).toBeUndefined();
-  expect(mistakeIn(number, form(['n', 'many']))?.at).toBe('field-n');
-  expect(mistakeIn(number, form(['n', '']))).toBeUndefined();
-  const pattern = [field('v', 'input', { regex: '^v\\d+$' })];
-  expect(mistakeIn(pattern, form(['v', 'v12']))).toBeUndefined();
-  expect(mistakeIn(pattern, form(['v', '12']))?.text).toContain('^v\\d+$');
-  expect(mistakeIn([field('v', 'input', { regex: '(?<' })], form(['v', 'x']))).toBeUndefined();
+  expect(await mistakeIn(number, form(['n', '-1.5e3']))).toBeUndefined();
+  expect((await mistakeIn(number, form(['n', 'many'])))?.at).toBe('field-n');
+  expect(await mistakeIn(number, form(['n', '']))).toBeUndefined();
+});
+
+it('asks about the patterns before the first other mistake', async () => {
+  const fields = [
+    field('v', 'input', { regex: '^v\\d+$' }),
+    field('w', 'input', { regex: 'w' }),
+    field('n', 'input', { number: true }),
+    field('z', 'input', { regex: 'z' }),
+  ];
+  const data = form(['v', 'v12'], ['w', ''], ['n', 'many'], ['z', 'x']);
+  const asked = vi.fn(() => Promise.resolve(-1));
+  expect((await mistakeIn(fields, data, asked))?.at).toBe('field-n');
+  expect(asked.mock.calls[0]).toMatchObject([[{ regex: '^v\\d+$', answer: 'v12' }]]);
+  const wrong = await mistakeIn(fields, data, () => Promise.resolve(0));
+  expect(wrong?.at).toBe('field-v');
+  expect(wrong?.text).toContain('^v\\d+$');
 });

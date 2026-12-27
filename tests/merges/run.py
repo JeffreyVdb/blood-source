@@ -1397,7 +1397,7 @@ def main():
         try:
             w.start()
             test(w)
-            problems = [line for line in w.server.problems() if not line["msg"].startswith(("repaired", "the last server ended during this task"))]
+            problems = [line for line in w.server.problems() if not line["msg"].startswith(("repaired", "the last server ended during"))]
             assert not problems, problems
         except BaseException:
             print(f"FAILED  {name}\n{traceback.format_exc()}", flush=True)

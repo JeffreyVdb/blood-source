@@ -1,0 +1,502 @@
+/// The poller: one thread that accepts connections, watches those that nobody works on, and gives out the
+/// places in the lanes. It never waits for a client.
+namespace httpd
+
+priv const PORT_TOKEN: u64 = 1
+priv const SIGNAL_TOKEN: u64 = 2
+priv const FIRST_SLOT: u64 = 16
+
+/// The connections that nobody works on, by the number the poller's queue knows them by.
+priv linear struct Lot {
+    priv slots: Vec<Option<Parked>>,
+    priv free: Vec<u64>,
+    /// How many bytes of bodies and replies they hold.
+    priv held: u64 = 0,
+    priv lanes: Lanes,
+}
+
+/// How often the poller looks at deadlines while it has any.
+priv const TICK_NS: u64 = 250_000_000
+/// How long it sleeps when nobody is connected. Everything that happens then wakes it: a connection, a
+/// signal, a worker that gives one back, and [[Stopper]].
+priv const QUIET_NS: u64 = 60_000_000_000
+/// How many connections one turn accepts before it looks at the others again.
+priv const ACCEPT_TURN: u64 = 128
+/// How long it stops accepting when the process has run out of descriptors.
+priv const ACCEPT_PAUSE_NS: u64 = 100_000_000
+/// How long requests have to notice that the server ends, before the process does.
+priv const LAST_MS: u64 = 2_000
+
+/// The poller's turns, until the server has stopped.
+priv fn watch(mut poll: std.sys.Poller, mut port: Option<std.os.Fd>, signals: std.sys.SignalWatcher, hub: Hub, control: std.sync.Shared<Control>, config: Config) needs {
+    Site, Io, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Signals, std.sys.Process, Sys,
+} {
+    let readable = std.sys.Interest.of(.Readable)
+    if std.sys.Signals.poll_fd(signals) is .Some(fd) {
+        std.sys.Poll.register_fd(mut poll, fd, std.sys.Token { raw: SIGNAL_TOKEN }, readable) ?? ()
+    }
+    let lot = Lot { slots: Vec.new_linear<Option<Parked>>(), free: [], lanes: new_lanes(config) }
+    let events: Vec<std.sys.PollEvent> = []
+    let back = Vec.new_linear<Parked>()
+    let listening = false
+    let accept_from: u64 = 0
+    let next_sweep: u64 = 0
+    let drain_until: Option<u64> = .None
+    let last_until: Option<u64> = .None
+    loop {
+        let now = std.sys.Clock.now()
+        let room = open_now(control) < config.max_connections
+        if drain_until is .None && room != listening && now >= accept_from {
+            if port is .Some(fd) { listening = listen_to(mut poll, fd, room) }
+        }
+        let is_quiet = listening && lot.free.len() == lot.slots.len_linear() && stage_of(control) == RUNNING
+        // An interrupted or failed wait is only an early turn.
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if is_quiet { QUIET_NS } else { TICK_NS })) ?? 0
+        now = std.sys.Clock.now()
+
+        let arrivals = false
+        for ev in events {
+            if ev.token.raw == PORT_TOKEN { arrivals = true }
+            if ev.token.raw >= FIRST_SLOT && ev.token.raw != std.sys.WAKE_TOKEN.raw {
+                stir(mut poll, mut lot, ev.token.raw - FIRST_SLOT, ev.hangup || ev.error, now, hub, control, config)
+            }
+        }
+        while (std.sys.Signals.try_recv(signals) ?? Option<std.sys.Signal>.None) is .Some(_) {
+            if !begin_stop(control) { std.sys.Process.exit(130) }
+        }
+
+        // Read before the channel: a worker gives back first and counts down second.
+        let active = control.with { c => c.active.load(.SeqCst) }
+        let _ = hub.returned.drain(mut back)
+        let stopping = stage_of(control) != RUNNING
+        for p in move back {
+            if p.call.link.place is .Some(place) {
+                p.call.link.place = .None
+                lanes_free(mut lot.lanes, place)
+            }
+            take_back(mut poll, mut lot, move p, stopping, now, control, config)
+        }
+        back = Vec.new_linear<Parked>()
+
+        if arrivals && !stopping {
+            if port is .Some(fd) {
+                if !accept_some(mut poll, mut lot, fd, now, control, config) {
+                    make_room(mut poll, mut lot, now, control, config)
+                    accept_from = now + ACCEPT_PAUSE_NS
+                    listening = listen_to(mut poll, fd, false)
+                }
+            }
+        }
+        if stopping && drain_until is .None {
+            drain_until = .Some(std.u64.saturating_add(now, ms_to_ns(config.drain_ms)))
+            if std.mem.replace(mut port, Option<std.os.Fd>.None) is .Some(fd) {
+                if listening { std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? () }
+                std.sys.Net.close_quiet(move fd)
+            }
+            next_sweep = 0
+        }
+        if stopping { refuse_waiting(mut poll, mut lot, now, hub, control, config) }
+        if now >= next_sweep {
+            sweep(mut poll, mut lot, now, stopping, hub, control, config)
+            lanes_look(mut lot.lanes, control, now)
+            if !stopping && open_now(control) >= config.max_connections { make_room(mut poll, mut lot, now, control, config) }
+            next_sweep = now + TICK_NS
+        }
+        if !stopping { admit(mut poll, mut lot, now, hub, control) }
+        if drain_until is .Some(until) {
+            if active == 0 && lot.free.len() == lot.slots.len_linear() { break }
+            if now >= until && last_until is .None {
+                drop_replies(mut poll, mut lot, control)
+                last_until = .Some(now + ms_to_ns(LAST_MS))
+                control.with { c => c.stage.store(ENDING, .SeqCst) }
+            }
+            if last_until is .Some(last) && now >= last {
+                if active > 0 { std.sys.Process.exit(1) }
+                break
+            }
+        }
+    }
+    let Lot { slots, .. } = move lot
+    for s in move slots {
+        if move s is .Some(p) { drop_parked(move p, control) }
+    }
+    std.Vec.drain_with(move back) { move p => drop_parked(move p, control) }
+}
+
+priv fn open_now(control: std.sync.Shared<Control>) -> u64 { control.with { c => c.open.load(.SeqCst) } }
+
+/// Starts or stops watching the port. Returns whether it is watched now.
+priv fn listen_to(mut poll: std.sys.Poller, fd: std.os.Fd, on: bool) -> bool needs { std.sys.Poll } {
+    if !on {
+        std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? ()
+        return false
+    }
+    try {
+        std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: PORT_TOKEN }, std.sys.Interest.of(.Readable))?
+        true
+    } catch { std.sys.IoError { .. } => false }
+}
+
+/// Accepts what waits at the port. `false` when the system has no descriptors left.
+priv fn accept_some(mut poll: std.sys.Poller, mut lot: Lot, port: std.os.Fd, now: u64, control: std.sync.Shared<Control>, config: Config) -> bool needs { Site, Io, std.sys.Net, std.sys.Poll, Sys } {
+    for _ in 0..ACCEPT_TURN {
+        if open_now(control) >= config.max_connections { return true }
+        let fd = try { std.sys.Net.accept_nonblocking(port)? } catch {
+            std.sys.IoError { kind, .. } => match kind {
+                .WouldBlock => return true,
+                .Other { code } if code == std.os.ECONNABORTED || code == std.os.EPROTO || code == std.os.EINTR => continue,
+                _ => return false,
+            },
+        }
+        let _ = control.with { c => c.open.fetch_add(1, .SeqCst) }
+        keep_little_unsent(fd)
+        let peer = peer_of(fd)
+        let c = new_call(move fd, peer, control, config)
+        // A new connection that says nothing gets as long as a slow head, not as an old friend.
+        let until_ns = after(now, std.num.min(config.head_ms, config.idle_ms))
+        park(mut poll, mut lot, Parked { call: move c, next: .Idle, until_ns, since_ns: now }, now, control, config)
+    }
+    true
+}
+
+/// How much the system may hold of a reply that is not on its way yet. Without a limit it takes megabytes
+/// at once and then nothing for minutes, and a client that reads slowly but steadily looks like one that
+/// does not read at all. What is on its way does not count, so this slows nobody down.
+priv const MOST_UNSENT: i32 = 262_144
+
+priv fn keep_little_unsent(fd: std.os.Fd) needs { Sys } {
+    // Without it, only clients on slow lines are judged more harshly.
+    let _ = Sys.setsockopt(fd.borrow().raw_fd(), 6, 25, [MOST_UNSENT], 4)
+}
+
+/// The calls that Blood's `std.sys` doesn't offer. A program provides them in `main` with
+/// `httpd.Sys`, and its `package.blood` allows them with `allow_ffi: true`.
+pub shareable extern service Sys {
+    fn getpeername(fd: i32, mut addr: std.os.SockAddrIn, mut len: std.os.SockLen) -> i32 fails { std.os.Errno } = "getpeername"
+    fn setsockopt(fd: i32, level: i32, name: i32, @ptr value: [i32], len: u32) -> i32 = "setsockopt"
+}
+
+priv fn peer_of(fd: std.os.Fd) -> Option<std.sys.SocketAddr> needs { Sys } {
+    let addr = std.os.sockaddr_in(0, 0)
+    let len = std.os.SockLen { len: 128 }
+    try {
+        let _ = Sys.getpeername(fd.borrow().raw_fd(), mut addr, mut len)?
+        .Some(plain_v4(std.os.sockaddr_decode(addr, len.len)?))
+    } catch { std.os.Errno { .. } => .None }
+}
+
+/// An IPv4 client on an IPv6 port has the address `::ffff:1.2.3.4`. Logs and rules want `1.2.3.4`.
+priv fn plain_v4(addr: std.sys.SocketAddr) -> std.sys.SocketAddr {
+    match addr {
+        .V6 { ip, port, .. } => {
+            let b = ip.octets()
+            let mapped = std.bytes.load_u64_be(b, 0) == 0 && std.bytes.load_u32_be(b, 8) == 0xffff
+            if mapped { std.sys.SocketAddr.v4(std.sys.Ipv4Addr.from_bits(std.bytes.load_u32_be(b, 12)), port) } else { addr }
+        },
+        .V4 { .. } => addr,
+    }
+}
+
+/// What a parked connection holds for its client.
+priv fn weight(p: Parked) -> u64 { p.call.rest.len() + (p.call.out.len() - p.call.out_at) }
+
+/// Watches a connection until it can go on or its time is up.
+priv fn park(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, now: u64, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    let slot = if lot.free.len() > 0 { lot.free.pop() ?? 0 } else {
+        lot.slots.push_linear(Option<Parked>.None)
+        lot.slots.len_linear() - 1
+    }
+    let interest = match p.next {
+        .Reply => std.sys.Interest.of(.Writable),
+        // Only whether it leaves. With bytes waiting, anything else would be reported without end.
+        .Enter => std.sys.Interest.of(.Readable).with(.Edge),
+        _ => std.sys.Interest.of(.Readable),
+    }
+    let watched = if p.call.link.fd is .Some(fd) {
+        (try std.sys.Poll.register_fd(mut poll, fd.borrow(), std.sys.Token { raw: slot + FIRST_SLOT }, interest)).is_ok()
+    } else { false }
+    if !watched {
+        lot.free.push(slot)
+        drop_parked(move p, control)
+        return
+    }
+    lot.held += weight(p)
+    if p.next is .Enter { lanes_wait(mut lot.lanes, slot) }
+    // The slot was empty. A connection must not vanish unclosed, so the compiler wants to see that.
+    if std.mem.replace(mut lot.slots[slot], Option<Parked>.Some(move p)) is .Some(old) { drop_parked(move old, control) }
+    if lot.held > config.max_held { lighten(mut poll, mut lot, now, control, config) }
+}
+
+/// Stops watching the connection in `slot` and returns it.
+priv fn unpark(mut poll: std.sys.Poller, mut lot: Lot, slot: u64) -> Option<Parked> needs { std.sys.Poll } {
+    if slot >= lot.slots.len_linear() { return .None }
+    let taken = std.mem.replace(mut lot.slots[slot], Option<Parked>.None)
+    if taken is .Some(p) {
+        if p.call.link.fd is .Some(fd) { std.sys.Poll.deregister_fd(mut poll, fd.borrow()) ?? () }
+        lot.held -= weight(p)
+        if p.next is .Enter { lanes_forget(mut lot.lanes, slot) }
+        lot.free.push(slot)
+    }
+    taken
+}
+
+/// Closes a connection. If its client still had to take a reply, the site hears that it did not.
+priv fn drop_parked(move p: Parked, control: std.sync.Shared<Control>) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    let Parked { call, .. } = move p
+    if call.owed is .Some(_) { give_up(mut call, if call.link.late { .TooSlow } else { .ClientGone }) }
+    close_call(move call)
+    let _ = control.with { c => c.open.fetch_sub(1, .SeqCst) }
+}
+
+/// Keeps what a worker gave back. While the server stops, only for those that still take a reply.
+priv fn take_back(mut poll: std.sys.Poller, mut lot: Lot, move p: Parked, stopping: bool, now: u64, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    if !stopping || p.next is .Linger | .Reply {
+        park(mut poll, mut lot, move p, now, control, config)
+    } else if p.next is .Body | .Enter {
+        let Parked { call, .. } = move p
+        turn_away(mut poll, mut lot, move call, 503, now, control, config)
+    } else {
+        drop_parked(move p, control)
+    }
+}
+
+/// Gives a connection to the workers of its lane.
+priv fn hand_over(move c: Call, lane: Lane, now: u64, hub: Hub, control: std.sync.Shared<Control>) needs { std.sys.Net, std.sys.Poll } {
+    c.queued_ns = now
+    // Time that passed while nobody worked on it is time that the client took.
+    let passed = std.u64.saturating_sub(now, c.link.parked_ns)
+    if c.stage is .Body | .Drain { c.link.reading.spent_ns = std.u64.saturating_add(c.link.reading.spent_ns, passed) }
+    if c.stage is .Reply { c.link.writing.spent_ns = std.u64.saturating_add(c.link.writing.spent_ns, passed) }
+    let _ = control.with { ctl => ctl.active.fetch_add(1, .SeqCst) }
+    // The channels have no limit and close after the poller has ended.
+    match lane_channel(hub, lane).send(move c) {
+        .Ok(_) => (),
+        .Err(.Full { item }) | .Err(.Closed { item }) => {
+            close_call(move item)
+            let _ = control.with { ctl => ctl.active.fetch_sub(1, .SeqCst) }
+            let _ = control.with { ctl => ctl.open.fetch_sub(1, .SeqCst) }
+        },
+    }
+}
+
+/// A connection can go on, or has ended: a worker finds out which.
+priv fn stir(mut poll: std.sys.Poller, mut lot: Lot, slot: u64, has_left: bool, now: u64, hub: Hub, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    // Whoever waits for a place has said all that is needed for now.
+    if !has_left && slot < lot.slots.len_linear() && lot.slots[slot] is .Some(p) && p.next is .Enter { return }
+    if unpark(mut poll, mut lot, slot) is .Some(p) {
+        if p.next is .Linger {
+            let more = if p.call.link.fd is .Some(fd) { swallow(fd) } else { false }
+            if more { park(mut poll, mut lot, move p, now, control, config) } else { drop_parked(move p, control) }
+            return
+        }
+        if p.next is .Enter {
+            drop_parked(move p, control)
+            return
+        }
+        // A reply that is under way is not refused any more.
+        let is_new = !(p.next is .Reply | .Drain)
+        let Parked { call, .. } = move p
+        if is_new && hub.short.len() >= std.num.max<u64>(1, config.max_queue) {
+            turn_away(mut poll, mut lot, move call, 503, now, control, config)
+        } else {
+            hand_over(move call, .Short, now, hub, control)
+        }
+    }
+}
+
+/// Refuses the requests that no worker has begun yet. A server that stops starts no request, and
+/// their clients shouldn't have to wait for those that are running to hear of it.
+priv fn refuse_waiting(mut poll: std.sys.Poller, mut lot: Lot, now: u64, hub: Hub, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    let waiting = Vec.new_linear<Call>()
+    let _ = hub.short.drain(mut waiting)
+    let _ = hub.exchanges.drain(mut waiting)
+    let _ = hub.downloads.drain(mut waiting)
+    let _ = hub.costly.drain(mut waiting)
+    for c in move waiting {
+        if c.link.place is .Some(place) {
+            c.link.place = .None
+            lanes_free(mut lot.lanes, place)
+        }
+        if c.stage is .Reply | .Drain {
+            park(mut poll, mut lot, parked(move c, .Reply, now, config), now, control, config)
+        } else {
+            turn_away(mut poll, mut lot, move c, 503, now, control, config)
+        }
+        let _ = control.with { ctl => ctl.active.fetch_sub(1, .SeqCst) }
+    }
+}
+
+/// Drops what a client still sends after its last reply. `false` once it has closed.
+priv fn swallow(fd: std.os.Fd) -> bool needs { std.sys.Net } {
+    let scratch = std.bytes.Bytes.new()
+    try {
+        std.sys.Net.recv_upto(fd, mut scratch, IN_BYTES)? > 0
+    } catch { std.sys.IoError { kind, .. } => kind is .WouldBlock }
+}
+
+/// Refuses a connection from the poller itself, which must not wait: what the socket doesn't take
+/// at once is lost.
+priv fn turn_away(mut poll: std.sys.Poller, mut lot: Lot, move c: Call, status: u16, now: u64, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    if c.stage is .Head && left_silently(mut c) {
+        close_call(move c)
+        let _ = control.with { ctl => ctl.open.fetch_sub(1, .SeqCst) }
+        return
+    }
+    refuse(mut c, status, if status == 503 { .Some(config.retry_after_s) } else { .None })
+    c.rest = std.bytes.Bytes.new()
+    c.at = 0
+    if c.link.fd is .Some(fd) { std.sys.Net.shutdown_write(fd) ?? () }
+    park(mut poll, mut lot, parked(move c, .Linger, now, config), now, control, config)
+}
+
+/// Looks for connections whose time is up. While the server stops, that is every one that isn't still
+/// reading its reply.
+priv fn sweep(mut poll: std.sys.Poller, mut lot: Lot, now: u64, stopping: bool, hub: Hub, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    for slot in 0..lot.slots.len_linear() {
+        let due = if lot.slots[slot] is .Some(p) { now >= p.until_ns || (stopping && !(p.next is .Linger | .Reply)) } else { false }
+        if !due { continue }
+        if unpark(mut poll, mut lot, slot) is .Some(p) {
+            if stopping && p.next is .Body | .Enter {
+                let Parked { call, .. } = move p
+                turn_away(mut poll, mut lot, move call, 503, now, control, config)
+            } else if p.next is .Head && !stopping {
+                let Parked { call, .. } = move p
+                turn_away(mut poll, mut lot, move call, 408, now, control, config)
+            } else if p.next is .Enter {
+                let Parked { call, .. } = move p
+                turn_away(mut poll, mut lot, move call, 503, now, control, config)
+            } else if p.next is .Body && !stopping {
+                // The handler begins all the same, and says in its own words that the body came too slowly.
+                let Parked { call, .. } = move p
+                call.link.late = true
+                hand_over(move call, .Short, now, hub, control)
+            } else {
+                p.call.link.late = true
+                drop_parked(move p, control)
+            }
+        }
+    }
+}
+
+/// Ends the replies that clients still take, because the server has waited long enough.
+priv fn drop_replies(mut poll: std.sys.Poller, mut lot: Lot, control: std.sync.Shared<Control>) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    for slot in 0..lot.slots.len_linear() {
+        if lot.slots[slot] is .Some(p) && p.next is .Reply {} else { continue }
+        if unpark(mut poll, mut lot, slot) is .Some(p) { drop_parked(move p, control) }
+    }
+}
+
+// When there is not enough for all
+
+/// How long a connection is left alone before it can lose its place to a new one.
+priv const SAFE_NS: u64 = 5_000_000_000
+/// How many connections are closed at once to make room.
+priv const ROOM_TURN: u64 = 32
+
+/// What each address has, of what `measure` counts.
+priv fn shares(lot: Lot, measure: |Parked| -> u64) -> Map<str, u64> {
+    let all = Map.new<str, u64>()
+    for slot in 0..lot.slots.len_linear() {
+        if lot.slots[slot] is .Some(p) {
+            let n = measure(p)
+            if n > 0 { all.insert(p.call.who.clone(), (all.lookup(p.call.who) ?? 0) + n) }
+        }
+    }
+    all
+}
+
+priv fn heaviest(all: Map<str, u64>) -> Option<str> {
+    let most: u64 = 0
+    let who: Option<str> = .None
+    all.for_each { name, n =>
+        if n > most {
+            most = n
+            who = .Some(name.clone())
+        }
+    }
+    who
+}
+
+/// At the limit of connections, closes those that have been idle or slow for longest, of the address
+/// that has the most.
+priv fn make_room(mut poll: std.sys.Poller, mut lot: Lot, now: u64, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    let .Some(who) = heaviest(shares(lot) { p => if may_go(p, now) { 1 } else { 0 } }) else { return }
+    let found: Vec<(u64, u64)> = []
+    for slot in 0..lot.slots.len_linear() {
+        if lot.slots[slot] is .Some(p) && p.call.who == who && may_go(p, now) { found.push((p.since_ns, slot)) }
+    }
+    found.sort_by({ a, b => a.0.cmp(b.0) })
+    // slice: a list, not text.
+    for (_, slot) in found[0..std.num.min(found.len(), ROOM_TURN)] {
+        if unpark(mut poll, mut lot, slot) is .Some(p) {
+            p.call.link.late = true
+            drop_parked(move p, control)
+        }
+    }
+}
+
+priv fn may_go(p: Parked, now: u64) -> bool { !(p.next is .Linger) && now >= std.u64.saturating_add(p.since_ns, SAFE_NS) }
+
+/// Too much is kept for slow clients: of the address with the most, the largest go, until it is enough.
+priv fn lighten(mut poll: std.sys.Poller, mut lot: Lot, now: u64, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
+    while lot.held > config.max_held {
+        let .Some(who) = heaviest(shares(lot) { p => weight(p) }) else { return }
+        let (most, at): (u64, u64) = (0, 0)
+        for slot in 0..lot.slots.len_linear() {
+            if lot.slots[slot] is .Some(p) && p.call.who == who && weight(p) > most {
+                most = weight(p)
+                at = slot
+            }
+        }
+        if unpark(mut poll, mut lot, at) is .Some(p) {
+            if p.next is .Body | .Enter {
+                let Parked { call, .. } = move p
+                turn_away(mut poll, mut lot, move call, 503, now, control, config)
+            } else {
+                p.call.link.late = true
+                drop_parked(move p, control)
+            }
+        } else { return }
+    }
+}
+
+/// Gives free places to those who wait for one.
+priv fn admit(mut poll: std.sys.Poller, mut lot: Lot, now: u64, hub: Hub, control: std.sync.Shared<Control>) needs { std.sys.Net, std.sys.Poll } {
+    if !lot.lanes.has_news { return }
+    lot.lanes.has_news = false
+    for lane in PLACED {
+        while choose(lot, lane, now) is .Some((slot, place)) {
+            if unpark(mut poll, mut lot, slot) is .Some(p) {
+                let Parked { call, .. } = move p
+                lanes_take(mut lot.lanes, place, call.who, now, control)
+                call.link.place = .Some(place)
+                hand_over(move call, lane, now, hub, control)
+            }
+        }
+    }
+}
+
+/// Who gets the next place: of those with the fewest, the first who came. If that one has waited for long,
+/// the lane is overrun, and then the last who came: most of the others have given up or never meant it.
+priv fn choose(lot: Lot, lane: Lane, now: u64) -> Option<(u64, u64)> {
+    let place = lanes_free_place(lot.lanes, lane)?
+    let most = lanes_most_of_one(lot.lanes, lane)
+    let least = most
+    let (oldest, newest): (Option<(u64, u64)>, Option<(u64, u64)>) = (.None, .None)
+    for slot in lot.lanes.waiting {
+        let .Some(p) = lot.slots[slot] else { continue }
+        if p.call.lane != lane { continue }
+        let has = lanes_places_of(lot.lanes, lane, p.call.who)
+        if has >= most || has > least { continue }
+        if has < least {
+            least = has
+            oldest = .None
+            newest = .None
+        }
+        if oldest is .None || p.since_ns < oldest?.0 { oldest = .Some((p.since_ns, slot)) }
+        if newest is .None || p.since_ns >= newest?.0 { newest = .Some((p.since_ns, slot)) }
+    }
+    let (since, first) = oldest?
+    let (_, last) = newest?
+    .Some((if now >= std.u64.saturating_add(since, SAFE_NS) { last } else { first }, place))
+}

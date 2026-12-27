@@ -51,6 +51,7 @@ pub fn read_site(text: str) -> Option<Site> {
     let low = std.text.ascii_lower_str(text)
     let is_plain = low.starts_with("http://")
     if !is_plain && !low.starts_with("https://") { return .None }
+    // slice: behind http:// or https://, which it begins with.
     let rest = text[if is_plain { 7u64 } else { 8 }..text.len()].clone()
     let slash = std.bytes.find_byte(rest, 0, rest.len(), '/')
     let (place, path) = (rest[0..slash].clone(), rest[slash..rest.len()].clone())
@@ -97,6 +98,7 @@ priv fn read_remote(url: str, prefix: str) -> Option<(str, str, str)> {
     let (host, path) = if at < url.len() {
         let scheme = std.text.ascii_lower_str(url[0..at].clone())
         if scheme != "http" && scheme != "https" && scheme != "ssh" { return .None }
+        // slice: behind the :// that was found.
         let rest = url[at + 3..url.len()].clone()
         let slash = std.bytes.find_byte(rest, 0, rest.len(), '/')
         if slash == rest.len() { return .None }

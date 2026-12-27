@@ -102,6 +102,40 @@ test "two people who change a text at once do not overwrite each other" {
     }
 }
 
+/// Bob replaced `count` texts of `size` bytes this long ago.
+priv fn replaced(count: i64, size: i64, ago: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let _ = sql"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < $count)
+        INSERT INTO revisions (issue_id, body, edited_by, edited_at) SELECT 1, printf('%.*c', $size, 'x'), 2, ${bs.db.now() - ago} FROM n".exec()?
+}
+
+// What was there is kept for good, so the only limit is how fast it can grow.
+test "one account changes texts only so fast, and nothing is lost by it" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live } {
+            let _ = Issues.open(ann(), 1, New { title: "one", body: "first" })?
+            let c = Issues.comment(bob(), 1, 1, "hello")?
+            // Those of two hours ago do not count any more.
+            replaced(bs.work.MOST_EDITS, 1, 7_200_000)?
+            replaced(bs.work.MOST_EDITS - 1, 1, 1_800_000)?
+            assert Issues.change_comment(bob(), 1, c.id, "hello there", .None)?.version == 2
+            let late = refused(try Issues.change_comment(bob(), 1, c.id, "again", .None))
+            assert late is .TooOften { seconds } && seconds > 1700 && seconds <= 1800
+            assert refused(try Issues.change(bob(), 1, 1, Change { body: .Some("again") })) is .TooOften { .. }
+            // The same text is no change, new ones may be written, and others go on.
+            assert Issues.change_comment(bob(), 1, c.id, "hello there", .None)?.version == 2
+            let _ = Issues.comment(bob(), 1, 1, "more")?
+            assert Issues.change(ann(), 1, 1, Change { body: .Some("second") })?.version == 2
+            assert sql"SELECT count(*) FROM revisions".scalar<i64>()? == 2 * bs.work.MOST_EDITS + 1
+
+            // Few, but large.
+            let _ = sql"DELETE FROM revisions WHERE edited_by = 2".exec()?
+            replaced(bs.work.MOST_EDITED / 65_536, 65_536, 1000)?
+            assert refused(try Issues.change_comment(bob(), 1, c.id, "again", .None)) is .TooOften { .. }
+        }
+    }
+}
+
 test "what others wrote is for those who may manage issues" {
     provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
         prepare()?

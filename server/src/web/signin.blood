@@ -117,7 +117,7 @@ priv struct Away { address: str, cookies: Vec<str> }
 /// Begins a sign-in, or fails if there is no provider. Nothing is written down in that case.
 priv fn begin(call: httpd.Call, how: bs.signin.Begin) -> Away needs { bs.web.Services } fails { bs.accounts.Problem, bs.oidc.Failure } {
     let _ = needed_callback()?
-    send_away(call, bs.signin.SignIn.begin(how)?)?
+    send_away(call, bs.signin.SignIn.begin(bs.signin.Begin { address: bs.web.client_of(call).address, ..how.clone() })?)?
 }
 
 priv fn send_away(call: httpd.Call, b: bs.signin.Begun) -> Away needs { bs.web.Services } fails { bs.oidc.Failure } {

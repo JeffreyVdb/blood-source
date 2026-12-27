@@ -15,7 +15,7 @@ cd "$root"
 
 steps=(
     "parts       everything in scripts/parts.txt is there"
-    "format      layout of text files"
+    "format      layout of text files, and text that is cut at a counted place"
     "shell       shellcheck on the scripts"
     "workflows   actionlint and zizmor on .github/"
     "vendor      SQLite's files are the published ones"
@@ -97,7 +97,10 @@ step_parts() {
     say "$count parts"
 }
 
-step_format() { python3 -I scripts/lib/check_format.py; }
+step_format() {
+    python3 -I scripts/lib/check_format.py
+    python3 -I scripts/lib/check_slices.py
+}
 
 step_shell() {
     local shellcheck file line files=()

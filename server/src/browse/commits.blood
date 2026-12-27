@@ -62,8 +62,7 @@ pub fn subject_of(message: bs.vcs.Text) -> str {
         if !out.is_empty() { out.push(" ") }
         out.push(one)
     }
-    if out.len() > LONGEST_SUBJECT { return "${out[0..std.text.floor_char_boundary(out, LONGEST_SUBJECT)]}…" }
-    out
+    bs.system.shortened(out, LONGEST_SUBJECT)
 }
 
 priv fn signature(p: bs.vcs.Person) -> Signature { Signature { name: p.name.lossy(), email: p.email.lossy(), seconds: p.seconds, zone: p.zone } }

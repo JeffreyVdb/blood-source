@@ -26,10 +26,12 @@ pub bundle Following = { sql.Db, bs.vcs.VersionControl, bs.vcs.Engine, std.sys.C
 /// nothing happens twice, wherever a crash falls.
 pub fn follow_pushes(l: bs.store.Layout, site: str) needs { Following } {
     let failed: i64 = 0
+    // What was there at the start may be what ended the server.
+    let old = bs.events.newest() ?? std.i64.MAX
     let tries: u64 = 0
     while !bs.vcs.Engine.is_halted() {
         let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
-        match try follow(l, site, if tries >= MOST_TRIES { failed } else { 0 }) {
+        match try follow(l, site, if tries >= MOST_TRIES { failed } else { 0 }, old) {
             .Ok(.None) => bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, bs.store.LONGEST_MS),
             .Ok(.Some(event)) => {
                 tries = if event == failed { tries + 1 } else { 1 }
@@ -49,8 +51,8 @@ pub fn follow_pushes(l: bs.store.Layout, site: str) needs { Following } {
 priv fn rest(ms: i64) needs { bs.store.Bell } { bs.store.Bell.wait(0, bs.store.Bell.heard(0), ms) }
 
 /// Goes through the events that are new. Answers one whose repository could not be read just now; the event
-/// `given_up` is passed over instead.
-pub fn follow(l: bs.store.Layout, site: str, given_up: i64) -> Option<i64> needs { Following } fails { bs.work.Failure } {
+/// `given_up` is passed over instead. Those up to `old` are done with care, see [[bs.tasks.enter]].
+pub fn follow(l: bs.store.Layout, site: str, given_up: i64, old: i64) -> Option<i64> needs { Following } fails { bs.work.Failure } {
     loop {
         let events = bs.events.unread(CONSUMER, MOST_EVENTS) catch { e => fail bs.work.Failure.Database(e) }
         // An event that says nothing moves the position with the next one, or at the end.
@@ -66,11 +68,22 @@ pub fn follow(l: bs.store.Layout, site: str, given_up: i64) -> Option<i64> needs
                 WHERE event_id = $event AND new_target IS NOT NULL AND name LIKE 'refs/heads/%' ORDER BY name <> $main, name LIMIT $MOST_BRANCHES")?
             // A new branch is compared with the default branch as it is now. What that has was read with its own push.
             let trunk = bs.work.first<Tip>(sql"SELECT target FROM refs WHERE repository_id = $repository AND name = $main")?
-            let said = read_commits(l, push, changes, trunk, site) catch {
-                bs.vcs.Error.Halted => return .None,
+            if e.id <= old {
+                match bs.tasks.enter_in_order(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } {
+                    .Go => (),
+                    .LeftOut => continue,
+                    .Stopping => return .None,
+                }
+            }
+            let read = try read_commits(l, push, changes, trunk, site)
+            // Also if it failed: that is no end of the server.
+            if e.id <= old { bs.tasks.leave(CONSUMER, e.id) catch { d => fail bs.work.Failure.Database(d) } }
+            let said = match read {
+                .Ok(some) => some,
+                .Err(.Halted) => return .None,
                 // Forced away and cleaned up since, or never whole. There is nothing left to read.
-                bs.vcs.Error.NotFound => continue,
-                f => {
+                .Err(.NotFound) => continue,
+                .Err(f) => {
                     let (repository, reason) = ("${push.owner}/${push.name}", f.what())
                     std.Log.log(.Warn, "references", "could not read the commits of a push", [.Str("repository", repository), .Str("reason", reason)])
                     if e.id - 1 > 0 { bs.work.write({ tx => provide { sql.InTx(tx) } { move_position(e.id - 1)? } })? }

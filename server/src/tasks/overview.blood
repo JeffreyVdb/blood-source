@@ -120,6 +120,6 @@ priv fn one(which: sql.Query) -> TaskState needs { sql.Db } fails { bs.accounts.
 priv fn begin_now(kind: str, subject: str) -> TaskState needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     add(kind, subject, bs.db.now()) catch { e => fail bs.accounts.Problem.Database(e) }
     // Whoever says so by hand has perhaps corrected the cause.
-    let _ = bs.db.run(sql"UPDATE tasks SET attempts = 0 WHERE kind = $kind AND subject = $subject AND state = 'waiting'")?
+    let _ = bs.db.run(sql"UPDATE tasks SET attempts = 0, cut_short = 0, due_at = min(due_at, ${bs.db.now()}) WHERE kind = $kind AND subject = $subject AND state = 'waiting'")?
     one(sql"kind = $kind AND subject = $subject")?
 }

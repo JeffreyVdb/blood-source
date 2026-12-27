@@ -45,6 +45,9 @@ pub fn unread(consumer: str, most: u64) -> Vec<Event> needs { sql.Db } fails { s
         WHERE id > $after ORDER BY id LIMIT $most".query_as<Event>()?
 }
 
+/// The number of the newest event, or 0 before the first.
+pub fn newest() -> i64 needs { sql.Db } fails { sql.Error } { sql"SELECT COALESCE(max(id), 0) FROM events".scalar<i64>()? }
+
 /// The number of the last event that `consumer` is done with. 0 before the first.
 priv fn position(consumer: str) -> i64 needs { sql.Db } fails { sql.Error } {
     sql"SELECT position FROM event_consumers WHERE name = $consumer".scalar_opt<i64>()? ?? 0

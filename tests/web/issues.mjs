@@ -627,7 +627,15 @@ describe("writing", { concurrency: 4 }, () => {
       await page.getByLabel(/^Circuit/).selectOption({ label: "Large" });
       await page.getByLabel(/^What happened/).fill("Silence");
       await page.getByRole("checkbox").first().check();
+      await page.getByLabel("In a few words").fill("No!");
       await button(page, "Open the issue").click();
+      await says(page, "This has to fit the pattern");
+      // An expression that never ends does not hold up the page, and stops nobody.
+      await page.getByLabel("In a few words").fill(`${"a".repeat(60)}!`);
+      await button(page, "Open the issue").click();
+      const asked = Date.now();
+      await page.evaluate(() => document.title);
+      assert.ok(Date.now() - asked < 1000, "the page stands still");
       await page.waitForURL(/\/issues\/\d+$/);
       const { body, labels } = await issue(/\d+$/.exec(page.url())[0]);
       assert.match(body, /### Version\s+0\.3/);

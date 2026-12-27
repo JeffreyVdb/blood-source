@@ -90,6 +90,7 @@ priv fn match_words(old: [str], new: [str], a: [Piece], b: [Piece], mut same_a: 
     let before: Vec<Vec<i64>> = []
     let shift = most + 1
     for d in 0i64..(most + 1) {
+        // slice: a list with room for `most + 1` on both sides of `shift`.
         before.push(far[(shift - d - 1).to_u64()..(shift + d + 2).to_u64()].to_vec())
         let k = 0 - d
         while k <= d {

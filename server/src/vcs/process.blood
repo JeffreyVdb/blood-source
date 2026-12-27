@@ -41,10 +41,22 @@ pub linear struct Child {
     priv stoppable: bool = false,
     /// See [[Command.is_fsck]].
     priv is_fsck: bool = false,
+    /// What it may take of the server, if that is limited.
+    priv quota: Option<Quota> = .None,
     /// The directory of the repository where it may leave locks if a signal ends it.
     priv locks_in: Option<str> = .None,
     /// It is between [[Engine.begin_change]] and [[Engine.end_change]].
     priv is_change: bool = false,
+}
+
+/// What a process may take of the server. A client that reads slowly uses up nothing of it.
+@derive(Copy)
+priv struct Quota {
+    /// How long others may wait for its output, all waiting together.
+    priv work_ns: u64,
+    /// How much it may write, and how much of that is left.
+    priv most: u64,
+    priv left: u64,
 }
 
 /// The signal that ends a process which used more of the processor than it may.
@@ -165,6 +177,11 @@ pub fn Child.wait(mut c: Child, wants: Wants) -> Ready needs { Machine } fails {
         if now >= until { fail .TooSlow }
         left = std.num.min(left, until - now)
     }
+    let began = now_ns()
+    if wants.output && c.quota is .Some(a) {
+        if a.work_ns == 0 { fail .TooSlow }
+        left = std.num.min(left, a.work_ns)
+    }
     let events: Vec<std.sys.PollEvent> = []
     try {
         c.watch(AT_ERRORS, Watch { fd: c.errors, read: true })?
@@ -176,6 +193,7 @@ pub fn Child.wait(mut c: Child, wants: Wants) -> Ready needs { Machine } fails {
     } catch {
         std.sys.IoError { kind, path } => fail system("wait for Git", std.sys.IoError { kind, path }),
     }
+    if wants.output { c.worked(now_ns() - began) }
     let ready = Ready {}
     for e in events {
         match e.token.raw {
@@ -193,6 +211,11 @@ pub fn Child.wait(mut c: Child, wants: Wants) -> Ready needs { Machine } fails {
     if c.end < 0 && !c.ended && events.is_empty() { c.ended = Sys.has_ended(c.pid) != 0 }
     ready.ended = c.ended
     ready
+}
+
+/// Somebody waited for its output.
+pub fn Child.worked(mut c: Child, ns: u64) {
+    if c.quota is .Some(a) { c.quota = .Some(Quota { work_ns: std.u64.saturating_sub(a.work_ns, ns), ..a }) }
 }
 
 /// Tells the poller what is wanted at `place`, if that is not what it does already.
@@ -220,11 +243,15 @@ pub fn Child.watch(mut c: Child, place: u64, want: Watch) needs { std.sys.Poll }
 }
 
 /// Appends what the process has written, at most `max` bytes. `None` if there is nothing yet, and
-/// `.Some(0)` at the end.
+/// `.Some(0)` at the end. Fails with `TooLarge` once it wrote more than it may.
 pub fn Child.read(mut c: Child, mut into: std.bytes.Bytes, max: u64) -> Option<u64> needs { Machine } fails { Error } {
     if c.output < 0 { return .Some(0) }
     let got = read_some(c.output, mut into, max)?
     if got is .Some(0) { c.close_at(AT_OUTPUT) }
+    if got is .Some(n) && c.quota is .Some(a) {
+        if n > a.left { fail .TooLarge { max: a.most } }
+        c.quota = .Some(Quota { left: a.left - n, ..a })
+    }
     got
 }
 
@@ -263,6 +290,7 @@ pub fn Child.hear(mut c: Child) needs { Machine } {
 /// how it ends tells whether something was wrong. Then `input` is closed and everything counts as taken.
 pub fn Child.write(mut c: Child, bytes: [u8]) -> u64 needs { Machine } fails { Error } {
     if c.input < 0 || bytes.is_empty() { return bytes.len() }
+    // slice: bytes, and never more than there are.
     let wrote = try std.os.Libc.write(c.input, bytes[0..std.num.min(bytes.len(), PIPE_BYTES)])
     match wrote {
         .Ok(n) => std.num.max<i64>(n, 0).to_u64(),

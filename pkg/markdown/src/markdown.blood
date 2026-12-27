@@ -160,6 +160,7 @@ priv fn put_blocks(mut p: Page, place: Place, batch: md.Batch, mut inlines: md.I
                 if titled {
                     titled = false
                     // Without its first line. It may have been the only one.
+                    // slice: behind the end of a line that was found.
                     s = s[std.num.min(std.bytes.find_byte(s, 0, s.len, 10) + 1, s.len)..s.len]
                     if s.len == 0 { continue }
                 }

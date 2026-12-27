@@ -92,6 +92,7 @@ priv fn without_blemishes(said: [u8]) -> std.bytes.Bytes {
         let is_blemish = std.bytes.starts_with(line, "warning in ") || std.bytes.starts_with(line, "error in ")
         if is_blemish { blemishes += 1 }
         if !is_blemish || blemishes <= MOST_BLEMISHES {
+            // slice: bytes, and never more than there are.
             out.push_bytes(if is_blemish { line[0..std.num.min(line.len(), BLEMISH_BYTES)] } else { line })
             out.push_byte('\n')
         }

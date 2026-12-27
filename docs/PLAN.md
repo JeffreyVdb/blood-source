@@ -202,7 +202,7 @@ Asked for by the user on 2026-12-27: like the cron tasks of Forgejo, but quick, 
   - So the result waits on the disk for as long as `serve` is away. There are no leases that run out. A `flock` that its Git inherits shows whether a job is alive. The worker's Git does not hold `git.lock`, because `serve` ends whoever does when it starts.
   - `serve` and worker may be of different versions during an upgrade: the old worker finishes its job and exits. A result in an unknown format is thrown away and the job repeated.
   - Without that unit, as in a container, `serve` starts the worker as its child. Then there is still one thing to start, and restarting the whole container repeats the step that was running.
-- **Tables:** `tasks` (kind, subject, state, due time, attempts, step, last error; one open task for each kind and subject) and `schedules` (rule, zone, next and last run, duration, result). The number of attempts is committed before the work, so that a task which crashes the server cannot do so for ever. After too many it is `failed`, and `doctor` says so. A missed schedule runs once, not once for each time missed.
+- **Tables:** `tasks` (kind, subject, state, due time, attempts, step, last error; one open task for each kind and subject) and `schedules` (rule, zone, next and last run, duration, result). The number of attempts is committed before the work, so that a task which crashes the server cannot do so for ever, and it waits longer after each crash, so that the server can be used in between. After too many it is `failed`, and `doctor` says so. A missed schedule runs once, not once for each time missed.
 - **Nothing polls.** Whoever commits a task rings a bell; the scheduler sleeps until then or the next due time, at most a minute because clocks get changed. It works on what is due, by index, and never walks all repositories.
 - **Low priority is what keeps pages quick,** not the second process. In probes with two cores, the slowest 1% of requests that need Git took 48 ms beside a repack as today, 7 ms with `nice`, idle I/O and one thread, and 2 ms without a repack. A real small server has yet to confirm that.
 - **Clean-up never deletes wrongly:** mark, wait for the time of grace, check again in the deleting step, keep when in doubt. In batches that let others write in between.
@@ -339,7 +339,7 @@ From phase 1:
 - The locks for the data directory and for backups were tested on local file systems only, not on NFS or SMB. If the database file alone is bind-mounted into two data directories, nothing notices it.
 - The HTTP server got tests with malformed and ambiguous requests and a look at its security by its own builders. The reviewer from outside did not do that part. Phase 8 has to.
 - `http.workers` cannot go above what the runtime allows, about 380 on a machine with 32 cores. The server refuses to start with more.
-- Clients that send just fast enough can occupy all workers. Put a reverse proxy in front that waits for the whole request before it passes it on.
+- Many slow clients from many addresses share the places for fetches and downloads with everybody else. The slowest give way, so others get their turn, but they can have to wait some seconds. How it was measured is in [PERFORMANCE.md](PERFORMANCE.md#slow-clients).
 - An unknown web address answers 200 with the web interface, which then says that there is no such page.
 - The web shell was tested in Chrome only.
 - The arm64 build is made and tested on GitHub's arm64 machines, also in a container of AlmaLinux 9. In Oracle Linux 9 it was only started under emulation, not yet on a real server.
@@ -360,9 +360,9 @@ From phase 2:
 - If only Git is killed and not the server, a ref can stay locked until the next start, or until maintenance clears it after two days.
 - Nothing tests in which order Git's repacking reaches the disk. Full maintenance was measured with big repositories (up to 2.8 GiB of memory for rust-lang/rust, mapped packs included), but not on a small machine.
 - Push options are refused.
-- Many slow downloads of raw files and archives at once were not tested.
 
 *SSH*
+- A user of the machine who connects to `ssh.socket` again and again can fill its queue, and so delay logins over SSH.
 - While the server is down, clients only see "Permission denied".
 - The SELinux rule lets sshd connect to any service that has no domain of its own. It was tried by hand on AlmaLinux 9 in a virtual machine, not on Oracle Linux 9.
 

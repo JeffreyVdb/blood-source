@@ -10,12 +10,24 @@ A task is a row in `tasks`: a kind, a subject, and when it is due.
   - None there: a new row.
   - `waiting`: the earlier due time counts.
   - `running`: `again_at` is set, so it runs once more afterwards. What happened during the work is not lost.
-  - `failed`: it waits again, with its attempts at 0.
+  - `failed`: it waits again, with its attempts at 0. If the server ended in it, see [below](#work-that-ends-the-server).
 - **After the commit the bell rings.** The scheduler sleeps until then, or until the next due time, at most a minute because clocks get changed. A lost ring costs a minute, never the work. See [the bell](#the-bell).
 - **A claim is a transaction of its own:** `running`, `started_at` and one more attempt are committed before the work begins.
 - **The result:** `Done` deletes the row. `Again { at, reason }` puts it back. `Later { at }` does so without counting the attempt, for example because a repository is busy. It is at least a second later. `Failed { reason }` keeps it as `failed`, and `doctor` says so. After as many attempts as the kind allows, `Again` becomes `Failed`.
-- **At the start** everything that is `running` belongs to a server that is gone, because only one can hold the data directory. It waits again, or is `failed` if its attempts are used up. So a task that ends the server does so a few times, not for ever.
+- **At the start** everything that is `running` belongs to a server that is gone, because only one can hold the data directory. It waits again, or is `failed` if its attempts are used up.
 - **Everything can happen twice.** The work may be done and the server dead before the result is committed. Each kind is written so that a second time does no harm.
+
+### Work that ends the server
+
+A defect such as a failed bounds check ends the whole process. If the server runs into one by itself, it would do so again after every start. So:
+
+- **The try is committed before the work**, for tasks in `tasks`, for deliveries of webhooks in their log, and for work without a task in `careful_steps`. Threads that follow events do that only for events that were there when the server started: what is new costs nothing extra, and an event that ended the server is an old one the next time.
+- **What was cut short waits:** one second, then 4, 16 and so on, at most an hour. In between the server is there. Nothing makes the wait shorter except a person who starts the task by hand. The first wait is short because most often somebody just pulled the plug.
+- **After that, one suspect at a time.** Nobody can tell which of several things ended the server, so all that were being done count as cut short. From then on, one of them is not begun while another one is at work, for at most a minute. Those that had nothing to do with it come to their end, and only the one that did it is cut short again.
+- **In the end it is left out:** a task is `failed` after its attempts. One that is asked for at every start gets one more try after an hour. Work without a task is left out after four times, with an error in the log: an event is passed over, and a repository is not counted, packed or compared by itself for a week, nor are its pages prepared,, or until an administrator has it packed. Nothing is deleted.
+- **At the start** open pushes are repaired before the server listens. For one that ended the server in that, the start waits up to four seconds. If that is not enough, it is compared in the background, so that the server comes up. Its open pushes stay open until then, and the next push to it compares it as well.
+
+Code: `server/src/tasks/steps.blood` and `queue.blood`. `tests/tasks/run.py` has a task that ends the server, and a Git that does so whenever it looks into one repository.
 
 ### Adding a kind
 
@@ -59,7 +71,7 @@ Each lane has threads of its own, so that a slow one holds up nothing else:
 
 | Lane | For |
 |---|---|
-| network, 4 threads | Requests to other servers: webhooks. The threads only wait. One host gets two of them at most, and one that did not answer gets one, with rests in between |
+| network, 6 threads | Requests to other servers: webhooks. The threads only wait. One host gets two of them at most, and one that did not answer gets one, with rests in between. The webhooks of one owner get three, and all hosts that are new or were slow the last time five, so one is always there for those that answer soon |
 | data, 2 threads | Short work with the database and small changes of refs: following branches, merging automatically, clean-up. SQLite lets one write at a time, so more would not be quicker, but nothing waits for a long clean-up |
 | heavy, 1 thread | Long Git work, one at a time: packing. Git uses several cores by itself, and two at once would need the memory twice. It keeps apart from the scheduler's own code, because it moves to `blood-source worker` in phase 4b |
 

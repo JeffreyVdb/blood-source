@@ -43,6 +43,7 @@ What cost us time:
 
 **Crashes**
 - A failed bounds check, an overflow or a division by zero ends the whole server. For anything from outside use `get_view`, `checked_add` and the like.
+- So does a slice of a `str` that begins or ends inside a character. Shorten text with `bs.system.beginning` or `bs.system.shortened`. `scripts/check format` asks for a reason (`// slice: why it holds`) beside slices whose bounds are counted.
 
 **Services and layers**
 - A layer that provides another package's service can only be built where that service is already in `needs`, except in `main` and tests.

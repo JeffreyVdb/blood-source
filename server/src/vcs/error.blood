@@ -77,7 +77,7 @@ priv fn detail_of(errors: [u8]) -> str {
         out.push(line)
         if out.len() > 2000 { break }
     }
-    out[0..out.floor_char_boundary(std.num.min(out.len(), 2000))].clone()
+    bs.system.beginning(out, 2000)
 }
 
 /// The failure that a command of Git ended with. Its messages are not translated, because it runs

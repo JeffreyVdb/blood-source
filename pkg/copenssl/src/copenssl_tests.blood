@@ -168,6 +168,34 @@ test "scrypt lets no more run at once than it is told to" {
     }
 }
 
+priv extern service Gate {
+    fn may_run(running: u32, at_once: u32, first: i32, waiting_first: u32) -> i32 = "cos_may_run";
+}
+
+test "who goes first waits for nobody that does not, and places have an end" {
+    // par_map runs some calls one after another on a small machine. Test the decision with
+    // somebody already waiting, independently of when each call gets a thread.
+    provide { Gate } {
+        assert Gate.may_run(1, 1, 1, 1) == 0
+        assert Gate.may_run(0, 1, 0, 1) == 0
+        assert Gate.may_run(0, 1, 1, 1) == 1
+        assert Gate.may_run(0, 1, 0, 0) == 1
+    }
+    provide { Sys, std.tasks.PoolTasks } {
+        let cost = Cost { n: 65536, r: 8, p: 1 }
+        let done = std.tasks.par_map(std.Vec.from_fn<u64>(9) { i => i }) { i =>
+            (try scrypt("a", "b", cost, 32, Turns { first: i == 8, ..ALONE })).is_ok()
+        }
+        for fine in done { assert fine }
+        assert enter(false, 2) && enter(false, 2) && !enter(false, 2) && enter(true, 1) && !enter(true, 1)
+        leave(false)
+        assert enter(false, 2) && !enter(false, 2)
+        leave(false)
+        leave(false)
+        leave(true)
+    }
+}
+
 // RFC 7515, A.2 and A.3.
 priv const RFC_RSA_N: str = "ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddxHmfHQp-Vaw-4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL-yRT-SFd2lZS-pCgNMsD1W_YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb_7OMg0LOL-bSf63kpaSHSXndS5z5rexMdbBYUsLA9e-KXBdQOS-UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uDZlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7aGhyxXFvUK-DWNmoudF8NAco9_h9iaGNj8q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQ"
 priv const RFC_CLAIMS: str = "eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ"

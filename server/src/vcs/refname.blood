@@ -80,5 +80,6 @@ pub fn is_ref_format(name: [u8]) -> bool {
 }
 
 priv fn ends_with_lock(part: [u8]) -> bool {
+    // slice: bytes, and the length is asked for first.
     part.len() >= 5 && part[part.len() - 5..part.len()] == b".lock"
 }

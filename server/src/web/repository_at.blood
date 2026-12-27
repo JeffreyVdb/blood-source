@@ -170,6 +170,7 @@ pub fn read_commits(at: At, ids: Vec<bs.vcs.ObjectId>) -> Map<str, bs.vcs.Commit
             let one = c.clone()
             kept += one.message.bytes().len()
             if kept > bs.vcs.MAX_TOGETHER && one.message.bytes().len() > LEAST_KEPT {
+                // slice: bytes, and there are more, see above.
                 one.message = bs.vcs.Text.of_bytes(one.message.bytes()[0..LEAST_KEPT])
                 one.is_cut = true
             }

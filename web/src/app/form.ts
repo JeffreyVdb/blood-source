@@ -6,7 +6,7 @@ export type Wrong<Field extends string> = { at: Field | 'form'; text: string };
 
 /**
  * A form that is sent once at a time and says at the right field what is wrong. The fields are
- * found by `name`. `check` finds mistakes before anything is sent. `send` does the work: while it
+ * found by `name`. `check` finds mistakes before anything is sent, and may take a while. `send` does the work: while it
  * runs, `busy` is true. `explain` says where an error of the server belongs; without it, the
  * server's words show above the form.
  *
@@ -19,7 +19,9 @@ export type Wrong<Field extends string> = { at: Field | 'form'; text: string };
  *       <TextField name="name" label="Name" error={at('name')} />
  */
 export function createForm<Field extends string>(options: {
-  check?: (values: Record<Field, string>) => Wrong<Field> | undefined;
+  check?: (
+    values: Record<Field, string>,
+  ) => Wrong<Field> | undefined | Promise<Wrong<Field> | undefined>;
   send: (values: Record<Field, string>) => Promise<unknown>;
   explain?: (error: ApiError) => Wrong<Field> | undefined;
 }) {
@@ -35,7 +37,13 @@ export function createForm<Field extends string>(options: {
     // An error that comes a second time is only read out if it was gone in between.
     setWrong(undefined);
     flush();
-    let found = options.check?.(values);
+    const checked = options.check?.(values);
+    let found: Wrong<Field> | undefined;
+    if (checked instanceof Promise) {
+      setBusy(true);
+      found = await checked;
+      if (found) setBusy(false);
+    } else found = checked;
     if (!found) {
       setBusy(true);
       try {

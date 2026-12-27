@@ -2,7 +2,11 @@
 
 An HTTP/1.1 and 1.0 server for handlers that block. A handler may query a database, wait for a child process, and read or write bodies of any size without holding them in memory. It uses the parser, router and chunk codec of Blood's `http`, and brings its own connections and threads. It knows nothing of Blood Source.
 
-One thread, the poller, accepts connections and watches the silent ones. A worker takes a connection when the client says something and gives it back when it falls silent. An idle connection costs no thread, and a client that sends its request slowly doesn't hold one either.
+One thread, the poller, accepts connections and watches the silent ones. It also waits for the bodies of requests and for clients that read their replies slowly. A worker gets a request when all of it is there, and is free as soon as the reply is written, however slowly the client takes it. So neither an idle nor a slow client costs a thread.
+
+A handler begins earlier when the body is larger than 1 MiB, or when the client asks with `Expect: 100-continue`, so that it can refuse before anything is sent. If it reads the body, it ends there and begins again once the body is whole. So read with `?`, and change nothing before that.
+
+That holds for what fits into memory. A handler that streams calls `call.move_to(.Exchange)` or `call.move_to(.Download)` first and goes on in a lane with threads and places of its own. `.Costly` is a third one, for replies of which the program can afford only a few at once. There a request keeps a thread as long as its client takes, and [the places are shared out](#lanes).
 
 ## A site
 
@@ -85,7 +89,17 @@ Header names and values are checked in `call.set_header`, `http.HeaderBuf` and `
 
 ## Limits
 
-All in `httpd.Config`. When all workers are busy, requests wait in a queue; when that is full or they waited too long, they get 503 with `Retry-After`. At `max_connections` new ones wait in the kernel. A client must move `min_progress` bytes in each `body_ms` or `write_ms` of waiting; `call.limit_wait` changes that for one request and `call.limit_body` its largest body.
+All in `httpd.Config`. `workers`, `exchanges`, `downloads` and `costly` are the threads of the four lanes. When all workers are busy, requests wait in a queue; when that is full or they waited too long, they get 503 with `Retry-After`. At `max_connections` new ones wait in the kernel. A client must move `min_progress` bytes in each `body_ms` or `write_ms` of waiting; `call.limit_wait` changes that for one request and `call.limit_body` its largest body.
+
+A client can be `max_behind` bytes behind with its reply before the handler has to wait for it, and `max_held` is the most that is kept for all of them together. Beyond that, whoever has the most loses the largest.
+
+## Lanes
+
+A request that finds no place in its lane waits for `place_ms`, then gets 503. `Site.who` says for whom it counts, which is the address unless the site knows better, as behind a proxy.
+
+- One address has at most three quarters of a lane.
+- Slow is who moves less than 128 KiB in 8 seconds, or nothing in 4, while the server waits for them. Slow clients keep their place as long as nobody waits for one.
+- If somebody waits, slow ones have at most half of the lane, and half of what one address may have. The slowest of the address with the most places end first.
 
 SIGINT and SIGTERM stop the server: it refuses new connections, closes idle ones and lets running requests finish for `drain_ms`. Requests that are still in the queue get 503 once shutdown begins. A second signal ends the process at once.
 

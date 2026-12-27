@@ -39,7 +39,7 @@ priv fn find_blame(repo: Repository, q: BlameQuery) -> Blame needs { Machine } f
     if !file.kind.is_file() { fail .WrongKind }
     // Git would hold every version of it as a whole.
     if (file.size ?? 0) > MOST_COMPARED { fail .TooLarge { max: MOST_COMPARED } }
-    let args: Vec<str> = ["blame", "--incremental", "-L", "${q.first},+${q.lines}", q.at.hex()]
+    let args: Vec<str> = ["blame", "--incremental", "--no-textconv", "-L", "${q.first},+${q.lines}", q.at.hex()]
     let t = talk_about(repo, Command { args, paths: [q.path.bytes().to_vec()], limit_ms: std.num.max<u64>(q.limit_ms, 1) }, [])?
     let out = Blame { ranges: [], is_cut: false }
     let read = try read_blame(mut t, mut out)

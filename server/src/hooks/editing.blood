@@ -63,11 +63,16 @@ priv fn is_header(text: str) -> bool {
     text.len() <= MOST_HEADER && text.trim() == text
 }
 
+/// Whose doing it is when `account` makes the server ask for a name: a person answers for their agents.
+priv fn owner_of(account: Option<i64>) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT COALESCE((SELECT COALESCE(owner_id, id) FROM accounts WHERE id = $account), $NOBODY)")?
+}
+
 /// Fails if `url` leads to an internal address now. A name that cannot be looked up is fine: its server may
 /// not be there yet, and every delivery looks again.
-priv fn check_place(url: str) needs { Wire } fails { bs.work.Failure } {
+priv fn check_place(url: str, who: bs.access.Subject) needs { Wire, sql.Db } fails { bs.work.Failure } {
     let .Some(place) = read_url(url) else { fail bs.work.Failure.Bad(.BadHookUrl { most: MOST_URL }) }
-    match try find_place(place, LOOKUP_MS) {
+    match try find_place(place, LOOKUP_MS, owner_of(who.account_id())?) {
         .Ok(_) | .Err(.Lookup(_)) => (),
         .Err(.Internal) => fail bs.work.Failure.Bad(.HookInternal { host: place.host }),
     }
@@ -95,7 +100,7 @@ priv fn create_hook(who: bs.access.Subject, home: Home, wish: Wish) -> Hook need
     // Before the name is looked up: nobody else makes the server ask for names.
     require_managing(who, home)?
     let h = wished(usual(), wish)?
-    check_place(h.url)?
+    check_place(h.url, who)?
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         require_managing(who, home)?
         let there = bs.work.number(sql"SELECT count(*) FROM webhooks h WHERE ${at(home)}")?
@@ -119,7 +124,7 @@ priv fn change_hook(who: bs.access.Subject, home: Home, id: i64, wish: Wish) -> 
     let seen = find_hook(home, id)?
     let first = wished(seen, wish)?
     // One whose address stays can be switched off or renamed wherever it leads by now.
-    if first.url != seen.url { check_place(first.url)? }
+    if first.url != seen.url { check_place(first.url, who)? }
     bs.work.write({ tx => provide { sql.InTx(tx) } {
         require_managing(who, home)?
         let before = find_hook(home, id)?

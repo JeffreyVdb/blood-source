@@ -29,6 +29,7 @@ pub fn make_valid(wanted: str) -> Option<str> {
 pub fn numbered(name: str, number: u64) -> str {
     let end = "-$number"
     let most = MOST_IN_ACCOUNT - end.len()
+    // slice: a name is ASCII, see [[check_account]].
     let start = if name.len() > most { name[0..most].clone() } else { name.clone() }
     if !start.is_empty() && is_mark(start.byte(start.len() - 1)) { start = start[0..start.len() - 1].clone() }
     "$start$end"

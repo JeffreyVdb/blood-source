@@ -375,6 +375,7 @@ priv fn any_time(text: str) -> Option<i64> {
     if year < 0 { return .None }
     // From 1800 to 2199, and with the same calendar.
     let near = if year % 400 < 200 { 2000 + year % 400 } else { 1600 + year % 400 }
+    // slice: the fifth byte is a "-", see above.
     let at = (try std.time.parse_rfc3339("$near${text[4..text.len()]}")).ok()?
     .Some(at.ns / 1_000_000 + (year - near) / 400 * 146_097 * bs.db.DAY)
 }

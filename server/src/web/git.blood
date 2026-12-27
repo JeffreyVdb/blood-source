@@ -13,7 +13,7 @@ priv const PUSH: u32 = 3
 pub fn routes() -> Vec<bs.web.Route> {
     [
         bs.web.Route { method: .Get, path: "/{owner}/{repo}/info/refs", id: REFS },
-        bs.web.Route { method: .Post, path: "/{owner}/{repo}/git-upload-pack", id: FETCH },
+        bs.web.Route { method: .Post, path: "/{owner}/{repo}/git-upload-pack", id: FETCH, policy: http.RoutePolicy { body_plan: .Pipe {} } },
         bs.web.Route { method: .Post, path: "/{owner}/{repo}/git-receive-pack", id: PUSH, policy: http.RoutePolicy { body_plan: .Pipe {} } },
     ]
 }
@@ -58,6 +58,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         httpd.Error.Stopping => fail httpd.Error.Stopping,
         httpd.Error.ClientGone => fail httpd.Error.ClientGone,
         httpd.Error.Misuse => fail httpd.Error.Misuse,
+        httpd.Error.Elsewhere => fail httpd.Error.Elsewhere,
     }
 }
 
@@ -209,6 +210,7 @@ priv fn fetch(mut call: httpd.Call) needs { bs.web.Services } fails { No, httpd.
     let found = find(call, who_asks(call)?, .Fetch)?
     let exchange = Exchanging { what: .Fetch, is_zipped: is_zipped(call, .Fetch)? }
     call.limit_body(.Some(MOST_ASKED))
+    if !lists_refs(call, exchange.is_zipped) { call.move_to(.Exchange)? }
     let path = path_of(call, found.repository)?
     let options = bs.vcs.ExchangeOptions { protocol: protocol_of(call), stateless: true }
     let session = bs.vcs.VersionControl.open_session(bs.vcs.Repository.at(path), .Fetch, options) catch { e => fail git_failed(call, e) }
@@ -242,6 +244,7 @@ priv fn push(mut call: httpd.Call) needs { bs.web.Services } fails { No, httpd.E
         }
         fail no(400, "This is no push.")
     }
+    call.move_to(.Exchange)?
     let incoming = bs.pushes.Incoming {
         who: who.clone(), repository: found.repository.id, via: .Http, protocol: protocol_of(call), stateless: true, pump: bs.vcs.PumpOptions { idle_ms: WAIT_MS },
     }
@@ -252,13 +255,34 @@ priv fn push(mut call: httpd.Call) needs { bs.web.Services } fails { No, httpd.E
         .Answered { code, errors } => {
             if code != 0 { log(call, .Info, "git ended a push with code $code", errors.lossy()) }
             if code != 0 && !call.has_reply() && exchange.problem is .None { fail not_understood() }
-            exchange.end(mut call, true)?
+            // Git can send progress and then fail before it reports what became of the refs.
+            // A complete HTTP reply then leaves send-pack waiting for the missing report.
+            exchange.end(mut call, code == 0)?
         },
         .Unknown { reason } => {
             log(call, .Error, "the outcome of a push is unknown to its client", reason)
             exchange.end(mut call, false)?
         },
     }
+}
+
+/// Whether the request asks only for refs, as version 2 of the protocol does before everything else. Such a
+/// one is over in a moment and needs no place among those that last, so `git ls-remote` and a `git fetch`
+/// with nothing to get work also while all of those are taken.
+priv fn lists_refs(call: httpd.Call, is_zipped: bool) -> bool {
+    if !call.has_whole_body() { return false }
+    let start = call.arrived()
+    if !is_zipped { return is_listing(start) }
+    let decoder = std.compress.gzip.Decoder.with_options(std.compress.gzip.Options { max_out: std.u64.MAX })
+    let out: Vec<u8> = []
+    let is_zip = (try decoder.push_bounded(start, 64, mut out)).is_ok()
+    is_zip && is_listing(out)
+}
+
+/// The first line of a request, with its length in front: `0014command=ls-refs`, with or without its end.
+priv fn is_listing(start: [u8]) -> bool {
+    let command = b"command=ls-refs"
+    start.len() > 4 + command.len() && std.bytes.starts_with(start[4..], command)
 }
 
 /// Git ended without a word.

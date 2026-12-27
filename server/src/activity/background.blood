@@ -18,15 +18,17 @@ priv const NEWS: u32 = bs.store.NEW_EVENTS | bs.store.NEW_COUNTS
 pub fn follow_repositories(l: bs.store.Layout) needs { Parts, bs.store.Bell } {
     let compare_at: u64 = 0
     let rubbish = true
+    // What was there at the start may be what ended the server.
+    let old = bs.events.newest() ?? std.i64.MAX
     while !bs.vcs.Engine.is_halted() {
         // Before looking, so that what comes meanwhile ends the wait.
         let seen = bs.store.Bell.heard(NEWS)
         let busy = try {
-            if follow(l)? { compare_at = 0 }
+            if follow(l, old)? { compare_at = 0 }
             let more = false
             if std.sys.Clock.now() >= compare_at || is_somebody_waiting()? {
                 rubbish = true
-                more = catch_up(l)? > 0
+                more = catch_up(l, old)? > 0
                 if !more { compare_at = std.sys.Clock.now() + COMPARE_NS }
             }
             // Nothing rings for what a new count replaced, so it goes before the next sleep.
@@ -52,7 +54,9 @@ priv const MOST_EVENTS: u64 = 500
 ///
 /// The position moves with the counts. An event that brings nothing to count moves it with the next one
 /// that does, or at the end: to look at it again does no harm.
-priv fn follow(l: bs.store.Layout) -> bool needs { Parts } fails { bs.accounts.Problem } {
+///
+/// What came up to the event `old` is done with care, see [[bs.tasks.enter]].
+priv fn follow(l: bs.store.Layout, old: i64) -> bool needs { Parts } fails { bs.accounts.Problem } {
     let behind = false
     loop {
         let events = bs.events.unread(CONSUMER, MOST_EVENTS) catch { e => fail bs.accounts.Problem.Database(e) }
@@ -67,7 +71,11 @@ priv fn follow(l: bs.store.Layout) -> bool needs { Parts } fails { bs.accounts.P
             if found.is_empty() || is_current(found[0]) { continue }
             let s = found[0].clone()
             if s.is_wanted || s.failures > 0 { behind = true; continue }
-            match try add_new(l, s, .Some(e.id)) {
+            // If it has to wait or is left out, that is up to `catch_up`.
+            if e.id <= old && !may_begin(s)? { behind = true; continue }
+            let added = try add_new(l, s, .Some(e.id))
+            if e.id <= old { may_go(s)? }
+            match added {
                 .Ok(true) => { open = 0 },
                 .Ok(false) => { behind = true },
                 .Err(.Stopping) => return behind,
@@ -88,20 +96,36 @@ priv fn is_somebody_waiting() -> bool needs { sql.Db } fails { bs.accounts.Probl
 
 /// Counts every repository that is behind and did not just fail, and what is pushed meanwhile. Answers
 /// how many it took on. Afterwards some can be behind again.
-priv fn catch_up(l: bs.store.Layout) -> u64 needs { Parts } fails { bs.accounts.Problem } {
+priv fn catch_up(l: bs.store.Layout, careful_to: i64) -> u64 needs { Parts } fails { bs.accounts.Problem } {
     let n: u64 = 0
     for old in behind()? {
         if bs.vcs.Engine.is_halted() { break }
         if old.failures > 0 && bs.db.now() < (old.last_error_at ?? 0) + distance(old.failures) { continue }
-        let _ = follow(l)?
+        let _ = follow(l, careful_to)?
         // Much can have happened since the list was made.
         let id = old.id
         let now = states(sql"(r.id = $id)")?
         if now.is_empty() || is_current(now[0]) { continue }
+        if !may_begin(now[0])? { continue }
         bring_up(l, now[0].clone())?
+        may_go(now[0])?
         n += 1
     }
     n
+}
+
+/// Whether the commits of a repository may be counted now, or ended the server when that was tried.
+priv fn may_begin(s: State) -> bool needs { sql.Db, std.sys.Clock, std.Log } fails { bs.accounts.Problem } {
+    match bs.tasks.enter(CONSUMER, s.id) catch { e => fail bs.accounts.Problem.Database(e) } {
+        .Go => true,
+        .Over => { bs.tasks.log_left_out(CONSUMER, "repository", s.id); false },
+        .Wait(_) | .Out => false,
+    }
+}
+
+/// It was counted, or could not be. The server is still there.
+priv fn may_go(s: State) needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.tasks.leave(CONSUMER, s.id) catch { e => fail bs.accounts.Problem.Database(e) }
 }
 
 /// How long to wait after so many failures in a row.

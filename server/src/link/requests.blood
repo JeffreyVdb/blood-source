@@ -18,6 +18,9 @@ pub shareable service Keys {
     /// of [[key_kinds]], and `content` is base64 as `ssh-keygen` writes it: both as in the table
     /// `ssh_keys`.
     fn find(kind: str, content: str) -> Option<i64> fails { NotNow };
+    /// The account that has the key with this number. Sessions are counted for it. This is asked on the
+    /// thread that accepts connections, so it has to be quick.
+    fn owner(key: i64) -> Option<i64> fails { NotNow };
 }
 
 /// A session that a client began over SSH.

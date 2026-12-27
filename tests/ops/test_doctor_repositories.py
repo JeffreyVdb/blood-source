@@ -53,6 +53,22 @@ def what_is_wrong(format):
         assert "that no repository uses any more" in said(data)[0][1]
         db.execute("DELETE FROM purges")
         shutil.rmtree(stray)
+        # Settings that the server did not write, and files that change how Git works.
+        with open(one.path + "/config") as f:
+            settings = f.read()
+        with open(one.path + "/config", "a") as f:
+            f.write('[filter "x"]\n\tsmudge = true\n')
+        problem(all(), "repositories", one.path + "/config. Git obeys them")
+        # Their order is no difference.
+        with open(one.path + "/config", "w") as f:
+            f.write("".join("[" + part for part in reversed(settings.split("[")[1:])))
+        assert said(data)[0][0] == "ok"
+        with open(one.path + "/config", "w") as f:
+            f.write(settings)
+        for name in ("hooks", "info/attributes", "objects/info/alternates"):
+            os.makedirs(f"{one.path}/{name}")
+            problem(all(), "repositories", f"change how Git works: {one.path}/{name}")
+            os.rmdir(f"{one.path}/{name}")
         # A row without a directory.
         os.rename(one.path, top + "/away")
         problem(all(), "repositories", "ann/one")

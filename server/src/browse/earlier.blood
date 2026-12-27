@@ -80,6 +80,7 @@ priv fn decode_answer(raw: [u8], p: Place) -> Option<(bs.vcs.TreePath, bs.vcs.Da
         let line = body[at..end]
         if line.len() <= before { return .None }
         out.entries.push(bs.vcs.Dated {
+            // slice: `line` is longer than `before`, which counts all of these.
             last: id_said(line[0..digits], p)?, kind: kind_with(line[digits + 1..digits + 2])?, id: id_said(line[digits + 3..before - 1], p)?,
             name: bs.vcs.Text.of_bytes(line[before..line.len()]),
         })

@@ -74,10 +74,9 @@ priv fn ssh_session(a: SshSessionArguments) -> Exit needs { Machine } fails { Pr
     let command = variable("SSH_ORIGINAL_COMMAND")
     // The server refuses a command that is too long anyway. A part that is still too long is enough for
     // that, and fits into a frame.
-    let cut = command.floor_char_boundary(bs.link.MOST_COMMAND + 8)
     let visit = bs.link.Visit {
         key: a.key,
-        command: command[0..cut].clone(),
+        command: bs.system.beginning(command, bs.link.MOST_COMMAND + 8),
         protocol: bs.link.clean_protocol(variable("GIT_PROTOCOL")),
         connection: variable("SSH_CONNECTION"),
     }

@@ -205,6 +205,12 @@ def damage_is_found(format):
     return with_data(test, ("one",), format=format)
 
 
+def with_manifest_after(path, change):
+    """The same for a change that touches the manifest too."""
+    change()
+    with_manifest(path, lambda: None)
+
+
 def with_manifest(path, change):
     """Changes files of a backup and makes its manifest agree. So only Git and the database can tell."""
     import hashlib
@@ -399,6 +405,51 @@ def many_blemishes_are_no_damage():
     return with_data(test, ("one",))
 
 
+@repos.in_each_format
+def settings_of_a_backup_are_not_taken_over(format):
+    """They can name programs that Git starts. Verifying and restoring starts none, and neither does what comes after."""
+
+    def test(top, data, there):
+        r, mark = there[0], top + "/ran"
+        path = backup(top, data)["path"]
+        run = f"echo ran >> {mark}; cat"
+
+        def change():
+            with open(f"{path}/{r.below}/config", "a") as f:
+                f.write(f'[core]\n\talternateRefsCommand = "{run}"\n\tfsmonitor = "{run}"\n[filter "x"]\n\tsmudge = "{run}"\n\tclean = "{run}"\n'
+                        f'[diff "x"]\n\ttextconv = "{run}"\n\tcommand = "{run}"\n[gc]\n\trecentObjectsHook = "{run}"\n[include]\n\tpath = {top}/more\n')
+
+        with_manifest(path, change)
+        assert ops.answer("backup", "verify", path)["ok"]
+        ops.run("restore", path, "--data", top + "/new")
+        with open(f"{r.path}/config") as own, open(f"{top}/new/{r.below}/config") as got:
+            assert sorted(own.read().split("\n")) == sorted(got.read().split("\n"))
+        assert not os.path.exists(mark)
+        repos.fsck(f"{top}/new/{r.below}")
+        # Nothing else that changes how Git works is accepted.
+        for name in ("hooks/pre-receive", "info/attributes", "info/grafts", "objects/info/alternates", "shallow", "config.worktree"):
+            bad = f"{top}/bad"
+            shutil.copytree(path, bad)
+
+            def add():
+                file = f"{bad}/{r.below}/{name}"
+                os.makedirs(os.path.dirname(file), exist_ok=True)
+                with open(file, "w") as f:
+                    f.write("x\n")
+                with open(bad + "/manifest.json") as f:
+                    m = json.load(f)
+                m["files"].append({"path": f"{r.below}/{name}", "size": 0, "sha256": ""})
+                with open(bad + "/manifest.json", "w") as f:
+                    json.dump(m, f)
+
+            with_manifest_after(bad, add)
+            assert "does not belong to a repository" in ops.run("restore", bad, "--data", top + "/no", code=1), name
+            assert not os.path.exists(top + "/no/" + r.below)
+            shutil.rmtree(bad)
+
+    return with_data(test, ("one",), format=format)
+
+
 def the_format_of_phase_1():
     """tests/ops/phase1/backup was made by the program of phase 1."""
     with h.scratch() as top:
@@ -457,4 +508,4 @@ def a_missing_git_makes_no_backup():
 
 if __name__ == "__main__":
     h.main([beside_pushes, killed_at_any_moment, what_is_in_it, packs_are_stored_once, damage_is_found, verify_asks_git_and_the_database,
-            a_damaged_repository_does_not_keep_the_others_out, damage_since_the_last_backup, what_a_push_replaced_is_missed, many_blemishes_are_no_damage, the_format_of_phase_1, a_missing_git_makes_no_backup])
+            a_damaged_repository_does_not_keep_the_others_out, damage_since_the_last_backup, what_a_push_replaced_is_missed, many_blemishes_are_no_damage, settings_of_a_backup_are_not_taken_over, the_format_of_phase_1, a_missing_git_makes_no_backup])

@@ -45,6 +45,7 @@ priv fn read_parts(mut t: Talk, limits: DiffLimits, mut out: Diff) -> bool needs
 /// `:100644 100755 <old id> <new id> M`, then one path, or two for a rename.
 priv fn read_raw(mut t: Talk) -> FileDiff needs { Machine } fails { Error } {
     let line = t.until(0)? ?? fail t.broken()
+    if line.is_empty() { fail t.broken() }
     let parts = split_bytes(line[1..line.len()], ' ')
     if parts.len() != 5 || parts[4].is_empty() { fail t.broken() }
     let status = parts[4][0]
@@ -65,6 +66,7 @@ priv fn read_raw(mut t: Talk) -> FileDiff needs { Machine } fails { Error } {
         kind,
         old: if kind is .Added { .None } else { .Some(old) },
         new: if kind is .Deleted { .None } else { .Some(new) },
+        // slice: bytes, and it is not empty, see above.
         similarity: if kind is .Renamed { std.num.min<u64>(number_in(parts[4][1..parts[4].len()]) ?? 100, 100) } else { 100 },
         is_binary: false, additions: 0, deletions: 0, hunks: [], is_cut: false, is_odd,
     }

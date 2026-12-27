@@ -104,6 +104,7 @@ priv fn create_in(who: bs.access.Subject, account: i64, t: NewToken) -> Created 
     let now = bs.db.now()
     if expires_at is .Some(at) && at <= now { fail bs.accounts.Problem.BadExpiry { most_days: .None } }
     let secret = "$PREFIX${bs.secrets.new_text()}"
+    // slice: our own secret, which is longer and ASCII.
     let last_eight = secret[secret.len() - 8..secret.len()].clone()
     let limited = repositories.is_some()
     let id = bs.db.insert(sql"INSERT INTO tokens(account_id, name, secret_hash, last_eight, scopes, is_limited, created_at, expires_at)

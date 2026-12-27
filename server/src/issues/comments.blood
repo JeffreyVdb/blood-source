@@ -67,7 +67,7 @@ priv fn change_comment_in(who: bs.access.Subject, repository: i64, id: i64, body
     check_comment(body)?
     if body == was.body { return was }
     let (by, now) = (who.account_id(), bs.db.now())
-    let _ = bs.work.run(sql"INSERT INTO revisions (issue_id, timeline_id, body, edited_by, edited_at) VALUES (${was.issue_id}, $id, ${was.body}, $by, $now)")?
+    bs.work.keep_text(by, bs.work.Before { issue: was.issue_id, entry: .Some(id), body: was.body.clone() })?
     let _ = bs.work.run(sql"UPDATE timeline SET body = $body, version = version + 1, edited_at = $now, updated_at = $now WHERE id = $id")?
     let _ = bs.work.run(sql"UPDATE issues SET updated_at = $now WHERE id = ${was.issue_id}")?
     bs.references.scan(who, bs.references.Source { repository, issue: was.issue_id, entry: .Some(id) }, body)?

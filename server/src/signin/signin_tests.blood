@@ -399,7 +399,39 @@ test "nobody locks somebody else out where they are signed in" {
         for i in 0..10u64 { let _ = attempt_from("ada", "wrong", "198.51.100.$i") }
         bs.fixtures.pass(901)
         assert attempt_from("ada", GOOD, "198.51.100.77") is .None
-        assert bs.db.number(sql"SELECT count(*) FROM sign_in_failures")? == 1
+        assert bs.db.number(sql"SELECT count(*) FROM sign_in_failures")? == 0
+    }
+}
+
+test "guesses and sign-ins that nobody finishes take no more room than they get" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        bs.fixtures.prepare()?
+        let _ = with_password("ada")?
+        // Nobody had time to look at the password, so nothing is left of it.
+        bs.secrets.SecretsControl.set_busy(true)
+        for i in 0..5u64 { assert attempt_from("n$i", "wrong", "192.0.2.$i") == .Some(.Busy) }
+        bs.secrets.SecretsControl.set_busy(false)
+        assert bs.db.number(sql"SELECT count(*) FROM sign_in_failures")? == 0
+        // Full. The one with the fewest failures goes first, and not the newest.
+        let now = bs.db.now()
+        let _ = bs.db.run(sql"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < $MOST_COUNTED)
+            INSERT INTO sign_in_failures SELECT randomblob(32), 1 + i % 5, $now - 1000 FROM n")?
+        assert attempt_from("ada", "wrong", "192.0.2.7") == .Some(.WrongPassword)
+        assert bs.db.number(sql"SELECT count(*) FROM sign_in_failures")? == MOST_COUNTED
+        assert bs.db.number(sql"SELECT count(*) FROM sign_in_failures WHERE last_at = $now")? == 2
+
+        let first = SignIn.begin(Begin { address: "198.51.100.1" })?
+        let other = SignIn.begin(Begin { address: "198.51.100.2" })?
+        bs.fixtures.pass(1)
+        for _ in 0..100u64 { let _ = SignIn.begin(Begin { address: "198.51.100.1" })? }
+        assert bs.db.number(sql"SELECT count(*) FROM sign_ins")? == 101
+        assert why(try SignIn.resume(first.state, first.browser)) == .Some(.BadSignIn)
+        let _ = SignIn.resume(other.state, other.browser)?
+        let _ = bs.db.run(sql"WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < $MOST_AWAY)
+            INSERT INTO sign_ins (state_hash, browser_hash, nonce, verifier, return_to, expires_at) SELECT randomblob(32), randomblob(32), '', '', '/', $now + 100000 FROM n")?
+        let last = SignIn.begin(Begin { address: "198.51.100.3" })?
+        assert bs.db.number(sql"SELECT count(*) FROM sign_ins")? == MOST_AWAY
+        let _ = SignIn.resume(last.state, last.browser)?
     }
 }
 

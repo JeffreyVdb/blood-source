@@ -57,7 +57,8 @@ priv fn reply_failure(mut call: httpd.Call, e: httpd.Error) needs { httpd.Io } f
         .BadBody => reply_error(mut call, 400, .BadChunks)?,
         .TooSlow => reply_error(mut call, 408, .SlowBody)?,
         .Stopping => reply_error(mut call, 503, .Stopping)?,
-        .ClientGone | .Misuse => fail e,
+        // The last one is no failure: the request begins again in another lane.
+        .ClientGone | .Misuse | .Elsewhere => fail e,
     }
 }
 

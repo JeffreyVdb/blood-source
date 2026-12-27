@@ -82,6 +82,8 @@ layer KeysIn(path: str): bs.link.Keys needs { std.sys.Fs } {
         }
         .None
     }
+    /// The account 1 has the keys 1, 11, 21 and so on.
+    fn owner(key: i64) -> Option<i64> fails { bs.link.NotNow } { .Some(key % 10) }
 }
 
 layer Echo: bs.link.Admin {

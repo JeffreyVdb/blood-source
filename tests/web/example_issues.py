@@ -95,6 +95,13 @@ body:
     attributes:
       label: Log
       render: text
+  - type: input
+    id: words
+    attributes:
+      label: In a few words
+    validations:
+      # Some texts keep this busy for longer than anybody lives.
+      regex: '^(\w+\s?)+$'
   - type: checkboxes
     id: rules
     attributes:

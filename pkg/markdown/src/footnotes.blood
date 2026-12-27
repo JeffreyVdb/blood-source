@@ -79,6 +79,7 @@ priv fn split_notes(source: str) -> Option<(str, Notes, str)> {
         if fence.0 == 0 && !deep {
             let n = note_len(line, i)
             if n > 0 && at(line, i + n) == ':' {
+                // slice: bytes, and `note_len` counted them.
                 let name = std.text.from_utf8_lossy(line[i + 2..i + n - 1])
                 let key = std.text.lower(name)
                 let body = std.bytes.Bytes.new()
@@ -124,6 +125,7 @@ priv fn split_notes(source: str) -> Option<(str, Notes, str)> {
         } else if c == '[' && fence.0 == 0 && find(line, b"]:") is .Some(colon) {
             links.push_bytes(line)
             // The address may stand on the next line.
+            // slice: the two bytes that were found.
             if is_blank(line[colon + 2..line.len]) { links.push_bytes(s[next..std.num.min(std.bytes.find_byte(s, next, s.len, 10) + 1, s.len)]) }
             links.push_byte('\n')
         }
@@ -191,6 +193,7 @@ priv fn with_marks(s: [u8], known: std.Map<str, u64>) -> std.bytes.Bytes {
             continue
         }
         let n = if s[i] == '[' { note_len(s, i) } else { 0 }
+        // slice: bytes, and `note_len` counted them.
         if n > 0 && known.lookup(std.text.lower(std.text.from_utf8_lossy(s[i + 2..i + n - 1]))) is .Some(k) {
             out.push_bytes(s[done..i])
             out.push_bytes(MARK_OPEN)
