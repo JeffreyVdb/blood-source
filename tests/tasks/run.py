@@ -13,7 +13,6 @@ BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. Its timing ca
 import collections
 import concurrent.futures
 import contextlib
-import ctypes
 import json
 import os
 import platform
@@ -33,6 +32,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tests"))
 from accounts import run as accounts  # noqa: E402
 from git.world import World as GitWorld  # noqa: E402
+from programs import write_program  # noqa: E402
 
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "25"))
 SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", random.randrange(1 << 32)))
@@ -405,27 +405,36 @@ def test_the_release(world):
 IOPRIO_GET = {"x86_64": 252, "aarch64": 31}[platform.machine()]
 
 
-def priorities(server, word, until):
-    """Nice values and classes for the disk of the processes of Git with this word, below a server."""
-    libc, seen = ctypes.CDLL(None, use_errno=True), set()
-    while not until():
-        try:
-            children = Path(f"/proc/{server}/task/{server}/children").read_text().split()
-            for thread in Path(f"/proc/{server}/task").iterdir():
-                children += (thread / "children").read_text().split()
-            for pid in set(children):
-                if word.encode() in Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0"):
-                    io = libc.syscall(IOPRIO_GET, 1, int(pid))
-                    seen.add((os.getpriority(os.PRIO_PROCESS, int(pid)), io >> 13))
-        except (OSError, ValueError):
-            pass
-    return seen
+def measure_git(top):
+    """Record the priorities Git inherits. The server lowers them after spawning the child,
+    before writing or closing its input. Wait for that handoff without consuming a byte."""
+    program = top / "measure-git"
+    write_program(program, f"""#!{sys.executable}
+import os
+import sys
+
+for word in ("pack-objects", "upload-pack"):
+    if word in sys.argv:
+        import ctypes
+        import select
+        if word == "pack-objects":
+            assert select.select([0], [], [], 30)[0]
+        io = ctypes.CDLL(None).syscall({IOPRIO_GET}, 1, 0)
+        with open(os.path.join(os.path.dirname(__file__), word), "a") as out:
+            print(os.getpriority(os.PRIO_PROCESS, 0), io >> 13, file=out)
+os.execvp("git", ["git", *sys.argv[1:]])
+""")
+    return program
+
+
+def priorities(path):
+    return {tuple(map(int, line.split())) for line in path.read_text().splitlines()}
 
 
 def test_packing_leaves_room_for_others(world):
     """Through the address that Forgejo has for it. Git that somebody waits for keeps its place."""
     accounts.BINARY = Path(BINARY)
-    w = GitWorld(world.top, people=("ada", "bob"), ssh=False)
+    w = GitWorld(world.top, people=("ada", "bob"), ssh=False, config=f'[git]\nprogram = "{measure_git(world.top)}"\n')
     try:
         w.start()
         ids = [w.create(name, who="bob")["id"] for name in ("one", "two")]
@@ -447,14 +456,14 @@ def test_packing_leaves_room_for_others(world):
         w.ask("bob", "POST", "admin/cron/git_gc_repos", want=403)
         w.ask("ada", "POST", "admin/cron/cleanup", want=404)
         w.ask("ada", "POST", "admin/cron/git_gc_repos", want=204)
-        pid = w.server.process.pid
-        behind = priorities(pid, "pack-objects", packed)
+        wait(packed, seconds=120)
+        behind = priorities(world.top / "pack-objects")
         # The idle class is 3. A container may refuse it.
         assert behind and all(nice == 19 and io in (0, 2, 3) for nice, io in behind), behind
         wait(lambda: runs() == 1)
-        clone = w.start_git("bob", "clone", "-q", w.url("bob/one", "bob", "http"), w.work / "clone")
-        ahead = priorities(pid, "upload-pack", lambda: clone.poll() is not None)
-        assert clone.returncode == 0 and all(nice == os.getpriority(os.PRIO_PROCESS, 0) for nice, _ in ahead), ahead
+        w.git("bob", "clone", "-q", w.url("bob/one", "bob", "http"), w.work / "clone")
+        ahead = priorities(world.top / "upload-pack")
+        assert ahead and all(nice == os.getpriority(os.PRIO_PROCESS, 0) for nice, _ in ahead), ahead
         assert len(ids) == 2 and w.server.stop() == 0
         return f"nice value and class for the disk: {sorted(behind)} for packing, {sorted(ahead)} for a clone"
     finally:
