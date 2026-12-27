@@ -1,6 +1,6 @@
 # copenssl
 
-The system's OpenSSL for Blood: random bytes, SHA-256, scrypt, signatures by public keys, and HTTPS requests.
+The system's OpenSSL for Blood: random bytes, SHA-256, HMAC, AES-256-GCM, scrypt, signatures by public keys, and requests over HTTPS and HTTP.
 
 ```blood
 provide { copenssl.Sys } {
@@ -20,8 +20,10 @@ Nothing links to OpenSSL and its headers are not needed to build. The first call
 - `verify` returns only if the signature is right. A key that is too short, an error of OpenSSL and a wrong signature are all failures.
 - RSA keys have 2048 to 8192 bits.
 - `scrypt` takes turns: no more than `at_once` run in the process, and others wait up to `wait_ms`, then get `Busy`.
-- `send` makes one request on a connection of its own, with TLS 1.2 or newer. It checks the certificate and the host name. One time limit holds for everything, from the lookup of the name to the last byte. If a host has several addresses, each gets a fair share of the time.
-- An answer that is too large, ends early or is ambiguous about its length is a failure. Redirects are not followed.
+- `seal` encrypts and `unseal` decrypts with AES-256-GCM. `unseal` gives nothing back if a bit differs.
+- `look_up` answers every address of a name, and `Request.address` says which one to connect to. So a caller can look at the addresses first, and nobody can change them in between. The certificate, SNI and `Host` go by the name all the same.
+- `send` makes one request on a connection of its own, with TLS 1.2 or newer unless `secure` is off. It checks the certificate and the host name. One time limit holds for everything, from the lookup of the name to the last byte. If a host has several addresses, each gets a fair share of the time.
+- An answer that is too large, ends early or is ambiguous about its length is a failure. With `any_body`, only the headers have to be right. Redirects are not followed.
 - `Failure.kind` tells apart a name without an address, no connection, a certificate that is refused, and time that ran out. `Failure.why` has the reason of OpenSSL or of the system, and never a key, a password or content.
 - A server that closes the connection does not end the program with SIGPIPE.
 

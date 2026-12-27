@@ -322,11 +322,22 @@ priv fn differences(l: bs.store.Layout, r: KnownRepository) -> Difference needs 
     let table = known_refs(l.database, r.id) catch { csqlite.Failure { .. } => return .Same }
     try {
         let now = bs.vcs.VersionControl.all_refs(repo)?.targets
-        let same = now.len() == table.len()
+        // One that belongs to no merge request any more is in nobody's way.
+        let heads: std.Set<str> = std.Set.new()
+        for k in table { if k.name.starts_with(HEADS_OF_MERGES) || k.name.starts_with(ALL_HEADS_OF_MERGES) { heads.insert(k.name.clone()) } }
+        if !heads.is_empty() {
+            for prefix in [HEADS_OF_MERGES, ALL_HEADS_OF_MERGES] {
+                for r in bs.vcs.VersionControl.list_refs(repo, bs.vcs.RefQuery { prefix: prefix.clone(), limit: 1_000_000 })?.refs {
+                    if heads.contains(r.name.full()) { now.insert(r.name.full(), r.target.hex()) }
+                }
+            }
+        }
+        // What a push replaced is not where it was, and that is right. It only must not be lost.
+        let same = now.len() == table.count({ k => !k.is_replaced })
         let lost: Vec<str> = []
         for k in table {
             if now.lookup(k.name) == .Some(k.target.clone()) { continue }
-            same = false
+            if !k.is_replaced { same = false }
             let id = bs.vcs.ObjectId.parse(k.target)
             if id is .Some(o) && bs.vcs.VersionControl.is_reachable(repo, o)? { continue }
             lost.push(bs.system.quoted(k.name))

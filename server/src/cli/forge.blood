@@ -1,0 +1,311 @@
+/// Talking to a server over HTTP, for the commands about issues and merge requests. They run anywhere, with a
+/// token, and use the API as every other client does. The server decides what they may do.
+namespace bs.cli
+
+/// How to reach a repository on a server.
+@derive(cli.Command)
+pub struct Far {
+    @cli.Command(value_name: "URL", section: "Server Options", help: "The address of the server [default: BLOOD_SOURCE_URL]")
+    pub server: Option<str>,
+    @cli.Command(value_name: "OWNER/NAME", section: "Server Options", help: "The repository [default: BLOOD_SOURCE_REPOSITORY, or where a remote of the current directory leads on that server]")
+    pub repo: Option<str>,
+    @cli.Command(value_name: "FILE", section: "Server Options", help: "Read the token from the first line of FILE [default: BLOOD_SOURCE_TOKEN, or the file in BLOOD_SOURCE_TOKEN_FILE]")
+    pub token_file: Option<str>,
+    @cli.Command(section: "Server Options", help: "Read the token from standard input")
+    pub token_stdin: bool,
+    @cli.Command(value_name: "FILE", section: "Server Options", help: "Trust the authorities in FILE for HTTPS instead of those of the system")
+    pub ca_file: Option<str>,
+}
+
+/// The variables that these commands read. They are no settings of the server.
+priv const URL_VARIABLE: str = "BLOOD_SOURCE_URL"
+priv const REPOSITORY_VARIABLE: str = "BLOOD_SOURCE_REPOSITORY"
+priv const TOKEN_VARIABLE: str = "BLOOD_SOURCE_TOKEN"
+priv const TOKEN_FILE_VARIABLE: str = "BLOOD_SOURCE_TOKEN_FILE"
+
+/// How long a request may take. A merge of a large repository takes a while.
+priv const PATIENCE_MS: u32 = 120_000
+priv const MOST_ANSWER: u64 = 33_554_432
+priv const MOST_DIFF: u64 = 268_435_456
+
+priv const OUR_API: str = "/api/blood-source/v1"
+
+/// Where a server is.
+@derive(Eq, Show)
+pub struct Site { pub is_plain: bool, pub host: str, pub port: u16, pub path: str }
+
+/// A server, and who asks.
+pub struct Forge { pub site: Site, token: Option<str>, ca_file: Option<str> }
+
+/// A repository there.
+pub struct Desk { pub forge: Forge, pub owner: str, pub name: str }
+
+pub fn Site.text(s: Site) -> str {
+    let usual = if s.is_plain { 80u16 } else { 443 }
+    let host = if s.host.contains(":") { "[${s.host}]" } else { s.host.clone() }
+    "http${if s.is_plain { "" } else { "s" }}://$host${if s.port == usual { "" } else { ":${s.port}" }}${s.path}"
+}
+
+/// Reads `https://host:port/path`. `None` if it is something else, or has a name or password in it.
+pub fn read_site(text: str) -> Option<Site> {
+    let low = std.text.ascii_lower_str(text)
+    let is_plain = low.starts_with("http://")
+    if !is_plain && !low.starts_with("https://") { return .None }
+    let rest = text[if is_plain { 7u64 } else { 8 }..text.len()].clone()
+    let slash = std.bytes.find_byte(rest, 0, rest.len(), '/')
+    let (place, path) = (rest[0..slash].clone(), rest[slash..rest.len()].clone())
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    for i in 0..path.len() { if path.byte(i) <= ' ' || path.byte(i) >= 0x7f || path.byte(i) == '?' || path.byte(i) == '#' { return .None } }
+    let (host, port) = split_place(place)?
+    .Some(Site { is_plain, host, port: port ?? (if is_plain { 80 } else { 443 }), path })
+}
+
+/// `host`, `host:port` or `[::1]:port`.
+priv fn split_place(place: str) -> Option<(str, Option<u16>)> {
+    let end = if place.starts_with("[") { std.bytes.find_byte(place, 0, place.len(), ']') + 1 } else { std.bytes.find_byte(place, 0, place.len(), ':') }
+    if end > place.len() { return .None }
+    let host = if place.starts_with("[") { place[1..end - 1].clone() } else { place[0..end].clone() }
+    if host == "" { return .None }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' && c != ':' { return .None }
+    }
+    if end == place.len() { return .Some((std.text.ascii_lower_str(host), .None)) }
+    if place.byte(end) != ':' { return .None }
+    let port = (try std.num.parse_u64(place[end + 1..place.len()])).ok()?
+    if port == 0 || port > 65_535 { return .None }
+    .Some((std.text.ascii_lower_str(host), .Some(port.to_u16())))
+}
+
+/// Reads `owner/name`.
+priv fn read_repository(text: str) -> Option<(str, str)> {
+    let parts = text.split("/")
+    if parts.len() != 2 { return .None }
+    for p in parts {
+        if p == "" || p == "." || p == ".." { return .None }
+        for i in 0..p.len() {
+            let c = p.byte(i)
+            if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' { return .None }
+        }
+    }
+    .Some((parts[0].clone(), parts[1].clone()))
+}
+
+/// The host and the repository that a remote of Git leads to: `https://…`, `ssh://…` or `git@host:owner/name`.
+priv fn read_remote(url: str, prefix: str) -> Option<(str, str, str)> {
+    let at = url.find("://") ?? url.len()
+    let (host, path) = if at < url.len() {
+        let scheme = std.text.ascii_lower_str(url[0..at].clone())
+        if scheme != "http" && scheme != "https" && scheme != "ssh" { return .None }
+        let rest = url[at + 3..url.len()].clone()
+        let slash = std.bytes.find_byte(rest, 0, rest.len(), '/')
+        if slash == rest.len() { return .None }
+        // What may stand before `@` is for Git. It is not looked at, and nobody prints it.
+        let (host, _) = split_place(after_at(rest[0..slash].clone()))?
+        let path = rest[slash..rest.len()].clone()
+        (host, if scheme != "ssh" && prefix != "" && path.starts_with("$prefix/") { path[prefix.len()..path.len()].clone() } else { path })
+    } else {
+        let colon = std.bytes.find_byte(url, 0, url.len(), ':')
+        if colon == url.len() || url[0..colon].contains("/") { return .None }
+        let (host, _) = split_place(after_at(url[0..colon].clone()))?
+        (host, url[colon + 1..url.len()].clone())
+    }
+    while path.starts_with("/") { path = path[1..path.len()].clone() }
+    while path.ends_with("/") { path = path[0..path.len() - 1].clone() }
+    if path.ends_with(".git") { path = path[0..path.len() - 4].clone() }
+    let (owner, name) = read_repository(path)?
+    .Some((host, owner, name))
+}
+
+priv fn after_at(text: str) -> str {
+    let from: u64 = 0
+    for i in 0..text.len() { if text.byte(i) == '@' { from = i + 1 } }
+    text[from..text.len()].clone()
+}
+
+/// The server and the token, from the options and the environment.
+pub fn reach(a: Far) -> Forge needs { Machine } fails { Problem } {
+    let url = a.server ?? given_variable(URL_VARIABLE) ?? fail Problem {
+        what: "It is not said which server to ask.", next: "Name it with --server https://git.example.com, or set $URL_VARIABLE.", exit: .Misused,
+    }
+    let site = read_site(url) ?? fail Problem {
+        what: "${bs.system.quoted(url)} is not the address of a server.", next: "Write it like https://git.example.com, without a name or password in it.", exit: .Misused,
+    }
+    let token = read_token(a)?
+    if site.is_plain && token is .Some(_) && !is_this_machine(site.host) {
+        warn("The token goes to ${site.host} without encryption. Use https:// if the server has it.")
+    }
+    Forge { site, token, ca_file: a.ca_file.clone() }
+}
+
+priv fn is_this_machine(host: str) -> bool { host == "localhost" || host.starts_with("127.") || host == "::1" }
+
+/// The same with a repository.
+pub fn reach_repository(a: Far) -> Desk needs { Machine } fails { Problem } {
+    let forge = reach(a)?
+    let named = a.repo ?? given_variable(REPOSITORY_VARIABLE) ?? ""
+    let (owner, name) = if named != "" {
+        read_repository(named) ?? fail Problem { what: "${bs.system.quoted(named)} is not a repository.", next: "Write it as OWNER/NAME.", exit: .Misused }
+    } else { from_remotes(forge.site)? }
+    Desk { forge, owner, name }
+}
+
+priv fn given_variable(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value == "" { .None } else { .Some(value.clone()) }
+}
+
+priv fn read_token(a: Far) -> Option<str> needs { Machine } fails { Problem } {
+    if a.token_file is .Some(_) && a.token_stdin {
+        fail Problem { what: "--token-file and --token-stdin cannot go together.", next: "Choose one of them.", exit: .Misused }
+    }
+    let text = if a.token_file is .Some(path) { read_small(path, "token")? } else if a.token_stdin {
+        let bytes = std.sys.Stdio.read_all_bytes(MOST_SMALL) catch {
+            _ => fail Problem { what: "The token could not be read from standard input.", next: "Write one line to it.", exit: .Misused },
+        }
+        small_text(bytes.view_of(), "token")?
+    } else if given_variable(TOKEN_VARIABLE) is .Some(t) { t } else if given_variable(TOKEN_FILE_VARIABLE) is .Some(path) { read_small(path, "token")? } else { return .None }
+    let token = text.split("\n")[0].trim().clone()
+    if token == "" { fail Problem { what: "The token is empty.", next: "Create one in the settings of your account, and write it there.", exit: .Misused } }
+    for i in 0..token.len() {
+        // It is not shown: it can be nearly right.
+        if token.byte(i) <= ' ' || token.byte(i) >= 0x7f { fail Problem { what: "The token has characters that no token has.", next: "Check that it is the right text.", exit: .Misused } }
+    }
+    .Some(token)
+}
+
+/// The repository that a remote of the current directory names on this server. Only the server that was named
+/// is ever asked: a remote says which repository, and never where the token goes.
+priv fn from_remotes(site: Site) -> (str, str) needs { Machine } fails { Problem } {
+    let next = "Name the repository with --repo OWNER/NAME, or set $REPOSITORY_VARIABLE."
+    let said = ask_git(["remote", "-v"]) ?? fail Problem { what: "It is not said which repository to ask for, and the current directory is not a clone of one.", next, exit: .Misused }
+    let found: Vec<(str, str)> = []
+    for line in said.split("\n") {
+        let words = std.text.split_whitespace(line)
+        if words.len() < 3 || words[2] != "(fetch)" { continue }
+        let .Some((host, owner, name)) = read_remote(words[1], site.path) else { continue }
+        if host != site.host { continue }
+        if words[0] == "origin" { return (owner, name) }
+        if !found.any({ f => f.0 == owner && f.1 == name }) { found.push((owner, name)) }
+    }
+    if found.len() == 1 { return (found[0].0.clone(), found[0].1.clone()) }
+    if found.is_empty() { fail Problem { what: "No remote of the current directory leads to ${site.host}.", next, exit: .Misused } }
+    fail Problem { what: "Several remotes of the current directory lead to ${site.host}.", details: ["${f.0}/${f.1}" for f in found], next, exit: .Misused }
+}
+
+/// What Git answers in the current directory, or `None` if it fails or is not there.
+priv fn ask_git(words: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let command = std.sys.Command { args: words.clone(), timeout_ns: 10_000_000_000, ..std.sys.command("git") }
+    let done: Option<std.sys.Output> = try std.sys.Process.run(command)
+    if done is .Some(d) { .Some(d.stdout.trim_end().clone()) } else { .None }
+}
+
+/// What a server answered with success.
+pub struct Reply { pub body: str, pub total: i64 }
+
+/// The shape of every error of the API.
+@derive(std.Json)
+priv struct Refused { code: Option<str>, message: Option<str> }
+
+pub fn Desk.path(d: Desk) -> str { "/repos/${d.owner}/${d.name}" }
+
+/// Sends a request below the address of the server. Anything but success is a [[Problem]].
+pub fn Forge.ask(f: Forge, method: copenssl.Method, target: str, body: str) -> Reply needs { Machine } fails { Problem } { send_to(f, method, target, body, MOST_ANSWER)? }
+
+priv fn send_to(f: Forge, method: copenssl.Method, target: str, body: str, most: u64) -> Reply needs { Machine } fails { Problem } {
+    let headers: Vec<(str, str)> = [("Accept", "application/json"), ("User-Agent", "blood-source/${bs.build_info.VERSION}")]
+    if body != "" { headers.push(("Content-Type", "application/json")) }
+    if f.token is .Some(t) { headers.push(("Authorization", "token $t")) }
+    let request = copenssl.Request { method, secure: !f.site.is_plain, host: f.site.host.clone(), port: f.site.port, target: "${f.site.path}$target", headers, body: body.clone() }
+    let reply = copenssl.send(request, f.ca_file, copenssl.Limits { time_ms: PATIENCE_MS, max_body: most }) catch { e => fail not_reached(f.site, e, method != .Get) }
+    let text = std.text.from_utf8_lossy(reply.body)
+    if reply.status >= 200 && reply.status < 300 {
+        return Reply { body: text, total: std.num.parse_i64(reply.header("x-total-count") ?? "") ?? 0 }
+    }
+    // A proxy in front of the server may answer in its own way.
+    let said = (try std.json.decode<Refused>(text)).ok() ?? Refused { code: .None, message: .None }
+    fail refusal(f, reply.status, said.code ?? "", said.message)
+}
+
+/// Why there is no answer. `changes` is whether the request may have done something all the same.
+priv fn not_reached(site: Site, f: copenssl.Failure, changes: bool) -> Problem {
+    let why = safe(f.why)
+    let begun = changes && (f.kind is .Timeout | .Cut | .Reply | .TooLarge)
+    let next: str = if begun { "It is not known whether the server did it. Look before you try again." } else {
+        match f.kind {
+            .Certificate => "If its authority is your own, name it with --ca-file.",
+            .CaFile | .Usage => "Correct it and run the command again.",
+            .TooLarge => "Ask for less at once.",
+            _ => "Check the address and that the server runs, then run the command again.",
+        }
+    }
+    Problem { what: "No answer from ${site.text()}: $why.", next, exit: if f.kind is .CaFile | .Usage { .Misused } else { .Unreachable } }
+}
+
+/// What the server refused, with its own words, and what to do now.
+priv fn refusal(f: Forge, status: u64, code: str, message: Option<str>) -> Problem {
+    let what = if message is .Some(m) { safe(m) } else { "The server answered with status $status, and does not seem to be Blood Source." }
+    let token = if f.token is .None { "Create a token in the settings of your account, and set $TOKEN_VARIABLE." } else { "" }
+    let (exit, next): (Exit, str) = match status {
+        401 => (.NotAllowed, if token != "" { token } else { "The token does not work. Create a new one in the settings of your account." }),
+        403 => (.NotAllowed, if token != "" { token } else { "Use a token of an account that may do this, with the scope for it." }),
+        404 => (.NotThere, "Check the server, the repository and the number.${if token != "" { " What is private needs a token: set $TOKEN_VARIABLE." } else { " The token may also lack the right to see it." }}"),
+        307 | 301 | 302 | 308 => if code == "repository-renamed" { (.NotThere, "Ask for it by its new name, and change the remote of your clone.") }
+            else { (.Unreachable, "The server leads elsewhere. Use the address that a browser ends at.") },
+        405 | 409 | 423 => (.NotNow, "Look at it again with \"show\", which says what is in the way."),
+        400 | 413 | 422 => (.Misused, "Correct it and run the command again."),
+        429 | 503 | 504 => (.Unreachable, "Try again in a moment."),
+        _ => (.Failed, "Look into the log of the server."),
+    }
+    Problem { what, next, exit }
+}
+
+/// Decodes what the server sent.
+priv fn understood<T: std.Json>(text: str) -> T fails { Problem } {
+    std.json.decode<T>(text) catch {
+        _ => fail Problem { what: "The server answered something that this program does not understand.", next: "Check that both have the same version, and that the address is that of Blood Source." },
+    }
+}
+
+/// Text of others that cannot drive a terminal.
+priv fn safe(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        out.push_byte(if (c < ' ' && c != '\n' && c != '\t') || c == 127 { '?' } else { c })
+    }
+    bs.system.without_hazards(out.to_str() ?? "")
+}
+
+/// `text` for the query of an address.
+priv fn escaped(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if std.text.is_ascii_alnum(c) || c == '-' || c == '.' || c == '_' || c == '~' { out.push_byte(c) } else {
+            out.push_byte('%')
+            out.push_hex(c.to_u64(), 2, .Upper)
+        }
+    }
+    out.to_str() ?? ""
+}
+
+/// The text that somebody writes: from an option, from a file, or from standard input for `-`.
+@derive(cli.Command)
+pub struct Words {
+    @cli.Command(value_name: "TEXT", help: "The text, in Markdown")
+    pub body: Option<str>,
+    @cli.Command(value_name: "FILE", help: "Read the text from FILE, or from standard input if it is \"-\"")
+    pub body_file: Option<str>,
+}
+
+priv fn read_words(w: Words, takes_stdin: bool) -> Option<str> needs { Machine } fails { Problem } {
+    if w.body is .Some(_) && w.body_file is .Some(_) { fail Problem { what: "--body and --body-file cannot go together.", next: "Choose one of them.", exit: .Misused } }
+    if w.body is .Some(text) { return .Some(text.clone()) }
+    let .Some(path) = w.body_file else { return .None }
+    if path != "-" { return .Some(read_small(path, "text")?) }
+    if takes_stdin { fail Problem { what: "Standard input cannot be both the token and the text.", next: "Give the token with --token-file or $TOKEN_VARIABLE.", exit: .Misused } }
+    let bytes = std.sys.Stdio.read_all_bytes(MOST_SMALL + 1) catch { _ => fail Problem { what: "The text could not be read from standard input, or is larger than $MOST_SMALL bytes.", next: "Write a shorter text.", exit: .Misused } }
+    if bytes.len() > MOST_SMALL { fail Problem { what: "The text is larger than $MOST_SMALL bytes.", next: "Write a shorter text.", exit: .Misused } }
+    .Some(small_text(bytes.view_of(), "text")?)
+}

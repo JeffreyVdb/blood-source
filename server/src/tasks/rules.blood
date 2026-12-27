@@ -1,0 +1,41 @@
+/// When something that repeats is due next.
+namespace bs.tasks
+
+@derive(Copy, Eq, Show)
+pub enum Rule {
+    /// So many milliseconds after the last time.
+    Every(i64),
+    Cron(schedule.CronSchedule),
+}
+
+/// The longest distance of `@every`.
+priv const MOST_EVERY: i64 = 366 * bs.db.DAY
+
+/// Reads `@every 1h30m`, with hours, minutes and seconds, or five fields as in cron.
+priv fn read_rule(text: str) -> Option<Rule> {
+    if !text.starts_with("@every ") { return .Some(.Cron(schedule.CronSchedule.parse(text) ?? return .None)) }
+    let left = text["@every ".len()..text.len()].trim()
+    let all: i64 = 0
+    while !left.is_empty() {
+        let end: u64 = 0
+        while end < left.len() && left.byte(end) >= '0' && left.byte(end) <= '9' { end += 1 }
+        // More digits than any time has.
+        if end == 0 || end > 9 || end == left.len() { return .None }
+        let unit: i64 = match left.byte(end) { 'h' => 3_600_000, 'm' => bs.db.MINUTE, 's' => 1000, _ => return .None }
+        all += (std.num.parse_i64(left[0..end]) ?? return .None) * unit
+        if all > MOST_EVERY { return .None }
+        left = left[end + 1..left.len()].clone()
+    }
+    if all < 1000 { .None } else { .Some(.Every(all)) }
+}
+
+/// The next time after `now`, both in milliseconds since 1970.
+pub fn Rule.after(r: Rule, now: i64) -> i64 {
+    match r {
+        .Every(distance) => now + distance,
+        .Cron(c) => {
+            let next = c.next_after_utc(std.num.clamp<i64>(now, 0, 9_000_000_000_000) * 1_000_000) ?? return now + MOST_EVERY
+            next / 1_000_000
+        },
+    }
+}

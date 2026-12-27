@@ -63,3 +63,42 @@ priv fn read_networks(text: str) -> Result<Vec<Network>, str> {
     }
     .Ok(out)
 }
+
+/// Hosts by their names, addresses, or networks.
+@derive(Eq, Show)
+pub struct Hosts {
+    /// In lower case. `*.example.com` stands for every name below `example.com`.
+    pub names: Vec<str> = [],
+    pub networks: Vec<Network> = [],
+}
+
+/// Whether `host`, a name in lower case, is named.
+pub fn Hosts.has_name(h: Hosts, host: str) -> bool {
+    h.names.any({ n => n == host || (n.starts_with("*.") && host.len() + 1 > n.len() && host.ends_with(n[1..n.len()])) })
+}
+
+pub fn Hosts.has_address(h: Hosts, ip: std.sys.IpAddr) -> bool { h.networks.any({ n => n.contains(ip) }) }
+
+/// Names, addresses and prefixes with commas between them, or `none`.
+priv fn read_hosts(text: str) -> Result<Hosts, str> {
+    let out = Hosts {}
+    if text == "" || text == "none" { return .Ok(out) }
+    for part in text.split(",") {
+        let one = std.text.ascii_lower_str(part.trim())
+        if read_network(one) is .Some(n) { out.networks.push(n); continue }
+        let bare = if one.starts_with("*.") { one[2..one.len()].clone() } else { one.clone() }
+        let plain = bare != "" && !bare.starts_with(".") && !bare.starts_with("-")
+        // An address that was written wrongly must not pass as a name.
+        let has_letter = false
+        for i in 0..bare.len() {
+            let c = bare.byte(i)
+            if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' { plain = false }
+            if c >= 'a' && c <= 'z' { has_letter = true }
+        }
+        if !plain || !has_letter {
+            return .Err("Write names, addresses or prefixes with commas between them, such as ci.example.com, *.example.com, 10.1.0.0/16, or none.")
+        }
+        out.names.push(one)
+    }
+    .Ok(out)
+}

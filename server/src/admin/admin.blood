@@ -38,6 +38,13 @@ pub enum Task {
     CountAgain { repository: Option<str> },
     /// How far that is.
     Counted { repository: Option<str> },
+    /// Tasks of the server and what repeats.
+    ListTasks { state: Option<bs.tasks.State>, page: u64 },
+    ShowTask { id: i64 },
+    /// Makes one due now, with all its tries.
+    RunTask { id: i64 },
+    /// The same for something that repeats, or that only people start.
+    StartTask { kind: str },
 }
 
 @derive(std.Json, Copy, Eq, Show)
@@ -56,6 +63,8 @@ pub enum Answer {
     Order { order: i64 },
     Maintained(bs.maintenance.Progress),
     Counting(bs.activity.Progress),
+    Tasks { schedules: Vec<bs.tasks.ScheduleState>, tasks: Vec<bs.tasks.TaskState>, total: i64 },
+    OneTask(bs.tasks.TaskState),
     /// It was not done.
     Refused(Refused),
 }
@@ -141,13 +150,13 @@ pub struct Refused {
 /// What [[run]] works with.
 pub bundle Needs = {
     sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.access.Operator, bs.accounts.Accounts, bs.signin.SignIn, bs.tokens.Tokens, bs.keys.Keys,
-    bs.invitations.Invitations, bs.maintenance.Orders,
+    bs.invitations.Invitations, bs.maintenance.Orders, bs.tasks.Tasks,
 }
 
 /// Its services, on an open store.
 pub bundle Local = {
     bs.access.Operator.Local, bs.accounts.Accounts.Live, bs.signin.SignIn.Live, bs.tokens.Tokens.Live, bs.keys.Keys.Live,
-    bs.invitations.Invitations.Live,
+    bs.invitations.Invitations.Live, bs.tasks.Tasks.Live,
 }
 
 /// Does one task. `site` is `public_url`, for links.
@@ -265,6 +274,23 @@ priv fn do_task(who: bs.access.Subject, task: Task, site: Option<str>) -> Answer
             bs.accounts.require(who, .AdminSite, .Site)?
             .Counting(bs.activity.progress(repository)?)
         },
+        .ListTasks { state, page } => {
+            let found = bs.tasks.Tasks.list(who, state, bs.db.Page { page })?
+            .Tasks { schedules: bs.tasks.Tasks.schedules(who)?, tasks: found.items.clone(), total: found.total }
+        },
+        .ShowTask { id } => .OneTask(or_no_task(try bs.tasks.Tasks.get(who, id), "with the number $id")?),
+        .RunTask { id } => .OneTask(or_no_task(try bs.tasks.Tasks.run(who, id), "with the number $id")?),
+        .StartTask { kind } => .OneTask(or_no_task(try bs.tasks.Tasks.start(who, kind), "that is called ${bs.system.quoted(kind)}")?),
+    }
+}
+
+priv fn or_no_task(found: Result<bs.tasks.TaskState, bs.accounts.Problem>, which: str) -> bs.tasks.TaskState fails { Refused, bs.accounts.Problem } {
+    match found {
+        .Ok(t) => t.clone(),
+        .Err(.NotFound) => fail Refused {
+            what: "There is no task $which.", next: "\"blood-source tasks list\" shows all of them. One that was done is not kept.", misused: true,
+        },
+        .Err(p) => fail p.clone(),
     }
 }
 

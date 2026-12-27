@@ -118,14 +118,19 @@ export function ActButton(props: {
   busy?: boolean;
   /** For a screen reader, when the words alone don't say which one: 'Remove bo'. */
   label?: string;
+  /** Instead of a label: the ids of what says which one, read out after the words. */
+  about?: string;
   onClick: () => void;
   children: JSX.Element;
 }) {
+  const id = createUniqueId();
   return (
     <button
       class="button quiet"
       type="button"
+      id={props.about && id}
       aria-label={props.label}
+      aria-labelledby={props.about && `${id} ${props.about}`}
       aria-busy={props.busy ? 'true' : 'false'}
       onClick={() => props.onClick()}
     >
@@ -171,7 +176,7 @@ export function EmailState(props: { email: Email }) {
 }
 
 /** Asks somebody who goes elsewhere with something in a form that was not saved. */
-function AskBeforeLeaving() {
+export function AskBeforeLeaving() {
   const location = useLocation();
   const [leaving, setLeaving] = createSignal<BeforeLeaveEventArgs>();
 

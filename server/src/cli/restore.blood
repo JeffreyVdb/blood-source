@@ -16,7 +16,7 @@ impl Answer for bs.ops.Restored {
 priv fn restore(globals: Globals, a: RestoreArguments) -> Exit needs { Machine } fails { Problem } {
     let config = configure(globals, [])?.config
     let done = bs.ops.restore(a.backup, config.data, git_options(config)) catch { e => fail ops_problem(e) }
-    for d in done.damaged { warn("This repository was damaged before the backup was made, so only a part of it is there: ${d.words()}") }
+    for d in done.damaged { warn("This was damaged before the backup was made, so at most a part of it is there: ${d.words()}") }
     answer(done, a.output)?
     .Fine
 }

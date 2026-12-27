@@ -1,6 +1,6 @@
 /// The system's OpenSSL, for what Blood's own cryptography is too young for: random values,
-/// SHA-256, scrypt, signatures of the four algorithms that identity providers use, and HTTPS
-/// requests.
+/// hashes, HMAC, encryption, scrypt, signatures of the four algorithms that identity providers use, and
+/// requests over HTTPS and HTTP.
 ///
 /// It is loaded when the program runs, from version 4 or 3, so nothing links to it and it gets its
 /// security updates from the system. [[load]] says early whether it is there. A program provides
@@ -19,7 +19,10 @@ pub shareable extern service Sys {
     priv fn cos_verify_rsa(pss: i32, n: [u8], e: [u8], data: [u8], signature: [u8]) -> i32 = "cos_verify_rsa";
     priv fn cos_verify_p256(x: [u8], y: [u8], data: [u8], signature: [u8]) -> i32 = "cos_verify_p256";
     priv fn cos_verify_ed25519(x: [u8], data: [u8], signature: [u8]) -> i32 = "cos_verify_ed25519";
-    priv fn cos_open(host: [u8], port: u32, ca_file: [u8], limit_ms: u32, mut handle: u64) -> i32 = "cos_open";
+    priv fn cos_hmac(sha1: i32, key: [u8], data: [u8], mut out: [u8]) -> i32 = "cos_hmac";
+    priv fn cos_gcm(seal: i32, key: [u8], nonce: [u8], extra: [u8], data: [u8], mut out: [u8]) -> i32 = "cos_gcm";
+    priv fn cos_look_up(host: [u8], limit_ms: u32, mut out: [u8]) -> i64 = "cos_look_up";
+    priv fn cos_open(host: [u8], address: [u8], port: u32, secure: i32, ca_file: [u8], connect_ms: u32, limit_ms: u32, mut handle: u64) -> i32 = "cos_open";
     priv fn cos_write(handle: u64, data: [u8]) -> i32 = "cos_write";
     priv fn cos_read(handle: u64, mut out: [u8]) -> i64 = "cos_read";
     priv fn cos_close(handle: u64) = "cos_close";
@@ -46,6 +49,41 @@ pub fn random(count: u64) -> std.bytes.Bytes needs { Sys } fails { Failure } {
 pub fn sha256(data: [u8]) -> std.bytes.Bytes needs { Sys } fails { Failure } {
     let out = std.bytes.Bytes.zeroed(32)
     check(Sys.cos_sha256(data, mut out.slice_mut(0, 32)))?
+    out
+}
+
+/// The 32 bytes of HMAC with SHA-256.
+pub fn hmac_sha256(key: [u8], data: [u8]) -> std.bytes.Bytes needs { Sys } fails { Failure } {
+    let out = std.bytes.Bytes.zeroed(32)
+    check(Sys.cos_hmac(0, key, data, mut out.slice_mut(0, 32)))?
+    out
+}
+
+/// The 20 bytes of HMAC with SHA-1. Only for receivers that know nothing newer, and never alone.
+pub fn hmac_sha1(key: [u8], data: [u8]) -> std.bytes.Bytes needs { Sys } fails { Failure } {
+    let out = std.bytes.Bytes.zeroed(20)
+    check(Sys.cos_hmac(1, key, data, mut out.slice_mut(0, 20)))?
+    out
+}
+
+/// How much longer [[seal]] makes something.
+pub const SEAL_BYTES: u64 = 16
+
+/// `data` encrypted with AES-256-GCM: as long as it was, and a tag of [[SEAL_BYTES]]. `key` has 32
+/// bytes and `nonce` 12, which must never be used twice with one key. `extra` is not in the result, but
+/// [[unseal]] needs the same.
+pub fn seal(key: [u8], nonce: [u8], extra: [u8], data: [u8]) -> std.bytes.Bytes needs { Sys } fails { Failure } {
+    let len = data.len() + SEAL_BYTES
+    let out = std.bytes.Bytes.zeroed(len)
+    check(Sys.cos_gcm(1, key, nonce, extra, data, mut out.slice_mut(0, len)))?
+    out
+}
+
+/// What [[seal]] was given. Fails with `Signature` if anything differs.
+pub fn unseal(key: [u8], nonce: [u8], extra: [u8], sealed: [u8]) -> std.bytes.Bytes needs { Sys } fails { Failure } {
+    let len = if sealed.len() > SEAL_BYTES { sealed.len() - SEAL_BYTES } else { 0 }
+    let out = std.bytes.Bytes.zeroed(len)
+    check(Sys.cos_gcm(0, key, nonce, extra, sealed, mut out.slice_mut(0, len)))?
     out
 }
 

@@ -1,0 +1,39 @@
+{
+ "origin": "The descriptions of Forgejo API 17.0.0-179-813be22+gitea-1.22.0 (codeberg.org) and of Gitea API 29.0.0+dev-661-gf2968818eb (gitea.com), put together: names and types of the fields only. Both are under the MIT license, for the purpose of interoperability",
+ "shapes": {
+  "PullReview": {
+   "body": "string",
+   "comments_count": "integer",
+   "commit_id": "string",
+   "dismissed": "boolean",
+   "html_url": "string",
+   "id": "integer",
+   "official": "boolean",
+   "pull_request_url": "string",
+   "stale": "boolean",
+   "state": "string",
+   "submitted_at": "string",
+   "team": "any",
+   "updated_at": "string",
+   "user": "User"
+  },
+  "PullReviewComment": {
+   "body": "string",
+   "commit_id": "string",
+   "created_at": "string",
+   "diff_hunk": "string",
+   "extra_lines_count": "integer",
+   "html_url": "string",
+   "id": "integer",
+   "original_commit_id": "string",
+   "original_position": "integer",
+   "path": "string",
+   "position": "integer",
+   "pull_request_review_id": "integer",
+   "pull_request_url": "string",
+   "resolver": "User",
+   "updated_at": "string",
+   "user": "User"
+  }
+ }
+}

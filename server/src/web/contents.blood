@@ -46,6 +46,11 @@ priv struct Contents {
     /// Null if it was not found in time.
     last_commit_sha: Option<str>,
     last_commit_when: Option<str>,
+    /// The same time and that of the author, as Gitea calls them.
+    last_committer_date: Option<str>,
+    last_author_date: Option<str>,
+    /// As Git writes it, such as `100644`.
+    mode: str,
     /// `file`, `dir`, `symlink` or `submodule`.
     type: str,
     size: u64,
@@ -133,6 +138,8 @@ priv fn last_in(at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -
 priv fn set_last(mut shape: Contents, c: bs.vcs.Commit) {
     shape.last_commit_sha = .Some(c.id.hex())
     shape.last_commit_when = .Some(bs.web.person_time(c.committer))
+    shape.last_committer_date = shape.last_commit_when.clone()
+    shape.last_author_date = .Some(bs.web.person_time(c.author))
 }
 
 /// One file with its content, a symbolic link with where it points to, or a submodule.
@@ -154,6 +161,10 @@ priv fn one_file(at: bs.web.At, place: Place, path: bs.vcs.TreePath, e: bs.vcs.E
     shape
 }
 
+priv fn mode_of(kind: bs.vcs.EntryKind) -> str {
+    match kind { .File => "100644", .Program => "100755", .Link => "120000", .Directory => "040000", .Submodule => "160000" }
+}
+
 /// An entry without what has to be looked up.
 priv fn describe(p: Place, path: bs.vcs.TreePath, e: bs.vcs.Entry, modules: Map<bs.vcs.Text, str>) -> Contents {
     let text = bs.web.path_text(path.bytes())
@@ -167,7 +178,8 @@ priv fn describe(p: Place, path: bs.vcs.TreePath, e: bs.vcs.Entry, modules: Map<
     }
     let has_bytes = e.kind != .Directory && e.kind != .Submodule
     Contents {
-        name: e.name.lossy(), path: path.lossy(), sha: e.id.hex(), last_commit_sha: .None, last_commit_when: .None, type, size: e.size ?? 0,
+        name: e.name.lossy(), path: path.lossy(), sha: e.id.hex(), last_commit_sha: .None, last_commit_when: .None, last_committer_date: .None,
+        last_author_date: .None, mode: mode_of(e.kind), type, size: e.size ?? 0,
         encoding: .None, content: .None, target: .None, url: url.clone(), html_url: html_url.clone(), git_url: git_url.clone(),
         download_url: if has_bytes { .Some("${p.api}/raw/$text${p.query}") } else { .None },
         submodule_git_url: if e.kind == .Submodule { modules.lookup(bs.vcs.Text.of_bytes(path.bytes())) } else { .None },

@@ -6,9 +6,9 @@
 
 **A self-hosted Git forge where coding agents have accounts of their own.** Host your repositories, read code in the browser, and give each agent only the access it needs. One program, one directory of data.
 
-<a href="docs/BENCHMARK.md"><img src="docs/screenshots/benchmark.png" alt="Blood Source, Forgejo and Gitea. Memory, idle: 5.3, 100 and 95 MB. Memory under load: 95, 443 and 429 MB. A small push: 43, 357 and 333 ms. Start to first answer: 29, 329 and 312 ms. Clone of git/git: 19.0, 18.7 and 19.3 s. First page of git/git, uncached: 371, 80 and 71 ms." width="100%"></a>
+<p align="center"><a href="docs/BENCHMARK.md"><img src="docs/screenshots/benchmark.png" alt="Blood Source, Forgejo and Gitea. Memory, idle: 5.5, 104 and 96 MB. Memory under load: 106, 426 and 411 MB; with the page cache of Blood Source off, 893 MB. A small push: 44, 357 and 339 ms. Page of git/git, with that cache off: 25, 140 and 117 ms. The same after a push: 17 ms, 4.2 s and 6.9 s. First visit in a browser: 187, 171 and 182 ms." width="80%"></a></p>
 
-Little memory and quick pushes, but not faster at everything: [how we measured, and where we lose](docs/BENCHMARK.md).
+Measured on GitHub's machines with two processors and 4 GB for the server. Not everything is faster: [how we measured, and where we lose](docs/BENCHMARK.md).
 
 ## Try it
 
@@ -88,13 +88,18 @@ Both are mature and do far more today. This is what differs, as of 27 December 2
 | **Tokens with an end date** | Yes | Not in the API | Not in the API |
 | **MCP server** | Not yet | No official one found | Official, a separate program |
 | **Backup** | While it runs | Stopping the server is [strongly recommended](https://forgejo.org/docs/latest/admin/setup/backup/) | With the server [stopped](https://docs.gitea.com/administration/backup-and-restore) |
-| **Memory, idle / under load** | 5.3 / 95 MB | 100 / 443 MB | 95 / 429 MB |
-| **A small push** | 43 ms | 357 ms | 333 ms |
-| **Page of git/git,** cached / not | 2 / 371 ms | 80 ms, caches filled | 71 ms, caches filled |
-| **Find a file and read its start,** by API | 540,000 tokens | 298,000 | 298,000 |
+| **Memory, idle** | 5.5 MB | 104 MB | 96 MB |
+| **Memory under load,** our page cache on / off | 106 / 893 MB | 426 MB | 411 MB |
+| **A small push** | 44 ms | 357 ms | 339 ms |
+| **Page of git/git,** our page cache on / off | 3 / 25 ms | 140 ms | 117 ms |
+| **The same page right after a push,** complete | 17 ms | 4.2 s | 6.9 s |
+| **Clone of git/git** | 31 s | 31 s | 31 s |
+| **Find a file and read its start,** by API / with Git | 540,000 / 520 tokens | 298,000 / 520 | 298,000 / 520 |
 | **Issues, merge requests, CI** | Not yet, [in progress](docs/PLAN.md#phases) | Yes | Yes |
 | **Packages, wiki, Git LFS, mirrors** | Planned | Yes | Yes |
 | **PostgreSQL, MySQL** | SQLite only | Yes | Yes |
+
+Medians of five rounds on x86-64 with SQLite, tokens counted once. The others keep their own caches throughout. Pushes are quicker because Forgejo and Gitea start their whole program several times for each one, and we start a tiny one. GitHub's disks are fast; on a slower disk that lead shrinks.
 
 ## Works with your tools
 

@@ -1,0 +1,735 @@
+/// Issues and their comments: the addresses of Forgejo and Gitea below `/repos/{owner}/{repo}/issues`. What
+/// only we have, such as what a text was before, is at addresses of our own.
+namespace bs.web.issues
+
+priv const SEARCH: u32 = 1
+priv const LIST: u32 = 2
+priv const CREATE: u32 = 3
+priv const GET: u32 = 4
+priv const CHANGE: u32 = 5
+priv const DELETE: u32 = 6
+priv const PINNED: u32 = 7
+priv const PIN_ALLOWED: u32 = 8
+priv const PIN: u32 = 9
+priv const UNPIN: u32 = 10
+priv const MOVE_PIN: u32 = 11
+priv const LOCK: u32 = 12
+priv const UNLOCK: u32 = 13
+priv const DEADLINE: u32 = 14
+priv const LABELS: u32 = 15
+priv const ADD_LABELS: u32 = 16
+priv const SET_LABELS: u32 = 17
+priv const CLEAR_LABELS: u32 = 18
+priv const REMOVE_LABEL: u32 = 19
+priv const ASSIGN: u32 = 20
+priv const UNASSIGN: u32 = 21
+priv const MAY_ASSIGN: u32 = 22
+priv const TIMELINE: u32 = 23
+
+priv const COMMENTS: u32 = 30
+priv const COMMENT: u32 = 31
+priv const ALL_COMMENTS: u32 = 32
+priv const GET_COMMENT: u32 = 33
+priv const CHANGE_COMMENT: u32 = 34
+priv const DELETE_COMMENT: u32 = 35
+
+priv const REACTIONS: u32 = 40
+priv const REACT: u32 = 41
+priv const UNREACT: u32 = 42
+/// The same three for comments are this much higher.
+priv const ON_COMMENT: u32 = 5
+
+priv const OWN_GET: u32 = 60
+priv const OWN_CHANGE: u32 = 61
+priv const OWN_REVISIONS: u32 = 62
+priv const OWN_UNDELETE: u32 = 63
+priv const OWN_DELETED: u32 = 64
+priv const OWN_DELETED_COMMENTS: u32 = 65
+priv const OWN_COMMENT: u32 = 66
+priv const OWN_CHANGE_COMMENT: u32 = 67
+priv const OWN_COMMENT_REVISIONS: u32 = 68
+priv const OWN_UNDELETE_COMMENT: u32 = 69
+priv const OWN_CHOICES: u32 = 70
+priv const OWN_FIND: u32 = 71
+priv const OWN_TICK: u32 = 72
+priv const OWN_TICK_COMMENT: u32 = 73
+
+/// The addresses of comments that older clients use are this much higher.
+priv const OLDER: u32 = 100
+
+/// What is not there yet: an empty list, a 404 for one of it, and a refusal for a change. Each address has an
+/// id of its own, the kind and its place in the list.
+priv const NOT_YET: u32 = 200
+priv const EMPTY: u32 = 200
+priv const NO_SUCH: u32 = 250
+priv const NO_WATCH: u32 = 300
+priv const NO_TIMES: u32 = 350
+priv const NO_ASSETS: u32 = 400
+priv const NO_DEPENDENCIES: u32 = 450
+priv const NO_TIME: u32 = 500
+priv const NO_SUBSCRIPTION: u32 = 550
+priv const KIND: u32 = 50
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let api = "/api/v1/repos/{owner}/{repo}"
+    let own = "/api/blood-source/v1/repos/{owner}/{repo}"
+    let one = "$api/issues/{index}"
+    let policy = http.RoutePolicy { max_body: .Some(bs.web.MOST_TEXT_JSON) }
+    let all: Vec<bs.web.Route> = [
+        bs.web.Route { method: .Get, path: "/api/v1/repos/issues/search", id: SEARCH },
+        bs.web.Route { method: .Get, path: "$api/issues", id: LIST },
+        bs.web.Route { method: .Post, path: "$api/issues", id: CREATE, policy },
+        bs.web.Route { method: .Get, path: "$api/issues/pinned", id: PINNED },
+        bs.web.Route { method: .Get, path: "$api/new_pin_allowed", id: PIN_ALLOWED },
+        bs.web.Route { method: .Get, path: one.clone(), id: GET },
+        bs.web.Route { method: .Patch, path: one.clone(), id: CHANGE, policy },
+        bs.web.Route { method: .Delete, path: one.clone(), id: DELETE },
+        bs.web.Route { method: .Post, path: "$one/pin", id: PIN },
+        bs.web.Route { method: .Delete, path: "$one/pin", id: UNPIN },
+        bs.web.Route { method: .Patch, path: "$one/pin/{position}", id: MOVE_PIN },
+        bs.web.Route { method: .Put, path: "$one/lock", id: LOCK },
+        bs.web.Route { method: .Delete, path: "$one/lock", id: UNLOCK },
+        bs.web.Route { method: .Post, path: "$one/deadline", id: DEADLINE },
+        bs.web.Route { method: .Get, path: "$one/labels", id: LABELS },
+        bs.web.Route { method: .Post, path: "$one/labels", id: ADD_LABELS },
+        bs.web.Route { method: .Put, path: "$one/labels", id: SET_LABELS },
+        bs.web.Route { method: .Delete, path: "$one/labels", id: CLEAR_LABELS },
+        // The name of a label can have a `/` in it.
+        bs.web.Route { method: .Delete, path: "$one/labels/{identifier}", id: REMOVE_LABEL, policy: http.RoutePolicy { encoding: .Encoded } },
+        bs.web.Route { method: .Post, path: "$one/assignees", id: ASSIGN },
+        bs.web.Route { method: .Delete, path: "$one/assignees", id: UNASSIGN },
+        bs.web.Route { method: .Get, path: "$one/assignees/{assignee}", id: MAY_ASSIGN },
+        bs.web.Route { method: .Get, path: "$one/timeline", id: TIMELINE },
+
+        bs.web.Route { method: .Get, path: "$one/comments", id: COMMENTS },
+        bs.web.Route { method: .Post, path: "$one/comments", id: COMMENT, policy },
+        bs.web.Route { method: .Patch, path: "$one/comments/{id}", id: CHANGE_COMMENT + OLDER, policy },
+        bs.web.Route { method: .Delete, path: "$one/comments/{id}", id: DELETE_COMMENT + OLDER },
+        bs.web.Route { method: .Get, path: "$api/issues/comments", id: ALL_COMMENTS },
+        bs.web.Route { method: .Get, path: "$api/issues/comments/{id}", id: GET_COMMENT },
+        bs.web.Route { method: .Patch, path: "$api/issues/comments/{id}", id: CHANGE_COMMENT, policy },
+        bs.web.Route { method: .Delete, path: "$api/issues/comments/{id}", id: DELETE_COMMENT },
+
+        bs.web.Route { method: .Get, path: "$one/reactions", id: REACTIONS },
+        bs.web.Route { method: .Post, path: "$one/reactions", id: REACT },
+        bs.web.Route { method: .Delete, path: "$one/reactions", id: UNREACT },
+        bs.web.Route { method: .Get, path: "$api/issues/comments/{id}/reactions", id: REACTIONS + ON_COMMENT },
+        bs.web.Route { method: .Post, path: "$api/issues/comments/{id}/reactions", id: REACT + ON_COMMENT },
+        bs.web.Route { method: .Delete, path: "$api/issues/comments/{id}/reactions", id: UNREACT + ON_COMMENT },
+
+        bs.web.Route { method: .Get, path: "$own/issues/{index}", id: OWN_GET },
+        bs.web.Route { method: .Patch, path: "$own/issues/{index}", id: OWN_CHANGE, policy },
+        bs.web.Route { method: .Get, path: "$own/issues/{index}/revisions", id: OWN_REVISIONS },
+        bs.web.Route { method: .Post, path: "$own/issues/{index}/undelete", id: OWN_UNDELETE },
+        bs.web.Route { method: .Get, path: "$own/deleted-issues", id: OWN_DELETED },
+        bs.web.Route { method: .Get, path: "$own/issues/{index}/deleted-comments", id: OWN_DELETED_COMMENTS },
+        bs.web.Route { method: .Get, path: "$own/issues/comments/{id}", id: OWN_COMMENT },
+        bs.web.Route { method: .Patch, path: "$own/issues/comments/{id}", id: OWN_CHANGE_COMMENT, policy },
+        bs.web.Route { method: .Get, path: "$own/issues/comments/{id}/revisions", id: OWN_COMMENT_REVISIONS },
+        bs.web.Route { method: .Post, path: "$own/issues/comments/{id}/undelete", id: OWN_UNDELETE_COMMENT },
+        // Ticks a box in the text, or takes the tick away. The boxes are counted from 0, as `data-task` in the HTML.
+        bs.web.Route { method: .Post, path: "$own/issues/{index}/tick", id: OWN_TICK },
+        bs.web.Route { method: .Post, path: "$own/issues/comments/{id}/tick", id: OWN_TICK_COMMENT },
+        // What an issue can have, for the menus of a page. `type=pulls` for merge requests.
+        bs.web.Route { method: .Get, path: "$own/issue-choices", id: OWN_CHOICES },
+        // Issues and merge requests with the words of `q` in their title, or whose number begins like it.
+        bs.web.Route { method: .Get, path: "$own/find-issues", id: OWN_FIND },
+    ]
+    let comment = "$api/issues/comments/{id}"
+    let missing: Vec<(http.Method, str, u32)> = [
+        (.Get, "$api/times", NO_TIMES), (.Get, "$one/subscriptions/check", NO_WATCH), (.Put, "$one/subscriptions/{user}", NO_SUBSCRIPTION),
+        (.Delete, "$one/subscriptions/{user}", NO_SUBSCRIPTION), (.Post, "$one/stopwatch/start", NO_TIME), (.Post, "$one/stopwatch/stop", NO_TIME),
+        (.Delete, "$one/stopwatch/delete", NO_TIME), (.Post, "$one/times", NO_TIME), (.Delete, "$one/times", NO_TIME), (.Delete, "$one/times/{id}", NO_TIME),
+    ]
+    for what in ["assets", "blocks", "dependencies", "subscriptions", "times"] { missing.push((.Get, "$one/$what", EMPTY)) }
+    for what in ["blocks", "dependencies"] {
+        missing.push((.Post, "$one/$what", NO_DEPENDENCIES))
+        missing.push((.Delete, "$one/$what", NO_DEPENDENCIES))
+    }
+    missing.push((.Get, "$comment/assets", EMPTY))
+    for place in [one, comment] {
+        missing.push((.Post, "$place/assets", NO_ASSETS))
+        missing.push((.Get, "$place/assets/{attachment_id}", NO_SUCH))
+        missing.push((.Patch, "$place/assets/{attachment_id}", NO_ASSETS))
+        missing.push((.Delete, "$place/assets/{attachment_id}", NO_ASSETS))
+    }
+    let n: u32 = 0
+    for (method, path, kind) in missing {
+        all.push(bs.web.Route { method, path: path.clone(), id: kind + n })
+        n += 1
+    }
+    all
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id == SEARCH { return search(mut call)? }
+    // The service decides about everything else. This finds the repository, or says that there is none.
+    let at = bs.web.repository_at(call, .ReadIssues)?
+    if id >= NOT_YET { return not_yet(mut call, id - id % KIND, at)? }
+    let same = id % OLDER
+    if same < COMMENTS { return on_issues(mut call, same, at)? }
+    if same < REACTIONS { return on_comments(mut call, same, at)? }
+    if same < OWN_GET { on_reactions(mut call, same, at)? } else { on_own(mut call, same, at)? }
+}
+
+priv fn index(call: httpd.Call) -> i64 fails { bs.web.Refusal } { bs.web.number(call, "index")? }
+
+priv fn on_issues(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let site = bs.web.site_url(call)
+    let (who, repository) = (at.who.clone(), at.it.id)
+    match id {
+        LIST => {
+            let f = read_filter(call)?
+            f.repository = .Some(repository)
+            f.author = person_in_query(call, "created_by")?
+            f.assignee = person_in_query(call, "assigned_by")?
+            f.mentioned = person_in_query(call, "mentioned_by")?
+            list(mut call, who, f)?
+        },
+        CREATE => {
+            let sent = bs.web.read_large_json<New>(mut call, bs.web.MOST_TEXT_JSON)?
+            let new = read_new(sent)?
+            if sent.template is .Some(file) && file != "" { new.template_labels = labels_of_template(who, repository, file)? }
+            reply_issue(mut call, who, 201, bs.web.from_work(try bs.issues.Issues.open(who, repository, new))?)?
+        },
+        GET => reply_issue(mut call, who, 200, bs.web.from_work(try bs.issues.Issues.get(who, repository, index(call)?))?)?,
+        CHANGE => {
+            let change = read_change(bs.web.read_large_json<Edited>(mut call, bs.web.MOST_TEXT_JSON)?)?
+            // Not 200: this is what both servers answer here.
+            reply_issue(mut call, who, 201, bs.web.from_work(try bs.issues.Issues.change(who, repository, index(call)?, change))?)?
+        },
+        DELETE => {
+            bs.web.from_work(try bs.issues.Issues.delete(who, repository, index(call)?))?
+            bs.web.reply_nothing(mut call)?
+        },
+        PINNED => reply_issues(mut call, who, bs.web.from_work(try bs.issues.Issues.pinned(who, repository, false))?)?,
+        PIN_ALLOWED => bs.web.reply_json(mut call, 200, PinsAllowed { issues: has_room(who, repository, false)?, pull_requests: has_room(who, repository, true)? })?,
+        PIN | UNPIN | MOVE_PIN => {
+            match id {
+                PIN => bs.web.from_work(try bs.issues.Issues.pin(who, repository, index(call)?))?,
+                UNPIN => bs.web.from_work(try bs.issues.Issues.unpin(who, repository, index(call)?))?,
+                _ => bs.web.from_work(try bs.issues.Issues.move_pin(who, repository, index(call)?, bs.web.number(call, "position")?))?,
+            }
+            bs.web.reply_nothing(mut call)?
+        },
+        LOCK => {
+            let given = if call.body_len() == .Some(0) { Locked { lock_reason: .None, reason: .None } } else { bs.web.read_json<Locked>(mut call)? }
+            bs.web.from_work(try bs.issues.Issues.lock(who, repository, index(call)?, .Some(given.lock_reason ?? given.reason ?? "")))?
+            bs.web.reply_nothing(mut call)?
+        },
+        UNLOCK => {
+            bs.web.from_work(try bs.issues.Issues.lock(who, repository, index(call)?, .None))?
+            bs.web.reply_nothing(mut call)?
+        },
+        DEADLINE => {
+            let due = bs.web.read_day(bs.web.read_json<Deadline>(mut call)?.due_date ?? "")?
+            let i = bs.web.from_work(try bs.issues.Issues.change(who, repository, index(call)?, bs.issues.Change { due_at: .Some(due) }))?
+            bs.web.reply_json(mut call, 201, Deadline { due_date: bs.web.time_or_none(i.due_at) })?
+        },
+        LABELS => {
+            let i = bs.web.from_work(try bs.issues.Issues.get(who, repository, index(call)?))?
+            reply_labels(mut call, at, i.labels)?
+        },
+        ADD_LABELS | SET_LABELS => {
+            let which = read_labels(bs.web.read_json<Wanted>(mut call)?)?
+            reply_labels(mut call, at, bs.web.from_work(try bs.issues.Issues.label(who, repository, index(call)?, if id == ADD_LABELS { .Add } else { .Replace }, which))?)?
+        },
+        CLEAR_LABELS => {
+            let _ = bs.web.from_work(try bs.issues.Issues.label(who, repository, index(call)?, .Replace, []))?
+            bs.web.reply_nothing(mut call)?
+        },
+        REMOVE_LABEL => {
+            let _ = bs.web.from_work(try bs.issues.Issues.label(who, repository, index(call)?, .Remove, [which_label(bs.web.word(call, "identifier")?)]))?
+            bs.web.reply_nothing(mut call)?
+        },
+        ASSIGN | UNASSIGN => {
+            let names = bs.web.read_json<Assignees>(mut call)?.assignees ?? []
+            let i = bs.web.from_work(try bs.issues.Issues.assign(who, repository, index(call)?, if id == ASSIGN { .Add } else { .Remove }, names))?
+            reply_issue(mut call, who, if id == ASSIGN { 201 } else { 200 }, i)?
+        },
+        MAY_ASSIGN => {
+            let _ = bs.web.from_work(try bs.issues.Issues.get(who, repository, index(call)?))?
+            if !bs.web.from_work(try bs.issues.Issues.may_be_assigned(who, repository, bs.web.word(call, "assignee")?))? { fail bs.web.missing() }
+            bs.web.reply_nothing(mut call)?
+        },
+        TIMELINE => {
+            let page = bs.web.wanted_page(call)
+            let i = bs.web.from_work(try bs.issues.Issues.get(who, repository, index(call)?))?
+            let (since, before) = (bs.web.time_in_query(call, "since")?, bs.web.time_in_query(call, "before")?)
+            let found = bs.web.from_work(try bs.issues.Issues.timeline(who, repository, i.number, since, before, page))?
+            bs.web.set_page_headers(mut call, page, found.total)
+            bs.web.reply_json(mut call, 200, bs.web.timeline_shapes(found.items, at.it, i.number, i.is_merge, site)?)?
+        },
+        _ => (),
+    }
+}
+
+@derive(std.Json, Copy)
+priv struct PinsAllowed { issues: bool, pull_requests: bool }
+
+/// Forgejo and Gitea have different names for it.
+@derive(std.Json)
+priv struct Locked { lock_reason: Option<str>, reason: Option<str> }
+
+@derive(std.Json)
+priv struct Deadline { due_date: Option<str> }
+
+@derive(std.Json)
+priv struct Assignees { assignees: Option<Vec<str>> }
+
+/// Each is a number or a name.
+@derive(std.Json)
+priv struct Wanted { labels: Option<Vec<std.json.Value>>, updated_at: Option<str> }
+
+priv fn has_room(who: bs.access.Subject, repository: i64, is_merge: bool) -> bool needs { bs.issues.Issues } fails { bs.web.Refusal } {
+    match try bs.issues.Issues.pinned(who, repository, is_merge) {
+        .Ok(there) => there.len() < bs.issues.MOST_PINNED,
+        // The repository has none of these.
+        .Err(.NotFound) => false,
+        .Err(e) => fail bs.web.refusal_of_work(e),
+    }
+}
+
+priv fn reply_issue(mut call: httpd.Call, who: bs.access.Subject, status: u16, i: bs.issues.Issue) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let shapes: Vec<bs.web.IssueShape> = [bs.web.one_issue(i, bs.web.site_url(call))?]
+    add_projects(call, who, mut shapes)?
+    bs.web.reply_json(mut call, status, shapes[0])?
+}
+
+priv fn reply_labels(mut call: httpd.Call, at: bs.web.At, labels: Vec<bs.issues.Label>) needs { bs.web.Services } fails { httpd.Error } {
+    let site = bs.web.site_url(call)
+    bs.web.reply_json(mut call, 200, [bs.web.label_shape(l, at.it.owner, at.it.name, site) for l in labels])?
+}
+
+/// A number is the number of a label, and something else its name.
+priv fn which_label(text: str) -> bs.issues.Which {
+    let name = std.text.from_utf8_lossy(bs.web.unescape(text))
+    let id: Option<i64> = try std.num.parse_i64(name)
+    match id { .Some(n) => .Id(n), .None => .Name(name) }
+}
+
+priv fn read_labels(w: Wanted) -> Vec<bs.issues.Which> fails { bs.web.Refusal } {
+    refuse_time(w.updated_at)?
+    let out: Vec<bs.issues.Which> = []
+    for v in w.labels ?? [] {
+        if v.as_i64() is .Some(id) { out.push(.Id(id)) } else if v.as_str() is .Some(name) { out.push(.Name(name.clone())) } else { fail bs.web.refuse(422, .BadField { field: "labels" }) }
+    }
+    out
+}
+
+/// Nobody can say that something happened at another time.
+priv fn refuse_time(updated_at: Option<str>) fails { bs.web.Refusal } {
+    if (updated_at ?? "") != "" { fail bs.web.refuse(422, .NotPossible { what: .OwnTimes }) }
+}
+
+/// None for a template that is not there any more: that is no reason to refuse what somebody wrote.
+priv fn labels_of_template(who: bs.access.Subject, repository: i64, file: str) -> Vec<bs.issues.Which> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let found = bs.web.from_work(try bs.templates.Templates.all(who, repository))?
+    for t in found.issues {
+        if t.file != file { continue }
+        return [bs.issues.Which.Id(l.id) for l in bs.web.from_work(try bs.templates.Templates.labels(who, repository, t.labels))?]
+    }
+    []
+}
+
+/// `CreateIssueOption`, and the `template` that somebody began with, which only we have.
+@derive(std.Json)
+priv struct New {
+    title: Option<str>, body: Option<str>, assignee: Option<str>, assignees: Option<Vec<str>>, closed: Option<bool>, due_date: Option<str>,
+    labels: Option<Vec<i64>>, milestone: Option<i64>, projects: Option<Vec<i64>>, ref: Option<str>,
+    template: Option<str>,
+}
+
+priv fn read_new(n: New) -> bs.issues.New fails { bs.web.Refusal } {
+    refuse_missing(n.projects, n.ref)?
+    bs.issues.New {
+        title: (n.title ?? "").clone(), body: (n.body ?? "").clone(), labels: [bs.issues.Which.Id(id) for id in n.labels ?? []],
+        milestone: if n.milestone is .Some(m) && m != 0 { .Some(m) } else { .None }, assignees: read_names(n.assignee, n.assignees) ?? [],
+        due_at: bs.web.read_day(n.due_date ?? "")?, is_closed: n.closed == .Some(true),
+    }
+}
+
+/// Better than to forget what somebody relies on.
+priv fn refuse_missing(projects: Option<Vec<i64>>, branch: Option<str>) fails { bs.web.Refusal } {
+    if projects is .Some(all) && !all.is_empty() { fail bs.web.refuse(422, .NotPossible { what: .SeveralBoards }) }
+    if (branch ?? "") != "" { fail bs.web.refuse(422, .NotPossible { what: .IssueBranches }) }
+}
+
+/// `assignee` is from the time when there could be only one.
+priv fn read_names(one: Option<str>, all: Option<Vec<str>>) -> Option<Vec<str>> {
+    if (one ?? "") == "" { return all.clone() }
+    let names = all.clone() ?? []
+    names.push((one ?? "").clone())
+    .Some(names)
+}
+
+/// `EditIssueOption`, and what only we have.
+@derive(std.Json)
+priv struct Edited {
+    title: Option<str>, body: Option<str>, assignee: Option<str>, assignees: Option<Vec<str>>, state: Option<str>, due_date: Option<str>,
+    unset_due_date: Option<bool>, milestone: Option<i64>, projects: Option<Vec<i64>>, ref: Option<str>, updated_at: Option<str>,
+    content_version: Option<i64>, close_reason: Option<str>,
+}
+
+priv fn read_change(e: Edited) -> bs.issues.Change fails { bs.web.Refusal } {
+    refuse_missing(e.projects, e.ref)?
+    refuse_time(e.updated_at)?
+    let due: Option<Option<i64>> = if e.unset_due_date == .Some(true) { .Some(.None) } else if e.due_date is .Some(text) { .Some(bs.web.read_day(text)?) } else { .None }
+    let milestone: Option<Option<i64>> = match e.milestone { .None => .None, .Some(0) => .Some(.None), .Some(id) => .Some(.Some(id)) }
+    let reason: Option<bs.issues.Reason> = if e.close_reason is .Some(word) { .Some(bs.issues.reason_named(word) ?? fail bs.web.refuse(422, .BadCloseReason)) } else { .None }
+    bs.issues.Change {
+        // gt sends an empty one when it changes something else.
+        title: if e.title == .Some("") { .None } else { e.title.clone() }, body: e.body.clone(), version: e.content_version, is_closed: bs.web.read_is_closed(e.state)?, reason, milestone, due_at: due,
+        // An empty name takes everybody away, as it does in Forgejo and Gitea.
+        assignees: read_names(e.assignee, if e.assignee == .Some("") && e.assignees is .None { .Some([]) } else { e.assignees.clone() }),
+    }
+}
+
+/// What the lists of one and of all repositories have in common.
+priv fn read_filter(call: httpd.Call) -> bs.issues.Filter fails { bs.web.Refusal } {
+    let is_merge: Option<bool> = match call.query("type") ?? "" {
+        "" | "all" => .None,
+        "issues" => .Some(false),
+        "pulls" => .Some(true),
+        _ => fail bs.web.refuse(422, .BadIssueType),
+    }
+    bs.issues.Filter {
+        state: bs.web.read_state(call), is_merge, text: call.query("q") ?? "", labels: names_in_query(call, "labels"), milestones: names_in_query(call, "milestones"),
+        since: bs.web.time_in_query(call, "since")?, before: bs.web.time_in_query(call, "before")?, sort: read_sort(call.query("sort") ?? "")?,
+        page: bs.web.wanted_page(call),
+    }
+}
+
+/// Names with commas between them.
+priv fn names_in_query(call: httpd.Call, name: str) -> Vec<str> {
+    let all = [n.trim().clone() for n in (call.query(name) ?? "").split(",") if n.trim() != ""]
+    all[0..std.num.min(all.len(), 100)].to_vec()
+}
+
+/// The words of Forgejo and Gitea for the order of a list.
+pub fn read_sort(word: str) -> bs.issues.Sort fails { bs.web.Refusal } {
+    match word {
+        "" | "latest" => .Latest,
+        "relevance" => .Relevance,
+        "oldest" => .Oldest,
+        "recentupdate" => .RecentUpdate,
+        "leastupdate" => .LeastUpdate,
+        "mostcomment" => .MostComments,
+        "leastcomment" => .LeastComments,
+        "nearduedate" => .NearDue,
+        "farduedate" => .FarDue,
+        _ => fail bs.web.refuse(422, .BadIssueSort),
+    }
+}
+
+/// The account that a parameter of the query names. That people exist is no secret.
+priv fn person_in_query(call: httpd.Call, name: str) -> Option<i64> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let word = call.query(name) ?? ""
+    if word == "" { return .None }
+    let found = bs.accounts.Accounts.find(.Stranger, word)?
+    if found.account.kind == .Organisation { fail bs.web.missing() }
+    .Some(found.account.id)
+}
+
+priv fn list(mut call: httpd.Call, who: bs.access.Subject, f: bs.issues.Filter) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let found = bs.web.from_work(try bs.issues.Issues.list(who, f))?
+    bs.web.set_page_headers(mut call, f.page, found.total)
+    reply_issues(mut call, who, found.items)?
+}
+
+priv fn reply_issues(mut call: httpd.Call, who: bs.access.Subject, issues: Vec<bs.issues.Issue>) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let shapes = bs.web.issue_shapes(issues, bs.web.site_url(call))?
+    add_projects(call, who, mut shapes)?
+    bs.web.reply_json(mut call, 200, shapes)?
+}
+
+/// Fills the field `projects` of Gitea: the board of its repository, if the issue has a card there.
+pub fn add_projects(call: httpd.Call, who: bs.access.Subject, mut shapes: Vec<bs.web.IssueShape>) needs { bs.web.Services } fails { bs.web.Refusal } {
+    let places: std.Set<i64> = std.Set.new()
+    for s in shapes { let _ = places.insert(s.repository.id) }
+    for place in places.items_view() {
+        // It can be gone since the issues were read.
+        let .Ok(r) = try bs.repositories.Repositories.get(who, place, .ReadRepository) else { continue }
+        let (on, project) = bs.web.board.projects_for(call, who, r, [s.id for s in shapes if s.repository.id == place])?
+        let .Some(p) = project else { continue }
+        for i in 0..shapes.len() { if on.contains(shapes[i].id) { shapes[i].projects = [p.clone()] } }
+    }
+}
+
+/// In all repositories. `team` is ignored: what an organisation shares, all its members see.
+priv fn search(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let asker = bs.web.who_asks(call)?
+    let f = read_filter(call)?
+    f.owner = call.query("owner") ?? ""
+    let first: Option<i64> = try std.num.parse_i64(call.query("priority_repo_id") ?? "")
+    f.first = first
+    f.author = person_in_query(call, "created_by")?
+    let (created, assigned, mentioned) = (bs.web.flag(call, "created", false), bs.web.flag(call, "assigned", false), bs.web.flag(call, "mentioned", false))
+    let (asked, reviewed) = (bs.web.flag(call, "review_requested", false), bs.web.flag(call, "reviewed", false))
+    if created || assigned || mentioned || asked || reviewed {
+        let me = bs.web.signed_in(call)?.account
+        if created { f.author = .Some(me) }
+        if assigned { f.assignee = .Some(me) }
+        if mentioned { f.mentioned = .Some(me) }
+        if asked { f.asked = .Some(me) }
+        if reviewed { f.reviewer = .Some(me) }
+    }
+    list(mut call, asker.subject(), f)?
+}
+
+/// `CreateIssueCommentOption` and `EditIssueCommentOption`. The version is ours.
+@derive(std.Json)
+priv struct Text { body: Option<str>, updated_at: Option<str>, content_version: Option<i64> }
+
+priv fn read_text(mut call: httpd.Call) -> Text needs { httpd.Io } fails { httpd.Error, bs.web.Refusal } {
+    let t = bs.web.read_large_json<Text>(mut call, bs.web.MOST_TEXT_JSON)?
+    refuse_time(t.updated_at)?
+    t
+}
+
+priv fn on_comments(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let site = bs.web.site_url(call)
+    let (who, repository) = (at.who.clone(), at.it.id)
+    match id {
+        COMMENTS | ALL_COMMENTS => {
+            let (since, before) = (bs.web.time_in_query(call, "since")?, bs.web.time_in_query(call, "before")?)
+            // The comments of one issue have no pages in the description, so clients expect them all.
+            let is_all = id == COMMENTS && (call.query("page") ?? "") == "" && (call.query("limit") ?? "") == ""
+            let page = bs.web.wanted_page(call)
+            let (skip, most) = if is_all { (0u64, bs.issues.MOST_COMMENTS) } else { (page.offset(), page.size()) }
+            let number: Option<i64> = if id == COMMENTS { .Some(index(call)?) } else { .None }
+            let found = bs.web.from_work(try bs.issues.Issues.comments(who, repository, number, since, before, skip, most))?
+            if is_all { let _ = call.set_header("X-Total-Count", "${found.total}") } else { bs.web.set_page_headers(mut call, page, found.total) }
+            bs.web.reply_json(mut call, 200, bs.web.comment_shapes(found.items, at.it, site)?)?
+        },
+        COMMENT => {
+            let c = bs.web.from_work(try bs.issues.Issues.comment(who, repository, index(call)?, read_text(mut call)?.body ?? ""))?
+            bs.web.reply_json(mut call, 201, bs.web.one_comment(c, at.it, site)?)?
+        },
+        GET_COMMENT => {
+            if line_in(call)? is .Some(line) { return reply_line(mut call, at, line)? }
+            let c = bs.web.from_work(try bs.issues.Issues.read_comment(who, repository, bs.web.number(call, "id")?))?
+            bs.web.reply_json(mut call, 200, bs.web.one_comment(c, at.it, site)?)?
+        },
+        CHANGE_COMMENT => {
+            let line = line_in(call)?
+            let t = read_text(mut call)?
+            if line is .Some(id) {
+                let of = bs.web.from_work(try bs.reviews.Reviews.merge_of(who, repository, id))?
+                bs.web.from_work(try bs.reviews.Reviews.edit(who, of, id, .{ body: t.body ?? "", version: t.content_version }))?
+                return reply_line(mut call, at, id)?
+            }
+            let c = bs.web.from_work(try bs.issues.Issues.change_comment(who, repository, bs.web.number(call, "id")?, t.body ?? "", t.content_version))?
+            bs.web.reply_json(mut call, 200, bs.web.one_comment(c, at.it, site)?)?
+        },
+        DELETE_COMMENT => {
+            if line_in(call)? is .Some(line) {
+                let of = bs.web.from_work(try bs.reviews.Reviews.merge_of(who, repository, line))?
+                bs.web.from_work(try bs.reviews.Reviews.delete(who, of, line))?
+                return bs.web.reply_nothing(mut call)?
+            }
+            bs.web.from_work(try bs.issues.Issues.delete_comment(who, repository, bs.web.number(call, "id")?))?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => (),
+    }
+}
+
+/// The number of a comment at lines, if the address names one. Clients of Forgejo and Gitea change those here
+/// too. No other comment has a number this large.
+priv fn line_in(call: httpd.Call) -> Option<i64> fails { bs.web.Refusal } {
+    let id = bs.web.number(call, "id")?
+    if id > bs.reviews.LINES_FROM && id < bs.issues.REFERENCES_FROM { .Some(id) } else { .None }
+}
+
+priv fn reply_line(mut call: httpd.Call, at: bs.web.At, id: i64) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let of = bs.web.from_work(try bs.reviews.Reviews.merge_of(at.who, at.it.id, id))?
+    let c = bs.web.from_work(try bs.reviews.Reviews.comment(at.who, of, id))?
+    bs.web.reply_json(mut call, 200, bs.web.one_comment(bs.web.line_as_comment(c, of.number), at.it, bs.web.site_url(call))?)?
+}
+
+/// The same for reactions.
+priv fn react_at_line(mut call: httpd.Call, id: u32, at: bs.web.At, line: i64) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let of = bs.web.from_work(try bs.reviews.Reviews.merge_of(at.who, at.it.id, line))?
+    let before = bs.web.from_work(try bs.reviews.Reviews.reactions(at.who, of, line))?
+    if id == REACTIONS { return bs.web.reply_json(mut call, 200, bs.web.reaction_shapes([as_reaction(r) for r in before], bs.web.site_url(call))?)? }
+    let content = bs.web.read_json<Reacted>(mut call)?.content
+    bs.web.from_work(try bs.reviews.Reviews.react(at.who, of, line, content, id == REACT))?
+    if id == UNREACT { return call.reply(http.Response.empty(200))? }
+    let me = at.who.account_id() ?? 0
+    let after = bs.web.from_work(try bs.reviews.Reviews.reactions(at.who, of, line))?
+    let shapes = bs.web.reaction_shapes([as_reaction(r) for r in after if r.account_id == me && r.content == content], bs.web.site_url(call))?
+    let was_there = before.any({ r => r.account_id == me && r.content == content })
+    if shapes.get_view(0) is .Some(shape) { bs.web.reply_json(mut call, if was_there { 200 } else { 201 }, shape.clone())? }
+}
+
+priv fn as_reaction(r: bs.reviews.Reaction) -> bs.issues.Reaction { bs.issues.Reaction { id: 0, account_id: r.account_id, content: r.content.clone(), created_at: r.created_at } }
+
+/// `EditReactionOption`.
+@derive(std.Json)
+priv struct Reacted { content: str }
+
+priv fn on_reactions(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let site = bs.web.site_url(call)
+    let is_comment = id >= REACTIONS + ON_COMMENT
+    if is_comment && line_in(call)? is .Some(line) { return react_at_line(mut call, id - ON_COMMENT, at, line)? }
+    let on: bs.issues.On = if is_comment { .Comment(bs.web.number(call, "id")?) } else { .Issue(index(call)?) }
+    match if is_comment { id - ON_COMMENT } else { id } {
+        REACTIONS => {
+            let all = bs.web.from_work(try bs.issues.Issues.reactions(at.who, at.it.id, on))?
+            let page = bs.web.wanted_page(call)
+            bs.web.set_page_headers(mut call, page, all.len().to_i64())
+            // Only those of an issue have pages in the description.
+            bs.web.reply_json(mut call, 200, bs.web.reaction_shapes(if is_comment { all } else { bs.web.on_page(all, page) }, site)?)?
+        },
+        REACT => {
+            let (r, is_new) = bs.web.from_work(try bs.issues.Issues.react(at.who, at.it.id, on, bs.web.read_json<Reacted>(mut call)?.content))?
+            let shapes = bs.web.reaction_shapes([r], site)?
+            if shapes.get_view(0) is .Some(shape) { bs.web.reply_json(mut call, if is_new { 201 } else { 200 }, shape.clone())? }
+        },
+        UNREACT => {
+            bs.web.from_work(try bs.issues.Issues.unreact(at.who, at.it.id, on, bs.web.read_json<Reacted>(mut call)?.content))?
+            call.reply(http.Response.empty(200))?
+        },
+        _ => (),
+    }
+}
+
+/// An issue with what the shape of Forgejo and Gitea has no room for.
+@derive(std.Json)
+priv struct OwnIssue {
+    issue: bs.web.IssueShape, version: i64, edited_at: Option<str>, closed_by: Option<bs.web.UserShape>, close_reason: Option<str>, locked_at: Option<str>,
+    lock_reason: str, deleted_at: Option<str>, purge_after: Option<str>,
+}
+
+@derive(std.Json)
+priv struct OwnComment { comment: bs.web.IssueCommentShape, version: i64, edited_at: Option<str>, deleted_at: Option<str>, purge_after: Option<str> }
+
+/// `title` is empty for a comment.
+@derive(std.Json)
+priv struct RevisionShape { id: i64, title: str, body: str, edited_by: bs.web.UserShape, edited_at: str }
+
+priv fn own_issue(i: bs.issues.Issue, site: str) -> OwnIssue needs { bs.web.Services } fails { bs.web.Refusal } {
+    let closer: Option<bs.web.UserShape> = if i.closed_by is .Some(id) { .Some(bs.web.persons([id], site)?.shape(.Some(id))) } else { .None }
+    OwnIssue {
+        issue: bs.web.one_issue(i, site)?, version: i.version, edited_at: bs.web.time_or_none(i.edited_at), closed_by: closer,
+        close_reason: if i.close_reason is .Some(r) { .Some(r.word()) } else { .None }, locked_at: bs.web.time_or_none(i.locked_at),
+        lock_reason: i.lock_reason.clone(), deleted_at: bs.web.time_or_none(i.deleted_at), purge_after: bs.web.time_or_none(i.purge_after),
+    }
+}
+
+priv fn own_comment(c: bs.issues.Comment, r: bs.repositories.Repository, site: str) -> OwnComment needs { bs.web.Services } fails { bs.web.Refusal } {
+    OwnComment {
+        comment: bs.web.one_comment(c, r, site)?, version: c.version, edited_at: bs.web.time_or_none(c.edited_at), deleted_at: bs.web.time_or_none(c.deleted_at),
+        purge_after: bs.web.time_or_none(c.purge_after),
+    }
+}
+
+priv fn on_own(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let site = bs.web.site_url(call)
+    let (who, repository) = (at.who.clone(), at.it.id)
+    match id {
+        OWN_GET => bs.web.reply_json(mut call, 200, own_issue(bs.web.from_work(try bs.issues.Issues.get(who, repository, index(call)?))?, site)?)?,
+        OWN_CHANGE => {
+            let change = read_change(bs.web.read_large_json<Edited>(mut call, bs.web.MOST_TEXT_JSON)?)?
+            bs.web.reply_json(mut call, 200, own_issue(bs.web.from_work(try bs.issues.Issues.change(who, repository, index(call)?, change))?, site)?)?
+        },
+        OWN_UNDELETE => bs.web.reply_json(mut call, 200, own_issue(bs.web.from_work(try bs.issues.Issues.undelete(who, repository, index(call)?))?, site)?)?,
+        OWN_DELETED => {
+            let page = bs.web.wanted_page(call)
+            let found = bs.web.from_work(try bs.issues.Issues.deleted(who, repository, page))?
+            bs.web.set_page_headers(mut call, page, found.total)
+            let out: Vec<OwnIssue> = []
+            for i in found.items { out.push(own_issue(i, site)?) }
+            bs.web.reply_json(mut call, 200, out)?
+        },
+        OWN_DELETED_COMMENTS => {
+            let out: Vec<OwnComment> = []
+            for c in bs.web.from_work(try bs.issues.Issues.deleted_comments(who, repository, index(call)?))? { out.push(own_comment(c, at.it, site)?) }
+            bs.web.reply_json(mut call, 200, out)?
+        },
+        OWN_COMMENT => bs.web.reply_json(mut call, 200, own_comment(bs.web.from_work(try bs.issues.Issues.read_comment(who, repository, bs.web.number(call, "id")?))?, at.it, site)?)?,
+        OWN_CHANGE_COMMENT => {
+            let t = read_text(mut call)?
+            let c = bs.web.from_work(try bs.issues.Issues.change_comment(who, repository, bs.web.number(call, "id")?, t.body ?? "", t.content_version))?
+            bs.web.reply_json(mut call, 200, own_comment(c, at.it, site)?)?
+        },
+        OWN_UNDELETE_COMMENT => {
+            let c = bs.web.from_work(try bs.issues.Issues.undelete_comment(who, repository, bs.web.number(call, "id")?))?
+            bs.web.reply_json(mut call, 200, own_comment(c, at.it, site)?)?
+        },
+        OWN_CHOICES => bs.web.reply_json(mut call, 200, bs.web.page.issues.choices(at, (call.query("type") ?? "") == "pulls")?)?,
+        OWN_FIND => {
+            let found = bs.web.from_work(try bs.issues.Issues.alike(who, repository, bs.accounts.tidy_text(call.query("q") ?? "", 200), 8))?
+            bs.web.reply_json(mut call, 200, FoundIssues { issues: [bs.web.page.issues.brief_shape(b) for b in found] })?
+        },
+        OWN_TICK => {
+            let _ = bs.web.repository_at(call, .Discuss)?
+            let t = bs.web.read_json<Tick>(mut call)?
+            let was = bs.web.from_work(try bs.issues.Issues.get(who, repository, index(call)?))?
+            let change = bs.issues.Change { body: .Some(ticked(was.body, t)?), version: .Some(t.content_version) }
+            bs.web.reply_json(mut call, 200, own_issue(bs.web.from_work(try bs.issues.Issues.change(who, repository, was.number, change))?, site)?)?
+        },
+        OWN_TICK_COMMENT => {
+            let _ = bs.web.repository_at(call, .Discuss)?
+            let t = bs.web.read_json<Tick>(mut call)?
+            let was = bs.web.from_work(try bs.issues.Issues.read_comment(who, repository, bs.web.number(call, "id")?))?
+            let c = bs.web.from_work(try bs.issues.Issues.change_comment(who, repository, was.id, ticked(was.body, t)?, .Some(t.content_version)))?
+            bs.web.reply_json(mut call, 200, own_comment(c, at.it, site)?)?
+        },
+        OWN_REVISIONS | OWN_COMMENT_REVISIONS => {
+            let on: bs.issues.On = if id == OWN_REVISIONS { .Issue(index(call)?) } else { .Comment(bs.web.number(call, "id")?) }
+            let all = bs.web.from_work(try bs.issues.Issues.revisions(who, repository, on))?
+            let people = bs.web.persons([r.edited_by ?? -1 for r in all], site)?
+            bs.web.reply_json(mut call, 200, [RevisionShape {
+                id: r.id, title: r.title.clone(), body: r.body.clone(), edited_by: people.shape(r.edited_by), edited_at: bs.web.time_text(r.edited_at),
+            } for r in all])?
+        },
+        _ => (),
+    }
+}
+
+/// The version is that of the text in which somebody saw the box.
+@derive(std.Json, Copy)
+priv struct Tick { task: i64, done: bool, content_version: i64 }
+
+/// The text with the box ticked or not. A box that is not there is one of an older version.
+priv fn ticked(text: str, t: Tick) -> str fails { bs.web.Refusal } {
+    let found: Option<str> = if t.task < 0 { .None } else { markdown.ticked(text, t.task.to_u64(), t.done) }
+    if found is .Some(new) { new.clone() } else { fail bs.web.refuse(409, .Outdated { what: .Text }) }
+}
+
+@derive(std.Json)
+priv struct FoundIssues { issues: Vec<bs.web.page.issues.BriefShape> }
+
+/// `WatchInfo`.
+@derive(std.Json)
+priv struct Watch { subscribed: bool, ignored: bool, reason: Option<str>, created_at: str, url: str, repository_url: str }
+
+/// Clients read these lists, so they get empty ones, and whoever wants to change something hears that it
+/// does not work yet. Both only if the issue is there and they may do the like.
+priv fn not_yet(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id != NO_TIMES {
+        if (call.param_named("index") ?? "") != "" { let _ = bs.web.from_work(try bs.issues.Issues.get(at.who, at.it.id, index(call)?))? } else {
+            let _ = bs.web.from_work(try bs.issues.Issues.read_comment(at.who, at.it.id, bs.web.number(call, "id")?))?
+        }
+    }
+    match id {
+        EMPTY | NO_TIMES => {
+            bs.web.set_page_headers(mut call, bs.web.wanted_page(call), 0)
+            bs.web.reply_json(mut call, 200, Vec<bs.web.Never>.new())?
+        },
+        NO_SUCH => fail bs.web.missing(),
+        NO_WATCH => {
+            let _ = at.signed_in()?
+            let api = bs.web.api_url(bs.web.site_url(call), at.it)
+            bs.web.reply_json(mut call, 200, Watch { subscribed: false, ignored: false, reason: .None, created_at: bs.web.time_text(0), url: "$api/issues/${index(call)?}/subscriptions", repository_url: api })?
+        },
+        _ => {
+            let _ = bs.web.repository_at(call, .Discuss)?
+            fail bs.web.refuse(422, .NotPossible {
+                what: match id { NO_ASSETS => .Attachments, NO_DEPENDENCIES => .Dependencies, NO_TIME => .TimeTracking, _ => .Subscriptions },
+            })
+        },
+    }
+}

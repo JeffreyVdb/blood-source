@@ -199,6 +199,30 @@ test "an object whose file has other content is found without reading the packs"
     }
 }
 
+test "a successful write that leaves a broken commit graph chain" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            for hash in [HashKind.Sha1, HashKind.Sha256] {
+                let repo = VersionControl.create(tmp.join("$hash.git")?, branch("main"), hash)?
+                // As after a full disk. With no reachable commits Git succeeds without replacing it.
+                let dir = "${repo.dir}/objects/info/commit-graphs"
+                let chain = "$dir/commit-graph-chain"
+                std.sys.Fs.make_dir_all(dir)?
+                std.sys.Fs.write(chain, std.bytes.of_str("${zero_id(hash).hex()}\n"))?
+                VersionControl.write_commit_graph(repo, false)?
+                assert !std.sys.Fs.exists(chain)?
+                assert VersionControl.fsck(repo, .Full)?.is_empty()
+                let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
+                VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
+                VersionControl.write_commit_graph(repo, false)?
+                assert std.sys.Fs.exists(chain)? && VersionControl.fsck(repo, .Full)?.is_empty()
+            }
+        }
+    }
+}
+
 test "a commit graph with a file missing is no damage, and is written anew" {
     provide { TestMachine } {
         provide { Engine.Of(test_git()?), Git } {

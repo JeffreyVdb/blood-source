@@ -1,0 +1,230 @@
+/// The API for issues, labels and milestones: who gets what at each address, and what people learn of a
+/// private repository.
+namespace bs.web
+
+/// Whether the address is about issues, labels or milestones of one repository.
+priv fn is_about_issues(r: Route) -> bool {
+    let subject = r.id / IDS
+    is_about_repository(r) && (subject == ISSUES || subject == LABELS)
+}
+
+/// As [[repository_decisions]], for issue 1 of Bob with a comment, a label and a milestone.
+priv fn issue_decisions() -> Vec<(str, u16, u16, u16, u16)> {
+    let all: Vec<(str, u16, u16, u16, u16)> = [
+        ("GET /issues", 200, 200, 200, 200),
+        // Whoever may read can take part.
+        ("POST /issues", 401, 201, 201, 201),
+        ("GET /issues/pinned", 200, 200, 200, 200),
+        ("GET /new_pin_allowed", 200, 200, 200, 200),
+        ("GET /issues/{index}", 200, 200, 200, 200),
+        // It is Bob's.
+        ("PATCH /issues/{index}", 401, 403, 201, 201),
+        ("DELETE /issues/{index}", 401, 403, 403, 204),
+        ("POST /issues/{index}/pin", 401, 403, 204, 204),
+        ("DELETE /issues/{index}/pin", 401, 403, 204, 204),
+        // It is not pinned.
+        ("PATCH /issues/{index}/pin/{position}", 401, 403, 422, 422),
+        ("PUT /issues/{index}/lock", 401, 403, 204, 204),
+        // It is not locked.
+        ("DELETE /issues/{index}/lock", 401, 403, 409, 409),
+        ("POST /issues/{index}/deadline", 401, 403, 201, 201),
+        ("GET /issues/{index}/labels", 200, 200, 200, 200),
+        ("POST /issues/{index}/labels", 401, 403, 200, 200),
+        ("PUT /issues/{index}/labels", 401, 403, 200, 200),
+        ("DELETE /issues/{index}/labels", 401, 403, 204, 204),
+        ("DELETE /issues/{index}/labels/{identifier}", 401, 403, 204, 204),
+        ("POST /issues/{index}/assignees", 401, 403, 201, 201),
+        ("DELETE /issues/{index}/assignees", 401, 403, 200, 200),
+        ("GET /issues/{index}/assignees/{assignee}", 401, 403, 204, 204),
+        ("GET /issues/{index}/timeline", 200, 200, 200, 200),
+
+        ("GET /issues/{index}/comments", 200, 200, 200, 200),
+        ("POST /issues/{index}/comments", 401, 201, 201, 201),
+        ("PATCH /issues/{index}/comments/{id}", 401, 403, 200, 200),
+        ("DELETE /issues/{index}/comments/{id}", 401, 403, 204, 204),
+        ("GET /issues/comments", 200, 200, 200, 200),
+        ("GET /issues/comments/{id}", 200, 200, 200, 200),
+        ("PATCH /issues/comments/{id}", 401, 403, 200, 200),
+        ("DELETE /issues/comments/{id}", 401, 403, 204, 204),
+
+        ("GET /issues/{index}/reactions", 200, 200, 200, 200),
+        ("POST /issues/{index}/reactions", 401, 201, 201, 201),
+        ("DELETE /issues/{index}/reactions", 401, 200, 200, 200),
+        ("GET /issues/comments/{id}/reactions", 200, 200, 200, 200),
+        ("POST /issues/comments/{id}/reactions", 401, 201, 201, 201),
+        ("DELETE /issues/comments/{id}/reactions", 401, 200, 200, 200),
+
+        ("OUR GET /issues/{index}", 200, 200, 200, 200),
+        ("OUR PATCH /issues/{index}", 401, 403, 200, 200),
+        ("OUR GET /issues/{index}/revisions", 200, 200, 200, 200),
+        // It is not deleted, but only those who may know that hear it.
+        ("OUR POST /issues/{index}/undelete", 401, 403, 403, 404),
+        ("OUR GET /deleted-issues", 401, 403, 403, 200),
+        ("OUR GET /issues/{index}/deleted-comments", 401, 200, 200, 200),
+        ("OUR GET /issues/comments/{id}", 200, 200, 200, 200),
+        ("OUR PATCH /issues/comments/{id}", 401, 403, 200, 200),
+        ("OUR GET /issues/comments/{id}/revisions", 200, 200, 200, 200),
+        ("OUR POST /issues/comments/{id}/undelete", 401, 404, 404, 404),
+
+        // There is no such box in either text.
+        ("OUR POST /issues/{index}/tick", 401, 409, 409, 409),
+        ("OUR POST /issues/comments/{id}/tick", 401, 409, 409, 409),
+        ("OUR GET /issue-choices", 200, 200, 200, 200),
+        ("OUR GET /find-issues", 200, 200, 200, 200),
+
+        ("GET /labels", 200, 200, 200, 200),
+        ("POST /labels", 401, 403, 201, 201),
+        ("GET /labels/{id}", 200, 200, 200, 200),
+        ("PATCH /labels/{id}", 401, 403, 200, 200),
+        ("DELETE /labels/{id}", 401, 403, 204, 204),
+        ("GET /milestones", 200, 200, 200, 200),
+        ("POST /milestones", 401, 403, 201, 201),
+        ("GET /milestones/{id}", 200, 200, 200, 200),
+        ("PATCH /milestones/{id}", 401, 403, 200, 200),
+        ("DELETE /milestones/{id}", 401, 403, 204, 204),
+
+        // What does not work yet.
+        ("GET /times", 200, 200, 200, 200),
+        ("GET /issues/{index}/subscriptions/check", 401, 200, 200, 200),
+        ("GET /issues/{index}/assets/{attachment_id}", 404, 404, 404, 404),
+        ("GET /issues/comments/{id}/assets", 200, 200, 200, 200),
+        ("GET /issues/comments/{id}/assets/{attachment_id}", 404, 404, 404, 404),
+    ]
+    for what in ["assets", "blocks", "dependencies", "subscriptions", "times"] { all.push(("GET /issues/{index}/$what", 200, 200, 200, 200)) }
+    for what in [
+        "PUT /issues/{index}/subscriptions/{user}", "DELETE /issues/{index}/subscriptions/{user}", "POST /issues/{index}/stopwatch/start",
+        "POST /issues/{index}/stopwatch/stop", "DELETE /issues/{index}/stopwatch/delete", "POST /issues/{index}/times", "DELETE /issues/{index}/times",
+        "DELETE /issues/{index}/times/{id}", "POST /issues/{index}/blocks", "DELETE /issues/{index}/blocks", "POST /issues/{index}/dependencies",
+        "DELETE /issues/{index}/dependencies", "POST /issues/{index}/assets", "PATCH /issues/{index}/assets/{attachment_id}",
+        "DELETE /issues/{index}/assets/{attachment_id}", "POST /issues/comments/{id}/assets", "PATCH /issues/comments/{id}/assets/{attachment_id}",
+        "DELETE /issues/comments/{id}/assets/{attachment_id}",
+    ] { all.push((what.clone(), 401, 422, 422, 422)) }
+    all
+}
+
+priv fn issue_body(r: Route) -> str {
+    if line_of(r) == "POST /issues" { return r#"{"title":"Another one","body":"With a text."}"# }
+    if r.path.ends_with("/tick") { return r#"{"task":0,"done":true,"content_version":1}"# }
+    r#"{"title":"Newer","body":"Newer text","content":"heart","name":"new","color":"abc","labels":["bug"],"assignees":["erin"],"due_date":"2030-01-02T00:00:00Z","reason":"x"}"#
+}
+
+/// A repository of Bob with an issue, a comment, the label `bug` and the milestone `one`. It has no commits.
+priv fn furnish_issues(t: Town, name: str, is_private: bool) needs { Machine } fails { http.RouteConflict } {
+    let _ = expect(t, t.bob, "POST", "/api/v1/user/repos", "{\"name\":\"$name\",\"private\":$is_private}", 201)?
+    let one = "/api/v1/repos/bob/$name"
+    let _ = expect(t, t.bob, "PUT", "$one/collaborators/dave", r#"{"permission":"read"}"#, 204)?
+    let _ = expect(t, t.bob, "PUT", "$one/collaborators/erin", r#"{"permission":"write"}"#, 204)?
+    add_issue(t, name)?
+}
+
+priv fn add_issue(t: Town, name: str) needs { Machine } fails { http.RouteConflict } {
+    let one = "/api/v1/repos/bob/$name"
+    let _ = expect(t, t.bob, "POST", "$one/labels", r#"{"name":"bug","color":"ee0701"}"#, 201)?
+    let _ = expect(t, t.bob, "POST", "$one/milestones", r#"{"title":"one"}"#, 201)?
+    let _ = expect(t, t.bob, "POST", "$one/issues", r#"{"title":"The door squeaks","body":"Oil it."}"#, 201)?
+    let _ = expect(t, t.bob, "POST", "$one/issues/1/comments", r#"{"body":"With what?"}"#, 201)?
+}
+
+/// The address of `r` in the repository `bob/$name`. Where a number is needed, Bob looks it up.
+priv fn issue_address(t: Town, name: str, r: Route) -> str needs { Machine } fails { http.RouteConflict } {
+    let one = "/api/v1/repos/bob/$name"
+    let list = if r.path.contains("/comments/{id}") { "$one/issues/comments" } else if r.path.contains("/labels/{id}") { "$one/labels" } else { "" }
+    let id = "1"
+    if name != "never" && list != "" {
+        let text = send(t, t.bob, "GET", list, "")?.text()
+        id = "0"
+        if (try std.json.decode<Vec<Numbered>>(text)).ok() is .Some(all) && all.get_view(0) is .Some(first) { id = "${first.id}" }
+    } else if r.path.contains("/milestones/{id}") { id = "one" }
+    r.path.replace("{owner}", "bob").replace("{repo}", name).replace("{index}", "1").replace("{id}", id).replace("{position}", "1").replace("{identifier}", "bug")
+        .replace("{assignee}", "erin").replace("{user}", "dave").replace("{attachment_id}", "1")
+}
+
+@derive(std.Json, Copy)
+priv struct Numbered { id: i64 }
+
+test "every address about issues has a decision about everybody" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        for name in ["vault", "square"] { add_issue(v.town, name)? }
+        check_everybody(v, issue_decisions(), [r.clone() for r in all_routes() if is_about_issues(r)])?
+    }
+}
+
+test "a writer can change what writers may about issues, part 1 of 3" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        try_changes(store.handle(), tmp.join("data")?, true, false, 0, 3)?
+    }
+}
+
+test "a writer can change what writers may about issues, part 2 of 3" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        try_changes(store.handle(), tmp.join("data")?, true, false, 1, 3)?
+    }
+}
+
+test "a writer can change what writers may about issues, part 3 of 3" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        try_changes(store.handle(), tmp.join("data")?, true, false, 2, 3)?
+    }
+}
+
+test "an administrator can change everything about issues, part 1 of 3" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        try_changes(store.handle(), tmp.join("data")?, true, true, 0, 3)?
+    }
+}
+
+test "an administrator can change everything about issues, part 2 of 3" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        try_changes(store.handle(), tmp.join("data")?, true, true, 1, 3)?
+    }
+}
+
+test "an administrator can change everything about issues, part 3 of 3" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        try_changes(store.handle(), tmp.join("data")?, true, true, 2, 3)?
+    }
+}
+
+test "a day until when something is due is the day as it was written" {
+    let end: i64 = 1_893_628_799_000
+    for text in ["2030-01-02", "2030-01-02T00:00:00Z", "2030-01-02T23:30:00+09:00", "2030-01-02T01:00:00-05:00"] { assert read_day(text)? == .Some(end) }
+    for text in ["", "0001-01-01T00:00:00Z"] { assert read_day(text)? == .None }
+    for text in ["tomorrow", "2030-13-01", "2030-02-30", "2030-01-02x", "2030-1-2", "ééééé"] { assert (try read_day(text)).is_err() }
+}
+
+test "times in a query can be in any year" {
+    for (text, want) in [
+        ("1970-01-01T00:00:01Z", 1000i64), ("2024-02-29T12:00:00+02:00", 1_709_200_800_000), ("0001-01-01T00:00:00Z", -62_135_596_800_000),
+        ("9999-12-31T23:59:59Z", 253_402_300_799_000), ("2999-01-01T00:00:00Z", 32_472_144_000_000),
+    ] { assert any_time(text) == .Some(want) }
+    for text in ["", "x", "2024", "2025-02-29T00:00:00Z", "-001-01-01T00:00:00Z", "ééé-01-01"] { assert any_time(text) is .None }
+}

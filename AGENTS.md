@@ -11,6 +11,8 @@ Read before you start:
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): where code goes, which rules it follows, how to add a route, service, migration or command
 - [docs/WEB.md](docs/WEB.md) and [web/README.md](web/README.md): before touching the web interface, with the steps for adding a page
 - [docs/INSTALL.md](docs/INSTALL.md) and [docs/RELEASING.md](docs/RELEASING.md): before touching `install.sh`, `contrib/`, the container or releases
+- [docs/ISSUES-AND-MERGE-REQUESTS.md](docs/ISSUES-AND-MERGE-REQUESTS.md): before touching issues, the board, merge requests, protected branches, forks or webhooks
+- [docs/BACKGROUND-WORK.md](docs/BACKGROUND-WORK.md): before touching anything the server does by itself, now or on a schedule
 - [docs/AGENT-ACCESS.md](docs/AGENT-ACCESS.md): before touching search, tokens or MCP
 
 ## Rules
@@ -43,6 +45,7 @@ What cost us time:
 **Services and layers**
 - A layer that provides another package's service can only be built where that service is already in `needs`, except in `main` and tests.
 - `sql.Db` and `linear` values cannot be shared with other threads. Pass a `Copy` handle and `provide { bs.store.Database(handle) }` in the thread.
+- A thread that sleeps in C keeps its slot of the pool, and there are only as many slots as processors. Wait with channels, `std.sync` or `std.sys.Poll`. A machine with many processors hides it: try `taskset -c 0-1`.
 - `std.Log.Null` has to be named in `provide` when a layer itself needs `std.Log`.
 - A layer cannot bind a `let` after a `defer` that borrows the owner, and its `let` needs a type.
 - A `shareable` service can only need services that are `shareable` too.
@@ -55,6 +58,7 @@ What cost us time:
 - Method names that a trait also has, such as `.read`, can be ambiguous in dot calls. A method named `copy` is refused.
 - `if f { x => .. } == 0` does not parse. Bind the result first.
 - The parameters of a closure cannot name its failure (`fails E`).
+- A `$name` inside `sql"..."` is always a value, also between quotes. Join it in SQL: `$prefix || i.number`.
 - `errdefer` that consumes a `linear` value clashes with consuming it later. In tests, give linear values back with `defer`.
 - "Address in use" is `IoKind.Other { code }` with `std.os.EADDRINUSE`.
 - `accept_nonblocking` still waits unless the listener itself is non-blocking.

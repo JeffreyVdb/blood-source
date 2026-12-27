@@ -10,6 +10,7 @@ BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. Its timing ca
 """
 
 import collections
+import contextlib
 import datetime
 import json
 import os
@@ -23,6 +24,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import older  # noqa: E402
 from accounts import run as accounts  # noqa: E402
 from git.world import World, processes  # noqa: E402
 
@@ -244,10 +246,9 @@ class Rebuilding(Case):
             self.push(f"ada/{name}", self.commit(self.commit()))
         self.w.create("empty", who="ada")
         self.w.server.stop()
-        self.change("""DROP TABLE commit_counts; DROP TABLE commit_tallies; DROP TABLE commit_addresses; DROP TABLE commit_count_work;
-                       DROP INDEX account_redirects_by_account; DELETE FROM event_consumers;
-                       DROP INDEX sign_ins_by_session; ALTER TABLE sign_ins DROP COLUMN session_id;
-                       DELETE FROM schema_migrations WHERE version >= 4;""")
+        with contextlib.closing(sqlite3.connect(self.w.data / "blood-source.db", isolation_level=None)) as db:
+            older.go_back(db, 3)
+            db.execute("DELETE FROM event_consumers")
         self.w.start()
         self.wait(*there)
         self.w.server.stop()
@@ -324,8 +325,13 @@ class Killed(Case):
         while self.w.query("SELECT 1 FROM commit_tallies WHERE repository_id IS NULL"):
             self.assertLess(time.monotonic(), end, "what was replaced is still there")
             time.sleep(0.1)
-        [(last,)], [(position,)] = self.w.query("SELECT MAX(id) FROM events"), self.w.query("SELECT position FROM event_consumers WHERE name = 'activity'")
-        self.assertEqual(last, position)
+        # An event that brought nothing to count moves the position after the counts are right. Long before the
+        # comparison of every minute, or the server slept through an event.
+        end = time.monotonic() + 5
+        [(last,)], position = self.w.query("SELECT MAX(id) FROM events"), None
+        while position != last:
+            self.assertLess(time.monotonic(), end, f"the last event is {last}, and it stays at {position}")
+            [(position,)] = self.w.query("SELECT position FROM event_consumers WHERE name = 'activity'")
         self.w.server.stop()
         self.assertGreater(seen["behind"], 0, f"no kill was between a push and its count: {dict(seen)}")
         print(f"        seed {SEED}: {dict(seen)}", flush=True)

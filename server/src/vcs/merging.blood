@@ -1,0 +1,258 @@
+/// Merging without a working copy. All of it exists in Git 2.43: `git merge-tree --write-tree` with
+/// `--merge-base`, `-z`, `--name-only` and `-X`.
+namespace bs.vcs
+
+@derive(Copy, Eq, Show)
+pub struct MergeQuery {
+    pub ours: ObjectId,
+    pub theirs: ObjectId,
+    /// Lines that differ only in the amount of blanks do not conflict.
+    pub ignore_blanks: bool = false,
+}
+
+@derive(Eq, Show)
+pub enum Mergeable {
+    /// `changes` is false if the files would stay as they are in `ours`.
+    Clean { changes: bool },
+    /// Files that both sides changed in ways that do not fit together.
+    Conflict { paths: Vec<TreePath> },
+}
+
+@derive(Copy, Eq, Show)
+pub enum MergeKind {
+    /// A commit with both sides as parents.
+    Merge,
+    /// A commit on top of `ours` with everything that `theirs` changed.
+    Squash,
+}
+
+pub struct NewMerge {
+    pub ours: ObjectId,
+    pub theirs: ObjectId,
+    pub kind: MergeKind,
+    pub ignore_blanks: bool = false,
+    pub author: Person,
+    pub committer: Person,
+    pub message: str,
+}
+
+@derive(Eq, Show)
+pub enum Merging {
+    Made { commit: ObjectId },
+    Conflict { paths: Vec<TreePath> },
+    /// Of a squash: everything would be as it is already.
+    NothingChanged,
+}
+
+pub struct NewRebase {
+    pub onto: ObjectId,
+    pub head: ObjectId,
+    pub ignore_blanks: bool = false,
+    /// The commits keep their authors and dates.
+    pub committer: Person,
+}
+
+@derive(Eq, Show)
+pub enum Rebased {
+    /// The last commit. It is `onto` if nothing was left, and `head` if `head` was on top of `onto` already.
+    Done { tip: ObjectId },
+    /// The commit that does not fit, and where.
+    Conflict { commit: ObjectId, paths: Vec<TreePath> },
+    /// Commits that are merges themselves cannot be made again one after the other.
+    HasMerges,
+    /// More than [[MAX_REBASED]].
+    TooMany,
+}
+
+/// How many commits can be rebased at once. Each takes a few processes.
+pub const MAX_REBASED: u64 = 500
+
+/// How long one merge may take, and how long fetching from a fork.
+priv const MERGE_MS: u64 = 120_000
+priv const FETCH_MS: u64 = 1_800_000
+
+/// How many paths of conflicts are kept.
+priv const MOST_CONFLICTS: u64 = 1000
+
+/// What `merge-tree` answered.
+priv enum TreeMerge {
+    Clean { tree: ObjectId },
+    Conflict { paths: Vec<TreePath> },
+}
+
+priv fn merge_trees(repo: Repository, q: MergeQuery, base: Option<ObjectId>, objects: Option<str>) -> TreeMerge needs { Machine } fails { Error } {
+    let args: Vec<str> = ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages"]
+    if q.ignore_blanks { args.push("-X"); args.push("ignore-space-change") }
+    if base is .Some(id) { args.push("--merge-base=${id.hex()}") }
+    args.push(q.ours.hex())
+    args.push(q.theirs.hex())
+    let cmd = Command { args, objects: objects.clone(), limit_ms: MERGE_MS }
+    let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    if done.cut { fail .TooLarge { max: MOST_OUTPUT } }
+    if done.code > 1 {
+        if detail_of(done.errors).contains("unrelated histories") { fail .Unrelated }
+        fail failure_of(repo, cmd, done)
+    }
+    let words = split_bytes(done.output, 0)
+    let tree = id_of_digits(words[0]) ?? fail .Git { command: "merge-tree", code: done.code, detail: "no tree came back" }
+    if done.code == 0 { return .Clean { tree } }
+    let paths: Vec<TreePath> = []
+    for i in 1..words.len() {
+        if words[i].is_empty() || paths.len() >= MOST_CONFLICTS { break }
+        if TreePath.parse(words[i]) is .Some(p) { paths.push(p) }
+    }
+    .Conflict { paths }
+}
+
+/// Git writes the merged files somewhere even if only the answer is wanted. They go into a directory
+/// that is deleted at once. If the server dies before that, `remove_leftovers` knows its name.
+priv fn see_merge(repo: Repository, q: MergeQuery) -> Mergeable needs { Machine, std.sys.Clock } fails { Error } {
+    let place = own_directory(repo, q)?
+    let merged = try merge_trees(repo, q, .None, .Some(place.clone()))
+    let _ = (try std.sys.Fs.remove_tree(place)).is_ok()
+    match merged? {
+        .Conflict { paths } => .Conflict { paths },
+        .Clean { tree } => .Clean { changes: tree != read_commits(repo, [q.ours])?[0].tree },
+    }
+}
+
+priv fn own_directory(repo: Repository, q: MergeQuery) -> str needs { std.sys.Fs, std.sys.Clock } fails { Error } {
+    // Nobody else asks about the same two commits in the same nanosecond.
+    let name = "${std.sys.Clock.wall().ns}-${q.ours.hex()[0..12]}-${q.theirs.hex()[0..12]}"
+    let place = "${repo.dir}/objects/tmp_objdir-merge-$name"
+    std.sys.Fs.make_dir_all(place) catch { e => fail system("make a directory for a merge", e) }
+    place
+}
+
+priv fn make_merge(repo: Repository, new: NewMerge) -> Merging needs { Machine } fails { Error } {
+    if has_byte(std.bytes.of_str(new.message), 0) { fail invalid("A message cannot hold a NUL.") }
+    let q = MergeQuery { ours: new.ours, theirs: new.theirs, ignore_blanks: new.ignore_blanks }
+    let tree = match merge_trees(repo, q, .None, .None)? {
+        .Conflict { paths } => return .Conflict { paths },
+        .Clean { tree } => tree,
+    }
+    let parents: Vec<ObjectId> = [new.ours]
+    match new.kind {
+        .Merge => parents.push(new.theirs),
+        .Squash => if tree == read_commits(repo, [new.ours])?[0].tree { return .NothingChanged },
+    }
+    let commit = commit_tree(repo, tree, parents, new.author, new.committer, new.message)?
+    sync_new(repo)?
+    .Made { commit }
+}
+
+/// Syncs every directory of loose objects. Which ones Git wrote into during a merge it does not say.
+/// Those without changes cost next to nothing.
+priv fn sync_new(repo: Repository) needs { Machine } fails { Error } {
+    let entries = std.sys.Fs.list("${repo.dir}/objects") catch { e => fail system("look at the objects of a repository", e) }
+    for e in entries { if is_loose_directory(e) { sync_if_there("${repo.dir}/objects/${e.name}")? } }
+    sync_if_there("${repo.dir}/objects")?
+}
+
+/// As `git rebase` does it: a commit that is on top of the right one already stays, and one whose
+/// changes are all there is left out, unless it never had any.
+priv fn make_rebase(repo: Repository, new: NewRebase) -> Rebased needs { Machine } fails { Error } {
+    if find_merge_base(repo, new.onto, new.head)? is .None { fail .Unrelated }
+    let range: Vec<str> = [new.head.hex(), "^${new.onto.hex()}"]
+    let merges: Vec<str> = ["rev-list", "--min-parents=2", "--max-count=1"]
+    for r in range { merges.push(r.clone()) }
+    if !ask(repo, Command { args: merges }, [])?.is_empty() { return .HasMerges }
+    let args: Vec<str> = ["rev-list", "--topo-order", "--reverse"]
+    for r in range { args.push(r.clone()) }
+    let ids = [id for line in split_bytes(ask(repo, Command { args }, [])?, '\n') if id_of_digits(line) is .Some(id)]
+    if ids.len() > MAX_REBASED { return .TooMany }
+    let commits = read_commits(repo, ids)?
+    let tip = new.onto
+    let tree: Option<ObjectId> = .None
+    let made = false
+    for c in commits {
+        if c.parents.len() != 1 { return .HasMerges }
+        let parent = c.parents[0]
+        if parent == tip { tip = c.id; tree = .Some(c.tree); continue }
+        let q = MergeQuery { ours: tip, theirs: c.id, ignore_blanks: new.ignore_blanks }
+        let merged = match merge_trees(repo, q, .Some(parent), .None)? {
+            .Conflict { paths } => return .Conflict { commit: c.id, paths },
+            .Clean { tree: t } => t,
+        }
+        let now = tree ?? read_commits(repo, [tip])?[0].tree
+        if merged == now && c.tree != read_commits(repo, [parent])?[0].tree { tree = .Some(now); continue }
+        tip = commit_again(repo, c.id, merged, tip, new.committer)?
+        tree = .Some(merged)
+        made = true
+    }
+    if made { sync_new(repo)? }
+    .Done { tip }
+}
+
+/// The commit `old` with another directory, parent and committer. Everything else stays byte for byte, but
+/// the signature, which would be wrong now.
+priv fn commit_again(repo: Repository, old: ObjectId, tree: ObjectId, parent: ObjectId, committer: Person) -> ObjectId needs { Machine } fails { Error } {
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    ask_object(mut t, false, std.bytes.of_str(old.hex()))
+    flush_questions(mut t)
+    let (head, raw) = read_record(mut t)?
+    if head.size > raw.len() { fail .TooLarge { max: MAX_MESSAGE } }
+    let (fields, start) = fields_of(raw)
+    let out = std.bytes.Bytes.new()
+    out.push_str("tree ${tree.hex()}\nparent ${parent.hex()}\n")
+    let message = raw[start..raw.len()].to_vec()
+    for f in fields {
+        let name = std.text.from_utf8_lossy(f.name)
+        match name {
+            "author" => {
+                out.push_str("author ")
+                // As Git does when it commits again: Latin-1 becomes UTF-8.
+                out.push_bytes(text_in(f.value, is_latin_in(fields)).bytes())
+                out.push_byte('\n')
+                out.push_str("committer ${without_marks(usable_name(committer.name)).trim()} <${without_marks(committer.email.lossy())}> ")
+                out.push_str("${std.num.max<i64>(committer.seconds, 0)} ${zone_text(committer.zone)}\n")
+            },
+            "encoding" => if is_latin(f.value) { message = text_in(message, true).bytes().to_vec() } else {
+                out.push_str("encoding ")
+                out.push_bytes(f.value)
+                out.push_byte('\n')
+            },
+            _ => (),
+        }
+    }
+    out.push_byte('\n')
+    out.push_bytes(message)
+    id_said(ask(repo, Command { args: ["hash-object", "-t", "commit", "-w", "--stdin"] }, out.view_of())?)?
+}
+
+priv fn is_latin_in(fields: Vec<Field>) -> bool {
+    for f in fields { if std.text.from_utf8_lossy(f.name) == "encoding" && is_latin(f.value) { return true } }
+    false
+}
+
+priv fn commit_tree(repo: Repository, tree: ObjectId, parents: Vec<ObjectId>, author: Person, committer: Person, message: str) -> ObjectId needs { Machine } fails { Error } {
+    let args: Vec<str> = ["commit-tree", tree.hex()]
+    for p in parents { args.push("-p"); args.push(p.hex()) }
+    args.push("-F")
+    args.push("-")
+    let vars = person_vars("AUTHOR", author)
+    for v in person_vars("COMMITTER", committer) { vars.push(v.clone()) }
+    // A message is lines, and the last one ends as well.
+    let bytes = std.bytes.of_str(message)
+    if !bytes.is_empty() && bytes[bytes.len() - 1] != '\n' { bytes.push('\n') }
+    id_said(ask(repo, Command { args, vars }, bytes)?)?
+}
+
+/// Git checks that everything is there before it says that it is done. The objects come as a pack, which
+/// is synced here with its directory.
+priv fn fetch_beside(repo: Repository, from: Repository, id: ObjectId) needs { Machine } fails { Error } {
+    if !from.dir.starts_with("/") { fail invalid("The directory of a repository has to be absolute.") }
+    let cmd = Command {
+        args: ["fetch", "--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--end-of-options", from.dir.clone(), id.hex()],
+        settings: ["fetch.unpackLimit=1", "protocol.version=2", "protocol.allow=never", "protocol.file.allow=always"],
+        slot: .Long, limit_ms: FETCH_MS,
+    }
+    let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    if done.code != 0 {
+        let said = detail_of(done.errors)
+        if said.contains("not our ref") { fail .NotFound }
+        fail failure_of(repo, cmd, done)
+    }
+    sync_objects(repo)?
+}

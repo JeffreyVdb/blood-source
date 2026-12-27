@@ -31,6 +31,7 @@ import {
   type Day,
   type Scale,
 } from './days';
+import '../../../../ui/heat.css';
 
 /** From one day to the next, in pixels, and between the cells and the wall. */
 const PITCH = { large: 19, small: 14 };

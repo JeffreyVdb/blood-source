@@ -87,6 +87,35 @@ export default function RepoFrame(props: RouteSectionProps) {
         },
       );
     }
+    if (now.has.issues) {
+      list.push({
+        words: t.issues,
+        icon: 'issue',
+        to: `${at}/issues`,
+        count: now.open.issues,
+        current: /^\/(issues|labels|milestones?)(\/|$)/.test(rest),
+        keys: 'g i',
+      });
+    }
+    if (now.has.merge_requests) {
+      list.push({
+        words: t.mergeRequests,
+        icon: 'pull',
+        to: `${at}/pulls`,
+        count: now.open.merge_requests,
+        current: /^\/pulls(\/|$)/.test(rest),
+        keys: 'g m',
+      });
+    }
+    if (now.has.board) {
+      list.push({
+        words: t.board,
+        icon: 'board',
+        to: `${at}/board`,
+        current: /^\/(board|projects)(\/|$)/.test(rest),
+        keys: 'g o',
+      });
+    }
     if (now.permission === 'admin' || now.permission === 'owner') {
       list.push({
         words: t.settings,

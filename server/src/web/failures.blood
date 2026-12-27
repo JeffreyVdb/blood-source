@@ -14,13 +14,33 @@ pub fn from_git<T>(move r: Result<T, bs.vcs.Error>) -> T fails { Refusal } {
     match move r { .Ok(value) => value, .Err(e) => fail refusal_of_git(e) }
 }
 
+/// The same for the services about issues and merge requests.
+pub fn from_work<T>(move r: Result<T, bs.work.Failure>) -> T fails { Refusal } {
+    match move r { .Ok(value) => value, .Err(f) => fail refusal_of_work(f) }
+}
+
+pub fn refusal_of_work(f: bs.work.Failure) -> Refusal {
+    match f {
+        .NotFound => missing(),
+        .Refused(reason) => refusal_of_reason(reason),
+        .Bad(code) => refuse(422, code.clone()),
+        .Conflict(code) => refuse(409, code.clone()),
+        .Forbidden(code) => refuse(403, code.clone()),
+        .Busy => Refusal { status: 503, code: f.code(), wait: .Some(1) },
+        .Git { reason } => broken(reason),
+        .Database(e) => refusal_of_database(e),
+    }
+}
+
 pub fn refusal_of_repository(f: bs.repositories.Failure) -> Refusal {
     let code = f.code()
     match f {
         .NotFound => missing(),
         .Refused(reason) => refusal_of_reason(reason),
-        .BadName(_) | .TooLong { .. } | .BadWebsite | .BadBranch | .NoSuchBranch | .BadReceiver | .BadCollaborator => refuse(422, code),
-        .NameTaken => refuse(409, code),
+        .BadName(_) | .TooLong { .. } | .BadWebsite | .BadBranch | .NoSuchBranch | .BadReceiver | .BadCollaborator | .StaysPrivate | .OwnFork => refuse(422, code),
+        .NameTaken | .AlreadyForked => refuse(409, code),
+        .Busy => Refusal { status: 503, code, wait: .Some(5) },
+        .DiskFull => Refusal { status: 507, code, reason: .Some("there is no room on the disk for a copy of a repository") },
         .NoSuchAccount => refuse(404, code),
         .Storage { reason } => broken(reason),
         .Database(e) => refusal_of_database(e),
@@ -32,11 +52,12 @@ pub fn refusal_of_push(f: bs.pushes.Failure) -> Refusal {
     match f {
         .NotFound => missing(),
         .Refused(reason) => refusal_of_reason(reason),
-        .ReservedRef { .. } => refuse(403, code),
+        .ReservedRef { .. } | .Protected { .. } => refuse(403, code),
         .BadRef { .. } => refuse(422, code),
         .TwiceInOne { .. } => refuse(422, code),
         .BadTarget { .. } => refuse(422, code),
-        .Outdated { .. } => refuse(409, code),
+        .Outdated { .. } | .MergeChanged => refuse(409, code),
+        .MergeBlocked => refuse(405, code),
         .Busy { .. } => Refusal { status: 503, code, wait: .Some(1) },
         .OtherFormat { .. } | .Undecided => refuse(409, code),
         .TooMany => Refusal { status: 503, code, wait: .Some(5) },

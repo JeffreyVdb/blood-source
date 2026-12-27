@@ -1,0 +1,95 @@
+/// What the services for issues, merge requests and what belongs to them share: one kind of failure,
+/// and the database in words that fail with it.
+///
+/// Every operation that somebody asks for takes the [[bs.access.Subject]] and asks [[allowed]] itself,
+/// in the transaction that does the work.
+namespace bs.work
+
+@derive(Eq, Show)
+pub enum Failure {
+    /// There is none, or the subject may not know of it.
+    NotFound,
+    Refused(bs.access.Reason),
+    /// What was asked for makes no sense: 422.
+    Bad(bs.errors.Code),
+    /// It does not fit what is there now: 409.
+    Conflict(bs.errors.Code),
+    /// The rules of the repository do not allow it: 405 for a merge in Forgejo's API, else 403.
+    Forbidden(bs.errors.Code),
+    /// Too much is going on. Trying again helps.
+    Busy,
+    /// Git or the disk refused. The reason is for the log.
+    Git { reason: str },
+    Database(sql.Error),
+}
+
+pub fn Failure.code(f: Failure) -> bs.errors.Code {
+    match f {
+        .NotFound => .NotFound,
+        .Refused(reason) => reason.code(),
+        .Bad(code) | .Conflict(code) | .Forbidden(code) => code.clone(),
+        .Busy => .Busy { with: .Requests },
+        .Git { .. } => .Failed,
+        .Database(e) => bs.accounts.Problem.Database(e).code(),
+    }
+}
+
+/// A repository, if `who` may do `action` to it.
+pub fn allowed(who: bs.access.Subject, repository: i64, action: bs.access.Action) -> bs.repositories.Repository needs { sql.Db } fails { Failure } {
+    let found = bs.repositories.look_up(who, repository) catch { e => fail Failure.Database(e) }
+    let .Some(k) = found else { fail Failure.NotFound }
+    require(bs.access.decide(who, action, .Repository(k.facts)))?
+    k.repository.clone()
+}
+
+/// Fails unless the verdict is to allow it.
+pub fn require(v: bs.access.Verdict) fails { Failure } {
+    match v {
+        .Allow => (),
+        .Hide => fail Failure.NotFound,
+        .Refuse(reason) => fail Failure.Refused(reason),
+    }
+}
+
+/// The account that acts. Only for what a stranger was refused before.
+pub fn doer(who: bs.access.Subject) -> i64 fails { Failure } { who.account_id() ?? fail Failure.Refused(.SignIn) }
+
+pub fn all<T: sql.Row>(q: sql.Query) -> Vec<T> needs { sql.Db } fails { Failure } { q.query_as<T>() catch { e => fail Failure.Database(e) } }
+pub fn first<T: sql.Row>(q: sql.Query) -> Option<T> needs { sql.Db } fails { Failure } { q.query_opt<T>() catch { e => fail Failure.Database(e) } }
+pub fn changed<T: sql.Row>(q: sql.Query) -> Option<T> needs { sql.Db } fails { Failure } { q.returning_opt<T>() catch { e => fail Failure.Database(e) } }
+pub fn number(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { q.scalar<i64>() catch { e => fail Failure.Database(e) } }
+pub fn run(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { q.exec() catch { e => fail Failure.Database(e) } }
+pub fn run_unique(q: sql.Query, taken: Failure) -> i64 needs { sql.Db } fails { Failure } {
+    q.exec() catch {
+        sql.Error.UniqueViolation => fail taken.clone(),
+        e => fail Failure.Database(e),
+    }
+}
+
+@derive(sql.Row, Copy)
+priv struct Id { id: i64 }
+
+/// Inserts a row and answers the `id` that `q` returns.
+pub fn insert(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } {
+    let row = q.returning_one<Id>() catch { e => fail Failure.Database(e) }
+    row.id
+}
+
+pub fn ids(q: sql.Query) -> Vec<i64> needs { sql.Db } fails { Failure } { [r.id for r in all<Id>(q)?] }
+
+/// Runs `body` as one transaction that may write, as [[bs.db.write]]. Nothing in it may wait for Git or
+/// the network.
+pub fn write<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } fails { Failure, E } {
+    let tx = sql.Db.begin(.Immediate) catch { e => fail Failure.Database(e) }
+    let done = false
+    defer { if !done { let _ = (try sql.Db.rollback(tx)).ok() } }
+    let out = body(tx)?
+    sql.Db.commit(tx) catch { e => fail Failure.Database(e) }
+    done = true
+    out
+}
+
+/// Writes an event in the transaction of the change. The document lists the kinds and their details.
+pub fn tell(kind: str, repository: i64, by: Option<i64>, detail: str) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let _ = bs.events.record(kind, .Some(repository), by, .None, detail) catch { e => fail Failure.Database(e) }
+}

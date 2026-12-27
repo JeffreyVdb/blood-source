@@ -1,0 +1,97 @@
+namespace smallyaml
+
+/// A value in short: `{a=1 b=[x y]}`, with quotes around text that was written with them, and `~` for nothing.
+priv fn short(v: Value) -> str {
+    match v {
+        .Null => "~",
+        .Scalar(t) => if t.is_plain { t.text.clone() } else { "'${t.text}'" },
+        .List(items) => "[${std.text.join([short(i) for i in items], " ")}]",
+        .Map(entries) => "{${std.text.join(["${e.key}=${short(e.value)}" for e in entries], " ")}}",
+    }
+}
+
+priv fn same(got: str, want: str) needs { std.test.Asserts } { if got != want { std.test.fail_msg("got  $got\nwant $want") } }
+
+priv fn at(source: str, key: str) -> Value { ((try parse(source)).ok() ?? Value.Null).get(key) ?? Value.Null }
+
+priv fn read(source: str) -> str {
+    match try parse(source) { .Ok(v) => short(v), .Err(e) => "${e.line}: ${e.what}" }
+}
+
+test "lists, maps and text" {
+    for (source, want) in [
+        ("", "~"), ("# only a comment\n", "~"), ("a", "a"), ("---\na: 1\n...\n", "{a=1}"), ("\u{feff}a: 1", "{a=1}"),
+        ("a: 1\nb: two words # comment\nc:\nd: ~\n", "{a=1 b=two words c=~ d=~}"), ("a: x#y\r\nb: \"z\"\r\n", "{a=x#y b='z'}"),
+        ("a:\n  - 1\n  -\n  - b: 2\n    c: 3\n", "{a=[1 ~ {b=2 c=3}]}"), ("a:\n- 1\n- 2\nb: 3", "{a=[1 2] b=3}"), ("- - 1\n  - 2\n- 3", "[[1 2] 3]"),
+        ("url: https://code.example/x:y\n", "{url=https://code.example/x:y}"), ("'a b': 1\n\"c\\n\": 2", "{a b=1 c\n=2}"),
+        ("a: [1, \"b, c\", {d: 2, e}, [], {}]\n", "{a=[1 'b, c' {d=2 e=~} [] {}]}"), ("a: [\n  1, # one\n  2,\n]\nb: 3", "{a=[1 2] b=3}"),
+        ("a: one\n  two\n\n  three\nb: 1", "{a=one two\nthree b=1}"), ("a: 'it''s'\nb: \"\\t\\u00e9\\x41 \\\"q\\\"\"", "{a='it's' b='\téA \"q\"'}"),
+        ("a: \"one\n  two\n\n  three\\\n  four\"", "{a='one two\nthreefour'}"),
+    ] { same(read(source), want) }
+}
+
+test "text in blocks" {
+    for (source, want) in [
+        ("a: |\n  one\n   two\n\n  three\n\nb: 1\n", "{a='one\n two\n\nthree\n' b=1}"), ("a: |-\n  one\n  two\n", "{a='one\ntwo'}"), ("a: |+\n  one\n\nb: 1", "{a='one\n\n' b=1}"),
+        ("a: >\n  one\n  two\n\n  three\n", "{a='one two\nthree\n'}"), ("a: >-\n  one\n    more\n  two", "{a='one\n  more\ntwo'}"),
+        ("a: |2\n   one\n", "{a=' one\n'}"), ("a: |\n  # no comment: here\n", "{a='# no comment: here\n'}"), ("a: |", "{a=''}"), ("a: >\n", "{a=''}"), ("- |\n  x", "['x']"),
+        ("a: | # comment\n  x\n", "{a='x\n'}"),
+    ] { same(read(source), want) }
+}
+
+test "asking a value" {
+    let v = "a: true\nb: 'true'\nc: 7\nd: [x]\ne: No\nf:"
+    assert at(v, "a").as_bool() == .Some(true) && at(v, "b").as_bool() is .None && at(v, "e").as_bool() == .Some(false)
+    assert at(v, "c").as_text() == .Some("7") && at(v, "c").as_bool() is .None && at(v, "d").as_text() is .None
+    assert (at(v, "d").as_list() ?? []).len() == 1 && parse(v)?.get("x") is .None && parse(v)?.get("f") is .Some(_) && parse(v)?.as_list() is .None
+}
+
+test "what is refused, and where" {
+    let cases: Vec<(str, u64, str)> = [
+        ("a: 1\nb: &x 2", 2, "anchors"), ("a: *x", 1, "anchors"), ("a: !!str 2", 1, "tags"), ("%YAML 1.2\n---\na", 1, "quotes"), ("a: @x", 1, "quotes"),
+        ("a: 1\nb: 2\na: 3", 3, "twice"), ("{a: 1, a: 2}", 1, "twice"), ("a:\n\t- 1", 2, "tab"), ("a: 1\n  b: 2", 2, "colon"), ("a: b: c", 1, "colon"),
+        ("a: - 1", 1, "below its key"), ("? a\n: b", 1, "key"), ("a: 1\n---\nb: 2", 2, "second document"), ("a: [1, 2", 1, "never closed"), ("a: [1 [2]]", 1, "commas"),
+        ("a:\n  b: \"x\n\n", 2, "never closed"), ("a: \"\\q\"", 1, "escape"), ("a: \"\\u12", 1, "hort"), ("a: \"\\ud800\"", 1, "no character"), ("a: 'x' y", 1, "more behind"),
+        ("a: |x\n  y", 1, "digit"), ("a:\n    b: 1\n  c: 2", 3, "indent"), ("a\nb: 1", 2, "colon"), (": 1", 1, "key"), ("a: }", 1, "bracket"),
+    ]
+    for (source, line, part) in cases {
+        let got = read(source)
+        if !got.starts_with("$line: ") || !got.contains(part) { std.test.fail_msg("$source\ngot  $got\nwant $line: $part") }
+        assert (try parse(source)) is .Err(_)
+    }
+}
+
+priv fn many(text: str, count: u64) -> str {
+    let out = std.bytes.Bytes.new()
+    for _ in 0..count { out.push_str(text) }
+    out.into_str_lossy()
+}
+
+/// The line and what is wrong matter less here than that it ends, soon, and without a crash.
+test "hostile text is refused or read, and never crashes" {
+    let deep = ""
+    for n in 0..1000 { deep.push("${many(" ", n)}a:\n") }
+    for source in [many("[", 100_000), many("{a: ", 100_000), many("- ", 100_000), deep, many("a", 1_048_577), many("- 1\n", 20_001), "[${many("1,", 30_000)}]"] {
+        assert (try parse(source)) is .Err(_)
+    }
+    // Close to the limits it is fine.
+    assert (parse(many("- 1\n", 19_000))?.as_list() ?? []).len() == 19_000
+    let keys = std.bytes.Bytes.new()
+    for n in 0..15_000 { keys.push_str("k$n: 1\n") }
+    assert parse(keys.into_str_lossy())?.get("k14999") is .Some(_)
+    let _ = try parse(many("\"\\\n", 200_000))
+    let _ = try parse("a: |\n${many(" \n", 300_000)}")
+    let _ = try parse("a: x${many("\n", 900_000)}b")
+
+    // Every beginning of a text, and every text with one byte changed.
+    let whole = "---\n\"a\\u00e9\": [1, {b: 'c''d'}] # x\ne: |+2\n    f\n\n- >-\n g: \"h\\\n  i\"\n? &j *k !l\r\n\tm: ~\n...\n"
+    let bytes: [u8] = whole
+    for cut in 0..bytes.len + 1 { let _ = try parse(std.text.from_utf8_lossy(bytes[0..cut])) }
+    for at in 0..bytes.len {
+        for sign in std.bytes.of_str("\n\t \"'[]{}:-|>#&\\0") {
+            let other = bytes.to_vec()
+            other[at] = sign
+            let _ = try parse(std.text.from_utf8_lossy(other))
+        }
+    }
+}

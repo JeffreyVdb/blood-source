@@ -121,6 +121,10 @@ priv fn write_findings(repository: i64, found: Findings, ending: Option<(i64, st
         let _ = run(sql"UPDATE pushes SET state = $state, finished_at = $at WHERE id = $push")?
         let _ = run(sql"DELETE FROM proposed_changes WHERE push_id = $push")?
         if !e.changes.is_empty() { write_event(repository, push, e.changes, at)? }
+        bs.merges.settle(repository, push, e.changes) catch {
+            bs.work.Failure.Database(e) => fail database(e),
+            e => fail Failure.Git { reason: "a merge could not be recorded: $e" },
+        }
     }
     if found.unknown.is_empty() { return }
     let row = sql"INSERT INTO pushes (repository_id, via, started_at, finished_at, state)

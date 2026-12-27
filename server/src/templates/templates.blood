@@ -1,0 +1,243 @@
+/// Templates and forms for new issues and merge requests. They are files in the default branch of the
+/// repository, written as Forgejo's documentation describes them:
+/// forgejo.org/docs/v17.0/user/repository/issue-pull-request-templates
+///
+/// A file with a mistake is left out, and the others work. [[Found.broken]] says what is wrong with it.
+namespace bs.templates
+
+pub struct Template {
+    /// The path of the file.
+    pub file: str,
+    /// The name of the file, if it does not say another one.
+    pub name: str,
+    pub about: str,
+    /// What the title begins with.
+    pub title: str,
+    pub ref: str,
+    pub labels: Vec<str>,
+    /// The Markdown to begin with. Empty for a form.
+    pub content: str,
+    /// What the form asks for. Empty for a template in Markdown.
+    pub fields: Vec<Field>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum Kind { Markdown, TextArea, Input, Dropdown, Checkboxes }
+
+pub struct Field {
+    /// No two in a form are the same. `field-3` for the third one, if the file has none.
+    pub id: str,
+    pub kind: Kind,
+    pub label: str,
+    /// Markdown.
+    pub description: str,
+    pub placeholder: str,
+    /// What is filled in before, or the text of `Kind.Markdown`.
+    pub value: str,
+    /// The language if the answer is code.
+    pub render: Option<str>,
+    pub takes_several: bool,
+    pub options: Vec<Choice>,
+    pub is_required: bool,
+    pub is_number: bool,
+    /// For the browser. The server does not run expressions that strangers wrote.
+    pub regex: Option<str>,
+    pub shown: Shown,
+}
+
+pub struct Choice {
+    /// Markdown for checkboxes.
+    pub label: str,
+    pub is_required: bool,
+    pub shown: Shown,
+}
+
+@derive(Copy, Eq, Show)
+pub struct Shown {
+    pub in_form: bool,
+    /// In the text of the issue.
+    pub in_content: bool,
+}
+
+pub struct Config {
+    /// Whether one may open an issue without a template.
+    pub allows_blank: bool,
+    pub links: Vec<Link>,
+}
+
+@derive(Eq, Show)
+pub struct Link { pub name: str, pub url: str, pub about: str }
+
+/// Why a file cannot be used.
+@derive(Eq, Show)
+pub struct Broken { pub file: str, pub line: u64, pub what: str }
+
+pub struct Found {
+    /// In the order of the names of their files.
+    pub issues: Vec<Template>,
+    pub merge: Option<Template>,
+    pub config: Config,
+    /// Only for those who may write to the repository.
+    pub broken: Vec<Broken>,
+    /// Whether the configuration has a mistake. Then the usual one counts.
+    pub is_config_broken: bool,
+}
+
+/// What somebody filled in: one text for a line or an area, and the labels of what was chosen for the others.
+pub struct Answer { pub id: str, pub values: Vec<str> }
+
+@derive(sql.Row, Eq, Show)
+pub struct Label { pub id: i64, pub name: str, pub color: str }
+
+pub service Templates {
+    fn all(who: bs.access.Subject, repository: i64) -> Found fails { bs.work.Failure };
+    /// The labels with these names that the repository has, itself or from its organisation.
+    fn labels(who: bs.access.Subject, repository: i64, names: Vec<str>) -> Vec<Label> fails { bs.work.Failure };
+    /// The text of an issue or merge request, made of the answers to the form in `file`.
+    fn fill(who: bs.access.Subject, repository: i64, file: str, answers: Vec<Answer>) -> str fails { bs.work.Failure };
+}
+
+pub layer Templates.Live: Templates needs { sql.Db, bs.repositories.Places, bs.vcs.VersionControl } {
+    fn all(who: bs.access.Subject, repository: i64) -> Found fails { bs.work.Failure } {
+        let it = bs.work.allowed(who, repository, .ReadRepository)?
+        let found = look(it)?
+        if (try bs.work.allowed(who, repository, .WriteRepository)) is .Err(_) { found.broken = [] }
+        found
+    }
+
+    fn labels(who: bs.access.Subject, repository: i64, names: Vec<str>) -> Vec<Label> fails { bs.work.Failure } {
+        let it = bs.work.allowed(who, repository, .ReadIssues)?
+        if names.is_empty() { return [] }
+        let wanted = std.json.encode(names)
+        bs.work.all<Label>(sql"SELECT l.id, l.name, l.color FROM labels l
+            WHERE (l.repository_id = $repository OR l.account_id = ${it.owner_id}) AND l.archived_at IS NULL
+            AND l.name COLLATE NOCASE IN (SELECT value FROM json_each($wanted)) ORDER BY l.repository_id IS NULL, l.id")?
+    }
+
+    fn fill(who: bs.access.Subject, repository: i64, file: str, answers: Vec<Answer>) -> str fails { bs.work.Failure } {
+        let it = bs.work.allowed(who, repository, .Discuss)?
+        let _ = bs.work.allowed(who, repository, .ReadRepository)?
+        let found = look(it)?
+        if found.merge is .Some(m) { found.issues.push(m) }
+        for t in found.issues { if t.file == file && !t.fields.is_empty() { return filled(t.fields, answers)? } }
+        fail bs.work.Failure.NotFound
+    }
+}
+
+// Finding the files
+
+/// The first of these with a template counts, so that a copy of what another forge has can stay where it is.
+/// The same for the template of merge requests, and for the configuration.
+priv const PLACES: [str; 5] = [".forgejo", ".gitea", ".github", "docs", ""]
+priv const FOLDERS: [str; 2] = ["issue_template", "ISSUE_TEMPLATE"]
+priv const MERGE_NAMES: [str; 2] = ["pull_request_template", "PULL_REQUEST_TEMPLATE"]
+
+/// Names in one directory that are looked at.
+priv const MOST_NAMES: u64 = 10_000
+pub const MOST_TEMPLATES: u64 = 50
+pub const MOST_FILE: u64 = 65_536
+priv const MOST_BYTES: u64 = 2_097_152
+
+priv struct File { path: str, id: bs.vcs.ObjectId }
+
+priv struct Files { issues: Vec<File>, merge: Option<File>, config: Option<File> }
+
+priv fn look(it: bs.repositories.Repository) -> Found needs { bs.repositories.Places, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let git = bs.repositories.Places.of(it) catch { _ => fail bs.work.Failure.Git { reason: "the directory of a repository has no place" } }
+    look_in(git) catch {
+        bs.vcs.Error.Halted | bs.vcs.Error.Busy | bs.vcs.Error.TooSlow => fail bs.work.Failure.Busy,
+        e => fail bs.work.Failure.Git { reason: e.what() },
+    }
+}
+
+priv fn look_in(git: bs.vcs.Repository) -> Found needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
+    let out = Found { issues: [], merge: .None, config: usual(), broken: [], is_config_broken: false }
+    let head = try bs.vcs.VersionControl.resolve(git, .Head)
+    // Nothing was pushed yet.
+    if head is .Err(e) && e is .NotFound { return out }
+    let files = find_files(git, head?)?
+    let all = files.issues.clone()
+    let rest = all.len()
+    if files.merge is .Some(f) { all.push(f.clone()) }
+    if files.config is .Some(f) { all.push(f.clone()) }
+    if all.is_empty() { return out }
+    let texts = bs.files.read_all(git, [f.id for f in all], MOST_FILE, MOST_BYTES)?
+    for i in 0..all.len() {
+        let file = all[i].path.clone()
+        let is_config = files.config is .Some(c) && c.path == file
+        if i >= MOST_TEMPLATES && i < rest {
+            out.broken.push(Broken { file, line: 1, what: "there are more than $MOST_TEMPLATES templates" })
+            continue
+        }
+        let text: Option<str> = match texts[i] { .Some(c) => (try std.text.from_utf8_slice(c.bytes)).ok(), .None => .None }
+        let mistake: Option<smallyaml.Mistake> = .None
+        if text is .Some(t) {
+            if is_config {
+                match try read_config(t) { .Ok(c) => { out.config = c }, .Err(e) => { mistake = .Some(e) } }
+            } else {
+                match try read_template(file, t) {
+                    .Ok(one) => if i < rest { out.issues.push(one) } else { out.merge = .Some(one) },
+                    .Err(e) => { mistake = .Some(e) },
+                }
+            }
+        } else { mistake = .Some(smallyaml.Mistake { line: 1, what: "the file is no text in UTF-8, or has more than $MOST_FILE bytes" }) }
+        if mistake is .Some(m) {
+            if is_config { out.is_config_broken = true }
+            out.broken.push(Broken { file, line: m.line, what: m.what.clone() })
+        }
+    }
+    out
+}
+
+priv fn find_files(git: bs.vcs.Repository, commit: bs.vcs.ObjectId) -> Files needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
+    let out = Files { issues: [], merge: .None, config: .None }
+    let top = bs.vcs.VersionControl.directory(git, commit, bs.vcs.TreePath.top(), MOST_NAMES)?.entries
+    for place in PLACES {
+        if !out.issues.is_empty() && out.merge is .Some(_) && out.config is .Some(_) { break }
+        let below: Vec<bs.vcs.Entry> = []
+        if place != "" { below = inside(git, commit, top, "", place)? }
+        let here: [bs.vcs.Entry] = if place == "" { top } else { below }
+        let base = if place == "" { "" } else { "$place/" }
+        let issues: Vec<File> = []
+        for folder in FOLDERS {
+            let there = inside(git, commit, here, base, folder)?
+            if out.config is .None { out.config = named(there, "$base$folder/", ["config.yaml", "config.yml"]) }
+            if !issues.is_empty() { continue }
+            for e in there {
+                let name = e.name.lossy()
+                if is_file(e) && is_template(name) && name != "config.yaml" && name != "config.yml" { issues.push(File { path: "$base$folder/$name", id: e.id }) }
+            }
+        }
+        // One template that stands beside such a directory.
+        if issues.is_empty() { if named(here, base, with_endings(FOLDERS)) is .Some(f) { issues.push(f) } }
+        if out.issues.is_empty() { out.issues = issues }
+        if out.merge is .None { out.merge = named(here, base, with_endings(MERGE_NAMES)) }
+    }
+    out
+}
+
+/// The entries of the directory `name`, if it is one of `entries`.
+priv fn inside(git: bs.vcs.Repository, commit: bs.vcs.ObjectId, entries: [bs.vcs.Entry], base: str, name: str) -> Vec<bs.vcs.Entry> needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
+    for e in entries {
+        if e.kind != .Directory || e.name.lossy() != name { continue }
+        let .Some(path) = bs.vcs.TreePath.of("$base$name") else { break }
+        return bs.vcs.VersionControl.directory(git, commit, path, MOST_NAMES)?.entries.clone()
+    }
+    []
+}
+
+priv fn is_file(e: bs.vcs.Entry) -> bool { e.kind == .File || e.kind == .Program }
+priv fn is_template(name: str) -> bool { name.ends_with(".md") || is_form(name) }
+priv fn is_form(name: str) -> bool { name.ends_with(".yaml") || name.ends_with(".yml") }
+
+priv fn with_endings(names: [str; 2]) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in names { for ending in ["md", "yaml", "yml"] { out.push("$n.$ending") } }
+    out
+}
+
+/// The first of `names` that is a file in `entries`.
+priv fn named(entries: [bs.vcs.Entry], base: str, names: Vec<str>) -> Option<File> {
+    for n in names { for e in entries { if is_file(e) && e.name.lossy() == n { return .Some(File { path: "$base$n", id: e.id }) } } }
+    .None
+}

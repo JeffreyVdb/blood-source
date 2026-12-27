@@ -1,0 +1,106 @@
+/// The log of a webhook: what was sent, what came back, and sending it once more.
+namespace bs.hooks
+
+/// How many deliveries that are over a webhook keeps, and for how long.
+pub const KEPT: i64 = 100
+priv const KEPT_MS: i64 = 30 * bs.db.DAY
+
+/// What `bs.tasks` calls sending one. The subject is the number of the delivery.
+pub const DELIVER: str = "webhook.deliver"
+
+priv fn delivery_columns() -> sql.Query {
+    sql"d.id, d.uuid, d.event_id, (SELECT f.uuid FROM webhook_deliveries f WHERE f.id = d.repeats) AS repeats, d.event, p.content AS payload, d.state, d.attempts,
+        d.created_at, d.finished_at, (SELECT t.due_at FROM tasks t WHERE t.kind = $DELIVER AND t.subject = CAST(d.id AS TEXT) AND t.state = 'waiting') AS next_at,
+        d.tried_at, d.url, d.method, d.request_headers, d.status, d.took_ms, d.answer_headers, d.answer_body, d.problem
+        FROM webhook_deliveries d JOIN webhook_payloads p ON p.id = d.payload_id"
+}
+
+priv fn list_deliveries(who: bs.access.Subject, home: Home, id: i64, page: bs.db.Page) -> bs.db.Listed<Delivery> needs { sql.Db } fails { bs.work.Failure } {
+    require_seeing(who, home)?
+    let _ = find_hook(home, id)?
+    let total = bs.work.number(sql"SELECT count(*) FROM webhook_deliveries WHERE webhook_id = $id")?
+    let items = bs.work.all<Delivery>(sql"SELECT ${delivery_columns()} WHERE d.webhook_id = $id ORDER BY d.id DESC
+        LIMIT ${page.size().to_i64()} OFFSET ${page.offset().to_i64()}")?
+    bs.db.Listed { items, total }
+}
+
+priv fn find_delivery(hook: i64, uuid: str) -> Delivery needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Delivery>(sql"SELECT ${delivery_columns()} WHERE d.webhook_id = $hook AND d.uuid = $uuid")?
+    match move found { .Some(d) => d, .None => fail bs.work.Failure.NotFound }
+}
+
+/// 128 random bits in the form of a UUID (RFC 9562, version 4).
+priv fn new_uuid() -> str needs { bs.secrets.Secrets } {
+    let b = bs.secrets.Secrets.random(16).view_of().to_vec()
+    b[6] = (b[6] & 0x0f) | 0x40
+    b[8] = (b[8] & 0x3f) | 0x80
+    let h = std.enc.hex_str(b)
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+/// Writes what will be sent, for [[add_delivery]]. In the same transaction.
+priv fn add_payload(content: str) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.insert(sql"INSERT INTO webhook_payloads (content) VALUES ($content) RETURNING id")?
+}
+
+/// Writes a delivery and the task that sends it, in the transaction of the caller.
+priv fn add_delivery(hook: i64, event_id: Option<i64>, repeats: Option<i64>, event: str, payload: i64) -> str needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
+    let (uuid, now) = (new_uuid(), bs.db.now())
+    let id = bs.work.insert(sql"INSERT INTO webhook_deliveries (webhook_id, event_id, repeats, uuid, event, payload_id, state, created_at)
+        VALUES ($hook, $event_id, $repeats, $uuid, $event, $payload, 'waiting', $now) RETURNING id")?
+    bs.tasks.add(DELIVER, "$id", now) catch { e => fail bs.work.Failure.Database(e) }
+    uuid
+}
+
+priv fn send_test(who: bs.access.Subject, home: Home, id: i64, ref: str) -> Delivery needs { sql.Db, std.sys.Clock, bs.secrets.Secrets, Payloads } fails { bs.work.Failure } {
+    require_managing(who, home)?
+    let _ = find_hook(home, id)?
+    let repository = match home {
+        .Repository(id) => id,
+        _ => {
+            // One that somebody of the organisation or the server knows best: where something happened last.
+            if ref != "" { fail bs.work.Failure.Bad(.NoSuchBranch) }
+            latest_of(home)? ?? fail bs.work.Failure.Bad(.NothingToTest)
+        },
+    }
+    let parcel = Payloads.of_test(repository, who.account_id(), ref)?
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        require_managing(who, home)?
+        let hook = find_hook(home, id)?
+        find_delivery(id, add_delivery(hook.id, .None, .None, parcel.event, add_payload(parcel.payload)?)?)?
+    } })?
+}
+
+/// The repository of `home` that was pushed to last, or else the newest.
+priv fn latest_of(home: Home) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let of = if home is .Account(id) { sql"r.owner_id = $id" } else { sql"1" }
+    let found = bs.work.ids(sql"SELECT r.id FROM repositories r WHERE $of AND r.deleted_at IS NULL ORDER BY COALESCE(r.pushed_at, 0) DESC, r.id DESC LIMIT 1")?
+    if found.get_view(0) is .Some(id) { .Some(id.to_owned()) } else { .None }
+}
+
+@derive(sql.Row)
+priv struct FirstRow { id: i64, first: i64, event_id: Option<i64>, event: str, payload_id: i64 }
+
+priv fn repeat_delivery(who: bs.access.Subject, home: Home, id: i64, uuid: str) -> Delivery needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        require_managing(who, home)?
+        let hook = find_hook(home, id)?
+        let found = bs.work.first<FirstRow>(sql"SELECT id, COALESCE(repeats, id) AS first, event_id, event, payload_id FROM webhook_deliveries
+            WHERE webhook_id = ${hook.id} AND uuid = $uuid")?
+        let .Some(old) = move found else { fail bs.work.Failure.NotFound }
+        find_delivery(hook.id, add_delivery(hook.id, old.event_id, .Some(old.first), old.event, old.payload_id)?)?
+    } })?
+}
+
+/// Deletes from the log what is too old or too much, and the webhooks of accounts that are gone for good.
+/// What still waits stays. Answers how many rows went.
+pub fn clear_log() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let before = bs.db.now() - KEPT_MS
+    let gone = bs.db.run(sql"DELETE FROM webhooks WHERE account_id IS NOT NULL AND EXISTS (SELECT 1 FROM accounts a WHERE a.id = account_id AND a.deleted_at IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM deleted_accounts d WHERE d.account_id = webhooks.account_id)")?
+    gone += bs.db.run(sql"DELETE FROM webhook_deliveries WHERE state <> 'waiting' AND COALESCE(finished_at, created_at) < $before")?
+    gone += bs.db.run(sql"DELETE FROM webhook_deliveries WHERE id IN (SELECT id FROM (
+        SELECT id, row_number() OVER (PARTITION BY webhook_id ORDER BY id DESC) AS place FROM webhook_deliveries WHERE state <> 'waiting') WHERE place > $KEPT)")?
+    gone += bs.db.run(sql"DELETE FROM webhook_payloads WHERE NOT EXISTS (SELECT 1 FROM webhook_deliveries d WHERE d.payload_id = webhook_payloads.id)")?
+    gone
+}

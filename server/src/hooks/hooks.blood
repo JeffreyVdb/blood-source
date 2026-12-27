@@ -1,0 +1,188 @@
+/// Webhooks: requests that tell another server what happened. docs/ISSUES-AND-MERGE-REQUESTS.md says how
+/// they behave.
+///
+/// What happened is in the table `events`. The consumer in `following.blood` writes a delivery for each
+/// webhook that wants to hear of it, with its payload, and a task that sends it. `sending.blood` does that.
+namespace bs.hooks
+
+/// Whose webhook it is, and so of which repositories it hears.
+@derive(Copy, Eq, Show)
+pub enum Home {
+    Repository(i64),
+    /// Of an organisation or a person: all repositories that belong to it.
+    Account(i64),
+    /// All repositories of the server.
+    Server,
+}
+
+/// A webhook. What is secret in it is never read out again, only that it is there.
+@derive(sql.Row, Eq, Show)
+pub struct Hook {
+    pub id: i64,
+    pub repository_id: Option<i64>,
+    pub account_id: Option<i64>,
+    pub name: str,
+    /// `forgejo`, `gitea` or `gogs`.
+    pub kind: str,
+    pub url: str,
+    /// `POST` or `GET`.
+    pub method: str,
+    /// `json` or `form`.
+    pub content_type: str,
+    pub has_secret: bool,
+    pub has_authorization: bool,
+    /// A JSON array of names of events, see [[Hook.wanted]].
+    pub events: str,
+    pub branch_filter: str,
+    pub is_active: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// Of the last delivery that is over: `done`, `failed`, or nothing yet.
+    pub last_state: str,
+    pub last_at: Option<i64>,
+}
+
+/// The events that it asked for, as they were sent.
+pub fn Hook.wanted(h: Hook) -> Vec<str> { std.json.decode<Vec<str>>(h.events) catch { std.json.Bad { .. } => [] } }
+
+/// What somebody wants a webhook to be. `None` stays as it is, or is the usual for a new one.
+@derive(Eq)
+pub struct Wish {
+    pub kind: Option<str> = .None,
+    pub name: Option<str> = .None,
+    pub url: Option<str> = .None,
+    pub method: Option<str> = .None,
+    pub content_type: Option<str> = .None,
+    /// Empty takes it away.
+    pub secret: Option<str> = .None,
+    /// The whole header `Authorization`. Empty takes it away. If only the address changes, it is taken
+    /// away too: what was meant for one server is not for another.
+    pub authorization: Option<str> = .None,
+    /// None at all stands for the usual, `push`, or for what it was.
+    pub events: Vec<str> = [],
+    pub branch_filter: Option<str> = .None,
+    pub is_active: Option<bool> = .None,
+}
+
+/// One entry of the log.
+@derive(sql.Row, Eq, Show)
+pub struct Delivery {
+    pub id: i64,
+    pub uuid: str,
+    pub event_id: Option<i64>,
+    /// The uuid of the one that this repeats, if that is still there.
+    pub repeats: Option<str>,
+    pub event: str,
+    pub payload: str,
+    /// `waiting`, `done` or `failed`.
+    pub state: str,
+    pub attempts: i64,
+    pub created_at: i64,
+    pub finished_at: Option<i64>,
+    /// When it is tried again, if it is waiting.
+    pub next_at: Option<i64>,
+    pub tried_at: Option<i64>,
+    pub url: str,
+    pub method: str,
+    /// One line for each. What is secret is not in them.
+    pub request_headers: str,
+    pub status: Option<i64>,
+    pub took_ms: Option<i64>,
+    pub answer_headers: str,
+    pub answer_body: str,
+    pub problem: str,
+}
+
+/// How many webhooks one place can have.
+pub const MOST_HOOKS: u64 = 50
+pub const MOST_NAME: u64 = 255
+pub const MOST_SECRET: u64 = 1000
+pub const MOST_HEADER: u64 = 1000
+
+pub service Hooks {
+    fn list(who: bs.access.Subject, home: Home, page: bs.db.Page) -> bs.db.Listed<Hook> fails { bs.work.Failure };
+    fn get(who: bs.access.Subject, home: Home, id: i64) -> Hook fails { bs.work.Failure };
+    /// Looks the host up first, so it can take some seconds.
+    fn create(who: bs.access.Subject, home: Home, wish: Wish) -> Hook fails { bs.work.Failure };
+    fn change(who: bs.access.Subject, home: Home, id: i64, wish: Wish) -> Hook fails { bs.work.Failure };
+    /// With its log, and with what was still to be sent.
+    fn delete(who: bs.access.Subject, home: Home, id: i64) fails { bs.work.Failure };
+    /// Sends a push of what `ref` has now, whatever the webhook asked for, also if it is switched off.
+    /// Empty is the default branch. A webhook of an account or the server gets a push of the repository there that was
+    /// pushed to last, and has no `ref` to choose.
+    fn try_out(who: bs.access.Subject, home: Home, id: i64, ref: str) -> Delivery fails { bs.work.Failure };
+    /// The newest first.
+    fn deliveries(who: bs.access.Subject, home: Home, id: i64, page: bs.db.Page) -> bs.db.Listed<Delivery> fails { bs.work.Failure };
+    fn delivery(who: bs.access.Subject, home: Home, id: i64, uuid: str) -> Delivery fails { bs.work.Failure };
+    /// Sends the same payload once more, as a new delivery that names the first.
+    fn repeat(who: bs.access.Subject, home: Home, id: i64, uuid: str) -> Delivery fails { bs.work.Failure };
+}
+
+pub layer Hooks.Live: Hooks needs { sql.Db, std.sys.Clock, bs.secrets.Secrets, bs.secrets.Vault, Wire, Payloads } {
+    fn list(who: bs.access.Subject, home: Home, page: bs.db.Page) -> bs.db.Listed<Hook> fails { bs.work.Failure } { list_hooks(who, home, page)? }
+    fn get(who: bs.access.Subject, home: Home, id: i64) -> Hook fails { bs.work.Failure } {
+        require_seeing(who, home)?
+        find_hook(home, id)?
+    }
+    fn create(who: bs.access.Subject, home: Home, wish: Wish) -> Hook fails { bs.work.Failure } { create_hook(who, home, wish)? }
+    fn change(who: bs.access.Subject, home: Home, id: i64, wish: Wish) -> Hook fails { bs.work.Failure } { change_hook(who, home, id, wish)? }
+    fn delete(who: bs.access.Subject, home: Home, id: i64) fails { bs.work.Failure } { delete_hook(who, home, id)? }
+    fn try_out(who: bs.access.Subject, home: Home, id: i64, ref: str) -> Delivery fails { bs.work.Failure } { send_test(who, home, id, ref)? }
+    fn deliveries(who: bs.access.Subject, home: Home, id: i64, page: bs.db.Page) -> bs.db.Listed<Delivery> fails { bs.work.Failure } { list_deliveries(who, home, id, page)? }
+    fn delivery(who: bs.access.Subject, home: Home, id: i64, uuid: str) -> Delivery fails { bs.work.Failure } {
+        require_seeing(who, home)?
+        find_delivery(find_hook(home, id)?.id, uuid)?
+    }
+    fn repeat(who: bs.access.Subject, home: Home, id: i64, uuid: str) -> Delivery fails { bs.work.Failure } { repeat_delivery(who, home, id, uuid)? }
+}
+
+/// Fails unless `who` may set up webhooks at `home`.
+priv fn require_managing(who: bs.access.Subject, home: Home) needs { sql.Db } fails { bs.work.Failure } {
+    match home {
+        .Repository(id) => { let _ = bs.work.allowed(who, id, .AdminRepository)? },
+        .Account(id) => {
+            let account = from_accounts(try bs.accounts.load(id))?
+            let target = from_accounts(try bs.accounts.target_of(who, account))?
+            bs.work.require(bs.access.decide(who, if account.kind == .Organisation { .AdminOrganisation } else { .WriteOwnAccount }, target))?
+        },
+        .Server => bs.work.require(bs.access.decide(who, .AdminSite, .Site))?,
+    }
+}
+
+/// As [[require_managing]], but the webhooks of a repository can be looked at while it is archived.
+priv fn require_seeing(who: bs.access.Subject, home: Home) needs { sql.Db } fails { bs.work.Failure } {
+    match try require_managing(who, home) {
+        .Ok(_) => (),
+        .Err(.Refused(.Archived)) => (),
+        .Err(e) => fail e,
+    }
+}
+
+/// The columns of [[Hook]] from `webhooks h`.
+priv fn columns() -> sql.Query {
+    sql"h.id, h.repository_id, h.account_id, h.name, h.kind, h.url, h.method, h.content_type, h.secret IS NOT NULL AS has_secret,
+        h.authorization IS NOT NULL AS has_authorization, h.events, h.branch_filter, h.is_active, h.created_at, h.updated_at,
+        COALESCE((SELECT d.state FROM webhook_deliveries d WHERE d.webhook_id = h.id AND d.state <> 'waiting' ORDER BY d.id DESC LIMIT 1), '') AS last_state,
+        (SELECT d.finished_at FROM webhook_deliveries d WHERE d.webhook_id = h.id AND d.state <> 'waiting' ORDER BY d.id DESC LIMIT 1) AS last_at"
+}
+
+priv fn at(home: Home) -> sql.Query {
+    match home {
+        .Repository(id) => sql"h.repository_id = $id",
+        .Account(id) => sql"h.account_id = $id",
+        .Server => sql"(h.repository_id IS NULL AND h.account_id IS NULL)",
+    }
+}
+
+priv fn list_hooks(who: bs.access.Subject, home: Home, page: bs.db.Page) -> bs.db.Listed<Hook> needs { sql.Db } fails { bs.work.Failure } {
+    require_seeing(who, home)?
+    let total = bs.work.number(sql"SELECT count(*) FROM webhooks h WHERE ${at(home)}")?
+    let items = bs.work.all<Hook>(sql"SELECT ${columns()} FROM webhooks h WHERE ${at(home)} ORDER BY h.id
+        LIMIT ${page.size().to_i64()} OFFSET ${page.offset().to_i64()}")?
+    bs.db.Listed { items, total }
+}
+
+priv fn find_hook(home: Home, id: i64) -> Hook needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.work.first<Hook>(sql"SELECT ${columns()} FROM webhooks h WHERE h.id = $id AND ${at(home)}")?
+    match move found { .Some(h) => h, .None => fail bs.work.Failure.NotFound }
+}

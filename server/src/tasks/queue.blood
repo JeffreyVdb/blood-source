@@ -1,0 +1,133 @@
+/// Taking a task, writing down what became of it, and putting everything right at a start. Each of these
+/// is a transaction of its own, and none is open while the work is done.
+namespace bs.tasks
+
+/// A task of one of the kinds in a lane that waits.
+@derive(Copy, Eq, sql.Row)
+priv struct Waiting { id: i64, due_at: i64 }
+
+/// What a lane finds when it looks.
+priv enum Look {
+    Begun(Work),
+    /// The next one is due then.
+    Due(i64),
+    Nothing,
+}
+
+/// Takes the task that has been due for longest. Its state and one more try are committed when this
+/// returns, so that a task which ends the server cannot do so for ever.
+priv fn take(kinds: [Kind]) -> Look needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    loop {
+        // Looking takes no turn from those who write.
+        let first: Option<Waiting> = .None
+        for k in kinds {
+            let kind = k.name.clone()
+            let w = bs.db.first<Waiting>(sql"SELECT id, due_at FROM tasks WHERE state = 'waiting' AND kind = $kind ORDER BY due_at, id LIMIT 1")? ?? continue
+            if first is .Some(f) && (f.due_at, f.id) <= (w.due_at, w.id) { continue }
+            first = .Some(w)
+        }
+        let .Some(found) = first else { return .Nothing }
+        let now = bs.db.now()
+        if found.due_at > now { return .Due(found.due_at) }
+        let id = found.id
+        let begun = bs.db.write(|tx: u64| -> Option<Work> { provide { sql.InTx(tx) } {
+            let w = bs.db.changed<Work>(sql"UPDATE tasks SET state = 'running', started_at = $now, attempts = attempts + 1
+                WHERE id = $id AND state = 'waiting' AND due_at <= $now RETURNING id, kind, subject, step, attempts AS attempt")?
+                ?? return .None
+            if w.subject == "" {
+                let kind = w.kind.clone()
+                let _ = bs.db.run(sql"UPDATE schedules SET last_started_at = $now WHERE kind = $kind")?
+            }
+            .Some(w)
+        } })?
+        // Another thread of this lane was quicker if it is gone.
+        if begun is .Some(w) { return .Begun(w.clone()) }
+    }
+}
+
+@derive(Copy, sql.Row)
+priv struct Running { again_at: Option<i64>, attempts: i64 }
+
+/// How a task is left, after what became of it and what was asked for in the meantime.
+@derive(Eq, Show)
+priv enum Next {
+    Gone,
+    /// It waits. `fresh` gives it all its tries.
+    Wait { due: i64, fresh: bool, reason: str },
+    Fail { reason: str },
+}
+
+priv fn next_state(o: Outcome, again: Option<i64>, attempts: i64, most: i64) -> Next {
+    match o {
+        .Done => if again is .Some(at) { .Wait { due: at, fresh: true, reason: "" } } else { .Gone },
+        .Later { at } => .Wait { due: std.num.min<i64>(at, again ?? at), fresh: false, reason: "" },
+        .Again { at, reason } => if attempts < most { .Wait { due: std.num.min<i64>(at, again ?? at), fresh: false, reason: reason.clone() } } else { given_up(again, reason) },
+        .Failed { reason } => given_up(again, reason),
+    }
+}
+
+/// Whoever asked during the work gets it, as if they had asked after the failure.
+priv fn given_up(again: Option<i64>, reason: str) -> Next {
+    if again is .Some(at) { .Wait { due: at, fresh: true, reason: reason.clone() } } else { .Fail { reason: reason.clone() } }
+}
+
+/// Writes down what became of a task that was running. Answers how it is left, or `None` if it is not
+/// running any more.
+priv fn settle(w: Work, most: i64, o: Outcome) -> Option<Next> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let (id, kind, now) = (w.id, w.kind.clone(), bs.db.now())
+    bs.db.write(|tx: u64| -> Option<Next> { provide { sql.InTx(tx) } {
+        let row = bs.db.first<Running>(sql"SELECT again_at, attempts FROM tasks WHERE id = $id AND state = 'running'")? ?? return .None
+        // Something that is in the way for a while must not be asked for without a pause.
+        let after = if o is .Later { at } { Outcome.Later { at: std.num.max<i64>(at, now + 1000) } } else { o.clone() }
+        let next = next_state(after, row.again_at, row.attempts, most)
+        match next {
+            .Gone => { let _ = bs.db.run(sql"DELETE FROM tasks WHERE id = $id")? },
+            .Wait { due, fresh, reason } => {
+                // What was put off was no try.
+                let tries = if fresh { 0 } else if o is .Later { .. } { row.attempts - 1 } else { row.attempts }
+                let _ = bs.db.run(sql"UPDATE tasks SET state = 'waiting', due_at = $due, again_at = NULL, attempts = $tries,
+                    step = CASE WHEN $fresh THEN '' ELSE step END, last_error = $reason WHERE id = $id")?
+            },
+            .Fail { reason } => {
+                let _ = bs.db.run(sql"UPDATE tasks SET state = 'failed', again_at = NULL, last_error = $reason, failed_at = $now WHERE id = $id")?
+            },
+        }
+        if w.subject == "" {
+            let _ = match o {
+                .Later { .. } => 0,
+                .Done => bs.db.run(sql"UPDATE schedules SET runs = runs + 1, last_finished_at = $now, last_result = 'done', last_error = '' WHERE kind = $kind")?,
+                .Again { reason, .. } | .Failed { reason } =>
+                    bs.db.run(sql"UPDATE schedules SET runs = runs + 1, last_finished_at = $now, last_result = 'failed', last_error = $reason WHERE kind = $kind")?,
+            }
+        }
+        .Some(next)
+    } })?
+}
+
+/// How many tries a task gets whose kind this version does not know.
+priv const USUAL_ATTEMPTS: i64 = 5
+
+priv const CUT_SHORT: str = "The server ended while it did this."
+
+/// Puts right what an earlier server left. Call it before any thread takes a task: only one server can
+/// hold the data directory, so whatever is running now belongs to one that is gone.
+pub fn begin(kinds: [Kind]) needs { sql.Db, std.sys.Clock, std.Log } fails { bs.accounts.Problem } {
+    for w in bs.db.all<Work>(sql"SELECT id, kind, subject, step, attempts AS attempt FROM tasks WHERE state = 'running' ORDER BY id")? {
+        let most = USUAL_ATTEMPTS
+        for k in kinds { if k.name == w.kind { most = k.attempts } }
+        if settle(w, most, .Again { at: bs.db.now(), reason: CUT_SHORT.clone() })? is .Some(next) {
+            if next is .Fail { .. } { log_failed(w, "$CUT_SHORT It was tried $most times.") } else {
+                std.Log.log(.Warn, "tasks", "the last server ended during this task, so it is done again", [.Str("kind", w.kind), .Str("subject", w.subject)])
+            }
+        }
+    }
+    keep_schedules(kinds)?
+    mend_times()?
+}
+
+priv fn log_failed(w: Work, reason: str) needs { std.Log } {
+    std.Log.log(.Error, "tasks", "a task failed and is not tried again by itself", [
+        .Str("kind", w.kind), .Str("subject", w.subject), .Str("reason", bs.system.without_hazards(reason)),
+        .Int("task", w.id), .Str("next", "Correct the cause, then run \"blood-source tasks run\" with the number of the task."),
+    ])
+}

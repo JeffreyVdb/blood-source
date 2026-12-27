@@ -1,0 +1,110 @@
+/// Forks: their list, making one, and bringing one up to date. The last has two addresses: `sync_fork` as in
+/// Forgejo and `merge-upstream` as in Gitea.
+namespace bs.web.forks
+
+priv const LIST: u32 = 1
+priv const CREATE: u32 = 2
+priv const COMPARE: u32 = 3
+priv const SYNC: u32 = 4
+priv const COMPARE_BRANCH: u32 = 5
+priv const SYNC_BRANCH: u32 = 6
+priv const MERGE_UPSTREAM: u32 = 7
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let base = "/api/v1/repos/{owner}/{repo}"
+    let all: Vec<bs.web.Route> = [
+        bs.web.Route { method: .Get, path: "$base/forks", id: LIST },
+        bs.web.Route { method: .Post, path: "$base/forks", id: CREATE },
+        bs.web.Route { method: .Get, path: "$base/sync_fork", id: COMPARE },
+        bs.web.Route { method: .Post, path: "$base/sync_fork", id: SYNC },
+        bs.web.Route { method: .Post, path: "$base/merge-upstream", id: MERGE_UPSTREAM },
+    ]
+    for (method, id) in [(http.Method.Get, COMPARE_BRANCH), (.Post, SYNC_BRANCH)] {
+        for r in bs.web.wide_routes(method, "$base/sync_fork", "branch", id, .None) { all.push(r.clone()) }
+    }
+    all
+}
+
+/// `CreateForkOption`.
+@derive(std.Json)
+priv struct Wanted { name: Option<str>, organization: Option<str> }
+
+/// `SyncForkInfo`.
+@derive(std.Json)
+priv struct Behind { allowed: bool, base_commit: str, commits_behind: u64, fork_commit: str }
+
+/// `MergeUpstreamRequest`. `ff_only` changes nothing, because nothing else is done.
+@derive(std.Json)
+priv struct Upstream { branch: Option<str>, ff_only: Option<bool> }
+
+/// `MergeUpstreamResponse`.
+@derive(std.Json)
+priv struct Merged { merge_type: str }
+
+pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let id = bs.web.plain_id(wide_id)
+    let is_writing = id == SYNC || id == SYNC_BRANCH || id == MERGE_UPSTREAM
+    let at = bs.web.repository_at(call, if is_writing { .WriteRepository } else { .ReadRepository })?
+    match id {
+        LIST => {
+            let page = bs.web.wanted_page(call)
+            let filter = bs.repositories.Filter { fork_of: .Some(at.it.id), page: page.page, limit: page.limit, sort: .Created }
+            let found = bs.web.from_repositories(try bs.repositories.Repositories.list(at.who, filter))?
+            bs.web.set_page_headers(mut call, page, found.total)
+            bs.web.reply_json(mut call, 200, bs.web.show_repositories(call, at.who, found.items)?)?
+        },
+        CREATE => {
+            let _ = at.signed_in()?
+            let wanted = if call.body_len() == .Some(0) { Wanted { name: .None, organization: .None } } else { bs.web.read_json<Wanted>(mut call)? }
+            let owner = if wanted.organization == .Some("") { Option<str>.None } else { wanted.organization.clone() }
+            let made = bs.web.from_repositories(try bs.forks.Forks.create(at.who, at.it.id, bs.repositories.NewFork { owner, name: wanted.name.clone() }))?
+            bs.web.reply_json(mut call, 202, bs.web.show_repository(call, at.who, made)?)?
+        },
+        COMPARE | COMPARE_BRANCH => {
+            let s = from_forks(try bs.forks.Forks.compare(at.who, at.it.id, branch_at(call, id)))?
+            bs.web.reply_json(mut call, 200, Behind {
+                allowed: s.ahead == 0 && s.ours != .Some(s.theirs.clone()), base_commit: s.theirs.clone(), commits_behind: s.behind, fork_commit: s.ours ?? "",
+            })?
+        },
+        SYNC | SYNC_BRANCH => {
+            let _ = from_forks(try bs.forks.Forks.sync(at.who, at.it.id, branch_at(call, id)))?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => merge_upstream(mut call, at)?,
+    }
+}
+
+priv fn branch_at(call: httpd.Call, id: u32) -> Option<str> {
+    if id != COMPARE_BRANCH && id != SYNC_BRANCH { return .None }
+    .Some((call.param(2) ?? "").clone())
+}
+
+priv fn merge_upstream(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let wanted = if call.body_len() == .Some(0) { Upstream { branch: .None, ff_only: .None } } else { bs.web.read_json<Upstream>(mut call)? }
+    let branch = if wanted.branch == .Some("") { Option<str>.None } else { wanted.branch.clone() }
+    let before = from_forks(try bs.forks.Forks.sync(at.who, at.it.id, branch)) catch {
+        r => {
+            // `sync_fork` documents only 400 for this.
+            let out = r.clone()
+            if out.code == .ForkDiverged { out.status = 409 }
+            fail out
+        },
+    }
+    let kind: str = if before.ours == .Some(before.theirs.clone()) { "up-to-date" } else { "fast-forward" }
+    bs.web.reply_json(mut call, 200, Merged { merge_type: kind })?
+}
+
+priv fn from_forks<T>(move r: Result<T, bs.forks.Failure>) -> T fails { bs.web.Refusal } {
+    match move r { .Ok(value) => value, .Err(f) => fail refusal_of(f) }
+}
+
+priv fn refusal_of(f: bs.forks.Failure) -> bs.web.Refusal {
+    match f {
+        .NotAFork => bs.web.refuse(400, .NotAFork),
+        .NoBranch => bs.web.refuse(404, .NoSuchBranch),
+        .Diverged => bs.web.refuse(400, .ForkDiverged),
+        .OriginalPrivate => bs.web.refuse(400, .OriginalPrivate),
+        .Repository(e) => bs.web.refusal_of_repository(e),
+        .Push(e) => bs.web.refusal_of_push(e),
+    }
+}

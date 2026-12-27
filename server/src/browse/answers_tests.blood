@@ -51,7 +51,8 @@ test "answers stay within their limits, and the oldest goes first" {
         provide { Answers.On(l, limits) } {
             for key in keys { for n in 1u64..4 { Answers.write(key, name(n), filled(n, 4096)) } }
             assert sum_of(all_answers(l)?) <= limits.all && Answers.read(keys[7], name(3)) is .Some(_) && Answers.names(KEY).is_empty()
-            Answers.tidy({ key => key != keys[7] })
+            std.sys.Fs.remove_tree(l.repository(keys[7]))?
+            Answers.tidy()
             assert Answers.names(keys[7]).is_empty() && !std.sys.Fs.exists(l.answers_of(keys[7]))? && Answers.names(keys[6]).len() == 3
         }
     }

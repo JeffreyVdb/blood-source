@@ -13,6 +13,7 @@ import { LINE } from '../../design/lines';
 import { soon, watchNear } from '../../design/near';
 import { Images } from './Images';
 import { Lines } from './Lines';
+import { Away, type Notes } from './notes';
 import { isImage, writePlace, type Place } from './place';
 import type { FileState } from './state';
 
@@ -45,6 +46,7 @@ interface Props {
   ignoresSpace: boolean;
   place?: Place;
   onPick: (place: Place) => void;
+  notes?: Notes;
 }
 
 /** One changed file: what happened to it, and its lines or images. */
@@ -153,6 +155,7 @@ function Head(props: Props) {
         <span class="muted small">{mode()}</span>
       </Show>
       <div class="diff-head-end">
+        {props.notes?.tools?.(props.state.path)}
         <Show when={file().additions + file().deletions > 0}>
           <Counts additions={file().additions} deletions={file().deletions} />
         </Show>
@@ -203,63 +206,75 @@ function Body(props: Props) {
       label={props.state.path}
       marked={props.place}
       onPick={(lines) => props.onPick({ path: props.state.path, ...lines })}
+      notes={props.notes}
     />
   );
+  /** A file without lines on the screen can still have been spoken about. */
+  const away = () => {
+    const notes = props.notes;
+    const isShown = hasLines() && !file().binary && (!isLfs() || showsPointer());
+    return notes && !isShown ? notes.of(props.state.path) : [];
+  };
   return (
-    <Switch>
-      <Match when={file().state === 'later'}>
-        <Later state={props.state} />
-      </Match>
-      <Match when={file().state === 'large'}>
-        <div class="diff-words">
-          <p>{t.large({ count: file().additions + file().deletions })}</p>
-          <button
-            class="button quiet"
-            type="button"
-            aria-busy={props.state.busy() ? 'true' : 'false'}
-            onClick={() => props.state.load()}
-          >
-            {t.showChanges}
-          </button>
-        </div>
-      </Match>
-      <Match when={isLfs() && !hasImage()}>
-        <div class="diff-words">
-          <p>
-            <strong>{t.lfs}</strong> {lfsInWords(file())}
-          </p>
-          <Show when={hasLines()}>
+    <>
+      <Show when={away().length > 0}>
+        <Away notes={props.notes!} path={props.state.path} places={away()} />
+      </Show>
+      <Switch>
+        <Match when={file().state === 'later'}>
+          <Later state={props.state} />
+        </Match>
+        <Match when={file().state === 'large'}>
+          <div class="diff-words">
+            <p>{t.large({ count: file().additions + file().deletions })}</p>
             <button
               class="button quiet"
               type="button"
-              aria-expanded={showsPointer() ? 'true' : 'false'}
-              onClick={() => setPointer(!showsPointer())}
+              aria-busy={props.state.busy() ? 'true' : 'false'}
+              onClick={() => props.state.load()}
             >
-              {showsPointer() ? t.hidePointer : t.showPointer}
+              {t.showChanges}
             </button>
+          </div>
+        </Match>
+        <Match when={isLfs() && !hasImage()}>
+          <div class="diff-words">
+            <p>
+              <strong>{t.lfs}</strong> {lfsInWords(file())}
+            </p>
+            <Show when={hasLines()}>
+              <button
+                class="button quiet"
+                type="button"
+                aria-expanded={showsPointer() ? 'true' : 'false'}
+                onClick={() => setPointer(!showsPointer())}
+              >
+                {showsPointer() ? t.hidePointer : t.showPointer}
+              </button>
+            </Show>
+          </div>
+          <Show when={showsPointer()}>{lines()}</Show>
+        </Match>
+        <Match when={hasImage()}>
+          <Images repo={props.repo} diff={props.diff} file={file()} />
+        </Match>
+        <Match when={file().binary}>
+          <p class="diff-words">{binaryInWords(file())}</p>
+        </Match>
+        <Match when={hasLines()}>
+          {lines()}
+          <Show when={file().state === 'cut'}>
+            <p class="diff-words">{t.tooLong}</p>
           </Show>
-        </div>
-        <Show when={showsPointer()}>{lines()}</Show>
-      </Match>
-      <Match when={hasImage()}>
-        <Images repo={props.repo} diff={props.diff} file={file()} />
-      </Match>
-      <Match when={file().binary}>
-        <p class="diff-words">{binaryInWords(file())}</p>
-      </Match>
-      <Match when={hasLines()}>
-        {lines()}
-        <Show when={file().state === 'cut'}>
-          <p class="diff-words">{t.tooLong}</p>
-        </Show>
-      </Match>
-      <Match when={file().state === 'cut'}>
-        <p class="diff-words">{t.tooLarge}</p>
-      </Match>
-      <Match when={true}>
-        <p class="diff-words">{nothingInWords(file(), props.ignoresSpace)}</p>
-      </Match>
-    </Switch>
+        </Match>
+        <Match when={file().state === 'cut'}>
+          <p class="diff-words">{t.tooLarge}</p>
+        </Match>
+        <Match when={true}>
+          <p class="diff-words">{nothingInWords(file(), props.ignoresSpace)}</p>
+        </Match>
+      </Switch>
+    </>
   );
 }
 

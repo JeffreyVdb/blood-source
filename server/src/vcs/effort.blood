@@ -29,7 +29,7 @@ pub fn Effort.look(e: Effort) needs { Engine } fails { Error } {
 }
 
 pub fn Effort.command(e: Effort, args: Vec<str>) -> Command {
-    Command { args: args.clone(), slot: e.slot, until: .Some(e.until), stoppable: true }
+    Command { args: args.clone(), slot: e.slot, until: .Some(e.until), stoppable: true, steps_back: e.slot is .Aside }
 }
 
 /// Waits for a slot, in short pieces if the command can be stopped or has a deadline.

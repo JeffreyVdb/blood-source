@@ -1,0 +1,325 @@
+/// `blood-source issue`: issues on a server, for people and agents.
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum IssueArguments {
+    @cli.Command(help: "List issues, the one that changed last first")
+    List(IssueListArguments),
+    @cli.Command(help: r#"Show an issue with its comments, and what is open about it
+
+Long texts are cut off, and the answer says where. --full shows all of them."#)
+    Show(ShowArguments),
+    @cli.Command(help: "Open an issue")
+    Open(IssueOpenArguments),
+    @cli.Command(help: "Comment on an issue")
+    Comment(CommentArguments),
+    @cli.Command(help: "Close an issue")
+    Close(IssueCloseArguments),
+    @cli.Command(help: "Open a closed issue again")
+    Reopen(NumberArguments),
+}
+
+/// Which part of a list.
+@derive(cli.Command)
+pub struct ListPart {
+    @cli.Command(value_name: "STATE", help: "open, closed or all [default: open]")
+    pub state: Option<str>,
+    @cli.Command(value_name: "N", help: "How many at once, up to 50 [default: 30]")
+    pub limit: Option<i64>,
+    @cli.Command(value_name: "N", help: "Which page [default: 1]")
+    pub page: Option<i64>,
+}
+
+@derive(cli.Command)
+pub struct IssueListArguments {
+    pub part: ListPart,
+    @cli.Command(value_name: "NAME", help: "Only with this label. Several names with commas between them: one of them")
+    pub label: Option<str>,
+    @cli.Command(value_name: "NAME", help: "Only assigned to this account")
+    pub assignee: Option<str>,
+    @cli.Command(value_name: "NAME", help: "Only by this account")
+    pub author: Option<str>,
+    @cli.Command(value_name: "WORDS", help: "Only with these words in the title, the text or the comments")
+    pub search: Option<str>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct ShowArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "Its number")
+    pub number: str,
+    @cli.Command(help: "Cut nothing off")
+    pub full: bool,
+    @cli.Command(value_name: "N", help: "How many comments at once, up to 50 [default: 20]")
+    pub limit: Option<i64>,
+    @cli.Command(value_name: "N", help: "Which page of the comments [default: 1]")
+    pub page: Option<i64>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct NumberArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "Its number")
+    pub number: str,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct IssueOpenArguments {
+    @cli.Command(value_name: "TEXT", help: "The title")
+    pub title: str,
+    pub words: Words,
+    @cli.Command(value_name: "NAME", help: "A label. Can be there several times")
+    pub label: Vec<str>,
+    @cli.Command(value_name: "NAME", help: "Who works on it. Can be there several times")
+    pub assignee: Vec<str>,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct CommentArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "Its number")
+    pub number: str,
+    pub words: Words,
+    pub output: Output,
+    pub far: Far,
+}
+
+@derive(cli.Command)
+pub struct IssueCloseArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "Its number")
+    pub number: str,
+    @cli.Command(value_name: "WHY", help: "done, not-planned or duplicate [default: done]")
+    pub reason: Option<str>,
+    pub output: Output,
+    pub far: Far,
+}
+
+priv fn issue(a: IssueArguments) -> Exit needs { Machine } fails { Problem } {
+    match a {
+        .List(l) => {
+            let query = "type=issues${list_query(l.part)?}${part_of_query("labels", l.label)}${part_of_query("assigned_by", l.assignee)}${part_of_query("created_by", l.author)}${part_of_query("q", l.search)}"
+            list_work(reach_repository(l.far)?, "issues?$query", l.part, false, l.output)?
+        },
+        .Show(s) => {
+            let n = number_in(s.number)?
+            let d = reach_repository(s.far)?
+            let text = d.forge.ask(.Get, "$OUR_API${d.path()}/issues/$n/brief?${show_query(s)?}", "")?.body
+            if s.output.json { print(text)? } else { print(safe(issue_words(understood(text)?)))? }
+            .Fine
+        },
+        .Open(o) => {
+            let d = reach_repository(o.far)?
+            let body = read_words(o.words, o.far.token_stdin)? ?? ""
+            let labels = label_ids(d, o.label)?
+            let sent = std.json.encode(IssueSent { title: o.title.clone(), body, labels, assignees: o.assignee.clone() })
+            done(d.forge.ask(.Post, "/api/v1${d.path()}/issues", sent)?, "opened", o.output)?
+        },
+        .Comment(c) => comment(c, "issues")?,
+        .Close(c) => {
+            let n = number_in(c.number)?
+            let reason = c.reason ?? "done"
+            if !(reason is "done" | "not-planned" | "duplicate") { fail Problem { what: "${bs.system.quoted(reason)} is no reason to close an issue.", next: "Use done, not-planned or duplicate.", exit: .Misused } }
+            let d = reach_repository(c.far)?
+            check_kind(d, n)?
+            let _ = d.forge.ask(.Patch, "$OUR_API${d.path()}/issues/$n", "{\"state\":\"closed\",\"close_reason\":${std.json.encode(reason)}}")?
+            answer(Changed { repository: "${d.owner}/${d.name}", number: n, done: "closed", url: "${d.forge.site.text()}/${d.owner}/${d.name}/issues/$n" }, c.output)?
+            .Fine
+        },
+        .Reopen(r) => {
+            let n = number_in(r.number)?
+            let d = reach_repository(r.far)?
+            check_kind(d, n)?
+            let _ = d.forge.ask(.Patch, "$OUR_API${d.path()}/issues/$n", "{\"state\":\"open\"}")?
+            answer(Changed { repository: "${d.owner}/${d.name}", number: n, done: "reopened", url: "${d.forge.site.text()}/${d.owner}/${d.name}/issues/$n" }, r.output)?
+            .Fine
+        },
+    }
+}
+
+@derive(std.Json)
+priv struct IssueSent { title: str, body: str, labels: Vec<i64>, assignees: Vec<str> }
+
+/// Fails if this number is a merge request: `issue close 7` should not close one by mistake.
+priv fn check_kind(d: Desk, number: i64) needs { Machine } fails { Problem } {
+    let _ = d.forge.ask(.Get, "$OUR_API${d.path()}/issues/$number/brief?limit=1", "")?
+}
+
+@derive(std.Json)
+priv struct LabelName { id: i64, name: str }
+
+/// The numbers of labels that somebody names. The API takes numbers.
+priv fn label_ids(d: Desk, names: Vec<str>) -> Vec<i64> needs { Machine } fails { Problem } {
+    if names.is_empty() { return [] }
+    let known: Vec<LabelName> = []
+    let page: u64 = 1
+    while page <= 100 {
+        let reply = d.forge.ask(.Get, "/api/v1${d.path()}/labels?limit=50&page=$page", "")?
+        let some = understood<Vec<LabelName>>(reply.body)?
+        let is_last = some.len() < 50
+        for l in some { known.push(LabelName { id: l.id, name: l.name.clone() }) }
+        if is_last { break }
+        page += 1
+    }
+    let ids: Vec<i64> = []
+    for name in names {
+        let found: Option<i64> = .None
+        for l in known { if std.text.ascii_lower_str(l.name) == std.text.ascii_lower_str(name) { found = .Some(l.id) } }
+        ids.push(found ?? fail Problem {
+            what: "There is no label ${bs.system.quoted(name)}.", next: "The labels are: ${safe(std.text.join([l.name.clone() for l in known], ", "))}.", exit: .Misused,
+        })
+    }
+    ids
+}
+
+// What issues and merge requests share.
+
+/// What was made or changed.
+@derive(std.Json)
+priv struct Changed { repository: str, number: i64, done: str, url: str }
+
+impl Answer for Changed {
+    fn words(a: Self) -> str { "${a.repository}#${a.number} ${a.done}. ${a.url}" }
+}
+
+@derive(std.Json)
+priv struct Made { number: i64, html_url: str, repository: Option<MadeIn>, base: Option<MadeAt> }
+@derive(std.Json)
+priv struct MadeIn { full_name: str }
+@derive(std.Json)
+priv struct MadeAt { repo: Option<MadeIn> }
+
+/// Says that the issue or merge request that the server answered with is there.
+priv fn done(reply: Reply, how: str, output: Output) -> Exit needs { Machine } fails { Problem } {
+    let m = understood<Made>(reply.body)?
+    let place = if m.repository is .Some(r) { r.full_name.clone() } else if m.base is .Some(b) && b.repo is .Some(r) { r.full_name.clone() } else { "" }
+    answer(Changed { repository: safe(place), number: m.number, done: how.clone(), url: safe(m.html_url) }, output)?
+    .Fine
+}
+
+@derive(std.Json)
+priv struct Commented { id: i64, url: str }
+
+impl Answer for Commented {
+    fn words(a: Self) -> str { "Comment ${a.id} written. ${a.url}" }
+}
+
+@derive(std.Json)
+priv struct Text { body: str }
+@derive(std.Json)
+priv struct CommentMade { id: i64, html_url: str }
+
+priv fn no_text() -> Problem { Problem { what: "There is no text.", next: "Write it with --body TEXT or --body-file FILE.", exit: .Misused } }
+
+priv fn comment(c: CommentArguments, kind: str) -> Exit needs { Machine } fails { Problem } {
+    let n = number_in(c.number)?
+    let d = reach_repository(c.far)?
+    let body = read_words(c.words, c.far.token_stdin)? ?? fail no_text()
+    let _ = d.forge.ask(.Get, "$OUR_API${d.path()}/$kind/$n/brief?limit=1", "")?
+    let made = understood<CommentMade>(d.forge.ask(.Post, "/api/v1${d.path()}/issues/$n/comments", std.json.encode(Text { body }))?.body)?
+    answer(Commented { id: made.id, url: safe(made.html_url) }, c.output)?
+    .Fine
+}
+
+/// `7`, `#7` or `!7`.
+priv fn number_in(text: str) -> i64 fails { Problem } {
+    let digits = if text.starts_with("#") || text.starts_with("!") { text[1..text.len()].clone() } else { text.clone() }
+    let n = std.num.parse_i64(digits) ?? 0
+    if n < 1 { fail Problem { what: "${bs.system.quoted(text)} is no number of an issue or merge request.", next: "Write it like 7.", exit: .Misused } }
+    n
+}
+
+priv fn part_of_query(name: str, value: Option<str>) -> str { if value is .Some(v) { "&$name=${escaped(v)}" } else { "" } }
+
+priv fn paging(limit: Option<i64>, page: Option<i64>) -> str fails { Problem } {
+    if limit is .Some(n) && (n < 1 || n > 50) { fail Problem { what: "--limit is a number from 1 to 50.", next: "Use --page for more.", exit: .Misused } }
+    if page is .Some(n) && (n < 1 || n > 1_000_000) { fail Problem { what: "--page is a number from 1.", next: "Correct it and run the command again.", exit: .Misused } }
+    "${if limit is .Some(n) { "&limit=$n" } else { "" }}${if page is .Some(n) { "&page=$n" } else { "" }}"
+}
+
+priv fn list_query(p: ListPart) -> str fails { Problem } {
+    let state = p.state ?? "open"
+    if !(state is "open" | "closed" | "all") { fail Problem { what: "${bs.system.quoted(state)} is no state.", next: "Use open, closed or all.", exit: .Misused } }
+    "&state=$state&sort=recentupdate${paging(p.limit, p.page)?}"
+}
+
+priv fn show_query(s: ShowArguments) -> str fails { Problem } { "full=${s.full}${paging(s.limit, s.page)?}" }
+
+@derive(std.Json)
+priv struct UserName { login: str }
+@derive(std.Json)
+priv struct LabelOnly { name: str }
+@derive(std.Json)
+priv struct BranchOnly { r#ref: str }
+
+/// The fields of a list that these commands use, of an issue or a merge request.
+@derive(std.Json)
+priv struct Listed {
+    number: i64, title: str, state: str, user: UserName, labels: Option<Vec<LabelOnly>>, assignees: Option<Vec<UserName>>, comments: i64, updated_at: str, html_url: str,
+    draft: Option<bool>, merged: Option<bool>, mergeable: Option<bool>, base: Option<BranchOnly>, head: Option<BranchOnly>,
+}
+
+@derive(std.Json)
+priv struct Line {
+    number: i64,
+    title: str,
+    /// `open`, `closed` or `merged`.
+    state: str,
+    author: str,
+    labels: Vec<str>,
+    assignees: Vec<str>,
+    comments: i64,
+    updated_at: str,
+    url: str,
+    /// These four are there for merge requests.
+    @std.Json(omit_empty)
+    draft: Option<bool>,
+    /// Whether Git can merge it. The rules of the branch may still be against it: `mr show` knows.
+    @std.Json(omit_empty)
+    fits: Option<bool>,
+    @std.Json(omit_empty)
+    head: Option<str>,
+    @std.Json(omit_empty)
+    base: Option<str>,
+}
+
+@derive(std.Json)
+priv struct Lines { repository: str, total: i64, page: i64, items: Vec<Line> }
+
+impl Answer for Lines {
+    fn words(a: Self) -> str {
+        if a.items.is_empty() { return if a.total == 0 { "There are none in ${a.repository}." } else { "Page ${a.page} is empty. There are ${a.total}." } }
+        let rows: Vec<Vec<str>> = []
+        for l in a.items {
+            let notes: Vec<str> = [l.state.clone()]
+            if l.draft == .Some(true) { notes.push("draft") }
+            if l.state == "open" && l.fits == .Some(false) && l.draft != .Some(true) { notes.push("does not fit") }
+            if l.head is .Some(h) && l.base is .Some(b) { notes.push("$h -> $b") }
+            for name in l.labels { notes.push(name.clone()) }
+            rows.push(["#${l.number}", cut_title(l.title), l.author.clone(), l.updated_at[0..std.num.min(l.updated_at.len(), 10)].clone(), std.text.join(notes, ", ")])
+        }
+        let more = if a.total > a.items.len().to_i64() { "\n${a.items.len()} of ${a.total}, page ${a.page}. Use --page for others." } else { "" }
+        "${columns(rows)}$more"
+    }
+}
+
+priv fn cut_title(text: str) -> str { if text.len() <= 80 { text.clone() } else { "${text[0..text.floor_char_boundary(79)]}…" } }
+
+priv fn list_work(d: Desk, path: str, part: ListPart, are_merges: bool, output: Output) -> Exit needs { Machine } fails { Problem } {
+    let reply = d.forge.ask(.Get, "/api/v1${d.path()}/$path", "")?
+    let items: Vec<Line> = []
+    for i in understood<Vec<Listed>>(reply.body)? {
+        items.push(Line {
+            number: i.number, title: safe(i.title.replace("\n", " ")), state: if i.merged == .Some(true) { "merged" } else { safe(i.state) }, author: safe(i.user.login),
+            labels: [safe(l.name) for l in i.labels ?? []], assignees: [safe(u.login) for u in i.assignees ?? []], comments: i.comments, updated_at: safe(i.updated_at), url: safe(i.html_url),
+            draft: if are_merges { .Some(i.draft ?? false) } else { .None }, fits: if are_merges && i.state == "open" { i.mergeable } else { .None },
+            head: if i.head is .Some(h) { .Some(safe(h.r#ref)) } else { .None }, base: if i.base is .Some(b) { .Some(safe(b.r#ref)) } else { .None },
+        })
+    }
+    answer(Lines { repository: "${d.owner}/${d.name}", total: reply.total, page: part.page ?? 1, items }, output)?
+    .Fine
+}

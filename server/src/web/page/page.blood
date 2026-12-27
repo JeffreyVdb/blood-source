@@ -1,8 +1,9 @@
 /// The data of the pages of our own interface: `/api/blood-source/v1/page` followed by the address of
 /// the page. docs/WEB.md says what each answer holds.
 ///
-/// Four files share the addresses: [[browse]] for files, [[history]] for commits, branches and tags,
-/// [[people]] for everything outside repositories, and [[settings]]. Each has `routes` with ids below
+/// These files share the addresses: [[browse]] for files, [[history]] for commits, branches and tags,
+/// [[people]] for everything outside repositories, [[settings]], [[issues]], [[board]], and [[merges]] for
+/// merge requests. Each has `routes` with ids below
 /// 100 and `handle`, like a subject of `bs.web`. This file has what they share: a page of a
 /// repository begins with [[show]], finds its commit with [[point_in]], and ends with [[reply]].
 namespace bs.web.page
@@ -12,6 +13,9 @@ priv const BROWSE: u32 = 1
 priv const HISTORY: u32 = 2
 priv const PEOPLE: u32 = 3
 priv const SETTINGS: u32 = 4
+priv const ISSUES: u32 = 5
+priv const BOARD: u32 = 6
+priv const MERGES: u32 = 7
 priv const IDS: u32 = 100
 
 /// What all addresses here begin with.
@@ -23,6 +27,9 @@ pub fn routes() -> Vec<bs.web.Route> {
     add(mut all, HISTORY, bs.web.page.history.routes())
     add(mut all, PEOPLE, bs.web.page.people.routes())
     add(mut all, SETTINGS, bs.web.page.settings.routes())
+    add(mut all, ISSUES, bs.web.page.issues.routes())
+    add(mut all, BOARD, bs.web.page.board.routes())
+    add(mut all, MERGES, bs.web.page.merges.routes())
     all
 }
 
@@ -44,6 +51,9 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         HISTORY => bs.web.page.history.handle(mut call, id % IDS)?,
         PEOPLE => bs.web.page.people.handle(mut call, id % IDS)?,
         SETTINGS => bs.web.page.settings.handle(mut call, id % IDS)?,
+        ISSUES => bs.web.page.issues.handle(mut call, id % IDS)?,
+        BOARD => bs.web.page.board.handle(mut call, id % IDS)?,
+        MERGES => bs.web.page.merges.handle(mut call, id % IDS)?,
         _ => (),
     }
 }
@@ -92,7 +102,17 @@ pub struct RepoShape {
     pub branches: i64,
     pub tags: i64,
     pub pushed_at: Option<str>,
+    /// Which parts are turned on.
+    pub has: PartsShape,
+    /// How many are open, for the navigation.
+    pub open: OpenShape,
 }
+
+@derive(std.Json, Copy)
+pub struct PartsShape { pub issues: bool, pub merge_requests: bool, pub board: bool }
+
+@derive(std.Json, Copy)
+pub struct OpenShape { pub issues: i64, pub merge_requests: i64 }
 
 /// `Point` of docs/WEB.md: a commit, and what the address calls it.
 @derive(std.Json)
@@ -133,13 +153,23 @@ pub fn show(call: httpd.Call, action: bs.access.Action) -> Shown needs { bs.web.
     let r = at.it.clone()
     let count = bs.browse.Refs.count(r.id)?
     let site = bs.web.site_url(call)
+    let (has, open) = parts_of(at)?
     let repo = RepoShape {
         id: r.id, owner: r.owner.clone(), owner_kind: owner_kind(at.who, r.owner_id)?, name: r.name.clone(), description: r.description.clone(),
         website: r.website.clone(), private: r.is_private, archived: r.archived_at is .Some(_), empty: r.is_empty, default_branch: r.default_branch.clone(),
         object_format: r.object_format.name(), permission: permission_word(r.permission), clone_http: "${bs.web.page_url(site, r)}.git", clone_ssh: bs.web.ssh_url(site, r),
-        branches: count.branches, tags: count.tags, pushed_at: if r.pushed_at is .Some(ms) { .Some(bs.web.time_text(ms)) } else { .None },
+        branches: count.branches, tags: count.tags, pushed_at: if r.pushed_at is .Some(ms) { .Some(bs.web.time_text(ms)) } else { .None }, has, open,
     }
     Shown { place: at.place(), repo, at }
+}
+
+/// A token that may not read issues learns nothing about them.
+priv fn parts_of(at: bs.web.At) -> (PartsShape, OpenShape) needs { bs.settings.Settings, bs.repositories.Repositories } fails { bs.web.Refusal } {
+    let found = bs.web.from_work(try bs.settings.Settings.summaries([at.it.id]))?
+    let .Some(s) = found.get_view(0) else { fail bs.web.missing() }
+    let may = at.may(.ReadIssues)
+    (PartsShape { issues: may && s.settings.has_issues, merge_requests: may && s.settings.has_merge_requests, board: may && s.settings.has_board },
+        OpenShape { issues: if may { s.open_issues } else { 0 }, merge_requests: if may { s.open_merge_requests } else { 0 } })
 }
 
 /// Only an organisation can be hidden from somebody who sees a repository of it.

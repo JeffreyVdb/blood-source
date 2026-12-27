@@ -10,7 +10,16 @@ pub struct PermissionShape { pub admin: bool, pub push: bool, pub pull: bool }
 @derive(std.Json, Copy)
 pub struct Never {}
 
-/// `Repository`.
+/// `InternalTracker`. Neither the time that people spend nor what depends on what is there yet.
+@derive(std.Json)
+pub struct InternalTracker {
+    pub enable_time_tracker: bool,
+    pub allow_only_contributors_to_track_time: bool,
+    pub enable_issue_dependencies: bool,
+    pub creation_restriction: str,
+}
+
+/// `Repository`, with the fields of the newest Forgejo and the newest Gitea.
 @derive(std.Json)
 pub struct RepositoryShape {
     pub id: i64,
@@ -22,7 +31,8 @@ pub struct RepositoryShape {
     pub private: bool,
     pub fork: bool,
     pub template: bool,
-    pub parent: Option<Never>,
+    /// What it is a fork of, for whoever may read that too. Its own `parent` is null.
+    pub parent: Option<std.json.Value>,
     pub mirror: bool,
     /// In KiB, as last measured.
     pub size: i64,
@@ -49,7 +59,7 @@ pub struct RepositoryShape {
     pub archived_at: str,
     pub permissions: PermissionShape,
     pub has_issues: bool,
-    pub internal_tracker: Option<Never>,
+    pub internal_tracker: Option<InternalTracker>,
     pub external_tracker: Option<Never>,
     pub has_wiki: bool,
     pub has_wiki_contents: bool,
@@ -81,6 +91,19 @@ pub struct RepositoryShape {
     pub mirror_updated: str,
     pub repo_transfer: Option<Never>,
     pub topics: Vec<str>,
+    // Gitea's
+    pub allow_manual_merge: bool,
+    pub allow_merge_update: bool,
+    pub autodetect_manual_merge: bool,
+    pub branch_count: i64,
+    pub default_target_branch: str,
+    pub has_code: bool,
+    pub issues_creation_restriction: str,
+    pub licenses: Option<Vec<str>>,
+    pub mirror_last_sync_at: str,
+    pub projects_mode: str,
+    pub pull_requests_creation_restriction: str,
+    pub squash_merge_commit_message: str,
 }
 
 /// The page of a repository. Addresses of its parts begin with it.
@@ -104,27 +127,37 @@ pub fn ssh_url(site: str, r: bs.repositories.Repository) -> str needs { Front } 
 }
 
 /// `r` for whoever sees it with its `permission`.
-pub fn repository_shape(r: bs.repositories.Repository, owner: UserShape, site: str) -> RepositoryShape needs { Front } {
+pub fn repository_shape(r: bs.repositories.Repository, s: bs.settings.Summary, owner: UserShape, site: str) -> RepositoryShape needs { Front } {
     let page = page_url(site, r)
     let api = api_url(site, r)
     let changed = std.num.max(r.updated_at, r.pushed_at ?? 0)
+    let k = s.settings
     RepositoryShape {
         id: r.id, owner: owner.clone(), name: r.name.clone(), full_name: "${r.owner}/${r.name}", description: r.description.clone(), empty: r.is_empty,
         private: r.is_private, fork: false, template: false, parent: .None, mirror: false, size: (r.size + 1023) / 1024, language: "",
         languages_url: "$api/languages", html_url: page.clone(), url: api, link: "", ssh_url: ssh_url(site, r), clone_url: "$page.git",
-        original_url: "", website: r.website.clone(), stars_count: 0, forks_count: 0, watchers_count: 0, open_issues_count: 0,
-        open_pr_counter: 0, release_counter: 0, default_branch: r.default_branch.clone(), archived: r.archived_at is .Some(_),
+        original_url: "", website: r.website.clone(), stars_count: 0, forks_count: 0, watchers_count: 0, open_issues_count: s.open_issues,
+        open_pr_counter: s.open_merge_requests, release_counter: 0, default_branch: r.default_branch.clone(), archived: r.archived_at is .Some(_),
         created_at: time_text(r.created_at), updated_at: time_text(changed), archived_at: time_text(r.archived_at ?? 0),
         permissions: PermissionShape {
             admin: r.permission.includes(.Admin), push: r.permission.includes(.Write), pull: r.permission.includes(.Read),
         },
-        has_issues: false, internal_tracker: .None, external_tracker: .None, has_wiki: false, has_wiki_contents: false, external_wiki: .None,
-        wiki_branch: "", wiki_ssh_url: "", wiki_clone_url: "", globally_editable_wiki: false, has_pull_requests: false, has_projects: false,
-        has_releases: false, has_packages: false, has_actions: false, ignore_whitespace_conflicts: false, allow_merge_commits: false,
-        allow_rebase: false, allow_rebase_explicit: false, allow_squash_merge: false, allow_fast_forward_only_merge: false,
-        allow_rebase_update: false, default_delete_branch_after_merge: false, default_merge_style: "merge", default_allow_maintainer_edit: false,
-        default_update_style: "merge", avatar_url: "", internal: false, mirror_interval: "", object_format_name: r.object_format.name(),
-        mirror_updated: NEVER.clone(), repo_transfer: .None, topics: [],
+        has_issues: k.has_issues,
+        internal_tracker: if k.has_issues {
+            .Some(InternalTracker { enable_time_tracker: false, allow_only_contributors_to_track_time: false, enable_issue_dependencies: false, creation_restriction: "reader" })
+        } else { .None }, external_tracker: .None, has_wiki: false, has_wiki_contents: false, external_wiki: .None,
+        wiki_branch: "", wiki_ssh_url: "", wiki_clone_url: "", globally_editable_wiki: false, has_pull_requests: k.has_merge_requests,
+        has_projects: k.has_board,
+        has_releases: false, has_packages: false, has_actions: false, ignore_whitespace_conflicts: k.ignore_blanks,
+        allow_merge_commits: k.allow_merge, allow_rebase: k.allow_rebase, allow_rebase_explicit: k.allow_rebase_merge, allow_squash_merge: k.allow_squash,
+        allow_fast_forward_only_merge: k.allow_fast_forward, allow_rebase_update: k.allow_update_rebase, default_delete_branch_after_merge: k.delete_branch,
+        default_merge_style: k.default_method.word(), default_allow_maintainer_edit: k.maintainers_may_edit, default_update_style: k.default_update.word(),
+        avatar_url: "", internal: false, mirror_interval: "", object_format_name: r.object_format.name(),
+        mirror_updated: NEVER.clone(), repo_transfer: .None, topics: [], allow_manual_merge: k.allow_by_hand, allow_merge_update: true,
+        autodetect_manual_merge: k.find_merged_by_hand, branch_count: s.branches, default_target_branch: "", has_code: true,
+        // Whoever may read a repository may write issues, so there is no smaller circle.
+        issues_creation_restriction: "reader", licenses: .None, mirror_last_sync_at: NEVER.clone(), projects_mode: "repo",
+        pull_requests_creation_restriction: "reader", squash_merge_commit_message: "",
     }
 }
 
@@ -145,21 +178,64 @@ priv fn owner_shape(who: bs.access.Subject, r: bs.repositories.Repository, site:
     }, "", site)
 }
 
-pub fn show_repository(call: httpd.Call, who: bs.access.Subject, r: bs.repositories.Repository) -> RepositoryShape needs { bs.accounts.Accounts, Front } fails { bs.accounts.Problem } {
-    let site = site_url(call)
-    repository_shape(r, owner_shape(who, r, site)?, site)
+pub fn show_repository(call: httpd.Call, who: bs.access.Subject, r: bs.repositories.Repository) -> RepositoryShape
+needs { bs.accounts.Accounts, bs.forks.Forks, bs.settings.Settings, Front } fails { Refusal, bs.accounts.Problem } {
+    let all = show_repositories(call, who, [r.clone()])?
+    if all.get_view(0) is .Some(shape) { shape.to_owned() } else { fail bs.accounts.Problem.NotFound }
 }
 
-/// As [[show_repository]] for many, asking once for each owner.
-pub fn show_repositories(call: httpd.Call, who: bs.access.Subject, all: [bs.repositories.Repository]) -> Vec<RepositoryShape> needs { bs.accounts.Accounts, Front } fails { bs.accounts.Problem } {
+/// The settings and counts of repositories that somebody was just allowed to see.
+priv fn summaries_of(all: [bs.repositories.Repository]) -> Map<i64, bs.settings.Summary> needs { bs.settings.Settings } fails { bs.accounts.Problem } {
+    let found = bs.settings.Settings.summaries([r.id for r in all]) catch {
+        bs.work.Failure.Database(e) => fail bs.accounts.Problem.Database(e),
+        _ => fail bs.accounts.Problem.NotFound,
+    }
+    let out: Map<i64, bs.settings.Summary> = Map.new()
+    for s in found { out.insert(s.repository, s) }
+    out
+}
+
+/// As [[show_repository]] for many, asking once for each owner. One that was purged a moment ago is left out.
+pub fn show_repositories(call: httpd.Call, who: bs.access.Subject, all: [bs.repositories.Repository]) -> Vec<RepositoryShape>
+needs { bs.accounts.Accounts, bs.forks.Forks, bs.settings.Settings, Front } fails { Refusal, bs.accounts.Problem } {
     let site = site_url(call)
     let owners: Map<i64, UserShape> = Map.new()
     let out: Vec<RepositoryShape> = []
+    let families = from_repositories(try bs.forks.Forks.families(who, [r.id for r in all]))?
+    let parents: Vec<bs.repositories.Repository> = []
+    for f in families { if f.parent is .Some(p) { parents.push(p.clone()) } }
+    let above = from_repositories(try bs.forks.Forks.families(who, [p.id for p in parents]))?
+    let everything: Vec<bs.repositories.Repository> = all.to_vec()
+    for p in parents { everything.push(p.clone()) }
+    let summaries = summaries_of(everything)?
     for r in all {
-        if !owners.contains(r.owner_id) { owners.insert(r.owner_id, owner_shape(who, r, site)?) }
-        let .Some(owner) = owners.lookup(r.owner_id) else { continue }
-        out.push(repository_shape(r, owner, site))
+        let .Some(shape) = shape_in_family(who, r, summaries, families, mut owners, site)? else { continue }
+        for f in families {
+            if f.id != r.id { continue }
+            let .Some(p) = f.parent else { continue }
+            if shape_in_family(who, p, summaries, above, mut owners, site)? is .Some(parent) { shape.parent = as_value(parent) }
+        }
+        out.push(shape)
     }
+    out
+}
+
+priv fn shape_in_family(who: bs.access.Subject, r: bs.repositories.Repository, summaries: Map<i64, bs.settings.Summary>, families: [bs.forks.Family],
+mut owners: Map<i64, UserShape>, site: str) -> Option<RepositoryShape> needs { bs.accounts.Accounts, Front } fails { bs.accounts.Problem } {
+    let .Some(summary) = summaries.lookup(r.id) else { return .None }
+    if !owners.contains(r.owner_id) { owners.insert(r.owner_id, owner_shape(who, r, site)?) }
+    let shape = repository_shape(r, summary, owners.lookup(r.owner_id) ?? owner_shape(who, r, site)?, site)
+    for f in families {
+        if f.id != r.id { continue }
+        shape.fork = f.parent is .Some(_)
+        shape.forks_count = f.forks
+    }
+    .Some(shape)
+}
+
+/// A shape cannot have itself as a field.
+priv fn as_value(shape: RepositoryShape) -> Option<std.json.Value> {
+    let out: Option<std.json.Value> = .Some(std.json.decode<std.json.Value>(std.json.encode(shape)) catch { std.json.Bad { .. } => return .None })
     out
 }
 

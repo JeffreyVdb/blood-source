@@ -5,6 +5,7 @@ import { getJson, inWords } from '../../api/client';
 import { BASE } from '../../api/page';
 import type { Activity } from '../../api/shapes-people';
 import { HeatMap } from './HeatMap';
+import '../../../../ui/heat.css';
 
 /**
  * The heat map of an organisation. Counting its repositories can take longer than a page should,

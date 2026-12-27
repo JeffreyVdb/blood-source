@@ -1,0 +1,300 @@
+/// Merge requests: opening and changing them, following their branches, and merging. What they share with
+/// issues is in `bs.issues`. docs/ISSUES-AND-MERGE-REQUESTS.md explains it under "Merge requests".
+///
+/// Every operation that somebody asks for takes the [[bs.access.Subject]] and asks [[bs.work.allowed]]
+/// itself. If the repository has no merge requests, everything here fails with `NotFound`.
+namespace bs.merges
+
+/// A merge request as its rows have it. Times are in milliseconds since 1970.
+@derive(sql.Row, Eq, Show)
+pub struct MergeRequest {
+    /// The number of its row in `issues`.
+    pub id: i64,
+    pub repository_id: i64,
+    pub number: i64,
+    /// Without a mark for a draft, see [[shown_title]].
+    pub title: str,
+    pub body: str,
+    pub version: i64,
+    pub author_id: i64,
+    pub milestone_id: Option<i64>,
+    pub due_at: Option<i64>,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// Also set when it is merged.
+    pub closed_at: Option<i64>,
+    pub closed_by: Option<i64>,
+    pub locked_at: Option<i64>,
+    pub pinned: Option<i64>,
+    pub comments: i64,
+    pub base_branch: str,
+    /// `None` when the fork is gone.
+    pub head_repository_id: Option<i64>,
+    pub head_branch: str,
+    pub merge_base: str,
+    pub head_commit: str,
+    pub head_version: i64,
+    pub head_gone_at: Option<i64>,
+    pub is_draft: bool,
+    pub maintainers_may_edit: bool,
+    pub checked_base: Option<str>,
+    pub checked_head: Option<str>,
+    /// `clean`, `conflict` or `nothing`, for the two commits above.
+    pub checked_result: Option<str>,
+    /// A JSON array of paths.
+    pub conflicts: str,
+    pub merged_at: Option<i64>,
+    pub merged_by: Option<i64>,
+    pub merge_method: Option<str>,
+    pub merge_commit: Option<str>,
+    pub merged_onto: Option<str>,
+    /// Somebody is merging it at this moment.
+    pub is_merging: bool,
+}
+
+pub fn MergeRequest.is_open(m: MergeRequest) -> bool { m.closed_at is .None && m.merged_at is .None }
+
+/// Whether Git could merge its present head into the base branch as it was last seen.
+pub fn MergeRequest.fits(m: MergeRequest) -> bool {
+    m.checked_result == .Some("clean") && m.checked_head == .Some(m.head_commit.clone())
+}
+
+/// That a merge request merges by itself when everything passes, and who wants that.
+@derive(sql.Row, Eq, Show)
+pub struct Asked { pub account_id: i64, pub method: str, pub title: str, pub message: str, pub delete_branch: bool, pub created_at: i64 }
+
+/// A merge request with what hangs on it.
+@derive(Eq, Show)
+pub struct Shown {
+    pub it: MergeRequest,
+    pub labels: Vec<bs.issues.Label>,
+    pub milestone: Option<bs.issues.Milestone>,
+    pub assignees: Vec<i64>,
+    /// Who was asked for a review.
+    pub reviewers: Vec<i64>,
+    pub line_comments: i64,
+    pub asked: Option<Asked>,
+    /// Where the head comes from, if whoever asks may read it. Say nothing about it otherwise.
+    pub head: Option<bs.repositories.Repository>,
+    /// The last commit of the base branch, `None` if that is gone.
+    pub base_tip: Option<str>,
+}
+
+/// A branch that is to be merged: `fix`, `ann:fix` or `ann/fork:fix`.
+@derive(Eq, Show)
+pub struct Head { pub owner: Option<str> = .None, pub name: Option<str> = .None, pub branch: str }
+
+/// Reads those three forms.
+pub fn Head.parse(text: str) -> Head {
+    let colon = std.bytes.find_byte(text, 0, text.len(), ':')
+    if colon == text.len() { return Head { branch: text.clone() } }
+    let (place, branch) = (text[0..colon].clone(), text[colon + 1..text.len()].clone())
+    let slash = std.bytes.find_byte(place, 0, place.len(), '/')
+    if slash == place.len() { return Head { owner: .Some(place), branch } }
+    Head { owner: .Some(place[0..slash].clone()), name: .Some(place[slash + 1..place.len()].clone()), branch }
+}
+
+pub struct New {
+    pub base: str,
+    pub head: Head,
+    pub title: str,
+    pub body: str = "",
+    pub is_draft: bool = false,
+    /// `None` as the repository is set.
+    pub maintainers_may_edit: Option<bool> = .None,
+    /// Names of accounts.
+    pub assignees: Vec<str> = [],
+    pub labels: Vec<i64> = [],
+    pub milestone: Option<i64> = .None,
+    pub due_at: Option<i64> = .None,
+    /// Names of those who are asked for a review.
+    pub reviewers: Vec<str> = [],
+}
+
+/// What to change. `None` leaves something as it is.
+pub struct Edit {
+    pub title: Option<str> = .None,
+    pub body: Option<str> = .None,
+    /// The version that the change was made from. Fails with `Conflict` if there is a newer one.
+    pub version: Option<i64> = .None,
+    pub base: Option<str> = .None,
+    pub is_draft: Option<bool> = .None,
+    pub is_open: Option<bool> = .None,
+    pub maintainers_may_edit: Option<bool> = .None,
+    pub assignees: Option<Vec<str>> = .None,
+    pub labels: Option<Vec<i64>> = .None,
+    /// 0 for none.
+    pub milestone: Option<i64> = .None,
+    pub due_at: Option<Option<i64>> = .None,
+}
+
+@derive(Copy, Eq, Show)
+pub enum State { Open, Closed, All }
+
+@derive(Copy, Eq, Show)
+pub enum Sort { Newest, Oldest, RecentUpdate, LeastUpdate, RecentClose, MostComments, LeastComments }
+
+pub struct Filter {
+    pub state: State = State.Open,
+    pub sort: Sort = Sort.Newest,
+    /// All of them.
+    pub labels: Vec<i64> = [],
+    pub milestone: Option<i64> = .None,
+    /// The name of an account.
+    pub author: Option<str> = .None,
+    pub base: Option<str> = .None,
+    /// `fix` or `ann:fix`.
+    pub head: Option<Head> = .None,
+    pub is_pinned: bool = false,
+    /// The one that this commit merged into its base branch.
+    pub merge_commit: Option<str> = .None,
+    pub page: bs.db.Page = bs.db.Page {},
+}
+
+/// `Merge` makes a merge commit in any case.
+@derive(Copy, Eq, Show)
+pub enum Method { Merge, Rebase, RebaseMerge, Squash, FastForward, ByHand }
+
+pub fn Method.word(m: Method) -> str {
+    match m {
+        .Merge => "merge", .Rebase => "rebase", .RebaseMerge => "rebase-merge", .Squash => "squash",
+        .FastForward => "fast-forward-only", .ByHand => "manually-merged",
+    }
+}
+
+pub fn method_named(word: str) -> Option<Method> {
+    match word {
+        "merge" => .Some(.Merge), "rebase" => .Some(.Rebase), "rebase-merge" => .Some(.RebaseMerge), "squash" => .Some(.Squash),
+        "fast-forward-only" => .Some(.FastForward), "manually-merged" => .Some(.ByHand),
+        _ => .None,
+    }
+}
+
+/// How somebody wants it merged.
+pub struct Wish {
+    /// `None` as the repository is set.
+    pub method: Option<Method> = .None,
+    /// The first line and the rest of the message of the commit. Without a title, both are ours.
+    pub title: str = "",
+    pub message: str = "",
+    /// The head that whoever asks has seen. Fails with `Conflict` if it is another one now.
+    pub head: Option<str> = .None,
+    /// `None` as the repository is set.
+    pub delete_branch: Option<bool> = .None,
+    /// Although the rules are against it, for those whom they let do that.
+    pub by_force: bool = false,
+    /// If something stands in the way now, merge as soon as it does not.
+    pub when_ready: bool = false,
+    /// For [[Method.ByHand]]: the commit of the base branch that did it.
+    pub commit: Option<str> = .None,
+    /// The wish in `auto_merges` that this is for, by its time. If that is not there any more, nothing is merged.
+    pub order: Option<i64> = .None,
+    /// Who merges, as commits have it.
+    pub committer: bs.vcs.Person,
+}
+
+@derive(Eq, Show)
+pub enum Done {
+    /// What the base branch is now.
+    Merged { commit: str },
+    /// It merges by itself later.
+    Waiting,
+}
+
+@derive(Copy, Eq, Show)
+pub enum UpdateBy { Merge, Rebase }
+
+/// Two branches that somebody may want to merge.
+@derive(Eq, Show)
+pub struct Prospect {
+    /// Reads the commits of both, also if one is in a fork.
+    pub git: bs.vcs.Repository,
+    pub base: bs.vcs.ObjectId,
+    pub head: bs.vcs.ObjectId,
+    /// `None` if they have no common history.
+    pub merge_base: Option<bs.vcs.ObjectId>,
+    /// The open merge request for them, if there is one.
+    pub existing: Option<i64>,
+}
+
+pub service Merges {
+    /// What a merge request for these two would have. Creates nothing.
+    fn compare(who: bs.access.Subject, repository: i64, base: str, head: Head) -> Prospect fails { bs.work.Failure };
+    /// Opens one, and answers its number. The commits are in this repository when it returns.
+    fn open(who: bs.access.Subject, repository: i64, new: New) -> i64 fails { bs.work.Failure };
+    /// As it is now: looks at both branches first.
+    fn get(who: bs.access.Subject, repository: i64, number: i64) -> Shown fails { bs.work.Failure };
+    /// The one for these branches, an open one if there is one, else the newest.
+    fn find(who: bs.access.Subject, repository: i64, base: str, head: Head) -> Shown fails { bs.work.Failure };
+    fn list(who: bs.access.Subject, repository: i64, filter: Filter) -> bs.db.Listed<Shown> fails { bs.work.Failure };
+    /// What stands in its way and what `who` may do about it. Ask [[Merges.get]] first, which looks at the branches.
+    fn outlook(who: bs.access.Subject, repository: i64, number: i64) -> Outlook fails { bs.work.Failure };
+    /// What a list says about those with these numbers, in this order.
+    fn glances(who: bs.access.Subject, repository: i64, numbers: Vec<i64>) -> Vec<Glance> fails { bs.work.Failure };
+    /// What stands in the way of merging it now.
+    fn standing(who: bs.access.Subject, repository: i64, number: i64) -> Standing fails { bs.work.Failure };
+    /// The rows of the open merge requests that `who` opened, in all repositories, and that have this trouble.
+    fn in_trouble(who: bs.access.Subject, trouble: Trouble, page: bs.db.Page) -> bs.db.Listed<i64> fails { bs.work.Failure };
+    /// The author may change title, text, draft and base, close it and open it again. The rest needs
+    /// `WriteRepository`, which may do all of it. Makes all changes or none.
+    fn edit(who: bs.access.Subject, repository: i64, number: i64, change: Edit) fails { bs.work.Failure };
+
+    /// Merges it. If this returns `Merged`, it is on disk, in Git and in the database. If it fails, the
+    /// base branch did not move, unless it failed with `Database`: then the next look at the repository
+    /// finds out and finishes it. `Forbidden` says why it cannot be merged.
+    fn merge(who: bs.access.Subject, repository: i64, number: i64, wish: Wish) -> Done fails { bs.work.Failure };
+    /// Forgets that it was to merge by itself.
+    fn cancel(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
+    /// Brings what is new in the base branch into the branch of the merge request. `None` as the
+    /// repository is set. Answers whether there was anything.
+    fn update(who: bs.access.Subject, repository: i64, number: i64, by: Option<UpdateBy>, committer: bs.vcs.Person) -> bool fails { bs.work.Failure };
+    /// Deletes its branch, if it is still what was merged or proposed. The commits stay.
+    fn delete_branch(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
+    /// Makes the branch again as it was last.
+    fn restore_branch(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure };
+}
+
+/// What merging needs. `bs.repositories.Locks` are never held while Git merges.
+pub bundle Parts = {
+    sql.Db, bs.vcs.VersionControl, bs.repositories.Storage, bs.repositories.Locks, bs.pushes.Pushes, std.sys.Clock, std.Log,
+}
+
+pub layer Merges.Live: Merges needs { Parts } {
+    fn compare(who: bs.access.Subject, repository: i64, base: str, head: Head) -> Prospect fails { bs.work.Failure } { see_prospect(who, repository, base, head)? }
+    fn open(who: bs.access.Subject, repository: i64, new: New) -> i64 fails { bs.work.Failure } { open_new(who, repository, new)? }
+    fn get(who: bs.access.Subject, repository: i64, number: i64) -> Shown fails { bs.work.Failure } { show_one(who, repository, number)? }
+    fn find(who: bs.access.Subject, repository: i64, base: str, head: Head) -> Shown fails { bs.work.Failure } { find_one(who, repository, base, head)? }
+    fn list(who: bs.access.Subject, repository: i64, filter: Filter) -> bs.db.Listed<Shown> fails { bs.work.Failure } { list_some(who, repository, filter)? }
+    fn outlook(who: bs.access.Subject, repository: i64, number: i64) -> Outlook fails { bs.work.Failure } { look_ahead(who, repository, number)? }
+    fn glances(who: bs.access.Subject, repository: i64, numbers: Vec<i64>) -> Vec<Glance> fails { bs.work.Failure } { glances(who, repository, numbers)? }
+    fn standing(who: bs.access.Subject, repository: i64, number: i64) -> Standing fails { bs.work.Failure } { standing_of(who, repository, number)? }
+    fn in_trouble(who: bs.access.Subject, trouble: Trouble, page: bs.db.Page) -> bs.db.Listed<i64> fails { bs.work.Failure } { troubled(who, trouble, page)? }
+    fn edit(who: bs.access.Subject, repository: i64, number: i64, change: Edit) fails { bs.work.Failure } { change_one(who, repository, number, change)? }
+    fn merge(who: bs.access.Subject, repository: i64, number: i64, wish: Wish) -> Done fails { bs.work.Failure } { merge_one(who, repository, number, wish)? }
+    fn cancel(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } { cancel_asked(who, repository, number)? }
+    fn update(who: bs.access.Subject, repository: i64, number: i64, by: Option<UpdateBy>, committer: bs.vcs.Person) -> bool fails { bs.work.Failure } {
+        update_head(who, repository, number, by, committer)?
+    }
+    fn delete_branch(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } { delete_head(who, repository, number)? }
+    fn restore_branch(who: bs.access.Subject, repository: i64, number: i64) fails { bs.work.Failure } { restore_head(who, repository, number)? }
+}
+
+/// The marks at the start of a title that make it a draft, in capitals.
+priv const MARKS: [str; 4] = ["WIP:", "[WIP]", "DRAFT:", "[DRAFT]"]
+
+/// The title as Forgejo's API shows it, where a draft is known by its title.
+pub fn shown_title(title: str, is_draft: bool) -> str { if is_draft { "WIP: $title" } else { title.clone() } }
+
+/// The other way round: a title from there without its mark, and whether it had one.
+pub fn read_title(text: str) -> (str, bool) {
+    let title = text.trim().clone()
+    let is_draft = false
+    loop {
+        let start = std.text.ascii_lower_str(title)
+        let found: Option<u64> = .None
+        for mark in MARKS { if start.starts_with(std.text.ascii_lower_str(mark)) { found = .Some(mark.len()) } }
+        let .Some(n) = found else { return (title, is_draft) }
+        title = title[n..title.len()].trim().clone()
+        is_draft = true
+    }
+}

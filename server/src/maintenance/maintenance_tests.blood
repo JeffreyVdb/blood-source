@@ -160,9 +160,9 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
                     // Neither does a deleted repository go, and that is not put off for a whole hour.
                     let _ = sql"INSERT INTO purges (storage_key, created_at) VALUES ('01000000000000000000000000000000', 1)".exec()?
                     for key in ["01000000000000000000000000000000", "02000000000000000000000000000000"] { std.sys.Fs.make_dir_all("${l.answers()}/$key")? }
-                    assert !clean(l) && sql"SELECT count(*) FROM purges".scalar<i64>()? == 1
+                    assert clean() == Left { waiting: true, problem: .None } && sql"SELECT count(*) FROM purges".scalar<i64>()? == 1
                 }
-                assert clean(l) && sql"SELECT count(*) FROM purges".scalar<i64>()? == 0
+                assert clean() == Left { waiting: false, problem: .None } && sql"SELECT count(*) FROM purges".scalar<i64>()? == 0
                 // What is kept beside repositories goes with them. That of the one that is there stays.
                 assert [e.name.clone() for e in std.sys.Fs.list(l.answers())?] == [c.storage_key.clone()].to_vec()
                 // A push is under way, and then it makes a ref for what was about to go.

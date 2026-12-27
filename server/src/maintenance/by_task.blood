@@ -1,0 +1,42 @@
+/// What `bs.tasks` calls: the hourly clean-up, and packing everything when somebody asks for it.
+namespace bs.maintenance
+
+/// How long to wait when a backup is copying the repositories.
+priv const IN_THE_WAY_MS: i64 = 10_000
+
+/// Deletes what is over. Doing it twice does no harm: the second time finds nothing.
+pub fn clean_up(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock, std.Log, bs.repositories.Repositories, bs.browse.Answers } {
+    let left = clean()
+    if left.problem is .Some(reason) { return .Again { at: bs.tasks.next_try(w, bs.db.MINUTE), reason } }
+    if left.waiting { .Later { at: bs.db.now() + IN_THE_WAY_MS } } else { .Done }
+}
+
+/// Has every repository packed as a whole, one after the other, by the thread that does this. So nobody
+/// packs the same one at the same time, and orders of others come in between. What goes wrong with one is
+/// written down for that repository, as always, and the next one follows.
+pub fn pack_everything(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock, bs.vcs.Engine, bs.store.Bell, Orders } {
+    // The last one that an earlier try finished.
+    let done = std.num.parse_i64(w.step) ?? 0
+    try {
+        for c in candidates(.None)? {
+            if c.id <= done { continue }
+            if !wait_for(Orders.place([c.id], true)) { return .Later { at: bs.db.now() } }
+            bs.tasks.save_step(w, "${c.id}")?
+        }
+        .Done
+    } catch {
+        e => .Again { at: bs.tasks.next_try(w, bs.db.MINUTE), reason: bs.accounts.Problem.Database(e).message() },
+    }
+}
+
+/// Waits until an order is finished. `false` if the server stops first.
+priv fn wait_for(order: i64) -> bool needs { bs.vcs.Engine, bs.store.Bell, Orders } {
+    while !bs.vcs.Engine.is_halted() {
+        let seen = bs.store.Bell.heard(bs.store.NEW_ORDERS)
+        // Many newer orders push out an old one that is finished.
+        let .Some(p) = Orders.progress(order, 0) else { return true }
+        if p.finished { return true }
+        bs.store.Bell.wait(bs.store.NEW_ORDERS, seen, bs.store.LONGEST_MS)
+    }
+    false
+}

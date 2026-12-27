@@ -15,7 +15,7 @@ pub shareable service Answers {
     /// What there is for a repository.
     fn names(key: str) -> Vec<str>;
     /// Removes what belongs to repositories that are gone, and what nobody finished.
-    fn tidy(is_there: str -> bool);
+    fn tidy();
     fn slow_ms() -> u64;
     /// Before a search that takes long: whether to do it, or what somebody found who did the same at this
     /// moment. Whoever gets `Search` has to tell with `found`, also if nothing came of it.
@@ -58,8 +58,8 @@ pub layer Answers.On(layout: bs.store.Layout, limits: AnswerLimits): Answers nee
         writing.with_mutex({ mut total => total.bytes = .None; let _ = (try remove_answer(layout, key, name)).is_ok() })
     }
     fn names(key: str) -> Vec<str> { if bs.store.is_storage_key(key) { [f.name.clone() for f in (answers_of(layout, key) ?? [])] } else { [] } }
-    fn tidy(is_there: str -> bool) {
-        writing.with_mutex({ mut total => total.bytes = .None; let _ = (try tidy_answers(layout, is_there)).is_ok() })
+    fn tidy() {
+        writing.with_mutex({ mut total => total.bytes = .None; let _ = (try tidy_answers(layout)).is_ok() })
     }
     fn slow_ms() -> u64 { limits.slow_ms }
     fn join(search: str, until: u64) -> Turn {
@@ -81,7 +81,7 @@ pub layer Answers.Nowhere: Answers {
     fn write(_key: str, _name: str, _bytes: Vec<u8>) {}
     fn remove(_key: str, _name: str) {}
     fn names(_key: str) -> Vec<str> { [] }
-    fn tidy(_is_there: str -> bool) {}
+    fn tidy() {}
     fn slow_ms() -> u64 { std.u64.MAX }
     fn join(_search: str, _until: u64) -> Turn { .Search }
     fn found(_search: str, _answer: Option<bs.vcs.LastCommits>) {}
@@ -265,11 +265,12 @@ priv fn make_room(mut files: Vec<AnswerFile>, most: u64) -> u64 needs { std.sys.
     gone
 }
 
-priv fn tidy_answers(l: bs.store.Layout, is_there: str -> bool) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+priv fn tidy_answers(l: bs.store.Layout) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
     if !l.has_answers(.None)? { return }
     for e in std.sys.Fs.list(l.answers())? {
         let path = "${l.answers()}/${e.name}"
         if e.name == UNFINISHED { let _ = (try std.sys.Fs.remove(path)).is_ok() }
-        if e.kind is .Dir && bs.store.is_storage_key(e.name) && !is_there(e.name) && l.has_answers(.Some(e.name.clone()))? { std.sys.Fs.remove_tree(path)? }
+        // If the disk does not say, it is as if the repository were there.
+        if e.kind is .Dir && bs.store.is_storage_key(e.name) && (try std.sys.Fs.exists(l.repository(e.name))) is .Ok(false) && l.has_answers(.Some(e.name.clone()))? { std.sys.Fs.remove_tree(path)? }
     }
 }

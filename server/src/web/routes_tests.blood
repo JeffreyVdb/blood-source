@@ -94,6 +94,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/v1/users/{username}", 200, 200),
         ("GET /api/v1/orgs", 200, 200),
         ("GET /api/v1/repos/search", 200, 200),
+        ("GET /api/v1/repos/issues/search", 200, 200),
         ("GET /api/v1/users/{username}/repos", 200, 200),
         ("GET /api/v1/repositories/{id}", 404, 404),
 
@@ -106,6 +107,9 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         // Pages of the interface.
         ("GET /api/blood-source/v1/page/", 200, 200),
         ("GET /api/blood-source/v1/page/explore/{section}", 200, 200),
+        ("GET /api/blood-source/v1/page/issues", 401, 200),
+        ("GET /api/blood-source/v1/page/pulls", 401, 200),
+        ("GET /api/blood-source/v1/page/user/waiting", 401, 200),
         ("GET /api/blood-source/v1/page/{owner}", 200, 200),
         ("GET /api/blood-source/v1/page/user/settings", 401, 200),
         ("GET /api/blood-source/v1/page/user/settings/{section}", 401, 404),
@@ -114,10 +118,66 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/blood-source/v1/page/admin", 404, 404),
         ("GET /api/blood-source/v1/page/admin/{section}", 404, 404),
         ("GET /api/blood-source/v1/page/admin/people/{username}", 404, 404),
+        ("GET /api/blood-source/v1/page/admin/hooks/{id}", 404, 404),
+        ("GET /api/blood-source/v1/page/admin/hooks/{id}/deliveries/{uuid}", 404, 404),
+        ("GET /api/blood-source/v1/page/user/settings/hooks/{id}", 401, 404),
+        ("GET /api/blood-source/v1/page/user/settings/hooks/{id}/deliveries/{uuid}", 401, 404),
+        ("GET /api/blood-source/v1/page/org/{org}/settings/hooks/{id}", 401, 404),
+        ("GET /api/blood-source/v1/page/org/{org}/settings/hooks/{id}/deliveries/{uuid}", 401, 404),
         // Bob is no agent of hers.
         ("GET /api/blood-source/v1/page/user/settings/agents/{username}", 401, 404),
         ("GET /api/blood-source/v1/page/repo/create", 401, 200),
         ("GET /api/blood-source/v1/page/org/create", 401, 200),
+
+        // Gitea's projects of organisations and accounts. There are none.
+        ("GET /api/v1/orgs/{org}/projects", 404, 404),
+        ("GET /api/v1/user/projects", 401, 200),
+        ("GET /api/v1/users/{username}/projects", 200, 200),
+        // Webhooks. There is none.
+        ("GET /api/v1/orgs/{org}/hooks", 404, 404),
+        ("POST /api/v1/orgs/{org}/hooks", 404, 404),
+        ("GET /api/v1/orgs/{org}/hooks/{id}", 404, 404),
+        ("PATCH /api/v1/orgs/{org}/hooks/{id}", 404, 404),
+        ("DELETE /api/v1/orgs/{org}/hooks/{id}", 404, 404),
+        ("GET /api/v1/orgs/{org}/hooks/{id}/deliveries", 404, 404),
+        ("GET /api/v1/orgs/{org}/hooks/{id}/deliveries/{uuid}", 404, 404),
+        ("GET /api/v1/user/hooks", 401, 200),
+        ("POST /api/v1/user/hooks", 401, 422),
+        ("GET /api/v1/user/hooks/{id}", 401, 404),
+        ("PATCH /api/v1/user/hooks/{id}", 401, 404),
+        ("DELETE /api/v1/user/hooks/{id}", 401, 404),
+        ("GET /api/v1/admin/hooks", 401, 403),
+        ("POST /api/v1/admin/hooks", 401, 403),
+        ("GET /api/v1/admin/hooks/{id}", 401, 403),
+        ("PATCH /api/v1/admin/hooks/{id}", 401, 403),
+        ("DELETE /api/v1/admin/hooks/{id}", 401, 403),
+        ("GET /api/blood-source/v1/organisations/{org}/hooks", 404, 404),
+        ("POST /api/blood-source/v1/organisations/{org}/hooks", 404, 404),
+        ("GET /api/blood-source/v1/organisations/{org}/hooks/{id}", 404, 404),
+        ("PATCH /api/blood-source/v1/organisations/{org}/hooks/{id}", 404, 404),
+        ("DELETE /api/blood-source/v1/organisations/{org}/hooks/{id}", 404, 404),
+        ("POST /api/blood-source/v1/organisations/{org}/hooks/{id}/tests", 404, 404),
+        ("GET /api/blood-source/v1/organisations/{org}/hooks/{id}/deliveries", 404, 404),
+        ("GET /api/blood-source/v1/organisations/{org}/hooks/{id}/deliveries/{uuid}", 404, 404),
+        ("POST /api/blood-source/v1/organisations/{org}/hooks/{id}/deliveries/{uuid}/repeat", 404, 404),
+        ("GET /api/blood-source/v1/user/hooks", 401, 200),
+        ("POST /api/blood-source/v1/user/hooks", 401, 422),
+        ("GET /api/blood-source/v1/user/hooks/{id}", 401, 404),
+        ("PATCH /api/blood-source/v1/user/hooks/{id}", 401, 404),
+        ("DELETE /api/blood-source/v1/user/hooks/{id}", 401, 404),
+        ("POST /api/blood-source/v1/user/hooks/{id}/tests", 401, 404),
+        ("GET /api/blood-source/v1/user/hooks/{id}/deliveries", 401, 404),
+        ("GET /api/blood-source/v1/user/hooks/{id}/deliveries/{uuid}", 401, 404),
+        ("POST /api/blood-source/v1/user/hooks/{id}/deliveries/{uuid}/repeat", 401, 404),
+        ("GET /api/blood-source/v1/admin/hooks", 401, 403),
+        ("POST /api/blood-source/v1/admin/hooks", 401, 403),
+        ("GET /api/blood-source/v1/admin/hooks/{id}", 401, 403),
+        ("PATCH /api/blood-source/v1/admin/hooks/{id}", 401, 403),
+        ("DELETE /api/blood-source/v1/admin/hooks/{id}", 401, 403),
+        ("POST /api/blood-source/v1/admin/hooks/{id}/tests", 401, 403),
+        ("GET /api/blood-source/v1/admin/hooks/{id}/deliveries", 401, 403),
+        ("GET /api/blood-source/v1/admin/hooks/{id}/deliveries/{uuid}", 401, 403),
+        ("POST /api/blood-source/v1/admin/hooks/{id}/deliveries/{uuid}/repeat", 401, 403),
 
         // Git. A session counts for nothing here. The table of who may do what is in `tests/git`.
         ("GET /{owner}/{repo}/info/refs", 403, 403),
@@ -142,6 +202,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("POST /api/v1/orgs", 401, 201),
         ("GET /api/v1/user/repos", 401, 200),
         ("POST /api/v1/user/repos", 401, 201),
+        ("GET /api/blood-source/v1/waiting", 401, 200),
         ("GET /api/blood-source/v1/deleted-repositories", 401, 200),
         ("POST /api/blood-source/v1/deleted-repositories/{id}/undelete", 401, 404),
         ("GET /api/blood-source/v1/agents", 401, 200),
@@ -203,8 +264,14 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("PUT /api/v1/orgs/{org}/public_members/{username}", 404, 404),
         ("DELETE /api/v1/orgs/{org}/public_members/{username}", 404, 404),
         ("GET /api/v1/orgs/{org}/teams", 401, 404),
+        ("GET /api/v1/orgs/{org}/labels", 404, 404),
+        ("POST /api/v1/orgs/{org}/labels", 404, 404),
+        ("GET /api/v1/orgs/{org}/labels/{id}", 404, 404),
+        ("PATCH /api/v1/orgs/{org}/labels/{id}", 404, 404),
+        ("DELETE /api/v1/orgs/{org}/labels/{id}", 404, 404),
         ("GET /api/v1/teams/{id}", 401, 404),
         ("GET /api/v1/teams/{id}/members", 401, 404),
+        ("GET /api/v1/teams/{id}/repos", 401, 404),
         ("GET /api/v1/teams/{id}/members/{username}", 401, 404),
         ("PUT /api/v1/teams/{id}/members/{username}", 401, 404),
         ("DELETE /api/v1/teams/{id}/members/{username}", 401, 404),
@@ -214,6 +281,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
 
         // For administrators.
         ("GET /api/v1/admin/users", 401, 403),
+        ("GET /api/v1/admin/orgs", 401, 403),
         ("POST /api/v1/admin/users", 401, 403),
         ("PATCH /api/v1/admin/users/{username}", 401, 403),
         ("DELETE /api/v1/admin/users/{username}", 401, 403),
@@ -222,6 +290,12 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("DELETE /api/v1/admin/users/{username}/keys/{id}", 401, 403),
         ("POST /api/v1/admin/users/{username}/repos", 401, 403),
         ("GET /api/blood-source/v1/admin/cache", 401, 403),
+        ("GET /api/blood-source/v1/admin/tasks", 401, 403),
+        ("GET /api/blood-source/v1/admin/tasks/{id}", 401, 403),
+        ("POST /api/blood-source/v1/admin/tasks/{id}/run", 401, 403),
+        ("POST /api/blood-source/v1/admin/schedules/{kind}/run", 401, 403),
+        ("GET /api/v1/admin/cron", 401, 403),
+        ("POST /api/v1/admin/cron/{task}", 401, 403),
         ("GET /api/blood-source/v1/invitations", 401, 403),
         ("POST /api/blood-source/v1/invitations", 401, 403),
         ("DELETE /api/blood-source/v1/invitations/{id}", 401, 403),
@@ -254,7 +328,7 @@ test "every address has a decision about strangers and unrelated people" {
             }
             // The numbers belong to nobody, or to a team of `hidden`.
             let id = if r.path.contains("/teams/") { "${hidden}1" } else { "999" }
-            let path = r.path.replace("{owner}", "bob").replace("{repo}", "thing").replace("{username}", "bob").replace("{org}", "hidden").replace("{id}", id).replace("{token}", "999").replace("{section}", "repos")
+            let path = r.path.replace("{owner}", "bob").replace("{repo}", "thing").replace("{username}", "bob").replace("{org}", "hidden").replace("{id}", id).replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{token}", "999").replace("{section}", "repos").replace("{kind}", "cleanup").replace("{task}", "git_gc_repos")
             let body = match r.method { .Get => "", _ => ANY_BODY.clone() }
             // Signed in anew for each, because some of them sign her out.
             let carol = provide { bs.store.Database(t.db) } { session_of((bs.accounts.load_named("carol")? ?? fail bs.accounts.Problem.NotFound).id)? }
@@ -487,6 +561,53 @@ test "administrators of the site" {
         assert field(listed, "id") == field(made, "id") && field(listed, "code") == "null"
         let _ = expect(t, t.ada, "POST", invitations, r#"{"days":31}"#, 422)?
         let _ = expect(t, t.ada, "DELETE", "$invitations/${field(made, "id")}", "", 204)?
+    }
+}
+
+test "administrators see what the server does by itself, and start it" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let t = settle(store.handle())?
+        provide { bs.store.Database(t.db) } {
+            let _ = bs.db.run(sql"INSERT INTO schedules (kind, rule, other_name, is_on, next_at, runs, last_started_at, last_finished_at, last_result)
+                VALUES ('pack-all', '', 'git_gc_repos', 0, 0, 0, NULL, NULL, NULL),
+                    ('nightly', '30 2 * * *', 'other', 1, 86400000, 4, 1000, 2000, 'done'), ('cleanup', '@every 1h', '', 1, 0, 0, NULL, NULL, NULL)")?
+            let _ = bs.db.run(sql"INSERT INTO tasks (id, kind, subject, state, due_at, created_at, attempts, last_error, failed_at)
+                VALUES (7, 'hook', '1', 'failed', 0, 0, 5, 'gone', 1000)")?
+        }
+        let own = "/api/blood-source/v1/admin"
+        assert expect(t, t.ada, "GET", "$own/tasks?state=failed", "", 200)? == std.text.join([
+            r#"{"schedules":[{"kind":"cleanup","rule":"@every 1h","other_name":null,"next_at":"1970-01-01T00:00:00Z","#,
+            r#""runs":0,"last_started_at":null,"last_finished_at":null,"last_result":null,"last_error":null,"state":null},"#,
+            r#"{"kind":"nightly","rule":"30 2 * * *","other_name":"other","next_at":"1970-01-02T00:00:00Z","#,
+            r#""runs":4,"last_started_at":"1970-01-01T00:00:01Z","last_finished_at":"1970-01-01T00:00:02Z","last_result":"done","last_error":null,"state":null},"#,
+            r#"{"kind":"pack-all","rule":null,"other_name":"git_gc_repos","next_at":null,"runs":0,"last_started_at":null,"last_finished_at":null,"last_result":null,"#,
+            r#""last_error":null,"state":null}],"tasks":[{"id":7,"kind":"hook","subject":"1","state":"failed","due_at":"1970-01-01T00:00:00Z","#,
+            r#""runs_again":false,"attempts":5,"step":null,"#,
+            r#""last_error":"gone","created_at":"1970-01-01T00:00:00Z","started_at":null,"failed_at":"1970-01-01T00:00:01Z"}],"total":1,"counts":{"waiting":0,"running":0,"failed":1}}"#,
+        ], "")
+        assert expect(t, t.ada, "GET", "$own/tasks?state=waiting", "", 200)?.contains(r#""tasks":[],"total":0"#)
+        let _ = expect(t, t.ada, "GET", "$own/tasks?state=done", "", 422)?
+        assert field(expect(t, t.ada, "GET", "$own/tasks/7", "", 200)?, "last_error") == "gone"
+        assert field(expect(t, t.ada, "POST", "$own/tasks/7/run", "", 200)?, "state") == "waiting"
+        assert field(expect(t, t.ada, "POST", "$own/schedules/cleanup/run", "", 200)?, "kind") == "cleanup"
+        for path in ["$own/tasks/8/run", "$own/tasks/x/run", "$own/schedules/hook/run", "/api/v1/admin/cron/cleanup", "/api/v1/admin/cron/nothing"] {
+            let _ = expect(t, t.ada, "POST", path, "", 404)?
+        }
+        // As Forgejo and Gitea describe it, and only what they have too.
+        assert expect(t, t.ada, "GET", "/api/v1/admin/cron", "", 200)? == std.text.join([
+            r#"[{"name":"other","schedule":"30 2 * * *","next":"1970-01-02T00:00:00Z","prev":"1970-01-01T00:00:01Z","exec_times":4},"#,
+            r#"{"name":"git_gc_repos","schedule":"","next":"0001-01-01T00:00:00Z","prev":"0001-01-01T00:00:00Z","exec_times":0}]"#,
+        ], "")
+        assert expect(t, t.ada, "GET", "/api/v1/admin/cron?page=2&limit=1", "", 200)?.starts_with(r#"[{"name":"git_gc_repos""#)
+        assert expect(t, t.ada, "GET", "/api/v1/admin/cron?page=9", "", 200)? == "[]"
+        let _ = expect(t, t.ada, "POST", "/api/v1/admin/cron/git_gc_repos", "", 204)?
+        provide { bs.store.Database(t.db) } { assert bs.db.number(sql"SELECT count(*) FROM tasks WHERE state = 'waiting'")? == 3 }
+        // The others do not even learn what there is.
+        for who in [t.bob.clone(), t.carol.clone()] { let _ = expect(t, who, "POST", "/api/v1/admin/cron/nothing", "", 403)? }
     }
 }
 
