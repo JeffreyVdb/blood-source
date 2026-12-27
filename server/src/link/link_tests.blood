@@ -1,0 +1,160 @@
+/// The frames and the commands, with whatever a hostile client could send.
+namespace bs.link
+
+priv fn all_of(bytes: [u8], step: u64) -> Vec<Frame> fails { BadFrame } {
+    let d = Decoder.new(MOST)
+    let out: Vec<Frame> = []
+    let at: u64 = 0
+    while at < bytes.len() {
+        let end = std.num.min(at + step, bytes.len())
+        d.push(bytes[at..end])
+        while d.next()? is .Some(f) { out.push(f.clone()) }
+        at = end
+    }
+    out
+}
+
+test "frames come out as they went in, however they are cut" {
+    let wire = std.bytes.Bytes.new()
+    let want: Vec<Frame> = []
+    for k in KINDS {
+        for size in [0u64, 1, 300] {
+            let content = Vec.filled<u8>(size, 7)
+            wire.push_bytes(encode(k, content))
+            want.push(Frame { kind: k, content })
+        }
+    }
+    for step in [1u64, 2, 3, 5, 7, 299, 100000] { assert all_of(wire, step)? == want }
+    assert encode(.Exit, b"\x07").view_of().eq(b"\x08\x00\x00\x00\x01\x07")
+}
+
+test "a frame that is too long or unknown is refused before its content is there" {
+    let d = Decoder.new(10)
+    d.push(b"\x01\x00\x00\x00\x0b")
+    assert (try d.next()) is .Err(.TooLong { bytes: 11, most: 10 })
+    for start in [b"\x01\xff\xff\xff\xff", b"\x04\x00\x10\x00\x01"] {
+        assert (try all_of(start, 1)) is .Err(.TooLong { .. })
+    }
+    for first in [0u8, 9, 71, 255] {
+        let e = Decoder.new(MOST)
+        e.push([first])
+        assert (try e.next()) is .Err(.Unknown { kind }) && kind == first
+    }
+}
+
+test "a frame that is cut off is no frame" {
+    let whole = encode(.Input, b"hello")
+    for n in 1..whole.len() {
+        let d = Decoder.new(MOST)
+        d.push(whole.view_range(0, n))
+        assert d.next()? is .None
+        d.push(whole.view_range(n, whole.len()))
+        assert d.next()? is .Some(f) && f.content == b"hello".to_vec()
+        assert d.next()? is .None
+    }
+}
+
+test "random bytes never do more than fail" {
+    let seed: u64 = 7
+    for _ in 0..2000 {
+        let bytes = std.bytes.Bytes.new()
+        for _ in 0..40 {
+            seed = seed * 48271 % 2147483647
+            // Mostly small numbers, so that some heads are valid.
+            bytes.push_byte((if seed % 3 == 0 { seed / 3 % 256 } else { seed / 3 % 9 }).to_u8())
+        }
+        // However they are cut, the outcome is the same.
+        assert (try all_of(bytes, 1 + seed % 11)) == (try all_of(bytes, 40))
+    }
+}
+
+priv fn git(service: GitService, owner: str, name: str) -> Command { .Git { service, owner: owner.clone(), name: name.clone() } }
+
+test "the commands of Git are understood" {
+    assert parse_command("")? == Command.Hello
+    assert parse_command("git-upload-pack 'ada/engine.git'")? == git(.UploadPack, "ada", "engine")
+    assert parse_command("git upload-pack '/ada/engine'")? == git(.UploadPack, "ada", "engine")
+    assert parse_command("git-receive-pack '/Ada/En-gine_2.x.git'")? == git(.ReceivePack, "Ada", "En-gine_2.x")
+    assert parse_command("git-upload-archive 'ada/.profile'")? == git(.UploadArchive, "ada", ".profile")
+}
+
+test "everything else is refused with a sentence" {
+    for bad in [
+        " ", "ls", "sh -c 'ls'", "git-upload-pack", "git-upload-pack ", "git-upload-pack ada/engine", "git-upload-pack 'ada/engine", "git-upload-pack ''",
+        "git-upload-pack 'ada/engine' ", "git-upload-pack 'ada/engine' 'x'", "git-upload-pack 'ada/engine'; ls", "git-upload-pack  'ada/engine'",
+        "git-upload-pack 'ada/engine'x", "git-upload-pack --strict 'ada/engine'", "git-upload-pack '--strict'", "git  upload-pack 'ada/engine'",
+        "git gc 'ada/engine'", "git-shell 'ada/engine'", "GIT-UPLOAD-PACK 'ada/engine'", "\ngit-upload-pack 'ada/engine'", "git-upload-pack 'ada/engine'\n",
+        "git-upload-pack 'engine'", "git-upload-pack '//ada/engine'", "git-upload-pack 'ada//engine'", "git-upload-pack 'ada/engine/'",
+        "git-upload-pack 'ada/engine/x'", "git-upload-pack '../engine'", "git-upload-pack 'ada/..'", "git-upload-pack 'ada/..git'", "git-upload-pack 'ada/.git'",
+        "git-upload-pack 'ada/engine.git.git'", "git-upload-pack '~ada/engine'", "git-upload-pack 'ada/engine'\\''x'", "git-upload-pack 'ada/en'\\!'gine'",
+        "git-upload-pack 'ada/en gine'", "git-upload-pack 'ada/é'", "git-upload-pack 'ada/engine\n'", "git-upload-pack '-ada/engine'", "scp -t /tmp",
+    ] {
+        let r = try parse_command(bad)
+        assert r is .Err(e) && e.message.ends_with("git") || r is .Err(e2) && e2.message.ends_with(".git.")
+    }
+    let long: str = "git-upload-pack 'ada/"
+    for _ in 0..MOST_COMMAND { long.push("x") }
+    assert (try parse_command(long)) is .Err(_)
+    // What a client sent cannot drive the terminal of the person who reads it.
+    assert (try parse_command("git-upload-pack 'ada/\u{1b}[2J/x'")) is .Err(shown) && !shown.message.contains("\u{1b}")
+}
+
+test "quotes are read as Git writes them" {
+    assert unquote("''") == .Some("")
+    assert unquote("'a b'") == .Some("a b")
+    assert unquote("'it'\\''s'") == .Some("it's")
+    assert unquote("'wow'\\!''") == .Some("wow!")
+    for bad in ["", "'", "a", "'a", "a'", "'a'b", "'a'\\b'c'", "'a'\\''", "'a'\\'", "'a'\\", "\"a\"", "'a''b'"] { assert unquote(bad) is .None }
+}
+
+test "only what Git and sshd really send gets through" {
+    assert clean_protocol("version=2") == "version=2" && clean_protocol("version=2:x.y-z") == "version=2:x.y-z"
+    for bad in ["version=2\nX=1", "a b", "$(ls)", "VERSION"] { assert clean_protocol(bad) == "" }
+    assert client_address("192.0.2.7 51234 192.0.2.1 22") == "192.0.2.7"
+    assert client_address("2001:db8::7 51234 2001:db8::1 22") == "2001:db8::7"
+    assert client_address("fe80::1%eth0 51234 fe80::2%eth0 22") == "fe80::1"
+    for bad in ["", "192.0.2.7", "a b c d", "192.0.2.7\nx 1 2 3", "[::1] 1 2 3", "UNKNOWN 65535 UNKNOWN 65535"] { assert client_address(bad) == "" }
+}
+
+test "a key is taken only as sshd writes it" {
+    let good = "AAAAC3NzaC1lZDI1NTE5AAAAIAEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB"
+    assert read_key("ssh-ed25519", good) == .Some(PublicKey { kind: "ssh-ed25519", content: "$good" })
+    for (kind, content) in [
+        ("ssh-rsa", "$good"), ("ssh-dss", "$good"), ("", "$good"), ("ssh-ed25519 ", "$good"), ("ssh-ed25519-cert-v01@openssh.com", "$good"), ("ssh-ed25519", ""),
+        ("ssh-ed25519", "AAAA"), ("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE5"), ("ssh-ed25519", "$good "), ("ssh-ed25519", "$good\n"),
+        ("ssh-ed25519", "$good\" ssh-rsa"), ("ssh-ed25519", "/////$good"), ("ssh-ed25519", "%k"),
+    ] { assert read_key(kind, content) is .None }
+    // The last sign has bits that say nothing. Only one spelling of them is the key.
+    assert read_key("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE5AAAAAQE=") is .Some(_)
+    assert read_key("ssh-ed25519", "AAAAC3NzaC1lZDI1NTE5AAAAAQF=") is .None
+}
+
+test "the line for sshd is made of harmless parts" {
+    let key = PublicKey { kind: "ssh-ed25519", content: "AAAA" }
+    let line = authorized_line("/usr/bin/blood-source", "/run/blood-source/ssh.sock", 12, key)
+    assert line == .Some("restrict,command=\"/usr/bin/blood-source ssh session --socket /run/blood-source/ssh.sock --key 12\" ssh-ed25519 AAAA")
+    for bad in ["", "blood-source", "/usr/bin/blood source", "/a\"b", "/a'b", "/a\\b", "/a$(b)", "/a%b", "/a\nb", "/a;b", "/a (deleted)", "/é"] {
+        assert authorized_line(bad, "/run/s", 1, key) is .None && authorized_line("/usr/bin/x", bad, 1, key) is .None
+    }
+    assert authorized_line("/a", "/b", 0, key) is .None && authorized_line("/a", "/b", -1, key) is .None
+}
+
+test "the lines of a hook are read exactly" {
+    let zeros = "0000000000000000000000000000000000000000"
+    let some = "0123456789abcdef0123456789abcdef01234567"
+    let read = read_changes(std.bytes.of_str("$zeros $some refs/heads/new\n$some $zeros refs/tags/gone\n"))?
+    assert read == [RefChange { name: "refs/heads/new", old: .None, new: .Some("$some") }, RefChange { name: "refs/tags/gone", old: .Some("$some"), new: .None }]
+    assert read_changes([])?.len() == 0
+    for bad in [
+        "\n", "$zeros $some refs/heads/new", "$zeros $some HEAD\n", "$zeros $some refs/heads/a b\n", "$zeros $zeros refs/heads/a\n",
+        "$zeros ${some}0 refs/heads/a\n", "$zeros ${some[1..40]}G refs/heads/a\n", "$zeros ${some}000000000000000000000000 refs/heads/a\n",
+    ] { assert (try read_changes(std.bytes.of_str(bad))) is .Err(_) }
+    assert (try read_changes(b"\xff\n")) is .Err(_)
+}
+
+test "each door answers its own questions" {
+    let keys = std.bytes.of_str("{\"op\":\"keys\",\"user\":\"git\",\"kind\":\"a\",\"content\":\"b\"}")
+    let admin = std.bytes.of_str("{\"op\":\"admin\",\"what\":1}")
+    assert read_request(.Ssh, keys) is .Some(.Keys(_)) && read_request(.Control, keys) is .None
+    assert read_request(.Control, admin) is .Some(.Admin { .. }) && read_request(.Ssh, admin) is .None
+}

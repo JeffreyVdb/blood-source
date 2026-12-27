@@ -37,6 +37,11 @@ Blood Source takes each setting from the first place that has it:
 | `oidc.client_secret` | `BLOOD_SOURCE_OIDC_CLIENT_SECRET` | none | not set | The secret that the provider gave to this server. See [Secrets](#secrets) |
 | `oidc.name` | `BLOOD_SOURCE_OIDC_NAME` | none | `Single sign-on` | What the button for signing in with the provider says |
 | `oidc.ca_file` | `BLOOD_SOURCE_OIDC_CA_FILE` | none | not set | A file with the certificate authorities to trust for the provider, in PEM form. It replaces those of the system. An absolute path |
+| `ssh.socket` | `BLOOD_SOURCE_SSH_SOCKET` | none | not set | The socket through which sshd reaches the server, such as `/run/blood-source/ssh.sock`, in a directory of its own. Without it there is no Git over SSH. [SSH.md](SSH.md) has the whole setup |
+| `ssh.user` | `BLOOD_SOURCE_SSH_USER` | none | `git` | The user of this machine whom people log in as for Git over SSH. It has to exist, and it cannot be `root` |
+| `ssh.host` | `BLOOD_SOURCE_SSH_HOST` | none | not set | The host in SSH addresses for cloning. Not set, it is the one of `public_url` |
+| `ssh.port` | `BLOOD_SOURCE_SSH_PORT` | none | `22` | The port in SSH addresses for cloning. It is sshd that listens on it, so this changes only what people are shown |
+| `ssh.sessions` | `BLOOD_SOURCE_SSH_SESSIONS` | none | `32` | How many people can use Git over SSH at the same time, 1 to 1024. One key gets three quarters of that at most. Each needs two threads, so the highest number depends on the machine, as for `http.workers` |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
 

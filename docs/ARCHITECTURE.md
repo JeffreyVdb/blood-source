@@ -40,6 +40,7 @@ In `server/src/`, one directory per namespace:
 | `bs.secrets` | Random values, hashes, passwords | 2 |
 | `bs.db`, `bs.events` | Transactions and pages for services, and the record of what happened | 2 |
 | `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
+| `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the other end for commands | 2 |
 
 ## Rules
 
@@ -52,6 +53,7 @@ In `server/src/`, one directory per namespace:
 
 ```
 <data>/                      mode 0700
+  control.sock               there while the server runs. Hooks of Git and `blood-source admin` use it
   lock                       held with flock by the process that may write
   installation               the id of the installation, written once the database is there
   blood-source.db (-wal, -shm)
@@ -92,6 +94,8 @@ Only the holder of `lock` writes. Another process may open the database for read
 
 `serve` loads OpenSSL and opens its port first, then the store, and answers only after that. So a missing OpenSSL, a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
 
+The socket for sshd is opened between the port and the store, and `control.sock` after the store, because only the holder of `lock` may have it. A socket that a crash left is replaced; one that a living server answers on, and anything that is no socket, stops the start. When the server stops, sshd's socket goes at once. Sessions of Git over SSH get `http.drain_seconds` too, then they are ended. `control.sock` stays until the last session and the last request are done, because a push that is under way still needs its hook.
+
 After an I/O error or damage in the file the database stops writing until the next start. `/readyz` then answers 503, `ready` is false in the status, and the log says why, once. `/healthz` stays 200, because a restart by a supervisor does not repair a disk.
 
 ## How to add something
@@ -101,6 +105,8 @@ After an I/O error or damage in the file the database stops writing until the ne
 **A service.** `server/src/<subject>/`: a `service` with plain types and named failures, and a layer `<Service>.Live` that `needs { sql.Db }`. `server/src/system/system.blood` is the example. Then name the service in `bs.web.Services` and provide its layer in `bs.web.Site`, the only place that does so. `sql.Db` cannot cross threads, which is why `Site` holds a `bs.store.Handle` and each request provides its own.
 
 **A migration.** `server/src/store/migrations/<version>_<name>.blood`, a line in `migrations()`, and the line in `migrations.lock` that the test asks for. A merged one never changes.
+
+**An answer on a local socket.** `bs.link` reads and checks what was asked and calls one of the services `Keys`, `Sessions`, `Hooks` and `Admin` in `server/src/link/requests.blood`. `bs.cli.serve` provides their layers, in one place. `bs.testing.link_desk` has simple ones for tests.
 
 **A command.** A file in `server/src/cli/` with its arguments and one function, a variant in `Command` and an arm in `dispatch`. It ends with an `Exit` or fails with a `Problem`, which says what happened and what to do next. What it needs of the machine goes into `Machine` and `main`.
 
