@@ -143,8 +143,9 @@ test "neither one owner nor slow hosts get all turns" {
         give_back(mut all, name, 1, 1, true, true)
     }
     // A third owner still has a turn, even with a new host.
-    assert turn(mut all, "s1", 2, false) && turn(mut all, "s2", 2, false) && !turn(mut all, "s2", 2, true)
-    assert take_turn(mut all, "s3", 2, 2, false, 100) && take_turn(mut all, "s4", 2, 2, false, 100)
+    assert turn(mut all, "s1", 2, false) && turn(mut all, "s1", 2, false)
+    assert turn(mut all, "s2", 2, false) && !turn(mut all, "s2", 2, true)
+    assert take_turn(mut all, "s3", 2, 2, false, 100) && !take_turn(mut all, "s4", 2, 2, false, 100)
     assert take_turn(mut all, "new", 3, 2, false, 100)
     // A single quick answer is not enough. Each slow or missing answer resets the count.
     assert !take_turn(mut all, "s5", 9, 3, true, 100)

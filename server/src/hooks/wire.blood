@@ -32,9 +32,6 @@ priv const AT_ONCE: u64 = 2
 /// The same for the webhooks of one owner, for whom any number of names can lead to one slow host. One more
 /// than for a host, so that a slow receiver does not hold up another one of the same owner.
 priv const AT_ONCE_OF_ONE: u64 = 3
-/// Of those three, at most two for hosts still proving themselves. Two owners leave a place for a third
-/// owner even if the third host is new too.
-priv const UNPROVEN_OF_ONE: u64 = 2
 priv const QUICK_IN_A_ROW: u64 = 3
 /// For all hosts still proving themselves. One thread is always there for those
 /// that are known to answer.
@@ -79,7 +76,9 @@ priv fn take_turn(mut all: Turns, host: str, owner: i64, now: i64, hurry: bool, 
     let is_proven = at is .Some(i) && all.hosts[i].quick == QUICK_IN_A_ROW
     if !is_proven {
         if unproven >= AT_ONCE_UNPROVEN { return false }
-        if mine is .Some(i) && all.owners[i].1 >= UNPROVEN_OF_ONE { return false }
+        // The last of the five is for someone without a turn. Two owners can keep four
+        // busy, and a single owner can still reach a third host while two turns wait.
+        if unproven == AT_ONCE_UNPROVEN - 1 && mine is .Some(_) { return false }
     }
     if at is .Some(i) {
         let t = all.hosts[i].clone()
