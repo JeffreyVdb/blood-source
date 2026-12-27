@@ -37,7 +37,7 @@ priv fn apply_migrations(config: bs.config.Config, output: Output) -> Exit needs
 priv fn store_refused(e: bs.store.Error) -> Problem {
     Problem {
         what: e.explain(),
-        next: "Then run the command again. \"blood-source migrate --status\" shows the state of the database and changes nothing.",
+        next: "Then run the command again.",
     }
 }
 
