@@ -10,6 +10,7 @@ BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. Its timing ca
 """
 
 import concurrent.futures
+import contextlib
 import http.client
 import json
 import os
@@ -78,9 +79,12 @@ exec "$real" "$@"
         return {e["name"]: d["last_commits"]["commits"][e["last"]]["id"] for e in d["entries"]}
 
     def right(self, commit, path=""):
+        self.assertEqual(self.said(commit, path), self.wanted(commit, path), f"{commit}:{path}, seed {SEED}")
+
+    def wanted(self, commit, path=""):
+        """The same, asked of Git for each entry by itself."""
         names = self.w.git(None, "ls-tree", "--name-only", f"{commit}:{path}", cwd=self.here).stdout.split()
-        want = {n: self.w.git(None, "log", "-1", "--format=%H", commit, "--", f"{path}/{n}".lstrip("/"), cwd=self.here).stdout.strip() for n in names}
-        self.assertEqual(self.said(commit, path), want, f"{commit}:{path}, seed {SEED}")
+        return {n: self.w.git(None, "log", "-1", "--format=%H", commit, "--", f"{path}/{n}".lstrip("/"), cwd=self.here).stdout.strip() for n in names}
 
     def files(self):
         return sorted(p for p in self.answers.glob("*/*") if p.is_file())
@@ -206,20 +210,28 @@ class Tests(Case):
         dice = random.Random(SEED)
         heads = [self.commit("a", "b", "d/x", "d/y")]
         self.push()
+        # Every file that somebody saw between a start and a kill.
+        written = set()
         kills, pushes, pages = 0, 0, 0
         end = time.monotonic() + SECONDS
 
         def read(path, stop):
             done = 0
             while not stop.is_set():
-                # So that each answer is written again.
-                for file in self.files():
-                    file.unlink(missing_ok=True)
+                # Answers are only kept for the newest commit. Without a file one is written, with one it goes on from there.
+                if done % 2 == 0:
+                    for file in self.files():
+                        file.unlink(missing_ok=True)
+                head = heads[-1]
                 try:
-                    status, body, _ = self.w.raw("GET", f"{PAGE}/src/commit/{heads[0]}/{path}?patient=1")
+                    said = self.said(head, path)
                 except (OSError, ValueError, http.client.HTTPException):
                     continue  # it was killed
-                self.assertEqual(status, 200, body)
+                self.assertEqual(said, self.wanted(head, path), f"{head}:{path}, seed {SEED}")
+                for file in self.files():
+                    with contextlib.suppress(FileNotFoundError):
+                        about = file.stat()
+                        written.add((file, about.st_ino, about.st_mtime_ns))
                 done += 1
             return done
 
@@ -250,12 +262,14 @@ class Tests(Case):
                 self.w.git(None, "merge-base", "--is-ancestor", heads[-1], there, cwd=self.here)
                 self.push()
                 now = self.w.git(None, "rev-parse", "HEAD", cwd=self.here).stdout.strip()
+                heads.append(now)
                 for path in ("", "d"):
                     self.right(now, path)
         self.assertGreater(kills, 5)
         self.assertGreater(pushes, 0)
         self.assertGreater(pages, 0)
-        print(f"        seed {SEED}: {kills} kills, {pages} pages, {pushes} pushes", flush=True)
+        self.assertGreater(len(written), kills, "hardly anything was written while the server was killed")
+        print(f"        seed {SEED}: {kills} kills, {pages} pages, {pushes} pushes, {len(written)} files written", flush=True)
 
     def some(self, dice):
         return dice.sample(["a", "b", "d/x", "d/z", "new"], dice.randint(1, 3))

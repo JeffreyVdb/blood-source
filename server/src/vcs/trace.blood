@@ -45,15 +45,16 @@ priv struct Trace {
     priv later: Vec<(Stage, Vec<u64>)>,
 }
 
-pub fn Trace.new(path: TreePath, entries: Vec<Entry>, at: ObjectId) -> Trace {
-    let t = Trace { path: path.clone(), entries: entries.clone(), index: std.Map.new(), answers: [], left: entries.len(), group_of: [], groups: [[]], at: std.Map.new(), later: [] }
-    for i in 0..entries.len() {
-        t.index.insert(entries[i].name.clone(), i)
+pub fn Trace.new(path: TreePath, move entries: Vec<Entry>, at: ObjectId) -> Trace {
+    let count = entries.len()
+    let t = Trace { path: path.clone(), entries, index: std.Map.new(), answers: [], left: count, group_of: [], groups: [[]], at: std.Map.new(), later: [] }
+    for i in 0..count {
+        t.index.insert(t.entries[i].name.clone(), i)
         t.answers.push(.None)
         t.group_of.push(0)
         t.groups[0].push(i)
     }
-    if !entries.is_empty() { t.at.insert(at.hex(), 0) }
+    if count > 0 { t.at.insert(at.hex(), 0) }
     t
 }
 
@@ -203,7 +204,7 @@ priv fn follow(mut t: Trace, repo: Repository, steps: Vec<Stage>, known: std.Map
     let cmd = effort.command(args)
     cmd.settings = [SMALL_BASES]
     let talk = talk_about(repo, cmd, input.view_of())?
-    let done = try t.read_steps(mut talk, steps, trees)
+    let done = try read_steps(mut t, mut talk, steps, trees, effort)
     match done {
         // The rest is of no interest once all have an answer.
         .Ok(_) => if t.left == 0 { Talk.stop(move talk) } else { Talk.end(move talk)? },
@@ -224,8 +225,9 @@ priv fn pair_of(trees: std.Map<ObjectId, Option<ObjectId>>, parent: ObjectId, ch
     }
 }
 
-pub fn Trace.read_steps(mut t: Trace, mut talk: Talk, steps: Vec<Stage>, trees: std.Map<ObjectId, Option<ObjectId>>) needs { Machine } fails { Error } {
+priv fn read_steps(mut t: Trace, mut talk: Talk, steps: Vec<Stage>, trees: std.Map<ObjectId, Option<ObjectId>>, effort: Effort) needs { Machine } fails { Error } {
     for s in steps {
+        effort.look()?
         let differing: Vec<Differing> = []
         for p in s.parents {
             differing.push(match pair_of(trees, p, s.id) {
@@ -274,7 +276,7 @@ priv fn finish(mut t: Trace, repo: Repository, effort: Effort) needs { Machine }
         for (s, entries) in std.mem.replace<Vec<(Stage, Vec<u64>)>>(mut t.later, []) { for e in entries { t.place(e, s.id.hex()) } }
         if t.at.is_empty() { continue }
         let talk = open_objects_for(repo, effort)?
-        let done = try go_singly(mut t, mut talk)
+        let done = try go_singly(mut t, mut talk, effort)
         Talk.stop(move talk)
         done?
     }
@@ -296,7 +298,7 @@ priv fn follow_line(mut t: Trace, repo: Repository, most: u64, effort: Effort) n
 
 /// Takes the entries that wait at each commit to the first parent that has them as they are. One process
 /// answers for all, because it remembers objects that the next ones are made from.
-priv fn go_singly(mut t: Trace, mut talk: Talk) needs { Machine } fails { Error } {
+priv fn go_singly(mut t: Trace, mut talk: Talk, effort: Effort) needs { Machine } fails { Error } {
     for _ in 0..MOST_SINGLE {
         let places = t.at.keys()
         if places.is_empty() { return }
@@ -313,12 +315,15 @@ priv fn go_singly(mut t: Trace, mut talk: Talk) needs { Machine } fails { Error 
         for c in commits {
             let waiting = if t.at.lookup(c.id.hex()) is .Some(group) { empty_group(mut t, group) } else { [] }
             t.at.remove(c.id.hex())
+            waiting.sort()
             for p in c.parents {
+                effort.look()?
                 let head = read_head(mut talk)?
                 let raw: Vec<u8> = if head is .Some(h) { read_body(mut talk, h)? } else { [] }
-                let is_tree = head is .Some(h) && h.kind is .Tree
+                if !(head is .Some(h) && h.kind is .Tree) { raw.clear() }
+                let has = has_entries(raw, t.entries, waiting)
                 let differing: Vec<u64> = []
-                for e in waiting { if is_tree && has_entry(raw, t.entries[e]) { t.place(e, p.hex()) } else { differing.push(e) } }
+                for k in 0..waiting.len() { if has[k] { t.place(waiting[k], p.hex()) } else { differing.push(waiting[k]) } }
                 waiting = differing
             }
             for e in waiting { set_answer(mut t, e, c.id) }
@@ -326,18 +331,33 @@ priv fn go_singly(mut t: Trace, mut talk: Talk) needs { Machine } fails { Error 
     }
 }
 
-/// Whether a tree as it is stored has exactly this entry.
-priv fn has_entry(raw: [u8], e: Entry) -> bool {
-    let width: u64 = if e.id.hash() is .Sha256 { 32 } else { 20 }
-    let at: u64 = 0
-    while at < raw.len() {
+/// Which of some entries a tree as it is stored has exactly so. `wanted` are places in `entries` that only rise.
+/// Both are in the order of Git, so going through each once is enough.
+priv fn has_entries(raw: [u8], entries: [Entry], wanted: [u64]) -> Vec<bool> {
+    let out = [false for _ in wanted]
+    let (at, k): (u64, u64) = (0, 0)
+    while at < raw.len() && k < wanted.len() {
+        let e = entries[wanted[k]]
+        let width: u64 = if e.id.hash() is .Sha256 { 32 } else { 20 }
         let blank = std.bytes.find_byte(raw, at, raw.len(), ' ')
         let end = std.bytes.find_byte(raw, std.num.min(blank + 1, raw.len()), raw.len(), 0)
-        if end >= raw.len() || raw.len() - end - 1 < width { return false }
-        if raw[blank + 1..end] == e.name.bytes() { return id_of_bytes(raw[end + 1..end + 1 + width]) == .Some(e.id) && entry_kind(raw[at..blank]) == e.kind }
+        if end >= raw.len() || raw.len() - end - 1 < width { break }
+        let kind = entry_kind(raw[at..blank])
+        let (name, wants) = (raw[blank + 1..end], e.name.bytes())
+        // Of two names, one of which begins with the other, the longer one comes later. For that a directory
+        // ends with `/`, which is 47.
+        let same = std.num.min(name.len(), wants.len())
+        for i in 0..same { if name[i] != wants[i] { same = i; break } }
+        let here: u64 = if same < name.len() { name[same].to_u64() } else if kind is .Directory { 47 } else { 0 }
+        let there: u64 = if same < wants.len() { wants[same].to_u64() } else if e.kind is .Directory { 47 } else { 0 }
+        if here > there { k += 1; continue }
+        if here == there {
+            out[k] = kind == e.kind && id_of_bytes(raw[end + 1..end + 1 + width]) == .Some(e.id)
+            k += 1
+        }
         at = end + 1 + width
     }
-    false
+    out
 }
 
 /// What has an answer so far.

@@ -78,6 +78,8 @@ pub enum Slot {
     Short,
     /// It lasts as long as a client takes, or as a large repository needs.
     Long,
+    /// It makes something ready that nobody waits for. There is one place, so that it takes none of the others.
+    Aside,
 }
 
 /// Which Git to use, and the places for its processes. One for the whole server, because it counts them.
@@ -91,11 +93,12 @@ pub shareable service Engine {
     fn is_halted() -> bool;
 }
 
-/// The places that are free. The two kinds are apart, so that slow clones do not keep a page from
+/// The places that are free. The kinds are apart, so that slow clones do not keep a page from
 /// being shown.
 priv struct Slots {
     priv short: std.sync.Semaphore,
     priv long: std.sync.Semaphore,
+    priv aside: std.sync.Semaphore,
     priv halted: std.sync.Atomic<bool>,
 }
 
@@ -117,12 +120,12 @@ pub layer Engine.Of(git: Found): Engine {
 
 // A layer can only call plain functions for its own state, not generic ones.
 priv fn new_slots(git: Found) -> std.sync.Shared<Slots> {
-    std.sync.Shared.new(Slots { short: std.sync.Semaphore.new(git.short), long: std.sync.Semaphore.new(git.long), halted: std.sync.Atomic.new(false) })
+    std.sync.Shared.new(Slots { short: std.sync.Semaphore.new(git.short), long: std.sync.Semaphore.new(git.long), aside: std.sync.Semaphore.new(1), halted: std.sync.Atomic.new(false) })
 }
 priv fn release_slots(move slots: std.sync.Shared<Slots>) { std.sync.Shared.release(move slots) }
 
 priv fn Slots.of(all: Slots, slot: Slot) -> view std.sync.Semaphore from { all } {
-    match slot { .Short => all.short, .Long => all.long }
+    match slot { .Short => all.short, .Long => all.long, .Aside => all.aside }
 }
 
 /// Finds Git and asks for its version.

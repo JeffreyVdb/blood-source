@@ -104,23 +104,16 @@ priv fn Tree.state(t: Tree, at: str) -> str {
     all
 }
 
-/// Whether `last` is an answer for this path in `new`, by the trees that the history was made of and without
-/// anything that Blood Source or Git found: on some way down to it every commit left the path as it is, and
-/// none of its own parents had it so.
-priv fn is_right(s: Story, new: u64, last: u64, at: str) -> bool {
+/// The commit that last changed this path in `new`, by the trees that the history was made of and without anything
+/// that Blood Source or Git found: from each commit on to the first parent that has the path as it is.
+priv fn changed_in(s: Story, new: u64, at: str) -> u64 {
     let now = s.trees[new].state(at)
-    let way: std.Set<u64> = std.Set.new()
-    let _ = way.insert(new)
-    let n = new + 1
-    while n > 0 {
-        n -= 1
-        if !way.contains(n) { continue }
-        for p in s.parents[n] { if s.trees[p].state(at) == now { let _ = way.insert(p) } }
-    }
-    way.contains(last) && !s.parents[last].any({ p => s.trees[p].state(at) == now })
+    let n = new
+    loop { n = s.parents[n].find({ p => s.trees[p].state(at) == now }) ?? break }
+    n
 }
 
-/// Fails for every entry of an answer that is wrong, and if one is missing.
+/// Fails for every entry of an answer that is wrong.
 priv fn check_all(s: Story, ids: Vec<ObjectId>, new: u64, dir: TreePath, d: DatedDirectory, what: str) needs { std.test.Asserts } fails { Absent } {
     assert d.commit == ids[new]
     for e in d.entries {
@@ -128,7 +121,8 @@ priv fn check_all(s: Story, ids: Vec<ObjectId>, new: u64, dir: TreePath, d: Date
         for i in 0..ids.len() { if ids[i] == e.last { last = .Some(i) } }
         // The one name that is no text is written in another way in the history.
         let name = std.text.from_utf8_lossy(must(dir.join(e.name))?.bytes()).replace("\u{fffd}", "\\377").replace("\n", "\\012").replace("\"", "\\\"")
-        if !is_right(s, new, must(last)?, name) { std.test.fail_msg("$name in $new, $what: it was not ${last ?? 0}") }
+        let want = changed_in(s, new, name)
+        if must(last)? != want { std.test.fail_msg("$name in $new, $what: it was not ${last ?? 0} but $want") }
     }
 }
 
@@ -138,6 +132,8 @@ priv fn compare(s: Story, ids: Vec<ObjectId>, repo: Repository, old: u64, new: u
     check_all(s, ids, old, dir, from, "the whole search")?
     let want = whole(repo, ids[new], dir)?
     check_all(s, ids, new, dir, want, "the whole search")?
+    // What `git log -1` says.
+    for e in want.entries { assert VersionControl.last_change(repo, ids[new], must(dir.join(e.name))?, 20_000)? == .Some(e.last) }
     // Nothing is the answer where the whole search is the better way.
     let .Some(c) = VersionControl.last_commits_since(repo, from, ids[new], dir, Effort.awaited(20_000))? else { return }
     assert c.now.entries.len() == want.entries.len()
@@ -260,7 +256,17 @@ test "what a merge brings back or drops is seen" {
                 let one_side = s.add([first], 40, halves("1", "1", "2"))
                 let other_side = s.add([first], 41, halves("1", "1", "3"))
                 let solved = s.add([one_side, other_side], 42, halves("1", "1", "1"))
+                // Two branches make the same change. The answer is kept for the second, which is merged into the first.
+                let here = s.add([first], 50, halves("1", "1", "2"))
+                let also = s.add([first], 51, halves("1", "1", "2"))
+                let both = s.add([here, also], 52, halves("1", "1", "2"))
+                let after = s.add([both], 53, halves("1", "2", "2"))
                 let ids = s.write(repo)?
+                for new in [both, after] {
+                    compare(s, ids, repo, also, new, TreePath.top())?
+                    compare(s, ids, repo, here, new, TreePath.top())?
+                    assert must(named(whole(repo, ids[new], TreePath.top())?).lookup(Text.of("f")))?.last == ids[here]
+                }
                 compare(s, ids, repo, changed, brought, TreePath.top())?
                 for (at, f) in [(brought, first), (solved, solved)] {
                     assert must(named(whole(repo, ids[at], TreePath.top())?).lookup(Text.of("f")))?.last == ids[f]

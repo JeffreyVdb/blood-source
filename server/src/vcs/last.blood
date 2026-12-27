@@ -37,11 +37,12 @@ priv fn find_last_commits(repo: Repository, at: ObjectId, path: TreePath, effort
 /// The same for older versions of Git. Asking them for each path by itself, or for many at once, takes
 /// minutes in a large repository.
 priv fn trace_last_commits(repo: Repository, at: ObjectId, path: TreePath, effort: Effort) -> LastCommits needs { Machine } fails { Error } {
-    let entries = match try entries_for(repo, at, path, effort) {
-        .Err(.TooSlow) => return LastCommits { found: [], is_cut: true },
-        other => other?,
+    let entries = match try entries_for(repo, at, path, most_entries(effort), effort) {
+        .Ok(.Some(all)) => all,
+        .Ok(.None) | .Err(.TooSlow) => return LastCommits { found: [], is_cut: true },
+        .Err(e) => fail e,
     }
-    let t = Trace.new(path, entries, at)
+    let t = Trace.new(path, move entries, at)
     match try finish(mut t, repo, effort) {
         .Ok(_) | .Err(.TooSlow) => found_by(t),
         .Err(e) => fail e,
@@ -61,11 +62,15 @@ priv fn ask_last_modified(repo: Repository, at: ObjectId, path: TreePath, effort
     cmd.settings = [SMALL_BASES]
     let t = talk_about(repo, cmd, [])?
     let out = LastCommits { found: [], is_cut: false }
-    let read = try read_last_modified(mut t, path, mut out)
+    let read = try read_last_modified(mut t, path, most_entries(effort), mut out)
     if read is .Err(e) {
         Talk.stop(move t)
         if !(e is .TooSlow) { fail e }
         out.is_cut = true
+        return out
+    }
+    if out.is_cut {
+        Talk.stop(move t)
         return out
     }
     match try Talk.end(move t) {
@@ -77,9 +82,10 @@ priv fn ask_last_modified(repo: Repository, at: ObjectId, path: TreePath, effort
     out
 }
 
-priv fn read_last_modified(mut t: Talk, path: TreePath, mut out: LastCommits) needs { Machine } fails { Error } {
+priv fn read_last_modified(mut t: Talk, path: TreePath, most: u64, mut out: LastCommits) needs { Machine } fails { Error } {
     loop {
         let .Some(line) = t.until(0)? else { break }
+        if out.found.len() >= most { out.is_cut = true; break }
         let tab = std.bytes.find_byte(line, 0, line.len(), '\t')
         let id = id_of_digits(line[0..tab]) ?? fail t.broken()
         out.found.push(LastCommit { name: below(path, line[std.num.min(tab + 1, line.len())..line.len()]) ?? continue, commit: id })
