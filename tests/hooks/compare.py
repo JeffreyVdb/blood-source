@@ -136,7 +136,9 @@ class Ours(Host):
 
     def settle(self):
         wait(lambda: self.w.query("SELECT (SELECT max(id) FROM events) <= (SELECT min(position) FROM event_consumers WHERE name IN ('hooks', 'merges'))"
-                                  " AND NOT EXISTS (SELECT 1 FROM webhook_deliveries WHERE state = 'waiting')") == [(1,)])
+                                  " AND NOT EXISTS (SELECT 1 FROM webhook_deliveries WHERE state = 'waiting')"
+                                  # A push is seen when its task is there, and followed when that is done.
+                                  " AND NOT EXISTS (SELECT 1 FROM tasks WHERE kind LIKE 'merge.%' AND (state = 'running' OR due_at <= CAST(unixepoch('subsec') * 1000 AS INTEGER) + 1000))") == [(1,)])
 
 
 def plain(steps):

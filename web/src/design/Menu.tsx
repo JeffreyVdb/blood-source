@@ -22,7 +22,7 @@ export function Menu(props: {
   align?: 'start' | 'end';
   /** Gets a way to close it, for what is not a link. */
   children: JSX.Element | ((close: () => void) => JSX.Element);
-  /** Called as it opens and closes, to load what it shows or to forget it. */
+  /** Called before it opens and after it has closed, to load what it shows or to forget it. */
   onToggle?: (open: boolean) => void;
 }) {
   const id = createUniqueId();
@@ -39,8 +39,12 @@ export function Menu(props: {
       window.addEventListener('scroll', move, { passive: true });
     } else {
       stop();
+      props.onToggle?.(false);
     }
-    props.onToggle?.(open);
+  };
+  // The browser tells of `toggle` later, and by then somebody may have typed into it.
+  const opens = (event: ToggleEvent) => {
+    if (event.newState === 'open') props.onToggle?.(true);
   };
   const stop = () => {
     window.removeEventListener('resize', move);
@@ -81,6 +85,7 @@ export function Menu(props: {
         id={id}
         class={['menu', 'sheet', 'float', 'on-serum', props.kind ?? 'list']}
         popover="auto"
+        onBeforeToggle={opens}
         onToggle={toggled}
         onKeyDown={step}
         onClick={(event) => (event.target as Element).closest('a[href]') && close()}
