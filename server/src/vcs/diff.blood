@@ -231,6 +231,6 @@ priv fn stream_diff(repo: Repository, base: DiffBase, head: ObjectId, format: Pa
         args.push(match from { .Some(id) => "${id.hex()}..${head.hex()}", .None => head.hex() })
     }
     open_stream(repo, Command { args, settings: [compares_little()] }, .Stream) catch {
-        e => fail if e is .Git { detail, .. } && detail.lower().contains("timestamp") { Error.OddDate } else { e.clone() },
+        e => fail if e is .Git { detail, .. } && (detail.lower().contains("timestamp") || detail.contains("bad parent")) { Error.NoPatch } else { e.clone() },
     }
 }

@@ -17,8 +17,8 @@ pub enum Error {
     Unrelated,
     /// Something was asked that cannot be. `what` is a sentence for the programmer, not for people.
     Invalid { what: str },
-    /// A commit has a date that Git cannot write into a mail or an archive.
-    OddDate,
+    /// A commit has a date or headers that Git cannot write into a mail.
+    NoPatch,
     /// Too many of these run already, and none ended in time. Try again later.
     Busy,
     /// It took longer than it may.
@@ -51,7 +51,7 @@ pub fn Error.what(e: Error) -> str {
         .Ambiguous => "A short id fits more than one commit.",
         .Unrelated => "Two commits have no common ancestor.",
         .Invalid { what } => what.clone(),
-        .OddDate => "A commit has a date that Git cannot write.",
+        .NoPatch => "Git cannot write a commit as a patch, because its date or its headers are wrong.",
         .Busy => "Too many commands of Git are running.",
         .TooSlow => "Git took too long.",
         .Halted => "The server is stopping.",

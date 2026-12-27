@@ -22,8 +22,8 @@ priv const STREAM_MS: u64 = 3_600_000
 /// The number of bytes in all, where Git says it before it sends them: for a file.
 pub fn Stream.size(s: Stream) -> Option<u64> { s.size }
 
-/// Starts a command whose output is the content. Fails here if Git fails before it wrote anything,
-/// so that whoever sends it on can still answer with an error.
+/// Starts a command whose output is the content. Fails here if Git fails within the first piece, so that
+/// whoever sends it on can still answer with an error: Git can write a header and give up behind it.
 priv fn open_stream(repo: Repository, move cmd: Command, slot: Slot) -> Stream needs { Machine } fails { Error } {
     cmd.slot = slot
     cmd.limit_ms = STREAM_MS
@@ -33,13 +33,16 @@ priv fn open_stream(repo: Repository, move cmd: Command, slot: Slot) -> Stream n
     child.close_input()
     let s = Stream { child: .Some(move child), command: cmd.args[0].clone(), dir: repo.dir.clone() }
     let first = std.bytes.Bytes.new()
-    match try read_stream(mut s, mut first, PIPE_BYTES) {
-        .Ok(_) => { s.held = move first },
-        .Err(e) => {
-            close_stream(move s)
-            fail too_large(e)
-        },
+    loop {
+        match try read_stream(mut s, mut first, PIPE_BYTES) {
+            .Ok(n) => if n == 0 || first.len() >= PIPE_BYTES { break },
+            .Err(e) => {
+                close_stream(move s)
+                fail too_large(e)
+            },
+        }
     }
+    s.held = move first
     s
 }
 

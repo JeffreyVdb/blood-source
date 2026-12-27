@@ -14,7 +14,7 @@ priv fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> {
 }
 
 /// What comes out when Git writes `all` in pieces of `size` bytes.
-priv fn passed(all: [u8], size: u64) -> Vec<u8> {
+priv fn passed(all: [u8], size: u64, errors: str) -> Vec<u8> {
     let n = Notes {}
     let out: Vec<u8> = []
     let from: u64 = 0
@@ -22,7 +22,7 @@ priv fn passed(all: [u8], size: u64) -> Vec<u8> {
         let end = std.num.min(from + size, all.len())
         let piece = std.bytes.Bytes.new()
         piece.push_bytes(all[from..end])
-        Notes.look(mut n, mut piece)
+        Notes.look(mut n, mut piece, std.bytes.of_str(errors))
         for b in piece.view_of() { out.push(b) }
         from = end
     }
@@ -30,13 +30,21 @@ priv fn passed(all: [u8], size: u64) -> Vec<u8> {
 }
 
 test "whoever pushes is told which limit ended it" {
-    let ended = band(2, "error: index-pack died of signal 24")
-    let first = joined([band(2, "Resolving deltas"), band(1, "x died of signal 24")])
-    let last = joined([ended.clone(), ended.clone(), std.bytes.of_str("0000")])
-    let all = joined([first.clone(), last.clone()])
-    assert passed(all, 10_000) == joined([first.clone(), message_packet(NOTES[0].1), last.clone()])
-    // In small pieces it can miss the place, and then everything stays as it is.
-    for size in [1u64, 2, 3, 5, 7] { assert passed(all, size) == all }
+    let killed = "error: index-pack died of signal 24"
+    let progress = band(2, "Resolving deltas")
+    for (ended, errors, note) in [
+        (band(1, "0024unpack index-pack abnormal exit"), killed.clone(), Option.Some(SLOW.clone())),
+        (band(2, "fatal: Out of memory, malloc failed"), "", .Some(LARGE.clone())),
+        (band(1, "0024unpack index-pack abnormal exit"), "error: index-pack died of signal 9", .None),
+        (band(2, killed), killed.clone(), .None),
+    ] {
+        let last = joined([ended.clone(), ended.clone(), std.bytes.of_str("0000")])
+        let all = joined([progress.clone(), last.clone()])
+        let more: Vec<u8> = if note is .Some(text) { message_packet(text) } else { [] }
+        assert passed(all, 10_000, errors) == joined([progress.clone(), more, last.clone()])
+        // In small pieces it can miss the place, and then everything stays as it is.
+        for size in [1u64, 2, 3, 5, 7] { assert passed(all, size, errors) == all }
+    }
     // So does what is no list of packets.
-    for text in ["", "PACK died of signal 24", "0003", "zzzz0000", "00"] { assert passed(std.bytes.of_str(text), 100) == std.bytes.of_str(text) }
+    for text in ["", "PACK Out of memory", "0003", "zzzz0000", "00"] { assert passed(std.bytes.of_str(text), 100, killed) == std.bytes.of_str(text) }
 }

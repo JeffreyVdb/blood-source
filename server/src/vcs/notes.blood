@@ -11,14 +11,20 @@ priv struct Notes {
     priv is_over: bool = false,
 }
 
-/// What Git says, and what that means.
-priv const NOTES: [(str, str); 2] = [
-    ("died of signal 24", "This push needs more processor time than this server allows (git.push_cpu_seconds). Push it in smaller parts, or ask whoever runs the server."),
-    ("ut of memory", "This push needs more memory than this server allows (git.memory_mb). Push it in smaller parts, or ask whoever runs the server."),
-]
+priv const SLOW: str = "This push needs more processor time than this server allows (git.push_cpu_seconds). Push it in smaller parts, or ask whoever runs the server."
+priv const LARGE: str = "This push needs more memory than this server allows (git.memory_mb). Push it in smaller parts, or ask whoever runs the server."
 
-/// Looks through the next piece, and puts a message in front of the one that needs it.
-pub fn Notes.look(mut n: Notes, mut down: std.bytes.Bytes) {
+/// What to say in front of a packet with `text`, after Git wrote `errors` for the server alone.
+priv fn note_for(channel: u8, text: str, errors: str) -> Option<str> {
+    // To the client it only says that the unpacking came to an odd end.
+    if channel == 1 && text.contains("abnormal exit") && errors.contains("died of signal $SIGNAL_CPU") { return .Some(SLOW.clone()) }
+    if channel == 2 && is_out_of_memory(text) { return .Some(LARGE.clone()) }
+    .None
+}
+
+/// Looks through the next piece, and puts a message in front of the packet that needs it. `errors` is what
+/// Git wrote to its errors so far.
+pub fn Notes.look(mut n: Notes, mut down: std.bytes.Bytes, errors: [u8]) {
     let at: u64 = 0
     let all = down.len()
     while !n.is_over && at < all {
@@ -47,11 +53,9 @@ pub fn Notes.look(mut n: Notes, mut down: std.bytes.Bytes) {
         }
         n.left = length - 4
         let end = std.num.min(all, at + n.left)
-        // Only the second channel is shown to people.
-        if !is_whole || end == at || down.byte(at) != 2 { continue }
-        let said = std.text.from_utf8_lossy(down.view_range(at, end))
-        for (sign, note) in NOTES {
-            if n.is_over || !said.contains(sign) { continue }
+        if !is_whole || end == at { continue }
+        let said = std.text.from_utf8_lossy(down.view_range(at + 1, end))
+        if note_for(down.byte(at), said, std.text.from_utf8_lossy(errors)) is .Some(note) {
             let rest = down.view_range(start, all).to_vec()
             let before = down.view_range(0, start).to_vec()
             down.clear()

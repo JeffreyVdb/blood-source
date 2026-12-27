@@ -188,7 +188,7 @@ no-merge-patch {} A merge commit has no patch. Ask for .diff to see what it chan
 no-mirrors {} There are no mirrors yet. Leave mirror_interval out.
 no-organisation-email {} An organisation has no email address here. You can write one into the description.
 no-password-by-administrator {} Administrators cannot set passwords here. Send an invitation, or run "blood-source admin person set-password" on the server.
-no-patch-date {} A commit has a date that cannot be written into a patch. Ask for its .diff instead.
+no-patch {} Git cannot write this commit as a patch, because its date or its headers are wrong. Ask for its .diff instead.
 no-permission {} You do not have the permission to do this.
 no-project-workflows {} A board has no workflows here. Closing an issue moves its card to the column for what is done, and the other way round.
 no-pronouns {} Blood Source does not keep pronouns. You can write them into the description.

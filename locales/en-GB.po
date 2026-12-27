@@ -1837,8 +1837,8 @@ msgctxt "errors.answer-too-large"
 msgid "The answer would be too large. Ask for less at once."
 msgstr ""
 
-msgctxt "errors.no-patch-date"
-msgid "A commit has a date that cannot be written into a patch. Ask for its .diff instead."
+msgctxt "errors.no-patch"
+msgid "Git cannot write this commit as a patch, because its date or its headers are wrong. Ask for its .diff instead."
 msgstr ""
 
 msgctxt "errors.merge-too-large"
