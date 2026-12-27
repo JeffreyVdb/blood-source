@@ -69,9 +69,10 @@ export class PageEntry {
   /** Asks although there is an answer: something changed. An older question no longer counts. */
   askNow(): Promise<PageState> {
     this.asked = performance.now();
-    const flight: Promise<PageState> = this.fetch().then((next): PageState | Promise<PageState> => {
+    const flight: Promise<PageState> = this.fetch().then((take): PageState | Promise<PageState> => {
       if (this.flight !== flight) return this.flight ?? this.now;
       this.flight = undefined;
+      const next = take();
       if (next !== this.now) this.set(next);
       tidy();
       return next;
@@ -111,29 +112,39 @@ export class PageEntry {
     this.set({ data: state.data });
   }
 
-  private async fetch(): Promise<PageState> {
+  /** Asks, and gives what to do with the answer. Nothing changes before: it can come too late. */
+  private async fetch(): Promise<() => PageState> {
     try {
       const { value, response, size } = await askWhole(
         `${BASE}/page${this.address}`,
         {},
         { read: readPage, timeout: TIMEOUT_MS },
       );
-      const etag = response.headers?.get('ETag') ?? null;
-      const { data, error } = this.now;
-      if (data && !error && etag && etag === this.etag) return this.now;
-      this.etag = etag;
-      this.size = size;
-      const state: PageState = { data: share(data, value) };
-      const moved = this.movedTo(response);
-      if (!moved) return state;
-      const there = entryFor(moved);
-      if (!there.peek().data) there.adopt(this, state);
-      return { ...state, moved };
+      return () => this.take(value, response, size);
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       // Without a server, what it said before is still the best there is.
-      return error.kind === 'status' ? { error } : { data: this.now.data, error };
+      return () => (error.kind === 'status' ? { error } : { data: this.now.data, error });
     }
+  }
+
+  private take(value: object, response: Response, size: number): PageState {
+    const etag = response.headers?.get('ETag') ?? null;
+    const { data, error } = this.now;
+    if (data && !error && etag && etag === this.etag) return this.now;
+    this.etag = etag;
+    this.size = size;
+    const state: PageState = { data: share(data, value) };
+    const moved = this.movedTo(response);
+    if (!moved) return state;
+    const there = entryFor(moved);
+    if (!there.peek().data) there.adopt(this, state);
+    return { ...state, moved };
+  }
+
+  /** Says beside what is there why it may no longer be true. */
+  doubt(error: ApiError) {
+    this.set({ data: this.now.data, error });
   }
 
   private movedTo(response: Response): string | undefined {
@@ -220,11 +231,17 @@ export function forgetOnLeaving(): void {
   }
 }
 
-/** After the network comes back: asks for what is on the screen without a good answer. */
+/** After the network comes back: asks for what is on the screen without an answer of the server. */
 export function askAgain(): void {
   for (const entry of entries.values()) {
-    if (entry.shown > 0 && entry.peek().error?.kind === 'unreachable') void entry.askNow();
+    const { error } = entry.peek();
+    if (entry.shown > 0 && error && error.kind !== 'status') void entry.askNow();
   }
+}
+
+/** Something is wrong with all that is on the screen. */
+export function doubtShown(error: ApiError): void {
+  for (const entry of entries.values()) if (entry.shown > 0) entry.doubt(error);
 }
 
 /**
@@ -239,7 +256,8 @@ export async function change<T = undefined>(
   options: { forget: string[]; read?: (json: unknown) => T; timeout?: number },
 ): Promise<T> {
   const read = options.read ?? (() => undefined as T);
-  const answer = await sendJson(method, path, body, { read, timeout: options.timeout ?? 30_000 });
+  const timeout = options.timeout ?? 30_000;
+  const answer = await sendJson(method, path, body, { read, timeout, mine: true });
   await Promise.all(options.forget.map((below) => forget(below)));
   return answer;
 }

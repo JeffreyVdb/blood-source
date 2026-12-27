@@ -304,6 +304,8 @@ function compare(source, other) {
       const wanted = message.needs.filter((need) => need !== '{count}');
       if (has.join() !== wanted.join()) wrong(there.line, `${key} needs ${wanted.join(' ') || 'no values'}, and has ${has.join(' ') || 'none'}`);
     }
+    // But not the one for most numbers: nobody would see which it is.
+    if (message.isPlural && there.isPlural && !needs(there.forms.other).includes('{count}')) wrong(there.line, `${key}: the form "other" does not say {count}`);
     there.needs = message.needs;
   }
   for (const [key, { line }] of other.messages) if (!source.messages.has(key)) wrong(line, `${key} is not in ${SOURCE}.po`);

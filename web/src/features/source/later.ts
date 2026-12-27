@@ -1,61 +1,40 @@
-import { createEffect } from 'solid-js';
-import { getJson } from '../../api/client';
-import { BASE, fetchPage, forget, pageAddress } from '../../api/page';
+import { useLater } from '../../api/patient';
+import { BASE } from '../../api/page';
 import type { CommitLine, Point, Repo, Tree } from '../../api/shapes';
 import { repoAddress } from '../../app/addresses';
 
-/** What was asked for already, by commit and path. Once is enough, whatever the answer. */
-const asked = new Set<string>();
-
-/** Below `/api/blood-source/v1/repos`: the patient form of a question that a page left open. */
-function askPatiently(address: string) {
-  if (asked.has(address)) return;
-  asked.add(address);
-  const here = pageAddress(window.location.pathname, window.location.search);
-  void getJson(`${BASE}/repos${address}`, { read: () => undefined, timeout: 60_000 }).then(
-    () => forget(here).then(() => fetchPage(here)),
-    // The page is complete without it. Another visit asks again.
-    () => asked.delete(address),
-  );
+interface Place {
+  repo: Repo;
+  point: Point;
+  path?: string;
+  link?: string;
 }
 
-const about = (point: Point, place: { path?: string; link?: string }) =>
-  `ref=${point.commit}&path=${place.link ? place.link.replace(/&/g, '%26') : encodeURIComponent(place.path ?? '')}`;
+/** Below `/api/blood-source/v1/repos`: the patient form of a question that a page left open. */
+const about = (what: string, { repo, point, path, link }: Place) =>
+  `${BASE}/repos${repoAddress(repo)}/${what}?ref=${point.commit}&path=${link ? link.replace(/&/g, '%26') : encodeURIComponent(path ?? '')}`;
 
 /**
  * Asks for what took too long to be in the page: the last commit of each entry, and how many
- * commits there are. The server keeps what it finds, so the page is then asked for once more.
+ * commits there are. The page is complete without them and speaks of neither, so if they don't
+ * come it says nothing, and another visit asks again.
  */
-export function useLater(
-  page: () => Pick<Tree, 'repo' | 'point' | 'last_commits'> & {
-    path?: string;
-    link?: string;
-    commits?: number | null;
-  },
+export function useTreeLater(
+  page: () => Pick<Tree, 'last_commits'> & Place & { commits?: number | null },
 ) {
-  createEffect(page, (now) => {
-    const home = repoAddress(now.repo);
-    if (now.last_commits === null) askPatiently(`${home}/last-commits?${about(now.point, now)}`);
-    if (now.commits === null) askPatiently(`${home}/commit-count?commit=${now.point.commit}`);
+  useLater(() => (page().last_commits === null ? about('last-commits', page()) : undefined));
+  useLater(() => {
+    const { commits, repo, point } = page();
+    return commits === null
+      ? `${BASE}/repos${repoAddress(repo)}/commit-count?commit=${point.commit}`
+      : undefined;
   });
 }
 
 /** The same for the last commit of one file. */
-export function useLastCommitLater(
-  page: () => { repo: Repo; point: Point; path: string; link?: string; last: CommitLine | null },
-) {
-  createEffect(page, (now) => {
-    if (now.last === null)
-      askPatiently(`${repoAddress(now.repo)}/last-commits?${about(now.point, now)}`);
-  });
-}
+export const useLastCommitLater = (page: () => Place & { last: CommitLine | null }) =>
+  useLater(() => (page().last === null ? about('last-commits', page()) : undefined));
 
 /** The same for who wrote the lines of a file. */
-export function useBlameLater(
-  page: () => { repo: Repo; point: Point; path: string; link?: string; blame: object | null },
-) {
-  createEffect(page, (now) => {
-    if (now.blame === null)
-      askPatiently(`${repoAddress(now.repo)}/blame-file?${about(now.point, now)}`);
-  });
-}
+export const useBlameLater = (page: () => Place & { blame: object | null }) =>
+  useLater(() => (page().blame === null ? about('blame-file', page()) : undefined));

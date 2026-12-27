@@ -1,4 +1,4 @@
-import { createEffect, createMemo, createSignal } from 'solid-js';
+import { createMemo, createSignal } from 'solid-js';
 import * as common from '#texts/common';
 import * as browse from '#texts/browse';
 import * as t from '#texts/keys';
@@ -9,6 +9,7 @@ import { repoAddress } from '../../app/addresses';
 import { Dialog } from '../../design/Dialog';
 import { Icon } from '../../design/Icon';
 import { Picker, type Choice, type ChoiceGroup } from '../../design/Picker';
+import { createSearch } from '../../design/search';
 import { Keys } from '../help/Keys';
 
 interface Found {
@@ -18,13 +19,17 @@ interface Found {
   private: boolean;
 }
 
-/** Between two letters of somebody who types, so that not each of them is a question. */
-const TYPING_MS = 70;
-
 /** Search and go to: repositories by name, the pages of this one, and everything one can do. */
 export default function Palette(props: { onClose: () => void; perform: (action: Action) => void }) {
   const [text, setText] = createSignal('');
-  const { found, busy } = createSearch(() => text().trim());
+  const search = createSearch(
+    () => text().trim(),
+    (words, signal) =>
+      getJson(`${BASE}/find/repositories?q=${encodeURIComponent(words)}`, {
+        read: (json) => (json as { repositories: Found[] }).repositories,
+        signal,
+      }),
+  );
   const actions = createMemo(allActions);
 
   const groups = createMemo<ChoiceGroup[]>(() => {
@@ -37,7 +42,10 @@ export default function Palette(props: { onClose: () => void; perform: (action: 
       byName.set(action.group, [...(byName.get(action.group) ?? []), action]);
     }
     const own = [...byName].map(([name, list]) => ({ name, choices: list.map(choiceOf) }));
-    const repositories = { name: t.repositories, choices: found().map(repositoryChoice) };
+    const repositories = {
+      name: t.repositories,
+      choices: (search.found() ?? []).map(repositoryChoice),
+    };
     // Nothing typed yet: what one can do here comes first. A name is more likely a repository.
     return text().trim() ? [repositories, ...own] : [...own, repositories];
   });
@@ -56,7 +64,8 @@ export default function Palette(props: { onClose: () => void; perform: (action: 
         onText={setText}
         groups={groups()}
         onPick={pick}
-        busy={busy()}
+        busy={search.busy()}
+        failed={search}
         none={<p>{t.none({ words: () => <strong class="address">{text().trim()}</strong> })}</p>}
       />
     </Dialog>
@@ -90,37 +99,3 @@ const repositoryChoice = (found: Found): Choice => ({
     </>
   ),
 });
-
-/** Asks the server for repositories as somebody types. An old answer never replaces a newer one. */
-function createSearch(text: () => string) {
-  const [found, setFound] = createSignal<Found[]>([]);
-  const [busy, setBusy] = createSignal(true);
-  let isFirst = true;
-  createEffect(text, (now) => {
-    const left = new AbortController();
-    const ask = async () => {
-      setBusy(true);
-      try {
-        const repositories = await getJson(
-          `${BASE}/find/repositories?q=${encodeURIComponent(now)}`,
-          {
-            read: (json) => (json as { repositories: Found[] }).repositories,
-            signal: left.signal,
-          },
-        );
-        setFound(repositories);
-      } catch {
-        // Without an answer the palette still has everything else.
-        if (!left.signal.aborted) setFound([]);
-      }
-      if (!left.signal.aborted) setBusy(false);
-    };
-    const timer = setTimeout(ask, isFirst ? 0 : TYPING_MS);
-    isFirst = false;
-    return () => {
-      clearTimeout(timer);
-      left.abort();
-    };
-  });
-  return { found, busy };
-}

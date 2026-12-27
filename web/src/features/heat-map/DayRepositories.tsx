@@ -30,12 +30,15 @@ export function DayRepositories(props: { name: string; date: string; onClose: ()
             {dayInFull(props.date)}
             <Show when={answer().day}>
               {(day) => (
-                <span class="muted">
-                  : {commitsInWords(day().total)},{' '}
-                  {day().more
-                    ? t.manyRepositories
-                    : t.repositories({ count: day().repositories.length })}
-                </span>
+                <>
+                  {' '}
+                  <span class="muted">{commitsInWords(day().total)}</span>{' '}
+                  <span class="muted">
+                    {day().more
+                      ? t.manyRepositories
+                      : t.repositories({ count: day().repositories.length })}
+                  </span>
+                </>
               )}
             </Show>
           </span>

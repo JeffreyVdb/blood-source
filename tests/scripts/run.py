@@ -214,6 +214,7 @@ class Texts(Case):
             (DUTCH + good.replace("{name} is", "{naam} is"), "a.b needs"),
             (DUTCH + good.replace("<b>weg</b>", "weg"), "a.b needs"),
             (DUTCH + good.replace("Een bestand", ""), "a.c is not translated"),
+            (DUTCH + good.replace("{count} bestanden", "Bestanden"), 'a.c: the form "other" does not say {count}'),
             (DUTCH + good.replace('msgid "{name} has', 'msgid "{name} had'), "the English text is another one now"),
             (DUTCH + "#, fuzzy\n" + good, "marked as fuzzy"),
             (DUTCH + good + text("a.d", "More", "Meer"), "a.d is not in en-GB.po"),

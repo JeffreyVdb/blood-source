@@ -94,16 +94,15 @@ function Name(props: { data: ProfileData }) {
       if (name === props.data.name) return { at: 'account-name', text: t.sameAccountName };
       return undefined;
     },
-    send: async (values) => {
-      await change(
+    send: (values) =>
+      change(
         'POST',
         `${accountApi(props.data.name)}/rename`,
         { name: values['account-name'].trim() },
         { forget: [] },
-      );
-      // The name stands in the bar and in every address, so everything begins anew.
-      await leaveTo(HERE);
-    },
+      ),
+    // The name stands in the bar and in every address, so everything begins anew.
+    leaves: () => leaveTo(HERE),
     explain: belongsTo('account-name'),
   });
   return (

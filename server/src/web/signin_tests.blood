@@ -184,6 +184,39 @@ priv fn connect_from(db: bs.store.Handle, secret: str) -> Trip needs { Around } 
     Trip { state, cookie: "${away_in(r)}; __Host-blood_source=$secret" }
 }
 
+test "an answer says for whom it is, and a page of another account changes nothing" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.secrets.Secrets.Testing, bs.vcs.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("signin")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+        let (ada, _) = person(db, "ada")?
+        let (bob, his) = person(db, "bob")?
+        let cookie = "__Host-blood_source=${his.secret}"
+        let whom = bs.web.FOR_WHOM
+
+        assert who_is(db, his.secret)?.header(whom) == .Some("$bob")
+        assert ask(from_here("GET", "session", ""), db)?.header(whom) == .Some("0")
+        assert who_is(db, "ended")?.header(whom) == .Some("0")
+        for path in ["page/explore/repos", "page/nobody"] {
+            assert ask(from_here("GET", path, "").with_header("Cookie", cookie), db)?.header(whom) == .Some("$bob")
+            assert ask(from_here("GET", path, ""), db)?.header(whom) == .Some("0")
+        }
+        // A browser that has the answer already learns it too.
+        let tag = ask(from_here("GET", "page/explore/repos", ""), db)?.header("ETag") ?? ""
+        let known = ask(from_here("GET", "page/explore/repos", "").with_header("If-None-Match", tag), db)?
+        assert known.status == 304 && known.header(whom) == .Some("0")
+
+        let rename = from_here("POST", "accounts/bob/rename", "{\"name\":\"rob\"}").with_header("Cookie", cookie)
+        let refused = ask(rename.clone().with_header(whom, "$ada"), db)?
+        assert refused.status == 412 && refused.text().contains("other-account")
+        assert ask(from_here("DELETE", "session", "").with_header("Cookie", cookie).with_header(whom, "$ada"), db)?.status == 412
+        assert who_is(db, his.secret)?.text().contains("\"bob\"")
+        assert ask(rename.with_header(whom, "$bob"), db)?.status == 200
+    }
+}
+
 test "connecting the provider to an account" {
     provide { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.secrets.Secrets.Testing, bs.vcs.Sys } {
         let tmp = std.r#test.TempDir.with_prefix("signin")?

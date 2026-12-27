@@ -6,6 +6,7 @@ import type { BlameAnswer, BlameRange } from '../../api/shapes-source';
 import { useActions } from '../../app/actions';
 import { Answered } from '../../app/Answered';
 import { commitAddress, placeAddress, pointName, repoAddress } from '../../app/addresses';
+import { Awaited } from '../../app/Awaited';
 import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { Code } from '../../design/Code';
@@ -40,7 +41,7 @@ export default function BlamePage() {
 }
 
 function Blame(props: { data: BlameAnswer }) {
-  useBlameLater(() => props.data);
+  const later = useBlameLater(() => props.data);
   const address = () => placeAddress(props.data.repo, props.data.point, props.data);
   useActions(() => [
     { words: t.back, group: linesTexts.thisFile, icon: 'file', keys: 'b', to: address() },
@@ -67,10 +68,12 @@ function Blame(props: { data: BlameAnswer }) {
                 <Switch>
                   <Match when={props.data.blame === null}>
                     <p>
-                      <span class="blame-busy">
-                        <Icon name="wait" />
-                      </span>
-                      {t.looking}
+                      <Awaited later={later}>
+                        <span class="blame-busy">
+                          <Icon name="wait" />
+                        </span>
+                        {t.looking}
+                      </Awaited>
                     </p>
                   </Match>
                   <Match when={props.data.blame?.complete === false}>

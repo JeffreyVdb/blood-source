@@ -4,6 +4,7 @@ import * as t from '#texts/common';
 import type { ApiError } from '../api/client';
 import { askAgain, type PageState } from '../api/page';
 import { Icon } from '../design/Icon';
+import { loadAnew } from './leave';
 import { Page } from './Page';
 import { Problem } from './Problem';
 
@@ -32,23 +33,26 @@ export function Answered<T>(props: {
       }
     >
       <>
-        <Show when={props.page.error}>
-          <Old />
-        </Show>
+        <Show when={props.page.error}>{(error) => <Old error={error()} />}</Show>
         {props.children(kept as () => NonNullable<T>)}
       </>
     </Show>
   );
 }
 
-/** The page is there, but the server is not: what it said before may no longer be true. */
-function Old() {
+/** The page is there, but no new answer is: what the server said before may no longer be true. */
+function Old(props: { error: ApiError }) {
   return (
     <div class="notice wait" role="status">
       <Icon name="wait" />
       <p>
-        <strong>{t.noResponse}</strong> {t.saidBefore}{' '}
-        <button class="as-link" type="button" onClick={askAgain}>
+        <strong>{props.error.message}</strong>{' '}
+        {props.error.kind === 'account' ? null : <>{t.saidBefore} </>}
+        <button
+          class="as-link"
+          type="button"
+          onClick={() => (props.error.kind === 'account' ? loadAnew() : askAgain())}
+        >
           {t.tryAgain}
         </button>
       </p>

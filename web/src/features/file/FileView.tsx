@@ -8,6 +8,7 @@ import { createSignal, Match, Show, Switch } from 'solid-js';
 import type { FileAnswer } from '../../api/shapes-source';
 import { useActions } from '../../app/actions';
 import { encodePath, placeAddress, pointName, repoAddress, shortId } from '../../app/addresses';
+import { Awaited } from '../../app/Awaited';
 import { Page } from '../../app/Page';
 import { Code } from '../../design/Code';
 import { CopyButton } from '../../design/CopyButton';
@@ -30,7 +31,7 @@ const HASH = 'SHA-256';
 
 /** One file, with all others beside it. */
 export default function FileView(props: { data: FileAnswer }) {
-  useLastCommitLater(() => props.data);
+  const later = useLastCommitLater(() => props.data);
   const location = useLocation();
   const navigate = useNavigate();
   const [drawer, setDrawer] = createSignal(false);
@@ -113,7 +114,11 @@ export default function FileView(props: { data: FileAnswer }) {
         <div class="sheet code-sheet file-sheet">
           <Show
             when={props.data.last}
-            fallback={<p class="last-commit-later muted">{t.lookingForLast}</p>}
+            fallback={
+              <p class="last-commit-later muted" role="status">
+                <Awaited later={later}>{t.lookingForLast}</Awaited>
+              </p>
+            }
           >
             {(last) => <LastCommitLine repo={props.data.repo} commit={last()} />}
           </Show>

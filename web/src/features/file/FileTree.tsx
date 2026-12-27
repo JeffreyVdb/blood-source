@@ -93,7 +93,11 @@ export function FileTree(props: {
   const shown = createMemo(() => {
     const from = Math.max(0, Math.floor(seen().top / height()) - MORE);
     const to = Math.ceil((seen().top + seen().height) / height()) + MORE;
-    return rows().slice(from, to);
+    const near = rows().slice(from, to);
+    // The active one is always there: `aria-activedescendant` names it.
+    const now = activeRow();
+    if (!now || (now.at >= from && now.at < to)) return near;
+    return now.at < from ? [now, ...near] : [...near, now];
   });
 
   const look = () => {

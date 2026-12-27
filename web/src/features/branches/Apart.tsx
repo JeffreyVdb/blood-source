@@ -1,4 +1,5 @@
 import * as t from '#texts/branches';
+import { For } from 'solid-js';
 import type { Repo } from '../../api/shapes';
 import type { Apart as Numbers } from '../../api/shapes-history';
 import { encodePath, repoAddress } from '../../app/addresses';
@@ -13,20 +14,21 @@ const reach = (count: number) =>
  * right what only the branch has. It leads to the comparison.
  */
 export function Apart(props: { repo: Repo; name: string; of: Numbers }) {
+  /** One line for each side. */
   const words = () => {
     const { ahead, behind } = props.of;
     const branch = props.repo.default_branch;
-    if (!ahead && !behind) return t.same({ branch });
-    return `${t.aheadOf({ count: ahead, branch })}\n${t.behindOf({ count: behind, branch })}`;
+    if (!ahead && !behind) return [t.same({ branch })];
+    return [t.aheadOf({ count: ahead, branch }), t.behindOf({ count: behind, branch })];
   };
   const line = (count: number, side: 1 | -1) => `M${HALF} 12H${HALF + side * reach(count)}`;
   return (
     <a
       class="apart num"
-      title={words()}
+      title={words().join('\n')}
       href={`${repoAddress(props.repo)}/compare/${encodePath(props.repo.default_branch)}...${encodePath(props.name)}`}
     >
-      <span class="sr">{words()}</span>
+      <For each={words()}>{(line) => <span class="sr">{line}</span>}</For>
       <span aria-hidden="true">{t.behind({ count: props.of.behind })}</span>
       <svg viewBox={`0 0 ${2 * HALF} 24`} width={2 * HALF} height="24" aria-hidden="true">
         <path class="behind" d={line(props.of.behind, -1)} />

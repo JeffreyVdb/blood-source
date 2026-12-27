@@ -39,6 +39,7 @@ pub enum Code {
     BadCredentials,
     SessionEnded,
     OtherSite,
+    OtherAccount,
 
     // Names and texts
     NoName,
@@ -217,6 +218,7 @@ pub fn Code.said(c: Code) -> Said {
         .BadAuthorization => said("bad-authorization", "The Authorization header is not valid. Use \"token\", \"Bearer\" or \"Basic\"."),
         .BadCredentials => said("bad-credentials", "The token, name or password is wrong, or it is no longer valid."),
         .SessionEnded => said("session-ended", "The session has ended. Sign in again."),
+        .OtherAccount => said("other-account", "This browser is signed in as another account now. Load the page again to go on as that one."),
         .OtherSite => said("other-site", "This request did not come from a page of this server. If it did, check that public_url in the settings is the address in the browser."),
 
         // Names and texts

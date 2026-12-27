@@ -65,9 +65,11 @@ In `src/design/`. The comment above each says how it behaves.
 | `<CommitRow>`, `<CommitList>` in `features/commits/`                                                                       | Commits, with the graph or without                                                                                                                       |
 | `<RefSwitcher>` in `features/repository/`                                                                                  | Choosing a branch or tag                                                                                                                                 |
 | `whenNear(element, then)`, `isPhone()`, `usePatience(lacks)`                                                               | Work for what is near the screen, narrow windows, and what an answer left out                                                                            |
+| `useLater(address)`, `<Awaited>`                                                                                           | What a page left out for lack of time: asks for it, then for the page again, and says so if that fails                                                   |
+| `createSearch(...)`                                                                                                        | The search behind a `<Picker>`: only the last answer counts, and a failure is not an empty list                                                          |
 | `<Icon name>`, `<FileIcon kind>`, `<State name word>`, `<CopyButton text label>`, `toast(words)`                           | A toast says what was done. Errors stay where they happened                                                                                              |
 
-A form checks, sends once at a time, puts errors at their field and moves the focus there:
+A form checks, sends once at a time, puts errors at their field and moves the focus there. What somebody types while it is being sent stays, and leaving before it is saved asks first. If a form leads elsewhere by itself when it is done, it does so in `leaves`:
 
 ```tsx
 const { busy, at, submit } = createForm<'name'>({

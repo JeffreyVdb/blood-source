@@ -102,20 +102,18 @@ function Create() {
     {
       check: (values) =>
         values['new-name'].trim() ? undefined : { at: 'new-name', text: t.enterAccountName },
-      send: async (values) => {
-        const name = values['new-name'].trim();
-        await change(
+      send: (values) =>
+        change(
           'POST',
           '/api/v1/admin/users',
           {
-            username: name,
+            username: values['new-name'].trim(),
             full_name: values['new-full-name'].trim(),
             email: values['new-email'].trim(),
           },
-          { forget: [ADMIN] },
-        );
-        navigate(personAddress(name));
-      },
+          { forget: [''] },
+        ),
+      leaves: (values) => navigate(personAddress(values['new-name'].trim())),
       saved: t.accountCreated,
       explain: (error) => {
         if (![409, 422].includes(error.status)) return undefined;

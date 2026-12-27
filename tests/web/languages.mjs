@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { after, before, describe, it } from "node:test";
 import { axePath, DESKTOP, launch, openTab, PHONE, visit } from "./browser.mjs";
+import { findGlued } from "./glued.mjs";
 
 const { address, people } = JSON.parse(process.env.EXAMPLE);
 const BUILT = new URL("../../build/web-en-XA/", import.meta.url);
@@ -82,11 +83,13 @@ const PAGES = [
   ["/admin/repositories", "ada"],
   ["/admin/server", "ada"],
   ["/nobody/nothing", null],
+  // With a day of the heat map open.
+  ["/finn", null, "[role=gridcell].flow-5", ".heat-day a"],
 ];
 
 for (const direction of ["ltr", "rtl"])
   describe(`a made-up language, ${direction}`, { concurrency: 6 }, () => {
-    for (const [path, who] of PAGES)
+    for (const [path, who, press, opened] of PAGES)
       it(`${path}, ${who ?? "a stranger"}`, { timeout: 60_000 }, async () => {
         for (const size of [DESKTOP, PHONE]) {
           const page = await madeUp(
@@ -96,6 +99,10 @@ for (const direction of ["ltr", "rtl"])
           try {
             if (direction === "rtl")
               await page.evaluate(() => (document.documentElement.dir = "rtl"));
+            if (press) {
+              await page.locator(press).last().click();
+              await page.locator(opened).first().waitFor();
+            }
             await page.waitForTimeout(100);
             const heading = await page.locator("main h1").first().innerText();
             assert.ok(heading.length > 0);
@@ -105,16 +112,7 @@ for (const direction of ["ltr", "rtl"])
               ),
               `wider than ${size.width} pixels`,
             );
-            // A text inside a text was glued together, and one that is cut has lost its end.
-            const said = await page.evaluate(() => [
-              document.title,
-              ...[...document.querySelectorAll("main *")].flatMap((element) => [
-                element.getAttribute("aria-label") ?? "",
-                element.getAttribute("title") ?? "",
-              ]),
-            ]);
-            for (const words of said)
-              assert.doesNotMatch(words, /\[[^\]]*\[/, "glued together");
+            assert.deepEqual(await page.evaluate(findGlued), []);
             if (size === DESKTOP) {
               // The policy allows no script of ours, so it comes in by the browser's own way.
               await page.evaluate(await readFile(axePath, "utf8"));
@@ -135,3 +133,39 @@ for (const direction of ["ltr", "rtl"])
         }
       });
   });
+
+describe("sentences made of pieces", () => {
+  const FINE = [
+    "<p>[Àĺĺ öƒ îţ. ~~~] [Ñöñé öƒ îţ. ~~~]</p>",
+    "<p>[Séé <a href='/'>ţĥé ĺîñķ</a> ƒöŕ <b>3</b> ţĥîñĝš ~~~~~]</p>",
+    "<p><button>[Šàṽé ~~]</button> <button>[Çàñçéĺ ~~~]</button></p>",
+    "<dl><dt>[Šîžé ~~]</dt><dd>[Éɱþţý ~~]</dd></dl>",
+    "<p>[Ĺàšţ çöɱɱîţ ~~~~] <code>[a] [b</code></p>",
+  ];
+  const GLUED = [
+    ["<p>[Ţĥéŕé àŕé ~~~~] [3 ƒîĺéš ~~~]</p>", /^two texts in one line/],
+    [
+      "<p><b>[3 ƒîĺéš ~~~]</b>, <i>[2 ţàĝš ~~]</i></p>",
+      /^two texts in one line/,
+    ],
+    ["<p>[Ţĥéŕé àŕé [3 ƒîĺéš ~~~] ĥéŕé ~~~]</p>", /^a text in a text/],
+    ["<p>[Ţĥéŕé àŕé</p>", /^a text without its end/],
+    ["<p>[Ţĥéŕé àŕé</p><p>[Šàṽé ~~]</p>", /without its end/],
+    ["<p title='[Ţĥéŕé àŕé'></p>", /^a text without its end/],
+    ["<p>àŕé ţĥéŕé ~~~]</p>", /^a text without its beginning/],
+  ];
+  it("are found, and others are not", { timeout: 60_000 }, async () => {
+    const page = await openTab(browser, { address });
+    const findIn = async (html) => {
+      await page.setContent(`<title>[Ţîţĺé ~~]</title>${html}`);
+      return page.evaluate(findGlued);
+    };
+    try {
+      for (const html of FINE) assert.deepEqual(await findIn(html), [], html);
+      for (const [html, what] of GLUED)
+        assert.match((await findIn(html))[0] ?? "", what, html);
+    } finally {
+      await page.context().close();
+    }
+  });
+});

@@ -145,11 +145,12 @@ export function AddToken(props: { account: string; agent?: boolean }) {
           { forget: [HERE], read: (json) => readText(json, 'token') },
         );
         setMade({ name, token });
+      },
+      adds: () => {
         setPurpose('read');
         setChosen([]);
         setLimited(false);
       },
-      adds: true,
       explain: (error) =>
         [409, 422].includes(error.status)
           ? {

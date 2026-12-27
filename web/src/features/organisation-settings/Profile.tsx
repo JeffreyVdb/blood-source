@@ -1,17 +1,24 @@
 import * as fields from '#texts/fields';
 import * as t from '#texts/organisation-settings';
 import * as settingsTexts from '#texts/settings';
+import { badText } from '../../api/client';
 import { change } from '../../api/page';
 import type { Account } from '../../api/shapes-people';
 import { createForm } from '../../app/form';
 import { Choices, FormError, SendButton, TextArea, TextField } from '../../design/Field';
 import { toast } from '../../design/toast';
-import { pagesOf } from './addresses';
 import { VISIBILITIES } from './visibility';
+
+type Field = 'full_name' | 'description' | 'website' | 'location' | 'visibility';
+/** The fields of what the server calls so. */
+const TEXTS: Record<string, Field> = {
+  'full-name': 'full_name',
+  description: 'description',
+  location: 'location',
+};
 
 /** What an organisation says about itself, and who sees it. */
 export function Profile(props: { account: Account }) {
-  type Field = 'full_name' | 'description' | 'website' | 'location' | 'visibility';
   const { busy, at, submit } = createForm<Field>({
     check: ({ website }) =>
       website.trim() && !/^https?:\/\/\S+$/i.test(website.trim())
@@ -19,12 +26,12 @@ export function Profile(props: { account: Account }) {
         : undefined,
     send: async (values) => {
       await change('PATCH', `/api/v1/orgs/${encodeURIComponent(props.account.name)}`, values, {
-        forget: pagesOf(props.account.name),
+        forget: [''],
       });
       toast(t.saved);
     },
     explain: (error) => ({
-      at: error.code === 'bad-website' ? 'website' : 'form',
+      at: error.code === 'bad-website' ? 'website' : (TEXTS[badText(error) ?? ''] ?? 'form'),
       text: error.message,
     }),
   });

@@ -11,7 +11,6 @@ import { FormError, NameField, SendButton } from '../../design/Field';
 import { Icon } from '../../design/Icon';
 import { Time } from '../../design/Time';
 import { toast } from '../../design/toast';
-import { pagesOf } from './addresses';
 
 /** Repositories that were deleted, until they are gone for good. */
 export function Deleted(props: { organisation: string; deleted: DeletedRepository[] }) {
@@ -83,7 +82,7 @@ function BringBack(props: { organisation: string; repo: DeletedRepository; onClo
         'POST',
         `/api/blood-source/v1/deleted-repositories/${props.repo.id}/undelete`,
         { name: name.trim() },
-        { forget: pagesOf(props.organisation) },
+        { forget: [''] },
       );
       toast(t.isBack({ name: name.trim() }));
       navigate(repoAddress({ owner: props.organisation, name: name.trim() }));

@@ -128,20 +128,21 @@ function Provider(props: { data: WaysInData }) {
 /** Goes to the provider and comes back to this page, connected or with a reason why not. */
 function Connect(props: { name: string; password: boolean; another: boolean }) {
   const [tooOld, setTooOld] = createSignal(false);
+  let address = '';
   const { busy, at, submit, keep } = createSettingsForm<'connect-password'>({
     check: (values) =>
       props.password && !values['connect-password']
         ? { at: 'connect-password', text: settings.enterPassword }
         : undefined,
     send: async (values) => {
-      const address = await change(
+      address = await change(
         'POST',
         IDENTITIES,
         props.password ? { password: values['connect-password'] } : {},
         { forget: [], read: (json) => readText(json, 'address') },
       );
-      await leaveTo(address);
     },
+    leaves: () => leaveTo(address),
     explain: (error) => {
       if (error.code === 'wrong-password')
         return { at: 'connect-password', text: settings.wrongPassword };

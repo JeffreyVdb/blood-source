@@ -124,12 +124,13 @@ function Name(props: { data: GeneralData }) {
   const { busy, at, submit, keep } = createSettingsForm<'repo-name'>({
     check: (values) =>
       values['repo-name'].trim() ? undefined : { at: 'repo-name', text: t.enterName },
-    send: async (values) => {
-      const name = values['repo-name'].trim();
+    send: (values) => changeAndMove(repo(), { name: values['repo-name'].trim() }),
+    leaves: (values) => {
       const { owner } = repo();
-      await changeAndMove(repo(), { name });
       forgetOnLeaving();
-      navigate(`${repoAddress({ owner, name })}/settings`, { replace: true });
+      navigate(`${repoAddress({ owner, name: values['repo-name'].trim() })}/settings`, {
+        replace: true,
+      });
     },
     saved: t.renamed,
     explain: belongsTo('repo-name'),

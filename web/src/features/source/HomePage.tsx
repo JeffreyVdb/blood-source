@@ -11,7 +11,7 @@ import { Icon } from '../../design/Icon';
 import { RowsShape } from '../../design/Shape';
 import { CloneMenu } from '../repository/CloneMenu';
 import { Entries } from './Entries';
-import { useLater } from './later';
+import { useTreeLater } from './later';
 import { LicenceLinks } from './LicenceLinks';
 import { Readme } from './Markdown';
 import { SourceTools } from './SourceTools';
@@ -41,7 +41,7 @@ export default function HomePage() {
 const asHome = (data: HomeAnswer | EmptyData) => (data.page === 'home' ? data : undefined);
 
 function Home(props: { data: HomeAnswer }) {
-  useLater(() => props.data);
+  useTreeLater(() => props.data);
   const commits = createMemo(() => props.data.commits);
   return (
     <>
