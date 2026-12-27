@@ -133,12 +133,9 @@ function Facts(props: { file: FileFacts }) {
           {sizeInWords(props.file.size)}
         </li>
       </Show>
-      <li>
-        <Show when={props.file.kind === 'program'} fallback={<span class="sr">Mode </span>}>
-          Program{' '}
-        </Show>
-        <code title="The mode in Git">{props.file.mode}</code>
-      </li>
+      <Show when={props.file.kind === 'program'}>
+        <li title={`Mode ${props.file.mode} in Git`}>Program</li>
+      </Show>
       <Show when={isText() && props.file.encoding !== 'UTF-8'}>
         <li>{props.file.encoding}</li>
       </Show>

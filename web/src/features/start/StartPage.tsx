@@ -61,7 +61,9 @@ function Start(props: { data: StartData }) {
               <SearchList label="Find one of your repositories" q={props.data.q} />
               <a class="button" href="/repo/create">
                 <Icon name="plus" />
-                New <span class="wide-words">repository</span>
+                <span>
+                  New<span class="wide-words"> repository</span>
+                </span>
               </a>
             </div>
           </Show>

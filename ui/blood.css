@@ -242,6 +242,8 @@ textarea.input{line-height:1.5;resize:vertical}
 .address{overflow-wrap:anywhere}
 
 /* The head of a repository: whose it is, its name, and its parts */
+/* All pages of a repository have one width, so that its header stays where it is */
+.page:has(.repo-head){max-width:1480px}
 .repo-head{display:grid;gap:var(--s2);min-width:0}
 .repo-name{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2);font-size:var(--t-title)}
 .repo-name p{min-width:0;overflow-wrap:anywhere}

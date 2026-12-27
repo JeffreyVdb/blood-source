@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Opens the interface of the real server in the installed Chrome: `tests/web/run.py BINARY`.
 
-pages.mjs has the tests, and source.mjs those of the pages that show files. There is no Chrome for Linux on arm64, so they are skipped there. Anywhere
-else a missing browser is an error: set CHROME to one that is not in a usual place.
+pages.mjs has the tests, source.mjs those of the pages that show files, and people.mjs those of the
+pages about people. speed.mjs follows alone, because it measures. There is no Chrome for Linux on
+arm64, so they are skipped there. Anywhere else a missing browser is an error: set CHROME to one that
+is not in a usual place.
 """
 
 import json
@@ -34,13 +36,17 @@ def main():
         w = example.Example(Path(top).resolve(), big=60_000)
         try:
             server = {"address": f"http://{w.server.address}", "people": w.people_for_browsers()}
-            done = subprocess.run(["node", "--test", "--test-reporter=spec", *sys.argv[2:], str(HERE / "pages.mjs"), str(HERE / "source.mjs"), str(HERE / "people.mjs")], env={**os.environ, "EXAMPLE": json.dumps(server)}, timeout=300)
+            env = {**os.environ, "EXAMPLE": json.dumps(server)}
+            failed = False
+            for files in (("pages.mjs", "source.mjs", "people.mjs"), ("speed.mjs",)):
+                words = ["node", "--test", "--test-reporter=spec", *sys.argv[2:], *(str(HERE / f) for f in files)]
+                failed |= subprocess.run(words, env=env, timeout=300).returncode != 0
             problems = w.server.problems()
         finally:
             w.close()
     if problems:
         print("The server logged problems:", *problems, sep="\n    ")
-    return done.returncode or bool(problems)
+    return failed or bool(problems)
 
 
 if __name__ == "__main__":
