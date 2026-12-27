@@ -13,40 +13,37 @@
 /// It prints `S`, `B` or `T` and an id only after the commit of that id returned.
 namespace bs.testing.store_writer
 
-pub fn main() -> u8 {
-    provide { std.sys.Host, std.os.Libc, csqlite.Sys, std.tasks.PoolTasks } {
-        let args = std.os.args()
-        if args.len() < 2 {
-            say("usage: store_writer write|serve|open|hold|settings|start|look|copy DIR ...")
-            return 2
-        }
-        if args[0] == "look" { return report(try look(args[1])) }
-        if args[0] == "start" { return report(try start(args[1])) }
-        if args[0] == "copy" && args.len() > 2 { return copy(args[1], args[2]) }
-        let set = if args.len() > 2 && args[0] == "open" { args[2].clone() } else if args[0] == "serve" { "shipped" } else { "base" }
-        match try bs.store.open_with(args[1], .{ readers: 3, wait_ms: 20000 }, migrations(set)) {
-            .Err(e) => report(.Err(e)),
-            .Ok(store) => {
-                let done = store.migrated()
-                say("open from ${done.from} to ${done.to}")
-                let db = store.handle()
-                if args[0] == "serve" { make_ledger(db) }
-                match args[0] {
-                    "write" | "serve" => {
-                        let threads = number(args, 3, 4)
-                        let rounds = number(args, 4, std.u64.MAX)
-                        let prefix = if args.len() > 2 { args[2].clone() } else { "x" }
-                        let _ = std.tasks.run_workers(threads) { who => write(db, "$prefix-$who", rounds) }
-                    },
-                    "hold" => while true { std.time.sleep(std.time.seconds(1)) },
-                    "settings" => print_settings(db),
-                    _ => (),
-                }
-                bs.store.Store.close(move store)
-                say("closed")
-                0
-            },
-        }
+pub fn enter(args: Vec<str>) -> u8 needs { bs.store.Machine, std.sys.Stdio, std.tasks.Tasks } {
+    if args.len() < 2 {
+        say("usage: store_writer write|serve|open|hold|settings|start|look|copy DIR ...")
+        return 2
+    }
+    if args[0] == "look" { return report(try look(args[1])) }
+    if args[0] == "start" { return report(try start(args[1])) }
+    if args[0] == "copy" && args.len() > 2 { return copy(args[1], args[2]) }
+    let set = if args.len() > 2 && args[0] == "open" { args[2].clone() } else if args[0] == "serve" { "shipped" } else { "base" }
+    match try bs.store.open_with(args[1], .{ readers: 3, wait_ms: 20000 }, migrations(set)) {
+        .Err(e) => report(.Err(e)),
+        .Ok(store) => {
+            let done = store.migrated()
+            say("open from ${done.from} to ${done.to}")
+            let db = store.handle()
+            if args[0] == "serve" { make_ledger(db) }
+            match args[0] {
+                "write" | "serve" => {
+                    let threads = number(args, 3, 4)
+                    let rounds = number(args, 4, std.u64.MAX)
+                    let prefix = if args.len() > 2 { args[2].clone() } else { "x" }
+                    let _ = std.tasks.run_workers(threads) { who => write(db, "$prefix-$who", rounds) }
+                },
+                "hold" => while true { std.time.sleep(std.time.seconds(1)) },
+                "settings" => print_settings(db),
+                _ => (),
+            }
+            bs.store.Store.close(move store)
+            say("closed")
+            0
+        },
     }
 }
 

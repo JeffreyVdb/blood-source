@@ -3,7 +3,7 @@
 
 Runs the files beside this one at the same time.
 
-BLOOD_SOURCE_STORE_WRITER   a built bs.testing.store_writer to use instead of building one
+BLOOD_SOURCE_TEST_PROGRAMS  the built test_programs to use instead of building it
 BLOOD_SOURCE_TEST_SECONDS   how long each random test runs, 6 by default
 BLOOD_SOURCE_PHASE1         the program of phase 1, to show that it refuses a newer database
 BLOOD_SOURCE_TEST_SEED      repeat the choices of an earlier run
@@ -18,13 +18,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(os.path.dirname(HERE))
-
-
-def build():
-    path = os.path.join(ROOT, "build", "store_writer")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    subprocess.run(["blood", "build", "bs.testing.store_writer.main", "-o", path], cwd=ROOT, check=True)
-    return path
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from programs import helper  # noqa: E402
 
 
 SPLIT = {"test_kill.py": 2, "test_maintenance.py": 2, "test_keep.py": 2, "test_repositories.py": 2}
@@ -40,7 +35,7 @@ def main():
     if len(sys.argv) != 2 or not os.path.isfile(sys.argv[1]):
         sys.exit(__doc__)
     binary = os.path.abspath(sys.argv[1])
-    writer = os.path.abspath(os.environ["BLOOD_SOURCE_STORE_WRITER"]) if "BLOOD_SOURCE_STORE_WRITER" in os.environ else build()
+    writer = helper("store_writer")
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1", "PYTHONPATH": os.pathsep.join([os.path.join(ROOT, "tests", "store"), os.path.join(ROOT, "tests")])}
     env.setdefault("BLOOD_SOURCE_TEST_SEED", str(random.randrange(1 << 32)))
     files = sorted(glob.glob(os.path.join(HERE, "test_*.py")))

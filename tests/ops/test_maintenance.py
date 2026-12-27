@@ -299,7 +299,8 @@ def beside_backups():
         t = threading.Thread(target=work)
         t.start()
         made, end = [], time.monotonic() + h.SECONDS
-        while time.monotonic() < end or len(made) < 3:
+        # On a busy machine every round may have to wait for a backup. Then it goes on until one did not.
+        while time.monotonic() < end or len(made) < 3 or (0 not in results and not failed and time.monotonic() < end + 60):
             made.append(ops.answer("backup", top + "/b", "--data", data))
             assert not made[-1]["damaged"], made[-1]
         stop.set()

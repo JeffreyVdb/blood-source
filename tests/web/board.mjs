@@ -548,8 +548,9 @@ describe("The board", { concurrency: 6 }, () => {
       Doing: [6, 1, 2, 3, 4, 5],
       Done: [],
     });
-    assert.equal(
-      await page.evaluate(() => document.activeElement.textContent),
+    // The focus moves once the server has answered, a moment after the column is gone.
+    await until(
+      () => page.evaluate(() => document.activeElement.textContent),
       "Doing",
     );
   });
@@ -628,6 +629,7 @@ describe("The board", { concurrency: 6 }, () => {
     const slowest = await (async () => {
       await list.evaluate((one) => one.scrollTo(0, 0));
       await drag(page, card(page, 1), await middle(card(page, 3)));
+      await page.locator(".by-pointer").waitFor({ state: "attached" });
       return page.evaluate(async () => {
         const box = document
           .querySelector(".by-pointer")

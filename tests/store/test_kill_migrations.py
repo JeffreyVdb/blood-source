@@ -10,6 +10,8 @@ import harness as h
 
 SLOW = 5  # migrations in the set "slow", after those of "base"
 ROWS = 20000
+ENOUGH = 8  # kills in the middle of an update, on a machine of any speed
+PATIENCE = 120  # seconds for that, on top of the usual ones
 LOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../server/src/store/migrations.lock")
 
 
@@ -47,28 +49,50 @@ def check_snapshots(data):
     return len(h.snapshots(data))
 
 
+def files(data):
+    """What a start changes as soon as it works on the database. The lock comes before that, and says nothing."""
+    out = {}
+    for path, _, names in os.walk(data):
+        for name in names:
+            if name != "lock":
+                st = os.stat(os.path.join(path, name))
+                out[path, name] = (st.st_ino, st.st_size, st.st_mtime_ns)
+    return out
+
+
 def kill_and_repeat(prepare):
     """Kill at random moments of a migration, some directories more than once."""
     kills = hits = copies = 0
     with h.scratch() as top:
-        trial = top + "/trial"
-        prepare(trial)
-        began = time.monotonic()
-        h.run("open", trial, "slow")
-        full = time.monotonic() - began
+        def duration():
+            """How long an update takes that nobody kills, in this moment's load."""
+            trial = top + "/trial"
+            prepare(trial)
+            began = time.monotonic()
+            status, lines = h.run("open", trial, "slow")
+            assert status == 0, lines
+            took = time.monotonic() - began
+            h.shutil.rmtree(trial)
+            return took
+
         end = time.monotonic() + h.SECONDS
         n = 0
-        while time.monotonic() < end:
+        # A busy machine takes longer to get to as many.
+        while time.monotonic() < end or (hits < ENOUGH and time.monotonic() < end + PATIENCE):
+            # One measurement is not enough: the disk can be ten times as fast a moment later, and all kills would come too late.
+            if n % 4 == 0:
+                full = duration()
             data = f"{top}/{n}"
             n += 1
             before = prepare(data)
             for _ in range(random.randint(1, 3)):
                 had, version = h.snapshots(data), h.version_of(data)
+                untouched = files(data)
                 w = h.Writer("open", data, "slow")
                 time.sleep(random.random() * full * (0.1 if random.random() < 0.3 else 1.0))
                 w.kill()
                 kills += 1
-                hits += not any(line.startswith("open") for line in w.lines)
+                hits += not any(line.startswith("open") for line in w.lines) and files(data) != untouched
                 assert not any(line.startswith("refused") for line in w.lines), w.lines
                 check_new_snapshots(data, had, version)
             had, version = h.snapshots(data), h.version_of(data)
@@ -83,7 +107,7 @@ def kill_and_repeat(prepare):
             if before:
                 h.check_ledger(data, before)
             h.shutil.rmtree(data)
-    assert hits > 0, "no kill came in time"
+    assert hits >= ENOUGH, f"only {hits} of {kills} kills came during the migration, that proves little"
     return f"{kills} kills, {hits} of them during the migration, {copies} snapshots checked"
 
 

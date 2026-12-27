@@ -1,0 +1,148 @@
+# What runs only once a change is on main, beside ci.yml: what takes long and rarely finds something that ci.yml
+# does not. scripts/check-commit-green says whether all of it was green for a commit. See docs/CI.md.
+#
+# A new suite goes into a job that is there. Never add a job.
+name: Main
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ubsan-x64:
+    name: Undefined behaviour (x64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/downloads
+            ~/.cache/blood/v1/pkgs
+            ~/.npm
+          key: downloads-${{ runner.arch }}-${{ hashFiles('scripts/*.lock', 'package.lock', 'web/package-lock.json') }}
+          restore-keys: |
+            downloads-${{ runner.arch }}-
+      - id: objects
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/blood/objs
+            build/db/*/k2-objects
+          key: objects-ubsan-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
+          restore-keys: |
+            objects-ubsan-${{ runner.arch }}-
+      - run: scripts/ci-prepare
+      - run: scripts/setup
+      - run: scripts/check ubsan
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
+        run: scripts/trim-objects
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/blood/objs
+            build/db/*/k2-objects
+          key: objects-ubsan-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
+
+  sanitizers-arm64:
+    name: Sanitizers (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/downloads
+            ~/.cache/blood/v1/pkgs
+            ~/.npm
+          key: downloads-${{ runner.arch }}-${{ hashFiles('scripts/*.lock', 'package.lock', 'web/package-lock.json') }}
+          restore-keys: |
+            downloads-${{ runner.arch }}-
+      - id: objects
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/blood/objs
+            build/db/*/k2-objects
+          key: objects-sanitizers-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
+          restore-keys: |
+            objects-sanitizers-${{ runner.arch }}-
+      - run: scripts/ci-prepare
+      - run: scripts/setup
+      - run: scripts/check asan tsan ubsan
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
+        run: scripts/trim-objects
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.objects.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/blood/objs
+            build/db/*/k2-objects
+          key: objects-sanitizers-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
+
+  suites-arm64:
+    name: All other suites (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    env:
+      BLOOD_SOURCE_TEST_PROGRAMS: ${{ github.workspace }}/build/helpers/test_programs
+      EXTERNAL_SUITES: >-
+        git crash merges
+        hooks tasks repositories whole
+        board activity issues references clients signin forks accounts server protection repos scripts reviews agents templates cli
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - id: downloads
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            build/downloads
+            ~/.cache/blood/v1/pkgs
+            ~/.npm
+          key: downloads-${{ runner.arch }}-${{ hashFiles('scripts/*.lock', 'package.lock', 'web/package-lock.json') }}
+          restore-keys: |
+            downloads-${{ runner.arch }}-
+      - id: objects
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/blood/objs
+            build/db/*/k2-objects
+          key: objects-build-${{ runner.arch }}-${{ hashFiles('workspace.blood', 'package.lock', 'scripts/sysroot.lock', 'server/**/*.blood', 'server/**/*.c', 'pkg/**/*.blood', 'pkg/**/*.c', 'pkg/**/*.h') }}
+          restore-keys: |
+            objects-build-${{ runner.arch }}-
+      - run: scripts/ci-prepare
+      - run: scripts/setup --no-web
+      - run: scripts/build --release
+      - run: scripts/build-helpers
+      - run: scripts/check external

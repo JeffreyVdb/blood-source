@@ -8,9 +8,9 @@ at with Python's own SQLite and with git, not with our code.
 
 This proves that a crash of the process loses nothing. It says nothing about a power cut.
 
-BLOOD_SOURCE_REPOSITORY_WRITER   a built program to use instead
-BLOOD_SOURCE_TEST_SECONDS        how long the random kills go on, 10 by default
-BLOOD_SOURCE_TEST_SEED           repeat the choices of an earlier run
+BLOOD_SOURCE_TEST_PROGRAMS   the built test_programs to use instead of building it
+BLOOD_SOURCE_TEST_SECONDS    how long the random kills go on, 10 by default
+BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run
 """
 
 import concurrent.futures
@@ -21,22 +21,18 @@ import shutil
 import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import threading
 import time
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+sys.path.insert(0, os.path.join(ROOT, "tests"))
+from programs import helper  # noqa: E402
 SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "10"))
 SIDE_BY_SIDE = 4
 SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", str(random.randrange(1 << 32))))
 GIT = {"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
-
-
-def build():
-    path = os.path.join(ROOT, "build", "repository_writer")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    subprocess.run(["blood", "build", "bs.testing.repository_writer.main", "-o", path], cwd=ROOT, check=True)
-    return path
 
 
 def run_and_kill(binary, data, threads, after, rng):
@@ -146,7 +142,7 @@ def torment(binary, top, number):
 
 
 def main():
-    binary = os.environ.get("BLOOD_SOURCE_REPOSITORY_WRITER") or build()
+    binary = helper("repository_writer")
     top = tempfile.mkdtemp(prefix="blood-source-repositories-")
     try:
         with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:

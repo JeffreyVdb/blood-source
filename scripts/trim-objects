@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Keeps the compiled code that CI saves for its next runs from growing with every push: each cache begins
+# with the one before it. What is gone is compiled again. Only for CI.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+[ -n "${CI:-}" ] || die "scripts/trim-objects throws away compiled code and is only for CI."
+use_blood
+cd "$root"
+blood cache prune --max-gb 1
+find build/db/*/k2-objects -type f -mtime +7 -delete

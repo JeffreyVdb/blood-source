@@ -12,6 +12,7 @@ import harness as h
 import ops
 
 WORKERS = 4
+PATIENCE = 60  # seconds that a busy machine gets on top, for as many kills as a test asks for
 
 
 def killed(words, seconds):
@@ -54,7 +55,7 @@ def a_backup_with_its_name_is_complete():
             words = ("backup", there, "--data", data)
             usual = duration(words)
             kills = 0
-            while time.monotonic() < end:
+            while time.monotonic() < end or (kills < 3 and time.monotonic() < end + PATIENCE):
                 kills += killed(words, rng.random() * usual * 1.2)
             for path in ops.finished(there):
                 assert ops.answer("backup", "verify", path)["ok"]
@@ -118,7 +119,7 @@ def a_restore_is_refused_or_complete():
             shutil.rmtree(data)
             kills = 0
             seen = [0, 0, 0]
-            while time.monotonic() < end:
+            while time.monotonic() < end or ((kills < 3 or not seen[1]) and time.monotonic() < end + PATIENCE):
                 if rng.random() < 0.5:
                     os.mkdir(data, 0o700)
                 kills += killed(words, rng.random() * usual * 1.2)
@@ -144,7 +145,7 @@ def a_start_and_a_restore_at_the_same_moment():
             usual = duration(("restore", backup, "--data", data))
             shutil.rmtree(data)
             seen = [0, 0, 0, 0]
-            while time.monotonic() < end:
+            while time.monotonic() < end or (not (seen[1] and seen[2]) and time.monotonic() < end + PATIENCE):
                 if rng.random() < 0.5:
                     os.mkdir(data, 0o700)
                 names = ["start", "restore"]
