@@ -37,6 +37,25 @@ pub enum Error {
 /// Whether trying the same again later can help.
 pub fn Error.is_temporary(e: Error) -> bool { e is .Busy | .TooSlow | .Halted }
 
+/// What happened, in a sentence for whoever runs the server. Not for others: it can name directories.
+pub fn Error.what(e: Error) -> str {
+    match e {
+        .NoRepository { dir } => "There is no usable repository in $dir.",
+        .NotFound => "Something that belongs to it is missing.",
+        .WrongKind => "An object is of another kind than it should be.",
+        .Ambiguous => "A short id fits more than one commit.",
+        .Unrelated => "Two commits have no common ancestor.",
+        .Invalid { what } => what.clone(),
+        .Busy => "Too many commands of Git are running.",
+        .TooSlow => "Git took too long.",
+        .Halted => "The server is stopping.",
+        .TooLarge { max } => "Git had more to say than $max bytes.",
+        .Damaged { detail } => "It is damaged. Git says: $detail.",
+        .Git { command, detail, .. } => "git $command failed. Git says: $detail.",
+        .System { doing, reason } => "Could not $doing: ${bs.store.describe_system(doing, reason)}.",
+    }
+}
+
 priv fn system(doing: str, reason: std.sys.IoError) -> Error { .System { doing: doing.clone(), reason: reason.clone() } }
 priv fn invalid(what: str) -> Error { .Invalid { what: what.clone() } }
 

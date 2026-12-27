@@ -40,7 +40,7 @@ priv struct KnownRepository {
 priv fn KnownRepository.path(r: KnownRepository) -> str { "$REPOSITORIES/${r.storage_key[0..2]}/${r.storage_key}.git" }
 
 /// How people are told about it.
-priv fn KnownRepository.title(r: KnownRepository) -> str { "${r.owner}/${r.name} (${r.path()})" }
+priv fn titled(r: KnownRepository) -> str { "${r.owner}/${r.name} (${r.path()})" }
 
 @derive(Eq, sql.Row)
 priv struct KnownRef {
@@ -223,7 +223,7 @@ priv fn copy_repository(job: Job, older: Option<Older>, mut out: Copied) -> Take
             if !same { taken.changed = true }
             out.files.push(file)
         },
-        .Err(e) => { taken.broken = .Some("Its refs cannot be read: $e.") },
+        .Err(e) => { taken.broken = .Some("Its refs cannot be read. ${e.what()}") },
     }
     for name in ["HEAD", "config"] {
         if take_file(job, name, .None, mut out, mut taken.broken)? { taken.changed = true }
@@ -424,7 +424,7 @@ priv fn problems_of(dir: str, known: Vec<KnownRef>, kind: Option<bs.vcs.FsckKind
             out.push("The database knows ${bs.system.quoted(k.name)} at ${bs.system.quoted(k.target)}, and no ref leads there.")
         }
     } catch {
-        e => out.push("It cannot be read: $e."),
+        e => out.push("It cannot be read. ${e.what()}"),
     }
     out
 }
@@ -506,12 +506,12 @@ priv fn check_repositories(m: Manifest, restored: bs.store.Layout, purpose: Purp
             // Already known, and said elsewhere.
             if m.damaged.any({ d => d.path == r.path() }) { continue }
             if !there.contains(r.path()) {
-                out.push("The repository ${r.title()} is not in the backup.")
+                out.push("The repository ${titled(r)} is not in the backup.")
                 continue
             }
             let known = known_refs(restored.database, r.id) catch { e => return ["The refs in the database cannot be read: ${bs.store.describe_failure(e)}"] }
             let kind: bs.vcs.FsckKind = if purpose == .Check { .Full } else { .Connectivity }
-            for p in problems_of(std.path.join(restored.root, r.path()), known, .Some(kind)) { out.push("The repository ${r.title()} is damaged. $p") }
+            for p in problems_of(std.path.join(restored.root, r.path()), known, .Some(kind)) { out.push("The repository ${titled(r)} is damaged. $p") }
         }
     }
     out

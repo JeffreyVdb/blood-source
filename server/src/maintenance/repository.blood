@@ -29,13 +29,8 @@ priv enum Trouble {
 priv fn from_git(e: bs.vcs.Error) -> Trouble {
     match e {
         .Halted => .Stopping,
-        .Busy => .Later { reason: "Too many commands of Git are running." },
-        .NoRepository { dir } => .Broken { reason: "There is no usable repository in $dir." },
-        .Damaged { detail } => .Broken { reason: "It is damaged. Git says: $detail." },
-        .Git { command, detail, .. } => .Broken { reason: "git $command failed. Git says: $detail." },
-        .System { doing, reason } => .Broken { reason: "Could not $doing: ${bs.store.describe_system(doing, reason)}." },
-        .TooSlow => .Broken { reason: "It took too long." },
-        other => .Broken { reason: "It could not be maintained: $other." },
+        .Busy => .Later { reason: e.what() },
+        _ => .Broken { reason: e.what() },
     }
 }
 

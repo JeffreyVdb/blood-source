@@ -35,7 +35,7 @@ def healthy():
         assert {"configuration", "data directory", "disk", "server", "database", "installation", "snapshots"} <= set(found)
         assert "No problems found." in ops.run("doctor", "--data", data)
         assert ops.state(data) == before, "doctor changed something"
-        assert "git version" in found["git"][0][1]
+        assert "is Git 2." in found["git"][0][1] and "OpenSSL " in found["openssl"][0][1], found
         # With backups, finished and not.
         os.mkdir(top + "/b")
         problem(findings(data, "--backups", top + "/b", code=3), "backups", "There is no backup")
@@ -151,7 +151,7 @@ def a_file_in_place_of_the_directory():
             pass
         for path in (top + "/data", top + "/missing"):
             found = findings(path, code=3)
-            assert set(found) == {"configuration", "data directory", "git"}, found
+            assert set(found) == {"configuration", "data directory", "git", "openssl"}, found
             assert [level for level, _ in found["data directory"]] == ["problem"], found
 
 

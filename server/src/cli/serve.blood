@@ -107,7 +107,7 @@ priv fn no_openssl(e: copenssl.Failure) -> Problem {
     Problem {
         what: "OpenSSL cannot be used, and Blood Source needs it for passwords and secure connections.",
         details: ["The reason: ${bs.system.without_hazards(e.why)}."],
-        next: "Install OpenSSL 3.0 or newer: the package is called libssl3 or libssl3t64 on Debian and Ubuntu, openssl-libs on Fedora and Enterprise Linux, openssl on Arch Linux. Then start the server again.",
+        next: "${bs.ops.INSTALL_OPENSSL} Then start the server again.",
     }
 }
 

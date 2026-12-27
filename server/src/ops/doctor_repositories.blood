@@ -1,0 +1,356 @@
+/// What `doctor` sees of the repositories and of the programs that the server needs for them.
+///
+/// It reads while a server may be working, and takes no lock. So whatever a push, a new repository or a
+/// deletion in this moment explains is looked at again before it is reported.
+namespace bs.ops
+
+/// What the database says about the repositories.
+priv struct Known {
+    repositories: Vec<KnownRepository>,
+    /// Numbers of those that are deleted, and can still be brought back.
+    deleted: std.Set<i64>,
+    /// Directories that the server is about to remove.
+    purges: std.Set<str>,
+    /// Repositories with pushes that did not end.
+    open: Vec<i64>,
+    failing: Vec<Failing>,
+}
+
+/// A repository whose maintenance does not work.
+@derive(Eq, sql.Row)
+priv struct Failing {
+    owner: str,
+    name: str,
+    failures: i64,
+    last_error: Option<str>,
+}
+
+@derive(Copy, sql.Row)
+priv struct Number { id: i64 }
+
+@derive(sql.Row)
+priv struct Key { storage_key: str }
+
+priv fn read_known(path: str) -> Known needs { csqlite.Sys } fails { csqlite.Failure } {
+    let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1, wait_ms: WAIT_MS })?
+    defer csqlite.Pool.close(move pool)
+    provide { csqlite.On(pool.handle()) } {
+        try {
+            let out = Known { repositories: [], deleted: std.Set.new(), purges: std.Set.new(), open: [], failing: [] }
+            if sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()? < WITH_REPOSITORIES { return out }
+            out.repositories = sql"SELECT r.id, r.storage_key, a.name AS owner, r.name FROM repositories r JOIN accounts a ON a.id = r.owner_id ORDER BY r.id"
+                .query_as<KnownRepository>()?
+            for n in sql"SELECT id FROM repositories WHERE deleted_at IS NOT NULL".query_as<Number>()? { out.deleted.insert(n.id) }
+            for k in sql"SELECT storage_key FROM purges".query_as<Key>()? { out.purges.insert(k.storage_key.clone()) }
+            for n in sql"SELECT DISTINCT repository_id AS id FROM pushes WHERE state = 'open'".query_as<Number>()? { out.open.push(n.id) }
+            out.failing = sql"SELECT a.name AS owner, r.name, m.failures, m.last_error FROM maintenance m JOIN repositories r ON r.id = m.repository_id
+                JOIN accounts a ON a.id = r.owner_id WHERE m.failures > 0 AND r.deleted_at IS NULL ORDER BY r.id".query_as<Failing>()?
+            out
+        } catch {
+            _ => fail csqlite.Control.last_failure(),
+        }
+    }
+}
+
+/// How long something may take that is going on in the server.
+priv const SETTLE_MS: i64 = 1500
+
+priv const REPOSITORY_CHECK: str = "repositories"
+
+priv fn check_all_repositories(p: Patient, l: bs.store.Layout, running: bool, git: Option<bs.vcs.Found>) -> Vec<Finding> needs { Machine } {
+    let name = REPOSITORY_CHECK
+    // If the database cannot be read, `check_open_database` has said so.
+    if (try bs.store.check_database_files(l.root)).is_err() || !((try std.sys.Fs.exists(l.database)) is .Ok(true)) { return [] }
+    try {
+        // The directories first: a new repository gets its directory before its row.
+        let there = directories_in(l)?
+        let known = read_known(l.database) catch { csqlite.Failure { .. } => return [] }
+        let wrong = misplaced(l, known, there)
+        if running && !wrong.is_empty() {
+            // Perhaps one was made or purged just now. Only what stays that way counts.
+            std.time.sleep(std.time.millis(SETTLE_MS))
+            there = directories_in(l)?
+            known = read_known(l.database) catch { csqlite.Failure { .. } => return [] }
+            let still = misplaced(l, known, there)
+            wrong.missing.retain({ m => still.missing.contains(m) })
+            wrong.stray.retain({ m => still.stray.contains(m) })
+        }
+        let out = tell_misplaced(wrong, running)
+        out.append_move(check_modes(l, known)?)
+        out.append_move(check_locks(l, known, running)?)
+        for f in known.failing {
+            out.push(problem(name, "The maintenance of ${f.owner}/${f.name} has failed ${times(f.failures)}. The last reason: ${f.last_error ?? "unknown"} Until it works, the repository takes more space and gets slower.",
+                "Remove the reason, then run: blood-source maintenance run ${f.owner}/${f.name}"))
+        }
+        if !running && !known.open.is_empty() {
+            out.push(note(name, "A crash cut pushes to ${count_of(known.open.len(), "repository", "repositories")} short.", "Start the server. It looks at what came of them before it serves anybody."))
+        }
+        if git is .Some(found) {
+            provide { bs.vcs.Engine.Of(found), bs.vcs.Git } { out.append_move(check_refs(l, known, there, running)) }
+            if p.full { provide { bs.vcs.Engine.Of(found), bs.vcs.Git } { out.append_move(check_objects(l, known, there, running)) } }
+        }
+        if out.is_empty() && !known.repositories.is_empty() {
+            let depth = if p.full { "Git read every object, and found nothing wrong." } else { "To let Git read every object: blood-source doctor --full" }
+            out.push(ok(name, "${count_of(known.repositories.len(), "repository", "repositories")} found, each where the database says. $depth"))
+        }
+        out
+    } catch {
+        e => [unreadable(name, e)],
+    }
+}
+
+priv fn count_of(n: u64, one: str, many: str) -> str { if n == 1 { "1 $one" } else { "$n $many" } }
+priv fn times(n: i64) -> str { if n == 1 { "once" } else { "$n times in a row" } }
+
+/// The first few of these, and how many more there are.
+priv fn some_of(all: Vec<str>) -> str {
+    let most: u64 = 5
+    if all.len() <= most { return std.text.join(all, ", ") }
+    "${std.text.join(all[0..most].to_vec(), ", ")} and ${all.len() - most} more"
+}
+
+/// The storage keys of all directories of repositories.
+priv fn directories_in(l: bs.store.Layout) -> std.Set<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: std.Set<str> = std.Set.new()
+    if !std.sys.Fs.exists(l.repositories)? { return out }
+    for shelf in std.sys.Fs.list(l.repositories)? {
+        if !(shelf.kind is .Dir) || shelf.name.len() != 2 { continue }
+        for e in std.sys.Fs.list(std.path.join(l.repositories, shelf.name))? {
+            if !e.name.ends_with(".git") { continue }
+            let key = e.name[0..e.name.len() - 4].clone()
+            if bs.store.is_storage_key(key) && key[0..2] == shelf.name { out.insert(key) }
+        }
+    }
+    out
+}
+
+/// What the database and the disk do not agree about.
+priv struct Misplaced {
+    /// Repositories without a directory.
+    missing: Vec<str> = [],
+    /// Directories without a repository.
+    stray: Vec<str> = [],
+    /// Directories that are to be removed.
+    doomed: u64 = 0,
+}
+
+priv fn Misplaced.is_empty(m: Misplaced) -> bool { m.missing.is_empty() && m.stray.is_empty() }
+
+priv fn misplaced(l: bs.store.Layout, known: Known, there: std.Set<str>) -> Misplaced {
+    let out = Misplaced {}
+    let keys: std.Set<str> = std.Set.new()
+    for r in known.repositories {
+        keys.insert(r.storage_key.clone())
+        if !there.contains(r.storage_key) { out.missing.push(titled(r)) }
+    }
+    for key in there.items_view() {
+        if keys.contains(key) { continue }
+        if known.purges.contains(key) { out.doomed += 1 } else { out.stray.push(l.repository(key)) }
+    }
+    out.stray.sort()
+    out
+}
+
+priv fn tell_misplaced(m: Misplaced, running: bool) -> Vec<Finding> {
+    let name = REPOSITORY_CHECK
+    let out: Vec<Finding> = []
+    if !m.missing.is_empty() {
+        out.push(problem(name, "The database names repositories whose directories are missing: ${some_of(m.missing)}.",
+            "Stop the server and look for the directories, for example on a disk that is not mounted. If they are lost, restore a backup into another directory and copy them from there."))
+    }
+    if !m.stray.is_empty() {
+        out.push(note(name, "No repository in the database uses these directories: ${some_of(m.stray)}. A crash while a repository was created leaves one.",
+            "They only take space. If you do not miss a repository, delete them. The server leaves them alone."))
+    }
+    if m.doomed > 0 && !running {
+        out.push(note(name, "The directories of ${count_of(m.doomed, "deleted repository", "deleted repositories")} are still there, although their time is over.", "You do not have to do anything. The server removes them."))
+    }
+    out
+}
+
+/// Whether others can look into the repositories or change them.
+priv fn check_modes(l: bs.store.Layout, known: Known) -> Vec<Finding> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let name = REPOSITORY_CHECK
+    let (open, foreign): (Vec<str>, Vec<str>) = ([], [])
+    let writable = false
+    let owner = owner_and_mode(l.root)?
+    for r in known.repositories {
+        let top = l.repository(r.storage_key)
+        for path in [std.path.parent(top) ?? l.root, top.clone(), "$top/refs", "$top/objects", "$top/objects/pack"] {
+            let there = owner_and_mode(path) catch { std.sys.IoError { kind: .NotFound, .. } => continue, e => fail e }
+            if there.0 != owner.0 && !foreign.contains(path) { foreign.push(path.clone()) }
+            if there.1 & 63 != 0 && !open.contains(path) { open.push(path.clone()) }
+            if there.1 & 18 != 0 { writable = true }
+        }
+    }
+    let out: Vec<Finding> = []
+    if !open.is_empty() {
+        let what = if writable { "change" } else { "look into" }
+        // The data directory itself keeps others out, unless somebody opened it.
+        let closed = owner.1 & 63 == 0
+        let next = "Run: chmod -R go= ${l.repositories}"
+        let text = "By their modes, other users could $what these directories: ${some_of(open)}."
+        if writable || !closed { out.push(problem(name, text, next)) } else { out.push(note(name, "$text The mode of ${l.root} keeps them out.", next)) }
+    }
+    if !foreign.is_empty() {
+        out.push(problem(name, "These directories belong to another user than ${l.root}: ${some_of(foreign)}. The server cannot change them, so pushes and maintenance fail. A command that ran as root can cause this.",
+            "Stop the server and give everything below ${l.repositories} to user ${owner.0}, with chown -R."))
+    }
+    out
+}
+
+/// The number of the owner and the mode of a directory.
+priv fn owner_and_mode(path: str) -> (u32, u32) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let mode = std.sys.Fs.stat_fd(fd)?.mode.to_u32() & 511
+    (std.sys.stat_uid(fd.fstat() catch { e => fail std.sys.io_of(e.code, path) }), mode)
+}
+
+/// A lock that is older than this was left behind: Git holds one while it writes a ref.
+priv const OLD_LOCK_NS: i64 = 3_600_000_000_000
+
+/// Files with which Git keeps others from changing a ref.
+priv fn check_locks(l: bs.store.Layout, known: Known, running: bool) -> Vec<Finding> needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let found: Vec<str> = []
+    let before = std.sys.Clock.wall().ns - if running { OLD_LOCK_NS } else { 0 }
+    for r in known.repositories {
+        let top = l.repository(r.storage_key)
+        locks_in(top, false, before, mut found)?
+        locks_in("$top/refs", true, before, mut found)?
+    }
+    if found.is_empty() { return [] }
+    found.sort()
+    [problem(REPOSITORY_CHECK, "A crash left locks of Git behind: ${some_of(found)}. Pushes to these branches fail.",
+        "Make sure that nobody runs git in there, and delete these files. The server does it by itself when they are two days old.")]
+}
+
+priv fn locks_in(dir: str, deep: bool, before: i64, mut found: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { kind: .NotFound, .. } => return, e => fail e }
+    for e in entries {
+        let path = std.path.join(dir, e.name)
+        if e.kind is .Dir {
+            if deep { locks_in(path, true, before, mut found)? }
+        } else if e.name.ends_with(".lock") {
+            // It may be gone by now.
+            let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
+            if st.modified.ns < before { found.push(path) }
+        }
+    }
+}
+
+/// Compares the refs in Git with those that the database knows. After a crash or a restore, Git can be
+/// ahead, and the server writes down what is missing. The other way round, something was lost.
+priv fn check_refs(l: bs.store.Layout, known: Known, there: std.Set<str>, running: bool) -> Vec<Finding> needs { Machine, bs.vcs.VersionControl } {
+    let name = REPOSITORY_CHECK
+    let out: Vec<Finding> = []
+    let suspects: Vec<KnownRepository> = []
+    for r in known.repositories {
+        if !there.contains(r.storage_key) { continue }
+        if !(differences(l, r) is .Same) { suspects.push(r.clone()) }
+    }
+    if suspects.is_empty() { return out }
+    // A push changes Git first and the database right after. It gets time to do so.
+    if running { std.time.sleep(std.time.millis(SETTLE_MS)) }
+    let open = if running { (read_known(l.database) catch { csqlite.Failure { .. } => return out }).open } else { [] }
+    let ahead: Vec<str> = []
+    for r in suspects {
+        // Another push may be at it by now.
+        if open.contains(r.id) { continue }
+        let found = differences(l, r)
+        if !(found is .Same) && running && is_gone(l, r) { continue }
+        match found {
+            .Same => (),
+            .Ahead => ahead.push("${r.owner}/${r.name}"),
+            .Lost { refs } => out.push(problem(name, "The database knows refs of ${titled(r)} that lead to nothing in Git any more: ${some_of(refs)}.",
+                "Keep a copy of the directory. Then get these commits back from a backup, or from somebody who has them, with a push.")),
+            .Unreadable { reason } => out.push(problem(name, "The repository ${titled(r)} cannot be read: $reason",
+                "Keep a copy of the directory. Then restore a backup into another directory and copy the repository from there, with the server stopped.")),
+        }
+    }
+    if !ahead.is_empty() {
+        out.push(note(name, "Refs in Git differ from what the database knows of them: ${some_of(ahead)}. That is normal after a crash or a restore, and when somebody ran git there by hand.",
+            if running { "Restart the server. It compares all repositories after its start." } else { "Start the server. It writes down what is missing." }))
+    }
+    out
+}
+
+/// Whether it was purged while doctor looked: its row goes before its directory.
+priv fn is_gone(l: bs.store.Layout, r: KnownRepository) -> bool needs { csqlite.Sys } {
+    let known = read_known(l.database) catch { csqlite.Failure { .. } => return false }
+    !known.repositories.any({ k => k.id == r.id })
+}
+
+priv enum Difference {
+    Same,
+    /// Git has other refs, and everything that the database names is still there.
+    Ahead,
+    Lost { refs: Vec<str> },
+    Unreadable { reason: str },
+}
+
+priv fn differences(l: bs.store.Layout, r: KnownRepository) -> Difference needs { Machine, bs.vcs.VersionControl } {
+    let repo = bs.vcs.Repository.at(l.repository(r.storage_key))
+    // What was in the table before Git was asked cannot be newer than Git's answer.
+    let table = known_refs(l.database, r.id) catch { csqlite.Failure { .. } => return .Same }
+    try {
+        let now = bs.vcs.VersionControl.all_refs(repo)?.targets
+        let same = now.len() == table.len()
+        let lost: Vec<str> = []
+        for k in table {
+            if now.lookup(k.name) == .Some(k.target.clone()) { continue }
+            same = false
+            let id = bs.vcs.ObjectId.parse(k.target)
+            if id is .Some(o) && bs.vcs.VersionControl.is_reachable(repo, o)? { continue }
+            lost.push(bs.system.quoted(k.name))
+        }
+        if same { .Same } else if lost.is_empty() { .Ahead } else { .Lost { refs: lost } }
+    } catch {
+        e => .Unreadable { reason: e.what() },
+    }
+}
+
+/// Lets Git read everything.
+priv fn check_objects(l: bs.store.Layout, known: Known, there: std.Set<str>, running: bool) -> Vec<Finding> needs { Machine, bs.vcs.VersionControl } {
+    let out: Vec<Finding> = []
+    for r in known.repositories {
+        if !there.contains(r.storage_key) { continue }
+        let repo = bs.vcs.Repository.at(l.repository(r.storage_key))
+        let wrong = errors_in(repo)
+        // Git reads the objects first and the refs later, so what a push brings in between looks lost.
+        // That is not so any more when Git reads again.
+        if running && !wrong.is_empty() {
+            let again = errors_in(repo)
+            wrong.retain({ w => again.contains(w) })
+        }
+        if wrong.is_empty() || (running && is_gone(l, r)) { continue }
+        out.push(problem(REPOSITORY_CHECK, "The repository ${titled(r)} is damaged. Git says: ${some_of(wrong)}.",
+            "Check the disk. Keep a copy of the directory, and of your backups. Then restore the newest good backup into another directory and copy the repository from there, with the server stopped."))
+    }
+    out
+}
+
+priv fn errors_in(repo: bs.vcs.Repository) -> Vec<str> needs { bs.vcs.VersionControl } {
+    match try bs.vcs.VersionControl.fsck(repo, .Full) {
+        .Ok(all) => [f.detail.clone() for f in all if f.is_error],
+        // Another check has said so.
+        .Err(.NoRepository { .. }) => [],
+        .Err(e) => [e.what()],
+    }
+}
+
+/// Git and OpenSSL. The server does not start without either.
+priv fn check_programs(git: Result<bs.vcs.Found, bs.vcs.EngineProblem>) -> Vec<Finding> needs { copenssl.Sys } {
+    let out: Vec<Finding> = [match git {
+        .Ok(found) => ok("git", "${found.program} is Git ${found.version.major}.${found.version.minor}."),
+        .Err(e) => problem("git", e.what(), e.next()),
+    }]
+    out.push(match try copenssl.load() {
+        .Ok(version) => ok("openssl", "$version can be used."),
+        .Err(e) => problem("openssl", "OpenSSL cannot be used, and Blood Source needs it for passwords and secure connections. The reason: ${bs.system.without_hazards(e.why)}.", INSTALL_OPENSSL),
+    })
+    out
+}
+
+/// What to do without OpenSSL.
+pub const INSTALL_OPENSSL: str = "Install OpenSSL 3.0 or newer: the package is called libssl3 or libssl3t64 on Debian and Ubuntu, openssl-libs on Fedora and Enterprise Linux, openssl on Arch Linux."

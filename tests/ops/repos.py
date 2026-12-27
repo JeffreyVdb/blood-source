@@ -81,17 +81,21 @@ class Repository:
         new = "" if source == "" else git("-C", self.work, "rev-parse", f"{source}^{{commit}}")
         if force and old:
             git(*SERVER, "-C", self.path, "update-ref", f"refs/blood-source/kept/{int(time.time() * 1000)}-1-{random.randrange(1 << 30)}", old)
+        db = connect(self.data)
+        number = db.execute("INSERT INTO pushes (repository_id, account_id, via, started_at, state) VALUES (?, 1, 'http', 1, 'open')", (self.id,)).lastrowid if record else 0
         done = subprocess.run(["git", "-C", self.work, "push", "-q", *(["--force"] if force else []), f"--receive-pack=git {' '.join(SERVER)} receive-pack",
                                self.path, f"{new}:{ref}"], capture_output=True, text=True, env=GIT, timeout=60)
         assert done.returncode == 0, f"a push was refused: {done.stderr}"
         if record:
-            db = connect(self.data)
+            db.execute("BEGIN IMMEDIATE")
             if new:
                 db.execute("INSERT INTO refs VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET target = excluded.target", (self.id, ref, new))
             else:
                 db.execute("DELETE FROM refs WHERE repository_id = ? AND name = ?", (self.id, ref))
             db.execute("INSERT INTO maintenance (repository_id, pushes_since) VALUES (?, 1) ON CONFLICT DO UPDATE SET pushes_since = pushes_since + 1", (self.id,))
-            db.close()
+            db.execute("UPDATE pushes SET state = 'done', finished_at = 1 WHERE id = ?", (number,))
+            db.execute("COMMIT")
+        db.close()
         return new
 
     def table(self, data=None):
