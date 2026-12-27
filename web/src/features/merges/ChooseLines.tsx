@@ -26,7 +26,7 @@ export function ChooseLines(props: { path: string; onChoose: (lines: Lines) => v
     <Menu
       kind="panel"
       align="end"
-      class="icon-button"
+      class="icon-button choose-button"
       label={t.commentOnFile({ path: props.path })}
       title={t.commentOnLines}
       button={<Icon name="comment" />}

@@ -62,8 +62,8 @@
   border-top: 1px solid var(--line);
 }
 .reviewers > li {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 0 var(--s3);
   min-height: 32px;
@@ -216,7 +216,6 @@
 }
 .talk {
   overflow: clip;
-  overflow-clip-margin: 4px;
   scroll-margin-block: 80px;
 }
 .talk:focus {
@@ -275,13 +274,25 @@
 .talk-deleted > [role='alert']:empty {
   display: none;
 }
-.talk-end > .line-form {
+.talk-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--s3);
+}
+.talk-form > .field.writing {
+  max-width: none;
+}
+.talk-end > .talk-form {
   flex: 1 1 100%;
   min-width: 0;
 }
 .talk-end:empty,
 .talk-end:not(:has(button, .notice)) {
   display: none;
+}
+/* A resolved one is only its head. */
+.talk > header:last-child {
+  border-bottom: 0;
 }
 .talk-new {
   padding: var(--s4);
@@ -323,6 +334,18 @@
 .outdated-talks > .talk {
   max-width: 860px;
 }
+/* One of the two, by what somebody has to point with. */
+.for-touch {
+  display: none;
+}
+@media (pointer: coarse) {
+  .for-touch {
+    display: inline;
+  }
+  .for-keys {
+    display: none;
+  }
+}
 /* Always at hand, at the lower edge of the window. */
 .review-bar {
   position: sticky;
@@ -349,6 +372,16 @@
   max-width: none;
 }
 @media (max-width: 640px) {
+  /* The name of a file and what one can do with it need a row each. */
+  .merge-files .diff-head {
+    flex-wrap: wrap;
+  }
+  .merge-files .diff-head h3 {
+    flex-basis: calc(100% - 110px);
+  }
+  .merge-files .diff-head-end {
+    margin-inline-start: auto;
+  }
   .merge-points > li {
     grid-template-columns: 22px minmax(0, 1fr);
   }
@@ -363,6 +396,7 @@
     padding: var(--s2) var(--s3);
   }
   .review-bar > p {
+    flex-basis: 140px;
     font-size: var(--t-small);
   }
 }

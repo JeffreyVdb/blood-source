@@ -47,7 +47,7 @@ export function LineForm(props: {
   });
   onSettled(() => writing.focus());
   return (
-    <form class="writing-form line-form" ref={draft.keep} onSubmit={submit} novalidate>
+    <form class="writing-form talk-form" ref={draft.keep} onSubmit={submit} novalidate>
       <DraftNote draft={draft} />
       <FormError text={at('form')} />
       <MarkdownEditor

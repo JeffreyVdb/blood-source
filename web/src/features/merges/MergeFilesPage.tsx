@@ -227,9 +227,17 @@ function Files(props: { data: MergeFilesData }) {
       <Show when={props.data.may.review}>
         <div class="review-bar">
           <p>
-            {props.data.talks.pending_review
-              ? t.reviewNotSent({ count: waiting() })
-              : t.howToComment}
+            <Show
+              when={props.data.talks.pending_review}
+              fallback={
+                <>
+                  <span class="for-keys">{t.howToComment}</span>
+                  <span class="for-touch">{t.howToTouch}</span>
+                </>
+              }
+            >
+              {t.reviewNotSent({ count: waiting() })}
+            </Show>
           </p>
           <button class="button" type="button" onClick={() => setReviewing(true)}>
             {props.data.talks.pending_review ? t.finishReview : t.giveReview}

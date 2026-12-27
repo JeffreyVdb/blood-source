@@ -9159,7 +9159,7 @@ msgid "Issues"
 msgstr ""
 
 msgctxt "repository-settings.issuesTitle"
-msgid "Issues and the board"
+msgid "Issues, merge requests and the board"
 msgstr ""
 
 #. Heading.
@@ -9209,6 +9209,28 @@ msgstr ""
 #. On a link.
 msgctxt "repository-settings.toMilestones"
 msgid "To the milestones"
+msgstr ""
+
+msgctxt "repository-settings.mergeRequests"
+msgid "Merge requests"
+msgstr ""
+
+msgctxt "repository-settings.mergeRequestsHint"
+msgid "To look at changes together before they go into a branch."
+msgstr ""
+
+#. The name of a part of the settings.
+msgctxt "repository-settings.merging"
+msgid "Merging"
+msgstr ""
+
+msgctxt "repository-settings.mergingTitle"
+msgid "Merging"
+msgstr ""
+
+#. The name of a part of the settings. What each of these is for is in branch-rules.
+msgctxt "repository-settings.branches"
+msgid "Protected branches"
 msgstr ""
 
 msgctxt "errors.usual-method-off"
@@ -9923,6 +9945,11 @@ msgctxt "merges.fromInto"
 msgid "From {from} into {into}"
 msgstr ""
 
+#. In a list, for a merge request that is a draft.
+msgctxt "merges.isDraft"
+msgid "Draft"
+msgstr ""
+
 msgctxt "new-merge.title"
 msgid "New merge request"
 msgstr ""
@@ -10562,6 +10589,11 @@ msgctxt "one-merge.close"
 msgid "Close the merge request"
 msgstr ""
 
+#. Below a diff, for fingers. The + is the sign on a button.
+msgctxt "one-merge.howToTouch"
+msgid "Tap the number of a line, then +, to comment on it."
+msgstr ""
+
 #. The headings of the part about merging. They say how things are.
 msgctxt "merging.isMerged"
 msgid "Merged"
@@ -10682,10 +10714,10 @@ msgctxt "merging.updateByRebase"
 msgid "Update by rebasing"
 msgstr ""
 
-#. {passed} is how many of all checks passed.
+#. All of them passed. With one check, there is no number.
 msgctxt "merging.checksPassed"
-msgid "{passed} of {count} check passed"
-msgid_plural "{passed} of {count} checks passed"
+msgid "The check passed"
+msgid_plural "All {count} checks passed"
 msgstr[0] ""
 msgstr[1] ""
 
@@ -10693,14 +10725,15 @@ msgctxt "merging.checksWarned"
 msgid "The checks passed with warnings"
 msgstr ""
 
+#. {passed} is how many of all checks passed.
 msgctxt "merging.checksRunning"
-msgid "{passed} of {count} check passed, and it is still running"
+msgid "The check is still running"
 msgid_plural "{passed} of {count} checks passed, and some are still running"
 msgstr[0] ""
 msgstr[1] ""
 
 msgctxt "merging.checksFailed"
-msgid "{passed} of {count} check passed"
+msgid "The check failed"
 msgid_plural "{passed} of {count} checks passed, and some failed"
 msgstr[0] ""
 msgstr[1] ""
@@ -10912,4 +10945,423 @@ msgstr ""
 
 msgctxt "merging.markMerged"
 msgid "Mark it as merged"
+msgstr ""
+
+#. Which of the ways to merge people can choose from. Their names are in “merging”.
+msgctxt "merging-settings.ways"
+msgid "Ways to merge"
+msgstr ""
+
+msgctxt "merging-settings.waysAbout"
+msgid "Whoever merges chooses one of these."
+msgstr ""
+
+msgctxt "merging-settings.byHand"
+msgid "Marked as merged by hand"
+msgstr ""
+
+msgctxt "merging-settings.byHandAbout"
+msgid "For changes that somebody merged elsewhere and pushed. The merge request is closed as merged, and nothing else happens."
+msgstr ""
+
+msgctxt "merging-settings.findByHand"
+msgid "Notice merges that were done by hand"
+msgstr ""
+
+msgctxt "merging-settings.findByHandAbout"
+msgid "When all commits of a merge request reach the branch with a push, it counts as merged."
+msgstr ""
+
+msgctxt "merging-settings.defaultWay"
+msgid "Offered first"
+msgstr ""
+
+msgctxt "merging-settings.defaultWayAbout"
+msgid "Has to be one of those that are allowed."
+msgstr ""
+
+msgctxt "merging-settings.allowOne"
+msgid "Allow at least one way to merge."
+msgstr ""
+
+msgctxt "merging-settings.defaultIsAllowed"
+msgid "This way is not allowed. Allow it above, or choose another one."
+msgstr ""
+
+msgctxt "merging-settings.updating"
+msgid "Updating a merge request"
+msgstr ""
+
+msgctxt "merging-settings.updatingAbout"
+msgid "When the branch to merge into has new commits, they can be brought into the other one."
+msgstr ""
+
+msgctxt "merging-settings.rebaseUpdate"
+msgid "Allow rebasing"
+msgstr ""
+
+msgctxt "merging-settings.rebaseUpdateAbout"
+msgid "Rebasing makes the commits again and forces the branch. Whoever has it on their computer has to take it over."
+msgstr ""
+
+msgctxt "merging-settings.defaultUpdate"
+msgid "Offered first"
+msgstr ""
+
+msgctxt "merging-settings.updateMerge"
+msgid "Merging"
+msgstr ""
+
+msgctxt "merging-settings.updateRebase"
+msgid "Rebasing"
+msgstr ""
+
+msgctxt "merging-settings.beginWith"
+msgid "Usually"
+msgstr ""
+
+msgctxt "merging-settings.beginWithAbout"
+msgid "What is chosen at first. It can be changed for each merge request."
+msgstr ""
+
+msgctxt "merging-settings.deleteBranch"
+msgid "Delete the branch after the merge"
+msgstr ""
+
+msgctxt "merging-settings.deleteBranchAbout"
+msgid "It can be brought back from the merge request."
+msgstr ""
+
+msgctxt "merging-settings.maintainers"
+msgid "Let maintainers push to branches of forks"
+msgstr ""
+
+msgctxt "merging-settings.maintainersAbout"
+msgid "So they can correct something small themselves. Whoever opens the merge request decides."
+msgstr ""
+
+msgctxt "merging-settings.blanks"
+msgid "Ignore spaces and tabs in conflicts"
+msgstr ""
+
+msgctxt "merging-settings.blanksAbout"
+msgid "Two changes of the same line are no conflict if only spaces or tabs differ."
+msgstr ""
+
+msgctxt "merging-settings.saved"
+msgid "The settings for merging are saved."
+msgstr ""
+
+msgctxt "merging-settings.archived"
+msgid "This repository is archived, so nothing is merged."
+msgstr ""
+
+msgctxt "branch-rules.title"
+msgid "Rules"
+msgstr ""
+
+msgctxt "branch-rules.about"
+msgid "A rule says who may push to a branch, and what a merge request needs before it is merged into it. A protected branch cannot be deleted or forced unless its rule says so."
+msgstr ""
+
+msgctxt "branch-rules.archived"
+msgid "This repository is archived, so nobody can change its rules or its branches."
+msgstr ""
+
+msgctxt "branch-rules.none"
+msgid "No branch is protected. Everybody who may write can push to each of them."
+msgstr ""
+
+msgctxt "branch-rules.add"
+msgid "Protect a branch"
+msgstr ""
+
+msgctxt "branch-rules.change"
+msgid "Change"
+msgstr ""
+
+#. The same for screen readers. {name} is a branch or a pattern such as release/*.
+msgctxt "branch-rules.changeRule"
+msgid "Change the rule for {name}"
+msgstr ""
+
+msgctxt "branch-rules.moreFor"
+msgid "More for {name}"
+msgstr ""
+
+msgctxt "branch-rules.moveUp"
+msgid "Move up"
+msgstr ""
+
+msgctxt "branch-rules.moveDown"
+msgid "Move down"
+msgstr ""
+
+msgctxt "branch-rules.order"
+msgid "A rule with the exact name of a branch comes first. Among patterns, the upper one counts."
+msgstr ""
+
+msgctxt "branch-rules.orderSaved"
+msgid "The order is saved."
+msgstr ""
+
+msgctxt "branch-rules.deleteIt"
+msgid "Delete the rule"
+msgstr ""
+
+msgctxt "branch-rules.deleteTitle"
+msgid "Delete the rule for {name}?"
+msgstr ""
+
+msgctxt "branch-rules.deleteAbout"
+msgid "From then on, everybody who may write can push to these branches, force them and delete them, unless another rule fits."
+msgstr ""
+
+msgctxt "branch-rules.deleted"
+msgid "The rule is deleted."
+msgstr ""
+
+#. These sentences stand one after the other below the name of a rule.
+msgctxt "branch-rules.pushNobody"
+msgid "Nobody pushes directly."
+msgstr ""
+
+msgctxt "branch-rules.pushWriters"
+msgid "Everybody who may write can push."
+msgstr ""
+
+msgctxt "branch-rules.pushListed"
+msgid "Only some may push."
+msgstr ""
+
+msgctxt "branch-rules.needsApprovals"
+msgid "A merge needs {count} approval."
+msgid_plural "A merge needs {count} approvals."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "branch-rules.needsChecks"
+msgid "{count} check has to pass: {names}."
+msgid_plural "{count} checks have to pass: {names}."
+msgstr[0] ""
+msgstr[1] ""
+
+msgctxt "branch-rules.needsAllChecks"
+msgid "All checks have to pass."
+msgstr ""
+
+msgctxt "branch-rules.guardsFiles"
+msgid "Some files cannot be changed."
+msgstr ""
+
+msgctxt "branch-rules.newRule"
+msgid "A new rule"
+msgstr ""
+
+#. <name/> is a branch or a pattern.
+msgctxt "branch-rules.ruleFor"
+msgid "The rule for <name/>"
+msgstr ""
+
+msgctxt "branch-rules.name"
+msgid "Branch or pattern"
+msgstr ""
+
+msgctxt "branch-rules.nameHint"
+msgid "release/* fits all branches directly below release/. Two stars fit any number of parts."
+msgstr ""
+
+msgctxt "branch-rules.enterName"
+msgid "Enter the name of a branch or a pattern."
+msgstr ""
+
+msgctxt "branch-rules.enterNumber"
+msgid "Enter a number, or 0 for none."
+msgstr ""
+
+msgctxt "branch-rules.enterSomebody"
+msgid "Choose somebody below, or something else here."
+msgstr ""
+
+msgctxt "branch-rules.pushing"
+msgid "Pushing"
+msgstr ""
+
+msgctxt "branch-rules.mayPush"
+msgid "Who may push directly?"
+msgstr ""
+
+msgctxt "branch-rules.mayPushHint"
+msgid "Merge requests are merged by other rules, which are below."
+msgstr ""
+
+msgctxt "branch-rules.mayForce"
+msgid "Who may force it?"
+msgstr ""
+
+msgctxt "branch-rules.mayForceHint"
+msgid "Forcing can throw commits away. It needs the right to push, too."
+msgstr ""
+
+msgctxt "branch-rules.mayDelete"
+msgid "Who may delete it?"
+msgstr ""
+
+#. Answers to “Who may …?”
+msgctxt "branch-rules.nobody"
+msgid "Nobody"
+msgstr ""
+
+msgctxt "branch-rules.writers"
+msgid "Everybody who may write"
+msgstr ""
+
+msgctxt "branch-rules.onlyListed"
+msgid "Only certain people and teams"
+msgstr ""
+
+msgctxt "branch-rules.nobodyElse"
+msgid "Nobody else"
+msgstr ""
+
+msgctxt "branch-rules.merging"
+msgid "Merging"
+msgstr ""
+
+msgctxt "branch-rules.mayMerge"
+msgid "Who may merge into it?"
+msgstr ""
+
+msgctxt "branch-rules.approvals"
+msgid "How many approvals does it need?"
+msgstr ""
+
+msgctxt "branch-rules.approvalsHint"
+msgid "The author of a merge request does not count."
+msgstr ""
+
+msgctxt "branch-rules.whoCounts"
+msgid "Whose approval counts?"
+msgstr ""
+
+msgctxt "branch-rules.blockOnChanges"
+msgid "Wait while somebody asks for changes"
+msgstr ""
+
+msgctxt "branch-rules.blockOnRequests"
+msgid "Wait for everybody who was asked for a review"
+msgstr ""
+
+msgctxt "branch-rules.blockOnOutdated"
+msgid "Ask for the last commits of the branch before a merge"
+msgstr ""
+
+msgctxt "branch-rules.dismissStale"
+msgid "Dismiss approvals when new commits come"
+msgstr ""
+
+msgctxt "branch-rules.dismissStaleHint"
+msgid "Whoever approved has to look again."
+msgstr ""
+
+msgctxt "branch-rules.ignoreStale"
+msgid "Do not count approvals of older commits"
+msgstr ""
+
+msgctxt "branch-rules.ignoreStaleHint"
+msgid "They stay, and count again if the branch goes back to those commits."
+msgstr ""
+
+msgctxt "branch-rules.checks"
+msgid "Checks"
+msgstr ""
+
+msgctxt "branch-rules.needChecks"
+msgid "Checks have to pass"
+msgstr ""
+
+msgctxt "branch-rules.needChecksHint"
+msgid "Without names below, all that reported have to."
+msgstr ""
+
+msgctxt "branch-rules.whichChecks"
+msgid "Which ones?"
+msgstr ""
+
+msgctxt "branch-rules.whichChecksHint"
+msgid "One name in each line. A star stands for anything but a slash."
+msgstr ""
+
+msgctxt "branch-rules.knownChecks"
+msgid "Reported lately:"
+msgstr ""
+
+msgctxt "branch-rules.addCheck"
+msgid "Add the check {name}"
+msgstr ""
+
+msgctxt "branch-rules.files"
+msgid "Files"
+msgstr ""
+
+msgctxt "branch-rules.guarded"
+msgid "Files that nobody may change"
+msgstr ""
+
+msgctxt "branch-rules.guardedHint"
+msgid "Patterns with semicolons between them, such as LICENSE;ci/**"
+msgstr ""
+
+msgctxt "branch-rules.free"
+msgid "Files that everybody who may write can always change"
+msgstr ""
+
+msgctxt "branch-rules.freeHint"
+msgid "A push that changes only these is let through."
+msgstr ""
+
+msgctxt "branch-rules.exceptions"
+msgid "Exceptions"
+msgstr ""
+
+msgctxt "branch-rules.forAdmins"
+msgid "The rule holds for administrators, too"
+msgstr ""
+
+msgctxt "branch-rules.forAdminsHint"
+msgid "Without this, whoever administers the repository can merge against the rule, after a question. Pushes follow the rule for everybody."
+msgstr ""
+
+msgctxt "branch-rules.mayBypass"
+msgid "Who else may merge against the rule?"
+msgstr ""
+
+#. The name of a list of people for screen readers. {what} is a question from above.
+msgctxt "branch-rules.listOf"
+msgid "People and teams: {what}"
+msgstr ""
+
+msgctxt "branch-rules.nobodyListed"
+msgid "Nobody yet."
+msgstr ""
+
+msgctxt "branch-rules.choosePeople"
+msgid "Choose people and teams"
+msgstr ""
+
+msgctxt "branch-rules.nobodyToChoose"
+msgid "Nobody else may write to this repository."
+msgstr ""
+
+#. {name} is the name of a team.
+msgctxt "branch-rules.team"
+msgid "Team {name}"
+msgstr ""
+
+msgctxt "branch-rules.protect"
+msgid "Protect"
+msgstr ""
+
+msgctxt "branch-rules.saved"
+msgid "The rule is saved."
 msgstr ""

@@ -259,6 +259,7 @@
   align-items: center;
   justify-content: center;
   gap: var(--s2);
+  flex: none;
   min-width: 32px;
   height: 28px;
   padding: 0 var(--s2);
@@ -372,7 +373,7 @@
   }
   /* The name needs the room. */
   .diff-head > .small,
-  .diff-head-end > button {
+  .diff-head-end > button:not(.choose-button) {
     display: none;
   }
   .old-path,
@@ -395,7 +396,8 @@
 
 /* What a review says between the lines. It stays in view while long lines move sideways. */
 .diff-notes {
-  min-height: calc(var(--beside, 0) * 1px);
+  /* Its own lines count, too. */
+  min-height: calc(var(--beside, 0) * 1px + 2px);
   border-block: 1px solid var(--line);
   background: var(--ground);
   color: var(--ink);

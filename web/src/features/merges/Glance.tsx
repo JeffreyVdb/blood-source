@@ -23,6 +23,9 @@ export function Glance(props: { of: MergeLine }) {
   const isOpen = () => props.of.state === 'open';
   return (
     <>
+      <Show when={isOpen() && props.of.draft}>
+        <State name="skipped" word={t.isDraft} />
+      </Show>
       <Show when={isOpen() && checks()}>
         {(words) => <State name={LOOKS[props.of.checks as CheckState]} word={words()} />}
       </Show>

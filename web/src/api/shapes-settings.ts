@@ -284,3 +284,71 @@ export interface ServerData extends OfSite {
 
 export type Administration =
   PeopleData | PersonData | InvitationsData | RepositoriesData | ServerData;
+
+export type MergeMethod = 'merge' | 'rebase' | 'rebase-merge' | 'squash' | 'fast-forward-only';
+
+/** `/{owner}/{repo}/settings/merging`, with the names under which the API changes them. */
+export interface MergingData extends OfRepo {
+  section: 'merging';
+  merging: {
+    allow_merge_commits: boolean;
+    allow_rebase: boolean;
+    allow_rebase_explicit: boolean;
+    allow_squash_merge: boolean;
+    allow_fast_forward_only_merge: boolean;
+    allow_manual_merge: boolean;
+    autodetect_manual_merge: boolean;
+    allow_rebase_update: boolean;
+    default_merge_style: MergeMethod;
+    default_update_style: 'merge' | 'rebase';
+    default_delete_branch_after_merge: boolean;
+    default_allow_maintainer_edit: boolean;
+    ignore_whitespace_conflicts: boolean;
+  };
+}
+
+/** What a rule says about a branch, or about all whose names fit a pattern. */
+export interface BranchRule {
+  id: number;
+  rule_name: string;
+  enable_push: boolean;
+  enable_push_whitelist: boolean;
+  push_whitelist_usernames: string[];
+  push_whitelist_teams: string[];
+  enable_force_push: boolean;
+  enable_force_push_allowlist: boolean;
+  force_push_allowlist_usernames: string[];
+  force_push_allowlist_teams: string[];
+  enable_deletion: boolean;
+  enable_deletion_allowlist: boolean;
+  deletion_allowlist_usernames: string[];
+  deletion_allowlist_teams: string[];
+  enable_merge_whitelist: boolean;
+  merge_whitelist_usernames: string[];
+  merge_whitelist_teams: string[];
+  enable_bypass_allowlist: boolean;
+  bypass_allowlist_usernames: string[];
+  bypass_allowlist_teams: string[];
+  enable_approvals_whitelist: boolean;
+  approvals_whitelist_username: string[];
+  approvals_whitelist_teams: string[];
+  required_approvals: number;
+  enable_status_check: boolean;
+  status_check_contexts: string[];
+  block_on_rejected_reviews: boolean;
+  block_on_official_review_requests: boolean;
+  block_on_outdated_branch: boolean;
+  dismiss_stale_approvals: boolean;
+  ignore_stale_approvals: boolean;
+  protected_file_patterns: string;
+  unprotected_file_patterns: string;
+  apply_to_admins: boolean;
+}
+
+/** `/{owner}/{repo}/settings/branches`. */
+export interface BranchesData extends OfRepo {
+  section: 'branches';
+  rules: BranchRule[];
+  /** Names of checks that reported lately. */
+  checks: string[];
+}
