@@ -962,7 +962,7 @@ class Fj(Case):
         self.create()
         one = "repos/bob/tool"
         # It is his own.
-        self.runs("repo", "fork", "bob/tool", "--name", "f", asks=[("POST", f"{one}/forks", 422)], says="belong to somebody else", code=1)
+        self.runs("repo", "fork", "bob/tool", "--name", "f", asks=[("POST", f"{one}/forks", 422)], says="cannot belong to the same account", code=1)
         self.create("gear", "carol", auto_init=True)
         self.runs("repo", "fork", "carol/gear", "--name", "f", asks=[("POST", "repos/carol/gear/forks", 202)])
         self.assertEqual(self.ask("bob", "GET", "repos/bob/f")["parent"]["full_name"], "carol/gear")
