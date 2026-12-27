@@ -16,6 +16,7 @@ Read before you start:
 
 - **Never lose data.** The rules in [docs/PLAN.md](docs/PLAN.md#data-is-never-lost) outrank features and dates.
 - **Never read or translate Forgejo's source.** It is GPL v3 or later, this repository is MIT. Use its documentation, its API description and what a running server does. The same goes for its runner until its licence has been checked. Zoekt is Apache 2.0 and may be used, with its notice kept.
+- **Never copy without saying so.** Anything from elsewhere, even one function or table, keeps its licence, author and address. Which licences are allowed is in [docs/PLAN.md](docs/PLAN.md#other-peoples-work). No licence means no copying.
 - Do not claim compatibility, speed or size that no test or measurement shows.
 - "Blood Source" in titles, `blood-source` for the binary, repository and commands.
 - After changing a colour, run `design/check-colors.py`.
