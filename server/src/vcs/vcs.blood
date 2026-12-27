@@ -64,6 +64,11 @@ pub shareable service VersionControl {
     /// With a path, only those that changed it. Stops counting at `most`.
     fn count_commits(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count fails { Error };
     fn compare(repo: Repository, base: ObjectId, head: ObjectId) -> Comparison fails { Error };
+    /// The authors of all commits that `from` leads to and `without` does not. [[Engine.halt]] ends it.
+    fn open_authors(repo: Repository, from: ObjectId, without: Option<ObjectId>) -> AuthorStream fails { Error };
+    /// The next ones, in no particular order. None is the end, and everything was fine.
+    fn read_authors(mut a: AuthorStream) -> Vec<Authored> fails { Error };
+    fn close_authors(move a: AuthorStream);
     fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error };
     /// Whether `old` led to `new`: moving a branch from one to the other loses nothing.
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error };
@@ -173,6 +178,9 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
         count_history(repo, from, without, path, most)?
     }
     fn compare(repo: Repository, base: ObjectId, head: ObjectId) -> Comparison fails { Error } { compare_commits(repo, base, head)? }
+    fn open_authors(repo: Repository, from: ObjectId, without: Option<ObjectId>) -> AuthorStream fails { Error } { stream_authors(repo, from, without)? }
+    fn read_authors(mut a: AuthorStream) -> Vec<Authored> fails { Error } { next_authors(mut a)? }
+    fn close_authors(move a: AuthorStream) { close_author_stream(move a) }
     fn merge_base(repo: Repository, a: ObjectId, b: ObjectId) -> Option<ObjectId> fails { Error } { find_merge_base(repo, a, b)? }
     fn is_ancestor(repo: Repository, old: ObjectId, new: ObjectId) -> bool fails { Error } { leads_to(repo, old, new)? }
     fn contains_commit(repo: Repository, new: ObjectId, old: ObjectId) -> bool fails { Error } { both_lead_to(repo, old, new)? }
