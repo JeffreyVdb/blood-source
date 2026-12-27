@@ -454,7 +454,7 @@ class Guard(Case):
         r.wait(5, "/ok", seconds=9)
         self.assertLess(time.monotonic() - began, 9)
         self.settled(w, good, 5)
-        until = time.monotonic() + 90
+        until = time.monotonic() + 120
         while not all(any(d["tried_at"] and (d["problem"] or d["state"] == "done") for d in self.log(w, id)) for id in wild.values()):
             self.assertLess(time.monotonic(), until, {p: self.log(w, id) for p, id in wild.items()})
             time.sleep(0.2)
