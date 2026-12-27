@@ -47,6 +47,20 @@ pub layer Orders.Live: Orders {
     fn finish(number: i64) { all.with_mutex({ mut v => close_order(mut v, number) }) }
 }
 
+/// The same list, for a server: an order that is given or finished rings the bell.
+pub layer Orders.Ringing: Orders needs { Orders, bs.store.Bell } {
+    fn place(repositories: Vec<i64>, full: bool) -> i64 {
+        let number = Orders.place(repositories, full)
+        bs.store.Bell.ring(bs.store.NEW_ORDERS)
+        number
+    }
+    fn finish(number: i64) {
+        Orders.finish(number)
+        bs.store.Bell.ring(bs.store.NEW_ORDERS)
+    }
+    ..
+}
+
 priv fn new_orders() -> std.sync.Shared<std.sync.Mutex<Vec<Order>>> { std.sync.Shared.new_mutex<Vec<Order>>([]) }
 priv fn drop_orders(move o: std.sync.Shared<std.sync.Mutex<Vec<Order>>>) { std.sync.Shared.release_mutex(move o) }
 

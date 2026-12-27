@@ -79,6 +79,13 @@ bad-text {"what":"token-name","most":100} The name of a token has more than 100 
 bad-update-style {} The usual way to update can be merge or rebase.
 bad-verdict {} A review can be a comment, an approval or a request for changes.
 bad-visibility {} The visibility can be public or private.
+bad-webhook-content-type {} The content type of a webhook is json or form.
+bad-webhook-filter {} This cannot be a pattern for branches. * stands for anything but /, ** for anything, and {a,b} for one of several. The characters ? [ ] and \ are not possible.
+bad-webhook-header {"most":1000} The authorization header can have at most 1000 characters, all of them visible ASCII.
+bad-webhook-method {} A webhook is sent with POST or GET, and one of the type gogs with POST only.
+bad-webhook-name {"most":255} The name of a webhook can have at most 255 bytes, in one line.
+bad-webhook-secret {"most":1000} The secret of a webhook can have at most 1000 bytes.
+bad-webhook-url {"most":2048} The address of a webhook has to begin with https:// or http://, with at most 2048 characters, all of them ASCII, and without a user name, a password or a #.
 bad-website {"of":"account"} The website has to begin with https:// or http://, with at most 255 characters and no spaces.
 bad-website {"of":"repository"} The website has to begin with http:// or https://.
 bad-year {} The year has to be a number from 1970 to 2099.
@@ -272,6 +279,7 @@ reviews-open {} Somebody who was asked for a review has not given one yet.
 rule-exists {} There is a rule for this name or pattern already. Change that one.
 rule-not-enforced {"field":"require_signed_commits"} Blood Source cannot enforce require_signed_commits yet, so nothing was saved. Switch it off or leave it out.
 same-branches {} A merge request needs two different branches.
+secret-key-unusable {} The server cannot keep secrets, because its key for them is missing or damaged. Whoever runs it finds the reason with blood-source doctor.
 server-failed {} The server could not do this. Its log says why.
 server-mistake {} The server made a mistake.
 server-stopping {} The server is stopping.
@@ -313,12 +321,16 @@ too-many {"what":"labels","most":50} There can be at most 50 labels.
 too-many {"what":"pinned-issues","most":50} There can be at most 50 pinned issues.
 too-many {"what":"pinned-merge-requests","most":50} There can be at most 50 pinned merge requests.
 too-many {"what":"review-comments","most":50} There can be at most 50 comments in one request.
+too-many {"what":"webhooks","most":50} There can be at most 50 webhooks in one place.
 too-many-attempts {"seconds":7} Too many failed attempts. Try again in 7 seconds.
 too-many-checks {"most":1000} One commit can have at most 1000 different contexts.
 too-many-files {} At most 50 files can be asked for at once.
 took-too-long {} This took too long. Ask for less at once, or try again.
 update-method-off {} Updating by rebase is not allowed here, so it cannot be the usual way.
 usual-method-off {} The usual way to merge has to be one that is allowed.
+webhook-event-unknown {"event":"wiki"} Blood Source has no event wiki, so nothing was saved. Leave it out.
+webhook-internal {"host":"localhost"} localhost leads to an internal address, and webhooks may not go there. Whoever runs the server can allow it with webhooks.allowed_hosts.
+webhook-kind-unknown {"kind":"telegram"} Blood Source has no webhooks of the type telegram. It has forgejo, gitea and gogs.
 wrong-account-kind {} This is not possible for this kind of account.
 wrong-kind {} This exists, but it is of another kind, for example a file where a directory was asked for.
 wrong-password {} The name or the password is wrong.

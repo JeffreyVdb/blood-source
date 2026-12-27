@@ -150,7 +150,8 @@ class Pushes(Case):
         tip, wanted, n, kills, behind = self.commit("start"), {}, 0, 0, 0
         self.push("bob/x", tip)
         end = time.monotonic() + SECONDS
-        while time.monotonic() < end and n < 390:
+        # A busy machine needs longer for as many.
+        while (time.monotonic() < end or len(wanted) <= 20 and time.monotonic() < end + 3 * SECONDS) and n < 390:
             killer = threading.Timer(choose.uniform(0.05, 0.8), self.w.server.kill)
             killer.start()
             while self.w.server.process.poll() is None and n < 390:

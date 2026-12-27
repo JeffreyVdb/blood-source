@@ -39,7 +39,7 @@ pub fn verify(path: str, tmp: Option<str>, git: bs.vcs.EngineOptions) -> Verifie
         }
     }
     if manifest is .Some(m) {
-        for d in m.damaged { problems.push("This repository was damaged before the backup was made: ${d.words()}") }
+        for d in m.damaged { problems.push("This was damaged before the backup was made: ${d.words()}") }
     }
     let (created, schema, files, bytes) = match manifest {
         .Some(m) => (Option<str>.Some(bs.system.without_hazards(m.created)), Option<i64>.Some(m.schema), m.files.len(), m.bytes()),
@@ -56,7 +56,7 @@ pub struct Restored {
     pub schema: i64,
     pub files: u64,
     pub bytes: u64,
-    /// Repositories that were damaged before the backup was made, so that only a part of each is there.
+    /// What was damaged before the backup was made, so that only a part of each is there.
     pub damaged: Vec<Damaged>,
 }
 

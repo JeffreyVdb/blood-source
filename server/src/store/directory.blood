@@ -12,6 +12,8 @@ pub struct Layout {
     /// Names the installation. It is there once a database is, so a database that went missing is
     /// noticed. See `identity.blood`.
     pub identity: str,
+    /// What encrypts secrets in the database. See `secret_key.blood`.
+    pub secret_key: str,
     /// Is there from the first moment of a restore until everything is in place.
     pub restoring: str,
     /// The Git repositories. See [[Layout.repository]].
@@ -28,6 +30,7 @@ pub fn Layout.new(dir: str) -> Layout {
         snapshots: std.path.join(dir, "snapshots"),
         tmp: std.path.join(dir, "tmp"),
         identity: std.path.join(dir, "installation"),
+        secret_key: std.path.join(dir, "secret-key"),
         restoring: std.path.join(dir, "restore-unfinished"),
         repositories: std.path.join(dir, "repositories"),
         leash: std.path.join(dir, "git.lock"),
@@ -213,7 +216,7 @@ priv fn bad_file(path: str, user: u32) -> Option<BadFile> needs { std.sys.Fs, st
 /// ever deleted.
 pub fn is_temporary(name: str) -> bool {
     if is_new_repository(name) { return true }
-    for ours in [NEW_DATABASE, NEW_SNAPSHOT, NEW_IDENTITY] {
+    for ours in [NEW_DATABASE, NEW_SNAPSHOT, NEW_IDENTITY, NEW_KEY] {
         if name == ours { return true }
         for end in BESIDE { if name == "$ours$end" { return true } }
     }
@@ -226,6 +229,7 @@ priv fn is_new_repository(name: str) -> bool { name.ends_with(".git") && is_stor
 priv const NEW_DATABASE: str = "new.db"
 priv const NEW_SNAPSHOT: str = "snapshot.db"
 priv const NEW_IDENTITY: str = "installation"
+priv const NEW_KEY: str = "secret-key"
 
 /// Removes the repositories in `tmp` that an earlier process began, and answers how many stay. A Git
 /// that outlived a killed server can still be writing one of them. That must not keep anybody from

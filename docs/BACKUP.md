@@ -20,6 +20,7 @@ This makes a new directory, named after the time in UTC:
   manifest.json              what is in the backup, with the size and hash of every file
   manifest.sha256            the hash of manifest.json
   database/blood-source.db   the database
+  secrets/secret-key         the key for secrets of webhooks in the database
   repositories/ab/ab….git/   every repository, also deleted ones that can still be brought back
 ```
 
@@ -43,11 +44,13 @@ Git never changes the large files of a repository, its packs. If the newest back
 - When you copy backups to another place, tell the tool to keep hard links, as `rsync -aH` does. Otherwise each copy has its full size.
 - If the file system has no hard links, every backup is a full copy.
 
-### If a repository is damaged
+### If something is damaged
 
 One damaged repository does not stop the backup of all others. The backup is made with what can still be read. The command names the repository and what is wrong, and the exit code is 3. As long as that is so, `--keep` deletes nothing: an older backup may have the repository whole. Such a backup does not count for `--keep` later either.
 
-**A backup holds all of the server's data.** Only its owner can read it. Keep it that way when you copy it, and encrypt it if it goes to somebody else's machine.
+The same goes for the file `secret-key`, if it is missing or damaged and webhooks in the database need it. A backup without it can be restored: all is there except the secrets of webhooks.
+
+**A backup holds all of the server's data**, and the key for the secrets in it. Only its owner can read it. Keep it that way when you copy it, and encrypt it if it goes to somebody else's machine.
 
 ## Make one every night
 
@@ -195,7 +198,7 @@ Never put a backup or a snapshot next to an old `-wal` file: the two do not belo
 blood-source doctor --backups /srv/backup
 ```
 
-It changes nothing and works while the server runs. It looks at the data directory, the free space, the database, the file `installation`, the newest snapshot, files left in `tmp/`, the repositories, Git, and OpenSSL. With `--backups` it also looks for the newest backup and for unfinished ones. The exit code is 3 when it finds a problem.
+It changes nothing and works while the server runs. It looks at the data directory, the free space, the database, the files `installation` and `secret-key`, the newest snapshot, files left in `tmp/`, the repositories, Git, and OpenSSL. With `--backups` it also looks for the newest backup and for unfinished ones. The exit code is 3 when it finds a problem.
 
 For repositories it looks for directories that are missing or that nobody uses, refs that differ from what the database says, locks that a crash left, wrong modes and owners, maintenance that fails, and commits that are not counted. `doctor --full` also lets Git read every object, which can take long.
 

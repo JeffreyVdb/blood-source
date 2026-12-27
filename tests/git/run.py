@@ -268,6 +268,13 @@ class Formats(Case):
     def directories(self, w):
         return {p.name for p in (w.data / "repositories").glob("*/*.git")}
 
+    def clean_up_at_the_start(self, w):
+        """The clean-up comes every hour. With this it comes when the server starts, which has to be stopped now."""
+        db = sqlite3.connect(w.data / "blood-source.db")
+        with db:
+            db.execute("UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
+        db.close()
+
     def purges(self, w):
         return [f"{key}.git" for (key,) in w.query("SELECT storage_key FROM purges")]
 
@@ -309,6 +316,7 @@ class Formats(Case):
         self.assertEqual(len(self.purges(w)), left)
         w.server.stop()
         self.assertEqual(w.server.problems(), [])
+        self.clean_up_at_the_start(w)
         w.start()
         # Each of them is several writes that wait for the disk, which other tests fill meanwhile.
         until(lambda: not self.purges(w), 90, lambda: (self.purges(w), w.server.lines[-20:]))
@@ -420,6 +428,9 @@ class Formats(Case):
         w.git("bob", "push", "-q", w.url("bob/tool", "bob", way), "main", cwd=here)
         self.assertEqual((w.format(r), len(w.check(r))), ("sha256", 1))
         if moved:
+            w.server.stop()
+            self.clean_up_at_the_start(w)
+            w.start()
             until(lambda: not self.purges(w) and not old.exists())
         w.server.stop()
 

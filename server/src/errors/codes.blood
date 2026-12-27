@@ -187,6 +187,20 @@ pub enum Code {
     BadCheckAddress { most: u64 },
     TooManyChecks { most: u64 },
 
+    // Webhooks
+    BadHookUrl { most: u64 },
+    /// `host` is a name or address as it was sent.
+    HookInternal { host: str },
+    HookKind { kind: str },
+    HookEvent { event: str },
+    BadHookMethod,
+    BadHookContentType,
+    BadHookFilter,
+    BadHookHeader { most: u64 },
+    BadHookSecret { most: u64 },
+    BadHookName { most: u64 },
+    NoSecretKey,
+
     // Files
     NoSuchFile,
     FileExists,
@@ -498,6 +512,19 @@ pub fn Code.said(c: Code) -> Said {
         .BadCheckName { most } => said_with("bad-check-name", [("most", .Count(most.to_i64()))], "The context can have at most $most bytes on one line."),
         .BadCheckAddress { most } => said_with("bad-check-address", [("most", .Count(most.to_i64()))], "The field target_url has to be an address that begins with https:// or http://, with at most $most bytes and no spaces."),
         .TooManyChecks { most } => said_with("too-many-checks", [("most", .Count(most.to_i64()))], "One commit can have at most $most different contexts."),
+
+        // Webhooks
+        .BadHookUrl { most } => said_with("bad-webhook-url", [("most", .Count(most.to_i64()))], "The address of a webhook has to begin with https:// or http://, with at most $most characters, all of them ASCII, and without a user name, a password or a #."),
+        .HookInternal { host } => said_with("webhook-internal", [("host", .Word(host.clone()))], "$host leads to an internal address, and webhooks may not go there. Whoever runs the server can allow it with webhooks.allowed_hosts."),
+        .HookKind { kind } => said_with("webhook-kind-unknown", [("kind", .Word(kind.clone()))], "Blood Source has no webhooks of the type $kind. It has forgejo, gitea and gogs."),
+        .HookEvent { event } => said_with("webhook-event-unknown", [("event", .Word(event.clone()))], "Blood Source has no event $event, so nothing was saved. Leave it out."),
+        .BadHookMethod => said("bad-webhook-method", "A webhook is sent with POST or GET, and one of the type gogs with POST only."),
+        .BadHookContentType => said("bad-webhook-content-type", "The content type of a webhook is json or form."),
+        .BadHookFilter => said("bad-webhook-filter", "This cannot be a pattern for branches. * stands for anything but /, ** for anything, and {a,b} for one of several. The characters ? [ ] and \\ are not possible."),
+        .BadHookHeader { most } => said_with("bad-webhook-header", [("most", .Count(most.to_i64()))], "The authorization header can have at most $most characters, all of them visible ASCII."),
+        .BadHookSecret { most } => said_with("bad-webhook-secret", [("most", .Count(most.to_i64()))], "The secret of a webhook can have at most $most bytes."),
+        .BadHookName { most } => said_with("bad-webhook-name", [("most", .Count(most.to_i64()))], "The name of a webhook can have at most $most bytes, in one line."),
+        .NoSecretKey => said("secret-key-unusable", "The server cannot keep secrets, because its key for them is missing or damaged. Whoever runs it finds the reason with blood-source doctor."),
 
         // Files
         .NoSuchFile => said("no-such-file", "There is no such file."),

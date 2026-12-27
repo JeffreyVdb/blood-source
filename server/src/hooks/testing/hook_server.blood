@@ -1,0 +1,21 @@
+/// A program for `tests/hooks`: `blood-source` that waits less between the tries of a webhook. It is not
+/// part of `blood-source`, where [[bs.hooks.Pace]] is always `Usual`.
+///
+/// `BLOOD_SOURCE_TEST_PACE` is how many times faster it is.
+namespace bs.testing.hook_server
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.Host, std.os.Libc, std.tasks.PoolTasks, copenssl.Sys, csqlite.Sys, httpd.Sys, httpd.Io.Live,
+        bs.assets.Packed, bs.ops.Disk, bs.link.Users, bs.vcs.Sys, bs.tasks.More.None,
+    } {
+        let times = std.num.parse_i64(std.sys.Env.var("BLOOD_SOURCE_TEST_PACE") ?? "") ?? 1
+        provide { Faster(std.num.max(times, 1)) } {
+            provide { bs.system.LogOutput(.Info, bs.system.log_shape(.Text)) } { bs.cli.run() }
+        }
+    }
+}
+
+priv layer Faster(times: i64): bs.hooks.Pace {
+    fn wait(ms: i64) -> i64 { ms / times }
+}

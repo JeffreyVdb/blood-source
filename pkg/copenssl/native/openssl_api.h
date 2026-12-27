@@ -35,6 +35,8 @@ typedef struct bio_method_st BIO_METHOD;
 typedef struct bio_st BIO;
 typedef struct ECDSA_SIG_st ECDSA_SIG;
 typedef struct engine_st ENGINE;
+typedef struct evp_cipher_ctx_st EVP_CIPHER_CTX;
+typedef struct evp_cipher_st EVP_CIPHER;
 typedef struct evp_md_ctx_st EVP_MD_CTX;
 typedef struct evp_md_st EVP_MD;
 typedef struct evp_pkey_ctx_st EVP_PKEY_CTX;
@@ -64,6 +66,8 @@ typedef struct ossl_param_st {
 enum {
     API_OPENSSL_VERSION = 0,
     API_INIT_NO_ATEXIT = 0x00080000,
+    API_CTRL_AEAD_GET_TAG = 0x10,
+    API_CTRL_AEAD_SET_TAG = 0x11,
     API_PKEY_PUBLIC_KEY = 0x86,
     API_RSA_PKCS1_PADDING = 1,
     API_RSA_PKCS1_PSS_PADDING = 6,
@@ -84,6 +88,8 @@ enum {
 #ifdef COPENSSL_CHECK_HEADERS
 _Static_assert(API_OPENSSL_VERSION == OPENSSL_VERSION, "constant");
 _Static_assert(API_INIT_NO_ATEXIT == OPENSSL_INIT_NO_ATEXIT, "constant");
+_Static_assert(API_CTRL_AEAD_GET_TAG == EVP_CTRL_AEAD_GET_TAG, "constant");
+_Static_assert(API_CTRL_AEAD_SET_TAG == EVP_CTRL_AEAD_SET_TAG, "constant");
 _Static_assert(API_PKEY_PUBLIC_KEY == EVP_PKEY_PUBLIC_KEY, "constant");
 _Static_assert(API_RSA_PKCS1_PADDING == RSA_PKCS1_PADDING, "constant");
 _Static_assert(API_RSA_PKCS1_PSS_PADDING == RSA_PKCS1_PSS_PADDING, "constant");
@@ -114,6 +120,16 @@ _Static_assert(API_NEVER_CHECK_SUBJECT == X509_CHECK_FLAG_NEVER_CHECK_SUBJECT, "
     F(int, CRYPTO_memcmp, (const void *, const void *, size_t)) \
     F(const EVP_MD *, EVP_sha256, (void)) \
     F(int, EVP_Digest, (const void *, size_t, unsigned char *, unsigned int *, const EVP_MD *, ENGINE *)) \
+    F(unsigned char *, EVP_Q_mac, (OSSL_LIB_CTX *, const char *, const char *, const char *, const OSSL_PARAM *, \
+        const void *, size_t, const unsigned char *, size_t, unsigned char *, size_t, size_t *)) \
+    F(const EVP_CIPHER *, EVP_aes_256_gcm, (void)) \
+    F(EVP_CIPHER_CTX *, EVP_CIPHER_CTX_new, (void)) \
+    F(void, EVP_CIPHER_CTX_free, (EVP_CIPHER_CTX *)) \
+    F(int, EVP_CIPHER_CTX_ctrl, (EVP_CIPHER_CTX *, int, int, void *)) \
+    F(int, EVP_CipherInit_ex, (EVP_CIPHER_CTX *, const EVP_CIPHER *, ENGINE *, const unsigned char *, \
+        const unsigned char *, int)) \
+    F(int, EVP_CipherUpdate, (EVP_CIPHER_CTX *, unsigned char *, int *, const unsigned char *, int)) \
+    F(int, EVP_CipherFinal_ex, (EVP_CIPHER_CTX *, unsigned char *, int *)) \
     F(int, EVP_PBE_scrypt, (const char *, size_t, const unsigned char *, size_t, uint64_t, uint64_t, \
         uint64_t, uint64_t, unsigned char *, size_t)) \
     F(BIGNUM *, BN_bin2bn, (const unsigned char *, int, BIGNUM *)) \

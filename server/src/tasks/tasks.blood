@@ -1,0 +1,100 @@
+/// Work that the server does by itself: tasks, schedules, and the threads that do them.
+/// docs/BACKGROUND-WORK.md says how it behaves, and `kinds.blood` has every kind of task.
+///
+/// Whoever changes something that needs work afterwards calls [[add]] in the same transaction. After
+/// the commit the bell rings, and a thread of the right lane does it.
+///
+/// Every task can happen twice: the work may be done and the server gone before that is written down.
+namespace bs.tasks
+
+/// Which threads do it. A slow one holds up only its own lane.
+@derive(Copy, Eq, Show)
+pub enum Lane {
+    /// It asks other servers and waits for them.
+    Network,
+    /// Short work with the database, and small changes of refs.
+    Data,
+    /// Git for a long time.
+    Heavy,
+}
+
+/// How a task of some kind begins.
+@derive(Eq, Show)
+pub enum Start {
+    /// Only when [[add]] asks for it. It has a subject.
+    Asked,
+    /// When an administrator says so. There is one, without a subject.
+    ByHand,
+    /// The same, and by itself: `@every 1h`, or five fields as in cron, in UTC.
+    Every(str),
+}
+
+/// A kind of task.
+@derive(Eq, Show)
+pub struct Kind {
+    /// As in the table `tasks`, such as `cleanup`.
+    pub name: str,
+    pub lane: Lane,
+    pub start: Start,
+    /// How often it is tried until it counts as failed. A try that ended the server counts too.
+    pub attempts: i64 = 5,
+    /// What Forgejo and Gitea call the same task, or nothing.
+    pub other_name: str = "",
+}
+
+/// A task that has begun.
+@derive(sql.Row, Eq, Show)
+pub struct Work {
+    pub id: i64,
+    pub kind: str,
+    /// What it is about, usually the id of a row. It can be gone by now.
+    pub subject: str,
+    /// What [[save_step]] kept in an earlier try, or nothing.
+    pub step: str,
+    /// Which try this is, from 1.
+    pub attempt: i64,
+}
+
+/// What became of it. Times are in milliseconds since 1970.
+@derive(Eq, Show)
+pub enum Outcome {
+    Done,
+    /// It did not work, and may work at `at`. After too many tries it counts as failed. The reason is
+    /// for administrators: nothing secret.
+    Again { at: i64, reason: str },
+    /// Something is in the way that passes, such as a backup, or the server stops. It is no try.
+    Later { at: i64 },
+    /// Trying again does not help.
+    Failed { reason: str },
+}
+
+/// Asks for a task. Call it in the transaction of the change that needs it, so that one is never there
+/// without the other. `due` is in milliseconds since 1970, `bs.db.now()` for at once.
+///
+/// There is one task for each kind and subject. One that waits comes at the earlier time. One that runs
+/// is done once more afterwards. One that failed gets all its tries again.
+pub fn add(kind: str, subject: str, due: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let now = bs.db.now()
+    let _ = sql"INSERT INTO tasks (kind, subject, due_at, created_at) VALUES ($kind, $subject, $due, $now)
+        ON CONFLICT (kind, subject) DO UPDATE SET
+            again_at = CASE state WHEN 'running' THEN min(COALESCE(again_at, excluded.due_at), excluded.due_at) END,
+            due_at = CASE state WHEN 'running' THEN due_at WHEN 'waiting' THEN min(due_at, excluded.due_at) ELSE excluded.due_at END,
+            attempts = CASE state WHEN 'failed' THEN 0 ELSE attempts END,
+            step = CASE state WHEN 'failed' THEN '' ELSE step END,
+            state = CASE state WHEN 'failed' THEN 'waiting' ELSE state END,
+            failed_at = NULL".exec()?
+}
+
+/// Keeps how far a long task is, in its own words. After a restart, or a try that did not work, it is
+/// in [[Work.step]].
+pub fn save_step(w: Work, step: str) needs { sql.Db } fails { sql.Error } {
+    let id = w.id
+    let _ = sql"UPDATE tasks SET step = $step WHERE id = $id AND state = 'running'".exec()?
+}
+
+/// When to try again: after `first` milliseconds, then after twice as long each time, at most a day.
+pub fn next_try(w: Work, first: i64) -> i64 needs { std.sys.Clock } {
+    let wait = std.num.clamp<i64>(first, 1, bs.db.DAY)
+    for _ in 1..std.num.clamp<i64>(w.attempt, 1, 30) { wait = std.num.min<i64>(wait * 2, bs.db.DAY) }
+    bs.db.now() + wait
+}

@@ -35,9 +35,9 @@ impl Answer for bs.ops.BackupMade {
             out.push("\nIt has $count. ${bs.ops.size_text(a.linked)} of it did not need new space, because an older backup has the same packs.")
         }
         if !a.damaged.is_empty() {
-            out.push("\n\nDAMAGED: these repositories are not whole in the data directory, so this backup has only what could be read of them. All else in it is complete.")
+            out.push("\n\nDAMAGED: this is not whole in the data directory, so this backup has only what could be read of it. All else in it is complete.")
             for d in a.damaged { out.push("\n  ${d.words()}") }
-            out.push("\nKeep your older backups: they may have them whole. \"blood-source doctor --full\" looks closer.")
+            out.push("\nKeep your older backups: they may have it whole. \"blood-source doctor --full\" looks closer.")
         }
         for path in a.deleted { out.push("\nDeleted old backup: $path") }
         out

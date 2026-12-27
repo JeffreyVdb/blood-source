@@ -1,0 +1,37 @@
+/// Waiting until a commit changed something, instead of asking again and again.
+///
+/// News has up to 16 sorts, numbered from 0. Of each sort, the pool counts how often it came. A set of
+/// sorts is a number with a bit for each: `1 << 0 | 1 << 3`.
+///
+/// ```blood
+/// pool.watch(0, "tasks")?
+/// ...
+/// let seen = db.heard(1)
+/// while working {
+///     look_for_work()?
+///     seen = db.listen(1, seen, 60_000)
+/// }
+/// ```
+///
+/// Ask for the count before looking, as here. Then whatever is committed while somebody looks ends the
+/// next wait at once.
+namespace csqlite
+
+/// From now on, a commit that adds, changes or deletes rows of `table` is news of the sort `sort`. It
+/// is told after the commit, when the next one can already write. What is rolled back is no news. SQLite
+/// does not tell of tables that are `WITHOUT ROWID`, nor of a `DELETE` without `WHERE`.
+///
+/// Call it right after opening, before other threads use the pool.
+pub fn Pool.watch(pool: Pool, sort: u32, table: str) needs { Sys } fails { Failure } {
+    check_code(Sys.csq_watch(pool.raw, sort, table))?
+}
+
+/// How much news of these sorts there was so far.
+pub fn Handle.heard(pool: Handle, sorts: u32) -> u64 needs { Sys } { Sys.csq_listen(pool.raw, sorts, 0, 0) }
+
+/// Waits until there was other news of these sorts than `seen` says, or for `wait_ms`. Answers how much
+/// there was. Holds no connection and blocks its thread.
+pub fn Handle.listen(pool: Handle, sorts: u32, seen: u64, wait_ms: u32) -> u64 needs { Sys } { Sys.csq_listen(pool.raw, sorts, seen, wait_ms) }
+
+/// Tells news that is not in the database.
+pub fn Handle.ring(pool: Handle, sorts: u32) needs { Sys } { Sys.csq_ring(pool.raw, sorts) }

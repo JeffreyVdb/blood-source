@@ -97,15 +97,11 @@ class Place:
         return [(kind, json.loads(detail)) for kind, detail in rows]
 
     def settings(self, **values):
-        """As the part for settings will write them."""
-        import sqlite3
-        db = sqlite3.connect(self.w.data / "blood-source.db", timeout=20)
-        with db:
-            db.execute("INSERT OR IGNORE INTO repository_settings (repository_id) VALUES (?)", (self.id,))
-            for name, value in values.items():
-                db.execute(f"UPDATE repository_settings SET {name} = ? WHERE repository_id = ?", (value, self.id))
-            db.execute("INSERT INTO events (kind, repository_id, happened_at, detail) VALUES ('settings.changed', ?, 0, '{}')", (self.id,))
-        db.close()
+        names = {
+            "ignore_blanks": "ignore_whitespace_conflicts", "allow_update_rebase": "allow_rebase_update", "allow_by_hand": "allow_manual_merge",
+            "find_merged_by_hand": "autodetect_manual_merge", "has_merge_requests": "has_pull_requests",
+        }
+        self.w.ask(self.who, "PATCH", self.path, {names[name]: bool(value) for name, value in values.items()})
 
     def check(self):
         self.w.check(self.id)
@@ -655,8 +651,7 @@ def automatically(w):
     p.open("fix")
 
     def status(state, commit):
-        execute(w, "INSERT INTO commit_statuses (repository_id, commit_id, context, state, created_at) VALUES (?, ?, 'test', ?, 1)", p.id, commit, state)
-        execute(w, "INSERT INTO events (kind, repository_id, happened_at, detail) VALUES ('status.created', ?, 1, '{}')", p.id)
+        p.ask("POST", f"statuses/{commit}", {"context": "test", "state": state}, 201)
 
     status("pending", head)
     p.ask("DELETE", "pulls/1/merge", want=404)
@@ -676,9 +671,12 @@ def automatically(w):
     status("pending", head)
     p.merge(1, "squash", merge_when_checks_succeed=True, MergeTitleField="By itself", delete_branch_after_merge=True)
     head = p.write("fix", {"a.txt": lines(9, l1="bob")}, start=None)
-    status("failure", head)
     p.push("fix")
     wait(lambda: p.kinds(1)[-1] == "pushed" and followed(w))
+    time.sleep(0.5)
+    assert not p.pull(1)["merged"], "the last head had checks, so this one waits for them"
+    status("failure", head)
+    time.sleep(0.5)
     assert not p.pull(1)["merged"]
     status("success", head)
     wait(lambda: p.kinds(1)[-1] == "head-deleted")
@@ -709,9 +707,10 @@ def a_killed_server_still_merges_by_itself(w):
         # First without a server at all, then while it works on it: kills after more and more time.
         if n == 1:
             w.server.kill()
-        execute(w, "INSERT INTO commit_statuses (repository_id, commit_id, context, state, created_at) VALUES (?, ?, 'test', 'success', 2)", p.id, head)
-        execute(w, "INSERT INTO events (kind, repository_id, happened_at, detail) VALUES ('status.created', ?, 1, '{}')", p.id)
-        if n > 1:
+            execute(w, "INSERT INTO commit_statuses (repository_id, commit_id, context, state, created_at) VALUES (?, ?, 'test', 'success', 2)", p.id, head)
+            execute(w, "INSERT INTO events (kind, repository_id, happened_at, detail) VALUES ('status.created', ?, 1, '{}')", p.id)
+        else:
+            p.ask("POST", f"statuses/{head}", {"context": "test", "state": "success"}, 201)
             time.sleep((n - 2) * 0.08)
             w.server.kill()
         w.start()
@@ -749,7 +748,7 @@ def main():
         try:
             w.start()
             test(w)
-            problems = [line for line in w.server.problems() if not line["msg"].startswith("repaired")]
+            problems = [line for line in w.server.problems() if not line["msg"].startswith(("repaired", "the last server ended during this task"))]
             assert not problems, problems
         except BaseException:
             print(f"FAILED  {name}\n{traceback.format_exc()}", flush=True)

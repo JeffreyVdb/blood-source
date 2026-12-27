@@ -20,7 +20,7 @@ pub fn Guarded.term(g: Guarded) -> Term {
 
 /// What there can be too many of.
 @derive(Copy, Eq, Show)
-pub enum Things { Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels }
+pub enum Things { Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Webhooks }
 
 pub fn Things.term(t: Things) -> Term {
     match t {
@@ -32,6 +32,7 @@ pub fn Things.term(t: Things) -> Term {
         .PinnedIssues => term("pinned-issues", "pinned issues"),
         .PinnedMergeRequests => term("pinned-merge-requests", "pinned merge requests"),
         .Labels => term("labels", "labels"),
+        .Webhooks => term("webhooks", "webhooks in one place"),
     }
 }
 

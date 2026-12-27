@@ -85,11 +85,11 @@ priv fn keep_identity(l: Layout, id: str) needs { std.sys.Fs } fails { Error } {
 
 /// Writes the new file `path` and returns once its content is on disk. The entry in the directory is
 /// not.
-priv fn write_new(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+priv fn write_new(path: str, content: [u8]) needs { std.sys.Fs } fails { std.sys.IoError } {
     let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, PRIVATE_FILE)?
     defer std.sys.Fs.close_quiet(move fd)
     try {
-        std.sys.Fs.write_all(fd, text)?
+        std.sys.Fs.write_all(fd, content)?
         std.sys.Fs.sync(fd, .Stable)?
     } catch {
         e => fail std.sys.io(e.kind, path),

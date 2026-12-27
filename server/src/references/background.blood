@@ -5,11 +5,9 @@ namespace bs.references
 /// What it is called in the table of who has read which events.
 pub const CONSUMER: str = "references"
 
-/// How long the thread sleeps when there is nothing to do.
-priv const PAUSE_MS: i64 = 250
 /// After the database failed, and between two tries to read a repository.
-priv const REST_NS: u64 = 60_000_000_000
-priv const RETRY_NS: u64 = 2_000_000_000
+priv const REST_MS: i64 = 60_000
+priv const RETRY_MS: i64 = 2000
 /// How often a repository that cannot be read is tried, before its push is passed over.
 priv const MOST_TRIES: u64 = 3
 priv const MOST_EVENTS: u64 = 200
@@ -20,7 +18,7 @@ pub const MOST_COMMITS_READ: u64 = 1000
 priv const MOST_BRANCHES: u64 = 100
 priv const MOST_IN_PUSH: u64 = 5000
 
-pub bundle Following = { sql.Db, bs.vcs.VersionControl, bs.vcs.Engine, std.sys.Clock, std.Log }
+pub bundle Following = { sql.Db, bs.vcs.VersionControl, bs.vcs.Engine, std.sys.Clock, std.Log, bs.store.Bell }
 
 /// Reads what is pushed until [[bs.vcs.Engine.halt]]. `site` is the public address of the server, or empty.
 ///
@@ -30,27 +28,25 @@ pub fn follow_pushes(l: bs.store.Layout, site: str) needs { Following } {
     let failed: i64 = 0
     let tries: u64 = 0
     while !bs.vcs.Engine.is_halted() {
+        let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
         match try follow(l, site, if tries >= MOST_TRIES { failed } else { 0 }) {
-            .Ok(.None) => { std.time.sleep(std.time.millis(PAUSE_MS)) },
+            .Ok(.None) => bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, bs.store.LONGEST_MS),
             .Ok(.Some(event)) => {
                 tries = if event == failed { tries + 1 } else { 1 }
                 failed = event
-                rest(RETRY_NS)
+                rest(RETRY_MS)
             },
             .Err(f) => {
                 // The database has to be repaired first, or the disk is full.
                 std.Log.log(.Error, "references", "could not write down what commits speak of", [.Str("reason", f.code().said().message)])
-                rest(REST_NS)
+                rest(REST_MS)
             },
         }
     }
 }
 
 /// Sleeps, but not when the server stops.
-priv fn rest(ns: u64) needs { bs.vcs.Engine, std.sys.Clock } {
-    let until = std.sys.Clock.now() + ns
-    while !bs.vcs.Engine.is_halted() && std.sys.Clock.now() < until { std.time.sleep(std.time.millis(PAUSE_MS)) }
-}
+priv fn rest(ms: i64) needs { bs.store.Bell } { bs.store.Bell.wait(0, bs.store.Bell.heard(0), ms) }
 
 /// Goes through the events that are new. Answers one whose repository could not be read just now; the event
 /// `given_up` is passed over instead.

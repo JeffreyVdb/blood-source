@@ -35,6 +35,99 @@ test "SHA-256" {
     }
 }
 
+priv fn unhex(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() / 2 { out.push((std.enc.hex_nibble(text.byte(2 * i)) ?? 0) * 16 + (std.enc.hex_nibble(text.byte(2 * i + 1)) ?? 0)) }
+    out
+}
+
+test "HMAC gives the answers of RFC 4231 and RFC 2202" {
+    provide { Sys } {
+        let first = Vec.filled<u8>(20, 11)
+        assert hex(hmac_sha256(first, "Hi There")?) == "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"
+        assert hex(hmac_sha256("Jefe", "what do ya want for nothing?")?) == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"
+        let long = Vec.filled<u8>(131, 170)
+        assert hex(hmac_sha256(long, "Test Using Larger Than Block-Size Key - Hash Key First")?) == "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54"
+        assert hex(hmac_sha1(first, "Hi There")?) == "b617318655057264e28bc0b6fb378c8ef146be00"
+        assert hex(hmac_sha1("Jefe", "what do ya want for nothing?")?) == "effcdf6ae5eb2fa2d27416d5f184df9c259a7c79"
+        // Without a key and without data, as Wikipedia and `openssl dgst` have it.
+        assert hex(hmac_sha256("", "")?) == "b613679a0814d9ec772f95d778c35fc5ff1697c493715653c6c712144292c5ad"
+    }
+}
+
+test "AES-256-GCM gives the answers of its specification" {
+    // McGrew and Viega, "The Galois/Counter Mode of Operation (GCM)", appendix B, test cases 13, 14 and 16.
+    let zeros = Vec.filled<u8>(32, 0)
+    let key = unhex("feffe9928665731c6d6a8f9467308308feffe9928665731c6d6a8f9467308308")
+    let nonce = unhex("cafebabefacedbaddecaf888")
+    let extra = unhex("feedfacedeadbeeffeedfacedeadbeefabaddad2")
+    let plain = "d9313225f88406e5a55909c5aff5269a86a7a9531534f7da2e4c303d8a318a721c3c0c95956809532fcf0e2449a6b525b16aedf5aa0de657ba637b39"
+    let sealed = "522dc1f099567d07f47f37a32a84427d643a8cdcbfe5c0c97598a2bd2555d1aa8cb08e48590dbb3da7b08b1056828838c5f61e6393ba7a0abcc9f66276fc6ece0f4e1768cddf8853bb2d551b"
+    provide { Sys } {
+        assert hex(seal(zeros, zeros.slice(0, 12), "", "")?) == "530f8afbc74536b9a963b4f1c4cb738b"
+        assert hex(seal(zeros, zeros.slice(0, 12), "", zeros.slice(0, 16))?) == "cea7403d4d606b6e074ec5d3baf39d18d0d1c8a799996bf0265b98b5d48ab919"
+        assert hex(seal(key, nonce, extra, unhex(plain))?) == sealed
+        assert hex(unseal(key, nonce, extra, unhex(sealed))?) == plain
+        assert unseal(zeros, zeros.slice(0, 12), "", unhex("530f8afbc74536b9a963b4f1c4cb738b"))?.is_empty()
+    }
+}
+
+test "what was sealed opens only as it was" {
+    provide { Sys } {
+        let (key, nonce) = (random(32)?, random(12)?)
+        let sealed = seal(key, nonce, "a", "secret")?.into_vec()
+        assert sealed.len() == 6 + SEAL_BYTES && unseal(key, nonce, "a", sealed)?.to_str()? == "secret"
+        for i in 0..sealed.len() {
+            let other = sealed.clone()
+            other[i] = other[i] ^ 1
+            assert kind(try unseal(key, nonce, "a", other)) == Option.Some(Kind.Signature)
+        }
+        assert kind(try unseal(key, nonce, "b", sealed)) == Option.Some(Kind.Signature)
+        assert kind(try unseal(random(32)?, nonce, "a", sealed)) == Option.Some(Kind.Signature)
+        assert kind(try unseal(key, random(12)?, "a", sealed)) == Option.Some(Kind.Signature)
+        assert kind(try unseal(key, nonce, "a", sealed.slice(0, 10))) == Option.Some(Kind.Signature)
+        assert kind(try seal("short", nonce, "", "x")) == Option.Some(Kind.Usage)
+        assert kind(try seal(key, "short", "", "x")) == Option.Some(Kind.Usage)
+    }
+}
+
+test "a name has addresses, and an address is one however it is written" {
+    provide { Sys } {
+        for text in ["127.0.0.1", "127.1", "0x7f.1", "2130706433", "0177.0.0.1"] {
+            let found = look_up(text, 1000)?
+            assert found.len() == 1 && found[0].text() == "127.0.0.1"
+        }
+        assert look_up("::ffff:10.0.0.1", 1000)?[0] is .V6(_)
+        assert !look_up("localhost", 5000)?.is_empty()
+        assert kind(try look_up("nothing.invalid", 20000)) == Option.Some(Kind.Lookup)
+        for name in ["", "a b", "a/b", "::1%lo", "a\u{0}"] { assert kind(try look_up(name, 1000)) == Option.Some(Kind.Usage) }
+    }
+}
+
+test "a request goes to the address that was chosen" {
+    provide { Sys } {
+        // Nobody asks for this name.
+        let r = Request { secure: false, host: "nothing.invalid", address: .Some(look_up("127.0.0.1", 1000)?[0]), port: 1, target: "/" }
+        assert kind(try send(r, .None, .{})) == Option.Some(Kind.Connect)
+        assert head_of(Request { secure: false, host: "a", port: 80, target: "/" })?.to_str()?.contains("Host: a\r\n")
+        assert head_of(Request { secure: false, host: "a", target: "/" })?.to_str()?.contains("Host: a:443\r\n")
+    }
+}
+
+test "the status counts, whatever comes behind the headers, for those who say so" {
+    provide { Sys } {
+        for (text, body, whole) in [
+            ("Content-Length: 3\r\n\r\nabc", "abc", true), ("Content-Length: 9\r\n\r\nabc", "abc", false), ("Content-Length: 12\r\n\r\nabcdefghijkl", "abcdefghij", false),
+            ("\r\nabcdefghijkl", "abcdefghij", false), ("Transfer-Encoding: chunked\r\n\r\n6\r\nabcdef\r\n6\r\nghijkl\r\n0\r\n\r\n", "abcdefghij", false),
+            ("Transfer-Encoding: chunked\r\n\r\n3\r\nabc\r\nx\r\n", "abc", false), ("Content-Length: x\r\n\r\nabc", "", false),
+        ] {
+            let r = read_as("HTTP/1.1 200 OK\r\n$text", 10, true)?
+            assert r.status == 200 && r.body.to_str()? == body && r.is_whole == whole
+        }
+        assert read_as("HTTP/1.1 200 OK\r\nContent-Le", 10, true) is .Err(_)
+    }
+}
+
 test "equal compares lengths and bytes" {
     provide { Sys } {
         assert equal("abc", "abc") && equal("", "")
@@ -186,11 +279,13 @@ test "headers cannot smuggle in lines" {
 }
 
 /// Reads `text` as if a server had sent it and then ended the connection properly.
-priv fn read(text: str, max_body: u64) -> Result<Reply, Failure> needs { Sys } {
+priv fn read(text: str, max_body: u64) -> Result<Reply, Failure> needs { Sys } { read_as(text, max_body, false) }
+
+priv fn read_as(text: str, max_body: u64, any_body: bool) -> Result<Reply, Failure> needs { Sys } {
     let data = std.bytes.Bytes.new()
     data.push_str(text)
     let source = Incoming { handle: 0, data, over: true }
-    try read_reply(mut source, max_body)
+    try read_reply(mut source, Limits { max_body, any_body })
 }
 
 priv fn body_of(text: str) -> str needs { Sys } {

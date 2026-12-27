@@ -325,8 +325,13 @@ class Killed(Case):
         while self.w.query("SELECT 1 FROM commit_tallies WHERE repository_id IS NULL"):
             self.assertLess(time.monotonic(), end, "what was replaced is still there")
             time.sleep(0.1)
-        [(last,)], [(position,)] = self.w.query("SELECT MAX(id) FROM events"), self.w.query("SELECT position FROM event_consumers WHERE name = 'activity'")
-        self.assertEqual(last, position)
+        # An event that brought nothing to count moves the position after the counts are right. Long before the
+        # comparison of every minute, or the server slept through an event.
+        end = time.monotonic() + 5
+        [(last,)], position = self.w.query("SELECT MAX(id) FROM events"), None
+        while position != last:
+            self.assertLess(time.monotonic(), end, f"the last event is {last}, and it stays at {position}")
+            [(position,)] = self.w.query("SELECT position FROM event_consumers WHERE name = 'activity'")
         self.w.server.stop()
         self.assertGreater(seen["behind"], 0, f"no kill was between a push and its count: {dict(seen)}")
         print(f"        seed {SEED}: {dict(seen)}", flush=True)

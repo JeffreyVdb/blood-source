@@ -28,7 +28,7 @@ from git.world import FORMATS, World  # noqa: E402
 PAGE = 4096
 METHODS = ("merge", "squash", "rebase")
 # With this much room everything works. The steps in between are pages, first single ones and then more.
-STEPS = [*range(0, 24), *range(24, 72, 8), *range(72, 200, 32)]
+STEPS = [*range(0, 56), *range(56, 96, 8), *range(96, 224, 32)]
 
 
 class Disk:
@@ -109,6 +109,10 @@ class Full:
     def merges(self):
         for step, pages in enumerate(STEPS):
             number = self.open(self.branch())[1]["number"]
+            # The log of the database keeps the room that it once had, and with it all that a merge writes there. A
+            # server that stops removes it, so now every page has to be found.
+            self.w.server.stop()
+            self.w.start()
             self.disk.leave(pages * PAGE)
             status, said = self.merge(number)
             there, noted = self.is_merged(number)
