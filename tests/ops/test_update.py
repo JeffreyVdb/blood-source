@@ -48,14 +48,16 @@ def schema(data):
         return set(db.execute("SELECT type, name, sql FROM sqlite_schema WHERE name <> 'kept'"))
 
 
-def check_snapshot(path, wanted):
-    """The snapshot is the database from before the update, complete."""
-    assert path.endswith("-v1.db"), path
+def check_snapshot(path, wanted, versions=(1,)):
+    """The snapshot is the database from before the update, complete. One that was killed between two
+    migrations is taken up at the version it had reached."""
+    version = int(path.removesuffix(".db").rpartition("-v")[2])
+    assert version in versions, path
     db = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True)
     try:
         h.check_sound(db)
         assert rows(db) == wanted, "the snapshot is not what was there before"
-        assert db.execute("SELECT max(version) FROM schema_migrations").fetchone() == (1,)
+        assert db.execute("SELECT max(version) FROM schema_migrations").fetchone() == (version,)
     finally:
         db.close()
 
@@ -124,7 +126,7 @@ def a_killed_update_is_repaired():
                 assert contents(data) == before and h.instance(data) == identity
                 assert h.snapshots(data), "an update without a snapshot"
                 for path in h.snapshots(data):
-                    check_snapshot(path, before)
+                    check_snapshot(path, before, range(1, h.newest()))
                 assert os.listdir(data + "/tmp") == []
                 shutil.rmtree(data)
             return kills, halfway, rounds

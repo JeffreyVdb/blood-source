@@ -19,6 +19,15 @@ def said(data, *more, code=0):
     return findings(data, *more, code=code).get("repositories", [])
 
 
+def counted(test):
+    """With the commits counted, as a server that ran for a moment has done it."""
+    def inner(top, data, there):
+        ops.run("activity", "rebuild", "--data", data)
+        return test(top, data, there)
+
+    return with_data(inner)
+
+
 def sound_ones():
     def test(top, data, there):
         before = ops.state(data)
@@ -26,7 +35,7 @@ def sound_ones():
         assert "read every object" in said(data, "--full")[0][1]
         assert ops.state(data) == before, "doctor changed something"
 
-    return with_data(test)
+    return counted(test)
 
 
 def what_is_wrong():
@@ -88,7 +97,7 @@ def what_is_wrong():
         problem(all(), "repositories", "cannot be read")
         db.close()
 
-    return with_data(test)
+    return counted(test)
 
 
 def the_programs():

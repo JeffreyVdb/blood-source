@@ -10,13 +10,17 @@ import harness as h
 
 SLOW = 5  # migrations in the set "slow", after those of "base"
 ROWS = 20000
+LOCK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../server/src/store/migrations.lock")
 
 
 def check_migrated(data):
     with h.copy_of(data) as db:
         h.check_sound(db)
         versions = [row[0] for row in db.execute("SELECT version FROM schema_migrations ORDER BY version")]
-        assert versions == list(range(1, h.newest("base") + SLOW + 1)), versions
+        with open(LOCK) as f:
+            shipped = [int(line.split()[0]) for line in f if not line.startswith("#")]
+        # Those of the writer follow: one that every set has, and the slow ones.
+        assert versions == shipped + [shipped[-1] + n + 1 for n in range(1 + SLOW)], versions
         for n in range(SLOW):
             assert db.execute(f"SELECT count(*) FROM slow_{n}").fetchone() == (ROWS,)
         assert db.execute("SELECT count(*) FROM instance").fetchone() == (1,)

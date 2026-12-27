@@ -109,6 +109,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Administrators | They cannot set passwords, or add keys to other accounts: 403 or 422. `restricted` accounts do not exist. `active: false` and `prohibit_login: true` both disable. Reading `admin/` needs `write:admin` |
 | Deleting an account | Refused while it owns repositories, also with `purge`. The one who runs the server can undo it for 30 days |
 | An earlier name | 307 to the same address with the new name |
+| `users/{username}/heatmap` | Counts commits on default branches and nothing else, one entry for each day at noon in UTC, for the last 53 weeks. Private work only for those who may see it. A token also needs `read:repository`. Organisations have one too |
 
 ### Repositories: where Blood Source differs from Forgejo
 
@@ -154,6 +155,8 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 | `organisations/{org}/members`, `.../{name}` | Members with their roles. `PUT` with `{"role": "owner"}`, `writer` or `reader` |
 | `deleted-repositories?owner=` | Deleted repositories that you may bring back, of yourself or of an organisation |
 | `deleted-repositories/{id}/undelete` | `POST` brings one back. `{"name": "..."}` gives it another name, if its own is taken |
+| `accounts/{username}/activity?year=` | Commits by day, as [GIT-AND-ACCOUNTS.md](GIT-AND-ACCOUNTS.md#activity) describes. Without `year`, the last 53 weeks |
+| `accounts/{username}/activity?day=YYYY-MM-DD` | The repositories of one day |
 | `repos/{owner}/{repo}/last-commits?ref=&path=` | The commit that last changed each entry of a directory. `complete` is false if 10 seconds were not enough |
 | `repos/{owner}/{repo}/blame?ref=&path=&first=&lines=` | Which commit each range of lines comes from, at most 5000 lines, with the same `complete` |
 | `invitations`, `invitations/{id}` | For administrators: list, create, revoke. The code is shown once |

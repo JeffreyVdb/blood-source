@@ -34,6 +34,10 @@ pub enum Task {
     Maintain { repository: Option<str>, full: bool },
     /// How far that is, from a report on.
     Maintained { order: i64, from: u64 },
+    /// Asks the thread that counts commits to do it again: `OWNER/NAME`, or all.
+    CountAgain { repository: Option<str> },
+    /// How far that is.
+    Counted { repository: Option<str> },
 }
 
 @derive(std.Json, Copy, Eq, Show)
@@ -51,6 +55,7 @@ pub enum Answer {
     /// The number to ask with.
     Order { order: i64 },
     Maintained(bs.maintenance.Progress),
+    Counting(bs.activity.Progress),
     /// It was not done.
     Refused(Refused),
 }
@@ -251,6 +256,15 @@ priv fn do_task(who: bs.access.Subject, task: Task, site: Option<str>) -> Answer
             }
             .Maintained(p)
         },
+        .CountAgain { repository } => {
+            bs.accounts.require(who, .AdminSite, .Site)?
+            want_counts(repository)?
+            .Counting(bs.activity.progress(repository)?)
+        },
+        .Counted { repository } => {
+            bs.accounts.require(who, .AdminSite, .Site)?
+            .Counting(bs.activity.progress(repository)?)
+        },
     }
 }
 
@@ -258,12 +272,25 @@ priv fn do_task(who: bs.access.Subject, task: Task, site: Option<str>) -> Answer
 pub fn to_maintain(name: Option<str>) -> Vec<i64> needs { sql.Db } fails { Refused } {
     let found = bs.maintenance.named(name) catch { e => fail explain(.Database(e)) }
     if name is .Some(text) && found.is_empty() {
-        fail Refused {
-            what: "There is no repository ${bs.system.quoted(text)}.", next: "Write the names of today of its owner and of it, as OWNER/NAME. A deleted one is not maintained.",
-            misused: true,
-        }
+        fail no_repository(text, "A deleted one is not maintained.")
     }
     found
+}
+
+priv fn no_repository(name: str, why: str) -> Refused {
+    Refused { what: "There is no repository ${bs.system.quoted(name)}.", next: "Write the names of today of its owner and of it, as OWNER/NAME. $why", misused: true }
+}
+
+/// Has a repository counted anew, or all.
+priv fn want_counts(name: Option<str>) needs { sql.Db } fails { Refused } {
+    let found = bs.activity.want(name) catch { p => fail explain(p) }
+    if name is .Some(text) && found == 0 { fail no_repository(text, "A deleted one does not count.") }
+}
+
+/// The same in this process, for a command when no server runs.
+pub fn count_here(l: bs.store.Layout, name: Option<str>) -> bs.activity.Progress needs { bs.activity.Parts } fails { Refused } {
+    want_counts(name)?
+    bs.activity.count_wanted(l, name) catch { p => fail explain(p) }
 }
 
 /// The person and the password, or nothing: somebody without the password that was asked for would

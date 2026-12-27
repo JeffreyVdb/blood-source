@@ -86,7 +86,8 @@ test "answers on a real store" {
         let r = ask(httpd.Request.get("/api/blood-source/v1/status"), db)?
         assert r.status == 200 && r.header("Content-Type") == Option.Some("application/json")
         let status = std.json.decode<bs.system.Status>(r.text())?
-        assert status.ready && status.schema == Option.Some(bs.store.migrations().len().to_i64())
+        let newest = bs.store.migrations()
+        assert status.ready && status.schema == Option.Some(newest[newest.len() - 1].version)
         assert r.header("Cache-Control") == Option.Some("no-store")
         assert r.header("X-Content-Type-Options") == Option.Some("nosniff")
         assert (r.header("Content-Security-Policy") ?? "").starts_with("default-src 'none'")
@@ -153,7 +154,7 @@ priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std
             bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
             bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
             bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new("/")), bs.repositories.Repositories.Live, bs.repositories.Places.Live,
-            bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In("/"),
+            bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In("/"), bs.activity.Activity.Live,
         } { answer(mut call)? }
     }
 }

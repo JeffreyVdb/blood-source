@@ -17,13 +17,17 @@ test "migrations.lock has every migration as it is in the code" {
     }
 }
 
-test "versions of migrations go up one by one" {
+test "versions of migrations go up" {
     let all = migrations()
-    for i in 0..all.len() { assert all[i].version == i.to_i64() + 1 }
+    assert all[0].version == 1
+    for i in 1..all.len() { assert all[i].version > all[i - 1].version }
 }
 
 /// The newest version of the migrations that are shipped.
-priv fn newest() -> i64 { migrations().len().to_i64() }
+priv fn newest() -> i64 {
+    let all = migrations()
+    all[all.len() - 1].version
+}
 
 priv fn second() -> Vec<sql.Migration> {
     let all = migrations()
