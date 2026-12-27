@@ -86,15 +86,26 @@ pub fn say_for_whom(mut call: httpd.Call) needs { Services } {
 
 /// The program that sent the request.
 pub fn client_of(call: httpd.Call) -> bs.sessions.Client needs { Front } {
-    let peer: Option<std.sys.IpAddr> = if call.peer() is .Some(p) { .Some(p.ip()) } else { .None }
-    let address = client_address(peer, call.header_list("X-Forwarded-For") ?? "", Front.trusted_proxies())
+    let address = client_address_for(call, Front.trusted_proxies())
     bs.sessions.Client { user_agent: call.header("User-Agent") ?? "", address }
+}
+
+/// The address of the client without constructing `Front` or scanning `User-Agent`.
+pub fn client_address_for(call: httpd.Call, trusted: [bs.config.Network]) -> str {
+    let .Some(peer) = call.peer() else { return "" }
+    let address = peer.ip()
+    if !trusted.is_empty() && trusted.any({ n => n.contains(address) }) {
+        if call.header_list("X-Forwarded-For") is .Some(forwarded) {
+            return client_address(.Some(address), forwarded, trusted)
+        }
+    }
+    bs.config.plain_address(address)
 }
 
 /// The address of the client: the one that is connected, unless that is a proxy we trust. Each proxy
 /// adds at the end whom it saw, so from the end, the first address that is no such proxy is the
 /// client. Whatever stands before it could be made up.
-priv fn client_address(peer: Option<std.sys.IpAddr>, forwarded: str, trusted: Vec<bs.config.Network>) -> str {
+priv fn client_address(peer: Option<std.sys.IpAddr>, forwarded: str, trusted: [bs.config.Network]) -> str {
     let .Some(address) = peer else { return "" }
     let hops = forwarded.split(",")
     let left = hops.len()

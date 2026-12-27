@@ -36,19 +36,29 @@ priv fn converse(mut c: Call, here: Lane, router: http.Router, config: Config) -
         match c.stage {
             .Head => if read_head(mut c, router, config) is .Some(next) { break next },
             .Body => {
-                if !gather(mut c) { break .Body }
+                if !gather(mut c) {
+                    refresh_who(mut c)
+                    break .Body
+                }
                 c.stage = .Ready
             },
             .Ready => {
-                if c.lane != here { break .Enter }
+                if c.lane != here {
+                    refresh_who(mut c)
+                    break .Enter
+                }
                 run(mut c)
                 if c.stage is .Reply && !(here is .Short) {
                     let _ = hand_out(mut c)
+                    refresh_who(mut c)
                     break .Reply
                 }
             },
             .Reply => {
-                if !hand_out(mut c) { break .Reply }
+                if !hand_out(mut c) {
+                    refresh_who(mut c)
+                    break .Reply
+                }
                 if !c.keep { break end_of(c) }
                 c.stage = .Drain
                 c.link.reading = Patience { ms: DRAIN_MS, min_bytes: std.u64.MAX }
@@ -62,6 +72,15 @@ priv fn converse(mut c: Call, here: Lane, router: http.Router, config: Config) -
                 .Some(false) => break .Close,
             },
         }
+    }
+}
+
+/// Ensures `c.who` reflects the current request before returning a connection to the poller where
+/// lane fairness or held-byte limits may inspect it.
+priv fn refresh_who(mut c: Call) needs { Site } {
+    if !c.who_fresh {
+        c.who = Site.who(c)
+        c.who_fresh = true
     }
 }
 
@@ -103,9 +122,7 @@ priv fn read_head(mut c: Call, router: http.Router, config: Config) -> Option<Ne
             c.head_ns = .None
         }
         if c.at > 0 {
-            let tail = std.bytes.Bytes.new()
-            tail.push_bytes(c.rest.view_range(c.at, c.rest.len()))
-            c.rest = move tail
+            c.rest.consume(c.at)
             c.at = 0
         }
         let got = Io.try_recv(mut c.link, mut c.rest, 16_384) ?? Option<u64>.Some(0)
@@ -187,13 +204,14 @@ priv fn has_bare_lf(head: [u8]) -> bool {
 }
 
 /// Makes `c` ready for the next request, without touching the bytes that already arrived.
-priv fn renew(mut c: Call, move req: http.Request) needs { Io } {
-    c.req = move req
-    c.serial = c.link.control.with { ctl => ctl.serial.fetch_add(1, .Relaxed) }
+priv fn renew_head(mut c: Call, head: http.RequestHead, move rx: std.bytes.Bytes) needs { Io } {
+    reset_request(mut c.req, head, move rx)
+    c.serial = link_next_serial(mut c.link)
     c.began_ns = c.head_ns ?? Io.now_ns(c.link)
     c.head_ns = .None
     c.scan = 0
     c.skipped = false
+    c.who_fresh = false
     c.stage = .Body
     c.lane = .Short
     c.gather = Gather {}
@@ -208,7 +226,7 @@ priv fn renew(mut c: Call, move req: http.Request) needs { Io } {
     c.received = 0
     c.max_body = .Some(c.limits.max_body)
     c.expects = false
-    c.common = http.HeaderBuf.new()
+    clear_common(mut c.common)
     c.reply = .None
     c.status = 0
     c.sent = 0
@@ -219,12 +237,19 @@ priv fn renew(mut c: Call, move req: http.Request) needs { Io } {
 
 /// Takes a request off the connection. Its handler begins once the body has been gathered.
 priv fn begin(mut c: Call, head: http.RequestHead, end: u64, router: http.Router, config: Config) needs { Site, Io } {
-    // The offsets in `head` count from the start of the request.
-    let bytes = std.bytes.Bytes.new()
-    bytes.push_bytes(c.rest.view_range(c.at, c.at + end))
-    c.at += end
-    let none = std.bytes.Span { off: 0, len: 0 }
-    renew(mut c, http.Request.from_wire(http.WireRequest { head, body: none }, move bytes))
+    // The offsets in `head` count from the start of the request. Reuse `c.req.rx` (or swap whole
+    // `c.rest` when there are no trailing body/pipelined bytes) to avoid per-request allocation.
+    let rx = std.mem.replace(mut c.req.rx, std.bytes.Bytes.new())
+    rx.clear()
+    if rx.cap() > MAX_SCRATCH_CAP { rx = std.bytes.Bytes.new() }
+    if c.at == 0 && end == c.rest.len() {
+        let taken = std.mem.replace(mut c.rest, move rx)
+        rx = move taken
+    } else {
+        rx.push_bytes(c.rest.view_range(c.at, c.at + end))
+        c.at += end
+    }
+    renew_head(mut c, head, move rx)
     c.keep = head.keep_alive
     c.body = if head.chunked {
         .Chunked { decoder: http.ChunkedDecoder.new() }
@@ -248,12 +273,17 @@ priv fn begin(mut c: Call, head: http.RequestHead, end: u64, router: http.Router
         }
         c.is_pipe = policy.body_plan is .Pipe
     }
-    c.who = Site.who(c)
+    // Populate once per connection on its first request; subsequent requests refresh only when
+    // parking with held bytes or entering a placed lane (`refresh_who`).
+    if c.who.len() == 0 {
+        c.who = Site.who(c)
+        c.who_fresh = true
+    }
 }
 
 /// Runs the handler of a request whose body was gathered.
 priv fn run(mut c: Call) needs { Site, Io } {
-    c.common = http.HeaderBuf.new()
+    clear_common(mut c.common)
     Site.begin(mut c)
     if c.req.head.method is .Connect { return conclude(mut c, .None, 501) }
     let failed: Option<Error> = try {
@@ -280,10 +310,13 @@ priv fn left_silently(mut c: Call) -> bool needs { Io } {
 /// Answers a connection whose request can't be read, or for which there is no worker or place. Sends
 /// what the client takes at once: the rest of so short a reply is lost with a client that takes nothing.
 priv fn refuse(mut c: Call, status: u16, retry_after_s: Option<u64>) needs { Site, Io } {
-    if c.stage is .Head { renew(mut c, blank_request()) }
+    if c.stage is .Head {
+        let blank = blank_request()
+        renew_head(mut c, blank.head, std.bytes.Bytes.new())
+    }
     c.keep = false
     c.body = .Broken
-    c.common = http.HeaderBuf.new()
+    clear_common(mut c.common)
     Site.begin(mut c)
     if retry_after_s is .Some(s) { let _ = c.set_header("Retry-After", "$s") }
     conclude(mut c, .None, status)
@@ -316,7 +349,7 @@ priv fn give_up(mut c: Call, e: Error) needs { Site, Io } {
 priv fn report(mut c: Call) needs { Site, Io } {
     let .Some(done) = c.owed else { return }
     c.owed = .None
-    c.out = std.bytes.Bytes.new()
+    if c.out.cap() > MAX_SCRATCH_CAP { c.out = std.bytes.Bytes.new() } else { c.out.clear() }
     c.out_at = 0
     Site.finished(c, Done { duration_ns: std.u64.saturating_sub(Io.now_ns(c.link), c.began_ns), ..done })
 }

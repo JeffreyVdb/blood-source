@@ -45,11 +45,14 @@ pub fn colours(fd: i32) -> bool needs { std.sys.Env, std.sys.Stdio } {
 ///
 /// Spans are not written. Nothing uses them yet.
 pub layer LogOutput(least: std.log.Level, shape: LogShape): std.Log needs { std.sys.Stdio, std.sys.Clock } {
+    let sink: std.sync.Shared<std.sync.Mutex<LogSink>> = new_log_sink()
+    let write_lock: std.sync.Shared<std.sync.Mutex<u8>> = new_write_lock()
+    defer drop_log_output(move sink, move write_lock, shape, false)
+
     fn enabled(level: std.log.Level, _target: str) -> bool { level >= least }
     fn emit(level: std.log.Level, target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
         if level < least { return }
-        let line = log_line(shape, std.sys.Clock.wall(), level, target, msg, fields)
-        let _written = try std.sys.Stdio.write_err_bytes_no_sigpipe(line.view_of())
+        emit_to(sink, write_lock, shape, false, std.sys.Clock.wall(), level, target, msg, fields)
     }
     fn begin_span(
         _level: std.log.Level,
@@ -63,40 +66,474 @@ pub layer LogOutput(least: std.log.Level, shape: LogShape): std.Log needs { std.
     }
 }
 
-/// One finished line with its line break. The time is in RFC 3339, in UTC.
-priv fn log_line(
+/// As [[LogOutput]], for long-running servers that have already ignored `SIGPIPE` via
+/// `std.sys.Process.ignore_sigpipe()`. Writes straight to standard error without the per-write
+/// signal-mask syscalls while keeping group-commit batching and graceful-shutdown flushing.
+pub layer LogOutputFast(least: std.log.Level, shape: LogShape): std.Log needs { std.sys.Stdio, std.sys.Clock } {
+    let sink: std.sync.Shared<std.sync.Mutex<LogSink>> = new_log_sink()
+    let write_lock: std.sync.Shared<std.sync.Mutex<u8>> = new_write_lock()
+    defer drop_log_output(move sink, move write_lock, shape, true)
+
+    fn enabled(level: std.log.Level, _target: str) -> bool { level >= least }
+    fn emit(level: std.log.Level, target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        if level < least { return }
+        emit_to(sink, write_lock, shape, true, std.sys.Clock.wall(), level, target, msg, fields)
+    }
+    fn begin_span(
+        _level: std.log.Level,
+        _target: str,
+        _parent: Option<std.log.SpanContext>,
+        _name: str,
+        _fields: [std.log.Field],
+    ) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
+        let _ = std.log.SpanOpen.into_parts(move open)
+    }
+}
+
+/// Maximum bytes buffered for `.Trace`/`.Debug`/`.Info` records while a concurrent writer flushes
+/// stderr; beyond this, lower-priority records are shed and counted so a slow stderr consumer
+/// cannot stall or exhaust memory. `.Warn` and `.Error` records bypass this cap via `urgent` (and
+/// a serialized synchronous fallback if `urgent` itself is full) so critical diagnostics like a
+/// one-time database-stop error are never silently dropped.
+priv const MAX_PENDING_LOG: u64 = 1_048_576
+/// Dedicated reserve for `.Warn` and `.Error` records under stderr backpressure.
+priv const MAX_URGENT_LOG: u64 = 4_194_304
+/// Largest spare buffer kept between flushes.
+priv const MAX_SPARE_LOG: u64 = 262_144
+
+priv struct DatePrefix {
+    priv valid: bool = false,
+    priv sec: i64 = 0,
+    priv prefix: str = "",
+}
+
+priv struct LogSink {
+    priv pending: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv urgent: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv spare: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv writing: bool = false,
+    priv dropped: u64 = 0,
+    priv dropped_at: std.time.Timestamp = std.time.Timestamp { ns: 0 },
+    /// 1 Hz cached `"YYYY-MM-DDTHH:MM:SS"` prefix for `date.sec`.
+    priv date: DatePrefix = DatePrefix {},
+}
+
+priv fn new_log_sink() -> std.sync.Shared<std.sync.Mutex<LogSink>> { std.sync.Shared.new_mutex<LogSink>(LogSink {}) }
+priv fn new_write_lock() -> std.sync.Shared<std.sync.Mutex<u8>> { std.sync.Shared.new_mutex<u8>(0u8) }
+
+priv fn drop_log_output(move sink: std.sync.Shared<std.sync.Mutex<LogSink>>, move write_lock: std.sync.Shared<std.sync.Mutex<u8>>, shape: LogShape, fast: bool) needs { std.sys.Stdio } {
+    // Wait for any in-flight flusher to finish, then drain urgent, dropped notices, and pending.
+    write_lock.with_mutex { mut _w =>
+        let (urgent, notice, leftover): (std.bytes.Bytes, std.bytes.Bytes, std.bytes.Bytes) = sink.with_mutex { mut s =>
+            let u = std.mem.replace(mut s.urgent, std.bytes.Bytes.new())
+            let n = take_dropped_notice(mut s, shape)
+            let p = std.mem.replace(mut s.pending, std.bytes.Bytes.new())
+            (move u, move n, move p)
+        }
+        if urgent.len() > 0 { write_stderr(urgent.view_of(), fast) }
+        if notice.len() > 0 { write_stderr(notice.view_of(), fast) }
+        if leftover.len() > 0 { write_stderr(leftover.view_of(), fast) }
+    }
+    std.sync.Shared.release_mutex(move write_lock)
+    std.sync.Shared.release_mutex(move sink)
+}
+
+priv fn write_stderr(bytes: [u8], fast: bool) needs { std.sys.Stdio } {
+    if fast {
+        let _written = try std.sys.Stdio.write_err_bytes(bytes)
+    } else {
+        let _written = try std.sys.Stdio.write_err_bytes_no_sigpipe(bytes)
+    }
+}
+
+/// Fast lower and worst-case upper byte bounds for a formatted record so `MAX_PENDING_LOG` and
+/// `MAX_URGENT_LOG` are enforced strictly without allocating a temporary buffer on the hot path.
+/// The 6x factor covers worst-case `\u00xx` JSON escaping or `\u{fffd}` hazard expansion; near the
+/// buffer boundary we serialize to a temporary buffer and check its exact length.
+priv fn record_byte_bounds(target: str, msg: str, fields: [std.log.Field]) -> (u64, u64) {
+    let raw: u64 = target.len() + msg.len()
+    let fixed: u64 = 96
+    for i in 0..fields.len() {
+        match fields[i] {
+            .Str(k, v) => {
+                raw += k.len() + v.len()
+                fixed += 12
+            },
+            .Int(k, _) | .Uint(k, _) | .Float(k, _) => {
+                raw += k.len()
+                fixed += 32
+            },
+            .Bool(k, _) => {
+                raw += k.len()
+                fixed += 12
+            },
+        }
+    }
+    let min_bytes = target.len() + msg.len() + 32
+    let max_bytes = std.u64.saturating_add(fixed, std.u64.saturating_mul(raw, 6))
+    (min_bytes, max_bytes)
+}
+
+priv fn take_dropped_notice(mut s: LogSink, shape: LogShape) -> std.bytes.Bytes {
+    if s.dropped == 0 { return std.bytes.Bytes.new() }
+    let count = std.mem.replace(mut s.dropped, 0)
+    let out = std.bytes.Bytes.with_capacity(160)
+    push_log_line(mut out, mut s.date, shape, s.dropped_at, .Warn, "log", "dropped log records", [.Uint("count", count)])
+    out
+}
+
+priv fn take_next_batch(mut s: LogSink, shape: LogShape, move recycled: std.bytes.Bytes) -> Option<std.bytes.Bytes> {
+    if s.urgent.len() > 0 {
+        let batch = std.mem.replace(mut s.urgent, std.bytes.Bytes.new())
+        if recycled.cap() <= MAX_SPARE_LOG && s.spare.cap() == 0 {
+            s.spare = move recycled
+        }
+        return .Some(move batch)
+    }
+    if s.pending.len() > 0 || s.dropped > 0 {
+        // Drain pending records together with any dropped-record warning in one batch so sustained
+        // saturation can never starve pending logs behind repeated drop notices.
+        if s.dropped > 0 {
+            let count = std.mem.replace(mut s.dropped, 0)
+            push_log_line(mut s.pending, mut s.date, shape, s.dropped_at, .Warn, "log", "dropped log records", [.Uint("count", count)])
+        }
+        let spare = if recycled.cap() > 0 && recycled.cap() <= MAX_SPARE_LOG {
+            move recycled
+        } else {
+            std.mem.replace(mut s.spare, std.bytes.Bytes.new())
+        }
+        let batch = std.mem.replace(mut s.pending, move spare)
+        return .Some(move batch)
+    }
+    s.writing = false
+    if recycled.cap() <= MAX_SPARE_LOG {
+        s.spare = move recycled
+    }
+    .None
+}
+
+/// Appends one formatted line and flushes via group commit: uncontended callers flush immediately
+/// before returning; concurrent callers piggyback on the active flusher so many lines coalesce
+/// into a single stderr write syscall. `.Warn` and `.Error` records bypass the pending cap via a
+/// dedicated urgent buffer and serialized synchronous fallback so critical diagnostics are never
+/// silently dropped under saturation.
+priv fn emit_to(
+    sink: std.sync.Shared<std.sync.Mutex<LogSink>>,
+    write_lock: std.sync.Shared<std.sync.Mutex<u8>>,
+    shape: LogShape,
+    fast: bool,
+    at: std.time.Timestamp,
+    level: std.log.Level,
+    target: str,
+    msg: str,
+    fields: [std.log.Field],
+) needs { std.sys.Stdio } {
+    let high = level >= .Warn
+    let (min_est, max_est) = record_byte_bounds(target, msg, fields)
+    let (maybe_batch, sync_fallback): (Option<std.bytes.Bytes>, Option<std.bytes.Bytes>) = sink.with_mutex { mut s =>
+        let fallback: Option<std.bytes.Bytes> = .None
+        if high {
+            if s.urgent.len() == 0 || std.u64.saturating_add(s.urgent.len(), max_est) <= MAX_URGENT_LOG {
+                push_log_line(mut s.urgent, mut s.date, shape, at, level, target, msg, fields)
+            } else {
+                // Near or at `MAX_URGENT_LOG`: format once to check exact serialized length, and
+                // spill synchronously under `write_lock` rather than exceeding the cap or dropping.
+                let direct = std.bytes.Bytes.with_capacity(256)
+                push_log_line(mut direct, mut s.date, shape, at, level, target, msg, fields)
+                if std.u64.saturating_add(s.urgent.len(), direct.len()) <= MAX_URGENT_LOG {
+                    s.urgent.push_bytes(direct.view_of())
+                } else {
+                    fallback = .Some(move direct)
+                }
+            }
+        } else if s.pending.len() == 0 || std.u64.saturating_add(s.pending.len(), max_est) <= MAX_PENDING_LOG {
+            // Fast path: empty buffer (always keeps one complete valid record) or guaranteed fit.
+            push_log_line(mut s.pending, mut s.date, shape, at, level, target, msg, fields)
+        } else if std.u64.saturating_add(s.pending.len(), min_est) > MAX_PENDING_LOG {
+            // Fast reject without formatting when even raw unescaped bytes cannot fit.
+            s.dropped += 1
+            s.dropped_at = at
+        } else {
+            // Boundary case (e.g. heavily escaped strings): measure exact serialized length.
+            let tmp = std.bytes.Bytes.with_capacity(min_est)
+            push_log_line(mut tmp, mut s.date, shape, at, level, target, msg, fields)
+            if std.u64.saturating_add(s.pending.len(), tmp.len()) <= MAX_PENDING_LOG {
+                s.pending.push_bytes(tmp.view_of())
+            } else {
+                s.dropped += 1
+                s.dropped_at = at
+            }
+        }
+        if s.writing {
+            (.None, move fallback)
+        } else {
+            let next = take_next_batch(mut s, shape, std.bytes.Bytes.new())
+            if next is .Some(_) { s.writing = true }
+            (move next, move fallback)
+        }
+    }
+    if move sync_fallback is .Some(direct) {
+        write_lock.with_mutex { mut _w => write_stderr(direct.view_of(), fast) }
+    }
+    let .Some(batch) = move maybe_batch else { return }
+    loop {
+        write_lock.with_mutex { mut _w => write_stderr(batch.view_of(), fast) }
+        batch.clear()
+        let next = sink.with_mutex { mut s =>
+            take_next_batch(mut s, shape, std.mem.replace(mut batch, std.bytes.Bytes.new()))
+        }
+        match move next {
+            .Some(more) => { batch = move more },
+            .None => break,
+        }
+    }
+}
+
+/// Appends one finished line with its line break straight into `out`, matching `log.push_text`
+/// and `log.push_jsonl` byte-for-byte without allocating `OwnedRecord` or `OwnedField` copies.
+priv fn push_log_line(
+    mut out: std.bytes.Bytes,
+    mut date: DatePrefix,
     shape: LogShape,
     at: std.time.Timestamp,
     level: std.log.Level,
     target: str,
     msg: str,
     fields: [std.log.Field],
-) -> std.bytes.Bytes {
-    let record = log.OwnedRecord {
-        kind: .Event,
-        ts_ns: at.ns,
-        level,
-        target: target.clone(),
-        ctx: .None,
-        parent_id: .None,
-        msg: without_hazards(msg),
-        duration_ns: 0,
-        status: .Unset,
-        fields: [clean_field(field) for field in fields],
-    }
-    let out = std.bytes.Bytes.with_capacity(256)
+) {
     match shape {
-        .Plain => log.push_text(mut out, record, false),
-        .Coloured => log.push_text(mut out, record, true),
-        .Json => log.push_jsonl(mut out, record),
+        .Plain => push_text_direct(mut out, mut date, at, level, target, msg, fields, false),
+        .Coloured => push_text_direct(mut out, mut date, at, level, target, msg, fields, true),
+        .Json => push_jsonl_direct(mut out, mut date, at, level, target, msg, fields),
     }
-    out
 }
 
-priv fn clean_field(field: std.log.Field) -> log.OwnedField {
-    match field {
-        .Str(key, text) => log.OwnedField { key: key.to_owned(), value: .Str(without_hazards(text)) },
-        other => log.OwnedField.from_field(other),
+/// Formats `at` as RFC 3339 in UTC into `out`, caching the whole-second prefix at 1 Hz.
+priv fn push_rfc3339(mut out: std.bytes.Bytes, mut date: DatePrefix, at: std.time.Timestamp) {
+    let sec = std.i64.div_floor(at.ns, 1_000_000_000)
+    // Stay within i64 range for `sec * 1_000_000_000`.
+    if sec < -9_000_000_000 || sec > 9_000_000_000 {
+        out.push_str(std.time.format_rfc3339(at))
+        return
+    }
+    if !date.valid || date.sec != sec {
+        let full = std.time.format_rfc3339(std.time.Timestamp { ns: sec * 1_000_000_000 })
+        // `format_rfc3339` on a whole second always ends with 'Z'.
+        date.prefix = if full.len() > 0 { full[0..full.len() - 1].clone() } else { full }
+        date.sec = sec
+        date.valid = true
+    }
+    out.push_str(date.prefix)
+    let nano = (at.ns - sec * 1_000_000_000).to_u64()
+    if nano > 0 {
+        out.push_byte('.')
+        let digits: [u8; 9] = [48u8; 9]
+        let rem = nano
+        let i: u64 = 9
+        while i > 0 {
+            i -= 1
+            digits[i] = (48u64 + rem % 10).to_u8()
+            rem = rem / 10
+        }
+        let end: u64 = 9
+        while end > 1 && digits[end - 1] == 48u8 { end -= 1 }
+        // slice: 1 <= end <= 9, fixed 9-byte ASCII digit buffer.
+        out.push_bytes(digits[0..end])
+    }
+    out.push_byte('Z')
+}
+
+priv fn push_text_direct(
+    mut out: std.bytes.Bytes,
+    mut date: DatePrefix,
+    at: std.time.Timestamp,
+    level: std.log.Level,
+    target: str,
+    msg: str,
+    fields: [std.log.Field],
+    color: bool,
+) {
+    out.reserve(160)
+    push_rfc3339(mut out, mut date, at)
+    out.push_byte(' ')
+    if color { out.push_str(level_ansi(level)) }
+    out.push_str(level_upper_padded(level))
+    if color { out.push_str("\u{1b}[0m") }
+    out.push_byte(' ')
+    if target.len() > 0 {
+        push_safe_text(mut out, target)
+        out.push_str(": ")
+    }
+    if has_hazard(msg) {
+        let clean = without_hazards(msg)
+        push_safe_text(mut out, clean)
+    } else {
+        push_safe_text(mut out, msg)
+    }
+    for i in 0..fields.len() {
+        match fields[i] {
+            .Str(key, text) => {
+                push_text_field_head(mut out, key)
+                push_clean_field_bytes(mut out, text)
+            },
+            .Int(key, x) => {
+                push_text_field_head(mut out, key)
+                out.push_i64(x)
+            },
+            .Uint(key, x) => {
+                push_text_field_head(mut out, key)
+                out.push_u64(x)
+            },
+            .Float(key, x) => {
+                push_text_field_head(mut out, key)
+                let tmp: str = ""
+                tmp.push_f64_shortest(x)
+                out.push_str(tmp)
+            },
+            .Bool(key, b) => {
+                push_text_field_head(mut out, key)
+                out.push_str(if b { "true" } else { "false" })
+            },
+        }
+    }
+    out.push_byte('\n')
+}
+
+priv fn push_jsonl_direct(
+    mut out: std.bytes.Bytes,
+    mut date: DatePrefix,
+    at: std.time.Timestamp,
+    level: std.log.Level,
+    target: str,
+    msg: str,
+    fields: [std.log.Field],
+) {
+    out.reserve(192)
+    out.push_str("{\"ts\":\"")
+    push_rfc3339(mut out, mut date, at)
+    out.push_str("\",\"level\":\"")
+    out.push_str(level.as_str())
+    out.push_str("\",\"kind\":\"event\"")
+    if target.len() > 0 {
+        out.push_str(",\"target\":")
+        std.json.push_str(mut out, target)
+    }
+    out.push_str(",\"msg\":")
+    push_clean_json_str(mut out, msg)
+    if fields.len() > 0 {
+        out.push_str(",\"fields\":{")
+        for i in 0..fields.len() {
+            if i > 0 { out.push_byte(',') }
+            match fields[i] {
+                .Str(key, text) => {
+                    std.json.push_str(mut out, key)
+                    out.push_byte(':')
+                    push_clean_json_str(mut out, text)
+                },
+                .Int(key, x) => {
+                    std.json.push_str(mut out, key)
+                    out.push_byte(':')
+                    out.push_i64(x)
+                },
+                .Uint(key, x) => {
+                    std.json.push_str(mut out, key)
+                    out.push_byte(':')
+                    out.push_u64(x)
+                },
+                .Float(key, x) => {
+                    std.json.push_str(mut out, key)
+                    out.push_byte(':')
+                    let scratch: [u8; 32] = [0u8; 32]
+                    let at_i: u64 = 0
+                    std.json.put_f64(mut scratch, mut at_i, x)
+                    // slice: `at_i` is written by `put_f64` into the 32-byte scratch buffer.
+                    out.push_bytes(scratch[0..at_i])
+                },
+                .Bool(key, b) => {
+                    std.json.push_str(mut out, key)
+                    out.push_byte(':')
+                    out.push_str(if b { "true" } else { "false" })
+                },
+            }
+        }
+        out.push_byte('}')
+    }
+    out.push_str("}\n")
+}
+
+priv fn level_ansi(level: std.log.Level) -> str {
+    match level {
+        .Trace => "\u{1b}[90m",
+        .Debug => "\u{1b}[36m",
+        .Info => "\u{1b}[32m",
+        .Warn => "\u{1b}[33m",
+        .Error => "\u{1b}[31m",
+    }
+}
+
+priv fn level_upper_padded(level: std.log.Level) -> str {
+    match level {
+        .Trace => "TRACE",
+        .Debug => "DEBUG",
+        .Info => "INFO ",
+        .Warn => "WARN ",
+        .Error => "ERROR",
+    }
+}
+
+priv fn push_safe_text(mut out: std.bytes.Bytes, text: str) {
+    let bytes: [u8] = text
+    for i in 0..bytes.len() {
+        let c = bytes[i]
+        if c < 0x20u8 || c == 0x7fu8 {
+            std.json.push_str_with(mut out, text, std.json.PutStrOptions { escape_del: true })
+            return
+        }
+    }
+    out.push_bytes(bytes)
+}
+
+priv fn push_text_field_head(mut out: std.bytes.Bytes, key: str) {
+    out.push_byte(' ')
+    push_safe_field_bytes(mut out, key)
+    out.push_byte('=')
+}
+
+priv fn push_clean_field_bytes(mut out: std.bytes.Bytes, text: str) {
+    if has_hazard(text) {
+        let clean = without_hazards(text)
+        push_safe_field_bytes(mut out, clean)
+    } else {
+        push_safe_field_bytes(mut out, text)
+    }
+}
+
+priv fn push_clean_json_str(mut out: std.bytes.Bytes, text: str) {
+    if has_hazard(text) {
+        let clean = without_hazards(text)
+        std.json.push_str(mut out, clean)
+    } else {
+        std.json.push_str(mut out, text)
+    }
+}
+
+priv fn push_safe_field_bytes(mut out: std.bytes.Bytes, text: str) {
+    let bytes: [u8] = text
+    let quote = bytes.len() == 0
+    if !quote {
+        for i in 0..bytes.len() {
+            let c = bytes[i]
+            if c <= ' ' || c == '"' || c == '\\' || c == '=' || c == 0x7fu8 {
+                quote = true
+                break
+            }
+        }
+    }
+    if quote {
+        std.json.push_str_with(mut out, text, std.json.PutStrOptions { escape_del: true })
+    } else {
+        out.push_bytes(bytes)
     }
 }
 
@@ -125,6 +562,7 @@ pub struct Access {
 /// Headers have no place here, so that nobody logs a token or a cookie.
 pub fn log_access(a: Access) needs { std.Log } {
     let level: std.log.Level = if a.routine { .Debug } else if a.status >= 500 { .Warn } else { .Info }
+    if !std.Log.enabled(level, "http") { return }
     let fields: Vec<std.log.Field> = [
         .Str("method", a.method),
         .Str("path", without_query(a.path)),

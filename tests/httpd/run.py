@@ -574,6 +574,45 @@ def idle_connections_time_out():
 
 
 @case
+def elastic_overflow_avoids_starvation():
+    """Blocking handlers filling the hot primary pool spill to lazy overflow workers within ~5 ms."""
+    old = os.sched_getaffinity(0)
+    os.sched_setaffinity(0, {min(old)})
+    try:
+        with Server(workers=16, exchanges=2, downloads=2) as s:
+            assert s.get("/hello")[0] == 200
+            idle_threads = s.status("Threads")
+            # Primary pool on 1 core is 4 (+ poller + spawner + runtime); far fewer than 16+2+2+4.
+            assert idle_threads < 14, idle_threads
+            # Preloaded burst with zero subsequent arrivals: 4 blockers saturate the 1-core primary
+            # pool and 2 fast requests queued in the same burst must spill within ~5 ms, not 250 ms.
+            burst_blockers = [s.client() for _ in range(4)]
+            burst_fast = [s.client() for _ in range(2)]
+            began = time.monotonic()
+            for c in burst_blockers:
+                c.send("GET /sleep/600 HTTP/1.1\r\nHost: a\r\n\r\n")
+            for c in burst_fast:
+                c.send("GET /hello HTTP/1.1\r\nHost: a\r\n\r\n")
+            for c in burst_fast:
+                assert c.reply()[0] == 200
+                c.socket.close()
+            spill_s = time.monotonic() - began
+            limit = 0.5 if OPTIONS.tsan else 0.15
+            assert spill_s < limit, f"preloaded burst waited {spill_s:.3f}s (limit {limit}s)"
+            # Additional blockers still leave room for fast follow-up work.
+            more_blockers = [s.client() for _ in range(2)]
+            for c in more_blockers:
+                c.send("GET /sleep/600 HTTP/1.1\r\nHost: a\r\n\r\n")
+            quick(s, "/hello", limit=0.3)
+            for c in burst_blockers + more_blockers:
+                assert c.reply()[0] == 200
+                c.socket.close()
+            return f"{idle_threads} threads before burst, spill {spill_s * 1000:.1f}ms"
+    finally:
+        os.sched_setaffinity(0, old)
+
+
+@case
 def parallel_requests():
     with Server(workers=16) as s:
         gate = threading.Barrier(500)
@@ -971,7 +1010,7 @@ def main():
     print(f"fuzz seed {OPTIONS.seed}")
     chosen = [f for f in CASES if not OPTIONS.names or any(n in f.__name__ for n in OPTIONS.names)]
     # Those that measure memory or time against a busy machine run by themselves.
-    alone = [f for f in chosen if f.__name__ in ("many_idle_connections", "parallel_requests", "out_of_descriptors")]
+    alone = [f for f in chosen if f.__name__ in ("many_idle_connections", "parallel_requests", "out_of_descriptors", "elastic_overflow_avoids_starvation")]
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
         failures = list(pool.map(run, [f for f in chosen if f not in alone]))
     failures += [run(f) for f in alone]

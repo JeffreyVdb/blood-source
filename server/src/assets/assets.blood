@@ -45,6 +45,110 @@ pub shareable extern service Packed {
     fn hash(id: u64, form: u64, mut out: [u8]) -> u64 = "bs_web_hash"
 }
 
+/// One pre-validated form of an immutable embedded asset.
+pub struct PrebakedForm {
+    pub len: u64,
+    pub tag: str,
+    pub headers_200: http.HeaderBuf,
+    pub headers_304: http.HeaderBuf,
+}
+
+/// Pre-computed response metadata for one immutable embedded file.
+pub struct PrebakedAsset {
+    pub id: u64,
+    pub plain: PrebakedForm,
+    pub gzip: Option<PrebakedForm>,
+    pub brotli: Option<PrebakedForm>,
+}
+
+/// Read-only index of every non-HTML immutable embedded asset, built once at server startup so
+/// hot `/assets/*` requests avoid `Packed.find`, header allocation, and validation per request.
+pub struct PrebakedTable {
+    priv index: Map<str, u64>,
+    priv assets: Vec<PrebakedAsset>,
+}
+
+/// Builds the immutable asset table from `Packed`.
+pub fn prebake_immutable() -> PrebakedTable needs { Packed } {
+    let index: Map<str, u64> = Map.new()
+    let assets: Vec<PrebakedAsset> = []
+    let total = Packed.count()
+    for id in 0..total {
+        if Packed.immutable(id) == 0 { continue }
+        let content_type = packed_text(id, 1)
+        if content_type.starts_with("text/html") { continue }
+        let path = packed_text(id, 0)
+        let plain_len = Packed.len(id, form_number(.Plain))
+        let plain_hash = packed_hash(id, .Plain)
+        let plain = prebaked_form(plain_len, plain_hash, content_type, "")
+        let gzip_len = Packed.len(id, form_number(.Gzip))
+        let gzip: Option<PrebakedForm> = if gzip_len > 0 {
+            .Some(prebaked_form(gzip_len, packed_hash(id, .Gzip), content_type, "gzip"))
+        } else { .None }
+        let brotli_len = Packed.len(id, form_number(.Brotli))
+        let brotli: Option<PrebakedForm> = if brotli_len > 0 {
+            .Some(prebaked_form(brotli_len, packed_hash(id, .Brotli), content_type, "br"))
+        } else { .None }
+        index.insert(path, assets.len())
+        assets.push(PrebakedAsset { id, plain, gzip, brotli })
+    }
+    PrebakedTable { index, assets }
+}
+
+priv fn prebaked_form(len: u64, hash: str, content_type: str, coding: str) -> PrebakedForm {
+    let tag = "\"$hash\""
+    let h304 = http.HeaderBuf.new()
+    let _ = h304.push("ETag", tag)
+    let _ = h304.push("Cache-Control", "public, max-age=31536000, immutable")
+    let _ = h304.push("Vary", "Accept-Encoding")
+    let _ = h304.push("X-Content-Type-Options", "nosniff")
+    let h200 = h304.clone()
+    let _ = h200.push("Content-Type", content_type)
+    if coding != "" { let _ = h200.push("Content-Encoding", coding) }
+    PrebakedForm { len, tag, headers_200: h200, headers_304: h304 }
+}
+
+/// Calls `on_hit(id, form, status, len, headers)` if `path` is a pre-baked immutable asset, returning
+/// `true` when matched and `false` otherwise.
+pub fn PrebakedTable.serve(
+    t: PrebakedTable,
+    path: str,
+    accept_encoding: Option<str>,
+    if_none_match: Option<str>,
+    on_hit: |u64, Form, u16, u64, http.HeaderBuf| -> () from { on_hit } fails E,
+) -> bool fails E {
+    let .Some(idx) = t.index.lookup_str(path) else { return false }
+    let asset = t.assets[idx]
+    let gzip_len = if asset.gzip is .Some(g) { g.len } else { 0 }
+    let brotli_len = if asset.brotli is .Some(b) { b.len } else { 0 }
+    let form = choose_form_lens(accept_encoding, gzip_len, brotli_len)
+    let chosen: view PrebakedForm = match form {
+        .Brotli => if asset.brotli is .Some(b) { b } else { asset.plain },
+        .Gzip => if asset.gzip is .Some(g) { g } else { asset.plain },
+        .Plain => asset.plain,
+    }
+    if has_tag(if_none_match, chosen.tag) {
+        on_hit(asset.id, form, 304, 0, chosen.headers_304)?
+    } else {
+        on_hit(asset.id, form, 200, chosen.len, chosen.headers_200)?
+    }
+    true
+}
+
+/// Streams a packed embedded file directly from `Packed` in chunks of at most `PART_LEN`.
+pub fn each_packed_part(id: u64, form: Form, len: u64, send: |view [u8]| -> () from { send } fails E) needs { Packed } fails E {
+    let part = std.bytes.Bytes.zeroed(std.num.min(len, PART_LEN))
+    let fnum = form_number(form)
+    let at: u64 = 0
+    while at < len {
+        let n = Packed.read(id, fnum, at, mut part.slice_mut(0, part.len()))
+        if n == 0 { break }
+        // slice: `n` bytes written by `Packed.read` within `part.len()`.
+        send(part.view_of()[0..n])?
+        at += n
+    }
+}
+
 /// The files that `scripts/pack-web` put in the binary.
 pub layer Embedded: Files needs { Packed } {
     fn find(path: str) -> Option<File> {
@@ -239,12 +343,16 @@ priv fn has_tag(value: Option<str>, tag: str) -> bool {
 /// Without `Accept-Encoding` the file goes out plain. So it does when the client refuses every
 /// form, because an answer it may not want is of more use than none.
 priv fn choose_form(accept: Option<str>, file: File) -> Form {
+    choose_form_lens(accept, file.gzip_len, file.brotli_len)
+}
+
+priv fn choose_form_lens(accept: Option<str>, gzip_len: u64, brotli_len: u64) -> Form {
     let .Some(list) = accept else { return .Plain }
-    let brotli = if file.brotli_len > 0 { weight(list, ["br"], 0) } else { 0 }
-    let gzip = if file.gzip_len > 0 { weight(list, ["gzip", "x-gzip"], 0) } else { 0 }
+    let brotli = if brotli_len > 0 { weight(list, ["br"], 0) } else { 0 }
+    let gzip = if gzip_len > 0 { weight(list, ["gzip", "x-gzip"], 0) } else { 0 }
     // Plain is always allowed unless refused, but only a client that names it prefers it.
     let plain = weight(list, ["identity"], 1)
-    let brotli_first = file.brotli_len <= file.gzip_len || gzip == 0
+    let brotli_first = brotli_len <= gzip_len || gzip == 0
 
     if brotli > 0 && brotli >= plain && (brotli > gzip || (brotli == gzip && brotli_first)) { return .Brotli }
     if gzip > 0 && gzip >= plain { return .Gzip }

@@ -59,6 +59,35 @@ test "what is kept is made once" {
     }
 }
 
+test "shared cache entries avoid cloning and preserve lru order" {
+    let one = weight("key-1", [9u8; 100].to_vec())
+    provide { Cache.Live(one * 8) } {
+        for k in keys(0, 8) {
+            Cache.put_shared(k, std.sync.Shared.new<Vec<u8>>([9u8; 100].to_vec()))
+        }
+        // Repeated hits on the newest slot keep chain integrity intact.
+        for _ in 0..3 {
+            let .Some(s) = Cache.get_shared("key-7") else { assert false; return }
+            assert s.with({ b => b.len() }) == 100
+            std.sync.Shared.release(move s)
+        }
+        // Touch key-0 so key-1 becomes oldest.
+        let .Some(s0) = Cache.get_shared("key-0") else { assert false; return }
+        std.sync.Shared.release(move s0)
+        Cache.put_shared("key-8", std.sync.Shared.new<Vec<u8>>([5u8; 100].to_vec()))
+        match Cache.get_shared("key-1") {
+            .None => (),
+            .Some(s) => {
+                std.sync.Shared.release(move s)
+                assert false
+            },
+        }
+        let .Some(s8) = Cache.get_shared("key-8") else { assert false; return }
+        assert s8.with({ b => b[0] }) == 5u8
+        std.sync.Shared.release(move s8)
+    }
+}
+
 priv fn put_ref(repository: i64, name: str, target: str) needs { sql.Db } fails { bs.accounts.Problem } {
     let _ = bs.db.run(sql"INSERT INTO refs (repository_id, name, target) VALUES ($repository, $name, $target)")?
 }

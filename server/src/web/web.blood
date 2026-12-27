@@ -70,6 +70,8 @@ pub struct Route {
     pub id: u32,
     /// The largest body, and how it is read.
     pub policy: http.RoutePolicy = http.RoutePolicy {},
+    /// Maximum concurrent active calls for this route; `0` means unlimited.
+    pub max_running: u64 = 0,
 }
 
 /// What a handler may use. To add a service, name it here and provide its layer in [[Site]].
@@ -254,8 +256,8 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
 
 priv fn add_subject(mut all: Vec<Route>, subject: u32, move routes: Vec<Route>) {
     for r in move routes {
-        let Route { method, path, id, policy } = move r
-        all.push(Route { method, path, id: subject * IDS + id, policy })
+        let Route { method, path, id, policy, max_running } = move r
+        all.push(Route { method, path, id: subject * IDS + id, policy, max_running })
     }
 }
 
@@ -273,14 +275,106 @@ priv fn answer_unknown(mut call: httpd.Call) needs { Services } fails { httpd.Er
 
 priv fn is_api(path: str) -> bool { path == "/api" || path.starts_with("/api/") }
 
+/// Per-route atomic concurrency limit entry.
+@derive(Copy)
+priv struct GateRule {
+    priv route_id: u32,
+    priv limit: u64,
+}
+
+/// Lock-free per-route concurrency gates built once from `routes` at server startup.
+priv struct RouteGates {
+    priv rules: Vec<GateRule>,
+    priv running: Vec<std.sync.Atomic<u64>>,
+}
+
+@derive(Copy, Eq)
+priv enum GateOutcome {
+    Unlimited,
+    Acquired { slot: u64 },
+    Full,
+}
+
+priv fn build_gates(routes: [Route]) -> RouteGates {
+    let rules: Vec<GateRule> = []
+    for r in routes {
+        if r.max_running > 0 { rules.push(GateRule { route_id: r.id, limit: r.max_running }) }
+    }
+    RouteGates { running: Vec.zeroed_atomic_u64(rules.len()), rules }
+}
+
+priv fn gates_try_enter(g: RouteGates, route_id: u32) -> GateOutcome {
+    for i in 0..g.rules.len() {
+        let rule = g.rules[i]
+        if rule.route_id != route_id { continue }
+        loop {
+            let cur = g.running[i].load(.Acquire)
+            if cur >= rule.limit { return .Full }
+            let (_, won) = g.running[i].compare_exchange(cur, cur + 1, .AcqRel, .Acquire)
+            if won { return .Acquired { slot: i } }
+        }
+    }
+    .Unlimited
+}
+
+priv fn gates_leave(g: RouteGates, slot: u64) {
+    if slot < g.running.len() { let _ = g.running[slot].fetch_sub(1, .Release) }
+}
+
+/// Replies with 503 + `Retry-After: 1` when a route's `max_running` gate is full.
+priv fn reply_route_busy(mut call: httpd.Call) needs { httpd.Io } fails { httpd.Error } {
+    let _ = call.set_header("Retry-After", "1")
+    reply_error(mut call, 503, .Busy { with: .Requests })?
+}
+
+/// Turns a `GateOutcome` into `.Some(.Some(slot))` if acquired, `.Some(.None)` if unlimited, or
+/// `.None` after replying `503` + `Retry-After: 1` when saturated.
+priv fn accept_route_gate(outcome: GateOutcome, mut call: httpd.Call) -> Option<Option<u64>> needs { httpd.Io } fails { httpd.Error } {
+    match outcome {
+        .Unlimited => .Some(.None),
+        .Acquired { slot } => .Some(.Some(slot)),
+        .Full => {
+            reply_route_busy(mut call)?
+            .None
+        },
+    }
+}
+
+/// Fast-path for immutable embedded `/assets/*` files without building per-request service layers.
+priv fn try_reply_immutable_asset(mut call: httpd.Call, state: std.sync.Shared<SiteState>) -> bool needs { httpd.Io, bs.assets.Packed } fails { httpd.Error } {
+    let method = call.method()
+    if !(method is .Get | .Head) { return false }
+    let path = call.raw_path()
+    if !path.starts_with("/assets/") { return false }
+    let accept_encoding = call.header_list("Accept-Encoding")
+    let if_none_match = call.header_list("If-None-Match")
+    let res: Result<bool, httpd.Error> = state.with { st =>
+        try st.prebaked.serve(path, accept_encoding, if_none_match) { id, form, status, len, headers =>
+            call.start_sized(status, headers, len)?
+            if status == 200 && !(method is .Head) {
+                bs.assets.each_packed_part(id, form, len) { part => call.write(part)? }?
+            }
+        }
+    }
+    res?
+}
+
+/// Shared read-only and atomic state initialized once when [[Site]] starts.
+priv struct SiteState {
+    priv stop_told: std.sync.Atomic<u32>,
+    priv prebaked: bs.assets.PrebakedTable,
+    priv gates: RouteGates,
+    priv layout: bs.store.Layout,
+}
+
 /// Everything that Blood Source answers over HTTP, on an open store. This is the one place that
 /// gives handlers their services.
 pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.oidc.Provider, Shared, bs.ops.Disk,
     bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Payloads,
 } {
-    let stop_told: std.sync.Shared<std.sync.Atomic<u32>> = new_flag()
-    defer release_flag(move stop_told)
+    let state: std.sync.Shared<SiteState> = new_site_state(setup)
+    defer release_site_state(move state)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for r in all_routes() { b.add(r.method, r.path, r.id, r.policy)? }
@@ -289,18 +383,49 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     fn started() { std.Log.log(.Info, "serve", "listening", [.Str("address", setup.address)]) }
 
     fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        let id = call.route_id()
+        // Pre-baked /healthz: zero DB, zero layers, zero JSON encoding.
+        if id == SERVER * IDS + bs.web.server.HEALTH {
+            call.reply_bytes(200, "application/json", HEALTHY_JSON)?
+            return
+        }
+        // /readyz and /status only need the database and system layer, plus atomic drain check.
+        if id == SERVER * IDS + bs.web.server.READY {
+            if call.is_stopping() {
+                reply_error(mut call, 503, .Stopping)?
+                return
+            }
+            provide { bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live } {
+                bs.web.server.reply_ready(mut call)?
+            }
+            return
+        }
+        if id == SERVER * IDS + bs.web.server.STATUS {
+            provide { bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live } {
+                reply_json(mut call, 200, bs.system.System.status())?
+            }
+            return
+        }
+        // Immutable embedded /assets/* served directly from pre-baked headers + Packed .rodata.
+        if id == http.NO_ROUTE && try_reply_immutable_asset(mut call, state)? { return }
+
+        // Per-route concurrency limit; `defer` guarantees release across returns, errors, and lane moves.
+        let .Some(gate_slot) = accept_route_gate(state.with({ st => gates_try_enter(st.gates, id) }), mut call)? else { return }
+        defer { if gate_slot is .Some(slot) { state.with { st => gates_leave(st.gates, slot) } } }
+
+        let layout = state.with { st => st.layout.clone() }
         provide {
             bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live, bs.assets.Embedded, FrontOf(setup),
             bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
             bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
-            bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(setup.data)), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
+            bs.repositories.Git.Real, bs.repositories.Storage.On(layout), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
             bs.people.People.Live,
             bs.oversight.Oversight.Live, bs.setup.Setup.Live, bs.tasks.Tasks.Live,
             // Reviews.
             bs.reviews.Reviews.Live,
             bs.protection.Protections.Live, bs.statuses.Statuses.Live,
-            bs.repositories.Copies.On(bs.store.Layout.new(setup.data)), bs.forks.Forks.Live, bs.hooks.Hooks.Live,
+            bs.repositories.Copies.On(layout), bs.forks.Forks.Live, bs.hooks.Hooks.Live,
             // The board, references and templates.
             bs.board.Board.Live,
             bs.references.References.Live,
@@ -318,14 +443,14 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     fn begin(mut call: httpd.Call) { set_common_headers(mut call) }
 
     fn who(call: httpd.Call) -> str {
-        provide { FrontOf(setup) } { bs.signin.network(client_of(call).address) }
+        bs.signin.network(client_address_for(call, setup.trusted_proxies))
     }
 
     fn finished(call: httpd.Call, done: httpd.Done) {
         log_request(call, done)
         provide { bs.store.WriterOf(db) } {
             if bs.store.Writer.stopped() is .Some(reason) {
-                let before = stop_told.with { told => told.swap(1, .AcqRel) }
+                let before = state.with { st => st.stop_told.swap(1, .AcqRel) }
                 if before == 0 { log_stop(reason) }
             }
         }
@@ -333,8 +458,17 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
 }
 
 // A layer can only call plain functions for its own state, not generic ones.
-priv fn new_flag() -> std.sync.Shared<std.sync.Atomic<u32>> { std.sync.Shared.new_atomic<u32>(0) }
-priv fn release_flag(move flag: std.sync.Shared<std.sync.Atomic<u32>>) { std.sync.Shared.release_atomic(move flag) }
+priv fn new_site_state(setup: Setup) -> std.sync.Shared<SiteState> needs { bs.assets.Packed } {
+    std.sync.Shared.new<SiteState>(SiteState {
+        stop_told: std.sync.Atomic.new<u32>(0),
+        prebaked: bs.assets.prebake_immutable(),
+        gates: build_gates(all_routes()),
+        layout: bs.store.Layout.new(setup.data),
+    })
+}
+priv fn release_site_state(move state: std.sync.Shared<SiteState>) {
+    std.sync.Shared.release(move state)
+}
 
 /// Said once, because it does not go away before a restart.
 priv fn log_stop(reason: str) needs { std.Log } {

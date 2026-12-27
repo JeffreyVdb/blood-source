@@ -1,4 +1,4 @@
-namespace bs.system.logging_tests
+namespace bs.system
 
 priv bundle Captured = { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock }
 
@@ -93,4 +93,139 @@ test "colours only on a terminal, and not with NO_COLOR" {
 
 test "quoted text stays on one line" {
     assert bs.system.quoted("a\"b\n\u{9b}é") == "\"a\\\"b\\n\u{fffd}é\""
+}
+
+priv layer StepClock(wall_ns: std.sync.Shared<std.sync.Atomic<i64>>): std.sys.Clock {
+    fn now() -> u64 { 0 }
+    fn wall() -> std.time.Timestamp { std.time.Timestamp { ns: wall_ns.with { a => a.load(.Relaxed) } } }
+    fn zone_offset(_: std.time.Timestamp) -> i64 fails { std.sys.IoError } { 0 }
+    fn sleep(_: std.time.Duration) {}
+}
+
+test "cached rfc3339 timestamps match std.time.format_rfc3339 across whole and fractional seconds" {
+    let ts = std.sync.Shared.new_atomic<i64>(0)
+    defer std.sync.Shared.release_atomic(move ts)
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test, StepClock(ts) } {
+        let samples: Vec<i64> = [
+            0,
+            1,
+            100_000_000,
+            123_456_789,
+            1_798_000_000_000_000_000,
+            1_798_000_000_000_000_005,
+            1_798_000_000_500_000_000,
+            1_798_000_001_000_000_000,
+            -1_000_000_000,
+            -500_000_000,
+        ]
+        provide { bs.system.LogOutputFast(.Info, .Plain) } {
+            for ns in samples {
+                ts.with { a => a.store(ns, .Relaxed) }
+                std.Log.log(.Info, "http", "tick", [.Int("n", ns)])
+            }
+        }
+        let lines = std.text.lines(std.sys.Stdio.Capture.stderr_text()?)
+        assert lines.len() == samples.len()
+        for i in 0..samples.len() {
+            let want = std.time.format_rfc3339(std.time.Timestamp { ns: samples[i] })
+            assert lines[i].starts_with("$want INFO  http: tick n=${samples[i]}")
+        }
+        std.sys.Stdio.Capture.clear_stderr()
+    }
+}
+
+test "ascii fast path and unicode non-hazards preserve text cleanly" {
+    assert !bs.system.has_hazard("/api/v1/users/search?q=ada")
+    assert !bs.system.has_hazard("café 日本語")
+    assert bs.system.has_hazard("a\u{9b}b")
+    assert bs.system.has_hazard("a\u{202e}b")
+    assert bs.system.without_hazards("café 日本語") == "café 日本語"
+    assert bs.system.without_hazards("a\u{9b}b\u{202e}c") == "a\u{fffd}b\u{fffd}c"
+}
+
+test "saturated log buffer sheds info records with warning but delivers critical errors intact" {
+    provide { std.sys.Stdio.Capture } {
+        let sink = new_log_sink()
+        let write_lock = new_write_lock()
+        let at = std.time.Timestamp { ns: 1_798_000_000_000_000_000 }
+        // Simulate an active flusher blocked in stderr write so records accumulate in `sink`.
+        sink.with_mutex { mut s => s.writing = true }
+        let payload = "x".repeat(2048)
+        for i in 0..700i64 {
+            emit_to(sink, write_lock, .Json, true, at, .Info, "http", "request", [.Int("n", i), .Str("body", payload)])
+        }
+        // Under full pending saturation, the one-time database-stop `.Error` must still be kept.
+        emit_to(sink, write_lock, .Json, true, at, .Error, "store", "database stopped", [.Str("reason", "disk full")])
+        let (pending_len, dropped, urgent_len) = sink.with_mutex { s => (s.pending.len(), s.dropped, s.urgent.len()) }
+        assert pending_len <= MAX_PENDING_LOG
+        assert dropped > 0
+        assert urgent_len > 0
+        // Shutdown flush drains urgent, dropped notice, and pending cleanly.
+        drop_log_output(move sink, move write_lock, .Json, true)
+        let lines = std.text.lines(std.sys.Stdio.Capture.stderr_text()?)
+        let saw_error = false
+        let saw_dropped = false
+        let info_count: u64 = 0
+        for line in lines {
+            let c = std.json.Cursor.new(std.bytes.of_str(line))
+            let msg = c.field("msg")?.as_str()?
+            let lvl = c.field("level")?.as_str()?
+            if lvl == "error" && msg == "database stopped" { saw_error = true }
+            if lvl == "warn" && msg == "dropped log records" {
+                assert c.field("fields")?.field("count")?.as_u64()? == dropped
+                saw_dropped = true
+            }
+            if lvl == "info" { info_count += 1 }
+        }
+        assert saw_error && saw_dropped
+        assert info_count + dropped == 700
+        std.sys.Stdio.Capture.clear_stderr()
+    }
+}
+
+test "single oversized record into empty buffer remains complete valid JSONL" {
+    provide { std.sys.Stdio.Capture } {
+        let sink = new_log_sink()
+        let write_lock = new_write_lock()
+        let at = std.time.Timestamp { ns: 1_798_000_000_000_000_000 }
+        let huge = "a".repeat(MAX_PENDING_LOG + 1024)
+        emit_to(sink, write_lock, .Json, true, at, .Info, "http", "huge", [.Str("blob", huge)])
+        drop_log_output(move sink, move write_lock, .Json, true)
+        let lines = std.text.lines(std.sys.Stdio.Capture.stderr_text()?)
+        assert lines.len() == 1
+        let c = std.json.Cursor.new(std.bytes.of_str(lines[0]))
+        assert c.field("msg")?.as_str()? == "huge"
+        assert c.field("fields")?.field("blob")?.as_str()?.len() == MAX_PENDING_LOG + 1024
+        std.sys.Stdio.Capture.clear_stderr()
+    }
+}
+
+test "heavily escaped strings respect pending cap and drop notices drain pending together" {
+    provide { std.sys.Stdio.Capture } {
+        let sink = new_log_sink()
+        let write_lock = new_write_lock()
+        let at = std.time.Timestamp { ns: 1_798_000_000_000_000_000 }
+        sink.with_mutex { mut s => s.writing = true }
+        // First record seeds pending so subsequent records must respect MAX_PENDING_LOG strictly.
+        emit_to(sink, write_lock, .Json, true, at, .Info, "http", "seed", [])
+        // Each `\u{0001}` expands 6x (`\u0001`) in JSON: 200_000 bytes -> ~1.2 MiB > MAX_PENDING_LOG.
+        let escaped = "\u{0001}".repeat(200_000)
+        emit_to(sink, write_lock, .Json, true, at, .Info, "http", "expanded", [.Str("s", escaped)])
+        let (pending_len, dropped) = sink.with_mutex { s => (s.pending.len(), s.dropped) }
+        assert pending_len <= MAX_PENDING_LOG && dropped == 1
+        // Draining the next batch must empty `pending` AND emit the dropped warning together so
+        // sustained saturation cannot starve pending logs behind repeated drop notices.
+        let batch = sink.with_mutex { mut s => take_next_batch(mut s, .Json, std.bytes.Bytes.new()) }
+        assert batch is .Some(b) && b.len() > 0
+        let (after_pending, after_dropped) = sink.with_mutex { s => (s.pending.len(), s.dropped) }
+        assert after_pending == 0 && after_dropped == 0
+        if move batch is .Some(b) {
+            let lines = std.text.lines(b.to_str() ?? "")
+            assert lines.len() == 2
+            assert lines[0].contains("\"msg\":\"seed\"")
+            assert lines[1].contains("\"msg\":\"dropped log records\"")
+        }
+        drop_log_output(move sink, move write_lock, .Json, true)
+        std.sys.Stdio.Capture.clear_stderr()
+    }
 }

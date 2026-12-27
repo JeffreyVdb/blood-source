@@ -204,3 +204,374 @@ test "without a database the process is healthy and not ready" {
         assert status.status == 200 && status.text().contains("\"ready\":false,\"schema\":null")
     }
 }
+
+test "readyz returns 503 while stopping and healthz stays 200" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web-drain")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+
+        let h = ask(httpd.Request.get("/healthz").while_stopping(), db)?
+        assert h.status == 200 && h.text() == HEALTHY_JSON
+        let r = ask(httpd.Request.get("/readyz").while_stopping(), db)?
+        assert r.status == 503 && std.json.decode<ErrorReply>(r.text())?.code == "server-stopping"
+    }
+}
+
+priv layer GatedSite(gates: std.sync.Shared<RouteGates>): httpd.Site needs { httpd.Io } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/limited", 1)?
+        b.add(.Get, "/fail", 2)?
+    }
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        let id = call.route_id()
+        let .Some(slot) = accept_route_gate(gates.with({ g => gates_try_enter(g, id) }), mut call)? else { return }
+        defer { if slot is .Some(s) { gates.with { g => gates_leave(g, s) } } }
+        if id == 2 { fail httpd.Error.ClientGone }
+        call.reply_bytes(200, "application/json", HEALTHY_JSON)?
+    }
+}
+
+test "per-route max_running enforces limit, returns 503 Retry-After 1, and releases on error" {
+    let gates = std.sync.Shared.new<RouteGates>(build_gates([
+        Route { method: .Get, path: "/limited", id: 1, max_running: 2 },
+        Route { method: .Get, path: "/fail", id: 2, max_running: 1 },
+    ]))
+    defer std.sync.Shared.release(move gates)
+    // Manually hold both slots for route 1.
+    let s1 = gates.with { g => gates_try_enter(g, 1) }
+    let s2 = gates.with { g => gates_try_enter(g, 1) }
+    assert s1 is .Acquired { .. } && s2 is .Acquired { .. }
+    assert gates.with { g => gates_try_enter(g, 1) } == .Full
+    provide { httpd.Io.Memory, GatedSite(gates) } {
+        let busy = httpd.Request.get("/limited").send()?
+        assert busy.status == 503 && busy.header("Retry-After") == Option.Some("1")
+        let err = std.json.decode<ErrorReply>(busy.text())?
+        assert err.code == "busy" && err.url == API_HELP
+        // Releasing one slot allows the next request through and releases on return.
+        if s1 is .Acquired { slot } { gates.with { g => gates_leave(g, slot) } }
+        assert httpd.Request.get("/limited").send()?.status == 200
+        assert httpd.Request.get("/limited").send()?.status == 200
+        if s2 is .Acquired { slot } { gates.with { g => gates_leave(g, slot) } }
+        // A failing handler still releases its slot via defer.
+        assert httpd.Request.get("/fail").send()?.status == 0
+        assert gates.with { g => gates_try_enter(g, 2) } is .Acquired { .. }
+    }
+}
+
+priv layer PageCacheSite: httpd.Site needs { httpd.Io, bs.browse.Cache } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/page", 1)?
+    }
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        let packs = takes_gzip(mut call)
+        if bs.web.page.try_reply_cached(mut call, "k1", packs)? { return }
+        let body = "{\"text\":\"${"a".repeat(2500)}\"}"
+        bs.web.page.reply_encoded_cached(mut call, .Some("k1"), packs, std.bytes.of_str(body))?
+    }
+}
+
+test "page gzip cache keeps answers below 16 KiB and preserves ETag and 304" {
+    provide { httpd.Io.Memory, bs.browse.Cache.Live(1_048_576), PageCacheSite } {
+        let first = httpd.Request.get("/page").with_header("Accept-Encoding", "gzip").send()?
+        assert first.status == 200 && first.header("Content-Encoding") == Option.Some("gzip")
+        let tag = first.header("ETag") ?? ""
+        assert tag.ends_with("-gz\"")
+        assert bs.browse.Cache.state().entries == 1
+        let hits_before = bs.browse.Cache.state().hits
+        let second = httpd.Request.get("/page").with_header("Accept-Encoding", "gzip").send()?
+        assert second.status == 200 && second.header("Content-Encoding") == Option.Some("gzip")
+        assert second.header("ETag") == Option.Some(tag.clone()) && second.body.view_of() == first.body.view_of()
+        assert bs.browse.Cache.state().hits == hits_before + 1
+        let not_mod = httpd.Request.get("/page").with_header("Accept-Encoding", "gzip").with_header("If-None-Match", tag).send()?
+        assert not_mod.status == 304 && not_mod.body.len() == 0
+        let plain = httpd.Request.get("/page").send()?
+        assert plain.status == 200 && plain.header("Content-Encoding") is .None && plain.text().len() > 2500
+    }
+}
+
+test "pre-baked immutable assets answer plain, compressed, 304 and HEAD" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web-assets")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+
+        // Find any immutable asset in the packed bundle (if web/dist was built).
+        let target = ""
+        for id in 0..bs.assets.Packed.count() {
+            if bs.assets.Packed.immutable(id) != 0 {
+                let buf = std.bytes.Bytes.zeroed(256)
+                let len = bs.assets.Packed.text(id, 0, mut buf)
+                buf.resize(std.num.min(len, 256), 0)
+                let p = buf.to_str() ?? ""
+                if p.starts_with("/assets/") && bs.assets.Packed.len(id, 1) > 0 {
+                    target = p
+                    break
+                }
+            }
+        }
+        if target != "" {
+            let plain = ask(httpd.Request.get(target), db)?
+            assert plain.status == 200 && plain.header("Content-Encoding") is .None
+            assert (plain.header("Cache-Control") ?? "").contains("immutable")
+            let gz = ask(httpd.Request.get(target).with_header("Accept-Encoding", "gzip"), db)?
+            assert gz.status == 200 && gz.header("Content-Encoding") == Option.Some("gzip")
+            let tag = gz.header("ETag") ?? ""
+            let not_mod = ask(httpd.Request.get(target).with_header("Accept-Encoding", "gzip").with_header("If-None-Match", tag), db)?
+            assert not_mod.status == 304 && not_mod.body.len() == 0
+            let head = ask(httpd.Request.new("HEAD", target), db)?
+            assert head.status == 200 && head.body.len() == 0 && head.header("Content-Length") == Option.Some("${plain.body.len()}")
+            assert ask(httpd.Request.post(target, b""), db)?.status == 405
+        }
+        assert ask(httpd.Request.get("/assets/does-not-exist.js"), db)?.status == 404
+    }
+}
+
+priv layer StopDuringStatus(hit: std.sync.Channel<u8>, stopped: std.sync.Channel<u8>): bs.system.System {
+    fn status() -> bs.system.Status {
+        let _ = hit.send(1u8)
+        let _ = try stopped.recv()
+        bs.system.Status { version: "test", commit: "0", ready: true, schema: .Some(1) }
+    }
+}
+
+priv layer ReadyStopSite(hit: std.sync.Channel<u8>, stopped: std.sync.Channel<u8>): httpd.Site needs { httpd.Io } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/readyz", bs.web.server.READY)?
+    }
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        provide { StopDuringStatus(hit, stopped) } {
+            bs.web.server.reply_ready(mut call)?
+        }
+    }
+}
+
+priv fn raw_http_get(addr: std.sys.SocketAddr, path: str) -> str needs { std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Net.connect(addr, .Some(std.os.Timespec { sec: 5, nsec: 0 }))?
+    defer std.sys.Net.close_quiet(move fd)
+    let req = "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+    std.sys.Net.send(fd, std.bytes.of_str(req))?
+    let out = std.bytes.Bytes.new()
+    loop {
+        let n = std.sys.Net.recv_upto(fd, mut out, 4096)?
+        if n == 0 { break }
+    }
+    out.to_str() ?? ""
+}
+
+priv fn send_listener(ch: std.sync.Channel<httpd.Listener>, move l: httpd.Listener) needs { std.sys.Net } {
+    match ch.send(move l) {
+        .Ok(_) => (),
+        .Err(.Full { item }) | .Err(.Closed { item }) => httpd.Listener.close(move item),
+    }
+}
+
+priv fn send_stopper(ch: std.sync.Channel<httpd.Stopper>, move s: httpd.Stopper) {
+    match ch.send(move s) {
+        .Ok(_) => (),
+        .Err(.Full { item }) | .Err(.Closed { item }) => item.release(),
+    }
+}
+
+test "readyz returns 503 when draining begins during System.status" {
+    provide { std.sys.Host, std.tasks.PoolTasks, httpd.Sys, httpd.Io.Live } {
+        let listener = httpd.bind("127.0.0.1:0")?
+        let addr = listener.address()
+        let stopper = httpd.Stopper.new()
+        defer stopper.release()
+        let lch = std.sync.Channel.new<httpd.Listener>(1)
+        defer std.sync.Channel.close_drain(move lch) { move l => httpd.Listener.close(move l) }
+        let sch = std.sync.Channel.new<httpd.Stopper>(1)
+        defer std.sync.Channel.close_drain(move sch) { move s => s.release() }
+        send_listener(lch, move listener)
+        send_stopper(sch, stopper.share())
+        let hit = std.sync.Channel.new<u8>(2)
+        let stopped = std.sync.Channel.new<u8>(2)
+        let reply = ""
+        scope {
+            let srv = fork {
+                match try lch.recv() {
+                    .Ok(l) => match try sch.recv() {
+                        .Ok(s) => {
+                            provide { ReadyStopSite(hit, stopped) } {
+                                let _ = try httpd.serve(move l, s, httpd.Config { workers: 2, exchanges: 1, downloads: 1, costly: 1, signals: false })
+                            }
+                            s.release()
+                        },
+                        .Err(_) => httpd.Listener.close(move l),
+                    },
+                    .Err(_) => (),
+                }
+            }
+            let client = fork { raw_http_get(addr, "/readyz") ?? "" }
+            // Wait until `/readyz` is inside `System.status()`, trigger drain, then let it finish.
+            let _ = try hit.recv()
+            stopper.stop()
+            let _ = stopped.send(1u8)
+            reply = std.tasks.Task.join_ok(move client)
+            std.tasks.Task.join_ok(move srv)
+        }
+        std.sync.Channel.close_drain(move hit) { move _ => () }
+        std.sync.Channel.close_drain(move stopped) { move _ => () }
+        assert reply.starts_with("HTTP/1.1 503") && reply.contains("\"code\":\"server-stopping\"")
+    }
+}
+
+priv layer LaneGateSite(
+    gates: std.sync.Shared<RouteGates>,
+    entered: std.sync.Channel<u8>,
+    release: std.sync.Channel<u8>,
+): httpd.Site needs { httpd.Io } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/archive", 1)?
+    }
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        let .Some(slot) = accept_route_gate(gates.with({ g => gates_try_enter(g, 1) }), mut call)? else { return }
+        defer { if slot is .Some(s) { gates.with { g => gates_leave(g, s) } } }
+        call.move_to(.Download)?
+        let _ = entered.send(1u8)
+        let _ = try release.recv()
+        call.reply_bytes(200, "application/json", HEALTHY_JSON)?
+    }
+}
+
+test "per-route max_running survives real Call.move_to lane transition" {
+    provide { std.sys.Host, std.tasks.PoolTasks, httpd.Sys, httpd.Io.Live } {
+        let gates = std.sync.Shared.new<RouteGates>(build_gates([
+            Route { method: .Get, path: "/archive", id: 1, max_running: 1 },
+        ]))
+        defer std.sync.Shared.release(move gates)
+        let entered = std.sync.Channel.new<u8>(4)
+        defer std.sync.Channel.close_drain(move entered) { move _ => () }
+        let release = std.sync.Channel.new<u8>(4)
+        defer std.sync.Channel.close_drain(move release) { move _ => () }
+        let listener = httpd.bind("127.0.0.1:0")?
+        let addr = listener.address()
+        let stopper = httpd.Stopper.new()
+        defer stopper.release()
+        let lch = std.sync.Channel.new<httpd.Listener>(1)
+        defer std.sync.Channel.close_drain(move lch) { move l => httpd.Listener.close(move l) }
+        let sch = std.sync.Channel.new<httpd.Stopper>(1)
+        defer std.sync.Channel.close_drain(move sch) { move s => s.release() }
+        send_listener(lch, move listener)
+        send_stopper(sch, stopper.share())
+        let r1 = ""
+        let r2 = ""
+        let r3 = ""
+        scope {
+            let srv = fork {
+                match try lch.recv() {
+                    .Ok(l) => match try sch.recv() {
+                        .Ok(s) => {
+                            provide { LaneGateSite(gates, entered, release) } {
+                                let _ = try httpd.serve(move l, s, httpd.Config { workers: 4, exchanges: 1, downloads: 2, costly: 1, signals: false })
+                            }
+                            s.release()
+                        },
+                        .Err(_) => httpd.Listener.close(move l),
+                    },
+                    .Err(_) => (),
+                }
+            }
+            let c1 = fork { raw_http_get(addr, "/archive") ?? "" }
+            // Wait until request 1 has completed Call.move_to(.Download) and reacquired the gate.
+            let _ = try entered.recv()
+            r2 = raw_http_get(addr, "/archive") ?? ""
+            let _ = release.send(1u8)
+            r1 = std.tasks.Task.join_ok(move c1)
+            // After request 1 finishes, the gate is released and request 3 succeeds.
+            let _ = release.send(1u8)
+            r3 = raw_http_get(addr, "/archive") ?? ""
+            stopper.stop()
+            std.tasks.Task.join_ok(move srv)
+        }
+        assert r1.starts_with("HTTP/1.1 200")
+        assert r2.starts_with("HTTP/1.1 503") && r2.contains("Retry-After: 1\r\n") && r2.contains("\"code\":\"busy\"")
+        assert r3.starts_with("HTTP/1.1 200")
+    }
+}
+
+test "page cache key derives from rendered Faces snapshot and invalidates on rename" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web-faces")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+        let ada_id = provide { bs.store.Database(db), TownServices } {
+            bs.accounts.Accounts.create_person(bs.access.Operator.subject(), bs.accounts.NewPerson { name: "ada", is_admin: true, email: .Some("ada@example.com") })?.id
+        }
+        provide { bs.store.Database(db), TownServices } {
+            let authors = Authors.new("https://git.example")
+            let first = authors.account("ada@example.com")?
+            assert first is .Some(a) && a.name == "ada"
+            let snap_before = authors.snapshot()
+            // Rename account after rendering.
+            let _ = bs.accounts.Accounts.rename(bs.access.Operator.subject(), ada_id, "ada-renamed")?
+            // Snapshot still hashes the rendered account (`ada`), while a fresh lookup hashes `ada-renamed`.
+            let after = Authors.new("https://git.example")
+            let second = after.account("ada@example.com")?
+            assert second is .Some(a) && a.name == "ada-renamed"
+            let snap_after = after.snapshot()
+            let place = bs.browse.Place { git: bs.vcs.Repository { dir: "/tmp/x" }, key: "1/k", hash: .Sha1 }
+            let repo = bs.web.page.RepoShape {
+                id: 1, owner: "ada", owner_kind: "person", name: "r", description: "", website: "", private: false, archived: false, empty: false,
+                default_branch: "main", object_format: "sha1", permission: "read", clone_http: "", clone_ssh: "", branches: 1, tags: 0, pushed_at: .None,
+                has: bs.web.page.PartsShape { issues: true, merge_requests: true, board: true },
+                open: bs.web.page.OpenShape { issues: 0, merge_requests: 0 },
+            }
+            let k_before = bs.web.page.page_cache_key_from(place, "home", repo, "branch/main/abc", "", snap_before)
+            let k_after = bs.web.page.page_cache_key_from(place, "home", repo, "branch/main/abc", "", snap_after)
+            assert k_before != k_after
+        }
+    }
+}
+
+test "timed-out last_change does not cache partial dir page and allows patient retry" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web-patient")?
+        defer { tmp.close()? }
+        let data = tmp.join("data")?
+        let store = bs.store.open(data, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+        let _v = settle_village(db, data)?
+        let setup = Setup { data: data.clone() }
+        provide {
+            NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, NoVault, NoWire, NoPayloads,
+            Site(db, setup),
+        } {
+            // Find the commit and storage place key for `bob/square`.
+            let initial = httpd.Request.get("/api/blood-source/v1/page/bob/square/src/branch/main/dir").send()?
+            assert initial.status == 200
+            let commit = std.json.Cursor.new(initial.body).field("point")?.field("commit")?.as_str()?
+            let repo_id = std.json.Cursor.new(initial.body).field("repo")?.field("id")?.as_i64()?
+            // Start a fresh shared Cache with a pre-seeded `last_change` timeout sentinel.
+            provide { bs.browse.Cache.Live(8_388_608), Site(db, setup) } {
+                let place_key = provide {
+                    bs.store.Database(db), bs.access.Operator.Local, bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(data)), bs.repositories.Repositories.Live,
+                } {
+                    bs.repositories.Repositories.get(bs.access.Operator.subject(), repo_id, .ReadRepository)?.storage_key
+                }
+                bs.browse.Cache.put("$place_key/change/$commit/dir", [])
+                // Non-patient request sees `last: null` (timed out) while `last_commits` completes.
+                let fast = httpd.Request.get("/api/blood-source/v1/page/bob/square/src/branch/main/dir").send()?
+                assert fast.status == 200
+                assert fast.text().contains("\"last\":null")
+                assert fast.text().contains("\"complete\":true")
+                // Patient retry must NOT hit a cached partial page; it resolves `last` cleanly.
+                let patient = httpd.Request.get("/api/blood-source/v1/page/bob/square/src/branch/main/dir?patient=1").send()?
+                assert patient.status == 200
+                assert !patient.text().contains("\"last\":null")
+                // Subsequent normal request now hits the complete cached page.
+                let warm = httpd.Request.get("/api/blood-source/v1/page/bob/square/src/branch/main/dir").send()?
+                assert warm.status == 200 && !warm.text().contains("\"last\":null")
+            }
+        }
+    }
+}

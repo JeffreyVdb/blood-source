@@ -68,9 +68,10 @@ pub linear struct Call {
     priv head_ns: Option<u64> = .None,
     /// The one empty line that may come before a request line has been skipped.
     priv skipped: bool = false,
-    /// Whom it counts for when places are given out, from [[Site.who]]. Until the first request, the
-    /// address that is connected.
+    /// Whom it counts for when places are given out, from [[Site.who]]. Empty until populated.
     priv who: str = "",
+    /// Whether `who` was computed from the current request's headers.
+    priv who_fresh: bool = false,
     /// When the poller queued it for a worker.
     priv queued_ns: u64 = 0,
     priv stage: Stage = Stage.Head,
@@ -115,6 +116,39 @@ pub linear struct Call {
 priv const OUT_BYTES: u64 = 65_536
 /// How much is read from a socket at once when the caller doesn't say.
 priv const IN_BYTES: u64 = 65_536
+/// Largest recycled buffer capacity kept per worker across requests.
+priv const MAX_SCRATCH_CAP: u64 = 65_536
+/// Largest `common` header buffer kept across requests before dropping capacity.
+priv const MAX_COMMON_LEN: u64 = 8_192
+/// Largest `pattern` string kept across requests before dropping capacity.
+priv const MAX_PATTERN_LEN: u64 = 1_024
+
+/// Clears `common` while preserving bounded capacity.
+priv fn clear_common(mut common: http.HeaderBuf) {
+    if common.as_str().len() > MAX_COMMON_LEN {
+        common = http.HeaderBuf.new()
+    } else {
+        common.clear()
+    }
+}
+
+/// Resets `req` in place for a newly parsed head, reusing `pattern` capacity when bounded.
+priv fn reset_request(mut req: http.Request, head: http.RequestHead, move rx: std.bytes.Bytes) {
+    let none = std.bytes.Span { off: 0, len: 0 }
+    req.head = head
+    req.body_span = none
+    req.trailers = none
+    req.param_count = 0
+    req.route_id = http.NO_ROUTE
+    req.match_status = 0
+    if req.allow.len() > 0 { std.text.clear(mut req.allow) }
+    if req.pattern.len() > MAX_PATTERN_LEN {
+        req.pattern = ""
+    } else if req.pattern.len() > 0 {
+        std.text.clear(mut req.pattern)
+    }
+    req.rx = move rx
+}
 
 /// How far the search for the end of a chunked body is, counted from the end of the head.
 @derive(Copy)
@@ -219,6 +253,9 @@ pub fn Call.route_id(c: Call) -> u32 { c.req.route_id }
 /// The address as [[Site.routes]] wrote it, such as `/{owner}/{repo}`, for logs. Empty without a
 /// route.
 pub fn Call.route(c: Call) -> str { c.req.pattern.clone() }
+
+/// Borrowed view of [[Call.route]] without allocating.
+pub fn Call.route_view(c: Call) -> view str from { c } { c.req.pattern }
 
 /// The decoded value of the parameter at `index`, counted from the left of the route. `None` if
 /// there is none or it isn't UTF-8.
@@ -438,7 +475,9 @@ priv fn send_continue(mut c: Call) needs { Io } fails { Error } {
 /// Sets a header that this request's reply will have, whoever writes the reply. A header of the
 /// same name in the reply itself wins. `false` if the name or value is not allowed: line breaks,
 /// control characters, and what the server decides itself, such as `Content-Length`.
-pub fn Call.set_header(mut c: Call, name: str, value: str) -> bool { c.common.set(name, value) }
+pub fn Call.set_header(mut c: Call, name: str, value: str) -> bool {
+    if c.common.get(name) is .None { c.common.push(name, value) } else { c.common.set(name, value) }
+}
 
 /// What [[Call.set_header]] set, such as a request id.
 pub fn Call.reply_header(c: Call, name: str) -> Option<view str> from { c } { c.common.get(name) }
@@ -449,17 +488,37 @@ pub fn Call.has_reply(c: Call) -> bool { c.reply != .None }
 /// Sends a whole reply.
 pub fn Call.reply(mut c: Call, move r: http.Response) needs { Io } fails { Error } {
     let http.Response { status, content_type, headers: lines, body } = move r
-    let headers = header_buf(lines)
-    if content_type.len() > 0 {
-        let _ = headers.set("Content-Type", content_type)
-    } else if body.len() > 0 && headers.content_type() is .None {
-        let _ = headers.set("Content-Type", "text/plain; charset=utf-8")
-    }
     let bytes = body.as_bytes()
     // `SizedEmpty` names a length without bytes, which only an answer to HEAD can have.
     if body.len() != bytes.len() && !(c.req.head.method is .Head) { fail .Misuse }
-    c.start_with(status, headers, .Some(body.len()))?
+    if lines.len() == 0 {
+        let kind = if content_type.len() > 0 { content_type } else if body.len() > 0 { "text/plain; charset=utf-8" } else { "" }
+        c.start_plain(status, kind, .Some(body.len()))?
+    } else {
+        let headers = header_buf(lines)
+        if content_type.len() > 0 {
+            let _ = headers.set("Content-Type", content_type)
+        } else if body.len() > 0 && headers.content_type() is .None {
+            let _ = headers.set("Content-Type", "text/plain; charset=utf-8")
+        }
+        c.start_with(status, headers, .Some(body.len()))?
+    }
     c.write(bytes)?
+    c.finish()?
+}
+
+/// Sends a whole reply from a borrowed byte slice and content type without allocating a `HeaderBuf`
+/// or copying the body into an owned `Vec<u8>`.
+pub fn Call.reply_bytes(mut c: Call, status: u16, content_type: str, body: [u8]) needs { Io } fails { Error } {
+    c.start_plain(status, content_type, .Some(body.len()))?
+    c.write(body)?
+    c.finish()?
+}
+
+/// Sends a whole reply with pre-validated `headers` and a borrowed byte slice.
+pub fn Call.reply_with_headers(mut c: Call, status: u16, headers: http.HeaderBuf, body: [u8]) needs { Io } fails { Error } {
+    c.start_with(status, headers, .Some(body.len()))?
+    c.write(body)?
     c.finish()?
 }
 
@@ -632,7 +691,7 @@ priv fn Call.body_will_end(c: Call) -> bool {
     }
 }
 
-priv fn Call.start_with(mut c: Call, status: u16, headers: http.HeaderBuf, length: Option<u64>) needs { Io } fails { Error } {
+priv fn Call.prepare_head(mut c: Call, status: u16, length: Option<u64>) -> (bool, bool) fails { Error } {
     if c.reply != .None || status < 200 || status > 599 { fail .Misuse }
     let bodyless = status == 204 || status == 304
     let quiet = bodyless || status == 205 || c.req.head.method is .Head
@@ -647,29 +706,69 @@ priv fn Call.start_with(mut c: Call, status: u16, headers: http.HeaderBuf, lengt
     }
     c.keep = c.keep && !(c.reply is .ToClose) && !link_is_stopping(c.link) && c.body_will_end()
     c.status = status
+    (bodyless, old)
+}
 
-    let date = http.date_header(Io.wall(c.link))
-    let w = http.begin_response_minor(mut c.out, status, date, c.req.head.minor)
-    // The lines of a `HeaderBuf` were checked when they were added.
-    http.push_header_lines(mut c.out, w, headers.as_str())
-    http.push_header_lines(mut c.out, w, lines_not_in(c.common, headers))
-    let kind = headers.content_type() ?? (c.common.content_type() ?? "")
-    if kind.len() > 0 && !bodyless { let _ = http.push_header(mut c.out, w, "Content-Type", kind) }
+priv fn Call.finish_head(mut c: Call, status: u16, length: Option<u64>, bodyless: bool, old: bool, move w: http.ResponseWriter) {
     if status == 205 {
-        let _ = http.push_header(mut c.out, w, "Content-Length", "0")
+        c.out.push_str("Content-Length: 0\r\n")
     } else if !bodyless {
         if length is .Some(n) {
-            let _ = http.push_header(mut c.out, w, "Content-Length", "$n")
+            c.out.push_str("Content-Length: ")
+            c.out.push_u64(n)
+            c.out.push_str("\r\n")
         } else if c.reply is .Chunked {
-            let _ = http.push_header(mut c.out, w, "Transfer-Encoding", "chunked")
+            c.out.push_str("Transfer-Encoding: chunked\r\n")
         }
     }
     if !c.keep {
-        let _ = http.push_header(mut c.out, w, "Connection", "close")
+        c.out.push_str("Connection: close\r\n")
     } else if old {
-        let _ = http.push_header(mut c.out, w, "Connection", "keep-alive")
+        c.out.push_str("Connection: keep-alive\r\n")
     }
     http.finish_headers(mut c.out, move w)
+}
+
+/// Fast path for replies with no per-reply header lines: writes `c.common` directly without
+/// allocating a `HeaderBuf` or scanning for overrides.
+priv fn Call.start_plain(mut c: Call, status: u16, content_type: str, length: Option<u64>) needs { Io } fails { Error } {
+    let (bodyless, old) = c.prepare_head(status, length)?
+    let date = c.link.date_cache.header(Io.wall(c.link))
+    let w = http.begin_response_minor(mut c.out, status, date, c.req.head.minor)
+    // `c.common` was validated at insertion and excludes framing and Content-Type headers.
+    c.out.push_str(c.common.as_str())
+    if !bodyless {
+        let wrote = content_type.len() > 0 && http.push_header(mut c.out, w, "Content-Type", content_type)
+        if !wrote {
+            if c.common.content_type() is .Some(kind) {
+                c.out.push_str("Content-Type: ")
+                c.out.push_str(kind)
+                c.out.push_str("\r\n")
+            }
+        }
+    }
+    c.finish_head(status, length, bodyless, old, move w)
+}
+
+priv fn Call.start_with(mut c: Call, status: u16, headers: http.HeaderBuf, length: Option<u64>) needs { Io } fails { Error } {
+    let (bodyless, old) = c.prepare_head(status, length)?
+    let date = c.link.date_cache.header(Io.wall(c.link))
+    let w = http.begin_response_minor(mut c.out, status, date, c.req.head.minor)
+    // Both `headers` and `c.common` were validated at insertion and exclude framing/Content-Type.
+    let own_lines = headers.as_str()
+    c.out.push_str(own_lines)
+    if own_lines.len() == 0 {
+        c.out.push_str(c.common.as_str())
+    } else {
+        push_lines_not_in(mut c.out, c.common, headers)
+    }
+    let kind = headers.content_type() ?? (c.common.content_type() ?? "")
+    if kind.len() > 0 && !bodyless {
+        c.out.push_str("Content-Type: ")
+        c.out.push_str(kind)
+        c.out.push_str("\r\n")
+    }
+    c.finish_head(status, length, bodyless, old, move w)
 }
 
 /// Header lines as a `HeaderBuf`, which drops what is not a valid header or not the handler's to
@@ -686,17 +785,15 @@ priv fn header_buf(lines: str) -> http.HeaderBuf {
     out
 }
 
-/// The lines of `common` whose names `own` doesn't have.
-priv fn lines_not_in(common: http.HeaderBuf, own: http.HeaderBuf) -> str {
+/// Appends the validated lines of `common` whose names `own` does not override directly into `out`.
+priv fn push_lines_not_in(mut out: std.bytes.Bytes, common: http.HeaderBuf, own: http.HeaderBuf) {
     let lines = common.as_str()
-    let out = ""
     let at: u64 = 0
     while at < lines.len() {
         let end = http.line_end_of(lines, at, lines.len())
         let colon = http.colon_in(lines, at, end)
         // slice: the length is asked for in the same line, and the two bytes are the end of a line.
-        if colon < end && end + 2 <= lines.len() && own.get(lines[at..colon]) is .None { out.push(lines[at..end + 2]) }
+        if colon < end && end + 2 <= lines.len() && own.get(lines[at..colon]) is .None { out.push_str(lines[at..end + 2]) }
         at = end + 2
     }
-    out
 }
