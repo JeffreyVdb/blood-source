@@ -1,0 +1,35 @@
+/// The one who runs the server, as opposed to those who use it.
+namespace bs.access
+
+/// Its number. The database never gives this one to an account.
+pub const OPERATOR: i64 = 0
+
+/// The right to act as the one who runs the server. `blood-source admin` and the socket that only
+/// the server's user can open provide [[Operator.Local]].
+///
+/// It is a service so that no request from the network gets there by accident: a route would have
+/// to name `Operator` in its `needs`, and nothing that the web server provides has it.
+pub service Operator {
+    /// An administrator of the site who may also manage what lets others in, and who does not
+    /// stand in the table of accounts.
+    fn subject() -> Subject;
+}
+
+pub layer Operator.Local: Operator {
+    fn subject() -> Subject {
+        .Known { account: Account { id: OPERATOR, is_admin: true, belongs_to: .None }, credential: .Person }
+    }
+}
+
+/// Whether `who` came through [[Operator]].
+pub fn Subject.is_operator(who: Subject) -> bool {
+    who is .Known { account, credential: .Person } && account.id == OPERATOR
+}
+
+/// The account that asks, for `created_by` and the like. `None` for strangers and the operator.
+pub fn Subject.account_id(who: Subject) -> Option<i64> {
+    match who {
+        .Known { account, .. } if account.id != OPERATOR => .Some(account.id),
+        _ => .None,
+    }
+}

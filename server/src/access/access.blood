@@ -49,7 +49,8 @@ pub enum Credential {
     Person,
     /// An SSH key, which is for Git only.
     SshKey,
-    Token { scopes: Vec<Scope>, limited: bool },
+    /// `id` is its row in `tokens`. A limited token without it names no repository.
+    Token { id: i64 = 0, scopes: Vec<Scope>, limited: bool },
 }
 
 /// Somebody who proved who they are. An account that is disabled, and an agent whose person is
@@ -278,8 +279,8 @@ priv fn on_account(who: Subject, action: Action, id: i64, belongs_to: Option<i64
         .Known { account, .. } => account,
     }
     let itself = account.id == id
-    // A person looks after the agents that belong to them.
-    let own = itself || belongs_to == .Some(account.id)
+    // A person looks after the agents that belong to them, and the operator after everybody.
+    let own = itself || belongs_to == .Some(account.id) || who.is_operator()
     match action {
         .ReadOwnAccount => if own { with_scope(who, .User, false) } else { .Refuse(.Permission) },
         .WriteOwnAccount => if own && !is_limited(who) { with_scope(who, .User, true) } else { .Refuse(.Permission) },

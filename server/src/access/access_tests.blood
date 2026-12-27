@@ -208,6 +208,19 @@ test "accounts" {
     assert account_row(admin(.Person), 8, .None) == "+---"
 }
 
+test "the operator of the server manages every account" {
+    provide { Operator.Local } {
+        let who = Operator.subject()
+        assert who.is_operator() && who.account_id() is .None
+        assert account_row(who, PERSON, .None) == "++++" && account_row(who, AGENT, .Some(PERSON)) == "++++"
+        assert letter(decide(who, .AdminSite, .Site)) == "+"
+        assert org_row(who, Organisation { is_private: true }) == "++++"
+    }
+    // The number alone is not enough.
+    let token = Subject.Known { account: Account { id: OPERATOR, is_admin: true, belongs_to: .None }, credential: token(.User, true) }
+    assert !token.is_operator() && !admin(.Person).is_operator() && !Subject.Stranger.is_operator()
+}
+
 test "the site" {
     assert decide(.Stranger, .ReadSite, .Site) == .Allow
     assert letter(decide(.Stranger, .AdminSite, .Site)) == "S"
