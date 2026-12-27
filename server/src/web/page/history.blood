@@ -1,0 +1,34 @@
+/// The pages about commits, branches and tags. So far they have the head of the repository only.
+namespace bs.web.page.history
+
+priv const COMMITS: u32 = 1
+priv const GRAPH: u32 = 2
+priv const COMMIT: u32 = 3
+priv const COMPARE: u32 = 4
+priv const BRANCHES: u32 = 5
+priv const TAGS: u32 = 6
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.page.page_at("/{owner}/{repo}/commits/{kind}/*rest", COMMITS),
+        bs.web.page.page_at("/{owner}/{repo}/graph", GRAPH),
+        bs.web.page.page_at("/{owner}/{repo}/commit/{id}", COMMIT),
+        bs.web.page.page_at("/{owner}/{repo}/compare/*range", COMPARE),
+        bs.web.page.page_at("/{owner}/{repo}/branches", BRANCHES),
+        bs.web.page.page_at("/{owner}/{repo}/tags", TAGS),
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let s = bs.web.page.show(call, .ReadRepository)?
+    let point: Option<bs.web.page.PointShape> = .None
+    let path: Option<str> = .None
+    if id == COMMITS {
+        let here = bs.web.page.point_in(call, s)?
+        point = .Some(here.point)
+        path = .Some(here.path.lossy())
+    }
+    if id == COMMIT { point = .Some(bs.web.page.find_here(s, "commit", std.bytes.of_str(bs.web.word(call, "id")?))?.point) }
+    let page = match id { COMMITS | GRAPH => "commits", COMMIT => "commit", COMPARE => "compare", BRANCHES => "branches", _ => "tags" }
+    bs.web.page.reply(mut call, bs.web.page.Bare { page, repo: s.repo, point, path })?
+}

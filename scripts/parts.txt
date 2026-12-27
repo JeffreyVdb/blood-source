@@ -33,5 +33,6 @@ required file tests/signin/run.py
 required file tests/repos/run.py
 required file tests/repos/shapes.json
 required file tests/git/run.py
+required file tests/web/run.py
 required file tests/crash/run.py
 required file tests/activity/run.py

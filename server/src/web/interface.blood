@@ -1,0 +1,75 @@
+/// The web interface itself: its files, and one HTML page for every address that belongs to it.
+namespace bs.web
+
+/// Answers with a file or the page of the web interface.
+priv fn reply_interface(mut call: httpd.Call) needs { Services } fails { httpd.Error } {
+    let a = bs.assets.answer(bs.assets.Ask {
+        method: http.method_name(call.method()),
+        path: call.raw_path(),
+        accept: call.header_list("Accept"),
+        accept_encoding: call.header_list("Accept-Encoding"),
+        if_none_match: call.header_list("If-None-Match"),
+    })
+    let headers = http.HeaderBuf.new()
+    let length: u64 = 0
+    let is_page = a.status == 304
+    for h in a.headers {
+        if h.name == "Content-Type" && h.value.starts_with("text/html") { is_page = true }
+        // `httpd` writes the length itself.
+        if h.name == "Content-Length" { length = std.num.parse_u64(h.value) ?? 0 } else { let _ = headers.push(h.name, h.value) }
+    }
+    let status = a.status
+    // Without a type it is a 304, which can also be about a file such as the icon.
+    if bs.assets.Files.find(call.raw_path()) is .Some(_) { is_page = false }
+    if is_page && is_plain_address(call) {
+        let parts = parts_of(call.raw_path())
+        // What is hidden answers exactly as what is not there: without a header that names it.
+        if is_missing(call, parts) { if status == 200 { status = 404 } } else if has_data(parts) { let _ = headers.push("Link", fetch_early(call)) }
+    }
+    call.start_sized(status, headers, length)?
+    a.each_part { part => call.write(part)? }?
+}
+
+/// Tells the browser to fetch what the page shows before any script runs: its data, and who is signed
+/// in. The questions are exactly those of `web/src/api`, or the browser would ask twice.
+priv fn fetch_early(call: httpd.Call) -> str {
+    let query = if call.raw_query() == "" { "" } else { "?${call.raw_query()}" }
+    let how = "rel=preload; as=fetch; crossorigin"
+    "<${bs.web.page.BASE}${call.raw_path()}$query>; $how, </api/blood-source/v1/session>; $how"
+}
+
+/// Whether the address can stand in a header and in a pattern of the router as it is. A `%2F` would
+/// not: the router refuses it where `/` can stand, and the interface writes `/` there.
+priv fn is_plain_address(call: httpd.Call) -> bool {
+    let (path, query) = (call.raw_path(), call.raw_query())
+    let text = "$path$query"
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !std.text.is_ascii_alnum(c) && !has_byte(b"-._~!$&'()*+,;=:@/?%", c) { return false }
+    }
+    text.len() < 2000 && !path.contains("%2F") && !path.contains("%2f")
+}
+
+priv fn has_byte(bytes: [u8], b: u8) -> bool { std.bytes.find_byte(bytes, 0, bytes.len(), b) < bytes.len() }
+
+priv fn parts_of(path: str) -> Vec<str> { [p.clone() for p in path.split("/") if !p.is_empty()] }
+
+/// Whether the page has data at [[bs.web.page.BASE]]: all but those for signing in.
+priv fn has_data(parts: Vec<str>) -> bool {
+    let first = parts.get(0) ?? return true
+    if first == "user" { return (parts.get(1) ?? "") == "settings" }
+    first == "explore" || first == "org" || first == "repo" || first == "admin" || !bs.names.is_reserved(first)
+}
+
+/// Whether there is no account or repository of this name for whoever asks. That is quick to know,
+/// and all the rest is for the data of the page to say.
+priv fn is_missing(call: httpd.Call, parts: Vec<str>) -> bool needs { Services } {
+    let name = parts.get(0) ?? return false
+    // `%61da` is `ada` too. Nobody writes that, so it is left to the data.
+    if name.contains("%") || (parts.get(1) ?? "").contains("%") || bs.names.is_reserved(bs.names.key(name)) { return false }
+    // A session that ended is no reason to call something missing.
+    let asker: Option<Asker> = try who_asks(call)
+    let who = if asker is .Some(a) { a.subject() } else { return false }
+    if (try parts.get(1)) is .Ok(repository) { return (try bs.repositories.Repositories.find(who, name, repository, .ReadRepository)) is .Err(.NotFound) }
+    (try bs.accounts.Accounts.find(who, name)) is .Err(.NotFound)
+}

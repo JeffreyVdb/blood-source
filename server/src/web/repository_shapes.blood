@@ -95,7 +95,7 @@ pub fn host_of(site: str) -> str {
     host.split(":")[0].clone()
 }
 
-priv fn ssh_url(site: str, r: bs.repositories.Repository) -> str needs { Front } {
+pub fn ssh_url(site: str, r: bs.repositories.Repository) -> str needs { Front } {
     let ssh = Front.ssh()
     let host = ssh.host ?? host_of(site)
     if ssh.port == 22 && !host.contains(":") { return "${ssh.user}@$host:${r.owner}/${r.name}.git" }
@@ -235,9 +235,12 @@ pub struct PayloadCommit {
 
 /// The time of a commit where its author was. A commit can hold any time at all, also years that
 /// nobody can write.
-pub fn person_time(p: bs.vcs.Person) -> str {
-    let zone = if p.zone > -1440 && p.zone < 1440 { p.zone.to_i64() } else { 0 }
-    let there = std.num.clamp(p.seconds, -9_000_000_000, 9_000_000_000) + zone * 60
+pub fn person_time(p: bs.vcs.Person) -> str { time_there(p.seconds, p.zone) }
+
+/// `seconds` since 1970 on a clock that is `east` minutes to the east of UTC.
+pub fn time_there(seconds: i64, east: i32) -> str {
+    let zone = if east > -1440 && east < 1440 { east.to_i64() } else { 0 }
+    let there = std.num.clamp(seconds, -9_000_000_000, 9_000_000_000) + zone * 60
     let text = std.time.format_rfc3339(std.time.Timestamp { ns: there * 1_000_000_000 })
     if zone == 0 { return text }
     let minutes = if zone < 0 { 0 - zone } else { zone }
@@ -258,19 +261,23 @@ pub fn verification_of(signature: Option<bs.vcs.Text>) -> Verification {
 /// Whose commits those with an address are. Remembers whom it asked for.
 pub struct Authors {
     priv site: str,
-    priv known: Map<str, Option<UserShape>>,
+    priv known: Map<str, Option<bs.accounts.Account>>,
 }
 
 pub fn Authors.new(site: str) -> Authors { Authors { site: site.clone(), known: Map.new() } }
 
 /// The account with this confirmed address, or whose address here it is, see [[noreply_address]].
-pub fn Authors.find(mut a: Authors, email: str) -> Option<UserShape> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+pub fn Authors.account(mut a: Authors, email: str) -> Option<bs.accounts.Account> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
     if a.known.lookup(email) is .Some(found) { return found.clone() }
     let end = "@noreply.${host_of(a.site)}"
     let account = if email.ends_with(end) { account_named(email[0..email.len() - end.len()].clone())? } else { bs.accounts.Accounts.account_for_email(email)? }
-    let shape: Option<UserShape> = match account { .Some(one) => .Some(user_shape(one, "", a.site)), .None => .None }
-    a.known.insert(email.clone(), shape.clone())
-    shape
+    a.known.insert(email.clone(), account.clone())
+    account
+}
+
+/// [[Authors.account]] as the API shows it.
+pub fn Authors.find(mut a: Authors, email: str) -> Option<UserShape> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    if a.account(email)? is .Some(one) { .Some(user_shape(one, "", a.site)) } else { .None }
 }
 
 priv fn account_named(name: str) -> Option<bs.accounts.Account> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {

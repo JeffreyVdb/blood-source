@@ -1,0 +1,102 @@
+/// Finding things by a part of their name, for the switcher of branches, going to a file and the
+/// palette of the web interface. And how the cache is doing.
+namespace bs.web.finding
+
+priv const FILES: u32 = 1
+priv const REFS: u32 = 2
+priv const COUNT: u32 = 3
+priv const REPOSITORIES: u32 = 4
+priv const CACHE: u32 = 5
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        // `commit` is a full id.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/files", id: FILES },
+        // `kind` is `branch` or `tag`, `q` a part of the name, `page` counts from 1.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/refs", id: REFS },
+        // How many commits led to `commit`, for pages that did not wait for it.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/repos/{owner}/{repo}/commit-count", id: COUNT },
+        // `q` is a part of a name, or an owner, `/` and a part of a name.
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/find/repositories", id: REPOSITORIES },
+        bs.web.Route { method: .Get, path: "/api/blood-source/v1/admin/cache", id: CACHE },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    match id {
+        FILES => files(mut call)?,
+        REFS => refs(mut call)?,
+        COUNT => {
+            let (place, commit) = commit_in_query(call)?
+            bs.web.reply_json(mut call, 200, Count { commit: commit.hex(), commits: bs.web.from_git(try bs.browse.count_commits(place, commit, PATIENT_MS))? })?
+        },
+        REPOSITORIES => repositories(mut call)?,
+        CACHE => {
+            let who = bs.web.signed_in(call)?.subject.clone()
+            bs.accounts.require(who, .AdminSite, .Site)?
+            bs.web.reply_json(mut call, 200, bs.browse.Cache.state())?
+        },
+        _ => (),
+    }
+}
+
+priv const PATIENT_MS: u64 = 10_000
+
+/// `None` if even that was not enough.
+@derive(std.Json)
+priv struct Count { commit: str, commits: Option<u64> }
+
+/// The repository, and the commit whose full id is in `commit`.
+priv fn commit_in_query(call: httpd.Call) -> (bs.browse.Place, bs.vcs.ObjectId) needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    let place = bs.browse.Place { git: at.git.clone(), key: at.it.storage_key.clone() }
+    let id = bs.vcs.ObjectId.parse(call.query("commit") ?? "") ?? fail bs.web.refuse(422, "The parameter commit has to be the full id of a commit.")
+    let commit = bs.web.from_git(try bs.browse.commit_of(place, id))?
+    (place, commit)
+}
+
+priv fn files(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (place, commit) = commit_in_query(call)?
+    let packs = bs.web.takes_gzip(mut call)
+    // A commit never changes, so its id says everything about the list.
+    if bs.web.is_known(mut call, if packs { "${commit.hex()}-gz" } else { commit.hex() })? { return }
+    let packed = bs.web.from_git(try bs.browse.paths(place, commit))?
+    if packs { return bs.web.reply_bytes(mut call, 200, packed, true)? }
+    let plain = std.compress.gzip.decompress(packed, 2 * bs.vcs.MOST_PATH_BYTES + 1_048_576) catch { e => fail bs.web.broken("the list of paths cannot be unpacked: $e") }
+    bs.web.reply_bytes(mut call, 200, plain, false)?
+}
+
+@derive(std.Json)
+priv struct Names { names: Vec<str>, more: bool }
+
+priv fn refs(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    let kind: bs.browse.RefKind = match call.query("kind") ?? "branch" {
+        "branch" => .Branch,
+        "tag" => .Tag,
+        _ => fail bs.web.refuse(422, "The parameter kind can be branch or tag."),
+    }
+    let page = bs.web.wanted_page(call)
+    let found = bs.browse.Refs.list(at.it.id, bs.browse.RefQuery { kind, text: call.query("q") ?? "", first: at.it.default_branch.clone(), skip: page.offset(), limit: page.size() })?
+    bs.web.reply_json(mut call, 200, Names { names: [r.name.clone() for r in found.items], more: found.more })?
+}
+
+@derive(std.Json)
+priv struct Hit { owner: str, name: str, description: str, private: bool }
+
+@derive(std.Json)
+priv struct Hits { repositories: Vec<Hit> }
+
+/// How many the palette shows.
+priv const HITS: u64 = 12
+
+priv fn repositories(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = bs.web.who_asks(call)?.subject()
+    let text = call.query("q") ?? ""
+    let slash = std.bytes.find_byte(text, 0, text.len(), '/')
+    let owner: Option<str> = if slash < text.len() { .Some(text[0..slash].clone()) } else { .None }
+    let name = if slash < text.len() { text[slash + 1..text.len()].clone() } else { text.clone() }
+    let filter = bs.repositories.Filter { owner, text: name, sort: .Pushed, descending: true, limit: HITS }
+    let found = bs.web.from_repositories(try bs.repositories.Repositories.list(who, filter))?
+    bs.web.reply_json(mut call, 200, Hits { repositories: [Hit { owner: r.owner.clone(), name: r.name.clone(), description: r.description.clone(), private: r.is_private } for r in found.items] })?
+}

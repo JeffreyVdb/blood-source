@@ -1,0 +1,158 @@
+import { useLocation, useParams, type RouteSectionProps } from '@solidjs/router';
+import { createEffect, createMemo, createSignal, lazy, Loading, Show } from 'solid-js';
+import { fetchPage } from '../../api/page';
+import type { OfRepo, Point, Repo } from '../../api/shapes';
+import { useActions, type Action } from '../../app/actions';
+import { accountAddress, pointAddress, repoAddress } from '../../app/addresses';
+import { RepoContext } from '../../app/repo';
+import { usePage } from '../../app/use-page';
+import { Icon } from '../../design/Icon';
+import { Tabs, type Tab } from '../../design/Tabs';
+
+const GoToFile = lazy(() => import('./GoToFile'));
+
+/**
+ * What all pages of a repository have around them: its name, who can see it, and the ways to its
+ * parts. It stays when one goes from page to page. What it says comes with the answer of the page.
+ */
+export default function RepoFrame(props: RouteSectionProps) {
+  const params = useParams<{ owner: string; repo: string }>();
+  const location = useLocation();
+  const page = usePage<OfRepo & { point?: Point }>();
+  const home = () => `/${encodeURIComponent(params.owner)}/${encodeURIComponent(params.repo)}`;
+
+  // Known from another page of the repository, when this one has no answer yet, or none at all.
+  const [other, setOther] = createSignal<{ home: string; repo: Repo }>();
+  const repo = createMemo<Repo | undefined>((before) => {
+    const now = page().data?.repo;
+    if (now) return now;
+    const known = before && repoAddress(before) === home() ? before : undefined;
+    const from = other();
+    return known ?? (from?.home === home() ? from.repo : undefined);
+  });
+  const point = () => page().data?.point;
+  createEffect(
+    () =>
+      page().error?.status === 404 && !repo() && location.pathname !== home() ? home() : undefined,
+    (home) => {
+      if (!home) return;
+      void fetchPage<OfRepo>(home).then(({ data }) => {
+        if (data?.repo) setOther({ home, repo: data.repo });
+      });
+    },
+  );
+
+  const [finding, setFinding] = createSignal(false);
+  const path = () => location.pathname;
+  const tabs = createMemo<Tab[]>(() => {
+    const now = repo();
+    if (!now) return [];
+    const at = home();
+    const here = point() ?? { kind: 'branch' as const, name: now.default_branch };
+    const rest = path().slice(at.length);
+    const list: Tab[] = [
+      {
+        words: 'Files',
+        icon: 'folder',
+        to: pointAddress(now, here),
+        current: /^(\/(src|blame|licence)(\/|$)|$)/.test(rest),
+        keys: 'g f',
+      },
+    ];
+    if (!now.empty) {
+      list.push(
+        {
+          words: 'Commits',
+          icon: 'commit',
+          to: pointAddress(now, here, '', 'commits'),
+          current: /^\/(commits?|graph)(\/|$)/.test(rest),
+          keys: 'g c',
+        },
+        {
+          words: 'Branches',
+          icon: 'branch',
+          to: `${at}/branches`,
+          count: now.branches,
+          current: /^\/(branches|compare)(\/|$)/.test(rest),
+          keys: 'g b',
+        },
+        {
+          words: 'Tags',
+          icon: 'tag',
+          to: `${at}/tags`,
+          count: now.tags,
+          current: rest.startsWith('/tags'),
+          keys: 'g t',
+        },
+      );
+    }
+    if (now.permission === 'admin' || now.permission === 'owner') {
+      list.push({
+        words: 'Settings',
+        icon: 'gear',
+        to: `${at}/settings`,
+        current: rest.startsWith('/settings'),
+        keys: 'g s',
+      });
+    }
+    return list;
+  });
+
+  useActions(() => {
+    const now = repo();
+    if (!now) return [];
+    const group = `${now.owner}/${now.name}`;
+    const pages: Action[] = tabs().map(({ words, icon, to, keys }) => ({
+      words,
+      group,
+      icon,
+      to,
+      keys,
+    }));
+    if (now.empty) return pages;
+    return [
+      { words: 'Go to file', group, icon: 'file', keys: 't', run: () => setFinding(true) },
+      ...pages,
+    ];
+  });
+
+  return (
+    <RepoContext value={{ repo, point, findFile: () => setFinding(true) }}>
+      <Show when={repo()}>
+        {(repo) => (
+          <div class="repo-head">
+            <Name repo={repo()} />
+            <Tabs label={`${repo().owner}/${repo().name}`} tabs={tabs()} />
+          </div>
+        )}
+      </Show>
+      {props.children}
+      <Loading fallback={null}>
+        <Show when={finding() && repo()}>
+          {(repo) => <GoToFile repo={repo()} point={point()} onClose={() => setFinding(false)} />}
+        </Show>
+      </Loading>
+    </RepoContext>
+  );
+}
+
+function Name(props: { repo: Repo }) {
+  return (
+    <div class="repo-name">
+      <Icon name={props.repo.private ? 'lock' : 'repo'} />
+      <p>
+        <a href={accountAddress(props.repo.owner)}>{props.repo.owner}</a>
+        <span class="repo-slash"> / </span>
+        <a class="repo-own" href={repoAddress(props.repo)}>
+          {props.repo.name}
+        </a>
+      </p>
+      <Show when={props.repo.private}>
+        <span class="label">Private</span>
+      </Show>
+      <Show when={props.repo.archived}>
+        <span class="label">Archived: read only</span>
+      </Show>
+    </div>
+  );
+}

@@ -35,6 +35,8 @@ priv const CONTENTS: u32 = 35
 priv const RAW: u32 = 36
 priv const INSIGHT: u32 = 37
 priv const ACTIVITY: u32 = 38
+priv const FINDING: u32 = 39
+priv const PAGE: u32 = 40
 
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000
@@ -57,11 +59,11 @@ pub bundle Services = {
     bs.identify.Identify, bs.accounts.Accounts, bs.organisations.Organisations, bs.sessions.Sessions, bs.tokens.Tokens,
     bs.keys.Keys, bs.invitations.Invitations, bs.signin.SignIn, bs.oidc.Provider,
     bs.vcs.VersionControl, bs.repositories.Repositories, bs.repositories.Storage, bs.repositories.Places,
-    bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace, bs.activity.Activity,
+    bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace, bs.browse.Cache, bs.browse.Refs, bs.activity.Activity,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
-pub bundle Shared = { std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway }
+pub bundle Shared = { std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache }
 
 /// What the web server has to know of the settings.
 pub struct Setup {
@@ -123,6 +125,8 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, RAW, bs.web.raw.routes())
     add_subject(mut all, INSIGHT, bs.web.insight.routes())
     add_subject(mut all, ACTIVITY, bs.web.activity.routes())
+    add_subject(mut all, FINDING, bs.web.finding.routes())
+    add_subject(mut all, PAGE, bs.web.page.routes())
     all
 }
 
@@ -172,6 +176,8 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         RAW => bs.web.raw.handle(mut call, id)?,
         INSIGHT => bs.web.insight.handle(mut call, id)?,
         ACTIVITY => bs.web.activity.handle(mut call, id)?,
+        FINDING => bs.web.finding.handle(mut call, id)?,
+        PAGE => bs.web.page.handle(mut call, id)?,
         _ => (),
     }
 }
@@ -191,7 +197,7 @@ priv fn answer_unknown(mut call: httpd.Call) needs { Services } fails { httpd.Er
     } else if is_api(call.raw_path()) {
         reply_error(mut call, 404, "There is nothing at this address.")?
     } else {
-        reply_page(mut call)?
+        reply_interface(mut call)?
     }
 }
 
@@ -216,7 +222,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live, bs.assets.Embedded, FrontOf(setup),
             bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
             bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
-            bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(setup.data)), bs.repositories.Repositories.Live, bs.repositories.Places.Live,
+            bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(setup.data)), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
         } {
             let failed = try answer(mut call)

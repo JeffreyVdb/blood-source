@@ -1,0 +1,18 @@
+/* The first page of a repository: what it is, and how to begin when it is empty. */
+.about {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--s1) var(--s5);
+}
+.begin {
+  display: grid;
+  gap: var(--s5);
+}
+.begin > section {
+  display: grid;
+  gap: var(--s2);
+  min-width: 0;
+}
+.begin .clone {
+  max-width: 640px;
+}

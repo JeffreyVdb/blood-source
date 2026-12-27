@@ -77,3 +77,45 @@ priv fn add_item_sizes(repo: Repository, mut items: Vec<TreeItem>) needs { Machi
     add_sizes(mut t, mut files)?
     for i in 0..items.len() { items[i].size = files[i].size }
 }
+
+/// The files of a commit, with links and submodules, and without directories.
+pub struct PathPage {
+    /// In the order of Git.
+    pub items: Vec<Text>,
+    /// Whether there are more than were asked for, or more than [[MOST_PATH_BYTES]].
+    pub more: bool,
+}
+
+/// What all the names of one answer may add up to.
+pub const MOST_PATH_BYTES: u64 = 33_554_432
+
+/// Only names, so no object but the trees is opened. That is fast also for the largest repositories.
+priv fn list_paths(repo: Repository, commit: ObjectId, most: u64) -> PathPage needs { Machine } fails { Error } {
+    let t = talk_about(repo, Command { args: ["ls-tree", "-r", "-z", "--full-tree", "--name-only", commit.hex()] }, [])?
+    let out = PathPage { items: [], more: false }
+    let read = try read_paths(mut t, most, mut out)
+    if out.more || read is .Err(_) {
+        Talk.stop(move t)
+        read?
+        return out
+    }
+    match try Talk.end(move t) {
+        .Ok(_) => (),
+        .Err(.Git { detail, .. }) if detail.contains("not a tree object") => fail .NotFound,
+        .Err(e) => fail e,
+    }
+    out
+}
+
+priv fn read_paths(mut t: Talk, most: u64, mut out: PathPage) needs { Machine } fails { Error } {
+    let bytes: u64 = 0
+    loop {
+        let .Some(path) = t.until(0)? else { return }
+        bytes += path.len()
+        if out.items.len() >= most || bytes > MOST_PATH_BYTES {
+            out.more = true
+            return
+        }
+        out.items.push(Text.of_bytes(path))
+    }
+}

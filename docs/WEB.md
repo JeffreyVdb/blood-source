@@ -9,7 +9,8 @@ Decided for phase 3 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 - Opening a page takes one question, not five. What a page shows first is all in that answer.
 - Any link can be fetched before it is clicked, because its address says what to ask.
 - The server can tell the browser to fetch the data together with the page, by a `Link: <...>; rel=preload; as=fetch` header, before any script runs.
-- The status of the page is known: 404 for what does not exist, also for what one may not see.
+- The status of the page is known: 404 for what does not exist, also for what one may not see. The HTML has the same status.
+- After a rename the data answers 307. The interface follows, and corrects the address in the browser.
 
 These answers are for our own interface and can change with it. Programs use `/api/v1` and the other addresses of `/api/blood-source/v1`. Changes (create, rename, delete and so on) use those too, not `/page`.
 
@@ -22,8 +23,12 @@ interface Repo { id; owner; owner_kind: 'person'|'agent'|'organisation'; name; d
 interface Point { kind: 'branch'|'tag'|'commit'; name: string; commit: string }   // name is the id for a commit
 interface Person { name: string; account: string|null; agent: boolean }           // as the commit says, and whose address it is
 interface CommitLine { id; subject; author: Person; authored_at; committer: Person; committed_at }
+interface Entry { name; link?; kind: 'dir'|'file'|'program'|'link'|'submodule'; id; size?; last?: number }
+interface Tree { entries: Entry[]; total: number; last: CommitLine|null; last_commits: { complete: boolean; commits: CommitLine[] }|null }
 interface Code { lines: string[]; marks: number[][] }
 ```
+
+A **`Tree`** has at most 3,000 entries, and `total` says how many there are. `entry.last` is a place in `last_commits.commits`. `last_commits` and `last` are `null` when finding them took too long. `entry.link` is there only for a name that is not UTF-8, and is how its address is written.
 
 **Code** is text, never HTML. `marks[i]` belongs to `lines[i]` and is flat: start, length, class, start, length, class… Start and length count UTF-16 units, as JavaScript does. The classes are 1 `kw`, 2 `ty`, 3 `at`, 4 `fn`, 5 `st`, 6 `nu`, 7 `co` from DESIGN.md. The interface makes elements out of it with `textContent`, so a file cannot bring markup along. An empty `marks` means plain text.
 
@@ -31,12 +36,12 @@ interface Code { lines: string[]; marks: number[][] }
 
 ### Addresses with a branch and a path
 
-`/src/branch/feature/x/lib/a.blood` does not say where the branch ends. The server decides: the longest existing branch or tag that fits. The answer has the `point` and the `path`, and the interface never guesses.
+`/src/branch/feature/x/lib/a.blood` does not say where the branch ends. The server decides: the longest existing branch or tag that fits. The answer has the `point` and the `path`, and the interface never guesses. The `/` in a name stays as it is; everything else is encoded (`encodePath` in `web/src/app/addresses.ts`).
 
 | Address below `/{owner}/{repo}` | `page` | Beside `repo` |
 |---|---|---|
-| (nothing) | `home`, or `empty` | `point`, `entries`, `last`, `commits` (number), `readme`, `licences` |
-| `/src/{branch,tag,commit}/...` | `dir` or `file` | `point`, `path`, and `entries`, `last`, `readme`, or `file`, `last` |
+| (nothing) | `home`, or `empty` | `point`, `Tree`, `commits` (number, or `null` if counting took too long), `readme`\*, `licences`\* |
+| `/src/{branch,tag,commit}/...` | `dir` or `file` | `point`, `path`, and `Tree`, `readme`\*, or `file`\*, `last`\* |
 | `/blame/{branch,tag,commit}/...` | `blame` | `point`, `path`, `file`, `ranges`, `commits` |
 | `/raw/...`, `/media/...`, `/archive/...` | none | Files, sent as the API's `raw` does |
 | `/commits/{branch,tag,commit}/...` | `commits` | `point`, `path`, `commits` with `parents` and `refs`, `next` |
@@ -47,23 +52,77 @@ interface Code { lines: string[]; marks: number[][] }
 | `/licence` | `licence` | `licences` with summaries and texts |
 | `/settings/...` | `settings` | what the section shows |
 
+Today only `home`, `empty` and `dir` are complete. What has a \* is still to come, and the other pages answer with `page`, `repo` and, where the address names one, `point` and `path`. Outside repositories `/` is `start`, `/explore/{repos,users,organizations}` is `explore`, `/{name}` is `account` with `account: { name, full_name, kind }`, and the settings are in `server/src/web/page/settings.blood`.
+
 `/issues`, `/pulls`, `/projects`, `/actions` and `/releases` belong to later phases. Nothing links there yet.
+
+### Addresses beside the pages
+
+Below `/api/blood-source/v1`:
+
+| Address | Answer |
+|---|---|
+| `/repos/{owner}/{repo}/files?commit=` | All paths of a commit, for go to file. At most 100,000, and `complete` is `false` when there are more |
+| `/repos/{owner}/{repo}/refs?kind=&q=&page=&limit=` | `{ names, more }`: branches or tags with `q` in their name, for the switcher |
+| `/repos/{owner}/{repo}/commit-count?commit=` | What `home` left out as `commits: null` |
+| `/repos/{owner}/{repo}/last-commits?ref=&path=` | What a `Tree` left out as `last_commits: null` |
+| `/find/repositories?q=` | Repositories by a part of their name, for the palette |
+| `/admin/cache` | Size, hits and misses of the cache, for administrators |
+
+`commit` is a complete id.
 
 ## Fast answers
 
 - Which commit a branch or tag means comes from the table `refs`, not from Git.
 - Everything else about a commit never changes, so it is kept: `bs.browse` has a cache in memory, bounded in bytes, keyed by the repository's storage key, the commit or object, the path and the kind of answer. **Rights are never cached**: `bs.web.repository_at` runs first, for every request.
-- What can take long never holds up a page: the last commit of each entry gets a few tens of milliseconds. If that is not enough, `entries` come without them, `last_commits` is `"later"`, and the interface asks `last-commits`.
+- What can take long never holds up a page: the last commit of each entry gets a few tens of milliseconds. If that is not enough, `last_commits` is `null`, and the interface asks `last-commits` and then the page again. That it took too long is remembered, so the next page does not wait for it either. The count of commits works the same way.
 - JSON over 1 KiB is compressed if the client accepts it. Answers have an `ETag` and `Cache-Control: private, no-cache`, so a repeated question costs a 304.
+- `cache.memory_mb` limits the cache. What was used longest ago goes first.
 
 ## In the browser
 
+- **Before any script runs**, the browser already fetches what the page needs: the `Link` headers name its data and the session (not on a 404), and the HTML has `modulepreload` for the code of a repository's first page (`web/build/early.ts`). The tests check that nothing is fetched twice.
 - **Router and cache.** `web/src/api/page.ts` keeps the last answers by address in memory. A page that is there shows at once, and is asked for again in the background. What differs replaces it, without moving what somebody reads.
 - **Intent.** Pointing at a link for a moment, focusing it, or touching it fetches the page's data and code. Clicking then shows it without a wait.
 - **No spinners for fast answers.** While a page loads, the one before stays. After 200 ms a thin bar shows that something happens; after a second, a placeholder in the shape of the page.
 - **Long files and diffs** are split into blocks of lines. Every block has its text in the document, so searching in the page, selecting and screen readers work. Colours are added to blocks near the screen, and blocks far away cost no layout (`content-visibility`).
 - **After a change** the interface forgets what it knows about the repository or account, and asks again.
 - **Go to file** and the file tree use one list of all paths of a commit: `/api/blood-source/v1/repos/{owner}/{repo}/files?commit=`.
+
+## How to add a page
+
+The router and the server already have every address of phase 3. Most pages are there as placeholders, so adding one means filling in both sides.
+
+**On the server**, in `server/src/web/page/`: `browse.blood` for files, `history.blood` for commits and refs, `people.blood` for everything outside repositories, `settings.blood`. Nobody needs to touch another's file.
+
+1. A new address gets a constant and a `page_at` in `routes()`. If it is outside `/{owner}/{repo}`, its first word goes into `reserved()` of `server/src/names/names.blood`. A test compares that list with the router.
+2. In `handle`, begin with `bs.web.page.show(call, .ReadRepository)`. It checks the rights and gives `repo` and the `place` for `bs.browse`. For an address with a branch and a path, `point_in(call, s)` finds both.
+3. Ask `bs.browse` for what belongs to a commit. For something new, write a function there: `kept<T>(key, { => ... })` looks into the cache first. The key begins with `place.key` and holds everything that the result depends on, and never who asks. What rights, names or the database decide does not go into the cache.
+4. What can take longer than some tens of milliseconds gets a limit, as `last_commits(…, PAGE_MS)` has, and an address of its own for the patient question.
+5. People in commits go through one `Faces` for each answer. End with `bs.web.page.reply(mut call, shape)`: ETag, 304, HEAD and gzip come with it.
+6. Say who gets what in the tests over all routes, `decisions()` or `repository_decisions()`. They fail until you do.
+
+**In the interface**, in the directory of the page in `web/src/features/`:
+
+1. Write the shape of the answer in `web/src/api/shapes.ts`, and here.
+2. Replace `<NotMadePage>`. A page is this:
+
+   ```tsx
+   export default function BranchesPage() {
+     const page = usePage<BranchesData>();
+     return (
+       <Answered page={page()} waiting={<RowsShape />}>
+         {(data) => <Page title="Branches">…{data().repo.name}…</Page>}
+       </Answered>
+     );
+   }
+   ```
+
+   Inside a repository, `RepoFrame` has drawn the head and the tabs around it. Loading, errors, 404, being offline, focus and the scroll position are done.
+3. A new address is a line in `web/src/app/router.ts`. With `page(...)` its data and code are fetched when somebody points at a link.
+4. Add tests to `tests/web/pages.mjs`, and look at it: `tests/web/shoot.py /ada/engine/branches`.
+
+[web/README.md](../web/README.md) has the shared parts, forms, shortcuts and pictures.
 
 ## Untrusted content
 

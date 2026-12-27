@@ -1,17 +1,16 @@
 import { useLocation } from '@solidjs/router';
 import { createMemo, createSignal, Match, onSettled, Show, Switch } from 'solid-js';
-import { ApiError } from '../../api/client';
+import { ApiError, inWords } from '../../api/client';
 import { acceptInvitation, lookUpInvitation, type Invitation } from '../../api/invitation';
 import { beginWithInvitation, getOffer, type Provider } from '../../api/sign-in';
 import { SignOutButton } from '../../app/AccountMenu';
+import { createForm } from '../../app/form';
 import { leaveTo } from '../../app/leave';
 import { Page } from '../../app/Page';
 import { Problem } from '../../app/Problem';
 import { useSession } from '../../app/session';
-import { NameField, PasswordField } from '../../design/Field';
+import { FormError, NameField, PasswordField } from '../../design/Field';
 import { Icon } from '../../design/Icon';
-import { FormError } from '../sign-in/FormError';
-import { createSubmit, serverTrouble } from '../sign-in/submit';
 import '../sign-in/sign-in.css';
 
 /** What the server asks of a password: characters, and bytes at most. */
@@ -155,7 +154,7 @@ function WithProvider(props: { code: string; name: string }) {
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
       setBusy(false);
-      setError(serverTrouble(error));
+      setError(inWords(error));
     }
   };
 
@@ -178,16 +177,17 @@ function WithProvider(props: { code: string; name: string }) {
 }
 
 function WithPassword(props: { code: string; quiet: boolean }) {
-  const { busy, at, submit } = createSubmit({
-    check: (name, password) => {
-      if (!name) return { at: 'name', text: 'Choose a name for your account.' };
+  const { busy, at, submit } = createForm<'name' | 'password'>({
+    check: ({ name, password }) => {
+      if (!name.trim()) return { at: 'name', text: 'Choose a name for your account.' };
       if ([...password].length < LEAST_CHARACTERS)
         return { at: 'password', text: `Use at least ${LEAST_CHARACTERS} characters.` };
       if (new TextEncoder().encode(password).length > MOST_BYTES)
         return { at: 'password', text: 'This password is too long.' };
       return undefined;
     },
-    send: async (name, password) => leaveTo(await acceptInvitation(props.code, name, password)),
+    send: async ({ name, password }) =>
+      leaveTo(await acceptInvitation(props.code, name.trim(), password)),
     // The password was checked before it was sent, so what the server finds wrong is the name.
     explain: (error) =>
       error.status === 409 || error.status === 422

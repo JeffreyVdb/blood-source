@@ -8,6 +8,7 @@ Read before you start:
 - [DESIGN.md](DESIGN.md): before touching anything people see
 - [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md): before touching the API, web addresses or CI
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): where code goes, which rules it follows, how to add a route, service, migration or command
+- [docs/WEB.md](docs/WEB.md) and [web/README.md](web/README.md): before touching the web interface, with the steps for adding a page
 - [docs/AGENT-ACCESS.md](docs/AGENT-ACCESS.md): before touching search, tokens or MCP
 
 ## Rules

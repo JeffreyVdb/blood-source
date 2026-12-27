@@ -1,5 +1,6 @@
 import { Match, Show, Switch } from 'solid-js';
 import type { Status } from '../../api/status';
+import { setOverlay } from '../../app/overlay';
 import { Page } from '../../app/Page';
 import { Problem } from '../../app/Problem';
 import { useSession } from '../../app/session';
@@ -80,12 +81,12 @@ export default function StartPage() {
           </Show>
         </section>
 
-        <section class="sheet empty">
+        <section class="sheet empty on-scarlet">
           <h2 class="headline">Repositories</h2>
-          <p>
-            Blood Source can store repositories, but this page can't show them yet. Use Git or the
-            API.
-          </p>
+          <p>Find one by its name, and go through its files and branches.</p>
+          <button class="button" type="button" onClick={() => setOverlay('palette')}>
+            Go to a repository
+          </button>
         </section>
       </div>
     </Page>

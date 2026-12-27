@@ -1,0 +1,38 @@
+/// The pages outside repositories: the start page, exploring, accounts and organisations. So far they
+/// say only what they are.
+namespace bs.web.page.people
+
+priv const START: u32 = 1
+priv const EXPLORE: u32 = 2
+priv const ACCOUNT: u32 = 3
+
+pub fn routes() -> Vec<bs.web.Route> {
+    [
+        bs.web.page.page_at("/", START),
+        bs.web.page.page_at("/explore/{section}", EXPLORE),
+        bs.web.page.page_at("/{owner}", ACCOUNT),
+    ]
+}
+
+@derive(std.Json)
+priv struct AccountShape { name: str, full_name: str, kind: str }
+
+@derive(std.Json)
+priv struct Account { page: str, account: AccountShape }
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = bs.web.who_asks(call)?.subject()
+    match id {
+        START => bs.web.page.reply(mut call, bs.web.page.Name { page: "start" })?,
+        EXPLORE => {
+            let section = bs.web.word(call, "section")?
+            if section != "repos" && section != "users" && section != "organizations" { fail bs.web.missing() }
+            bs.web.page.reply(mut call, bs.web.page.Name { page: "explore" })?
+        },
+        ACCOUNT => {
+            let a = bs.web.account_at(call, who, "owner")?
+            bs.web.page.reply(mut call, Account { page: "account", account: AccountShape { name: a.name.clone(), full_name: a.full_name.clone(), kind: a.kind.word() } })?
+        },
+        _ => (),
+    }
+}

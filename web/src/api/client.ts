@@ -37,9 +37,11 @@ export function getJson<T>(path: string, options: Options<T>): Promise<T> {
   return ask(path, {}, options);
 }
 
+export type Method = 'POST' | 'PUT' | 'PATCH' | 'DELETE';
+
 /** Sends something that changes the server, once, and fails like getJson. */
 export function sendJson<T>(
-  method: 'POST' | 'PUT' | 'DELETE',
+  method: Method,
   path: string,
   body: object | undefined,
   options: Options<T>,
@@ -52,6 +54,15 @@ export function sendJson<T>(
 }
 
 async function ask<T>(path: string, init: RequestInit, options: Options<T>): Promise<T> {
+  return (await askWhole(path, init, options)).value;
+}
+
+/** The same with the answer itself, for its headers and the address it came from. */
+export async function askWhole<T>(
+  path: string,
+  init: RequestInit,
+  options: Options<T>,
+): Promise<{ value: T; response: Response; size: number }> {
   const { read, signal, timeout = 10_000 } = options;
   const limit = AbortSignal.timeout(timeout);
 
@@ -74,7 +85,7 @@ async function ask<T>(path: string, init: RequestInit, options: Options<T>): Pro
     throw new ApiError('status', messageOf(json) ?? response.statusText, response.status);
   }
   try {
-    return read(json);
+    return { value: read(json), response, size: text.length };
   } catch (cause) {
     throw new ApiError('format', 'The response format was not recognized.', response.status, {
       cause,
@@ -94,4 +105,13 @@ function parse(text: string): unknown {
 function messageOf(json: unknown): string | undefined {
   if (typeof json !== 'object' || json === null || !('message' in json)) return undefined;
   return typeof json.message === 'string' && json.message ? json.message : undefined;
+}
+
+/** A sentence for an error that has nothing to do with what the person did. */
+export function inWords(error: unknown): string {
+  if (!(error instanceof ApiError)) throw error;
+  if (error.kind === 'unreachable')
+    return 'The server is not responding. Check your connection and try again.';
+  if (error.kind === 'format') return 'The answer is not from Blood Source. Try again later.';
+  return error.message || `The server answered with an error (HTTP ${error.status}).`;
 }

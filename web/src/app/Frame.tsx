@@ -1,22 +1,81 @@
-import { useLocation } from '@solidjs/router';
-import { createEffect, Errored, Loading, type ParentProps } from 'solid-js';
+import { useIsRouting, useLocation, useNavigate } from '@solidjs/router';
+import {
+  createEffect,
+  createSignal,
+  Errored,
+  lazy,
+  Loading,
+  onSettled,
+  Show,
+  type ParentProps,
+} from 'solid-js';
 import mark from '../../../ui/brand/mark-on-scarlet.svg?no-inline';
-import { AccountMenu } from './AccountMenu';
+import { askAgain } from '../api/page';
+import { Icon } from '../design/Icon';
+import { Toasts } from '../design/toast';
+import { AccountMenu, CreateMenu } from './AccountMenu';
+import { keyCaps, listenForKeys, useActions, type Action } from './actions';
+import { overlay, setOverlay } from './overlay';
+import { navigated } from './Page';
 import { PageError } from './PageError';
 import { SessionProvider } from './session';
+
+const loadPalette = () => import('../features/palette/Palette');
+const Palette = lazy(loadPalette);
+const HelpSheet = lazy(() => import('../features/help/HelpSheet'));
 
 /** What stays when the page changes: the skip link, the bar and the main region. */
 export function Frame(props: ParentProps) {
   let main: HTMLElement | undefined;
   const location = useLocation();
+  const navigate = useNavigate();
+  const isRouting = useIsRouting();
+  const [news, setNews] = createSignal('');
 
   // A browser moves to the top of a new page and reads it out. After a change of page
-  // without a load we do that ourselves, at the heading of the page that has arrived.
+  // without a load we do that ourselves, at the heading of the page that has arrived. When only
+  // the query changes, as from one page of a list to the next, the focus stays and a line says so.
   createEffect(
-    () => location.pathname,
-    () => (main?.querySelector<HTMLElement>('h1') ?? main)?.focus({ preventScroll: true }),
-    { defer: true },
+    () => ({ path: location.pathname, query: location.search }),
+    (now, before) => {
+      if (!before) return;
+      navigated();
+      if (now.path !== before.path) {
+        (main?.querySelector<HTMLElement>('h1') ?? main)?.focus({ preventScroll: true });
+      } else {
+        setNews(`${document.title}. The page has changed.`);
+      }
+    },
   );
+
+  const perform = (action: Action) => (action.to ? navigate(action.to) : action.run?.());
+  onSettled(() => {
+    const stop = listenForKeys(perform);
+    window.addEventListener('online', askAgain);
+    // The palette is there when somebody presses its keys, and what they type goes into it.
+    const idle = window.requestIdleCallback?.(() => void loadPalette());
+    return () => {
+      stop();
+      window.removeEventListener('online', askAgain);
+      if (idle) window.cancelIdleCallback(idle);
+    };
+  });
+  useActions(() => [
+    {
+      words: 'Search and go to',
+      group: 'Everywhere',
+      keys: 'mod+k',
+      run: () => setOverlay('palette'),
+      unlisted: true,
+    },
+    {
+      words: 'Keyboard shortcuts',
+      group: 'Everywhere',
+      icon: 'keyboard',
+      keys: '?',
+      run: () => setOverlay('help'),
+    },
+  ]);
 
   return (
     <SessionProvider>
@@ -31,17 +90,43 @@ export function Frame(props: ParentProps) {
         Skip to content
       </a>
       <header class="bar on-scarlet">
-        <a class="wordmark" href="/">
+        <a class="wordmark" href="/" aria-label="Blood Source">
           <img src={mark} alt="" width="34" height="34" />
-          Blood Source
+          <span class="wordmark-words">Blood Source</span>
         </a>
-        <AccountMenu />
+        <button
+          class="bar-search"
+          type="button"
+          aria-keyshortcuts="Control+K Meta+K"
+          onClick={() => setOverlay('palette')}
+        >
+          <Icon name="search" />
+          <span class="bar-search-words">Go to a repository or page</span>
+          <kbd aria-hidden="true">{keyCaps('mod+k').join(' ')}</kbd>
+        </button>
+        <div class="bar-end">
+          <CreateMenu />
+          <AccountMenu onHelp={() => setOverlay('help')} />
+        </div>
       </header>
+      <div class={['progress', { on: isRouting() }]} aria-hidden="true" />
       <main id="main" class="page" tabindex="-1" ref={(element) => (main = element)}>
         <Errored fallback={(error, retry) => <PageError error={error()} retry={retry} />}>
-          <Loading fallback={<p class="muted">Loading the page…</p>}>{props.children}</Loading>
+          <Loading fallback={<p class="muted late">Loading the page…</p>}>{props.children}</Loading>
         </Errored>
       </main>
+      <Loading fallback={null}>
+        <Show when={overlay() === 'palette'}>
+          <Palette onClose={() => setOverlay(undefined)} perform={perform} />
+        </Show>
+        <Show when={overlay() === 'help'}>
+          <HelpSheet onClose={() => setOverlay(undefined)} />
+        </Show>
+      </Loading>
+      <p class="sr" role="status">
+        {news()}
+      </p>
+      <Toasts />
     </SessionProvider>
   );
 }

@@ -43,10 +43,14 @@ pub shareable service VersionControl {
     fn directory(repo: Repository, commit: ObjectId, path: TreePath, most: u64) -> Directory fails { Error };
     /// Everything in a directory and the directories in it, or in a commit. `root` can be either.
     fn list_tree(repo: Repository, root: ObjectId, query: TreeQuery) -> TreePage fails { Error };
+    /// The paths of all files of a commit, at most `most`.
+    fn paths(repo: Repository, commit: ObjectId, most: u64) -> PathPage fails { Error };
     /// What is at `path`, or `None`.
     fn find(repo: Repository, commit: ObjectId, path: TreePath) -> Option<Entry> fails { Error };
     /// The commit that last changed each entry of a directory. Stops after `limit_ms` with what it has.
     fn last_commits(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits fails { Error };
+    /// The commit that last changed what is at `path`, or `None` if it was not found within `limit_ms`.
+    fn last_change(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> Option<ObjectId> fails { Error };
     /// Size and kind of the file with this id, and at most `most` bytes starting at `from`.
     fn read_file(repo: Repository, file: ObjectId, from: u64, most: u64) -> FilePart fails { Error };
     /// The whole file, whatever its size.
@@ -63,6 +67,8 @@ pub shareable service VersionControl {
     /// How many commits led to `from`, itself included, without those that led to `without`.
     /// With a path, only those that changed it. Stops counting at `most`.
     fn count_commits(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count fails { Error };
+    /// How many commits led to `from`, itself included, or `None` if that takes longer than `limit_ms`.
+    fn count_all(repo: Repository, from: ObjectId, limit_ms: u64) -> Option<u64> fails { Error };
     fn compare(repo: Repository, base: ObjectId, head: ObjectId) -> Comparison fails { Error };
     /// The authors of all commits that `from` leads to and `without` does not. [[Engine.halt]] ends it.
     fn open_authors(repo: Repository, from: ObjectId, without: Option<ObjectId>) -> AuthorStream fails { Error };
@@ -161,9 +167,13 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
         read_directory(repo, commit, path, most)?
     }
     fn list_tree(repo: Repository, root: ObjectId, query: TreeQuery) -> TreePage fails { Error } { page_of_tree(repo, root, query)? }
+    fn paths(repo: Repository, commit: ObjectId, most: u64) -> PathPage fails { Error } { list_paths(repo, commit, most)? }
     fn find(repo: Repository, commit: ObjectId, path: TreePath) -> Option<Entry> fails { Error } { find_entry(repo, commit, path)? }
     fn last_commits(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits fails { Error } {
         find_last_commits(repo, commit, path, limit_ms)?
+    }
+    fn last_change(repo: Repository, commit: ObjectId, path: TreePath, limit_ms: u64) -> Option<ObjectId> fails { Error } {
+        find_last_change(repo, commit, path, limit_ms)?
     }
     fn read_file(repo: Repository, file: ObjectId, from: u64, most: u64) -> FilePart fails { Error } { read_file_part(repo, file, from, most)? }
     fn open_file(repo: Repository, file: ObjectId) -> Stream fails { Error } { stream_file(repo, file)? }
@@ -177,6 +187,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn count_commits(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count fails { Error } {
         count_history(repo, from, without, path, most)?
     }
+    fn count_all(repo: Repository, from: ObjectId, limit_ms: u64) -> Option<u64> fails { Error } { count_in_time(repo, from, limit_ms)? }
     fn compare(repo: Repository, base: ObjectId, head: ObjectId) -> Comparison fails { Error } { compare_commits(repo, base, head)? }
     fn open_authors(repo: Repository, from: ObjectId, without: Option<ObjectId>) -> AuthorStream fails { Error } { stream_authors(repo, from, without)? }
     fn read_authors(mut a: AuthorStream) -> Vec<Authored> fails { Error } { next_authors(mut a)? }

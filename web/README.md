@@ -16,16 +16,81 @@ To put a build in the binary, run `scripts/pack-web` and build the server again.
 
 ## Where things are
 
-| Path            | What                                                                            |
-| --------------- | ------------------------------------------------------------------------------- |
-| `src/app/`      | Routes, the frame around every page, the error page                             |
-| `src/api/`      | One file for each part of the API, on `client.ts`                               |
-| `src/design/`   | The way in to `ui/`, and icons                                                  |
-| `src/features/` | One directory for each subject, with its pages, loaded when somebody opens them |
-| `build/`        | Vite plugins: files with a fixed name, and the budget                           |
+| Path            | What                                                                              |
+| --------------- | --------------------------------------------------------------------------------- |
+| `src/app/`      | The router, the frame around every page, what a page is made of, shortcuts, forms |
+| `src/api/`      | `page.ts` for the data of pages, `client.ts` for everything else                  |
+| `src/design/`   | Shared parts: buttons with a menu, dialogs, fields, code, times, people           |
+| `src/features/` | One directory for each subject, with its pages, loaded when somebody opens them   |
+| `build/`        | Vite plugins: files with a fixed name, early code, and the budget                 |
+
+New CSS goes into `ui/blood.css`, with an example in `ui/system.html`. What only one page uses goes beside the page, as `source/source.css`.
+
+## A page
+
+[docs/WEB.md](../docs/WEB.md#how-to-add-a-page) has the steps for both sides. `grep -rl NotMadePage src/features` lists the pages that are still to be made. `file/FileView.tsx` is there in a plain form, and `HomePage.tsx` and `SourcePage.tsx` say where README and licence go.
+
+| Part                                              | For                                                                                                                                        |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `usePage<T>()`                                    | The answer for the address on the screen, from memory first                                                                                |
+| `<Answered page waiting>`                         | The page, its shape while it takes long, or why there is none                                                                              |
+| `<Page title heading>`, `<Heading>`               | The heading and the title of the window. `heading="hidden"` is for screen readers only, `"own"` if the page has a `<Heading>` in it        |
+| `useRepo()`                                       | `repo()`, `point()` and `findFile()` inside `/{owner}/{repo}`                                                                              |
+| `repoAddress`, `pointAddress`, `commitAddress`, … | Addresses. Don't put them together by hand: names have characters that need encoding                                                       |
+| `change(method, path, body, { forget })`          | Every POST, PUT, PATCH and DELETE. `forget` names the addresses above the pages that may show it, such as `['/ada/engine']`. `['']` is all |
+| `inWords(error)`                                  | What went wrong, for people                                                                                                                |
+| `useActions(() => [...])`                         | Commands of the page. The palette lists them, `keys` makes a shortcut, and the help sheet (`?`) shows it                                   |
+
+## Shared parts
+
+In `src/design/`. The comment above each says how it behaves.
+
+| Part                                                                                                                       | For                                                                                           |
+| -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `<Code code label>`                                                                                                        | `Code` of docs/WEB.md, with line numbers and links to lines                                   |
+| `<Rendered html>`                                                                                                          | Markdown that the server has cleaned. The only place with `innerHTML`, and the linter says so |
+| `<Time at>`, `<Author of>`, `<Avatar account name>`                                                                        | "3 days ago" with the full date, and people                                                   |
+| `<Menu button>`, `<Dialog title onClose>`, `<ConfirmByName name action act>`                                               | What opens above a page. Escape and focus are done. A dialog goes into a `<Show>`             |
+| `<Picker>`                                                                                                                 | A field with a list below, by keyboard                                                        |
+| `<Tabs>`, `<Pages page more>`, `<Empty title>`                                                                             | Parts of something, `?page=`, nothing here yet                                                |
+| `<RowsShape>`, `<CodeShape>`, `<TextShape>`                                                                                | For `waiting`                                                                                 |
+| `<TextField>`, `<TextArea>`, `<SelectField>`, `<Choices>`, `<NameField>`, `<PasswordField>`, `<FormError>`, `<SendButton>` | Forms, with `createForm` below                                                                |
+| `<Icon name>`, `<FileIcon kind>`, `<State name word>`, `<CopyButton text label>`, `toast(words)`                           | A toast says what was done. Errors stay where they happened                                   |
+
+A form checks, sends once at a time, puts errors at their field and moves the focus there:
+
+```tsx
+const { busy, at, submit } = createForm<'name'>({
+  check: ({ name }) => (name ? undefined : { at: 'name', text: 'Enter a name.' }),
+  send: ({ name }) => change('PATCH', '/api/v1/repos/ada/engine', { name }, { forget: ['/ada'] }),
+  explain: (error) =>
+    error.status === 409 ? { at: 'name', text: 'This name is taken.' } : undefined,
+});
+
+<form class="form" onSubmit={submit} novalidate>
+  <FormError text={at('form')} />
+  <TextField name="name" label="Name" error={at('name')} />
+  <SendButton busy={busy()}>Rename</SendButton>
+</form>;
+```
+
+## In a real browser
+
+These need the installed Chrome, and a binary with the interface in it (`scripts/build --dev`).
+
+```sh
+tests/web/run.py build/linux-x64-dev/blood-source     # the tests in tests/web/pages.mjs
+tests/web/shoot.py /ada/engine /ada/engine/branches   # pictures at 1440 and 390, in build/pictures
+tests/web/shoot.py --as bo --press t --press type:pump --width 320 /ada/engine
+```
+
+`tests/web/example.py BINARY` runs a server with examples until Ctrl+C and prints its address and people. To see changes at once, leave it running, start `npm run dev` with its address in `BLOOD_SOURCE_URL`, and add `--running FILE --at http://localhost:5173` to `shoot.py`. `--help` says more. `tests/web/measure.py` makes the numbers of [docs/PERFORMANCE.md](../docs/PERFORMANCE.md).
 
 ## Rules
 
 - The server's content policy forbids inline scripts, inline styles and other hosts. Don't write `style` attributes in markup. Setting a CSS property from a script is fine.
-- A page starts with `<Page title="...">`. It sets the heading and the title. After a navigation, focus goes to that heading.
-- `getJson` asks once. If it fails, show that, and let people try again.
+- Everything from a repository is hostile. It goes into the page as text, never as HTML.
+- A page starts with `<Page title="...">`. After a navigation, focus goes to its heading.
+- Read signals in the first function of `createEffect`, not in the second: Solid 2 follows only the first.
+- `usePage` asks again by itself. `getJson` asks once: if it fails, show that, and let people try again.
+- Single keys never do anything while somebody types. Don't add a listener of your own, use `useActions`.

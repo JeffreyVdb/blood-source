@@ -1,0 +1,29 @@
+/// All paths of a commit, for going to a file by its name.
+namespace bs.browse
+
+/// More paths than this are left out.
+pub const MOST_PATHS: u64 = 100_000
+
+@derive(std.Json)
+priv struct PathList {
+    commit: str,
+    /// In the order of Git. Those that are not UTF-8 are missing: no text could name them.
+    paths: Vec<str>,
+    complete: bool,
+}
+
+/// The list as JSON, compressed: `{"commit": ..., "paths": [...], "complete": ...}`.
+pub fn paths(p: Place, commit: bs.vcs.ObjectId) -> Vec<u8> needs { Reading } fails { bs.vcs.Error } {
+    let key = key_of(p, "paths", commit.hex(), [])
+    if Cache.get(key) is .Some(bytes) { return bytes }
+    let found = bs.vcs.VersionControl.paths(p.git, commit, MOST_PATHS)?
+    let list = PathList { commit: commit.hex(), paths: [], complete: !found.more }
+    for one in found.items { if (try std.text.from_utf8_slice(one.bytes())) is .Ok(text) { list.paths.push(text) } }
+    let out = std.compress.gzip.compress_level(std.bytes.of_str(std.json.encode(list)), PACK_LEVEL)
+    Cache.put(key, out)
+    out
+}
+
+/// The level of gzip for answers. 9 takes twice the time of 6 and saves nothing, 1 leaves half as
+/// much again: docs/PERFORMANCE.md has the numbers.
+pub const PACK_LEVEL: u8 = 6

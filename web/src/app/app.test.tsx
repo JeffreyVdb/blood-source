@@ -117,19 +117,18 @@ it('shows only the status when the error has no message', async () => {
 });
 
 it('answers any other address with a page of its own', async () => {
-  open('/ada/engine/pulls/1');
-  await shows('Page not found');
-  expect(text()).toContain('/ada/engine/pulls/1');
-  expect(fetch).not.toHaveBeenCalled();
+  open('/user/nowhere/at/all');
+  await shows('Nothing here');
+  expect(text()).toContain('/user/nowhere/at/all');
 });
 
 it('moves focus and title along with the page, but not on the first one', async () => {
   fetch.mockImplementation(json(ready));
-  open('/nowhere');
-  await shows('Page not found');
+  open('/user/nowhere/at/all');
+  await shows('Nothing here');
   expect(document.activeElement).toBe(document.body);
 
-  link('Go to the start page')?.click();
+  link('Blood Source')?.click();
   await shows('Ready');
   expect(window.location.pathname).toBe('/');
   expect(document.title).toBe('This server: Blood Source');
@@ -148,8 +147,9 @@ it('says who is signed in, on the page and in the bar', async () => {
 });
 
 it('leads a stranger to the sign-in page and back', async () => {
+  fetch.mockImplementation(async () => problem(404, 'There is nothing at this address.'));
   open('/ada/engine?tab=1');
-  await shows('Page not found');
+  await shows('Nothing here');
   await vi.waitFor(() =>
     expect(link('Sign in')?.getAttribute('href')).toBe(
       '/user/login?redirect_to=%2Fada%2Fengine%3Ftab%3D1',

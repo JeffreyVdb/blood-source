@@ -333,7 +333,7 @@ class Answers(Case):
 
         tag = server.ask("/", headers={"Accept-Encoding": "identity"})["ETag"]
         self.assertEqual(ask("/", 'If-None-Match: "other"', f"If-None-Match: {tag}")[0], 304)
-        self.assertEqual(ask("/ada/engine", "Accept: application/json", "Accept: text/html")[0], 200)
+        self.assertEqual(ask("/explore/repos", "Accept: application/json", "Accept: text/html")[0], 200)
         self.assertEqual(ask("/", "Accept-Encoding: zstd", "Accept-Encoding: gzip"), (200, "gzip"))
         self.stop(server)
 
