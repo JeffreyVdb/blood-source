@@ -1,0 +1,167 @@
+/// What changed between two commits, as data.
+namespace bs.vcs
+
+/// What a commit is compared with.
+@derive(Copy, Eq, Show)
+pub enum DiffBase {
+    /// Its first parent, or nothing for the first commit: what the commit itself did.
+    Parent,
+    /// Exactly this commit.
+    Commit(ObjectId),
+    /// The newest commit that both have: what a branch did since it left this one.
+    MergeBase(ObjectId),
+}
+
+pub struct DiffQuery {
+    pub head: ObjectId,
+    pub base: DiffBase = DiffBase.Parent,
+    /// Only this file or directory.
+    pub path: Option<TreePath> = .None,
+    /// Unchanged lines around each change.
+    pub context: u64 = 3,
+    pub limits: DiffLimits = DiffLimits {},
+}
+
+/// How much is answered. What is beyond is counted, but not shown.
+@derive(Copy)
+pub struct DiffLimits {
+    pub files: u64 = 300,
+    pub file_lines: u64 = 3000,
+    /// Of all files together.
+    pub lines: u64 = 30_000,
+    pub bytes: u64 = 8_388_608,
+    pub line_bytes: u64 = 4096,
+}
+
+@derive(Copy, Eq, Show)
+pub enum ChangeKind {
+    Added,
+    Deleted,
+    Modified,
+    /// Moved, and perhaps modified as well.
+    Renamed,
+    /// It is something else now, such as a link that was a file.
+    Retyped,
+}
+
+/// A file before or after.
+@derive(Eq, Show)
+pub struct Side {
+    pub path: TreePath,
+    pub kind: EntryKind,
+    pub id: ObjectId,
+}
+
+pub struct FileDiff {
+    pub kind: ChangeKind,
+    /// `None` if it was added.
+    pub old: Option<Side>,
+    /// `None` if it was deleted.
+    pub new: Option<Side>,
+    pub is_binary: bool,
+    pub additions: u64,
+    pub deletions: u64,
+    pub hunks: Vec<Hunk>,
+    /// Whether there are lines that `hunks` does not have.
+    pub is_cut: bool,
+}
+
+/// Changed lines that are close together, with some around them.
+pub struct Hunk {
+    /// The first line, counted from 1, and the number of lines on both sides.
+    pub old_start: u64,
+    pub old_lines: u64,
+    pub new_start: u64,
+    pub new_lines: u64,
+    /// The function or section it is in, as far as Git can tell.
+    pub section: Text,
+    pub lines: Vec<DiffLine>,
+}
+
+@derive(Copy, Eq, Show)
+pub enum LineKind { Same, Added, Deleted }
+
+@derive(Eq, Show)
+pub struct DiffLine {
+    pub kind: LineKind,
+    /// Without its end. A line of Windows still has its carriage return.
+    pub text: Text,
+    /// Whether the line was too long and is cut.
+    pub is_cut: bool,
+    /// Whether it is the last line of the file and has no end.
+    pub is_unended: bool,
+}
+
+pub struct Diff {
+    /// The commit it was compared with. `None` if with nothing.
+    pub base: Option<ObjectId>,
+    pub files: Vec<FileDiff>,
+    /// Of all files, also those beyond the limit.
+    pub total_files: u64,
+    pub additions: u64,
+    pub deletions: u64,
+}
+
+/// What a diff is written as.
+@derive(Copy, Eq, Show)
+pub enum PatchFormat {
+    /// One diff, for `git apply`.
+    Diff,
+    /// A mail for each commit, for `git am`. Merges are left out.
+    Mail,
+}
+
+/// The commit to compare `head` with. `None` for nothing.
+priv fn base_of(repo: Repository, head: ObjectId, base: DiffBase) -> Option<ObjectId> needs { Machine } fails { Error } {
+    match base {
+        .Commit(id) => .Some(id),
+        .MergeBase(id) => .Some(find_merge_base(repo, id, head)? ?? fail .Unrelated),
+        .Parent => {
+            let commit = read_commits(repo, [head])?
+            if commit[0].parents.is_empty() { .None } else { .Some(commit[0].parents[0]) }
+        },
+    }
+}
+
+/// The tree without entries, which Git knows without having it.
+priv fn empty_tree(hash: HashKind) -> str {
+    match hash {
+        .Sha1 => "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+        .Sha256 => "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
+    }
+}
+
+priv fn diff_args(base: Option<ObjectId>, head: ObjectId, more: Vec<str>) -> Vec<str> {
+    let args: Vec<str> = ["diff-tree", "-r", "-M", "-l1000", "-p", "--full-index", "--no-ext-diff", "--no-textconv", "--no-color"]
+    for a in more { args.push(a.clone()) }
+    args.push(match base { .Some(id) => id.hex(), .None => empty_tree(head.hash()) })
+    args.push(head.hex())
+    args
+}
+
+priv fn make_diff(repo: Repository, q: DiffQuery) -> Diff needs { Machine } fails { Error } {
+    let base = base_of(repo, q.head, q.base)?
+    let context = std.num.min<u64>(q.context, 1000)
+    let args = diff_args(base, q.head, ["--raw", "--numstat", "-z", "-U$context"])
+    let t = talk_about(repo, Command { args, paths: paths_of(q.path) }, [])?
+    let out = Diff { base, files: [], total_files: 0, additions: 0, deletions: 0 }
+    let whole = try read_diff(mut t, q.limits, mut out)
+    if whole is .Ok(true) { Talk.end(move t)? } else { Talk.stop(move t) }
+    if whole is .Err(e) { fail e.clone() }
+    out
+}
+
+/// The whole as a stream, with what is needed to apply it to binary files too.
+priv fn stream_diff(repo: Repository, base: DiffBase, head: ObjectId, format: PatchFormat) -> Stream needs { Machine } fails { Error } {
+    let from = base_of(repo, head, base)?
+    if format is .Diff { return open_stream(repo, Command { args: diff_args(from, head, ["--binary"]) })? }
+    let args: Vec<str> = ["format-patch", "--stdout", "--no-signature", "--full-index", "--binary", "-M", "--no-ext-diff", "--no-textconv", "--no-color"]
+    if base is .Parent {
+        args.push("--root")
+        args.push("-1")
+        args.push(head.hex())
+    } else {
+        args.push(match from { .Some(id) => "${id.hex()}..${head.hex()}", .None => head.hex() })
+    }
+    open_stream(repo, Command { args })?
+}

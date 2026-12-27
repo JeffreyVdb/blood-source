@@ -13,9 +13,9 @@ Package {
     ]
     // Also for std.os.Libc: bs.store asks who owns the data directory. bs.ops asks for free space.
     ffi: Ffi {
-        symbols: ["bs_web_*", "statvfs"]
+        symbols: ["bs_vcs_*", "bs_web_*", "statvfs"]
         common: Link {
-            c_sources: ["src/assets/embedded.c"]
+            c_sources: ["src/assets/embedded.c", "src/vcs/spawn.c"]
             include_dirs: ["generated"]
         }
     }

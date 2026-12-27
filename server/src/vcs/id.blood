@@ -1,0 +1,62 @@
+/// The names of objects: a hash that Git computed from their content.
+namespace bs.vcs
+
+/// Which hash a repository uses. It is chosen when the repository is made and never changes.
+@derive(Copy, Eq, Show)
+pub enum HashKind { Sha1, Sha256 }
+
+/// The name of an object: 40 hexadecimal digits for SHA-1, 64 for SHA-256. It is only made from
+/// text that is exactly that, so it can stand in any command. That the object exists is another matter.
+@derive(Copy, Eq, Hash)
+pub struct ObjectId {
+    // The bytes of a shorter hash are followed by zeros.
+    priv bytes: [u8; 32],
+    priv size: u8,
+}
+
+/// Reads all digits of an id. Capitals are accepted, short ids are not: see [[Revision.Commit]].
+pub fn ObjectId.parse(text: str) -> Option<ObjectId> { id_of_digits(std.bytes.of_str(text)) }
+
+/// The id as 40 or 64 small hexadecimal digits.
+pub fn ObjectId.hex(id: ObjectId) -> str {
+    let out = ""
+    std.enc.push_hex(mut out, id.bytes, id.size.to_u64())
+    out
+}
+
+pub fn ObjectId.hash(id: ObjectId) -> HashKind { if id.size == 32 { .Sha256 } else { .Sha1 } }
+
+/// Whether it is all zeros, which Git writes where there is no object.
+pub fn ObjectId.is_zero(id: ObjectId) -> bool {
+    for b in id.bytes { if b != 0 { return false } }
+    true
+}
+
+impl std.Show for ObjectId {
+    fn show(id: Self, mut s: str) { s.push(id.hex()) }
+}
+
+/// As [[ObjectId.parse]], for bytes that Git wrote.
+priv fn id_of_digits(text: [u8]) -> Option<ObjectId> {
+    if text.len() != 40 && text.len() != 64 { return .None }
+    let id = ObjectId { bytes: [0; 32], size: (text.len() / 2).to_u8() }
+    for i in 0..text.len() / 2 {
+        let high = std.enc.hex_nibble(text[2 * i]) ?? return .None
+        let low = std.enc.hex_nibble(text[2 * i + 1]) ?? return .None
+        id.bytes[i] = high * 16 + low
+    }
+    .Some(id)
+}
+
+/// The id that a tree holds as 20 or 32 bytes.
+priv fn id_of_bytes(raw: [u8]) -> Option<ObjectId> {
+    if raw.len() != 20 && raw.len() != 32 { return .None }
+    let id = ObjectId { bytes: [0; 32], size: raw.len().to_u8() }
+    for i in 0..raw.len() { id.bytes[i] = raw[i] }
+    .Some(id)
+}
+
+/// The id without any object, in the length of `hash`.
+priv fn zero_id(hash: HashKind) -> ObjectId {
+    ObjectId { bytes: [0; 32], size: if hash is .Sha256 { 32 } else { 20 } }
+}

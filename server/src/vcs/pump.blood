@@ -1,0 +1,150 @@
+/// Copying between a client and Git, both ways at once.
+namespace bs.vcs
+
+/// What reading from the client gave.
+@derive(Copy, Eq, Show)
+pub enum PeerRead {
+    /// Something was added to the buffer.
+    Some,
+    /// There is nothing now. Only for a client with a descriptor, which is then waited for.
+    Nothing,
+    /// The client sends nothing more. It may still listen.
+    End,
+    /// It has gone.
+    Gone,
+}
+
+@derive(Copy)
+pub struct PumpOptions {
+    /// The descriptor of the client, or -1. With one, `read` and `write` must not wait.
+    /// Without one they may, for as long as the client is given.
+    pub fd: i32 = -1,
+    /// How long nothing may move in either direction. Git itself says something every few seconds
+    /// when it works for long.
+    pub idle_ms: u64 = 600_000,
+}
+
+/// How an exchange ended.
+@derive(Eq, Show)
+pub struct Pumped {
+    /// The exit code of Git, or 256 and more if a signal ended it.
+    pub code: u32,
+    /// The end of what it wrote to its errors, for the log. Clients of SSH may see it too.
+    pub errors: Text,
+    /// Bytes from the client, and to it.
+    pub received: u64,
+    pub sent: u64,
+    /// The client went away, or did nothing for too long. For a push, `code` still says what happened.
+    pub is_peer_gone: bool,
+}
+
+/// Copies until Git has ended. The buffers hold two pieces of 64 KiB, so a slow side slows down the other.
+///
+/// `read` adds to the buffer what the client sends. `write` removes from the front of the
+/// buffer what the client took, and answers `false` when it has gone. `is_gone` is asked now and then while nothing moves.
+///
+/// When the client goes, a fetch is killed. A push is not: Git may be changing refs already. It sees
+/// the end of its input, and either gives up because the pack is not complete, or finishes.
+pub fn pump<P>(
+    move session: Session, mut peer: P, options: PumpOptions,
+    read: (mut P, mut std.bytes.Bytes) -> PeerRead, write: (mut P, mut std.bytes.Bytes) -> bool, is_gone: (mut P) -> bool,
+) -> Pumped needs { VersionControl } fails { Error } {
+    let s = session
+    let p = Pump { fd: options.fd, moved_ns: now_ns() }
+    let failure: Option<Error> = .None
+    while !p.is_done(s.what) {
+        let before = p.received + p.sent
+        let ready = match try p.with_git(mut s) {
+            .Ok(ready) => ready,
+            .Err(e) => {
+                failure = .Some(e)
+                break
+            },
+        }
+        p.send(mut peer, ready, write)
+        p.receive(mut peer, ready, read)
+        if p.received + p.sent != before { p.moved_ns = now_ns() }
+        // Not at every round, because it may ask the system.
+        if p.received + p.sent == before && !p.is_gone && !ready.output && is_gone(mut peer) { p.lose() }
+        if now_ns() - p.moved_ns > ns_of(options.idle_ms) { p.lose() }
+    }
+    if failure is .Some(e) {
+        let _ = VersionControl.kill_session(move s)
+        fail e.clone()
+    }
+    let must_kill = p.is_gone && !(s.what is .Push)
+    let end = if must_kill { VersionControl.kill_session(move s) } else { VersionControl.finish_session(move s)? }
+    Pumped { code: end.code, errors: Text.of_bytes(end.errors), received: p.received, sent: p.sent, is_peer_gone: p.is_gone }
+}
+
+priv struct Pump {
+    priv up: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv down: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv fd: i32,
+    /// Whether the client sends more, and Git writes more.
+    priv is_up_open: bool = true,
+    priv is_down_open: bool = true,
+    priv is_gone: bool = false,
+    priv received: u64 = 0,
+    priv sent: u64 = 0,
+    /// When something moved last.
+    priv moved_ns: u64,
+}
+
+/// Whether Git has said everything, or the client has gone and Git is of no more use.
+pub fn Pump.is_done(p: Pump, what: Exchange) -> bool {
+    if p.is_gone && !(what is .Push) { return true }
+    !p.is_down_open && p.down.is_empty()
+}
+
+pub fn Pump.wants_more(p: Pump) -> bool { p.is_up_open && p.up.is_empty() }
+
+/// Waits for either side, and moves what goes from and to Git.
+pub fn Pump.with_git(mut p: Pump, mut s: Session) -> Ready needs { VersionControl } fails { Error } {
+    if !p.is_up_open && p.up.is_empty() { VersionControl.close_session_input(mut s) }
+    let ready = VersionControl.wait_session(mut s, Wants {
+        input: !p.up.is_empty(), output: p.is_down_open && p.down.is_empty(),
+        peer: p.fd, peer_read: p.wants_more(), peer_write: !p.down.is_empty(),
+        // A client without a descriptor is waited for by reading and writing.
+        is_look: p.fd < 0 && (p.wants_more() || !p.down.is_empty()),
+    })?
+    if ready.input {
+        let n = VersionControl.write_session(mut s, p.up.view_of())?
+        p.up.consume(n)
+        p.received += n
+    }
+    if ready.output {
+        if VersionControl.read_session(mut s, mut p.down)? is .Some(0) { p.is_down_open = false }
+    } else if ready.ended && p.down.is_empty() {
+        p.is_down_open = false
+    }
+    ready
+}
+
+pub fn Pump.send<P>(mut p: Pump, mut peer: P, ready: Ready, write: (mut P, mut std.bytes.Bytes) -> bool) {
+    if p.down.is_empty() || (p.fd >= 0 && !ready.peer_write && !ready.peer_closed) { return }
+    let had = p.down.len()
+    // What nobody listens to any more is dropped.
+    if p.is_gone { p.down.clear() } else if write(mut peer, mut p.down) { p.sent += had - p.down.len() } else { p.lose() }
+}
+
+pub fn Pump.receive<P>(mut p: Pump, mut peer: P, ready: Ready, read: (mut P, mut std.bytes.Bytes) -> PeerRead) {
+    let has_fd = p.fd >= 0
+    if !p.wants_more() || ready.ended { return }
+    // Reading can wait where there is no descriptor, so what Git says goes first.
+    if if has_fd { !ready.peer_read && !ready.peer_closed } else { ready.output } { return }
+    match read(mut peer, mut p.up) {
+        .Some => { p.moved_ns = now_ns() },
+        .Nothing => (),
+        .End => { p.is_up_open = false },
+        .Gone => p.lose(),
+    }
+}
+
+/// The client has gone. Git gets what came from it, and then the end.
+pub fn Pump.lose(mut p: Pump) {
+    p.is_gone = true
+    p.is_up_open = false
+    p.fd = -1
+    p.down.clear()
+}

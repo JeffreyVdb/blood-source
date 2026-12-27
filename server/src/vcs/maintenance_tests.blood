@@ -1,0 +1,92 @@
+/// Packing, cleaning and checking.
+namespace bs.vcs
+
+test "packing keeps everything that a ref leads to, and drops the rest in time" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            // An empty repository can be maintained too.
+            VersionControl.repack(repo)?
+            VersionControl.repack_all(repo, 0)?
+            VersionControl.write_commit_graph(repo)?
+            let main = branch("main")
+            let tip = commit_on(repo, .None, 0, "0", [write_file(path("f0"), "0")])?
+            for i in 1..6 { tip = commit_on(repo, .Some(tip), i.to_i64(), "$i", [write_file(path("f$i"), "$i")])? }
+            let lost = commit_on(repo, .Some(tip), 9, "lost", [write_file(path("lost"), "lost")])?
+            VersionControl.change_refs(repo, [point(main, .Any, .Some(lost))], "")?
+            VersionControl.change_refs(repo, [point(main, .Any, .Some(tip))], "")?
+            let loose = VersionControl.count_objects(repo)?
+            assert loose.loose > 15 && loose.packs == 0 && loose.bytes > 0
+            VersionControl.repack(repo)?
+            VersionControl.write_commit_graph(repo)?
+            let packed = VersionControl.count_objects(repo)?
+            assert packed.packs >= 1 && packed.packed > 15
+            assert std.sys.Fs.exists("${repo.dir}/objects/pack/multi-pack-index")?
+            // The log of the branch still leads to it, and it is young.
+            VersionControl.repack_all(repo, 1_000_000_000)?
+            assert VersionControl.commits(repo, [lost])?.len() == 1
+            // Nothing is young enough. Git takes a time in the future for now, and its times are seconds.
+            let _ = capture(shell("sleep 1.1", 9000)?, [], 10)?
+            VersionControl.repack_all(repo, 9_000_000_000)?
+            assert (try VersionControl.commits(repo, [lost])) is .Err(.NotFound)
+            assert VersionControl.count_commits(repo, tip, .None, .None, 99)?.number == 6
+            assert VersionControl.fsck(repo, .Full)?.is_empty() && VersionControl.fsck(repo, .Connectivity)?.is_empty()
+        }
+    }
+}
+
+test "what a crash left is removed when it is old, and nothing else" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
+            VersionControl.change_refs(repo, [point(branch("tmp_x"), .Any, .Some(one))], "")?
+            let old = std.sys.FileTime.At(std.time.Timestamp { ns: 1_600_000_000_000_000_000 })
+            let left = ["objects/pack/tmp_pack_abc", "objects/pack/.tmp-12-pack-x.idx", "objects/aa/tmp_obj_1", "refs/heads/main.lock", "packed-refs.lock", "packed-refs.new", "objects/bitmap-ref-tips_a"]
+            std.sys.Fs.make_dir_all("${repo.dir}/objects/aa")?
+            std.sys.Fs.make_dir_all("${repo.dir}/objects/tmp_objdir-incoming-x/pack")?
+            std.sys.Fs.write("${repo.dir}/objects/pack/tmp_pack_new", [])?
+            for name in left {
+                std.sys.Fs.write("${repo.dir}/$name", [])?
+                std.sys.Fs.set_times("${repo.dir}/$name", old, old)?
+            }
+            std.sys.Fs.set_times("${repo.dir}/objects/tmp_objdir-incoming-x", old, old)?
+            std.sys.Fs.set_times("${repo.dir}/refs/heads/tmp_x", old, old)?
+            assert VersionControl.remove_stale(repo, 172_800)?.len() == left.len() + 1
+            for name in left { assert !std.sys.Fs.exists("${repo.dir}/$name")? }
+            assert !std.sys.Fs.exists("${repo.dir}/objects/tmp_objdir-incoming-x")? && std.sys.Fs.exists("${repo.dir}/objects/pack/tmp_pack_new")?
+            assert VersionControl.read_ref(repo, branch("tmp_x"))? is .Some(_)
+        }
+    }
+}
+
+test "fsck finds what is missing, damaged and wrong" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1"), write_file(path("b"), "2")])?
+            VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
+            let files = VersionControl.directory(repo, one, TreePath.top(), 9)?.entries
+            let a = "${repo.dir}/objects/${files[0].id.hex()[0..2]}/${files[0].id.hex()[2..40]}"
+            let b = "${repo.dir}/objects/${files[1].id.hex()[0..2]}/${files[1].id.hex()[2..40]}"
+            std.sys.Fs.remove(a)?
+            let gone = VersionControl.fsck(repo, .Connectivity)?
+            assert gone.any({ f => f.kind is .Missing && f.is_error && f.object == .Some(files[0].id) })
+            std.sys.Fs.remove(b)?
+            std.sys.Fs.write(b, b"not an object".to_vec())?
+            let bad = VersionControl.fsck(repo, .Full)?
+            assert bad.any({ f => f.is_error && f.object == .Some(files[1].id) })
+            // Reading says so too, instead of showing something else.
+            assert (try VersionControl.read_file(repo, files[1].id, 0, 10)) is .Err(_)
+            assert VersionControl.directory(repo, one, TreePath.top(), 9)?.entries[0].size is .None
+            std.sys.Fs.write("${repo.dir}/refs/heads/broken", b"nonsense\n".to_vec())?
+            assert VersionControl.fsck(repo, .Connectivity)?.any({ f => f.kind is .BadRef })
+        }
+    }
+}

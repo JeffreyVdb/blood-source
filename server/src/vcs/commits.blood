@@ -1,0 +1,220 @@
+/// Commits and annotated tags, read as they are stored.
+namespace bs.vcs
+
+/// Who did something, and when. Nothing here is checked by Git: anybody can commit under any name.
+@derive(Eq, Show)
+pub struct Person {
+    pub name: Text,
+    pub email: Text,
+    /// Seconds since 1970, which can be negative or far in the future.
+    pub seconds: i64,
+    /// Where they were: minutes to the east of UTC.
+    pub zone: i32,
+}
+
+@derive(Eq, Show)
+pub struct Commit {
+    pub id: ObjectId,
+    /// The directory at the top.
+    pub tree: ObjectId,
+    /// None for the first commit, two and more for a merge.
+    pub parents: Vec<ObjectId>,
+    pub author: Person,
+    pub committer: Person,
+    /// Everything, with the first line as subject. Latin-1 was made UTF-8, other old encodings are
+    /// as they were written.
+    pub message: Text,
+    /// Whether the message was longer than [[MAX_MESSAGE]] and is cut.
+    pub is_cut: bool,
+    /// An OpenPGP, SSH or X.509 signature as text. Nobody has checked it.
+    pub signature: Option<Text>,
+}
+
+/// An annotated tag.
+@derive(Eq, Show)
+pub struct Tag {
+    pub id: ObjectId,
+    pub target: ObjectId,
+    pub kind: ObjectKind,
+    /// The name it was given, which can differ from that of the ref.
+    pub name: Text,
+    /// Tags of long ago have none.
+    pub tagger: Option<Person>,
+    /// With the signature at its end, if there is one.
+    pub message: Text,
+    pub is_cut: bool,
+}
+
+/// How much of a commit or tag is read.
+pub const MAX_MESSAGE: u64 = 1_048_576
+/// How many commits can be asked for at once.
+pub const MAX_COMMITS: u64 = 1000
+
+/// These commits, in the same order. Fails with `NotFound` if one is missing.
+priv fn read_commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> needs { Machine } fails { Error } {
+    if ids.is_empty() { return [] }
+    if ids.len() > MAX_COMMITS { fail .TooLarge { max: MAX_COMMITS } }
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    for id in ids { ask_object(mut t, false, std.bytes.of_str(id.hex())) }
+    flush_questions(mut t)
+    let out: Vec<Commit> = []
+    for id in ids {
+        let (head, raw) = read_record(mut t)?
+        if !(head.kind is .Commit) { fail .WrongKind }
+        out.push(commit_of(id, raw, head.size > raw.len()) ?? fail .Damaged { detail: "commit ${id.hex()} cannot be read" })
+    }
+    out
+}
+
+priv fn read_annotated_tag(repo: Repository, id: ObjectId) -> Tag needs { Machine } fails { Error } {
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    ask_object(mut t, false, std.bytes.of_str(id.hex()))
+    flush_questions(mut t)
+    let (head, raw) = read_record(mut t)?
+    if !(head.kind is .Tag) { fail .WrongKind }
+    tag_of(id, raw, head.size > raw.len()) ?? fail .Damaged { detail: "tag ${id.hex()} cannot be read" }
+}
+
+/// The next object, at most `MAX_MESSAGE` of it.
+priv fn read_record(mut t: Talk) -> (Head, Vec<u8>) needs { Machine } fails { Error } {
+    let .Some(head) = read_head(mut t)? else { fail .NotFound }
+    let raw = t.exactly(std.num.min(head.size, MAX_MESSAGE))?
+    let left = head.size - raw.len()
+    while left > 0 { left -= t.exactly(std.num.min(left, PIPE_BYTES))?.len() }
+    let _ = t.exactly(1)?
+    (head, raw)
+}
+
+/// A header of a commit or tag. Its value can have several lines.
+priv struct Field {
+    priv name: Vec<u8>,
+    priv value: Vec<u8>,
+}
+
+/// The headers, and where the message starts.
+priv fn fields_of(raw: [u8]) -> (Vec<Field>, u64) {
+    let fields: Vec<Field> = []
+    let at: u64 = 0
+    while at < raw.len() {
+        let end = std.bytes.find_byte(raw, at, raw.len(), '\n')
+        let next = std.num.min(end + 1, raw.len())
+        if end == at { return (fields, next) }
+        if raw[at] == ' ' && !fields.is_empty() {
+            // The next line of the same value.
+            let last = fields.len() - 1
+            fields[last].value.push('\n')
+            for b in raw[at + 1..end] { fields[last].value.push(b) }
+        } else {
+            let blank = std.bytes.find_byte(raw, at, end, ' ')
+            fields.push(Field { name: raw[at..blank].to_vec(), value: raw[std.num.min(blank + 1, end)..end].to_vec() })
+        }
+        at = next
+    }
+    (fields, raw.len())
+}
+
+priv fn commit_of(id: ObjectId, raw: [u8], is_cut: bool) -> Option<Commit> {
+    let (fields, start) = fields_of(raw)
+    let tree: Option<ObjectId> = .None
+    let parents: Vec<ObjectId> = []
+    let author = nobody()
+    let committer = nobody()
+    let signature: Option<Text> = .None
+    let latin = false
+    for f in fields {
+        let name = std.text.from_utf8_lossy(f.name)
+        match name {
+            "tree" => { tree = id_of_digits(f.value) },
+            "parent" => parents.push(id_of_digits(f.value) ?? return .None),
+            "author" => { author = person_of(f.value) },
+            "committer" => { committer = person_of(f.value) },
+            "encoding" => { latin = is_latin(f.value) },
+            "gpgsig" | "gpgsig-sha256" => { signature = .Some(Text.of_bytes(f.value)) },
+            _ => (),
+        }
+    }
+    let message = text_in(raw[start..raw.len()], latin)
+    author.name = text_in(author.name.bytes(), latin)
+    committer.name = text_in(committer.name.bytes(), latin)
+    .Some(Commit { id, tree: tree ?? return .None, parents, author, committer, message, is_cut, signature })
+}
+
+priv fn tag_of(id: ObjectId, raw: [u8], is_cut: bool) -> Option<Tag> {
+    let (fields, start) = fields_of(raw)
+    let target: Option<ObjectId> = .None
+    let kind: Option<ObjectKind> = .None
+    let tag = Text.of("")
+    let tagger: Option<Person> = .None
+    for f in fields {
+        let name = std.text.from_utf8_lossy(f.name)
+        match name {
+            "object" => { target = id_of_digits(f.value) },
+            "type" => { kind = kind_of(f.value) },
+            "tag" => { tag = Text.of_bytes(f.value) },
+            "tagger" => { tagger = .Some(person_of(f.value)) },
+            _ => (),
+        }
+    }
+    let message = Text.of_bytes(raw[start..raw.len()])
+    .Some(Tag { id, target: target ?? return .None, kind: kind ?? return .None, name: tag, tagger, message, is_cut })
+}
+
+priv fn nobody() -> Person { Person { name: Text.of(""), email: Text.of(""), seconds: 0, zone: 0 } }
+
+/// Reads `Name <address> 1700000000 +0100`. Old commits have all kinds of errors in it, and what
+/// cannot be read is left empty.
+priv fn person_of(line: [u8]) -> Person {
+    let open = std.bytes.find_byte(line, 0, line.len(), '<')
+    let close = line.len()
+    while close > open && line[close - 1] != '>' { close -= 1 }
+    if close <= open { return Person { name: Text.of_bytes(trimmed(line)), ..nobody() } }
+    let words = [w.clone() for w in split_bytes(line[close..line.len()], ' ') if !w.is_empty()]
+    Person {
+        name: Text.of_bytes(trimmed(line[0..open])),
+        email: Text.of_bytes(trimmed(line[open + 1..close - 1])),
+        seconds: if words.len() > 0 { seconds_in(words[0]) } else { 0 },
+        zone: if words.len() > 1 { zone_in(words[1]) } else { 0 },
+    }
+}
+
+priv fn trimmed(bytes: [u8]) -> [u8] {
+    let from: u64 = 0
+    let to = bytes.len()
+    while from < to && bytes[from] == ' ' { from += 1 }
+    while to > from && bytes[to - 1] == ' ' { to -= 1 }
+    bytes[from..to]
+}
+
+priv fn seconds_in(word: [u8]) -> i64 {
+    let is_before = word.len() > 0 && word[0] == '-'
+    let n = (number_in(word[if is_before { 1 } else { 0 }..word.len()]) ?? 0)
+    let seconds = std.num.min<u64>(n, 999_999_999_999).to_i64()
+    if is_before { 0 - seconds } else { seconds }
+}
+
+/// Minutes from `+0130`.
+priv fn zone_in(word: [u8]) -> i32 {
+    if word.len() != 5 { return 0 }
+    let n = number_in(word[1..5]) ?? return 0
+    let minutes = (n / 100 * 60 + n % 100).to_i32()
+    if word[0] == '-' { 0 - minutes } else { minutes }
+}
+
+priv fn is_latin(encoding: [u8]) -> bool {
+    let name = std.text.from_utf8_lossy(encoding).lower()
+    name == "iso-8859-1" || name == "iso8859-1" || name == "latin1" || name == "latin-1"
+}
+
+/// Latin-1 is easy, and most of what is not UTF-8.
+priv fn text_in(bytes: [u8], latin: bool) -> Text {
+    if !latin { return Text.of_bytes(bytes) }
+    let out: Vec<u8> = []
+    for b in bytes {
+        if b < 0x80 { out.push(b); continue }
+        out.push(0xc0 | (b >> 6))
+        out.push(0x80 | (b & 0x3f))
+    }
+    Text.of_bytes(out)
+}

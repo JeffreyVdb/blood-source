@@ -1,0 +1,66 @@
+/// Making what Git wrote survive a power failure.
+///
+/// With `core.fsync=all` Git syncs the files that it writes, but not the directories in which it
+/// creates or renames them, nor `HEAD` or the logs of refs. docs/GIT-AND-ACCOUNTS.md says what was seen.
+namespace bs.vcs
+
+/// The directories whose entries can have changed when these refs did, the outer ones first: with
+/// the refs themselves, their logs, and `packed-refs` and `HEAD` at the top.
+pub fn directories_of(repo: Repository, names: Vec<RefName>) -> Vec<str> {
+    let out: Vec<str> = [repo.dir.clone()]
+    let known: std.Set<str> = std.Set.new()
+    for top in ["", "logs/"] {
+        for name in names {
+            let full = name.full()
+            for i in 0..full.len() {
+                if full.byte(i) != '/' { continue }
+                let dir = "${repo.dir}/$top${full[0..i]}"
+                if known.insert(dir.clone()) { out.push(dir) }
+            }
+        }
+        if top.is_empty() { out.push("${repo.dir}/logs") }
+    }
+    out
+}
+
+/// Syncs what [[directories_of]] names. Git removes directories that became empty; those are left out.
+priv fn sync_refs(repo: Repository, names: Vec<RefName>) needs { Machine } fails { Error } {
+    for dir in directories_of(repo, names) { sync_if_there(dir)? }
+}
+
+/// Syncs the directories that new packs and commit graphs come into.
+priv fn sync_objects(repo: Repository) needs { Machine } fails { Error } {
+    for dir in ["objects", "objects/pack", "objects/info", "objects/info/commit-graphs"] { sync_if_there("${repo.dir}/$dir")? }
+}
+
+/// Syncs the directories that these objects are in as files of their own.
+priv fn sync_loose(repo: Repository, ids: Vec<ObjectId>) needs { Machine } fails { Error } {
+    let done: std.Set<str> = std.Set.new()
+    for id in ids {
+        let dir = id.hex()[0..2].clone()
+        if done.insert(dir.clone()) { sync_if_there("${repo.dir}/objects/$dir")? }
+    }
+    sync_if_there("${repo.dir}/objects")?
+}
+
+priv fn sync_if_there(dir: str) needs { std.sys.Fs } fails { Error } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir)) catch {
+        e => if !(e.kind is .NotFound) { fail system("sync a directory of a repository", e) },
+    }
+}
+
+/// Syncs a file or directory with everything in it.
+priv fn sync_all(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list(path)? {
+        let inner = std.path.join(path, e.name)
+        if e.kind is .Dir { sync_all(inner)? } else { sync_file(inner)? }
+    }
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))?
+}
+
+priv fn sync_file(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Read)?
+    let synced = try std.sys.Fs.sync(file, .Stable)
+    std.sys.Fs.close(move file)?
+    synced?
+}

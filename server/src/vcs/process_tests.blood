@@ -1,0 +1,122 @@
+/// Processes: their limits, and that nothing stays behind.
+namespace bs.vcs
+
+/// Starts `sh -c script`.
+priv fn shell(script: str, limit_ms: u64) -> Child needs { Machine } fails { Error } {
+    let words = Words {}
+    for w in ["/bin/sh", "-c", script.clone(), "PATH=/usr/bin:/bin"] { words.add_bytes(std.bytes.of_str(w)) }
+    assert_slot()?
+    start_child(words.bytes.view_of(), 3, 1, limit_ms, .Short)?
+}
+
+priv fn assert_slot() needs { Engine } fails { Error } { if !Engine.take(.Short) { fail .Busy } }
+
+priv fn is_running(pid: str) -> bool needs { std.sys.Fs } {
+    let status = std.sys.Fs.read_text("/proc/$pid/status") catch { std.sys.IoError { .. } => return false, std.Malformed { .. } => return false }
+    !status.contains("State:\tZ")
+}
+
+test "a time limit ends the whole group" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?) } {
+            let start = now_ns()
+            let child = shell("sleep 60 & echo $$!; wait", 400)?
+            let done = try capture(move child, [], 1000)
+            assert done is .Err(.TooSlow)
+            assert now_ns() - start < ns_of(5000)
+            // The same, and the process that it started tells its number.
+            let other = shell("sleep 61 & echo $$!; wait", 10_000)?
+            let said = std.bytes.Bytes.new()
+            while said.len() == 0 { let _ = try other.wait(Wants { output: true }); let _ = try other.read(mut said, 100) }
+            let _ = Child.kill(move other)
+            let pid = std.text.from_utf8_lossy(said.view_of()).trim().clone()
+            let killed = now_ns()
+            while is_running(pid) && now_ns() - killed < ns_of(5000) {}
+            assert !is_running(pid)
+        }
+    }
+}
+
+test "a process that leaves a child with its output does not hold us up" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?) } {
+            let start = now_ns()
+            let done = capture(shell("sleep 30 & echo hello", 20_000)?, [], 1000)?
+            assert done.code == 0 && done.output.view_of() == b"hello\n"
+            assert now_ns() - start < ns_of(5000)
+        }
+    }
+}
+
+test "output is cut and errors keep their end" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?) } {
+            let endless = capture(shell("yes", 20_000)?, [], 100_000)?
+            assert endless.cut && endless.output.len() == 100_000
+            let loud = capture(shell("yes noise | head -c 1000000 >&2; echo the end >&2; exit 3", 20_000)?, [], 1000)?
+            assert loud.code == 3 && loud.errors.len() <= 2 * MOST_SAID
+            assert std.text.from_utf8_lossy(loud.errors).ends_with("the end\n")
+            let signalled = capture(shell("kill -9 $$$$", 20_000)?, [], 1000)?
+            assert signalled.code == 256 + 9
+        }
+    }
+}
+
+test "input that nobody reads is no failure, and large input and output do not block each other" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?) } {
+            let much = std.bytes.Bytes.zeroed(3_000_000)
+            assert capture(shell("exit 0", 20_000)?, much.view_of(), 1000)?.code == 0
+            assert capture(shell("cat", 20_000)?, much.view_of(), 4_000_000)?.output.len() == 3_000_000
+        }
+    }
+}
+
+test "nothing of our environment reaches Git, and nothing stays open" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?) } {
+            // One that nobody marked as ours alone.
+            let forgotten = std.os.Libc.fcntl(2, 0, 100)?
+            let done = capture(shell("env; ls /proc/self/fd | wc -l", 20_000)?, [], 10_000)?
+            std.sys.close_raw(forgotten)
+            let text = std.text.from_utf8_lossy(done.output)
+            // `ls` has its own three and the directory it reads.
+            assert text.contains("PATH=/usr/bin:/bin\n") && !text.contains("HOME=") && text.ends_with("4\n")
+            let before = open_descriptors()
+            for i in 0..30 {
+                let _ = try capture(shell("echo x", 20_000)?, [], 10)
+                let _ = try capture(shell("sleep 5", 1)?, [], 10)
+                let _ = Child.kill(shell("sleep 5", 20_000)?)
+            }
+            assert open_descriptors() == before
+            // All places were given back.
+            let git = Engine.found()
+            for i in 0..git.short { assert Engine.take(.Short) }
+            for i in 0..git.short { Engine.give_back(.Short) }
+        }
+    }
+}
+
+test "a missing or strange Git is told apart" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("vcs")?
+        defer { tmp.close()? }
+        let fake = tmp.join("git")?
+        assert (try find_git(EngineOptions { program: fake.clone() })) is .Err(.Missing { .. })
+        assert (try find_git(EngineOptions { program: "no-such-git-anywhere" })) is .Err(.Missing { .. })
+        fake_program(fake, "echo git version 2.39.5")?
+        assert (try find_git(EngineOptions { program: fake.clone() })) is .Err(.TooOld { .. })
+        fake_program(fake, "echo something else")?
+        assert (try find_git(EngineOptions { program: fake.clone() })) is .Err(.Unusable { .. })
+        fake_program(fake, "echo 'git version 3.0.1.windows.1'")?
+        let found = find_git(EngineOptions { program: fake, processes: 3 })?
+        assert found.version == Version { major: 3, minor: 0 } && found.short == 3 && found.long == 16
+    }
+}
+
+priv fn fake_program(at: str, body: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(at), .Truncate, 493)?
+    let wrote = try std.sys.Fs.write_all(file, std.bytes.of_str("#!/bin/sh\n$body\n"))
+    std.sys.Fs.close(move file)?
+    wrote?
+}

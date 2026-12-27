@@ -1,0 +1,101 @@
+/// Making commits without a working copy.
+namespace bs.vcs
+
+/// The paths in a commit, with their content.
+priv fn listing(repo: Repository, at: ObjectId) -> str needs { Machine } fails { Error } {
+    let said = ask(repo, Command { args: ["ls-tree", "-r", "-z", "--format=%(objectmode) %(path)", at.hex()] }, [])?
+    std.text.from_utf8_lossy(said).replace("\0", "|")
+}
+
+priv fn problem(repo: Repository, on: Option<ObjectId>, move edits: Vec<Edit>) -> str needs { VersionControl } {
+    let who = someone()
+    try { VersionControl.commit(repo, NewCommit { parent: on, edits: move edits, author: who.clone(), committer: who, message: "x" })? } catch {
+        EditProblem.Exists { path } => return "Exists ${path.lossy()}",
+        EditProblem.Missing { path } => return "Missing ${path.lossy()}",
+        EditProblem.Changed { path } => return "Changed ${path.lossy()}",
+        EditProblem.NotAFile { path } => return "NotAFile ${path.lossy()}",
+        EditProblem.BadPath { .. } => return "BadPath",
+        EditProblem.NothingChanged => return "NothingChanged",
+        e => return "$e",
+    }
+    "none"
+}
+
+test "commits create, change, move and delete files" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            for hash in [HashKind.Sha1, HashKind.Sha256] {
+                let repo = VersionControl.create(tmp.join("$hash.git")?, branch("main"), hash)?
+                let one = commit_on(repo, .None, 0, "one", [
+                    write_file(path("a"), "1"), write_file(path("d/e/f"), "2"), write_file(path("d/g"), "3"), write_file(path("a.b"), "4"),
+                    .Create { path: path("run"), content: b"5".to_vec(), kind: .Program },
+                ])?
+                assert listing(repo, one)? == "100644 a|100644 a.b|100644 d/e/f|100644 d/g|100755 run|"
+                let f = must(VersionControl.find(repo, one, path("d/e/f"))?)?.id
+                let two = commit_on(repo, .Some(one), 1, "two", [
+                    .Update { path: path("run"), content: b"6".to_vec(), kind: .None, before: .None },
+                    .Move { from: path("d/e/f"), to: path("a.dir/moved"), content: .None, before: .Some(f) },
+                    .Delete { path: path("d/g"), before: .None },
+                    // Now a file can take the place of the directory, and a directory that of a file.
+                    write_file(path("d"), "7"),
+                    .Delete { path: path("a"), before: .None },
+                    write_file(path("a/b/c"), "8"),
+                ])?
+                assert listing(repo, two)? == "100644 a.b|100644 a.dir/moved|100644 a/b/c|100644 d|100755 run|"
+                assert must(VersionControl.find(repo, two, path("a.dir/moved"))?)?.id == f
+                let made = VersionControl.commits(repo, [two])?[0].clone()
+                assert made.parents == [one] && made.author.name == someone().name && made.author.zone == 90
+                assert made.committer.seconds == 1_700_000_060 && made.message.lossy() == "two\n"
+                let none = commit_on(repo, .Some(two), 2, "empty", [
+                    .Delete { path: path("a.b"), before: .None }, .Delete { path: path("a.dir/moved"), before: .None },
+                    .Delete { path: path("a/b/c"), before: .None }, .Delete { path: path("d"), before: .None }, .Delete { path: path("run"), before: .None },
+                ])?
+                assert listing(repo, none)? == ""
+                VersionControl.change_refs(repo, [point(branch("main"), .Missing, .Some(none))], "")?
+                assert VersionControl.fsck(repo, .Full)?.is_empty()
+            }
+        }
+    }
+}
+
+test "commits that cannot be made say why" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = Option.Some(commit_on(repo, .None, 0, "one", [write_file(path("a"), "1"), write_file(path("d/e"), "2")])?)
+            assert problem(repo, one, [write_file(path("a"), "x")]) == "Exists a"
+            assert problem(repo, one, [write_file(path("d"), "x")]) == "Exists d"
+            assert problem(repo, one, [write_file(path("a/b"), "x")]) == "NotAFile a/b"
+            assert problem(repo, one, [write_file(path("n/m"), "x"), write_file(path("n"), "x")]) == "Exists n"
+            assert problem(repo, one, [.Delete { path: path("d"), before: .None }]) == "NotAFile d"
+            assert problem(repo, one, [.Delete { path: path("d/x"), before: .None }]) == "Missing d/x"
+            assert problem(repo, one, [.Delete { path: path("a"), before: .Some(some_id("1")) }]) == "Changed a"
+            assert problem(repo, one, [.Update { path: path("a"), content: b"1".to_vec(), kind: .None, before: .None }]) == "NothingChanged"
+            assert problem(repo, one, []) == "NothingChanged"
+            for bad in [".git/config", "x/.GIT/y", ".git."] { assert problem(repo, one, [write_file(path(bad), "x")]) == "BadPath" }
+            assert problem(repo, .Some(some_id("1")), [write_file(path("x"), "x")]).contains("NotFound")
+            assert problem(repo, .None, []) == "none"
+        }
+    }
+}
+
+test "strange authors do not break a commit" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let cases: Vec<(str, i32, str)> = [("", 0, "unknown"), ("...", 0 - 570, "unknown"), ("A <b>\nparent x", 840, "A b parent x"), ("山田", 0, "山田")]
+            for (name, zone, want) in cases {
+                let who = Person { name: Text.of(name), email: Text.of("a@b\n>"), seconds: 1_600_000_000, zone }
+                let made = VersionControl.commit(repo, NewCommit { parent: .None, edits: [], author: who.clone(), committer: who, message: "" })?
+                let read = VersionControl.commits(repo, [made.commit])?[0].author.clone()
+                assert read.name.lossy() == want && read.email.lossy() == "a@b" && read.zone == zone && read.seconds == 1_600_000_000
+            }
+        }
+    }
+}

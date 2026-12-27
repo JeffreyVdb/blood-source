@@ -1,0 +1,125 @@
+/// Histories, last commits, comparing and blame.
+namespace bs.vcs
+
+/// one - two - merge - last on main, with side in the merge.
+priv struct Line {
+    priv one: ObjectId,
+    priv two: ObjectId,
+    priv side: ObjectId,
+    priv merge: ObjectId,
+    priv last: ObjectId,
+}
+
+priv fn grow(repo: Repository) -> Line needs { Machine, VersionControl } fails { Error, EditProblem } {
+    let one = commit_on(repo, .None, 0, "one\n\nbody", [write_file(path("a"), "1\n2\n3\n4\n5\n6\n"), write_file(path("d/x"), "x\n")])?
+    let two = commit_on(repo, .Some(one), 1, "two", [.Update { path: path("a"), content: b"1\n2\nthree\n4\n5\n6\n".to_vec(), kind: .None, before: .None }])?
+    let side = commit_on(repo, .Some(one), 2, "side", [write_file(path("d/y"), "y\n")])?
+    let merge = merge_of(repo, [two, side], 3)?
+    let last = commit_on(repo, .Some(merge), 4, "last", [.Move { from: path("a"), to: path("b c"), content: .None, before: .None }])?
+    Line { one, two, side, merge, last }
+}
+
+priv fn ids(h: History) -> Vec<ObjectId> { [s.commit.id for s in h.steps] }
+
+test "histories follow parents, paths, renames and pages" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let l = grow(repo)?
+            assert ids(VersionControl.history(repo, HistoryQuery { from: l.last })?) == [l.last, l.merge, l.side, l.two, l.one]
+            assert ids(VersionControl.history(repo, HistoryQuery { from: l.last, first_parent: true })?) == [l.last, l.merge, l.two, l.one]
+            assert ids(VersionControl.history(repo, HistoryQuery { from: l.last, without: .Some(l.two) })?) == [l.last, l.merge, l.side]
+            let page = VersionControl.history(repo, HistoryQuery { from: l.last, skip: 1, limit: 2 })?
+            assert ids(page) == [l.merge, l.side] && page.more
+            assert !VersionControl.history(repo, HistoryQuery { from: l.last, skip: 3, limit: 2 })?.more
+            assert ids(VersionControl.history(repo, HistoryQuery { from: l.last, path: .Some(path("b c")) })?) == [l.last]
+            let followed = VersionControl.history(repo, HistoryQuery { from: l.last, path: .Some(path("b c")), follow: true })?
+            assert ids(followed) == [l.last, l.two, l.one]
+            assert [must(s.path)?.lossy() for s in followed.steps] == ["b c", "a", "a"]
+            let second = VersionControl.history(repo, HistoryQuery { from: l.last, path: .Some(path("b c")), follow: true, skip: 1, limit: 1 })?
+            assert ids(second) == [l.two] && second.more && second.steps[0].path == .Some(path("a"))
+
+            let first = followed.steps[2].commit.clone()
+            assert first.message.lossy() == "one\n\nbody\n" && first.parents.is_empty() && first.signature is .None
+            assert VersionControl.count_commits(repo, l.last, .None, .None, 100)? == Count { number: 5, is_more: false }
+            assert VersionControl.count_commits(repo, l.last, .None, .None, 5)? == Count { number: 5, is_more: false }
+            assert VersionControl.count_commits(repo, l.last, .None, .None, 4)? == Count { number: 4, is_more: true }
+            assert VersionControl.count_commits(repo, l.side, .Some(l.one), .Some(path("d")), 9)?.number == 1
+
+            let c = VersionControl.compare(repo, l.side, l.two)?
+            assert c.merge_base == .Some(l.one) && c.distance == AheadBehind { ahead: 1, behind: 1 }
+            assert VersionControl.is_ancestor(repo, l.one, l.last)? && !VersionControl.is_ancestor(repo, l.side, l.two)?
+            let alone = commit_on(repo, .None, 9, "alone", [write_file(path("z"), "z")])?
+            assert VersionControl.merge_base(repo, alone, l.last)? is .None && VersionControl.compare(repo, alone, l.last)?.merge_base is .None
+            assert (try VersionControl.diff(repo, DiffQuery { head: alone, base: .MergeBase(l.last) })) is .Err(.Unrelated)
+            assert (try VersionControl.history(repo, HistoryQuery { from: some_id("1") })) is .Err(_)
+            assert (try VersionControl.commits(repo, [l.one, some_id("1")])) is .Err(.NotFound)
+            // An octopus has more than two parents.
+            let octopus = merge_of(repo, [l.last, l.side, alone], 10)?
+            assert VersionControl.commits(repo, [octopus])?[0].parents == [l.last, l.side, alone]
+        }
+    }
+}
+
+test "last commits agree with asking for each path, with both ways to find them" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let l = grow(repo)?
+            let odd = commit_on(repo, .Some(l.last), 5, "odd", [write_file(odd_path(b"d/\xff\n\""), "o"), write_file(path("d/z/deep"), "o")])?
+            for dir in [TreePath.top(), path("d")] {
+                let ways = [VersionControl.last_commits(repo, odd, dir, 10_000)?, walk_last_commits(repo, odd, dir, 10_000)?]
+                for found in ways {
+                    assert !found.is_cut && found.found.len() == VersionControl.directory(repo, odd, dir, 100)?.total
+                    for one in found.found {
+                        let q = HistoryQuery { from: odd, path: dir.join(one.name), limit: 1 }
+                        assert VersionControl.history(repo, q)?.steps[0].commit.id == one.commit
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "commits of other times and tools can be read" {
+    let id = some_id("1")
+    let head = "tree ${"2".repeat(40)}\nparent ${"3".repeat(40)}\n"
+    let latin = std.bytes.of_str("${head}author J")
+    for b in b"\xf6rg <j@x> 1 +0000\ncommitter J <j@x> -5 -0130\nencoding ISO-8859-1\ngpgsig -----BEGIN\n \n line\n -----END\nmergetag x\n y\n\nGr\xfc\xdfe\n" { latin.push(b) }
+    let c = must(commit_of(id, latin, false))?
+    assert c.author.name.utf8() == .Some("Jörg") && c.message.utf8() == .Some("Grüße\n") && c.committer.zone == 0 - 90 && c.committer.seconds == 0 - 5
+    assert must(c.signature)?.lossy() == "-----BEGIN\n\nline\n-----END" && c.parents.len() == 1
+    for broken in ["author", "author ", "author x", "author <", "author > <", "author <a> b c d", "author n <a> 99999999999999999999 +99999"] {
+        let _ = must(commit_of(id, std.bytes.of_str("$head$broken\n\nm"), false))?
+    }
+    assert commit_of(id, b"", false) is .None && commit_of(id, b"tree x\n\n", false) is .None
+    assert must(commit_of(id, std.bytes.of_str(head), false))?.message.is_empty()
+}
+
+test "blame names the commit of each line" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let l = grow(repo)?
+            let b = VersionControl.blame(repo, BlameQuery { at: l.last, path: path("b c") })?
+            assert !b.is_cut && [(r.first, r.lines, r.commit) for r in b.ranges] == [(1, 2, l.one), (3, 1, l.two), (4, 3, l.one)]
+            assert b.ranges[1].path == path("a") && b.ranges[1].before == .Some((l.one, path("a"))) && b.ranges[0].before is .None
+            let part = VersionControl.blame(repo, BlameQuery { at: l.last, path: path("b c"), first: 3, lines: 2 })?
+            assert [(r.first, r.lines) for r in part.ranges] == [(3, 1), (4, 1)]
+            assert VersionControl.blame(repo, BlameQuery { at: l.last, path: path("b c"), first: 6, lines: 100 })?.ranges.len() == 1
+            assert (try VersionControl.blame(repo, BlameQuery { at: l.last, path: path("b c"), first: 7 })) is .Err(.NotFound)
+            assert (try VersionControl.blame(repo, BlameQuery { at: l.last, path: path("d") })) is .Err(.WrongKind)
+            assert (try VersionControl.blame(repo, BlameQuery { at: l.last, path: path("nope") })) is .Err(.NotFound)
+            let odd = commit_on(repo, .None, 5, "odd", [write_file(odd_path(b"\xff\n\"\\\x01"), "o\n"), write_file(path("empty"), "")])?
+            let strange = VersionControl.blame(repo, BlameQuery { at: odd, path: odd_path(b"\xff\n\"\\\x01") })?
+            assert strange.ranges[0].path.bytes() == b"\xff\n\"\\\x01"
+            assert VersionControl.blame(repo, BlameQuery { at: odd, path: path("empty") })?.ranges.is_empty()
+        }
+    }
+}

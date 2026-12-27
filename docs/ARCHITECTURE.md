@@ -29,6 +29,7 @@ In `server/src/`, one directory per namespace:
 | `bs.config` | Settings from flags, environment and file | 1 |
 | `bs.store` | Data directory, lock, opening the database, migrations, snapshots | 1 |
 | `bs.ops` | `backup`, `backup verify`, `restore`, `doctor` | 1 |
+| `bs.vcs` | Repositories on the disk: everything that runs `git`, as the service `VersionControl`. Knows nothing of accounts, the database or HTTP | 2 |
 | `bs.web` | Routes, security headers, access log. One namespace below it for each subject, such as `bs.web.server` | 1 |
 | `bs.assets` | The web interface inside the binary | 1 |
 | `bs.system` | Version, health, status | 1 |
@@ -82,7 +83,7 @@ Only the holder of `lock` writes. Another process may open the database for read
 
 ## Start and stop
 
-`serve` opens its port first, then the store, and answers only after that. So a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
+`serve` opens its port first, then looks for Git, then opens the store, and answers only after that. So a wrong address, too many workers or an old Git never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
 
 After an I/O error or damage in the file the database stops writing until the next start. `/readyz` then answers 503, `ready` is false in the status, and the log says why, once. `/healthz` stays 200, because a restart by a supervisor does not repair a disk.
 

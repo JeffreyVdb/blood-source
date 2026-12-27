@@ -1,0 +1,295 @@
+/// A child process and the three pipes to it. Nothing here knows what program it runs.
+namespace bs.vcs
+
+/// The calls in spawn.c.
+pub shareable extern service Sys {
+    fn spawn(words: [u8], args: u64, vars: u64, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
+    fn has_ended(pid: i32) -> i32 = "bs_vcs_has_ended"
+    fn end(pid: i32) -> i32 = "bs_vcs_end"
+}
+
+/// A running process. It has to be ended by `finish` or `kill`, which leave no zombie, no open
+/// descriptor and nobody of its process group behind.
+pub linear struct Child {
+    priv pid: i32,
+    // Our ends of its pipes, or -1 once closed.
+    priv input: i32,
+    priv output: i32,
+    priv errors: i32,
+    /// Can be read once it has ended, or -1.
+    priv end: i32,
+    /// It has ended. Its zombie is still there.
+    priv ended: bool = false,
+    priv poller: std.sys.Poller,
+    /// What the poller watches now, for each of the places below.
+    priv watched: [Watch; 5] = [Watch {}; 5],
+    /// When it is killed, on the monotonic clock.
+    priv until_ns: Option<u64>,
+    /// What it wrote to its errors: the beginning is dropped if it is too much.
+    priv said: std.bytes.Bytes,
+    /// Keeps a write to a process that has gone from ending the server. Held until the input is closed.
+    priv quiet: Option<std.sys.SigpipeGuard>,
+    /// To be given back to the engine.
+    priv slot: Slot,
+}
+
+/// More than this of the errors is not kept.
+priv const MOST_SAID: u64 = 16_384
+/// How much is moved at once.
+priv const PIPE_BYTES: u64 = 65_536
+/// The longest wait in one go. Where the system has no descriptor for the end of a process, this is
+/// how late it is noticed that one ended although a process that it started still holds its output.
+priv const LOOK_MS: u64 = 250
+
+/// A descriptor and what is wanted of it.
+@derive(Copy, Eq)
+priv struct Watch {
+    priv fd: i32 = -1,
+    priv read: bool = false,
+    priv write: bool = false,
+}
+
+// The places in `watched`, which are also the tokens of events.
+priv const AT_ERRORS: u64 = 0
+priv const AT_END: u64 = 1
+priv const AT_INPUT: u64 = 2
+priv const AT_OUTPUT: u64 = 3
+priv const AT_PEER: u64 = 4
+
+/// How a process ended.
+@derive(Eq, Show)
+pub struct Ending {
+    /// Its exit code, or 256 and more if a signal ended it.
+    pub code: u32,
+    /// The end of what it wrote to its errors.
+    pub errors: Vec<u8>,
+}
+
+/// What can go on without waiting.
+@derive(Copy, Eq, Show)
+pub struct Ready {
+    /// The process has ended. Its output may still have something.
+    priv ended: bool = false,
+    priv input: bool = false,
+    priv output: bool = false,
+    /// The descriptor of the other side can be read, or written, or it sends no more. Then it
+    /// may still listen: only writing to it tells.
+    priv peer_read: bool = false,
+    priv peer_write: bool = false,
+    priv peer_closed: bool = false,
+}
+
+/// What to wait for.
+@derive(Copy)
+pub struct Wants {
+    priv input: bool = false,
+    priv output: bool = false,
+    /// The descriptor of the other side, or -1. It is watched for hanging up in any case.
+    priv peer: i32 = -1,
+    priv peer_read: bool = false,
+    priv peer_write: bool = false,
+    /// Only looks, and does not wait.
+    priv is_look: bool = false,
+}
+
+/// Starts a process that holds a slot already. `words` are the arguments and the environment, each
+/// ending with NUL.
+priv fn start_child(words: [u8], args: u64, vars: u64, limit_ms: u64, slot: Slot) -> Child needs { Machine } fails { Error } {
+    let quiet = std.sys.ignore_sigpipe_scoped() catch {
+        std.os.Errno { code } => {
+            Engine.give_back(slot)
+            fail system("start Git", std.sys.io_of(code, "SIGPIPE"))
+        },
+    }
+    let poller = std.sys.Poll.open() catch {
+        e => {
+            std.sys.SigpipeGuard.restore(move quiet)
+            Engine.give_back(slot)
+            fail system("start Git", e)
+        },
+    }
+    let ends: [i32; 4] = [-1; 4]
+    let pid = Sys.spawn(words, args, vars, mut ends)
+    if pid <= 0 {
+        std.sys.Poll.close(mut poller) ?? ()
+        std.sys.SigpipeGuard.restore(move quiet)
+        Engine.give_back(slot)
+        fail system("start Git", std.sys.io_of(std.num.clamp<i64>(0 - pid, 1, 4095).to_i32(), ""))
+    }
+    let until = if limit_ms == 0 { Option<u64>.None } else { Option.Some(std.u64.saturating_add(now_ns(), ns_of(limit_ms))) }
+    Child {
+        pid: pid.to_i32(), input: ends[0], output: ends[1], errors: ends[2], end: ends[3], poller, until_ns: until,
+        said: std.bytes.Bytes.new(), quiet: .Some(move quiet), slot,
+    }
+}
+
+priv fn now_ns() -> u64 { std.perf.now_ns() }
+priv fn ns_of(ms: u64) -> u64 { std.num.min<u64>(ms, 31_536_000_000) * 1_000_000 }
+
+/// Waits a moment until something that is wanted is ready. Reads the errors on the way. Fails with
+/// `TooSlow` once the time of the process is over.
+pub fn Child.wait(mut c: Child, wants: Wants) -> Ready needs { Machine } fails { Error } {
+    // After its end nothing more happens, except that somebody reads or writes what is there.
+    let left = if wants.is_look || (c.ended && wants.peer < 0) { 0 } else { ns_of(LOOK_MS) }
+    if c.until_ns is .Some(until) {
+        let now = now_ns()
+        if now >= until { fail .TooSlow }
+        left = std.num.min(left, until - now)
+    }
+    let events: Vec<std.sys.PollEvent> = []
+    try {
+        c.watch(AT_ERRORS, Watch { fd: c.errors, read: true })?
+        c.watch(AT_END, Watch { fd: if c.ended { -1 } else { c.end }, read: true })?
+        c.watch(AT_INPUT, Watch { fd: if wants.input { c.input } else { -1 }, write: true })?
+        c.watch(AT_OUTPUT, Watch { fd: if wants.output { c.output } else { -1 }, read: true })?
+        c.watch(AT_PEER, Watch { fd: wants.peer, read: wants.peer_read, write: wants.peer_write })?
+        let _ = std.sys.Poll.wait(mut c.poller, mut events, .Some(left))?
+    } catch {
+        std.sys.IoError { kind, path } => fail system("wait for Git", std.sys.IoError { kind, path }),
+    }
+    let ready = Ready {}
+    for e in events {
+        match e.token.raw {
+            AT_ERRORS => c.hear(),
+            AT_END => { c.ended = true },
+            AT_INPUT => { ready.input = true },
+            AT_OUTPUT => { ready.output = true },
+            _ => {
+                ready.peer_read = e.readable && wants.peer_read
+                ready.peer_write = e.writable && wants.peer_write
+                ready.peer_closed = e.hangup || e.error
+            },
+        }
+    }
+    if c.end < 0 && !c.ended && events.is_empty() { c.ended = Sys.has_ended(c.pid) != 0 }
+    ready.ended = c.ended
+    ready
+}
+
+/// Tells the poller what is wanted at `place`, if that is not what it does already.
+pub fn Child.watch(mut c: Child, place: u64, want: Watch) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let now = c.watched[place]
+    let next = if want.fd < 0 { Watch {} } else { want }
+    if now == next { return }
+    let token = std.sys.Token { raw: place }
+    if now.fd >= 0 && now.fd != next.fd { std.sys.Poll.deregister(mut c.poller, now.fd)? }
+    c.watched[place] = Watch {}
+    if next.fd >= 0 {
+        let interest = std.sys.Interest.empty()
+        if next.read { interest = interest.with(.Readable) }
+        if next.write { interest = interest.with(.Writable) }
+        // Nothing but hanging up cannot be asked for. This comes close: it says once that the
+        // descriptor can be written, and then only when something changes.
+        if !next.read && !next.write { interest = interest.with(.Writable).with(.Edge) }
+        if now.fd == next.fd {
+            std.sys.Poll.modify(mut c.poller, next.fd, token, interest)?
+        } else {
+            std.sys.Poll.register(mut c.poller, next.fd, token, interest)?
+        }
+    }
+    c.watched[place] = next
+}
+
+/// Appends what the process has written, at most `max` bytes. `None` if there is nothing yet, and
+/// `.Some(0)` at the end.
+pub fn Child.read(mut c: Child, mut into: std.bytes.Bytes, max: u64) -> Option<u64> needs { Machine } fails { Error } {
+    if c.output < 0 { return .Some(0) }
+    let got = read_some(c.output, mut into, max)?
+    if got is .Some(0) { c.close_at(AT_OUTPUT) }
+    got
+}
+
+priv fn read_some(raw: i32, mut into: std.bytes.Bytes, max: u64) -> Option<u64> needs { std.os.Libc } fails { Error } {
+    let had = into.len()
+    let room = std.num.min(max, PIPE_BYTES)
+    into.resize(had + room, 0)
+    let got = try std.sys.read_raw(raw, mut into.slice_mut(had, had + room))
+    match got {
+        .Ok(n) => {
+            into.truncate(had + n)
+            .Some(n)
+        },
+        .Err(e) => {
+            into.truncate(had)
+            if e.code == std.os.EAGAIN || e.code == std.os.EINTR { return .None }
+            fail system("read from Git", std.sys.io_of(e.code, ""))
+        },
+    }
+}
+
+/// Keeps what the process wrote to its errors.
+pub fn Child.hear(mut c: Child) needs { Machine } {
+    if c.errors < 0 { return }
+    let got = try read_some(c.errors, mut c.said, PIPE_BYTES)
+    // If it cannot be read, the reason for a failure is lost, but not the failure.
+    if got is .Ok(.Some(0)) | .Err(_) { c.close_at(AT_ERRORS) }
+    // The reason is mostly at the end.
+    if c.said.len() > 2 * MOST_SAID { c.said.consume(c.said.len() - MOST_SAID) }
+}
+
+/// Gives the process as much of `bytes` as it takes now. A process that reads no more is no failure:
+/// how it ends tells whether something was wrong. Then `input` is closed and everything counts as taken.
+pub fn Child.write(mut c: Child, bytes: [u8]) -> u64 needs { Machine } fails { Error } {
+    if c.input < 0 || bytes.is_empty() { return bytes.len() }
+    let wrote = try std.os.Libc.write(c.input, bytes[0..std.num.min(bytes.len(), PIPE_BYTES)])
+    match wrote {
+        .Ok(n) => std.num.max<i64>(n, 0).to_u64(),
+        .Err(e) => {
+            if e.code == std.os.EAGAIN || e.code == std.os.EINTR { return 0 }
+            if e.code != std.os.EPIPE { fail system("write to Git", std.sys.io_of(e.code, "")) }
+            c.close_input()
+            bytes.len()
+        },
+    }
+}
+
+/// Tells the process that nothing more comes.
+pub fn Child.close_input(mut c: Child) needs { Machine } {
+    c.close_at(AT_INPUT)
+    let quiet = std.mem.replace<Option<std.sys.SigpipeGuard>>(mut c.quiet, .None)
+    if move quiet is .Some(guard) { std.sys.SigpipeGuard.restore(move guard) }
+}
+
+/// Closes one of our ends, if it is open.
+pub fn Child.close_at(mut c: Child, place: u64) needs { Machine } {
+    // The poller forgets a closed descriptor by itself, but a new one can get the same number.
+    c.watch(place, Watch {}) ?? ()
+    match place {
+        AT_INPUT => close_end(mut c.input),
+        AT_OUTPUT => close_end(mut c.output),
+        _ => close_end(mut c.errors),
+    }
+}
+
+priv fn close_end(mut raw: i32) needs { std.os.Libc } {
+    if raw >= 0 { std.sys.close_raw(raw) }
+    raw = -1
+}
+
+/// Waits until the process ends by itself, within its time.
+pub fn Child.finish(move c: Child) -> Ending needs { Machine } fails { Error } {
+    c.close_input()
+    c.close_at(AT_OUTPUT)
+    while !c.ended {
+        if (try c.wait(Wants {})) is .Err(e) {
+            Child.kill(move c)
+            fail e
+        }
+    }
+    c.hear()
+    Child.kill(move c)
+}
+
+/// Ends the process and everything it started, now.
+pub fn Child.kill(move c: Child) -> Ending needs { Machine } {
+    c.close_input()
+    let Child { pid, output, errors, end, poller, said, quiet, slot, .. } = move c
+    if move quiet is .Some(guard) { std.sys.SigpipeGuard.restore(move guard) }
+    std.sys.Poll.close(mut poller) ?? ()
+    let code = Sys.end(pid)
+    close_end(mut output)
+    close_end(mut errors)
+    close_end(mut end)
+    Engine.give_back(slot)
+    Ending { code: std.num.max(code, 0).to_u32(), errors: said.into_vec() }
+}

@@ -1,0 +1,265 @@
+/// Making a commit without a working copy.
+namespace bs.vcs
+
+/// One change of a file. They are made one after the other, so a file can take the place of a
+/// directory whose files were deleted before it.
+pub enum Edit {
+    /// A file that is not there yet.
+    Create { path: TreePath, content: Vec<u8>, kind: EntryKind },
+    /// New content. With `before`, only if the file is still exactly that. `kind` is only given to change it.
+    Update { path: TreePath, content: Vec<u8>, kind: Option<EntryKind>, before: Option<ObjectId> },
+    /// Another place, and new content as well if there is some.
+    Move { from: TreePath, to: TreePath, content: Option<Vec<u8>>, before: Option<ObjectId> },
+    Delete { path: TreePath, before: Option<ObjectId> },
+}
+
+pub struct NewCommit {
+    /// `None` for the first commit of an empty repository.
+    pub parent: Option<ObjectId>,
+    pub edits: Vec<Edit>,
+    pub author: Person,
+    pub committer: Person,
+    pub message: str,
+}
+
+@derive(Eq, Show)
+pub struct Written {
+    pub commit: ObjectId,
+    pub tree: ObjectId,
+}
+
+/// Why a commit was not made.
+@derive(Eq, Show)
+pub enum EditProblem {
+    /// There is something of this name already.
+    Exists { path: TreePath },
+    /// There is no such file.
+    Missing { path: TreePath },
+    /// The file is not what it was expected to be.
+    Changed { path: TreePath },
+    /// It is a directory or a submodule, or below something that is a file.
+    NotAFile { path: TreePath },
+    /// No file can be called this, see [[TreePath.is_writable]].
+    BadPath { path: TreePath },
+    /// Everything would be as it is already.
+    NothingChanged,
+}
+
+/// Makes the commit. It is on disk when this returns, but no ref leads to it yet, and what no ref
+/// leads to is removed after some weeks: call [[VersionControl.change_refs]] next.
+priv fn write_commit(repo: Repository, new: NewCommit) -> Written needs { Machine } fails { Error, EditProblem } {
+    if has_byte(std.bytes.of_str(new.message), 0) { fail invalid("A message cannot hold a NUL.") }
+    let trees = Trees { repo: repo.clone(), dirs: [], places: std.Map.new(), wrote: [] }
+    let old: Option<ObjectId> = .None
+    if new.parent is .Some(id) {
+        let parent = read_commits(repo, [id])?
+        old = .Some(parent[0].tree)
+        trees.open_top(parent[0].tree)?
+    } else {
+        trees.open_top_empty()
+    }
+    for e in new.edits { trees.apply(e)? }
+    let tree = trees.write()?
+    if old == .Some(tree) { fail .NothingChanged }
+    let commit = write_commit_object(repo, tree, new)?
+    trees.wrote.push(commit)
+    sync_loose(repo, trees.wrote)?
+    Written { commit, tree }
+}
+
+priv fn write_commit_object(repo: Repository, tree: ObjectId, new: NewCommit) -> ObjectId needs { Machine } fails { Error } {
+    let args: Vec<str> = ["commit-tree", tree.hex()]
+    if new.parent is .Some(id) { args.push("-p"); args.push(id.hex()) }
+    args.push("-F")
+    args.push("-")
+    let vars = person_vars("AUTHOR", new.author)
+    for v in person_vars("COMMITTER", new.committer) { vars.push(v.clone()) }
+    // A message is lines, and the last one ends as well.
+    let message = std.bytes.of_str(new.message)
+    if !message.is_empty() && message[message.len() - 1] != '\n' { message.push('\n') }
+    let said = ask(repo, Command { args, vars }, message)?
+    id_said(said)?
+}
+
+priv fn person_vars(role: str, p: Person) -> Vec<str> {
+    let minutes = if p.zone < 0 { 0 - p.zone } else { p.zone }
+    let zone = "${if p.zone < 0 { "-" } else { "+" }}${two(minutes / 60)}${two(minutes % 60)}"
+    let email = p.email.lossy().replace("\n", "").replace("\0", "")
+    ["GIT_${role}_NAME=${usable_name(p.name)}", "GIT_${role}_EMAIL=$email", "GIT_${role}_DATE=@${std.num.max<i64>(p.seconds, 0)} $zone"]
+}
+
+priv fn two(n: i32) -> str { if n < 10 { "0$n" } else { "$n" } }
+
+/// Git refuses a name in which nothing is left without marks.
+priv fn usable_name(name: Text) -> str {
+    let text = name.lossy().replace("\n", " ").replace("\0", "")
+    for b in std.bytes.of_str(text) {
+        if b > ' ' && !has_byte(b".,:;<>\"\\'", b) { return text }
+    }
+    "unknown"
+}
+
+priv fn id_said(said: [u8]) -> ObjectId fails { Error } {
+    id_of_digits(split_bytes(said, '\n')[0]) ?? fail .Git { command: "write", code: 0, detail: "no id came back" }
+}
+
+priv fn write_blob(repo: Repository, content: [u8]) -> ObjectId needs { Machine } fails { Error } {
+    id_said(ask(repo, Command { args: ["hash-object", "-w", "--stdin"] }, content)?)?
+}
+
+/// A directory that is being changed.
+priv struct Open {
+    priv path: TreePath,
+    priv entries: Vec<Entry>,
+}
+
+/// The directories that the edits touch, each together with all that it is in. `dirs[0]` is the top.
+priv struct Trees {
+    priv repo: Repository,
+    priv dirs: Vec<Open>,
+    priv places: std.Map<TreePath, u64>,
+    /// The objects that were written.
+    priv wrote: Vec<ObjectId>,
+}
+
+pub fn Trees.add(mut t: Trees, path: TreePath, entries: Vec<Entry>) -> u64 {
+    t.dirs.push(Open { path: path.clone(), entries: entries.clone() })
+    t.places.insert(path.clone(), t.dirs.len() - 1)
+    t.dirs.len() - 1
+}
+
+pub fn Trees.open_top(mut t: Trees, id: ObjectId) needs { Machine } fails { Error } {
+    let entries = entries_at(t.repo, id, TreePath.top())?
+    let _ = t.add(TreePath.top(), entries)
+}
+
+pub fn Trees.open_top_empty(mut t: Trees) { let _ = t.add(TreePath.top(), []) }
+
+pub fn Trees.apply(mut t: Trees, e: Edit) needs { Machine } fails { Error, EditProblem } {
+    match e {
+        .Create { path, content, kind } => t.put(path, content, kind)?,
+        .Update { path, content, kind, before } => {
+            let old = t.take(path, before)?
+            t.put(path, content, kind ?? old.kind)?
+        },
+        .Move { from, to, content, before } => {
+            let old = t.take(from, before)?
+            match content {
+                .Some(bytes) => t.put(to, bytes, old.kind)?,
+                .None => t.put_id(to, old.id, old.kind)?,
+            }
+        },
+        .Delete { path, before } => { let _ = t.take(path, before)? },
+    }
+}
+
+/// The place of the directory `path` in `dirs`. It is made if it is not there.
+pub fn Trees.open(mut t: Trees, path: TreePath, wanted: TreePath) -> u64 needs { Machine } fails { Error, EditProblem } {
+    let .Some((outer, name)) = path.split() else { return 0 }
+    let above = t.open(outer, wanted)?
+    let entry = t.dirs[above].find(name)
+    if entry is .Some(i) && !(t.dirs[above].entries[i].kind is .Directory) { fail .NotAFile { path: wanted.clone() } }
+    if (try t.places.get(path)) is .Ok(n) { return n }
+    let entries: Vec<Entry> = []
+    if entry is .Some(i) { entries = entries_at(t.repo, t.dirs[above].entries[i].id, TreePath.top())? }
+    t.add(path, entries)
+}
+
+pub fn Open.find(d: Open, name: Text) -> Option<u64> {
+    for i in 0..d.entries.len() { if d.entries[i].name == name { return .Some(i) } }
+    .None
+}
+
+pub fn Open.drop_entry(mut d: Open, i: u64) { d.entries = [d.entries[k].clone() for k in 0..d.entries.len() if k != i] }
+
+/// Removes a file and answers what it was.
+pub fn Trees.take(mut t: Trees, path: TreePath, before: Option<ObjectId>) -> Entry needs { Machine } fails { Error, EditProblem } {
+    let .Some((dir, name)) = path.split() else { fail .NotAFile { path: path.clone() } }
+    let at = t.open(dir, path)?
+    let i = t.dirs[at].find(name) ?? fail .Missing { path: path.clone() }
+    let old = t.dirs[at].entries[i].clone()
+    if !old.kind.is_file() { fail .NotAFile { path: path.clone() } }
+    if before is .Some(id) && id != old.id { fail .Changed { path: path.clone() } }
+    t.dirs[at].drop_entry(i)
+    t.leave(dir)
+    old
+}
+
+/// Git has no empty directories: one that became empty goes, and what it was in too, if that is all it had.
+pub fn Trees.leave(mut t: Trees, path: TreePath) {
+    let .Some((outer, name)) = path.split() else { return }
+    if !t.dirs[t.places.get(path) ?? 0].entries.is_empty() { return }
+    let above = t.places.get(outer) ?? 0
+    if t.dirs[above].find(name) is .Some(i) { t.dirs[above].drop_entry(i) }
+    t.leave(outer)
+}
+
+pub fn Trees.put(mut t: Trees, path: TreePath, content: Vec<u8>, kind: EntryKind) needs { Machine } fails { Error, EditProblem } {
+    if !kind.is_file() { fail Error.Invalid { what: "Only files and links can be written." } }
+    // Looks before it writes, so that a mistake leaves nothing behind.
+    t.check_free(path)?
+    let id = write_blob(t.repo, content)?
+    t.wrote.push(id)
+    t.put_id(path, id, kind)?
+}
+
+pub fn Trees.check_free(mut t: Trees, path: TreePath) needs { Machine } fails { Error, EditProblem } {
+    if !path.is_writable() { fail .BadPath { path: path.clone() } }
+    let .Some((dir, name)) = path.split() else { fail .BadPath { path: path.clone() } }
+    let at = t.open(dir, path)?
+    if t.dirs[at].find(name) is .Some(_) { fail .Exists { path: path.clone() } }
+}
+
+pub fn Trees.put_id(mut t: Trees, path: TreePath, id: ObjectId, kind: EntryKind) needs { Machine } fails { Error, EditProblem } {
+    t.check_free(path)?
+    let .Some((dir, name)) = path.split() else { fail .BadPath { path: path.clone() } }
+    let at = t.open(dir, path)?
+    t.dirs[at].entries.push(Entry { name, kind, id })
+    t.enter(dir, id.hash())
+}
+
+/// Makes sure that a directory is in the one around it.
+pub fn Trees.enter(mut t: Trees, path: TreePath, hash: HashKind) {
+    let .Some((outer, name)) = path.split() else { return }
+    let above = t.places.get(outer) ?? 0
+    if t.dirs[above].find(name) is .Some(_) { return }
+    t.dirs[above].entries.push(Entry { name, kind: .Directory, id: zero_id(hash) })
+    t.enter(outer, hash)
+}
+
+/// Writes the directories, the inner ones first, and answers the id of the top.
+pub fn Trees.write(mut t: Trees) -> ObjectId needs { Machine } fails { Error } {
+    let i = t.dirs.len()
+    // A directory is always opened after those around it.
+    while i > 1 {
+        i -= 1
+        if t.dirs[i].entries.is_empty() { continue }
+        let .Some((outer, name)) = t.dirs[i].path.split() else { continue }
+        let above = t.places.get(outer) ?? 0
+        let .Some(place) = t.dirs[above].find(name) else { continue }
+        // A file has taken its place.
+        if !(t.dirs[above].entries[place].kind is .Directory) { continue }
+        let id = t.write_tree(i)?
+        t.dirs[above].entries[place].id = id
+    }
+    t.write_tree(0)?
+}
+
+pub fn Trees.write_tree(mut t: Trees, i: u64) -> ObjectId needs { Machine } fails { Error } {
+    let input = std.bytes.Bytes.new()
+    for e in t.dirs[i].entries {
+        let (mode, kind) = match e.kind {
+            .File => ("100644", "blob"),
+            .Program => ("100755", "blob"),
+            .Link => ("120000", "blob"),
+            .Directory => ("040000", "tree"),
+            .Submodule => ("160000", "commit"),
+        }
+        input.push_str("$mode $kind ${e.id.hex()}\t")
+        input.push_bytes(e.name.bytes())
+        input.push_byte(0)
+    }
+    let id = id_said(ask(t.repo, Command { args: ["mktree", "-z"] }, input.view_of())?)?
+    t.wrote.push(id)
+    id
+}

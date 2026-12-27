@@ -1,0 +1,115 @@
+/// Directories, files, archives and writing commits.
+namespace bs.vcs
+
+/// A commit with one of everything, by names that somebody evil would choose.
+priv fn odd_commit(repo: Repository) -> ObjectId needs { VersionControl } fails { Error, EditProblem } {
+    commit_on(repo, .None, 0, "odd", [
+        write_file(path("-x"), "dash\n"), write_file(path("a\nb"), "newline\n"), write_file(path("quote\"'\t"), "quote\n"),
+        write_file(odd_path(b"\xff\xfe"), "not UTF-8\n"), write_file(path("dir/sub/deep"), "deep\n"), write_file(path("dir/*"), "star\n"),
+        write_file(path(":(top)x"), "magic\n"), write_file(path("n".repeat(255)), "long\n"), write_file(path("empty"), ""),
+        .Create { path: path("run.sh"), content: b"#!/bin/sh\r\n".to_vec(), kind: .Program },
+        .Create { path: path("link"), content: b"../../etc/passwd".to_vec(), kind: .Link },
+        .Create { path: path("binary"), content: b"a\0b".to_vec(), kind: .File },
+    ])?
+}
+
+/// Adds a submodule, which the server itself never makes.
+priv fn with_submodule(repo: Repository, on: ObjectId) -> ObjectId needs { Machine } fails { Error } {
+    let input = ask(repo, Command { args: ["ls-tree", "-z", on.hex()] }, [])?
+    for b in std.bytes.of_str("160000 commit ${"1".repeat(40)}\tmodule\0") { input.push(b) }
+    let tree = id_said(ask(repo, Command { args: ["mktree", "-z", "--missing"] }, input)?)?
+    id_said(ask(repo, Command { args: ["commit-tree", tree.hex(), "-p", on.hex(), "-m", "module"] }, [])?)?
+}
+
+test "a directory tells its entries apart, whatever they are called" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let at = with_submodule(repo, odd_commit(repo)?)?
+            let top = VersionControl.directory(repo, at, TreePath.top(), 100)?
+            assert top.total == 12 && top.entries.len() == 12
+            let kinds: std.Map<str, Entry> = std.Map.new()
+            for e in top.entries { kinds.insert(e.name.lossy(), e.clone()) }
+            assert kinds.get("link")?.kind is .Link && kinds.get("run.sh")?.kind is .Program && kinds.get("dir")?.kind is .Directory
+            assert kinds.get("module")?.kind is .Submodule && kinds.get("module")?.size is .None && kinds.get("dir")?.size is .None
+            assert kinds.get("-x")?.size == .Some(5) && kinds.get("empty")?.size == .Some(0)
+            assert top.entries.any({ e => e.name.bytes() == b"\xff\xfe" && e.name.utf8() is .None })
+            let few = VersionControl.directory(repo, at, TreePath.top(), 2)?
+            assert few.total == 12 && few.entries.len() == 2
+
+            assert must(VersionControl.find(repo, at, path("dir/sub"))?)?.kind is .Directory
+            assert must(VersionControl.find(repo, at, path("dir/sub/deep"))?)?.size == .Some(5)
+            assert must(VersionControl.find(repo, at, TreePath.top())?)?.id == top.id
+            for missing in ["nope", "dir/nope", "nope/x", "-x/y", "module/x", "dir/s*"] { assert VersionControl.find(repo, at, path(missing))? is .None }
+            assert (try VersionControl.directory(repo, at, path("-x"), 10)) is .Err(.WrongKind)
+            assert (try VersionControl.directory(repo, at, path("nope"), 10)) is .Err(.NotFound)
+            // All of them work as a path in a history too, and none is a pattern.
+            for e in top.entries {
+                let q = HistoryQuery { from: at, path: TreePath.parse(e.name.bytes()) }
+                assert VersionControl.history(repo, q)?.steps.len() == 1
+            }
+            assert VersionControl.history(repo, HistoryQuery { from: at, path: TreePath.of("dir/s*") })?.steps.is_empty()
+        }
+    }
+}
+
+test "files are read whole, in parts and as a stream" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let big: Vec<u8> = []
+            for i in 0..300_000 { big.push(('a' + (i % 23).to_u8())) }
+            let at = commit_on(repo, .None, 0, "x", [
+                .Create { path: path("big"), content: big.clone(), kind: .File }, write_file(path("empty"), ""),
+                .Create { path: path("bin"), content: b"\0".to_vec(), kind: .File },
+            ])?
+            let id = must(VersionControl.find(repo, at, path("big"))?)?.id
+            let whole = VersionControl.read_file(repo, id, 0, 1_000_000)?
+            assert whole.size == 300_000 && whole.bytes == big && !whole.is_binary
+            for (from, most) in [(0u64, 10u64), (7_990, 20), (8_000, 5), (150_000, 100_000), (299_999, 10), (300_000, 10), (999_999, 10), (0, 0)] {
+                let part = VersionControl.read_file(repo, id, from, most)?
+                let start = std.num.min<u64>(from, 300_000)
+                assert part.size == 300_000 && part.bytes.view_of() == big[start..std.num.min<u64>(start + most, 300_000)]
+            }
+            let s = VersionControl.open_file(repo, id)?
+            assert s.size() == .Some(300_000)
+            assert drain(move s, 7_777)? == big
+            let empty = must(VersionControl.find(repo, at, path("empty"))?)?.id
+            assert drain(VersionControl.open_file(repo, empty)?, 10)?.is_empty()
+            assert VersionControl.read_file(repo, empty, 0, 10)?.bytes.is_empty()
+            assert VersionControl.read_file(repo, must(VersionControl.find(repo, at, path("bin"))?)?.id, 0, 10)?.is_binary
+            assert (try VersionControl.read_file(repo, at, 0, 1)) is .Err(.WrongKind)
+            assert (try VersionControl.read_file(repo, some_id("1"), 0, 1)) is .Err(.NotFound)
+            // Closed in the middle, nothing stays open.
+            let before = open_descriptors()
+            for i in 0..10 {
+                let half = VersionControl.open_file(repo, id)?
+                let some = std.bytes.Bytes.new()
+                let _ = try VersionControl.read(mut half, mut some, 100)
+                VersionControl.close(move half)
+            }
+            assert open_descriptors() == before
+        }
+    }
+}
+
+test "archives hold the files in a folder" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let at = commit_on(repo, .None, 0, "x", [write_file(path("a"), "hello"), write_file(path("d/b"), "x")])?
+            let zip = drain(VersionControl.open_archive(repo, at, .Zip, "name-1.0")?, 1000)?
+            assert zip.view_of()[0..4] == b"PK\x03\x04" && std.text.from_utf8_lossy(zip).contains("name-1.0/d/b")
+            let tar = drain(VersionControl.open_archive(repo, at, .TarGz, "-n ü")?, 1000)?
+            assert tar.view_of()[0..2] == b"\x1f\x8b"
+            for bad in ["../x", "/x", "a//b"] { assert stream_failure(try VersionControl.open_archive(repo, at, .Zip, bad)) is .Some(.Invalid { .. }) }
+            assert stream_failure(try VersionControl.open_archive(repo, some_id("1"), .Zip, "x")) is .Some(_)
+        }
+    }
+}
