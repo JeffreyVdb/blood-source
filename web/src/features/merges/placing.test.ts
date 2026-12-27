@@ -62,7 +62,14 @@ it('counts what waits in a review, and what is still open', () => {
 it('names a branch with its repository only if that is another one', () => {
   const repo = { owner: 'ada', name: 'engine' };
   const head = (owner: string | null, repository: string | null, gone = false) =>
-    ({ owner, repository, branch: 'fix/a#b', gone, commit: '' }) satisfies Merge['head'];
+    ({
+      owner,
+      repository,
+      branch: 'fix/a#b',
+      gone,
+      commit: '',
+      paused: '',
+    }) satisfies Merge['head'];
   expect(headName(repo, head('ada', 'engine'))).toBe('fix/a#b');
   expect(headName(repo, head('cleo', 'engine'))).toBe('cleo:fix/a#b');
   expect(headName(repo, head('cleo', 'motor'))).toBe('cleo/motor:fix/a#b');

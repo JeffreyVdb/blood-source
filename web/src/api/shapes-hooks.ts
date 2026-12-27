@@ -18,6 +18,10 @@ export interface Hook {
   /** Of the last delivery that is over. */
   last_state: 'done' | 'failed' | null;
   last_at: string | null;
+  /** Who answers for it: the server sends only as long as they may administer the place. */
+  maker: string | null;
+  /** `maker` if the server switched it off because of them. */
+  off_because: string | null;
 }
 
 export type DeliveryState = 'waiting' | 'done' | 'failed';

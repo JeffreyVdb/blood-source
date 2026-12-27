@@ -14,6 +14,8 @@ export interface MergeHead {
   commit: string;
   /** The branch was deleted. */
   gone: boolean;
+  /** Why it does not follow the branch, by the code of the error, or empty. */
+  paused: string;
 }
 
 /** A merge request in a list. */
@@ -88,6 +90,8 @@ export interface NewMergeData extends OfRepo {
   head_branch: string;
   /** Why there can be no merge request, by the code of the error, or empty. */
   problem: string;
+  /** The branch is private, and whoever asks can agree that its commits are shown here. */
+  needs_sharing: boolean;
   /** The number of one that is open for the same two branches. */
   existing: number | null;
   ahead: number;
@@ -236,6 +240,9 @@ export interface Merging {
   /** Null if the branch is not of a fork. */
   maintainers_may_edit: boolean | null;
   may_let_maintainers: boolean;
+  /** Agree that the commits of a private repository are shown here, or take that back. */
+  may_share_head: boolean;
+  may_unshare_head: boolean;
 }
 
 export interface Reviewer {
