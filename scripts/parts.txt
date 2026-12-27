@@ -40,3 +40,4 @@ required file tests/git/run.py
 required file tests/web/run.py
 required file tests/crash/run.py
 required file tests/activity/run.py
+required file tests/issues/run.py

@@ -90,8 +90,8 @@ priv fn on_one(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { 
     match id {
         GET => bs.web.reply_json(mut call, 200, bs.web.show_repository(call, at.who, at.it)?)?,
         CHANGE => {
-            let change = read_change(bs.web.read_json<Edited>(mut call)?)?
-            let r = bs.web.from_repositories(try bs.repositories.Repositories.update(at.who, at.it.id, change))?
+            let e = bs.web.read_json<Edited>(mut call)?
+            let r = change(at, read_change(e)?, read_settings(e)?)?
             bs.web.reply_json(mut call, 200, bs.web.show_repository(call, at.who, r)?)?
         },
         DELETE => {
@@ -297,16 +297,100 @@ priv struct Edited {
     has_packages: Option<bool>,
     has_actions: Option<bool>,
     mirror_interval: Option<str>,
+    enable_prune: Option<bool>,
+    mirror_username: Option<str>,
+    mirror_password: Option<str>,
+    mirror_token: Option<str>,
+    wiki_branch: Option<str>,
+    globally_editable_wiki: Option<bool>,
+    external_wiki: Option<std.json.Value>,
+    external_tracker: Option<std.json.Value>,
+    internal_tracker: Option<Tracker>,
+    allow_merge_commits: Option<bool>,
+    allow_rebase: Option<bool>,
+    allow_rebase_explicit: Option<bool>,
+    allow_squash_merge: Option<bool>,
+    allow_fast_forward_only_merge: Option<bool>,
+    allow_manual_merge: Option<bool>,
+    autodetect_manual_merge: Option<bool>,
+    allow_rebase_update: Option<bool>,
+    allow_merge_update: Option<bool>,
+    default_merge_style: Option<str>,
+    default_update_style: Option<str>,
+    default_delete_branch_after_merge: Option<bool>,
+    default_allow_maintainer_edit: Option<bool>,
+    ignore_whitespace_conflicts: Option<bool>,
+    has_code: Option<bool>,
+    projects_mode: Option<str>,
+    pull_requests_creation_restriction: Option<str>,
+    issues_creation_restriction: Option<str>,
+    squash_merge_commit_message: Option<str>,
 }
+
+@derive(std.Json)
+priv struct Tracker {
+    enable_time_tracker: Option<bool>,
+    allow_only_contributors_to_track_time: Option<bool>,
+    enable_issue_dependencies: Option<bool>,
+    creation_restriction: Option<str>,
+}
+
+/// Changes the repository and its settings. The settings are checked first, so that a request which makes no
+/// sense changes nothing, and an archived repository takes no changes, so archiving comes last.
+priv fn change(at: bs.web.At, c: bs.repositories.Change, s: bs.settings.Change) -> bs.repositories.Repository needs { bs.web.Services } fails { bs.web.Refusal } {
+    let (who, id) = (at.who.clone(), at.it.id)
+    if s == (bs.settings.Change {}) { return bs.web.from_repositories(try bs.repositories.Repositories.update(who, id, c))? }
+    bs.web.from_work(try bs.settings.Settings.check(who, id, s))?
+    let is_archiving = c.is_archived == .Some(true) && at.it.archived_at is .None
+    let first = bs.repositories.Change { is_archived: if is_archiving { .None } else { c.is_archived }, ..c.clone() }
+    let r = bs.web.from_repositories(try bs.repositories.Repositories.update(who, id, first))?
+    let _ = bs.web.from_work(try bs.settings.Settings.change(who, id, s))?
+    if is_archiving { r = bs.web.from_repositories(try bs.repositories.Repositories.update(who, id, bs.repositories.Change { is_archived: .Some(true) }))? }
+    r
+}
+
+/// The settings among it. What we would not keep to is refused.
+priv fn read_settings(e: Edited) -> bs.settings.Change fails { bs.web.Refusal } {
+    let t = e.internal_tracker.clone() ?? Tracker { enable_time_tracker: .None, allow_only_contributors_to_track_time: .None, enable_issue_dependencies: .None, creation_restriction: .None }
+    for (is_wrong, what) in [
+        (t.enable_time_tracker == .Some(true) || t.allow_only_contributors_to_track_time == .Some(true), bs.errors.Feature.TimeTracking),
+        (t.enable_issue_dependencies == .Some(true), .Dependencies), (is_there(e.external_tracker), .OtherTrackers),
+        (e.has_code == .Some(false), .CodeOff), (e.allow_merge_update == .Some(false), .MergeUpdateOff),
+        (!is_usual(e.projects_mode, "repo"), .SeveralBoards), (or_usual(e.squash_merge_commit_message, "") != "", .SquashTexts),
+        (!is_usual(e.pull_requests_creation_restriction, "reader") || !is_usual(e.issues_creation_restriction, "reader") || !is_usual(t.creation_restriction, "reader"), .CreationLimits),
+    ] {
+        if is_wrong { fail bs.web.refuse(422, .NotPossible { what }) }
+    }
+    let method: Option<bs.settings.Method> = if or_usual(e.default_merge_style, "") == "" { .None } else {
+        .Some(bs.settings.method_named(or_usual(e.default_merge_style, "")) ?? fail bs.web.refuse(422, .BadMergeStyle))
+    }
+    let update: Option<bs.settings.Update> = if or_usual(e.default_update_style, "") == "" { .None } else {
+        .Some(bs.settings.update_named(or_usual(e.default_update_style, "")) ?? fail bs.web.refuse(422, .BadUpdateStyle))
+    }
+    bs.settings.Change {
+        has_issues: e.has_issues, has_merge_requests: e.has_pull_requests, has_board: e.has_projects, allow_merge: e.allow_merge_commits,
+        allow_rebase: e.allow_rebase, allow_rebase_merge: e.allow_rebase_explicit, allow_squash: e.allow_squash_merge,
+        allow_fast_forward: e.allow_fast_forward_only_merge, allow_by_hand: e.allow_manual_merge, find_merged_by_hand: e.autodetect_manual_merge,
+        default_method: method, default_update: update, allow_update_rebase: e.allow_rebase_update, delete_branch: e.default_delete_branch_after_merge,
+        maintainers_may_edit: e.default_allow_maintainer_edit, ignore_blanks: e.ignore_whitespace_conflicts,
+    }
+}
+
+/// Whether a word is missing or the only one that we have.
+priv fn is_usual(word: Option<str>, only: str) -> bool { or_usual(word, only) == only }
+priv fn is_there(v: Option<std.json.Value>) -> bool { if v is .Some(some) { !some.is_null() } else { false } }
 
 priv fn read_change(e: Edited) -> bs.repositories.Change fails { bs.web.Refusal } {
     for (wanted, what) in [
-        (e.has_issues, bs.errors.Feature.Issues), (e.has_wiki, .Wiki), (e.has_pull_requests, .MergeRequests), (e.has_projects, .Projects),
-        (e.has_releases, .Releases), (e.has_packages, .Packages), (e.has_actions, .Actions), (e.template, .Templates),
+        (e.has_wiki, bs.errors.Feature.Wiki), (e.globally_editable_wiki, .Wiki), (.Some(is_there(e.external_wiki)), .Wiki), (e.has_releases, .Releases),
+        (e.has_packages, .Packages), (e.has_actions, .Actions), (e.template, .Templates),
     ] {
         if wanted == .Some(true) { fail bs.web.refuse(422, .NotYet { what }) }
     }
-    if or_usual(e.mirror_interval, "") != "" { fail bs.web.refuse(422, .NoMirrors) }
+    let is_mirror = e.enable_prune == .Some(true) || or_usual(e.mirror_interval, "") != ""
+        || or_usual(e.mirror_username, "") != "" || or_usual(e.mirror_password, "") != "" || or_usual(e.mirror_token, "") != ""
+    if is_mirror { fail bs.web.refuse(422, .NoMirrors) }
+    if or_usual(e.wiki_branch, "") != "" { fail bs.web.refuse(422, .NotYet { what: .Wiki }) }
     bs.repositories.Change {
         name: e.name.clone(), description: e.description.clone(), website: e.website.clone(), is_private: e.private,
         default_branch: e.default_branch.clone(), is_archived: e.archived,

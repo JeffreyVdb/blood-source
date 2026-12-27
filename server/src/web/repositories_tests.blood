@@ -150,12 +150,13 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 priv const REPOSITORY_BODY: str = r#"{"description":"x","new_owner":"acme","permission":"read","new_branch_name":"more","name":"newer","tag_name":"v2","content":"dHdvCg==",
     "sha":"5626abf0f72e58d7a153368ba57db4c673c0e171","files":[{"operation":"create","path":"n","content":""}]}"#
 
-/// The line of the table for `r`. An address that ends with a name with slashes has two routes and one line.
+/// The line of the table for `r`. Our addresses about issues are beside those of Forgejo with the same names. An address that ends with a name with slashes has two routes and one line.
 priv fn line_of(r: Route) -> str {
     let parts = r.path.split("/{repo}")
     let rest = parts[1].clone()
     let star = std.bytes.find_byte(rest, 0, rest.len(), '*')
     if star < rest.len() { rest = "${rest[0..star]}{${rest[star + 1..rest.len()]}}" }
+    if is_about_issues(r) && r.path.starts_with("/api/blood-source/") { return "OUR ${http.method_name(r.method)} $rest" }
     "${if r.path.starts_with(bs.web.page.BASE) { "PAGE" } else { http.method_name(r.method) }} $rest"
 }
 
@@ -190,6 +191,10 @@ priv fn address_in(name: str, r: Route) -> str {
 
 priv fn is_reading(r: Route) -> bool { r.method is .Get }
 
+/// The address of `r` and what is sent there. Issues have tables and texts of their own, in issues_tests.blood.
+priv fn place_of(t: Town, name: str, r: Route) -> str needs { Machine } fails { http.RouteConflict } { if is_about_issues(r) { issue_address(t, name, r)? } else { address_in(name, r) } }
+priv fn body_for(r: Route) -> str { if is_reading(r) { "" } else if is_about_issues(r) { issue_body(r) } else { REPOSITORY_BODY.clone() } }
+
 test "every address of a repository has a decision about everybody" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web")?
@@ -197,62 +202,65 @@ test "every address of a repository has a decision about everybody" {
         let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
         defer bs.store.Store.close(move store)
         let v = settle_village(store.handle(), tmp.join("data")?)?
-        let t = v.town
-
-        let table = repository_decisions()
-        let wrong: Vec<str> = []
-        let ours = [r.clone() for r in all_routes() if is_about_repository(r)]
-        for r in ours {
-            let name = line_of(r)
-            let method = http.method_name(r.method)
-            let .Some((_, for_stranger, for_reader, for_writer, for_admin)) = table.find({ d => d.0 == name }) else {
-                wrong.push("$name has no line")
-                continue
-            }
-            let body = if is_reading(r) { "" } else { REPOSITORY_BODY.clone() }
-            // Not one byte says that there is something.
-            let never = send(t, stranger(), method, address_in("never", r), body)?
-            if never.status != 404 { wrong.push("$name answers ${never.status} for a repository that does not exist") }
-            for (whose, who) in [("a stranger", stranger()), ("Carol", t.carol.clone()), ("a token for another repository", v.narrow.clone()), ("the agent", t.bot.clone())] {
-                let got = send(t, who, method, address_in("vault", r), body)?
-                if got.status != 404 || got.text() != never.text() { wrong.push("$name tells $whose about a private repository: ${got.status} ${got.text()}") }
-            }
-            // Bob without the scope for repositories. He may know that it is refused, and nothing happens.
-            let got = send(t, t.reader, method, address_in("vault", r), body)?
-            if got.status != 403 { wrong.push("$name answers ${got.status} to a token without the scope: ${got.text()}") }
-
-            for (whose, who, repository, want) in [
-                ("a stranger", stranger(), "square", for_stranger), ("a reader", v.dave.clone(), "vault", for_reader),
-                ("a writer", v.erin.clone(), "vault", for_writer), ("an administrator", t.ada.clone(), "vault", for_admin),
-            ] {
-                // What changes something is tried below, each on a repository of its own.
-                if !is_reading(r) && want < 400 { continue }
-                let got = send(t, who, method, address_in(repository, r), body)?
-                if got.status != want { wrong.push("$name answers ${got.status} to $whose, not $want: ${got.text()}") }
-            }
-        }
-        for (name, _, _, _, _) in table { if !ours.any({ r => line_of(r) == name }) { wrong.push("$name does not exist") } }
-        if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
-        assert wrong.is_empty()
+        check_everybody(v, repository_decisions(), [r.clone() for r in all_routes() if is_about_repository(r) && !is_about_issues(r)])?
     }
+}
+
+/// Asks at each of `ours` as everybody, and compares with `table`, which has a line for each and no more.
+priv fn check_everybody(v: Village, table: Vec<(str, u16, u16, u16, u16)>, ours: Vec<Route>) needs { Machine } fails { http.RouteConflict } {
+    let t = v.town
+    let wrong: Vec<str> = []
+    for r in ours {
+        let name = line_of(r)
+        let method = http.method_name(r.method)
+        let .Some((_, for_stranger, for_reader, for_writer, for_admin)) = table.find({ d => d.0 == name }) else {
+            wrong.push("$name has no line")
+            continue
+        }
+        let body = body_for(r)
+        // Not one byte says that there is something.
+        let never = send(t, stranger(), method, place_of(t, "never", r)?, body)?
+        if never.status != 404 { wrong.push("$name answers ${never.status} for a repository that does not exist") }
+        for (whose, who) in [("a stranger", stranger()), ("Carol", t.carol.clone()), ("a token for another repository", v.narrow.clone()), ("the agent", t.bot.clone())] {
+            let got = send(t, who, method, place_of(t, "vault", r)?, body)?
+            if got.status != 404 || got.text() != never.text() { wrong.push("$name tells $whose about a private repository: ${got.status} ${got.text()}") }
+        }
+        // Bob without the scope for repositories. He may know that it is refused, and nothing happens.
+        let got = send(t, t.reader, method, place_of(t, "vault", r)?, body)?
+        if got.status != 403 { wrong.push("$name answers ${got.status} to a token without the scope: ${got.text()}") }
+
+        for (whose, who, repository, want) in [
+            ("a stranger", stranger(), "square", for_stranger), ("a reader", v.dave.clone(), "vault", for_reader),
+            ("a writer", v.erin.clone(), "vault", for_writer), ("an administrator", t.ada.clone(), "vault", for_admin),
+        ] {
+            // What changes something is tried below, each on a repository of its own.
+            if !is_reading(r) && want < 400 { continue }
+            let got = send(t, who, method, place_of(t, repository, r)?, body)?
+            if got.status != want { wrong.push("$name answers ${got.status} to $whose, not $want: ${got.text()}") }
+        }
+    }
+    for (name, _, _, _, _) in table { if !ours.any({ r => line_of(r) == name }) { wrong.push("$name does not exist") } }
+    if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
+    assert wrong.is_empty()
 }
 
 /// Sends every request that changes a repository, each to one of its own, as the administrator of
 /// the site or as a writer. One test for each, because both together take too long on a slow machine.
-priv fn try_changes(db: bs.store.Handle, data: str, as_admin: bool) needs { Machine } fails { bs.accounts.Problem, http.RouteConflict } {
+priv fn try_changes(db: bs.store.Handle, data: str, about_issues: bool, as_admin: bool) needs { Machine } fails { bs.accounts.Problem, http.RouteConflict } {
     let v = settle_village(db, data)?
     let t = v.town
     let wrong: Vec<str> = []
     let n: u64 = 0
+    let table = if about_issues { issue_decisions() } else { repository_decisions() }
     for r in all_routes() {
-        if !is_about_repository(r) || is_reading(r) { continue }
+        if !is_about_repository(r) || is_reading(r) || is_about_issues(r) != about_issues { continue }
         let name = line_of(r)
-        let .Some((_, _, _, for_writer, for_admin)) = repository_decisions().find({ d => d.0 == name }) else { continue }
+        let .Some((_, _, _, for_writer, for_admin)) = table.find({ d => d.0 == name }) else { continue }
         let (who, want) = if as_admin { (t.ada.clone(), for_admin) } else { (v.erin.clone(), for_writer) }
         if want >= 400 { continue }
         n += 1
-        furnish(t, "own-$n", true)?
-        let got = send(t, who, http.method_name(r.method), address_in("own-$n", r), REPOSITORY_BODY)?
+        if about_issues { furnish_issues(t, "own-$n", true)? } else { furnish(t, "own-$n", true)? }
+        let got = send(t, who, http.method_name(r.method), place_of(t, "own-$n", r)?, body_for(r))?
         if got.status != want { wrong.push("$name answers ${got.status}, not $want: ${got.text()}") }
         // What was given to `acme` or got another name would be in the way of the next one.
         if r.path.ends_with("{repo}") || r.path.ends_with("/transfer") {
@@ -295,7 +303,7 @@ test "a writer can change what writers may" {
         defer { tmp.close()? }
         let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
         defer bs.store.Store.close(move store)
-        try_changes(store.handle(), tmp.join("data")?, false)?
+        try_changes(store.handle(), tmp.join("data")?, false, false)?
     }
 }
 
@@ -305,7 +313,7 @@ test "an administrator can change everything" {
         defer { tmp.close()? }
         let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
         defer bs.store.Store.close(move store)
-        try_changes(store.handle(), tmp.join("data")?, true)?
+        try_changes(store.handle(), tmp.join("data")?, false, true)?
     }
 }
 

@@ -219,28 +219,26 @@ priv fn set_labels(c: Core, by: Option<i64>, way: Way, labels: Vec<Which>) needs
         let .Some(l) = move found else { fail bs.work.Failure.Bad(.NoSuchLabel) }
         if !named.any({ n => n.id == l.id }) { named.push(l) }
     }
-    let removed: Vec<Label> = match way {
-        .Add => [],
-        .Remove => [l.clone() for l in was if named.any({ n => n.id == l.id })],
-        .Replace => [l.clone() for l in was if !named.any({ n => n.id == l.id })],
+    let after: Vec<Label> = match way {
+        .Add => was.clone(),
+        .Remove => [l.clone() for l in was if !named.any({ n => n.id == l.id })],
+        .Replace => [],
     }
-    let added: Vec<Label> = []
     if way != .Remove {
         for l in named {
-            if was.any({ w => w.id == l.id }) { continue }
-            if l.archived_at is .Some(_) { fail bs.work.Failure.Bad(.LabelArchived) }
+            if after.any({ a => a.id == l.id }) { continue }
+            if l.archived_at is .Some(_) && !was.any({ w => w.id == l.id }) { fail bs.work.Failure.Bad(.LabelArchived) }
             if l.is_exclusive {
                 let scope = scope_of(l.name)
-                added = [a.clone() for a in added if !(a.is_exclusive && scope_of(a.name) == scope)]
-                for o in was {
-                    if o.is_exclusive && scope_of(o.name) == scope && !removed.any({ r => r.id == o.id }) { removed.push(o.clone()) }
-                }
+                after = [a.clone() for a in after if !(a.is_exclusive && scope_of(a.name) == scope)]
             }
-            added.push(l.clone())
+            after.push(l.clone())
         }
     }
+    let removed: Vec<Label> = [l.clone() for l in was if !after.any({ a => a.id == l.id })]
+    let added: Vec<Label> = [l.clone() for l in after if !was.any({ w => w.id == l.id })]
     if added.is_empty() && removed.is_empty() { return }
-    if was.len() + added.len() > MOST_LABELS + removed.len() { fail bs.work.Failure.Bad(.TooMany { what: .Labels, most: MOST_LABELS }) }
+    if after.len() > MOST_LABELS { fail bs.work.Failure.Bad(.TooMany { what: .Labels, most: MOST_LABELS }) }
     for l in removed {
         let _ = bs.work.run(sql"DELETE FROM issue_labels WHERE issue_id = ${c.id} AND label_id = ${l.id}")?
         let _ = note(c.id, "unlabelled", by, label_detail(l))?
