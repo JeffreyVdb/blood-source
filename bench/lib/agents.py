@@ -10,7 +10,7 @@ import socket
 import threading
 import time
 
-from . import prepare, server as servers
+from . import machine, prepare, server as servers
 from .parts import on_client
 from .prepare import podman
 from .products import FORGEJO, GITEA, OURS
@@ -108,7 +108,7 @@ def find_and_read(a):
 
 
 def find_and_read_git(a):
-    done = podman("exec", "-i", "bs3b-bench-client", "sh", "-s", input=f"""set -e; cd /work; mkdir -p agent; cd agent
+    done = podman("exec", "-i", "bs3b-bench-client", "taskset", "-c", ",".join(map(str, machine.CLIENT)), "sh", "-s", input=f"""set -e; cd /work; mkdir -p agent; cd agent
 git clone -q --depth 1 --filter=blob:none --no-checkout {a.http}/git.git {a.name}; cd {a.name}
 path=$(git ls-tree -r --name-only HEAD | grep '/files-backend\\.c$'); echo $path; git show HEAD:$path | head -c 2048""")
     assert "refs/files-backend.c" in done.stdout
@@ -198,6 +198,12 @@ def merge_request(a):
     number = json.loads(a.ask("POST", where, {"title": "Add notes", "body": "Please look.", "head": "feature", "base": "main"})[1])["number"]
     diff = a.ask("GET", f"{where}/{number}.diff")[1]
     assert "+three" in diff
+    if a.port != PORT:
+        # How often one has to ask until it can be merged is chance, and shall not be counted.
+        for _ in range(100):
+            if json.loads(a.server.ask("GET", f"{where}/{number}", token=a.token)[1])["mergeable"]:
+                break
+            time.sleep(0.1)
     a.ask("POST", f"{where}/{number}/reviews", {"event": "COMMENT", "body": "", "comments": [{"path": "notes.txt", "new_position": 2, "body": "Should this be 2?"}]})
     for _ in range(50):
         if a.ask("POST", f"{where}/{number}/merge", {"Do": "merge"}, expect=(200, 405))[0] == 200:
@@ -211,7 +217,7 @@ def merge_request(a):
 def tool(a, script):
     """Runs a script with the command lines at hand, signed in, and keeps what it prints."""
     home = f"/work/agent/home-{a.name}"
-    done = podman("exec", "-i", "bs3b-bench-client", "sh", "-s", input=f"""set -e; export HOME={home} NO_COLOR=1 PATH=/tools:$PATH; cd {home}; HOST=http://127.0.0.1:{a.port}
+    done = podman("exec", "-i", "bs3b-bench-client", "taskset", "-c", ",".join(map(str, machine.CLIENT)), "sh", "-s", input=f"""set -e; export HOME={home} NO_COLOR=1 PATH=/tools:$PATH; cd {home}; HOST=http://127.0.0.1:{a.port}
 {script}""", ok=False)
     assert done.returncode == 0, (a.server.variant, (done.stdout + done.stderr).replace(a.token, "…")[-2000:])
     a.told.append(done.stdout + done.stderr)
@@ -219,7 +225,7 @@ def tool(a, script):
 
 def before_command_line(a):
     sign_in = f"echo {a.token} | gt auth login --host $HOST --with-token --credential-store file" if a.server.program == GITEA else f"fj -H $HOST auth add-token {a.token}"
-    podman("exec", "-i", "bs3b-bench-client", "sh", "-s", input=f"""set -e; H=/work/agent/home-{a.name}; mkdir -p $H; cd $H; export HOME=$H
+    podman("exec", "-i", "bs3b-bench-client", "taskset", "-c", ",".join(map(str, machine.CLIENT)), "sh", "-s", input=f"""set -e; H=/work/agent/home-{a.name}; mkdir -p $H; cd $H; export HOME=$H
 git config --global user.name Ada; git config --global user.email ada@example.org; git config --global credential.helper store
 git config --global push.autoSetupRemote true; git config --global --add safe.directory '*'
 echo "http://ada:{a.token}@127.0.0.1%3a{a.port}" > .git-credentials
@@ -283,7 +289,8 @@ def agents(server, tools):
         for number, (name, before, run, who) in enumerate(TASKS):
             if server.program not in who:
                 continue
-            for how, port in (("counted", counter.port), ("timed", PORT)):
+            # What is counted is the same each time, so once is enough, and after the clock.
+            for how, port in (("timed", PORT), ("counted", counter.port))[:1 if tools["round"] else 2]:
                 a = Agent(server, port, f"task-{number}-{how}")
                 if before:
                     before(a)

@@ -132,15 +132,13 @@ class Server:
         self.group = Path("/sys/fs/cgroup" + podman("inspect", "-f", "{{.State.CgroupPath}}", self.name).stdout.strip())
         self.cookie = None
 
-    def start(self, first_page=None):
-        """Starts it, and gives the milliseconds until the first answer and the first page."""
+    def start(self):
+        """Starts it, and gives the milliseconds until the first answer."""
         self.create()
         begin = time.perf_counter()
         with open(self.place / "go", "w") as go:
             go.write("go\n")
         times = {"first_answer_ms": self.poll("/api/v1/version", begin)}
-        if first_page:
-            times["first_page_ms"] = self.poll(first_page, begin)
         version = json.loads(self.ask("GET", "/api/v1/version", expect=200)[1])["version"]
         fits = "blood-source" in version if self.program == OURS else version.startswith(LOCK[self.program]["version"]) and "blood-source" not in version
         assert fits, f"{self.variant} answers as {version}"
@@ -231,12 +229,12 @@ class Server:
         return int(self.read("memory.peak"))
 
     def settle(self, limit=120):
-        """Waits until it used less than 1% of a processor for 2 seconds."""
+        """Waits until it used less than 1% of a processor for 1 second."""
         end = time.monotonic() + limit
         while True:
             before = self.cpu()
-            time.sleep(2)
-            if self.cpu() - before < 20:
+            time.sleep(1)
+            if self.cpu() - before < 10:
                 return True
             if time.monotonic() > end:
                 return False

@@ -1,5 +1,5 @@
 # Measures Blood Source, Forgejo and Gitea as bench/TASKS.md says, all three on the same machine in
-# each job. It takes hours, so it runs only when somebody asks for it: by hand, or by a push to a
+# each job. It takes about half an hour, so it runs only when somebody asks for it: by hand, or by a push to a
 # branch bench/**. On a branch bench/trial-** it only tries whether everything works.
 name: Benchmark
 
@@ -54,7 +54,8 @@ jobs:
           path: |
             build/bench/downloads
             build/bench/repositories/git.git
-          key: bench-${{ runner.arch }}-${{ hashFiles('bench/lock.json') }}
+            build/bench/image.tar
+          key: bench-${{ runner.arch }}-${{ hashFiles('bench/lock.json', 'bench/image/**') }}
       - run: scripts/ci-prepare
       - run: scripts/setup
       - run: scripts/build --release
@@ -72,12 +73,12 @@ jobs:
     name: ${{ matrix.parts }} (${{ matrix.arch }})
     needs: prepare
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
-    timeout-minutes: 350
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        parts: ["web", "git", "browser,agents,old-git"]
+        parts: ["resources", "pages", "browser", "clone", "push", "push-first,later,later-row", "agents", "new-git,old-git"]
     env:
       PARTS: ${{ matrix.parts }}
     steps:

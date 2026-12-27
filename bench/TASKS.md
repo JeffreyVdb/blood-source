@@ -49,7 +49,7 @@ Blood Source has its defaults. Forgejo and Gitea have their defaults too, except
 |---|---|
 | `forgejo`, `gitea`, `blood-source` | As above. This is what is compared first |
 | `forgejo-durable`, `gitea-durable` | `[git.config] core.fsync = all`, `core.fsyncMethod = fsync`. Blood Source always has Git sync everything to disk that it writes. By default they leave this to Git's own default, which syncs objects but not loose ones, and not refs. All three have Git check what a push brings (`fsckObjects`), Forgejo and Gitea by default too. Only pushes are measured |
-| `blood-source-nocache` | `cache.memory_mb = 0`. Blood Source keeps finished answers in memory and gives them out again until something is pushed. In this variant each page view is work, as if the page had just changed. The second request, with `?patient=1`, is always made, so some work is done twice that a browser would get once: to our disadvantage. Forgejo and Gitea keep their default cache, which also holds the last commits of directories. Pages, the mixed load and the browser are measured this way too, and the comparison of the two Gits only this way |
+| `blood-source-nocache` | `cache.memory_mb = 0`. Blood Source keeps finished answers in memory and gives them out again until something is pushed. In this variant each page view is work, as if the page had just changed. Which requests a browser then makes is recorded on such a server. Forgejo and Gitea keep their default cache, which also holds the last commits of directories. Pages, the mixed load and the browser are measured this way too, and the comparison of the two Gits only this way |
 | `forgejo-lean`, `gitea-lean` | What Blood Source does not have yet is switched off, as far as a documented setting does it: units of repositories (issues, pull requests, wiki, projects, packages, actions, releases), Actions, packages, mirrors, the search index for issues, the OAuth2 provider, API documentation, and the timed tasks for mirrors, packages and Actions. Only start and memory are measured |
 
 Issues, merge requests, Actions, packages, a wiki and much more are in Forgejo and Gitea and not in Blood Source. They cost memory and start-up time, also when nobody uses them. Every table of memory or start-up time says so.
@@ -69,10 +69,10 @@ All are public, belong to the same account `ada`, an administrator, and arrive b
 
 ## Runs
 
-- **7 rounds.** In each round every variant gets one visit with a server that was just started. The order changes from round to round and comes from a fixed seed.
+- **5 rounds.** At first there were to be 7, which took three hours. Before any result had been looked at, rounds, waits, repeats and some pages were cut, a second reader (Gemini Neon, a language model) looked for mistakes, and rule 3 asks for a larger distance. In each round every variant gets one visit with a server that was just started. The order changes from round to round and comes from a fixed seed.
 - **One value for each visit:** the median of its requests, or the sum divided by their number for CPU time and bytes.
-- **What is printed:** the median of the 7 values, and in brackets the smallest and the largest.
-- **Settled** means that the server and everything it started used less than 1% of one processor for 2 seconds.
+- **What is printed:** the median of the 5 values, and in brackets the smallest and the largest.
+- **Settled** means that the server and everything it started used less than 1% of one processor for 1 second.
 - **CPU time** is that of the control group of the container: the server, every Git it starts, and `sshd`. Waiting work counts: after a push the clock of the CPU runs until the server has settled.
 
 ### When a number is thrown away
@@ -80,8 +80,8 @@ All are public, belong to the same account `ada`, an administrator, and arrive b
 These rules are the same for all programs, and nobody decides by looking at the result:
 
 1. **A visit** does not count if the machine gave more than 2% of its time to other virtual machines meanwhile (`steal` in `/proc/stat`). It is repeated, at most 6 times in a job.
-2. **A value** is "too noisy" and not printed if the middle half of its 7 rounds spreads over more than 25% of the median, or if fewer than 5 rounds are left.
-3. **Two programs differ** only if their ranges from smallest to largest do not overlap *and* their medians are at least 5% apart. Everything else is called "no difference".
+2. **A value** is "too noisy" and not printed if the middle half of its rounds spreads over more than 25% of the median, or if fewer than 4 rounds are left.
+3. **Two programs differ** only if their ranges from smallest to largest do not overlap *and* their medians are at least 10% apart. Everything else is called "no clear difference". Counts of requests, bytes and tokens of the agents' tasks are taken once.
 4. **On the workstation** a visit does not count if anything else used more than 5% of the cores of the test, or of the other thread on each of them, before or during it.
 5. A request that fails, or answers with another status than expected, stops the benchmark. It is not left out.
 6. **The client is the limit** if it used more than 80% of its processors. Then the table says so.
@@ -92,11 +92,11 @@ These rules are the same for all programs, and nobody decides by looking at the 
 
 | Task | How |
 |---|---|
-| Start | From the moment the program is started until its first answer (`/api/v1/version`), and until the first repository page (`small`). Its files are in the page cache |
-| Idle memory | 60 seconds after the start with no request at all |
-| Idle CPU | Between 30 and 60 seconds after the start |
+| Start | From the moment the program is started until its first answer (`/api/v1/version`). The program itself is in the page cache, its database is not |
+| Idle memory | 15 seconds after the start, before anybody asked for a page |
+| Idle CPU | Between 5 and 15 seconds after the start |
 | Memory under load | During the mixed load below: the largest of the samples, every 20 ms |
-| Memory after load | 30 seconds after the mixed load |
+| Memory after load | 5 seconds after the mixed load |
 | CPU for each page, each Git operation | As described above |
 | Disk | Reads and writes of the control group, for Git operations. Size of the repositories and of everything after maintenance. Size of the program and of its download |
 | CPU cycles and instructions | On the workstation, user space only: page views of all pages, a clone and small pushes |
@@ -111,7 +111,6 @@ Seen by somebody who is not signed in.
 |---|---|
 | `home` | First page of `git` |
 | `home-small` | First page of `small` |
-| `home-many` | First page of `many` |
 | `home-images` | First page of `images`, 24 pictures in the README |
 | `dir` | `t/` in `git`, 1,200 entries |
 | `dir-many` | `all/` in `many`, 5,000 entries |
@@ -119,21 +118,20 @@ Seen by somebody who is not signed in.
 | `history` | The newest commits of `git` |
 | `history-file` | Those that changed `Makefile`, 50 of them |
 | `diff` | Commit `7ae23630c3ed`: 4 files, 81 lines |
-| `diff-wide` | Commit `014c454799db`: 24 files, 138 lines |
 | `blame` | `convert.c` |
-| `file-once` | 100 files of `git`, each asked for once and by nobody before |
-| `diff-once` | 100 commits of `git`, the same way |
+| `file-once` | 30 files of `git`, each asked for once and by nobody before |
+| `diff-once` | 30 commits of `git`, the same way |
 
 - **A page view is every request that the browser makes for the page**, except scripts, styles, fonts and pictures, which it keeps. For Forgejo and Gitea that is the HTML and what their scripts fetch afterwards. For us it is an empty HTML shell, who is signed in, and the data. Chrome records which requests these are, for each program on a warm server, and the load generator repeats them one after the other. A browser sends some of ours at the same time, so this is to our disadvantage. For pages that nobody has asked for before, our interface asks a second time if the first answer left out what took long. There that second request is always made, needed or not.
-- **Server time:** 10 page views to warm up, then 40 over one connection. The cookie that Forgejo and Gitea give is sent back, as a browser does.
+- **Server time:** 10 page views to warm up, then 10 over one connection. The cookie that Forgejo and Gitea give is sent back, as a browser does.
 - **In the browser**, each time in a new profile, 1440 by 900: from the start of the navigation until the content is drawn, once with an empty cache (**first visit**) and once again (**again**). Two moments: **first screen**, when a given text of the first screen is in the page and the next frame has been drawn, and **complete**, when also the last entry is there and, in directories, its last commit. The texts are the same for all. Files, blame and diffs have only the first screen, because Blood Source puts only visible lines into the page. "Largest contentful paint", which Chrome defines, is given too, because it is not our definition.
 - **First page after a start:** `home` in the browser, right after the first answer of the server, once in each visit. Its caches are empty.
 - Also counted: requests and bytes of a first visit, with everything.
 
 ### Many at once
 
-- **Mixed load:** 16 connections for 30 seconds, each asking for one page view after the other. In 20 views: 4 `home`, 4 `home-small`, 4 `file`, 2 `history`, 2 `diff`, 1 each of `dir`, `history-file`, `blame`, `home-images`, shuffled with a fixed seed. Page views per second, and the median, 95% and 99% of their times.
-- **Every page once:** the same for 30 seconds with files and commits of `git` in turns, no page twice. Blood Source keeps finished answers in memory, up to 128 MB by default, and the mixed load above asks for the same pages again and again. That suits us. This one does not.
+- **Mixed load:** on a server that was just started, after 5 seconds of the same that do not count: 16 connections for 10 seconds, each asking for one page view after the other. In 20 views: 4 `home`, 4 `home-small`, 4 `file`, 2 `history`, 2 `diff`, 1 each of `dir`, `history-file`, `blame`, `home-images`, shuffled with a fixed seed. Page views per second, and the median, 95% and 99% of their times.
+- **Every page once:** the same for 10 seconds with files and commits of `git` in turns, no page twice. Blood Source keeps finished answers in memory, up to 128 MB by default, and the mixed load above asks for the same pages again and again. That suits us. This one does not.
 - **8 shallow clones** of `git` at the same time, until the last one is done.
 
 ### Git
@@ -146,11 +144,11 @@ The client is the same Git. Tokens are used as passwords. Clones are bare, becau
 | `shallow` | `--depth 1` of `git`, 3 times |
 | `clone-small`, `clone-small-ssh` | All of `small`, 5 times |
 | `clone-images` | All of `images` |
-| `push`, `push-ssh` | One commit that changes one file, to a copy of `small`, 20 times over HTTP and 5 over SSH |
+| `push`, `push-ssh` | One commit that changes one file, to `small`, 10 times over HTTP and 3 over SSH |
 | `fetch`, `fetch-ssh` | That commit, by somebody who has everything before it |
 | `push-first` | All of `git` into a new empty repository |
 
-**After a push there is more to do.** Blood Source puts the packs of a repository in order within about a minute after the first push, and after every 50 pushes. Forgejo and Gitea do this only when their timed task is switched on. So CPU time and bytes written of `push-first` are given twice: until the server has settled, and until 90 seconds later. For small pushes, 60 more are made in a row, and everything within the 90 seconds after them is divided by 60.
+**After a push there is more to do.** Blood Source puts the packs of a repository in order within about a minute after the first push, and after every 50 pushes. Forgejo and Gitea do this only when their timed task is switched on. The tables count until the server has settled. What Blood Source does later is measured once by itself, for 90 seconds: after `push-first`, and after 50 small pushes. A server of its own for each keeps that work out of the other numbers.
 
 ### Work for agents
 
@@ -175,7 +173,7 @@ Requests and bytes are counted by a small proxy in between, in a pass of its own
 
 ## The few numbers for a chart
 
-Chosen now, whoever wins, always for the plain variants and in this order, and for both architectures: start until the first answer, idle memory (`anon`), memory under load (`anon`), CPU time for `home`, server time for `home`, first visit of `home` until the first screen, `clone`, `push-first`, `push`, server time for `file-once` and `diff-once`, CPU time and server time for `home` with `blood-source-nocache`, size of the repositories after maintenance. [results/summary.json](results/) has them. One that is too noisy stays in the list, without a number.
+Chosen now, whoever wins, always for the plain variants and in this order, and for both architectures: start until the first answer, idle memory (`anon`), memory under load (`anon`), CPU time for `home`, first visit of `home` until the first screen, `clone`, `push-first`, `push`, server time for `file-once` and `diff-once`, CPU time and server time for `home` with `blood-source-nocache`, idle memory of the lean variants, size of the repositories after maintenance. [results/summary.json](results/) has them. One that is too noisy stays in the list, without a number.
 
 ## Known differences
 
@@ -183,6 +181,7 @@ What we saw while preparing, and what it means:
 
 - **Our pages are drawn by the browser**, theirs by the server. Less work on the server is more work in the browser. That is why both are measured, and why a page view is all requests.
 - **The history of one file** leaves out merges in Blood Source. Forgejo and Gitea list them. So `history-file` is not quite the same work.
+- **After their maintenance** all three have bitmaps for clones. Blood Source also notes in its commit graph which files each commit changed, which makes the history of a file faster. Theirs do not by default.
 - **Pages do not show exactly the same.** Forgejo and Gitea show the languages of a repository, stars, watchers, forks, and a search field; Gitea shows a file tree in directories. Blood Source shows a graph beside the history, and a file tree beside files.
 - **They show up to 1,000 entries of a file tree for each API request**, we up to 10,000. Which costs an agent more depends on where the file is.
 - **Gitea always gives 50 commits of a file**. Its API description says that `limit` is ignored together with `path`. That costs an agent more in `file-history`, and there is no documented way around it.

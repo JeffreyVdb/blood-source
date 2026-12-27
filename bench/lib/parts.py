@@ -68,7 +68,7 @@ def never_asked(sources):
     """Files and commits of git/git in an order from a fixed seed. Only text files with plain names."""
     import random
     files = [f for f in git(sources["git"], "ls-tree", "-r", "--name-only", "main").splitlines() if re.fullmatch(r"[\w./-]+\.(c|h|sh|adoc|txt|perl|py)", f) and f != "convert.c"]
-    commits = [c for c in git(sources["git"], "rev-list", "--no-merges", "-6000", "main").split() if c not in (pages.SMALL_DIFF, pages.WIDE_DIFF)]
+    commits = [c for c in git(sources["git"], "rev-list", "--no-merges", "-6000", "main").split() if c != pages.SMALL_DIFF]
     dice = random.Random("bench once")
     dice.shuffle(files)
     dice.shuffle(commits)
@@ -110,50 +110,56 @@ def under_load(server, out, name, lines, seconds, connections=16):
         out[f"load/{name}/memory/{key}"] = value
 
 
-def requests_of(server, tools):
-    """What a browser asks for each page. A server that keeps nothing always gets our patient question too."""
-    found = tools["requests"][server.program]
-    if server.variant != NO_CACHE:
-        return found
-    return {name: [one for ask in asks for one in ([ask, [200, ask[1] + "?patient=1"]] if "/v1/page/" in ask[1] else [ask])] for name, asks in found.items()}
-
-
-def web(server, tools):
-    """Start, memory, pages and load."""
+def resources(server, tools):
+    """Start, memory and many at once. The same steps for every variant, or they could not be compared."""
     out, quick = {}, tools["quick"]
     machine.drop_caches()
-    out |= {f"start/{k}": v for k, v in server.start("/ada/small").items()}
-    begin = time.monotonic()
-    time.sleep(2 if quick else 30)
-    cpu = server.cpu()
-    time.sleep(max(0, (4 if quick else 60) - (time.monotonic() - begin)))
-    out["idle/cpu_ms_per_s"] = (server.cpu() - cpu) / (time.monotonic() - begin - (2 if quick else 30))
-    out |= {f"idle/{k}": v for k, v in server.memory().items()}
-    requests = requests_of(server, tools)
-    count = 5 if quick else 40
-    if not server.variant.endswith("-lean"):
-        for name in requests:
-            page_views(server, requests, out, name, pages.lines(requests, [name]), 2 if quick else 10, count)
-        for kind, names in zip(("file", "diff"), tools["once"]):
-            some = names[:10 if quick else 100]
-            page_views(server, requests, out, f"{kind}-once", once(kind, server, tools["sources"], some), 0, len(some))
-        rest = [line for pair in zip(*(once(kind, server, tools["sources"], names[100:]) for kind, names in zip(("file", "diff"), tools["once"]))) for line in pair]
-        under_load(server, out, "once", rest, 3 if quick else 30)
-    under_load(server, out, "mixed", pages.lines(requests, pages.mix()), 3 if quick else 30)
-    time.sleep(1 if quick else 30)
+    out |= {f"start/{k}": v for k, v in server.start().items()}
+    if server.variant != NO_CACHE:
+        # Nobody has asked for a page yet: the first one makes their memory grow for good.
+        begin = time.monotonic()
+        time.sleep(1 if quick else 5)
+        cpu, since = server.cpu(), time.monotonic()
+        time.sleep(max(0, (3 if quick else 15) - (time.monotonic() - begin)))
+        out["idle/cpu_ms_per_s"] = (server.cpu() - cpu) / (time.monotonic() - since)
+        out |= {f"idle/{k}": v for k, v in server.memory().items()}
+    lines = pages.lines(tools["requests"][NO_CACHE if server.variant == NO_CACHE else server.program], pages.mix())
+    # Not counted: their caches fill during the first views.
+    pages.load_lines(server, lines, 16, seconds=2 if quick else 5)
+    under_load(server, out, "mixed", lines, 3 if quick else 10)
+    time.sleep(1 if quick else 5)
     out |= {f"after/{k}": v for k, v in server.memory().items()}
     out["after/peak"] = server.peak()
     return out
 
 
-def old_git(server, tools):
-    """Directories with the Git of Debian 13."""
-    out = {}
-    server.start("/ada/small")
-    requests = requests_of(server, tools)
-    for name in ("home", "dir", "dir-many"):
-        page_views(server, requests, out, name, pages.lines(requests, [name]), 2 if tools["quick"] else 10, 5 if tools["quick"] else 40)
-    return {f"old-git/{k}": v for k, v in out.items()}
+def page_part(server, tools):
+    """Each page by itself."""
+    out, quick, keeps = {}, tools["quick"], server.variant != NO_CACHE
+    server.start()
+    requests = tools["requests"][server.variant]
+    for name in requests:
+        # A server that keeps nothing has nothing to warm up.
+        page_views(server, requests, out, name, pages.lines(requests, [name]), (2 if quick else 10) if keeps else 0, 5 if quick else 10)
+    if keeps:
+        for kind, names in zip(("file", "diff"), tools["once"]):
+            some = names[:10 if quick else 30]
+            page_views(server, requests, out, f"{kind}-once", once(kind, server, tools["sources"], some), 0, len(some))
+        rest = [line for pair in zip(*(once(kind, server, tools["sources"], names[100:]) for kind, names in zip(("file", "diff"), tools["once"]))) for line in pair]
+        under_load(server, out, "once", rest, 3 if quick else 10)
+    return out
+
+
+def two_gits(prefix):
+    """Directories with the Git of the image or that of Debian 13, both on the same machine."""
+    def run(server, tools):
+        out, keeps = {}, server.variant != NO_CACHE
+        server.start()
+        requests = tools["requests"][server.variant]
+        for name in ("home", "dir"):
+            page_views(server, requests, out, name, pages.lines(requests, [name]), (2 if tools["quick"] else 10) if keeps else 0, 5 if tools["quick"] else 10)
+        return {f"{prefix}/{k}": v for k, v in out.items()}
+    return run
 
 
 def quiet_before(seconds=3):
@@ -172,10 +178,10 @@ def cycles(server, tools):
     """Cycles in user space, on a machine that allows it."""
     out, quick = {}, tools["quick"]
     quiet_before()
-    server.start("/ada/small")
+    server.start()
     server.settle(30)
     cpu, before = server.cpu(), machine.ticks()
-    requests = requests_of(server, tools)
+    requests = tools["requests"][server.program]
     for name in requests:
         page_views(server, requests, out, name, pages.lines(requests, [name]), 5, 5 if quick else 20, cycles=True)
     for kind, names in zip(("file", "diff"), tools["once"]):
@@ -196,15 +202,25 @@ def cycles(server, tools):
 # In the browser
 
 def in_browser(server, tools):
-    out = {}
+    out, keeps = {}, server.variant != NO_CACHE
     server.start()
-    first = pages.browser(tools["pages"][:1], "time")["pages"]["home"][0]
-    out |= {f"browser/home-after-start/{k}": first[k] for k in ("first", "complete", "largest")}
-    pages.browser(tools["pages"], "time")
-    for name, (visit, again) in pages.browser(tools["pages"], "time")["pages"].items():
-        for which, seen in (("visit", visit), ("again", again)):
+    if keeps:
+        first = pages.browser(tools["pages"][:1], "time")["pages"]["home"][0]
+        out |= {f"browser/home-after-start/{k}": first[k] for k in ("first", "complete", "largest")}
+        warm_up(server, tools)
+    for name, visits in pages.browser(tools["pages"], "time" if keeps else "once")["pages"].items():
+        for which, seen in zip(("visit", "again"), visits):
             out |= {f"browser/{name}/{which}/{k}": v for k, v in seen.items() if v is not None}
     return out
+
+
+def warm_up(server, tools):
+    """Ten views of every page, as in the part "pages", so that the caches of all are filled."""
+    pages.load_lines(server, [f"{p['name']}\t200:{p['path']}" for p in tools["pages"]], 1, views=(2 if tools["quick"] else 10) * len(tools["pages"]))
+    if server.program == OURS:
+        # Its pages are empty without their data.
+        pages.load_lines(server, [f"{p['name']}\t200:/api/blood-source/v1/page{p['path']}?patient=1" for p in tools["pages"]], 1, views=len(tools["pages"]))
+    server.settle(60)
 
 
 # Git
@@ -241,6 +257,8 @@ def operation(server, out, name, script, count, wait=None, cycles=False):
     """Runs a script with `count` operations called `name`, and what the server used for each until it settled."""
     server.settle(120)
     counters = server.counters() if cycles else None
+    # What waits in memory is written now, or it would be missing or belong to somebody else.
+    os.sync()
     cpu, disk = server.cpu(), server.disk()
     before = machine.ticks()
     times = on_client(script)
@@ -255,6 +273,7 @@ def operation(server, out, name, script, count, wait=None, cycles=False):
             for key in ("cycles", "instructions"):
                 out[f"git/{name}{suffix}/{key}"] = (after[key] - counters[key]) / count
         out[f"git/{name}{suffix}/cpu_ms"] = (server.cpu() - cpu) / count
+        os.sync()
         now = server.disk()
         if disk and now:
             out[f"git/{name}{suffix}/read_bytes"] = (now["rbytes"] - disk["rbytes"]) / count
@@ -267,6 +286,12 @@ def operation(server, out, name, script, count, wait=None, cycles=False):
         note("-later")
 
 
+def commits(http, name, count):
+    on_client(f"""git clone -q /sources/{name}.git a; cd a
+for i in $(seq {count}); do echo "line $i" >> docs/notes.md; git commit -qam "Change $i"; git tag c$i; done
+cd ..; git clone -q --bare {http}/{name}.git b""")
+
+
 def git_operations(server, tools, which=("clone", "push"), cycles=False):
     out, quick, token = {}, tools["quick"], server.facts["token"]
     http = f"http://ada:{token}@127.0.0.1:{PORT}/ada"
@@ -275,7 +300,8 @@ def git_operations(server, tools, which=("clone", "push"), cycles=False):
     go = lambda name, script, count=1, **more: operation(server, out, name, script, count, cycles=cycles, **more)  # noqa: E731
     small = 2 if quick else 5
     if "clone" in which:
-        # Once before the clock runs, so that every pack has been read.
+        # Every pack has been read before the clock runs.
+        podman("exec", server.name, "sh", "-c", "find /state/data -name '*.pack' -exec cat {} + > /dev/null")
         on_client(f"git clone -q --bare {http}/small.git w && rm -rf w")
         go("clone", f"t clone git clone -q --bare {http}/git.git a; rm -rf a")
         go("shallow", f"for i in 1 2 3; do t shallow git clone -q --bare --depth 1 {http}/git.git a; rm -rf a; done", 3)
@@ -288,43 +314,51 @@ def git_operations(server, tools, which=("clone", "push"), cycles=False):
                 go("shallow-8", f"cat > eight <<'END'\nfor i in 1 2 3 4 5 6 7 8; do git clone -q --bare --depth 1 {http}/git.git e$i & all=\"${{all:-}} $!\"; done\nfor p in $all; do wait $p || exit 1; done\nEND\nt shallow-8 sh eight; rm -rf e?")
             out |= {f"git/shallow-8/memory/{k}": v for k, v in sampler.most.items()}
     if "push" in which:
-        # Small pushes go to a copy of "small", and somebody else fetches each of them.
-        prepare.create(server, token, "work")
-        many = 5 if quick else 60
-        pushes = 0 if cycles else 3 if quick else 20
-        by_ssh = 0 if cycles else 2 if quick else 5
-        on_client(f"""git clone -q /sources/small.git a; cd a
-for i in $(seq {pushes + by_ssh + many}); do echo "line $i" >> docs/notes.md; git commit -qam "Change $i"; git tag c$i; done
-git push -q {http}/work.git origin/main:refs/heads/main
-cd ..; git clone -q --bare {http}/work.git b""")
+        # Small pushes go to "small", which has had its maintenance, and somebody else fetches each of
+        # them. Fewer than 50 in all, so that Blood Source does not begin another one in between.
+        many = 5 if quick else 30
+        pushes = 0 if cycles else 3 if quick else 10
+        by_ssh = 0 if cycles else 2 if quick else 3
+        commits(http, "small", pushes + by_ssh + many)
         if pushes:
             go("push-and-fetch", f"""for i in $(seq {pushes}); do
-t push git -C a push -q {http}/work.git c$i:refs/heads/main
-t fetch git -C b fetch -q {http}/work.git main:main; done""", pushes)
+t push git -C a push -q {http}/small.git c$i:refs/heads/main
+t fetch git -C b fetch -q {http}/small.git main:main; done""", pushes)
             go("push-and-fetch-ssh", f"""for i in $(seq {pushes + 1} {pushes + by_ssh}); do
-t push-ssh git -C a push -q {ssh}/work.git c$i:refs/heads/main
-t fetch-ssh git -C b fetch -q {ssh}/work.git main:main; done""", by_ssh)
-        go("push-row", f"for i in $(seq {pushes + by_ssh + 1} {pushes + by_ssh + many}); do t push-row git -C a push -q {http}/work.git c$i:refs/heads/main; done", many, wait=5 if quick else 90)
-        if not cycles:
-            prepare.create(server, token, "first")
-            with Sampler(server) as sampler:
-                go("push-first", f"t push-first git -C /sources/git.git push -q {http}/first.git main:refs/heads/main", wait=5 if quick else 90)
-            out |= {f"git/push-first/memory/{k}": v for k, v in sampler.most.items()}
+t push-ssh git -C a push -q {ssh}/small.git c$i:refs/heads/main
+t fetch-ssh git -C b fetch -q {ssh}/small.git main:main; done""", by_ssh)
+        go("push-row", f"for i in $(seq {pushes + by_ssh + 1} {pushes + by_ssh + many}); do t push-row git -C a push -q {http}/small.git c$i:refs/heads/main; done", many)
+    if "push-first" in which:
+        prepare.create(server, token, "first")
+        with Sampler(server) as sampler:
+            go("push-first", f"t push-first git -C /sources/git.git push -q {http}/first.git main:refs/heads/main")
+        out |= {f"git/push-first/memory/{k}": v for k, v in sampler.most.items()}
+    if "later" in which:
+        # A server of its own for each, so that nothing else is due in these 90 seconds.
+        prepare.create(server, token, "first")
+        go("push-first", f"git -C /sources/git.git push -q {http}/first.git main:refs/heads/main", wait=5 if quick else 90)
+        out = {k.replace("git/", "later/"): v for k, v in out.items()}
+    if "later-row" in which:
+        commits(http, "small", 50)
+        go("push-row", f"for i in $(seq 50); do git -C a push -q {http}/small.git c$i:refs/heads/main; done", 50, wait=5 if quick else 90)
+        out = {k.replace("git/", "later/"): v for k, v in out.items()}
     return out
 
 
-def git_part(server, tools):
-    """Each visit starts with the same data, because it changes them."""
-    server.start()
-    return git_operations(server, tools, ("push",) if server.variant.endswith("-durable") else ("clone", "push"))
+def git_part(*which):
+    """Each visit that pushes starts with the same data, because it changes them."""
+    def run(server, tools):
+        server.start()
+        return git_operations(server, tools, which)
+    return run
 
 
 def visit(variant, part, tools):
     """One server from start to stop. The programs that change something get a fresh copy of the data."""
     from .server import remove
-    changing = part in ("git", "cycles", "agents")
+    changing = part in ("push", "push-first", "later", "later-row", "cycles", "agents")
     base = plain_of(variant)
-    server = Server(variant, ssh=part == "git", cycles=part == "cycles", old_git=part == "old-git", state=f"{variant}-visit" if changing or variant != base else None)
+    server = Server(variant, ssh=part in ("clone", "push"), cycles=part == "cycles", old_git=part == "old-git", state=f"{variant}-visit" if changing or variant != base else None)
     if changing or variant != base:
         prepare.remove_and_copy(STATE / base, server.place)
     server.settings()
@@ -346,4 +380,8 @@ def agents_part(server, tools):
     return agents(server, tools)
 
 
-PARTS = {"web": web, "old-git": old_git, "browser": in_browser, "git": git_part, "agents": agents_part, "cycles": cycles}
+PARTS = {
+    "resources": resources, "pages": page_part, "browser": in_browser, "new-git": two_gits("new-git"), "old-git": two_gits("old-git"),
+    "clone": git_part("clone"), "push": git_part("push"), "push-first": git_part("push-first"), "later": git_part("later"), "later-row": git_part("later-row"),
+    "agents": agents_part, "cycles": cycles,
+}

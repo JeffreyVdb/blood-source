@@ -2,7 +2,7 @@
 //
 //   browser.mjs '{"address": …, "pages": [{"name", "path", "first", "last", "times"}], "mode": "time"}'
 //
-// "time" opens each page in a new profile and once more, "requests" writes down which requests a page
+// "time" opens each page in a new profile and once more, "once" only once, "requests" writes down which requests a page
 // makes on a server that has seen it before. The answer is one line of JSON.
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -138,6 +138,10 @@ const browser = await chromium.launch({
 });
 const out = { version: browser.version(), pages: {} };
 try {
+  // The browser itself is warm before the first page.
+  const first = await browser.newPage();
+  await first.goto(`${address}/api/v1/version`);
+  await first.close();
   for (const page of pages) {
     if (mode === "requests") {
       await open(browser, page, true);
@@ -146,7 +150,7 @@ try {
         .filter((r) => r.method === "GET" && r.url.startsWith(address) && !STATIC.test(r.type))
         .map((r) => [r.status, r.url.slice(address.length)]);
     } else {
-      const visits = await open(browser, page, true);
+      const visits = await open(browser, page, mode === "time");
       for (const visit of visits) delete visit.all;
       out.pages[page.name] = visits;
     }

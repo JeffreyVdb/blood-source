@@ -10,7 +10,6 @@ from .repos import git
 from .server import PORT
 
 SMALL_DIFF = "7ae23630c3ed012180edc88f0a9615a0d570a77c"
-WIDE_DIFF = "014c454799dbf281e634823c6134e8e95978df6f"
 # Of 20 page views, how many are of which page.
 MIX = {"home": 4, "home-small": 4, "file": 4, "history": 2, "diff": 2, "dir": 1, "history-file": 1, "blame": 1, "home-images": 1}
 
@@ -27,7 +26,6 @@ def pages(sources):
     return [
         {"name": "home", "path": "/ada/git", "first": "block-sha1", **entries("git")},
         {"name": "home-small", "path": "/ada/small", "first": "Makefile", **entries("small")},
-        {"name": "home-many", "path": "/ada/many", "first": "README.md", **entries("many")},
         {"name": "home-images", "path": "/ada/images", "first": "README.md", **entries("images")},
         {"name": "dir", "path": "/ada/git/src/branch/main/t", "first": "lib-httpd", **entries("git", "t")},
         {"name": "dir-many", "path": "/ada/many/src/branch/main/all", "first": "item-00005.txt", **entries("many", "all")},
@@ -35,7 +33,6 @@ def pages(sources):
         {"name": "history", "path": "/ada/git/commits/branch/main", "first": commits[4][:8], "last": commits[-1][:8], "times": 50},
         {"name": "history-file", "path": "/ada/git/commits/branch/main/Makefile", "first": makefile[:8], "last": makefile[:8], "times": 50},
         {"name": "diff", "path": f"/ada/git/commit/{SMALL_DIFF}", "first": "void parse_alternates"},
-        {"name": "diff-wide", "path": f"/ada/git/commit/{WIDE_DIFF}", "first": "waits to become part"},
         {"name": "blame", "path": "/ada/git/blame/branch/main/convert.c", "first": code.split('"')[1]},
     ]
 

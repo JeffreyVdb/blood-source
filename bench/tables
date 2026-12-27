@@ -20,7 +20,7 @@ DOCUMENT = ROOT / "docs" / "BENCHMARK.md"
 OURS, FORGEJO, GITEA = PLAIN = ("blood-source", "forgejo", "gitea")
 NAMES = {OURS: "Blood Source", FORGEJO: "Forgejo", GITEA: "Gitea"}
 ARCHES = {"amd64": "x86-64", "arm64": "arm64"}
-PAGES = ["home", "home-small", "home-many", "home-images", "dir", "dir-many", "file", "history", "history-file", "diff", "diff-wide", "blame"]
+PAGES = ["home", "home-small", "home-images", "dir", "dir-many", "file", "history", "history-file", "diff", "blame"]
 ONCE = ["file-once", "diff-once"]
 NO_CACHE = ("blood-source-nocache", FORGEJO, GITEA)
 
@@ -49,7 +49,9 @@ class Results:
         middle = statistics.median(found)
         out = {"median": middle, "min": min(found), "max": max(found), "runs": len(found)}
         low, _, high = statistics.quantiles(found, n=4, method="inclusive") if len(found) > 1 else (middle,) * 3
-        out["noisy"] = len(found) < 5 or (high - low > 0.25 * abs(middle))
+        # What is only counted does not depend on chance. Next to nothing may vary by any part of itself.
+        counted = name.startswith("agents/") and not name.endswith("/ms") or name.startswith("later/")
+        out["noisy"] = not counted and (len(found) < 4 or high - low > max(0.25 * abs(middle), 1 if name.startswith("idle/cpu") else 0))
         return out
 
 
@@ -59,7 +61,7 @@ def differ(a, b):
         return None
     if a["max"] >= b["min"] and b["max"] >= a["min"]:
         return 0
-    if abs(a["median"] - b["median"]) < 0.05 * min(abs(a["median"]), abs(b["median"])):
+    if abs(a["median"] - b["median"]) < 0.10 * min(abs(a["median"]), abs(b["median"])):
         return 0
     return -1 if a["median"] < b["median"] else 1
 
@@ -105,20 +107,20 @@ def verdict(r, where, name, better, variants=PLAIN):
     for other in variants[1:]:
         found = differ(r.get(where, name, variants[0]), r.get(where, name, other))
         if found is not None:
-            word = "no difference" if found == 0 else "better" if found == better else "worse"
+            word = "no clear difference" if found == 0 else "better" if found == better else "worse"
             parts.setdefault(word, []).append(NAMES[plain_of(other)])
     if not parts:
         return "–"
     if len(parts) == 1 and len(next(iter(parts.values()))) == 2:
         return next(iter(parts)) + (" than both" if "difference" not in next(iter(parts)) else "")
-    return ", ".join(f"no difference to {' and '.join(who)}" if word == "no difference" else f"{word} than {' and '.join(who)}" for word, who in parts.items())
+    return ", ".join(f"no clear difference to {' and '.join(who)}" if word == "no clear difference" else f"{word} than {' and '.join(who)}" for word, who in parts.items())
 
 
 def table(head, rows):
     return "\n".join(["| " + " | ".join(head) + " |", "|" + "---|" * len(head), *("| " + " | ".join(row) + " |" for row in rows)])
 
 
-def compare(r, rows, show, better=-1, variants=PLAIN, first="", wheres=ARCHES):
+def compare(r, rows, show, better=-1, variants=PLAIN, first="", wheres=ARCHES, judge=True):
     """One table with both architectures: a row for each name and architecture."""
     out = []
     for name, label in rows:
@@ -126,9 +128,11 @@ def compare(r, rows, show, better=-1, variants=PLAIN, first="", wheres=ARCHES):
             cells = [r.get(where, name, v) for v in variants]
             if any(cells):
                 shown = show[name] if isinstance(show, dict) else show
-                out.append([label, arch, *(cell(c, shown) for c in cells), verdict(r, where, name, better, variants)])
-                JUDGED.append((label, first, arch, name, out[-1][-1]))
-    return table([first, "", *(NAMES[plain_of(v)] for v in variants), "Blood Source is"], out)
+                out.append([label, arch, *(cell(c, shown) for c in cells)])
+                if judge:
+                    out[-1].append(verdict(r, where, name, better, variants))
+                    JUDGED.append((label, first, arch, name, out[-1][-1]))
+    return table([first, "", *(NAMES[plain_of(v)] for v in variants), *(["Blood Source is"] if judge else [])], out)
 
 
 JUDGED = []
@@ -136,7 +140,7 @@ CODE = "`{}`".format
 
 
 def start(r):
-    rows = [("start/first_answer_ms", "First answer"), ("start/first_page_ms", "First repository page")]
+    rows = [("start/first_answer_ms", "First answer")]
     return compare(r, rows, ms, first="Start until")
 
 
@@ -148,19 +152,19 @@ def lean(r, name, label, show):
 
 
 def lean_all(r):
-    parts = [("start/first_answer_ms", "Start until the first answer", ms), ("idle/anon", "Idle memory", size), ("load/mixed/memory/anon", "Memory under load", size), ("after/anon", "Memory 30 s after the load", size)]
+    parts = [("start/first_answer_ms", "Start until the first answer", ms), ("idle/anon", "Idle memory", size), ("load/mixed/memory/anon", "Memory under load", size), ("after/anon", "Memory 5 s after the load", size)]
     return "\n\n".join(lean(r, *p) for p in parts)
 
 
 def memory(r):
     rows = [("idle/anon", "Idle: allocated"), ("idle/file", "Idle: page cache"), ("idle/kernel", "Idle: kernel"),
             ("load/mixed/memory/anon", "Mixed load, highest: allocated"), ("load/mixed/memory/file", "Mixed load, highest: page cache"), ("load/mixed/memory/kernel", "Mixed load, highest: kernel"),
-            ("load/once/memory/anon", "Every page once, highest: allocated"), ("after/anon", "30 s after the load: allocated"), ("after/peak", "Highest of all, everything together")]
+            ("load/once/memory/anon", "Every page once, highest: allocated"), ("after/anon", "5 s after the load: allocated"), ("after/peak", "Highest of all, everything together")]
     return compare(r, rows, size, first="Memory")
 
 
-def pages(kind, show, first, variants=PLAIN):
-    return lambda r: compare(r, [(f"page/{p}/{kind}", CODE(p)) for p in PAGES + (ONCE if variants == PLAIN else [])], show, variants=variants, first=first)
+def pages(kind, show, first, variants=PLAIN, judge=True):
+    return lambda r: compare(r, [(f"page/{p}/{kind}", CODE(p)) for p in PAGES + (ONCE if variants == PLAIN else [])], show, variants=variants, first=first, judge=judge)
 
 
 def browser(which, moment, first, variants=PLAIN):
@@ -210,7 +214,7 @@ def git_time(r):
     return compare(r, [(f"git/{k}/ms", l) for k, l in GIT_OPS + PUSH_OPS], ms, first="Time")
 
 
-COSTS = [(k, l) for k, l in GIT_OPS] + [("push-first", "`push-first`, until settled"), ("push-first-later", "`push-first`, 90 s later"), ("push-row", "small push, until settled"), ("push-row-later", "small push, with what follows")]
+COSTS = [(k, l) for k, l in GIT_OPS] + [("push-first", "`push-first`"), ("push-row", "small push")]
 
 
 def git_cpu(r):
@@ -218,7 +222,7 @@ def git_cpu(r):
 
 
 def git_disk(r):
-    return compare(r, [(f"git/{k}/written_bytes", l) for k, l in COSTS[-4:]], size, first="Written to disk")
+    return compare(r, [(f"git/{k}/written_bytes", l) for k, l in COSTS[-2:]], size, first="Written to disk")
 
 
 def git_memory(r):
@@ -227,16 +231,20 @@ def git_memory(r):
 
 def durable(r):
     rows, show = [], {}
-    for k, l, form in (("git/push/ms", "`push`: time", ms), ("git/push-ssh/ms", "`push-ssh`: time", ms), ("git/push-first/ms", "`push-first`: time", ms), ("git/push-row-later/cpu_ms", "small push: CPU, with what follows", ms),
-                       ("git/push-first/cpu_ms", "`push-first`: CPU, until settled", ms), ("git/push-row/written_bytes", "small push: written", size)):
+    for k, l, form in (("git/push/ms", "`push`: time", ms), ("git/push-ssh/ms", "`push-ssh`: time", ms), ("git/push-row/cpu_ms", "small push: CPU, until settled", ms),
+                       ("git/push-row/written_bytes", "small push: written", size)):
         rows.append((k, l))
         show[k] = form
     return compare(r, rows, show, variants=(OURS, "forgejo-durable", "gitea-durable"), first="All with Git syncing everything")
 
 
 def old_git(r):
-    rows = [(f"{prefix}page/{p}/server_ms", f"`{p}`, Git {version}") for p in ("home", "dir", "dir-many") for prefix, version in (("", "2.54.1"), ("old-git/", "2.47.3"))]
-    return compare(r, rows, ms, variants=NO_CACHE, first="Server time, nothing kept")
+    rows = [(f"old-git/page/{p}/server_ms", f"`{p}`, Git 2.47.3") for p in ("home", "dir")]
+    new = []
+    for p in ("home", "dir"):
+        for where, arch in ARCHES.items():
+            new.append([f"`{p}`, Git 2.54.1", arch, cell(r.get(where, f"new-git/page/{p}/server_ms", NO_CACHE[0]), ms)])
+    return table(["Blood Source, nothing kept", "", "Server time"], new) + "\n\n" + compare(r, rows, ms, variants=NO_CACHE, first="Server time, nothing kept")
 
 
 def fixed(r, get, rows, show):
@@ -285,9 +293,20 @@ def outcomes(name):
     return make
 
 
+def later(r):
+    """What Blood Source does after a push, seen once."""
+    rows = []
+    for key, label in (("push-first", "First push of `git`"), ("push-row", "Each of 50 small pushes")):
+        for where, arch in ARCHES.items():
+            found = [r.get(where, f"later/{key}{end}/{what}", OURS) for what in ("cpu_ms", "written_bytes") for end in ("", "-later")]
+            if all(found):
+                rows.append([label, arch, *(show(v["median"]) for v, show in zip(found, (ms, ms, size, size)))])
+    return table(["Blood Source", "", "CPU until settled", "CPU 90 s later", "Written until settled", "Written 90 s later"], rows)
+
+
 def cycles(what):
     def make(r):
-        rows = [(f"page/{p}/{what}", CODE(p)) for p in PAGES + ONCE] + [(f"git/{k}/{what}", l) for k, l in (("clone", "`clone`"), ("shallow", "`shallow`"), ("clone-small", "`clone-small`"), ("push-row", "small push, until settled"), ("push-row-later", "small push, with what follows"))]
+        rows = [(f"page/{p}/{what}", CODE(p)) for p in PAGES + ONCE] + [(f"git/{k}/{what}", l) for k, l in (("clone", "`clone`"), ("shallow", "`shallow`"), ("clone-small", "`clone-small`"), ("push-row", "small push, until settled"))]
         return compare(r, rows, millions, first=what[0].upper() + what[1:], wheres={"workstation": "x86-64"}) if any(k[0] == "workstation" for k in r.values) else "Not measured."
     return make
 
@@ -319,23 +338,23 @@ def judged(word):
 TABLES = {
     "machines": machines, "start": start, "lean": lean_all, "memory": memory,
     "idle-cpu": lambda r: compare(r, [("idle/cpu_ms_per_s", "CPU for each second")], ms, first="Doing nothing"),
-    "page-time": pages("server_ms", ms, first="Server time"), "page-cpu": pages("cpu_ms", ms, first="CPU time for a page view"), "page-bytes": pages("bytes", size, first="Answers for a page view"),
+    "page-time": pages("server_ms", ms, first="Server time"), "page-cpu": pages("cpu_ms", ms, first="CPU time for a page view"), "page-bytes": pages("bytes", size, first="Answers for a page view", judge=False),
     "page-time-nocache": pages("server_ms", ms, "Server time, nothing kept", NO_CACHE), "page-cpu-nocache": pages("cpu_ms", ms, "CPU time for a page view, nothing kept", NO_CACHE),
     "visit-first-nocache": browser("visit", "first", "First visit, first screen, nothing kept", NO_CACHE), "visit-complete-nocache": browser("visit", "complete", "First visit, complete, nothing kept", NO_CACHE),
     "visit-first": browser("visit", "first", "First visit, first screen"), "visit-complete": browser("visit", "complete", "First visit, complete"), "visit-largest": browser("visit", "largest", "First visit, largest contentful paint"),
     "again-first": browser("again", "first", "Again, first screen"), "again-complete": browser("again", "complete", "Again, complete"), "after-start": browser_after, "travels": travels,
     "load-mixed": load("mixed"), "load-once": load("once", "16 at once, every page once"), "load-mixed-nocache": load("mixed", "16 at once, nothing kept", NO_CACHE), "limits": limits,
-    "git-time": git_time, "git-cpu": git_cpu, "git-disk": git_disk, "git-memory": git_memory, "durable": durable, "old-git": old_git,
+    "git-time": git_time, "git-cpu": git_cpu, "git-disk": git_disk, "git-memory": git_memory, "durable": durable, "later": later, "old-git": old_git,
     "sizes": sizes, "programs": programs,
     "agents-requests": agents("requests", plain), "agents-bytes": agents("bytes", size), "agents-tokens": agents("tokens", plain), "agents-time": agents("ms", ms),
     "private-token": outcomes("private-token"), "errors": outcomes("errors"),
     "cycles": cycles("cycles"), "instructions": cycles("instructions"),
 }
-LAST = {"worse": judged("worse"), "same": judged("no difference")}
+LAST = {"worse": judged("worse"), "same": judged("no clear difference")}
 
 SUMMARY = [
     ("start_ms", "start/first_answer_ms", "ms"), ("idle_memory_bytes", "idle/anon", "bytes"), ("load_memory_bytes", "load/mixed/memory/anon", "bytes"),
-    ("home_cpu_ms", "page/home/cpu_ms", "ms"), ("home_server_ms", "page/home/server_ms", "ms"), ("home_first_visit_ms", "browser/home/visit/first", "ms"),
+    ("home_cpu_ms", "page/home/cpu_ms", "ms"), ("home_first_visit_ms", "browser/home/visit/first", "ms"),
     ("clone_ms", "git/clone/ms", "ms"), ("push_first_ms", "git/push-first/ms", "ms"), ("push_ms", "git/push/ms", "ms"),
     ("file_once_server_ms", "page/file-once/server_ms", "ms"), ("diff_once_server_ms", "page/diff-once/server_ms", "ms"),
 ]
@@ -351,6 +370,7 @@ def summary(r):
         out["numbers"][name] = {"unit": unit} | {arch: {v: number(r.get(arch, key, v)) for v in PLAIN} for arch in ARCHES}
     for name, key in (("home_cpu_nocache_ms", "page/home/cpu_ms"), ("home_server_nocache_ms", "page/home/server_ms")):
         out["numbers"][name] = {"unit": "ms"} | {arch: {plain_of(v): number(r.get(arch, key, v)) for v in NO_CACHE} for arch in ARCHES}
+    out["numbers"]["idle_memory_lean_bytes"] = {"unit": "bytes"} | {arch: {plain_of(v): number(r.get(arch, "idle/anon", v)) for v in (OURS, "forgejo-lean", "gitea-lean")} for arch in ARCHES}
     out["numbers"]["repositories_bytes"] = {"unit": "bytes"} | {arch: {v: next((f["sizes"][v]["repositories"] for f in r.files if f["where"] == arch and v in f["sizes"]), None) for v in PLAIN} for arch in ARCHES}
     return json.dumps(out, indent=2) + "\n"
 

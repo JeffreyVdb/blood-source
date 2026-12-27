@@ -2,7 +2,7 @@
 """Measures Blood Source, Forgejo and Gitea as bench/TASKS.md says.
 
     scripts/build && bench/run --quick              a trial of everything, in some minutes; judges nothing
-    scripts/build && bench/run --parts web,old-git  7 rounds of these parts, for bench/results
+    scripts/build && bench/run --parts resources  5 rounds of these parts, for bench/results
 
 It needs podman (rootless), Node.js with web/node_modules (scripts/setup), a C compiler, git, and
 `tiktoken` for the part "agents". Nothing is installed on the machine. bench/run --clean removes what it
@@ -27,7 +27,13 @@ from lib.products import FORGEJO, GITEA, LOCK, NO_CACHE, OURS, PLAIN, VARIANTS, 
 
 LEAN = [v for v in VARIANTS if v.endswith("-lean")]
 DURABLE = [v for v in VARIANTS if v.endswith("-durable")]
-WHO = {"web": [*PLAIN, NO_CACHE, *LEAN], "old-git": [NO_CACHE, FORGEJO, GITEA], "browser": [*PLAIN, NO_CACHE], "git": PLAIN + DURABLE, "agents": PLAIN, "cycles": PLAIN}
+WHO = {
+    "resources": [*PLAIN, NO_CACHE, *LEAN], "pages": [*PLAIN, NO_CACHE], "browser": [*PLAIN, NO_CACHE], "new-git": [NO_CACHE], "old-git": [NO_CACHE, FORGEJO, GITEA],
+    "clone": PLAIN, "push": PLAIN + DURABLE, "push-first": PLAIN, "later": [OURS], "later-row": [OURS], "agents": PLAIN, "cycles": PLAIN,
+}
+# What does not depend on chance, and only says what the server does later.
+ONCE = ("later", "later-row")
+PAGES = {"resources", "pages", "new-git", "old-git", "cycles"}
 
 
 def stop_all():
@@ -45,8 +51,8 @@ def clean():
 
 def main():
     parse = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parse.add_argument("--parts", default="web,old-git,browser,git,agents", help="which, with commas between them")
-    parse.add_argument("--rounds", type=int, default=7)
+    parse.add_argument("--parts", default="resources,pages,browser,new-git,old-git,clone,push,push-first,later,later-row,agents", help="which, with commas between them")
+    parse.add_argument("--rounds", type=int, default=5)
     parse.add_argument("--quick", action="store_true", help="one round with few repeats, to see that it works")
     parse.add_argument("--variants", help="only these, with commas between them")
     parse.add_argument("--out", type=Path, default=ROOT / "build" / "bench" / "out", help="a directory for the JSON")
@@ -88,17 +94,19 @@ def main():
     os.sched_setaffinity(0, machine.CLIENT)
 
     tools = {"quick": said.quick, "sources": sources, "pages": pages.pages(sources), "once": parts.never_asked(sources), "requests": {}, "outcomes": {}}
-    if {"web", "old-git", "cycles"} & set(which):
-        for program in needed:
+    if PAGES & set(which):
+        for program in [v for v in (*PLAIN, NO_CACHE) if v in only and any(v in WHO[p] or plain_of(v) == v and p == "resources" for p in which if p in PAGES)]:
             say("Which requests the pages of", program, "make")
-            one = server.Server(program)
+            one = server.Server(program, state=plain_of(program))
             one.settings()
             one.start()
             try:
+                if program != NO_CACHE:
+                    parts.warm_up(one, tools)
                 tools["requests"][program] = pages.requests(tools["pages"])
             finally:
                 one.stop()
-    if {"git", "agents", "cycles"} & set(which):
+    if {"clone", "push", "push-first", "later", "later-row", "agents", "cycles"} & set(which):
         parts.client()
     result = {
         "begun": begun.strftime("%Y-%m-%dT%H:%MZ"), "quick": said.quick, "commit": commit, "dirty": dirty,
@@ -109,7 +117,8 @@ def main():
     dice = random.Random("bench order")
     again = 6
     for part in which:
-        for number in range(1 if said.quick else said.rounds):
+        for number in range(1 if said.quick or part in ONCE else said.rounds):
+            tools["round"] = number
             order = [v for v in WHO[part] if v in only]
             dice.shuffle(order)
             for place, variant in enumerate(order):
