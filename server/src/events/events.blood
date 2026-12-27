@@ -28,7 +28,7 @@ pub fn record(kind: str, repository: Option<i64>, account: Option<i64>, push: Op
         VALUES ($kind, $repository, $account, $push, $now, $detail) RETURNING id AS n".returning_one<Number>()?.n
 }
 
-@derive(sql.Row)
+@derive(Copy, sql.Row)
 priv struct Number { n: i64 }
 
 /// The next events for the part of the program called `consumer`, at most `most`, oldest first.

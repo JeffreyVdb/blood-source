@@ -1,0 +1,198 @@
+/// [[Pushes]] on the database and Git.
+namespace bs.pushes
+
+/// How long `propose` waits for another push to the same ref. That one is between the answer to its
+/// hook and the end of its process, so its client sends nothing any more.
+pub const WAIT_MS: i64 = 10_000
+priv const PAUSE_MS: i64 = 20
+
+/// What a push goes through.
+priv bundle Parts = { sql.Db, Git, Underway, bs.repositories.Locks, bs.repositories.Storage, std.sys.Clock }
+
+pub layer Pushes.Live: Pushes needs { Parts, bs.secrets.Secrets } {
+    fn begin(who: bs.access.Subject, repository: i64, via: Via) -> Begun fails { Failure } { begin_push(who, repository, via)? }
+    fn propose(push: i64, secret: str, quarantine: Option<str>, changes: Vec<Change>) fails { Failure } {
+        let running = Underway.find(push) ?? fail Failure.NotUnderWay
+        if !std.crypto.ct_eq(secret, running.secret) { fail Failure.NotUnderWay }
+        if !Underway.ask(push) { fail Failure.NotUnderWay }
+        announce(running, quarantine, changes)?
+    }
+    fn finish(push: i64) -> Outcome fails { Failure } { end(push, "refused")? }
+    fn abandon(push: i64) -> Outcome fails { Failure } { end(push, "failed")? }
+    fn change_refs(who: bs.access.Subject, repository: i64, changes: Vec<Change>) -> Outcome fails { Failure } { change_ourselves(who, repository, changes)? }
+    fn reconcile(repository: i64) -> u64 fails { Failure } { compare_alone(repository)? }
+    fn repair_open() -> Repaired fails { Failure } { repair_all_open()? }
+    fn reconcile_next(after: i64) -> Option<Compared> fails { Failure } { compare_next(after)? }
+}
+
+priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+priv fn database(e: sql.Error) -> Failure { Failure.Database(e) }
+priv fn run(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { q.exec() catch { e => fail database(e) } }
+
+/// Runs `body` in one transaction that writes. Neither Git nor a client is ever waited for in it.
+@inline
+priv fn write<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } fails { Failure, E } {
+    let tx = sql.Db.begin(.Immediate) catch { e => fail database(e) }
+    let done = false
+    defer { if !done { let _ = (try sql.Db.rollback(tx)).is_ok() } }
+    let out = body(tx)?
+    sql.Db.commit(tx) catch { e => fail database(e) }
+    done = true
+    out
+}
+
+/// The repository, if `who` may push to it.
+priv fn writable(who: bs.access.Subject, repository: i64) -> bs.repositories.Repository needs { sql.Db } fails { Failure } {
+    let found = bs.repositories.look_up(who, repository) catch { e => fail database(e) }
+    let .Some(k) = found else { fail Failure.NotFound }
+    match bs.access.decide(who, .WriteRepository, .Repository(k.facts)) {
+        .Allow => k.repository.clone(),
+        .Hide => fail Failure.NotFound,
+        .Refuse(reason) => fail Failure.Refused(reason),
+    }
+}
+
+priv fn path_of(key: str) -> str needs { bs.repositories.Storage } fails { Failure } {
+    bs.repositories.Storage.path(key) catch { bs.repositories.StorageFailed { reason } => fail Failure.Git { reason } }
+}
+
+@derive(Copy, sql.Row)
+priv struct Id { id: i64 }
+
+priv fn begin_push(who: bs.access.Subject, repository: i64, via: Via) -> Begun needs { Parts, bs.secrets.Secrets } fails { Failure } {
+    let secret = std.text.to_hex(bs.secrets.Secrets.random(32).into_vec())
+    // A comparison must not see the row without the entry in memory: it would take the push for
+    // one that a crash cut short.
+    bs.repositories.Locks.enter(repository)
+    defer bs.repositories.Locks.leave(repository)
+    let r = writable(who, repository)?
+    let path = path_of(r.storage_key)?
+    let (by, at) = (bs.repositories.doer(who), now())
+    let token: Option<i64> = if who is .Known { credential: .Token { id, .. }, .. } && id > 0 { .Some(id) } else { .None }
+    let (way, key): (str, Option<i64>) = match via { .Ssh { key } => ("ssh", .Some(key)), .Http => ("http", .None), .Api => ("api", .None) }
+    let row = sql"INSERT INTO pushes (repository_id, account_id, via, ssh_key_id, token_id, started_at, state)
+        VALUES ($repository, $by, $way, $key, $token, $at, 'open') RETURNING id".returning_one<Id>() catch { e => fail database(e) }
+    Underway.add(Running { push: row.id, repository, who: who.clone(), secret: secret.clone() })
+    Begun { push: row.id, secret, path }
+}
+
+/// Everything that can be said without looking at the repository. Leaves out what changes nothing.
+priv fn check(changes: [Change]) -> Vec<Change> fails { Failure } {
+    let seen: Set<str> = Set.new()
+    let out: Vec<Change> = []
+    for c in changes {
+        let name = c.name.clone()
+        // Git compares names as they are, but a file system need not.
+        let low = std.text.ascii_lower_str(name)
+        if low.starts_with("refs/blood-source/") || low.starts_with("refs/pull/") { fail Failure.ReservedRef { name } }
+        if !bs.repositories.is_ref_name(name) { fail Failure.BadRef { name } }
+        if !seen.insert(name.clone()) { fail Failure.TwiceInOne { name } }
+        for id in [c.old.clone(), c.new.clone()] {
+            if id is .Some(text) && !bs.repositories.is_object_id(text) { fail Failure.BadTarget { name } }
+        }
+        if c.old != c.new { out.push(Change { name, old: c.old.clone(), new: c.new.clone(), forced: c.new is .None }) }
+    }
+    out
+}
+
+priv fn announce(running: Running, quarantine: Option<str>, changes: [Change]) needs { Parts } fails { Failure } {
+    let wanted = check(changes)?
+    let path = path_of(writable(running.who, running.repository)?.storage_key)?
+    // This can take a while in a long history, so nobody waits for it.
+    for i in 0..wanted.len() {
+        if wanted[i].old is .Some(old) && wanted[i].new is .Some(new) {
+            let forced = Git.is_forced(path, quarantine, old, new) catch { GitFailed { reason } => fail Failure.Git { reason } }
+            wanted[i].forced = forced
+        }
+    }
+    let until = std.sys.Clock.now() + WAIT_MS.to_u64() * 1_000_000
+    while true {
+        let .Some(name) = try_announce(running, path, wanted)? else { return }
+        if std.sys.Clock.now() >= until { fail Failure.Busy { name } }
+        std.time.sleep(std.time.millis(PAUSE_MS))
+    }
+}
+
+/// Writes down what the push is about to do, or answers a ref that it has to wait for.
+priv fn try_announce(running: Running, path: str, wanted: [Change]) -> Option<str> needs { Parts } fails { Failure } {
+    let (push, repository) = (running.push, running.repository)
+    bs.repositories.Locks.enter(repository)
+    defer bs.repositories.Locks.leave(repository)
+    // It may have ended while this waited, and then nothing may be written for it any more.
+    if Underway.find(push) is .None { fail Failure.NotUnderWay }
+    // The upload may have taken hours, and rights change.
+    let _ = writable(running.who, repository)?
+    if blocked(open_pushes(repository)?, push, wanted) is .Some(name) { return .Some(name.clone()) }
+    // Records what happened to these refs before, so that the table has their present values.
+    let compared = compare(repository, .None)?
+    if outdated(compared.refs, wanted) is .Some(name) { fail Failure.Outdated { name: name.clone() } }
+    keep_replaced(path, push, wanted)?
+    write({ tx => provide { sql.InTx(tx) } { insert_proposed(push, wanted)? } })?
+    .None
+}
+
+/// Names what the push deletes or replaces, so that it can be brought back for a while.
+priv fn keep_replaced(path: str, push: i64, wanted: [Change]) needs { Git, std.sys.Clock } fails { Failure } {
+    let at = now()
+    let kept: Vec<Kept> = []
+    for c in wanted {
+        if c.forced && c.old is .Some(old) {
+            kept.push(Kept { name: "refs/blood-source/kept/$at-$push-${kept.len()}", target: old.clone() })
+        }
+    }
+    if kept.is_empty() { return }
+    Git.keep(path, kept) catch { GitFailed { reason } => fail Failure.Git { reason } }
+}
+
+priv fn insert_proposed(push: i64, wanted: [Change]) needs { sql.Db } fails { Failure } {
+    for c in wanted {
+        let _ = run(sql"INSERT INTO proposed_changes (push_id, name, old_target, new_target, is_forced)
+            VALUES ($push, ${c.name}, ${c.old}, ${c.new}, ${c.forced})")?
+    }
+}
+
+@derive(sql.Row)
+priv struct PushRow { repository_id: i64, state: str }
+
+/// Closes a push whose process is gone. `unchanged` is its state if it changed nothing.
+priv fn end(push: i64, unchanged: str) -> Outcome needs { Parts } fails { Failure } {
+    let row = sql"SELECT repository_id, state FROM pushes WHERE id = $push".query_opt<PushRow>() catch { e => fail database(e) }
+    let .Some(p) = row else {
+        // The repository was purged, and its pushes with it.
+        let _ = Underway.remove(push)
+        fail Failure.NotFound
+    }
+    let repository = p.repository_id
+    bs.repositories.Locks.enter(repository)
+    defer bs.repositories.Locks.leave(repository)
+    // Inside the lock, so that nobody else closes it in between and calls it something else. If
+    // the comparison fails, the push is over all the same, and the next one closes it.
+    let _ = Underway.remove(push)
+    let _ = compare(repository, .Some((push, unchanged.clone())))?
+    Outcome { push, changes: changes_of(push)? }
+}
+
+@derive(sql.Row)
+priv struct ChangeRow { name: str, old_target: Option<str>, new_target: Option<str>, is_forced: bool }
+
+priv fn changes_of(push: i64) -> Vec<Change> needs { sql.Db } fails { Failure } {
+    let rows = sql"SELECT c.name, c.old_target, c.new_target, c.is_forced FROM ref_changes c JOIN events e ON e.id = c.event_id
+        WHERE e.push_id = $push ORDER BY c.name".query_as<ChangeRow>() catch { e => fail database(e) }
+    [Change { name: r.name.clone(), old: r.old_target.clone(), new: r.new_target.clone(), forced: r.is_forced } for r in rows]
+}
+
+priv fn change_ourselves(who: bs.access.Subject, repository: i64, changes: [Change]) -> Outcome needs { Parts, bs.secrets.Secrets } fails { Failure } {
+    let begun = begin_push(who, repository, .Api)?
+    let done = try {
+        let running = Underway.find(begun.push) ?? fail Failure.NotUnderWay
+        // There is no hook, so nobody else may ask for it either.
+        let _ = Underway.ask(begun.push)
+        announce(running, .None, changes)?
+        let ours = check(changes)?
+        Git.change(begun.path, ours) catch { GitFailed { reason } => fail Failure.Git { reason } }
+    }
+    // Whatever Git said, the comparison finds what is true.
+    let outcome = end(begun.push, if done.is_ok() { "refused" } else { "failed" })?
+    if done is .Err(e) && outcome.changes.is_empty() { fail e.clone() }
+    outcome
+}

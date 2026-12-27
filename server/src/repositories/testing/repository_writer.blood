@@ -1,0 +1,177 @@
+/// A program for `tests/repositories`: it creates, changes, deletes and purges repositories with
+/// the real services and the real `git`, and reports what came to an end. It is not part of
+/// `blood-source`.
+///
+///     repository_writer work DIR THREADS    start as a server does, then work until killed
+///     repository_writer settle DIR          only start, compare everything, purge, and end
+///
+/// It prints `ready` after the start, and `C`, `R`, `D` with a repository, or `P` with a
+/// repository, a push and what it changed, only after the call for it returned.
+namespace bs.testing.repository_writer
+
+/// The person that all repositories belong to.
+priv const ANN: i64 = 1
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, std.tasks.PoolTasks, bs.pushes.Underway.Live, bs.repositories.Locks.Live } {
+        let args = std.os.args()
+        if args.len() < 2 {
+            say("usage: repository_writer work|settle DIR [THREADS]")
+            return 2
+        }
+        let store = bs.store.open(args[1], .{ wait_ms: 20000 }) catch {
+            e => {
+                say("refused ${e.explain()}")
+                return 1
+            },
+        }
+        let (db, l) = (store.handle(), store.layout().clone())
+        let started = start(db, l)
+        if started && args[0] == "work" {
+            let threads = if args.len() > 2 { std.num.parse_u64(args[2]) ?? 4 } else { 4 }
+            let _ = std.tasks.run_workers(threads) { who => work(db, l, who) }
+        }
+        bs.store.Store.close(move store)
+        if started { 0 } else { 1 }
+    }
+}
+
+/// One call for one line, so that lines of several threads do not mix.
+priv fn say(line: str) needs { std.sys.Stdio } { let _ = (try std.sys.Stdio.write_out("$line\n")).is_ok() }
+
+/// Runs `git` and answers what it prints.
+priv fn git(args: [str], input: str) -> str needs { std.sys.Process } fails { bs.pushes.GitFailed } {
+    // Blood cannot give a child its input in one call.
+    let c = std.sys.command("sh")
+    for a in ["-c", "input=$$1; shift; printf %s \"$$input\" | git \"$$@\"", "sh"] { std.sys.arg(mut c, a) }
+    std.sys.arg(mut c, input)
+    for a in args { std.sys.arg(mut c, a) }
+    c.env = .Some(["PATH=/usr/bin:/bin:/usr/local/bin", "HOME=/nonexistent", "GIT_CONFIG_GLOBAL=/dev/null", "GIT_CONFIG_NOSYSTEM=1",
+        "GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@example.org", "GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@example.org"])
+    let out = std.sys.Process.run_status(c) catch { e => fail bs.pushes.GitFailed { reason: "$e" } }
+    if !(out.status is .Code { code } && code == 0) { fail bs.pushes.GitFailed { reason: "git: ${out.stderr}" } }
+    out.stdout.clone()
+}
+
+/// Git for the services. It does not sync: a kill does not lose what the system has.
+priv layer PlainGit: bs.repositories.Git, bs.pushes.Git needs { std.sys.Process } {
+    fn init(path: str, branch: str) fails { bs.repositories.StorageFailed } { stored(["init", "-q", "--bare", "--template=", "-b", branch.clone(), path.clone()])? }
+    fn set_head(path: str, branch: str) fails { bs.repositories.StorageFailed } { stored(["-C", path.clone(), "symbolic-ref", "HEAD", "refs/heads/$branch"])? }
+    fn refs(path: str) -> bs.pushes.Refs fails { bs.pushes.GitFailed } {
+        let targets: Map<str, str> = Map.new()
+        for line in git(["-C", path.clone(), "for-each-ref", "--format=%(objectname) %(refname)"], "")?.lines() {
+            let at = line.find(" ") ?? continue
+            if !line[at + 1..line.len()].starts_with("refs/blood-source/") { targets.insert(line[at + 1..line.len()].clone(), line[0..at].clone()) }
+        }
+        bs.pushes.Refs { head: git(["-C", path.clone(), "symbolic-ref", "HEAD"], "")?.trim().clone(), targets }
+    }
+    fn sync(path: str, names: [str]) fails { bs.pushes.GitFailed } { () }
+    fn is_forced(path: str, quarantine: Option<str>, old: str, new: str) -> bool fails { bs.pushes.GitFailed } {
+        (try git(["-C", path.clone(), "merge-base", "--is-ancestor", old.clone(), new.clone()], "")).is_err()
+    }
+    fn keep(path: str, refs: [bs.pushes.Kept]) fails { bs.pushes.GitFailed } {
+        let lines = ""
+        for k in refs { lines.push("create ${k.name} ${k.target}\n") }
+        let _ = git(["-C", path.clone(), "update-ref", "--stdin"], lines)?
+    }
+    fn change(path: str, changes: [bs.pushes.Change]) fails { bs.pushes.GitFailed } {
+        let lines = ""
+        for c in changes { lines.push("update ${c.name} ${c.new ?? NOTHING} ${c.old ?? NOTHING}\n") }
+        let _ = git(["-C", path.clone(), "update-ref", "--stdin"], lines)?
+    }
+}
+
+priv const NOTHING: str = "0000000000000000000000000000000000000000"
+
+priv fn stored(args: [str]) needs { std.sys.Process } fails { bs.repositories.StorageFailed } {
+    let _ = git(args, "") catch { bs.pushes.GitFailed { reason } => fail bs.repositories.StorageFailed { reason } }
+}
+
+/// Good enough for names of directories in a test. Nothing here needs the other operations.
+priv layer PlainSecrets: bs.secrets.Secrets needs { std.sys.Random } {
+    fn random(count: u64) -> std.bytes.Bytes {
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(std.sys.Random.bytes(count) ?? [])
+        out
+    }
+    fn digest(bytes: [u8]) -> std.bytes.Bytes { std.bytes.Bytes.new() }
+    fn hash_password(password: str) -> str fails { bs.secrets.Busy } { "" }
+    fn check_password(password: str, hash: Option<str>) -> bool fails { bs.secrets.Busy } { false }
+}
+
+priv bundle Around = { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, csqlite.Sys, bs.pushes.Underway, bs.repositories.Locks }
+
+/// What a server does before and after it begins to serve.
+priv fn start(db: bs.store.Handle, l: bs.store.Layout) -> bool needs { Around } {
+    provide { bs.store.Database(db), PlainGit, PlainSecrets, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live, bs.pushes.Pushes.Live } {
+        let person = try sql"INSERT INTO accounts (id, kind, name, name_key, created_at, updated_at) VALUES ($ANN, 'person', 'ann', 'ann', 1, 1)
+            ON CONFLICT DO NOTHING".exec()
+        if person is .Err(e) { say("E start $e") }
+        let stop = std.tasks.CancelSource.new()
+        defer stop.close()
+        let open = try bs.pushes.Pushes.repair_open()
+        let all = try bs.pushes.reconcile_all(stop.token())
+        let purged = try bs.repositories.Repositories.purge()
+        let fine = open is .Ok(a) && a.problems.is_empty() && all is .Ok(b) && b.problems.is_empty() && b.changes == 0 && purged is .Ok(c) && c.problems.is_empty()
+        say(if fine { "ready" } else { "E start $open $all $purged" })
+        fine
+    }
+}
+
+/// Creates a repository, changes its refs, and deletes every other one for good.
+priv fn work(db: bs.store.Handle, l: bs.store.Layout, who: u64) needs { Around } {
+    let rng = std.rand.seeded(std.sys.Clock.now() + who)
+    provide { bs.store.Database(db), PlainGit, PlainSecrets, bs.repositories.Storage.On(l), bs.repositories.Repositories.Live, bs.pushes.Pushes.Live } {
+        while true {
+            let done = try round(l, mut rng)
+            if done is .Err(e) { say("E $e") }
+        }
+    }
+}
+
+/// Any failure in words.
+@derive(Eq, Show)
+priv struct Trouble { what: str }
+
+priv fn round(l: bs.store.Layout, mut rng: std.rand.Rng) needs { sql.Db, std.sys.Stdio, std.sys.Process, bs.repositories.Repositories, bs.pushes.Pushes } fails { Trouble } {
+    let ann = bs.access.Subject.Known { account: bs.access.Account { id: ANN, is_admin: false, belongs_to: .None }, credential: .Person }
+    let r = bs.repositories.Repositories.create(ann, bs.repositories.New { name: "r${rng.next()}" }) catch { e => fail Trouble { what: "create $e" } }
+    say("C ${r.id}")
+    let path = l.repository(r.storage_key)
+    let now: Map<str, str> = Map.new()
+    for n in 0u64..3 {
+        let changes: Vec<bs.pushes.Change> = []
+        for name in ["refs/heads/main", "refs/heads/dev", "refs/tags/v1"] {
+            if rng.below(2) == 0 { continue }
+            let new: Option<str> = if now.contains(name) && rng.below(3) == 0 { .None } else { .Some(commit(path, now.lookup(name), "$n $name")?) }
+            changes.push(bs.pushes.Change { name: name.clone(), old: now.lookup(name), new })
+        }
+        if changes.is_empty() { continue }
+        let done = bs.pushes.Pushes.change_refs(ann, r.id, changes) catch { e => fail Trouble { what: "change $e" } }
+        let words: Vec<str> = ["P", "${r.id}", "${done.push}"]
+        for c in done.changes {
+            words.push("${c.name}=${c.new ?? "-"}")
+            if c.new is .Some(target) { now.insert(c.name.clone(), target.clone()) } else { let _ = now.remove(c.name) }
+        }
+        say(std.text.join(words, " "))
+    }
+    let _ = bs.repositories.Repositories.rename(ann, r.id, "${r.name}-done") catch { e => fail Trouble { what: "rename $e" } }
+    say("R ${r.id}")
+    if rng.below(2) == 0 { return }
+    say("d ${r.id}")
+    bs.repositories.Repositories.delete(ann, r.id) catch { e => fail Trouble { what: "delete $e" } }
+    let id = r.id
+    let _ = sql"UPDATE repositories SET purge_after = 1 WHERE id = $id".exec() catch { e => fail Trouble { what: "age $e" } }
+    let gone = bs.repositories.Repositories.purge() catch { e => fail Trouble { what: "purge $e" } }
+    // Another thread may be removing the same directory, or hold the lock for one.
+    if !gone.problems.is_empty() { fail Trouble { what: "purge $gone" } }
+    say("D ${r.id}")
+}
+
+/// A commit with no files, on top of `parent` or of nothing.
+priv fn commit(path: str, parent: Option<str>, words: str) -> str needs { std.sys.Process } fails { Trouble } {
+    let args: Vec<str> = ["-C", path.clone(), "commit-tree", "-m", words.clone()]
+    if parent is .Some(p) { args.push("-p"); args.push(p.clone()) }
+    let done = try { args.push(git(["-C", path.clone(), "hash-object", "-t", "tree", "-w", "--stdin"], "")?.trim().clone()); git(args, "")? }
+    match done { .Ok(id) => id.trim().clone(), .Err(e) => fail Trouble { what: "$e" } }
+}

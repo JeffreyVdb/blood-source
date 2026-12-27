@@ -10,11 +10,11 @@ Decided for phase 2 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 - What is not allowed by a line in that function is denied.
 - `Hide` answers exactly like something that does not exist: same status, same body, no redirect. Whoever may not read a repository gets `Hide`, for every action. `Refuse` (403) is only for people who may see it.
 - Git over HTTP answers 401 to a stranger for private and for missing repositories alike, because `git` asks for a password only then. With credentials, both are 404.
-- Lists and counts are filtered in SQL by the same rules (`bs.access.visible_repositories`), and a test compares that filter with `decide`.
+- Lists and counts are filtered in SQL by the same rules (`bs.access.visible_repositories`, true exactly when `decide` allows `ReadRepository`), and a test compares that filter with `decide`.
 
 **Permission on a repository** is the highest of:
 - site administrator: `Owner`
-- the owner itself: `Owner`
+- the owner itself, and the person an owning agent belongs to: `Owner`. Otherwise an agent, which has at most what its person has, could not read its own repositories
 - role in the owning organisation: owner → `Owner`, writer → `Write`, reader → `Read`
 - collaborator: `Read`, `Write` or `Admin`
 - anybody, on a public repository: `Read`
@@ -24,7 +24,7 @@ Decided for phase 2 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 **Then it is limited:**
 - An agent has at most what the person it belongs to has. It gets nothing by itself: give it a role or make it a collaborator. It never administers the site.
 - A token has scopes, named as in Forgejo: `read:repository`, `write:repository`, `read:user`, `write:user`, `read:organization`, `write:organization`, `read:admin`, `write:admin`, `read:issue`, `write:issue`, `read:misc`, `all` and so on. A token may be limited to named repositories. Others then look to it as they look to a stranger.
-- An archived repository takes no changes except unarchiving, transferring and deleting.
+- An archived repository takes no changes except unarchiving, transferring and deleting. Renaming one, or making it public, needs `AdminRepository` besides `OwnRepository`, and that is refused while it is archived.
 - A disabled account, an agent of a disabled person, and an expired token or session are nobody at all: 401.
 
 Tokens, passwords, SSH keys, sessions and identities can be changed with a session, a password or the command line, never with a token.
@@ -101,27 +101,36 @@ One function, `bs.pushes.receive`, does this for SSH and HTTP.
 
 1. `bs.access` allows it. A row in `pushes` with state `open` is committed.
 2. `git receive-pack` runs. Its input goes from the client through a pipe, never held as a whole. New objects are in Git's quarantine.
-3. The `pre-receive` hook asks the server over `control.sock`. The server refuses names under `refs/blood-source/` and `refs/pull/`. For each ref that is deleted or forced it keeps the old commit in `refs/blood-source/kept/<milliseconds>-<push>-<n>`, durably. Then it commits the proposed changes to `proposed_changes`, and answers yes. Phase 4 puts protected branches here.
+3. The `pre-receive` hook asks the server over `control.sock`, with a secret that only this push has and that the server keeps in memory only. The server refuses names under `refs/blood-source/` and `refs/pull/`, invalid names, `HEAD`, and two changes of one ref. It looks at the rights again, because an upload can take hours. While another push is between its own step 3 and 7 with one of the same refs, this one waits, for ten seconds at most. Then the server compares the repository as in step 7, and refuses a ref that is not what the client thinks it is. For each ref that is deleted or forced it keeps the old commit in `refs/blood-source/kept/<milliseconds>-<push>-<n>`, durably. Then it commits the proposed changes to `proposed_changes`, and answers yes. Phase 4 puts protected branches here.
 4. From the moment the hook asked, nothing that Git says is passed to the client yet.
 5. Git moves the objects in and updates the refs. The process ends.
-6. The server syncs the directories that Git changed, because Git syncs files but not the entries of refs in their directories.
-7. In one transaction: compare the refs with the table `refs`, write `ref_changes` and an event, update `refs`, close the push.
+6. The server compares the refs with the table `refs`, and syncs the directories of those that differ, because Git syncs files but not the entries of refs in their directories.
+7. In one transaction: write `ref_changes` and an event, update `refs`, close the push.
 8. Now the client gets Git's answer. **So whatever a client was told is on disk, in Git and in the database.** If step 6 or 7 fails, the connection is cut, and the outcome is unknown to the client, which is the truth.
 
 A crash in between leaves an open push. At the next start, before anything is served, the refs of those repositories are compared with the table and the missing changes are written, attributed by `proposed_changes`. A change that nobody proposed gets the account `NULL` and the state `repaired`. After that, all other repositories are compared in the background, which also covers a restored backup.
+
+**Why every change is found, once, with the right author.** From the yes to its hook until it is closed, a push has its refs to itself. Before it gets them, everything that happened to them is recorded. So there is never more than one push that can change a ref, nor more than one change of it that is not recorded, and comparing two values is enough, also when a ref goes from A to B and back. A test goes through every order of two and three pushes, with a crash at every step (`server/src/pushes/attribute_tests.blood`).
+
+- A lock in memory for each repository covers the comparison and steps 3, 6 and 7. Nobody holds it while a client sends data or `git receive-pack` runs.
+- Git reads its refs one after the other, so the answer can mix two moments. That does no harm: the refs of a push that is under way are not looked at, that push records them itself, and all others stand still.
+- If a comparison fails, nothing is written. The push counts as over, and the next comparison closes it.
+- All of this needs the processes of a push to be gone when the server calls `finish` or `abandon`, and to die with the server. Whoever starts them has to see to that.
+- The same comparison points `HEAD` to `repositories.default_branch`, in case a crash came between the two.
 
 Changes of refs by the API go the same way, without hooks: `bs.pushes.change_refs`.
 
 ## Events
 
-`events` is the only thing later phases read: an increasing number, a kind, the repository, the account, the time, and details in `ref_changes`. Each consumer keeps its position in `event_consumers` and moves it in the same transaction as its own work. So nothing is missed and nothing happens twice.
+`events` is the only thing later phases read: an increasing number, a kind, the repository, the account, the time, and details in `ref_changes`. Each consumer keeps its position in `event_consumers` and moves it in the same transaction as its own work (`bs.events.unread` and `advance`). So nothing is missed and nothing happens twice.
 
 ## Repositories on disk
 
 `<data>/repositories/<k[0..2]>/<k>.git`, `k` being 32 random hexadecimal digits from `repositories.storage_key`. Renaming and transferring change only the database.
 
-- **Create:** make it in `<data>/tmp`, sync, move it to its place, then commit the row. A crash leaves a directory that nobody refers to; `doctor` names it.
-- **Delete:** sets `deleted_at` and `purge_after` (30 days). Undelete clears them. Purging commits a row in `purges` together with the deletion of the repository's row, then removes the directory, then the row in `purges`.
+- **Create:** make it in `<data>/tmp`, sync, move it to its place, then commit the row. A crash leaves a directory in `tmp`, which the next start deletes, or one in its place that nobody refers to; `doctor` names that one. If the row is refused, the directory goes the way of a purge.
+- **Redirects:** earlier names of owners and repositories lead to the present ones, for those who may read the repository. For others there is nothing. Whatever takes a name ends its redirect.
+- **Delete:** sets `deleted_at` and `purge_after` (30 days). Undelete clears them. Purging commits a row in `purges` together with the deletion of the repository's row, then removes the directory, then the row in `purges`. If a backup holds `maintenance.lock`, the directory waits for the next time.
 - Git's configuration of each repository comes from the server with every command (`-c`), not from files that a push could change. `core.fsync=all`, `core.fsyncMethod=fsync`, `receive.fsckObjects=true`, `transfer.hideRefs=refs/blood-source/`, `receive.unpackLimit=1`, `gc.auto=0`, `maintenance.auto=false`, `core.logAllRefUpdates=always`, `uploadpack.allowFilter=true`.
 
 ## Maintenance

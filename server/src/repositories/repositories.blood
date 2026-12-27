@@ -1,0 +1,293 @@
+/// Repositories: finding, listing, creating and changing them. What is in them is for `bs.vcs`,
+/// and what is pushed to them for `bs.pushes`.
+///
+/// Every operation that somebody asks for takes the [[bs.access.Subject]] and asks
+/// [[bs.access.decide]] itself, in the transaction that does the work. What the subject may not
+/// know of fails with [[Failure.NotFound]], as if it did not exist.
+namespace bs.repositories
+
+/// A repository, as one subject sees it. Times are in milliseconds since 1970.
+@derive(Eq, Show)
+pub struct Repository {
+    pub id: i64,
+    pub owner_id: i64,
+    /// The names of the owner and of the repository, as they are now.
+    pub owner: str,
+    pub name: str,
+    pub description: str,
+    pub website: str,
+    pub is_private: bool,
+    pub default_branch: str,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub pushed_at: Option<i64>,
+    /// Bytes on disk, as last measured.
+    pub size: i64,
+    pub archived_at: Option<i64>,
+    pub deleted_at: Option<i64>,
+    /// When a deleted one goes for good.
+    pub purge_after: Option<i64>,
+    /// For showing, not for deciding.
+    pub permission: bs.access.Permission,
+    /// The name of its directory. For [[Storage]], never for people.
+    pub storage_key: str,
+}
+
+/// The answer to a name.
+@derive(Eq, Show)
+pub struct Found {
+    pub repository: Repository,
+    /// The name is an earlier one. Web addresses should redirect to the current one.
+    pub moved: bool,
+}
+
+/// What a list is sorted by. Equal ones are in the order in which they were created.
+@derive(Copy, Eq, Show)
+pub enum Sort { Name, Created, Updated, Pushed, Size }
+
+/// Which repositories somebody wants to see. The defaults are all that they may see.
+@derive(Eq, Show)
+pub struct Filter {
+    /// The name of an account.
+    pub owner: Option<str> = .None,
+    /// Part of the name of the repository.
+    pub text: str = "",
+    pub is_private: Option<bool> = .None,
+    pub is_archived: Option<bool> = .None,
+    pub sort: Sort = Sort.Name,
+    pub descending: bool = false,
+    /// From 1.
+    pub page: u64 = 1,
+    /// At most [[MOST_ON_PAGE]].
+    pub limit: u64 = MOST_ON_PAGE,
+}
+
+pub const MOST_ON_PAGE: u64 = 50
+
+/// One page of a list.
+@derive(Eq, Show)
+pub struct Listing {
+    pub items: Vec<Repository>,
+    /// How many there are on all pages.
+    pub total: i64,
+}
+
+/// A repository that somebody wants.
+@derive(Eq, Show)
+pub struct New {
+    /// The name of an account. `None` is the one who asks.
+    pub owner: Option<str> = .None,
+    pub name: str,
+    pub description: str = "",
+    pub website: str = "",
+    pub is_private: bool = true,
+    pub default_branch: str = "main",
+}
+
+/// What to change. `None` leaves something as it is.
+@derive(Eq, Show)
+pub struct Change {
+    pub description: Option<str> = .None,
+    pub website: Option<str> = .None,
+    pub default_branch: Option<str> = .None,
+    pub is_private: Option<bool> = .None,
+}
+
+/// What somebody can be given. Owning is not among it: for that, transfer the repository.
+@derive(Copy, Eq, Show)
+pub enum Grant { Read, Write, Admin }
+
+@derive(Eq, Show)
+pub struct Collaborator {
+    pub account_id: i64,
+    pub name: str,
+    pub permission: Grant,
+}
+
+/// What [[Repositories.purge]] did.
+@derive(Eq, Show)
+pub struct Purged {
+    /// How many directories are gone.
+    pub gone: u64,
+    /// How many have to wait, because a backup is running.
+    pub waiting: u64,
+    /// What went wrong with others, for the log. They are tried again the next time.
+    pub problems: Vec<str>,
+}
+
+@derive(Eq, Show)
+pub enum Failure {
+    /// There is none, or the subject may not know of it.
+    NotFound,
+    Refused(bs.access.Reason),
+    BadName(bs.names.BadName),
+    /// The owner has another repository of this name.
+    NameTaken,
+    TooLong { field: str, most: u64 },
+    BadWebsite,
+    BadBranch,
+    /// The default branch has to exist, unless the repository is empty.
+    NoSuchBranch,
+    /// There is no such account, or the subject may not know of it.
+    NoSuchAccount,
+    /// A repository can go to oneself or to an organisation.
+    BadReceiver,
+    /// Organisations and the owner cannot be collaborators.
+    BadCollaborator,
+    /// The disk or Git refused. The reason is for the log: it has paths in it.
+    Storage { reason: str },
+    Database(sql.Error),
+}
+
+/// What happened and what to do, in words for whoever asked.
+pub fn Failure.message(f: Failure) -> str {
+    match f {
+        .NotFound => "There is no such repository.",
+        .Refused(reason) => explain(reason),
+        .BadName(bad) => bad.message(),
+        .NameTaken => "There is already a repository of this name. Choose another one.",
+        .TooLong { field, most } => "The $field is longer than $most bytes.",
+        .BadWebsite => "The website has to begin with http:// or https://.",
+        .BadBranch => "This cannot be the name of a branch.",
+        .NoSuchBranch => "There is no such branch. Push it first.",
+        .NoSuchAccount => "There is no such account.",
+        .BadReceiver => "A repository can be transferred to yourself or to an organisation.",
+        .BadCollaborator => "Organisations and the owner cannot be collaborators.",
+        .Storage { .. } => "The server could not change the files of the repository. Its log says why.",
+        .Database(_) => "The database did not answer. Try again.",
+    }
+}
+
+/// Why something visible is refused, in words for whoever asked.
+pub fn explain(reason: bs.access.Reason) -> str {
+    match reason {
+        .SignIn => "Sign in first.",
+        .Permission => "You do not have the permission for this.",
+        .TokenScope { needs } => {
+            let area = std.text.ascii_lower_str("${needs.area}")
+            "This token lacks the scope ${if needs.write { "write" } else { "read" }}:$area."
+        },
+        .InPerson => "This needs a signed-in person, not a token or a key.",
+        .Archived => "The repository is archived. Unarchive it first.",
+    }
+}
+
+pub service Repositories {
+    /// Finds a repository by the names of its owner and itself, current or earlier, and checks that
+    /// `who` may do `action` to it.
+    fn find(who: bs.access.Subject, owner: str, name: str, action: bs.access.Action) -> Found fails { Failure };
+    /// As `find`, by its number.
+    fn get(who: bs.access.Subject, id: i64, action: bs.access.Action) -> Repository fails { Failure };
+    /// Those that `who` may read. An unknown owner has none.
+    fn list(who: bs.access.Subject, filter: Filter) -> Listing fails { Failure };
+
+    fn create(who: bs.access.Subject, new: New) -> Repository fails { Failure };
+    fn update(who: bs.access.Subject, id: i64, change: Change) -> Repository fails { Failure };
+    fn archive(who: bs.access.Subject, id: i64, archived: bool) -> Repository fails { Failure };
+    /// The old name leads to the repository until another one takes it.
+    fn rename(who: bs.access.Subject, id: i64, name: str) -> Repository fails { Failure };
+    /// Gives it to `receiver`, the name of the subject itself or of an organisation where the
+    /// subject may create repositories.
+    fn transfer(who: bs.access.Subject, id: i64, receiver: str) -> Repository fails { Failure };
+
+    fn collaborators(who: bs.access.Subject, id: i64) -> Vec<Collaborator> fails { Failure };
+    /// Adds one, or changes what they may do.
+    fn set_collaborator(who: bs.access.Subject, id: i64, account: str, grant: Grant) fails { Failure };
+    /// Fine if they are none.
+    fn remove_collaborator(who: bs.access.Subject, id: i64, account: str) fails { Failure };
+
+    /// Hides it from everybody. For [[GRACE_DAYS]] days it can come back.
+    fn delete(who: bs.access.Subject, id: i64) fails { Failure };
+    /// Deleted ones of an owner that `who` may undelete, the latest first.
+    fn deleted(who: bs.access.Subject, owner: str) -> Vec<Repository> fails { Failure };
+    /// Brings one back, under another name if `name` says so. Its old name may be taken.
+    fn undelete(who: bs.access.Subject, id: i64, name: Option<str>) -> Repository fails { Failure };
+
+    /// Removes for good what was deleted long enough ago. For the server itself, in the background.
+    /// Also finishes what a crash cut short.
+    fn purge() -> Purged fails { Failure };
+}
+
+/// How long a deleted repository can come back.
+pub const GRACE_DAYS: i64 = 30
+priv const DAY_MS: i64 = 86_400_000
+
+/// [[Repositories]] on the database and the disk.
+pub layer Repositories.Live: Repositories needs { sql.Db, Storage, Locks, bs.secrets.Secrets, std.sys.Clock } {
+    fn find(who: bs.access.Subject, owner: str, name: str, action: bs.access.Action) -> Found fails { Failure } { find_by_name(who, owner, name, action)? }
+    fn get(who: bs.access.Subject, id: i64, action: bs.access.Action) -> Repository fails { Failure } { allowed(who, id, action)? }
+    fn list(who: bs.access.Subject, filter: Filter) -> Listing fails { Failure } { list_visible(who, filter)? }
+    fn create(who: bs.access.Subject, new: New) -> Repository fails { Failure } { create_new(who, new)? }
+    fn update(who: bs.access.Subject, id: i64, change: Change) -> Repository fails { Failure } { change_settings(who, id, change)? }
+    fn archive(who: bs.access.Subject, id: i64, archived: bool) -> Repository fails { Failure } {
+        write({ tx => provide { sql.InTx(tx) } { set_archived(who, id, archived)? } })?
+    }
+    fn rename(who: bs.access.Subject, id: i64, name: str) -> Repository fails { Failure } {
+        write({ tx => provide { sql.InTx(tx) } { rename_in(who, id, name)? } })?
+    }
+    fn transfer(who: bs.access.Subject, id: i64, receiver: str) -> Repository fails { Failure } {
+        write({ tx => provide { sql.InTx(tx) } { transfer_in(who, id, receiver)? } })?
+    }
+    fn collaborators(who: bs.access.Subject, id: i64) -> Vec<Collaborator> fails { Failure } { list_collaborators(who, id)? }
+    fn set_collaborator(who: bs.access.Subject, id: i64, account: str, grant: Grant) fails { Failure } {
+        write({ tx => provide { sql.InTx(tx) } { give(who, id, account, grant)? } })?
+    }
+    fn remove_collaborator(who: bs.access.Subject, id: i64, account: str) fails { Failure } {
+        write({ tx => provide { sql.InTx(tx) } { take_away(who, id, account)? } })?
+    }
+    fn delete(who: bs.access.Subject, id: i64) fails { Failure } {
+        write({ tx => provide { sql.InTx(tx) } { mark_deleted(who, id)? } })?
+    }
+    fn deleted(who: bs.access.Subject, owner: str) -> Vec<Repository> fails { Failure } { list_deleted(who, owner)? }
+    fn undelete(who: bs.access.Subject, id: i64, name: Option<str>) -> Repository fails { Failure } {
+        write({ tx => provide { sql.InTx(tx) } { bring_back(who, id, name)? } })?
+    }
+    fn purge() -> Purged fails { Failure } { purge_all()? }
+}
+
+/// Runs `body` as one transaction that writes. It holds the only writer from the start, so what
+/// `body` reads stays true until the end. `body` gets the number for `provide { sql.InTx(tx) }`.
+@inline
+priv fn write<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } fails { Failure, E } {
+    let tx = sql.Db.begin(.Immediate) catch { e => fail Failure.Database(e) }
+    let done = false
+    defer { if !done { let _ = (try sql.Db.rollback(tx)).is_ok() } }
+    let out = body(tx)?
+    sql.Db.commit(tx) catch { e => fail Failure.Database(e) }
+    done = true
+    out
+}
+
+priv fn now() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / 1_000_000 }
+
+/// Runs a statement that changes rows, and says how many.
+priv fn run(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } { q.exec() catch { e => fail Failure.Database(e) } }
+
+/// As [[run]], for a statement that gives a repository its name.
+priv fn run_named(q: sql.Query) -> i64 needs { sql.Db } fails { Failure } {
+    q.exec() catch {
+        sql.Error.UniqueViolation => fail Failure.NameTaken,
+        e => fail Failure.Database(e),
+    }
+}
+
+/// Fails unless the verdict is to allow it.
+priv fn require(v: bs.access.Verdict) fails { Failure } {
+    match v {
+        .Allow => (),
+        .Hide => fail Failure.NotFound,
+        .Refuse(reason) => fail Failure.Refused(reason),
+    }
+}
+
+/// The account that did something, for the record. The one who runs the server has no row.
+pub fn doer(who: bs.access.Subject) -> Option<i64> {
+    match who {
+        .Known { account, .. } if account.id > 0 => .Some(account.id),
+        _ => .None,
+    }
+}
+
+priv fn note(kind: str, id: i64, who: bs.access.Subject, detail: str) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let _ = bs.events.record("repository.$kind", .Some(id), doer(who), .None, detail) catch { e => fail Failure.Database(e) }
+}

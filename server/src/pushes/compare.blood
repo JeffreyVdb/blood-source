@@ -1,0 +1,157 @@
+/// Comparing Git with the table `refs`, and writing down what differs.
+namespace bs.pushes
+
+/// What a comparison saw and did.
+priv struct Comparison {
+    /// The refs in Git. Except for those of running pushes, the table has the same ones now.
+    refs: Map<str, str>,
+    /// How many changes it wrote.
+    written: u64,
+}
+
+@derive(sql.Row)
+priv struct RepositoryRow { storage_key: str, default_branch: str }
+
+/// Compares a repository and closes the pushes in it that are over. Only while holding its lock,
+/// and never in a transaction. `ending` is a push that ends right now, and its state in case it
+/// changed nothing.
+///
+/// 1. Which pushes are running is read first. One that ends meanwhile is still counted as running,
+///    which is safe: it compares again itself.
+/// 2. Then the refs in Git. Nobody of ours changes any but those of running pushes, and those are
+///    not looked at.
+/// 3. Then the disk: what is written down has to be there after a power cut.
+/// 4. Then one transaction. If anything fails or the server dies before it is over, nothing
+///    is written, and the next comparison finds the same again.
+priv fn compare(repository: i64, ending: Option<(i64, str)>) -> Comparison needs { sql.Db, Git, Underway, bs.repositories.Storage, std.sys.Clock } fails { Failure } {
+    let row = sql"SELECT storage_key, default_branch FROM repositories WHERE id = $repository".query_opt<RepositoryRow>() catch { e => fail database(e) }
+    let .Some(r) = row else { fail Failure.NotFound }
+    let path = path_of(r.storage_key)?
+    let open = open_pushes(repository)?
+    let git = Git.refs(path) catch { GitFailed { reason } => fail Failure.Git { reason } }
+    if git.head != "refs/heads/${r.default_branch}" {
+        // A crash came between the database and Git when somebody chose another default branch.
+        bs.repositories.Storage.set_head(r.storage_key, r.default_branch) catch { bs.repositories.StorageFailed { reason } => fail Failure.Git { reason } }
+    }
+    let found = attribute(known_refs(repository)?, git.targets, open)
+    mark_forced(path, mut found.unknown)?
+    let names = names_in(found)
+    if !names.is_empty() { Git.sync(path, names) catch { GitFailed { reason } => fail Failure.Git { reason } } }
+    if !names.is_empty() || !found.ended.is_empty() {
+        write({ tx => provide { sql.InTx(tx) } { write_findings(repository, found, ending)? } })?
+    }
+    Comparison { refs: git.targets.clone(), written: names.len() }
+}
+
+/// Nobody asked Git about these before. If it cannot tell, the old value counts as replaced.
+priv fn mark_forced(path: str, mut changes: Vec<Change>) needs { Git } fails { Failure } {
+    for i in 0..changes.len() {
+        if changes[i].old is .Some(old) {
+            let forced = match changes[i].new {
+                .Some(new) => Git.is_forced(path, .None, old, new) catch { GitFailed { reason } => fail Failure.Git { reason } },
+                .None => true,
+            }
+            changes[i].forced = forced
+        }
+    }
+}
+
+priv fn names_in(f: Findings) -> Vec<str> {
+    let out: Vec<str> = [c.name.clone() for c in f.unknown]
+    for e in f.ended { for c in e.changes { out.push(c.name.clone()) } }
+    out
+}
+
+@derive(sql.Row)
+priv struct RefRow { name: str, target: str }
+
+priv fn known_refs(repository: i64) -> Map<str, str> needs { sql.Db } fails { Failure } {
+    let rows = sql"SELECT name, target FROM refs WHERE repository_id = $repository".query_as<RefRow>() catch { e => fail database(e) }
+    let out: Map<str, str> = Map.new()
+    for r in rows { out.insert(r.name.clone(), r.target.clone()) }
+    out
+}
+
+@derive(sql.Row)
+priv struct ProposedRow { push_id: i64, name: str, old_target: Option<str>, new_target: Option<str>, is_forced: bool }
+
+/// The pushes that are open in the database, by number, with what they announced.
+priv fn open_pushes(repository: i64) -> Vec<Open> needs { sql.Db, Underway } fails { Failure } {
+    let running = Underway.of(repository)
+    let ids = sql"SELECT id FROM pushes WHERE repository_id = $repository AND state = 'open' ORDER BY id".query_as<Id>() catch { e => fail database(e) }
+    if ids.is_empty() { return [] }
+    let rows = sql"SELECT c.push_id, c.name, c.old_target, c.new_target, c.is_forced FROM proposed_changes c
+        JOIN pushes p ON p.id = c.push_id WHERE p.repository_id = $repository AND p.state = 'open' ORDER BY c.push_id, c.name"
+        .query_as<ProposedRow>() catch { e => fail database(e) }
+    let out: Vec<Open> = []
+    for i in ids {
+        let proposed = [Change { name: r.name.clone(), old: r.old_target.clone(), new: r.new_target.clone(), forced: r.is_forced } for r in rows if r.push_id == i.id]
+        out.push(Open { push: i.id, running: running.contains(i.id), proposed })
+    }
+    out
+}
+
+/// Writes the findings of one comparison, all or none.
+priv fn write_findings(repository: i64, found: Findings, ending: Option<(i64, str)>) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let at = now()
+    for e in found.ended {
+        let push = e.push
+        let state = if !e.changes.is_empty() { "done" } else if ending is .Some((p, unchanged)) && p == push { unchanged.clone() } else { "failed" }
+        let _ = run(sql"UPDATE pushes SET state = $state, finished_at = $at WHERE id = $push")?
+        let _ = run(sql"DELETE FROM proposed_changes WHERE push_id = $push")?
+        if !e.changes.is_empty() { write_event(repository, push, e.changes, at)? }
+    }
+    if found.unknown.is_empty() { return }
+    let row = sql"INSERT INTO pushes (repository_id, via, started_at, finished_at, state)
+        VALUES ($repository, 'repair', $at, $at, 'repaired') RETURNING id".returning_one<Id>() catch { e => fail database(e) }
+    write_event(repository, row.id, found.unknown, at)?
+}
+
+/// One event with its changes. The table `refs` follows.
+priv fn write_event(repository: i64, push: i64, changes: [Change], at: i64) needs { sql.Db, std.sys.Clock } fails { Failure } {
+    let by = sql"SELECT account_id FROM pushes WHERE id = $push".scalar_opt<i64>() catch { e => fail database(e) }
+    let event = bs.events.record("push", .Some(repository), by, .Some(push), "{}") catch { e => fail database(e) }
+    for c in changes {
+        let _ = run(sql"INSERT INTO ref_changes (event_id, name, old_target, new_target, is_forced)
+            VALUES ($event, ${c.name}, ${c.old}, ${c.new}, ${c.forced})")?
+        let _ = match c.new {
+            .Some(target) => run(sql"INSERT INTO refs (repository_id, name, target) VALUES ($repository, ${c.name}, $target)
+                ON CONFLICT (repository_id, name) DO UPDATE SET target = excluded.target")?,
+            .None => run(sql"DELETE FROM refs WHERE repository_id = $repository AND name = ${c.name}")?,
+        }
+    }
+    let _ = run(sql"UPDATE repositories SET pushed_at = $at WHERE id = $repository")?
+    let _ = run(sql"INSERT INTO maintenance (repository_id, pushes_since) VALUES ($repository, 1)
+        ON CONFLICT (repository_id) DO UPDATE SET pushes_since = maintenance.pushes_since + 1")?
+}
+
+/// Compares one repository that nobody else is in.
+priv fn compare_alone(repository: i64) -> u64 needs { Parts } fails { Failure } {
+    bs.repositories.Locks.enter(repository)
+    defer bs.repositories.Locks.leave(repository)
+    compare(repository, .None)?.written
+}
+
+/// As [[compare_alone]]. One repository that is broken must not keep the others from being
+/// compared, but a database that fails ends it.
+priv fn compare_one(repository: i64) -> Compared needs { Parts } fails { Failure } {
+    match try compare_alone(repository) {
+        .Ok(missing) => Compared { repository, missing, problem: .None },
+        // It was purged a moment ago.
+        .Err(.NotFound) => Compared { repository, missing: 0, problem: .None },
+        .Err(.Git { reason }) => Compared { repository, missing: 0, problem: .Some(reason.clone()) },
+        .Err(e) => fail e,
+    }
+}
+
+priv fn repair_all_open() -> Repaired needs { Parts } fails { Failure } {
+    let ids = sql"SELECT DISTINCT repository_id AS id FROM pushes WHERE state = 'open' ORDER BY repository_id".query_as<Id>() catch { e => fail database(e) }
+    let out = Repaired { repositories: 0, changes: 0, problems: [] }
+    for i in ids { add(mut out, compare_one(i.id)?) }
+    out
+}
+
+priv fn compare_next(after: i64) -> Option<Compared> needs { Parts } fails { Failure } {
+    let next = sql"SELECT id FROM repositories WHERE id > $after ORDER BY id LIMIT 1".scalar_opt<i64>() catch { e => fail database(e) }
+    match next { .Some(id) => .Some(compare_one(id)?), .None => .None }
+}

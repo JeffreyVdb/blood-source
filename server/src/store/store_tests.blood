@@ -68,12 +68,18 @@ test "a first start makes everything, and a second one changes nothing" {
         }
         assert std.sys.Fs.stat(dir)?.mode & 511 == 448
         assert std.sys.Fs.stat(std.path.join(dir, "blood-source.db"))?.mode & 511 == 384
+        assert std.sys.Fs.stat(std.path.join(dir, "repositories"))?.mode & 511 == 448
         assert identity(dir)? == Identity.Of(id.clone())
         // Only what the program makes itself goes away, and a link is not followed.
         for name in ["left over", "new.db", "snapshot.db-wal", "snapshot.dbx"] { std.sys.write_text(std.path.join(dir, "tmp/$name"), "x")? }
         std.sys.Fs.symlink(std.path.join(dir, "blood-source.db"), std.path.join(dir, "tmp/new.db-wal"))?
+        // Also a repository that was not finished, but nothing that a link in it leads to.
+        let key = "0123456789abcdef0123456789abcdef"
+        for name in ["$key.git", "0123.git"] { std.sys.Fs.make_dir_all(std.path.join(dir, "tmp/$name/refs"))? }
+        std.sys.Fs.symlink(std.path.join(dir, "snapshots"), std.path.join(dir, "tmp/$key.git/link"))?
         assert refusal(dir, migrations()) is .None
-        assert [e.name.clone() for e in std.sys.Fs.list(std.path.join(dir, "tmp"))?] == ["left over", "new.db-wal", "snapshot.dbx"]
+        assert [e.name.clone() for e in std.sys.Fs.list(std.path.join(dir, "tmp"))?] == ["0123.git", "left over", "new.db-wal", "snapshot.dbx"]
+        assert std.sys.Fs.exists(std.path.join(dir, "snapshots"))?
         assert snapshots(dir)?.len() == 0
         assert instance_in(dir)? == id
     }
@@ -157,6 +163,12 @@ test "a missing database is not replaced while its snapshots are there" {
         assert refusal(tmp.path(), second()) is .Some(.DatabaseGone { .. })
         assert !std.sys.Fs.exists(tmp.join("blood-source.db")?)?
         std.sys.Fs.remove_tree(tmp.join("snapshots")?)?
+        // Repositories show that there was one, too.
+        std.sys.Fs.remove(tmp.join("installation")?)?
+        std.sys.Fs.make_dir_all(tmp.join("repositories/ab")?)?
+        assert refusal(tmp.path(), second()) is .Some(.DatabaseGone { trace, .. }) && trace.ends_with("repositories")
+        std.sys.Fs.remove_tree(tmp.join("repositories/ab")?)?
+        std.sys.write_text(tmp.join("installation")?, identity_text("0123456789abcdef0123456789abcdef"))?
         // An empty file is as good as none, and so is a database without tables.
         std.sys.write_text(tmp.join("blood-source.db")?, "")?
         assert refusal(tmp.path(), second()) is .Some(.DatabaseGone { .. })
@@ -187,7 +199,7 @@ test "a directory that others can write to is refused, and so is a file" {
         assert refusal(open_dir, migrations()) is .Some(.WritableByOthers { mode: 504, .. })
         let _ = std.sys.Process.run(std.sys.Command { args: ["700", open_dir.clone()], ..std.sys.command("chmod") })?
         assert refusal(open_dir, migrations()) is .None
-        for name in ["tmp", "snapshots"] {
+        for name in ["tmp", "snapshots", "repositories"] {
             let inner = std.path.join(open_dir, name)
             let _ = std.sys.Process.run(std.sys.Command { args: ["720", inner.clone()], ..std.sys.command("chmod") })?
             assert refusal(open_dir, migrations()) is .Some(.WritableByOthers { path, mode: 464 }) && path == inner
