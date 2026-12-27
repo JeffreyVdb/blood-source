@@ -44,7 +44,7 @@ bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed,
 
 /// The checks run on a fresh store, because `Site` needs one.
 priv fn ask(r: httpd.Request, db: bs.store.Handle) -> httpd.Reply needs { httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random } fails { http.RouteConflict } {
-    provide { Site(db) } { r.send()? }
+    provide { Site(db, "") } { r.send()? }
 }
 
 test "answers on a real store" {

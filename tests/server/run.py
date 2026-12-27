@@ -448,6 +448,11 @@ class Stop(Case):
         self.assertGreater(time.monotonic() - began, .8)
         self.assertEqual(server.log()[-1]["msg"], "stopped")
 
+    def test_signal_right_after_the_start(self):
+        # Whoever reads that the server listens may stop it at once.
+        for _ in range(20):
+            self.stop(self.serve())
+
     def test_second_signal(self):
         server = self.serve()
         self.slow(server)

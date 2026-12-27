@@ -152,6 +152,7 @@ pub fn serve(move listener: Listener, stopper: Stopper, config: Config = Config 
         returned: std.sync.Channel.unbounded<Parked>(),
     }
     let control = stopper.control
+    Site.started()
     scope {
         let workers = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
         for _ in 0..config.workers {

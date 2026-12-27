@@ -73,14 +73,16 @@ priv fn answer_unknown(mut call: httpd.Call) needs { Services } fails { httpd.Er
 priv fn is_api(path: str) -> bool { path == "/api" || path.starts_with("/api/") }
 
 /// Everything that Blood Source answers over HTTP, on an open store. This is the one place that
-/// gives handlers their services.
-pub layer Site(db: bs.store.Handle): httpd.Site needs { httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random } {
+/// gives handlers their services. `address` is where it listens, for the log.
+pub layer Site(db: bs.store.Handle, address: str): httpd.Site needs { httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random } {
     let stop_told: std.sync.Shared<std.sync.Atomic<u32>> = new_flag()
     defer release_flag(move stop_told)
 
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for r in all_routes() { b.add(r.method, r.path, r.id, r.policy)? }
     }
+
+    fn started() { std.Log.log(.Info, "serve", "listening", [.Str("address", address)]) }
 
     fn handle(mut call: httpd.Call) fails { httpd.Error } {
         provide { bs.store.Database(db), bs.store.WriterOf(db), bs.system.System.Live, bs.assets.Embedded } {

@@ -56,11 +56,10 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
         },
     }
     log_opened(store.migrated())
-    std.Log.log(.Info, "serve", "listening", [.Str("address", address)])
 
     let stopper = httpd.Stopper.new()
     let limits = httpd.Config { workers: config.http.workers, drain_ms: config.http.drain_seconds * 1000 }
-    let served = provide { bs.web.Site(store.handle()) } { try httpd.serve(move listener, stopper, limits) }
+    let served = provide { bs.web.Site(store.handle(), address) } { try httpd.serve(move listener, stopper, limits) }
     stopper.release()
     // Last, when no request can use it any more. This also moves the log of SQLite into its file.
     bs.store.Store.close(move store)
