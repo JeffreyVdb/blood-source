@@ -9,8 +9,15 @@ const NO_STYLE = 'Inline styles are not allowed. Use a class, or setProperty in 
 /** Other languages come later, so what depends on one is in one file. */
 const ONE_LANGUAGE = 'Numbers, dates and the language are up to src/app/language.ts.';
 
+/** Words that a translator could not reach. A single letter, a key or a sign is none. */
+const NO_WORDS = 'Texts are in locales/en-GB.po. See locales/README.md.';
+const WORDS = '/\\p{L}{2}/u';
+/** Attributes and properties that people read or hear. */
+const SAID =
+  '/^(title|alt|placeholder|label|aria-label|aria-description|aria-roledescription|aria-valuetext|hint|about|words|text|action|saved|heading|explain|group)$/';
+
 export default tseslint.config(
-  { ignores: ['dist'] },
+  { ignores: ['dist', 'src/texts'] },
   tseslint.configs.recommended,
   { files: ['**/*.{ts,tsx}'], ...solid },
   {
@@ -32,6 +39,27 @@ export default tseslint.config(
           message: ONE_LANGUAGE,
         },
         { selector: 'NewExpression[callee.object.name="Intl"]', message: ONE_LANGUAGE },
+        { selector: `JSXText[value=${WORDS}]`, message: NO_WORDS },
+        {
+          selector: `:matches(JSXElement, JSXFragment) > JSXExpressionContainer > :matches(Literal[value=${WORDS}], TemplateLiteral)`,
+          message: NO_WORDS,
+        },
+        {
+          selector: `:matches(JSXElement, JSXFragment) > JSXExpressionContainer > :matches(ConditionalExpression, LogicalExpression) > Literal[value=${WORDS}]`,
+          message: NO_WORDS,
+        },
+        {
+          selector: `JSXAttribute[name.name=${SAID}] Literal[value=/\\p{L}{2}.* |^\\p{Lu}\\p{Ll}/u]`,
+          message: NO_WORDS,
+        },
+        {
+          selector: `Property[key.name=${SAID}] > Literal[value=/\\p{L}{2}.* |^\\p{Lu}\\p{Ll}/u]`,
+          message: NO_WORDS,
+        },
+        {
+          selector: `:matches(JSXAttribute[name.name=${SAID}], Property[key.name=${SAID}]) TemplateElement[value.raw=/\\p{L}{2}/u]`,
+          message: NO_WORDS,
+        },
       ],
     },
   },

@@ -110,6 +110,7 @@ install_web() {
 # Builds the web interface and packs it for the server.
 build_web() {
     install_web
+    "$root/scripts/pack-i18n"
     (cd "$root/web" && npm run build)
     "$root/scripts/pack-web"
 }

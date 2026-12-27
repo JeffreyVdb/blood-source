@@ -1,14 +1,15 @@
+import { DIRECTION, LANGUAGE } from '#texts/language';
+
 /**
  * The language of the interface, and everything that is written in its way: numbers and dates. No
  * other file names a language or uses `Intl` or `toLocaleString`, and the linter says so. The day
  * and the hour are those of the clock of whoever looks.
  */
-const LANGUAGE = 'en-GB';
 
 /** Says on the document which language it is in, and in which direction it is written. */
 export function setDocumentLanguage(root: HTMLElement = document.documentElement): void {
   root.lang = LANGUAGE;
-  root.dir = 'ltr';
+  root.dir = DIRECTION;
 }
 
 /** Whether lines begin at the right, as in Arabic. */
@@ -63,3 +64,12 @@ const relativeDay = later(() => new Intl.RelativeTimeFormat(LANGUAGE, { numeric:
 /** '3 weeks ago', 'yesterday', 'in 2 hours' */
 export const distance = (count: number, unit: Intl.RelativeTimeFormatUnit) =>
   (unit === 'day' ? relativeDay() : relative()).format(count, unit);
+
+const plurals = later(() => new Intl.PluralRules(LANGUAGE));
+/** Which plural form a number takes. Only for the modules that scripts/pack-i18n makes. */
+export const form = (count: number) => plurals().select(count);
+
+/** What a text can have in it. A number is written in the way of the language. */
+export type Value = string | number;
+/** Only for the modules that scripts/pack-i18n makes. */
+export const say = (value: Value) => (typeof value === 'number' ? number(value) : value);

@@ -1,3 +1,4 @@
+import { fileURLToPath } from 'node:url';
 import solid from '@solidjs/vite-plugin';
 import { defineConfig } from 'vitest/config';
 import { budget } from './build/budget.ts';
@@ -10,7 +11,22 @@ const server = process.env.BLOOD_SOURCE_URL ?? 'http://127.0.0.1:3000';
 /** What the router loads for `/{owner}/{repo}`. */
 const REPOSITORY = ['src/features/repository/RepoFrame.tsx', 'src/features/source/HomePage.tsx'];
 
+/**
+ * `BLOOD_SOURCE_TEXTS=../build/texts-en-XA` builds with the texts of a made-up language, which
+ * `scripts/pack-i18n --made-up` writes for the tests.
+ */
+const texts = process.env.BLOOD_SOURCE_TEXTS;
+const inPlace = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+
 export default defineConfig({
+  resolve: {
+    alias: texts
+      ? [
+          { find: /^#texts\/(.*)$/, replacement: `${inPlace(texts)}/$1.ts` },
+          { find: /^#app\/(.*)$/, replacement: `${inPlace('src/app')}/$1.ts` },
+        ]
+      : [],
+  },
   plugins: [
     solid(),
     fixedFiles(),

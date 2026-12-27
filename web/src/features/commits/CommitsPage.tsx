@@ -1,5 +1,6 @@
 import { useLocation } from '@solidjs/router';
-import { number } from '../../app/language';
+import * as common from '#texts/common';
+import * as t from '#texts/commits';
 import { createEffect, createMemo, For, onSettled, Show } from 'solid-js';
 import { forget, pageAddress } from '../../api/page';
 import { usePatience } from '../../api/patient';
@@ -24,7 +25,7 @@ import './history.css';
 export default function CommitsPage() {
   const page = usePage<CommitsData>();
   return (
-    <Answered page={page()} waiting={<RowsShape title="Commits" />}>
+    <Answered page={page()} waiting={<RowsShape title={t.title} />}>
       {(data) => <Commits data={data()} />}
     </Answered>
   );
@@ -34,14 +35,14 @@ function Commits(props: { data: CommitsData }) {
   const list = createMemo(() => loadedFor(props.data));
   const title = () => {
     const { point, path } = props.data;
-    if (path) return `History of ${path}`;
-    return point ? `Commits at ${pointName(point)}` : 'Commits of all branches';
+    if (path) return t.titleOfPath({ path });
+    return point ? t.titleAt({ point: pointName(point) }) : t.titleOfAll;
   };
   usePatience(() => !props.data.complete || (!props.data.path && !props.data.graph));
   const all = () => `${repoAddress(props.data.repo)}/graph`;
   useActions(() => [
     {
-      words: 'Show the commits of all branches',
+      words: t.showAll,
       group: `${props.data.repo.owner}/${props.data.repo.name}`,
       icon: 'branch',
       to: all(),
@@ -54,7 +55,7 @@ function Commits(props: { data: CommitsData }) {
         <RefSwitcher
           repo={props.data.repo}
           point={props.data.point ?? undefined}
-          words="All branches"
+          words={t.allBranches}
           to={(point) => pointAddress(props.data.repo, point, props.data.path, 'commits')}
         />
         <Show when={props.data.path ? props.data.point : null}>
@@ -70,20 +71,20 @@ function Commits(props: { data: CommitsData }) {
                 href={pointAddress(props.data.repo, point(), props.data.path)}
               >
                 <Icon name={props.data.kind === 'dir' ? 'folder' : 'file'} />
-                {props.data.kind === 'dir' ? 'Open the directory' : 'Open the file'}
+                {props.data.kind === 'dir' ? t.openDirectory : t.openFile}
               </a>
             )}
           </Show>
           <Show when={!props.data.path && props.data.point && props.data.repo.branches > 1}>
             <a class="button quiet" href={all()}>
               <Icon name="branch" />
-              All branches
+              {t.allBranches}
             </a>
           </Show>
         </div>
       </div>
       <Show when={props.data.path && !props.data.kind}>
-        <p class="muted">It is no longer there. This is its history until it was deleted.</p>
+        <p class="muted">{t.gone}</p>
       </Show>
       <Show when={props.data.path} fallback={<CommitList repo={props.data.repo} list={list()} />}>
         <Days data={props.data} list={list()} />
@@ -140,19 +141,19 @@ function More(props: { list: Loaded; isWhole: boolean }) {
   return (
     <div class="list-end" ref={(element) => (end = element)}>
       <Show when={state() === 'changed'}>
-        <p role="status">The history has changed in the meantime.</p>
+        <p role="status">{t.changed}</p>
         <button
           class="button quiet"
           type="button"
           onClick={() => forget(pageAddress(location.pathname))}
         >
-          Show it as it is now
+          {t.showNew}
         </button>
       </Show>
       <Show when={state() === 'wrong'}>
         <p role="alert">{props.list.wrong()}</p>
         <button class="button quiet" type="button" onClick={load}>
-          Try again
+          {common.tryAgain}
         </button>
       </Show>
       <Show when={state() === 'more'}>
@@ -162,15 +163,11 @@ function More(props: { list: Loaded; isWhole: boolean }) {
           aria-busy={props.list.busy() ? 'true' : 'false'}
           onClick={load}
         >
-          Show more commits
+          {t.more}
         </button>
       </Show>
       <Show when={state() === 'end' && props.list.count() > 20}>
-        <p class="muted small">
-          {props.isWhole
-            ? `These are all ${number(props.list.count())} commits.`
-            : 'There was no time to look further back.'}
-        </p>
+        <p class="muted small">{props.isWhole ? t.end({ count: props.list.count() }) : t.noTime}</p>
       </Show>
     </div>
   );

@@ -38,10 +38,19 @@ def main():
     if not found.stdout.strip():
         sys.exit("No Chrome found. Install google-chrome-stable, or set CHROME to the path of one.")
     example.accounts.BINARY = Path(sys.argv[1]).resolve()
+    build_made_up()
     with ThreadPoolExecutor(1) as pool:
         beside = pool.submit(on_an_example, [[HISTORY]], history.check, None, history=True)
         failed = on_an_example([TESTS, [SPEED]], None, beside.result, big=60_000)
         return int(failed or beside.result())
+
+
+def build_made_up():
+    """The interface with the texts of a made-up language, for languages.mjs."""
+    web = HERE.parents[1] / "web"
+    subprocess.run(["node", str(HERE.parents[1] / "scripts/pack-i18n"), "--made-up"], check=True)
+    subprocess.run(["node", "node_modules/vite/bin/vite.js", "build", "--logLevel", "warn", "--outDir", "../build/web-en-XA", "--emptyOutDir"], cwd=web,
+                   env={**os.environ, "BLOOD_SOURCE_TEXTS": "../build/texts-en-XA"}, check=True)
 
 
 def on_an_example(groups, check, before_last, **example_of):

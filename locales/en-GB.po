@@ -1,0 +1,83 @@
+# The texts of the interface of Blood Source. locales/README.md says how this works.
+# This file is part of Blood Source, and under the same licence (MIT).
+msgid ""
+msgstr ""
+"Project-Id-Version: Blood Source\n"
+"Language: en-GB\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=2; plural=(n != 1);\n"
+
+#. On a button, after something could not be loaded.
+msgctxt "common.tryAgain"
+msgid "Try again"
+msgstr ""
+
+#. Heading of the page while it is loading.
+msgctxt "commits.title"
+msgid "Commits"
+msgstr ""
+
+#. Title of the page. {path} is a file or a directory.
+msgctxt "commits.titleOfPath"
+msgid "History of {path}"
+msgstr ""
+
+#. Title of the page. {point} is the name of a branch or tag, or the id of a commit.
+msgctxt "commits.titleAt"
+msgid "Commits at {point}"
+msgstr ""
+
+#. Title of the page.
+msgctxt "commits.titleOfAll"
+msgid "Commits of all branches"
+msgstr ""
+
+#. In the list of commands.
+msgctxt "commits.showAll"
+msgid "Show the commits of all branches"
+msgstr ""
+
+#. On the button that chooses a branch, and on a link.
+msgctxt "commits.allBranches"
+msgid "All branches"
+msgstr ""
+
+msgctxt "commits.openDirectory"
+msgid "Open the directory"
+msgstr ""
+
+msgctxt "commits.openFile"
+msgid "Open the file"
+msgstr ""
+
+#. Above the history of a file or directory that was deleted.
+msgctxt "commits.gone"
+msgid "It is no longer there. This is its history until it was deleted."
+msgstr ""
+
+msgctxt "commits.changed"
+msgid "The history has changed in the meantime."
+msgstr ""
+
+#. On a button, after commits.changed.
+msgctxt "commits.showNew"
+msgid "Show it as it is now"
+msgstr ""
+
+msgctxt "commits.more"
+msgid "Show more commits"
+msgstr ""
+
+#. At the end of the list. It is shown for more than 20 commits.
+msgctxt "commits.end"
+msgid "This is the {count} commit."
+msgid_plural "These are all {count} commits."
+msgstr[0] ""
+msgstr[1] ""
+
+#. At the end of the list, when the server stopped looking.
+msgctxt "commits.noTime"
+msgid "There was no time to look further back."
+msgstr ""

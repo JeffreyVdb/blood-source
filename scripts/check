@@ -20,6 +20,7 @@ steps=(
     "check       blood check"
     "lint        blood lint"
     "colors      contrast and colour vision"
+    "texts       the texts of the interface, in locales/"
     "web         check, test and build of web/"
     "test        blood test"
     "asan        blood test with AddressSanitizer"
@@ -136,8 +137,14 @@ step_lint() {
 }
 step_colors() { python3 -I design/check-colors.py; }
 
+step_texts() {
+    have node || die "node is needed for this. Run scripts/setup for help."
+    scripts/pack-i18n --check
+}
+
 step_web() {
     install_web
+    scripts/pack-i18n
     local script
     for script in check test; do
         npm --prefix web run "$script"

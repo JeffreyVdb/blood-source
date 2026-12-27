@@ -1,0 +1,458 @@
+#!/usr/bin/env node
+// Turns the texts of the interface into typed modules.
+//
+//   scripts/pack-i18n             checks locales/*.po and writes web/src/texts/ from the English one
+//   scripts/pack-i18n --check     also looks for texts that nothing uses, and writes nothing
+//   scripts/pack-i18n --made-up   writes build/texts-en-XA/, English with accents and longer, for tests
+//
+// The format of the texts is described in locales/README.md. No text is read in the browser: each
+// becomes a constant or a small function here, so a wrong name or a missing value is a type error.
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const root = dirname(dirname(fileURLToPath(import.meta.url)));
+const places = join(root, 'locales');
+const SOURCE = 'en-GB';
+const MADE_UP = 'en-XA';
+
+const problems = [];
+const wrong = (where, what) => problems.push(`${where}: ${what}`);
+
+// --- The format of the files ---
+
+const ESCAPES = { n: '\n', t: '\t', '"': '"', '\\': '\\' };
+
+/** Reads a PO file: a list of { key, text, plural, words, comments, fuzzy, line }. */
+function parse(name, source) {
+  const entries = [];
+  let entry;
+  let field;
+  const begin = (line) => ({ line, comments: [], fuzzy: false, words: [] });
+  const end = () => {
+    if (entry?.text !== undefined) entries.push(entry);
+    entry = field = undefined;
+  };
+  for (const [index, line] of source.split('\n').entries()) {
+    const at = `${name}:${index + 1}`;
+    if (!line.trim()) {
+      end();
+      continue;
+    }
+    if (line.startsWith('#~')) continue;
+    if (line.startsWith('#')) {
+      if (entry?.text !== undefined) end();
+      entry ??= begin(at);
+      if (line.startsWith('#,') && /\bfuzzy\b/.test(line)) entry.fuzzy = true;
+      if (line.startsWith('#.')) entry.comments.push(line.slice(2).trim());
+      continue;
+    }
+    const [, word, number, quoted] = line.match(/^(?:(msgctxt|msgid_plural|msgid|msgstr)(?:\[(\d)\])? )?(".*")$/) ?? [];
+    if (quoted === undefined || (number !== undefined && word !== 'msgstr')) {
+      wrong(at, 'this is not a line of a PO file');
+      continue;
+    }
+    if (word === 'msgctxt' || (word === 'msgid' && entry?.text !== undefined)) {
+      if (entry?.text !== undefined || entry?.key !== undefined) end();
+    }
+    entry ??= begin(at);
+    if (word) field = word === 'msgstr' ? Number(number ?? 0) : { msgctxt: 'key', msgid: 'text', msgid_plural: 'plural' }[word];
+    if (field === undefined) {
+      wrong(at, 'a text that belongs to nothing');
+      continue;
+    }
+    const text = quoted.slice(1, -1).replace(/\\(.)|"/g, (all, letter) => {
+      if (letter in ESCAPES) return ESCAPES[letter];
+      wrong(at, `${all} has to be written in another way`);
+      return '';
+    });
+    if (typeof field === 'number') entry.words[field] = (entry.words[field] ?? '') + text;
+    else entry[field] = (word ? '' : (entry[field] ?? '')) + text;
+  }
+  end();
+  return entries;
+}
+
+// --- A single text ---
+
+/**
+ * Cuts a text into words, { value: name } and { slot: name, inside: [...] }. `{{`, `}}` and `<<` stand
+ * for the characters themselves.
+ */
+function cut(at, text) {
+  const read = (from, until) => {
+    const parts = [];
+    const push = (words) => {
+      if (typeof parts.at(-1) === 'string') parts[parts.length - 1] += words;
+      else parts.push(words);
+    };
+    let i = from;
+    while (i < text.length) {
+      const rest = text.slice(i);
+      let found;
+      if (/^(\{\{|\}\}|<<)/.test(rest)) {
+        push(rest[0]);
+        i += 2;
+      } else if ((found = rest.match(/^\{([a-z][A-Za-z0-9]*)\}/))) {
+        parts.push({ value: found[1] });
+        i += found[0].length;
+      } else if ((found = rest.match(/^<\/([a-z][A-Za-z0-9]*)>/))) {
+        if (found[1] !== until) wrong(at, `</${found[1]}> ends nothing`);
+        return [parts, i + found[0].length];
+      } else if ((found = rest.match(/^<([a-z][A-Za-z0-9]*)(\/?)>/))) {
+        i += found[0].length;
+        if (until) wrong(at, `<${found[1]}> is inside <${until}>`);
+        let inside = [];
+        if (!found[2]) [inside, i] = read(i, found[1]);
+        parts.push({ slot: found[1], inside, isEmpty: Boolean(found[2]) });
+      } else if (/^[{}<]/.test(rest)) {
+        wrong(at, `a single ${rest[0]}. Write it twice if it is meant as it is`);
+        i += 1;
+      } else {
+        push(rest[0]);
+        i += 1;
+      }
+    }
+    if (until) wrong(at, `<${until}> has no end`);
+    return [parts, i];
+  };
+  return read(0)[0];
+}
+
+/** What a text needs from the code, as one line that can be compared. */
+function needs(parts) {
+  const all = new Set();
+  const look = (list) => {
+    for (const part of list) {
+      if (typeof part === 'string') continue;
+      if (part.value) all.add(`{${part.value}}`);
+      else {
+        all.add(part.isEmpty ? `<${part.slot}/>` : `<${part.slot}>`);
+        look(part.inside);
+      }
+    }
+  };
+  look(parts);
+  return [...all].sort();
+}
+
+// --- Plural forms ---
+
+/**
+ * What the plural expression of a header gives for `n`. It is C, and is read here: nothing from a
+ * catalogue is ever run.
+ */
+function pluralRule(at, expression) {
+  const tokens = expression.match(/\d+|n|&&|\|\||[=!<>]=|[-+*/%<>?:()!]|\S/g) ?? [];
+  let next = 0;
+  const take = (token) => (tokens[next] === token ? ((next += 1), true) : false);
+  const LEVELS = [['||'], ['&&'], ['==', '!='], ['<=', '>=', '<', '>'], ['+', '-'], ['*', '/', '%']];
+  const DO = {
+    '||': (a, b) => +(a || b), '&&': (a, b) => +(a && b), '==': (a, b) => +(a === b), '!=': (a, b) => +(a !== b),
+    '<=': (a, b) => +(a <= b), '>=': (a, b) => +(a >= b), '<': (a, b) => +(a < b), '>': (a, b) => +(a > b),
+    '+': (a, b) => a + b, '-': (a, b) => a - b, '*': (a, b) => a * b, '/': (a, b) => (b ? Math.trunc(a / b) : 0), '%': (a, b) => (b ? a % b : 0),
+  };
+  const choice = () => {
+    const condition = level(0);
+    if (!take('?')) return condition;
+    const yes = choice();
+    if (!take(':')) throw new Error();
+    const no = choice();
+    return (n) => (condition(n) ? yes(n) : no(n));
+  };
+  const level = (depth) => {
+    if (depth === LEVELS.length) return single();
+    let left = level(depth + 1);
+    for (;;) {
+      const token = LEVELS[depth].find((one) => tokens[next] === one);
+      if (!token) return left;
+      next += 1;
+      const [a, b] = [left, level(depth + 1)];
+      left = (n) => DO[token](a(n), b(n));
+    }
+  };
+  const single = () => {
+    if (take('!')) {
+      const value = single();
+      return (n) => +!value(n);
+    }
+    if (take('(')) {
+      const value = choice();
+      if (!take(')')) throw new Error();
+      return value;
+    }
+    if (take('n')) return (n) => n;
+    if (/^\d+$/.test(tokens[next] ?? '')) {
+      const value = Number(tokens[next]);
+      next += 1;
+      return () => value;
+    }
+    throw new Error();
+  };
+  try {
+    const rule = choice();
+    if (next === tokens.length) return rule;
+  } catch {
+    // Said below.
+  }
+  wrong(at, 'the plural expression cannot be read');
+  return () => 0;
+}
+
+/** Which form of the catalogue each category of `Intl.PluralRules` has: { one: 0, other: 1 }. */
+function pluralForms(name, language, header) {
+  const [, count, expression] = header.match(/^Plural-Forms:\s*nplurals=(\d+);\s*plural=(.*?);?\s*$/m) ?? [];
+  if (!count) {
+    wrong(name, 'the header has no Plural-Forms');
+    return { other: 0 };
+  }
+  const rule = pluralRule(name, expression);
+  const rules = new Intl.PluralRules(language);
+  const forms = {};
+  for (let n = 0; n <= 1000; n += 1) {
+    const category = rules.select(n);
+    const form = rule(n);
+    forms[category] ??= form;
+    if (forms[category] !== form || form >= Number(count)) {
+      wrong(name, `the plural expression does not fit the language: ${n} is "${category}"`);
+      break;
+    }
+  }
+  forms.other ??= Number(count) - 1;
+  if (new Set(Object.values(forms)).size !== Number(count)) wrong(name, `the language has ${new Set(Object.values(forms)).size} plural forms, not ${count}`);
+  return forms;
+}
+
+// --- A catalogue ---
+
+// Words that cannot be the name of a constant.
+const RESERVED = new Set('break case catch class const continue debugger default delete do else enum export extends false finally for function if import in instanceof new null return super switch this throw true try typeof var void while with let static yield await arguments eval'.split(' '));
+
+/** { language, forms, messages: Map(key → { part, name, comments, line, forms: { other: parts }, isPlural }) } */
+function readCatalogue(file) {
+  const language = file.replace(/\.po$/, '');
+  const name = `locales/${file}`;
+  const entries = parse(name, readFileSync(join(places, file), 'utf8'));
+  const header = entries.find((entry) => entry.key === undefined && entry.text === '');
+  if (!header) wrong(name, 'there is no header');
+  const said = header?.words[0] ?? '';
+  if (said.match(/^Language:\s*(\S+)/m)?.[1]?.replace('_', '-') !== language) wrong(name, `the header does not say "Language: ${language}"`);
+  if (!/^Content-Type: text\/plain; charset=UTF-8$/m.test(said)) wrong(name, 'the header does not say that this is UTF-8');
+  const forms = pluralForms(name, language, said);
+  const messages = new Map();
+  for (const entry of entries) {
+    if (entry === header) continue;
+    const { key = '', line } = entry;
+    const [, part, rest] = key.match(/^([a-z][a-z-]*)\.([a-z][A-Za-z0-9-]*(?:\.[a-z0-9][A-Za-z0-9-]*)*)$/) ?? [];
+    if (!part) {
+      wrong(line, `"${key}" is not a key such as repo.commits`);
+      continue;
+    }
+    if (messages.has(key)) wrong(line, `there are two texts for ${key}`);
+    if (!entry.text) wrong(line, `${key} has no English text`);
+    const isPlural = entry.plural !== undefined;
+    const isSource = language === SOURCE;
+    if (isSource && entry.words.some(Boolean)) wrong(line, `${key}: the English text is the msgid, so msgstr stays empty`);
+    if (!isSource && entry.fuzzy) wrong(line, `${key} is marked as fuzzy: the English text has changed`);
+    const wordsOf = (form) => (isSource ? [entry.text, entry.plural][form] : entry.words[form]) ?? '';
+    const texts = isPlural ? Object.fromEntries(Object.entries(forms).map(([category, form]) => [category, wordsOf(form)])) : { other: wordsOf(0) };
+    for (const text of Object.values(texts)) {
+      if (!text) wrong(line, `${key} is not translated`);
+      if (text !== text.trim()) wrong(line, `${key} begins or ends with a blank`);
+    }
+    messages.set(key, {
+      key, part, line, isPlural, comments: entry.comments,
+      name: rest.replace(/[.-]+([A-Za-z0-9])/g, (_, letter) => letter.toUpperCase()),
+      english: [entry.text, entry.plural].join('\0'),
+      forms: Object.fromEntries(Object.entries(texts).map(([category, text]) => [category, cut(line, text)])),
+    });
+  }
+  return { language, messages };
+}
+
+/** What only the English texts are asked, because the others are compared with them. */
+function checkSource({ messages }) {
+  const names = new Map();
+  for (const message of messages.values()) {
+    const { key, line, part, name, isPlural, forms } = message;
+    if (RESERVED.has(name)) wrong(line, `${key}: "${name}" cannot be a name in the code`);
+    const same = names.get(`${part}.${name}`);
+    if (same) wrong(line, `${key} and ${same} have the same name in the code`);
+    names.set(`${part}.${name}`, key);
+    const wanted = [...new Set(Object.values(forms).flatMap(needs))].sort();
+    if (isPlural !== wanted.includes('{count}')) wrong(line, `${key}: {count} and a plural belong together`);
+    if (isPlural && !needs(forms.other).includes('{count}')) wrong(line, `${key}: the plural does not say {count}`);
+    const plain = wanted.map((need) => need.replace(/[^\w]/g, ''));
+    if (new Set(plain).size !== plain.length) wrong(line, `${key}: a value and a slot, or two sorts of slot, have the same name`);
+    if (/\.\.\.|'/.test(message.english)) wrong(line, `${key}: write … and ’`);
+    message.needs = wanted;
+  }
+}
+
+/** Whether a translation says the same as the English text that is there now. */
+function compare(source, other) {
+  for (const [key, message] of source.messages) {
+    const there = other.messages.get(key);
+    if (!there) {
+      wrong(`locales/${other.language}.po`, `${key} is missing`);
+      continue;
+    }
+    if (there.english !== message.english) wrong(there.line, `${key}: the English text is another one now`);
+    for (const parts of Object.values(there.forms)) {
+      // One form may leave the number out, as in "a single commit".
+      const has = needs(parts).filter((need) => need !== '{count}');
+      const wanted = message.needs.filter((need) => need !== '{count}');
+      if (has.join() !== wanted.join()) wrong(there.line, `${key} needs ${wanted.join(' ') || 'no values'}, and has ${has.join(' ') || 'none'}`);
+    }
+    there.needs = message.needs;
+  }
+  for (const [key, { line }] of other.messages) if (!source.messages.has(key)) wrong(line, `${key} is not in ${SOURCE}.po`);
+}
+
+// --- Modules ---
+
+const quote = (text) => `'${text.replace(/[\\']/g, '\\$&').replace(/\n/g, '\\n')}'`;
+const inTemplate = (text) => text.replace(/[\\`]|\$(?=\{)/g, '\\$&');
+
+/** Words and values as one string. */
+const asString = (parts) => {
+  if (parts.every((part) => typeof part === 'string')) return quote(parts.join(''));
+  if (parts.length === 1) return `say(v.${parts[0].value})`;
+  return `\`${parts.map((part) => (typeof part === 'string' ? inTemplate(part) : `\${say(v.${part.value})}`)).join('')}\``;
+};
+
+/** With slots it is a list, of which the slots are elements. */
+function asElements(parts) {
+  const out = [];
+  let words = [];
+  const flush = () => {
+    if (words.length > 0) out.push(asString(words));
+    words = [];
+  };
+  for (const part of parts) {
+    if (typeof part === 'string' || part.value) words.push(part);
+    else {
+      flush();
+      out.push(`v.${part.slot}(${part.isEmpty ? '' : asString(part.inside)})`);
+    }
+  }
+  flush();
+  return `[${out.join(', ')}]`;
+}
+
+function moduleOf(language, messages) {
+  const lines = [];
+  let elements = false;
+  for (const { name, forms, isPlural, needs: wanted } of messages) {
+    const isRich = wanted.some((need) => need.startsWith('<'));
+    elements ||= isRich;
+    const write = isRich ? asElements : asString;
+    if (wanted.length === 0) {
+      lines.push(`export const ${name} = ${write(forms.other)};`);
+      continue;
+    }
+    const type = wanted.map((need) => {
+      const word = need.replace(/[^\w]/g, '');
+      return `${word}: ${need === '{count}' ? 'number' : need.startsWith('{') ? 'Value' : need.endsWith('/>') ? '() => JSX.Element' : '(words: string) => JSX.Element'}`;
+    });
+    let result = write(forms.other);
+    if (isPlural) {
+      const others = Object.entries(forms).filter(([category]) => category !== 'other');
+      if (others.length === 1) result = `form(v.count) === ${quote(others[0][0])} ? ${write(others[0][1])} : ${result}`;
+      else if (others.length > 1) {
+        const cases = others.map(([category, parts]) => `${category}: () => ${write(parts)}`);
+        result = `({ ${cases.join(', ')} } as Partial<Record<Intl.LDMLPluralRule, () => ${isRich ? 'JSX.Element' : 'string'}>>)[form(v.count)]?.() ?? ${result}`;
+      }
+    }
+    lines.push(`export const ${name} = (v: { ${type.join('; ')} }): ${isRich ? 'JSX.Element' : 'string'} => ${result};`);
+  }
+  const body = lines.join('\n');
+  const from = ['form', 'say'].filter((word) => body.includes(`${word}(v.`));
+  return [
+    `// Made by scripts/pack-i18n from locales/${language === MADE_UP ? SOURCE : language}.po. Do not edit.`,
+    ...(elements ? ["import type { JSX } from '@solidjs/web';"] : []),
+    ...(from.length > 0 ? [`import { ${from.join(', ')}${body.includes(': Value') ? ', type Value' : ''} } from '#app/language';`] : []),
+    `${body}\n`,
+  ].join('\n');
+}
+
+/** Writes the modules, and touches only files that are different. */
+function writeModules(language, messages, place) {
+  const files = new Map([['language.ts', `// Made by scripts/pack-i18n. Do not edit.\nexport const LANGUAGE = ${quote(language)};\nexport const DIRECTION: 'ltr' | 'rtl' = ${quote(isRightToLeft(language) ? 'rtl' : 'ltr')};\n`]]);
+  const parts = Map.groupBy(messages.values(), ({ part }) => part);
+  for (const [part, own] of parts) {
+    if (part === 'language') wrong(own[0].line, 'the part "language" is taken');
+    files.set(`${part}.ts`, moduleOf(language, own));
+  }
+  if (problems.length > 0) return;
+  mkdirSync(place, { recursive: true });
+  for (const old of readdirSync(place)) if (!files.has(old)) rmSync(join(place, old), { recursive: true });
+  for (const [file, content] of files) {
+    const path = join(place, file);
+    if (existsSync(path) && readFileSync(path, 'utf8') === content) continue;
+    // A rename, so that nothing that runs at the same time reads half a file.
+    writeFileSync(`${path}.${process.pid}`, content);
+    renameSync(`${path}.${process.pid}`, path);
+  }
+}
+
+const isRightToLeft = (language) => ['ar', 'fa', 'he', 'ur', 'ps', 'dv', 'yi', 'ckb'].includes(new Intl.Locale(language).language);
+
+// --- The made-up language ---
+
+const ACCENTS = Object.fromEntries([...'AÀBƁCÇDÐEÉFƑGĜHĤIÎJĴKĶLĻMṀNÑOÖPÞQǪRŔSŠTŢUÛVṼWŴXẊYÝZŽaåbƀcçdðeéfƒgĝhĥiîjĵkķlļmɱnñoöpþqǫrŕsštţuûvṽwŵxẋyýzž'].flatMap((letter, at, all) => (at % 2 === 0 ? [[letter, all[at + 1]]] : [])));
+
+/** Accents on every letter, 40% longer, and in brackets, which show a sentence made of pieces. */
+function madeUp({ messages }) {
+  const change = (parts) => parts.map((part) => (typeof part === 'string' ? part.replace(/[A-Za-z]/g, (letter) => ACCENTS[letter]) : part.slot ? { ...part, inside: change(part.inside) } : part));
+  const lengthOf = (parts) => parts.reduce((sum, part) => sum + (typeof part === 'string' ? part.length : part.slot ? lengthOf(part.inside) : 0), 0);
+  const make = (parts) => ['[', ...change(parts), ` ${'~'.repeat(Math.ceil(lengthOf(parts) * 0.4))}]`].reduce((list, part) => {
+    if (typeof part === 'string' && typeof list.at(-1) === 'string') return [...list.slice(0, -1), list.at(-1) + part];
+    return [...list, part];
+  }, []);
+  return new Map([...messages].map(([key, message]) => [key, { ...message, forms: Object.fromEntries(Object.entries(message.forms).map(([category, parts]) => [category, make(parts)])) }]));
+}
+
+// --- What the code uses ---
+
+/** Names of a part that the code asks for: `import * as t from '#texts/repo'`, then `t.commits`. */
+function checkUse({ messages }) {
+  const source = join(root, 'web', 'src');
+  const used = new Set();
+  const whole = new Set();
+  for (const entry of readdirSync(source, { recursive: true, withFileTypes: true })) {
+    const path = join(entry.parentPath, entry.name);
+    if (!entry.isFile() || !/\.tsx?$/.test(entry.name) || path.startsWith(join(source, 'texts'))) continue;
+    const code = readFileSync(path, 'utf8');
+    for (const [, alias, part] of code.matchAll(/import \* as (\w+) from '#texts\/([a-z-]+)'/g))
+      for (const [, name] of code.matchAll(new RegExp(`(?<![\\w.])${alias}\\s*\\.\\s*(\\w+)`, 'g'))) used.add(`${part}.${name}`);
+    // Texts that are looked up by a code of the server.
+    for (const [, part] of code.matchAll(/import\('#texts\/([a-z-]+)'\)/g)) whole.add(part);
+  }
+  for (const { key, part, name, line } of messages.values()) if (!whole.has(part) && !used.has(`${part}.${name}`)) wrong(line, `nothing uses ${key}`);
+}
+
+// --- All of it ---
+
+const words = process.argv.slice(2);
+if (words.length > 1 || (words[0] && !['--check', '--made-up'].includes(words[0]))) {
+  console.error('usage: scripts/pack-i18n [--check | --made-up]');
+  process.exit(2);
+}
+const files = readdirSync(places).filter((file) => file.endsWith('.po'));
+if (!files.includes(`${SOURCE}.po`)) wrong('locales', `there is no ${SOURCE}.po`);
+const catalogues = problems.length > 0 ? [] : files.map(readCatalogue);
+const source = catalogues.find(({ language }) => language === SOURCE);
+if (source) {
+  checkSource(source);
+  for (const other of catalogues) if (other !== source) compare(source, other);
+  if (words[0] === '--check') checkUse(source);
+  else if (words[0] === '--made-up') writeModules(MADE_UP, madeUp(source), join(root, 'build', `texts-${MADE_UP}`));
+  else writeModules(SOURCE, source.messages, join(root, 'web', 'src', 'texts'));
+}
+if (problems.length > 0) {
+  for (const problem of problems) console.error(problem);
+  console.error(`pack-i18n: ${problems.length} ${problems.length === 1 ? 'problem' : 'problems'} in ${relative(process.cwd(), places) || 'locales'}/`);
+  process.exit(1);
+}
+console.log(`${source.messages.size} texts, ${catalogues.length} ${catalogues.length === 1 ? 'language' : 'languages'}.`);
