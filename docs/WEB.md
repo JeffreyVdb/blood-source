@@ -219,7 +219,7 @@ The router and the server already have every address of phase 3. Most pages are 
 [SETTINGS.md](SETTINGS.md) lists what is still to come. A section is one line in a list on each side:
 
 1. **Server**, `server/src/web/page/repository_settings.blood`: a `Section` in `all_sections()` with its name and the permission that it needs, an arm in `reply_section`, and a function with the shape of its answer. The answer has `page`, `section`, `sections` and `repo` like the others. What somebody may change is still decided for each request.
-2. **Interface**, `web/src/features/repository-settings/sections.ts`: the same name, the words for the list, and `sectionPage(lazy(() => import('./...')))`. That makes it a chunk of its own.
+2. **Interface**, `web/src/features/repository-settings/sections.ts`: the same name, the words for the list from `locales/en-GB.po`, and `sectionPage(lazy(() => import('./...')))`. That makes it a chunk of its own.
 3. The component gets `data`. It is made of `<Part>`s, with forms from `createSettingsForm`: they say when something was saved, put errors at the field, and ask before somebody leaves with something that was not sent. `<NotOffered>` says why something is missing, `<Confirm>` and `<ConfirmByName>` ask before something dangerous.
 4. The shape goes into `shapes-settings.ts`, a test into `tests/web/settings.mjs`, and the row in SETTINGS.md is marked.
 
