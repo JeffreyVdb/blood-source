@@ -10,11 +10,15 @@ export default function StartPage() {
   const { knowledge, ask } = createStatus();
   const trouble = () => Boolean(knowledge().error) || knowledge().status?.ready === false;
   let section: HTMLElement | undefined;
+  let button: HTMLElement | undefined;
 
   const checkAgain = async () => {
     await ask();
-    // The button is gone after a good answer. Don't let keyboard focus go with it.
-    if (!trouble()) section?.focus({ preventScroll: true });
+    // The button is gone after a good answer. Don't let keyboard focus go with it, and don't take
+    // it from where the person has moved on to.
+    const at = document.activeElement;
+    const lost = !at || at === document.body || at === button || !at.isConnected;
+    if (!trouble() && lost) section?.focus({ preventScroll: true });
   };
 
   return (
@@ -59,6 +63,7 @@ export default function StartPage() {
             <button
               class="button"
               type="button"
+              ref={(element) => (button = element)}
               aria-busy={knowledge().asking ? 'true' : 'false'}
               onClick={checkAgain}
             >
