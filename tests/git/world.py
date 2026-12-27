@@ -264,8 +264,12 @@ class World:
             assert old in kept or not (forced or (old and not new)), f"{old} of {name} was not kept"
             now[name] = new
         assert {k: v for k, v in now.items() if v} == refs, "the history does not lead to the refs"
-        where = self.readable(repository)
-        self.git(None, f"--git-dir={where}", "fsck", "--full", "--strict", "--no-dangling")
+        # The server can delete a pack that it replaced just when git opens it. What is really wrong stays wrong.
+        for last in (False, False, True):
+            where = self.readable(repository)
+            if self.git(None, f"--git-dir={where}", "fsck", "--full", "--strict", "--no-dangling", ok=True if last else None).returncode == 0:
+                break
+            time.sleep(0.5)
         # The server maintains repositories meanwhile, which takes locks too. Those go again.
         until = time.monotonic() + 20
         while left := [*where.rglob("*.lock"), *where.rglob("*.keep")]:

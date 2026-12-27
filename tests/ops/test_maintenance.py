@@ -258,7 +258,11 @@ def killed_at_any_moment():
         while subprocess.run(["pgrep", "-f", r.path], stdout=subprocess.DEVNULL).returncode == 0:
             assert time.monotonic() < end + 90, "a Git process does not end"
             time.sleep(0.02)
-        # Whatever they left goes with the next one.
+        # Whatever they left goes with the next one, once it is so old that nobody can be busy with it.
+        # A kill between two deletions leaves a pack without its index, for example.
+        pack = r.path + "/objects/pack"
+        for name in os.listdir(pack):
+            os.utime(f"{pack}/{name}", (time.time() - 3 * 86400,) * 2)
         assert maintain(data, "--full")[0]["result"] == "done"
         left = sorted(os.listdir(r.path + "/objects/pack"))
         assert len(repos.packs(r.path)) <= 2 and not [x for x in left if "tmp" in x], left
