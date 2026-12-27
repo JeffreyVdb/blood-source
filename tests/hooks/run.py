@@ -91,7 +91,7 @@ class Receiver(http.server.ThreadingHTTPServer):
     def __init__(self):
         super().__init__(("127.0.0.1", 0), Handler)
         self.got, self.changed, self.open = [], threading.Condition(), threading.Event()
-        threading.Thread(target=self.serve_forever, daemon=True).start()
+        threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
     def handle_error(self, *_):
         pass  # The server hung up, as it should.
@@ -204,6 +204,22 @@ class Case(accounts.unittest.TestCase):
 
     def log(self, w, hook):
         return self.own(w, "GET", f"/{hook}/deliveries?limit=50")
+
+    def drained(self, w):
+        """One snapshot: the last push has been read and every delivery and its task are over."""
+        # A faster producer can leave hundreds more deliveries. Bound the time without progress.
+        best = None
+        while True:
+            [left] = w.query("""
+                SELECT (SELECT max(id) FROM events) - coalesce((SELECT position FROM event_consumers WHERE name = 'hooks'), 0),
+                       (SELECT count(*) FROM webhook_deliveries WHERE state = 'waiting'),
+                       (SELECT count(*) FROM tasks WHERE kind = 'webhook.deliver')""")
+            if left == (0, 0, 0):
+                return
+            if best is None or left < best:
+                best, until = left, time.monotonic() + 40
+            self.assertLess(time.monotonic(), until, f"events, deliveries and tasks left: {left}")
+            time.sleep(0.05)
 
     def settled(self, w, hook, count=1, seconds=30):
         """The log of a webhook, newest first, once so many are over and none waits."""
@@ -417,7 +433,7 @@ class Sending(Case):
         last = w.commit(here)
         self.push(w, here)
         self.assertEqual([g.json["after"] for g in r.wait(1, "/ok/on")], [last])
-        time.sleep(0.5)
+        self.drained(w)
         self.assertEqual((len(r.at("/ok/on")), w.query("SELECT count(*) FROM tasks WHERE kind = 'webhook.deliver'")), (1, [(0,)]))
 
 
@@ -453,7 +469,8 @@ class Guard(Case):
 
     def test_wild_receivers(self):
         """One that never ends does not keep the others waiting, and costs no memory."""
-        w, r = self.world(pace=1), self.receiver()
+        # Shorten the rest after a silent host. The request deadlines and the limit per host stay the same.
+        w, r = self.world(pace=10), self.receiver()
         _, here = self.tool(w)
         wild = {path: self.hook(w, r.url(path)) for path in ("/never", "/drip", "/headers", "/body")}
         # Another host, as far as the server knows.
@@ -818,7 +835,8 @@ class Safety(Case):
         number, here = self.tool(w)
         always, sometimes = self.hook(w, r.url("/slow")), self.hook(w, r.url("/later/20"))
         yes, kills, end = [], 0, time.monotonic() + SECONDS
-        while time.monotonic() < end:
+        while time.monotonic() < end or kills <= 5 or len(yes) <= 5:
+            self.assertLess(time.monotonic(), end + 60, (kills, len(yes)))
             killer = threading.Timer(chance.random() * 1.5, w.server.kill)
             killer.start()
             while killer.is_alive():
@@ -829,14 +847,12 @@ class Safety(Case):
             kills += 1
             w.server.process.wait()
             w.start(**w.pace)
+        # Only the kills need a pause between receiving and answering. Otherwise the faster
+        # pushes are, the longer the two slots for this host take to clear the backlog.
+        r.open.set()
         w.commit(here, "the last")
         self.push(w, here)
-        for id in (always, sometimes):
-            until = time.monotonic() + 40
-            while w.query("SELECT count(*) FROM webhook_deliveries WHERE webhook_id = ? AND state = 'waiting'", id) != [(0,)] or w.query(
-                    "SELECT position FROM event_consumers WHERE name = 'hooks'") != w.query("SELECT max(id) FROM events"):
-                self.assertLess(time.monotonic(), until, w.query("SELECT state, count(*) FROM webhook_deliveries GROUP BY 1"))
-                time.sleep(0.05)
+        self.drained(w)
         arrived = {}
         for g in r.at("/slow"):
             arrived.setdefault(g.json["after"], set()).add(g.uuid)
@@ -850,11 +866,6 @@ class Safety(Case):
             self.assertEqual((len(rows), len({e for _, e, _ in rows})), (pushes[0][0], pushes[0][0]))
             came = {g.uuid for g in r.at(path)}
             self.assertEqual([u for u, _, state in rows if state == "done" and u not in came], [])
-        # A delivery is done in the log a moment before its task is.
-        until = time.monotonic() + 10
-        while w.query("SELECT count(*) FROM tasks WHERE kind = 'webhook.deliver'") != [(0,)]:
-            self.assertLess(time.monotonic(), until, "tasks without a delivery stay")
-            time.sleep(0.05)
         self.assertEqual(w.query("PRAGMA foreign_key_check"), [])
         w.check(number)
         self.assertTrue(kills > 5 and len(yes) > 5, (kills, len(yes)))
@@ -952,11 +963,14 @@ class Safety(Case):
         w.commit(here)
         self.push(w, here)
         r.wait(1)
-        time.sleep(2)
+        until = time.monotonic() + 10
+        while not (due := w.query("SELECT due_at FROM tasks WHERE kind = 'webhook.deliver' AND state = 'waiting'")):
+            self.assertLess(time.monotonic(), until, self.log(w, id))
+            time.sleep(0.02)
         [d] = self.log(w, id)
         self.assertEqual((len(r.at()), d["state"], accounts_binary), (1, "waiting", accounts.BINARY))
-        wait = w.query("SELECT due_at - ? FROM tasks WHERE kind = 'webhook.deliver'", int(time.time() * 1000))[0][0]
-        self.assertTrue(50_000 < wait <= 60_000, wait)
+        [(tried,)] = w.query("SELECT tried_at FROM webhook_deliveries")
+        self.assertTrue(tried + 60_000 <= due[0][0] <= int(time.time() * 1000) + 60_000, due)
 
 
 def build():
