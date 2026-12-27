@@ -35,10 +35,7 @@ priv fn apply_migrations(config: bs.config.Config, output: Output) -> Exit needs
 
 /// The problem of a command that could not open the data directory.
 priv fn store_refused(e: bs.store.Error) -> Problem {
-    Problem {
-        what: e.explain(),
-        next: "Then run the command again.",
-    }
+    Problem { what: e.what(), next: e.advice() }
 }
 
 /// The answer of `migrate --status`.

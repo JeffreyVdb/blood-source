@@ -1,4 +1,7 @@
 /// Why the store could not be opened, and how to say that to people.
+///
+/// The words come in two parts, because a command says more in between or in another place:
+/// `Error.what` is what happened, `Error.next` what to do about it.
 namespace bs.store
 
 /// A failure of the store, with everything that a message needs.
@@ -6,13 +9,17 @@ namespace bs.store
 pub enum Error {
     /// `path` exists and is not a directory.
     NotADirectory { path: str },
-    /// Everybody on the machine may write to the data directory.
-    WritableByAll { path: str, mode: u32 },
-    /// The data directory belongs to another user.
+    /// The group or everybody may write to the directory.
+    WritableByOthers { path: str, mode: u32 },
+    /// The directory belongs to another user.
     NotOwner { path: str, owner: u32, user: u32 },
     /// Another process has the data directory open. Its id and start time are missing if it had
     /// not written them yet.
     Locked { path: str, pid: Option<u64>, since: Option<str> },
+    /// The lock file is a link, no ordinary file, has a second name, or belongs to another user.
+    BadLock { path: str },
+    /// The directory has no database of Blood Source, and `entry` of somebody else.
+    NotAnInstallation { path: str, entry: str },
     /// There is no database at `path`.
     NoDatabase { path: str },
     /// The database is gone, but something shows that there was one.
@@ -49,66 +56,143 @@ pub enum SnapshotReason {
     System(std.sys.IoError),
 }
 
-/// What happened and what to do next, in plain sentences.
-pub fn Error.explain(e: Error) -> str {
+/// What happened, in one sentence.
+pub fn Error.what(e: Error) -> str {
     match e {
-        .NotADirectory { path } => "The data directory $path is not a directory. Choose another path.",
-        .WritableByAll { path, mode } => "Everybody on this machine can write to the data directory $path (mode ${octal(mode)}). Run: chmod 700 $path",
-        .NotOwner { path, owner, user } => "The data directory $path belongs to user $owner, and this program runs as user $user. Run it as user $owner, or change the owner of the directory.",
-        .Locked { path, pid, since } => explain_locked(path, pid, since),
-        .NoDatabase { path } => "There is no database at $path. Check the data directory. The server creates the database when it starts.",
-        .DatabaseGone { path, trace } => "The database $path is missing or empty, but $trace is still there. Nothing was changed. If a disk is not mounted, mount it. If the database was lost, copy a backup or the newest snapshot to $path. To begin with an empty database, move $trace away first.",
-        .NotOurs { path, application_id } => "The database $path belongs to another program (application id $application_id). Nothing was changed. Choose another data directory.",
-        .Newer { path, found, known } => "The database $path is newer than this program: it has version $found, and this program knows versions up to $known. Nothing was changed. Install the newer Blood Source, or restore a backup from before the update.",
-        .UnknownMigration { path, version, name } => "The database $path has migration $version ($name), which this program does not know. Nothing was changed. Use the Blood Source that made this database.",
-        .SkippedMigration { path, version, name } => "The database $path lacks migration $version ($name), but has newer ones. Nothing was changed. Use the Blood Source that made this database.",
-        .ChangedMigration { path, version, name } => "Migration $version ($name) in this program differs from the one that made the database $path. Nothing was changed. Use an official build of Blood Source.",
-        .SnapshotFailed { path, reason } => explain_snapshot(path, reason),
-        .MigrationFailed { path, version, name, reason, snapshot } => explain_migration(path, version, name, reason, snapshot),
-        .Database { path, reason } => "Could not open the database $path: ${explain_failure(reason)}",
-        .RestoreUnfinished { path } => "A restore into $path did not finish, so what is there is not complete. Nothing was changed. If that restore is still running, wait for it. Otherwise delete everything in $path and restore the backup again.",
-        .NotEmpty { path, entry } => "The directory $path is not empty: ${bs.system.quoted(entry)} is in it. Nothing was changed. Restore into a new or empty directory.",
-        .System { doing, reason } => "Could not $doing: $reason.${if reason.kind is .Other { code } && code == ENOSPC { " Free some space and try again." } else { "" }}",
+        .NotADirectory { path } => "$path is not a directory.",
+        .WritableByOthers { path, mode } => "Other users of this machine can change the directory $path (mode ${octal(mode)}).",
+        .NotOwner { path, owner, user } => "The directory $path belongs to user $owner, not to user $user.",
+        .Locked { path, pid, since } => "The data directory $path is in use by ${holder(pid, since)}. Only one server can use it.",
+        .BadLock { path } => "The lock $path is not an ordinary file of this user, or it has a second name elsewhere.",
+        .NotAnInstallation { path, entry } => "The directory $path has no database of Blood Source, but ${bs.system.quoted(entry)} is in it.",
+        .NoDatabase { path } => "There is no database at $path.",
+        .DatabaseGone { path, trace } => "The database $path is missing or empty, but $trace is still there.",
+        .NotOurs { path, application_id } => "The database $path belongs to another program (application id $application_id).",
+        .Newer { path, found, known } => "The database $path is newer than this program: it has version $found, and this program knows versions up to $known.",
+        .UnknownMigration { path, version, name } => "The database $path has migration $version (${bs.system.quoted(name)}), which this program does not know.",
+        .SkippedMigration { path, version, name } => "The database $path lacks migration $version ($name), but has newer ones.",
+        .ChangedMigration { path, version, name } => "Migration $version (${bs.system.quoted(name)}) in this program differs from the one that made the database $path.",
+        .SnapshotFailed { path, reason } => "Could not make a snapshot of the database $path before updating it: ${describe_snapshot(reason)}",
+        .MigrationFailed { path, version, name, reason, .. } => "Migration $version ($name) of the database $path failed: ${describe_failure(reason)} It was rolled back, and nothing is lost.",
+        .Database { path, reason } => "Could not open the database $path: ${describe_failure(reason)}",
+        .RestoreUnfinished { path } => "A restore into $path did not finish, so what is there is not complete.",
+        .NotEmpty { path, entry } => "The directory $path is not empty: ${bs.system.quoted(entry)} is in it.",
+        .System { doing, reason } => "Could not $doing: ${describe_system(doing, reason)}.",
     }
 }
 
+/// What to do now.
+pub fn Error.next(e: Error) -> str {
+    match e {
+        .NotADirectory { .. } => "Choose another path.",
+        .WritableByOthers { path, .. } => "Look whether somebody changed what is in it. Then run: chmod 700 $path",
+        .NotOwner { owner, .. } => "Run the command as user $owner, or change the owner of the directory.",
+        .Locked { .. } => "Stop the other one first.",
+        .BadLock { path } => "Look at $path. If no server is running, move it away.",
+        .NotAnInstallation { .. } => "Check the data directory. A new installation needs a new or empty directory.",
+        .NoDatabase { .. } => "Check the data directory. The server creates the database when it starts.",
+        .DatabaseGone { path, .. } => advise_gone(path),
+        .NotOurs { .. } => "Choose another data directory.",
+        .Newer { .. } => "Install the newer Blood Source, or restore a backup from before the update.",
+        .UnknownMigration { .. } | .SkippedMigration { .. } => "Use the Blood Source that made this database.",
+        .ChangedMigration { .. } => "Use an official build of Blood Source.",
+        .SnapshotFailed { reason, .. } => match reason {
+            .Copy(f) => advise_failure(f),
+            .Damaged { .. } => DAMAGED,
+            .System(e) => advise_system(e),
+        },
+        .MigrationFailed { reason, snapshot, .. } => {
+            let copy = match snapshot { .Some(s) => " A copy from before is in $s.", .None => "" }
+            "${advise_failure(reason)}$copy"
+        },
+        .Database { reason, .. } => advise_failure(reason),
+        .RestoreUnfinished { path } => "If that restore is still running, wait for it. Otherwise delete everything in $path and restore the backup again.",
+        .NotEmpty { .. } => "Restore into a new or empty directory.",
+        .System { reason, .. } => advise_system(reason),
+    }
+}
+
+/// Whether the data is as it was before, which is good to hear with this error.
+priv fn Error.left_alone(e: Error) -> bool {
+    match e {
+        .NotOurs { .. } | .Newer { .. } | .UnknownMigration { .. } | .SkippedMigration { .. } | .ChangedMigration { .. } => true,
+        .NotAnInstallation { .. } | .DatabaseGone { .. } | .RestoreUnfinished { .. } | .NotEmpty { .. } | .BadLock { .. } => true,
+        .SnapshotFailed { .. } => true,
+        _ => false,
+    }
+}
+
+/// `next`, after a word about the data where that helps.
+pub fn Error.advice(e: Error) -> str {
+    if e.left_alone() { "Nothing was changed. ${e.next()}" } else { e.next() }
+}
+
+/// All of it.
+pub fn Error.explain(e: Error) -> str { "${e.what()} ${e.advice()}" }
+
+/// The log beside a lost database can hold the only copy of the last commits, and it fits no other
+/// database: SQLite would mix the two. So this never says to delete it or to put a copy beside it.
+/// Everything goes on in a new directory, and the old one stays.
+priv fn advise_gone(database: str) -> str {
+    let dir = parent_of(database)
+    "If a disk is not mounted, mount it. If the database was moved, stop the server, and move it back together with its -wal file if it has one. If it is lost, move the whole directory $dir away and keep it, because a -wal file in it can hold the last changes. Then run \"blood-source restore\" with your newest backup. Without a backup, copy the newest snapshot to $database in a new, empty directory."
+}
+
 priv const ENOSPC: i32 = 28
+priv const EDQUOT: i32 = 122
+
+priv const DAMAGED: str = "Keep a copy of the data directory, then restore a backup."
+
+/// The reason of the system, without a path that `doing` has named already.
+pub fn describe_system(doing: str, e: std.sys.IoError) -> str {
+    if e.path == "" || doing.contains(e.path) { e.kind.message() } else { "$e" }
+}
+
+/// What to do when the system refused something.
+pub fn advise_system(e: std.sys.IoError) -> str {
+    match e.kind {
+        .Other { code } if code == ENOSPC || code == EDQUOT => "The disk is full. Free some space and try again.",
+        .Denied | .NotPermitted => "Run the command as a user who may do that, or choose another place.",
+        .NotFound => "Check the path and try again.",
+        _ => "Check that path and the disk it is on, then try again.",
+    }
+}
 
 priv fn octal(mode: u32) -> str {
     "${mode >> 9 & 7}${mode >> 6 & 7}${mode >> 3 & 7}${mode & 7}"
 }
 
-priv fn explain_locked(path: str, pid: Option<u64>, since: Option<str>) -> str {
-    let who = match (pid, since) {
-        (.Some(p), .Some(s)) => "process $p, running since $s",
+priv fn holder(pid: Option<u64>, since: Option<str>) -> str {
+    match (pid, since) {
+        (.Some(p), .Some(s)) => "process $p, running since ${bs.system.without_hazards(s)}",
         (.Some(p), .None) => "process $p",
         _ => "another process",
     }
-    "The data directory $path is in use by $who. Only one server can use it. Stop the other one first."
 }
 
-/// What SQLite said, as the end of a sentence and what to do about it.
-pub fn explain_failure(f: csqlite.Failure) -> str {
+/// What SQLite said, as the end of a sentence.
+pub fn describe_failure(f: csqlite.Failure) -> str {
     if f.code == 0 { return "${f.message}." }
     let code = "(SQLite code ${f.code}${if f.os_error != 0 { ", system error ${f.os_error}" } else { "" }})"
-    if f.is_full() { return "the disk is full $code. Free some space and try again." }
-    if f.is_damaged() { return "the file is damaged or no database: ${f.message} $code. Keep a copy of it, then restore a backup." }
+    if f.is_full() { return "the disk is full $code." }
+    if f.is_damaged() { return "the file is damaged or no database: ${f.message} $code." }
     "${f.message} $code."
 }
 
-priv fn explain_snapshot(path: str, reason: SnapshotReason) -> str {
-    let why = match reason {
-        .Copy(f) => explain_failure(f),
-        .Damaged { problems } => "the copy is damaged, so the database probably is too: ${std.text.join(problems, "; ")}. Restore a backup.",
-        .System(e) => "$e.",
-    }
-    "Could not make a snapshot of the database $path before updating it: $why The database was not changed."
+/// What to do about it.
+pub fn advise_failure(f: csqlite.Failure) -> str {
+    if f.is_full() { return "Free some space and try again." }
+    if f.is_damaged() { return DAMAGED }
+    "Run \"blood-source doctor\" to look for the reason."
 }
 
-priv fn explain_migration(path: str, version: i64, name: str, f: csqlite.Failure, snapshot: Option<str>) -> str {
-    let copy = match snapshot {
-        .Some(s) => " A copy from before is in $s.",
-        .None => "",
+/// Both, for the log.
+pub fn explain_failure(f: csqlite.Failure) -> str { "${describe_failure(f)} ${advise_failure(f)}" }
+
+priv fn describe_snapshot(reason: SnapshotReason) -> str {
+    match reason {
+        .Copy(f) => describe_failure(f),
+        .Damaged { problems } => "the copy is damaged, so the database probably is too: ${std.text.join(problems, "; ")}.",
+        .System(e) => "$e.",
     }
-    "Migration $version ($name) of the database $path failed: ${explain_failure(f)} It was rolled back, and nothing is lost.$copy"
 }

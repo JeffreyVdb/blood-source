@@ -54,7 +54,10 @@ pub struct Migrated {
 }
 
 /// Opens the data directory for the only process that may write. Creates what is missing, takes
-/// the lock, and applies migrations that are pending, after a snapshot.
+/// the lock, and applies migrations that are pending, after one snapshot.
+///
+/// A directory that is refused stays as it was. So everything is looked at before anything is
+/// written, and what an earlier process left in `tmp` goes only after that.
 pub fn open(dir: str, options: Options) -> Store needs { Machine } fails { Error } {
     open_with(dir, options, migrations())?
 }
@@ -63,14 +66,20 @@ pub fn open(dir: str, options: Options) -> Store needs { Machine } fails { Error
 pub fn open_with(dir: str, options: Options, move known: Vec<sql.Migration>) -> Store needs { Machine } fails { Error } {
     let layout = Layout.new(dir)
     prepare_root(layout)?
+    // Without a lock file nobody has been here, and taking the lock would create it.
+    let visited = std.sys.Fs.exists(layout.lock) catch { e => fail system("lock the data directory ${layout.root}", e) }
+    if !visited { let _ = look(layout, known)? }
     let lock = take_lock(layout)?
     errdefer release_lock(move lock)
-    refuse_unfinished(layout)?
+    let seen = look(layout, known)?
+    // Until here, nothing was written.
+    sign_lock(lock, layout)?
     prepare_inside(layout)?
     create_database(layout)?
-    // Reads only. Whatever is refused here has not been touched.
-    let before = read_status(layout, .Inspect, known)?
-    if before.problem is .Some(problem) { fail problem.clone() }
+    let before = match move seen {
+        .Some(status) => status,
+        .None => read_status_of_new(layout, known)?,
+    }
     let migrated = Migrated { from: before.current, to: before.current, snapshot: .None, cleanup_failed: .None }
     if before.pending.len() > 0 && before.applied.len() > 0 {
         migrated.snapshot = .Some(take_snapshot(layout, before.current)?)
@@ -86,7 +95,25 @@ pub fn open_with(dir: str, options: Options, move known: Vec<sql.Migration>) -> 
             .Err(e) => { migrated.cleanup_failed = .Some("$e") },
         }
     }
+    // Last, so that it is there only if there is a database to miss.
+    keep_identity(layout, read_instance(pool.handle(), layout)?)?
     Store { dir: layout, pool, lock: .Some(move lock), known, migrated }
+}
+
+/// As `read_status`, for a database that a first start just made or is about to finish.
+priv fn read_status_of_new(l: Layout, known: [sql.Migration]) -> Status needs { std.sys.Fs, csqlite.Sys } fails { Error } {
+    let status = read_status(l, .Inspect, known)?
+    if status.problem is .Some(problem) { fail problem.clone() }
+    status
+}
+
+/// The id of the installation, from the database.
+priv fn read_instance(db: csqlite.Handle, l: Layout) -> str needs { csqlite.Sys } fails { Error } {
+    provide { csqlite.On(db) } {
+        sql"SELECT id FROM instance".scalar<str>() catch {
+            e => fail Error.Database { path: l.database.clone(), reason: full_failure(e) },
+        }
+    }
 }
 
 /// Opens the database for reading, also while a server has it open. Takes no lock and changes
@@ -134,15 +161,39 @@ pub fn Store.status(s: Store) -> Status needs { csqlite.Sys } fails { Error } {
 
 /// The versions of the database in `dir`, without a lock and without changing anything. Also
 /// answers for a database that this program refuses to open: see `Status.problem`.
+///
+/// Fails as a start would if a restore did not finish or the database is gone.
 pub fn status(dir: str) -> Status needs { std.sys.Fs, csqlite.Sys } fails { Error } {
+    let l = Layout.new(dir)
+    refuse_unfinished(l)?
     // Not `.Read`, which can leave files behind when no server runs.
+    let found = read_status(l, .Inspect, migrations())?
+    if found.problem is .None && found.applied.is_empty() { refuse_gone(l, true)? }
+    found
+}
+
+/// As `status`, also while a restore fills the directory. Leaves no files beside a database that
+/// no process has open.
+pub fn inspect(dir: str) -> Status needs { std.sys.Fs, csqlite.Sys } fails { Error } {
     read_status(Layout.new(dir), .Inspect, migrations())?
 }
 
-/// As `status`, for a database that no process has open, such as one in a backup. Leaves no files
-/// beside it.
-pub fn inspect(dir: str) -> Status needs { std.sys.Fs, csqlite.Sys } fails { Error } {
-    read_status(Layout.new(dir), .Inspect, migrations())?
+/// Fails if there is nothing in `dir` to make a backup of: a restore did not finish, there is no
+/// database, or it is gone.
+pub fn check_source(dir: str) needs { std.sys.Fs } fails { Error } {
+    let l = Layout.new(dir)
+    refuse_unfinished(l)?
+    refuse_missing(l)?
+}
+
+/// Why this program must not use the database in the file `path`, or `None`. The words name it `name`.
+/// For a copy that nobody has open yet.
+pub fn problem_of(path: str, name: str) -> Option<Error> needs { csqlite.Sys } fails { Error } {
+    let l = Layout.new(".")
+    l.database = path.clone()
+    let pool = open_pool(l, .Inspect, .{ readers: 1 })?
+    defer csqlite.Pool.close(move pool)
+    ask_status(pool.handle(), name, migrations())?.problem.clone()
 }
 
 /// The error after which the database stopped writing, or `None` while it writes.

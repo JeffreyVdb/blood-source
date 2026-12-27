@@ -1,4 +1,4 @@
-/// The data directory: its layout, its rights and its lock.
+/// The data directory: its layout, its rights, and whether it is one.
 namespace bs.store
 
 /// Where things are in a data directory.
@@ -9,6 +9,9 @@ pub struct Layout {
     pub database: str,
     pub snapshots: str,
     pub tmp: str,
+    /// Names the installation. It is there once a database is, so a database that went missing is
+    /// noticed. See `identity.blood`.
+    pub identity: str,
     /// Is there from the first moment of a restore until everything is in place.
     pub restoring: str,
 }
@@ -20,12 +23,18 @@ pub fn Layout.new(dir: str) -> Layout {
         database: std.path.join(dir, "blood-source.db"),
         snapshots: std.path.join(dir, "snapshots"),
         tmp: std.path.join(dir, "tmp"),
+        identity: std.path.join(dir, "installation"),
         restoring: std.path.join(dir, "restore-unfinished"),
     }
 }
 
 priv const PRIVATE: u32 = 448 // 0700
-priv const OTHERS_WRITE: u32 = 2
+priv const PRIVATE_FILE: u32 = 384 // 0600
+priv const PARENT: u32 = 493 // 0755
+priv const OTHERS_WRITE: u32 = 18 // 0022
+
+/// What SQLite puts after the name of a database for the files beside it.
+priv const BESIDE: [str; 3] = ["-wal", "-shm", "-journal"]
 
 /// Names what was being done when the system refused.
 priv fn system(doing: str, reason: std.sys.IoError) -> Error {
@@ -36,63 +45,130 @@ priv fn sync_dir(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))?
 }
 
-/// The user who owns the open file.
-priv fn owner_of(fd: std.os.Fd) -> u32 needs { std.os.Libc } fails { std.os.Errno } {
-    std.sys.stat_uid(fd.fstat()?)
+/// The directory that holds `path`. Above a relative path that is `.`, and above `/` too.
+priv fn parent_of(path: str) -> str {
+    let parent = std.path.parent(path) ?? ""
+    if parent == "" { "." } else { parent }
 }
 
-/// Creates the directory if it is missing, and refuses one that others could change.
-priv fn prepare_root(l: Layout) needs { std.sys.Fs, std.os.Libc } fails { Error } {
-    let doing = "use the data directory ${l.root}"
-    try {
-        if !std.sys.Fs.exists(l.root)? {
-            let parent = std.path.parent(l.root) ?? "."
-            std.sys.Fs.make_dir_all(parent)?
-            std.sys.Fs.create_dir_mode(l.root, PRIVATE)?
-            sync_dir(parent)?
+/// The user who owns the open file.
+priv fn owner_of(fd: std.os.Fd, path: str) -> u32 needs { std.os.Libc } fails { std.sys.IoError } {
+    std.sys.stat_uid(fd.fstat() catch { e => fail std.sys.io_of(e.code, path) })
+}
+
+/// Creates the directory `path` and those above it that are missing. Each is on disk before the
+/// next one is made, so a power cut cannot take away a directory with something in it.
+priv fn make_directory(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let missing: Vec<str> = []
+    let here = path.clone()
+    while !std.sys.Fs.exists(here)? {
+        missing.push(here.clone())
+        here = parent_of(here)
+    }
+    while !missing.is_empty() {
+        let dir = missing.pop() ?? ""
+        match try std.sys.Fs.create_dir_mode(dir, if missing.is_empty() { PRIVATE } else { PARENT }) {
+            .Ok(_) => (),
+            // Somebody else was faster.
+            .Err(e) => if !(e.kind is .Exists) { fail e },
         }
-        let fd = std.sys.Fs.open(l.root, .Read)?
+        sync_dir(parent_of(dir))?
+    }
+}
+
+/// Syncs every directory above the data directory. A start that was killed after it created one of
+/// them did not get to that. Some may not be readable for this user; those are not ours.
+priv fn sync_above(l: Layout) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let here = l.root.clone()
+    while here != "/" && here != "." {
+        here = parent_of(here)
+        match try sync_dir(here) {
+            .Ok(_) => (),
+            .Err(e) => if !(e.kind is .Denied) && !(e.kind is .Invalid) { fail e },
+        }
+    }
+}
+
+/// Refuses `path` if it is no directory, belongs to somebody else than `owner`, or could be changed
+/// by others. Without `owner` that is the user who runs this.
+priv fn refuse_unsafe(path: str, owner: Option<u32>) needs { std.sys.Fs, std.os.Libc } fails { Error } {
+    try {
+        let fd = std.sys.Fs.open(path, .ReadNonBlock)?
         defer std.sys.Fs.close_quiet(move fd)
         let st = std.sys.Fs.stat_fd(fd)?
-        if !(st.kind is .Dir) { fail Error.NotADirectory { path: l.root.clone() } }
+        if !(st.kind is .Dir) { fail Error.NotADirectory { path: path.clone() } }
         let mode = st.mode.to_u32() & 4095
-        if mode & OTHERS_WRITE != 0 { fail Error.WritableByAll { path: l.root.clone(), mode } }
-        let owner = owner_of(fd) catch { e => fail std.sys.io_of(e.code, l.root) }
-        let user = std.os.current_euid() ?? owner
-        if owner != user { fail Error.NotOwner { path: l.root.clone(), owner, user } }
+        if mode & OTHERS_WRITE != 0 { fail Error.WritableByOthers { path: path.clone(), mode } }
+        let found = owner_of(fd, path)?
+        let user = owner ?? (std.os.current_euid() ?? found)
+        if found != user { fail Error.NotOwner { path: path.clone(), owner: found, user } }
     } catch {
-        std.sys.IoError { kind, path } => fail system(doing, std.sys.IoError { kind, path }),
+        std.sys.IoError { kind, path: at } => fail system("use the directory $path", std.sys.IoError { kind, path: at }),
         e => fail e,
     }
 }
 
-/// Creates the directories inside, and empties `tmp`. Only for the holder of the lock.
+/// Creates the data directory if it is missing, and refuses one that others could change.
+priv fn prepare_root(l: Layout) needs { std.sys.Fs, std.os.Libc } fails { Error } {
+    make_directory(l.root) catch { e => fail system("create the data directory ${l.root}", e) }
+    refuse_unsafe(l.root, .None)?
+}
+
+/// Refuses directories inside the data directory that are links, belong to somebody else than the
+/// data directory does, or could be changed by others. Changes nothing.
+pub fn check_inside(dir: str) needs { std.sys.Fs, std.os.Libc } fails { Error } {
+    let l = Layout.new(dir)
+    try {
+        let fd = std.sys.Fs.open(l.root, .ReadNonBlock)?
+        defer std.sys.Fs.close_quiet(move fd)
+        let owner = owner_of(fd, l.root)?
+        for path in [l.tmp.clone(), l.snapshots.clone()] {
+            if !std.sys.Fs.exists(path)? { continue }
+            if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail Error.NotADirectory { path: path.clone() } }
+            refuse_unsafe(path, .Some(owner))?
+        }
+    } catch {
+        std.sys.IoError { kind, path } => fail system("look into the data directory ${l.root}", std.sys.IoError { kind, path }),
+        e => fail e,
+    }
+}
+
+/// Whether this program makes files of this name in `tmp`. Nothing else there is ever deleted.
+pub fn is_temporary(name: str) -> bool {
+    for ours in [NEW_DATABASE, NEW_SNAPSHOT, NEW_IDENTITY] {
+        if name == ours { return true }
+        for end in BESIDE { if name == "$ours$end" { return true } }
+    }
+    false
+}
+
+priv const NEW_DATABASE: str = "new.db"
+priv const NEW_SNAPSHOT: str = "snapshot.db"
+priv const NEW_IDENTITY: str = "installation"
+
+/// Creates the directories inside, and removes what an earlier process left in `tmp`. Only for the
+/// holder of the lock, and only once the directory is known to be ours.
 priv fn prepare_inside(l: Layout) needs { std.sys.Fs } fails { Error } {
     try {
-        std.sys.Fs.remove_tree(l.tmp)?
-        std.sys.Fs.create_dir_mode(l.tmp, PRIVATE)?
-        if !std.sys.Fs.exists(l.snapshots)? { std.sys.Fs.create_dir_mode(l.snapshots, PRIVATE)? }
+        for path in [l.tmp.clone(), l.snapshots.clone()] {
+            if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, PRIVATE)? }
+        }
+        for entry in std.sys.Fs.list(l.tmp)? {
+            if entry.kind is .File && is_temporary(entry.name) { std.sys.Fs.remove(std.path.join(l.tmp, entry.name))? }
+        }
         sync_dir(l.root)?
+        if !std.sys.Fs.exists(l.identity)? { sync_above(l)? }
     } catch {
         e => fail system("prepare the data directory ${l.root}", e),
     }
 }
 
-/// Creates an empty database if there is none.
-///
-/// It is made under `tmp` and then renamed, so that a crash leaves either no database or a whole
-/// one. A database that went missing is not replaced: an empty one in its place would look as if
-/// everything were lost.
+/// Creates an empty database if there is none. It is made under `tmp` and then renamed, so that a
+/// crash leaves either no database or a whole one.
 priv fn create_database(l: Layout) needs { std.sys.Fs, csqlite.Sys } fails { Error } {
-    let fresh = std.path.join(l.tmp, "new.db")
+    let fresh = std.path.join(l.tmp, NEW_DATABASE)
     try {
         if has_content(l.database)? { return }
-        for trace in ["${l.database}-wal", "${l.database}-journal"] {
-            if has_content(trace)? { fail Error.DatabaseGone { path: l.database.clone(), trace: trace.clone() } }
-        }
-        if list_snapshots(l)?.len() > 0 {
-            fail Error.DatabaseGone { path: l.database.clone(), trace: l.snapshots.clone() }
-        }
         csqlite.create(fresh)?
         std.sys.Fs.rename(fresh, l.database)?
         sync_dir(l.root)?
@@ -100,7 +176,6 @@ priv fn create_database(l: Layout) needs { std.sys.Fs, csqlite.Sys } fails { Err
         csqlite.Failure { code, os_error, at, message } =>
             fail Error.Database { path: l.database.clone(), reason: csqlite.Failure { code, os_error, at, message } },
         std.sys.IoError { kind, path } => fail system("create the database ${l.database}", std.sys.IoError { kind, path }),
-        e => fail e,
     }
 }
 
@@ -109,89 +184,46 @@ priv fn has_content(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoEr
     std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.len > 0
 }
 
-/// The lock of the process that may write. The system drops it when the process ends, however
-/// that happens. The file stays: removing it would let two processes lock two different files.
-priv linear struct Lock {
-    priv fd: std.os.Fd,
-}
-
-/// How often `take_lock` tries, and how long it waits in between. `lock_state` holds the lock for a
-/// moment to look at it, and that must not stop a server from starting.
-priv const LOCK_TRIES: u64 = 5
-priv const LOCK_PAUSE_MS: i64 = 40
-
-/// Takes the lock, and writes down who has it. Gives up after a fraction of a second.
-priv fn take_lock(l: Layout) -> Lock needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Error } {
-    let doing = "lock the data directory ${l.root}"
-    let fd = std.sys.Fs.open(l.lock, .ReadWriteCreateNoFollow) catch { e => fail system(doing, e) }
-    errdefer std.sys.Fs.close_quiet(move fd)
-    for attempt in 1..=LOCK_TRIES {
-        match try std.sys.Fs.lock(fd, .ExclusiveNonBlocking) {
-            .Ok(_) => break,
-            .Err(e) => {
-                if !(e.kind is .WouldBlock) { fail system(doing, e) }
-                if attempt == LOCK_TRIES {
-                    let (pid, since) = read_holder(fd)
-                    fail Error.Locked { path: l.root.clone(), pid, since }
-                }
-            },
-        }
-        std.time.sleep(std.time.millis(LOCK_PAUSE_MS))
+/// Something that shows that the directory had a database, or `None`. `blank` says that there is one
+/// without tables. A first start that was cut off leaves such a one, and then a log is no sign.
+priv fn find_trace(l: Layout, blank: bool) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(l.identity)? { return .Some(l.identity.clone()) }
+    if list_snapshots(l)?.len() > 0 { return .Some(l.snapshots.clone()) }
+    if blank { return .None }
+    for trace in ["${l.database}-wal", "${l.database}-journal"] {
+        if has_content(trace)? { return .Some(trace.clone()) }
     }
-    let now = std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns / 1_000_000_000 * 1_000_000_000 })
-    try {
-        std.sys.Fs.truncate(fd, 0)?
-        let _ = std.sys.Fs.write_at(fd, 0, "pid ${std.sys.Process.pid()}\nsince $now\n")?
-    } catch {
-        e => fail system(doing, e),
+    .None
+}
+
+/// Refuses a directory without a database of ours if it holds anything that a first start does not
+/// put there. A mistyped path must not turn somebody's files into a data directory.
+priv fn refuse_strangers(l: Layout) needs { std.sys.Fs, std.os.Libc } fails { Error } {
+    let doing = "look into the data directory ${l.root}"
+    let stranger = find_stranger(l) catch { e => fail system(doing, e) }
+    if stranger is .Some(entry) { fail Error.NotAnInstallation { path: l.root.clone(), entry: entry.clone() } }
+}
+
+priv fn find_stranger(l: Layout) -> Option<str> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    let ours: Vec<str> = [l.tmp.clone(), l.snapshots.clone(), l.database.clone()]
+    for end in BESIDE { ours.push("${l.database}$end") }
+    if is_own_lock(l)? { ours.push(l.lock.clone()) }
+    if first_entry(l.root, { name => !ours.contains(std.path.join(l.root, name)) })? is .Some(name) { return .Some(name.clone()) }
+    if std.sys.Fs.exists(l.tmp)? {
+        if first_entry(l.tmp, { name => !is_temporary(name) })? is .Some(name) { return .Some("tmp/$name") }
     }
-    Lock { fd }
-}
-
-/// Whether a process holds the lock of a data directory.
-@derive(Eq, Show)
-pub enum LockState {
-    Free,
-    /// The id and start time are missing if that process had not written them yet.
-    Held { pid: Option<u64>, since: Option<str> },
-}
-
-/// Looks at the lock of the data directory `dir` without creating or changing anything.
-pub fn lock_state(dir: str) -> LockState needs { std.sys.Fs } fails { Error } {
-    let l = Layout.new(dir)
-    try {
-        if !std.sys.Fs.exists(l.lock)? { return .Free }
-        let fd = std.sys.Fs.open(l.lock, .ReadNonBlockNoFollow)?
-        defer std.sys.Fs.close_quiet(move fd)
-        match try std.sys.Fs.lock(fd, .SharedNonBlocking) {
-            // Closing the file gives it back.
-            .Ok(_) => .Free,
-            .Err(e) => {
-                if !(e.kind is .WouldBlock) { fail e }
-                let (pid, since) = read_holder(fd)
-                .Held { pid, since }
-            },
-        }
-    } catch {
-        e => fail system("look at the lock ${l.lock}", e),
+    if std.sys.Fs.exists(l.snapshots)? {
+        if first_entry(l.snapshots, { _ => true })? is .Some(name) { return .Some("snapshots/$name") }
     }
+    .None
 }
 
-/// Who wrote the lock file. It may be empty, if that process has only just started.
-priv fn read_holder(fd: std.os.Fd) -> (Option<u64>, Option<str>) needs { std.sys.Fs } {
-    let text = std.bytes.Bytes.new()
-    let pid: Option<u64> = .None
-    let since: Option<str> = .None
-    // Without the names the message is shorter, and still true.
-    if (try std.sys.Fs.read_at(fd, 0, 200, mut text)).is_err() { return (pid, since) }
-    for line in (text.to_str() ?? "").lines() {
-        if line.starts_with("pid ") { pid = try std.num.parse_u64(line[4..line.len()]) }
-        if line.starts_with("since ") { since = .Some(line[6..line.len()].clone()) }
+/// The name of the first entry of `dir` that is `wanted`. A name that is no text always is.
+priv fn first_entry(dir: str, wanted: str -> bool) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found = std.sys.Fs.list_lossless(dir)?
+    for entry in found.entries {
+        if wanted(entry.name) { return .Some(entry.name.clone()) }
     }
-    (pid, since)
-}
-
-priv fn release_lock(move l: Lock) needs { std.sys.Fs } {
-    let Lock { fd } = move l
-    std.sys.Fs.close_quiet(move fd)
+    if found.invalid.len() > 0 { return .Some(std.path.OsPath.from_bytes(found.invalid[0]).to_str_lossy()) }
+    .None
 }

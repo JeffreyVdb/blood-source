@@ -62,6 +62,7 @@ pub struct Restored {
 pub fn restore(path: str, data: str) -> Restored needs { Machine } fails { Error } {
     let nothing = "Nothing was restored."
     let dir = find_backup(path, nothing)?
+    refuse_inside_backup(data, dir, nothing)?
     // Again below, but nobody wants to wait for a big backup to hear this.
     bs.store.check_restore_target(data) catch { e => fail from_store(e, nothing) }
     let Inspected { manifest, problems } = inspect(dir)?
@@ -77,6 +78,20 @@ pub fn restore(path: str, data: str) -> Restored needs { Machine } fails { Error
         }
     }
     Restored { data: data.clone(), created: m.created.clone(), schema: m.schema, files: m.files.len(), bytes: m.bytes() }
+}
+
+/// Refuses a data directory inside the backup: the backup would not be what its manifest says any more.
+/// The data directory may be missing. Then the nearest directory above it counts.
+priv fn refuse_inside_backup(data: str, backup: str, result: str) needs { std.sys.Fs } fails { Error } {
+    let doing = "look at the data directory $data"
+    let inside = try {
+        let here = std.sys.Fs.resolve(data)?
+        while !std.sys.Fs.exists(here)? { here = std.path.parent(here) ?? "/" }
+        is_inside(here, backup)?
+    } catch {
+        e => fail refused(doing, e, result),
+    }
+    if inside { fail Error { what: "The data directory $data is inside the backup $backup.", next: "$result Choose a data directory elsewhere with --data." } }
 }
 
 /// The backup as a full path.
@@ -98,7 +113,7 @@ priv fn fill(from: str, m: Manifest, to: str, result: str) -> Vec<str> needs { M
     match try fill_parts(from, m, work.layout()) {
         .Ok(problems) => {
             if problems.is_empty() {
-                bs.store.Restoring.finish(move work) catch {
+                bs.store.Restoring.finish(move work, m.instance) catch {
                     e => fail from_store(e, "Everything was copied, but the last step failed. Check the disk, then run \"blood-source doctor\" before you start the server.")
                 }
             } else {

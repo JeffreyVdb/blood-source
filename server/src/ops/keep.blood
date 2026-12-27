@@ -1,0 +1,67 @@
+/// Deleting older backups, for `backup --keep N`.
+///
+/// Whatever is not certainly a complete backup of the same installation stays, and does not count.
+namespace bs.ops
+
+/// Deletes backups in `target` until `keep` complete ones of the installation `instance` are left,
+/// with the one at `made`, which always stays. Returns the paths of the deleted ones. A failure is a
+/// note: the new backup is good all the same.
+priv fn delete_older(target: str, made: str, instance: str, keep: u64, mut notes: Vec<str>) -> Vec<str> needs { std.sys.Fs } {
+    let deleted: Vec<str> = []
+    let doing = "look for older backups in $target"
+    let entries = std.sys.Fs.list(target) catch {
+        e => {
+            notes.push("Could not $doing: ${bs.store.describe_system(doing, e)}.")
+            return deleted
+        },
+    }
+    // In order of their names, which begin with the time.
+    let older: Vec<str> = []
+    for entry in entries {
+        let path = std.path.join(target, entry.name)
+        if path != made && entry.kind is .Dir && is_backup_name(entry.name) && is_whole(path, instance) { older.push(path) }
+    }
+    let stay = std.num.max(keep, 1) - 1
+    if older.len() <= stay { return deleted }
+    for i in 0..older.len() - stay {
+        let path = older[i]
+        let doing_this = "delete the old backup $path"
+        match try delete_backup(target, path) {
+            .Ok(_) => deleted.push(path.clone()),
+            .Err(e) => notes.push("Could not $doing_this: ${bs.store.describe_system(doing_this, e)}."),
+        }
+    }
+    deleted
+}
+
+/// Whether `backup` gives names like this one to complete backups.
+priv fn is_backup_name(name: str) -> bool {
+    name.starts_with(BACKUP_NAME) && bs.store.is_stamp(name[BACKUP_NAME.len()..name.len()])
+}
+
+/// Whether the directory at `path` is a complete backup of `instance` and holds nothing else. Does
+/// not read the files, except for the manifest: `backup verify` does.
+priv fn is_whole(path: str, instance: str) -> bool needs { std.sys.Fs } {
+    let tree = walk(path) catch { _ => return false }
+    let Tree { files, problems } = move tree
+    if !problems.is_empty() { return false }
+    let m = read_manifest(path, files) catch { _ => return false }
+    if m.instance != instance { return false }
+    files.retain({ f => f.path != MANIFEST && f.path != MANIFEST_SUM })
+    let listed = m.files.clone()
+    listed.sort_by({ (a: File, b: File) -> Ordering => a.path.cmp(b.path) })
+    if listed.len() != files.len() { return false }
+    for i in 0..files.len() {
+        if files[i].path != listed[i].path || files[i].size != listed[i].size { return false }
+    }
+    true
+}
+
+/// Takes away the name of a complete backup first, so that half of one never has it.
+priv fn delete_backup(target: str, path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let partial = "$path$PARTIAL"
+    if std.sys.Fs.exists(partial)? { fail std.sys.io(.Exists, partial) }
+    std.sys.Fs.rename(path, partial)?
+    sync_dir(target)?
+    std.sys.Fs.remove_tree(partial)?
+}

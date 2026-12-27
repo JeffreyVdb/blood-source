@@ -85,7 +85,7 @@ test "a backup is made, verified and restored" {
         let data = tmp.join("data")?
         start(data)?
         std.sys.Fs.create_dir_mode(tmp.join("backups")?, 448)?
-        let made = backup(data, tmp.join("backups")?)?
+        let made = backup(data, tmp.join("backups")?, .None)?
         assert made.schema == newest_known() && made.files == 1 && made.notes == []
         let checked = verify(made.path, .None)?
         assert checked.ok && checked.problems == [] && checked.bytes == made.bytes
@@ -94,7 +94,7 @@ test "a backup is made, verified and restored" {
         assert done.bytes == made.bytes
         start(tmp.join("new")?)?
         assert (try restore(made.path, tmp.join("new")?)).err() is .Some(e) && e.what.contains("is not empty")
-        assert (try backup(data, tmp.join("missing")?)).err() is .Some(e) && e.what.contains("does not exist")
+        assert (try backup(data, tmp.join("missing")?, .None)).err() is .Some(e) && e.what.contains("does not exist")
         let seen = examine(Patient { data: tmp.join("new")?, config_file: .None, backups: .Some(tmp.join("backups")?) })
         assert !seen.findings.any({ f => f.check == "database" && f.level != .Ok })
     }

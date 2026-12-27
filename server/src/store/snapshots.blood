@@ -1,4 +1,4 @@
-/// Copies of the database, one before each update.
+/// Copies of the database, one before each update, however many migrations it applies.
 namespace bs.store
 
 /// How many snapshots are kept.
@@ -51,16 +51,22 @@ pub fn stamp(at: std.time.Timestamp) -> str {
 
 priv const STAMP: u64 = 19
 
+/// Whether `text` has exactly the form that `stamp` gives.
+pub fn is_stamp(text: str) -> bool {
+    if text.len() != STAMP || text.byte(8) != 84 || text.byte(STAMP - 1) != 90 { return false }
+    for i in 0..STAMP - 1 {
+        if i != 8 && !std.text.is_ascii_digit(text.byte(i)) { return false }
+    }
+    true
+}
+
 priv fn parse_name(name: str) -> Option<(str, i64)> {
     let n = name.len()
     if n < STAMP + 6 || !name.ends_with(".db") { return .None }
     for i in 0..n {
         if name.byte(i) >= 128 { return .None }
     }
-    if name.byte(8) != 84 || name.byte(STAMP - 1) != 90 || name[STAMP..STAMP + 2] != "-v" { return .None }
-    for i in 0..STAMP - 1 {
-        if i != 8 && !std.text.is_ascii_digit(name.byte(i)) { return .None }
-    }
+    if !is_stamp(name[0..STAMP]) || name[STAMP..STAMP + 2] != "-v" { return .None }
     let number: Option<u64> = try std.num.parse_u64(name[STAMP + 2..n - 3])
     let .Some(version) = number else { return .None }
     if version > 1_000_000 { return .None }
@@ -70,7 +76,7 @@ priv fn parse_name(name: str) -> Option<(str, i64)> {
 /// Copies the database, checks the copy and gives it its name. Until then it is in `tmp`, so
 /// everything in `snapshots` is whole.
 priv fn take_snapshot(l: Layout, version: i64) -> str needs { std.sys.Fs, std.sys.Clock, csqlite.Sys } fails { Error } {
-    let unfinished = std.path.join(l.tmp, "snapshot.db")
+    let unfinished = std.path.join(l.tmp, NEW_SNAPSHOT)
     try {
         csqlite.backup(l.database, unfinished, 5000)?
         let problems = csqlite.check(unfinished, 5000)?
