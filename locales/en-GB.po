@@ -1814,6 +1814,10 @@ msgctxt "errors.answer-too-large"
 msgid "The answer would be too large. Ask for less at once."
 msgstr ""
 
+msgctxt "errors.author-as-reviewer"
+msgid "The author of a merge request cannot review it. An agent counts as the person it belongs to."
+msgstr ""
+
 msgctxt "errors.bad-body"
 msgid "The body has to be a JSON object with the documented fields."
 msgstr ""
@@ -1874,6 +1878,10 @@ msgstr ""
 
 msgctxt "errors.bad-return-address"
 msgid "The address to return to has to be a path on this server."
+msgstr ""
+
+msgctxt "errors.bad-reviewer"
+msgid "There is no such account, or it cannot read this repository."
 msgstr ""
 
 msgctxt "errors.bad-role"
@@ -1958,6 +1966,14 @@ msgctxt "errors.busy.requests"
 msgid "The server is busy with other requests. Try again in a moment."
 msgstr ""
 
+msgctxt "errors.comment-empty"
+msgid "A comment needs a text."
+msgstr ""
+
+msgctxt "errors.commit-not-in-merge-request"
+msgid "This commit does not belong to the merge request."
+msgstr ""
+
 msgctxt "errors.database-failed"
 msgid "The database did not answer. Try again. If it happens again, ask an administrator to look at the server’s log."
 msgstr ""
@@ -2026,6 +2042,14 @@ msgctxt "errors.last-way-in"
 msgid "This is the only way to sign in to the account. Set a password or connect an identity provider first."
 msgstr ""
 
+msgctxt "errors.merge-request-closed"
+msgid "The merge request is closed. You can still comment on it."
+msgstr ""
+
+msgctxt "errors.merge-request-locked"
+msgid "The merge request is locked. Only people who can write to the repository can comment."
+msgstr ""
+
 msgctxt "errors.method-not-allowed"
 msgid "This HTTP method is not allowed for this address."
 msgstr ""
@@ -2075,6 +2099,10 @@ msgctxt "errors.no-common-history"
 msgid "The two commits have no common history."
 msgstr ""
 
+msgctxt "errors.no-line-comments-here"
+msgid "Lines of this file cannot be commented on, because it is binary or too large."
+msgstr ""
+
 msgctxt "errors.no-permission"
 msgid "You do not have the permission to do this."
 msgstr ""
@@ -2105,6 +2133,10 @@ msgstr ""
 
 msgctxt "errors.not-found"
 msgid "This does not exist, or you do not have permission to see it."
+msgstr ""
+
+msgctxt "errors.not-in-diff"
+msgid "The merge request does not change this file, or the file does not have these lines. Reload the page and choose the lines again."
 msgstr ""
 
 msgctxt "errors.not-in-person"
@@ -6964,6 +6996,49 @@ msgstr ""
 #. Another tab of the same browser signed in as somebody else, or out, since this page was drawn.
 msgctxt "errors.other-account"
 msgid "This browser is now signed in as another account. Reload the page to go on as that one."
+msgstr ""
+
+msgctxt "errors.outdated.line-comment"
+msgid "Somebody changed the comment in the meantime. Look at it again and retry."
+msgstr ""
+
+msgctxt "errors.outdated.review"
+msgid "Somebody changed the review in the meantime. Look at it again and retry."
+msgstr ""
+
+msgctxt "errors.own-merge-request"
+msgid "Nobody approves or asks for changes on their own merge request. An agent counts as the person it belongs to."
+msgstr ""
+
+msgctxt "errors.review-empty"
+msgid "Write something, or comment on a line. Only an approval can do without."
+msgstr ""
+
+msgctxt "errors.review-stays"
+msgid "A submitted review cannot be deleted. It can be dismissed."
+msgstr ""
+
+msgctxt "errors.review-submitted"
+msgid "This review was submitted already."
+msgstr ""
+
+msgctxt "errors.review-without-verdict"
+msgid "Only a submitted review that approves or asks for changes can be dismissed."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.text-too-long.line-comment"
+msgid "The comment is longer than {most} bytes."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.text-too-long.review"
+msgid "The review is longer than {most} bytes."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.review-comments"
+msgid "There can be at most {most} comments in one request."
 msgstr ""
 
 #. In place of something that the server was still looking for. A button to try again follows.

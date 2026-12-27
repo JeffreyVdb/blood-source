@@ -175,6 +175,24 @@ pub enum Code {
     NulInMessage,
     BadDate,
     EarlyDate,
+
+    // Reviews
+    NotInDiff,
+    NoLineComments,
+    NotOfMerge,
+    OwnWork,
+    MergeClosed,
+    MergeLocked,
+    ReviewSubmitted,
+    ReviewStays,
+    ReviewEmpty,
+    BadVerdict,
+    NoVerdict,
+    BadReviewer,
+    AuthorReviews,
+    NoTeamReviewers,
+    CommentEmpty,
+    BadReaction,
 }
 
 /// The code, the facts and the sentence. A code never says more than its sentence.
@@ -377,6 +395,24 @@ pub fn Code.said(c: Code) -> Said {
         .NulInMessage => said("nul-in-message", "A message cannot hold a NUL."),
         .BadDate => said("bad-date", "A date has to look like 2026-01-31T12:00:00Z."),
         .EarlyDate => said("date-too-early", "A date cannot be before 1970."),
+
+        // Reviews
+        .NotInDiff => said("not-in-diff", "The merge request does not change this file, or the file does not have these lines. Reload the page and choose the lines again."),
+        .NoLineComments => said("no-line-comments-here", "Lines of this file cannot be commented on, because it is binary or too large."),
+        .NotOfMerge => said("commit-not-in-merge-request", "This commit does not belong to the merge request."),
+        .OwnWork => said("own-merge-request", "Nobody approves or asks for changes on their own merge request. An agent counts as the person it belongs to."),
+        .MergeClosed => said("merge-request-closed", "The merge request is closed. You can still comment on it."),
+        .MergeLocked => said("merge-request-locked", "The merge request is locked. Only people who can write to the repository can comment."),
+        .ReviewSubmitted => said("review-submitted", "This review was submitted already."),
+        .ReviewStays => said("review-stays", "A submitted review cannot be deleted. It can be dismissed."),
+        .ReviewEmpty => said("review-empty", "Write something, or comment on a line. Only an approval can do without."),
+        .BadVerdict => said("bad-verdict", "A review can be a comment, an approval or a request for changes."),
+        .NoVerdict => said("review-without-verdict", "Only a submitted review that approves or asks for changes can be dismissed."),
+        .BadReviewer => said("bad-reviewer", "There is no such account, or it cannot read this repository."),
+        .AuthorReviews => said("author-as-reviewer", "The author of a merge request cannot review it. An agent counts as the person it belongs to."),
+        .NoTeamReviewers => said("no-team-reviewers", "Teams cannot be asked for a review here. Name the people instead."),
+        .CommentEmpty => said("comment-empty", "A comment needs a text."),
+        .BadReaction => said("bad-reaction", "A reaction can be +1, -1, laugh, hooray, confused, heart, rocket or eyes."),
     }
 }
 

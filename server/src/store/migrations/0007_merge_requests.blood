@@ -121,6 +121,8 @@ CREATE TABLE line_comments (
     now_last      INTEGER,
     -- Up to which version of the head `now_*` is right.
     placed_at     INTEGER NOT NULL,
+    -- And with which merge base: that one can move without the head.
+    placed_base   TEXT    NOT NULL,
     created_at    INTEGER NOT NULL,
     updated_at    INTEGER NOT NULL,
     edited_at     INTEGER,
@@ -131,6 +133,9 @@ CREATE TABLE line_comments (
     purge_after   INTEGER,
     CHECK ((deleted_at IS NULL) = (purge_after IS NULL))
 ) STRICT;
+-- Clients of Forgejo know comments at lines and other comments by one kind of number. So these begin far
+-- away from those of the timeline, and none is ever taken for the other.
+INSERT INTO sqlite_sequence (name, seq) VALUES ('line_comments', 1000000000000);
 CREATE INDEX line_comments_by_issue ON line_comments (issue_id, id);
 CREATE INDEX line_comments_by_review ON line_comments (review_id);
 CREATE INDEX line_comments_by_thread ON line_comments (thread_id) WHERE thread_id IS NOT NULL;

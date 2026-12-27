@@ -1,0 +1,352 @@
+/// Reviews and comments at lines for the web interface: everything that is said in one answer, with its place in the
+/// present diff, and the review that whoever asks is writing.
+namespace bs.web.reviews
+
+/// The ids from here on are these.
+priv const OWN: u32 = 100
+priv const TALKS: u32 = 101
+priv const START: u32 = 102
+priv const ANSWER: u32 = 103
+priv const SETTLE: u32 = 104
+priv const UNSETTLE: u32 = 105
+priv const DRAFT: u32 = 106
+priv const KEEP_DRAFT: u32 = 107
+priv const SUBMIT_DRAFT: u32 = 108
+priv const DISCARD_DRAFT: u32 = 109
+priv const EDIT: u32 = 110
+priv const HIDE: u32 = 111
+priv const RESTORE: u32 = 112
+priv const LINE_REVISIONS: u32 = 113
+priv const REACT: u32 = 114
+priv const UNREACT: u32 = 115
+priv const EDIT_REVIEW: u32 = 116
+priv const REVIEW_REVISIONS: u32 = 117
+
+priv fn own_routes() -> Vec<bs.web.Route> {
+    let pull = "/api/blood-source/v1/repos/{owner}/{repo}/pulls/{index}"
+    [
+        route(.Get, "$pull/conversations", TALKS),
+        route(.Post, "$pull/conversations", START),
+        route(.Post, "$pull/conversations/{id}/replies", ANSWER),
+        route(.Post, "$pull/conversations/{id}/resolve", SETTLE),
+        route(.Post, "$pull/conversations/{id}/unresolve", UNSETTLE),
+        route(.Get, "$pull/pending-review", DRAFT),
+        route(.Put, "$pull/pending-review", KEEP_DRAFT),
+        route(.Post, "$pull/pending-review", SUBMIT_DRAFT),
+        route(.Delete, "$pull/pending-review", DISCARD_DRAFT),
+        route(.Patch, "$pull/line-comments/{id}", EDIT),
+        route(.Delete, "$pull/line-comments/{id}", HIDE),
+        route(.Post, "$pull/line-comments/{id}/restore", RESTORE),
+        route(.Get, "$pull/line-comments/{id}/revisions", LINE_REVISIONS),
+        route(.Post, "$pull/line-comments/{id}/reactions", REACT),
+        route(.Delete, "$pull/line-comments/{id}/reactions", UNREACT),
+        route(.Patch, "$pull/reviews/{id}", EDIT_REVIEW),
+        route(.Get, "$pull/reviews/{id}/revisions", REVIEW_REVISIONS),
+    ]
+}
+
+// What is sent.
+
+@derive(std.Json)
+priv struct NewTalk { path: str, side: str, first: i64, last: Option<i64>, body: str, commit: Option<str>, pending: Option<bool> }
+@derive(std.Json)
+priv struct NewAnswer { body: str, pending: Option<bool> }
+@derive(std.Json)
+priv struct Changed { body: str, version: Option<i64> }
+@derive(std.Json)
+priv struct Verdict { verdict: str, body: Option<str>, commit: Option<str> }
+@derive(std.Json)
+priv struct Reacted { content: str }
+
+// What is answered. Accounts are names, `null` for those that are gone.
+
+@derive(std.Json)
+priv struct TalksShape {
+    base: str,
+    head: str,
+    /// How often the head has changed.
+    version: i64,
+    reviews: Vec<OwnReview>,
+    conversations: Vec<Talk>,
+    /// What whoever asks has written and not submitted.
+    pending_review: Option<OwnReview>,
+}
+
+@derive(std.Json)
+priv struct OwnReview {
+    id: i64,
+    author: Option<str>,
+    state: str,
+    body: str,
+    html: str,
+    version: i64,
+    commit: str,
+    stale: bool,
+    comments: i64,
+    submitted_at: Option<str>,
+    edited_at: Option<str>,
+    dismissed_at: Option<str>,
+    dismissed_by: Option<str>,
+    dismiss_reason: str,
+}
+
+@derive(std.Json)
+priv struct Talk {
+    id: i64,
+    /// Where it was written.
+    path: str,
+    side: str,
+    first: i64,
+    last: i64,
+    commit: str,
+    base_commit: str,
+    hunk: str,
+    /// Where these lines are now. `null` if they changed or are gone.
+    now: Option<Now>,
+    outdated: bool,
+    resolved: bool,
+    resolved_by: Option<str>,
+    resolved_at: Option<str>,
+    can_resolve: bool,
+    pending: bool,
+    comments: Vec<Said>,
+}
+
+@derive(std.Json)
+priv struct Now { path: str, first: i64, last: i64 }
+
+@derive(std.Json)
+priv struct Said {
+    id: i64,
+    review: i64,
+    author: Option<str>,
+    body: str,
+    html: str,
+    version: i64,
+    created_at: str,
+    edited_at: Option<str>,
+    deleted: bool,
+    pending: bool,
+    can_edit: bool,
+    can_delete: bool,
+    /// Somebody deleted it less than 30 days ago.
+    can_restore: bool,
+    reactions: Vec<Reactions>,
+}
+
+@derive(std.Json)
+priv struct Reactions { content: str, accounts: Vec<str> }
+
+@derive(std.Json)
+priv struct DraftShape { pending_review: Option<OwnReview> }
+
+@derive(std.Json)
+priv struct RevisionShape { body: str, edited_by: Option<str>, edited_at: str }
+
+/// Names of accounts that were looked up for an answer.
+priv struct Names { priv known: Map<i64, Option<str>> }
+
+priv fn Names.find(mut n: Names, who: bs.access.Subject, id: i64) -> Option<str> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    if n.known.lookup(id) is .Some(found) { return found }
+    let found: Option<str> = match try bs.accounts.Accounts.get(who, id) {
+        .Ok(a) => .Some(a.name.clone()),
+        .Err(.NotFound) => .None,
+        .Err(e) => fail e,
+    }
+    n.known.insert(id, found.clone())
+    found
+}
+
+priv fn Names.maybe(mut n: Names, who: bs.access.Subject, id: Option<i64>) -> Option<str> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    if id is .Some(one) { n.find(who, one)? } else { .None }
+}
+
+/// Text as people write it, as HTML that is safe to put into our page. Links to files lead to the commit at hand.
+priv fn html_of(at: bs.web.At, commit: str, text: str) -> str {
+    let home = bs.web.page_url("", at.it)
+    markdown.render(text, markdown.Place { links: "$home/src/commit/$commit", images: "$home/media/commit/$commit", folder: "" })
+}
+
+priv fn own_review(at: bs.web.At, r: bs.reviews.Review, mut names: Names) -> OwnReview needs { bs.web.Services } fails { bs.accounts.Problem } {
+    OwnReview {
+        id: r.id, author: names.find(at.who, r.author_id)?, state: r.state.word(), body: r.body.clone(), html: html_of(at, r.commit_id, r.body), version: r.version,
+        commit: r.commit_id.clone(), stale: r.is_stale, comments: r.comments, submitted_at: bs.web.time_or_none(r.submitted_at),
+        edited_at: bs.web.time_or_none(r.edited_at), dismissed_at: bs.web.time_or_none(r.dismissed_at), dismissed_by: names.maybe(at.who, r.dismissed_by)?,
+        dismiss_reason: r.dismiss_reason.clone(),
+    }
+}
+
+priv fn talk_shapes(at: bs.web.At, t: bs.reviews.Talks, mut names: Names) -> Vec<Talk> needs { bs.web.Services } fails { bs.accounts.Problem } {
+    let me = at.who.account_id()
+    let reactions: Map<i64, Vec<Reactions>> = Map.new()
+    for r in t.reactions {
+        let Some(name) = names.find(at.who, r.account_id)? else { continue }
+        let all = reactions.lookup(r.line_id) ?? []
+        let there = false
+        for i in 0..all.len() {
+            if all[i].content == r.content {
+                all[i].accounts.push(name.clone())
+                there = true
+            }
+        }
+        if !there { all.push(Reactions { content: r.content.clone(), accounts: [name] }) }
+        reactions.insert(r.line_id, all)
+    }
+    let out: Vec<Talk> = []
+    for c in t.comments {
+        // The first comment of a conversation is the first in the list.
+        if c.id == c.thread {
+            let now: Option<Now> = if c.now() is .Some(s) { .Some(Now { path: s.path.clone(), first: s.range.first, last: s.range.last }) } else { .None }
+            out.push(Talk {
+                id: c.id, path: c.path.clone(), side: c.side.clone(), first: c.first_line, last: c.last_line, commit: c.head_commit.clone(), base_commit: c.base_commit.clone(),
+                hunk: c.hunk.clone(), outdated: now is .None, now, resolved: c.resolved_at is .Some(_), resolved_by: names.maybe(at.who, c.resolved_by)?,
+                resolved_at: bs.web.time_or_none(c.resolved_at), can_resolve: !c.is_pending && me is .Some(_) && (t.is_author || t.may_moderate || me == .Some(c.author_id)),
+                pending: c.is_pending, comments: [],
+            })
+        }
+        if out.is_empty() { continue }
+        let deleted = c.deleted_at is .Some(_)
+        let mine = me is .Some(_) && (me == .Some(c.author_id) || t.may_moderate)
+        let author: Option<str> = if deleted { .None } else { names.find(at.who, c.author_id)? }
+        let last = out.len() - 1
+        out[last].comments.push(Said {
+            id: c.id, review: c.review_id, author, body: c.body.clone(), html: html_of(at, c.head_commit, c.body), version: c.version, created_at: bs.web.time_text(c.created_at),
+            edited_at: bs.web.time_or_none(c.edited_at), deleted, pending: c.is_pending, can_edit: mine && !deleted, can_delete: mine && !deleted, can_restore: mine && deleted,
+            reactions: reactions.lookup(c.id) ?? [],
+        })
+    }
+    out
+}
+
+priv fn handle_own(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let action: bs.access.Action = match id {
+        TALKS | DRAFT | LINE_REVISIONS | REVIEW_REVISIONS => .ReadRepository,
+        REACT | UNREACT => .Discuss,
+        _ => .Propose,
+    }
+    let at = bs.web.repository_at(call, action)?
+    let of = of(call, at)?
+    // Who may not see the merge request learns nothing about what they sent.
+    let _ = bs.web.from_work(try bs.reviews.Reviews.head(at.who, of))?
+    match id {
+        TALKS => {
+            let t = bs.web.from_work(try bs.reviews.Reviews.talks(at.who, at.git, of))?
+            let names = Names { known: Map.new() }
+            let reviews: Vec<OwnReview> = []
+            for r in bs.web.from_work(try bs.reviews.Reviews.list(at.who, of))? { if r.state != .Pending { reviews.push(own_review(at, r, mut names)?) } }
+            let pending: Option<OwnReview> = if t.pending is .Some(r) { .Some(own_review(at, r, mut names)?) } else { .None }
+            let conversations = talk_shapes(at, t, mut names)?
+            bs.web.reply_json(mut call, 200, TalksShape { base: t.base.clone(), head: t.head.clone(), version: t.version, reviews, conversations, pending_review: pending })?
+        },
+        START => {
+            let b = bs.web.read_large_json<NewTalk>(mut call, MOST_WORDS)?
+            let side = bs.reviews.side_named(b.side) ?? fail bs.web.refuse(422, .BadField { field: "side" })
+            let spot = bs.reviews.Spot { path: b.path.clone(), side, range: bs.reviews.Range { first: b.first, last: b.last ?? b.first } }
+            let into: bs.reviews.Into = if b.pending ?? false { .Pending } else { .New }
+            let made = bs.web.from_work(try bs.reviews.Reviews.start(at.who, at.git, of, bs.reviews.NewComment { spot, body: b.body.clone() }, b.commit.clone() ?? "", into))?
+            reply_talk(mut call, at, of, 201, made)?
+        },
+        ANSWER => {
+            let to = bs.web.number(call, "id")?
+            let b = bs.web.read_large_json<NewAnswer>(mut call, MOST_WORDS)?
+            let made = bs.web.from_work(try bs.reviews.Reviews.reply(at.who, of, to, b.body, b.pending ?? false))?
+            reply_talk(mut call, at, of, 201, made)?
+        },
+        SETTLE | UNSETTLE => {
+            let talk = bs.web.number(call, "id")?
+            bs.web.from_work(try bs.reviews.Reviews.resolve(at.who, of, talk, id == SETTLE))?
+            reply_talk(mut call, at, of, 200, talk)?
+        },
+        EDIT => {
+            let comment = bs.web.number(call, "id")?
+            let b = bs.web.read_large_json<Changed>(mut call, MOST_WORDS)?
+            bs.web.from_work(try bs.reviews.Reviews.edit(at.who, of, comment, bs.reviews.NewText { body: b.body.clone(), version: b.version }))?
+            reply_talk(mut call, at, of, 200, comment)?
+        },
+        HIDE => {
+            bs.web.from_work(try bs.reviews.Reviews.delete(at.who, of, bs.web.number(call, "id")?))?
+            bs.web.reply_nothing(mut call)?
+        },
+        RESTORE => {
+            let comment = bs.web.number(call, "id")?
+            bs.web.from_work(try bs.reviews.Reviews.restore(at.who, of, comment))?
+            reply_talk(mut call, at, of, 200, comment)?
+        },
+        REACT | UNREACT => {
+            let comment = bs.web.number(call, "id")?
+            let b = bs.web.read_json<Reacted>(mut call)?
+            bs.web.from_work(try bs.reviews.Reviews.react(at.who, of, comment, b.content, id == REACT))?
+            bs.web.reply_nothing(mut call)?
+        },
+        LINE_REVISIONS => reply_revisions(mut call, at, bs.web.from_work(try bs.reviews.Reviews.revisions(at.who, of, bs.web.number(call, "id")?))?)?,
+        REVIEW_REVISIONS => reply_revisions(mut call, at, bs.web.from_work(try bs.reviews.Reviews.review_revisions(at.who, of, bs.web.number(call, "id")?))?)?,
+        EDIT_REVIEW => {
+            let review = bs.web.number(call, "id")?
+            let b = bs.web.read_large_json<Changed>(mut call, MOST_WORDS)?
+            bs.web.from_work(try bs.reviews.Reviews.rewrite(at.who, of, review, bs.reviews.NewText { body: b.body.clone(), version: b.version }))?
+            reply_own(mut call, at, of, review)?
+        },
+        _ => draft(mut call, at, of, id)?,
+    }
+}
+
+priv fn draft(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id == KEEP_DRAFT {
+        let b = bs.web.read_large_json<Body>(mut call, MOST_WORDS)?
+        reply_own(mut call, at, of, bs.web.from_work(try bs.reviews.Reviews.draft(at.who, of, b.body))?)?
+        return
+    }
+    let mine = bs.web.from_work(try bs.reviews.Reviews.pending(at.who, of))?
+    match id {
+        DRAFT => {
+            let names = Names { known: Map.new() }
+            let shape: Option<OwnReview> = if mine is .Some(r) { .Some(own_review(at, r, mut names)?) } else { .None }
+            bs.web.reply_json(mut call, 200, DraftShape { pending_review: shape })?
+        },
+        SUBMIT_DRAFT => {
+            let b = bs.web.read_large_json<Verdict>(mut call, MOST_WORDS)?
+            let state = bs.reviews.state_named(b.verdict) ?? fail bs.web.refuse(422, .BadVerdict)
+            if state == .Pending { fail bs.web.refuse(422, .BadVerdict) }
+            let commit = b.commit.clone() ?? ""
+            let review = if mine is .Some(r) {
+                bs.web.from_work(try bs.reviews.Reviews.submit(at.who, at.git, of, r.id, state, b.body, commit))?
+                r.id
+            } else {
+                // Nothing was drafted: a verdict needs no draft.
+                bs.web.from_work(try bs.reviews.Reviews.create(at.who, at.git, of, bs.reviews.NewReview { state, body: b.body.clone() ?? "", commit }))?
+            }
+            reply_own(mut call, at, of, review)?
+        },
+        _ => {
+            if mine is .Some(r) { bs.web.from_work(try bs.reviews.Reviews.discard(at.who, of, r.id))? }
+            bs.web.reply_nothing(mut call)?
+        },
+    }
+}
+
+/// The conversation that the comment `id` is in.
+priv fn reply_talk(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, status: u16, id: i64) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let t = bs.web.from_work(try bs.reviews.Reviews.talks(at.who, at.git, of))?
+    let names = Names { known: Map.new() }
+    for one in talk_shapes(at, t, mut names)? {
+        if one.id == id || one.comments.any({ c => c.id == id }) {
+            bs.web.reply_json(mut call, status, one)?
+            return
+        }
+    }
+    fail bs.web.missing()
+}
+
+priv fn reply_own(mut call: httpd.Call, at: bs.web.At, of: bs.reviews.Of, id: i64) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let r = bs.web.from_work(try bs.reviews.Reviews.get(at.who, of, id))?
+    let names = Names { known: Map.new() }
+    let shape = own_review(at, r, mut names)?
+    bs.web.reply_json(mut call, 200, shape)?
+}
+
+priv fn reply_revisions(mut call: httpd.Call, at: bs.web.At, all: Vec<bs.reviews.Revision>) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let names = Names { known: Map.new() }
+    let out: Vec<RevisionShape> = []
+    for r in all { out.push(RevisionShape { body: r.body.clone(), edited_by: names.maybe(at.who, r.edited_by)?, edited_at: bs.web.time_text(r.edited_at) }) }
+    bs.web.reply_json(mut call, 200, out)?
+}

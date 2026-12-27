@@ -1,0 +1,58 @@
+/// What the tests of reviews share: people, a real Git repository, and merge requests between two commits of it.
+namespace bs.reviews
+
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.vcs.Sys }
+/// To provide together with `csqlite.Open("", .{ access: .Memory })`, in [[TestMachine]].
+bundle Live = { bs.fixtures.Live, Reviews.Live }
+bundle Place = { bs.fixtures.World, bs.vcs.VersionControl, Reviews }
+
+priv fn found_git() -> bs.vcs.Found needs { bs.vcs.Host, std.sys.Env } fails { bs.vcs.EngineProblem } {
+    bs.vcs.find_git(bs.vcs.EngineOptions { program: std.sys.Env.var("BLOOD_SOURCE_TEST_GIT") ?? "git" })?
+}
+
+/// A file of the model. No line is there twice in all of them, so a line is where its text is.
+priv struct File { path: str, lines: Vec<str> }
+/// The files by their number, which stays when a file gets another name.
+priv struct Tree { files: Map<u64, File> }
+
+priv fn text_of_file(f: File) -> Vec<u8> { std.bytes.of_str("${std.text.join(f.lines, "\n")}\n") }
+
+/// Commits `t`, whose parent has the files of `before`.
+priv fn commit_tree(git: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, before: Tree, t: Tree) -> bs.vcs.ObjectId needs { bs.vcs.VersionControl } fails { bs.vcs.Error, bs.vcs.EditProblem } {
+    let was: Map<str, Vec<u8>> = Map.new()
+    for (_, f) in before.files.entries() { was.insert(f.path.clone(), text_of_file(f)) }
+    let edits: Vec<bs.vcs.Edit> = []
+    let is: std.Set<str> = std.Set.new()
+    for (_, f) in t.files.entries() {
+        let _ = is.insert(f.path.clone())
+        let (path, content) = (bs.vcs.TreePath.of(f.path) ?? bs.vcs.TreePath.top(), text_of_file(f))
+        match was.lookup(f.path) {
+            .None => edits.push(.Create { path, content, kind: .File }),
+            .Some(old) => if old != content { edits.push(.Update { path, content, kind: .None, before: .None }) },
+        }
+    }
+    for path in was.keys() { if !is.contains(path) { edits.push(.Delete { path: bs.vcs.TreePath.of(path) ?? bs.vcs.TreePath.top(), before: .None }) } }
+    if edits.is_empty() && parent is .Some(p) { return p }
+    let who = bs.vcs.Person { name: bs.vcs.Text.of("Ada"), email: bs.vcs.Text.of("ada@example.org"), seconds: 1_700_000_000, zone: 0 }
+    bs.vcs.VersionControl.commit(git, bs.vcs.NewCommit { parent, edits: move edits, author: who.clone(), committer: who, message: "x" })?.commit
+}
+
+/// A merge request of `author` between these commits.
+priv fn merge_request(repository: i64, author: i64, base: str, head: str) -> Of needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let made = bs.issues.insert_row(bs.issues.NewRow { repository, is_merge: true, title: "t", body: "", author })?
+    let _ = bs.work.run(sql"INSERT INTO merge_requests (issue_id, base_branch, head_repository_id, head_branch, merge_base, head_commit)
+        VALUES (${made.id}, 'main', $repository, 'topic', $base, $head)")?
+    Of { repository, number: made.number }
+}
+
+/// What `bs.merges` writes when the head or the merge base moved.
+priv fn move_head(of: Of, base: str, head: str) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"UPDATE merge_requests SET head_version = head_version + (head_commit <> $head), merge_base = $base, head_commit = $head
+        WHERE issue_id = (SELECT id FROM issues WHERE repository_id = ${of.repository} AND number = ${of.number})")?
+}
+
+priv fn issue_of(of: Of) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT id FROM issues WHERE repository_id = ${of.repository} AND number = ${of.number}")?
+}
+priv fn at(path: str, side: Side, first: i64, last: i64) -> Spot { Spot { path: path.clone(), side, range: Range { first, last } } }
+priv fn remark(s: Spot, body: str) -> NewComment { NewComment { spot: s.clone(), body: body.clone() } }

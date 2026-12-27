@@ -1,0 +1,280 @@
+/// Reviews of merge requests, requests for them, and comments at lines of the diff.
+/// docs/ISSUES-AND-MERGE-REQUESTS.md says how they work.
+///
+/// A review that is not submitted is for its author alone. Every query here that answers somebody has
+/// [[seen_by]] in its `WHERE`, and nothing about it is in events, the timeline or the number of comments.
+namespace bs.reviews
+
+/// The longest text of a review or comment, in bytes.
+pub const MOST_TEXT: u64 = 65_536
+/// The most comments that one request can bring along.
+pub const MOST_AT_ONCE: u64 = 200
+
+/// Which merge request: its number in this repository.
+@derive(Copy, Eq, Show)
+pub struct Of { pub repository: i64, pub number: i64 }
+
+@derive(Copy, Eq, Show)
+pub enum State {
+    /// Only its author knows of it.
+    Pending,
+    Comment,
+    Approve,
+    Changes,
+}
+
+pub fn State.word(s: State) -> str { match s { .Pending => "pending", .Comment => "comment", .Approve => "approve", .Changes => "changes" } }
+pub fn state_named(word: str) -> Option<State> {
+    match word { "pending" => .Some(.Pending), "comment" => .Some(.Comment), "approve" => .Some(.Approve), "changes" => .Some(.Changes), _ => .None }
+}
+priv fn is_verdict(s: State) -> bool { s is .Approve | .Changes }
+
+impl sql.FromVal for State {
+    fn from_val(v: sql.Val) -> State fails { sql.Error } { state_named(v.as_str() ?? "") ?? fail sql.Error.Decode }
+}
+
+/// A review. Times are in milliseconds since 1970.
+@derive(sql.Row, Eq, Show)
+pub struct Review {
+    pub id: i64,
+    pub author_id: i64,
+    pub state: State,
+    pub body: str,
+    pub version: i64,
+    /// The head that was reviewed.
+    pub commit_id: str,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub submitted_at: Option<i64>,
+    pub edited_at: Option<i64>,
+    /// The head is another one now.
+    pub is_stale: bool,
+    pub dismissed_at: Option<i64>,
+    pub dismissed_by: Option<i64>,
+    pub dismiss_reason: str,
+    /// Its entry in the timeline.
+    pub timeline_id: Option<i64>,
+    /// How many comments at lines it has.
+    pub comments: i64,
+}
+
+/// Where lines are in a diff. `path` is what the diff calls the file: its new name, or the old one if it was deleted.
+@derive(Eq, Show)
+pub struct Spot { pub path: str, pub side: Side, pub range: Range }
+
+@derive(Eq, Show)
+pub struct NewComment { pub spot: Spot, pub body: str }
+
+/// A review that somebody writes.
+@derive(Eq, Show)
+pub struct NewReview {
+    /// `Pending` keeps it for its author, and adds to the one that is there already.
+    pub state: State,
+    pub body: str = "",
+    /// The head that its author looked at. Empty is the present one.
+    pub commit: str = "",
+    pub comments: Vec<NewComment> = [],
+}
+
+/// A comment at lines. What says where it is comes from the comment that began the conversation.
+@derive(sql.Row, Eq, Show)
+pub struct LineComment {
+    pub id: i64,
+    pub review_id: i64,
+    /// The one that began the conversation: itself, if it is that one.
+    pub thread: i64,
+    pub author_id: i64,
+    /// Empty if it was deleted.
+    pub body: str,
+    pub version: i64,
+    pub is_pending: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    pub edited_at: Option<i64>,
+    pub deleted_at: Option<i64>,
+
+    pub path: str,
+    pub side: str,
+    /// Where it was written: the commits that were compared, and the lines.
+    pub base_commit: str,
+    pub head_commit: str,
+    pub first_line: i64,
+    pub last_line: i64,
+    pub hunk: str,
+    /// The same lines in the present diff. All three are `None` if they changed or are gone.
+    pub now_path: Option<str>,
+    pub now_first: Option<i64>,
+    pub now_last: Option<i64>,
+    pub resolved_at: Option<i64>,
+    pub resolved_by: Option<i64>,
+}
+
+pub fn LineComment.is_on(c: LineComment) -> Side { side_named(c.side) ?? .New }
+
+/// Where it is in the present diff, or `None` if it is outdated.
+pub fn LineComment.now(c: LineComment) -> Option<Spot> {
+    match (c.now_path, c.now_first, c.now_last) {
+        (.Some(path), .Some(first), .Some(last)) => .Some(Spot { path: path.clone(), side: c.is_on(), range: Range { first, last } }),
+        _ => .None,
+    }
+}
+
+/// Where a new comment at lines goes.
+@derive(Copy, Eq, Show)
+pub enum Into {
+    /// It is there at once, as a review of its own.
+    New,
+    /// The pending review of its author, which is begun if there is none.
+    Pending,
+    /// A review of the same author.
+    Review(i64),
+}
+
+/// Somebody was asked for a review and has not given one.
+@derive(sql.Row, Copy, Eq, Show)
+pub struct Request { pub account_id: i64, pub requested_by: Option<i64>, pub requested_at: i64 }
+
+@derive(sql.Row, Eq, Show)
+pub struct Reaction { pub line_id: i64, pub account_id: i64, pub content: str }
+
+/// What a text was before somebody changed it.
+@derive(sql.Row, Eq, Show)
+pub struct Revision { pub body: str, pub edited_by: Option<i64>, pub edited_at: i64 }
+
+/// All that is said at the lines of a merge request, for one subject.
+pub struct Talks {
+    /// What is compared now, and how often the head has changed.
+    pub base: str,
+    pub head: str,
+    pub version: i64,
+    /// Conversation by conversation, each in the order of its comments.
+    pub comments: Vec<LineComment>,
+    pub reactions: Vec<Reaction>,
+    /// The review that the subject has not submitted.
+    pub pending: Option<Review>,
+    /// Who the subject is to the words of others: may it change and delete them, and resolve conversations?
+    pub may_moderate: bool,
+    /// Whether the subject wrote the merge request.
+    pub is_author: bool,
+}
+
+/// What a change of a text gets: the version it was made from, so that nobody overwrites what they have not seen.
+/// Without one, it overwrites.
+@derive(Eq, Show)
+pub struct NewText { pub body: str, pub version: Option<i64> = .None }
+
+pub service Reviews {
+    /// Those that were submitted, in that order, and then the pending one of the subject.
+    fn list(who: bs.access.Subject, of: Of) -> Vec<Review> fails { bs.work.Failure };
+    fn get(who: bs.access.Subject, of: Of, id: i64) -> Review fails { bs.work.Failure };
+    /// Writes a review and answers its number.
+    fn create(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, new: NewReview) -> i64 fails { bs.work.Failure };
+    /// Submits a pending one. `body` replaces its text, `commit` says which head its author looked at in the end.
+    fn submit(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str) fails { bs.work.Failure };
+    /// The pending review of the subject.
+    fn pending(who: bs.access.Subject, of: Of) -> Option<Review> fails { bs.work.Failure };
+    /// Keeps a text for the review that the subject is still writing, and answers its number.
+    fn draft(who: bs.access.Subject, of: Of, body: str) -> i64 fails { bs.work.Failure };
+    /// Throws a pending review away, with its comments.
+    fn discard(who: bs.access.Subject, of: Of, id: i64) fails { bs.work.Failure };
+    /// Changes the text of a review.
+    fn rewrite(who: bs.access.Subject, of: Of, id: i64, text: NewText) fails { bs.work.Failure };
+    fn review_revisions(who: bs.access.Subject, of: Of, id: i64) -> Vec<Revision> fails { bs.work.Failure };
+    /// Its verdict does not count any more. With `priors`, neither do those that the same account gave before.
+    fn dismiss(who: bs.access.Subject, of: Of, id: i64, reason: str, priors: bool) fails { bs.work.Failure };
+    fn undismiss(who: bs.access.Subject, of: Of, id: i64) fails { bs.work.Failure };
+    /// Which of these accounts may write to the repository, so that their verdict has weight. Only told to
+    /// those who may write themselves: to others it says that nobody does.
+    fn official(who: bs.access.Subject, repository: i64, accounts: Vec<i64>) -> Vec<i64> fails { bs.work.Failure };
+
+    /// The commit that the merge request ends with now.
+    fn head(who: bs.access.Subject, of: Of) -> str fails { bs.work.Failure };
+    fn requests(who: bs.access.Subject, of: Of) -> Vec<Request> fails { bs.work.Failure };
+    /// Asks these accounts for a review, or takes that back. All of them or none.
+    fn ask(who: bs.access.Subject, of: Of, names: Vec<str>, is_asked: bool) -> Vec<Request> fails { bs.work.Failure };
+
+    /// Everything that is said at lines, in its place in the present diff.
+    fn talks(who: bs.access.Subject, git: bs.vcs.Repository, of: Of) -> Talks fails { bs.work.Failure };
+    /// The comments that a review has, without the deleted ones.
+    fn comments(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, review: i64) -> Vec<LineComment> fails { bs.work.Failure };
+    fn comment(who: bs.access.Subject, of: Of, id: i64) -> LineComment fails { bs.work.Failure };
+    /// Begins a conversation at lines, and answers its number.
+    fn start(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, new: NewComment, commit: str, into: Into) -> i64 fails { bs.work.Failure };
+    /// Answers in the conversation that the comment `to` is in.
+    fn reply(who: bs.access.Subject, of: Of, to: i64, body: str, is_pending: bool) -> i64 fails { bs.work.Failure };
+    /// Resolves the conversation that the comment `id` is in, or takes it up again.
+    fn resolve(who: bs.access.Subject, of: Of, id: i64, is_resolved: bool) fails { bs.work.Failure };
+    fn edit(who: bs.access.Subject, of: Of, id: i64, text: NewText) fails { bs.work.Failure };
+    /// Hides a comment. [[Reviews.restore]] brings it back for 30 days.
+    fn delete(who: bs.access.Subject, of: Of, id: i64) fails { bs.work.Failure };
+    fn restore(who: bs.access.Subject, of: Of, id: i64) fails { bs.work.Failure };
+    fn revisions(who: bs.access.Subject, of: Of, id: i64) -> Vec<Revision> fails { bs.work.Failure };
+    fn react(who: bs.access.Subject, of: Of, id: i64, content: str, is_there: bool) fails { bs.work.Failure };
+    fn reactions(who: bs.access.Subject, of: Of, id: i64) -> Vec<Reaction> fails { bs.work.Failure };
+    /// The number of the merge request that a comment belongs to, for addresses that leave it out.
+    fn merge_of(who: bs.access.Subject, repository: i64, comment: i64) -> Of fails { bs.work.Failure };
+}
+
+pub layer Reviews.Live: Reviews needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } {
+    fn list(who: bs.access.Subject, of: Of) -> Vec<Review> fails { bs.work.Failure } { list_reviews(who, of)? }
+    fn get(who: bs.access.Subject, of: Of, id: i64) -> Review fails { bs.work.Failure } { one_review(who, open(who, of, .ReadRepository)?, id)? }
+    fn create(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, new: NewReview) -> i64 fails { bs.work.Failure } { create_review(who, git, of, new)? }
+    fn submit(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str) fails { bs.work.Failure } {
+        submit_pending(who, git, of, id, state, body, commit)?
+    }
+    fn pending(who: bs.access.Subject, of: Of) -> Option<Review> fails { bs.work.Failure } { pending_of(who, open(who, of, .ReadRepository)?)? }
+    fn draft(who: bs.access.Subject, of: Of, body: str) -> i64 fails { bs.work.Failure } {
+        bs.work.write(|tx: u64| -> i64 { provide { sql.InTx(tx) } { keep_draft(who, of, body)? } })?
+    }
+    fn discard(who: bs.access.Subject, of: Of, id: i64) fails { bs.work.Failure } {
+        bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { discard_in(who, of, id)? } })?
+    }
+    fn rewrite(who: bs.access.Subject, of: Of, id: i64, text: NewText) fails { bs.work.Failure } {
+        bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { rewrite_in(who, of, id, text)? } })?
+    }
+    fn review_revisions(who: bs.access.Subject, of: Of, id: i64) -> Vec<Revision> fails { bs.work.Failure } { revisions_of_review(who, of, id)? }
+    fn dismiss(who: bs.access.Subject, of: Of, id: i64, reason: str, priors: bool) fails { bs.work.Failure } {
+        bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { dismiss_in(who, of, id, reason, priors)? } })?
+    }
+    fn undismiss(who: bs.access.Subject, of: Of, id: i64) fails { bs.work.Failure } {
+        bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { undismiss_in(who, of, id)? } })?
+    }
+    fn official(who: bs.access.Subject, repository: i64, accounts: Vec<i64>) -> Vec<i64> fails { bs.work.Failure } { writers_among(who, repository, accounts)? }
+    fn head(who: bs.access.Subject, of: Of) -> str fails { bs.work.Failure } { open(who, of, .ReadRepository)?.head_commit }
+    fn requests(who: bs.access.Subject, of: Of) -> Vec<Request> fails { bs.work.Failure } { requested(open(who, of, .ReadRepository)?.id)? }
+    fn ask(who: bs.access.Subject, of: Of, names: Vec<str>, is_asked: bool) -> Vec<Request> fails { bs.work.Failure } {
+        bs.work.write(|tx: u64| -> Vec<Request> { provide { sql.InTx(tx) } { ask_in(who, of, names, is_asked)? } })?
+    }
+    fn talks(who: bs.access.Subject, git: bs.vcs.Repository, of: Of) -> Talks fails { bs.work.Failure } { all_talks(who, git, of)? }
+    fn comments(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, review: i64) -> Vec<LineComment> fails { bs.work.Failure } {
+        comments_of(who, git, of, review)?
+    }
+    fn comment(who: bs.access.Subject, of: Of, id: i64) -> LineComment fails { bs.work.Failure } { live_comment(who, open(who, of, .ReadRepository)?, id)? }
+    fn start(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, new: NewComment, commit: str, into: Into) -> i64 fails { bs.work.Failure } {
+        start_talk(who, git, of, new, commit, into)?
+    }
+    fn reply(who: bs.access.Subject, of: Of, to: i64, body: str, is_pending: bool) -> i64 fails { bs.work.Failure } {
+        bs.work.write(|tx: u64| -> i64 { provide { sql.InTx(tx) } { reply_in(who, of, to, body, is_pending)? } })?
+    }
+    fn resolve(who: bs.access.Subject, of: Of, id: i64, is_resolved: bool) fails { bs.work.Failure } {
+        bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { resolve_in(who, of, id, is_resolved)? } })?
+    }
+    fn edit(who: bs.access.Subject, of: Of, id: i64, text: NewText) fails { bs.work.Failure } {
+        bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { edit_in(who, of, id, text)? } })?
+    }
+    fn delete(who: bs.access.Subject, of: Of, id: i64) fails { bs.work.Failure } {
+        bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { delete_in(who, of, id)? } })?
+    }
+    fn restore(who: bs.access.Subject, of: Of, id: i64) fails { bs.work.Failure } {
+        bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { restore_in(who, of, id)? } })?
+    }
+    fn revisions(who: bs.access.Subject, of: Of, id: i64) -> Vec<Revision> fails { bs.work.Failure } { revisions_of_line(who, of, id)? }
+    fn react(who: bs.access.Subject, of: Of, id: i64, content: str, is_there: bool) fails { bs.work.Failure } {
+        bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { react_in(who, of, id, content, is_there)? } })?
+    }
+    fn reactions(who: bs.access.Subject, of: Of, id: i64) -> Vec<Reaction> fails { bs.work.Failure } {
+        let c = live_comment(who, open(who, of, .ReadIssues)?, id)?
+        bs.work.all<Reaction>(sql"SELECT line_id, account_id, content FROM reactions WHERE line_id = ${c.id} ORDER BY id")?
+    }
+    fn merge_of(who: bs.access.Subject, repository: i64, comment: i64) -> Of fails { bs.work.Failure } { find_merge_of(who, repository, comment)? }
+}
