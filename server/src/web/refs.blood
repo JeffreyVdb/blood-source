@@ -117,7 +117,7 @@ priv fn branch_shape(at: bs.web.At, r: bs.vcs.Ref, c: bs.vcs.Commit, mut authors
 
 priv fn list_branches(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let refs = page_of(mut call, at, "refs/heads/")?
-    let commits = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [r.target.clone() for r in refs]))?
+    let commits = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [r.target for r in refs]))?
     let authors = bs.web.Authors.new(bs.web.site_url(call))
     let out: Vec<BranchShape> = []
     for i in 0..refs.len() { out.push(branch_shape(at, refs[i], commits[i], mut authors)?) }
@@ -136,7 +136,7 @@ priv fn create_branch(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Servic
     change(at, [made(name, from.commit)])?
     let commit = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [from.commit]))?
     let authors = bs.web.Authors.new(bs.web.site_url(call))
-    let now = bs.vcs.Ref { name, target: from.commit.clone(), kind: .Commit, commit: .Some(from.commit) }
+    let now = bs.vcs.Ref { name, target: from.commit, kind: .Commit, commit: .Some(from.commit) }
     bs.web.reply_json(mut call, 201, branch_shape(at, now, commit[0], mut authors)?)?
 }
 
@@ -169,7 +169,7 @@ priv struct Renamed { name: str }
 /// Moves the branch in one step, so that nobody can push in between. The default branch cannot go
 /// before another one is the default, so there the new one comes first. If something fails on the way,
 /// both are there and nothing is lost.
-priv fn rename_branch(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+priv fn rename_branch(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let old = existing(at, branch_at(call)?)?
     let name = bs.vcs.RefName.branch(bs.web.read_json<Renamed>(mut call)?.name) ?? fail bs.web.refuse(422, "This cannot be the name of a branch.")
     if name == old.name { return bs.web.reply_nothing(mut call)? }
@@ -196,10 +196,6 @@ priv fn for_renaming(r: bs.web.Refusal) -> bs.web.Refusal {
     out
 }
 
-/// `TagArchiveDownloadCount`. Nobody counts.
-@derive(std.Json)
-priv struct Downloads { zip: i64, tar_gz: i64 }
-
 /// `Tag`.
 @derive(std.Json)
 priv struct TagShape {
@@ -210,7 +206,7 @@ priv struct TagShape {
     commit: bs.web.CommitMeta,
     zipball_url: str,
     tarball_url: str,
-    archive_download_count: Downloads,
+    archive_download_count: bs.web.Downloads,
 }
 
 /// Fails with 404 for a tag of something that is no commit: this shape cannot say that.
@@ -227,14 +223,14 @@ priv fn tag_with(at: bs.web.At, r: bs.vcs.Ref, c: bs.vcs.Commit, site: str) -> T
     TagShape {
         name: r.name.short(), message: message.trim().clone(), id: r.target.hex(),
         commit: bs.web.CommitMeta { url: "$api/git/commits/${c.id.hex()}", sha: c.id.hex(), created: bs.web.person_time(c.committer) },
-        zipball_url: "$archive.zip", tarball_url: "$archive.tar.gz", archive_download_count: Downloads { zip: 0, tar_gz: 0 },
+        zipball_url: "$archive.zip", tarball_url: "$archive.tar.gz", archive_download_count: bs.web.Downloads { zip: 0, tar_gz: 0 },
     }
 }
 
 priv fn list_tags(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let refs = [r.clone() for r in page_of(mut call, at, "refs/tags/")? if r.commit is .Some(_)]
     let ids: Vec<bs.vcs.ObjectId> = []
-    for r in refs { if r.commit is .Some(id) { ids.push(id.clone()) } }
+    for r in refs { if r.commit is .Some(id) { ids.push(id) } }
     let commits = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, ids))?
     let site = bs.web.site_url(call)
     let out: Vec<TagShape> = []
@@ -256,8 +252,8 @@ priv fn create_tag(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services 
     let site = bs.web.site_url(call)
     let message = new.message ?? ""
     if std.text.contains(message, "\0") { fail bs.web.refuse(422, "A message cannot hold a NUL.") }
-    let (target, kind): (bs.vcs.ObjectId, bs.vcs.ObjectKind) = if message == "" { (commit.clone(), .Commit) } else {
-        let tag = bs.vcs.NewTag { name: name.clone(), target: commit.clone(), kind: .Commit, tagger: bs.web.signature_of(me, site)?, message }
+    let (target, kind): (bs.vcs.ObjectId, bs.vcs.ObjectKind) = if message == "" { (commit, .Commit) } else {
+        let tag = bs.vcs.NewTag { name: name.clone(), target: commit, kind: .Commit, tagger: bs.web.signature_of(me, site)?, message }
         (bs.web.from_git(try bs.vcs.VersionControl.write_tag(at.git, tag))?, .Tag)
     }
     change(at, [made(name, target)])?

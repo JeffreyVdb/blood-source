@@ -121,11 +121,11 @@ test "trees come in pages, and tags with a message" {
             assert VersionControl.list_tree(repo, one, TreeQuery { skip: 9 })?.items.is_empty()
             // By the id of a directory, and not by that of a file or of nothing.
             assert VersionControl.list_tree(repo, top.items[1].id, TreeQuery {})?.total == 2
-            for id in [top.items[0].id.clone(), some_id("7")] { assert (try VersionControl.list_tree(repo, id, TreeQuery {})) is .Err(.NotFound) }
+            for id in [top.items[0].id, some_id("7")] { assert (try VersionControl.list_tree(repo, id, TreeQuery {})) is .Err(.NotFound) }
             assert (try VersionControl.list_tree(repo, one, TreeQuery { limit: MAX_IN_TREE + 1 })) is .Err(.TooLarge { .. })
 
             let name = must(RefName.tag("v/1"))?
-            let id = VersionControl.write_tag(repo, NewTag { name: name.clone(), target: one.clone(), kind: .Commit, tagger: someone(), message: "First\n\nwords" })?
+            let id = VersionControl.write_tag(repo, NewTag { name: name.clone(), target: one, kind: .Commit, tagger: someone(), message: "First\n\nwords" })?
             let tag = VersionControl.read_tag(repo, id)?
             assert tag.name.lossy() == "v/1" && tag.target == one && tag.message.lossy() == "First\n\nwords\n" && tag.tagger == .Some(someone())
             VersionControl.change_refs(repo, [point(name, .Missing, .Some(id)), point(branch("main"), .Missing, .Some(one))], "")?

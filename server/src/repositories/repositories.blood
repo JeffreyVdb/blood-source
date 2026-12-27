@@ -116,7 +116,7 @@ pub struct Collaborator {
 }
 
 /// What one account may do with a repository.
-@derive(Eq, Show)
+@derive(Copy, Eq, Show)
 pub struct Standing {
     pub account_id: i64,
     pub permission: bs.access.Permission,

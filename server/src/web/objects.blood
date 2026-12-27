@@ -47,7 +47,7 @@ priv const USUAL_IN_TREE: u64 = 1000
 /// the commit or directory it was asked for.
 priv fn tree(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let name = call.param(2) ?? fail bs.web.missing()
-    let root = match bs.vcs.ObjectId.parse(name) { .Some(id) => id.clone(), .None => bs.web.find_point(at, name)?.commit }
+    let root = match bs.vcs.ObjectId.parse(name) { .Some(id) => id, .None => bs.web.find_point(at, name)?.commit }
     let page = std.num.clamp(std.num.parse_u64(call.query("page") ?? "") ?? 1, 1, 1_000_000)
     let limit = std.num.min(std.num.parse_u64(call.query("per_page") ?? "") ?? USUAL_IN_TREE, bs.vcs.MAX_IN_TREE)
     if limit == 0 { limit = USUAL_IN_TREE }
@@ -107,9 +107,6 @@ priv fn blobs(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fai
 @derive(std.Json)
 priv struct Target { type: str, url: str, sha: str }
 
-@derive(std.Json)
-priv struct Downloads { zip: i64, tar_gz: i64 }
-
 /// `AnnotatedTag`.
 @derive(std.Json)
 priv struct AnnotatedTag {
@@ -120,7 +117,7 @@ priv struct AnnotatedTag {
     tagger: bs.web.CommitUser,
     object: Target,
     verification: bs.web.Verification,
-    archive_download_count: Downloads,
+    archive_download_count: bs.web.Downloads,
 }
 
 priv fn tag(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
@@ -136,6 +133,6 @@ priv fn tag(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails
     bs.web.reply_json(mut call, 200, AnnotatedTag {
         tag: t.name.lossy(), sha: id.hex(), url: "$api/tags/${id.hex()}", message: t.message.lossy(), tagger,
         object: Target { type: kind.clone(), url: "$api/${kind}s/${t.target.hex()}", sha: t.target.hex() },
-        verification: bs.web.verification_of(.None), archive_download_count: Downloads { zip: 0, tar_gz: 0 },
+        verification: bs.web.verification_of(.None), archive_download_count: bs.web.Downloads { zip: 0, tar_gz: 0 },
     })?
 }

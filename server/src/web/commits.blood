@@ -57,7 +57,7 @@ priv fn list(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fail
     let path: Option<bs.vcs.TreePath> = if whole.is_top() { .None } else { .Some(whole) }
 
     let page = bs.web.wanted_page(call)
-    let query = bs.vcs.HistoryQuery { from: from.clone(), without: without.clone(), path: path.clone(), skip: page.offset(), limit: page.size() }
+    let query = bs.vcs.HistoryQuery { from, without, path: path.clone(), skip: page.offset(), limit: page.size() }
     let found = bs.web.from_git(try bs.vcs.VersionControl.history(at.git, query))?
     // Nothing ever was at this path.
     if path is .Some(_) && found.steps.is_empty() && page.page == 1 { fail bs.web.missing() }
@@ -106,7 +106,7 @@ priv const MOST_FILES: u64 = 3000
 priv fn add_changes(mut shape: bs.web.CommitShape, at: bs.web.At, c: bs.vcs.Commit, stat: bool, files: bool) needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
     // Only names and numbers, so no lines.
     let limits = bs.vcs.DiffLimits { files: MOST_FILES, file_lines: 0, lines: 0, bytes: 0 }
-    let d = match try bs.vcs.VersionControl.diff(at.git, bs.vcs.DiffQuery { head: c.id.clone(), context: 0, limits }) {
+    let d = match try bs.vcs.VersionControl.diff(at.git, bs.vcs.DiffQuery { head: c.id, context: 0, limits }) {
         .Ok(d) => d,
         // A commit can be too large to compare in time. The rest of the answer is still good.
         .Err(.TooSlow) => return,
@@ -151,7 +151,7 @@ priv fn compare(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } f
     let base = bs.web.find_point(at, ends[0])?.commit
     let head = bs.web.find_point(at, ends[1])?.commit
     let c = bs.web.from_git(try bs.vcs.VersionControl.compare(at.git, base, head))?
-    let query = bs.vcs.HistoryQuery { from: head.clone(), without: .Some(base.clone()), limit: MOST_COMPARED }
+    let query = bs.vcs.HistoryQuery { from: head, without: .Some(base), limit: MOST_COMPARED }
     let history = bs.web.from_git(try bs.vcs.VersionControl.history(at.git, query))?
     // Without a common commit there is nothing to start from but the base itself.
     let against: bs.vcs.DiffBase = if is_direct || c.merge_base is .None { .Commit(base) } else { .MergeBase(base) }

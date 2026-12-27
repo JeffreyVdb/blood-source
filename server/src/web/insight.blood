@@ -32,7 +32,7 @@ priv struct Last { commit: str, entries: Vec<Entry>, commits: Vec<bs.web.CommitS
 
 priv fn last(mut call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let found = bs.web.from_git(try bs.vcs.VersionControl.last_commits(at.git, commit, path, LOOK_MS))?
-    let commits = show(call, at, [f.commit.clone() for f in found.found])?
+    let commits = show(call, at, [f.commit for f in found.found])?
     bs.web.reply_json(mut call, 200, Last {
         commit: commit.hex(), entries: [Entry { name: f.name.lossy(), sha: f.commit.hex() } for f in found.found], commits, complete: !found.is_cut,
     })?
@@ -55,14 +55,14 @@ priv const MOST_LINES: u64 = 5000
 priv fn blame(mut call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let first = std.num.clamp(std.num.parse_u64(call.query("first") ?? "") ?? 1, 1, 1_000_000_000)
     let lines = std.num.clamp(std.num.parse_u64(call.query("lines") ?? "") ?? MOST_LINES, 1, MOST_LINES)
-    let query = bs.vcs.BlameQuery { at: commit.clone(), path: path.clone(), first, lines, limit_ms: LOOK_MS }
+    let query = bs.vcs.BlameQuery { at: commit, path: path.clone(), first, lines, limit_ms: LOOK_MS }
     let found = bs.web.from_git(try bs.vcs.VersionControl.blame(at.git, query))?
     let ranges: Vec<Range> = []
     for r in found.ranges {
         let before: Option<Before> = match r.before { .Some((id, where)) => .Some(Before { sha: id.hex(), path: where.lossy() }), .None => .None }
         ranges.push(Range { first: r.first, lines: r.lines, sha: r.commit.hex(), original_first: r.original_first, original_path: r.path.lossy(), before })
     }
-    let commits = show(call, at, [r.commit.clone() for r in found.ranges])?
+    let commits = show(call, at, [r.commit for r in found.ranges])?
     bs.web.reply_json(mut call, 200, Blame { commit: commit.hex(), ranges, commits, complete: !found.is_cut })?
 }
 

@@ -51,7 +51,7 @@ pub fn make(who: bs.access.Subject, id: i64, repo: bs.vcs.Repository, w: Wanted)
     for _ in 0..TRIES {
         let parent = tip(repo, from)?
         if parent is .None && !(git(try bs.vcs.VersionControl.is_empty(repo))?) { fail Problem.NoBranch }
-        let before = if to == from { parent.clone() } else { tip(repo, to)? }
+        let before = if to == from { parent } else { tip(repo, to)? }
         if to != from && before is .Some(_) && !w.overwrite { fail Problem.BranchExists }
         let commit = write(repo, parent, w)?
         let change = bs.pushes.Change { name: to.full(), old: hex(before), new: .Some(commit.hex()) }
@@ -79,7 +79,7 @@ priv fn write(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, w: Wante
 }
 
 priv fn tip(repo: bs.vcs.Repository, name: bs.vcs.RefName) -> Option<bs.vcs.ObjectId> needs { bs.vcs.VersionControl } fails { Problem } {
-    match git(try bs.vcs.VersionControl.read_ref(repo, name))? { .Some(r) => .Some(r.target.clone()), .None => .None }
+    match git(try bs.vcs.VersionControl.read_ref(repo, name))? { .Some(r) => .Some(r.target), .None => .None }
 }
 
 priv fn git<T>(move r: Result<T, bs.vcs.Error>) -> T fails { Problem } {

@@ -254,7 +254,7 @@ priv fn take_away(who: bs.access.Subject, id: i64, account: str) needs { sql.Db,
 }
 
 /// Who an account is, to ask about it instead of about whoever sent the request.
-@derive(sql.Row)
+@derive(sql.Row, Copy)
 priv struct Person { id: i64, is_admin: bool, belongs_to: Option<i64> }
 
 priv fn find_standing(who: bs.access.Subject, id: i64, account: str) -> Standing needs { sql.Db } fails { Failure } {

@@ -76,7 +76,7 @@ priv fn place_of(at: bs.web.At, point: bs.web.Point, ref: str, site: str) -> Pla
     let name = if ref == "" { at.it.default_branch.clone() } else { ref.clone() }
     let query: str = "?ref="
     std.url.encode_component(mut query, name)
-    Place { api: bs.web.api_url(site, at.it), page: "${bs.web.page_url(site, at.it)}/src/${bs.web.ref_text(point.page)}", commit: point.commit.clone(), query }
+    Place { api: bs.web.api_url(site, at.it), page: "${bs.web.page_url(site, at.it)}/src/${bs.web.ref_text(point.page)}", commit: point.commit, query }
 }
 
 /// The most entries of a directory in one answer. The address has no pages, and `/git/trees/` has.
@@ -124,7 +124,7 @@ priv fn below(dir: bs.vcs.TreePath, name: bs.vcs.Text) -> Option<bs.vcs.TreePath
 /// The last commit of each entry, as far as they were found in time.
 priv fn last_in(at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -> Map<bs.vcs.Text, bs.vcs.Commit> needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
     let found = bs.web.from_git(try bs.vcs.VersionControl.last_commits(at.git, commit, path, LOOK_MS))?.found
-    let commits = bs.web.read_commits(at, [f.commit.clone() for f in found])?
+    let commits = bs.web.read_commits(at, [f.commit for f in found])?
     let out: Map<bs.vcs.Text, bs.vcs.Commit> = Map.new()
     for f in found { if commits.lookup(f.commit.hex()) is .Some(c) { out.insert(f.name.clone(), c.clone()) } }
     out
@@ -138,12 +138,12 @@ priv fn set_last(mut shape: Contents, c: bs.vcs.Commit) {
 /// One file with its content, a symbolic link with where it points to, or a submodule.
 priv fn one_file(at: bs.web.At, place: Place, path: bs.vcs.TreePath, e: bs.vcs.Entry) -> Contents needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
     let shape = describe(place, path, e, modules_of(at, place.commit, [e.clone()])?)
-    let query = bs.vcs.HistoryQuery { from: place.commit.clone(), path: .Some(path.clone()), limit: 1 }
+    let query = bs.vcs.HistoryQuery { from: place.commit, path: .Some(path.clone()), limit: 1 }
     match try bs.vcs.VersionControl.history(at.git, query) {
         .Ok(h) => if h.steps.get_view(0) is .Some(s) { set_last(mut shape, s.commit) },
         // The file itself is worth more than who changed it last.
         .Err(.TooSlow) => (),
-        .Err(e) => fail bs.web.refusal_of_git(e),
+        .Err(why) => fail bs.web.refusal_of_git(why),
     }
     if e.kind == .Submodule { return shape }
     let file = bs.web.read_whole(at, e.id)?
@@ -376,8 +376,8 @@ priv struct OneDone { content: Option<Contents>, commit: Made, verification: bs.
 priv struct ManyDone { files: Vec<Option<Contents>>, commit: Made, verification: bs.web.Verification }
 
 priv fn reply_done(mut call: httpd.Call, id: u32, at: bs.web.At, done: bs.edits.Done, steps: Vec<Step>, site: str) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
-    let c = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [done.commit.clone()]))?[0].clone()
-    let place = place_of(at, bs.web.Point { commit: done.commit.clone(), page: "branch/${done.branch}" }, done.branch, site)
+    let c = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [done.commit]))?[0].clone()
+    let place = place_of(at, bs.web.Point { commit: done.commit, page: "branch/${done.branch}" }, done.branch, site)
     let files: Vec<Option<Contents>> = []
     for s in steps {
         if s.edit is .Delete { .. } { files.push(.None); continue }

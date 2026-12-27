@@ -1,6 +1,7 @@
 /// All files of a commit, in pages.
 namespace bs.vcs
 
+@derive(Copy)
 pub struct TreeQuery {
     /// Also what is in the directories, however deep.
     pub recursive: bool = false,

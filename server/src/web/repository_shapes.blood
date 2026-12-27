@@ -3,11 +3,11 @@
 namespace bs.web
 
 /// `Permission`.
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub struct PermissionShape { pub admin: bool, pub push: bool, pub pull: bool }
 
 /// For fields that are objects or missing, and always missing here.
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub struct Never {}
 
 /// `Repository`.
@@ -166,6 +166,10 @@ pub fn show_repositories(call: httpd.Call, who: bs.access.Subject, all: [bs.repo
 /// `CommitMeta`.
 @derive(std.Json)
 pub struct CommitMeta { pub url: str, pub sha: str, pub created: str }
+
+/// `TagArchiveDownloadCount`. Nobody counts.
+@derive(std.Json, Copy)
+pub struct Downloads { pub zip: i64, pub tar_gz: i64 }
 
 /// `CommitUser`.
 @derive(std.Json)
