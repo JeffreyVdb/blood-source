@@ -21,6 +21,15 @@ How Blood Source gets built, decided on 2026-12-27. Read [AGENTS.md](../AGENTS.m
 | Runners | They connect out to the server, so they need no open port. Tailscale helps to find and add machines, and is never required. |
 | Logs | A store of our own, modelled on VictoriaLogs: see phase 6. |
 
+### The newest Forgejo and the newest Gitea
+
+Decided by the user on 2026-12-27: compatible with the current release of **both**, not with an old Gitea. On that day these are Forgejo 17.0.5 with `fj` 0.7, and Gitea 28.5.0 with its command line `gt` 2.3.0.
+
+- **Why it said 1.22:** Forgejo answers `17.0…+gitea-1.22.0` to this day, and we had taken over its form. `gt` 2 is made for Gitea 28 or newer and reads what stands behind `+gitea-`. So we answer `<Forgejo>+gitea-<Gitea>-blood-source-<ours>`, for example `17.0.5+gitea-28.5.0-blood-source-0.1.0`. Raise a number only once the operations that `fj`, `gt` and T3 Code use from that version work here.
+- **The API is both together.** In the descriptions of both (Forgejo 17.0.0 of Codeberg, Gitea 29.0.0-dev of gitea.com, both MIT for this purpose) 424 operations have the same address, 95 exist only in Forgejo, 159 only in Gitea. We have the shared ones, and those of either side as their feature is built. Answers have the fields of both.
+- **Where they contradict each other** (15 shared operations name different success codes): what both kinds of clients accept, found out by running them. If nothing suits both, Forgejo's way, and it is written down in [COMPATIBILITY.md](COMPATIBILITY.md).
+- **Proof** is a run of the real `fj` and `gt` in their newest releases. Every phase looks up the newest releases, compares the descriptions again and updates the numbers here.
+
 ## Data is never lost
 
 These rules outrank features and dates. A change that breaks one does not merge.
