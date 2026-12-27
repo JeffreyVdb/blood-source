@@ -25,6 +25,8 @@ provide { csqlite.On(db) } { ... }
 - One connection writes. Callers wait for it in the order they came, up to `wait_ms`, then get `Busy`. Other connections read and never wait for the writer.
 - A success is reported only after the commit was synced to disk (`journal_mode=WAL`, `synchronous=FULL`). Each connection is asked for its settings after they were set. SQL text cannot change them.
 - A batch or a script outside a transaction is all or nothing.
+- `commit` and `rollback` always end the transaction and free the writer, also when another thread is still running a statement in it. `commit` waits up to `wait_ms` for that statement, then interrupts it, rolls back and fails with `Busy`. `rollback` interrupts it at once.
+- Opening for writing syncs the directory after the log exists, and fails if that fails. SQLite itself ignores such a failure.
 - After an I/O error while writing, a failed checkpoint or a corrupt file, the pool stops writing until it is opened again. A failed `fsync` succeeds when it is tried again, although the data is gone. A full disk is different: that write fails, and later ones work once there is space.
 - NaN is refused, because SQLite would store NULL. Text that is not UTF-8 fails with `Decode`.
 - `Control.last_failure()` has SQLite's extended code and message for the last failure on this thread.

@@ -47,6 +47,7 @@ enum { KIND_EXEC = 0, KIND_QUERY = 1, KIND_RETURNING = 2 };
 enum { VAL_NULL = 0, VAL_INT = 1, VAL_REAL = 2, VAL_TEXT = 3, VAL_BYTES = 4 };
 enum { OPEN_WRITE = 0, OPEN_CREATE = 1, OPEN_READ = 2, OPEN_INSPECT = 3, OPEN_MEMORY = 4 };
 enum { TX_WRITE = 0, TX_EXCLUSIVE = 1, TX_READ = 2 };
+enum { ENDING_WAITS = 1, ENDING_CUTS = 2 };
 
 #define MAX_READERS 64
 #define MAX_CACHE 1024
@@ -82,6 +83,8 @@ struct conn {
     int tx_reads;   /* that transaction may only read */
     int tx_dead;    /* SQLite rolled it back; only commit and rollback are left */
     int running;    /* a thread is using the transaction right now */
+    int ending;     /* a thread is ending the transaction, so nobody else gets in: one of
+                     * ENDING_* */
     struct cached *cache;
     unsigned cached;
     uint64_t clock;
@@ -350,7 +353,7 @@ static void release(struct conn *c) {
     struct line *l = c->writer ? &p->writers : &p->readers;
     pthread_mutex_lock(&p->lock);
     c->tx = 0;
-    c->tx_reads = c->tx_dead = c->running = 0;
+    c->tx_reads = c->tx_dead = c->running = c->ending = 0;
     struct waiter *w = l->first;
     if (w) {
         l->first = w->next;
@@ -374,7 +377,7 @@ static struct conn *enter_tx(struct pool *p, uint64_t id) {
     for (;;) {
         c = NULL;
         for (unsigned i = 0; id != 0 && i < p->count; i++) {
-            if (p->conns[i].tx == id) c = &p->conns[i];
+            if (p->conns[i].tx == id && !p->conns[i].ending) c = &p->conns[i];
         }
         if (!c || !c->running) break;
         if (late) break;
@@ -400,6 +403,51 @@ static void leave_tx(struct conn *c) {
     c->running = 0;
     pthread_cond_broadcast(&c->pool->tx_idle);
     pthread_mutex_unlock(&c->pool->lock);
+}
+
+/* How long to wait between two interrupts of a statement. One can come too
+ * early: SQLite forgets it when no statement has begun yet. */
+#define INTERRUPT_MS 5
+
+/* Claim the transaction `id` in order to end it. From here on no statement
+ * gets in. One that is running may finish until the pool's waiting time is
+ * over if `patient`, and is interrupted otherwise. `*cut` says whether that
+ * happened. Always returns with the connection in hand, unless there is no such
+ * transaction. */
+static struct conn *claim_tx(struct pool *p, uint64_t id, int patient, int *cut) {
+    struct conn *c = NULL;
+    struct timespec until = deadline_in(p->wait_ms);
+    *cut = 0;
+    pthread_mutex_lock(&p->lock);
+    for (unsigned i = 0; id != 0 && i < p->count; i++) {
+        if (p->conns[i].tx == id && !p->conns[i].ending) c = &p->conns[i];
+    }
+    if (c) {
+        c->ending = ENDING_WAITS;
+        /* Those who wait for their turn in it learn that it is over. */
+        pthread_cond_broadcast(&p->tx_idle);
+        while (patient && c->running) {
+            if (pthread_cond_timedwait(&p->tx_idle, &p->lock, &until) == ETIMEDOUT) break;
+        }
+        while (c->running) {
+            struct timespec soon = deadline_in(INTERRUPT_MS);
+            *cut = 1;
+            c->ending = ENDING_CUTS;
+            sqlite3_interrupt(c->db);
+            pthread_cond_timedwait(&p->tx_idle, &p->lock, &soon);
+        }
+    }
+    pthread_mutex_unlock(&p->lock);
+    if (!c) fail_with(CSQ_TRANSACTION, 0, "no such transaction, or it has ended");
+    return c;
+}
+
+/* Whether the statements that run in the transaction of `c` have to stop. */
+static int is_cut(struct conn *c) {
+    pthread_mutex_lock(&c->pool->lock);
+    int cut = c->ending == ENDING_CUTS;
+    pthread_mutex_unlock(&c->pool->lock);
+    return cut;
 }
 
 static int may_write(struct pool *p) {
@@ -709,7 +757,11 @@ static int run_in_tx(struct conn *c, struct reader *r, struct buf *out, uint64_t
     if (c->tx_dead) return fail_with(CSQ_TRANSACTION, 0, "the transaction was rolled back after an earlier error");
     if (!c->tx_reads && !may_write(c->pool)) return CSQ_FAILED;
     int rc = SQLITE_OK;
-    for (uint64_t i = 0; rc == SQLITE_OK && i < count; i++) rc = run_one(c, r, out, c->tx_reads);
+    for (uint64_t i = 0; rc == SQLITE_OK && i < count; i++) {
+        /* An interrupt between two statements of a batch is forgotten. */
+        rc = is_cut(c) ? fail_with(CSQ_TRANSACTION, 0, "another thread ended the transaction")
+                       : run_one(c, r, out, c->tx_reads);
+    }
     if (sqlite3_get_autocommit(c->db)) {
         c->tx_dead = 1;
         if (rc == SQLITE_OK) rc = fail_with(CSQ_TRANSACTION, 0, "the statement ended the transaction");
@@ -821,17 +873,20 @@ int csq_begin(uint64_t handle, int32_t mode, uint64_t *id) {
     c->tx = *id = ++p->next_tx;
     c->tx_reads = reads;
     c->tx_dead = 0;
-    c->running = 0;
+    c->running = c->ending = 0;
     pthread_mutex_unlock(&p->lock);
     return SQLITE_OK;
 }
 
-/* End a transaction. It is over afterwards, whatever this returns: a commit
- * that fails has been rolled back. */
+/* End a transaction. It is over afterwards, whatever this returns, and the
+ * connection is free: a commit that fails has been rolled back. A commit waits
+ * for a statement that another thread runs in the transaction, and gives up if
+ * that takes too long. A rollback interrupts it. */
 int csq_end(uint64_t handle, uint64_t id, int32_t commit) {
     struct pool *p = (struct pool *)(uintptr_t)handle;
     struct failure before = last;
-    struct conn *c = enter_tx(p, id);
+    int cut;
+    struct conn *c = claim_tx(p, id, commit, &cut);
     if (!c) {
         int code = last.code;
         /* After a failed commit, sql.tx rolls back once more to be sure. Keep
@@ -842,6 +897,7 @@ int csq_end(uint64_t handle, uint64_t id, int32_t commit) {
     int rc = SQLITE_OK;
     if (commit) {
         if (c->tx_dead) rc = fail_with(CSQ_TRANSACTION, 0, "the transaction was rolled back after an earlier error");
+        else if (cut) rc = fail_with(CSQ_WAIT, 0, "another thread used the transaction for too long");
         else if (!c->tx_reads && !may_write(p)) rc = CSQ_FAILED;
         else rc = own_exec(c, "COMMIT");
         roll_back(c);
@@ -849,10 +905,6 @@ int csq_end(uint64_t handle, uint64_t id, int32_t commit) {
         rc = own_exec(c, "ROLLBACK");
     }
     release(c);
-    /* Threads that waited for this transaction learn that it is gone. */
-    pthread_mutex_lock(&p->lock);
-    pthread_cond_broadcast(&p->tx_idle);
-    pthread_mutex_unlock(&p->lock);
     return rc;
 }
 
@@ -990,6 +1042,49 @@ static int open_file(struct conn *c, const char *path, int mode) {
     return fail_db(c, rc);
 }
 
+static int sync_parent(const char *path) {
+    const char *slash = strrchr(path, '/');
+    size_t n = slash ? (size_t)(slash - path) : 0;
+    char *dir = malloc(n + 2);
+    if (!dir) return fail_with(SQLITE_NOMEM, 0, "out of memory");
+    if (!slash) strcpy(dir, ".");
+    else if (n == 0) strcpy(dir, "/");
+    else {
+        memcpy(dir, path, n);
+        dir[n] = 0;
+    }
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    free(dir);
+    if (fd < 0) return fail_os("opening the directory");
+    int rc = fsync(fd) == 0 ? SQLITE_OK : fail_os("syncing the directory");
+    close(fd);
+    return rc;
+}
+
+/* Make sure that the write-ahead log is there and will still be there after a
+ * power cut.
+ *
+ * SQLite syncs the directory when it first syncs a new log, but drops the
+ * result. If that failed, commits would be acknowledged from a file that has
+ * no name after a power cut. So it is done here, before the first commit.
+ *
+ * Once is enough. SQLite deletes the log in three places, and none of them can
+ * happen while the pool is open:
+ *  - Closing the last connection. SQLite proves that it is the last one, in any
+ *    process, with an exclusive lock on the database, and every connection of
+ *    the pool keeps a shared one from the moment it uses the log.
+ *  - Leaving WAL mode. That needs the same lock, and the authorizer refuses it.
+ *  - Opening a database without pages. This one has been in WAL mode, so it has.
+ * A checkpoint only truncates the log or starts it over. */
+static int keep_log_name(struct conn *c) {
+    const char *file = sqlite3_db_filename(c->db, "main");
+    const char *log = file && *file ? sqlite3_filename_wal(file) : NULL;
+    struct stat st;
+    if (!log || !*log) return fail_with(CSQ_SETTING, 0, "the write-ahead log has no name");
+    if (stat(log, &st) != 0) return fail_os("looking at the write-ahead log");
+    return sync_parent(log);
+}
+
 static void free_pool(struct pool *p) {
     /* Closing the last connection copies the log into the database file. After
      * an error that is not to be trusted, the log is the better copy. */
@@ -1061,6 +1156,7 @@ int csq_open(const uint8_t *path, size_t path_len, int32_t mode, uint32_t reader
         }
         rc = open_file(c, mode == OPEN_MEMORY ? ":memory:" : name, mode);
         if (rc == SQLITE_OK) rc = configure(c, mode, wait_ms);
+        if (rc == SQLITE_OK && c->writer && mode != OPEN_MEMORY) rc = keep_log_name(c);
         if (rc == SQLITE_OK) {
             struct line *l = c->writer ? &p->writers : &p->readers;
             c->next_free = l->free;
@@ -1127,25 +1223,6 @@ int64_t csq_settings(uint64_t handle, int64_t *out, size_t out_len) {
 }
 
 /* ---- whole files ------------------------------------------------------- */
-
-static int sync_parent(const char *path) {
-    const char *slash = strrchr(path, '/');
-    size_t n = slash ? (size_t)(slash - path) : 0;
-    char *dir = malloc(n + 2);
-    if (!dir) return fail_with(SQLITE_NOMEM, 0, "out of memory");
-    if (!slash) strcpy(dir, ".");
-    else if (n == 0) strcpy(dir, "/");
-    else {
-        memcpy(dir, path, n);
-        dir[n] = 0;
-    }
-    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    free(dir);
-    if (fd < 0) return fail_os("opening the directory");
-    int rc = fsync(fd) == 0 ? SQLITE_OK : fail_os("syncing the directory");
-    close(fd);
-    return rc;
-}
 
 /* Create `path`, let `fill` write it, and return once it is on disk. A file
  * that exists already is left alone; one that could not be finished is
@@ -1233,10 +1310,18 @@ int csq_backup(const uint8_t *from, size_t from_len, const uint8_t *to, size_t t
     return rc;
 }
 
+/* How many problems of one sort are listed. files.blood relies on it. */
+#define MAX_PROBLEMS 100
+
 static int collect(struct conn *c, const char *text, struct buf *out, int foreign) {
     sqlite3_stmt *stmt = NULL;
+    int found = 0;
     int rc = sqlite3_prepare_v2(c->db, text, -1, &stmt, NULL);
     while (rc == SQLITE_OK && (rc = sqlite3_step(stmt)) == SQLITE_ROW) {
+        if (found++ == MAX_PROBLEMS) {
+            rc = SQLITE_DONE;
+            break;
+        }
         char line[MESSAGE_SIZE];
         const char *said = (const char *)sqlite3_column_text(stmt, 0);
         rc = SQLITE_OK;
@@ -1269,7 +1354,9 @@ static int check_once(const char *path, int mode, struct buf *out, uint32_t busy
         rc = own_exec(&c, "PRAGMA query_only=ON; PRAGMA cell_size_check=ON; PRAGMA trusted_schema=OFF; BEGIN");
     }
     if (rc == SQLITE_OK) rc = collect(&c, "PRAGMA integrity_check(100)", out, 0);
-    if (rc == SQLITE_OK) rc = collect(&c, "SELECT * FROM pragma_foreign_key_check LIMIT 100", out, 1);
+    /* Not the function pragma_foreign_key_check: a table of that name in the
+     * file would answer in its place. */
+    if (rc == SQLITE_OK) rc = collect(&c, "PRAGMA foreign_key_check", out, 1);
     if (c.db) sqlite3_close(c.db);
     int primary = rc & 0xff;
     if (rc < 10000 && (primary == SQLITE_CORRUPT || primary == SQLITE_NOTADB)) {
