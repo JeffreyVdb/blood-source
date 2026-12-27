@@ -23,3 +23,5 @@ required file tests/ops/run.py
 required file tests/scripts/run.py
 required file tests/repositories/run.py
 required file tests/link/run.py
+required file tests/ssh/run.py
+required file contrib/selinux/blood-source.cil
