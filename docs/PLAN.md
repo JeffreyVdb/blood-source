@@ -49,6 +49,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 1. **Foundation.** Done on 2026-12-27; see [what it decided](#decided-in-phase-1). Package layout, pinned Blood version, SQLite binding and `sql.Db` adapter, migrations with snapshots, configuration, HTTP server, structured logs, health, `doctor`, graceful shutdown, backup and restore of what exists, embedded web shell, builds for x86-64 and arm64. CI on GitHub for pull requests: format, lint, tests, sanitizers, both builds. `CONTRIBUTING.md`, `SECURITY.md`, templates.
 2. **Git and accounts.** Done on 2026-12-27; see [what it decided](#decided-in-phase-2). Version control interface and Git implementation. Accounts, OpenID Connect, invitations, sessions, tokens, SSH keys. Organisations. Public and private repositories. Push, fetch and clone over SSH and HTTPS. Maintenance and repacking. Backup of repositories. Crash tests.
 3. **Web interface.** Sign-in, repository lists and creation, source browser with rendered README, licence and highlighted code including Blood (see below), history with the commit graph, diffs, blame, branches, tags, profile with commit heat map, settings, keyboard navigation and command palette. Performance budget, tested in CI.
+   **3b. First impression.** The README as a shop window, installation in one step, and a fair benchmark against Forgejo and Gitea (see below). Runs beside phase 4, because it touches other files.
 4. **Issues and merge requests.** Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks. Forks, and merge requests from them. The settings marked 4 in [SETTINGS.md](SETTINGS.md).
    **Then it is deployed, and the project moves onto itself.** GitHub becomes a mirror. Later phases are pushed to Blood Source.
    **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates, topics, stars and notifications, chat webhooks. It is built after the first deployment.
@@ -92,6 +93,66 @@ Browsing code comes first in the web interface. Asked for by the user on 2026-12
 - **Highlighting.** Blood is highlighted from the first version, in files, diffs, blame and Markdown code blocks, by the binary itself. No outside service, and no waiting for GitHub's support. The sources are Blood's own, all MIT: `editors/tree-sitter` (grammar and queries), `editors/textmate`, and the lexer in `pkg/syntax`, which also covers about a dozen other languages. Pick by a test on real Blood code, and cover the common languages the lexer lacks. Classes and colours are in [DESIGN.md](../DESIGN.md#code). A file that cannot be parsed still shows as plain text.
 - **README.** `README.md` and its usual variants, as GitHub-flavoured Markdown: tables, task lists, footnotes, alerts, heading links, highlighted code, relative links and images that resolve within the branch being viewed. The HTML is cleaned on the server. `README` and `.txt` show as plain text.
 - **Licence.** The repository page names the licence near the top, for example "MIT", as a link. Its page shows a short summary above the full text: what is permitted, what is required, what is excluded, as choosealicense.com and GitHub do, with a note that this is not legal advice. Detection compares the normalised text of `LICENSE`, `LICENCE`, `COPYING` and `LICENSES/` with the SPDX texts and gives the SPDX identifier. Several licences are all listed. A text that is not recognised says "Custom licence" and links to the file; it never guesses. No licence says so to the owner. The API gives the same result. Check the terms of the licence data before embedding it.
+
+### Languages (from phase 3)
+
+The interface is built for many languages and ships in English (`en-GB`) only. Adding one later means adding a file, not changing code.
+
+- **Catalogues.** gettext PO, in `locales/`: `en-GB.po` is the source, one more file per language. PO has comments for translators, contexts, plural forms and a mark for outdated translations, and Weblate and the usual editors read it. We use the file format only, not GNU's library or tools.
+- **Keys.** `msgctxt` holds a stable key such as `repo.commits`, `msgid` the English text, and `#.` a comment wherever the text alone does not say where it stands or what a placeholder is.
+- **Compiled at build time.** `scripts/pack-i18n` checks the catalogues and writes one typed module per language for the web. A wrong key or a missing value is then a type error. No message is parsed in the browser and nothing needs `eval`, which the content security policy forbids. No library of messages at runtime: on 2026-12-27 the start page had 2.2 KB of its 52 KB left. Measure what this adds.
+- **Loading.** A browser gets its own language only. Once the texts of a language weigh on the budget, split them by part of the interface, as the pages are.
+- **Whole sentences.** Never glue a sentence together from parts, or add an "s". Placeholders have names. A link or a name in bold inside a sentence is a named slot in the message. Plural forms come from `Intl.PluralRules`; the plural expression in a PO header is never executed, and one that does not fit the language fails the check. One message counts one thing.
+- **Numbers, dates, sorting.** Only through `web/src/app/language.ts`. Paths and Git's own order stay sorted by bytes.
+- **What stays English.** API answers, webhooks, logs, the command line and what `git push` prints. Tools and agents read those. Every API error has a stable code beside its English message, and the interface picks its own text by that code.
+- **The server.** It writes no text for people beyond that yet. E-mails will be the first; then `scripts/pack-i18n` also writes Blood functions from the same catalogues. Not before.
+- **Choosing a language.** Account setting, then a cookie, then `Accept-Language`, then English. Built with the second language; until then there is no menu with one entry. Page answers stay free of language, so that their caches and ETags do not split.
+- **Checks.** `scripts/check` fails on missing, unused or malformed messages, on placeholders that differ between languages, and on text written straight into a component (also in `title`, `aria-label`, `placeholder` and `alt`). A made-up language, `en-XA`, with accents and longer texts is generated for tests only and runs through the browser tests, once also from right to left. Code, hashes and paths always run from left to right.
+- **Fonts.** The shipped files cover Western European languages. Others need more of the font, loaded by `unicode-range`, or the system font. To solve with the first such language.
+- **Contributed translations** are under MIT like the rest, and the contributing file says so.
+
+Considered: ICU MessageFormat (its libraries take 10 KB or more; its syntax is harder for translators), MessageFormat 2 (Weblate cannot read it yet), Fluent (large at runtime), Lingui (its Solid package is for Solid 1), Paraglide (every language in every page, or the whole interface once per language).
+
+### README, installation and benchmark (phase 3b)
+
+Asked for by the user on 2026-12-27: the README has to make people want the product, show how to install it very easily, and say why it is quicker than Forgejo and Gitea and what it offers beyond them.
+
+What popular projects do, from the READMEs of Immich, uv, Uptime Kuma, PocketBase, Gitea, Soft Serve, Coolify, Ollama, Caddy, Bun, Memos, Vaultwarden and Biome, read on 2026-12-27:
+- Name, one sentence that says what it is, and one strong picture before any scrolling. uv shows a bar chart with its speed there, Uptime Kuma and Immich the product.
+- Then a short list of what you get, and installation as one command to copy. In uv and Uptime Kuma the first command is around line 45, in Ollama at 15.
+- 500 to 1,100 words in most. Details, building from source and layout of the repository are elsewhere.
+- Few badges, few pictures. A long gallery of screenshots at the end, as Gitea has, is not needed.
+
+**The message.** Agents are first-class users here. That is the largest difference from Forgejo and Gitea, so it leads the README, in the opening sentence and in a section of its own near the top. Speed and low use of resources come second. Whoever reads it should know within a minute what this is, whether it is for them, how to start, and in which areas it is better.
+
+**The README**, in this order, about 600 to 900 words:
+1. Mark, name, one sentence that names people and their agents, and one wide picture of the real product in the look of [DESIGN.md](../DESIGN.md).
+2. The chart: Blood Source, Forgejo and Gitea side by side, with a link to how it was measured.
+3. Install: one command, the address to open, and the first account. Then the choices: container, binary, from source.
+   After that the first steps as one flow: create a repository, push to it, connect an agent. Each step has its command and what one sees when it worked.
+4. **Made for agents.** What an agent can do here and how to connect one, shown with a short real example and its real output. It has an account of its own that belongs to a person, and tokens limited to certain rights. Later phases add their part once it works: failed CI steps in one short answer, search over all code, MCP, single images without a clone.
+   Then what it does for everybody, in groups of a few words, with at most three more screenshots: reading code, the Kanban board, a merge request. Only what works.
+5. A table of differences from Forgejo and Gitea by area, such as agents, speed, memory, CPU, data safety, CI and settings: what is better here, what is the same, **and what they have and we don't yet**.
+6. Works with your tools: `git`, `fj`, `gt`, T3 Code, existing workflows. Only what was tested.
+7. An honest status: young, written in a pre-alpha language, built with AI, how data is protected.
+8. Links to documentation, contributing, licence. What is in the README today about layout and development moves to CONTRIBUTING.md.
+
+Each later phase updates the README when a feature really works.
+
+**Installation.** From nothing to a signed-in first account in under two minutes, tested on fresh machines of both architectures:
+- A script that finds the architecture, downloads a release, checks its checksum and signature, installs the binary, a system user, a hardened systemd service and an example configuration, and prints the next step. It can be read first, run again to upgrade with a backup beforehand, and undone without touching the data.
+- A small container image for both architectures, with a `compose.yaml`.
+- A first start without any account offers to create the administrator in the browser, protected by a one-time code from the server's log.
+- Release builds are made on a machine of their architecture. **The first public release comes after the security review.** Until then the README shows only commands that work today.
+
+**Benchmark.** Numbers are only printed when anybody can repeat them:
+- Current stable Forgejo and Gitea in their official builds and with their recommended settings, SQLite, the same machine, the same limits, the same repositories (small, `git/git`, many files, many images). They get the same care as ours: warm caches, indexes built.
+- **Resources:** memory when idle, under load and at its peak; CPU time and CPU cycles for each request and each Git operation, with the Git processes that the server starts counted in; reading from and writing to disk; size on disk. Cycles come from `perf` where the machine allows it, otherwise CPU time from the control group. GitHub's machines may not give cycles, so those are measured on a machine of our own, and it says which.
+- **Work for agents:** the same tasks on all three, by API and command line: find and read a file, open and review a merge request, and later find out why a run failed and search all code. Counted: requests, bytes, tokens of the answers, and time. The tasks are fixed before anything is measured, so that they are not chosen to suit us.
+- **Speed:** start until the first answer, size of the download, pages of the repository, a file, history and a diff (server time, and in the browser until drawn), clone, fetch and push over HTTP and SSH, many at once, and disk space after maintenance.
+- Several runs in changing order, median and spread, exact versions and dates. One script, a workflow on GitHub's x86-64 and arm64 machines, and `docs/BENCHMARK.md` with everything, **including where we are slower**.
+- The README says why something is quicker only if the cause was measured too. Where there is no difference, it says so. Clone and push are mostly Git's own work in all three.
+- Names of other projects are used factually and with respect. Differences are dated, because they age.
 
 ### Large files and fast clones (phase 4b)
 
