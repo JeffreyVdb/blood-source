@@ -51,7 +51,11 @@ export default function StartPage() {
                   <p>
                     <strong>The server is not ready.</strong>
                   </p>
-                  <p>It is running, but it can't work yet. Its log says why.</p>
+                  <p>
+                    It is running, but it can't work yet. Its log says why. The log is in the output
+                    of <code>blood-source</code>. If systemd runs it, <code>journalctl</code> shows
+                    it.
+                  </p>
                 </div>
               </div>
             </Show>
@@ -90,7 +94,7 @@ function Problem(props: { error: ApiError }) {
       <Match when={props.error.kind === 'unreachable'}>
         <div>
           <p>
-            <strong>The server does not answer.</strong>
+            <strong>The server is not responding.</strong>
           </p>
           <p>
             Check your connection, and check that <code>blood-source</code> is running.
@@ -103,7 +107,8 @@ function Problem(props: { error: ApiError }) {
             <strong>The server answered with an error.</strong>
           </p>
           <p>
-            It said: {props.error.status} {props.error.message}
+            HTTP {props.error.status}
+            {props.error.message ? `: ${props.error.message}` : ''}
           </p>
         </div>
       </Match>
@@ -145,11 +150,11 @@ function Facts(props: { status?: Status }) {
           <dd>{props.status?.version ?? '…'}</dd>
         </div>
         <div>
-          <dt>Built from commit</dt>
+          <dt>Commit</dt>
           <dd>
             <Show when={props.status} fallback="…">
               {(status) => (
-                <Show when={status().commit} fallback="Not recorded">
+                <Show when={status().commit} fallback="Unknown">
                   <code title={status().commit}>{status().commit.slice(0, 10)}</code>
                 </Show>
               )}
@@ -157,8 +162,8 @@ function Facts(props: { status?: Status }) {
           </dd>
         </div>
         <div>
-          <dt>Database schema</dt>
-          <dd class="num">{props.status ? (props.status.schema ?? 'Unknown') : '…'}</dd>
+          <dt>Database version</dt>
+          <dd class="num">{props.status ? (props.status.schema ?? 'Unavailable') : '…'}</dd>
         </div>
       </dl>
     </div>

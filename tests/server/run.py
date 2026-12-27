@@ -514,7 +514,7 @@ class Trouble(Case):
         self.assertEqual(server.end(), 0, server.text())
         loud = [entry for entry in server.log() if entry["level"] == "error"]
         self.assertEqual(len(loud), 1, server.text())
-        self.assertIn("stopped writing", loud[0]["msg"])
+        self.assertIn("stopped accepting writes", loud[0]["msg"])
         self.assertIn("damaged", loud[0]["fields"]["reason"])
 
 

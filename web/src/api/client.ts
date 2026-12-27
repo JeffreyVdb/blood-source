@@ -47,7 +47,7 @@ export async function getJson<T>(path: string, options: Options<T>): Promise<T> 
     text = await response.text();
   } catch (cause) {
     signal?.throwIfAborted();
-    throw new ApiError('unreachable', 'The server does not answer.', 0, { cause });
+    throw new ApiError('unreachable', 'The server is not responding.', 0, { cause });
   }
 
   const json = parse(text);
@@ -57,7 +57,9 @@ export async function getJson<T>(path: string, options: Options<T>): Promise<T> 
   try {
     return read(json);
   } catch (cause) {
-    throw new ApiError('format', 'The answer has an unknown form.', response.status, { cause });
+    throw new ApiError('format', 'The response format was not recognized.', response.status, {
+      cause,
+    });
   }
 }
 

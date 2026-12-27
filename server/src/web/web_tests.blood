@@ -95,7 +95,7 @@ test "a handler that fails answers with an error in JSON" {
     provide { httpd.Io.Memory, Failing } {
         let r = httpd.Request.post("/read", b"12345").send()?
         assert r.status == 413
-        assert std.json.decode<ErrorReply>(r.text())?.message == "The body is longer than the 3 bytes that this address takes."
+        assert std.json.decode<ErrorReply>(r.text())?.message == "The request body is larger than the 3-byte limit."
         assert httpd.Request.post("/read", b"12345").leaving_after(0).send()?.status == 0
     }
 }

@@ -137,7 +137,7 @@ pub const CONTENT_POLICY: str = "default-src 'none'; script-src 'self'; style-sr
 pub fn answer(ask: Ask) -> Answer needs { Files } {
     let head = ask.method == "HEAD"
     if !head && ask.method != "GET" {
-        return refusal(405, "This address can only be read.\n", [header("Allow", "GET, HEAD")], false)
+        return refusal(405, "This HTTP method is not allowed for this address.\n", [header("Allow", "GET, HEAD")], false)
     }
 
     let path = path_of(ask.path)
