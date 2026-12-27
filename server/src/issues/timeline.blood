@@ -15,13 +15,10 @@ priv struct ReferenceRow {
     owner: str, repository: str,
 }
 
-/// What `who` may not read is left out here, before anything is counted.
-priv fn read_timeline(who: bs.access.Subject, repository: i64, number: i64, since: Option<i64>, before: Option<i64>, page: bs.db.Page) -> bs.db.Listed<Entry> needs {
-    sql.Db,
-} fails { bs.work.Failure } {
-    let issue = enter(who, repository)?.find(number, false)?.id
-    let (after, until) = (since ?? 0, before ?? std.i64.MAX)
-    let all = sql"FROM (SELECT t.id, 0 AS is_reference, t.created_at FROM timeline t
+/// The entries between two moments, without those that `who` may not read. They are left out here, before
+/// anything is counted.
+priv fn seen_entries(who: bs.access.Subject, issue: i64, after: i64, until: i64) -> sql.Query {
+    sql"FROM (SELECT t.id, 0 AS is_reference, t.created_at FROM timeline t
             WHERE t.issue_id = $issue AND t.deleted_at IS NULL AND t.updated_at >= $after AND t.updated_at <= $until
         UNION ALL
         SELECT f.id, 1, f.created_at FROM issue_references f JOIN repositories r ON r.id = f.from_repository_id
@@ -30,6 +27,23 @@ priv fn read_timeline(who: bs.access.Subject, repository: i64, number: i64, sinc
             WHERE f.target_id = $issue AND f.created_at >= $after AND f.created_at <= $until AND e.deleted_at IS NULL
                 AND ((f.commit_id IS NOT NULL AND ${bs.access.visible_repositories(who)})
                     OR (i.id <> $issue AND i.deleted_at IS NULL AND ${kinds_anywhere()} AND ${bs.access.repositories_with_visible_issues(who)})))"
+}
+
+/// How many entries come before `entry`, or nothing if `who` does not see it.
+priv fn find_place(who: bs.access.Subject, repository: i64, number: i64, entry: i64) -> Option<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let issue = enter(who, repository)?.find(number, false)?.id
+    let (is_reference, id) = if entry > REFERENCES_FROM { (true, entry - REFERENCES_FROM) } else { (false, entry) }
+    let all = seen_entries(who, issue, 0, std.i64.MAX)
+    let there = bs.work.ids(sql"SELECT created_at AS id $all WHERE id = $id AND is_reference = $is_reference")?
+    let .Some(at) = there.get_view(0) else { return .None }
+    .Some(bs.work.number(sql"SELECT count(*) $all WHERE (created_at, is_reference, id) < (${at.to_owned()}, $is_reference, $id)")?)
+}
+
+priv fn read_timeline(who: bs.access.Subject, repository: i64, number: i64, since: Option<i64>, before: Option<i64>, page: bs.db.Page) -> bs.db.Listed<Entry> needs {
+    sql.Db,
+} fails { bs.work.Failure } {
+    let issue = enter(who, repository)?.find(number, false)?.id
+    let all = seen_entries(who, issue, since ?? 0, before ?? std.i64.MAX)
     let total = bs.work.number(sql"SELECT count(*) $all")?
     let spots = bs.work.all<Spot>(sql"SELECT id, is_reference $all ORDER BY created_at, is_reference, id LIMIT ${page.size()} OFFSET ${page.offset()}")?
 

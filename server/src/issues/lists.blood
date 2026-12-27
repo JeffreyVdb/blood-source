@@ -8,26 +8,13 @@ priv const MOST_WORDS: u64 = 8
 priv struct Hit { id: i64, total: i64 }
 
 priv fn find_all(who: bs.access.Subject, f: Filter) -> bs.db.Listed<Issue> needs { sql.Db } fails { bs.work.Failure } {
-    let (source, all) = if f.repository is .Some(id) { in_one(who, id, f)? } else { everywhere(who, f)? }
+    let (source, all) = matching(who, f)?
     match f.state {
         .Open => all.push(sql"i.closed_at IS NULL"),
         .Closed => all.push(sql"i.closed_at IS NOT NULL"),
         .All => (),
     }
-    all.push(sql"i.deleted_at IS NULL")
-    if f.since is .Some(at) { all.push(sql"i.updated_at >= $at") }
-    if f.before is .Some(at) { all.push(sql"i.updated_at <= $at") }
-    if f.author is .Some(id) { all.push(sql"i.author_id = $id") }
-    if f.assignee is .Some(id) { all.push(sql"i.id IN (SELECT a.issue_id FROM issue_assignees a WHERE a.account_id = $id)") }
-    if f.asked is .Some(id) { all.push(sql"i.id IN (SELECT q.issue_id FROM review_requests q WHERE q.account_id = $id)") }
-    if f.reviewer is .Some(id) {
-        // A review that is not sent yet is nobody else's business.
-        all.push(sql"EXISTS (SELECT 1 FROM reviews v WHERE v.issue_id = i.id AND v.author_id = $id AND v.state <> 'pending')")
-    }
     let words = words_of(f.text)
-    for w in words { all.push(has_word(w)) }
-    if f.mentioned is .Some(id) { all.push(mentions(id)?) }
-
     let rest = sql"$source WHERE ${sql.join_queries(all, " AND ")}"
     let part = sql"ORDER BY ${order(f, words)} LIMIT ${f.page.size()} OFFSET ${f.page.offset()}"
     if words.is_empty() && f.mentioned is .None {
@@ -38,6 +25,50 @@ priv fn find_all(who: bs.access.Subject, f: Filter) -> bs.db.Listed<Issue> needs
     let hits = bs.work.all<Hit>(sql"SELECT i.id, count(*) OVER () AS total $rest $part")?
     let total = if hits.get_view(0) is .Some(h) { h.total } else if f.page.page <= 1 { 0 } else { bs.work.number(sql"SELECT count(*) $rest")? }
     bs.db.Listed { items: load_many([h.id for h in hits])?, total }
+}
+
+@derive(sql.Row, Copy)
+priv struct Split { open: i64, closed: i64 }
+
+/// The same with how many are open and how many closed, whichever of them are wanted.
+priv fn survey_all(who: bs.access.Subject, f: Filter) -> Survey needs { sql.Db } fails { bs.work.Failure } {
+    let (source, all) = matching(who, f)?
+    let words = words_of(f.text)
+    let rest = sql"$source WHERE ${sql.join_queries(all, " AND ")}"
+    let part = sql"ORDER BY ${order(f, words)} LIMIT ${f.page.size()} OFFSET ${f.page.offset()}"
+    let state = match f.state { .Open => sql"i.closed_at IS NULL", .Closed => sql"i.closed_at IS NOT NULL", .All => sql"1 = 1" }
+    let counted = bs.work.first<Split>(sql"SELECT count(*) FILTER (WHERE i.closed_at IS NULL) AS open, count(*) FILTER (WHERE i.closed_at IS NOT NULL) AS closed $rest")?
+    let (open, closed) = if counted is .Some(s) { (s.open, s.closed) } else { (0i64, 0i64) }
+    let total = match f.state { .Open => open, .Closed => closed, .All => open + closed }
+    let ids: Vec<i64> = if f.page.offset().to_i64() >= total { [] } else { bs.work.ids(sql"SELECT i.id $rest AND $state $part")? }
+    Survey { items: load_many(ids)?, total, open, closed }
+}
+
+/// Where to look, and the conditions for all but the state.
+priv fn matching(who: bs.access.Subject, f: Filter) -> (sql.Query, Vec<sql.Query>) needs { sql.Db } fails { bs.work.Failure } {
+    let (source, all) = if f.repository is .Some(id) { in_one(who, id, f)? } else { everywhere(who, f)? }
+    all.push(sql"i.deleted_at IS NULL")
+    if f.since is .Some(at) { all.push(sql"i.updated_at >= $at") }
+    if f.before is .Some(at) { all.push(sql"i.updated_at <= $at") }
+    if f.author is .Some(id) { all.push(sql"i.author_id = $id") }
+    if f.assignee is .Some(id) { all.push(sql"i.id IN (SELECT a.issue_id FROM issue_assignees a WHERE a.account_id = $id)") }
+    if f.asked is .Some(id) { all.push(sql"i.id IN (SELECT q.issue_id FROM review_requests q WHERE q.account_id = $id)") }
+    if f.reviewer is .Some(id) {
+        // A review that is not sent yet is nobody else's business.
+        all.push(sql"EXISTS (SELECT 1 FROM reviews v WHERE v.issue_id = i.id AND v.author_id = $id AND v.state <> 'pending')")
+    }
+    for id in f.with_labels { all.push(sql"EXISTS (SELECT 1 FROM issue_labels l WHERE l.issue_id = i.id AND l.label_id = $id)") }
+    if f.in_milestone is .Some(id) { all.push(sql"i.milestone_id = $id") }
+    for what in f.without {
+        all.push(match what {
+            .Labels => sql"NOT EXISTS (SELECT 1 FROM issue_labels l WHERE l.issue_id = i.id)",
+            .Milestone => sql"i.milestone_id IS NULL",
+            .Assignees => sql"NOT EXISTS (SELECT 1 FROM issue_assignees a WHERE a.issue_id = i.id)",
+        })
+    }
+    for w in words_of(f.text) { all.push(has_word(w)) }
+    if f.mentioned is .Some(id) { all.push(mentions(id)?) }
+    (source, all)
 }
 
 /// Where the issues of one repository are, and the conditions that only this has.
@@ -133,4 +164,30 @@ priv fn order(f: Filter, words: [str]) -> sql.Query {
         .FarDue => sql"i.due_at IS NULL, i.due_at DESC, $newest",
     }
     if f.first is .Some(id) { sql"i.repository_id = $id DESC, $by" } else { by }
+}
+
+/// Reads titles only, because somebody waits for it with every letter.
+priv fn find_alike(who: bs.access.Subject, repository: i64, text: str, most: u64) -> Vec<Brief> needs { sql.Db } fails { bs.work.Failure } {
+    let p = enter(who, repository)?
+    let all: Vec<sql.Query> = [sql"i.repository_id = $repository", sql"i.deleted_at IS NULL", kinds(p)]
+    let words = words_of(text)
+    if words.len() == 1 && whole(words[0]) is .Some(n) {
+        let title = bs.db.containing(words[0])
+        // CAST, because LIKE compares text.
+        all.push(sql"(CAST(i.number AS TEXT) LIKE ${"$n%"} OR i.title LIKE $title ESCAPE '\\')")
+    } else { for w in words { all.push(sql"i.title LIKE ${bs.db.containing(w)} ESCAPE '\\'") } }
+    let exact = if words.len() == 1 && whole(words[0]) is .Some(n) { sql"i.number = $n DESC, " } else { sql"" }
+    bs.work.all<Brief>(sql"SELECT i.number, i.title, i.is_merge, i.closed_at IS NOT NULL AS is_closed, m.merged_at IS NOT NULL AS is_merged
+        FROM issues i LEFT JOIN merge_requests m ON m.issue_id = i.id WHERE ${sql.join_queries(all, " AND ")}
+        ORDER BY ${exact}i.number DESC LIMIT ${std.num.min(most, bs.db.MOST_ON_PAGE)}")?
+}
+
+priv fn read_crowd(who: bs.access.Subject, repository: i64, is_merge: bool) -> Crowd needs { sql.Db } fails { bs.work.Failure } {
+    if !enter(who, repository)?.has(is_merge) { fail bs.work.Failure.NotFound }
+    let those = sql"i.repository_id = $repository AND i.is_merge = $is_merge AND i.deleted_at IS NULL"
+    Crowd {
+        authors: bs.work.ids(sql"SELECT i.author_id AS id FROM issues i WHERE $those GROUP BY i.author_id ORDER BY count(*) DESC, i.author_id LIMIT $MOST_IN_CROWD")?,
+        assignees: bs.work.ids(sql"SELECT a.account_id AS id FROM issues i JOIN issue_assignees a ON a.issue_id = i.id
+            WHERE $those GROUP BY a.account_id ORDER BY count(*) DESC, a.account_id LIMIT $MOST_IN_CROWD")?,
+    }
 }

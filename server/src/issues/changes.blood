@@ -60,7 +60,9 @@ pub fn begin(who: bs.access.Subject, repository: i64, is_merge: bool, new: New) 
     let c = core(placed.id)?
     tell(c, "opened", .Some(by), [])?
     scan_text(who, c, title, new.body)?
-    if !new.labels.is_empty() { set_labels(c, .Some(by), .Add, new.labels)? }
+    let labels = new.template_labels.clone()
+    for l in new.labels { labels.push(l.clone()) }
+    if !labels.is_empty() { set_labels(c, .Some(by), .Add, labels)? }
     if !new.assignees.is_empty() { set_assignees(c, .Some(by), .Add, new.assignees)? }
     if new.milestone is .Some(m) { set_milestone(c, .Some(by), .Some(m))? }
     if new.due_at is .Some(_) { set_due(c, .Some(by), new.due_at)? }

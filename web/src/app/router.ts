@@ -14,7 +14,9 @@ const page = (path: string, load: Load) => ({
 const loadAdministration = () => import('../features/administration/AdministrationPage');
 const loadSource = () => import('../features/source/SourcePage');
 const loadBoard = () => import('../features/board/BoardPage');
+const loadIssues = () => import('../features/issues/IssuesPage');
 const loadCommits = () => import('../features/commits/CommitsPage');
+const NotFound = lazy(() => import('../features/not-found/NotFoundPage'));
 
 /** Below `/{owner}/{repo}`. They have the head of the repository around them. */
 const REPOSITORY = [
@@ -30,12 +32,18 @@ const REPOSITORY = [
   // Forgejo's address of the board. The server leads from there to ours.
   page('/projects/*rest', loadBoard),
   page('/tags', () => import('../features/tags/TagsPage')),
+  page('/issues', loadIssues),
+  page('/issues/new', () => import('../features/issues/NewIssuePage')),
+  page('/issues/deleted', () => import('../features/issues/DeletedIssuesPage')),
+  page('/issues/:number', () => import('../features/issues/IssuePage')),
+  page('/labels', () => import('../features/issues/LabelsPage')),
+  page('/milestones', () => import('../features/issues/MilestonesPage')),
   page('/licence', () => import('../features/licence/LicencePage')),
   page(
     '/settings/*section',
     () => import('../features/repository-settings/RepositorySettingsPage'),
   ),
-  { path: '*', component: lazy(() => import('../features/not-found/NotFoundPage')) },
+  { path: '*', component: NotFound },
 ];
 
 /**
@@ -60,13 +68,14 @@ export const ROUTES = [
     '/org/:org/settings/*section',
     () => import('../features/organisation-settings/OrganisationSettingsPage'),
   ),
+  page('/issues', () => import('../features/issues/AllIssuesPage')),
   page('/:name', () => import('../features/account/AccountPage')),
   {
     path: '/:owner/:repo',
     component: lazy(() => import('../features/repository/RepoFrame')),
     children: REPOSITORY,
   },
-  { path: '*', component: lazy(() => import('../features/not-found/NotFoundPage')) },
+  { path: '*', component: NotFound },
 ];
 
 export const Router = createRouter({

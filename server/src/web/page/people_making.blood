@@ -46,11 +46,12 @@ priv struct DeletedLine { id: i64, name: str, description: str, private: bool, d
 @derive(std.Json)
 priv struct OrganisationSettings {
     page: str,
-    /// `profile`, `members`, `deleted` or `danger`.
+    /// `profile`, `members`, `labels`, `deleted` or `danger`.
     section: str,
     account: AccountShape,
     may: May,
     members: Option<MemberList>,
+    labels: Option<Vec<bs.web.page.issues.LabelCounted>>,
     deleted: Option<Vec<DeletedLine>>,
     /// How many repositories keep it from being deleted, and how many of them are deleted themselves.
     repositories: i64,
@@ -63,9 +64,9 @@ priv fn organisation_settings(mut call: httpd.Call, asked: str) needs { bs.web.S
     let o = bs.web.organisation_at(call, who, "org")?
     let may = may_in(who, o, me.account)?
     if !may.settings { fail bs.accounts.Problem.Refused(.Permission) }
-    let section: str = match asked { "" => "profile", "members" | "deleted" | "danger" => asked.clone(), _ => fail bs.web.missing() }
+    let section: str = match asked { "" => "profile", "members" | "labels" | "deleted" | "danger" => asked.clone(), _ => fail bs.web.missing() }
     let out = OrganisationSettings {
-        page: "organisation-settings", section: section.clone(), account: account_shape(who, o)?, may, members: .None, deleted: .None,
+        page: "organisation-settings", section: section.clone(), account: account_shape(who, o)?, may, members: .None, labels: .None, deleted: .None,
         repositories: 0, deleted_repositories: 0,
     }
     if section == "members" {
@@ -73,6 +74,7 @@ priv fn organisation_settings(mut call: httpd.Call, asked: str) needs { bs.web.S
         let found = bs.organisations.Organisations.members(who, o.id, bs.organisations.MemberFilter {}, bs.db.Page { page, limit: ON_PAGE })?
         out.members = .Some(MemberList { items: [member_line(m) for m in found.items], total: found.total, page, more: more_after(page, found.total) })
     }
+    if section == "labels" { out.labels = .Some(bs.web.page.issues.labels_at(who, .Organisation(o.id))?) }
     if section == "deleted" || section == "danger" {
         let gone = bs.web.from_repositories(try bs.repositories.Repositories.deleted(who, o.name))?
         out.deleted_repositories = gone.len().to_i64()

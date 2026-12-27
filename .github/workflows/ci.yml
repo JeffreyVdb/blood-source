@@ -751,6 +751,8 @@ jobs:
             files: people.mjs
           - name: board
             files: board.mjs
+          - name: issues
+            files: issues.mjs
           - name: pages, speed
             files: pages.mjs speed.mjs
     env:

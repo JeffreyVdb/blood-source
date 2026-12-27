@@ -107,6 +107,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         // Pages of the interface.
         ("GET /api/blood-source/v1/page/", 200, 200),
         ("GET /api/blood-source/v1/page/explore/{section}", 200, 200),
+        ("GET /api/blood-source/v1/page/issues", 401, 200),
         ("GET /api/blood-source/v1/page/{owner}", 200, 200),
         ("GET /api/blood-source/v1/page/user/settings", 401, 200),
         ("GET /api/blood-source/v1/page/user/settings/{section}", 401, 404),
