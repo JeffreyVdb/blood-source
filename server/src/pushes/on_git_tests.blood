@@ -15,7 +15,7 @@ test "the record sees and changes the refs of a real repository" {
             let tmp = std.r#test.TempDir.with_prefix("on-git")?
             defer { tmp.close()? }
             let path = tmp.join("r.git")?
-            bs.repositories.Git.init(path, "main")?
+            bs.repositories.Git.init(path, "main", .Sha1)?
             assert Git.refs(path)? == Refs { head: MAIN, targets: Map.new() }
             bs.repositories.Git.set_head(path, "trunk")?
 

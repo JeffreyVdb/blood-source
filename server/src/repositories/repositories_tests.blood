@@ -19,7 +19,7 @@ pub layer TestSecrets: bs.secrets.Secrets needs { std.sys.Random } {
 
 /// Writes only `HEAD`. A branch called "broken" fails.
 priv layer PlainGit: Git needs { std.sys.Fs } {
-    fn init(path: str, branch: str) fails { StorageFailed } {
+    fn init(path: str, branch: str, format: bs.vcs.HashKind) fails { StorageFailed } {
         set(path, branch)?
         std.sys.Fs.create_dir_mode(std.path.join(path, "refs"), 448) catch { _ => fail StorageFailed { reason: "refs" } }
     }
@@ -95,6 +95,32 @@ test "creating makes the directory, the row and the event" {
             // Nothing is left of what failed.
             assert std.sys.Fs.list(l.tmp)?.len() == 0
             assert sql"SELECT count(*) FROM repositories".scalar<i64>()? == 3 && sql"SELECT count(*) FROM purges".scalar<i64>()? == 0
+        }
+    }
+}
+
+test "another object format takes another directory, and only while a repository is empty" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let made = Repositories.create(person(1), New { name: "a", default_branch: "trunk", object_format: .Sha256 })?
+            assert made.object_format == .Sha256 && Repositories.create(person(1), named("b"))?.object_format == .Sha1
+            let .Some(now) = change_format(person(1), made, .Sha1)? else { fail Failure.NotFound }
+            assert now.object_format == .Sha1 && now.storage_key != made.storage_key && now.default_branch == "trunk"
+            assert std.sys.Fs.read_text(std.path.join(l.repository(now.storage_key), "HEAD"))? == "ref: refs/heads/trunk\n"
+            // The old directory goes with the next purge.
+            assert std.sys.Fs.exists(l.repository(made.storage_key))? && Repositories.purge()?.gone == 1
+            assert !std.sys.Fs.exists(l.repository(made.storage_key))? && std.sys.Fs.exists(l.repository(now.storage_key))?
+            // Somebody else was faster: `made` is no longer how it is. Nothing is left of the try.
+            assert change_format(person(1), made, .Sha1)? is .None
+            let _ = sql"UPDATE repositories SET pushed_at = 1 WHERE id = ${now.id}".exec()?
+            assert change_format(person(1), now, .Sha256)? is .None
+            assert Repositories.get(person(1), now.id, .ReadRepository)?.storage_key == now.storage_key
+            assert sql"SELECT count(*) FROM purges".scalar<i64>()? == 0
         }
     }
 }

@@ -1,3 +1,4 @@
 # version, name and SHA-256 of each migration. Lines are added, never changed.
 1 instance 476830ec58f20af44f7966a381eb4c2cb7084361323af97d5aefd0560e9640b5
 2 accounts_and_repositories a33b764bb7b02d045f9211116d40a42d87f013d73051dec6c16edebbaf5028d8
+3 object_format 58bd85bf6d1405b9a7c933d5adcf05337739467a37a73957e6dca869f230dbb3

@@ -104,13 +104,20 @@ pub struct Point {
     pub page: str,
 }
 
+/// The object with this full id. `None` also for an id in the other format: 40 digits, which are all of
+/// one with SHA-1, are only the start of one with SHA-256.
+pub fn At.object(at: At, text: str) -> Option<bs.vcs.ObjectId> {
+    let id = bs.vcs.ObjectId.parse(text)?
+    if id.hash() == at.it.object_format { .Some(id) } else { .None }
+}
+
 /// The commit that a client means with a word: a full id, a branch, a tag, or the start of an id, in
 /// this order, so that nobody can make a branch that stands for a commit. Empty and `HEAD` are the
 /// default branch.
 pub fn find_point(at: At, text: str) -> Point needs { bs.vcs.VersionControl } fails { Refusal } {
     let default = at.it.default_branch.clone()
     if text == "" || text == "HEAD" { return Point { commit: commit_of(at, .Head)?, page: "branch/$default" } }
-    if bs.vcs.ObjectId.parse(text) is .Some(id) { return Point { commit: commit_of(at, .Commit(id.hex()))?, page: "commit/${id.hex()}" } }
+    if at.object(text) is .Some(id) { return Point { commit: commit_of(at, .Commit(id.hex()))?, page: "commit/${id.hex()}" } }
     let is_branch = !text.starts_with("refs/tags/")
     let is_tag = !text.starts_with("refs/heads/")
     let short = if text.starts_with("refs/heads/") { text[11..text.len()].clone() } else if text.starts_with("refs/tags/") { text[10..text.len()].clone() } else { text.clone() }

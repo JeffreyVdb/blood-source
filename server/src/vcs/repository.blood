@@ -10,9 +10,8 @@ priv fn make_repository(dir: str, default_branch: RefName, hash: HashKind) -> Re
         e => if e.kind is .NotFound { Vec<std.sys.DirEntry>.new() } else { fail system("look into the directory of a new repository", e) },
     }
     if !there.is_empty() { fail invalid("The directory of a new repository has to be empty.") }
-    let format = if hash is .Sha256 { "sha256" } else { "sha1" }
     let args: Vec<str> = [
-        "init", "--quiet", "--bare", "--template=", "--object-format=$format", "--initial-branch=${default_branch.short()}",
+        "init", "--quiet", "--bare", "--template=", "--object-format=${hash.name()}", "--initial-branch=${default_branch.short()}",
         "--end-of-options", dir.clone(),
     ]
     let done = run_git(Command { args })?
