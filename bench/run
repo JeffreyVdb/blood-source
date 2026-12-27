@@ -87,7 +87,7 @@ def main():
         server.build_image()
     for name in ("forgejo", "gitea", "fj", "gt"):
         prepare.fetch(name)
-    subprocess.run([os.environ.get("CC", "cc"), "-O2", "-D_GNU_SOURCE", "-pthread", "-o", str(prepare.BIN / "load"), str(ROOT / "bench" / "load.c")], check=True)
+    subprocess.run([os.environ.get("CC", "cc"), "-O2", "-D_GNU_SOURCE", "-pthread", "-o", str(prepare.BIN / "load"), str(ROOT / "bench" / "load.c"), "-lz"], check=True)
     sources = repos.all_of_them()
     if said.fetch:
         if not saved.exists():

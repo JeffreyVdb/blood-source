@@ -5,6 +5,10 @@
 // With more than one connection a server may refuse a request with 503. That ends the page view, which is then
 // counted as refused and has no time. Any other status than the expected one ends the program.
 //
+// STATUS/BYTES:PATH is a page of Blood Source, which may come without what took too long. Then PATH?patient=1 is
+// asked at once, as the interface does, and belongs to the same page view. If that is not whole either, the program
+// ends. BYTES is the length of a whole answer: one that is as long is not unpacked and looked at, to save time.
+//
 // PLAN has one page view on each line: a name, a tab, and the addresses of its requests with blanks
 // between them, each as STATUS:PATH. They are asked one after the other over one connection that stays
 // open, and the lines are taken in order, by whichever connection is free, and again from the first when
@@ -25,9 +29,10 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#include <zlib.h>
 
-enum { MOST = 16, MOST_VIEWS = 1 << 15, BUFFER = 1 << 18 };
-typedef struct { char *name; int count; char *request[MOST]; size_t length[MOST]; int status[MOST]; } View;
+enum { MOST = 16, MOST_VIEWS = 1 << 15, BUFFER = 1 << 18, BODY = 1 << 22, TEXT = 1 << 25 };
+typedef struct { char *name; int count; char *request[MOST]; size_t length[MOST]; int status[MOST]; long long whole[MOST]; char *patient[MOST]; } View;
 typedef struct { int view; double ms; } Took;
 typedef struct { pthread_t thread; Took *took; size_t count, room; unsigned long long bytes; } Worker;
 
@@ -35,7 +40,7 @@ static View *views;
 static int port, view_count, many;
 static long limit;
 static double end_at;
-static atomic_long next, repeated, refused;
+static atomic_long next, repeated, refused, patient;
 static pthread_mutex_t first_refusal = PTHREAD_MUTEX_INITIALIZER;
 
 static double now(void) {
@@ -57,7 +62,7 @@ static int dial(void) {
     return s;
 }
 
-typedef struct { int s; char *data; size_t from, to; unsigned long long bytes; } In;
+typedef struct { int s; char *data, *body; size_t from, to, length; unsigned long long bytes; } In;
 
 static int more(In *in) {
     if (in->from == in->to) in->from = in->to = 0;
@@ -93,6 +98,8 @@ static int skip(In *in, size_t n) {
     while (n) {
         if (in->from == in->to && !more(in)) return 0;
         size_t part = in->to - in->from < n ? in->to - in->from : n;
+        if (in->length + part <= BODY) memcpy(in->body + in->length, in->data + in->from, part);
+        in->length += part;
         in->from += part;
         n -= part;
     }
@@ -100,7 +107,7 @@ static int skip(In *in, size_t n) {
 }
 
 // Reads one answer. 1 if it is all there, 0 if the connection ended before its first byte.
-static int answer(In *in, int want, int *closes, const char *request, int *no) {
+static int answer(In *in, int want, int *closes, const char *request, int *no, long long *size) {
     char *l = line(in);
     if (!l) return 0;
     *no = many && !strncmp(l, "HTTP/1.1 503", 12) && want != 503;
@@ -119,11 +126,14 @@ static int answer(In *in, int want, int *closes, const char *request, int *no) {
         else if (!strncasecmp(l, "connection:", 11)) *closes = strcasestr(l, "close") != NULL;
     }
     if (!l) die("the answer ended early", request);
+    *size = length;
+    in->length = 0;
     if (chunked) {
-        for (;;) {
+        for (*size = 0;;) {
             if (!(l = line(in))) die("the answer ended early", request);
             size_t n = strtoul(l, NULL, 16);
             if (n && !skip(in, n)) die("the answer ended early", request);
+            *size += n;
             if (!line(in)) die("the answer ended early", request);
             if (!n) return 1;
         }
@@ -141,9 +151,47 @@ static int answer(In *in, int want, int *closes, const char *request, int *no) {
     return 1;
 }
 
+// Whether a page of Blood Source lacks what its interface asks for once more. A quote inside a text of JSON has a
+// backslash before it, so these cannot be a part of a text.
+static int lacks(In *in, const char *request) {
+    static const char *const late[] = {"\"last\":null", "\"last_commits\":null", "\"commits\":null", "\"complete\":false", "\"diff\":null", "\"branches\":null", "\"tags\":null", "\"blame\":null"};
+    static _Thread_local char *text;
+    if (!text && !(text = malloc(TEXT))) die("memory", request);
+    if (in->length > BODY) die("a page that is too long", request);
+    z_stream z = {.next_in = (Bytef *)in->body, .avail_in = in->length, .next_out = (Bytef *)text, .avail_out = TEXT - 1};
+    // 15 + 32: gzip.
+    if (inflateInit2(&z, 15 + 32) != Z_OK || inflate(&z, Z_FINISH) != Z_STREAM_END) die("a page that cannot be unpacked", request);
+    text[z.total_out] = 0;
+    inflateEnd(&z);
+    for (size_t i = 0; i < sizeof late / sizeof *late; i++)
+        if (strstr(text, late[i])) return 1;
+    // The list of all commits, without its graph. That of one file never has one.
+    return strstr(text, "\"graph\":false") && strstr(text, "\"path\":\"\"");
+}
+
+// Sends one request until it has an answer, and gives the length of its body.
+static long long ask(In *in, const char *request, size_t length, int status, int *no) {
+    for (int again = 0;; again++) {
+        int closes = 0;
+        long long size = 0;
+        if (in->s < 0) {
+            in->s = dial();
+            in->from = in->to = 0;
+        }
+        int fine = send(in->s, request, length, MSG_NOSIGNAL) == (ssize_t)length && answer(in, status, &closes, request, no, &size);
+        if (!fine || closes) {
+            close(in->s);
+            in->s = -1;
+        }
+        if (fine) return size;
+        atomic_fetch_add(&repeated, 1);
+        if (again == 2) die("no answer", request);
+    }
+}
+
 static void *work(void *arg) {
     Worker *w = arg;
-    In in = {.s = -1, .data = malloc(BUFFER)};
+    In in = {.s = -1, .data = malloc(BUFFER), .body = malloc(BODY)};
     for (;;) {
         long n = atomic_fetch_add(&next, 1);
         if ((end_at && now() >= end_at) || (limit && n >= limit)) break;
@@ -151,21 +199,11 @@ static void *work(void *arg) {
         double begin = now();
         int no = 0;
         for (int i = 0; i < v->count && !no; i++) {
-            for (int again = 0;; again++) {
-                int closes = 0;
-                if (in.s < 0) {
-                    in.s = dial();
-                    in.from = in.to = 0;
-                }
-                int fine = send(in.s, v->request[i], v->length[i], MSG_NOSIGNAL) == (ssize_t)v->length[i] && answer(&in, v->status[i], &closes, v->request[i], &no);
-                if (!fine || closes) {
-                    close(in.s);
-                    in.s = -1;
-                }
-                if (fine) break;
-                atomic_fetch_add(&repeated, 1);
-                if (again == 2) die("no answer", v->request[i]);
-            }
+            long long size = ask(&in, v->request[i], v->length[i], v->status[i], &no);
+            if (no || !v->whole[i] || size == v->whole[i] || !lacks(&in, v->request[i])) continue;
+            atomic_fetch_add(&patient, 1);
+            size = ask(&in, v->patient[i], strlen(v->patient[i]), v->status[i], &no);
+            if (!no && size != v->whole[i] && lacks(&in, v->patient[i])) die("not whole, also with patience", v->patient[i]);
         }
         if (no) continue;
         if (w->count == w->room) w->took = realloc(w->took, (w->room = w->room * 2 + 64) * sizeof *w->took);
@@ -206,6 +244,11 @@ int main(int argc, char **argv) {
             char *path = strchr(p, ':');
             if (!path) die("a request without a status", p);
             v->status[v->count] = atoi(p);
+            char *whole = memchr(p, '/', path - p);
+            if (whole) {
+                v->whole[v->count] = atoll(whole + 1);
+                if (v->whole[v->count] <= 0 || asprintf(&v->patient[v->count], "GET %s%cpatient=1 HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n%s\r\n", path + 1, strchr(path, '?') ? '&' : '?', port, headers) < 0) die("a length that is none", p);
+            }
             int n = asprintf(&v->request[v->count], "GET %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n%s\r\n", path + 1, port, headers);
             v->length[v->count++] = n;
         }
@@ -221,8 +264,8 @@ int main(int argc, char **argv) {
     getrusage(RUSAGE_SELF, &own);
     unsigned long long bytes = 0;
     for (int i = 0; i < connections; i++) bytes += workers[i].bytes;
-    printf("{\"ms\": %.3f, \"bytes\": %llu, \"own_cpu_ms\": %.1f, \"repeated\": %ld, \"refused\": %ld, \"views\": [", took, bytes,
-        (own.ru_utime.tv_sec + own.ru_stime.tv_sec) * 1e3 + (own.ru_utime.tv_usec + own.ru_stime.tv_usec) / 1e3, atomic_load(&repeated), atomic_load(&refused));
+    printf("{\"ms\": %.3f, \"bytes\": %llu, \"own_cpu_ms\": %.1f, \"repeated\": %ld, \"refused\": %ld, \"patient\": %ld, \"views\": [", took, bytes,
+        (own.ru_utime.tv_sec + own.ru_stime.tv_sec) * 1e3 + (own.ru_utime.tv_usec + own.ru_stime.tv_usec) / 1e3, atomic_load(&repeated), atomic_load(&refused), atomic_load(&patient));
     const char *between = "";
     for (int i = 0; i < connections; i++)
         for (size_t k = 0; k < workers[i].count; k++, between = ", ")

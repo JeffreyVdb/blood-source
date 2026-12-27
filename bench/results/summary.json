@@ -463,6 +463,32 @@
         "gitea": null
       }
     },
+    "never_opened_home_server_ms": {
+      "unit": "ms",
+      "amd64": {
+        "blood-source": null,
+        "forgejo": null,
+        "gitea": null
+      },
+      "arm64": {
+        "blood-source": null,
+        "forgejo": null,
+        "gitea": null
+      }
+    },
+    "never_opened_dir_server_ms": {
+      "unit": "ms",
+      "amd64": {
+        "blood-source": null,
+        "forgejo": null,
+        "gitea": null
+      },
+      "arm64": {
+        "blood-source": null,
+        "forgejo": null,
+        "gitea": null
+      }
+    },
     "file_once_server_ms": {
       "unit": "ms",
       "amd64": {

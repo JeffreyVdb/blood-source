@@ -1,8 +1,11 @@
 """The pages of bench/TASKS.md: their addresses, and the texts by which one sees that they are drawn."""
 
+import http.client
 import json
 import random
+import re
 import subprocess
+import zlib
 
 from . import machine
 from .products import OURS, ROOT
@@ -52,7 +55,38 @@ def requests(server, which):
     on one that has not. Forgejo and Gitea then let the browser ask for the last commits of a directory
     by themselves. Only after that they are in their cache."""
     found = browser(server, which, "requests")
-    return {name: one["warm"] for name, one in found.items()}, {name: one["cold"] for name, one in found.items()}
+    # Whether ours has to be asked with patience is seen at each page view: see `with_lengths`.
+    warm = {name: [r for r in one["warm"] if server.program != OURS or not r[1].endswith("patient=1")] for name, one in found.items()}
+    return warm, {name: one["cold"] for name, one in found.items()}
+
+
+def with_lengths(server, views_of):
+    """Our pages may come without what took too long, and the interface then asks once more with `?patient=1`.
+    The load generator does the same. So that it need not unpack every answer, it gets the length of a whole
+    one, which is asked for here. Views that always ask with patience stay as they are."""
+    if server.program != OURS:
+        return views_of
+
+    def length(path):
+        if path not in server.whole:
+            link = http.client.HTTPConnection("127.0.0.1", PORT, timeout=300)
+            link.request("GET", path + ("&" if "?" in path else "?") + "patient=1", headers=HEADERS)
+            answer = link.getresponse()
+            assert answer.status == 200, f"{path} with patience gave {answer.status}"
+            data = answer.read()
+            text = zlib.decompress(data, 31).decode()
+            # The same texts as in bench/load.c. If a whole page has one, they are the wrong ones.
+            assert not (found := re.search(LATE, text)), f"{path} with patience still has {found[0]}"
+            server.whole[path] = len(data)
+        return server.whole[path]
+
+    out = []
+    for line in views_of:
+        name, asked = line.split("\t")
+        if "patient=1" not in asked:
+            asked = " ".join(f"{status}/{length(path)}:{path}" if path.startswith(DATA) else f"{status}:{path}" for status, path in (one.split(":", 1) for one in asked.split(" ")))
+        out.append(f"{name}\t{asked}")
+    return out
 
 
 def lines(requests_of, names):
@@ -72,14 +106,17 @@ def mix():
 
 
 AGENT = "Mozilla/5.0 (X11; Linux) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36"
+HEADERS = {"User-Agent": AGENT, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Encoding": "gzip, deflate, br, zstd", "Accept-Language": "en-GB"}
+DATA = "/api/blood-source/v1/page/"
+LATE = r'"(last|last_commits|commits|diff|branches|tags|blame)":null|"complete":false'
 
 
 def load_lines(server, views_of, connections, seconds=0, views=0):
     """Runs the load generator on the processors of the client."""
     place = ROOT / "build" / "bench"
     cookie = server.visitor()
-    (place / "plan.txt").write_text("\n".join(views_of) + "\n")
-    (place / "headers.txt").write_text(f"User-Agent: {AGENT}\r\nAccept: text/html,application/xhtml+xml,*/*;q=0.8\r\nAccept-Encoding: gzip, deflate, br, zstd\r\nAccept-Language: en-GB\r\n" + (f"Cookie: {cookie}\r\n" if cookie else ""), newline="")
+    (place / "plan.txt").write_text("\n".join(with_lengths(server, views_of)) + "\n")
+    (place / "headers.txt").write_text("".join(f"{k}: {v}\r\n" for k, v in HEADERS.items()) + (f"Cookie: {cookie}\r\n" if cookie else ""), newline="")
     words = [PORT, connections, seconds, views, place / "plan.txt", place / "headers.txt"]
     done = subprocess.run(["taskset", "-c", ",".join(map(str, machine.CLIENT)), str(place / "bin" / "load"), *map(str, words)], capture_output=True, text=True, timeout=600)
     assert done.returncode == 0, f"{server.variant}: {done.stderr}"

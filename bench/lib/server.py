@@ -131,6 +131,7 @@ class Server:
         git = "/usr/bin" if self.old_git else "/usr/local/bin"
         podman(*words, IMAGE, "/enter.sh", ",".join(map(str, machine.SERVER)), user, git, *self.command())
         self.wait(lambda: (self.place / "ready").exists(), 30, "the container")
+        self.whole = {}
         self.group = Path("/sys/fs/cgroup" + podman("inspect", "-f", "{{.State.CgroupPath}}", self.name).stdout.strip())
         self.cookie = None
 

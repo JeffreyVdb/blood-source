@@ -106,6 +106,7 @@ def under_load(server, out, name, lines, seconds, connections=16):
         cpu = server.cpu() - cpu
     took = [ms for _, ms in done["views"]]
     out[f"load/{name}/refused"] = done["refused"]
+    out[f"load/{name}/patient"] = done["patient"]
     out[f"load/{name}/views_per_s"] = len(took) / done["ms"] * 1000
     out[f"load/{name}/p50_ms"] = percentile(took, 0.5)
     out[f"load/{name}/p95_ms"] = percentile(took, 0.95)
@@ -246,11 +247,16 @@ def first_view(server, name, requests, must_have=""):
     """The first view of a page, by hand: which requests it takes depends on the answers. Forgejo and Gitea
     leave the last commits out of a directory if finding them takes too long, and their page asks for them
     by themselves. Ours then asks the same once more, with patience. Gives the milliseconds of all requests,
-    and of those without what comes later."""
+    and of those without what comes later. It has to end with a whole page."""
     later = re.compile(r"/ada/git/lastcommit/[^\"' >]+")
     link = http.client.HTTPConnection("127.0.0.1", PORT, timeout=300)
     head = {"User-Agent": pages.AGENT, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Encoding": "gzip", "Accept-Language": "en-GB"}
     took, bodies, more = [], [], []
+
+    def is_whole(page):
+        # What the interface of Blood Source looks at, and that each entry has its last commit.
+        late = page["last_commits"]
+        return bool(page["last"] and late and late["complete"] and page.get("commits", 0) is not None) and all(e.get("last") is not None for e in page["entries"])
 
     def ask(status, path):
         begin = time.perf_counter()
@@ -270,14 +276,17 @@ def first_view(server, name, requests, must_have=""):
             continue
         text = ask(status, path)
         if server.program == OURS and "/v1/page/" in path:
-            page = json.loads(text)
-            if page["last"] is None or page["last_commits"] is None or "commits" in page and page["commits"] is None:
+            if not is_whole(json.loads(text)):
                 more.append(path + "?patient=1")
         elif server.program != OURS:
             more += [html.unescape(p) for p in dict.fromkeys(later.findall(text))]
     page_only = sum(took)
     for path in more:
-        ask(200, path)
+        text = ask(200, path)
+        if server.program == OURS:
+            assert is_whole(json.loads(text)), f"{server.variant}: {name} is not whole, also with patience"
+        else:
+            assert not later.findall(text), f"{server.variant}: {name} still lacks last commits"
     assert must_have in "".join(bodies), f"{server.variant}: {name} does not show {must_have!r}"
     return sum(took), page_only, len(took)
 
@@ -318,7 +327,8 @@ def after_push(server, tools):
 
 
 def restart(server, tools):
-    """Asks for a page at once when a server that was in use has been started again."""
+    """Asks for a page at once when a server that was in use has been started again, and when nobody has ever
+    opened that page."""
     out = {}
     server.start()
     warm_up(server, tools, ["home", "dir"])
@@ -334,7 +344,24 @@ def restart(server, tools):
         browser_moments(out, f"restart/{name}/browser", pages.browser(server, [p for p in tools["pages"] if p["name"] == name], "once")[name])
         if name == "home":
             warm_up(server, tools, ["home", "dir"])
+    for name in ("home", "dir"):
+        server.stop()
+        forget(server)
+        server.start()
+        out[f"never/{name}/server_ms"], out[f"never/{name}/page_only_ms"], out[f"never/{name}/requests"] = first_view(server, name, tools["requests"][server.program])
+        server.settle(120)
     return out
+
+
+def forget(server):
+    """Takes away what a stopped server still knows about pages that were opened. Blood Source keeps who last
+    changed what in files. Forgejo and Gitea keep it in the memory of their process by default
+    (`[cache] ADAPTER = memory`), so it is gone already."""
+    if server.program == OURS:
+        kept = server.place / "data" / "cache" / "last-commits"
+        # At least the two pages that were opened. If there is nothing, it is somewhere else now, and this would measure the wrong thing.
+        assert podman("unshare", "find", kept, "-type", "f").stdout.split(), f"{server.variant} has kept no last commits in files"
+        podman("unshare", "rm", "-r", kept)
 
 
 # Git

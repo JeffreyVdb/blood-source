@@ -13,6 +13,8 @@ printf '[Service]\nDelegate=cpu cpuset io memory pids\n' | sudo tee /etc/systemd
 sudo systemctl daemon-reload
 sudo loginctl enable-linger "$(id -un)"
 sudo systemctl restart "user@$(id -u).service"
+# bench/load.c unpacks answers.
+[ -e /usr/include/zlib.h ] || { sudo apt-get update --quiet=2 && sudo apt-get install --quiet=2 --yes zlib1g-dev; }
 # Nothing of the machine's own should start in the middle of a measurement.
 sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer man-db.timer fstrim.timer unattended-upgrades.service 2> /dev/null || true
 

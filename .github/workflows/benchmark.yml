@@ -59,6 +59,8 @@ jobs:
       - run: scripts/ci-prepare
       - run: scripts/setup
       - run: scripts/build --release
+      # bench/load.c unpacks answers.
+      - run: test -e /usr/include/zlib.h || { sudo apt-get update --quiet=2 && sudo apt-get install --quiet=2 --yes zlib1g-dev; }
       - run: bench/run --fetch
       - run: tar --create --file bench.tar build/linux-*/blood-source build/bench/bin build/bench/downloads build/bench/repositories build/bench/image.tar
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
