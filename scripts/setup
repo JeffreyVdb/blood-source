@@ -84,10 +84,13 @@ use_blood
 
 # --- Texts for the tests of bs.licences ---
 
-licences=https://raw.githubusercontent.com/spdx/license-list-data/$(sed -n 's/.* at the tag \(v[0-9.]*\)\..*/\1/p' "$root/scripts/licences.lock")
+list_tag=$(sed -n 's/.* at the tag \(v[0-9.]*\)\..*/\1/p' "$root/scripts/licences.lock")
+licences=https://raw.githubusercontent.com/spdx/license-list-data/$list_tag
+# GitHub refuses some of many small requests at times. The hashes make any source as good as another.
+licences_mirror=https://cdn.jsdelivr.net/gh/spdx/license-list-data@$list_tag
 jobs=()
 while read -r sum path; do
-    fetch "$sum" "$build_dir/downloads/licences/$(basename "$path")" "$licences/$path" &
+    fetch "$sum" "$build_dir/downloads/licences/$(basename "$path")" "$licences/$path" "$licences_mirror/$path" &
     jobs+=("$!")
     if [ "${#jobs[@]}" -eq 10 ]; then
         for job in "${jobs[@]}"; do wait "$job"; done
