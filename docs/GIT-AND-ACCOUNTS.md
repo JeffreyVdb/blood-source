@@ -143,7 +143,7 @@ Changes of refs by the API go the same way, without hooks: `bs.pushes.change_ref
 
 **The first push chooses the default branch.** If a push makes the first branches of a repository, and its default branch is not among them, then the default branch becomes the only one that was pushed, or else `main`, or else `master`. With several others it stays as it is. Git refuses to delete the default branch.
 
-**What a client gets.** The answer of Git, held back from the moment the hook asked, at most 64 MiB of it. Beyond that, or if the push could not be recorded, or if Git was ended by a signal, the connection is cut or the answer is an error. Fetching shows what happened. While refs are written nothing is sent: that took 15 seconds for a push of 1500 new refs, so a proxy in front must wait longer than that for an answer.
+**What a client gets.** The answer of Git, held back from the moment the hook asked, at most 64 MiB of it. Beyond that, or if the push could not be recorded, or if Git was ended by a signal, the connection is cut or the answer is an error. Fetching shows what happened. While refs are written nothing is sent: that took 15 to 37 seconds for a push of 1500 new refs on a busy laptop, so a proxy in front must wait longer than that for an answer.
 
 Push options (`git push -o`) are refused, because nothing reads them yet.
 
