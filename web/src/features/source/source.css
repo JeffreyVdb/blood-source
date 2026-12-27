@@ -67,3 +67,17 @@
 .begin-commands .icon-button {
   margin-top: var(--s2);
 }
+.begin-commands .code {
+  direction: ltr;
+}
+/* A name from left to right, but in line with what is below it. */
+.preview-name {
+  direction: ltr;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
+}
+.pictures .num {
+  unicode-bidi: plaintext;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
+}

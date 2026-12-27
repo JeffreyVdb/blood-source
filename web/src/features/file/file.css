@@ -126,6 +126,7 @@
 }
 .file-tools {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   margin-inline-start: auto;
 }
@@ -139,6 +140,7 @@
   color: var(--ink);
   font-weight: 600;
   text-decoration: none;
+  white-space: nowrap;
 }
 .tool:hover {
   background: var(--hover);
@@ -205,13 +207,25 @@
   }
   .file-tools {
     flex: 1 0 100%;
-    margin-inline-start: calc(-1 * var(--s3));
+    margin-inline: calc(-1 * var(--s3)) calc(-1 * var(--s1));
   }
   .file-tools > .icon-button:first-of-type {
     margin-inline-start: auto;
   }
   .tool {
     gap: 4px;
-    padding: 0 var(--s2);
+    padding: 0 6px;
   }
+}
+/* In a language from right to left: names and what a file is keep their own order. */
+.files-name {
+  direction: ltr;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
+}
+.file-facts li,
+.picture figcaption {
+  unicode-bidi: plaintext;
+  text-align: -webkit-match-parent;
+  text-align: match-parent;
 }
