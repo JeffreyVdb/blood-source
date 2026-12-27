@@ -167,6 +167,20 @@ Cold 5 times, warm 200 times. Nothing of these answers is kept in memory: rights
 
 11 times each.
 
+## Merge requests
+
+On 2026-12-27, the same machine, release build, load average about 10. The repository has 10,000 merge requests, 6,000 of them open, each with five checks. A third waits for a review and a quarter is assigned to somebody. They were written straight into the database and share one commit, so this measures the database and the pages, not Git. Asked 40 times in a row with a token, for bob, who wrote half of them. It was measured with a script that is not in the repository.
+
+| Answer | Median | 95% | Size, not compressed |
+|---|---|---|---|
+| The list | 6.4 ms | 10.6 ms | 18.6 KB |
+| The closed ones, page 100 | 6.6 ms | 7.3 ms | 19.2 KB |
+| A search for a number | 3.1 ms | 3.4 ms | 1.4 KB |
+| `/pulls`, those of all repositories | 7.3 ms | 9.5 ms | 17.6 KB |
+| `/user/waiting`, up to 80 rows | 19.4 ms | 25.9 ms | 36.5 KB |
+| One merge request | 6.2 ms | 6.5 ms | 2.7 KB |
+| `/api/v1/repos/…/pulls`, 50 of them | 69.0 ms | 72.2 ms | 351 KB |
+
 ## Issues
 
 On 2026-12-27, the same machine and software, release build, on a busy machine (load average 24 to 28 with 32 threads). The repository has 10,000 issues, 6,000 of them open, with 25,876 comments, 40 labels and 20 milestones, written straight into the database. One issue has 1,000 comments.

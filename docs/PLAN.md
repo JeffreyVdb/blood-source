@@ -78,7 +78,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 2. **Git and accounts.** Done on 2026-12-27; see [what it decided](#decided-in-phase-2). Version control interface and Git implementation. Accounts, OpenID Connect, invitations, sessions, tokens, SSH keys. Organisations. Public and private repositories. Push, fetch and clone over SSH and HTTPS. Maintenance and repacking. Backup of repositories. Crash tests.
 3. **Web interface.** Done on 2026-12-27; see [what it decided](#decided-in-phase-3). Sign-in, repository lists and creation, source browser with rendered README, licence and highlighted code including Blood (see below), history with the commit graph, diffs, blame, branches, tags, profile with commit heat map, settings, keyboard navigation and command palette. Performance budget, tested in CI.
    **3b. First impression.** The README as a shop window, installation in one step, and a fair benchmark against Forgejo and Gitea (see below). Runs beside phase 4, because it touches other files.
-4. **Issues and merge requests.** Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks. Forks, and merge requests from them. The settings marked 4 in [SETTINGS.md](SETTINGS.md).
+4. **Issues and merge requests.** Done on 2026-12-27; see [what it decided](#decided-in-phase-4). Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks. Forks, and merge requests from them. The settings marked 4 in [SETTINGS.md](SETTINGS.md).
    **Then it is deployed, and the project moves onto itself.** GitHub becomes a mirror. Later phases are pushed to Blood Source.
    **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates, topics, stars and notifications, chat webhooks. It is built after the first deployment. Then `blood-source import` for [moving from Forgejo or Gitea](#moving-from-forgejo-or-gitea), which each later phase extends.
 5. **Actions and runner.** Workflow parser, expressions, scheduler, runner in rootless containers, `uses:` actions, matrices, services, secrets, artifacts, caches, re-runs, cancelling, statuses as checks. Approval for outside contributors.
@@ -407,11 +407,16 @@ From phase 4:
 - The commits of a deleted merge request can be fetched for 30 days, until it is deleted for good.
 - There is no queue for merges, and no mark for files that somebody has looked at.
 - "Closed" in the list of merge requests also counts the merged ones.
+- On the page of what waits for somebody, one merge request can be in several groups. With more than 20 that need changes or have failed checks, the link leads to all open ones.
+- The API takes 69 ms for a list of 50 merge requests, because each has both repositories in it whole.
+- What renaming, transferring, restoring and deleting accounts, organisations and repositories does to all parts together was tested for the main cases, not for all combinations.
 - A rule for the branch itself can stop it from being deleted after a merge, and the form does not say so beforehand.
 
 *Webhooks and background work*
 - Two threads still wake up once a second. All others sleep until there is something to do.
-- If the clean-up finds a repository in use, it puts that off for ten minutes, and the message speaks of a backup, whatever the reason was.
+- Chat services such as Slack and Discord as receivers of webhooks are for phase 4b. No receiver written by somebody else was tried.
+- Why a delivery failed is told in English only.
+- The comparison of what webhooks send with Forgejo and Gitea is run by hand, not in CI.
 - Some strict filters for system calls in systemd end the server when it lowers the priority of Git. [BACKGROUND-WORK.md](BACKGROUND-WORK.md) says what to write.
 - Low priority for the disk made no difference on the disk that it was measured on, and lower priority for the processor little for pages. Packing beside busy pages took 77 s instead of 50.
 - Packing in `work/` and the second process are the first job of phase 4b.
