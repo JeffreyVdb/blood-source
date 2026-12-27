@@ -1,0 +1,142 @@
+/// Logging. Every part of the program writes through `std.Log`; this file says where that goes.
+///
+/// `main` sets up a plain log for every command, and `serve` replaces it with the configured one:
+///
+/// ```blood
+/// provide { bs.system.LogOutput(level, bs.system.log_shape(format)) } { .. }
+/// ```
+///
+/// Messages are fixed sentences. What varies goes into fields, where it is quoted.
+namespace bs.system
+
+/// How log lines look.
+@derive(Copy, Eq, Show)
+pub enum LogFormat {
+    /// One line of words for people.
+    Text,
+    /// One JSON object on each line, for machines.
+    Json,
+}
+
+/// How lines are written once it is known where they go.
+@derive(Copy, Eq, Show)
+pub enum LogShape { Plain, Coloured, Json }
+
+/// The shape of `format` on standard error: words get colours on a terminal.
+pub fn log_shape(format: LogFormat) -> LogShape needs { std.sys.Env, std.sys.Stdio } {
+    match format {
+        .Json => .Json,
+        .Text => if colours(2) { .Coloured } else { .Plain },
+    }
+}
+
+/// Whether to write colours to descriptor `fd` (1 is standard output, 2 is standard error). Only
+/// on a terminal, and never when `NO_COLOR` is set or the terminal is a "dumb" one.
+pub fn colours(fd: i32) -> bool needs { std.sys.Env, std.sys.Stdio } {
+    if std.sys.Env.var_non_empty("NO_COLOR") is .Some(_) { return false }
+    if (std.sys.Env.var("TERM") ?? "") == "dumb" { return false }
+    std.sys.Stdio.is_tty(fd)
+}
+
+/// Writes log lines from `least` up to standard error. Text from others cannot start a line of its
+/// own or drive a terminal: `log` escapes line breaks and the older control characters, and
+/// [[without_hazards]] takes out the rest. A line that cannot be written is dropped, because a
+/// full disk behind the log is no reason to stop serving.
+///
+/// Spans are not written. Nothing uses them yet.
+pub layer LogOutput(least: std.log.Level, shape: LogShape): std.Log needs { std.sys.Stdio, std.sys.Clock } {
+    fn enabled(level: std.log.Level, _target: str) -> bool { level >= least }
+    fn emit(level: std.log.Level, target: str, _ctx: Option<std.log.SpanContext>, msg: str, fields: [std.log.Field]) {
+        if level < least { return }
+        let line = log_line(shape, std.sys.Clock.wall(), level, target, msg, fields)
+        let _written = try std.sys.Stdio.write_err_bytes_no_sigpipe(line.view_of())
+    }
+    fn begin_span(
+        _level: std.log.Level,
+        _target: str,
+        _parent: Option<std.log.SpanContext>,
+        _name: str,
+        _fields: [std.log.Field],
+    ) -> Option<std.log.SpanOpen> { .None }
+    fn end_span(move open: std.log.SpanOpen, _status: std.log.SpanStatus, _fields: [std.log.Field]) {
+        let _ = std.log.SpanOpen.into_parts(move open)
+    }
+}
+
+/// One finished line with its line break. The time is in RFC 3339, in UTC.
+priv fn log_line(
+    shape: LogShape,
+    at: std.time.Timestamp,
+    level: std.log.Level,
+    target: str,
+    msg: str,
+    fields: [std.log.Field],
+) -> std.bytes.Bytes {
+    let record = log.OwnedRecord {
+        kind: .Event,
+        ts_ns: at.ns,
+        level,
+        target: target.clone(),
+        ctx: .None,
+        parent_id: .None,
+        msg: without_hazards(msg),
+        duration_ns: 0,
+        status: .Unset,
+        fields: [clean_field(field) for field in fields],
+    }
+    let out = std.bytes.Bytes.with_capacity(256)
+    match shape {
+        .Plain => log.push_text(mut out, record, false),
+        .Coloured => log.push_text(mut out, record, true),
+        .Json => log.push_jsonl(mut out, record),
+    }
+    out
+}
+
+priv fn clean_field(field: std.log.Field) -> log.OwnedField {
+    match field {
+        .Str(key, text) => log.OwnedField { key: key.to_owned(), value: .Str(without_hazards(text)) },
+        other => log.OwnedField.from_field(other),
+    }
+}
+
+/// One answered request, for [[log_access]].
+pub struct Access {
+    pub method: view str,
+    /// The path as the client sent it. A query string is cut off, because it can hold secrets.
+    pub path: view str,
+    /// The pattern that matched, such as `/{owner}/{repo}`, or `""` when none did.
+    pub route: view str,
+    pub status: u16,
+    /// Bytes of the body that were sent.
+    pub bytes: u64,
+    pub milliseconds: u64,
+    /// The address at the other end of the connection.
+    pub peer: view str,
+    pub request_id: view str,
+}
+
+/// Writes one line about an answered request: a warning when the server failed, else information.
+/// Headers have no place here, so that nobody logs a token or a cookie.
+pub fn log_access(a: Access) needs { std.Log } {
+    let level: std.log.Level = if a.status >= 500 { .Warn } else { .Info }
+    std.Log.log(level, "http", "request", [
+        .Str("method", a.method),
+        .Str("path", without_query(a.path)),
+        .Str("route", a.route),
+        .Uint("status", a.status.to_u64()),
+        .Uint("bytes", a.bytes),
+        .Uint("ms", a.milliseconds),
+        .Str("peer", a.peer),
+        .Str("request_id", a.request_id),
+    ])
+}
+
+/// `target` up to the first `?` or `#`.
+priv fn without_query(target: str) -> view str {
+    for i in 0..target.len() {
+        let b = target.byte(i)
+        if b == '?' || b == '#' { return target[0..i] }
+    }
+    target
+}

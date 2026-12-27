@@ -1,0 +1,86 @@
+namespace bs.system.logging_tests
+
+priv bundle Captured = { std.sys.Stdio, std.sys.Stdio.CaptureControl, std.sys.Env, std.sys.Clock }
+
+/// The line that a request for `path` leaves in the log.
+priv fn logged(format: bs.system.LogFormat, path: str) -> str needs { Captured } fails { std.Malformed } {
+    provide { bs.system.LogOutput(.Info, bs.system.log_shape(format)) } {
+        bs.system.log_access(bs.system.Access {
+            method: "GET",
+            path,
+            route: "/{owner}",
+            status: 200,
+            bytes: 12,
+            milliseconds: 3,
+            peer: "127.0.0.1:9",
+            request_id: "r1",
+        })
+    }
+    let line = std.sys.Stdio.Capture.stderr_text()?
+    std.sys.Stdio.Capture.clear_stderr()
+    line
+}
+
+test "an access line for people" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        assert logged(.Text, "/ada")? == "1970-01-01T00:00:00Z INFO  http: request method=GET path=/ada route=/{owner} status=200 bytes=12 ms=3 peer=127.0.0.1:9 request_id=r1\n"
+    }
+}
+
+test "an access line for machines is one JSON object" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let line = logged(.Json, "/ada")?
+        assert line.ends_with("}\n")
+        assert line.contains(r#""path":"/ada""#) && line.contains(r#""status":200"#)
+    }
+}
+
+test "a client cannot forge a line, a field or an escape sequence" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        let hostile = "/a\n2026 ERROR forged\r\t\u{1b}[31m status=500\u{9b}2J\u{2028}\u{202e}\u{7f}"
+        for format in [bs.system.LogFormat.Text, .Json] {
+            let line = logged(format, hostile)?
+            assert std.text.lines(line).len() == 1
+            assert line.ends_with("\n")
+            for c in line[0..line.len() - 1].chars() {
+                assert c >= 0x20 && !(c >= 0x80 && c <= 0x9f) && c != 0x2028 && c != 0x202e
+            }
+        }
+        // The value is quoted, so the status inside it is no field.
+        assert logged(.Text, hostile)?.contains("path=\"/a\\n2026 ERROR forged")
+    }
+}
+
+test "query strings are not logged" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        for path in ["/login?token=secret", "/login#secret", "/login?a=1#secret"] {
+            let line = logged(.Text, path)?
+            assert line.contains("path=/login ") && !line.contains("secret")
+        }
+    }
+}
+
+test "a failed request is a warning, and the level is a floor" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test, std.sys.Clock.Fixed } {
+        provide { bs.system.LogOutput(.Warn, .Plain) } {
+            std.Log.info("quiet")
+            bs.system.log_access(bs.system.Access { method: "GET", path: "/", route: "", status: 500, bytes: 0, milliseconds: 0, peer: "", request_id: "" })
+        }
+        let text = std.sys.Stdio.Capture.stderr_text()?
+        assert text.contains(" WARN ") && !text.contains("quiet")
+    }
+}
+
+test "colours only on a terminal, and not with NO_COLOR" {
+    provide { std.sys.Stdio.Capture, std.sys.Env.Test } {
+        assert !bs.system.colours(2)
+        std.sys.Stdio.Capture.set_tty(true)
+        assert bs.system.colours(2)
+        std.sys.Env.Test.set("NO_COLOR", "1")
+        assert !bs.system.colours(2)
+    }
+}
+
+test "quoted text stays on one line" {
+    assert bs.system.quoted("a\"b\n\u{9b}é") == "\"a\\\"b\\n\u{fffd}é\""
+}
