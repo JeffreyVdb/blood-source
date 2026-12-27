@@ -176,11 +176,51 @@ priv fn make_diff(repo: Repository, q: DiffQuery) -> Diff needs { Machine } fail
     out
 }
 
+/// The most bytes that a file may have before and after together, in what can be applied to binary
+/// files. Git keeps both, both again compressed, and a table of the old one.
+pub const MOST_PATCHED: u64 = 402_653_184
+
+/// Fails with `TooLarge` if a file is too large for Git to write how it changed. It would notice
+/// only after it has begun to answer.
+priv fn check_sizes(repo: Repository, old: Option<ObjectId>, new: ObjectId) needs { Machine } fails { Error } {
+    let args: Vec<str> = ["diff-tree", "-r", "--raw", "--no-renames", "--no-abbrev", "--no-ext-diff", "-z"]
+    args.push(match old { .Some(id) => id.hex(), .None => empty_tree(new.hash()) })
+    args.push(new.hex())
+    let names = talk_about(repo, Command { args }, [])?
+    defer Talk.stop(move names)
+    let objects = open_objects(repo)?
+    defer Talk.stop(move objects)
+    // Two of each file, in turn. A few at a time, so that Git does not wait for us while we still write.
+    let sides: Vec<ObjectId> = []
+    loop {
+        let line = names.until(0)?
+        if line is .Some(l) {
+            let _ = names.until(0)? ?? fail names.broken()
+            let words = split_bytes(l.view_of(), ' ')
+            if words.len() != 5 { fail names.broken() }
+            for word in words[2..4] { sides.push(id_of_digits(word) ?? fail names.broken()) }
+        }
+        if sides.len() < 1000 && line is .Some(_) { continue }
+        for id in sides { ask_object(mut objects, true, std.bytes.of_str(id.hex())) }
+        flush_questions(mut objects)
+        for i in 0..sides.len() / 2 {
+            // `None` stands for a file that is not there, or for a submodule.
+            let before = read_head(mut objects)?
+            let after = read_head(mut objects)?
+            let size = (if before is .Some(h) { h.size } else { 0u64 }) + (if after is .Some(h) { h.size } else { 0u64 })
+            if size > MOST_PATCHED { fail .TooLarge { max: MOST_PATCHED } }
+        }
+        if line is .None { break }
+        sides.clear()
+    }
+}
+
 /// The whole as a stream, with what is needed to apply it to binary files too.
 priv fn stream_diff(repo: Repository, base: DiffBase, head: ObjectId, format: PatchFormat) -> Stream needs { Machine } fails { Error } {
     let from = base_of(repo, head, base)?
     // Of several commits together it can be fewer files than of each. Then the limits of Git's memory hold.
     check_extent(repo, from, head, [], MOST_CHANGED)?
+    check_sizes(repo, from, head)?
     if format is .Diff { return open_stream(repo, Command { args: diff_args(from, head, ["--binary"]), settings: [compares_little()] }, .Stream)? }
     let args: Vec<str> = ["format-patch", "--stdout", "--no-signature", "--full-index", "--binary", "-M", "--no-ext-diff", "--no-textconv", "--no-color"]
     if base is .Parent {

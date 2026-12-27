@@ -40,6 +40,10 @@ pub linear struct Child {
     priv stoppable: bool = false,
     /// See [[Command.is_fsck]].
     priv is_fsck: bool = false,
+    /// The directory of the repository where it may leave locks if a signal ends it.
+    priv locks_in: Option<str> = .None,
+    /// It is between [[Engine.begin_change]] and [[Engine.end_change]].
+    priv is_change: bool = false,
 }
 
 /// The signal that ends a process which used more of the processor than it may.
@@ -310,7 +314,7 @@ pub fn Child.finish(move c: Child) -> Ending needs { Machine } fails { Error } {
 /// Ends the process and everything it started, now.
 pub fn Child.kill(move c: Child) -> Ending needs { Machine } {
     c.close_input()
-    let Child { pid, output, errors, end, poller, said, quiet, slot, .. } = move c
+    let Child { pid, output, errors, end, poller, said, quiet, slot, locks_in, is_change, .. } = move c
     if move quiet is .Some(guard) { std.sys.SigpipeGuard.restore(move guard) }
     std.sys.Poll.close(mut poller) ?? ()
     let code = Sys.end(pid)
@@ -318,5 +322,10 @@ pub fn Child.kill(move c: Child) -> Ending needs { Machine } {
     close_end(mut errors)
     close_end(mut end)
     Engine.give_back(slot)
+    if locks_in is .Some(dir) {
+        // In this order, so that nobody finds it free of changes and of the mark.
+        if code < 0 || code >= 256 { Engine.note_broken(dir) }
+        if is_change { Engine.end_change(dir) }
+    }
     Ending { code: std.num.max(code, 0).to_u32(), errors: said.into_vec() }
 }

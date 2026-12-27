@@ -23,6 +23,8 @@ pub service Git {
     /// Creates refs under `refs/blood-source/kept/`, so that what they point to stays. Durable
     /// when it returns.
     fn keep(path: str, refs: [Kept]) fails { GitFailed };
+    /// Removes the locks of a Git that was killed, if there is one. Only while no push may change refs.
+    fn unlock(path: str) fails { GitFailed };
     /// Whether there is any ref at all, also one of the server itself.
     fn has_refs(path: str) -> bool fails { GitFailed };
     // For protected branches.

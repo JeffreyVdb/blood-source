@@ -27,6 +27,8 @@ pub shareable service Underway {
     fn remove(push: i64) -> bool;
     /// The numbers of those that are running in a repository.
     fn of(repository: i64) -> Vec<i64>;
+    /// Those of them whose hook has asked.
+    fn asking(repository: i64) -> Vec<i64>;
 }
 
 pub layer Underway.Live: Underway {
@@ -39,6 +41,7 @@ pub layer Underway.Live: Underway {
     fn has_asked(push: i64) -> bool { all.with_mutex({ mut v => asked(v, push) }) }
     fn remove(push: i64) -> bool { all.with_mutex({ mut v => cut(mut v, push) }) }
     fn of(repository: i64) -> Vec<i64> { all.with_mutex({ mut v => numbers(v, repository) }) }
+    fn asking(repository: i64) -> Vec<i64> { all.with_mutex({ mut v => asking(v, repository) }) }
 }
 
 priv fn new_list() -> std.sync.Shared<std.sync.Mutex<Vec<Running>>> { std.sync.Shared.new_mutex<Vec<Running>>([]) }
@@ -71,4 +74,5 @@ priv fn cut(mut all: Vec<Running>, push: i64) -> bool {
     all.len() < before
 }
 
+priv fn asking(all: [Running], repository: i64) -> Vec<i64> { [r.push for r in all if r.repository == repository && r.asked] }
 priv fn numbers(all: [Running], repository: i64) -> Vec<i64> { [r.push for r in all if r.repository == repository] }

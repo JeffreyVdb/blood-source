@@ -182,6 +182,9 @@ pub shareable service VersionControl {
     fn count_objects(repo: Repository) -> ObjectCount fails { Error };
     /// Removes temporary files and locks older than this many seconds, and answers their names.
     fn remove_stale(repo: Repository, older_than_s: u64) -> Vec<str> fails { Error };
+    /// Removes the locks of refs that a killed Git left, however young, and answers their paths. Only while
+    /// no push may change refs. Costs nothing if no Git was killed.
+    fn unlock(repo: Repository) -> Vec<str> fails { Error };
     /// Checks the repository. An empty list means that all is well.
     fn fsck(repo: Repository, kind: FsckKind) -> Vec<Finding> fails { Error };
     /// All refs in the form of `packed-refs`, also those of the server itself. Git reads one after
@@ -307,6 +310,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
     fn write_commit_graph(repo: Repository, fresh: bool) fails { Error } { graph_commits(repo, fresh)? }
     fn count_objects(repo: Repository) -> ObjectCount fails { Error } { measure_objects(repo)? }
     fn remove_stale(repo: Repository, older_than_s: u64) -> Vec<str> fails { Error } { remove_leftovers(repo, older_than_s)? }
+    fn unlock(repo: Repository) -> Vec<str> fails { Error } { clear_locks(repo)? }
     fn fsck(repo: Repository, kind: FsckKind) -> Vec<Finding> fails { Error } { check_repository(repo, kind)? }
     fn packed_refs(repo: Repository) -> Vec<u8> fails { Error } { list_packed_refs(repo)? }
     fn is_reachable(repo: Repository, id: ObjectId) -> bool fails { Error } { is_led_to(repo, id)? }

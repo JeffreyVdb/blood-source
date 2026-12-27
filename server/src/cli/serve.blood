@@ -50,7 +50,7 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     if config.http.workers > most { fail not_started(.BadWorkers { requested: config.http.workers, limit: most }) }
     let listener = httpd.bind(config.http.listen.text()) catch { e => fail not_started(e) }
     let address = listener.address().text()
-    let git = bs.vcs.find_git(bs.vcs.EngineOptions { program: config.git.program.clone(), processes: config.git.processes }) catch {
+    let git = bs.vcs.find_git(git_options(config)) catch {
         e => {
             httpd.Listener.close(move listener)
             fail Problem { what: e.what(), next: e.next() }

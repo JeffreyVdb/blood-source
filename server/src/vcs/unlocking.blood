@@ -1,0 +1,99 @@
+/// Locks that a killed Git left, while the server goes on.
+///
+/// Git removes its locks when it ends by itself, also after a failure. A signal gives it no time for
+/// that: when the memory of the machine runs out, after its last second, or from an administrator. The
+/// refs are as before then, or as the push wanted them, but nobody could change them any more.
+///
+/// Such a lock says nothing about who made it. So it goes only while no process runs that could have
+/// made it: [[Engine]] counts those that the server starts for itself, and bs.pushes knows which pushes
+/// were allowed to change refs. At a start, [[clear_abandoned]] does the same for all repositories.
+namespace bs.vcs
+
+/// What runs in the repository at `dir`.
+priv struct Changing {
+    priv dir: str,
+    priv running: u64 = 0,
+    priv is_broken: bool = false,
+    priv is_closed: bool = false,
+}
+
+priv fn new_changing() -> std.sync.Shared<std.sync.Mutex<Vec<Changing>>> { std.sync.Shared.new_mutex<Vec<Changing>>([]) }
+priv fn release_changing(move c: std.sync.Shared<std.sync.Mutex<Vec<Changing>>>) { std.sync.Shared.release_mutex(move c) }
+
+/// The place of `dir` in the list. There are only those where something runs or was broken.
+priv fn place_of(mut all: Vec<Changing>, dir: str) -> u64 {
+    for i in 0..all.len() { if all[i].dir == dir { return i } }
+    all.push(Changing { dir: dir.clone() })
+    all.len() - 1
+}
+
+priv fn drop_idle(mut all: Vec<Changing>) { all.retain({ c => c.running > 0 || c.is_broken || c.is_closed }) }
+
+priv fn enter(mut all: Vec<Changing>, dir: str) -> bool {
+    let i = place_of(mut all, dir)
+    if all[i].is_closed { return false }
+    all[i].running += 1
+    true
+}
+
+priv fn leave(mut all: Vec<Changing>, dir: str) {
+    let i = place_of(mut all, dir)
+    all[i].running = std.u64.saturating_sub(all[i].running, 1)
+    drop_idle(mut all)
+}
+
+priv fn mark_broken(mut all: Vec<Changing>, dir: str) {
+    let i = place_of(mut all, dir)
+    all[i].is_broken = true
+}
+
+priv fn close_off(mut all: Vec<Changing>, dir: str, only_broken: bool) -> bool {
+    let i = place_of(mut all, dir)
+    let may = all[i].running == 0 && !all[i].is_closed && (all[i].is_broken || !only_broken)
+    if may { all[i].is_closed = true }
+    drop_idle(mut all)
+    may
+}
+
+priv fn open_again(mut all: Vec<Changing>, dir: str, clean: bool) {
+    let i = place_of(mut all, dir)
+    all[i].is_closed = false
+    if clean { all[i].is_broken = false }
+    drop_idle(mut all)
+}
+
+/// Removes the locks of refs and the marks on packs that killed processes left, and answers their paths.
+/// Does nothing if none was killed, or if a change is running: then the next call does it.
+priv fn clear_locks(repo: Repository) -> Vec<str> needs { std.sys.Fs, Engine } fails { Error } {
+    if !Engine.begin_cleaning(repo.dir, true) { return [] }
+    let clean = false
+    defer Engine.end_cleaning(repo.dir, clean)
+    let removed: Vec<str> = []
+    try {
+        for e in std.sys.Fs.list(repo.dir)? {
+            if !(e.kind is .Dir) && is_leftover("", e.name, false) { remove_noted("${repo.dir}/${e.name}", mut removed)? }
+        }
+        for below in ["refs/", "logs/"] { if std.sys.Fs.exists("${repo.dir}/$below")? { clear_locks_in(repo.dir, below, mut removed)? } }
+        for e in std.sys.Fs.list("${repo.dir}/objects/pack")? {
+            let path = "${repo.dir}/objects/pack/${e.name}"
+            if e.kind is .File && is_keep_of_push("objects/pack/", e.name, path) { remove_noted(path, mut removed)? }
+        }
+    } catch {
+        e => fail system("remove the locks of a process that has ended", e),
+    }
+    clean = true
+    removed
+}
+
+/// `below` ends with `/`.
+priv fn clear_locks_in(root: str, below: str, mut removed: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list("$root/$below")? {
+        if e.kind is .Dir { clear_locks_in(root, "$below${e.name}/", mut removed)? }
+        if e.kind is .File && is_leftover(below, e.name, false) { remove_noted("$root/$below${e.name}", mut removed)? }
+    }
+}
+
+priv fn remove_noted(path: str, mut removed: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.remove(path)?
+    removed.push(path.clone())
+}

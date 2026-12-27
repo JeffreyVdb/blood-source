@@ -64,7 +64,10 @@ priv fn stream_refs(repo: Repository, what: Exchange, o: ExchangeOptions) -> Str
 priv fn start_session(repo: Repository, what: Exchange, o: ExchangeOptions) -> Session needs { Machine } fails { Error } {
     if what is .Archive && o.stateless { fail invalid("Archives cannot be asked for over HTTP.") }
     let flags: Vec<str> = if o.stateless { ["--stateless-rpc"] } else { [] }
-    let child = start_git(.Some(repo.clone()), exchange_command(repo, what, o, flags)?)?
+    let cmd = exchange_command(repo, what, o, flags)?
+    // Reading a pack is the only work that a client can make as long as it likes with few bytes.
+    if what is .Push { cmd.cpu_s = Engine.found().push_cpu_s }
+    let child = start_git(.Some(repo.clone()), cmd)?
     Session { child, what }
 }
 

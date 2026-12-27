@@ -69,6 +69,12 @@ priv fn read_number(text: str, least: u64, most: u64) -> Result<u64, str> {
     .Ok(n)
 }
 
+/// 0, or enough for a push to a repository of a usual size.
+priv fn read_git_memory(text: str) -> Result<u64, str> {
+    if read_number(text, 0, 1_048_576) is .Ok(n) && (n == 0 || n >= 1024) { return .Ok(n) }
+    .Err("Write 0 or a whole number from 1024 to 1048576.")
+}
+
 /// A name without a directory, or an absolute path. A relative path would depend on where the server is started.
 priv fn read_program(text: str) -> Result<str, str> {
     let help = "Write the name of a program, such as git, or an absolute path."

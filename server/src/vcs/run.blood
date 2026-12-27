@@ -124,11 +124,23 @@ priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machi
     may.seconds = cmd.cpu_s
     // Whoever has little time does not spend more than that in the queue.
     if !Engine.take(slot, if cmd.limit_ms == 0 { SLOT_WAIT_MS } else { cmd.limit_ms }) { fail .Busy }
-    let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, slot, may)?
+    let changed: Option<str> = if repo is .Some(r) && is_change(cmd) { .Some(r.dir.clone()) } else { .None }
+    if changed is .Some(dir) { Engine.begin_change(dir) }
+    let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, slot, may) catch {
+        e => {
+            if changed is .Some(dir) { Engine.end_change(dir) }
+            fail e
+        },
+    }
+    child.is_change = changed is .Some(_)
+    if repo is .Some(r) && (child.is_change || cmd.args[0] == "receive-pack") { child.locks_in = .Some(r.dir.clone()) }
     // If the system refuses, it only runs as any other.
     if cmd.steps_back { let _ = Sys.step_back(child.pid) }
     child
 }
+
+/// Whether it locks refs, or brings objects to where all others are.
+priv fn is_change(cmd: Command) -> bool { cmd.args[0] is "update-ref" | "symbolic-ref" | "reflog" | "pack-refs" | "fetch" }
 
 priv fn slot_of(repo: Option<Repository>, cmd: Command) -> Slot {
     if repo is .Some(r) && r.is_roomy && cmd.slot is .Short { .Heavy } else { cmd.slot }

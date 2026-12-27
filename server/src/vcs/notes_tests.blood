@@ -1,0 +1,42 @@
+/// What people are told when a limit ended their push.
+namespace bs.vcs
+
+priv fn band(n: u8, text: str) -> Vec<u8> {
+    let out = message_packet(text)
+    out[4] = n
+    out
+}
+
+priv fn joined(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for part in parts { for b in part { out.push(b) } }
+    out
+}
+
+/// What comes out when Git writes `all` in pieces of `size` bytes.
+priv fn passed(all: [u8], size: u64) -> Vec<u8> {
+    let n = Notes {}
+    let out: Vec<u8> = []
+    let from: u64 = 0
+    while from < all.len() {
+        let end = std.num.min(from + size, all.len())
+        let piece = std.bytes.Bytes.new()
+        piece.push_bytes(all[from..end])
+        Notes.look(mut n, mut piece)
+        for b in piece.view_of() { out.push(b) }
+        from = end
+    }
+    out
+}
+
+test "whoever pushes is told which limit ended it" {
+    let ended = band(2, "error: index-pack died of signal 24")
+    let first = joined([band(2, "Resolving deltas"), band(1, "x died of signal 24")])
+    let last = joined([ended.clone(), ended.clone(), std.bytes.of_str("0000")])
+    let all = joined([first.clone(), last.clone()])
+    assert passed(all, 10_000) == joined([first.clone(), message_packet(NOTES[0].1), last.clone()])
+    // In small pieces it can miss the place, and then everything stays as it is.
+    for size in [1u64, 2, 3, 5, 7] { assert passed(all, size) == all }
+    // So does what is no list of packets.
+    for text in ["", "PACK died of signal 24", "0003", "zzzz0000", "00"] { assert passed(std.bytes.of_str(text), 100) == std.bytes.of_str(text) }
+}
