@@ -86,6 +86,7 @@ References from elsewhere are not in the timeline: they are found in `issue_refe
 - `place` has gaps of 65,536. If there is no room between two cards, the column is numbered anew in the same transaction.
 - One column can be the one for what is done: closing moves a card there, and moving a card there closes its issue. A merge request cannot be merged or closed that way, so its card just moves. Reopening moves the card to the first column.
 - Deleting a column needs another one for its cards, if it has any.
+- **Gitea's `projects` are this board.** A repository has exactly one project, whose id is that of the repository. Its columns, issues and moves are those of the board, with the same rules. A second project, deleting it, projects of accounts and organisations, and workflows are refused with an error that says why.
 
 ## Merge requests
 
@@ -132,9 +133,11 @@ Deleting the branch afterwards is a change of its own. It is lost if the server 
 `bs.protection.check_push` runs with the lock of the repository, in the step where every push and every change by the API is announced. So HTTP, SSH, the API and the interface cannot differ. A merge is not a push: `check_merge` has its own rules and runs before.
 
 - The rule for a branch is the one with its exact name, otherwise the pattern with the smallest `priority`. `*` stands for anything but `/`, `**` for anything.
-- A protected branch cannot be deleted, and a push cannot force it unless the rule says so.
+- A protected branch cannot be deleted, and a push cannot force it, unless the rule says so.
 - `applies_to_admins` off means that whoever has `Admin` can merge all the same, and the interface asks before. Pushes follow the rule for everybody.
 - Creating a branch that a pattern protects needs the right to push to it.
+- **The API knows the rules of Forgejo and Gitea together.** Who may delete the branch and who may merge past the rule are lists like the others. `apply_to_admins` (Forgejo) and `block_admin_merge_override` (Gitea) are the same switch, and two different values in one request are an error.
+- **A rule we do not enforce is refused**, never stored: `block_on_codeowner_reviews`, `require_signed_commits` until it is enforced, and merge queues answer 422 when somebody switches them on.
 
 ## Forks
 
