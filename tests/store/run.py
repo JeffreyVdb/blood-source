@@ -41,8 +41,12 @@ def compile_strictly():
     return done.returncode, done.stderr or "ok      csqlite.c compiles without warnings\n"
 
 
-def run_file(path, binary, env):
-    done = subprocess.run([sys.executable, path, binary], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+SPLIT = {"test_kill_migrations.py": 2}
+
+
+def run_file(path, binary, env, part=None):
+    run_env = env if part is None else {**env, "BLOOD_SOURCE_TEST_PART": part}
+    done = subprocess.run([sys.executable, path, binary], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=run_env)
     return done.returncode, done.stdout
 
 
@@ -51,15 +55,24 @@ def main():
     env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     env.setdefault("BLOOD_SOURCE_TEST_SEED", str(random.randrange(1 << 32)))
     files = sorted(glob.glob(os.path.join(HERE, "test_*.py")))
+    tasks = []
+    for f in files:
+        name = os.path.basename(f)
+        parts = SPLIT.get(name, 1)
+        if parts == 1:
+            tasks.append((name, f, None))
+        else:
+            for index in range(1, parts + 1):
+                tasks.append((f"{name} ({index}/{parts})", f, f"{index}/{parts}"))
     failed = []
-    with concurrent.futures.ThreadPoolExecutor(len(files) + 1) as pool:
+    with concurrent.futures.ThreadPoolExecutor(len(tasks) + 1) as pool:
         jobs = {"csqlite.c": pool.submit(compile_strictly)}
-        jobs.update({os.path.basename(f): pool.submit(run_file, f, binary, env) for f in files})
-        for name, job in jobs.items():
+        jobs.update({label: pool.submit(run_file, path, binary, env, part) for label, path, part in tasks})
+        for label, job in jobs.items():
             status, text = job.result()
-            print(f"== {name}\n{text}", end="", flush=True)
+            print(f"== {label}\n{text}", end="", flush=True)
             if status != 0:
-                failed.append(name)
+                failed.append(label)
     if failed:
         print(f"FAILED: {', '.join(failed)}. Repeat with BLOOD_SOURCE_TEST_SEED={env['BLOOD_SOURCE_TEST_SEED']}")
     sys.exit(1 if failed else 0)
