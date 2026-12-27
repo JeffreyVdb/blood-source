@@ -101,6 +101,24 @@ def the_first_administrator(c, image):
     status, text = c.ask("/api/blood-source/v1/setup", body=body, Origin=c.web)
     assert status == 201 and json.loads(text)["name"] == "ada", (status, text)
     assert c.ask("/api/blood-source/v1/setup", body=body, Origin=c.web)[0] == 403
+
+    def seen():
+        """The address that the server believes, for somebody who claims another one."""
+        forged = {"X-Forwarded-For": FORGED, "X-Real-IP": FORGED, "Forwarded": f"for={FORGED}"}
+        answer = urllib.request.urlopen(urllib.request.Request(
+            c.web + "/api/blood-source/v1/session", json.dumps({"name": "ada", "password": body["password"]}).encode(), {"Origin": c.web, **forged}), timeout=10)
+        cookie = answer.headers["Set-Cookie"].split(";")[0]
+        status, text = c.ask("/api/blood-source/v1/sessions", Cookie=cookie)
+        assert status == 200 and "address" in text, text
+        return text
+
+    assert FORGED not in seen(), "anybody can choose the address they seem to have"
+    # As docs/INSTALL.md says for a proxy on the host: its connections come from the network of the containers.
+    network = json.loads(c.run(*c.engine, "network", "inspect", f"{PROJECT}_default").stdout)[0]
+    c.env["BLOOD_SOURCE_HTTP_TRUSTED_PROXIES"] = network["subnets"][0]["subnet"] if "subnets" in network else network["IPAM"]["Config"][0]["Subnet"]
+    c.up(image)
+    assert FORGED in seen(), "the proxy is not believed"
+    del c.env["BLOOD_SOURCE_HTTP_TRUSTED_PROXIES"]
     c("down", "--volumes")
 
 
@@ -117,11 +135,6 @@ def test(c, asked, home):
     assert "CapBnd:\t0000000000000000" in who and "NoNewPrivs:\t1" in who and re.search(r"Uid:\t970\t970\t970\t970", who), who
     c("exec", "-T", "blood-source", "touch", "/usr/bin/x", ok=False)
     c("exec", "-T", "blood-source", "touch", "/etc/x", ok=False)
-
-    # Nobody can choose the address they seem to have.
-    c.ask("/ada/forged", **{"X-Forwarded-For": FORGED, "X-Real-IP": FORGED, "Forwarded": f"for={FORGED}"})
-    c.wait_until(lambda: "/ada/forged" in c.logs(), 10)
-    assert FORGED not in c.logs()
 
     work = home / "work"
     c.git("init", "-q", "-b", "main", work)

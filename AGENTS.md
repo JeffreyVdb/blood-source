@@ -10,6 +10,7 @@ Read before you start:
 - [docs/SETTINGS.md](docs/SETTINGS.md): before touching settings of a repository
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): where code goes, which rules it follows, how to add a route, service, migration or command
 - [docs/WEB.md](docs/WEB.md) and [web/README.md](web/README.md): before touching the web interface, with the steps for adding a page
+- [docs/INSTALL.md](docs/INSTALL.md) and [docs/RELEASING.md](docs/RELEASING.md): before touching `install.sh`, `contrib/`, the container or releases
 - [docs/AGENT-ACCESS.md](docs/AGENT-ACCESS.md): before touching search, tokens or MCP
 
 ## Rules

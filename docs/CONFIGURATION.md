@@ -1,6 +1,6 @@
 # Configuration
 
-Blood Source runs without a configuration file. Every setting has a default that is safe on one machine.
+[INSTALL.md](INSTALL.md) says how to install it. Blood Source runs without a configuration file. Every setting has a default that is safe on one machine.
 
 ## Try it
 
