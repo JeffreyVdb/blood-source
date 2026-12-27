@@ -76,9 +76,8 @@ Installs Blood Source, or upgrades it if it is there already.
   --public-url URL      the address people will type, such as https://git.example.com. Written to
                         /etc/blood-source/config.toml if that file does not exist yet
   --ssh                 also set up Git over SSH, with the sshd of this machine
-  --backup-dir DIR      where backups before an upgrade go [default: /var/backups/blood-source]
-  --keep N              when the new version is ready, delete older backups there and keep the newest
-                        N. An upgrade makes two. Without this, none is ever deleted
+  --backup-dir DIR      where backups before an upgrade go [default: /var/backups/blood-source].
+                        This script never deletes one
   --wait SECONDS        how long to wait until the server is ready [default: 120]
   --uninstall           remove the program and its service. Data, backups and settings stay
   -h, --help            show this
@@ -119,14 +118,15 @@ setting() { # name
     [ -n "$value" ] && printf '%s\n' "$value"
 }
 
-# Puts a file in place in one moment, and on the disk before this goes on.
+# Puts a file in place in one moment, and on the disk before this goes on. Each step only after the one before it:
+# "set -e" does not count when this is called in a condition or by the trap at the end.
 place() { # from, to, mode
     local new
     new=$(dirname "$2")/.$(basename "$2").new
-    install -m "$3" -o root -g root -- "$1" "$new"
-    sync -- "$new"
-    mv -fT -- "$new" "$2"
-    sync -- "$(dirname "$2")"
+    install -m "$3" -o root -g root -- "$1" "$new" &&
+        sync -- "$new" &&
+        mv -fT -- "$new" "$2" &&
+        sync -- "$(dirname "$2")" || return 1
     if have restorecon; then restorecon -- "$2" || warn "SELinux: restorecon failed for $2"; fi
 }
 
@@ -466,52 +466,14 @@ stage() {
 
 # --- Backups ---
 
-# Makes a backup into BACKUPS and sets BACKUP to its place. Answers false if there is no whole one. It never
-# deletes one: until the new version is ready, any of them can be the one that somebody needs.
+# Makes a backup into BACKUPS and sets BACKUP to its place. Answers false if there is no whole one. No part
+# of this script deletes a backup: "blood-source backup --keep" does that when somebody wants it.
 back_up() { # program
     local said
     BACKUP=
     said=$(as_owner "$1" backup "$BACKUPS" --json) || return 1
     BACKUP=$(json_text path "$said") || return 1
     say "    $BACKUP"
-}
-
-# This runs as the user who owns the backups. A backup counts if it is whole, of this installation, and has
-# exactly the files in its list, as "backup --keep" has it. Everything else stays and does not count.
-# shellcheck disable=SC2016 # expanded by the shell that runs it
-FORGET_BACKUPS='
-set -eu
-dir=$1 keep=$2 id=$3 stays=$4
-exec 8> "$dir/.blood-source-backup.lock"
-flock -w 20 8 || { echo "No old backup was deleted, because another backup is busy in $dir." >&2; exit 1; }
-is_whole() {
-    [ -d "$1" ] && [ ! -L "$1" ] && (cd "$1" && sha256sum --check --strict --status manifest.sha256) 2> /dev/null || return 1
-    [ "$(cut -d " " -f 3 "$1/manifest.sha256")" = manifest.json ] || return 1
-    grep -F "\"instance\":\"$id\"" "$1/manifest.json" > /dev/null || return 1
-    ! grep -F "\"damaged\":[{" "$1/manifest.json" > /dev/null || return 1
-    listed=$(grep -oE "\{\"path\":\"[^\"]+\",\"size\":[0-9]+" "$1/manifest.json" | sed -E "s/^.{9}(.*)\",\"size\":/\1 /" | sort)
-    [ "$listed" = "$(find "$1" -mindepth 1 ! -type d ! -path "$1/manifest.json" ! -path "$1/manifest.sha256" -printf "%P %s\n" | sort)" ]
-}
-names=$(find "$dir" -mindepth 1 -maxdepth 1 -type d -printf "%f\n" | grep -xE "blood-source-[0-9]{8}T[0-9]{9}Z" | sort -r)
-count=1
-for name in $names; do
-    if [ "$dir/$name" = "$stays" ] || ! is_whole "$dir/$name"; then continue; fi
-    count=$((count + 1))
-    [ "$count" -gt "$keep" ] || continue
-    [ ! -e "$dir/$name.partial" ] || continue
-    # Without its name first, so that half of a backup never looks like one.
-    mv -T -- "$dir/$name" "$dir/$name.partial"
-    rm -rf -- "${dir:?}/${name:?}.partial"
-    echo "    deleted the old backup $dir/$name"
-done'
-
-# For --keep, after everything else went well. The newest backup of this upgrade always stays.
-forget_older_backups() { # the backup that stays
-    local id
-    [ -n "$KEEP" ] && [ -n "$1" ] || return 0
-    id=$(installation_in "$DATA")
-    [ -n "$id" ] || return 0
-    as_owner bash -c "$FORGET_BACKUPS" bash "$(dirname "$1")" "$KEEP" "$id" "$1" || warn "Not all old backups were deleted. The new version runs all the same."
 }
 
 make_backup_directory() {
@@ -522,7 +484,7 @@ make_backup_directory() {
     fi
     # Also if an earlier run was cut short between these two: still empty, and only root can open it.
     if [ ! -L "$BACKUPS" ] && [ "$(stat -c %u:%a -- "$BACKUPS")" = 0:700 ] && [ -z "$(ls -A -- "$BACKUPS")" ]; then
-        chown "$OWNER:$OWNER" -- "$BACKUPS"
+        chown -h "$OWNER:$OWNER" -- "$BACKUPS"
     fi
     as_owner test -w "$BACKUPS" || die "The user $OWNER cannot write to $BACKUPS. Nothing was upgraded."
 }
@@ -556,7 +518,8 @@ forget_older_programs() { # the directory that stays
         name=${dir##*/}
         if [ "$dir" = "$1" ] || [ -L "$dir" ] || [ ! -d "$dir" ] || [[ ! $name =~ ^[0-9][0-9A-Za-z.+-]*-[0-9a-f]{12}$ ]]; then continue; fi
         file=$dir/blood-source
-        if [ -e "$file" ] && [ "$(sha_of "$file" | cut -c 1-12)" != "${name: -12}" ]; then continue; fi
+        # The program went in first and goes out last. Without it, the rest is not ours.
+        if [ -L "$file" ] || [ ! -f "$file" ] || [ "$(sha_of "$file" | cut -c 1-12)" != "${name: -12}" ]; then continue; fi
         for name in "${UNITS[@]}"; do rm -f -- "${dir:?}/$name" "${dir:?}/.$name.new"; done
         rm -f -- "$file" "${dir:?}/.blood-source.new"
         rmdir -- "$dir" 2> /dev/null || warn "$dir has files that this script did not put there, so it stays."
@@ -582,11 +545,11 @@ pick_up() {
 quoted() { printf '%q' "$1"; }
 
 how_to_go_back() {
-    local from previous backup data away="" name said now=() then=()
+    local from previous backup data away="" stamp name said then=()
     from=$(noted from_version) previous=$(noted previous) backup=$(noted backup) data=$(noted data)
     # The version before may have had fewer services. Those that it did not have are not started for it.
     for name in "${UNITS[@]}"; do
-        if [ "$name" = "${UNITS[0]}" ] || [ -f "$previous/$name" ]; then then+=("$name"); else now+=("$name"); fi
+        if [ "$name" = "${UNITS[0]}" ] || [ -f "$previous/$name" ]; then then+=("$name"); fi
     done
     say ""
     say "What is where:"
@@ -620,22 +583,26 @@ how_to_go_back() {
     say ""
     say "  ("
     say "  set -e"
-    if [ "${#now[@]}" -gt 0 ]; then say "  systemctl disable --now $(unit_names "${now[@]}")"; fi
-    say "  systemctl stop $(unit_names "${then[@]}")"
+    # The server cannot start at boot until the last line, because after a power cut in between it could start on an
+    # empty directory. The data moves only after the backup is restored beside it.
+    say "  systemctl disable --now $(unit_names "${UNITS[@]}")"
+    stamp=$(date -u +%Y%m%dT%H%M%SZ)
     if [ -n "$away" ]; then
-        say "  mv -T $(quoted "$data") $(quoted "$data.moved-away-$(date -u +%Y%m%dT%H%M%SZ)")"
-        say "  install -d -m 700 -o $OWNER -g $OWNER $(quoted "$data")"
+        say "  install -d -m 700 -o $OWNER -g $OWNER $(quoted "$data.restored-$stamp")"
+        say "  runuser -u $OWNER -- $(quoted "$previous/blood-source") restore --data $(quoted "$data.restored-$stamp") $(quoted "$backup")"
+        say "  mv -T $(quoted "$data") $(quoted "$data.moved-away-$stamp")"
+        say "  mv -T $(quoted "$data.restored-$stamp") $(quoted "$data")"
     fi
     say "  install -m 755 $(quoted "$previous/blood-source") $PROGRAM"
     for name in "${then[@]}"; do
         if [ -f "$previous/$name" ]; then say "  install -m 644 $(quoted "$previous/$name") $UNIT_DIR/$name"; fi
     done
     say "  systemctl daemon-reload"
-    if [ -n "$away" ]; then say "  runuser -u $OWNER -- $PROGRAM restore $(quoted "$backup")"; fi
-    say "  systemctl start $(unit_names "${then[@]}")"
+    say "  systemctl enable --now $(unit_names "${then[@]}")"
     say "  )"
     say ""
-    say "Paste all of it at once, as root. It stops at the first command that fails, and then starts nothing."
+    say "Paste all of it at once, as root. It stops at the first command that fails. Then the server is stopped and does"
+    say "not start at boot either, until the last line has run."
     say "To try the new version again, after correcting the cause: systemctl restart $(unit_names "${UNITS[@]}")"
 }
 
@@ -682,7 +649,11 @@ settings_are_the_same() {
     local checked=$SETTINGS
     systemctl daemon-reload
     unit_is_fine || return 1
-    SETTINGS=$(cd / && env -i "$STAGED" serve --check --json < /dev/null 2> "$WORK/said") && [ "$(setting data)" = "$DATA" ] && return 0
+    if SETTINGS=$(cd / && env -i "$STAGED" serve --check --json < /dev/null 2> "$WORK/said") && [ "$(setting data)" = "$DATA" ]; then
+        if [ "$HAS_DATA" = no ] || has_data "$DATA"; then return 0; fi
+        REASON="The data is not in $DATA any more."
+        return 1
+    fi
     SETTINGS=$checked REASON="$CONFIG is not as it was." ADVICE=$(cat "$WORK/said")
     return 1
 }
@@ -812,7 +783,7 @@ install_or_upgrade() {
     step "Checking this machine"
     check_machine
     take_lock
-    recover_ssh "Taking back a setup of Git over SSH that did not finish"
+    recover_ssh "Taking back a setup of Git over SSH that did not finish" || die "Correct that first, then run this again. Nothing else was changed."
     look_around
     pick_up
     step "Getting the release"
@@ -844,11 +815,9 @@ install_or_upgrade() {
     fi
     at ready
     if [ -f "$JOURNAL" ]; then
-        BACKUP=$(noted backup)
         forget_older_programs "$(noted previous)"
         rm -f -- "$JOURNAL"
     fi
-    forget_older_backups "$BACKUP"
     if [ "$WITH_SSH" = yes ]; then set_up_ssh; fi
     next_step
 }
@@ -916,7 +885,6 @@ upgrade() {
     if [ "$HAS_DATA" = yes ]; then
         step "Making a second backup, with what changed since the first"
         back_up "$with" || die "The second backup failed, so nothing was upgraded." "The lines above say why. Afterwards run this script again."
-        if [ -n "$OLD_SHA" ]; then note_upgrade "$BACKUP"; fi
     fi
     at stopped-backup
 
@@ -924,6 +892,8 @@ upgrade() {
     put_units
     at unit
     check_again
+    # Only now is it sure that this backup is of the right data.
+    if [ "$HAS_DATA" = yes ] && [ -n "$OLD_SHA" ]; then note_upgrade "$BACKUP"; fi
     put_program
     BRING_BACK=no
     at swapped
@@ -933,10 +903,10 @@ upgrade() {
 # --- Git over SSH ---
 
 put_config() { # from
-    install -m 0640 -o root -g "$OWNER" -- "$1" "$CONFIG.new"
-    sync -- "$CONFIG.new"
-    mv -fT -- "$CONFIG.new" "$CONFIG"
-    sync -- "$(dirname "$CONFIG")"
+    install -m 0640 -o root -g "$OWNER" -- "$1" "$CONFIG.new" &&
+        sync -- "$CONFIG.new" &&
+        mv -fT -- "$CONFIG.new" "$CONFIG" &&
+        sync -- "$(dirname "$CONFIG")"
 }
 
 # The configuration in a file, with the socket for sshd.
@@ -955,37 +925,49 @@ is_offered() { # socket
 
 sshd_service() { if [ "$(systemctl show --property LoadState --value sshd.service)" = loaded ]; then echo sshd; else echo ssh; fi; }
 
-# With a socket of systemd in front, sshd may not run now, and reads its settings when it starts.
+# With a socket of systemd in front, sshd may not run now, and reads its settings when it starts. An sshd that is
+# told to read settings with a mistake ends, so nothing here tells it without asking first.
 reload_sshd() {
     local service
+    sshd -t || return 1
     service=$(sshd_service)
     if systemctl is-active --quiet "$service.service"; then systemctl reload "$service.service"; fi
 }
 
+# Whether the settings of sshd are as they were before --ssh, after putting them back if they are not.
+put_back_snippet() {
+    if [ ! -s "$SSHD_BEFORE" ]; then
+        rm -f -- "$SSHD_SNIPPET" && sync -- "$(dirname "$SSHD_SNIPPET")" && [ ! -e "$SSHD_SNIPPET" ]
+    elif [ ! -f "$SSHD_SNIPPET" ] || [ "$(sha_of "$SSHD_BEFORE")" != "$(sha_of "$SSHD_SNIPPET")" ]; then
+        place "$SSHD_BEFORE" "$SSHD_SNIPPET" 0644 && [ "$(sha_of "$SSHD_BEFORE")" = "$(sha_of "$SSHD_SNIPPET")" ]
+    fi
+}
+
 # Puts back what --ssh changed, if it did not get to its end. This runs at once when the script fails or is
 # told to stop, and first of all in the next run if it was killed: an sshd with settings that it refuses goes on
-# until it restarts, and then nobody can log in any more.
+# until it restarts, and then nobody can log in any more. What was saved goes only when all is well again. If that
+# does not work, this fails, and the next run tries again.
 recover_ssh() { # what to say
     [ -e "$SSHD_BEFORE" ] || [ -e "$CONFIG_BEFORE" ] || return 0
     step "$1"
     if [ -e "$SSHD_BEFORE" ]; then
-        if [ -s "$SSHD_BEFORE" ]; then
-            place "$SSHD_BEFORE" "$SSHD_SNIPPET" 0644
-        else
-            rm -f -- "$SSHD_SNIPPET"
-            sync -- "$(dirname "$SSHD_SNIPPET")"
+        if ! put_back_snippet; then
+            warn "$SSHD_SNIPPET could not be put back as it was. Do not restart sshd before that is done, or nobody can log in. What was there is in $SSHD_BEFORE; if that is empty, there was no such file."
+            return 1
         fi
-        if have sshd && sshd -t; then
-            reload_sshd || warn "sshd could not be told. Look at: systemctl status $(sshd_service)"
-        else
-            warn "The settings of sshd have a mistake that is not from Blood Source. Correct it before sshd restarts, or nobody can log in."
+        if have sshd && ! reload_sshd; then
+            warn "The settings of sshd have a mistake that is not from Blood Source, or sshd could not read them again. Correct that before sshd restarts, or nobody can log in: sshd -t"
+            return 1
         fi
-        rm -f -- "$SSHD_BEFORE"
+        rm -f -- "$SSHD_BEFORE" || return 1
     fi
     if [ -e "$CONFIG_BEFORE" ]; then
         # Not if somebody has changed it since.
-        if [ -f "$CONFIG" ] && [ "$(with_socket "$CONFIG_BEFORE" | sha256sum)" = "$(sha256sum < "$CONFIG")" ]; then put_config "$CONFIG_BEFORE"; fi
-        rm -f -- "$CONFIG_BEFORE"
+        if [ -f "$CONFIG" ] && [ "$(with_socket "$CONFIG_BEFORE" | sha256sum)" = "$(sha256sum < "$CONFIG")" ] && ! put_config "$CONFIG_BEFORE"; then
+            warn "$CONFIG could not be put back as it was. That is in $CONFIG_BEFORE."
+            return 1
+        fi
+        rm -f -- "$CONFIG_BEFORE" || return 1
     fi
     rmdir --ignore-fail-on-non-empty -- "$OWN"
 }
@@ -1021,7 +1003,7 @@ set_up_ssh() {
         systemctl reset-failed "${UNITS[0]}" 2> /dev/null || true
         if ! systemctl restart "${UNITS[0]}" || ! wait_until_ready; then
             if [ -e "$CONFIG_BEFORE" ]; then
-                recover_ssh "Putting $CONFIG back as it was"
+                recover_ssh "Putting $CONFIG back as it was" || exit 1
                 systemctl reset-failed "${UNITS[0]}" 2> /dev/null || true
                 systemctl restart "${UNITS[0]}" || true
             fi
@@ -1054,11 +1036,11 @@ set_up_ssh() {
     place "$WORK/snippet" "$SSHD_SNIPPET" 0644
     at snippet
     if ! sshd -t; then
-        recover_ssh "Putting the settings of sshd back"
+        recover_ssh "Putting the settings of sshd back" || exit 1
         ssh_refused "sshd does not accept the new settings, so they were removed again. It runs as before."
     fi
     if ! sshd -T -C user=git,host=localhost,addr=127.0.0.1 | grep -F "authorizedkeyscommand $PROGRAM ssh keys" > /dev/null; then
-        recover_ssh "Putting the settings of sshd back"
+        recover_ssh "Putting the settings of sshd back" || exit 1
         ssh_refused "sshd does not read $SSHD_SNIPPET, so it was removed again. It runs as before." \
             "/etc/ssh/sshd_config has to have this line near its top: Include /etc/ssh/sshd_config.d/*.conf"
     fi
@@ -1074,7 +1056,7 @@ set_up_ssh() {
 uninstall() {
     local data=/var/lib/blood-source said name
     take_lock
-    recover_ssh "Taking back a setup of Git over SSH that did not finish"
+    recover_ssh "Taking back a setup of Git over SSH that did not finish" || die "Correct that first, then run this again. Nothing else was changed."
     if [ -f "$PROGRAM" ] && said=$(cd / && env -i "$PROGRAM" serve --check --json 2> /dev/null); then
         SETTINGS=$said
         data=$(setting data) || data=/var/lib/blood-source
@@ -1131,8 +1113,12 @@ finish() {
     set +e
     if [ "$LOCKED" = yes ]; then recover_ssh "Taking back what was changed for Git over SSH"; fi
     if [ "$BRING_BACK" = yes ] && ! are_running; then
-        step "Starting the old version again"
-        start_installed || warn "It does not start. Look at: journalctl -u blood-source"
+        if settings_are_the_same; then
+            step "Starting the old version again"
+            start_installed || warn "It does not start. Look at: journalctl -u blood-source"
+        else
+            warn "The settings changed while this ran. $REASON $ADVICE The server is stopped, because with these settings it could start with the wrong data. Correct them, then run this script again."
+        fi
     fi
     if [ "$LOCKED" = yes ]; then rm -f -- "$STAGED"; fi
     if [ -n "$WORK" ]; then rm -rf -- "$WORK"; fi
@@ -1151,7 +1137,7 @@ main() {
     # Nothing that runs here may read what is left of this script when it comes through a pipe.
     exec < /dev/null
 
-    FROM="" VERSION="" PUBLIC_URL="" WITH_SSH=no KEEP="" WAIT=120 BACKUPS=/var/backups/blood-source
+    FROM="" VERSION="" PUBLIC_URL="" WITH_SSH=no WAIT=120 BACKUPS=/var/backups/blood-source
     TEST_KEY="" PAUSE_AT="" PROTOCOLS="=https" WORK="" BRING_BACK=no LOCKED=no SETTINGS="" EARLIER=""
     BACKUP="" PREVIOUS="" REASON="" ADVICE="" OPEN="" OPEN_FILE=""
     value_of() { [ "$#" -ge 2 ] && [ -n "$2" ] || die "$1 needs a value. See --help."; }
@@ -1161,7 +1147,6 @@ main() {
             --version) value_of "$@"; VERSION=${2#v}; shift ;;
             --public-url) value_of "$@"; PUBLIC_URL=${2%/}; shift ;;
             --backup-dir) value_of "$@"; BACKUPS=${2%/}; shift ;;
-            --keep) value_of "$@"; KEEP=$2; shift ;;
             --wait) value_of "$@"; WAIT=$2; shift ;;
             --ssh) WITH_SSH=yes ;;
             --uninstall) mode=uninstall ;;
@@ -1173,7 +1158,6 @@ main() {
         esac
         shift
     done
-    [[ $KEEP =~ ^([1-9][0-9]{0,5})?$ ]] || die "--keep needs a number from 1 up."
     [[ $WAIT =~ ^[1-9][0-9]{0,5}$ ]] || die "--wait needs a number of seconds."
     [[ $VERSION =~ ^([0-9][0-9A-Za-z.+-]*)?$ ]] || die "$VERSION is not a version."
     [[ $BACKUPS =~ ^/[A-Za-z0-9._/-]+$ ]] || die "--backup-dir needs an absolute path of letters, digits, dots, dashes and underscores."

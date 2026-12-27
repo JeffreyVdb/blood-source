@@ -152,7 +152,7 @@ Get the new script and run it again, in the same way. It
 
 If something goes wrong before step 4, the old version goes on as before. In our tests with small repositories nobody waited longer than a second or two for a push. With large ones the second backup takes longer, because it reads the packs of the first one again.
 
-**The backups are never deleted**, unless you say how many to keep with `--keep 5`. An upgrade makes two. Older ones go only at the very end, when the new version is ready, so that an upgrade that fails never costs you the backup you need. They share the files that did not change, so each needs little space at first. `--backup-dir DIR` puts them on another disk; the directory above it has to exist, and it cannot be inside the data or the other way round. Give your nightly backups another directory, or their `--keep` counts these as well.
+**The script never deletes a backup.** An upgrade makes two. They share the files that did not change, so each needs little space at first. `--backup-dir DIR` puts them on another disk; the directory above it has to exist, and it cannot be inside the data or the other way round. When you no longer need the old ones, `runuser -u blood-source -- blood-source backup /var/backups/blood-source --keep 5` makes one more and leaves the newest five. Give your nightly backups another directory, or their `--keep` counts and deletes these as well.
 
 If the script is cut short, by a lost connection or a power cut, run it again. It finishes the job, whatever step it was at. Before that, it starts the server if the first run had left it stopped. Only one can run at a time. An older version than the one that is installed is refused.
 
@@ -170,18 +170,19 @@ This is the second case, with the names that the script fills in:
 ```sh
 (
 set -e
-systemctl stop blood-source
+systemctl disable --now blood-source
+install -d -m 700 -o blood-source -g blood-source /var/lib/blood-source.restored-…
+runuser -u blood-source -- /usr/lib/blood-source/previous/…/blood-source restore --data /var/lib/blood-source.restored-… /var/backups/blood-source/blood-source-…
 mv -T /var/lib/blood-source /var/lib/blood-source.moved-away-…
-install -d -m 700 -o blood-source -g blood-source /var/lib/blood-source
+mv -T /var/lib/blood-source.restored-… /var/lib/blood-source
 install -m 755 /usr/lib/blood-source/previous/…/blood-source /usr/bin/blood-source
 install -m 644 /usr/lib/blood-source/previous/…/blood-source.service /usr/lib/systemd/system/blood-source.service
 systemctl daemon-reload
-runuser -u blood-source -- /usr/bin/blood-source restore /var/backups/blood-source/blood-source-…
-systemctl start blood-source
+systemctl enable --now blood-source
 )
 ```
 
-Paste it as one piece. It stops at the first command that fails, and then starts nothing.
+Paste it as one piece. It stops at the first command that fails. Until the last line has run, the server does not start, also not at boot, so it can never start on an empty directory. If the restore fails, your data is still in its place.
 
 ### Remove it
 

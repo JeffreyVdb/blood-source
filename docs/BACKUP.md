@@ -140,7 +140,7 @@ The hashes show damage. They do not show who made a backup: somebody who can wri
 
 ## Restore
 
-1. Stop the server.
+1. Stop the server, and keep it from starting at boot until you are done, or it could start on an empty directory: `systemctl disable --now blood-source`.
 2. Move the old data directory away, if there still is one. Do not delete it yet.
 
    ```sh
@@ -154,7 +154,7 @@ The hashes show damage. They do not show who made a backup: somebody who can wri
    sudo -u blood-source blood-source restore /srv/backup/blood-source-20261227T093000123Z
    ```
 
-4. Look for problems, then start the server.
+4. Look for problems, then start the server: `systemctl enable --now blood-source`.
 
    ```sh
    sudo -u blood-source blood-source doctor

@@ -608,11 +608,11 @@ def a_backup_that_fails_stops_the_upgrade():
     old.world.check()
 
 
-def commands_to_go_back(said, first="systemctl stop blood-source"):
+def commands_to_go_back(said, first="systemctl disable --now blood-source"):
     """What somebody pastes, as one piece."""
     lines = said[said.index("To go back:"):said.index("Paste all of it")].splitlines()[1:]
     block = [line for line in lines if line.startswith("  ")]
-    assert [line.strip() for line in block[:3]] == ["(", "set -e", first] and [line.strip() for line in block[-2:]] == ["systemctl start blood-source", ")"], block
+    assert [line.strip() for line in block[:3]] == ["(", "set -e", first] and [line.strip() for line in block[-2:]] == ["systemctl enable --now blood-source", ")"], block
     return "\n".join(block) + "\n"
 
 
@@ -656,14 +656,15 @@ def going_back_puts_everything_back_or_stops():
     run("systemctl", "daemon-reload")
     said = install("broken-late", "--wait", "20", ok=False)
     assert "of the old version" not in UNIT.read_text()
-    backup = re.search(r"restore (\S+)", said)[1]
+    backup = re.search(r"restore --data \S+ (\S+)", said)[1]
     os.rename(backup, backup + ".elsewhere")
     go_back(said, ok=False)
-    assert served()[0] is None and unit("ActiveState") != "active" and not (DATA / "blood-source.db").exists(), "it started without the data"
+    assert served()[0] is None and unit("ActiveState") != "active"
+    assert unit("UnitFileState") == "disabled", "it would start at boot"
+    assert (DATA / "blood-source.db").exists() and not list(DATA.parent.glob("blood-source.moved-away-*")), "the data is not in its place"
     os.rename(backup + ".elsewhere", backup)
-    DATA.rmdir()
-    next(DATA.parent.glob("blood-source.moved-away-*")).rename(DATA)
     go_back(said)
+    assert unit("UnitFileState") == "enabled" and not list(DATA.parent.glob("blood-source.restored-*"))
     wait_until(lambda: served()[0] == 200)
     assert "of the old version" in UNIT.read_text() and unit("NeedDaemonReload") == "no"
     old.world.check()
@@ -713,35 +714,33 @@ def backups_at(place=BACKUPS):
     return sorted(p for p in place.iterdir() if re.fullmatch(r"blood-source-\d{8}T\d{9}Z", p.name))
 
 
-def keeping_few_backups_never_takes_the_one_that_is_needed():
+def backups_are_never_deleted():
+    """Not by an upgrade that failed, not by one that was cut short when it was nearly done, and not on request."""
     install("old")
     world = World()
-    # What is not a whole backup of this installation neither counts nor goes.
-    run("install", "-d", "-m", "700", "-o", "blood-source", BACKUPS)
-    first = Path(json.loads(owner(PROGRAM, "backup", BACKUPS, "--json").stdout)["path"])
-    foreign = [first.with_name(f"blood-source-2020010{n}T000000000Z") for n in (1, 2, 3)]
-    for path in foreign:
-        run("cp", "-a", first, path)
-    (foreign[0] / "note").write_text("of somebody\n")
-    (foreign[1] / "manifest.json").write_text("{}")
-    foreign[2].joinpath("database/blood-source.db").unlink()
-
-    said = install("broken-late", "--keep", "1", "--wait", "20", ok=False)
-    needed = Path(re.search(r"restore (\S+)", said)[1])
-    assert first.exists() and needed.exists(), "a backup went before the new version was ready"
-    # The next one does not work either, and somebody wants to go back to the version from the beginning.
-    said = install("broken-later", "--keep", "1", "--wait", "20", ok=False)
-    assert needed.exists() and f"with its backup {needed}" in said, said
-    owner(PROGRAM, "backup", "verify", needed)
-    paused = Paused("started", "fixed", "--keep", "1")
-    assert needed.exists() and first.exists()
+    install("broken-late", "--wait", "20", ok=False)
+    paused = Paused("ready", "fixed")
     paused.kill()
-    said = install("fixed", "--keep", "1")
-    left = backups_at()
-    assert [p for p in left if p not in foreign] == [max(p for p in left if p not in foreign)] and set(foreign) <= set(left), (left, said)
-    assert not list(BACKUPS.glob("*.partial")) and (foreign[0] / "note").exists()
-    owner(PROGRAM, "backup", "verify", left[-1])
+    # The new version runs. People push, and somebody makes a backup in the same directory.
+    assert world.push("engine")
+    newest = Path(json.loads(owner(PROGRAM, "backup", BACKUPS, "--json").stdout)["path"])
+    before = backups_at()
+    assert len(before) == 5 and before[-1] == newest
+    # Nor is anything written through a link that the user of the service can make there.
+    other = DATA / "of-somebody"
+    other.write_text("of somebody\n")
+    shutil.chown(other, "blood-source")
+    lock = BACKUPS / ".blood-source-backup.lock"
+    lock.unlink(missing_ok=True)
+    lock.symlink_to(other)
+    install("fixed")
+    assert set(before) <= set(backups_at()), f"deleted: {set(before) - set(backups_at())}"
+    assert other.read_text() == "of somebody\n", "it wrote through the link"
+    other.unlink()
+    lock.unlink()
+    owner(PROGRAM, "backup", "verify", newest)
     world.check()
+    assert "There is no option --keep" in install("fixed", "--keep", "1", ok=False)
     wipe()
 
 
@@ -765,7 +764,8 @@ def the_script_removes_only_what_it_made():
     install("new", "--backup-dir", beside)
     assert backups_at(beside)
     # Something in the directory of the script that it does not know, with names as it gives them too.
-    mine = [OWN / "previous/backups/a", OWN / "previous/1.0.0-0123456789ab/blood-source", OWN / "previous/1.0.0-ba9876543210/of-somebody", OWN / "note"]
+    mine = [OWN / "previous/backups/a", OWN / "previous/1.0.0-0123456789ab/blood-source", OWN / "previous/1.0.0-ba9876543210/of-somebody", OWN / "note",
+            OWN / "previous/1.0.0-aaaaaaaaaaaa/blood-source.service"]
     for path in mine:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("of somebody\n")
@@ -829,14 +829,14 @@ def settings_that_nobody_loaded_yet():
     # Changed in the middle of an upgrade, when everything had been checked.
     for where, wrong in ((drop / "own.conf", f"[Service]\nEnvironment=BLOOD_SOURCE_DATA={other}\nReadWritePaths={other}\n"), (CONFIG, f'data = "{other}"\n' + text)):
         right = where.read_text()
-        for step in ("staged", "kept", "stopped-backup"):
+        for step in ("staged", "kept", "stopped", "stopped-backup"):
             pid = unit("MainPID")
             paused = Paused(step)
             where.write_text(wrong)
             assert paused.go_on() != 0
             said = (WORK / "paused.log").read_text()
             assert "nothing was upgraded" in said, said
-            if step != "stopped-backup":
+            if step in ("staged", "kept"):
                 assert "The server was not touched" in said and unit("MainPID") == pid and not list(other.iterdir()), said
                 where.write_text(right)
                 still_as_before(pid)
@@ -907,6 +907,30 @@ def setting_up_ssh_can_be_killed():
         run("systemctl", "restart", service)
         assert not OWN.exists()
     install("new", "--ssh")
+    assert ssh_works(world)
+    # The files cannot be put back: then what was saved stays, and sshd is left alone, until it works.
+    before = snippet.read_text()
+    paused = Paused("snippet", "new", "--ssh")
+    snippet.write_text("NoSuchSetting yes\n")
+    run("mount", "--bind", snippet.parent, snippet.parent)
+    run("mount", "-o", "remount,bind,ro", snippet.parent)
+    try:
+        paused.process.send_signal(signal.SIGHUP)
+        assert paused.go_on() != 0
+        said = (WORK / "paused.log").read_text()
+        assert (OWN / "sshd.before").exists() and (OWN / "sshd.before").read_text() == before, "what was saved is gone"
+        assert "could not be put back" in said and ssh_works(world), said
+        assert "could not be put back" in install(ok=False) and (OWN / "sshd.before").exists() and ssh_works(world)
+    finally:
+        run("umount", snippet.parent)
+    # Somebody else's mistake: the same, although our file is right again.
+    bad = snippet.with_name("10-bad.conf")
+    bad.write_text("NoSuchSetting yes\n")
+    assert "a mistake that is not from Blood Source" in install(ok=False) and (OWN / "sshd.before").exists() and ssh_works(world)
+    bad.unlink()
+    install()
+    assert snippet.read_text() == before and not (OWN / "sshd.before").exists()
+    run("sshd", "-t")
     assert ssh_works(world)
     # Told to stop, such as by a lost connection, it puts everything back itself.
     paused = Paused("snippet", "new", "--ssh")
@@ -1077,7 +1101,7 @@ def more_than_one_service():
     INSTALL = RELEASES / "install-two.sh"
     # An upgrade that does not work: going back leaves the second one out.
     said = install("two-broken", "--wait", "10", ok=False)
-    go_back(said, first="systemctl disable --now second-test")
+    go_back(said, first="systemctl disable --now blood-source second-test")
     wait_until(lambda: served()[0] == 200)
     assert states() == ["active", "inactive"] and states("is-enabled")[1] == "disabled"
     old.world.check()
@@ -1205,7 +1229,7 @@ GROUPS = {
     "ssh": [git_over_ssh],
     "memory": [the_server_outlives_a_child_without_memory],
     "two-services": [more_than_one_service],
-    "keep": [keeping_few_backups_never_takes_the_one_that_is_needed, the_script_removes_only_what_it_made],
+    "keep": [backups_are_never_deleted, the_script_removes_only_what_it_made],
     "settings": [settings_that_nobody_loaded_yet],
     "ssh-killed": [setting_up_ssh_can_be_killed],
 }
