@@ -1,6 +1,506 @@
-/// Merge requests: Forgejo's addresses below `/repos/{owner}/{repo}/pulls`.
+/// Merge requests: Forgejo's and Gitea's addresses below `/repos/{owner}/{repo}/pulls`, and two of our own
+/// for the branch. Reviews are in `reviews.blood`.
 namespace bs.web.pulls
 
-pub fn routes() -> Vec<bs.web.Route> { [] }
+priv const LIST: u32 = 1
+priv const CREATE: u32 = 2
+priv const PINNED: u32 = 3
+priv const BY_BRANCHES: u32 = 4
+priv const GET: u32 = 5
+priv const EDIT: u32 = 6
+priv const COMMITS: u32 = 7
+priv const FILES: u32 = 8
+priv const IS_MERGED: u32 = 9
+priv const MERGE: u32 = 10
+priv const CANCEL: u32 = 11
+priv const UPDATE: u32 = 12
+priv const DELETE_BRANCH: u32 = 13
+priv const RESTORE_BRANCH: u32 = 14
 
-pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } { () }
+/// A text of 64 KiB can be six times as long in JSON.
+priv const MOST_JSON: u64 = 524_288
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let long = http.RoutePolicy { max_body: .Some(MOST_JSON) }
+    let base = "/api/v1/repos/{owner}/{repo}/pulls"
+    let own = "/api/blood-source/v1/repos/{owner}/{repo}/pulls"
+    [
+        bs.web.Route { method: .Get, path: base.clone(), id: LIST },
+        bs.web.Route { method: .Post, path: base.clone(), id: CREATE, policy: long },
+        bs.web.Route { method: .Get, path: "$base/pinned", id: PINNED },
+        // Also with `.diff` or `.patch` behind the number.
+        bs.web.Route { method: .Get, path: "$base/{index}", id: GET },
+        bs.web.Route { method: .Patch, path: "$base/{index}", id: EDIT, policy: long },
+        bs.web.Route { method: .Get, path: "$base/{index}/commits", id: COMMITS },
+        bs.web.Route { method: .Get, path: "$base/{index}/files", id: FILES },
+        bs.web.Route { method: .Get, path: "$base/{index}/merge", id: IS_MERGED },
+        bs.web.Route { method: .Post, path: "$base/{index}/merge", id: MERGE, policy: long },
+        bs.web.Route { method: .Delete, path: "$base/{index}/merge", id: CANCEL },
+        bs.web.Route { method: .Post, path: "$base/{index}/update", id: UPDATE },
+        bs.web.Route { method: .Get, path: "$base/{index}/{head}", id: BY_BRANCHES, policy: http.RoutePolicy { encoding: .Encoded } },
+        bs.web.Route { method: .Delete, path: "$own/{index}/branch", id: DELETE_BRANCH },
+        bs.web.Route { method: .Post, path: "$own/{index}/branch", id: RESTORE_BRANCH },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let action: bs.access.Action = match id {
+        CREATE | EDIT | CANCEL | UPDATE => .Propose,
+        MERGE | DELETE_BRANCH | RESTORE_BRANCH => .WriteRepository,
+        _ => .ReadRepository,
+    }
+    let at = bs.web.repository_at(call, action)?
+    match id {
+        LIST => list(mut call, at, false)?,
+        PINNED => list(mut call, at, true)?,
+        CREATE => create(mut call, at)?,
+        BY_BRANCHES => {
+            let base = std.text.from_utf8_lossy(bs.web.unescape(bs.web.word(call, "index")?))
+            let head = std.text.from_utf8_lossy(bs.web.unescape(bs.web.word(call, "head")?))
+            let found = bs.web.from_work(try bs.merges.Merges.find(at.who, at.it.id, base, bs.merges.Head.parse(head)))?
+            reply(mut call, at, 200, found)?
+        },
+        GET => {
+            let name = bs.web.word(call, "index")?
+            for (end, format) in [(".diff", bs.vcs.PatchFormat.Diff), (".patch", bs.vcs.PatchFormat.Mail)] {
+                if name.ends_with(end) { return reply_patch(mut call, at, name[0..name.len() - end.len()].clone(), format)? }
+            }
+            reply(mut call, at, 200, one(at, number_in(name)?)?)?
+        },
+        EDIT => edit(mut call, at)?,
+        COMMITS => list_commits(mut call, at)?,
+        FILES => list_files(mut call, at)?,
+        IS_MERGED => {
+            if one(at, index(call)?)?.it.merged_at is .None { fail bs.web.missing() }
+            bs.web.reply_nothing(mut call)?
+        },
+        MERGE => merge(mut call, at)?,
+        CANCEL => {
+            match try bs.merges.Merges.cancel(at.who, at.it.id, index(call)?) {
+                .Ok(_) => bs.web.reply_nothing(mut call)?,
+                .Err(.Conflict(code)) => fail bs.web.refuse(404, code),
+                .Err(e) => fail bs.web.refusal_of_work(e),
+            }
+        },
+        UPDATE => update(mut call, at)?,
+        DELETE_BRANCH => {
+            bs.web.from_work(try bs.merges.Merges.delete_branch(at.who, at.it.id, index(call)?))?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => {
+            bs.web.from_work(try bs.merges.Merges.restore_branch(at.who, at.it.id, index(call)?))?
+            bs.web.reply_nothing(mut call)?
+        },
+    }
+}
+
+priv fn index(call: httpd.Call) -> i64 fails { bs.web.Refusal } { bs.web.number(call, "index")? }
+priv fn number_in(text: str) -> i64 fails { bs.web.Refusal } { std.num.parse_i64(text) ?? fail bs.web.missing() }
+
+priv fn one(at: bs.web.At, number: i64) -> bs.merges.Shown needs { bs.merges.Merges } fails { bs.web.Refusal } {
+    bs.web.from_work(try bs.merges.Merges.get(at.who, at.it.id, number))?
+}
+
+/// `Label`.
+@derive(std.Json)
+priv struct LabelShape { id: i64, name: str, exclusive: bool, is_archived: bool, color: str, description: str, url: str }
+
+/// `Milestone`.
+@derive(std.Json)
+priv struct MilestoneShape {
+    id: i64, title: str, description: str, state: str, open_issues: i64, closed_issues: i64, created_at: str, updated_at: Option<str>, closed_at: Option<str>,
+    due_on: Option<str>,
+}
+
+/// `PRBranchInfo`. `repo` is null for a fork that is gone, or that whoever asks may not read.
+@derive(std.Json)
+priv struct BranchShape { label: str, r#ref: str, sha: str, repo_id: i64, repo: Option<bs.web.RepositoryShape> }
+
+/// `PullRequestAutoMerge`, which only Gitea has.
+@derive(std.Json)
+priv struct AutoShape { commit_message: str, commit_title: str, enabled_by: bs.web.UserShape, merge_method: str }
+
+/// `PullRequest`, with the fields of Forgejo and of Gitea.
+@derive(std.Json)
+priv struct PullShape {
+    id: i64,
+    url: str,
+    number: i64,
+    user: bs.web.UserShape,
+    title: str,
+    body: str,
+    labels: Vec<LabelShape>,
+    milestone: Option<MilestoneShape>,
+    assignee: Option<bs.web.UserShape>,
+    assignees: Option<Vec<bs.web.UserShape>>,
+    requested_reviewers: Vec<bs.web.UserShape>,
+    requested_reviewers_teams: Vec<bs.web.Never>,
+    state: str,
+    draft: bool,
+    is_locked: bool,
+    comments: i64,
+    review_comments: i64,
+    /// These three are null if Git took too long to count.
+    additions: Option<u64>,
+    deletions: Option<u64>,
+    changed_files: Option<u64>,
+    html_url: str,
+    diff_url: str,
+    patch_url: str,
+    mergeable: bool,
+    merged: bool,
+    merged_at: Option<str>,
+    merge_commit_sha: Option<str>,
+    merged_by: Option<bs.web.UserShape>,
+    allow_maintainer_edit: bool,
+    base: BranchShape,
+    head: BranchShape,
+    merge_base: str,
+    due_date: Option<str>,
+    created_at: str,
+    updated_at: str,
+    closed_at: Option<str>,
+    pin_order: i64,
+    /// Forgejo's. 0 is the usual way, with a branch.
+    flow: i64,
+    /// Gitea's.
+    auto_merge: Option<AutoShape>,
+    content_version: i64,
+}
+
+// REPLACE with what the part for issues answers for `content_version`.
+priv fn content_version(m: bs.merges.MergeRequest) -> i64 { m.version }
+
+/// The people of a list, each looked up once.
+priv struct People { site: str, known: Map<i64, bs.web.UserShape> }
+
+priv fn user(mut p: People, id: i64) -> bs.web.UserShape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    if p.known.lookup(id) is .Some(found) { return found.clone() }
+    let shape = match try bs.accounts.Accounts.get(.Stranger, id) {
+        .Ok(a) => bs.web.user_shape(a, "", p.site),
+        // The account is gone. What it did stays.
+        .Err(.NotFound) | .Err(.Refused(_)) => bs.web.user_shape(bs.accounts.Account {
+            id: -1, kind: .Person, name: "deleted", full_name: "Deleted account", description: "", website: "", location: "", owner_id: .None, is_admin: false,
+            is_private: false, created_at: 0, updated_at: 0, disabled_at: .None,
+        }, "", p.site),
+        .Err(e) => fail e,
+    }
+    p.known.insert(id, shape.clone())
+    shape
+}
+
+priv fn users(mut p: People, ids: Vec<i64>) -> Vec<bs.web.UserShape> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let out: Vec<bs.web.UserShape> = []
+    for id in ids { out.push(user(mut p, id)?) }
+    out
+}
+
+/// How long one answer may count changed lines.
+priv const COUNT_MS: u64 = 5_000
+
+/// The most files that one merge request counts.
+priv const MOST_FILES: u64 = 3000
+
+priv fn shapes(call: httpd.Call, at: bs.web.At, all: Vec<bs.merges.Shown>) -> Vec<PullShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let site = bs.web.site_url(call)
+    let people = People { site: site.clone(), known: Map.new() }
+    let here = bs.web.show_repository(call, at.who, at.it)?
+    let until = std.sys.Clock.now() + COUNT_MS * 1_000_000
+    let out: Vec<PullShape> = []
+    for s in all {
+        let m = s.it.clone()
+        let left = std.u64.saturating_sub(until, std.sys.Clock.now()) / 1_000_000
+        let counted = count(at, m, left)?
+        let api = "${bs.web.api_url(site, at.it)}/pulls/${m.number}"
+        let from: Option<bs.web.RepositoryShape> = match s.head {
+            .Some(r) => if r.id == at.it.id { .Some(here.clone()) } else { .Some(bs.web.show_repository(call, at.who, r)?) },
+            .None => .None,
+        }
+        let assignees = users(mut people, s.assignees)?
+        out.push(PullShape {
+            id: m.id, url: api.clone(), number: m.number, user: user(mut people, m.author_id)?, title: bs.merges.shown_title(m.title, m.is_draft), body: m.body.clone(),
+            labels: [label(l, at, site) for l in s.labels], milestone: if s.milestone is .Some(found) { .Some(milestone(found)) } else { .None },
+            assignee: if assignees.is_empty() { .None } else { .Some(assignees[0].clone()) }, assignees: if assignees.is_empty() { .None } else { .Some(assignees.clone()) },
+            requested_reviewers: users(mut people, s.reviewers)?, requested_reviewers_teams: [],
+            state: if m.is_open() { "open" } else { "closed" }, draft: m.is_draft, is_locked: m.locked_at is .Some(_), comments: m.comments, review_comments: s.line_comments,
+            additions: if counted is .Some(c) { .Some(c.additions) } else { .None }, deletions: if counted is .Some(c) { .Some(c.deletions) } else { .None },
+            changed_files: if counted is .Some(c) { .Some(c.files) } else { .None },
+            html_url: "${bs.web.page_url(site, at.it)}/pulls/${m.number}", diff_url: "$api.diff", patch_url: "$api.patch",
+            mergeable: m.is_open() && !m.is_draft && m.fits(), merged: m.merged_at is .Some(_), merged_at: bs.web.time_or_none(m.merged_at), merge_commit_sha: m.merge_commit.clone(),
+            merged_by: if m.merged_by is .Some(id) { .Some(user(mut people, id)?) } else { .None }, allow_maintainer_edit: m.maintainers_may_edit,
+            base: BranchShape { label: m.base_branch.clone(), r#ref: m.base_branch.clone(), sha: s.base_tip.clone() ?? m.merge_base.clone(), repo_id: at.it.id, repo: .Some(here.clone()) },
+            head: BranchShape {
+                // As Forgejo answers when the branch is gone: the ref that is still there.
+                label: m.head_branch.clone(), r#ref: if m.head_gone_at is .Some(_) { "refs/pull/${m.number}/head" } else { m.head_branch.clone() },
+                sha: m.head_commit.clone(), repo_id: if s.head is .Some(r) { r.id } else { 0 }, repo: from,
+            },
+            merge_base: m.merge_base.clone(), due_date: bs.web.time_or_none(m.due_at), created_at: bs.web.time_text(m.created_at), updated_at: bs.web.time_text(m.updated_at),
+            closed_at: bs.web.time_or_none(m.closed_at), pin_order: m.pinned ?? 0, flow: 0,
+            auto_merge: if s.asked is .Some(a) {
+                .Some(AutoShape { commit_message: a.message.clone(), commit_title: a.title.clone(), enabled_by: user(mut people, a.account_id)?, merge_method: a.method.clone() })
+            } else { .None },
+            content_version: content_version(m),
+        })
+    }
+    out
+}
+
+@derive(Copy)
+priv struct Counted { additions: u64, deletions: u64, files: u64 }
+
+priv fn count(at: bs.web.At, m: bs.merges.MergeRequest, left_ms: u64) -> Option<Counted> needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+    if left_ms == 0 { return .None }
+    let limits = bs.vcs.DiffLimits { files: MOST_FILES, file_lines: 0, lines: 0, bytes: 0 }
+    match try bs.vcs.VersionControl.diff(at.git, bs.vcs.DiffQuery { head: id_of(m.head_commit)?, base: .Commit(id_of(m.merge_base)?), context: 0, limits, limit_ms: left_ms }) {
+        .Ok(d) => .Some(Counted { additions: d.additions, deletions: d.deletions, files: d.total_files }),
+        .Err(.TooSlow) | .Err(.Busy) => .None,
+        .Err(e) => fail bs.web.refusal_of_git(e),
+    }
+}
+
+priv fn id_of(text: str) -> bs.vcs.ObjectId fails { bs.web.Refusal } { bs.vcs.ObjectId.parse(text) ?? fail bs.web.broken("$text is no commit") }
+
+priv fn label(l: bs.merges.Label, at: bs.web.At, site: str) -> LabelShape {
+    let place = if l.is_of_account { "$site/api/v1/orgs/${at.it.owner}" } else { bs.web.api_url(site, at.it) }
+    LabelShape {
+        id: l.id, name: l.name.clone(), exclusive: l.is_exclusive, is_archived: l.is_archived, color: l.color.clone(), description: l.description.clone(),
+        url: "$place/labels/${l.id}",
+    }
+}
+
+priv fn milestone(m: bs.merges.Milestone) -> MilestoneShape {
+    MilestoneShape {
+        id: m.id, title: m.title.clone(), description: m.description.clone(), state: if m.closed_at is .Some(_) { "closed" } else { "open" }, open_issues: m.open,
+        closed_issues: m.closed, created_at: bs.web.time_text(m.created_at), updated_at: .Some(bs.web.time_text(m.updated_at)), closed_at: bs.web.time_or_none(m.closed_at),
+        due_on: bs.web.time_or_none(m.due_at),
+    }
+}
+
+priv fn reply(mut call: httpd.Call, at: bs.web.At, status: u16, s: bs.merges.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    bs.web.reply_json(mut call, status, shapes(call, at, [s.clone()])?[0])?
+}
+
+priv fn list(mut call: httpd.Call, at: bs.web.At, is_pinned: bool) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let f = bs.merges.Filter { page: bs.web.wanted_page(call), is_pinned }
+    if is_pinned { f.state = .All } else {
+        f.state = match call.query("state") ?? "" { "closed" => .Closed, "all" => .All, _ => .Open }
+        f.sort = match call.query("sort") ?? "" {
+            "oldest" => .Oldest, "recentupdate" => .RecentUpdate, "leastupdate" => .LeastUpdate, "recentclose" => .RecentClose,
+            "mostcomment" => .MostComments, "leastcomment" => .LeastComments, _ => .Newest,
+        }
+        // Forgejo says `base`, Gitea `base_branch`.
+        f.base = given(call, "base")
+        if f.base is .None { f.base = given(call, "base_branch") }
+        if given(call, "head") is .Some(head) { f.head = .Some(bs.merges.Head.parse(head)) }
+        f.author = given(call, "poster")
+        if given(call, "milestone") is .Some(text) {
+            let n = number_of(text, "milestone")?
+            if n > 0 { f.milestone = .Some(n) }
+        }
+        for (name, value) in http.Form.parse(call.raw_query()) {
+            if name != "labels" { continue }
+            for part in value.split(",") { if part.trim() != "" { f.labels.push(number_of(part.trim(), "labels")?) } }
+        }
+    }
+    let found = bs.web.from_work(try bs.merges.Merges.list(at.who, at.it.id, f))?
+    bs.web.set_page_headers(mut call, f.page, found.total)
+    bs.web.reply_json(mut call, 200, shapes(call, at, found.items)?)?
+}
+
+priv fn given(call: httpd.Call, name: str) -> Option<str> {
+    let text = call.query(name) ?? ""
+    if text == "" { .None } else { .Some(text.clone()) }
+}
+
+priv fn number_of(text: str, field: str) -> i64 fails { bs.web.Refusal } { std.num.parse_i64(text) ?? fail bs.web.refuse(422, .BadField { field: field.clone() }) }
+
+/// `CreatePullRequestOption` of both.
+@derive(std.Json)
+priv struct NewPull {
+    title: str,
+    base: str,
+    head: str,
+    body: Option<str>,
+    assignee: Option<str>,
+    assignees: Option<Vec<str>>,
+    labels: Option<Vec<i64>>,
+    milestone: Option<i64>,
+    due_date: Option<str>,
+    allow_maintainer_edit: Option<bool>,
+}
+
+priv fn create(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let n = bs.web.read_large_json<NewPull>(mut call, MOST_JSON)?
+    let (title, is_draft) = bs.merges.read_title(n.title)
+    let new = bs.merges.New {
+        base: n.base.clone(), head: bs.merges.Head.parse(n.head), title, is_draft, body: n.body ?? "", maintainers_may_edit: n.allow_maintainer_edit,
+        assignees: names(n.assignee, n.assignees) ?? [], labels: n.labels ?? [], milestone: n.milestone, due_at: moment(n.due_date)?,
+    }
+    let number = bs.web.from_work(try bs.merges.Merges.open(at.who, at.it.id, new))?
+    reply(mut call, at, 201, one(at, number)?)?
+}
+
+/// `None` if neither is given.
+priv fn names(one: Option<str>, many: Option<Vec<str>>) -> Option<Vec<str>> {
+    if one is .None && many is .None { return .None }
+    let out: Vec<str> = []
+    if many is .Some(all) { for name in all { out.push(name.clone()) } }
+    if one is .Some(name) && name != "" && !out.contains(name) { out.push(name.clone()) }
+    .Some(out)
+}
+
+priv fn moment(text: Option<str>) -> Option<i64> fails { bs.web.Refusal } {
+    let .Some(given) = text else { return .None }
+    if given == "" { return .None }
+    let time = std.time.parse_rfc3339(given) ?? fail bs.web.refuse(422, .BadDate)
+    if time.ns < 0 { fail bs.web.refuse(422, .EarlyDate) }
+    .Some(time.ns / 1_000_000)
+}
+
+/// `EditPullRequestOption` of both.
+@derive(std.Json)
+priv struct EditPull {
+    title: Option<str>,
+    body: Option<str>,
+    base: Option<str>,
+    state: Option<str>,
+    assignee: Option<str>,
+    assignees: Option<Vec<str>>,
+    labels: Option<Vec<i64>>,
+    milestone: Option<i64>,
+    due_date: Option<str>,
+    unset_due_date: Option<bool>,
+    allow_maintainer_edit: Option<bool>,
+    content_version: Option<i64>,
+}
+
+priv fn edit(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let number = index(call)?
+    let e = bs.web.read_large_json<EditPull>(mut call, MOST_JSON)?
+    let c = bs.merges.Edit {
+        body: e.body, version: e.content_version, maintainers_may_edit: e.allow_maintainer_edit, assignees: names(e.assignee, e.assignees), labels: e.labels,
+        milestone: e.milestone,
+    }
+    // Clients send empty texts for what they do not want to change.
+    if e.title is .Some(text) && text.trim() != "" {
+        let (title, is_draft) = bs.merges.read_title(text)
+        c.title = .Some(title)
+        c.is_draft = .Some(is_draft)
+    }
+    if e.base is .Some(base) && base != "" { c.base = .Some(base.clone()) }
+    c.is_open = match e.state ?? "" { "" => .None, "open" => .Some(true), "closed" => .Some(false), _ => fail bs.web.refuse(422, .BadField { field: "state" }) }
+    if e.unset_due_date == .Some(true) { c.due_at = .Some(.None) } else if moment(e.due_date)? is .Some(when) { c.due_at = .Some(.Some(when)) }
+    bs.web.from_work(try bs.merges.Merges.edit(at.who, at.it.id, number, c))?
+    reply(mut call, at, 201, one(at, number)?)?
+}
+
+priv fn reply_patch(mut call: httpd.Call, at: bs.web.At, name: str, format: bs.vcs.PatchFormat) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let m = one(at, number_in(name)?)?.it
+    let kind: str = if format == .Diff { "diff" } else { "patch" }
+    if bs.web.is_known(mut call, "${m.merge_base}-${m.head_commit}-$kind")? { return }
+    let content = bs.web.opened(try bs.vcs.VersionControl.open_diff(at.git, .Commit(id_of(m.merge_base)?), id_of(m.head_commit)?, format))?
+    bs.web.reply_stream(mut call, move content, bs.web.Sent { content_type: "text/plain; charset=utf-8" })?
+}
+
+priv fn list_commits(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let m = one(at, index(call)?)?.it
+    let (from, without) = (id_of(m.head_commit)?, id_of(m.merge_base)?)
+    let page = bs.web.wanted_page(call)
+    let found = bs.web.from_git(try bs.vcs.VersionControl.history(at.git, bs.vcs.HistoryQuery { from, without: .Some(without), skip: page.offset(), limit: page.size() }))?
+    let count = bs.web.from_git(try bs.vcs.VersionControl.count_commits(at.git, from, .Some(without), .None, bs.web.commits.MOST_COUNTED))?
+    bs.web.commits.set_counts(mut call, page, count, found.more)
+    bs.web.reply_json(mut call, 200, bs.web.commits.show(call, at, [s.commit.clone() for s in found.steps], bs.web.site_url(call))?)?
+}
+
+/// `ChangedFile`.
+@derive(std.Json)
+priv struct FileShape {
+    filename: str, previous_filename: Option<str>, status: str, additions: u64, deletions: u64, changes: u64, html_url: Option<str>, contents_url: Option<str>, raw_url: Option<str>,
+}
+
+priv fn list_files(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let m = one(at, index(call)?)?.it
+    let limits = bs.vcs.DiffLimits { files: MOST_FILES, file_lines: 0, lines: 0, bytes: 0 }
+    // Git tells apart more ways of ignoring blanks than this server does.
+    let ignore_space = (call.query("whitespace") ?? "") is "ignore-all" | "ignore-change" | "ignore-eol"
+    let q = bs.vcs.DiffQuery { head: id_of(m.head_commit)?, base: .Commit(id_of(m.merge_base)?), context: 0, limits, ignore_space }
+    let d = bs.web.from_git(try bs.vcs.VersionControl.diff(at.git, q))?
+    let site = bs.web.site_url(call)
+    let (page_url, api) = (bs.web.page_url(site, at.it), bs.web.api_url(site, at.it))
+    let all: Vec<FileShape> = []
+    for f in d.files {
+        let status: str = match f.kind { .Added => "added", .Deleted => "deleted", .Renamed => "renamed", _ => "changed" }
+        let side = if f.new is .Some(new) { new.clone() } else if f.old is .Some(old) { old.clone() } else { continue }
+        let path = bs.web.path_text(side.path.bytes())
+        let is_there = f.new is .Some(_)
+        let previous: Option<str> = if f.kind == .Renamed && f.old is .Some(old) { .Some(old.path.lossy()) } else { .None }
+        all.push(FileShape {
+            filename: side.path.lossy(), previous_filename: previous, status, additions: f.additions, deletions: f.deletions, changes: f.additions + f.deletions,
+            html_url: if is_there { .Some("$page_url/src/commit/${m.head_commit}/$path") } else { .None },
+            contents_url: if is_there { .Some("$api/contents/$path?ref=${m.head_commit}") } else { .None },
+            raw_url: if is_there { .Some("$page_url/raw/commit/${m.head_commit}/$path") } else { .None },
+        })
+    }
+    if given(call, "skip-to") is .Some(name) {
+        let from: u64 = 0
+        while from < all.len() && all[from].filename != name { from += 1 }
+        all = all[from..all.len()].to_vec()
+    }
+    let page = bs.web.wanted_page(call)
+    bs.web.set_page_headers(mut call, page, all.len().to_i64())
+    bs.web.reply_json(mut call, 200, bs.web.on_page(all, page))?
+}
+
+/// `MergePullRequestOption`. Forgejo and Gitea write four of the fields differently, and both are taken.
+@derive(std.Json)
+priv struct MergePull {
+    Do: Option<str>,
+    r#do: Option<str>,
+    MergeTitleField: Option<str>,
+    merge_title_field: Option<str>,
+    MergeMessageField: Option<str>,
+    merge_message_field: Option<str>,
+    MergeCommitID: Option<str>,
+    merge_commit_id: Option<str>,
+    head_commit_id: Option<str>,
+    delete_branch_after_merge: Option<bool>,
+    force_merge: Option<bool>,
+    merge_when_checks_succeed: Option<bool>,
+}
+
+priv fn filled(a: Option<str>, b: Option<str>) -> Option<str> {
+    if a is .Some(text) && text != "" { return .Some(text.clone()) }
+    if b is .Some(text) && text != "" { return .Some(text.clone()) }
+    .None
+}
+
+priv fn merge(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let number = index(call)?
+    let committer = bs.web.signature_of(at.signed_in()?, bs.web.site_url(call))?
+    let b = bs.web.read_large_json<MergePull>(mut call, MOST_JSON)?
+    let method: Option<bs.merges.Method> = match filled(b.Do, b.r#do) {
+        .None => .None,
+        .Some(word) => .Some(bs.merges.method_named(word) ?? fail bs.web.refuse(422, .BadMergeMethod)),
+    }
+    let wish = bs.merges.Wish {
+        method, title: filled(b.MergeTitleField, b.merge_title_field) ?? "", message: filled(b.MergeMessageField, b.merge_message_field) ?? "",
+        head: filled(b.head_commit_id, .None), delete_branch: b.delete_branch_after_merge, by_force: b.force_merge ?? false,
+        when_ready: b.merge_when_checks_succeed ?? false, commit: filled(b.MergeCommitID, b.merge_commit_id), committer,
+    }
+    match try bs.merges.Merges.merge(at.who, at.it.id, number, wish) {
+        .Ok(_) => call.reply(http.Response.empty(200))?,
+        // Here Forgejo says 405 for what the rules or the state do not allow.
+        .Err(.Forbidden(code)) => fail bs.web.refuse(405, code),
+        .Err(e) => fail bs.web.refusal_of_work(e),
+    }
+}
+
+priv fn update(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let committer = bs.web.signature_of(at.signed_in()?, bs.web.site_url(call))?
+    let by: Option<bs.merges.UpdateBy> = match call.query("style") ?? "" {
+        "" => .None, "merge" => .Some(.Merge), "rebase" => .Some(.Rebase),
+        _ => fail bs.web.refuse(422, .BadField { field: "style" }),
+    }
+    let _ = bs.web.from_work(try bs.merges.Merges.update(at.who, at.it.id, index(call)?, by, committer))?
+    call.reply(http.Response.empty(200))?
+}

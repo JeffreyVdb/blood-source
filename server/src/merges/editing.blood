@@ -4,6 +4,8 @@ namespace bs.merges
 /// How long to wait for a merge that is under way, and between looks.
 priv const WAIT_MS: i64 = 10_000
 priv const LOOK_MS: i64 = 20
+/// Merging takes a few dozen milliseconds from its announcement on.
+priv const USUAL_MS: u64 = 500
 
 /// Whether `who` may do this. Fails only with the database.
 priv fn able(who: bs.access.Subject, repository: i64, action: bs.access.Action) -> bool needs { sql.Db } fails { bs.work.Failure } {
@@ -14,17 +16,19 @@ priv fn able(who: bs.access.Subject, repository: i64, action: bs.access.Action) 
     }
 }
 
-/// Waits until nobody is merging it. If that takes too long, a merge may have been cut short: then a
-/// comparison of the repository finishes or forgets it.
+/// Waits until nobody is merging it. If that takes longer than merging does, it may have been cut short, by a
+/// full disk for example. Then a comparison of the repository finishes or forgets it. That leaves a merge
+/// alone which is really under way.
 priv fn await_merge(m: MergeRequest) needs { Parts } fails { bs.work.Failure } {
-    let until = std.sys.Clock.now() + WAIT_MS.to_u64() * 1_000_000
+    let begin = std.sys.Clock.now()
+    let is_compared = false
     while is_merging(m.id)? {
-        if std.sys.Clock.now() >= until {
+        let waited = std.u64.saturating_sub(std.sys.Clock.now(), begin) / 1_000_000
+        if waited >= WAIT_MS.to_u64() { fail bs.work.Failure.Busy }
+        if waited >= USUAL_MS && !is_compared {
             let _ = bs.pushes.Pushes.reconcile(m.repository_id) catch { e => fail of_push(e) }
-            if is_merging(m.id)? { fail bs.work.Failure.Busy }
-            return
-        }
-        std.time.sleep(std.time.millis(LOOK_MS))
+            is_compared = true
+        } else { std.time.sleep(std.time.millis(LOOK_MS)) }
     }
 }
 

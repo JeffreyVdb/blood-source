@@ -349,8 +349,9 @@ priv fn merge_until_halted(db: bs.store.Handle, l: bs.store.Layout, public_url: 
                     rounds = 0
                 } else { rounds += 1 }
                 if std.sys.Clock.now() >= next_walk {
+                    for r in bs.merges.with_begun_merges()? { let _ = look_after_merges(r, false, host, .Info)? }
                     for issue in bs.merges.asked_to_merge(.None)? { let _ = merge_alone(issue, host, .Info) }
-                    next_walk = std.sys.Clock.now() + 60_000_000_000
+                    next_walk = std.sys.Clock.now() + 15_000_000_000
                 }
                 if rounds > 0 { 5_000 } else if news.last > 0 { 0 } else { 250 }
             } catch {

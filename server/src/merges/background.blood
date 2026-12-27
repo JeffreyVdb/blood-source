@@ -61,6 +61,12 @@ pub fn with_merge_requests() -> Vec<i64> needs { sql.Db } fails { bs.work.Failur
     bs.work.ids(sql"SELECT DISTINCT i.repository_id AS id FROM merge_requests m JOIN issues i ON i.id = m.issue_id ORDER BY i.repository_id")?
 }
 
+/// The repositories in which a merge is under way, or was cut short by something that did not end the server, such
+/// as a full disk. No event tells of those. [[follow_repository]] finishes them.
+pub fn with_begun_merges() -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.ids(sql"SELECT DISTINCT i.repository_id AS id FROM merge_intents t JOIN issues i ON i.id = t.issue_id")?
+}
+
 /// The merge requests that are to merge by themselves, those of one repository or all.
 pub fn asked_to_merge(repository: Option<i64>) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
     bs.work.ids(sql"SELECT a.issue_id AS id FROM auto_merges a JOIN issues i ON i.id = a.issue_id
@@ -97,7 +103,8 @@ priv fn are_behind(repository: i64) -> Vec<i64> needs { sql.Db } fails { bs.work
         WHERE m.issue_id IN (SELECT id FROM issues WHERE repository_id = $repository AND is_merge = 1
                 UNION SELECT issue_id FROM merge_requests WHERE head_repository_id = $repository)
             AND i.deleted_at IS NULL
-            AND ((h.target IS NULL AND m.head_gone_at IS NULL)
+            AND (EXISTS (SELECT 1 FROM merge_intents t WHERE t.issue_id = i.id)
+                OR (h.target IS NULL AND m.head_gone_at IS NULL)
                 OR (h.target = m.head_commit AND m.head_gone_at IS NOT NULL)
                 OR (m.merged_at IS NULL AND i.closed_at IS NULL
                     AND (h.target <> m.head_commit OR (b.target IS NOT NULL AND (m.checked_base IS NOT b.target OR m.checked_head IS NOT m.head_commit)))))
@@ -106,7 +113,7 @@ priv fn are_behind(repository: i64) -> Vec<i64> needs { sql.Db } fails { bs.work
 
 priv fn look(issue: i64) needs { Parts } fails { bs.work.Failure } {
     let .Some(m) = load(issue)? else { return }
-    if m.is_merging { fail bs.work.Failure.Busy }
+    await_merge(m)?
     catch_up(issue)?
 }
 

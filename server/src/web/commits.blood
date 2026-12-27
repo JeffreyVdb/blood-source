@@ -47,7 +47,7 @@ pub fn reply_patch(mut call: httpd.Call, at: bs.web.At, name: str, format: bs.vc
 }
 
 /// How far a list counts. Beyond this, Git would work for seconds on every page, only for a number.
-priv const MOST_COUNTED: u64 = 100_000
+pub const MOST_COUNTED: u64 = 100_000
 /// With a path, Git has to look into every commit.
 priv const MOST_COUNTED_OF_PATH: u64 = 1000
 
@@ -74,7 +74,7 @@ priv fn list(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fail
 
 /// Forgejo has headers of its own here, beside those that all lists have. If there are more commits
 /// than anybody counted, the ones with a total are missing rather than wrong.
-priv fn set_counts(mut call: httpd.Call, page: bs.db.Page, count: bs.vcs.Count, more: bool) needs { bs.web.Front } {
+pub fn set_counts(mut call: httpd.Call, page: bs.db.Page, count: bs.vcs.Count, more: bool) needs { bs.web.Front } {
     let _ = call.set_header("X-Page", "${page.page}")
     let _ = call.set_header("X-PerPage", "${page.size()}")
     let _ = call.set_header("X-HasMore", if more { "true" } else { "false" })
@@ -89,7 +89,7 @@ priv const LOOK_MS: u64 = 10_000
 
 /// The commits with what the query asks for: `stat`, `files` and `verification` are there unless it
 /// says no.
-priv fn show(call: httpd.Call, at: bs.web.At, all: Vec<bs.vcs.Commit>, site: str) -> Vec<bs.web.CommitShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+pub fn show(call: httpd.Call, at: bs.web.At, all: Vec<bs.vcs.Commit>, site: str) -> Vec<bs.web.CommitShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let stat = bs.web.flag(call, "stat", true)
     let files = bs.web.flag(call, "files", true)
     let verify = bs.web.flag(call, "verification", true)

@@ -46,6 +46,9 @@ priv fn furnish(t: Town, name: str, is_private: bool) needs { Machine } fails { 
     let _ = expect(t, t.bob, "POST", "$one/contents/dir/a.txt", r#"{"content":"b25lCg=="}"#, 201)?
     let _ = expect(t, t.bob, "POST", "$one/branches", r#"{"new_branch_name":"side/x"}"#, 201)?
     let _ = expect(t, t.bob, "POST", "$one/tags", r#"{"tag_name":"rel/1"}"#, 201)?
+    // Merge requests: number 1 is open, from `topic`.
+    let _ = expect(t, t.bob, "POST", "$one/contents/topic.txt", r#"{"content":"b25lCg==","new_branch":"topic"}"#, 201)?
+    let _ = expect(t, t.bob, "POST", "$one/pulls", r#"{"title":"Topic","base":"main","head":"topic"}"#, 201)?
     let _ = expect(t, t.bob, "PUT", "$one/collaborators/dave", r#"{"permission":"read"}"#, 204)?
     let _ = expect(t, t.bob, "PUT", "$one/collaborators/erin", r#"{"permission":"write"}"#, 204)?
 }
@@ -116,6 +119,22 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /raw/{kind}/{rest}", 200, 200, 200, 200),
         ("GET /media/{kind}/{rest}", 200, 200, 200, 200),
 
+        // Merge requests. What the body asks for cannot be opened, and the author is Bob.
+        ("GET /pulls", 200, 200, 200, 200),
+        ("POST /pulls", 401, 422, 422, 422),
+        ("GET /pulls/pinned", 200, 200, 200, 200),
+        ("GET /pulls/{index}", 200, 200, 200, 200),
+        ("PATCH /pulls/{index}", 401, 403, 201, 201),
+        ("GET /pulls/{index}/{head}", 200, 200, 200, 200),
+        ("GET /pulls/{index}/commits", 200, 200, 200, 200),
+        ("GET /pulls/{index}/files", 200, 200, 200, 200),
+        ("GET /pulls/{index}/merge", 404, 404, 404, 404),
+        ("POST /pulls/{index}/merge", 401, 403, 200, 200),
+        ("DELETE /pulls/{index}/merge", 401, 403, 404, 404),
+        ("POST /pulls/{index}/update", 401, 403, 200, 200),
+        ("DELETE /pulls/{index}/branch", 401, 403, 204, 204),
+        ("POST /pulls/{index}/branch", 401, 403, 409, 409),
+
         ("GET /last-commits", 200, 200, 200, 200),
         ("GET /blame", 200, 200, 200, 200),
         ("GET /licences", 200, 200, 200, 200),
@@ -178,13 +197,14 @@ priv fn address_in(name: str, r: Route) -> str {
         "*range" => "main...side/x",
         "{id}" => FILE.clone(),
         "{section}" => "people",
+        "{head}" => "topic",
         "{archive}" | "*archive" => "side/x.zip",
         "{sha}" | "*sha" => if r.path.contains("/trees/") || r.path.contains("/commits/") { "side/x" } else { FILE.clone() },
         _ => last.clone(),
     }
     // The first route takes the slashes only written like this, and the second one only as they are.
     let written = if last.starts_with("{") { value.replace("/", "%2F") } else { value }
-    let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
+    let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{index}/topic", "main/topic").replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch").replace("{index}", "1")
     if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }
 }
 
