@@ -124,6 +124,9 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("POST /{owner}/{repo}/git-upload-pack", 401, 401),
         ("POST /{owner}/{repo}/git-receive-pack", 401, 401),
 
+        // A commit as a page. With `.diff` behind it, tests/web/history.py asks.
+        ("GET /{owner}/{repo}/commit/{id}", 404, 404),
+
         // For the account that asks.
         ("GET /api/v1/user", 401, 200),
         ("GET /api/v1/user/settings", 401, 200),

@@ -58,17 +58,31 @@ A **`File`** says what it is in `what`. Only `text` and `pointer` have `code`. A
 | `/src/{branch,tag,commit}/...` | `dir` or `file` | `point`, `path`, `link?`, and `Tree`, `readme`, or `file`, `last` (or `null` if it took too long), and for Markdown `html`, `images` |
 | `/blame/{branch,tag,commit}/...` | `blame` | `point`, `path`, `link?`, `file`, `blame: { complete, ranges: Range[], commits: CommitLine[] }`, `null` while the server needs longer |
 | `/raw/...`, `/media/...`, `/archive/...` | none | Files and archives, for browsers: see [untrusted content](#untrusted-content) |
-| `/commits/{branch,tag,commit}/...` | `commits` | `point`, `path`, `commits` with `parents` and `refs`, `next` |
-| `/graph` | `commits` | The same for all branches |
-| `/commit/{id}` | `commit` | `commit`, `diff` |
-| `/compare/{base}...{head}` | `compare` | `base`, `head`, `merge_base`, `ahead`, `behind`, `commits`, `diff` |
-| `/branches`, `/tags` | `branches`, `tags` | a page of them |
+| `/commits/{branch,tag,commit}/...`, `/graph` | `commits` | [Commits, diffs, branches and tags](#commits-diffs-branches-and-tags) |
+| `/commit/{id}` | `commit` | the same |
+| `/compare/{base}...{head}` | `compare` | the same |
+| `/branches`, `/tags` | `branches`, `tags` | the same |
 | `/licence` | `licence` | `point` or null, `licences: Licence[]`, `files: { path, link, reading: 'known'\|'custom'\|'empty', licences, text, complete }[]` |
 | `/settings/...` | `settings` | `section`, `sections`, and what the section shows: see [Settings](#settings-and-administration) |
 
-Today `home`, `empty`, `dir`, `file`, `blame` and `licence` are complete. What has a \* is still to come, and the other pages answer with `page`, `repo` and, where the address names one, `point` and `path`. The pages outside repositories are [below](#people-organisations-and-exploring), and settings and administration have [their own part](#settings-and-administration).
+The pages outside repositories are [below](#people-organisations-and-exploring), and settings and administration have [their own part](#settings-and-administration).
 
 `/issues`, `/pulls`, `/projects`, `/actions` and `/releases` belong to later phases. Nothing links there yet.
+
+### Commits, diffs, branches and tags
+
+The shapes are in [`shapes-history.ts`](../web/src/api/shapes-history.ts), each field with what it means. What they promise:
+
+- **`?patient=1`.** These pages look 40 ms for what can take long: names of the branches and tags that have a commit, a large diff, an order for the graph. What is not there by then is `null`, or `complete` is `false`. The interface then asks once more with `patient=1`, which may take 20 seconds and keeps what it finds, and shows the page again.
+- **`commits`** has 100 commits and `next: { at, skip }`, or `null` at the end. The next page is the same address with `?at=&skip=`. `at` stands for the tips that the list began with, so a push in between moves nothing. When they are gone, `changed` is `true` and the list has to begin again.
+- With `graph: true` no parent comes before its child, whatever the dates say. `parents`, `refs` and `trunk`, the place of the default branch, are what the interface needs to draw. The server knows no lanes. `/graph` takes the 1,000 branches that changed last, and `branches` says how many it took.
+- The history of a path has no graph and is in the order of dates. That of a file follows its renames: `path` in a commit is what it was called then.
+- **`commit`**: everything of the message that is longer than 64 KB is cut, and `cut` says so. `signature` names the kind of a signature. Nobody has checked it, and the page has to say that.
+- **`diff`** has the first 1,000 changed files of `total`. The `state` of each is `here` if its `hunks` are complete, `large` or `later` if they have to be asked for, `cut` if it is too large to be shown at all. A merge is compared with its first parent. `?w=1` ignores blanks.
+- `hunks` have `signs`, `lines`, `marks` as in `Code`, and `words`, the changed parts of each line as start and length. Colours come from the whole file, so a comment that began far above is right.
+- A file in Git LFS has `lfs: true` and the size of the real file. Its pointer is an ordinary file with hunks.
+- **`compare`** answers 200 also for names that do not exist: `point` is then `null` on that side. `merge_base` is `null` if there is no common history. With `...` it shows what `head` brought since the two parted, with `..` the difference between the two. Links of ours always have both names.
+- **`branches`** and **`tags`** have 50 to a page, `?page=` and `?q=`. The default branch is first, then the last change decides. `apart` is `null` for the default branch and when counting took too long. `deleted` lists branches of the last 30 days, only for those who may write.
 
 ### Addresses beside the pages
 
@@ -80,12 +94,17 @@ Below `/api/blood-source/v1`:
 | `/repos/{owner}/{repo}/refs?kind=&q=&page=&limit=` | `{ names, more }`: branches or tags with `q` in their name, for the switcher |
 | `/repos/{owner}/{repo}/commit-count?commit=` | What `home` left out as `commits: null` |
 | `/repos/{owner}/{repo}/last-commits?ref=&path=` | What a `Tree` left out as `last_commits: null` |
+| `/repos/{owner}/{repo}/diff?head=&base=&w=&from=` | The next 1,000 files of a diff, from number `from`. Without `base` it is what a first commit brought |
+| `/repos/{owner}/{repo}/diff-file?head=&base=&w=&path=&old=` | One file of a diff with its hunks. `old` is its name before, if that was another |
+| `/repos/{owner}/{repo}/file-lines?blob=&path=&from=&to=` | Lines of a file with their colours, for what a diff leaves out |
 | `/repos/{owner}/{repo}/blame-file?ref=&path=` | `{ commit, complete }`. What `blame` left out as `null`: it takes up to 30 s, and then the page has it. `complete` is `false` if that was not enough |
 | `/repos/{owner}/{repo}/licences?ref=` | `{ commit, licences: Licence[], files }`, also for other programs |
 | `/find/repositories?q=` | Repositories by a part of their name, for the palette |
 | `/admin/cache` | Size, hits and misses of the cache, for administrators |
 
-`commit` is a complete id.
+`commit`, `head`, `base` and `blob` are complete ids.
+
+`/{owner}/{repo}/commit/{id}.diff` and `.patch` are text, outside `/api`, as on Forgejo.
 
 ### People, organisations and exploring
 
@@ -130,6 +149,8 @@ Beside the pages, for people who are signed in:
 - **Intent.** Pointing at a link for a moment, focusing it, or touching it fetches the page's data and code. Clicking then shows it without a wait.
 - **No spinners for fast answers.** While a page loads, the one before stays. After 200 ms a thin bar shows that something happens; after a second, a placeholder in the shape of the page.
 - **Long files and diffs** are split into blocks of lines. Every block has its text in the document, so searching in the page, selecting and screen readers work. Colours are added to blocks near the screen, and blocks far away cost no layout (`content-visibility`).
+- **The graph** is drawn by the browser. `Lanes` in `web/src/features/commits/lanes.ts` reads commit after commit and only remembers which lanes are open, so a further page never moves what is above it. Each block of 50 rows has a drawing of its own, made when it comes near the screen.
+- **A diff** is a list of things for each file: lines, and gaps that open (`itemsOf` in `web/src/features/diff/rows.ts`). Comments at lines are to become a third kind there.
 - **Long directories** are made in pieces of 100 rows: what is near the screen at once, the rest while the browser is idle. A piece works out its rows once. A row must not read the answer of the page by itself: thousands of readers would wait for the next answer whenever somebody goes elsewhere, and that made leaving a directory slow.
 - **The file tree** has only the lines near what one sees in the document. The focus stays on the tree, and the file under the arrow keys is fetched before Enter.
 - **Images** in Markdown load when they come near the screen and are decoded beside everything else. Their size is in the answer, so nothing moves when they arrive.

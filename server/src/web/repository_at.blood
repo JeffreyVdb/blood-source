@@ -80,8 +80,11 @@ pub fn path_at(call: httpd.Call) -> bs.vcs.TreePath fails { Refusal } {
 }
 
 /// The path in the parameter `path` of the query, or the top.
-pub fn path_in_query(call: httpd.Call) -> bs.vcs.TreePath fails { Refusal } {
-    let raw = raw_query_value(call, "path") ?? ""
+pub fn path_in_query(call: httpd.Call) -> bs.vcs.TreePath fails { Refusal } { path_named(call, "path")? }
+
+/// The same for another parameter.
+pub fn path_named(call: httpd.Call, name: str) -> bs.vcs.TreePath fails { Refusal } {
+    let raw = raw_query_value(call, name) ?? ""
     bs.vcs.TreePath.parse(without_last_slash(unescape(raw.replace("+", " ")))) ?? fail missing()
 }
 

@@ -1,32 +1,55 @@
-/** Things are ready before they come onto the screen, also when somebody scrolls fast. */
+/** Far enough that things are there before somebody who scrolls fast sees them. */
 const NEAR = '1500px 0px';
 
-const waiting = new WeakMap<Element, () => void>();
+const known = new WeakMap<Element, (near: boolean) => void>();
 let observer: IntersectionObserver | undefined;
 
-/** Calls `then` once, when the element comes near the screen. Returns how to stop waiting. */
-export function whenNear(element: Element, then: () => void): () => void {
+/** Says when an element comes near the screen and when it leaves. Returns how to stop. */
+export function watchNear(element: Element, say: (near: boolean) => void): () => void {
   if (typeof IntersectionObserver === 'undefined') {
-    then();
+    say(true);
     return () => {};
   }
   observer ??= new IntersectionObserver(
     (seen) => {
-      for (const { isIntersecting, target } of seen) {
-        const then = isIntersecting && waiting.get(target);
-        if (!then) continue;
-        waiting.delete(target);
-        observer?.unobserve(target);
-        then();
-      }
+      for (const { isIntersecting, target } of seen) known.get(target)?.(isIntersecting);
     },
     { rootMargin: NEAR },
   );
-  waiting.set(element, then);
+  known.set(element, say);
   observer.observe(element);
   return () => {
-    if (waiting.get(element) !== then) return;
-    waiting.delete(element);
+    known.delete(element);
     observer?.unobserve(element);
   };
 }
+
+/** Calls `then` once, when the element comes near the screen. Returns how to stop waiting. */
+export function whenNear(element: Element, then: () => void): () => void {
+  let isDone = false;
+  const stop = watchNear(element, (near) => {
+    if (!near || isDone) return;
+    isDone = true;
+    // Later, because without an observer this runs before `stop` is there.
+    queueMicrotask(() => stop());
+    then();
+  });
+  return stop;
+}
+
+/** Does things one after the other when the browser has nothing else to do. */
+const waiting = new Set<() => void>();
+export function soon(run: () => void): () => void {
+  if (waiting.size === 0) idle(work);
+  waiting.add(run);
+  return () => void waiting.delete(run);
+}
+function work() {
+  const [run] = waiting;
+  if (!run) return;
+  waiting.delete(run);
+  run();
+  if (waiting.size > 0) idle(work);
+}
+const idle = (run: () => void) =>
+  typeof requestIdleCallback === 'undefined' ? setTimeout(run, 30) : requestIdleCallback(run);

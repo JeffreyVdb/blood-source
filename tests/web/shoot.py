@@ -42,6 +42,7 @@ def main():
     parse.add_argument("--full", action="store_true", help="the whole page, not only the first screen")
     parse.add_argument("--press", action="append", default=[], metavar="KEY", help="a key, type:TEXT or click:SELECTOR before the picture; can be repeated")
     parse.add_argument("--binary", type=Path, default=ROOT / "build/linux-x64-dev/blood-source")
+    parse.add_argument("--history", action="store_true", help="add the repositories of example_history.py")
     parse.add_argument("--running", type=Path, metavar="FILE", help="what a running example.py has written")
     parse.add_argument("--at", metavar="URL", help="ask this address in place of the server's own")
     said = parse.parse_args()
@@ -50,7 +51,7 @@ def main():
         return shoot(now["address"], now["people"], said)
     example.accounts.BINARY = said.binary.resolve()
     with tempfile.TemporaryDirectory(prefix="blood-source-example-") as top:
-        w = example.Example(Path(top).resolve())
+        w = example.Example(Path(top).resolve(), history=said.history)
         try:
             return shoot(f"http://{w.server.address}", w.people_for_browsers(), said)
         finally:

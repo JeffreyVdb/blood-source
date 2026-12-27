@@ -2,7 +2,7 @@
 namespace bs.web
 
 /// Answers with a file or the page of the web interface.
-priv fn reply_interface(mut call: httpd.Call) needs { Services } fails { httpd.Error } {
+pub fn reply_interface(mut call: httpd.Call) needs { Services } fails { httpd.Error } {
     let a = bs.assets.answer(bs.assets.Ask {
         method: http.method_name(call.method()),
         path: call.raw_path(),

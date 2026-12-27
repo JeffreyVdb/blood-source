@@ -172,7 +172,7 @@ All three are under the SIL Open Font License and are served from `ui/fonts/`. T
 
 On poster pages the artery is the grid. It enters at the top edge, runs the length of the page and leaves at the bottom, and sections hang from its branches. Text stands on calm Scarlet between vessels. A vessel or cell never passes behind running text.
 
-On working pages the graph is a column at the left with one commit to a row, and everything else is an ordinary dense list. On phones the graph is to keep the default branch and fold others into a count; until that is built it scrolls sideways.
+On working pages the graph is a column at the left with one commit to a row, and everything else is an ordinary dense list. On phones the graph keeps the default branch and folds the others into a count.
 
 ## Elevation & Depth
 

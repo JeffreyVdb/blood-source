@@ -1,0 +1,30 @@
+/* Two places in the history beside each other. */
+.compare-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--s2);
+}
+.compare-tools > nav {
+  margin-left: var(--s3);
+}
+.compare-words {
+  overflow-wrap: anywhere;
+}
+/* What is new comes from the right. */
+.swap .icon {
+  transform: rotate(180deg);
+}
+.compare-commits {
+  display: grid;
+  justify-items: center;
+  gap: var(--s3);
+}
+.compare-commits > .sheet {
+  width: 100%;
+}
+@media (max-width: 640px) {
+  .compare-tools > nav {
+    margin-left: 0;
+  }
+}

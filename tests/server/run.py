@@ -305,6 +305,10 @@ class Answers(Case):
             plain = server.ask(path, headers={"Accept-Encoding": "identity"})
             self.assertEqual((plain.status, plain["Content-Encoding"]), (200, None))
             zipped = server.ask(path, headers={"Accept-Encoding": "gzip"})
+            if len(plain.body) < 1000 and zipped["Content-Encoding"] is None:
+                # Some chunks are so small that packing makes them larger.
+                self.assertEqual(zipped.body, plain.body)
+                continue
             self.assertEqual(zipped["Content-Encoding"], "gzip")
             self.assertEqual(gzip.decompress(zipped.body), plain.body)
             brotli = server.ask(path, headers={"Accept-Encoding": "gzip, deflate, br"})

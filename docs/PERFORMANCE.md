@@ -8,10 +8,10 @@ What pages cost, how that is measured, and what a check fails on. No number here
 
 | Page | Budget | On 2026-12-27 |
 |---|---|---|
-| Start page | 52 KB | 49.6 KB |
-| First page of a repository | 60 KB | 59.2 KB |
+| Start page | 52 KB | 49.8 KB |
+| First page of a repository | 60 KB | 57.9 KB |
 
-The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The start page had 48 KB while it only showed the state of the server. Now it has repositories with a search, pushes and organisations, and needs what every other page needs for its answer, rows and times. The palette, the help sheet, go to file and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
+The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The start page had 48 KB while it only showed the state of the server. Now it has repositories with a search, pushes and organisations, and needs what every other page needs for its answer, rows and times. The palette, the help sheet, go to file, the list of branches and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
 
 ## Limits that CI tests
 
@@ -141,3 +141,39 @@ Cold 5 times, warm 200 times. Nothing of these answers is kept in memory: rights
 | A profile with its heat map, opened again | 33 ms | 43 ms |
 
 11 times each.
+
+## Commits, diffs, branches and tags
+
+The same day, machine and repository, with its 986 releases as tags and three more branches.
+
+```sh
+tests/web/measure.py --only-history --repository /tmp/git.git build/linux-x64/blood-source
+```
+
+| Answer | Cold | Whole, cold | Warm, median | Warm, 95% | Size |
+|---|---|---|---|---|---|
+| `commits`, page 1 | 25.0 ms | 23 ms | 0.72 ms | 0.96 ms | 7.7 KB |
+| `commits`, after 60,000 | 42.0 ms | 41 ms | 0.82 ms | 1.00 ms | 8.5 KB |
+| `/graph`, page 1 | 19.3 ms | 22 ms | 0.73 ms | 0.94 ms | 7.4 KB |
+| `commits` of `Makefile` | 83.7 ms | 569 ms | 0.81 ms | 1.01 ms | 7.6 KB |
+| `commits` of `xdiff/` | 33.8 ms | 62 ms | 0.70 ms | 0.88 ms | 6.3 KB |
+| `commit`, an ordinary one | 20.2 ms | 22 ms | 0.38 ms | 0.48 ms | 1.7 KB |
+| `compare` of v2.40.0 and v2.50.0 | 393.0 ms | 392 ms | 2.67 ms | 4.38 ms | 227.3 KB |
+| `branches` | 6.4 ms | | 0.29 ms | 0.45 ms | 0.7 KB |
+| `tags` | 15.5 ms | | 0.62 ms | 0.81 ms | 3.2 KB |
+
+- **Cold** is the median of 5 starts of the server, **whole, cold** of 3: the first answer that lacks nothing, asked with `?patient=1`. Warm is 200 questions.
+- The comparison is a diff of 3,197 files with 257,571 lines added and 100,914 deleted. It is made once and kept.
+- This is after the maintenance of the repository, which the server does within about a minute after a first push. It took 1 to 2 s here and writes Git's commit graph. Before it, page 1 of `commits` took 364 ms cold, and all branches and tags that have a commit took 2.9 s, which the page does not wait for.
+
+| In Chrome, a click until it is drawn, not fetched before | Median | Worst |
+|---|---|---|
+| The history of `main` | 31 ms | 57 ms |
+| A commit of it, with its diff | 21 ms | 44 ms |
+
+| In Chrome, time between frames while scrolling | Median | 95% | Worst |
+|---|---|---|---|
+| 10,150 commits loaded, 600 pixels a frame | 16.7 ms | 16.7 ms | 17 ms |
+| The comparison above, 600 pixels a frame | 16.7 ms | 16.8 ms | 33 ms |
+
+7 clicks each, and 300 frames each. 16.7 ms is every frame of a screen with 60 a second.

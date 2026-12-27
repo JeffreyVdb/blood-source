@@ -28,7 +28,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[0]))
-from web import example  # noqa: E402
+from web import example, measure_history  # noqa: E402
 
 V1 = "/api/blood-source/v1"
 
@@ -169,6 +169,8 @@ def main():
     parse.add_argument("--directory", default="t", help="a large directory in it")
     parse.add_argument("--small", default="xdiff", help="an ordinary directory in it")
     parse.add_argument("--only-files", action="store_true", help="only the pages that show files")
+    parse.add_argument("--only-history", action="store_true", help="only commits, diffs, branches and tags")
+    parse.add_argument("--releases", nargs=2, default=["v2.40.0", "v2.50.0"], help="two tags to compare, the older one first")
     said = parse.parse_args()
     if not said.people and not said.repository:
         parse.error("--repository or --people is needed")
@@ -176,13 +178,15 @@ def main():
     with tempfile.TemporaryDirectory(prefix="blood-source-measure-") as top:
         if said.people:
             return measure_people(Path(top).resolve())
-        w = example.Example(Path(top).resolve(), big=60_000)
+        w = example.Example(Path(top).resolve(), big=0 if said.only_history else 60_000)
         try:
             w.add("ada", "measured", "A public repository", False, None)
             ref = f"refs/heads/{said.branch}"
             w.git("ada", "push", "-q", w.url("ada/measured.git", "ada", "http"), f"{ref}:refs/heads/main", cwd=said.repository.resolve())
             if said.only_files:
                 return measure_files(w)
+            if said.only_history:
+                return measure_history.measure(w, said.repository.resolve(), *said.releases, example.accounts.BINARY)
             link = connect(w)
             commits = {}
             for name in ("measured", "atlas"):
@@ -200,7 +204,8 @@ def main():
             restart(w)
             server = {"address": f"http://{w.server.address}", "directory": said.directory, "small": said.small}
             done = subprocess.run(["node", str(HERE / "measure.mjs"), json.dumps(server)], timeout=120).returncode
-            return done or measure_files(w)
+            done = done or measure_files(w)
+            return done or measure_history.measure(w, said.repository.resolve(), *said.releases, example.accounts.BINARY)
         finally:
             w.close()
 

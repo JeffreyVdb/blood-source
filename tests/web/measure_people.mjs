@@ -56,7 +56,10 @@ try {
       if (path === "/")
         note(
           "A click from the start page to exploring",
-          await page.evaluate(follow, ["/explore/repos", 'a[href="/explore/users"]']),
+          await page.evaluate(follow, [
+            "/explore/repos",
+            'a[href="/explore/users"]',
+          ]),
         );
       await page.context().close();
     }

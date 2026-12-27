@@ -1,0 +1,230 @@
+import type { Code, CommitLine, OfRepo, Point, PointKind, Someone } from './shapes';
+
+/** The answers about commits, comparisons, branches and tags. docs/WEB.md has the promise. */
+
+export interface RefName {
+  kind: 'branch' | 'tag';
+  name: string;
+}
+
+/** A commit in a list. */
+export interface CommitRow extends CommitLine {
+  /** Only where there is a graph. */
+  parents?: string[];
+  /** The branches and tags that point to it. */
+  refs?: RefName[];
+  /** In the history of a file: what it was called then. */
+  path?: string;
+  link?: string;
+}
+
+/** Where the default branch is in a list of commits: its first commit there. */
+export interface Trunk {
+  name: string;
+  entry: string;
+  /** False if the branch has gone on, and those commits are not in the list. */
+  is_tip: boolean;
+}
+
+export interface CommitsData extends OfRepo {
+  page: 'commits';
+  /** Null for all branches. */
+  point: Point | null;
+  path: string;
+  /** Only for a path that is not UTF-8: how its address is written. */
+  link?: string;
+  /** What the path is, or empty if it is gone at the end of the history. */
+  kind: 'file' | 'dir' | '';
+  commits: CommitRow[];
+  /** The next page has `?at=&skip=` with these. */
+  next: { at: string; skip: number } | null;
+  /** The order is good for a graph: no parent comes before its child. */
+  graph: boolean;
+  trunk: Trunk | null;
+  /** False if there was no time for all of it. With `?patient=1` there is. */
+  complete: boolean;
+  /** The list that `at` stands for is gone. Begin again. */
+  changed: boolean;
+  branches: number;
+}
+
+export interface Signer extends Someone {
+  email: string;
+}
+
+export interface Trailer {
+  key: string;
+  value: string;
+  person?: Signer;
+}
+
+export interface CommitText {
+  id: string;
+  subject: string;
+  body: string;
+  /** The message is longer than what is shown. */
+  cut: boolean;
+  trailers: Trailer[];
+  author: Signer;
+  authored_at: string;
+  committer: Signer;
+  committed_at: string;
+  parents: { id: string; subject: string }[];
+  /** The kind of signature. Nobody has checked it. */
+  signature: '' | 'OpenPGP' | 'SSH' | 'X.509' | 'unknown';
+}
+
+export interface Names {
+  names: string[];
+  more: boolean;
+}
+
+export interface CommitData extends OfRepo {
+  page: 'commit';
+  point: Point;
+  commit: CommitText;
+  /** Null when finding them took too long for the page. */
+  branches: Names | null;
+  tags: Names | null;
+  ignores_space: boolean;
+  diff: Diff | null;
+}
+
+export interface Diff {
+  base: string | null;
+  head: string;
+  /** Of all files, not only of those in `files`. */
+  total: number;
+  additions: number;
+  deletions: number;
+  files: FileChange[];
+}
+
+export type FileKind = 'dir' | 'file' | 'program' | 'link' | 'submodule';
+
+export interface Side {
+  path: string;
+  link?: string;
+  kind: FileKind;
+  id: string;
+  /** In bytes, for a binary file and for one in Git LFS: there it is that of the real file. */
+  size?: number;
+  /** Git has only a pointer of Git LFS here. */
+  lfs?: boolean;
+}
+
+export interface FileChange {
+  kind: 'added' | 'deleted' | 'modified' | 'renamed' | 'retyped';
+  old?: Side;
+  new?: Side;
+  /** In percent, for a renamed file. */
+  similarity?: number;
+  binary: boolean;
+  additions: number;
+  deletions: number;
+  /** `here`: `hunks` is all. `large` and `later` have to be asked for. `cut` is never shown whole. */
+  state: 'here' | 'large' | 'later' | 'cut';
+  hunks: Hunk[];
+  /** How many lines the new file has, or the old one if it was deleted. */
+  lines?: number;
+}
+
+export interface Hunk {
+  /** The numbers of its first line in the old and new file. */
+  old: number;
+  new: number;
+  section: string;
+  /** ` `, `+` or `-` for each line. */
+  signs: string;
+  lines: string[];
+  /** As in `Code`. Empty if no line has any. */
+  marks: number[][];
+  /** Start and length of the changed words in each line. Empty if no line has any. */
+  words: number[][];
+  /** Which lines end their file without a line feed, counted from 0. */
+  unended?: number[];
+  /** Which lines are longer than what is shown. */
+  cut?: number[];
+}
+
+/** Unchanged lines from between the hunks. */
+export interface FileLines {
+  from: number;
+  total: number;
+  code: Code;
+}
+
+export interface CompareSide {
+  /** As it is in the address. */
+  text: string;
+  /** Null if the repository has nothing by this name. */
+  point: Point | null;
+}
+
+export interface CompareData extends OfRepo {
+  page: 'compare';
+  base: CompareSide;
+  head: CompareSide;
+  /** With two dots: the ends themselves, not since where they parted. */
+  direct: boolean;
+  merge_base: string | null;
+  ahead: number;
+  behind: number;
+  commits: CommitRow[];
+  more: boolean;
+  ignores_space: boolean;
+  diff: Diff | null;
+}
+
+export interface Apart {
+  ahead: number;
+  behind: number;
+}
+
+export interface BranchLine {
+  name: string;
+  commit: CommitLine;
+  /** From the default branch. Null for that itself, and when there was no time to count. */
+  apart: Apart | null;
+}
+
+export interface DeletedBranch {
+  name: string;
+  commit: CommitLine;
+  deleted_at: string;
+}
+
+export interface BranchesData extends OfRepo {
+  page: 'branches';
+  q: string;
+  number: number;
+  size: number;
+  total: number;
+  items: BranchLine[];
+  deleted: DeletedBranch[];
+}
+
+export interface TagLine {
+  name: string;
+  /** Null if the tag is not of a commit. */
+  commit: CommitLine | null;
+  /** What an annotated tag says. */
+  note: {
+    message: string;
+    cut: boolean;
+    signature: string;
+    tagger: Someone | null;
+    tagged_at: string | null;
+  } | null;
+}
+
+export interface TagsData extends OfRepo {
+  page: 'tags';
+  q: string;
+  number: number;
+  size: number;
+  total: number;
+  items: TagLine[];
+}
+
+export type Place = { kind: PointKind; name: string };

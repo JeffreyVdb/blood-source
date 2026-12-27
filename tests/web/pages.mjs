@@ -202,7 +202,7 @@ describe("fast", { concurrency: 4 }, () => {
           .isVisible(),
       );
       release();
-      await page.locator("[data-placeholder]").waitFor();
+      await page.locator(".ref-list").first().waitFor();
       assert.equal(await page.locator(".shape").count(), 0);
       assert.equal(await focused(page), "Branches");
       assert.equal(await page.locator(".progress.on").count(), 0);
@@ -266,8 +266,15 @@ describe("answers", { concurrency: 4 }, () => {
       await page.getByText("The server is not responding.").waitFor();
       await page.context().setOffline(false);
       await page.getByRole("heading", { name: "Tags" }).waitFor();
+      // Its styles are fetched again too.
+      await page.waitForFunction(
+        () =>
+          getComputedStyle(document.querySelector(".list-tools")).display ===
+          "flex",
+      );
       page.problems = page.problems.filter(
-        (p) => !/INTERNET_DISCONNECTED|dynamically imported/.test(p),
+        (p) =>
+          !/INTERNET_DISCONNECTED|dynamically imported|preload CSS/.test(p),
       );
     },
   );

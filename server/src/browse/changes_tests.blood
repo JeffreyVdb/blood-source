@@ -1,0 +1,106 @@
+/// Diffs and histories as pages get them, on real repositories.
+namespace bs.browse
+
+bundle TestMachine = { std.sys.Host, std.os.Libc, bs.vcs.Sys }
+
+priv fn found_git() -> bs.vcs.Found needs { bs.vcs.Host, std.sys.Env } fails { bs.vcs.EngineProblem } {
+    bs.vcs.find_git(bs.vcs.EngineOptions { program: std.sys.Env.var("BLOOD_SOURCE_TEST_GIT") ?? "git" })?
+}
+
+priv fn at(text: str) -> bs.vcs.TreePath { bs.vcs.TreePath.of(text) ?? bs.vcs.TreePath.top() }
+priv fn put(path: str, text: str) -> bs.vcs.Edit { .Create { path: at(path), content: std.bytes.of_str(text), kind: .File } }
+priv fn change(path: str, text: str) -> bs.vcs.Edit { .Update { path: at(path), content: std.bytes.of_str(text), kind: .None, before: .None } }
+
+priv fn made(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, message: str, move edits: Vec<bs.vcs.Edit>) -> bs.vcs.ObjectId
+    needs { bs.vcs.VersionControl } fails { bs.vcs.Error, bs.vcs.EditProblem }
+{
+    let who = bs.vcs.Person { name: bs.vcs.Text.of("Ada"), email: bs.vcs.Text.of("ada@example.org"), seconds: 1_700_000_000, zone: 0 }
+    bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent, edits: move edits, author: who.clone(), committer: who, message: message.clone() })?.commit
+}
+
+test "a diff is drawn with colours, words, limits and pointers" {
+    provide { TestMachine } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000) } {
+            let tmp = std.r#test.TempDir.with_prefix("browse")?
+            defer { tmp.close()? }
+            for hash in [bs.vcs.HashKind.Sha1, bs.vcs.HashKind.Sha256] {
+                let repo = bs.vcs.VersionControl.create(tmp.join("$hash.git")?, bs.vcs.RefName.branch("main") ?? { return }, hash)?
+                let long = "x\n".repeat(700)
+                let pointer = "version https://git-lfs.github.com/spec/v1\noid sha256:${"a".repeat(64)}\nsize "
+                let one = made(repo, .None, "one", [
+                    put("a.rs", "/* a\nlet x = 1;\n*/\nlet y = 2;\nend"), put("big.txt", long), put("pic.png", "\0one"), put("stored.png", "${pointer}123\n"), put("gone", "<script>\n"),
+                ])?
+                let two = made(repo, .Some(one), "two", [
+                    change("a.rs", "/* a\nlet x = 3;\n*/\nlet y = 2;\nend\n"), change("big.txt", "y\n".repeat(700)), change("pic.png", "\0three"),
+                    change("stored.png", "${pointer}4567\n"), .Delete { path: at("gone"), before: .None },
+                ])?
+                let p = Place { git: repo.clone(), key: "k$hash" }
+                let q = ChangeQuery { head: two, base: .Some(one) }
+                let text = changes(p, q, 0)?
+                let d = std.json.decode<DiffShape>(text)?
+                assert d.total == 5 && d.files.len() == 5 && d.base == .Some(one.hex()) && d.head == two.hex()
+                let a = d.files[0].hunks[0].clone()
+                assert a.signs == " -+  -+" && a.words[1] == [8u32, 1].to_vec() && a.words[2] == [8u32, 1].to_vec() && a.words[0].is_empty()
+                // Line 2 is in a comment, which only the whole file tells.
+                assert a.marks[1] == [0u32, 10, 7].to_vec() && a.marks[2] == [0u32, 10, 7].to_vec() && a.unended == [5u64].to_vec()
+                assert d.files[0].lines == .Some(5) && d.files[0].state == "here"
+                assert d.files[1].state == "large" && d.files[1].hunks.is_empty() && d.files[1].additions == 700
+                assert d.files[2].kind == "deleted" && d.files[2].hunks[0].lines == ["<script>"].to_vec()
+                let (pic, stored) = (d.files[3].clone(), d.files[4].clone())
+                assert pic.binary && (pic.old ?? { return }).size == .Some(4) && (pic.new ?? { return }).size == .Some(6) && (pic.new ?? { return }).lfs is .None
+                assert !stored.binary && (stored.old ?? { return }).size == .Some(123) && (stored.new ?? { return }).size == .Some(4567) && (stored.new ?? { return }).lfs == .Some(true)
+                // From the cache it is the same.
+                assert changes(p, q, 0)? == text
+                assert std.json.decode<DiffShape>(changes(p, q, 3)?)?.files.len() == 2
+
+                let big = std.json.decode<FileShape>(change_of(p, q, at("big.txt"), .None)? ?? { return })?
+                assert big.state == "here" && big.hunks[0].lines.len() == 1400
+                assert change_of(p, q, at("nope"), .None)? is .None
+                let first = std.json.decode<DiffShape>(changes(p, ChangeQuery { head: one, base: .None }, 0)?)?
+                assert first.base is .None && first.files.len() == 5 && first.files[0].kind == "added"
+
+                let file = bs.vcs.VersionControl.find(repo, two, at("a.rs"))? ?? { return }
+                assert file_lines(p, file.id, at("a.rs"), 2, 3)?.starts_with("{\"from\":2,\"total\":5,\"code\":{\"lines\":[\"let x = 3;\",\"*/\"],\"marks\":[[0,10,7],")
+                assert file_lines(p, file.id, at("a.rs"), 9, 3)? == "{\"from\":9,\"total\":5,\"code\":{\"lines\":[],\"marks\":[]}}"
+            }
+        }
+    }
+}
+
+test "histories are kept in pages" {
+    provide { TestMachine } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000) } {
+            let tmp = std.r#test.TempDir.with_prefix("browse")?
+            defer { tmp.close()? }
+            let repo = bs.vcs.VersionControl.create(tmp.join("r.git")?, bs.vcs.RefName.branch("main") ?? { return }, .Sha1)?
+            let all: Vec<bs.vcs.ObjectId> = []
+            let last: Option<bs.vcs.ObjectId> = .None
+            for i in 0u64..103 {
+                last = .Some(made(repo, last, if i == 0 { "" } else { "commit $i\n\nbody" }, [put("f$i", "x")])?)
+                if last is .Some(id) { all.push(id) }
+            }
+            let tip = all[102]
+            let p = Place { git: repo, key: "k" }
+            let trail = Trail { tips: [tip], path: bs.vcs.TreePath.top() }
+            let first = steps(p, trail, 0, false)?
+            assert first.steps.len() == 100 && first.more && first.is_ordered && !first.is_cut && first.steps[0].id == tip.hex()
+            let asked = Cache.state().misses
+            // The first question brought this one along.
+            let second = steps(p, trail, 100, false)?
+            assert Cache.state().misses == asked && second.steps.len() == 3 && !second.more && second.steps[2].parents.is_empty()
+            assert steps(p, trail, 200, false)?.steps.is_empty()
+            let part = steps(p, Trail { tips: [tip], without: .Some(all[100]), path: bs.vcs.TreePath.top() }, 0, false)?
+            assert part.steps.len() == 2 && !part.more
+            assert steps(p, Trail { tips: [tip], path: at("f3"), follow: true }, 0, false)?.steps[0].path == .Some("f3")
+            assert kind_at(p, tip, at("f3"))? == "file" && kind_at(p, tip, at("x"))? == ""
+
+            assert relation(p, all[5], tip)? == Relation { merge_base: .Some(all[5].hex()), ahead: 97, behind: 0 }
+            assert whole(p, all[0])?.message == "" && whole(p, all[1])?.message == "commit 1\n\nbody"
+
+            bs.vcs.VersionControl.change_refs(p.git, [bs.vcs.RefChange { name: bs.vcs.RefName.branch("old") ?? { return }, before: .Missing, after: .Some(all[1]) }], "test")?
+            let tips = graph_tips(p, 7, .Some(tip), 10)?
+            assert tips.list() == [tip, all[1]].to_vec() && tips.branches == 1 && tips.name == name_of([tip, all[1]])
+            assert tips_named(p, tips.name) == .Some(tips) && tips_named(p, "../x") is .None
+        }
+    }
+}

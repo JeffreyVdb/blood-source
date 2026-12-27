@@ -49,6 +49,9 @@ pub struct FilePart {
 /// How much of a file says whether it is binary.
 priv const LOOK_BYTES: u64 = 8000
 
+/// Whether Git takes a file with this content for binary.
+pub fn is_binary(bytes: [u8]) -> bool { has_byte(bytes[0..std.num.min(bytes.len(), LOOK_BYTES)], 0) }
+
 /// What `cat-file` says about an object before its content.
 @derive(Copy)
 priv struct Head {

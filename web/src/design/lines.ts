@@ -43,7 +43,7 @@ function widthOf(line: string): number {
 }
 
 /** The classes behind the numbers in `marks`: docs/WEB.md. */
-const CLASSES = ['', 'kw', 'ty', 'at', 'fn', 'st', 'nu', 'co'];
+export const CLASSES = ['', 'kw', 'ty', 'at', 'fn', 'st', 'nu', 'co'];
 
 /** One line with its colours, as elements. Text stays text. */
 export function paintLine(into: Node, line: string, marks: number[] = []) {

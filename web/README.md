@@ -59,6 +59,10 @@ In `src/design/`. The comment above each says how it behaves.
 | `<Tabs>`, `<Pages page more>`, `<Empty title>`                                                                             | Parts of something, `?page=`, nothing here yet                                                                                                           |
 | `<RowsShape>`, `<CodeShape>`, `<TextShape>`                                                                                | For `waiting`                                                                                                                                            |
 | `<TextField>`, `<TextArea>`, `<SelectField>`, `<Choices>`, `<NameField>`, `<PasswordField>`, `<FormError>`, `<SendButton>` | Forms, with `createForm` below                                                                                                                           |
+| `<Diff repo diff ignoresSpace>` in `features/diff/`                                                                        | Every diff. `#path:R10-R12` in the address leads to lines, `L` are those of the old file                                                                 |
+| `<CommitRow>`, `<CommitList>` in `features/commits/`                                                                       | Commits, with the graph or without                                                                                                                       |
+| `<RefSwitcher>` in `features/repository/`                                                                                  | Choosing a branch or tag                                                                                                                                 |
+| `whenNear(element, then)`, `isPhone()`, `usePatience(lacks)`                                                               | Work for what is near the screen, narrow windows, and what an answer left out                                                                            |
 | `<Icon name>`, `<FileIcon kind>`, `<State name word>`, `<CopyButton text label>`, `toast(words)`                           | A toast says what was done. Errors stay where they happened                                                                                              |
 
 A form checks, sends once at a time, puts errors at their field and moves the focus there:
@@ -83,7 +87,7 @@ const { busy, at, submit } = createForm<'name'>({
 These need the installed Chrome, and a binary with the interface in it (`scripts/build --dev`).
 
 ```sh
-tests/web/run.py build/linux-x64-dev/blood-source     # the tests in pages.mjs, source.mjs and people.mjs
+tests/web/run.py build/linux-x64-dev/blood-source     # the tests in all .mjs files of tests/web
 tests/web/shoot.py /ada/engine /ada/engine/branches   # pictures at 1440 and 390, in build/pictures
 tests/web/shoot.py --as bo --press t --press type:pump --width 320 /ada/engine
 ```

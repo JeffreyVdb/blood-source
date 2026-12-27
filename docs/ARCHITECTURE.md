@@ -46,7 +46,7 @@ In `server/src/`, one directory per namespace:
 | `bs.repositories` | Finding, listing, creating, changing, deleting and purging repositories, and their directories | 2 |
 | `bs.pushes` | The record of every change of a ref | 2 |
 | `bs.edits` | Changes files without a clone: a commit, and a branch that moves to it | 2 |
-| `bs.browse` | What pages show of a repository: directories, files with colours, READMEs, licences, blame. With a bounded cache in memory. It knows nothing of rights: ask only after `repository_at` | 3 |
+| `bs.browse` | What pages show of a repository: directories, files with colours, READMEs, licences, blame, histories in the order of a graph, diffs with their changed words, distances between branches. With a bounded cache in memory. It knows nothing of rights: ask only after `repository_at` | 3 |
 | `bs.oversight` | What administrators see of the whole server: counts, repositories that could not be packed or counted | 3 |
 | `bs.maintenance` | Packing repositories in the background, and deleting what has expired: old sessions, purged repositories, leftovers | 2 |
 | `bs.activity` | Counting commits by address and day in the background, and answering when an account was active | 3 |
@@ -154,6 +154,7 @@ After an I/O error or damage in the file the database stops writing until the ne
 | `/api/v1/...` | Compatible with Forgejo, see [COMPATIBILITY.md](COMPATIBILITY.md) |
 | `/api/blood-source/v1/page/...` | The data of the page at the same address, for our own interface only. See [WEB.md](WEB.md) |
 | `/api/blood-source/v1/...` | Our own API, for what Forgejo has no address for |
+| `/{owner}/{repo}/commit/{id}.diff`, `.patch` | A commit as text, at the addresses of Forgejo |
 | `/user/login`, `/invite#<code>` | The pages for signing in and for accepting an invitation. The code stays in the browser: no address that is requested ever has it |
 | `/user/oauth2/oidc`, `/user/oauth2/oidc/callback` | To the identity provider and back, with the addresses of Forgejo. See [SIGN-IN.md](SIGN-IN.md) |
 | `/assets/...` | Embedded files with a hash in their name, cached for a year |

@@ -1,0 +1,214 @@
+/// Which words differ between lines that took the place of others.
+namespace bs.browse
+
+/// Longer blocks are not compared: somebody wrote them anew.
+priv const MOST_WORDS: u64 = 1500
+/// Nor are blocks that differ in more words than this.
+priv const MOST_EDITS: u64 = 160
+/// How much one diff may cost, in steps. Some tens of milliseconds.
+pub const WORK: u64 = 12_000_000
+
+@derive(Copy)
+priv struct Piece {
+    /// In the text of its line.
+    priv from: u64,
+    priv to: u64,
+    priv line: u64,
+}
+
+/// The words of `old` and `new`, two groups of lines, that the other does not have. Nothing for a line
+/// that differs as a whole. Each line has start and length of its runs, one behind the other, in UTF-16
+/// units. `work` is what may still be done, and goes down.
+pub fn changed_words(old: [str], new: [str], mut work: u64) -> (Vec<Vec<u32>>, Vec<Vec<u32>>) {
+    let none = ([Vec<u32>.new() for _ in old], [Vec<u32>.new() for _ in new])
+    if old.is_empty() || new.is_empty() { return none }
+    let (a, b) = (words_of(old), words_of(new))
+    if a.is_empty() || b.is_empty() || a.len() > MOST_WORDS || b.len() > MOST_WORDS { return none }
+    let cost = std.num.min(a.len() + b.len(), 2 * MOST_EDITS) * std.num.min(a.len() + b.len(), MOST_EDITS) + a.len() + b.len()
+    if cost > work { work = 0; return none }
+    work -= cost
+    let same_a: Vec<bool> = [false for _ in a]
+    let same_b: Vec<bool> = [false for _ in b]
+    if !match_words(old, new, a, b, mut same_a, mut same_b) { return none }
+    // Lines that have little in common are only confusing with their few common words marked.
+    if 2 * common(old, a, same_a) < std.num.min(letters(old, a), letters(new, b)) { return none }
+    (runs_of(old, a, same_a), runs_of(new, b, same_b))
+}
+
+priv fn kind_of_byte(c: u8) -> u8 {
+    if c == ' ' || c == '\t' || c == '\r' { 1 } else if std.text.is_ascii_alnum(c) || c == '_' || c >= 0x80 { 2 } else { 0 }
+}
+
+/// Names and numbers, blanks, and every other sign by itself.
+priv fn words_of(lines: [str]) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    for i in 0..lines.len() {
+        let text: [u8] = lines[i]
+        let at: u64 = 0
+        while at < text.len() {
+            let kind = kind_of_byte(text[at])
+            let to = at + 1
+            while kind != 0 && to < text.len() && kind_of_byte(text[to]) == kind { to += 1 }
+            out.push(Piece { from: at, to, line: i })
+            if out.len() > MOST_WORDS { return out }
+            at = to
+        }
+    }
+    out
+}
+
+priv fn text_of_word(lines: [str], w: Piece) -> view str { lines[w.line][w.from..w.to] }
+
+/// Finds a longest common part with Myers' method, and marks what is in it. `false` if more differs
+/// than is worth it.
+priv fn match_words(old: [str], new: [str], a: [Piece], b: [Piece], mut same_a: Vec<bool>, mut same_b: Vec<bool>) -> bool {
+    let start: u64 = 0
+    while start < a.len() && start < b.len() && text_of_word(old, a[start]) == text_of_word(new, b[start]) {
+        same_a[start] = true
+        same_b[start] = true
+        start += 1
+    }
+    let (n, m) = (a.len(), b.len())
+    while n > start && m > start && text_of_word(old, a[n - 1]) == text_of_word(new, b[m - 1]) {
+        n -= 1
+        m -= 1
+        same_a[n] = true
+        same_b[m] = true
+    }
+    if n == start || m == start { return true }
+    // Same words have the same number, so that the steps below compare numbers.
+    let numbers: std.Map<str, u32> = std.Map.new()
+    let x: Vec<u32> = []
+    let y: Vec<u32> = []
+    for i in start..n { x.push(number_of(mut numbers, text_of_word(old, a[i]))) }
+    for i in start..m { y.push(number_of(mut numbers, text_of_word(new, b[i]))) }
+
+    let (across, down) = (x.len().to_i64(), y.len().to_i64())
+    let most = std.num.min<i64>(across + down, MOST_EDITS.to_i64())
+    // How far each diagonal got, shifted by `most + 1`, and what it was before each round.
+    let far: Vec<i64> = [0i64 for _ in 0..(2 * most + 3)]
+    let before: Vec<Vec<i64>> = []
+    let shift = most + 1
+    for d in 0i64..(most + 1) {
+        before.push(far[(shift - d - 1).to_u64()..(shift + d + 2).to_u64()].to_vec())
+        let k = 0 - d
+        while k <= d {
+            let at = (shift + k).to_u64()
+            let i = if k == 0 - d || (k != d && far[at - 1] < far[at + 1]) { far[at + 1] } else { far[at - 1] + 1 }
+            let j = i - k
+            while i < across && j >= 0 && j < down && x[i.to_u64()] == y[j.to_u64()] { i += 1; j += 1 }
+            far[at] = i
+            if i >= across && j >= down {
+                go_back(before, d, across, down, start, mut same_a, mut same_b)
+                return true
+            }
+            k += 2
+        }
+    }
+    false
+}
+
+priv fn number_of(mut numbers: std.Map<str, u32>, word: view str) -> u32 {
+    if numbers.lookup_str(word) is .Some(n) { return n }
+    let n = numbers.len().to_u32()
+    numbers.insert(word.to_owned(), n)
+    n
+}
+
+/// From the end to the start, along what every round knew.
+priv fn go_back(before: Vec<Vec<i64>>, rounds: i64, across: i64, down: i64, start: u64, mut same_a: Vec<bool>, mut same_b: Vec<bool>) {
+    let (i, j) = (across, down)
+    let d = rounds
+    while d >= 0 {
+        // `far` of the diagonals from `-d - 1` to `d + 1`.
+        let far = before[d.to_u64()].view_of()
+        let k = i - j
+        let at = (k + d + 1).to_u64()
+        let is_down = k == 0 - d || (k != d && far[at - 1] < far[at + 1])
+        let from_i = if is_down { far[at + 1] } else { far[at - 1] }
+        let from_j = from_i - (if is_down { k + 1 } else { k - 1 })
+        let to_i = if d == 0 { 0 } else if is_down { from_i } else { from_i + 1 }
+        while i > to_i && j > 0 {
+            i -= 1
+            j -= 1
+            same_a[start + i.to_u64()] = true
+            same_b[start + j.to_u64()] = true
+        }
+        if d == 0 { return }
+        i = from_i
+        j = from_j
+        d -= 1
+    }
+}
+
+priv fn is_blank(lines: [str], w: Piece) -> bool { kind_of_byte(lines[w.line].byte(w.from)) == 1 }
+
+priv fn letters(lines: [str], all: [Piece]) -> u64 {
+    let n: u64 = 0
+    for w in all { if !is_blank(lines, w) { n += w.to - w.from } }
+    n
+}
+
+priv fn common(lines: [str], all: [Piece], same: [bool]) -> u64 {
+    let n: u64 = 0
+    for i in 0..all.len() { if same[i] && !is_blank(lines, all[i]) { n += all[i].to - all[i].from } }
+    n
+}
+
+/// The runs of words that are not the same. What stands between two of them belongs to them if it is
+/// only a blank or a sign.
+priv fn runs_of(lines: [str], all: [Piece], same: [bool]) -> Vec<Vec<u32>> {
+    let out = [Vec<u32>.new() for _ in lines]
+    let i: u64 = 0
+    while i < all.len() {
+        let line = all[i].line
+        let end = i
+        while end < all.len() && all[end].line == line { end += 1 }
+        out[line] = runs_in(lines[line], all[i..end], same[i..end])
+        i = end
+    }
+    out
+}
+
+priv fn runs_in(text: str, words: [Piece], same: [bool]) -> Vec<u32> {
+    let runs: Vec<(u64, u64)> = []
+    let has_same = false
+    for i in 0..words.len() {
+        let w = words[i]
+        if same[i] {
+            if kind_of_byte(text.byte(w.from)) != 1 { has_same = true }
+            continue
+        }
+        let last = runs.len()
+        if last > 0 && w.from - runs[last - 1].1 <= 2 && !has_name(text, runs[last - 1].1, w.from) { runs[last - 1].1 = w.to } else { runs.push((w.from, w.to)) }
+    }
+    let out = Vec<u32>.new()
+    // All of the line is new, which its sign and colour say already.
+    if !has_same { return out }
+    let at: u64 = 0
+    let units: u64 = 0
+    for (from, to) in runs {
+        units += units_in(text, at, from)
+        let length = units_in(text, from, to)
+        out.push(units.to_u32())
+        out.push(length.to_u32())
+        units += length
+        at = to
+    }
+    out
+}
+
+priv fn has_name(text: str, from: u64, to: u64) -> bool {
+    for i in from..to { if kind_of_byte(text.byte(i)) == 2 { return true } }
+    false
+}
+
+/// UTF-16 units, as JavaScript counts.
+priv fn units_in(text: str, from: u64, to: u64) -> u64 {
+    let n: u64 = 0
+    for i in from..to {
+        let b = text.byte(i)
+        if b < 0x80 || b >= 0xc0 { n += if b >= 0xf0 { 2 } else { 1 } }
+    }
+    n
+}
