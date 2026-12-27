@@ -155,6 +155,8 @@ Text from a client cannot start a new line, fake a log field, or send terminal c
 
 Colours appear on a terminal only. Set `NO_COLOR=1` to turn them off.
 
+Under quiet traffic each log line is written to standard error before the call returns. Under concurrent bursts or a slow standard-error consumer, lines are batched in memory (up to 1 MiB for `trace`, `debug` and `info`, plus a separate 4 MiB reserve and synchronous fallback for `warn` and `error`) so a slow log consumer cannot stall requests; lower-priority lines shed while standard error is full are counted and reported as a warning once writing resumes. Orderly shutdown (`SIGTERM` or `SIGINT`) flushes all buffered lines before exit. On an abrupt `kill -9` (`SIGKILL`) or power loss, log lines still in that in-memory buffer — typically recent lines from the last burst or roughly the last second before the kill — may be missing from standard error. Database and repository durability are unaffected.
+
 ## Exit codes
 
 | Code | Meaning |

@@ -610,3 +610,60 @@ test "overflow inflight reservation spawns second worker even if first already d
         std.sync.Channel.close_drain(move spawn_req) { move _ => () }
     }
 }
+
+test "overflow stall detector triggers at OVERFLOW_STALL_NS without clock dependence" {
+    provide { std.sys.Host, Io.Memory, TestSite } {
+        let config = Config { workers: 8, exchanges: 1, downloads: 1, costly: 1 }
+        let control = std.sync.Shared.new<Control>(new_control(places_of(config)))
+        defer release_control(move control)
+        let lot = Lot {
+            slots: Vec.new_linear<Option<Parked>>(), free: [], lanes: new_lanes(config),
+            overflow_short: new_call_queue(), soft_workers: 4, max_overflow: 4,
+        }
+        let hub = Hub {
+            short: std.sync.Channel.new<Call>(16),
+            short_overflow: std.sync.Channel.new<Call>(16),
+            exchanges: std.sync.Channel.new<Call>(16),
+            downloads: std.sync.Channel.new<Call>(16),
+            costly: std.sync.Channel.new<Call>(16),
+            returned: std.sync.Channel.new<Parked>(16),
+            spawn_req: std.sync.Channel.unbounded<WorkerKind>(),
+        }
+        let p0 = Patience { ms: 1000, min_bytes: 1 }
+        let c = Call {
+            link: Link { fd: .None, poll: .None, control: control.share(), script: Script {}, reading: p0, writing: p0 },
+            peer: .None, limits: limits_of(config), rest: std.bytes.Bytes.new(), req: blank_request(), serial: 1,
+        }
+        // Empty queue: never stalled.
+        refresh_stall(mut lot, hub, control, 1_000_000)
+        assert lot.stalled_since_ns == 0 && !is_primary_stalled(lot, control, 1_000_000 + OVERFLOW_STALL_NS)
+        // Enqueue one item before primary workers have bumped `primary_busy`.
+        match hub.short.try_send(move c) {
+            .Ok(_) => (),
+            .Err(.Full { item }) | .Err(.Closed { item }) => { close_call(move item); assert false },
+        }
+        refresh_stall(mut lot, hub, control, 1_000_000)
+        assert lot.stalled_since_ns == 1_000_000
+        // Before `primary_busy >= soft_workers`: not stalled even after OVERFLOW_STALL_NS.
+        assert !is_primary_stalled(lot, control, 1_000_000 + OVERFLOW_STALL_NS)
+        // Once all primary workers are busy: not stalled 1 ns early, stalled right at OVERFLOW_STALL_NS.
+        control.with { ctl => ctl.primary_busy.value.store(4, .Release) }
+        assert !is_primary_stalled(lot, control, 1_000_000 + OVERFLOW_STALL_NS - 1)
+        assert is_primary_stalled(lot, control, 1_000_000 + OVERFLOW_STALL_NS)
+        // Progress on `primary_done` resets the stall window cleanly.
+        let _ = control.with { ctl => ctl.primary_done.value.fetch_add(1, .Release) }
+        refresh_stall(mut lot, hub, control, 1_000_000 + OVERFLOW_STALL_NS)
+        assert !is_primary_stalled(lot, control, 1_000_000 + OVERFLOW_STALL_NS)
+        let Lot { slots, overflow_short, .. } = move lot
+        drop_call_queue(move overflow_short)
+        for s in move slots { if move s is .Some(p) { drop_parked(move p, control) } }
+        let Hub { short, short_overflow, exchanges, downloads, costly, returned, spawn_req } = move hub
+        std.sync.Channel.close_drain(move short) { move x => close_call(move x) }
+        std.sync.Channel.close_drain(move short_overflow) { move x => close_call(move x) }
+        std.sync.Channel.close_drain(move exchanges) { move x => close_call(move x) }
+        std.sync.Channel.close_drain(move downloads) { move x => close_call(move x) }
+        std.sync.Channel.close_drain(move costly) { move x => close_call(move x) }
+        std.sync.Channel.close_drain(move returned) { move p => let Parked { call, .. } = move p; close_call(move call) }
+        std.sync.Channel.close_drain(move spawn_req) { move _ => () }
+    }
+}

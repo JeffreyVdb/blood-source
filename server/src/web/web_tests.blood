@@ -575,3 +575,98 @@ test "timed-out last_change does not cache partial dir page and allows patient r
         }
     }
 }
+
+priv fn site_send(who: Who, method: str, path: str, body: str) -> httpd.Reply needs { httpd.Io, httpd.Site } fails { http.RouteConflict } {
+    let r = httpd.Request.new(method, path).with_header(who.header, who.value).with_header("Sec-Fetch-Site", "same-origin")
+    (if body == "" { r } else { r.with_body(std.bytes.of_str(body)) }).send()?
+}
+
+test "cached pages never leak after private, access loss, rename, transfer, or delete" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web-cache-iso")?
+        defer { tmp.close()? }
+        let data = tmp.join("data")?
+        let store = bs.store.open(data, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+        let v = settle_village(db, data)?
+        let setup = Setup { data: data.clone() }
+        provide {
+            NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live,
+            bs.browse.Cache.Live(8_388_608), bs.browse.Answers.Nowhere, Large.Live, bs.setup.Door.Live, NoVault, NoWire, NoPayloads,
+            Site(db, setup),
+        } {
+            let initial = site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square", "")?
+            assert initial.status == 200
+            let commit = std.json.Cursor.new(initial.body).field("point")?.field("commit")?.as_str()?
+            let paths: Vec<str> = [
+                "/api/blood-source/v1/page/bob/square",
+                "/api/blood-source/v1/page/bob/square/src/branch/main/dir",
+                "/api/blood-source/v1/page/bob/square/src/branch/main/dir/a.txt",
+                "/api/blood-source/v1/page/bob/square/blame/branch/main/dir/a.txt",
+                "/api/blood-source/v1/page/bob/square/licence",
+                "/api/blood-source/v1/repos/bob/square/diff?head=$commit",
+            ]
+            // 1. Warm the shared page cache for stranger, Carol, and Dave, and confirm hits.
+            for p in paths {
+                assert site_send(stranger(), "GET", p, "")?.status == 200
+                assert site_send(v.town.carol, "GET", p, "")?.status == 200
+                assert site_send(v.dave, "GET", p, "")?.status == 200
+            }
+            let hits_before = bs.browse.Cache.state().hits
+            for p in paths { assert site_send(stranger(), "GET", p, "")?.status == 200 }
+            assert bs.browse.Cache.state().hits > hits_before
+
+            // 2. Make repository private: stranger and Carol must get 404, never cached 200.
+            assert site_send(v.town.bob, "PATCH", "/api/v1/repos/bob/square", r#"{"private":true}"#)?.status == 200
+            for p in paths {
+                assert site_send(stranger(), "GET", p, "")?.status == 404
+                assert site_send(v.town.carol, "GET", p, "")?.status == 404
+                assert site_send(v.dave, "GET", p, "")?.status == 200
+            }
+
+            // 3. Revoke collaborator Dave's access: Dave must immediately get 404.
+            assert site_send(v.town.bob, "DELETE", "/api/v1/repos/bob/square/collaborators/dave", "")?.status == 204
+            for p in paths {
+                assert site_send(v.dave, "GET", p, "")?.status == 404
+            }
+
+            // 4. Rename `bob/square` -> `bob/square2`: authorized user gets 307 redirect (never
+            // cached 200), unauthorized users still get 404, and new path shows updated name.
+            assert site_send(v.town.bob, "PATCH", "/api/v1/repos/bob/square", r#"{"name":"square2"}"#)?.status == 200
+            for p in paths {
+                let moved = site_send(v.town.bob, "GET", p, "")?
+                assert moved.status == 307 && (moved.header("Location") ?? "").contains("/bob/square2")
+                assert site_send(stranger(), "GET", p, "")?.status == 404
+                assert site_send(v.dave, "GET", p, "")?.status == 404
+            }
+            let renamed = site_send(v.town.bob, "GET", "/api/blood-source/v1/page/bob/square2", "")?
+            assert renamed.status == 200 && std.json.Cursor.new(renamed.body).field("repo")?.field("name")?.as_str()? == "square2"
+
+            // 5. Transfer `bob/square2` -> `acme/square2`: old owner path redirects authorized user
+            // (never cached 200) and 404s unauthorized users; new path shows `acme`.
+            assert site_send(v.town.bob, "POST", "/api/v1/repos/bob/square2/transfer", r#"{"new_owner":"acme"}"#)?.status == 202
+            let old_owner = site_send(v.town.bob, "GET", "/api/blood-source/v1/page/bob/square2", "")?
+            assert old_owner.status == 307 && (old_owner.header("Location") ?? "").contains("/acme/square2")
+            assert site_send(stranger(), "GET", "/api/blood-source/v1/page/bob/square2", "")?.status == 404
+            let transferred = site_send(v.town.bob, "GET", "/api/blood-source/v1/page/acme/square2", "")?
+            assert transferred.status == 200 && std.json.Cursor.new(transferred.body).field("repo")?.field("owner")?.as_str()? == "acme"
+
+            // 6. Delete `acme/square2`: even owner and site admin must get 404, never cached 200.
+            let acme_paths: Vec<str> = [
+                "/api/blood-source/v1/page/acme/square2",
+                "/api/blood-source/v1/page/acme/square2/src/branch/main/dir",
+                "/api/blood-source/v1/page/acme/square2/src/branch/main/dir/a.txt",
+                "/api/blood-source/v1/page/acme/square2/blame/branch/main/dir/a.txt",
+                "/api/blood-source/v1/page/acme/square2/licence",
+                "/api/blood-source/v1/repos/acme/square2/diff?head=$commit",
+            ]
+            for p in acme_paths { assert site_send(v.town.bob, "GET", p, "")?.status == 200 }
+            assert site_send(v.town.bob, "DELETE", "/api/v1/repos/acme/square2", "")?.status == 204
+            for p in acme_paths {
+                assert site_send(v.town.bob, "GET", p, "")?.status == 404
+                assert site_send(v.town.ada, "GET", p, "")?.status == 404
+            }
+        }
+    }
+}

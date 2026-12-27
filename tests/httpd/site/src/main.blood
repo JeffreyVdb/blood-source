@@ -73,6 +73,8 @@ priv const INJECT: u32 = 13
 priv const EMPTY: u32 = 14
 priv const PAGE: u32 = 15
 priv const UPLOAD: u32 = 16
+priv const REFLECT: u32 = 17
+priv const REFLECT_POST: u32 = 18
 
 priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -94,6 +96,8 @@ priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
         b.add(.Get, "/inject", INJECT)?
         b.add(.Get, "/empty", EMPTY)?
         b.add(.Get, "/page/{bytes}", PAGE)?
+        b.add(.Get, "/reflect", REFLECT)?
+        b.add(.Post, "/reflect", REFLECT_POST, http.RoutePolicy { max_body: .Some(65_536) })?
     }
 
     fn handle(mut call: httpd.Call) fails { httpd.Error } {
@@ -187,6 +191,26 @@ priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
                 call.reply(http.Response.text(200, "$taken\n").with_header("X-Reply", value))?
             },
             EMPTY => call.reply(http.Response.empty(204))?,
+            REFLECT | REFLECT_POST => {
+                let secret = call.header("X-Secret") ?? ""
+                if call.query("set") == .Some("1") {
+                    let _ = call.set_header("X-Client-Only", secret)
+                }
+                if call.query("fail") == .Some("mid") {
+                    let _ = call.set_header("X-Leak", secret)
+                    call.start_sized(200, http.HeaderBuf.new(), 4096)?
+                    call.write(std.bytes.of_str("MID-$secret-"))?
+                    call.flush()?
+                    fail httpd.Error.ClientGone
+                }
+                let body = if call.route_id() == REFLECT_POST {
+                    std.text.from_utf8_lossy(call.read_all(65_536)?)
+                } else {
+                    ""
+                }
+                let out = "m=${http.method_name(call.method())}|p=${call.raw_path()}|r=${call.route()}|q=${call.query("q") ?? ""}|h=$secret|b=$body"
+                call.reply(http.Response.text(200, out))?
+            },
             _ => (),
         }
     }
