@@ -32,6 +32,8 @@ priv enum Progress {
 priv struct CallLimits {
     priv max_body: u64,
     priv max_drain: u64,
+    priv body_ms: u64,
+    priv write_ms: u64,
 }
 
 /// One request and its reply. The handler borrows it from the server. Everything that reads from
@@ -180,6 +182,13 @@ pub fn Call.body_len(c: Call) -> Option<u64> {
 
 /// Replaces the limit on this request's body. `None` accepts any length.
 pub fn Call.limit_body(mut c: Call, max: Option<u64>) { c.max_body = max }
+
+/// Replaces [[Config.body_ms]] and [[Config.write_ms]] for this request, for clients that are
+/// silent for good reasons.
+pub fn Call.limit_wait(mut c: Call, ms: u64) {
+    c.link.reading.ms = ms
+    c.link.writing.ms = ms
+}
 
 /// Appends at most `max` bytes of the body to `into`, waiting for the client if none are there.
 /// Returns how many, and `0` only at the end. The first read is what makes the server send

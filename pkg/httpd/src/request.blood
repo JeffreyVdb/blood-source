@@ -104,7 +104,7 @@ priv fn play(r: Request, router: http.Router, config: Config) -> (std.bytes.Byte
             writing: Patience { ms: config.write_ms, min_bytes: config.min_progress },
         },
         peer: .None,
-        limits: CallLimits { max_body: config.max_body, max_drain: config.max_drain },
+        limits: limits_of(config),
         rest: std.bytes.Bytes.new(),
         req: blank_request(),
     }

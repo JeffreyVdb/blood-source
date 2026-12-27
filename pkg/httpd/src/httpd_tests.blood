@@ -294,6 +294,13 @@ test "ambiguous requests are refused and end the connection" {
     }
 }
 
+test "a head with bare line feeds is refused without waiting for more" {
+    provide { Io.Memory, TestSite } {
+        assert Request.raw("GET / HTTP/1.1\nHost: a\n\n").send()?.status == 400
+        assert Request.raw("\nGET / HTTP/1.1\r\n").send()?.status == 400
+    }
+}
+
 test "bad chunks end the connection" {
     provide { Io.Memory, TestSite } {
         let head = "POST /default HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n"

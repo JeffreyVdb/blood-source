@@ -103,10 +103,8 @@ priv fn renew(mut c: Call, move req: http.Request) needs { Io } {
     c.status = 0
     c.sent = 0
     c.wired = false
-    c.link.reading.spent_ns = 0
-    c.link.reading.moved = 0
-    c.link.writing.spent_ns = 0
-    c.link.writing.moved = 0
+    c.link.reading = Patience { ms: c.limits.body_ms, min_bytes: c.link.reading.min_bytes }
+    c.link.writing = Patience { ms: c.limits.write_ms, min_bytes: c.link.writing.min_bytes }
 }
 
 /// Runs the handler for one request and settles the connection. Returns whether another request
