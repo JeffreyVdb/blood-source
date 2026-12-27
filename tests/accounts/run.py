@@ -390,7 +390,7 @@ class Fj(Case):
         self.assertNotIn("bob", self.fj("org", "members", "acme"))
 
 
-def main(module=__name__):
+def main(module=__name__, first=()):
     """Runs the tests of `module`. Other files that take `Case` from here call it with their own."""
     global BINARY
     words = sys.argv[1:]
@@ -409,6 +409,9 @@ def main(module=__name__):
              if not words[1:] or any(name in t.id() for name in words[1:])]
     if not tests:
         sys.exit("no test has such a name")
+    if first:
+        rank = {name: i for i, name in enumerate(first)}
+        tests.sort(key=lambda t: rank.get(t.id().split(".", 1)[1], len(rank)))
 
     def one(test):
         result, began = unittest.TestResult(), time.monotonic()

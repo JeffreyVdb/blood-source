@@ -11,7 +11,11 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, extname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { brotliCompressSync, constants, gzipSync } from 'node:zlib';
+import { promisify } from 'node:util';
+import { brotliCompress, constants, gzip as gzipCallback } from 'node:zlib';
+
+const gzipAsync = promisify(gzipCallback);
+const brotliAsync = promisify(brotliCompress);
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const dist = join(root, 'web', 'dist');
@@ -66,14 +70,14 @@ function builtFiles() {
   return files.sort(([a], [b]) => (a < b ? -1 : 1));
 }
 
-function gzip(bytes) {
-  const packed = gzipSync(bytes, { level: 9, memLevel: 9 });
+async function gzip(bytes) {
+  const packed = await gzipAsync(bytes, { level: 9, memLevel: 9 });
   packed[9] = 255; // The header names the operating system. Say "unknown", so that all of them agree.
   return packed;
 }
 
 function brotli(bytes) {
-  return brotliCompressSync(bytes, {
+  return brotliAsync(bytes, {
     params: {
       [constants.BROTLI_PARAM_QUALITY]: constants.BROTLI_MAX_QUALITY,
       [constants.BROTLI_PARAM_LGWIN]: constants.BROTLI_MAX_WINDOW_BITS,
@@ -104,14 +108,20 @@ const data = [];
 const table = [];
 const total = [0, 0, 0];
 
-files.forEach(([path, plain], id) => {
-  const type = TYPES[extname(path)];
-  if (!type) stop(`No content type for ${path}. Add one to the list in scripts/pack-web.`);
-  if (!/^[\w./-]+$/.test(path)) stop(`${path} has characters that an address would need to escape.`);
+const packed = await Promise.all(
+  files.map(async ([path, plain]) => {
+    const type = TYPES[extname(path)];
+    if (!type) stop(`No content type for ${path}. Add one to the list in scripts/pack-web.`);
+    if (!/^[\w./-]+$/.test(path)) stop(`${path} has characters that an address would need to escape.`);
+    const [gz, br] = await Promise.all([gzip(plain), brotli(plain)]);
+    return { path, type, plain, gz, br };
+  }),
+);
 
+packed.forEach(({ path, type, plain, gz, br }, id) => {
   // Vite puts a hash of the content into every name in assets/, and nothing else goes there.
   const immutable = path.startsWith('/assets/') ? 1 : 0;
-  const forms = [plain, gzip(plain), brotli(plain)].map((form, i) =>
+  const forms = [plain, gz, br].map((form, i) =>
     i === 0 || form.length < plain.length * WORTH_IT ? form : undefined,
   );
   const cells = forms.map((form, i) => {

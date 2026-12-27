@@ -45,7 +45,7 @@ fi
 exec "{shutil.which("git")}" "$@"
 """)
         git.chmod(0o755)
-        World.__init__(self, top, people=example.PEOPLE, config=f'[git]\nprogram = "{git}"\n[cache]\nmemory_mb = 0\n', ssh=False)
+        World.__init__(self, top, people=example.PEOPLE, config=f'[git]\nprogram = "{git}"\n[cache]\nmemory_mb = 0\n', ssh=False, passwords=True)
         self.start()
         self.sessions = {name: self.sign_in(name) for name in example.PEOPLE}
         self.add("ada", "lines", "Two lines", False, two_lines())

@@ -242,5 +242,86 @@ class Texts(Case):
         self.assertIn("[`[Öþéñ ${say(v.name)} `, v.link('ñöŵ'), ' ~~~~]']", code)
         self.assertIn("'en-XA'", (self.dir / "build/texts-en-XA/language.ts").read_text(encoding="utf-8"))
 
+
+class CiWorkflow(Case):
+    def copy_repo_layout(self):
+        self.write(".github/workflows/ci.yml", (ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
+        for suite in (ROOT / "tests").glob("*/run.py"):
+            self.write(f"tests/{suite.parent.name}/run.py", "")
+        for mjs in (ROOT / "tests/web").glob("*.mjs"):
+            if '"node:test"' in mjs.read_text(encoding="utf-8"):
+                self.write(f"tests/web/{mjs.name}", 'import { it } from "node:test";\n')
+
+    def check_ci(self):
+        return self.run_it("python3", "-I", "scripts/lib/check_ci.py", "--root", str(self.dir))
+
+    def test_real_workflow_covers_everything(self):
+        self.copy_repo_layout()
+        r = self.check_ci()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("external suites on both targets", r.stdout)
+
+    def test_unassigned_suite_fails(self):
+        self.copy_repo_layout()
+        ci = self.dir / ".github/workflows/ci.yml"
+        # Use explicit EXTERNAL_SUITES so a new suite is not picked up by wildcard.
+        ci.write_text("""name: CI
+jobs:
+  all:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - run: scripts/check parts format shell workflows vendor lock check lint colors texts web notices test asan ubsan tsan build binary smoke
+      - env:
+          EXTERNAL_SUITES: accounts cli
+        run: scripts/check external
+""", encoding="utf-8")
+        for p in list((self.dir / "tests").glob("*/run.py")):
+            if p.parent.name not in ("smoke", "accounts", "cli"):
+                p.unlink()
+        for p in list((self.dir / "tests/web").glob("*.mjs")):
+            p.unlink()
+        self.assertEqual(self.check_ci().returncode, 0)
+        self.write("tests/mystery/run.py", "")
+        self.fails(self.check_ci(), "mystery")
+
+    def test_unassigned_web_file_fails(self):
+        self.copy_repo_layout()
+        ci = self.dir / ".github/workflows/ci.yml"
+        ci.write_text("""name: CI
+jobs:
+  base:
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      matrix:
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
+    steps:
+      - run: scripts/check parts format shell workflows vendor lock check lint colors texts web notices test asan ubsan tsan build binary smoke
+      - env:
+          EXTERNAL_SUITES: web
+          WEB_FILES: pages.mjs
+        run: scripts/check external
+""", encoding="utf-8")
+        for p in list((self.dir / "tests").glob("*/run.py")):
+            if p.parent.name not in ("smoke", "web"):
+                p.unlink()
+        for p in list((self.dir / "tests/web").glob("*.mjs")):
+            if p.name != "pages.mjs":
+                p.unlink()
+        self.assertEqual(self.check_ci().returncode, 0)
+        self.write("tests/web/mystery.mjs", 'import { it } from "node:test";\n')
+        self.fails(self.check_ci(), "mystery.mjs")
+
+
 if __name__ == "__main__":
     unittest.main(argv=sys.argv[:1])

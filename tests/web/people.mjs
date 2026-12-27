@@ -1,9 +1,16 @@
 // The start page, exploring, accounts, organisations and making something, in a real browser on the
 // server of run.py. example_people.py has the people: finn has a full year, gil just came.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { after, before, describe, it } from "node:test";
-import { axePath, DESKTOP, launch, openTab, PHONE, visit } from "./browser.mjs";
+import {
+  axeSource,
+  contextPool,
+  DESKTOP,
+  launch,
+  openTab,
+  PHONE,
+  visit,
+} from "./browser.mjs";
 
 const { address, people } = JSON.parse(process.env.EXAMPLE);
 const NARROW = { width: 320, height: 640 };
@@ -36,7 +43,7 @@ function inPage(name, options, run) {
 }
 
 async function checkAxe(page) {
-  await page.evaluate(await readFile(axePath, "utf8"));
+  await page.evaluate(axeSource);
   const found = await page.evaluate(() =>
     window.axe.run(document, { resultTypes: ["violations"] }),
   );
@@ -117,26 +124,43 @@ describe("licences", () => {
 });
 
 describe("pages about people", { concurrency: 6 }, () => {
+  let pool;
+  before(() => (pool = contextPool(browser, { address })));
+  after(() => pool.close());
   for (const [who, path] of EVERYWHERE) {
     for (const [name, size] of [
       ["desktop", DESKTOP],
       ["phone", PHONE],
       ["a narrow phone", NARROW],
     ]) {
-      inPage(
+      it(
         `${path} for ${who ?? "nobody"} on ${name}`,
-        { who, size, touch: size !== DESKTOP },
-        async (page) => {
-          await visit(page, path);
-          const [inner, wide] = await page.evaluate(() => [
-            innerWidth,
-            document.documentElement.scrollWidth,
-          ]);
-          assert.ok(
-            wide <= inner,
-            `${wide} pixels wide in a window of ${inner}`,
-          );
-          await checkAxe(page);
+        { timeout: 60_000 },
+        async () => {
+          const page = await pool.open({
+            cookie: people[who]?.cookie,
+            size,
+            touch: size !== DESKTOP,
+          });
+          page.on("dialog", (dialog) => {
+            page.problems.push(`dialog: ${dialog.message()}`);
+            void dialog.dismiss();
+          });
+          try {
+            await visit(page, path);
+            const [inner, wide] = await page.evaluate(() => [
+              innerWidth,
+              document.documentElement.scrollWidth,
+            ]);
+            assert.ok(
+              wide <= inner,
+              `${wide} pixels wide in a window of ${inner}`,
+            );
+            await checkAxe(page);
+            assert.deepEqual(page.problems, []);
+          } finally {
+            await page.close();
+          }
         },
       );
     }

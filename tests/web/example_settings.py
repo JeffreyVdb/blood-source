@@ -7,6 +7,7 @@ has to stand: names as long as they can be, words from right to left, and HTML t
 
 import json
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 
 EVIL = "<img src=x onerror=alert(1)>\"'><script>alert(2)</script>"
 RIGHT_TO_LEFT = "نورة بنت عبد الله 🩸"
@@ -55,11 +56,16 @@ def push(w, who, name, branches):
 
 
 def add(w):
-    join(w, "dot", full_name="Dot Vessel", description="Keeps the valves tidy", website="https://example.org/dot", location="Bruges")
-    join(w, "dora", full_name="Dora Blume")
-    join(w, "evil", full_name=EVIL[:100], description=EVIL, location=EVIL[:50])
-    join(w, "noura", full_name=RIGHT_TO_LEFT, description=RIGHT_TO_LEFT)
-    join(w, LONG, full_name="W" * 100, description="W" * 255)
+    people = (
+        ("dot", dict(full_name="Dot Vessel", description="Keeps the valves tidy", website="https://example.org/dot", location="Bruges")),
+        ("dora", dict(full_name="Dora Blume")),
+        ("evil", dict(full_name=EVIL[:100], description=EVIL, location=EVIL[:50])),
+        ("noura", dict(full_name=RIGHT_TO_LEFT, description=RIGHT_TO_LEFT)),
+        (LONG, dict(full_name="W" * 100, description="W" * 255)),
+    )
+    with ThreadPoolExecutor(2) as pool:
+        for job in [pool.submit(join, w, name, **profile) for name, profile in people]:
+            job.result()
     # Another browser of Dot.
     status, text, _ = w.raw("POST", "/api/blood-source/v1/session", json.dumps({"name": "dot", "password": PASSWORD}), Sec_Fetch_Site="same-origin", User_Agent=SAFARI)
     assert status < 300, (status, text)

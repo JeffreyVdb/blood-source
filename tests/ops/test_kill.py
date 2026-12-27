@@ -325,4 +325,4 @@ def every_step_can_fail():
 
 
 if __name__ == "__main__":
-    h.main([a_backup_with_its_name_is_complete, a_restore_is_refused_or_complete, a_start_and_a_restore_at_the_same_moment, killed_at_every_step, every_step_can_fail])
+    h.main([killed_at_every_step, a_backup_with_its_name_is_complete, a_start_and_a_restore_at_the_same_moment, every_step_can_fail, a_restore_is_refused_or_complete])
