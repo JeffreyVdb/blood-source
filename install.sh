@@ -541,18 +541,27 @@ start() {
 
 # --- The next step ---
 
-# The address of the page that creates the first administrator, which the server writes to its log when
-# it starts without any account.
-setup_link() { this_start | grep -oE 'https?://[^ "]+/setup#[^ "]+' | tail -n 1; }
+# The address of the page that creates the first administrator. The server writes it to its log at every
+# start, until there is an account.
+setup_link() {
+    local found
+    found=$(this_start | sed -nE 's|.*url"?[=:]"?(https?://[^ "]+/setup#[0-9A-Z-]+).*|\1|p' | tail -n 1)
+    [ -n "$found" ] && printf '%s\n' "$found"
+}
 
 next_step() {
-    local link where
+    local link="" where
     where=$(address)
+    # The log can be a moment behind the server.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        if link=$(setup_link) || [ "$FRESH" = no ]; then break; fi
+        sleep 0.2
+    done
     say ""
     say "Blood Source $VERSION runs at http://$where"
-    if link=$(setup_link); then
+    if [ -n "$link" ]; then
         say ""
-        say "If nobody did it yet, create the first administrator here. The link works once:"
+        say "Open this to create the first administrator. The link works once, and only you should see it:"
         say ""
         say "  $link"
     elif [ "$FRESH" = yes ]; then
@@ -561,9 +570,9 @@ next_step() {
         say ""
         say "  journalctl -u blood-source"
     fi
-    if [ "$FRESH" = yes ] && [[ $where == 127.* || $where == '[::1]'* ]]; then
+    if [[ $link == "http://$where/"* ]] && [[ $where == 127.* || $where == '[::1]'* ]]; then
         say ""
-        say "It answers on this machine only. From your own computer you reach it through SSH, at the same address:"
+        say "It answers on this machine only. If you sit at another one, run this there first, and the link works:"
         say ""
         say "  ssh -L ${where##*:}:$where $(uname -n)"
     fi

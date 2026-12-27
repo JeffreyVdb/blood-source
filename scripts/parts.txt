@@ -43,3 +43,4 @@ required file tests/activity/run.py
 required file tests/install/run.py
 required file install.sh
 required file contrib/systemd/blood-source.service
+required file tests/setup/run.py
