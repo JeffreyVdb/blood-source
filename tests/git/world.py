@@ -6,6 +6,7 @@ belongs to root as `AuthorizedKeysCommand`, so /usr/bin/env starts ours; everyth
 docs/SSH.md, which tests/ssh tests in a container.
 """
 
+import contextlib
 import getpass
 import http.client
 import json
@@ -152,6 +153,13 @@ class World:
     def close(self):
         if self.server and self.server.process.poll() is None:
             self.server.kill()
+        # A Git that outlives its server would still write while the directory is removed.
+        until = time.monotonic() + 10
+        while (left := processes(self)) and time.monotonic() < until:
+            for pid in left:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+            time.sleep(0.01)
         if self.sshd:
             self.sshd.stop()
 

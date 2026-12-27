@@ -38,7 +38,7 @@ pub shareable service Bell {
     fn ring(news: u32);
 }
 
-pub layer BellOf(h: Handle): Bell needs { csqlite.Sys } {
+pub layer BellOf(h: Handle): Bell needs { csqlite.Sys, std.sys.Poll } {
     fn heard(news: u32) -> u64 { h.pool.heard(news | STOPPING) }
     fn wait(news: u32, seen: u64, ms: i64) {
         // Whoever asked for `seen` just after the server began to stop would sleep through it.

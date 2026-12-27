@@ -475,6 +475,23 @@ class Stop(Case):
         for _ in range(20):
             self.stop(self.serve())
 
+    def test_answers_at_once_with_few_processors(self):
+        """The runtime has as many slots as there are processors. Threads that sleep in C keep theirs, and then nobody
+        is answered for seconds after a start."""
+        all_of_them = os.sched_getaffinity(0)
+        waited = []
+        for _ in range(3):
+            os.sched_setaffinity(0, sorted(all_of_them)[:2])
+            try:
+                server = self.serve()
+            finally:
+                os.sched_setaffinity(0, all_of_them)
+            began = time.monotonic()
+            self.assertEqual(server.ask("/readyz").status, 200)
+            waited.append(time.monotonic() - began)
+            self.stop(server)
+        self.assertLess(min(waited), 1.5, waited)
+
     def test_second_signal(self):
         server = self.serve()
         self.slow(server)

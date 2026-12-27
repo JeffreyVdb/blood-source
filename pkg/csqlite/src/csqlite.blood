@@ -25,6 +25,8 @@ pub shareable extern service Sys {
     priv fn csq_watch(handle: u64, sort: u32, table: [u8]) -> i32 = "csq_watch";
     priv fn csq_ring(handle: u64, sorts: u32) = "csq_ring";
     priv fn csq_listen(handle: u64, sorts: u32, seen: u64, wait_ms: u32) -> u64 = "csq_listen";
+    priv fn csq_put_ear(handle: u64, sorts: u32, seen: u64, mut ear: u64) -> i32 = "csq_put_ear";
+    priv fn csq_drop_ear(handle: u64, ear: u64) = "csq_drop_ear";
     priv fn csq_create(path: [u8]) -> i32 = "csq_create";
     priv fn csq_backup(from: [u8], to: [u8], busy_ms: u32) -> i32 = "csq_backup";
     priv fn csq_check(path: [u8], busy_ms: u32, mut reply: u64, mut reply_len: u64) -> i32 = "csq_check";

@@ -27,6 +27,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -122,6 +123,7 @@ struct pool {
      * for news is in the way of a statement. */
     pthread_mutex_t bell_lock;
     pthread_cond_t bell;
+    struct ear *ears;
     uint64_t rung[MAX_WATCHED];
     char *watched[MAX_WATCHED]; /* set before the pool is shared, and never changed */
 };
@@ -356,6 +358,20 @@ static struct conn *acquire(struct pool *p, int writer) {
     return c;
 }
 
+/* Somebody who waits for news with poll: the descriptor becomes readable. */
+struct ear {
+    struct ear *next;
+    unsigned sorts;
+    int fd;
+};
+
+/* This fails only when it is readable already. */
+static void tell_ear(const struct ear *e) {
+    uint64_t one = 1;
+    ssize_t n = write(e->fd, &one, sizeof one);
+    (void)n;
+}
+
 /* Count news of these sorts, and wake everybody who waits for news. */
 static void ring(struct pool *p, unsigned sorts) {
     pthread_mutex_lock(&p->bell_lock);
@@ -363,6 +379,9 @@ static void ring(struct pool *p, unsigned sorts) {
         if (sorts & 1U << i) p->rung[i]++;
     }
     pthread_cond_broadcast(&p->bell);
+    for (struct ear *e = p->ears; e; e = e->next) {
+        if (e->sorts & sorts) tell_ear(e);
+    }
     pthread_mutex_unlock(&p->bell_lock);
 }
 
@@ -981,6 +1000,41 @@ uint64_t csq_listen(uint64_t handle, uint32_t sorts, uint64_t seen, uint32_t wai
     uint64_t n = count_news(p, sorts);
     pthread_mutex_unlock(&p->bell_lock);
     return n;
+}
+
+/* Answers a descriptor that becomes readable once there was other news of these
+ * sorts than `seen` says, or -1 if there is none left. For callers that must not
+ * wait in C. `ear` goes to csq_drop_ear before the pool is closed. */
+int csq_put_ear(uint64_t handle, uint32_t sorts, uint64_t seen, uint64_t *ear) {
+    struct pool *p = (struct pool *)(uintptr_t)handle;
+    *ear = 0;
+    struct ear *e = malloc(sizeof *e);
+    if (!e) return -1;
+    e->sorts = sorts;
+    e->fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
+    if (e->fd < 0) {
+        free(e);
+        return -1;
+    }
+    pthread_mutex_lock(&p->bell_lock);
+    if (count_news(p, sorts) != seen) tell_ear(e);
+    e->next = p->ears;
+    p->ears = e;
+    pthread_mutex_unlock(&p->bell_lock);
+    *ear = (uint64_t)(uintptr_t)e;
+    return e->fd;
+}
+
+void csq_drop_ear(uint64_t handle, uint64_t ear) {
+    struct pool *p = (struct pool *)(uintptr_t)handle;
+    struct ear *e = (struct ear *)(uintptr_t)ear;
+    pthread_mutex_lock(&p->bell_lock);
+    struct ear **at = &p->ears;
+    while (*at && *at != e) at = &(*at)->next;
+    if (*at) *at = e->next;
+    pthread_mutex_unlock(&p->bell_lock);
+    close(e->fd);
+    free(e);
 }
 
 /* ---- opening and closing ----------------------------------------------- */

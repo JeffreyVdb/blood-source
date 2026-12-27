@@ -44,6 +44,7 @@ What cost us time:
 **Services and layers**
 - A layer that provides another package's service can only be built where that service is already in `needs`, except in `main` and tests.
 - `sql.Db` and `linear` values cannot be shared with other threads. Pass a `Copy` handle and `provide { bs.store.Database(handle) }` in the thread.
+- A thread that sleeps in C keeps its slot of the pool, and there are only as many slots as processors. Wait with channels, `std.sync` or `std.sys.Poll`. A machine with many processors hides it: try `taskset -c 0-1`.
 - `std.Log.Null` has to be named in `provide` when a layer itself needs `std.Log`.
 - A layer cannot bind a `let` after a `defer` that borrows the owner, and its `let` needs a type.
 - A `shareable` service can only need services that are `shareable` too.

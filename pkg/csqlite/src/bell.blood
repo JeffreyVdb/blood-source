@@ -30,8 +30,31 @@ pub fn Pool.watch(pool: Pool, sort: u32, table: str) needs { Sys } fails { Failu
 pub fn Handle.heard(pool: Handle, sorts: u32) -> u64 needs { Sys } { Sys.csq_listen(pool.raw, sorts, 0, 0) }
 
 /// Waits until there was other news of these sorts than `seen` says, or for `wait_ms`. Answers how much
-/// there was. Holds no connection and blocks its thread.
-pub fn Handle.listen(pool: Handle, sorts: u32, seen: u64, wait_ms: u32) -> u64 needs { Sys } { Sys.csq_listen(pool.raw, sorts, seen, wait_ms) }
+/// there was. Holds no connection.
+///
+/// It waits in `std.sys.Poll`, which lends the slot of its thread to others. The pool of `std.tasks` has
+/// as many slots as the machine has processors, and does not see that a thread sleeps in C: a few that
+/// did would keep a server with four processors from answering anybody for seconds.
+pub fn Handle.listen(pool: Handle, sorts: u32, seen: u64, wait_ms: u32) -> u64 needs { Sys, std.sys.Poll } {
+    if wait_ms == 0 { return pool.heard(sorts) }
+    let ear: u64 = 0
+    let fd = Sys.csq_put_ear(pool.raw, sorts, seen, mut ear)
+    if fd >= 0 {
+        let woke = try wait_until_readable(fd, wait_ms)
+        Sys.csq_drop_ear(pool.raw, ear)
+        if woke is .Ok(_) { return pool.heard(sorts) }
+    }
+    // No descriptor is left. Better to sleep in C than to look again and again.
+    Sys.csq_listen(pool.raw, sorts, seen, wait_ms)
+}
+
+priv fn wait_until_readable(fd: i32, wait_ms: u32) needs { std.sys.Poll } fails { std.sys.IoError } {
+    let poll = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poll) ?? ()
+    std.sys.Poll.register(mut poll, fd, std.sys.Token { raw: 1 }, std.sys.Interest.of(.Readable))?
+    let events: Vec<std.sys.PollEvent> = []
+    let _ = std.sys.Poll.wait(mut poll, mut events, .Some(wait_ms.to_u64() * 1_000_000))?
+}
 
 /// Tells news that is not in the database.
 pub fn Handle.ring(pool: Handle, sorts: u32) needs { Sys } { Sys.csq_ring(pool.raw, sorts) }

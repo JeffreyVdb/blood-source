@@ -30,7 +30,7 @@ priv layer SetBy(path: str): std.sys.Clock needs { std.sys.Clock, std.sys.Fs } {
 /// How many different subjects `test.feed` uses. So few that it often asks for one that runs.
 priv const SUBJECTS: u64 = 3
 
-priv layer Kinds: bs.tasks.More needs { std.sys.Stdio, std.sys.Random, std.sys.Clock, csqlite.Sys } {
+priv layer Kinds: bs.tasks.More needs { std.sys.Stdio, std.sys.Random, std.sys.Clock, std.sys.Poll, csqlite.Sys } {
     fn all() -> Vec<bs.tasks.Kind> {
         [
             // Commits a new version of something, together with a task for it, until the server stops.
