@@ -28,8 +28,7 @@ on:
       - server/src/store/**
       - .github/workflows/install.yml
   push:
-    # TEMPORARY: 3b/install, to run this once before it is merged.
-    branches: [main, 3b/install]
+    branches: [main]
     paths: *paths
 
 permissions:
