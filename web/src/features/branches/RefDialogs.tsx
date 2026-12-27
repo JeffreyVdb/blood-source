@@ -1,3 +1,5 @@
+import * as t from '#texts/branches';
+import * as tags from '#texts/tags';
 import { Show, type ParentProps } from 'solid-js';
 import type { ApiError } from '../../api/client';
 import { change } from '../../api/page';
@@ -25,7 +27,7 @@ function Buttons(props: ParentProps<{ busy: boolean; onClose: () => void }>) {
     <div class="choices">
       <SendButton busy={props.busy}>{props.children}</SendButton>
       <button class="button quiet" type="button" onClick={() => props.onClose()}>
-        Cancel
+        {t.cancel}
       </button>
     </div>
   );
@@ -36,40 +38,39 @@ const atField =
   <F extends string>(name: F, start: F) =>
   (error: ApiError): Wrong<F> | undefined => {
     if (error.status === 409 || error.status === 422) return { at: name, text: error.message };
-    if (error.status === 404)
-      return { at: start, text: 'There is no branch, tag or commit of this name.' };
+    if (error.status === 404) return { at: start, text: t.noSuchRef };
     return undefined;
   };
 
 export function NewBranch(props: Props & { from?: string }) {
   const { busy, at, submit } = createForm<'name' | 'from'>({
     check: ({ name, from }) => {
-      if (!name.trim()) return { at: 'name', text: 'Enter a name.' };
-      if (!from.trim()) return { at: 'from', text: 'Enter a branch, a tag or a commit.' };
+      if (!name.trim()) return { at: 'name', text: t.enterName };
+      if (!from.trim()) return { at: 'from', text: t.enterRef };
       return undefined;
     },
     send: async ({ name, from }) => {
       const body = { new_branch_name: name.trim(), old_ref_name: from.trim() };
       await change('POST', api(props.repo, 'branches'), body, after(props.repo));
-      toast(`Created the branch ${name.trim()}`);
+      toast(t.created({ branch: name.trim() }));
       props.onClose();
     },
     explain: atField('name', 'from'),
   });
   return (
-    <Dialog title="New branch" onClose={() => props.onClose()}>
+    <Dialog title={t.create} onClose={() => props.onClose()}>
       <form class="form" onSubmit={submit} novalidate>
         <FormError text={at('form')} />
-        <NameField name="name" label="Name" autocomplete="off" error={at('name')} />
+        <NameField name="name" label={t.name} autocomplete="off" error={at('name')} />
         <TextField
           name="from"
-          label="From"
-          hint="A branch, a tag or the id of a commit."
+          label={t.from}
+          hint={t.refHint}
           value={props.from ?? props.repo.default_branch}
           error={at('from')}
         />
         <Buttons busy={busy()} onClose={() => props.onClose()}>
-          Create branch
+          {t.createIt}
         </Buttons>
       </form>
     </Dialog>
@@ -79,34 +80,32 @@ export function NewBranch(props: Props & { from?: string }) {
 export function RenameBranch(props: Props & { name: string }) {
   const { busy, at, submit } = createForm<'name'>({
     check: ({ name }) => {
-      if (!name.trim()) return { at: 'name', text: 'Enter a name.' };
-      if (name.trim() === props.name) return { at: 'name', text: 'This is its name already.' };
+      if (!name.trim()) return { at: 'name', text: t.enterName };
+      if (name.trim() === props.name) return { at: 'name', text: t.sameName };
       return undefined;
     },
     send: async ({ name }) => {
       const address = api(props.repo, `branches/${encodeURIComponent(props.name)}`);
       await change('PATCH', address, { name: name.trim() }, after(props.repo));
-      toast(`Renamed ${props.name} to ${name.trim()}`);
+      toast(t.renamed({ from: props.name, to: name.trim() }));
       props.onClose();
     },
     explain: atField('name', 'name'),
   });
   return (
-    <Dialog title="Rename branch" onClose={() => props.onClose()}>
+    <Dialog title={t.renameIt} onClose={() => props.onClose()}>
       <form class="form" onSubmit={submit} novalidate>
         <FormError text={at('form')} />
         <NameField
           name="name"
-          label={`New name of ${props.name}`}
+          label={t.newName({ branch: props.name })}
           autocomplete="off"
           value={props.name}
           error={at('name')}
         />
-        <p class="hint">
-          Clones keep the old name until their owners change it. Links to the old name stop working.
-        </p>
+        <p class="hint">{t.renameHint}</p>
         <Buttons busy={busy()} onClose={() => props.onClose()}>
-          Rename branch
+          {t.renameIt}
         </Buttons>
       </form>
     </Dialog>
@@ -116,35 +115,39 @@ export function RenameBranch(props: Props & { name: string }) {
 export function DeleteRef(
   props: Props & { kind: 'branch' | 'tag'; name: string; commit?: string },
 ) {
+  const isBranch = () => props.kind === 'branch';
   const { busy, at, submit } = createForm<never>({
     send: async () => {
-      const list = props.kind === 'branch' ? 'branches' : 'tags';
+      const list = isBranch() ? 'branches' : 'tags';
       const address = api(props.repo, `${list}/${encodeURIComponent(props.name)}`);
       await change('DELETE', address, undefined, after(props.repo));
-      toast(`Deleted the ${props.kind} ${props.name}`);
+      toast(
+        isBranch() ? t.deletedBranch({ branch: props.name }) : tags.deleted({ tag: props.name }),
+      );
       props.onClose();
     },
   });
   return (
-    <Dialog title={`Delete the ${props.kind} ${props.name}?`} onClose={() => props.onClose()}>
+    <Dialog
+      title={isBranch() ? t.askDelete({ branch: props.name }) : tags.askDelete({ tag: props.name })}
+      onClose={() => props.onClose()}
+    >
       <form class="form" onSubmit={submit} novalidate>
         <FormError text={at('form')} />
         <Show
-          when={props.kind === 'branch'}
+          when={isBranch()}
           fallback={
             <p>
-              The tag and its message are gone for good. You can make a new one at{' '}
-              {props.commit ? <code>{shortId(props.commit)}</code> : 'the same place'}.
+              <Show when={props.commit} fallback={tags.goneFromPlace}>
+                {(commit) => tags.gone({ commit: () => <code>{shortId(commit())}</code> })}
+              </Show>
             </p>
           }
         >
-          <p>
-            Its commits are kept for 30 days. Until then you can bring the branch back from the list
-            of deleted branches.
-          </p>
+          <p>{t.kept}</p>
         </Show>
         <Buttons busy={busy()} onClose={() => props.onClose()}>
-          Delete {props.kind}
+          {isBranch() ? t.deleteBranch : tags.deleteTag}
         </Buttons>
       </form>
     </Dialog>
@@ -154,38 +157,38 @@ export function DeleteRef(
 export function NewTag(props: Props) {
   const { busy, at, submit } = createForm<'name' | 'target' | 'message'>({
     check: ({ name, target }) => {
-      if (!name.trim()) return { at: 'name', text: 'Enter a name.' };
-      if (!target.trim()) return { at: 'target', text: 'Enter a branch, a tag or a commit.' };
+      if (!name.trim()) return { at: 'name', text: t.enterName };
+      if (!target.trim()) return { at: 'target', text: t.enterRef };
       return undefined;
     },
     send: async ({ name, target, message }) => {
       const body = { tag_name: name.trim(), target: target.trim(), message: message.trim() };
       await change('POST', api(props.repo, 'tags'), body, after(props.repo));
-      toast(`Created the tag ${name.trim()}`);
+      toast(tags.created({ tag: name.trim() }));
       props.onClose();
     },
     explain: atField('name', 'target'),
   });
   return (
-    <Dialog title="New tag" onClose={() => props.onClose()}>
+    <Dialog title={tags.create} onClose={() => props.onClose()}>
       <form class="form" onSubmit={submit} novalidate>
         <FormError text={at('form')} />
-        <NameField name="name" label="Name" autocomplete="off" error={at('name')} />
+        <NameField name="name" label={t.name} autocomplete="off" error={at('name')} />
         <TextField
           name="target"
-          label="At"
-          hint="A branch, a tag or the id of a commit."
+          label={tags.at}
+          hint={t.refHint}
           value={props.repo.default_branch}
           error={at('target')}
         />
         <TextArea
           name="message"
-          label="Message"
-          hint="With one, Git also keeps who made the tag and when."
+          label={tags.message}
+          hint={tags.messageHint}
           error={at('message')}
         />
         <Buttons busy={busy()} onClose={() => props.onClose()}>
-          Create tag
+          {tags.createIt}
         </Buttons>
       </form>
     </Dialog>
@@ -199,4 +202,4 @@ export const bringBack = (repo: Repo, name: string, commit: string) =>
     api(repo, 'branches'),
     { new_branch_name: name, old_ref_name: commit },
     after(repo),
-  ).then(() => toast(`Brought back the branch ${name}`));
+  ).then(() => toast(t.broughtBack({ branch: name })));

@@ -1,3 +1,4 @@
+import * as t from '#texts/commits';
 import { fullDate } from '../../app/language';
 import type { CommitRow } from '../../api/shapes-history';
 
@@ -13,7 +14,7 @@ export function byDay(rows: readonly CommitRow[]): Day[] {
   let last = '';
   for (const row of rows) {
     const date = new Date(row.committed_at);
-    const day = Number.isNaN(date.getTime()) ? 'Unknown day' : fullDate(date);
+    const day = Number.isNaN(date.getTime()) ? t.unknownDay : fullDate(date);
     // The clocks of people differ, so a day can come more than once.
     if (day !== last) days.push({ id: row.id, words: day, rows: [] });
     last = day;

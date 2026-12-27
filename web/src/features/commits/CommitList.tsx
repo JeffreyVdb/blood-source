@@ -1,3 +1,4 @@
+import * as t from '#texts/commits';
 import { createEffect, createMemo, createSignal, For, onSettled, Show } from 'solid-js';
 import type { Repo } from '../../api/shapes';
 import { useActions } from '../../app/actions';
@@ -60,21 +61,15 @@ export function CommitList(props: { repo: Repo; list: Loaded; path?: string }) {
     next?.focus();
   };
   useActions(() => [
-    { words: 'Next commit', group: 'This list', keys: 'j', unlisted: true, run: () => step(1) },
-    {
-      words: 'Previous commit',
-      group: 'This list',
-      keys: 'k',
-      unlisted: true,
-      run: () => step(-1),
-    },
+    { words: t.next, group: t.thisList, keys: 'j', unlisted: true, run: () => step(1) },
+    { words: t.previous, group: t.thisList, keys: 'k', unlisted: true, run: () => step(-1) },
   ]);
 
   return (
     <div
       class={['sheet', 'commit-list', { 'with-graph': look() !== undefined }]}
       role="list"
-      aria-label="Commits"
+      aria-label={t.title}
       ref={(element) => (box = element)}
     >
       <For each={blocks()}>

@@ -1,3 +1,4 @@
+import * as t from '#texts/commits';
 import { For, Show } from 'solid-js';
 import type { Repo, Someone } from '../../api/shapes';
 import type { CommitRow as Row, RefName } from '../../api/shapes-history';
@@ -6,10 +7,11 @@ import { Author } from '../../design/Avatar';
 import { CopyButton } from '../../design/CopyButton';
 import { Icon } from '../../design/Icon';
 import { Time } from '../../design/Time';
+import { number } from '../../app/language';
 
 /** Git lets people leave their name out. */
 export const named = <T extends Someone>(who: T): T =>
-  who.name ? who : { ...who, name: 'No name' };
+  who.name ? who : { ...who, name: t.noName };
 
 /** So many names of branches and tags stand in a row. A number stands for the others. */
 const NAMES = 2;
@@ -28,12 +30,12 @@ export function CommitRow(props: { repo: Repo; row: Row; path?: string }) {
     <div class="commit-row" role="listitem">
       <div class="commit-main">
         <a class={['commit-subject', { muted: !props.row.subject }]} href={to()} dir="auto">
-          {props.row.subject || 'No message'}
+          {props.row.subject || t.noMessage}
         </a>
         <Show when={props.row.refs}>{(refs) => <RefNames repo={props.repo} refs={refs()} />}</Show>
         <Show when={props.row.path && props.row.path !== props.path}>
           <span class="commit-path muted" title={props.row.path}>
-            as {props.row.path}
+            {t.asPath({ path: props.row.path ?? '' })}
           </span>
         </Show>
       </div>
@@ -45,12 +47,12 @@ export function CommitRow(props: { repo: Repo; row: Row; path?: string }) {
         <a class="commit-id" href={to()} tabindex="-1" aria-hidden="true">
           <code>{shortId(props.row.id)}</code>
         </a>
-        <CopyButton text={props.row.id} label={`Copy the id ${shortId(props.row.id)}`} />
+        <CopyButton text={props.row.id} label={t.copyId({ id: shortId(props.row.id) })} />
         <a
           class="icon-button"
           href={files()}
-          title="Browse the files at this commit"
-          aria-label={`Browse the files at ${shortId(props.row.id)}`}
+          title={t.browse}
+          aria-label={t.browseAt({ id: shortId(props.row.id) })}
         >
           <Icon name="folder" />
         </a>
@@ -73,8 +75,10 @@ function RefNames(props: { repo: Repo; refs: RefName[] }) {
             .map((ref) => ref.name)
             .join('\n')}
         >
-          +{others().length}
-          <span class="sr"> more branches or tags</span>
+          <span aria-hidden="true" dir="ltr">
+            +{number(others().length)}
+          </span>
+          <span class="sr">{t.moreRefs({ count: others().length })}</span>
         </span>
       </Show>
     </span>
@@ -83,14 +87,16 @@ function RefNames(props: { repo: Repo; refs: RefName[] }) {
 
 /** The name of a branch or tag at a commit. It leads to the history from there. */
 export function RefLabel(props: { repo: Repo; of: RefName }) {
+  const words = () =>
+    props.of.kind === 'tag' ? t.tag({ name: props.of.name }) : t.branch({ name: props.of.name });
   return (
     <a
       class={['ref-label', props.of.kind]}
       href={pointAddress(props.repo, props.of, '', 'commits')}
-      title={`${props.of.kind === 'tag' ? 'Tag' : 'Branch'} ${props.of.name}`}
+      title={words()}
+      aria-label={words()}
     >
       <Icon name={props.of.kind} />
-      <span class="sr">{props.of.kind === 'tag' ? 'Tag' : 'Branch'} </span>
       <bdi>{props.of.name}</bdi>
     </a>
   );

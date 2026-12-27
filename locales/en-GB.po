@@ -14,7 +14,8 @@ msgctxt "common.tryAgain"
 msgid "Try again"
 msgstr ""
 
-#. Heading of the page while it is loading.
+#. A noun. Heading of the page while it is loading, name of a list of commits for screen readers, and
+#. a link to the commits of a branch.
 msgctxt "commits.title"
 msgid "Commits"
 msgstr ""
@@ -80,4 +81,1206 @@ msgstr[1] ""
 #. At the end of the list, when the server stopped looking.
 msgctxt "commits.noTime"
 msgid "There was no time to look further back."
+msgstr ""
+
+#. Heading above commits.next and commits.previous in the overview of shortcuts.
+msgctxt "commits.thisList"
+msgid "This list"
+msgstr ""
+
+#. In the overview of shortcuts: goes one row down in the list of commits.
+msgctxt "commits.next"
+msgid "Next commit"
+msgstr ""
+
+#. In the overview of shortcuts: goes one row up in the list of commits.
+msgctxt "commits.previous"
+msgid "Previous commit"
+msgstr ""
+
+#. Heading above commits, in the place of a date that cannot be read.
+msgctxt "commits.unknownDay"
+msgid "Unknown day"
+msgstr ""
+
+#. In the place of the first line of a commit, when somebody wrote none.
+msgctxt "commits.noMessage"
+msgid "No message"
+msgstr ""
+
+#. In the place of the name of an author who gave none.
+msgctxt "commits.noName"
+msgid "No name"
+msgstr ""
+
+#. In the history of a file, behind a commit in which the file still had another name. {path} is
+#. that name.
+msgctxt "commits.asPath"
+msgid "as {path}"
+msgstr ""
+
+#. Read by screen readers behind the names at a commit. On the screen it is “+3”.
+msgctxt "commits.moreRefs"
+msgid "{count} more branch or tag"
+msgid_plural "{count} more branches or tags"
+msgstr[0] ""
+msgstr[1] ""
+
+#. The name of a branch at a commit, when the pointer rests on it, and for screen readers.
+msgctxt "commits.branch"
+msgid "Branch {name}"
+msgstr ""
+
+#. The name of a tag at a commit, when the pointer rests on it, and for screen readers. “Tag” is a
+#. noun.
+msgctxt "commits.tag"
+msgid "Tag {name}"
+msgstr ""
+
+#. On a button. {id} is the short id of a commit, such as 1a2b3c4d5e.
+msgctxt "commits.copyId"
+msgid "Copy the id {id}"
+msgstr ""
+
+#. On a link and in the list of commands: all files as they were at this commit.
+msgctxt "commits.browse"
+msgid "Browse the files at this commit"
+msgstr ""
+
+#. The same link for screen readers. {id} is the short id of the commit.
+msgctxt "commits.browseAt"
+msgid "Browse the files at {id}"
+msgstr ""
+
+#. Said of the signature of a commit or tag. Stands behind the kind of signature, and is shown when
+#. the pointer rests on tags.signed.
+msgctxt "commits.notChecked"
+msgid "Blood Source has not checked it."
+msgstr ""
+
+#. A noun. Heading of the page of one commit while it is loading.
+msgctxt "commit.title"
+msgid "Commit"
+msgstr ""
+
+#. A noun. Title of the page when the commit has no message, and a heading in the list of commands.
+#. {id} is its short id.
+msgctxt "commit.titleOf"
+msgid "Commit {id}"
+msgstr ""
+
+#. On a button: leads to all files as they were at this commit.
+msgctxt "commit.browse"
+msgid "Browse files"
+msgstr ""
+
+#. On a button that opens a menu.
+msgctxt "commit.more"
+msgid "More about this commit"
+msgstr ""
+
+#. In the menu commit.more: shows the commit as plain text, in the format of git diff.
+msgctxt "commit.asDiff"
+msgid "As a diff"
+msgstr ""
+
+#. In the menu commit.more: shows the commit as plain text, in the format of git format-patch.
+msgctxt "commit.asPatch"
+msgid "As a patch"
+msgstr ""
+
+#. Below a very long message of which only the beginning is shown. The words in <patch> are a link.
+msgctxt "commit.cut"
+msgid "The message is longer. All of it is in <patch>the patch</patch>."
+msgstr ""
+
+#. Label before a person who both wrote and committed it.
+msgctxt "commit.author"
+msgid "Author"
+msgstr ""
+
+#. Label before a person, when somebody else committed it. See commit.committedBy.
+msgctxt "commit.writtenBy"
+msgid "Written by"
+msgstr ""
+
+#. Label before a person, below commit.writtenBy.
+msgctxt "commit.committedBy"
+msgid "Committed by"
+msgstr ""
+
+#. A noun. Label before the whole id of the commit.
+msgctxt "commit.id"
+msgid "Commit"
+msgstr ""
+
+#. On a button behind the id of the commit.
+msgctxt "commit.copyId"
+msgid "Copy the id"
+msgstr ""
+
+#. Label before the commit that this one follows. Also when there is none: then commit.noParent
+#. follows.
+msgctxt "commit.parent"
+msgid "Parent"
+msgstr ""
+
+#. Label before the commits that a merge brought together, two or more.
+msgctxt "commit.parents"
+msgid "Parents"
+msgstr ""
+
+#. Behind commit.parent, for the first commit of a history.
+msgctxt "commit.noParent"
+msgid "None: a history begins here"
+msgstr ""
+
+#. Label before the names of the branches that have this commit.
+msgctxt "commit.branchesWithIt"
+msgid "Branches with it"
+msgstr ""
+
+#. Label before the names of the tags that have this commit.
+msgctxt "commit.tagsWithIt"
+msgid "Tags with it"
+msgstr ""
+
+#. Behind commit.branchesWithIt or commit.tagsWithIt, while the server still looks for names.
+msgctxt "commit.looking"
+msgid "Looking for them"
+msgstr ""
+
+#. On a button behind the first names of branches or tags. It opens a menu with all of them.
+msgctxt "commit.moreNames"
+msgid "{count} more"
+msgid_plural "{count} more"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On the same button when there are too many names to count them. {count} is how many the menu has.
+msgctxt "commit.moreThan"
+msgid "More than {count}"
+msgid_plural "More than {count}"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Last in that menu: leads to the page with all branches of the repository.
+msgctxt "commit.allBranches"
+msgid "All branches"
+msgstr ""
+
+#. Last in that menu: leads to the page with all tags of the repository.
+msgctxt "commit.allTags"
+msgid "All tags"
+msgstr ""
+
+#. Label before the kind of signature that the commit has, such as SSH or OpenPGP.
+msgctxt "commit.signature"
+msgid "Signature"
+msgstr ""
+
+#. Behind commit.signature, in the place of a kind such as SSH.
+msgctxt "commit.unknownSignature"
+msgid "Of an unknown kind"
+msgstr ""
+
+#. Above the changes of a merge. <parent/> is the short id of a commit, as a link.
+msgctxt "commit.firstParent"
+msgid "Compared with the first parent, <parent/>: this is what the merge brought."
+msgstr ""
+
+#. In the place of the changes.
+msgctxt "commit.emptyMerge"
+msgid "The merge brought no change to the files."
+msgstr ""
+
+#. In the place of the changes.
+msgctxt "commit.empty"
+msgid "This commit changes no files."
+msgstr ""
+
+#. In the place of the changes of a commit or comparison, while the server still works on them.
+msgctxt "diff.finding"
+msgid "Finding what changed takes a while. It appears here when it is done."
+msgstr ""
+
+#. A noun. Name of the part of the page with all changed files, for screen readers.
+msgctxt "diff.changes"
+msgid "Changes"
+msgstr ""
+
+#. Heading above the changed files. The numbers of added and deleted lines follow, as “+12 −3”.
+msgctxt "diff.count"
+msgid "{count} file changed"
+msgid_plural "{count} files changed"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button that is on or off: whether changes of spaces and tabs are left out.
+msgctxt "diff.ignoreBlanks"
+msgid "Ignore blanks"
+msgstr ""
+
+#. Name of the two buttons diff.oneColumn and diff.sideBySide, for screen readers.
+msgctxt "diff.layout"
+msgid "How to show the changes"
+msgstr ""
+
+#. On a button: old and new lines below each other.
+msgctxt "diff.oneColumn"
+msgid "One column"
+msgstr ""
+
+#. On a button: the old lines beside the new ones, or the image before the change beside the one
+#. after it.
+msgctxt "diff.sideBySide"
+msgid "Side by side"
+msgstr ""
+
+#. Heading above the list of changed files, and above their commands in the list of commands.
+msgctxt "diff.changedFiles"
+msgid "Changed files"
+msgstr ""
+
+#. On the same button as diff.changedFiles, when the list below it is closed.
+msgctxt "diff.showFiles"
+msgid "Show the changed files"
+msgstr ""
+
+#. In the overview of shortcuts: goes to the next changed file.
+msgctxt "diff.next"
+msgid "Next file"
+msgstr ""
+
+#. In the overview of shortcuts: goes to the changed file before this one.
+msgctxt "diff.previous"
+msgid "Previous file"
+msgstr ""
+
+#. In the list of commands, and title of the dialog that it opens.
+msgctxt "diff.goTo"
+msgid "Go to a changed file"
+msgstr ""
+
+#. In the list of commands.
+msgctxt "diff.showOneColumn"
+msgid "Show the changes in one column"
+msgstr ""
+
+#. In the list of commands.
+msgctxt "diff.showSideBySide"
+msgid "Show the changes side by side"
+msgstr ""
+
+#. In the list of commands. Blanks are spaces and tabs.
+msgctxt "diff.showBlankChanges"
+msgid "Show changes of blanks"
+msgstr ""
+
+#. In the list of commands. Blanks are spaces and tabs.
+msgctxt "diff.ignoreBlankChanges"
+msgid "Ignore changes of blanks"
+msgstr ""
+
+#. In the list of commands. A folded file shows only its name.
+msgctxt "diff.foldAll"
+msgid "Fold or unfold all files"
+msgstr ""
+
+#. Below the list of changed files, when there are more than a thousand. {known} is how many are in
+#. the list, {count} is how many there are.
+msgctxt "diff.first"
+msgid "The first {known} of {count} file. The others follow below."
+msgid_plural "The first {known} of {count} files. The others follow below."
+msgstr[0] ""
+msgstr[1] ""
+
+#. In the empty field of the dialog diff.goTo: what to type to find a changed file.
+msgctxt "diff.pathPart"
+msgid "A part of its path"
+msgstr ""
+
+#. In the dialog diff.goTo, when nothing fits what was typed.
+msgctxt "diff.noSuchFile"
+msgid "No changed file has this in its path."
+msgstr ""
+
+#. On a button below the changed files.
+msgctxt "diff.moreFiles"
+msgid "Show {count} more file"
+msgid_plural "Show {count} more files"
+msgstr[0] ""
+msgstr[1] ""
+
+#. What happened to a file, when the pointer rests on the sign before its name.
+msgctxt "diff.added"
+msgid "Added"
+msgstr ""
+
+#. The same for screen readers. The path of the file follows.
+msgctxt "diff.added.label"
+msgid "Added:"
+msgstr ""
+
+#. What happened to a file, when the pointer rests on the sign before its name.
+msgctxt "diff.deleted"
+msgid "Deleted"
+msgstr ""
+
+#. The same for screen readers. The path of the file follows.
+msgctxt "diff.deleted.label"
+msgid "Deleted:"
+msgstr ""
+
+#. What happened to a file, when the pointer rests on the sign before its name.
+msgctxt "diff.changed"
+msgid "Changed"
+msgstr ""
+
+#. The same for screen readers. The path of the file follows.
+msgctxt "diff.changed.label"
+msgid "Changed:"
+msgstr ""
+
+#. What happened to a file, when the pointer rests on the sign before its name.
+msgctxt "diff.renamed"
+msgid "Renamed"
+msgstr ""
+
+#. The same for screen readers. The path of the file follows.
+msgctxt "diff.renamed.label"
+msgid "Renamed:"
+msgstr ""
+
+#. What happened to a file that became, for example, a symbolic link, when the pointer rests on the
+#. sign before its name.
+msgctxt "diff.retyped"
+msgid "Changed its kind"
+msgstr ""
+
+#. The same for screen readers. The path of the file follows.
+msgctxt "diff.retyped.label"
+msgid "Changed its kind:"
+msgstr ""
+
+#. On a button that opens and closes the changes of one file. A verb. {path} is the path of the
+#. file.
+msgctxt "diff.show"
+msgid "Show {path}"
+msgstr ""
+
+#. The path of a renamed file. <old/> is its path before and <new/> the one after. On the screen,
+#. <to> is an arrow, and screen readers read the word.
+msgctxt "diff.fromTo"
+msgid "<old/> <to>to</to> <new/>"
+msgstr ""
+
+#. Behind a renamed file: how much of what is in it stayed the same.
+msgctxt "diff.similarity"
+msgid "{percent}% the same"
+msgstr ""
+
+#. Behind the name of a file that was a program and is a plain file now.
+msgctxt "diff.mode.noProgram"
+msgid "No longer executable"
+msgstr ""
+
+#. Behind the name of a file of which the kind changed.
+msgctxt "diff.mode.program"
+msgid "Now executable"
+msgstr ""
+
+#. Behind the name of a file of which the kind changed.
+msgctxt "diff.mode.link"
+msgid "Now a symbolic link"
+msgstr ""
+
+#. Behind the name of a file of which the kind changed.
+msgctxt "diff.mode.submodule"
+msgid "Now a submodule"
+msgstr ""
+
+#. Behind the name of a file of which the kind changed.
+msgctxt "diff.mode.program-link"
+msgid "Now a symbolic link, was executable"
+msgstr ""
+
+#. Behind the name of a file of which the kind changed.
+msgctxt "diff.mode.program-submodule"
+msgid "Now a submodule, was executable"
+msgstr ""
+
+#. Behind the name of a file of which the kind changed.
+msgctxt "diff.mode.link-file"
+msgid "Now a plain file, was a symbolic link"
+msgstr ""
+
+#. Behind the name of a file of which the kind changed.
+msgctxt "diff.mode.link-program"
+msgid "Now executable, was a symbolic link"
+msgstr ""
+
+#. Behind the name of a file of which the kind changed.
+msgctxt "diff.mode.link-submodule"
+msgid "Now a submodule, was a symbolic link"
+msgstr ""
+
+#. Behind the name of a file of which the kind changed.
+msgctxt "diff.mode.submodule-file"
+msgid "Now a plain file, was a submodule"
+msgstr ""
+
+#. Behind the name of a file of which the kind changed.
+msgctxt "diff.mode.submodule-program"
+msgid "Now executable, was a submodule"
+msgstr ""
+
+#. Behind the name of a file of which the kind changed.
+msgctxt "diff.mode.submodule-link"
+msgid "Now a symbolic link, was a submodule"
+msgstr ""
+
+#. On a button behind the name of a file.
+msgctxt "diff.copyPath"
+msgid "Copy the path"
+msgstr ""
+
+#. On a link to the whole file as it is after the change, or was before it if it was deleted.
+msgctxt "diff.view"
+msgid "View the file"
+msgstr ""
+
+#. The same link for screen readers. {path} is the path of the file.
+msgctxt "diff.viewPath"
+msgid "View {path}"
+msgstr ""
+
+#. In the place of the changed lines. The button diff.showChanges follows.
+msgctxt "diff.large"
+msgid "{count} line changed, so this file is not shown at once."
+msgid_plural "{count} lines changed, so this file is not shown at once."
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button below diff.large.
+msgctxt "diff.showChanges"
+msgid "Show the changes"
+msgstr ""
+
+#. In the place of the changed lines. One or two more sentences follow, such as diff.lfsNow and
+#. diff.sizes.
+msgctxt "diff.lfs"
+msgid "Stored with Git LFS."
+msgstr ""
+
+#. Behind diff.lfs. “It” is the file.
+msgctxt "diff.lfsNow"
+msgid "It was in Git itself before."
+msgstr ""
+
+#. Behind diff.lfs. “It” is the file, which was stored with Git LFS until this change.
+msgctxt "diff.lfsBefore"
+msgid "It is in Git itself now."
+msgstr ""
+
+#. Behind one of the sentences above. The sizes of a file before and after the change, such as “2.4
+#. MB”.
+msgctxt "diff.sizes"
+msgid "{before} before, {after} after."
+msgstr ""
+
+#. The same when there is only one size to say.
+msgctxt "diff.size"
+msgid "{size}."
+msgstr ""
+
+#. On a button below diff.lfs. The pointer is the short text that Git has in the place of the file.
+msgctxt "diff.showPointer"
+msgid "Show the pointer"
+msgstr ""
+
+#. On the same button, when the pointer is shown.
+msgctxt "diff.hidePointer"
+msgid "Hide the pointer"
+msgstr ""
+
+#. In the place of the changed lines.
+msgctxt "diff.binary"
+msgid "A binary file."
+msgstr ""
+
+#. In the place of the changed lines, for a file that only has another name now.
+msgctxt "diff.binaryMoved"
+msgid "A binary file, moved as it was."
+msgstr ""
+
+#. In the place of the changed lines. The sizes of the file before and after the change, such as
+#. “2.4 MB”.
+msgctxt "diff.binarySizes"
+msgid "A binary file: {before} before, {after} after."
+msgstr ""
+
+#. The same when there is only one size to say.
+msgctxt "diff.binarySize"
+msgid "A binary file: {size}."
+msgstr ""
+
+#. Below the changed lines.
+msgctxt "diff.tooLong"
+msgid "This file is too long to be shown whole. These are its first changes."
+msgstr ""
+
+#. In the place of the changed lines.
+msgctxt "diff.tooLarge"
+msgid "The changes of this file are too large to be shown."
+msgstr ""
+
+#. In the place of the changed lines, while they are on their way.
+msgctxt "diff.loading"
+msgid "Loading"
+msgstr ""
+
+#. In the place of the changed lines, for a file that only has another name now.
+msgctxt "diff.moved"
+msgid "Moved as it was."
+msgstr ""
+
+#. In the place of the changed lines. The mode says whether a file is executable.
+msgctxt "diff.onlyMode"
+msgid "Only the mode changed."
+msgstr ""
+
+#. In the place of the changed lines, for an empty file that was added or deleted.
+msgctxt "diff.empty"
+msgid "The file is empty."
+msgstr ""
+
+#. In the place of the changed lines of a file, or of all changes of a commit, while
+#. diff.ignoreBlanks is on. Blanks are spaces and tabs.
+msgctxt "diff.onlyBlanks"
+msgid "Only blanks changed."
+msgstr ""
+
+#. In the place of the changed lines.
+msgctxt "diff.noLines"
+msgid "No lines changed."
+msgstr ""
+
+#. Name of the lines or of an image of a file, for screen readers. {path} is the path of the file.
+#. This is how it was before the change.
+msgctxt "diff.pathBefore"
+msgid "{path}, before"
+msgstr ""
+
+#. Name of the lines or of an image of a file, for screen readers. {path} is the path of the file.
+#. This is how it is after the change.
+msgctxt "diff.pathAfter"
+msgid "{path}, after"
+msgstr ""
+
+#. Name of the lines or of an image of a file, for screen readers. {path} is the path of the file.
+#. The image is new.
+msgctxt "diff.pathAdded"
+msgid "{path}, added"
+msgstr ""
+
+#. Name of the lines or of an image of a file, for screen readers. {path} is the path of the file.
+#. The image was deleted.
+msgctxt "diff.pathDeleted"
+msgid "{path}, deleted"
+msgstr ""
+
+#. Name of the lines or of an image of a file, for screen readers. {path} is the path of the file.
+#. The image is the same as before.
+msgctxt "diff.pathUnchanged"
+msgid "{path}, unchanged"
+msgstr ""
+
+#. On a button between changed lines: shows the lines that are left out there.
+msgctxt "diff.unchangedLines"
+msgid "{count} unchanged line"
+msgid_plural "{count} unchanged lines"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button before diff.unchangedLines, when the pointer rests on it: shows the first of the
+#. lines that are left out.
+msgctxt "diff.moreLines"
+msgid "Show {count} more line"
+msgid_plural "Show {count} more lines"
+msgstr[0] ""
+msgstr[1] ""
+
+#. The same button for screen readers. “The ones above” are the lines on the screen above the
+#. button.
+msgctxt "diff.moreLinesBelow"
+msgid "Show {count} more line below the ones above"
+msgid_plural "Show {count} more lines below the ones above"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button before diff.unchangedLines, when the pointer rests on it: shows the last of the lines
+#. that are left out.
+msgctxt "diff.linesBefore"
+msgid "Show {count} line before"
+msgid_plural "Show {count} lines before"
+msgstr[0] ""
+msgstr[1] ""
+
+#. The same button for screen readers. “The ones below” are the lines on the screen below the
+#. button.
+msgctxt "diff.linesAbove"
+msgid "Show {count} line above the ones below"
+msgid_plural "Show {count} lines above the ones below"
+msgstr[0] ""
+msgstr[1] ""
+
+#. In small grey letters behind a line that is too long.
+msgctxt "diff.lineCut"
+msgid "the rest of the line is not shown"
+msgstr ""
+
+#. In small grey letters behind the last line of a file that does not end with a line feed.
+msgctxt "diff.noLineFeed"
+msgid "no line feed at the end"
+msgstr ""
+
+#. Name of the two buttons diff.sideBySide and diff.onTop, for screen readers.
+msgctxt "diff.compareImages"
+msgid "How to compare the images"
+msgstr ""
+
+#. On a button: the image after the change lies over the one before it.
+msgctxt "diff.onTop"
+msgid "On top of each other"
+msgstr ""
+
+#. Below an image, and at the start of the slider diff.slider: how it was before the change.
+msgctxt "diff.before"
+msgid "Before"
+msgstr ""
+
+#. Below an image, and at the end of the slider diff.slider: how it is after the change.
+msgctxt "diff.after"
+msgid "After"
+msgstr ""
+
+#. Below an image that is new.
+msgctxt "diff.imageAdded"
+msgid "Added"
+msgstr ""
+
+#. Below an image that was deleted.
+msgctxt "diff.imageDeleted"
+msgid "Deleted"
+msgstr ""
+
+#. Below an image of which only the name or mode changed.
+msgctxt "diff.imageUnchanged"
+msgid "Unchanged"
+msgstr ""
+
+#. Name of a slider, for screen readers.
+msgctxt "diff.slider"
+msgid "How much of the image after the change is shown"
+msgstr ""
+
+#. In the place of an image.
+msgctxt "diff.imageInLfs"
+msgid "The image is in Git LFS, and Git has only a pointer to it."
+msgstr ""
+
+#. In the place of an image.
+msgctxt "diff.noImage"
+msgid "This is no image that a browser can show."
+msgstr ""
+
+#. The last of the facts below an image, behind its size. See diff.facts.
+msgctxt "diff.withLfs"
+msgid "stored with Git LFS"
+msgstr ""
+
+#. Joins the facts below an image to a list, one after the other: “Before, 96 × 64, 2.4 KB, stored
+#. with Git LFS”. {facts} are those so far, {next} is the next one.
+msgctxt "diff.facts"
+msgid "{facts}, {next}"
+msgstr ""
+
+#. A verb. Heading of the page while it is loading.
+msgctxt "compare.title"
+msgid "Compare"
+msgstr ""
+
+#. Title of the page. Both are names of branches or tags, or ids of commits. {head} has what is new.
+msgctxt "compare.titleOf"
+msgid "{head} compared with {base}"
+msgstr ""
+
+#. Heading above compare.swap in the list of commands.
+msgctxt "compare.group"
+msgid "This comparison"
+msgstr ""
+
+#. On a button between the two names, and in the list of commands.
+msgctxt "compare.swap"
+msgid "Swap the two sides"
+msgstr ""
+
+#. On the button at the start of the line, which chooses a branch, tag or commit. Its name follows.
+msgctxt "compare.base"
+msgid "Compare with"
+msgstr ""
+
+#. On the button at the other side of compare.swap, which chooses a branch, tag or commit. Its name
+#. follows.
+msgctxt "compare.head"
+msgid "Compare this"
+msgstr ""
+
+#. Name of the two links compare.sinceParted and compare.ends, for screen readers.
+msgctxt "compare.what"
+msgid "What to compare"
+msgstr ""
+
+#. On a link: only what happened on one side since the two have different commits.
+msgctxt "compare.sinceParted"
+msgid "Since they parted"
+msgstr ""
+
+#. When the pointer rests on compare.sinceParted. The side is that of compare.head, which is at the
+#. left in a language that is written from right to left.
+msgctxt "compare.sinceParted.title"
+msgid "What happened on the right side since both parted"
+msgstr ""
+
+#. On a link: compares the files of both sides as they are.
+msgctxt "compare.ends"
+msgid "The two ends"
+msgstr ""
+
+#. When the pointer rests on compare.ends.
+msgctxt "compare.ends.title"
+msgid "Every difference between the files of both"
+msgstr ""
+
+#. In the place of the comparison. <commit/> is the short id of the commit, as a link.
+msgctxt "compare.same"
+msgid "Both are at the same commit, <commit/>. Choose another branch, tag or commit to compare."
+msgstr ""
+
+#. In the place of the comparison. <name/> is what the address of the page asks for.
+msgctxt "compare.unknown"
+msgid "There is no branch, tag or commit called <name/>. Choose another one above."
+msgstr ""
+
+#. Above the commits. <head/> and <base/> are names of branches or tags, or ids of commits.
+#. compare.behind and compare.parted can follow.
+msgctxt "compare.ahead"
+msgid "<head/> has {count} commit more than <base/>."
+msgid_plural "<head/> has {count} commits more than <base/>."
+msgstr[0] ""
+msgstr[1] ""
+
+#. In the place of compare.ahead.
+msgctxt "compare.notAhead"
+msgid "<head/> has no commit more than <base/>."
+msgstr ""
+
+#. Behind compare.ahead or compare.notAhead. “It” is the branch, tag or commit <head/> in that
+#. sentence.
+msgctxt "compare.behind"
+msgid "It lacks {count} commit of <base/>."
+msgid_plural "It lacks {count} commits of <base/>."
+msgstr[0] ""
+msgstr[1] ""
+
+#. Behind the sentences above. <commit/> is the short id of the last commit that both have, as a
+#. link.
+msgctxt "compare.parted"
+msgid "They parted at <commit/>."
+msgstr ""
+
+#. Below compare.ahead. <strong> is bold, and <ends> is a link to what compare.ends says.
+msgctxt "compare.apart"
+msgid "<strong>They have no history in common,</strong> so there is no point since which they changed. <ends>Compare the two ends</ends> to see how their files differ."
+msgstr ""
+
+#. On a button below the first ten commits.
+msgctxt "compare.showAll"
+msgid "Show all {count} commit"
+msgid_plural "Show all {count} commits"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On the same button, when there are more commits than the page has.
+msgctxt "compare.showLast"
+msgid "Show the last {count} commit"
+msgid_plural "Show the last {count} commits"
+msgstr[0] ""
+msgstr[1] ""
+
+#. Below the list of commits, when there are more than the page has. {known} is how many are in the
+#. list, {count} how many there are.
+msgctxt "compare.last"
+msgid "These are the last {known} of {count}."
+msgid_plural "These are the last {known} of {count}."
+msgstr[0] ""
+msgstr[1] ""
+
+#. In the place of the changes, while diff.ignoreBlanks is on. Blanks are spaces and tabs.
+msgctxt "compare.onlyBlanks"
+msgid "Only blanks differ."
+msgstr ""
+
+#. In the place of the changes. “It” is {base}. Both are names of branches or tags, or ids of
+#. commits.
+msgctxt "compare.nothingNew"
+msgid "{base} has everything that {head} has. Swap the two sides to see what it has more."
+msgstr ""
+
+#. In the place of the changes.
+msgctxt "compare.sameFiles"
+msgid "The files are the same."
+msgstr ""
+
+#. Title of the page.
+msgctxt "branches.title"
+msgid "Branches"
+msgstr ""
+
+#. In an empty search field.
+msgctxt "branches.find"
+msgid "Find a branch"
+msgstr ""
+
+#. On a button, in the list of commands, and title of the dialog that they open.
+msgctxt "branches.create"
+msgid "New branch"
+msgstr ""
+
+#. {words} is what somebody typed into branches.find.
+msgctxt "branches.noneFound"
+msgid "No branch has “{words}” in its name."
+msgstr ""
+
+msgctxt "branches.none"
+msgid "There are no branches here."
+msgstr ""
+
+#. Name of the links to the next and previous page of the list, for screen readers.
+msgctxt "branches.pages"
+msgid "Pages of branches"
+msgstr ""
+
+#. Behind the name of the default branch of the repository.
+msgctxt "branches.isDefault"
+msgid "Default"
+msgstr ""
+
+#. Behind the name of a branch that has had no commit for 90 days.
+msgctxt "branches.stale"
+msgid "Stale"
+msgstr ""
+
+#. Between a branch and its menu, when the pointer rests there and for screen readers. {branch} is
+#. the default branch of the repository.
+msgctxt "branches.same"
+msgid "The same as {branch}"
+msgstr ""
+
+#. The same: how many commits the branch has that {branch}, the default branch, has not.
+msgctxt "branches.aheadOf"
+msgid "{count} ahead of {branch}"
+msgid_plural "{count} ahead of {branch}"
+msgstr[0] ""
+msgstr[1] ""
+
+#. The same: how many commits {branch}, the default branch, has that the branch has not.
+msgctxt "branches.behindOf"
+msgid "{count} behind {branch}"
+msgid_plural "{count} behind {branch}"
+msgstr[0] ""
+msgstr[1] ""
+
+#. The same in few words, at the start of a small drawing. There is little room.
+msgctxt "branches.behind"
+msgid "{count} behind"
+msgid_plural "{count} behind"
+msgstr[0] ""
+msgstr[1] ""
+
+#. The same in few words, at the end of the drawing. There is little room.
+msgctxt "branches.ahead"
+msgid "{count} ahead"
+msgid_plural "{count} ahead"
+msgstr[0] ""
+msgstr[1] ""
+
+#. On a button that opens a menu, for screen readers.
+msgctxt "branches.more"
+msgid "More about {branch}"
+msgstr ""
+
+#. In the menu of a branch.
+msgctxt "branches.copyName"
+msgid "Copy the name"
+msgstr ""
+
+#. Said after branches.copyName.
+msgctxt "branches.copied"
+msgid "Copied the name"
+msgstr ""
+
+#. Said after branches.copyName.
+msgctxt "branches.notCopied"
+msgid "The browser did not allow copying the name"
+msgstr ""
+
+#. A verb. In the menu of a branch.
+msgctxt "branches.rename"
+msgid "Rename"
+msgstr ""
+
+#. A verb. In the menu of a branch, and on a button behind a tag when the pointer rests on it.
+msgctxt "branches.deleteIt"
+msgid "Delete"
+msgstr ""
+
+#. Heading above branches that were deleted and can be brought back.
+msgctxt "branches.deleted"
+msgid "Deleted in the last 30 days"
+msgstr ""
+
+#. Behind the name of a deleted branch. <commit/> is the short id of its last commit, as a link.
+msgctxt "branches.wasAt"
+msgid "was at <commit/>"
+msgstr ""
+
+#. Behind branches.wasAt. <time/> is a time such as “3 days ago”.
+msgctxt "branches.deletedAt"
+msgid "deleted <time/>"
+msgstr ""
+
+#. A verb. On a button behind a deleted branch.
+msgctxt "branches.bringBack"
+msgid "Bring back"
+msgstr ""
+
+#. The same button for screen readers.
+msgctxt "branches.bringBackName"
+msgid "Bring back {branch}"
+msgstr ""
+
+#. Said after branches.bringBack.
+msgctxt "branches.broughtBack"
+msgid "Brought back the branch {branch}"
+msgstr ""
+
+#. Said after branches.bringBack. {reason} is a whole sentence.
+msgctxt "branches.notBroughtBack"
+msgid "{branch} could not be brought back. {reason}"
+msgstr ""
+
+#. A verb. On a button that closes a dialog about a branch or tag and changes nothing.
+msgctxt "branches.cancel"
+msgid "Cancel"
+msgstr ""
+
+#. Label of a field: the name of a new branch or tag.
+msgctxt "branches.name"
+msgid "Name"
+msgstr ""
+
+#. Label of a field: where a new branch begins. branches.refHint is below it.
+msgctxt "branches.from"
+msgid "From"
+msgstr ""
+
+#. Below a field: what can be typed there.
+msgctxt "branches.refHint"
+msgid "A branch, a tag or the id of a commit."
+msgstr ""
+
+#. A verb. On the button that sends the form branches.create.
+msgctxt "branches.createIt"
+msgid "Create branch"
+msgstr ""
+
+#. Said after branches.createIt.
+msgctxt "branches.created"
+msgid "Created the branch {branch}"
+msgstr ""
+
+#. At the empty field for the name of a branch or tag.
+msgctxt "branches.enterName"
+msgid "Enter a name."
+msgstr ""
+
+#. At the empty field branches.from or tags.at.
+msgctxt "branches.enterRef"
+msgid "Enter a branch, a tag or a commit."
+msgstr ""
+
+#. At the field branches.from or tags.at.
+msgctxt "branches.noSuchRef"
+msgid "There is no branch, tag or commit of this name."
+msgstr ""
+
+#. A verb. Title of a dialog, and on the button that sends it.
+msgctxt "branches.renameIt"
+msgid "Rename branch"
+msgstr ""
+
+#. Label of a field. {branch} is the name that the branch still has.
+msgctxt "branches.newName"
+msgid "New name of {branch}"
+msgstr ""
+
+#. At the field branches.newName.
+msgctxt "branches.sameName"
+msgid "This is its name already."
+msgstr ""
+
+#. Below the field branches.newName. Clones are copies of the repository on other computers.
+msgctxt "branches.renameHint"
+msgid "Clones keep the old name until their owners change it. Links to the old name stop working."
+msgstr ""
+
+#. Said after branches.renameIt. {from} is the old name of the branch, {to} the new one.
+msgctxt "branches.renamed"
+msgid "Renamed {from} to {to}"
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "branches.askDelete"
+msgid "Delete the branch {branch}?"
+msgstr ""
+
+#. Below branches.askDelete.
+msgctxt "branches.kept"
+msgid "Its commits are kept for 30 days. Until then you can bring the branch back from the list of deleted branches."
+msgstr ""
+
+#. A verb. On the button below branches.kept.
+msgctxt "branches.deleteBranch"
+msgid "Delete branch"
+msgstr ""
+
+#. Said after branches.deleteBranch.
+msgctxt "branches.deletedBranch"
+msgid "Deleted the branch {branch}"
+msgstr ""
+
+#. Title of the page.
+msgctxt "tags.title"
+msgid "Tags"
+msgstr ""
+
+#. In an empty search field.
+msgctxt "tags.find"
+msgid "Find a tag"
+msgstr ""
+
+#. On a button, in the list of commands, and title of the dialog that they open.
+msgctxt "tags.create"
+msgid "New tag"
+msgstr ""
+
+#. {words} is what somebody typed into tags.find.
+msgctxt "tags.noneFound"
+msgid "No tag has “{words}” in its name."
+msgstr ""
+
+msgctxt "tags.none"
+msgid "There are no tags yet. A tag gives a commit a name that stays, such as v1.0."
+msgstr ""
+
+#. Name of the links to the next and previous page of the list, for screen readers.
+msgctxt "tags.pages"
+msgid "Pages of tags"
+msgstr ""
+
+#. Behind a tag that has a signature.
+msgctxt "tags.signed"
+msgid "Signed, not checked"
+msgstr ""
+
+#. In the place of a commit, for a tag of something else that Git can have, such as a single file.
+msgctxt "tags.noCommit"
+msgid "Not a tag of a commit"
+msgstr ""
+
+#. On a button that opens a menu with tags.zip and tags.tarGz.
+msgctxt "tags.download"
+msgid "Download"
+msgstr ""
+
+#. The same button for screen readers. A verb.
+msgctxt "tags.downloadName"
+msgid "Download {tag}"
+msgstr ""
+
+#. In the menu tags.download: all files at this tag in one file of this format.
+msgctxt "tags.zip"
+msgid "As .zip"
+msgstr ""
+
+#. In the menu tags.download: all files at this tag in one file of this format.
+msgctxt "tags.tarGz"
+msgid "As .tar.gz"
+msgstr ""
+
+#. A verb. On a button, for screen readers.
+msgctxt "tags.deleteName"
+msgid "Delete {tag}"
+msgstr ""
+
+#. Label of a field: the commit that a new tag names. branches.refHint is below it.
+msgctxt "tags.at"
+msgid "At"
+msgstr ""
+
+#. Label of a field: what somebody writes about a new tag.
+msgctxt "tags.message"
+msgid "Message"
+msgstr ""
+
+#. Below the field tags.message. “One” is a message.
+msgctxt "tags.messageHint"
+msgid "With one, Git also keeps who made the tag and when."
+msgstr ""
+
+#. A verb. On the button that sends the form tags.create.
+msgctxt "tags.createIt"
+msgid "Create tag"
+msgstr ""
+
+#. Said after tags.createIt.
+msgctxt "tags.created"
+msgid "Created the tag {tag}"
+msgstr ""
+
+#. Title of a dialog.
+msgctxt "tags.askDelete"
+msgid "Delete the tag {tag}?"
+msgstr ""
+
+#. Below tags.askDelete. <commit/> is the short id of the commit of the tag.
+msgctxt "tags.gone"
+msgid "The tag and its message are gone for good. You can make a new one at <commit/>."
+msgstr ""
+
+#. The same for a tag that names no commit.
+msgctxt "tags.goneFromPlace"
+msgid "The tag and its message are gone for good. You can make a new one at the same place."
+msgstr ""
+
+#. A verb. On the button below tags.gone.
+msgctxt "tags.deleteTag"
+msgid "Delete tag"
+msgstr ""
+
+#. Said after tags.deleteTag.
+msgctxt "tags.deleted"
+msgid "Deleted the tag {tag}"
 msgstr ""

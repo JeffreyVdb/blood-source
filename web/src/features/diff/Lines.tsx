@@ -1,5 +1,5 @@
+import * as t from '#texts/diff';
 import { createEffect, createMemo, For, onSettled, Show } from 'solid-js';
-import { number } from '../../app/language';
 import { sizes } from '../../design/sizes';
 import { Icon } from '../../design/Icon';
 import { LINE, widest } from '../../design/lines';
@@ -88,12 +88,16 @@ function Side(
   // On a phone there is room for one number: the new one, or the old one of a deleted line.
   const numbers = (): Column => (props.column === 'both' && isPhone() ? 'new' : props.column);
   const gutter = () => (numbers() === 'both' ? 2 * digits() + 1 : digits()) + 2;
-  const words = { both: '', old: ', before', new: ', after' };
+  const label = () => {
+    const path = props.label;
+    if (props.column === 'both') return path;
+    return props.column === 'old' ? t.pathBefore({ path }) : t.pathAfter({ path });
+  };
   return (
     <div
       class="lines changed-lines"
       role="group"
-      aria-label={props.label + words[props.column]}
+      aria-label={label()}
       tabindex="0"
       onScroll={(event) => props.onScroll(event)}
       ref={[props.ref, sizes(() => ({ digits: gutter(), columns: columns() }))]}
@@ -119,7 +123,6 @@ function Side(
 }
 
 function GapRow(props: { state: FileState; gap: Gap; column: Column }) {
-  const many = () => `${number(props.gap.count)} unchanged lines`;
   const open = (which: 'above' | 'below' | 'all') => void props.state.open(props.gap, which);
   return (
     <div class="gap">
@@ -129,22 +132,30 @@ function GapRow(props: { state: FileState; gap: Gap; column: Column }) {
           fallback={<span class="gap-section">{props.gap.section}</span>}
         >
           <Show when={props.gap.count > STEP && props.gap.above}>
-            <button type="button" title={`Show ${STEP} more lines`} onClick={() => open('above')}>
+            <button
+              type="button"
+              title={t.moreLines({ count: STEP })}
+              onClick={() => open('above')}
+            >
               <Icon name="unfold-down" />
-              <span class="sr">Show {STEP} more lines below the ones above</span>
+              <span class="sr">{t.moreLinesBelow({ count: STEP })}</span>
             </button>
           </Show>
           <Show when={props.gap.count > STEP && props.gap.below}>
-            <button type="button" title={`Show ${STEP} lines before`} onClick={() => open('below')}>
+            <button
+              type="button"
+              title={t.linesBefore({ count: STEP })}
+              onClick={() => open('below')}
+            >
               <Icon name="unfold-up" />
-              <span class="sr">Show {STEP} lines above the ones below</span>
+              <span class="sr">{t.linesAbove({ count: STEP })}</span>
             </button>
           </Show>
           <button class="gap-all" type="button" onClick={() => open('all')}>
             <Show when={props.gap.count <= STEP}>
               <Icon name="unfold" />
             </Show>
-            {props.gap.count === 1 ? '1 unchanged line' : many()}
+            {t.unchangedLines({ count: props.gap.count })}
           </button>
           <Show when={props.column === 'both'}>
             <span class="gap-section">{props.gap.section}</span>
