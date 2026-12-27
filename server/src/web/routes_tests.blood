@@ -92,6 +92,11 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/v1/users/{username}", 200, 200),
         ("GET /api/v1/orgs", 200, 200),
 
+        // Git. A session counts for nothing here. The table of who may do what is in `tests/git`.
+        ("GET /{owner}/{repo}/info/refs", 403, 403),
+        ("POST /{owner}/{repo}/git-upload-pack", 401, 401),
+        ("POST /{owner}/{repo}/git-receive-pack", 401, 401),
+
         // For the account that asks.
         ("GET /api/v1/user", 401, 200),
         ("GET /api/v1/user/settings", 401, 200),
@@ -196,7 +201,7 @@ test "every address has a decision about strangers and unrelated people" {
             }
             // The numbers belong to nobody, or to a team of `hidden`.
             let id = if r.path.contains("/teams/") { "${hidden}1" } else { "999" }
-            let path = r.path.replace("{username}", "bob").replace("{org}", "hidden").replace("{id}", id).replace("{token}", "999")
+            let path = r.path.replace("{owner}", "bob").replace("{repo}", "thing").replace("{username}", "bob").replace("{org}", "hidden").replace("{id}", id).replace("{token}", "999")
             let body = match r.method { .Get => "", _ => ANY_BODY.clone() }
             // Signed in anew for each, because some of them sign her out.
             let carol = provide { bs.store.Database(t.db) } { session_of((bs.accounts.load_named("carol")? ?? fail bs.accounts.Problem.NotFound).id)? }

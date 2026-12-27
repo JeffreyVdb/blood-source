@@ -24,6 +24,7 @@ priv const ADMIN: u32 = 9
 priv const AGENTS: u32 = 10
 priv const INVITATIONS: u32 = 11
 priv const SESSIONS: u32 = 12
+priv const GIT: u32 = 13
 
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000
@@ -45,7 +46,8 @@ pub bundle Services = {
     httpd.Io, std.Log, std.sys.Clock, bs.assets.Files, bs.system.System, Front,
     bs.identify.Identify, bs.accounts.Accounts, bs.organisations.Organisations, bs.sessions.Sessions, bs.tokens.Tokens,
     bs.keys.Keys, bs.invitations.Invitations, bs.signin.SignIn, bs.oidc.Provider,
-    bs.vcs.VersionControl, bs.repositories.Repositories, bs.pushes.Pushes,
+    bs.vcs.VersionControl, bs.repositories.Repositories, bs.repositories.Storage,
+    bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
@@ -89,6 +91,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, AGENTS, bs.web.agents.routes())
     add_subject(mut all, INVITATIONS, bs.web.invitations.routes())
     add_subject(mut all, SESSIONS, bs.web.sessions.routes())
+    add_subject(mut all, GIT, bs.web.git.routes())
     all
 }
 
@@ -127,6 +130,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         AGENTS => bs.web.agents.handle(mut call, id)?,
         INVITATIONS => bs.web.invitations.handle(mut call, id)?,
         SESSIONS => bs.web.sessions.handle(mut call, id)?,
+        GIT => bs.web.git.handle(mut call, id)?,
         _ => (),
     }
 }
@@ -172,7 +176,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.accounts.Accounts.Live, bs.organisations.Organisations.Live, bs.sessions.Sessions.Live, bs.tokens.Tokens.Live,
             bs.keys.Keys.Live, bs.invitations.Invitations.Live, bs.signin.SignIn.Live, bs.identify.Identify.Live,
             bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(setup.data)), bs.repositories.Repositories.Live,
-            bs.pushes.Git.Real, bs.pushes.Pushes.Live,
+            bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data),
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }
