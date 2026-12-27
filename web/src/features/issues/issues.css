@@ -320,6 +320,8 @@
 @media (max-width: 640px) {
   /* They go off the edge, as the tabs do: many rows of buttons would push the list away. */
   .issue-tools > .issue-filters {
+    /* What is only there for a screen reader stays inside, and does not make the page wider. */
+    position: relative;
     --edge: clamp(16px, 4vw, 40px);
     flex: 0 0 calc(100% + 2 * var(--edge));
     flex-wrap: nowrap;
