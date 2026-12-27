@@ -148,6 +148,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("POST /api/v1/orgs", 401, 201),
         ("GET /api/v1/user/repos", 401, 200),
         ("POST /api/v1/user/repos", 401, 201),
+        ("GET /api/blood-source/v1/waiting", 401, 200),
         ("GET /api/blood-source/v1/deleted-repositories", 401, 200),
         ("POST /api/blood-source/v1/deleted-repositories/{id}/undelete", 401, 404),
         ("GET /api/blood-source/v1/agents", 401, 200),

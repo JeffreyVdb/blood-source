@@ -1,0 +1,89 @@
+/// What keeps a merge request from being merged, and which ones wait for their author. For people and agents
+/// who want to know before they try.
+namespace bs.merges
+
+/// Whether a merge request can be merged now, as one subject may know of it.
+@derive(Eq, Show)
+pub struct Standing {
+    /// Everything that is in the way, in the order in which merging would complain. Empty: `who` can merge it.
+    pub blocks: Vec<bs.errors.Code>,
+    /// Whether `who` could merge although the rules of the branch are against it.
+    pub is_override: bool,
+    /// The checks that have to pass and have not.
+    pub checks: Vec<str>,
+    /// The files that the rules protect.
+    pub files: Vec<str>,
+}
+
+/// Which of their own open merge requests somebody has to look at.
+@derive(Copy, Eq, Show)
+pub enum Trouble {
+    /// A reviewer wants changes, and has not taken that back.
+    ChangesAsked,
+    /// A check of the last commit failed.
+    ChecksFailed,
+}
+
+priv fn standing_of(who: bs.access.Subject, repository: i64, number: i64) -> Standing needs { Parts } fails { bs.work.Failure } {
+    let r = open_to(who, repository, .ReadRepository)?
+    let m = fresh(numbered(repository, number)?)?
+    let out = Standing { blocks: [], is_override: false, checks: [], files: [] }
+    if m.merged_at is .Some(_) { out.blocks.push(.MergeRequestMerged) } else if !m.is_open() { out.blocks.push(.MergeRequestClosed) }
+    if !out.blocks.is_empty() { return out }
+    if m.is_draft { out.blocks.push(.MergeDraft) }
+    if tip_of(repository, m.base_branch)? is .None {
+        out.blocks.push(.NoBaseBranch)
+        return out
+    }
+    if m.checked_head != .Some(m.head_commit.clone()) {
+        // Git did not manage to look. The next request tries again.
+        out.blocks.push(.Busy { with: .Anything })
+    } else if m.checked_result == .Some("conflict") {
+        out.blocks.push(.MergeConflicts { count: conflicts_of(m).len().to_i64() })
+    } else if m.checked_result == .Some("nothing") { out.blocks.push(.NothingToMerge) }
+    // What the rules ask for is for those who may write. Merging would tell others no more than this either.
+    if !r.permission.includes(.Write) {
+        out.blocks.push(.MayNotMerge)
+        return out
+    }
+    let ruling = bs.protection.check_merge(who, r, place_of(repository)?, m.id)?
+    out.is_override = ruling.is_override
+    for o in ruling.obstacles {
+        out.blocks.push(code_of(o))
+        match o {
+            .Checks { missing } => { out.checks = missing.clone() },
+            .ProtectedFiles { paths } => { out.files = paths.clone() },
+            _ => (),
+        }
+    }
+    out
+}
+
+/// The files that both sides changed in the same places.
+pub fn conflicts_of(m: MergeRequest) -> Vec<str> {
+    if m.checked_result != .Some("conflict") { return [] }
+    try { std.json.decode<Vec<str>>(m.conflicts)? } catch { _ => [] }
+}
+
+/// The open merge requests of `who` with this trouble, the one that changed last first.
+priv fn troubled(who: bs.access.Subject, trouble: Trouble, page: bs.db.Page) -> bs.db.Listed<i64> needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.require(bs.access.may_list(who))?
+    bs.work.require(bs.access.may_list_issues(who))?
+    let me = bs.work.doer(who)?
+    let has = match trouble {
+        // As `bs.reviews.verdicts`: the last verdict of each counts, unless it was dismissed.
+        .ChangesAsked => sql"EXISTS (SELECT 1 FROM reviews v WHERE v.issue_id = i.id AND v.state = 'changes' AND v.dismissed_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM reviews n WHERE n.issue_id = v.issue_id AND n.author_id = v.author_id AND n.state IN ('approve', 'changes')
+                AND (n.submitted_at > v.submitted_at OR (n.submitted_at = v.submitted_at AND n.id > v.id))))",
+        // As `bs.statuses.latest`: the last word of each check counts.
+        .ChecksFailed => sql"EXISTS (SELECT 1 FROM commit_statuses c WHERE c.repository_id = i.repository_id AND c.commit_id = m.head_commit
+            AND c.state IN ('error', 'failure') AND NOT EXISTS (SELECT 1 FROM commit_statuses n WHERE n.repository_id = c.repository_id
+                AND n.commit_id = c.commit_id AND n.context = c.context AND n.id > c.id))",
+    }
+    let rest = sql"FROM issues i JOIN merge_requests m ON m.issue_id = i.id JOIN repositories r ON r.id = i.repository_id
+        LEFT JOIN repository_settings s ON s.repository_id = r.id
+        WHERE i.author_id = $me AND i.closed_at IS NULL AND i.deleted_at IS NULL AND COALESCE(s.has_merge_requests, 1) = 1
+            AND ${bs.access.visible_repositories(who)} AND $has"
+    let total = bs.work.number(sql"SELECT count(*) $rest")?
+    bs.db.Listed { items: bs.work.ids(sql"SELECT i.id $rest ORDER BY i.updated_at DESC, i.id DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?, total }
+}
