@@ -205,12 +205,24 @@ pub fn purge_expired() -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error 
     let gone: i64 = 0
     while true {
         let some = sql"DELETE FROM timeline WHERE id IN (SELECT id FROM timeline WHERE purge_after <= $now LIMIT 200)".exec()?
-        some += sql"DELETE FROM issues WHERE id IN (SELECT id FROM issues WHERE purge_after <= $now LIMIT 10)".exec()?
+        some += sql.tx<i64>({ mut tx => provide { sql.InTx(tx) } { purge_issues(now)? } })?
         if some == 0 { return gone }
         gone += some
     }
     gone
 }
+
+/// The commits of a merge request go with it: `bs.merges` removes the refs that lead to them.
+priv fn purge_issues(now: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let going = sql"SELECT id FROM issues WHERE purge_after <= $now LIMIT 10"
+    for r in sql"SELECT DISTINCT repository_id AS id FROM issues WHERE is_merge = 1 AND id IN ($going)".query_as<Gone>()? {
+        bs.tasks.add(bs.merges.HOLD, "${r.id}", now)?
+    }
+    sql"DELETE FROM issues WHERE id IN ($going)".exec()?
+}
+
+@derive(Copy, sql.Row)
+priv struct Gone { id: i64 }
 
 /// A number, if the text is one.
 priv fn whole(text: str) -> Option<i64> { (try std.num.parse_i64(text)).ok() }

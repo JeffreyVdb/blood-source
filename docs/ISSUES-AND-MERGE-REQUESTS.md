@@ -45,7 +45,7 @@ Four actions of `bs.access` are new. An archived repository refuses the last thr
 
 **Editing.** `issues.version`, `timeline.version` and `line_comments.version` go up with each change of the text. A change may name the version it was made from, and gets 409 with the code `outdated` if there is a newer one. So two people never overwrite each other without noticing. The text before goes into `revisions`, which everybody may read who may read the issue. In the API a change without a version overwrites, as in Forgejo, and the revision is there to undo it.
 
-**Deleting** an issue or a comment hides it at once and purges it after 30 days. Until then whoever may delete it can bring it back.
+**Deleting** an issue or a comment hides it at once and purges it after 30 days. Until then whoever may delete it can bring it back. With a merge request that is purged go the refs that lead to its commits.
 
 **Closing** has a reason: `done`, `not-planned` or `duplicate`. An issue that is closed by a commit or merge request says by which.
 
