@@ -24,6 +24,7 @@ ALONE = {
     "httpd": "opens a thousand connections and measures",
     "merges": "kills hundreds of times, fills a disk, and counts what it got done",
     "ops": "kills and backs up without a pause, eight files at once, and counts what it got done",
+    "store": "kills in the middle of commits and updates, and got to a fifth of that beside another suite",
     "web": "has a browser, and limits on time",
 }
 
