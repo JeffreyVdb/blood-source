@@ -1,0 +1,87 @@
+/// The events that a webhook can ask for, with the names of the newest Gitea and Forgejo, and the filter
+/// for branches.
+namespace bs.hooks
+
+/// What can be sent. Each is an `X-Gitea-Event-Type`.
+priv const TYPES: [str; 22] = [
+    "push", "create", "delete", "fork", "repository", "status",
+    "issues", "issue_assign", "issue_label", "issue_milestone", "issue_comment",
+    "pull_request", "pull_request_assign", "pull_request_label", "pull_request_milestone", "pull_request_sync", "pull_request_review_request",
+    "pull_request_comment", "pull_request_review_approved", "pull_request_review_rejected", "pull_request_review_comment",
+    // Only for asking: the three above it.
+    "pull_request_review",
+]
+
+pub fn is_event(name: str) -> bool { TYPES.any({ t => t == name }) }
+
+/// The `X-Gitea-Event` of an event, which is what `X-GitHub-Event` says too: several types are one event.
+pub fn group_of(event: str) -> str {
+    match event {
+        "issue_assign" | "issue_label" | "issue_milestone" => "issues",
+        "pull_request_assign" | "pull_request_label" | "pull_request_milestone" | "pull_request_sync" | "pull_request_review_request" => "pull_request",
+        "pull_request_comment" => "issue_comment",
+        "pull_request_review_approved" => "pull_request_approved",
+        "pull_request_review_rejected" => "pull_request_rejected",
+        "pull_request_review_comment" => "pull_request_comment",
+        _ => event.clone(),
+    }
+}
+
+/// Whether somebody who asked for `wanted` gets `event`: by its own name, by that of its group, or by the
+/// name of all reviews. So whoever asks for `pull_request` also hears of new commits in it.
+pub fn is_wanted(wanted: [str], event: str) -> bool {
+    let group = group_of(event)
+    wanted.any({ w => w == event || w == group || (w == "pull_request_review" && event.starts_with("pull_request_review_") && event != "pull_request_review_request") })
+}
+
+pub const MOST_FILTER: u64 = 255
+/// How many patterns the braces of a filter can stand for.
+priv const MOST_PATTERNS: u64 = 64
+
+/// The patterns that `filter` stands for: `{main,release/*}` is two. `None` if it is no filter.
+pub fn read_filter(filter: str) -> Option<Vec<str>> {
+    if filter.len() > MOST_FILTER { return .None }
+    for i in 0..filter.len() {
+        let c = filter.byte(i)
+        if c <= ' ' || c == 127 || c == '?' || c == '[' || c == ']' || c == '\\' { return .None }
+    }
+    let out: Vec<str> = [""]
+    let at: u64 = 0
+    while at < filter.len() {
+        let rest = filter[at..filter.len()].clone()
+        let ends: Vec<str> = []
+        if rest.starts_with("{") {
+            let .Some(close) = (try rest.find("}")).ok() else { return .None }
+            let inner = rest[1..close].clone()
+            if inner.contains("{") { return .None }
+            ends = inner.split(",")
+            at += close + 1
+        } else {
+            let open = rest.find("{") ?? rest.len()
+            let plain = rest[0..open].clone()
+            if plain.contains("}") { return .None }
+            ends = [plain]
+            at += open
+        }
+        let next: Vec<str> = []
+        for a in out { for b in ends { next.push("$a$b") } }
+        if next.len() > MOST_PATTERNS { return .None }
+        out = next
+    }
+    .Some(out)
+}
+
+/// Whether `filter` lets the ref with this full name through. A pattern can be for the name of a branch or
+/// tag, or for the whole ref. Nothing, `*` and `**` let everything through.
+pub fn passes(filter: str, name: str) -> bool {
+    if filter == "" || filter == "*" || filter == "**" { return true }
+    let short = short_ref(name)
+    // Only what can be read is stored.
+    (read_filter(filter) ?? []).any({ p => bs.protection.fits(p, short) || bs.protection.fits(p, name) })
+}
+
+/// `refs/heads/main` is `main`, and the same for tags.
+pub fn short_ref(name: str) -> str {
+    for start in ["refs/heads/", "refs/tags/"] { if name.starts_with(start) { return name[start.len()..name.len()].clone() } }
+    name.clone()
+}

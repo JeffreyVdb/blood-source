@@ -46,12 +46,28 @@ Blood Source takes each setting from the first place that has it:
 | `git.program` | `BLOOD_SOURCE_GIT_PROGRAM` | | `git` | The Git to use: a name that is looked for in `PATH`, or an absolute path. Git 2.43 or newer has to be installed, and the server does not start without it. From 2.52 on, directories of large repositories are shown faster |
 | `git.processes` | `BLOOD_SOURCE_GIT_PROCESSES` | | `0` | How many short Git commands run at the same time, up to 1024. `0` takes twice the number of processor cores, but at least 8 and at most 64. Others wait, and after 20 seconds the server says that it is busy. Clones, pushes and maintenance have a limit of their own: twice this number, but at least 16 |
 | `cache.memory_mb` | `BLOOD_SOURCE_CACHE_MEMORY_MB` | none | `128` | How many MiB of memory may hold what pages of repositories show, such as directories and who last changed what, up to 65536. What was used longest ago goes first. `0` keeps nothing, and each page asks Git again |
+| `webhooks.allowed_hosts` | `BLOOD_SOURCE_WEBHOOKS_ALLOWED_HOSTS` | none | `none` | Internal hosts that webhooks may reach all the same: names, `*.example.com` for all names below one, addresses, or prefixes such as `10.1.0.0/16`, with commas between them. See [Webhooks](#webhooks) |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
 
 `blood-source help settings` shows the same list.
 
 The default address answers on this machine only. To reach the server from elsewhere, put a proxy such as Caddy in front of it. The server speaks HTTP, not HTTPS.
+
+## Webhooks
+
+Whoever administers a repository can let the server send requests to an address of their choice. So that nobody reaches your internal network that way, the server refuses addresses that are not on the public internet: its own machine, private networks, link-local addresses such as those that clouds use for credentials, and the like. This is checked when a webhook is saved and again each time something is sent.
+
+If your CI or chat runs in your own network, name it:
+
+```toml
+[webhooks]
+allowed_hosts = "ci.example.com, 10.1.0.0/16"
+```
+
+- A name allows whatever address it leads to at that moment. Name only hosts whose DNS you trust.
+- An address or a prefix allows every name that leads there.
+- `*.example.com` stands for every name below `example.com`, not for `example.com` itself.
 
 ## Behind a proxy
 

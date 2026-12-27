@@ -1,0 +1,125 @@
+/// Where a webhook goes, and where none may go.
+///
+/// Whoever administers a repository chooses the address, and the server sends the request. So the server
+/// must not be a way into the network that it stands in. Every address that a name leads to is looked at,
+/// and the connection goes to one of those: see [[find_place]].
+namespace bs.hooks
+
+/// The parts of an address such as `https://ci.example.com:8443/hook?x=1`.
+@derive(Eq, Show)
+pub struct Place {
+    pub is_secure: bool,
+    /// In lower case, without brackets and without a point at its end.
+    pub host: str,
+    pub port: u16,
+    /// Path and query.
+    pub target: str,
+}
+
+pub const MOST_URL: u64 = 2048
+
+/// The parts of `url`, or `None` if no webhook can go there.
+pub fn read_url(url: str) -> Option<Place> {
+    if url.len() > MOST_URL { return .None }
+    for i in 0..url.len() {
+        let c = url.byte(i)
+        // A backslash is a slash for some programs, and a `#` never reaches the receiver.
+        if c <= ' ' || c >= 127 || c == '\\' || c == '#' || c == '"' || c == '<' || c == '>' { return .None }
+    }
+    let low = std.text.ascii_lower_str(url)
+    let is_secure = low.starts_with("https://")
+    if !is_secure && !low.starts_with("http://") { return .None }
+    let start: u64 = if is_secure { 8 } else { 7 }
+    let end = start
+    while end < url.len() && url.byte(end) != '/' && url.byte(end) != '?' { end += 1 }
+    let place = low[start..end].clone()
+    if place.contains("@") { return .None }
+    let host = place.clone()
+    let port = ""
+    if place.starts_with("[") {
+        let .Some(close) = (try place.find("]")).ok() else { return .None }
+        host = place[1..close].clone()
+        let rest = place[close + 1..place.len()].clone()
+        if rest != "" && !rest.starts_with(":") { return .None }
+        port = rest
+        // Also refuses a zone such as `%eth0`.
+        if !((try std.sys.IpAddr.parse(host)) is .Ok(.V6(_))) { return .None }
+    } else {
+        if (try place.find(":")).ok() is .Some(at) {
+            host = place[0..at].clone()
+            port = place[at..place.len()].clone()
+        }
+        if host.ends_with(".") { host = host[0..host.len() - 1].clone() }
+        if !is_host_name(host) { return .None }
+    }
+    let number: u64 = if is_secure { 443 } else { 80 }
+    if port.len() > 1 {
+        number = (try std.num.parse_u64(port[1..port.len()].clone())).ok()?
+        if number == 0 || number > 65_535 { return .None }
+    }
+    let rest = url[end..url.len()].clone()
+    .Some(Place { is_secure, host, port: number.to_u16(), target: if rest.starts_with("/") { rest } else { "/$rest" } })
+}
+
+/// Names, and the unusual ways to write an address of IPv4 too: the lookup turns those into the address
+/// that they stand for.
+priv fn is_host_name(host: str) -> bool {
+    if host == "" || host.len() > 253 || host.starts_with(".") || host.contains("..") { return false }
+    for i in 0..host.len() {
+        let c = host.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '.' && c != '-' && c != '_' { return false }
+    }
+    true
+}
+
+/// What the registries of IANA for special addresses call anything but global, and multicast.
+/// https://www.iana.org/assignments/iana-ipv4-special-registry and iana-ipv6-special-registry.
+/// An address of IPv4 inside `::ffff:0:0/96` counts as the one of IPv4 here.
+priv const CLOSED: [str; 22] = [
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24",
+    "192.88.99.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4",
+    // Teredo and other special uses, documentation, and 6to4, which leads to an address of IPv4 again.
+    "2001::/23", "2001:db8::/32", "2002::/16", "3fff::/20", "5f00::/16", "fc00::/7", "fe80::/10",
+]
+/// Of IPv6, only these are on the public internet.
+priv const OPEN: str = "2000::/3"
+/// Addresses of IPv4 behind a translator (RFC 6052).
+priv const TRANSLATED: str = "64:ff9b::/96"
+priv const MAPPED: str = "::ffff:0.0.0.0/96"
+
+priv fn is_in(network: str, ip: std.sys.IpAddr) -> bool {
+    // A network of ours that cannot be read closes everything, and a test finds it.
+    let .Some(n) = bs.config.read_network(network) else { return true }
+    n.contains(ip)
+}
+
+/// Whether `ip` is not on the public internet, or leads to one that is not.
+pub fn is_internal(ip: std.sys.IpAddr) -> bool {
+    if CLOSED.any({ n => is_in(n, ip) }) { return true }
+    let .V6(wide) = ip else { return false }
+    if is_in(MAPPED, ip) { return false }
+    let o = wide.octets()
+    let inside: std.sys.IpAddr = .V4(std.sys.Ipv4Addr.from_octets([o[12], o[13], o[14], o[15]]))
+    if is_in(TRANSLATED, ip) { return is_internal(inside) }
+    // ISATAP (RFC 5214): an address of IPv4 behind the prefix of a network.
+    if (o[8] == 0 || o[8] == 2) && o[9] == 0 && o[10] == 0x5e && o[11] == 0xfe && is_internal(inside) { return true }
+    !is_in(OPEN, ip)
+}
+
+/// Why there is no way to a place.
+@derive(Eq, Show)
+pub enum NoWay {
+    /// It is internal, and nobody allowed it.
+    Internal,
+    Lookup(copenssl.Failure),
+}
+
+/// Looks `place` up once, and answers the addresses to connect to. One internal address among them is
+/// enough to refuse all: a host that is on the public internet has none.
+priv fn find_place(place: Place, limit_ms: u32) -> Vec<std.sys.IpAddr> needs { Wire } fails { NoWay } {
+    let found = Wire.look_up(place.host, limit_ms) catch { f => fail NoWay.Lookup(f) }
+    let allowed = Wire.allowed()
+    if found.is_empty() { fail NoWay.Lookup(copenssl.Failure { kind: .Lookup, why: "the name has no address" }) }
+    if !allowed.has_name(place.host) && found.any({ ip => is_internal(ip) && !allowed.has_address(ip) }) { fail NoWay.Internal }
+    found
+}
