@@ -1,0 +1,275 @@
+/// The API for repositories, in memory on a real store with real Git: who gets what at each address.
+/// What the answers look like is compared with Forgejo's description in `tests/repos`.
+namespace bs.web
+
+/// [[Town]] with three repositories of Bob: `vault` is private, `square` public, and `shed` private,
+/// with a token for it alone. Dave may read `vault`, and Erin may write to it.
+priv struct Village {
+    town: Town,
+    dave: Who,
+    erin: Who,
+    /// Bob, with a token that is for `shed` only.
+    narrow: Who,
+}
+
+bundle Machine = {
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host, std.test.Asserts,
+}
+
+priv fn settle_village(db: bs.store.Handle, data: str) -> Village needs { Machine } fails { bs.accounts.Problem, http.RouteConflict } {
+    let t = settle(db)?
+    t.data = data.clone()
+    let (dave, erin) = provide { bs.store.Database(db), TownServices } {
+        let who = bs.access.Operator.subject()
+        let dave = bs.accounts.Accounts.create_person(who, bs.accounts.NewPerson { name: "dave" })?.id
+        let erin = bs.accounts.Accounts.create_person(who, bs.accounts.NewPerson { name: "erin" })?.id
+        (session_of(dave)?, session_of(erin)?)
+    }
+    furnish(t, "vault", true)?
+    furnish(t, "square", false)?
+    furnish(t, "shed", true)?
+    let shed = std.num.parse_i64(field(expect(t, t.bob, "GET", "/api/v1/repos/bob/shed", "", 200)?, "id")) ?? 0
+    let narrow = provide { bs.store.Database(db), TownServices } {
+        let bob = (bs.accounts.load_named("bob")? ?? fail bs.accounts.Problem.NotFound).id
+        let made = bs.tokens.Tokens.create(bs.access.Operator.subject(), bob, bs.tokens.NewToken {
+            name: "narrow", scopes: ["write:repository"], repositories: .Some([shed]),
+        })?
+        Who { header: "Authorization", value: "token ${made.secret}" }
+    }
+    Village { town: t, dave, erin, narrow }
+}
+
+/// A repository of Bob with one file, a branch and a tag with slashes in their names, and Dave and Erin.
+priv fn furnish(t: Town, name: str, is_private: bool) needs { Machine } fails { http.RouteConflict } {
+    let _ = expect(t, t.bob, "POST", "/api/v1/user/repos", "{\"name\":\"$name\",\"private\":$is_private}", 201)?
+    let one = "/api/v1/repos/bob/$name"
+    let _ = expect(t, t.bob, "POST", "$one/contents/dir/a.txt", r#"{"content":"b25lCg=="}"#, 201)?
+    let _ = expect(t, t.bob, "POST", "$one/branches", r#"{"new_branch_name":"side/x"}"#, 201)?
+    let _ = expect(t, t.bob, "POST", "$one/tags", r#"{"tag_name":"rel/1"}"#, 201)?
+    let _ = expect(t, t.bob, "PUT", "$one/collaborators/dave", r#"{"permission":"read"}"#, 204)?
+    let _ = expect(t, t.bob, "PUT", "$one/collaborators/erin", r#"{"permission":"write"}"#, 204)?
+}
+
+/// Of `one\n`, which is the file in each of them.
+priv const FILE: str = "5626abf0f72e58d7a153368ba57db4c673c0e171"
+
+/// What each address below a repository answers to a stranger if the repository is public, and to a
+/// reader, a writer and an administrator of the site if it is private.
+///
+/// What those get who may not know of a private one is not in the table, because it is always the same.
+/// A new address needs a line here: decide who may use it.
+priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
+    [
+        ("GET ", 200, 200, 200, 200),
+        ("PATCH ", 401, 403, 403, 200),
+        ("DELETE ", 401, 403, 403, 204),
+        ("POST /transfer", 401, 403, 403, 202),
+
+        ("GET /collaborators", 401, 403, 403, 200),
+        ("GET /collaborators/{collaborator}", 401, 403, 403, 204),
+        ("PUT /collaborators/{collaborator}", 401, 403, 403, 204),
+        ("DELETE /collaborators/{collaborator}", 401, 403, 403, 204),
+        // Everybody may ask about themselves, and this is about Dave.
+        ("GET /collaborators/{collaborator}/permission", 401, 200, 403, 200),
+        ("GET /assignees", 401, 403, 200, 200),
+
+        ("GET /topics", 200, 200, 200, 200),
+        ("GET /languages", 200, 200, 200, 200),
+        ("GET /forks", 200, 200, 200, 200),
+        ("POST /forks", 401, 422, 422, 422),
+        ("GET /subscription", 401, 404, 404, 404),
+        ("GET /stargazers", 200, 200, 200, 200),
+        ("GET /subscribers", 200, 200, 200, 200),
+
+        ("GET /branches", 200, 200, 200, 200),
+        ("POST /branches", 401, 403, 201, 201),
+        ("GET /branches/{branch}", 200, 200, 200, 200),
+        ("PATCH /branches/{branch}", 401, 403, 204, 204),
+        ("DELETE /branches/{branch}", 401, 403, 204, 204),
+        ("GET /tags", 200, 200, 200, 200),
+        ("POST /tags", 401, 403, 201, 201),
+        ("GET /tags/{tag}", 200, 200, 200, 200),
+        ("DELETE /tags/{tag}", 401, 403, 204, 204),
+        ("GET /git/refs", 200, 200, 200, 200),
+        ("GET /git/refs/{ref}", 200, 200, 200, 200),
+
+        ("GET /commits", 200, 200, 200, 200),
+        ("GET /git/commits/{sha}", 200, 200, 200, 200),
+        ("GET /compare/{basehead}", 200, 200, 200, 200),
+        ("GET /git/trees/{sha}", 200, 200, 200, 200),
+        ("GET /git/blobs/{sha}", 200, 200, 200, 200),
+        ("GET /git/blobs", 200, 200, 200, 200),
+        // The id is that of a file.
+        ("GET /git/tags/{sha}", 400, 400, 400, 400),
+
+        ("GET /contents", 200, 200, 200, 200),
+        ("GET /contents/{filepath}", 200, 200, 200, 200),
+        ("POST /contents", 401, 403, 201, 201),
+        ("POST /contents/{filepath}", 401, 403, 201, 201),
+        ("PUT /contents/{filepath}", 401, 403, 200, 200),
+        ("DELETE /contents/{filepath}", 401, 403, 200, 200),
+        ("GET /raw/{filepath}", 200, 200, 200, 200),
+        ("GET /media/{filepath}", 200, 200, 200, 200),
+        ("GET /archive/{archive}", 200, 200, 200, 200),
+
+        ("GET /last-commits", 200, 200, 200, 200),
+        ("GET /blame", 200, 200, 200, 200),
+    ]
+}
+
+/// Every field that any of them needs.
+priv const REPOSITORY_BODY: str = r#"{"description":"x","new_owner":"acme","permission":"read","new_branch_name":"more","name":"newer","tag_name":"v2","content":"dHdvCg==",
+    "sha":"5626abf0f72e58d7a153368ba57db4c673c0e171","files":[{"operation":"create","path":"n","content":""}]}"#
+
+/// The line of the table for `r`. An address that ends with a name with slashes has two routes and one line.
+priv fn line_of(r: Route) -> str {
+    let parts = r.path.split("/{repo}")
+    let rest = parts[1].clone()
+    let star = std.bytes.find_byte(rest, 0, rest.len(), '*')
+    if star < rest.len() { rest = "${rest[0..star]}{${rest[star + 1..rest.len()]}}" }
+    "${http.method_name(r.method)} $rest"
+}
+
+/// The address of `r` in the repository `bob/$name`.
+priv fn address_in(name: str, r: Route) -> str {
+    let last = r.path.split("/")[r.path.split("/").len() - 1].clone()
+    let value: str = match last {
+        "{branch}" | "*branch" => "side/x",
+        "{tag}" | "*tag" => "rel/1",
+        "{ref}" | "*ref" => "heads/side",
+        "{basehead}" | "*basehead" => "main...side/x",
+        "{filepath}" | "*filepath" => if r.method is .Post { "dir/new" } else { "dir/a.txt" },
+        "{archive}" | "*archive" => "side/x.zip",
+        "{sha}" | "*sha" => if r.path.contains("/trees/") || r.path.contains("/commits/") { "side/x" } else { FILE.clone() },
+        _ => last.clone(),
+    }
+    // The first route takes the slashes only written like this, and the second one only as they are.
+    let written = if last.starts_with("{") { value.replace("/", "%2F") } else { value }
+    let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave")
+    if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }
+}
+
+priv fn is_reading(r: Route) -> bool { r.method is .Get }
+
+test "every address of a repository has a decision about everybody" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town
+
+        let table = repository_decisions()
+        let wrong: Vec<str> = []
+        let ours = [r.clone() for r in all_routes() if r.path.contains("/repos/{owner}/{repo}")]
+        for r in ours {
+            let name = line_of(r)
+            let method = http.method_name(r.method)
+            let .Some((_, for_stranger, for_reader, for_writer, for_admin)) = table.find({ d => d.0 == name }) else {
+                wrong.push("$name has no line")
+                continue
+            }
+            let body = if is_reading(r) { "" } else { REPOSITORY_BODY.clone() }
+            // Not one byte says that there is something.
+            let never = send(t, stranger(), method, address_in("never", r), body)?
+            if never.status != 404 { wrong.push("$name answers ${never.status} for a repository that does not exist") }
+            for (whose, who) in [("a stranger", stranger()), ("Carol", t.carol.clone()), ("a token for another repository", v.narrow.clone()), ("the agent", t.bot.clone())] {
+                let got = send(t, who, method, address_in("vault", r), body)?
+                if got.status != 404 || got.text() != never.text() { wrong.push("$name tells $whose about a private repository: ${got.status} ${got.text()}") }
+            }
+            // Bob without the scope for repositories. He may know that it is refused, and nothing happens.
+            let got = send(t, t.reader, method, address_in("vault", r), body)?
+            if got.status != 403 { wrong.push("$name answers ${got.status} to a token without the scope: ${got.text()}") }
+
+            for (whose, who, repository, want) in [
+                ("a stranger", stranger(), "square", for_stranger), ("a reader", v.dave.clone(), "vault", for_reader),
+                ("a writer", v.erin.clone(), "vault", for_writer), ("an administrator", t.ada.clone(), "vault", for_admin),
+            ] {
+                // What changes something is tried below, each on a repository of its own.
+                if !is_reading(r) && want < 400 { continue }
+                let got = send(t, who, method, address_in(repository, r), body)?
+                if got.status != want { wrong.push("$name answers ${got.status} to $whose, not $want: ${got.text()}") }
+            }
+        }
+        for (name, _, _, _, _) in table { if !ours.any({ r => line_of(r) == name }) { wrong.push("$name does not exist") } }
+        if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
+        assert wrong.is_empty()
+    }
+}
+
+test "whoever may change a repository can" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town
+
+        let wrong: Vec<str> = []
+        let n: u64 = 0
+        for r in all_routes() {
+            if !r.path.contains("/repos/{owner}/{repo}") || is_reading(r) { continue }
+            let name = line_of(r)
+            let .Some((_, _, _, for_writer, for_admin)) = repository_decisions().find({ d => d.0 == name }) else { continue }
+            for (who, want) in [(v.erin.clone(), for_writer), (t.ada.clone(), for_admin)] {
+                if want >= 400 { continue }
+                n += 1
+                furnish(t, "own-$n", true)?
+                let got = send(t, who, http.method_name(r.method), address_in("own-$n", r), REPOSITORY_BODY)?
+                if got.status != want { wrong.push("$name answers ${got.status}, not $want: ${got.text()}") }
+                // What was given to `acme` or got another name would be in the way of the next one.
+                if r.path.ends_with("{repo}") || r.path.ends_with("/transfer") {
+                    for place in ["acme/own-$n", "bob/newer"] { let _ = send(t, t.bob, "DELETE", "/api/v1/repos/$place", "")? }
+                }
+            }
+        }
+        if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
+        assert wrong.is_empty() && n > 20
+    }
+}
+
+test "hosts for the addresses of SSH and email" {
+    for (site, host) in [("http://a.example", "a.example"), ("https://a.example:3000", "a.example"), ("http://[::1]:80", "[::1]"), ("http://[::1]", "[::1]")] {
+        assert host_of(site) == host
+    }
+    let r = bs.repositories.Repository {
+        id: 1, owner_id: 1, owner: "ada", name: "x", description: "", website: "", is_private: true, default_branch: "main", created_at: 0, updated_at: 0,
+        pushed_at: .None, size: 1, is_empty: true, archived_at: .None, deleted_at: .None, purge_after: .None, permission: .Read, storage_key: "",
+    }
+    for (ssh, want) in [
+        (SshAddress {}, "git@a.example:ada/x.git"),
+        (SshAddress { port: 2222, user: "forge" }, "ssh://forge@a.example:2222/ada/x.git"),
+        (SshAddress { host: .Some("s.example") }, "git@s.example:ada/x.git"),
+        (SshAddress { host: .Some("::1") }, "ssh://git@[::1]/ada/x.git"),
+    ] {
+        provide { FrontOf(Setup { ssh: ssh.clone() }) } { assert ssh_url("https://a.example:3000", r) == want }
+    }
+}
+
+test "names in addresses can be any bytes" {
+    let odd = b"d/caf\xe9 %/#?.txt"
+    assert path_text(odd) == "d/caf%E9%20%25/%23%3F.txt"
+    assert unescape(path_text(odd)) == odd.to_vec()
+    // What is no escape stays as it is.
+    assert unescape("a%2") == b"a%2".to_vec() && unescape("%zz%41") == b"%zzA".to_vec()
+    assert disposition("inline", b"a\"\r\n\xe9.txt") == "inline; filename=\"a____.txt\"; filename*=UTF-8''a%22%0D%0A%E9.txt"
+}
+
+test "times of commits can be anything" {
+    let p = bs.vcs.Person { name: bs.vcs.Text.of("x"), email: bs.vcs.Text.of(""), seconds: 0, zone: 0 }
+    let cases: Vec<(i64, i32, str)> = [
+        (0, 0, "1970-01-01T00:00:00Z"), (1_700_000_000, 90, "2023-11-14T23:43:20+01:30"), (1_700_000_000, -300, "2023-11-14T17:13:20-05:00"),
+        (0, 5000, "1970-01-01T00:00:00Z"),
+    ]
+    for (seconds, zone, want) in cases {
+        p.seconds = seconds
+        p.zone = zone
+        assert person_time(p) == want
+    }
+    for seconds in [std.i64.MAX, std.i64.MIN] {
+        p.seconds = seconds
+        assert person_time(p).len() >= 20
+    }
+}

@@ -43,6 +43,7 @@ In `server/src/`, one directory per namespace:
 | `bs.db`, `bs.events` | Transactions and pages for services, and the record of what happened | 2 |
 | `bs.repositories` | Finding, listing, creating, changing, deleting and purging repositories, and their directories | 2 |
 | `bs.pushes` | The record of every change of a ref | 2 |
+| `bs.edits` | Changes files without a clone: a commit, and a branch that moves to it | 2 |
 | `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
 | `bs.admin` | What the one who runs the server can do to accounts: one function, for the command and for the control socket | 2 |
 | `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the other end for commands | 2 |
@@ -107,6 +108,8 @@ After an I/O error or damage in the file the database stops writing until the ne
 ## How to add something
 
 **A route.** In the file of its subject, `server/src/web/<subject>.blood`: a constant for its id, a line in `routes()`, an arm in `handle`. The handler asks who sent the request with `bs.web.who_asks`, or `bs.web.signed_in` if strangers get nothing. Then it reads the request, calls a service with that subject and ends with `bs.web.reply_json`. What cannot be done it fails with, as a `Refusal` or the `Problem` of the service, and `bs.web` turns that into status and message. Lists use `wanted_page` and `set_page_headers`. HEAD, 405, 404, the request id, security headers and the access log come by themselves. A new subject is such a file with a namespace of its own, a number in `web.blood`, and a line each in `all_routes` and `dispatch`. The test "no two addresses clash" names both addresses when two have the same id or pattern. Another test walks over all addresses as a stranger and as somebody unrelated: it fails until `decisions()` in `routes_tests.blood` says what they get.
+
+**A route for a repository.** Begin with `bs.web.repository_at(call, action)`: it finds the repository, decides, and answers 404 or a redirect. Call it before reading a body. `wide_routes` makes the two routes for an address that ends with the name of a branch or file, `find_point` reads a branch, tag or id, and `from_git`, `from_pushes` and `from_repositories` turn failures into answers. What people committed goes out with `reply_stream`, which lets no script run. The line that says who gets what is in `repository_decisions()` in `repositories_tests.blood`.
 
 **A service.** `server/src/<subject>/`: a `service` with plain types and named failures, and a layer `<Service>.Live` that `needs { sql.Db }`. `server/src/system/system.blood` is the example. Then name the service in `bs.web.Services` and provide its layer in `bs.web.Site`, the only place that does so. `sql.Db` cannot cross threads, which is why `Site` holds a `bs.store.Handle` and each request provides its own.
 

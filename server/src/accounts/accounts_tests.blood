@@ -262,12 +262,15 @@ test "only an administrator confirms an address, and one account has it" {
         assert why(try bs.accounts.Accounts.add_email(me, ada, "A@Example.org")) == .Some(.EmailTaken)
         assert why(try bs.accounts.Accounts.verify_email(me, ada, first.id)) == .Some(.Refused(.Permission))
         assert bs.accounts.Accounts.account_for_email("a@example.org")? is .None
+        assert bs.accounts.Accounts.signature(ada)? == bs.accounts.Signature { name: "ada", account: "ada", email: .None }
         // Both may claim it. Whose it is gets decided once.
         let claimed = bs.accounts.Accounts.add_email(bs.fixtures.signed_in(bob)?, bob, "a@example.org")?
         bs.accounts.Accounts.verify_email(bs.fixtures.operator(), ada, first.id)?
         assert why(try bs.accounts.Accounts.verify_email(bs.fixtures.operator(), bob, claimed.id)) == .Some(.EmailTaken)
         assert why(try bs.accounts.Accounts.verify_email(bs.fixtures.operator(), bob, first.id)) == .Some(.NotFound)
         assert bs.accounts.Accounts.account_for_email("A@EXAMPLE.org")? is .Some(a) && a.id == ada
+        let _ = bs.accounts.Accounts.update(me, ada, bs.accounts.Changes { full_name: .Some("Ada Läufer") })?
+        assert bs.accounts.Accounts.signature(ada)? == bs.accounts.Signature { name: "Ada Läufer", account: "ada", email: .Some("a@example.org") }
 
         let second = bs.accounts.Accounts.add_email(me, ada, "b@example.org")?
         assert !second.is_primary

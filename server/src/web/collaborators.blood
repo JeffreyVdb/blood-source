@@ -112,7 +112,8 @@ priv fn nothing_yet(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web
         LANGUAGES => bs.web.reply_json(mut call, 200, bs.web.Never {})?,
         FORK => {
             let _ = at.signed_in()?
-            fail bs.web.refuse(501, "Blood Source cannot fork yet. Create a repository and push to it.")
+            // Not 501: `fj` shows people the sentence only for the documented statuses.
+            fail bs.web.refuse(422, "Blood Source cannot fork yet. Create a repository and push to it.")
         },
         // 404 is the documented answer for a repository that one does not watch.
         SUBSCRIPTION => {

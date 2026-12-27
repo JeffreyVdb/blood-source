@@ -19,6 +19,10 @@ Decided for phase 2 on 2026-12-27. [ARCHITECTURE.md](ARCHITECTURE.md) says where
 - collaborator: `Read`, `Write` or `Admin`
 - anybody, on a public repository: `Read`
 
+Site administrators may create repositories for other people, with a token only if it has `write:admin`.
+
+Everybody may ask what they may do themselves, and `Admin` may ask about others. Who may write is told to those who may write too, because it says who is in an organisation.
+
 `Admin` changes settings and collaborators. Only `Owner` renames, transfers, deletes, or makes a private repository public.
 
 **Then it is limited:**
@@ -136,6 +140,12 @@ A crash in between leaves an open push. At the next start, before anything is se
 - The same comparison points `HEAD` to `repositories.default_branch`, in case a crash came between the two.
 
 Changes of refs by the API go the same way, without hooks: `bs.pushes.change_refs`.
+
+## Changes through the API
+
+Branches, tags and files that the API changes go through `Pushes.change_refs`, with the same checks and the same record as a push. `bs.edits` makes a commit first and then moves the branch from the commit it started on. If somebody was faster, it starts again on the new state, three times at most. That loses nothing, because an edit of an existing file names the version it means.
+
+Such a commit has the full name of the account, or its name, and its main email address if that is confirmed. Otherwise it is `<account>@noreply.<host>`, and the server recognises that address as the account's.
 
 ## Events
 

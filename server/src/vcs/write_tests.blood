@@ -99,3 +99,37 @@ test "strange authors do not break a commit" {
         }
     }
 }
+
+test "trees come in pages, and tags with a message" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [
+                write_file(path("a"), "12345"), write_file(path("d/e/f"), "2"), write_file(odd_path(b"d/\xff\n"), "3"),
+                .Create { path: path("run"), content: b"5".to_vec(), kind: .Program },
+            ])?
+            let top = VersionControl.list_tree(repo, one, TreeQuery {})?
+            assert [i.path.lossy() for i in top.items] == ["a", "d", "run"] && top.total == 3
+            assert [i.mode.clone() for i in top.items] == ["100644", "040000", "100755"]
+            assert [i.size for i in top.items] == [Option<u64>.Some(5), .None, .Some(1)]
+            let all = VersionControl.list_tree(repo, one, TreeQuery { recursive: true, skip: 1, limit: 3 })?
+            assert all.total == 6 && [i.path.lossy() for i in all.items] == ["d", "d/e", "d/e/f"]
+            let rest = VersionControl.list_tree(repo, one, TreeQuery { recursive: true, skip: 4 })?
+            assert rest.items[0].path == Text.of_bytes(b"d/\xff\n") && rest.items.len() == 2
+            assert VersionControl.list_tree(repo, one, TreeQuery { skip: 9 })?.items.is_empty()
+            // By the id of a directory, and not by that of a file or of nothing.
+            assert VersionControl.list_tree(repo, top.items[1].id, TreeQuery {})?.total == 2
+            for id in [top.items[0].id.clone(), some_id("7")] { assert (try VersionControl.list_tree(repo, id, TreeQuery {})) is .Err(.NotFound) }
+            assert (try VersionControl.list_tree(repo, one, TreeQuery { limit: MAX_IN_TREE + 1 })) is .Err(.TooLarge { .. })
+
+            let name = must(RefName.tag("v/1"))?
+            let id = VersionControl.write_tag(repo, NewTag { name: name.clone(), target: one.clone(), kind: .Commit, tagger: someone(), message: "First\n\nwords" })?
+            let tag = VersionControl.read_tag(repo, id)?
+            assert tag.name.lossy() == "v/1" && tag.target == one && tag.message.lossy() == "First\n\nwords\n" && tag.tagger == .Some(someone())
+            VersionControl.change_refs(repo, [point(name, .Missing, .Some(id)), point(branch("main"), .Missing, .Some(one))], "")?
+            assert VersionControl.fsck(repo, .Full)?.is_empty()
+        }
+    }
+}
