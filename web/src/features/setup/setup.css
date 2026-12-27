@@ -1,0 +1,19 @@
+.setup-code .input {
+  font-family: var(--mono);
+}
+/* The help belongs to the field above it, and the next field begins something else. It is kept low, so
+   that the picture beside it, as high as the page, does not reach the words. */
+.setup-help {
+  margin-bottom: var(--s3);
+}
+.setup-help > :not(summary) {
+  margin: var(--s2) 0 0;
+}
+.setup-help dt {
+  margin-top: var(--s2);
+  font-weight: 650;
+}
+.setup-help dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

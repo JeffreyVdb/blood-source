@@ -41,6 +41,7 @@ In `server/src/`, one directory per namespace:
 | `bs.errors` | The code and the sentence of every error in JSON | 3 |
 | `bs.accounts`, `bs.organisations` | People, agents, organisations, members, email addresses | 2 |
 | `bs.invitations`, `bs.signin`, `bs.sessions`, `bs.tokens`, `bs.keys` | What lets somebody in | 2 |
+| `bs.setup` | The first administrator of a new server: the code from the log, only in memory, and how many wrong ones may be tried | 3b |
 | `bs.identify` | Turns a credential into the subject that `bs.access` asks about | 2 |
 | `bs.secrets` | Random values, hashes, passwords | 2 |
 | `bs.db`, `bs.events` | Transactions and pages for services, and the record of what happened | 2 |
@@ -111,7 +112,7 @@ Only the holder of `lock` writes. Another process may open the database for read
 
 ## Start and stop
 
-`serve` loads OpenSSL and opens its port first, then looks for Git, then opens the store, and answers only after that. So a missing OpenSSL, an old Git, a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. With the store open it ends every Git that an earlier server left, clears away what killed ones left, and repairs the record of pushes that were cut short, all before the first answer ([why](GIT-AND-ACCOUNTS.md#when-the-server-dies-while-git-runs)). After that it compares all other repositories with the database, in the background. On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
+`serve` loads OpenSSL and opens its port first, then looks for Git, then opens the store, and answers only after that. So a missing OpenSSL, an old Git, a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. With the store open it ends every Git that an earlier server left, clears away what killed ones left, and repairs the record of pushes that were cut short, all before the first answer ([why](GIT-AND-ACCOUNTS.md#when-the-server-dies-while-git-runs)). After that it compares all other repositories with the database, in the background. If there has never been an account, it makes a setup code and writes it to the log just before it answers ([why at every level](CONFIGURATION.md#logs)). On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
 
 The socket for sshd is opened between the port and the store, and `control.sock` after the store, because only the holder of `lock` may have it. A socket that a crash left is replaced; one that a living server answers on, and anything that is no socket, stops the start. When the server stops, sshd's socket goes at once. Sessions of Git over SSH get `http.drain_seconds` too, then they are ended. `control.sock` stays until the last session and the last request are done, because a push that is under way still needs its hook.
 
@@ -157,6 +158,7 @@ After an I/O error or damage in the file the database stops writing until the ne
 | `/api/blood-source/v1/...` | Our own API, for what Forgejo has no address for |
 | `/{owner}/{repo}/commit/{id}.diff`, `.patch` | A commit as text, at the addresses of Forgejo |
 | `/user/login`, `/invite#<code>` | The pages for signing in and for accepting an invitation. The code stays in the browser: no address that is requested ever has it |
+| `/setup#<code>` | The page for creating the first administrator. Closed once there has been an account |
 | `/user/oauth2/oidc`, `/user/oauth2/oidc/callback` | To the identity provider and back, with the addresses of Forgejo. See [SIGN-IN.md](SIGN-IN.md) |
 | `/assets/...` | Embedded files with a hash in their name, cached for a year |
 | everything else | The web interface, which reads the address itself. `/{owner}/{repo}/...` keeps the addresses of Forgejo. |

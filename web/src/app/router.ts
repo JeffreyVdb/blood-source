@@ -43,6 +43,7 @@ export const ROUTES = [
   page('/', () => import('../features/start/StartPage')),
   { path: '/user/login', component: lazy(() => import('../features/sign-in/SignInPage')) },
   { path: '/invite', component: lazy(() => import('../features/invite/InvitePage')) },
+  { path: '/setup', component: lazy(() => import('../features/setup/SetupPage')) },
   page('/user/settings/*section', () => import('../features/account-settings/AccountSettingsPage')),
   // Not `/admin/*section`: a rest counts for less than the two names of a repository.
   page('/admin', loadAdministration),

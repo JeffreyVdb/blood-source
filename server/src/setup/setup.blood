@@ -1,0 +1,71 @@
+/// The first administrator of a new server, created in the browser by whoever can read the log.
+/// docs/SIGN-IN.md describes it for people.
+///
+/// It is open while the table of accounts has never had a row. Deleted accounts keep theirs, so a server
+/// whose accounts are all gone does not open again: its data may still be somebody's.
+namespace bs.setup
+
+/// Whoever creates the first account.
+@derive(Eq, Show)
+pub struct First {
+    pub code: str,
+    pub name: str,
+    pub password: str,
+}
+
+pub service Setup {
+    /// Whether the first administrator can be created here now.
+    fn is_open() -> bool fails { bs.accounts.Problem };
+    /// Creates the administrator and signs in, both or neither. Of several at the same time one succeeds,
+    /// and nobody does once there is an account, however it came about.
+    fn create(first: First, client: bs.sessions.Client) -> bs.signin.SignedIn fails { bs.accounts.Problem };
+}
+
+pub layer Setup.Live: Setup needs { sql.Db, std.sys.Clock, bs.secrets.Secrets, Door } {
+    fn is_open() -> bool fails { bs.accounts.Problem } { look()? }
+    fn create(first: First, client: bs.sessions.Client) -> bs.signin.SignedIn fails { bs.accounts.Problem } {
+        if !look()? { fail bs.accounts.Problem.SetupClosed }
+        // Before anything else is looked at, so that a wrong code learns nothing, and costs nothing.
+        match Door.knock(hash_of(first.code), bs.signin.network(client.address), bs.db.now()) {
+            .Right => (),
+            .Wrong => fail bs.accounts.Problem.BadSetupCode,
+            .TooEarly { seconds } => fail bs.accounts.Problem.Throttled { seconds },
+            .Shut => fail bs.accounts.Problem.SetupClosed,
+        }
+        bs.accounts.check_name(first.name)?
+        let hash = bs.signin.hash_password(first.password)?
+        let done = bs.db.write(|tx: u64| -> bs.signin.SignedIn { provide { sql.InTx(tx) } { create_in(first, hash, client)? } })?
+        Door.shut()
+        done
+    }
+}
+
+/// Makes a code, if this server never had an account, and opens the setup for it. Whoever calls this
+/// shows the code to the one who runs the server, and to nobody else.
+pub fn begin() -> Option<str> needs { sql.Db, bs.secrets.Secrets, Door } fails { bs.accounts.Problem } {
+    if had_accounts()? { return .None }
+    let code = new_code()
+    Door.open(hash_of(code))
+    .Some(code)
+}
+
+/// Costs nothing on a server that is set up: the door is shut then, and the database is not asked.
+priv fn look() -> bool needs { sql.Db, Door } fails { bs.accounts.Problem } {
+    if !Door.is_open() { return false }
+    if had_accounts()? {
+        Door.shut()
+        return false
+    }
+    true
+}
+
+priv fn had_accounts() -> bool needs { sql.Db } fails { bs.accounts.Problem } { bs.db.number(sql"SELECT count(*) FROM (SELECT 1 FROM accounts LIMIT 1) t")? > 0 }
+
+/// In a transaction, which holds the only writer: what is true at its beginning is true at its end.
+priv fn create_in(first: First, hash: str, client: bs.sessions.Client) -> bs.signin.SignedIn needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+    if had_accounts()? { fail bs.accounts.Problem.SetupClosed }
+    // Like the command line, it is the doing of the one who runs the server.
+    let made = bs.accounts.insert(bs.accounts.Draft { kind: .Person, name: first.name.clone(), is_admin: true }, .None)?
+    bs.signin.store_password(made.id, hash)?
+    bs.signin.start(made.id, "/", client, true)?
+}
