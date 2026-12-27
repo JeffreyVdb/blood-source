@@ -421,6 +421,14 @@ From phase 3b:
 - `git reflog expire` met the lock of a push once, in one run of all suites together. Maintenance then fails for that repository and is tried again later. It could not be repeated in 14 runs.
 - Small pushes were compared on the disks of GitHub's machines, which confirm a write in under a millisecond. On a slower disk the lead is smaller; see [BENCHMARK.md](BENCHMARK.md).
 
+*Seen in the benchmark, and not solved*
+- The first visit in a browser is later than with Forgejo and Gitea for several pages, although the server answers sooner: 284 against 237 and 223 ms for `git/git` on x86-64.
+- With nothing kept in memory, a load of 16 visitors needs about 900 MB, twice as much as with the others. Nearly all of it is that of up to eight `git log` at once.
+- A start after the page cache was emptied sometimes takes about 500 ms instead of 50. Nobody has looked into it.
+- Phase 4 made the server heavier: idle memory went from 5.5 to 6.9 MB, and what a small push writes from 98 to 137 KB.
+- An agent that finds and reads a file through the API needs 540,000 tokens, against 298,000 with the others, and more requests to compare branches. The API should give a part of a file, and a comparison in one answer. With Git it is 520 for all.
+- Pushes to repositories with protected branches or webhooks were not measured.
+
 *The first administrator*
 - Behind a proxy that is missing from `http.trusted_proxies`, everybody shares one count of wrong codes, so a stranger can make the owner wait. The command line needs no code.
 - The setup page was not tried behind a real proxy, nor with a real screen reader.

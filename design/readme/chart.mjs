@@ -14,7 +14,7 @@ const ms = (n) => `${Math.round(n)} ms`;
 const seconds = (n) => `${(n / 1000).toFixed(1)} s`;
 const time = (n) => (n < 1000 ? ms(n) : seconds(n));
 const megabytes = (n) => `${n < 1e7 ? (n / 1e6).toFixed(1) : Math.round(n / 1e6)} MB`;
-// The third is there because we are worse in it, and the last because the others are as good or better.
+// The third and the last are there because we are worse in them.
 const panels = [
   ["Memory, idle", "after the start", "idle_memory_bytes", megabytes],
   ["Memory, under load", "16 visitors at once", "load_memory_bytes", megabytes],
@@ -22,7 +22,7 @@ const panels = [
   ["A small push", "over HTTP", "push_ms", ms],
   ["Page of git/git", "our page cache off", "home_server_nocache_ms", ms],
   ["The same, after a push", "until it is complete", "after_push_home_server_ms", time],
-  ["In a browser, first visit", "equal here, slower on arm64", "home_first_visit_ms", ms],
+  ["In a browser, first visit", "we are slower", "home_first_visit_ms", ms],
 ].map(([title, note, key, say]) => {
   const of = numbers[key].amd64;
   const most = Math.max(...Object.values(of).map((v) => v.median));
