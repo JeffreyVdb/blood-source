@@ -64,30 +64,32 @@ need_blood() {
 blood_tests() { grep -rlE --include='*.blood' '^[[:space:]]*test "' "$1" 2>/dev/null; }
 
 step_parts() {
-    local state kind path missing=0 there
-    while read -r state kind path; do
+    local list=scripts/parts.txt state kind path more there missing=0 count=0
+    [ -f "$list" ] && [ -r "$list" ] || die "$list cannot be read"
+    while read -r state kind path more; do
+        case $state in '' | '#'*) continue ;; esac
+        [ "$state" = required ] || die "$list: unknown state '$state'"
+        [ -n "$path" ] || die "$list: '$state $kind' names nothing"
+        [ -z "$more" ] || die "$list: unknown word '$more' after $path"
         there=no
         case $kind in
             file) if [ -f "$path" ]; then there=yes; fi ;;
             tests) if [ -n "$(blood_tests "$path")" ]; then there=yes; fi ;;
-            *) die "scripts/parts.txt: unknown kind '$kind'" ;;
+            *) die "$list: unknown kind '$kind'" ;;
         esac
-        case $state-$there in
-            required-yes) ;;
-            required-no)
-                say "missing: $kind $path"
-                missing=1
-                ;;
-            later-yes) notice "$path has arrived. Change its line in scripts/parts.txt to \"required\"." ;;
-            later-no) say "not written yet: $kind $path" ;;
-            *) die "scripts/parts.txt: unknown state '$state'" ;;
-        esac
-    done < <(grep -vE '^(#|$)' scripts/parts.txt)
+        if [ "$there" = no ]; then
+            say "missing: $kind $path"
+            missing=1
+        fi
+        count=$((count + 1))
+    done < <(cat "$list" && echo) # The line end is for a last line without one.
+    [ "$count" -gt 0 ] || die "$list requires nothing"
     for path in tests/*/run.py; do
-        grep -qE "^(required|later) file $path\$" scripts/parts.txt ||
-            notice "$path is not in scripts/parts.txt. Add it, so that nobody can lose it unnoticed."
+        grep -qxF "required file $path" "$list" ||
+            notice "$path is not in $list. Add it, so that nobody can lose it unnoticed."
     done
     [ "$missing" -eq 0 ] || die "parts are missing"
+    say "$count parts"
 }
 
 step_format() { python3 -I scripts/lib/check_format.py; }
@@ -135,10 +137,6 @@ step_lint() {
 step_colors() { python3 -I design/check-colors.py; }
 
 step_web() {
-    [ -f web/package.json ] || {
-        say "web/ is not written yet"
-        return
-    }
     install_web
     local script
     for script in check test; do
@@ -150,10 +148,7 @@ step_web() {
 run_tests() { # name, options of blood test...
     local name=$1
     shift
-    if [ -z "$(blood_tests server/src)$(blood_tests pkg)" ]; then
-        notice "there are no Blood tests yet"
-        return
-    fi
+    [ -n "$(blood_tests server/src)$(blood_tests pkg)" ] || die "there are no Blood tests"
     need_blood
     # A store of its own, so that these steps can run at the same time.
     blood --frozen --db "$build_dir/db/$name" test "$@"
@@ -175,7 +170,7 @@ step_smoke() {
 step_external() {
     need_binary
     # Tests of packages build a program of their own.
-    if [ -x "$HOME/.blood/toolchains/v$(blood_version)/blood" ]; then need_blood; fi
+    need_blood
     local script count=0
     for script in tests/*/run.py; do
         [ "$script" != tests/smoke/run.py ] || continue
@@ -183,7 +178,7 @@ step_external() {
         python3 "$script" "$BINARY"
         count=$((count + 1))
     done
-    if [ "$count" -eq 0 ]; then notice "there are no external tests yet"; fi
+    [ "$count" -gt 0 ] || die "there are no external tests"
 }
 
 case ${1:-} in

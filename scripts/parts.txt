@@ -1,8 +1,6 @@
 # What scripts/check expects to find, so that it never passes because something is missing.
 #
-# required  has to be there
-# later     is not written yet. Checks skip it, and say so. When it arrives it is checked right
-#           away, and a warning asks to change this line to "required".
+# Each line is "required", a kind and a path:
 #
 # file   a file
 # tests  a directory that has Blood tests in it or below it
@@ -20,3 +18,4 @@ required file tests/store/run.py
 required file tests/httpd/run.py
 required file tests/server/run.py
 required file tests/ops/run.py
+required file tests/scripts/run.py
