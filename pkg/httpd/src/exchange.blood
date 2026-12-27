@@ -150,6 +150,13 @@ priv fn answer(mut c: Call, head: http.RequestHead, end: u64, router: http.Route
     c.keep && drain(mut c)
 }
 
+/// Whether the client closed its side without a byte of a request. It was queued only for a worker
+/// to notice that, so there is nothing to refuse and nothing for the log.
+priv fn left_silently(mut c: Call) -> bool needs { Io } {
+    if c.rest.len() > 0 { return false }
+    (Io.try_recv(mut c.link, mut c.rest, 16_384) ?? Option<u64>.Some(0)) is .Some(0)
+}
+
 /// Answers a connection whose request can't be read, or for which there is no worker.
 priv fn refuse(mut c: Call, status: u16, retry_after_s: Option<u64>) needs { Site, Io } {
     renew(mut c, blank_request())

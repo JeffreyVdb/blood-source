@@ -629,6 +629,23 @@ def drain_starts_nothing():
 
 
 @case
+def drain_forgets_clients_that_left():
+    with Server(workers=1) as s:
+        running = s.client()
+        running.send("GET /sleep/1000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        time.sleep(0.2)
+        for _ in range(2):
+            s.client().socket.close()
+        time.sleep(0.2)
+        s.signal()
+        assert running.reply()[2] == b"slept\n"
+        running.socket.close()
+        assert s.wait() == 0
+        logged = [l for l in s.lines if l.startswith("log ")]
+        assert len(logged) == 1 and "/sleep/" in logged[0], logged
+
+
+@case
 def drain_deadline():
     with Server(drain_ms=300) as s, s.client() as deaf, s.client() as upload:
         upload.send("POST /count HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\n")

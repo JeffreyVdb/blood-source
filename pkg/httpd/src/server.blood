@@ -245,8 +245,10 @@ priv fn work(hub: Hub, waker: std.sys.Waker, control: std.sync.Shared<Control>, 
         let c = call_of(move conn, std.mem.replace(mut poll, Option<std.sys.Poller>.None), control, config)
         // The poller refuses what waits when the server begins to stop. This one was quicker.
         let next = if waited > ms_to_ns(config.queue_ms) || stage_of(control) != RUNNING {
-            refuse(mut c, 503, .Some(config.retry_after_s))
-            Next.Linger
+            if left_silently(mut c) { Next.Close } else {
+                refuse(mut c, 503, .Some(config.retry_after_s))
+                Next.Linger
+            }
         } else {
             converse(mut c, router, config)
         }
@@ -539,9 +541,15 @@ priv fn swallow(fd: std.os.Fd) -> bool needs { std.sys.Net } {
 /// at once is lost.
 priv fn turn_away(mut poll: std.sys.Poller, mut lot: Lot, move conn: Conn, status: u16, now: u64, control: std.sync.Shared<Control>, config: Config) needs { Site, Io, std.sys.Net, std.sys.Poll } {
     let c = call_of(move conn, .None, control, Config { write_ms: 0, body_ms: 0, ..config })
-    refuse(mut c, status, if status == 503 { .Some(config.retry_after_s) } else { .None })
+    let gone = left_silently(mut c)
+    if !gone { refuse(mut c, status, if status == 503 { .Some(config.retry_after_s) } else { .None }) }
     let (back, _) = conn_of(move c)
     if move back is .Some(b) {
+        if gone {
+            close_conn(move b)
+            let _ = control.with { ctl => ctl.open.fetch_sub(1, .SeqCst) }
+            return
+        }
         std.sys.Net.shutdown_write(b.fd) ?? ()
         let until_ns = deadline(.Linger, b, now, config)
         park(mut poll, mut lot, Parked { conn: move b, next: .Linger, until_ns }, control)
