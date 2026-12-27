@@ -16,14 +16,6 @@ priv fn holding(repo: Repository, name: str, id: ObjectId) -> Talk needs { Machi
     t
 }
 
-priv fn is_locked(repo: Repository, changes: Vec<RefChange>) -> bool needs { VersionControl } {
-    VersionControl.change_refs(repo, changes, "") catch {
-        RefProblem.Locked { .. } => return true,
-        _ => return false,
-    }
-    false
-}
-
 test "the lock of a killed Git goes, and that of a living one stays" {
     provide { TestMachine } {
         provide { Engine.Of(test_git()?), Git } {
@@ -43,7 +35,7 @@ test "the lock of a killed Git goes, and that of a living one stays" {
             Talk.stop(move living)
             assert how == 256 + 9 && removed is .Ok(none) && none.is_empty()
             assert std.sys.Fs.exists(lock)?
-            assert is_locked(repo, main)
+            assert refusal_of(repo, main).contains("Locked")
             let keep = "${repo.dir}/objects/pack/pack-1.keep"
             std.sys.Fs.write(keep, b"receive-pack 7 on host")?
             assert VersionControl.unlock(repo)?.contains(lock)
