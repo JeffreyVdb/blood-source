@@ -13,7 +13,7 @@ pub fn routes() -> Vec<bs.web.Route> {
     ]
     for r in bs.web.wide_routes(.Get, "/api/v1/repos/{owner}/{repo}/compare", "basehead", COMPARE, .None) {
         let one = r.clone()
-        one.max_running = 8
+        one.max_running = 16
         all.push(move one)
     }
     all
