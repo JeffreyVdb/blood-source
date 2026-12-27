@@ -65,6 +65,7 @@ pub fn open_with(dir: str, options: Options, move known: Vec<sql.Migration>) -> 
     prepare_root(layout)?
     let lock = take_lock(layout)?
     errdefer release_lock(move lock)
+    refuse_unfinished(layout)?
     prepare_inside(layout)?
     create_database(layout)?
     // Reads only. Whatever is refused here has not been touched.
@@ -93,6 +94,7 @@ pub fn open_with(dir: str, options: Options, move known: Vec<sql.Migration>) -> 
 pub fn open_read_only(dir: str, options: Options) -> Store needs { Machine } fails { Error } {
     let layout = Layout.new(dir)
     let known = migrations()
+    refuse_unfinished(layout)?
     let status = read_status(layout, .Read, known)?
     if status.problem is .Some(problem) { fail problem.clone() }
     let pool = open_pool(layout, .Read, options)?
@@ -134,6 +136,12 @@ pub fn Store.status(s: Store) -> Status needs { csqlite.Sys } fails { Error } {
 /// answers for a database that this program refuses to open: see `Status.problem`.
 pub fn status(dir: str) -> Status needs { std.sys.Fs, csqlite.Sys } fails { Error } {
     read_status(Layout.new(dir), .Read, migrations())?
+}
+
+/// As `status`, for a database that no process has open, such as one in a backup. Leaves no files
+/// beside it.
+pub fn inspect(dir: str) -> Status needs { std.sys.Fs, csqlite.Sys } fails { Error } {
+    read_status(Layout.new(dir), .Inspect, migrations())?
 }
 
 /// The error after which the database stopped writing, or `None` while it writes.

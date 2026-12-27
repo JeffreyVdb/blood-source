@@ -33,6 +33,10 @@ pub enum Error {
     MigrationFailed { path: str, version: i64, name: str, reason: csqlite.Failure, snapshot: Option<str> },
     /// The database could not be opened or read.
     Database { path: str, reason: csqlite.Failure },
+    /// A restore into this directory began and did not end.
+    RestoreUnfinished { path: str },
+    /// A restore needs an empty directory, and `entry` is in this one.
+    NotEmpty { path: str, entry: str },
     /// The system refused something. `doing` completes "Could not ...".
     System { doing: str, reason: std.sys.IoError },
 }
@@ -62,6 +66,8 @@ pub fn Error.explain(e: Error) -> str {
         .SnapshotFailed { path, reason } => explain_snapshot(path, reason),
         .MigrationFailed { path, version, name, reason, snapshot } => explain_migration(path, version, name, reason, snapshot),
         .Database { path, reason } => "Could not open the database $path: ${explain_failure(reason)}",
+        .RestoreUnfinished { path } => "A restore into $path did not finish, so what is there is not complete. Nothing was changed. If that restore is still running, wait for it. Otherwise delete everything in $path and restore the backup again.",
+        .NotEmpty { path, entry } => "The directory $path is not empty: ${bs.system.quoted(entry)} is in it. Nothing was changed. Restore into a new or empty directory.",
         .System { doing, reason } => "Could not $doing: $reason.${if reason.kind is .Other { code } && code == ENOSPC { " Free some space and try again." } else { "" }}",
     }
 }
@@ -81,7 +87,8 @@ priv fn explain_locked(path: str, pid: Option<u64>, since: Option<str>) -> str {
     "The data directory $path is in use by $who. Only one server can use it. Stop the other one first."
 }
 
-priv fn explain_failure(f: csqlite.Failure) -> str {
+/// What SQLite said, as the end of a sentence and what to do about it.
+pub fn explain_failure(f: csqlite.Failure) -> str {
     if f.code == 0 { return "${f.message}." }
     let code = "(SQLite code ${f.code}${if f.os_error != 0 { ", system error ${f.os_error}" } else { "" }})"
     if f.is_full() { return "the disk is full $code. Free some space and try again." }
