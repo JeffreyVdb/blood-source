@@ -152,14 +152,14 @@ def lean(r, name, label, show):
 
 
 def lean_all(r):
-    parts = [("start/first_answer_ms", "Start until the first answer", ms), ("idle/anon", "Idle memory", size), ("load/mixed/memory/anon", "Memory under load", size), ("after/anon", "Memory 5 s after the load", size)]
+    parts = [("start/first_answer_ms", "Start until the first answer", ms), ("idle/anon", "Idle memory", size), ("load/mixed/memory/anon", "Memory under load", size), ("after/anon", "Memory 3 s after the load", size)]
     return "\n\n".join(lean(r, *p) for p in parts)
 
 
 def memory(r):
     rows = [("idle/anon", "Idle: allocated"), ("idle/file", "Idle: page cache"), ("idle/kernel", "Idle: kernel"),
             ("load/mixed/memory/anon", "Mixed load, highest: allocated"), ("load/mixed/memory/file", "Mixed load, highest: page cache"), ("load/mixed/memory/kernel", "Mixed load, highest: kernel"),
-            ("load/once/memory/anon", "Every page once, highest: allocated"), ("after/anon", "5 s after the load: allocated"), ("after/peak", "Highest of all, everything together")]
+            ("load/once/memory/anon", "Every page once, highest: allocated"), ("after/anon", "3 s after the load: allocated"), ("after/peak", "Highest of all, everything together")]
     return compare(r, rows, size, first="Memory")
 
 

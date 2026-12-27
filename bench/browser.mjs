@@ -144,11 +144,13 @@ try {
   await first.close();
   for (const page of pages) {
     if (mode === "requests") {
-      await open(browser, page, true);
+      const asked = (visit) =>
+        visit.all
+          .filter((r) => r.method === "GET" && r.url.startsWith(address) && !STATIC.test(r.type))
+          .map((r) => [r.status, r.url.slice(address.length)]);
+      const [cold] = await open(browser, page, true);
       const [visit] = await open(browser, page, false);
-      out.pages[page.name] = visit.all
-        .filter((r) => r.method === "GET" && r.url.startsWith(address) && !STATIC.test(r.type))
-        .map((r) => [r.status, r.url.slice(address.length)]);
+      out.pages[page.name] = { cold: asked(cold), warm: asked(visit) };
     } else {
       const visits = await open(browser, page, mode === "time");
       for (const visit of visits) delete visit.all;

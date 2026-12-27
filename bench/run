@@ -33,7 +33,7 @@ WHO = {
 }
 # What does not depend on chance, and only says what the server does later.
 ONCE = ("later", "later-row")
-PAGES = {"resources", "pages", "new-git", "old-git", "cycles"}
+PAGES = {"resources", "pages", "browser", "new-git", "old-git", "cycles"}
 
 
 def stop_all():
@@ -93,7 +93,7 @@ def main():
             sizes[program] = prepare.prepare(program, sources)
     os.sched_setaffinity(0, machine.CLIENT)
 
-    tools = {"quick": said.quick, "sources": sources, "pages": pages.pages(sources), "once": parts.never_asked(sources), "requests": {}, "outcomes": {}}
+    tools = {"quick": said.quick, "sources": sources, "pages": pages.pages(sources), "once": parts.never_asked(sources), "requests": {}, "cold": {}, "outcomes": {}}
     if PAGES & set(which):
         for program in [v for v in (*PLAIN, NO_CACHE) if v in only and any(v in WHO[p] or plain_of(v) == v and p == "resources" for p in which if p in PAGES)]:
             say("Which requests the pages of", program, "make")
@@ -101,9 +101,7 @@ def main():
             one.settings()
             one.start()
             try:
-                if program != NO_CACHE:
-                    parts.warm_up(one, tools)
-                tools["requests"][program] = pages.requests(tools["pages"])
+                tools["requests"][program], tools["cold"][program] = pages.requests(tools["pages"])
             finally:
                 one.stop()
     if {"clone", "push", "push-first", "later", "later-row", "agents", "cycles"} & set(which):
@@ -111,7 +109,7 @@ def main():
     result = {
         "begun": begun.strftime("%Y-%m-%dT%H:%MZ"), "quick": said.quick, "commit": commit, "dirty": dirty,
         "run": os.environ.get("GITHUB_RUN_ID"), "machine": machine.about(), "lock": {k: LOCK[k]["version"] for k in ("forgejo", "gitea", "fj", "gt")} | {"git": LOCK["image"]["git"], "older_git": LOCK["image"]["older_git"], "blood-source": subprocess.run([str(binary(OURS, machine.ARCH)), "version"], capture_output=True, text=True).stdout.strip().splitlines()[0]},
-        "requests": tools["requests"], "sizes": sizes, "programs": prepare.sizes_of_programs(), "outcomes": tools["outcomes"], "discarded": [], "visits": [],
+        "requests": tools["requests"], "requests_when_cold": tools["cold"], "sizes": sizes, "programs": prepare.sizes_of_programs(), "outcomes": tools["outcomes"], "discarded": [], "visits": [],
     }
     said.out.mkdir(parents=True, exist_ok=True)
     dice = random.Random("bench order")

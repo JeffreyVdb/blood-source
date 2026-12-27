@@ -45,8 +45,11 @@ def browser(which, mode):
 
 
 def requests(which):
-    """The requests of each page, as Chromium makes them on a server that has seen the page before."""
-    return browser(which, "requests")["pages"]
+    """The requests of each page, as Chromium makes them: on a server that has seen the page before, and
+    on one that has not. Forgejo and Gitea then let the browser ask for the last commits of a directory
+    by themselves. Only after that they are in their cache."""
+    found = browser(which, "requests")["pages"]
+    return {name: one["warm"] for name, one in found.items()}, {name: one["cold"] for name, one in found.items()}
 
 
 def lines(requests_of, names):

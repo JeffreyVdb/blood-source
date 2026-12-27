@@ -125,9 +125,11 @@ def resources(server, tools):
         out |= {f"idle/{k}": v for k, v in server.memory().items()}
     lines = pages.lines(tools["requests"][NO_CACHE if server.variant == NO_CACHE else server.program], pages.mix())
     # Not counted: their caches fill during the first views.
-    pages.load_lines(server, lines, 16, seconds=2 if quick else 5)
+    if server.variant != NO_CACHE:
+        warm_up(server, tools, list(pages.MIX))
+    pages.load_lines(server, lines, 16, seconds=2 if quick else 3)
     under_load(server, out, "mixed", lines, 3 if quick else 10)
-    time.sleep(1 if quick else 5)
+    time.sleep(1 if quick else 3)
     out |= {f"after/{k}": v for k, v in server.memory().items()}
     out["after/peak"] = server.peak()
     return out
@@ -138,6 +140,8 @@ def page_part(server, tools):
     out, quick, keeps = {}, tools["quick"], server.variant != NO_CACHE
     server.start()
     requests = tools["requests"][server.variant]
+    if keeps:
+        warm_up(server, tools)
     for name in requests:
         # A server that keeps nothing has nothing to warm up.
         page_views(server, requests, out, name, pages.lines(requests, [name]), (2 if quick else 10) if keeps else 0, 5 if quick else 10)
@@ -156,6 +160,8 @@ def two_gits(prefix):
         out, keeps = {}, server.variant != NO_CACHE
         server.start()
         requests = tools["requests"][server.variant]
+        if keeps:
+            warm_up(server, tools, ["home", "dir"])
         for name in ("home", "dir"):
             page_views(server, requests, out, name, pages.lines(requests, [name]), (2 if tools["quick"] else 10) if keeps else 0, 5 if tools["quick"] else 10)
         return {f"{prefix}/{k}": v for k, v in out.items()}
@@ -214,12 +220,11 @@ def in_browser(server, tools):
     return out
 
 
-def warm_up(server, tools):
-    """Ten views of every page, as in the part "pages", so that the caches of all are filled."""
-    pages.load_lines(server, [f"{p['name']}\t200:{p['path']}" for p in tools["pages"]], 1, views=(2 if tools["quick"] else 10) * len(tools["pages"]))
-    if server.program == OURS:
-        # Its pages are empty without their data.
-        pages.load_lines(server, [f"{p['name']}\t200:/api/blood-source/v1/page{p['path']}?patient=1" for p in tools["pages"]], 1, views=len(tools["pages"]))
+def warm_up(server, tools, names=None):
+    """Asks once for everything that a browser asks for on a cold server, so that the caches are filled."""
+    cold = tools["cold"][server.program]
+    lines = pages.lines(cold, [name for name in names or cold])
+    pages.load_lines(server, lines, 1, views=len(lines))
     server.settle(60)
 
 
