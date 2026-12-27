@@ -89,7 +89,8 @@ def main():
     subprocess.run([os.environ.get("CC", "cc"), "-O2", "-D_GNU_SOURCE", "-pthread", "-o", str(prepare.BIN / "load"), str(ROOT / "bench" / "load.c")], check=True)
     sources = repos.all_of_them()
     if said.fetch:
-        server.podman("save", "-q", "-o", saved, server.IMAGE)
+        if not saved.exists():
+            server.podman("save", "-q", "-o", saved, server.IMAGE)
         return 0
     needed = sorted({plain_of(v) for part in which for v in WHO[part] if v in only}, key=PLAIN.index)
     sizes = {}
