@@ -29,7 +29,8 @@ In `server/src/`, one directory per namespace:
 | `bs.config` | Settings from flags, environment and file | 1 |
 | `bs.store` | Data directory, lock, opening the database, migrations, snapshots | 1 |
 | `bs.ops` | `backup`, `backup verify`, `restore`, `doctor` | 1 |
-| `bs.web` | Routes, embedded files, security headers, access log | 1 |
+| `bs.web` | Routes, security headers, access log. One namespace below it for each subject, such as `bs.web.server` | 1 |
+| `bs.assets` | The web interface inside the binary | 1 |
 | `bs.system` | Version, health, status | 1 |
 
 ## Rules
@@ -54,12 +55,31 @@ Only the holder of `lock` writes. Another process may open the database for read
 
 `schema_migrations` belongs to `sql.migrate`. `PRAGMA application_id` marks the file as ours, and a file with another mark is refused.
 
+## Start and stop
+
+`serve` opens its port first, then the store, and answers only after that. So a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. That loses nothing that was acknowledged.
+
+After an I/O error or damage in the file the database stops writing until the next start. `/readyz` then answers 503, `ready` is false in the status, and the log says why, once. `/healthz` stays 200, because a restart by a supervisor does not repair a disk.
+
+## How to add something
+
+**A route.** In the file of its subject, `server/src/web/<subject>.blood`: a constant for its id, a line in `routes()`, an arm in `handle`. The handler reads the request, calls a service and ends with `bs.web.reply_json` or `bs.web.reply_error`. HEAD, 405, 404, the request id, security headers and the access log come by themselves. A new subject is such a file with a namespace of its own, a number in `web.blood`, and a line each in `all_routes` and `answer`. The test "no two addresses clash" names both addresses when two have the same id or pattern.
+
+**A service.** `server/src/<subject>/`: a `service` with plain types and named failures, and a layer `<Service>.Live` that `needs { sql.Db }`. `server/src/system/system.blood` is the example. Then name the service in `bs.web.Services` and provide its layer in `bs.web.Site`, the only place that does so. `sql.Db` cannot cross threads, which is why `Site` holds a `bs.store.Handle` and each request provides its own.
+
+**A migration.** `server/src/store/migrations/<version>_<name>.blood`, a line in `migrations()`, and the line in `migrations.lock` that the test asks for. A merged one never changes.
+
+**A command.** A file in `server/src/cli/` with its arguments and one function, a variant in `Command` and an arm in `dispatch`. It ends with an `Exit` or fails with a `Problem`, which says what happened and what to do next. What it needs of the machine goes into `Machine` and `main`.
+
+**An error of the API** has the shape that Forgejo documents, `{"message": "...", "url": "..."}`, for `/api/v1` and for our own addresses. `message` is a fixed sentence without anything the client sent.
+
 ## Web addresses
 
 | Path | What |
 |---|---|
-| `/healthz` | The process answers |
-| `/readyz` | The database answers too |
+| `/healthz` | 200 while the process answers. It does not ask the database |
+| `/readyz` | 200 while the database answers and takes changes, else 503 |
+| `/api/blood-source/v1/status` | Version, commit, `ready`, and the version of the database |
 | `/api/v1/...` | Compatible with Forgejo, see [COMPATIBILITY.md](COMPATIBILITY.md) |
 | `/api/blood-source/v1/...` | Our own API, for what Forgejo has no address for |
 | `/assets/...` | Embedded files with a hash in their name, cached for good |

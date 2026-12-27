@@ -30,7 +30,7 @@ Blood Source takes each setting from the first place that has it:
 | `data` | `BLOOD_SOURCE_DATA` | `--data`, for every command | `/var/lib/blood-source` | The directory that holds everything Blood Source keeps |
 | `public_url` | `BLOOD_SOURCE_PUBLIC_URL` | `--public-url` | not set | The address people type, such as `https://git.example.com`. Scheme and host only, without a path |
 | `http.listen` | `BLOOD_SOURCE_HTTP_LISTEN` | `--listen` | `127.0.0.1:3000` | Address and port to listen on. IPv6 goes in brackets: `[::1]:3000`. Port 0 takes any free port |
-| `http.workers` | `BLOOD_SOURCE_HTTP_WORKERS` | `--workers` | `64` | How many requests are answered at the same time, 1 to 4096 |
+| `http.workers` | `BLOOD_SOURCE_HTTP_WORKERS` | `--workers` | `64` | How many requests are answered at the same time, 1 to 4096. The number of threads that the system allows can set a lower limit; the server then says so and does not start |
 | `http.drain_seconds` | `BLOOD_SOURCE_HTTP_DRAIN_SECONDS` | `--drain-seconds` | `30` | How long running requests may take to finish on shutdown, 0 to 3600 |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The least important messages to log: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
@@ -74,7 +74,9 @@ Log lines go to standard error, with the time in UTC.
 2026-12-27T10:00:00Z INFO  http: request method=GET path=/ada/engine route=/{owner}/{repo} status=200 bytes=5120 ms=3 peer=127.0.0.1:51234 request_id=6f1c
 ```
 
-With `log.format = "json"` each line is one object with `ts`, `level`, `kind`, `target`, `msg` and `fields`.
+`serve` logs the address it listens on as `serve: listening address=127.0.0.1:3000`, also when the port was 0. Every answer has an `X-Request-Id` header, and the same id is in the log. Health checks (`/healthz` and `/readyz`) are logged at `debug` only.
+
+With `log.format = "json"` each line is one object with `ts`, `level`, `kind`, `target`, `msg` and `fields`. Only the log has that form: when a command cannot start or ends with an error, it says why in plain sentences.
 
 Text that came from a client cannot start a line of its own, pose as a field or drive your terminal: such characters are escaped or replaced by `�`. Query strings and headers are not logged, because they can hold secrets.
 
