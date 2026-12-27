@@ -19,7 +19,7 @@ priv fn clear_rows() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.
     gone += bs.hooks.clear_log()?
     // Reviews.
     gone += bs.reviews.purge_deleted()?
-    gone += bs.issues.purge_expired() catch { e => fail bs.accounts.Problem.Database(e) }
+    gone += bs.issues.purge_expired()?
     gone
 }
 

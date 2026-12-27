@@ -25,6 +25,7 @@ priv const AGENTS: u32 = 10
 priv const INVITATIONS: u32 = 11
 priv const SESSIONS: u32 = 12
 priv const GIT: u32 = 13
+priv const TASKS: u32 = 14
 
 priv const REPOS: u32 = 30
 priv const COLLABORATORS: u32 = 31
@@ -79,7 +80,7 @@ pub bundle Services = {
     bs.vcs.VersionControl, bs.repositories.Repositories, bs.repositories.Storage, bs.repositories.Places,
     bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace, bs.browse.Cache, bs.browse.Refs, bs.activity.Activity,
     bs.people.People,
-    bs.oversight.Oversight,
+    bs.oversight.Oversight, bs.tasks.Tasks,
     // Reviews.
     bs.reviews.Reviews,
     bs.protection.Protections, bs.statuses.Statuses, bs.forks.Forks, bs.hooks.Hooks,
@@ -147,6 +148,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, INVITATIONS, bs.web.invitations.routes())
     add_subject(mut all, SESSIONS, bs.web.sessions.routes())
     add_subject(mut all, GIT, bs.web.git.routes())
+    add_subject(mut all, TASKS, bs.web.tasks.routes())
     add_subject(mut all, REPOS, bs.web.repos.routes())
     add_subject(mut all, COLLABORATORS, bs.web.collaborators.routes())
     add_subject(mut all, REFS, bs.web.refs.routes())
@@ -214,6 +216,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         INVITATIONS => bs.web.invitations.handle(mut call, id)?,
         SESSIONS => bs.web.sessions.handle(mut call, id)?,
         GIT => bs.web.git.handle(mut call, id)?,
+        TASKS => bs.web.tasks.handle(mut call, id)?,
         REPOS => bs.web.repos.handle(mut call, id)?,
         COLLABORATORS => bs.web.collaborators.handle(mut call, id)?,
         REFS => bs.web.refs.handle(mut call, id)?,
@@ -289,7 +292,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(setup.data)), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
             bs.people.People.Live,
-            bs.oversight.Oversight.Live,
+            bs.oversight.Oversight.Live, bs.tasks.Tasks.Live,
             // Reviews.
             bs.reviews.Reviews.Live,
             bs.protection.Protections.Live, bs.statuses.Statuses.Live,

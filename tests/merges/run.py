@@ -722,6 +722,34 @@ def a_killed_server_still_merges_by_itself(w):
     p.check()
 
 
+def deleted_for_good(w):
+    """With a merge request that is purged go the refs that lead to its commits, and no others."""
+    p = Place(w, "purged")
+    for name in ("one", "two"):
+        p.write(name, {name: "1\n"}, push=True)
+        p.open(name)
+    git = ("git", f"--git-dir={w.directory(p.id)}")
+    head = subprocess.run([*git, "rev-parse", "refs/pull/1/head"], capture_output=True, text=True, check=True).stdout.strip()
+    # A number that this database never gave: the Git of a backup can be newer.
+    subprocess.run([*git, "update-ref", "refs/pull/99/head", head], check=True)
+    p.ask("DELETE", "issues/1", want=204)
+
+    def refs():
+        out = subprocess.run([*git, "for-each-ref", "--format=%(refname)", "refs/pull", "refs/blood-source/heads"], capture_output=True, text=True, check=True).stdout
+        return sorted(out.split())
+
+    left = ["refs/blood-source/heads/2/1", "refs/pull/2/head", "refs/pull/99/head"]
+    assert refs() == sorted([*left, "refs/blood-source/heads/1/1", "refs/pull/1/head"]), "it can still come back"
+    w.server.stop()
+    execute(w, "UPDATE issues SET purge_after = 1 WHERE number = 1 AND repository_id = ?", p.id)
+    execute(w, "UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
+    w.start()
+    wait(lambda: refs() == left)
+    p.ask("GET", "pulls/1", want=404)
+    subprocess.run([*git, "update-ref", "-d", "refs/pull/99/head"], check=True)
+    p.check()
+
+
 def both_formats(test):
     return [(f"{test.__name__} ({f})", lambda w, f=f: test(w, f)) for f in FORMATS]
 
@@ -736,7 +764,7 @@ def main():
         sys.exit("This test needs sshd: install openssh-server.")
     tests = [*both_formats(every_method), *both_formats(what_git_refuses), *both_formats(blanks_can_be_ignored), *both_formats(races)]
     tests += [(t.__name__, t) for t in (opening, lists_and_reading, following, branches, merged_by_hand, closing_issues, forks, nobody_gives_away_what_is_not_theirs,
-                                        strangers_learn_nothing, automatically, a_killed_server_still_merges_by_itself)]
+                                        strangers_learn_nothing, automatically, deleted_for_good, a_killed_server_still_merges_by_itself)]
     tests = [(name, test) for name, test in tests if not words or any(word in name for word in words)]
     top = Path(tempfile.mkdtemp(prefix="bs-merges-"))
 

@@ -124,6 +124,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Members | `GET orgs/{org}/members/{name}` answers outsiders 204 or 404 for public members, without the redirect to `public_members` |
 | Teams | The three roles of an organisation look like the teams `Owners`, `Writers` and `Readers`. They cannot be created, changed or deleted. A member is in exactly one. Adding somebody to a higher one moves them there, and to a lower one is answered with 409, because in Forgejo one more team never takes anything away |
 | Administrators | They cannot set passwords, or add keys to other accounts: 403 or 422. `restricted` accounts do not exist. `active: false` and `prohibit_login: true` both disable. Reading `admin/` needs `write:admin` |
+| `admin/cron` | Only tasks that do something here have a name: `git_gc_repos`, which packs all repositories. It has no `schedule`, because each repository is packed when it is due, so `next` is the time 0001-01-01. `POST admin/cron/{task}` answers 204 as soon as the task is written down, and 404 for any other name |
 | Deleting an account | Refused while it owns repositories, also with `purge`. The one who runs the server can undo it for 30 days |
 | An earlier name | 307 to the same address with the new name |
 | `users/{username}/heatmap` | Counts commits on default branches and nothing else, one entry for each day at noon in UTC, for the last 53 weeks. Private work only for those who may see it. A token also needs `read:repository`. Organisations have one too |
@@ -193,6 +194,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Area | Difference |
 |---|---|
 | Merge requests | Are in the lists and addresses of issues too, as in Forgejo. `type=issues` and `type=pulls` keep them apart |
+| Creating | `template` with the path of a template, as `issue_templates` has it, gives the issue the labels of that template, also when somebody opens it who may not set labels. A template that is gone or broken gives none, and the issue is made all the same |
 | Editing | `content_version` in a `PATCH` names the version that was read. If there is a newer one, the answer is 409 and nothing changes. Without it, the last one wins, and the earlier text is in the revisions |
 | Deleting | Needs administration of the repository. Hides the issue for 30 days, see below |
 | Limits | A title has at most 255 characters, a text 65,536 bytes, a label's name 50 characters. An issue has at most 100 labels. A colour has 3 or 6 digits |
@@ -265,6 +267,8 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 | `repos/{owner}/{repo}/issues/{n}`, `.../issues/comments/{id}` | `GET` and `PATCH` one, with its version and the reason for closing. `PATCH` takes `content_version`, and for issues `close_reason`: `done`, `not-planned` or `duplicate` |
 | the same with `/revisions` | The earlier texts, for everybody who may read the issue |
 | the same with `/undelete` | `POST` brings it back within 30 days |
+| `repos/{owner}/{repo}/issues/{n}/tick`, `.../issues/comments/{id}/tick` | `POST {"task", "done", "content_version"}` ticks one box of a text, counted from 0. 409 if the text changed meanwhile |
+| `repos/{owner}/{repo}/issue-choices`, `.../find-issues?q=` | What an issue can get, and issues by number or title: for lists to choose from. [WEB.md](WEB.md#issues-labels-and-milestones) has them |
 | `repos/{owner}/{repo}/deleted-issues`, `.../issues/{n}/deleted-comments` | What you may bring back |
 | `repos/{owner}/{repo}/pulls/{index}/branch` | `DELETE` deletes the branch of a merge request, if nothing was pushed to it that the server has not seen, and `POST` brings it back |
 | `invitations`, `invitations/{id}` | For administrators: list, create, revoke. The code is shown once |

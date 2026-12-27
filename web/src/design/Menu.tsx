@@ -91,17 +91,22 @@ export function Menu(props: {
   );
 }
 
-/** Puts an open panel below a button, inside the window. The policy allows styles set like this. */
+/**
+ * Puts an open panel below a button, or above it where it has more room, inside the window. The
+ * policy allows styles set like this.
+ */
 function place(panel: HTMLElement, button: HTMLElement, align: 'start' | 'end') {
   const at = button.getBoundingClientRect();
   const { width } = panel.getBoundingClientRect();
   const most = document.documentElement.clientWidth - width - EDGE;
   const isAtLeft = (align === 'start') !== isRightToLeft();
   const left = Math.max(EDGE, Math.min(most, isAtLeft ? at.left : at.right - width));
-  panel.style.setProperty('left', `${left}px`);
-  panel.style.setProperty('top', `${at.bottom + GAP}px`);
-  panel.style.setProperty(
-    'max-height',
-    `${Math.max(200, window.innerHeight - at.bottom - GAP - EDGE)}px`,
-  );
+  const above = at.top - GAP - EDGE;
+  const below = window.innerHeight - at.bottom - GAP - EDGE;
+  const height = panel.scrollHeight + 2;
+  const isAbove = above > below && height > below;
+  const set = (name: string, value: number) => panel.style.setProperty(name, `${value}px`);
+  set('left', left);
+  set('top', isAbove ? Math.max(EDGE, at.top - GAP - height) : at.bottom + GAP);
+  set('max-height', isAbove ? above : Math.max(200, below));
 }

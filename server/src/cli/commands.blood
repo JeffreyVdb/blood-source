@@ -83,6 +83,8 @@ not."#)
     Maintenance(MaintenanceArguments),
     @cli.Command(help: "Look after the counts of commits on profiles")
     Activity(ActivityArguments),
+    @cli.Command(help: "See what the server does by itself, and start it now")
+    Tasks(TasksArguments),
     @cli.Command(help: r#"Answer sshd, for Git over SSH
 
 Nobody types these commands. sshd runs them, as docs/SSH.md sets it up."#)
@@ -117,6 +119,7 @@ priv fn dispatch(globals: Globals, command: Command) -> Exit needs { Machine } f
         .Admin(a) => admin(globals, a)?,
         .Maintenance(a) => maintenance(globals, a)?,
         .Activity(a) => activity(globals, a)?,
+        .Tasks(a) => tasks(globals, a)?,
         .Ssh(a) => ssh(a)?,
         .Hook(a) => hook(a)?,
         .Version(a) => version(a)?,

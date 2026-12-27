@@ -66,6 +66,12 @@ priv fn issue_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("OUR GET /issues/comments/{id}/revisions", 200, 200, 200, 200),
         ("OUR POST /issues/comments/{id}/undelete", 401, 404, 404, 404),
 
+        // There is no such box in either text.
+        ("OUR POST /issues/{index}/tick", 401, 409, 409, 409),
+        ("OUR POST /issues/comments/{id}/tick", 401, 409, 409, 409),
+        ("OUR GET /issue-choices", 200, 200, 200, 200),
+        ("OUR GET /find-issues", 200, 200, 200, 200),
+
         ("GET /labels", 200, 200, 200, 200),
         ("POST /labels", 401, 403, 201, 201),
         ("GET /labels/{id}", 200, 200, 200, 200),
@@ -98,6 +104,7 @@ priv fn issue_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 
 priv fn issue_body(r: Route) -> str {
     if line_of(r) == "POST /issues" { return r#"{"title":"Another one","body":"With a text."}"# }
+    if r.path.ends_with("/tick") { return r#"{"task":0,"done":true,"content_version":1}"# }
     r#"{"title":"Newer","body":"Newer text","content":"heart","name":"new","color":"abc","labels":["bug"],"assignees":["erin"],"due_date":"2030-01-02T00:00:00Z","reason":"x"}"#
 }
 

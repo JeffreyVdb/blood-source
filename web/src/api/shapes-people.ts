@@ -1,5 +1,7 @@
 /** The answers about people, organisations and exploring. docs/WEB.md has the promise. */
 
+import type { LabelCount } from './shapes-issues';
+
 export type AccountKind = 'person' | 'agent' | 'organisation';
 export type Role = 'owner' | 'writer' | 'reader';
 
@@ -175,10 +177,11 @@ export interface DeletedRepository {
 
 export interface OrganisationSettingsData {
   page: 'organisation-settings';
-  section: 'profile' | 'members' | 'deleted' | 'danger';
+  section: 'profile' | 'members' | 'labels' | 'deleted' | 'danger';
   account: Account;
   may: May;
   members: ListOf<Member> | null;
+  labels: LabelCount[] | null;
   deleted: DeletedRepository[] | null;
   /** How many keep the organisation from being deleted, and how many of those are deleted. */
   repositories: number;

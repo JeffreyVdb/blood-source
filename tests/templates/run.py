@@ -214,5 +214,21 @@ class Templates(board.Case):
         self.call(None, "POST", f"{OURS}bob/open/templates/filled", {"file": "issue_template/a.yaml", "answers": []}, 401)
 
 
+    def test_labels_come_from_the_template(self):
+        """Whoever may not choose labels still gives an issue those of the template that they began with, and no others."""
+        r = self.w.create("open", private=False)["id"]
+        self.sql(("INSERT INTO labels (repository_id, name, color, created_at) VALUES (?, 'bug', 'ff0000', 1)", r),
+                 ("INSERT INTO labels (repository_id, name, color, created_at) VALUES (?, 'other', 'ff0000', 1)", r))
+        self.push({"issue_template/a.yaml": FORM, "issue_template/broken.yaml": "name: x\nlabels: [other]\n"}, name="bob/open")
+        [(other,)] = self.w.query("SELECT id FROM labels WHERE name = 'other'")
+        path = f"{THEIRS}bob/open/issues"
+        got = self.call("mallory", "POST", path, {"title": "It broke", "template": "issue_template/a.yaml"}, 201)
+        self.assertEqual([label["name"] for label in got["labels"]], ["bug"])
+        # One that is broken, gone or somewhere else gives none, and what was written still arrives.
+        for file in ("issue_template/broken.yaml", "issue_template/gone.yaml", "../a", ""):
+            self.assertEqual(self.call("mallory", "POST", path, {"title": "It broke", "template": file}, 201)["labels"], [])
+        self.call("mallory", "POST", path, {"title": "It broke", "template": "issue_template/a.yaml", "labels": [other]}, 403)
+
+
 if __name__ == "__main__":
     accounts.main("__main__")

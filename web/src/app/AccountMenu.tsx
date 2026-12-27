@@ -38,6 +38,7 @@ export function AccountMenu(props: { onHelp: () => void }) {
 function OwnMenu(props: { person: Person; onHelp: () => void }) {
   useActions(() => [
     { words: t.yourPage, group: t.goTo, icon: 'person', to: accountAddress(props.person.name) },
+    { words: t.yourIssues, group: t.goTo, icon: 'issue', to: '/issues' },
     { words: t.yourSettings, group: t.goTo, icon: 'gear', to: '/user/settings' },
     ...(props.person.is_admin
       ? ([{ words: t.administration, group: t.goTo, icon: 'lock', to: '/admin' }] as const)
@@ -63,6 +64,10 @@ function OwnMenu(props: { person: Person; onHelp: () => void }) {
           <a href={accountAddress(props.person.name)}>
             <Icon name="person" />
             {t.yourPage}
+          </a>
+          <a href="/issues">
+            <Icon name="issue" />
+            {t.yourIssues}
           </a>
           <a href="/user/settings">
             <Icon name="gear" />

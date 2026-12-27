@@ -88,6 +88,34 @@ const { busy, at, submit } = createForm<'name'>({
 </form>;
 ```
 
+### Texts, comments and what belongs to an issue
+
+In `src/features/discussion/`, for issues, merge requests and reviews alike. The first page that imports one of them brings its code, so no page that everybody opens may do so.
+
+| Part                                                                                                                | For                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<MarkdownEditor repo name label people ref>`                                                                       | A field for Markdown with buttons, a preview, and suggestions for `@` and `#`. It is a field like any other: it goes into a `<form>`, `name` is its name there, and Ctrl+Enter sends that form. `small` begins with fewer lines, `ref` gives a `Writing` with `text()`, `set()`, `focus()` and `quote()` |
+| `createDraft({ place, version, more, onRestore })`, `<DraftNote draft>`                                             | Keeps what is typed until it was sent. `ref={draft.keep}` goes to the form, `draft.sent()` comes after sending. `place` says what it is for, and has to be another one for every form                                                                                                                    |
+| `<CommentForm repo number people>`                                                                                  | The two above together, for a new comment. Its children get `hasText()` and `send()`, for a button such as "Close with this comment"                                                                                                                                                                     |
+| `<TextCard place author at text may>`                                                                               | One text with who wrote it, reactions, its menu, changing it, earlier versions, and what happens when somebody else was faster                                                                                                                                                                           |
+| `<EditText>`, `<Conflict saved mine>`, `<Differences>`                                                              | Changing a text, both texts after a 409, and the differences between two                                                                                                                                                                                                                                 |
+| `<RenderedText html onTick>`                                                                                        | Markdown of the server, with boxes that can be ticked if there is an `onTick`                                                                                                                                                                                                                            |
+| `<Timeline repo timeline may people onQuote merge>`                                                                 | All that happened, with parts that load when asked for. A kind that it does not know gets a plain line. A new kind is a case in `EventLine.tsx`                                                                                                                                                          |
+| `<Facts repo of may onChange list>`                                                                                 | Labels, assignees, milestone and due date, with lists to choose from. `onChange` gets one change and sends it. `list="pulls"` makes the names lead to merge requests                                                                                                                                     |
+| `<Chooser label button load chosen many onChoose>`                                                                  | A button with a list, a search in it, and one or several to choose. With `to` each choice is a link, as in the filters. `choices.tsx` makes its options out of labels, people and milestones                                                                                                             |
+| `<LabelChip label to>`, `<LabelChips>`, `<AvatarRow people words>`, `<StatePill of>`, `<StateIcon of>`, `<DueDate>` | Small things that show one fact                                                                                                                                                                                                                                                                          |
+
+```tsx
+let form!: HTMLFormElement;
+const draft = createDraft({ place: () => `${repo().id}/issues/${number}/review` });
+
+<form ref={draft.keep} onSubmit={submit}>
+  <DraftNote draft={draft} />
+  <MarkdownEditor repo={repo()} name="body" label="Your review" people={people()} />
+  <SendButton busy={busy()}>Send</SendButton>
+</form>;
+```
+
 ## In a real browser
 
 These need the installed Chrome, and a binary with the interface in it (`scripts/build --dev`).
@@ -98,7 +126,7 @@ tests/web/shoot.py /ada/engine /ada/engine/branches   # pictures at 1440 and 390
 tests/web/shoot.py --as bo --press t --press type:pump --width 320 /ada/engine
 ```
 
-`tests/web/example.py BINARY` runs a server with examples until Ctrl+C and prints its address and people. `example_people.py` has those with a full year, with nothing at all, and with names that are hard to show. To see changes at once, leave it running, start `npm run dev` with its address in `BLOOD_SOURCE_URL`, and add `--running FILE --at http://localhost:5173` to `shoot.py`. `--help` says more. `tests/web/measure.py`, also with `--people`, makes the numbers of [docs/PERFORMANCE.md](../docs/PERFORMANCE.md).
+`tests/web/example.py BINARY` runs a server with examples until Ctrl+C and prints its address and people. `example_people.py` has those with a full year, with nothing at all, and with names that are hard to show. To see changes at once, leave it running, start `npm run dev` with its address in `BLOOD_SOURCE_URL`, and add `--running FILE --at http://localhost:5173` to `shoot.py`. `--help` says more. `tests/web/measure.py`, also with `--people` or `--issues`, makes the numbers of [docs/PERFORMANCE.md](../docs/PERFORMANCE.md).
 
 ## Rules
 

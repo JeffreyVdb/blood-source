@@ -100,6 +100,15 @@ priv fn account(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Er
 }
 
 /// What `who`, with the number `me`, may do in an organisation.
+/// Whether somebody may change the settings of the organisation with this number. They need not see it.
+pub fn may_settings(who: bs.access.Subject, organisation: i64, me: i64) -> bool needs { bs.web.Services } fails { bs.accounts.Problem } {
+    match try bs.accounts.Accounts.get(who, organisation) {
+        .Ok(o) => may_in(who, o, me)?.settings,
+        .Err(.NotFound) | .Err(.Refused(_)) => false,
+        .Err(e) => fail e,
+    }
+}
+
 priv fn may_in(who: bs.access.Subject, o: bs.accounts.Account, me: i64) -> May needs { bs.web.Services } fails { bs.accounts.Problem } {
     let membership: Option<bs.organisations.Member> = .None
     let of_person: Option<bs.access.Role> = .None

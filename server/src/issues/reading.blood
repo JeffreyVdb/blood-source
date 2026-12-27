@@ -200,16 +200,23 @@ priv fn is_assignable(who: bs.access.Subject, repository: i64, name: str) -> boo
 
 /// Deletes for good what was deleted long enough ago, in small steps so that others can write in
 /// between. Answers how many issues and comments went.
-pub fn purge_expired() -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+pub fn purge_expired() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let now = bs.db.now()
     let gone: i64 = 0
     while true {
-        let some = sql"DELETE FROM timeline WHERE id IN (SELECT id FROM timeline WHERE purge_after <= $now LIMIT 200)".exec()?
-        some += sql"DELETE FROM issues WHERE id IN (SELECT id FROM issues WHERE purge_after <= $now LIMIT 10)".exec()?
+        let some = bs.db.run(sql"DELETE FROM timeline WHERE id IN (SELECT id FROM timeline WHERE purge_after <= $now LIMIT 200)")?
+        some += bs.db.write({ tx => provide { sql.InTx(tx) } { purge_issues(now)? } })?
         if some == 0 { return gone }
         gone += some
     }
     gone
+}
+
+/// The commits of a merge request go with it: `bs.merges` removes the refs that lead to them.
+priv fn purge_issues(now: i64) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let losing = bs.db.ids(sql"SELECT DISTINCT repository_id AS id FROM issues WHERE is_merge = 1 AND id IN (SELECT id FROM issues WHERE purge_after <= $now ORDER BY id LIMIT 10)")?
+    for id in losing { bs.tasks.add(bs.merges.HOLD, "$id", now) catch { e => fail bs.accounts.Problem.Database(e) } }
+    bs.db.run(sql"DELETE FROM issues WHERE id IN (SELECT id FROM issues WHERE purge_after <= $now ORDER BY id LIMIT 10)")?
 }
 
 /// A number, if the text is one.

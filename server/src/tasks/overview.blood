@@ -1,0 +1,125 @@
+/// What administrators see of tasks and schedules, and what they can start. For pages, the API and the
+/// command line. It needs only the database, so the command works without a server too.
+namespace bs.tasks
+
+/// Something that repeats, or that people can start.
+@derive(sql.Row, Eq, Show, std.Json)
+pub struct ScheduleState {
+    pub kind: str,
+    /// `@every 1h`, or five fields as in cron, in UTC. `None` if only people start it.
+    pub rule: Option<str>,
+    /// What Forgejo and Gitea call it.
+    pub other_name: Option<str>,
+    pub next_at: Option<i64>,
+    /// How often it came to an end, well or not.
+    pub runs: i64,
+    pub last_started_at: Option<i64>,
+    pub last_finished_at: Option<i64>,
+    /// `done` or `failed`.
+    pub last_result: Option<str>,
+    pub last_error: str,
+    /// Of its task: `waiting`, `running` or `failed`. `None` if there is nothing to do now.
+    pub state: Option<str>,
+}
+
+@derive(sql.Row, Eq, Show, std.Json)
+pub struct TaskState {
+    pub id: i64,
+    pub kind: str,
+    /// What it is about, usually the id of a row. Empty if there is only one of this kind.
+    pub subject: str,
+    /// `waiting`, `running` or `failed`.
+    pub state: str,
+    pub due_at: i64,
+    /// It runs, and somebody asked for it once more.
+    pub runs_again: bool,
+    /// Tries so far, with the one that is under way.
+    pub attempts: i64,
+    /// How far it is, in the words of its kind.
+    pub step: str,
+    /// Of the last try that did not work.
+    pub last_error: str,
+    pub created_at: i64,
+    pub started_at: Option<i64>,
+    pub failed_at: Option<i64>,
+}
+
+/// What there is of tasks. One that is done is gone.
+@derive(sql.Row, Copy, Eq, Show, std.Json)
+pub struct Totals { pub waiting: i64, pub running: i64, pub failed: i64 }
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum State { Waiting, Running, Failed }
+
+pub fn State.name(s: State) -> str { match s { .Waiting => "waiting", .Running => "running", .Failed => "failed" } }
+pub fn State.parse(word: str) -> Option<State> {
+    match word { "waiting" => .Some(.Waiting), "running" => .Some(.Running), "failed" => .Some(.Failed), _ => .None }
+}
+
+/// Everything here is for administrators only, and fails for others.
+pub service Tasks {
+    /// What repeats and what people can start, by name.
+    fn schedules(who: bs.access.Subject) -> Vec<ScheduleState> fails { bs.accounts.Problem };
+    /// Failed ones first, then those that run, then by when they are due.
+    fn list(who: bs.access.Subject, state: Option<State>, page: bs.db.Page) -> bs.db.Listed<TaskState> fails { bs.accounts.Problem };
+    fn totals(who: bs.access.Subject) -> Totals fails { bs.accounts.Problem };
+    fn get(who: bs.access.Subject, id: i64) -> TaskState fails { bs.accounts.Problem };
+    /// Makes it due now, with all its tries. One that runs is done once more afterwards.
+    fn run(who: bs.access.Subject, id: i64) -> TaskState fails { bs.accounts.Problem };
+    /// The same for something in `schedules`, by its name here. It does not change when it repeats.
+    fn start(who: bs.access.Subject, kind: str) -> TaskState fails { bs.accounts.Problem };
+}
+
+pub layer Tasks.Live: Tasks needs { sql.Db, std.sys.Clock } {
+    fn schedules(who: bs.access.Subject) -> Vec<ScheduleState> fails { bs.accounts.Problem } {
+        bs.accounts.require(who, .AdminSite, .Site)?
+        bs.db.all<ScheduleState>(sql"SELECT s.kind, NULLIF(s.rule, '') AS rule, NULLIF(s.other_name, '') AS other_name,
+            CASE WHEN s.is_on = 1 THEN s.next_at END AS next_at, s.runs, s.last_started_at, s.last_finished_at, s.last_result, s.last_error, t.state
+            FROM schedules s LEFT JOIN tasks t ON t.kind = s.kind AND t.subject = '' ORDER BY s.kind")?
+    }
+    fn list(who: bs.access.Subject, state: Option<State>, page: bs.db.Page) -> bs.db.Listed<TaskState> fails { bs.accounts.Problem } {
+        bs.accounts.require(who, .AdminSite, .Site)?
+        let which = if state is .Some(s) { s.name() } else { "" }
+        let (limit, offset) = (page.size().to_i64(), page.offset().to_i64())
+        let items = bs.db.all<TaskState>(sql"SELECT id, kind, subject, state, due_at, again_at IS NOT NULL AS runs_again, attempts, step, last_error, created_at, started_at, failed_at
+            FROM tasks WHERE $which IN ('', state) ORDER BY state = 'failed' DESC, state = 'running' DESC, due_at, id LIMIT $limit OFFSET $offset")?
+        bs.db.Listed { items, total: bs.db.number(sql"SELECT count(*) FROM tasks WHERE $which IN ('', state)")? }
+    }
+    fn totals(who: bs.access.Subject) -> Totals fails { bs.accounts.Problem } {
+        bs.accounts.require(who, .AdminSite, .Site)?
+        bs.db.first<Totals>(sql"SELECT count(*) FILTER (WHERE state = 'waiting') AS waiting, count(*) FILTER (WHERE state = 'running') AS running,
+            count(*) FILTER (WHERE state = 'failed') AS failed FROM tasks")? ?? Totals { waiting: 0, running: 0, failed: 0 }
+    }
+    fn get(who: bs.access.Subject, id: i64) -> TaskState fails { bs.accounts.Problem } {
+        bs.accounts.require(who, .AdminSite, .Site)?
+        one(sql"id = $id")?
+    }
+    fn run(who: bs.access.Subject, id: i64) -> TaskState fails { bs.accounts.Problem } {
+        bs.accounts.require(who, .AdminSite, .Site)?
+        bs.db.write(|tx: u64| -> TaskState { provide { sql.InTx(tx) } {
+            let t = one(sql"id = $id")?
+            begin_now(t.kind, t.subject)?
+        } })?
+    }
+    fn start(who: bs.access.Subject, kind: str) -> TaskState fails { bs.accounts.Problem } {
+        bs.accounts.require(who, .AdminSite, .Site)?
+        bs.db.write(|tx: u64| -> TaskState { provide { sql.InTx(tx) } {
+            if bs.db.number(sql"SELECT count(*) FROM schedules WHERE kind = $kind")? == 0 { fail bs.accounts.Problem.NotFound }
+            begin_now(kind, "")?
+        } })?
+    }
+}
+
+priv fn one(which: sql.Query) -> TaskState needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.db.first<TaskState>(sql"SELECT id, kind, subject, state, due_at, again_at IS NOT NULL AS runs_again, attempts, step, last_error, created_at, started_at, failed_at
+        FROM tasks WHERE $which")? ?? fail bs.accounts.Problem.NotFound
+}
+
+/// In a transaction.
+priv fn begin_now(kind: str, subject: str) -> TaskState needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    add(kind, subject, bs.db.now()) catch { e => fail bs.accounts.Problem.Database(e) }
+    // Whoever says so by hand has perhaps corrected the cause.
+    let _ = bs.db.run(sql"UPDATE tasks SET attempts = 0 WHERE kind = $kind AND subject = $subject AND state = 'waiting'")?
+    one(sql"kind = $kind AND subject = $subject")?
+}

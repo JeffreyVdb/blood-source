@@ -127,6 +127,12 @@ priv fn list_reactions(who: bs.access.Subject, repository: i64, on: On) -> Vec<R
     bs.work.all<Reaction>(sql"SELECT id, account_id, content, created_at FROM reactions WHERE ${reactions_to(issue, entry)} ORDER BY id LIMIT 5000")?
 }
 
+priv fn read_reactions(who: bs.access.Subject, repository: i64, number: i64, comments: Vec<i64>) -> Vec<Reacted> needs { sql.Db } fails { bs.work.Failure } {
+    let issue = enter(who, repository)?.find(number, false)?.id
+    let wanted = if comments.is_empty() { sql"timeline_id IS NULL" } else { sql"(timeline_id IS NULL OR timeline_id IN ${among(comments)})" }
+    bs.work.all<Reacted>(sql"SELECT timeline_id AS entry, account_id, content FROM reactions WHERE issue_id = $issue AND line_id IS NULL AND $wanted ORDER BY id LIMIT 5000")?
+}
+
 priv fn react_in(who: bs.access.Subject, repository: i64, on: On, content: str) -> (Reaction, bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
     let p = enter(who, repository)?
     let (issue, entry) = target_of(p, on)?

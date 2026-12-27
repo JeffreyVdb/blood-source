@@ -45,7 +45,7 @@ Four actions of `bs.access` are new. An archived repository refuses the last thr
 
 **Editing.** `issues.version`, `timeline.version` and `line_comments.version` go up with each change of the text. A change may name the version it was made from, and gets 409 with the code `outdated` if there is a newer one. So two people never overwrite each other without noticing. The text before goes into `revisions`, which everybody may read who may read the issue. In the API a change without a version overwrites, as in Forgejo, and the revision is there to undo it.
 
-**Deleting** an issue or a comment hides it at once and purges it after 30 days. Until then whoever may delete it can bring it back.
+**Deleting** an issue or a comment hides it at once and purges it after 30 days. Until then whoever may delete it can bring it back. With a merge request that is purged go the refs that lead to its commits.
 
 **Closing** has a reason: `done`, `not-planned` or `duplicate`. An issue that is closed by a commit or merge request says by which.
 
@@ -77,6 +77,8 @@ Four actions of `bs.access` are new. An archived repository refuses the last thr
 References from elsewhere are not in the timeline: they are found in `issue_references` when somebody looks, because each person may see different ones.
 
 **References.** `#4`, `!4` (the same), `owner/name#4` and addresses of this server. Before one of them, `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves` and `resolved` close the issue: when a commit with that sentence reaches the default branch, or when a merge request with it in its title or text is merged into the default branch. It works only within one repository, or if whoever pushed or merged may close the issue in the other one. Nothing in blocks or spans of code counts. `@name` and ids of commits become links too.
+
+**The labels of a template** go to every issue that is made with it. Whoever maintains the repository wrote them there, so it does not matter whether the author may set labels. The server reads them from the template itself, and nobody can add others that way.
 
 **Templates** come from the default branch: `.forgejo/`, `.gitea/`, `.github/`, `docs/` and the top, as Forgejo documents, `issue_template` and `ISSUE_TEMPLATE/*.md`, `.yaml` forms, `config.yaml`, and the template for merge requests. A broken one is named with its mistake to those who may write, and does not get in the way of others. The first of these directories with issue templates counts, so that a repository can keep what it has for another forge. Answers to a form become a heading for each question with the answer below it. The server checks what is required, numbers and options. It leaves `regex` to the browser, because an expression from a stranger could take for ever.
 

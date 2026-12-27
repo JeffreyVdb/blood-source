@@ -80,8 +80,27 @@ A row in `schedules` for each kind that repeats: `@every 1h`, or five fields as 
 
 ## Priority of Git
 
-Git for maintenance runs with `nice 19`, the idle class for reading and writing, and limits for `pack.threads` and `pack.windowMemory`, so that pages stay quick beside it. Git that somebody waits for does not.
+Packing, the index over packs and the commit graph run with `nice 19`, the idle class for reading and writing, at most half of the cores and four threads (`pack.threads`), and 128 MB for each thread (`pack.windowMemory`). They give way to what somebody waits for, and packing cannot take all the memory. [PERFORMANCE.md](PERFORMANCE.md#pages-while-a-repository-is-packed) has the numbers, also on how little the pages gained.
+
+- **Not behind the others:** Git that somebody waits for, and the short commands of maintenance that hold a lock. On a busy machine a push would wait for these.
+- **Where the system refuses:** the server asks for the idle class, then for the lowest place in the normal one, and else goes on without. Nothing fails. That is so in containers whose filter answers "not permitted". A filter that ends the process instead, such as `SystemCallFilter=~@resources` of systemd without `SystemCallErrorNumber=EPERM`, would end the server.
+- **Where it does nothing:** The class counts only with an I/O scheduler that looks at it, such as `bfq` or `mq-deadline`. Many NVMe disks have `none`, as `/sys/block/*/queue/scheduler` shows. `nice` and the limits work everywhere.
 
 ## For people and agents
 
-`blood-source tasks list`, `show`, `run`; `/admin/tasks` in the interface; `/api/blood-source/v1/admin/tasks`; and `GET /api/v1/admin/cron`, `POST /api/v1/admin/cron/{task}` with the names that Forgejo and Gitea use, for the tasks that do something here. Only administrators can use them.
+| | |
+|---|---|
+| `blood-source tasks list [--failed] [--page N]` | What repeats, and the tasks, failed ones first |
+| `blood-source tasks show NUMBER` | Everything about one |
+| `blood-source tasks run NAME\|NUMBER` | Begins it now, with all its tries. The server does it in the background. Without a server, the next one does |
+| `GET /api/blood-source/v1/admin/tasks?state=failed&page=1&limit=30` | `schedules`, `tasks`, `total` of those asked for, and `counts` of all |
+| `GET /api/blood-source/v1/admin/tasks/{id}` | One task |
+| `POST /api/blood-source/v1/admin/tasks/{id}/run` | As `tasks run NUMBER`. The answer is the task |
+| `POST /api/blood-source/v1/admin/schedules/{kind}/run` | As `tasks run NAME` |
+| `GET /api/v1/admin/cron`, `POST /api/v1/admin/cron/{task}` | With the names that Forgejo and Gitea use, for the tasks that do something here |
+
+Only administrators can use them, with a session or a token with `write:admin`. A task that was done is gone; a schedule keeps how often it ran and what became of it the last time. `doctor` names tasks that failed, and those that are more than an hour late while a server runs.
+
+## Tests
+
+`server/src/tasks/tasks_tests.blood` has the rules, with a clock that the test sets. `tests/tasks/run.py` kills a real server between all steps and at random moments, fills its disk and moves its clock. It uses `server/src/tasks/testing/task_server.blood`: the same program with some more kinds, which `blood-source` does not have.

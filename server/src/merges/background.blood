@@ -119,6 +119,7 @@ priv fn look(issue: i64) needs { Parts } fails { bs.work.Failure } {
 
 /// Makes `refs/pull/<n>/head` and the hidden ref of the present version lead to the head of each merge request of
 /// `repository`, open or not. They always do, unless a backup or a disk lost them, so once after a start is enough.
+/// Takes away those of merge requests that were deleted for good.
 pub fn hold_repository(repository: i64) -> Followed needs { Following } {
     try {
         let git = place_of(repository)?
@@ -128,6 +129,18 @@ pub fn hold_repository(repository: i64) -> Followed needs { Following } {
         }
         let rows = bs.work.all<Held>(sql"SELECT m.issue_id, i.number, m.head_version, m.head_commit FROM merge_requests m JOIN issues i ON i.id = m.issue_id WHERE i.repository_id = $repository")?
         let trouble: Option<str> = .None
+        // Rows are there before their refs, and these were read after the refs. A number that was never given can
+        // only come from a newer Git than this database, after a restored backup, so that stays.
+        let last = bs.work.number(sql"SELECT COALESCE(MAX(last), 0) FROM issue_numbers WHERE repository_id = $repository")?
+        let known: Set<i64> = Set.new()
+        for m in rows { let _ = known.insert(m.number) }
+        let leftover: Vec<bs.vcs.RefChange> = []
+        for (name, _) in there.entries() {
+            let parts = name.split("/")
+            let number = std.num.parse_i64(if name.starts_with("refs/pull/") { parts[2] } else { parts[3] }) ?? continue
+            if number <= last && !known.contains(number) { leftover.push(bs.vcs.RefChange { name: ref_named(name)?, before: .Any, after: .None }) }
+        }
+        if !leftover.is_empty() { point_to(git, leftover, "the merge request was deleted")? }
         for m in rows {
             if bs.vcs.Engine.is_halted() { return .Later { reason: "the server stops" } }
             let is_held = there.lookup("refs/pull/${m.number}/head") == .Some(m.head_commit.clone())

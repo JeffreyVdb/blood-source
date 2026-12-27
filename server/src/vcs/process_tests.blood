@@ -121,3 +121,16 @@ priv fn fake_program(at: str, body: str) needs { std.sys.Fs } fails { std.sys.Io
     std.sys.Fs.close(move file)?
     wrote?
 }
+
+test "a process that steps back takes what it starts with it" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?) } {
+            let child = shell("sleep 0 & read x; nice; sh -c nice", 20_000)?
+            // A container may refuse the disk. The processor it cannot.
+            assert Sys.step_back(child.pid) % 2 == 0
+            assert capture(move child, b"go\n", 1000)?.output.view_of() == b"19\n19\n"
+            assert capture(shell("nice", 20_000)?, [], 1000)?.output.view_of() != b"19\n"
+            assert Sys.step_back(0) == 3 && Sys.step_back(-1) == 3
+        }
+    }
+}

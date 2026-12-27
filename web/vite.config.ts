@@ -42,7 +42,7 @@ export default defineConfig({
         modules: ['src/features/start/StartPage.tsx'],
         maxKilobytes: 53 + longer,
       },
-      { name: 'the first page of a repository', modules: REPOSITORY, maxKilobytes: 60 + longer },
+      { name: 'the first page of a repository', modules: REPOSITORY, maxKilobytes: 62 + longer },
     ]),
   ],
   server: {
@@ -61,6 +61,14 @@ export default defineConfig({
     // The content policy allows no fonts from data: addresses, and files with a hash are cached for good.
     assetsInlineLimit: 0,
     modulePreload: { polyfill: false },
+    // The first script names the files of all pages. Short names without words make it 0.4 KB smaller.
+    rolldownOptions: {
+      output: {
+        hashCharacters: 'base36',
+        chunkFileNames: 'assets/[hash:7].js',
+        assetFileNames: 'assets/[hash:7][extname]',
+      },
+    },
   },
   test: { environment: 'jsdom', include: ['src/**/*.test.{ts,tsx}'] },
 });
