@@ -50,7 +50,10 @@ pub struct FilePart {
 priv const LOOK_BYTES: u64 = 8000
 
 /// Whether Git takes a file with this content for binary.
-pub fn is_binary(bytes: [u8]) -> bool { has_byte(bytes[0..std.num.min(bytes.len(), LOOK_BYTES)], 0) }
+pub fn is_binary(bytes: [u8]) -> bool {
+    // slice: bytes, and never more than there are.
+    has_byte(bytes[0..std.num.min(bytes.len(), LOOK_BYTES)], 0)
+}
 
 /// What `cat-file` says about an object before its content.
 @derive(Copy)
@@ -235,6 +238,7 @@ priv fn read_file_part(repo: Repository, id: ObjectId, from: u64, most: u64) -> 
     if most > 0 && from < size {
         let to = from + std.num.min(most, size - from)
         let at = looked.len()
+        // slice: bytes, and `at` is how many there are.
         if from < at { for b in looked[from..std.num.min(to, at)] { bytes.push(b) } }
         while at < to {
             let piece = t.exactly(std.num.min(to - at, PIPE_BYTES))?

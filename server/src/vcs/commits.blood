@@ -108,6 +108,7 @@ priv fn fields_of(raw: [u8]) -> (Vec<Field>, u64) {
             for b in raw[at + 1..end] { fields[last].value.push(b) }
         } else {
             let blank = std.bytes.find_byte(raw, at, end, ' ')
+            // slice: bytes, and never behind `end`.
             fields.push(Field { name: raw[at..blank].to_vec(), value: raw[std.num.min(blank + 1, end)..end].to_vec() })
         }
         at = next

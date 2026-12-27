@@ -73,6 +73,7 @@ pub fn ticked(source: str, n: u64, done: bool) -> Option<str> {
     let places: Vec<u64> = []
     for i in 0..s.len {
         if s[i] == '[' && i + 2 < s.len && s[i + 2] == ']' && (s[i + 1] == ' ' || s[i + 1] == 'x' || s[i + 1] == 'X')
+            // slice: one byte, and `i + 3` is not the end.
             && i > 0 && (s[i - 1] == ' ' || s[i - 1] == '\t') && (i + 3 == s.len || is_blank(s[i + 3..i + 4])) { places.push(i + 1) }
     }
     let count = boxes_of(source).len()

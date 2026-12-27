@@ -425,6 +425,7 @@ priv fn make_room(mut poll: std.sys.Poller, mut lot: Lot, now: u64, control: std
         if lot.slots[slot] is .Some(p) && p.call.who == who && may_go(p, now) { found.push((p.since_ns, slot)) }
     }
     found.sort_by({ a, b => a.0.cmp(b.0) })
+    // slice: a list, not text.
     for (_, slot) in found[0..std.num.min(found.len(), ROOM_TURN)] {
         if unpark(mut poll, mut lot, slot) is .Some(p) {
             p.call.link.late = true

@@ -67,6 +67,7 @@ priv fn branches(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web
     let (number, q) = part_in(call)
     let all = found_refs(s, .Branch, q, s.repo.default_branch)?
     let from = std.num.min((number - 1) * PAGE_REFS, all.len())
+    // slice: a list, and never more than there are.
     let shown = all[from..std.num.min(from + PAGE_REFS, all.len())].to_vec()
     let lines = commits_of(s, shown)?
     let main = bs.web.page.default_point(s)?
@@ -126,6 +127,7 @@ priv fn tags(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Ser
     let (number, q) = part_in(call)
     let all = found_refs(s, .Tag, q, "")?
     let from = std.num.min((number - 1) * PAGE_REFS, all.len())
+    // slice: a list, and never more than there are.
     let shown = all[from..std.num.min(from + PAGE_REFS, all.len())].to_vec()
     let lines = commits_of(s, shown)?
     let annotated: Vec<bs.vcs.ObjectId> = []

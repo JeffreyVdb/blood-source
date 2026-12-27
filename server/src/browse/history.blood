@@ -333,6 +333,7 @@ pub fn whole(p: Place, id: bs.vcs.ObjectId) -> Whole needs { Reading } fails { b
 /// The text of a message without blank lines around it, and whether it is cut.
 pub fn shortened(message: bs.vcs.Text) -> (str, bool) {
     let raw = message.bytes()
+    // slice: bytes, and half a character is taken off.
     let text = if raw.len() > LONGEST_MESSAGE { std.text.from_utf8_lossy(whole_characters(raw[0..LONGEST_MESSAGE])) } else { std.text.from_utf8_lossy(raw) }
     (text.trim(), raw.len() > LONGEST_MESSAGE)
 }

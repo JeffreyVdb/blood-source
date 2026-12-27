@@ -151,6 +151,7 @@ priv struct Older {
 /// The directory of the repository that a file with objects in a backup belongs to.
 priv fn owner_of(path: str) -> Option<str> {
     let at = path.find(".git/objects/") ?? return .None
+    // slice: the ".git" that was found.
     .Some(path[0..at + 4].clone())
 }
 

@@ -16,11 +16,14 @@ priv const LOOK_BYTES: u64 = 8000
 pub fn decode(move bytes: Vec<u8>) -> Option<Decoded> {
     let n = bytes.len()
     if n >= 2 && ((bytes[0] == 0xff && bytes[1] == 0xfe) || (bytes[0] == 0xfe && bytes[1] == 0xff)) {
+        // slice: bytes, and there are two.
         return .Some(Decoded { text: from_utf16(bytes[2..n], bytes[0] == 0xfe)?, encoding: "UTF-16" })
     }
+    // slice: bytes, and never more than there are.
     let start = bytes[0..std.num.min(n, LOOK_BYTES)]
     if std.bytes.find_byte(start, 0, start.len(), 0) < start.len() { return .None }
     if n >= 3 && bytes[0] == 0xef && bytes[1] == 0xbb && bytes[2] == 0xbf {
+        // slice: bytes, and there are three.
         if (try std.text.from_utf8_slice(bytes[3..n])) is .Ok(text) { return .Some(Decoded { text, encoding: "UTF-8 with BOM" }) }
     }
     if (try std.text.from_utf8_slice(bytes)) is .Ok(text) { return .Some(Decoded { text, encoding: "UTF-8" }) }

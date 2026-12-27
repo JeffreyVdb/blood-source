@@ -186,8 +186,10 @@ priv fn read_replies(wire: std.bytes.Bytes, to_head: bool) -> Vec<Reply> {
         let rest = wire.view_range(at, wire.len())
         let end = std.bytes.find(rest, 0, rest.len(), b"\r\n\r\n")
         if end >= rest.len() { break }
+        // slice: only tests read answers here, and these are the bytes that were found.
         let head = bytes_of(rest[0..end + 2]).to_str() ?? break
         let line_end = http.line_end_of(head, 0, head.len())
+        // slice: only tests read answers here.
         let status = if line_end >= 12 { std.num.parse_u64(head[9..12]) ?? 0 } else { 0 }
         at += end + 4
         if status < 200 {
@@ -196,6 +198,7 @@ priv fn read_replies(wire: std.bytes.Bytes, to_head: bool) -> Vec<Reply> {
         }
         let r = no_reply()
         r.status = status.to_u16()
+        // slice: behind the end of a line that was found.
         r.headers = head[std.num.min(line_end + 2, head.len())..].clone()
         r.continued = continued
         continued = false

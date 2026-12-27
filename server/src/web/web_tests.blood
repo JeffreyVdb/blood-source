@@ -152,10 +152,10 @@ pub layer NoVault: bs.secrets.Vault {
 
 pub layer NoWire: bs.hooks.Wire {
     fn allowed() -> bs.config.Hosts { bs.config.Hosts { names: [], networks: [] } }
-    fn look_up(_: str, _: u32) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } { fail copenssl.Failure { kind: .Lookup, why: "" } }
+    fn look_up(_: str, _: u32, _: i64) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } { fail copenssl.Failure { kind: .Lookup, why: "" } }
     fn send(_: copenssl.Request, _: copenssl.Limits) -> copenssl.Reply fails { copenssl.Failure } { fail copenssl.Failure { kind: .Connect, why: "" } }
-    fn enter(_: str, _: i64, _: bool) -> bool { true }
-    fn leave(_: str, _: i64, _: bool) { () }
+    fn enter(_: str, _: i64, _: i64, _: bool) -> bool { true }
+    fn leave(_: str, _: i64, _: i64, _: bool, _: bool) { () }
 }
 
 pub layer NoPayloads: bs.hooks.Payloads {

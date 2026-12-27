@@ -50,7 +50,7 @@ priv fn read_url(text: str) -> Option<std.url.Url> {
 
 priv fn read_endpoint(text: str) -> Option<Endpoint> {
     let url = read_url(text)?
-    let host = if url.host.starts_with("[") { url.host[1..url.host.len() - 1].clone() } else { url.host.clone() }
+    let host = if url.host.starts_with("[") && url.host.ends_with("]") { url.host[1..url.host.len() - 1].clone() } else { url.host.clone() }
     let target = match url.query { .Some(q) => "${url.path}?$q", .None => url.path.clone() }
     .Some(Endpoint { host, port: url.port ?? 443, target })
 }

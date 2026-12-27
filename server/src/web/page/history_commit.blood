@@ -136,6 +136,7 @@ priv fn trailer_in(line: str) -> Option<(str, str)> {
     for i in 0..at { if !std.text.is_ascii_alnum(line.byte(i)) && line.byte(i) != '-' { return .None } }
     // A sentence such as "Note: this" is a trailer for Git too, but a lonely one reads as text.
     if !line[0..at].contains("-") && !(line[0..at] == "Fixes" || line[0..at] == "Closes" || line[0..at] == "Cc" || line[0..at] == "Link") { return .None }
+    // slice: behind the ": " that was found.
     .Some((line[0..at].clone(), line[at + 2..line.len()].trim()))
 }
 
@@ -212,6 +213,7 @@ priv fn ends_of(raw: [u8]) -> (Vec<u8>, Vec<u8>, bool) {
     for i in 0..raw.len() {
         if raw[i] != '.' || i + 1 >= raw.len() || raw[i + 1] != '.' { continue }
         let three = i + 2 < raw.len() && raw[i + 2] == '.'
+        // slice: bytes, and these dots were looked at.
         return (raw[0..i].to_vec(), raw[i + (if three { 3 } else { 2 })..raw.len()].to_vec(), !three)
     }
     ([], raw.to_vec(), false)

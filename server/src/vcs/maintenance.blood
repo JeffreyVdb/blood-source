@@ -215,6 +215,7 @@ priv fn packs_in(repo: Repository) -> Vec<Pack> needs { std.sys.Fs } fails { Err
         let out: Vec<Pack> = []
         for e in there {
             if !e.name.starts_with("pack-") || !e.name.ends_with(".idx") { continue }
+            // slice: it ends with ".idx".
             let name = e.name[0..e.name.len() - 4].clone()
             if !names.contains("$name.pack") { continue }
             out.push(Pack { objects: objects_in("$dir/${e.name}")?, cruft: names.contains("$name.mtimes"), kept: names.contains("$name.keep"), name })

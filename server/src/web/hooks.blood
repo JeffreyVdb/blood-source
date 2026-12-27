@@ -205,8 +205,8 @@ priv fn headers_in(lines: str) -> std.json.Value {
     let (names, values): (Vec<str>, Vec<str>) = ([], [])
     for line in lines.split("\n") {
         let end = std.bytes.find_byte(line, 0, line.len(), ':')
-        if end + 2 > line.len() { continue }
-        let (name, value): (str, str) = (line[0..end].clone(), line[end + 2..line.len()].clone())
+        if end == line.len() { continue }
+        let (name, value): (str, str) = (line[0..end].clone(), line[end + 1..line.len()].trim().clone())
         if names.find_index({ n => n == name }) is .Some(i) { values[i] = value } else {
             names.push(name)
             values.push(value)

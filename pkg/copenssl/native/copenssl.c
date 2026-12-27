@@ -53,8 +53,12 @@ enum {
 #define MESSAGE_SIZE 512
 #define BLOCK 16384
 #define MAX_HOST 253
-/* Lookups that nobody waits for any more keep running until the resolver gives up. */
-#define MAX_LOOKUPS 32
+/* Lookups that nobody waits for any more keep running until the resolver gives up. So whoever can make the
+ * server ask for slow names could use them all up. Names that the program asks for by itself have places of
+ * their own, and of the others each owner gets only some. */
+#define MAX_LOOKUPS 16
+#define MAX_FOR_OWNERS 24
+#define MAX_OF_ONE 4
 
 /* The last failure of this thread, in words. */
 static _Thread_local char last[MESSAGE_SIZE];
@@ -100,6 +104,7 @@ static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gate_free;
 static unsigned gate_running;
 static unsigned lookups_running;
+static int64_t lookup_owners[MAX_FOR_OWNERS]; /* 0 is a free place */
 
 static int find(void *library, const char *name, void *slot) {
     void *found = dlsym(library, name);
@@ -487,6 +492,7 @@ struct lookup {
     pthread_mutex_t lock;
     pthread_cond_t ready;
     int done, left;
+    int place; /* of an owner, or -1 */
     int result, error; /* of getaddrinfo, and errno with EAI_SYSTEM */
     struct addrinfo *found;
     char host[MAX_HOST + 1];
@@ -505,9 +511,34 @@ static int resolve(const char *host, const char *port, int flags, struct addrinf
     return getaddrinfo(host, port, &hints, out);
 }
 
-static void count_lookup(int change) {
+/* A place for one lookup: its number for an owner, -1 without one, or -2 if there is none. */
+static int take_place(int64_t owner) {
+    int place = -2, has = 0;
     pthread_mutex_lock(&gate_lock);
-    lookups_running += (unsigned)change;
+    if (owner == 0) {
+        if (lookups_running < MAX_LOOKUPS) {
+            lookups_running++;
+            place = -1;
+        }
+    } else {
+        for (int i = 0; i < MAX_FOR_OWNERS; i++) {
+            if (lookup_owners[i] == owner) has++;
+            if (lookup_owners[i] == 0) place = i;
+        }
+        if (has >= MAX_OF_ONE) place = -2;
+        if (place >= 0) lookup_owners[place] = owner;
+    }
+    pthread_mutex_unlock(&gate_lock);
+    return place;
+}
+
+static void give_place(int place) {
+    pthread_mutex_lock(&gate_lock);
+    if (place < 0) {
+        lookups_running--;
+    } else {
+        lookup_owners[place] = 0;
+    }
     pthread_mutex_unlock(&gate_lock);
 }
 
@@ -517,7 +548,7 @@ static void *run_lookup(void *arg) {
     errno = 0;
     int result = resolve(l->host, l->port, 0, &found);
     int error = errno;
-    count_lookup(-1);
+    give_place(l->place);
     pthread_mutex_lock(&l->lock);
     l->result = result;
     l->error = error;
@@ -545,17 +576,14 @@ static int fail_lookup(int result, int error) {
     return fail_with(COS_LOOKUP, gai_strerror(result));
 }
 
-static int look_up(const char *host, const char *port, int64_t deadline, struct addrinfo **out) {
+static int look_up(const char *host, const char *port, int64_t deadline, int64_t owner, struct addrinfo **out) {
     int result = resolve(host, port, AI_NUMERICHOST, out);
     if (result == 0) return COS_OK;
-    pthread_mutex_lock(&gate_lock);
-    int allowed = lookups_running < MAX_LOOKUPS;
-    if (allowed) lookups_running++;
-    pthread_mutex_unlock(&gate_lock);
-    if (!allowed) return fail_with(COS_LOOKUP, "too many name lookups are waiting for an answer");
+    int place = take_place(owner);
+    if (place == -2) return fail_with(COS_BUSY, "too many name lookups are waiting for an answer");
     struct lookup *l = calloc(1, sizeof *l);
     if (!l) {
-        count_lookup(-1);
+        give_place(place);
         return fail_with(COS_FAILED, "out of memory");
     }
     pthread_condattr_t attr;
@@ -564,12 +592,13 @@ static int look_up(const char *host, const char *port, int64_t deadline, struct 
     pthread_cond_init(&l->ready, &attr);
     pthread_condattr_destroy(&attr);
     pthread_mutex_init(&l->lock, NULL);
+    l->place = place;
     snprintf(l->host, sizeof l->host, "%s", host);
     snprintf(l->port, sizeof l->port, "%s", port);
     pthread_t thread;
     int error = start_lookup(l, &thread);
     if (error) {
-        count_lookup(-1);
+        give_place(place);
         free_lookup(l);
         return fail_errno(COS_FAILED, "cannot start a thread", error);
     }
@@ -643,7 +672,7 @@ static int connect_one(const struct addrinfo *a, int64_t deadline) {
  * left, so that one that never answers does not use up all of it. */
 static int connect_any(const char *host, const char *port, int64_t deadline, int *fd) {
     struct addrinfo *all = NULL;
-    int code = look_up(host, port, deadline, &all);
+    int code = look_up(host, port, deadline, 0, &all);
     if (code != COS_OK) return code;
     int count = 0, error = 0;
     for (struct addrinfo *a = all; a; a = a->ai_next) count++;
@@ -839,7 +868,7 @@ void cos_close(uint64_t handle) {
 /* The addresses of `host`, 17 bytes each: 4 or 6, and the address, with zeros behind one of IPv4.
  * Answers how many bytes there are, or a failure below zero. An address stands for itself, in every
  * way of writing it that the system knows, such as 0x7f.1. What does not fit into `out` is a failure. */
-int64_t cos_look_up(const uint8_t *host, size_t host_len, uint32_t limit_ms, uint8_t *out, size_t cap) {
+int64_t cos_look_up(const uint8_t *host, size_t host_len, uint32_t limit_ms, int64_t owner, uint8_t *out, size_t cap) {
     char name[MAX_HOST + 1];
     int64_t deadline = now_ms() + limit_ms;
     struct addrinfo *all = NULL;
@@ -848,7 +877,7 @@ int64_t cos_look_up(const uint8_t *host, size_t host_len, uint32_t limit_ms, uin
     memcpy(name, host, host_len);
     name[host_len] = 0;
     if (strchr(name, ':') && !is_address(name)) return -fail_with(COS_USAGE, "this is not a host name");
-    int code = look_up(name, "80", deadline, &all);
+    int code = look_up(name, "80", deadline, owner, &all);
     if (code != COS_OK) return -code;
     for (struct addrinfo *a = all; a; a = a->ai_next) {
         if (a->ai_family != AF_INET && a->ai_family != AF_INET6) continue;

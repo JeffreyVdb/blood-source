@@ -533,5 +533,5 @@ priv fn decide(h: HookRequest, input: [u8]) needs { Hooks } fails { NotAllowed }
 
 /// A message that fits into a frame for sure.
 priv fn short(message: str) -> str {
-    if message.len() <= 60_000 { message.clone() } else { "${message[0..message.floor_char_boundary(60_000)]} ..." }
+    if message.len() <= 60_000 { message.clone() } else { "${bs.system.beginning(message, 60_000)} ..." }
 }

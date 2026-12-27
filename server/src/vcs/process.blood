@@ -243,6 +243,7 @@ pub fn Child.hear(mut c: Child) needs { Machine } {
 /// how it ends tells whether something was wrong. Then `input` is closed and everything counts as taken.
 pub fn Child.write(mut c: Child, bytes: [u8]) -> u64 needs { Machine } fails { Error } {
     if c.input < 0 || bytes.is_empty() { return bytes.len() }
+    // slice: bytes, and never more than there are.
     let wrote = try std.os.Libc.write(c.input, bytes[0..std.num.min(bytes.len(), PIPE_BYTES)])
     match wrote {
         .Ok(n) => std.num.max<i64>(n, 0).to_u64(),

@@ -21,7 +21,7 @@ pub shareable extern service Sys {
     priv fn cos_verify_ed25519(x: [u8], data: [u8], signature: [u8]) -> i32 = "cos_verify_ed25519";
     priv fn cos_hmac(sha1: i32, key: [u8], data: [u8], mut out: [u8]) -> i32 = "cos_hmac";
     priv fn cos_gcm(seal: i32, key: [u8], nonce: [u8], extra: [u8], data: [u8], mut out: [u8]) -> i32 = "cos_gcm";
-    priv fn cos_look_up(host: [u8], limit_ms: u32, mut out: [u8]) -> i64 = "cos_look_up";
+    priv fn cos_look_up(host: [u8], limit_ms: u32, owner: i64, mut out: [u8]) -> i64 = "cos_look_up";
     priv fn cos_open(host: [u8], address: [u8], port: u32, secure: i32, ca_file: [u8], connect_ms: u32, limit_ms: u32, mut handle: u64) -> i32 = "cos_open";
     priv fn cos_write(handle: u64, data: [u8]) -> i32 = "cos_write";
     priv fn cos_read(handle: u64, mut out: [u8]) -> i64 = "cos_read";

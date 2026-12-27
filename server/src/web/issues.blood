@@ -403,6 +403,7 @@ priv fn read_filter(call: httpd.Call) -> bs.issues.Filter fails { bs.web.Refusal
 /// Names with commas between them.
 priv fn names_in_query(call: httpd.Call, name: str) -> Vec<str> {
     let all = [n.trim().clone() for n in (call.query(name) ?? "").split(",") if n.trim() != ""]
+    // slice: a list, and never more than there are.
     all[0..std.num.min(all.len(), 100)].to_vec()
 }
 

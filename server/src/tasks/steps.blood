@@ -1,0 +1,144 @@
+/// Work that ended the server, so that it does not do so again and again.
+///
+/// A defect can end the whole process: a failed bounds check, for example. If what the server does by itself
+/// runs into one, it does so again after every start. So each piece of such work is written down before it
+/// begins, and one that was cut short waits, longer each time. In between the server is there for people.
+/// Tasks have that in their own table, see [[begin]]. This is for threads that have no task.
+///
+/// Nobody can tell which of the things that were being done ended the server. So all of them are suspects, and
+/// from then on only one suspect is done at a time: those that had nothing to do with it come to their end, and
+/// only the one that did it is cut short again.
+namespace bs.tasks
+
+/// How long work waits that ended the server `times` times in a row. The first time is short: most often
+/// somebody pulled the plug, and the work has nothing to do with it.
+priv const CUT_FIRST_MS: i64 = 1000
+priv const CUT_MOST_MS: i64 = 60 * bs.db.MINUTE
+
+priv fn wait_after_cut(times: i64) -> i64 {
+    let wait = CUT_FIRST_MS
+    for _ in 1..std.num.clamp<i64>(times, 1, 20) { wait = std.num.min<i64>(wait * 4, CUT_MOST_MS) }
+    wait
+}
+
+/// So often a step may end the server before it is left out. With the waits between, that takes half a minute.
+priv const MOST_CUTS: i64 = 4
+
+/// So long a step stays left out. Another version of the program may be able to do it.
+pub const LEFT_OUT_MS: i64 = 7 * bs.db.DAY
+
+/// Whether a step may begin.
+@derive(Copy, Eq, Show)
+pub enum Turn {
+    /// It has begun, and is written down. Call [[leave]] when it is over, well or not.
+    Go,
+    /// It ended the server before. Not before this many milliseconds have passed.
+    Wait(i64),
+    /// It ended the server too often, and is left out from now on. Said once, so say so in the log.
+    Over,
+    /// It has been left out for a while.
+    Out,
+}
+
+@derive(Copy, sql.Row)
+priv struct Step { cut_short: i64, at: i64 }
+
+/// For so long one suspect keeps the others waiting. Whatever ends the server mostly does so sooner, and
+/// packing a repository can take hours.
+priv const ALONE_MS: i64 = bs.db.MINUTE
+/// How soon to look again whether the other one is done.
+priv const LOOK_AGAIN_MS: i64 = 200
+
+/// Whether something that was cut short is being done again just now.
+priv fn is_suspect_at_work() -> bool needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let since = bs.db.now() - ALONE_MS
+    bs.db.number(sql"SELECT EXISTS (SELECT 1 FROM careful_steps WHERE is_running = 1 AND cut_short > 0 AND at > $since)
+        OR EXISTS (SELECT 1 FROM tasks WHERE state = 'running' AND cut_short > 0 AND started_at > $since)")? == 1
+}
+
+/// Finds the steps that the last server ended in. Call it before any step is begun.
+pub fn begin_steps() needs { sql.Db, std.sys.Clock, std.Log } fails { sql.Error } {
+    let now = bs.db.now()
+    for n in 0..MOST_CUTS {
+        // Backwards, so that none is counted twice.
+        let before = MOST_CUTS - 1 - n
+        let cut = sql"UPDATE careful_steps SET cut_short = cut_short + 1, is_running = 0, at = ${now + wait_after_cut(before + 1)}
+            WHERE is_running = 1 AND cut_short = $before".exec()?
+        if cut > 0 { std.Log.log(.Warn, "tasks", "the last server ended during some work, so it is done again later", [.Int("steps", cut), .Int("times", before + 1)]) }
+    }
+    // Clocks can be wrong.
+    let _ = sql"UPDATE careful_steps SET at = min(at, $now + $CUT_MOST_MS)".exec()?
+}
+
+/// Begins the step of `name` about `subject`. Only one thread may do the steps of a name.
+///
+/// This is a commit of its own. So a thread that follows events does it only for those that were there when
+/// the server started: an event that ended the server is among them the next time.
+pub fn enter(name: str, subject: i64) -> Turn needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let turn = try bs.db.write(|tx: u64| -> Turn { provide { sql.InTx(tx) } {
+        let now = bs.db.now()
+        if bs.db.first<Step>(sql"SELECT cut_short, at FROM careful_steps WHERE name = $name AND subject = $subject AND is_running = 0")? is .Some(s) {
+            if s.cut_short > MOST_CUTS { return .Out }
+            if s.cut_short == MOST_CUTS {
+                let _ = bs.db.run(sql"UPDATE careful_steps SET cut_short = cut_short + 1, at = $now WHERE name = $name AND subject = $subject")?
+                return .Over
+            }
+            if s.at > now { return .Wait(s.at - now) }
+            if is_suspect_at_work()? { return .Wait(LOOK_AGAIN_MS) }
+        }
+        let _ = bs.db.run(sql"INSERT INTO careful_steps (name, subject, is_running, at) VALUES ($name, $subject, 1, $now)
+            ON CONFLICT (name, subject) DO UPDATE SET is_running = 1, at = excluded.at")?
+        .Go
+    } })
+    match turn {
+        .Ok(t) => t,
+        .Err(.Database(e)) => fail e,
+        .Err(_) => fail sql.Error.Internal,
+    }
+}
+
+/// The step is over. In the transaction of what it changed, or in one of its own.
+pub fn leave(name: str, subject: i64) needs { sql.Db } fails { sql.Error } {
+    let _ = sql"DELETE FROM careful_steps WHERE name = $name AND subject = $subject".exec()?
+}
+
+/// Whether a step was cut short, or is being done.
+pub fn is_marked(name: str, subject: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    sql"SELECT EXISTS (SELECT 1 FROM careful_steps WHERE name = $name AND subject = $subject)".scalar<i64>()? == 1
+}
+
+/// Marks a step without counting, for one that is only looked at with [[is_marked]].
+pub fn mark(name: str, subject: i64) needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    let _ = sql"INSERT INTO careful_steps (name, subject, is_running, at) VALUES ($name, $subject, 0, ${bs.db.now()}) ON CONFLICT DO NOTHING".exec()?
+}
+
+/// Forgets what was left out for long. Another try cannot do much harm by then.
+pub fn clear_steps() -> i64 needs { sql.Db, std.sys.Clock } fails { sql.Error } {
+    sql"DELETE FROM careful_steps WHERE is_running = 0 AND at <= ${bs.db.now() - LEFT_OUT_MS}".exec()?
+}
+
+/// How it went with a step that comes in order, see [[enter_in_order]].
+@derive(Copy, Eq, Show)
+pub enum Entry { Go, LeftOut, Stopping }
+
+/// As [[enter]], for steps of which none may be done before the one in front of it: waits until it may begin.
+pub fn enter_in_order(name: str, event: i64) -> Entry needs { sql.Db, std.sys.Clock, std.Log, bs.store.Bell, bs.vcs.Engine } fails { sql.Error } {
+    loop {
+        if bs.vcs.Engine.is_halted() { return .Stopping }
+        match enter(name, event)? {
+            .Go => return .Go,
+            .Wait(ms) => bs.store.Bell.wait(0, bs.store.Bell.heard(0), ms),
+            .Over | .Out => {
+                log_left_out(name, "event", event)
+                return .LeftOut
+            },
+        }
+    }
+}
+
+/// Says that something is left out.
+pub fn log_left_out(name: str, what: str, number: i64) needs { std.Log } {
+    std.Log.log(.Error, name, "left something out, because the server ended each time that it did it", [
+        .Str("what", what), .Int("number", number), .Str("next", "Please report this, with what the server said when it ended."),
+    ])
+}

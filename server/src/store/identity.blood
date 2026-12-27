@@ -55,6 +55,7 @@ priv fn refuse_mismatch(l: Layout, access: csqlite.Access) needs { std.sys.Fs, c
 priv fn parse_identity(text: str) -> Identity {
     for line in text.lines() {
         if !line.starts_with("instance ") { return .Unreadable }
+        // slice: behind "instance ", which it begins with.
         let id = line[9..line.len()].clone()
         if id.len() != 32 { return .Unreadable }
         for i in 0..id.len() {

@@ -77,9 +77,9 @@ priv fn push(branch: str, to: bs.vcs.ObjectId) -> i64 needs { sql.Db, std.sys.Cl
 /// Does everything that the thread would do now. Answers how many repositories it counted as a whole.
 priv fn settle(l: bs.store.Layout) -> u64 needs { Parts } fails { bs.accounts.Problem } {
     let n: u64 = 0
-    let _ = follow(l)?
+    let _ = follow(l, 0)?
     loop {
-        let more = catch_up(l)?
+        let more = catch_up(l, 0)?
         if more == 0 { break }
         n += more
     }
@@ -119,10 +119,10 @@ test "pushes add what is new, and everything else counts anew" {
                 // A push adds, and moves the position with it.
                 let three = commit(repo, .Some(two), "bob@example.org", 2)?
                 let last = push("main", three)?
-                assert !follow(l)? && counted()? == "ada@example.org 1 2, bob@example.org 2 1" && position()? == last
+                assert !follow(l, 0)? && counted()? == "ada@example.org 1 2, bob@example.org 2 1" && position()? == last
                 // The same events once more, as after a crash or a restore.
                 let _ = sql"UPDATE event_consumers SET position = 0".exec()?
-                assert !follow(l)? && settle(l)? == 0 && counted()? == "ada@example.org 1 2, bob@example.org 2 1" && tally()? == first
+                assert !follow(l, 0)? && settle(l)? == 0 && counted()? == "ada@example.org 1 2, bob@example.org 2 1" && tally()? == first
                 // Another branch does not count.
                 let side = commit(repo, .Some(one), "eve@example.org", 3)?
                 let _ = push("side", side)?
@@ -130,7 +130,7 @@ test "pushes add what is new, and everything else counts anew" {
 
                 // A forced push.
                 let _ = push("main", side)?
-                assert follow(l)? && settle(l)? == 1 && counted()? == "ada@example.org 1 1, eve@example.org 3 1" && tally()? != first
+                assert follow(l, 0)? && settle(l)? == 1 && counted()? == "ada@example.org 1 1, eve@example.org 3 1" && tally()? != first
                 assert sql"SELECT COUNT(*) FROM commit_tallies".scalar<i64>()? == 1 && sql"SELECT COUNT(*) FROM commit_addresses".scalar<i64>()? == 2
                 // Another default branch, one that is not there, and back.
                 let _ = push("next", three)?

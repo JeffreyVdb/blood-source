@@ -264,6 +264,7 @@ priv fn lex_markdown(mut w: Sink, s: [u8], from: u64, depth: u64) {
     let i = from
     if starts(s, i, "---\n") {
         let end = find(s, i + 3, "\n---")
+        // slice: the four bytes that were found.
         if end < s.len { lex_yaml(mut w, s[0..end + 4], i); i = end + 4 }
     }
     while i < s.len {
@@ -287,6 +288,7 @@ priv fn lex_markdown(mut w: Sink, s: [u8], from: u64, depth: u64) {
         if (c == '`' || c == '~') && at(s, k + 1) == c && at(s, k + 2) == c {
             let run = k
             while at(s, run) == c { run += 1 }
+            // slice: bytes, and `run` ends at most there.
             let info = s[std.num.min(run, end)..end]
             if !(c == '`' && std.bytes.find_byte(info, 0, info.len, '`') < info.len) {
                 put(mut w, k, run, KW)

@@ -123,12 +123,11 @@ priv struct StillOpen {
 /// A text of an answer, and what was left out of it.
 priv struct Cutter { is_full: bool, notes: Vec<str> }
 
-priv fn cut_at(text: str, most: u64) -> str { if text.len() <= most { text.clone() } else { "${text[0..text.floor_char_boundary(most)]}…" } }
 
 priv fn body(mut c: Cutter, what: str, text: str, most: u64) -> str {
     if c.is_full || text.len() <= most { return text.clone() }
     c.notes.push("$what has ${text.len()} bytes, and only the first $most are here. Ask with full=true for all of it.")
-    cut_at(text, most)
+    bs.system.shortened(text, most)
 }
 
 /// The names of these accounts. One that is gone has none.
@@ -214,7 +213,7 @@ priv fn tasks_in(text: str) -> (Vec<str>, u64) {
             continue
         }
         let rest = after_bullet(t) ?? continue
-        if rest.starts_with("[ ] ") { open.push(cut_at(rest[4..rest.len()].trim(), 200)) } else if rest.starts_with("[x] ") || rest.starts_with("[X] ") { done += 1 }
+        if rest.starts_with("[ ] ") { open.push(bs.system.shortened(rest[4..rest.len()].trim(), 200)) } else if rest.starts_with("[x] ") || rest.starts_with("[X] ") { done += 1 }
     }
     (open, done)
 }
@@ -225,6 +224,7 @@ priv fn after_bullet(line: str) -> Option<str> {
     let n: u64 = 0
     while n < line.len() && n < 9 && line.byte(n) >= '0' && line.byte(n) <= '9' { n += 1 }
     if n == 0 || n + 1 >= line.len() || (line.byte(n) != '.' && line.byte(n) != ')') || line.byte(n + 1) != ' ' { return .None }
+    // slice: digits, a sign and a blank, all looked at above.
     .Some(line[n + 2..line.len()].trim().clone())
 }
 
@@ -467,7 +467,7 @@ priv fn checks_of(at: bs.web.At, commit: str, mut c: Cutter) -> Checks needs { b
     for wants_passed in [false, true] {
         for s in all {
             if bs.statuses.is_passed(s.state) != wants_passed || items.len() >= MOST_CHECKS { continue }
-            items.push(CheckShape { name: s.context.clone(), state: s.state.clone(), description: cut_at(s.description, 300), url: s.target_url.clone() })
+            items.push(CheckShape { name: s.context.clone(), state: s.state.clone(), description: bs.system.shortened(s.description, 300), url: s.target_url.clone() })
         }
     }
     if all.len() > items.len() {
@@ -529,7 +529,7 @@ priv fn code_above(hunk: str) -> str {
     let lines = hunk.split("\n")
     let from = std.num.max(std.u64.saturating_sub(lines.len(), CODE_LINES), 1)
     let out: Vec<str> = []
-    for i in from..lines.len() { out.push(cut_at(lines[i], MOST_CODE / CODE_LINES)) }
+    for i in from..lines.len() { out.push(bs.system.shortened(lines[i], MOST_CODE / CODE_LINES)) }
     std.text.join(out, "\n")
 }
 

@@ -50,7 +50,15 @@ priv fn look(l: bs.store.Layout, mut resting: std.Map<i64, u64>, first: bool) ->
             let _ = resting.remove(c.id)
         }
         let .Some(kind) = kind_now(l, c, first) else { continue }
-        let .Some(r) = maintain(l, c, kind) else { continue }
+        match try bs.tasks.enter("maintenance", c.id) {
+            .Ok(.Go) => (),
+            .Ok(.Over) => { bs.tasks.log_left_out("maintenance", "repository", c.id); continue },
+            // The database has to be repaired first, or the disk is full.
+            .Ok(_) | .Err(_) => continue,
+        }
+        let done = maintain(l, c, kind)
+        let _ = (try bs.tasks.leave("maintenance", c.id)).is_ok()
+        let .Some(r) = done else { continue }
         match r.result {
             .Done => log_done(r),
             // `maintain` has said so.
@@ -105,7 +113,10 @@ priv fn fill(l: bs.store.Layout, order: (i64, Vec<i64>, bool)) needs { House } {
         let .Ok(found) = try candidates(.Some(id)) else { continue }
         // It may have been deleted since the order was given.
         if found.is_empty() { continue }
-        if maintain(l, found[0], if full { .Full } else { .Quick }) is .Some(r) {
+        // Somebody asked for it, so it is done at once, also if it ended the server before.
+        let done = maintain(l, found[0], if full { .Full } else { .Quick })
+        let _ = (try bs.tasks.leave("maintenance", id)).is_ok()
+        if done is .Some(r) {
             if r.result == .Done { log_done(r) }
             Orders.report(number, r)
         }

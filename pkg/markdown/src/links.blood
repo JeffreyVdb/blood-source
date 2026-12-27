@@ -39,6 +39,7 @@ priv fn resolve(place: Place, dest: [u8], image: bool, mut out: std.bytes.Bytes)
     while to > from && s[to - 1] <= ' ' { to -= 1 }
     let d = s[from..to]
     if d.len == 0 { return .Nowhere }
+    // slice: the length is asked for in the same line.
     if d.len >= 2 && d[0] == '/' && d[1] == '/' { return to_host("https", d[2..d.len], mut out) }
     if scheme_end(d) is .Some(colon) {
         let scheme = std.text.ascii_lower_str(std.text.from_utf8_lossy(d[0..colon]))
@@ -46,6 +47,7 @@ priv fn resolve(place: Place, dest: [u8], image: bool, mut out: std.bytes.Bytes)
         match scheme {
             "http" | "https" => {
                 if rest.len < 2 || rest[0] != '/' || rest[1] != '/' { return .Nowhere }
+                // slice: there are two bytes, see above.
                 return to_host(scheme, rest[2..rest.len], mut out)
             }
             "mailto" => {

@@ -20,6 +20,7 @@ pub fn migrations() -> Vec<sql.Migration> {
         sql.Migration { version: 7, name: "merge_requests", up: M0007 },
         sql.Migration { version: 8, name: "webhooks", up: M0008 },
         sql.Migration { version: 9, name: "tasks", up: M0009 },
+        sql.Migration { version: 10, name: "careful", up: M0011 },
     ]
 }
 

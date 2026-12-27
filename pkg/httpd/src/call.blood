@@ -676,6 +676,7 @@ priv fn lines_not_in(common: http.HeaderBuf, own: http.HeaderBuf) -> str {
     while at < lines.len() {
         let end = http.line_end_of(lines, at, lines.len())
         let colon = http.colon_in(lines, at, end)
+        // slice: the length is asked for in the same line, and the two bytes are the end of a line.
         if colon < end && end + 2 <= lines.len() && own.get(lines[at..colon]) is .None { out.push(lines[at..end + 2]) }
         at = end + 2
     }

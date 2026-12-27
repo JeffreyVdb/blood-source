@@ -64,11 +64,13 @@ pub fn pointer_in(bytes: [u8]) -> Option<Pointer> {
     for i in 1..lines.len() - 1 {
         let line = lines[i]
         if line.starts_with("oid sha256:") {
+            // slice: behind what the line begins with.
             let hash = line[11..line.len()].clone()
             if sha256 is .Some(_) || !is_hash(hash) { return .None }
             sha256 = .Some(hash)
         } else if line.starts_with("size ") {
             if size is .Some(_) { return .None }
+            // slice: behind what the line begins with.
             size = .Some(std.num.parse_u64(line[5..line.len()]) ?? return .None)
         } else if !line.starts_with("ext-") { return .None }
     }

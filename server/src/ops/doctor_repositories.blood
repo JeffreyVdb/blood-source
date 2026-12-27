@@ -128,6 +128,7 @@ priv fn times(n: i64) -> str { if n == 1 { "once" } else { "$n times in a row" }
 priv fn some_of(all: Vec<str>) -> str {
     let most: u64 = 5
     if all.len() <= most { return std.text.join(all, ", ") }
+    // slice: a list that is longer than this.
     "${std.text.join(all[0..most].to_vec(), ", ")} and ${all.len() - most} more"
 }
 
@@ -139,6 +140,7 @@ priv fn directories_in(l: bs.store.Layout) -> std.Set<str> needs { std.sys.Fs } 
         if !(shelf.kind is .Dir) || shelf.name.len() != 2 { continue }
         for e in std.sys.Fs.list(std.path.join(l.repositories, shelf.name))? {
             if !e.name.ends_with(".git") { continue }
+            // slice: it ends with ".git".
             let key = e.name[0..e.name.len() - 4].clone()
             if bs.store.is_storage_key(key) && key[0..2] == shelf.name { out.insert(key) }
         }

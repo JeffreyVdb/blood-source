@@ -17,6 +17,7 @@ priv fn clear_rows() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.
     gone += bs.db.run(sql"DELETE FROM sign_in_failures WHERE last_at <= ${now - FAILURE_MS}")?
     gone += bs.accounts.purge_deleted()?
     gone += bs.hooks.clear_log()?
+    gone += bs.tasks.clear_steps() catch { e => fail bs.accounts.Problem.Database(e) }
     // Reviews.
     gone += bs.reviews.purge_deleted()?
     gone += bs.issues.purge_expired()?

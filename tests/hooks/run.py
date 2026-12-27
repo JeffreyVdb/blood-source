@@ -159,6 +159,52 @@ class Handler(http.server.BaseHTTPRequestHandler):
     do_POST = do_GET
 
 
+def strange(test, head, body):
+    """The address of a receiver that answers with `head`, which is not looked at, and `body`."""
+    listener = socket.create_server(("127.0.0.1", 0))
+    test.addCleanup(listener.close)
+
+    def serve():
+        while True:
+            try:
+                with listener.accept()[0] as s:
+                    s.settimeout(5)
+                    s.recv(65536)
+                    s.sendall(head.encode() + b"Content-Length: %d\r\nConnection: close\r\n\r\n" % len(body) + body)
+                    s.shutdown(socket.SHUT_WR)
+                    while s.recv(65536):
+                        pass
+            except TimeoutError:
+                pass
+            except OSError:
+                if listener.fileno() < 0:
+                    return
+    threading.Thread(target=serve, daemon=True).start()
+    return f"http://127.0.0.1:{listener.getsockname()[1]}/"
+
+
+# As a resolver that waits for a name server that never answers.
+SLOW_NAMES = """
+#define _GNU_SOURCE
+#include <dlfcn.h>
+#include <netdb.h>
+#include <string.h>
+#include <unistd.h>
+int getaddrinfo(const char *name, const char *port, const struct addrinfo *hints, struct addrinfo **out) {
+    int (*real)(const char *, const char *, const struct addrinfo *, struct addrinfo **) = dlsym(RTLD_NEXT, "getaddrinfo");
+    if (name && strncmp(name, "slow", 4) == 0 && !(hints && hints->ai_flags & AI_NUMERICHOST)) sleep(60);
+    return real(name, port, hints, out);
+}
+"""
+
+
+def slow_names(where):
+    """What makes a server wait a minute for every name that begins with `slow`."""
+    (where / "names.c").write_text(SLOW_NAMES)
+    subprocess.run([shutil.which("cc") or "gcc", "-shared", "-fPIC", "-o", where / "names.so", where / "names.c", "-ldl"], check=True)
+    return {"LD_PRELOAD": str(where / "names.so")}
+
+
 class Case(accounts.unittest.TestCase):
     maxDiff = None
 
@@ -497,6 +543,64 @@ class Guard(Case):
         began = time.monotonic()
         w.server.stop()
         self.assertLess(time.monotonic() - began, 15)
+
+    def test_answers_with_strange_bytes(self):
+        """What a receiver answers is kept and shown, whatever it is, and never ends the server."""
+        w = self.world()
+        _, here = self.tool(w)
+        far = "http://example.com/" + "é" * 600
+        answers = {
+            # Cut to 500 bytes, once before and once inside a character.
+            "even": f"HTTP/1.1 302 Found\r\nLocation: {far}\r\n", "odd": f"HTTP/1.1 302 Found\r\nLocation: {far[:18]}x{far[18:]}\r\n",
+            "tight": "HTTP/1.1 200 OK\r\nX-Tight:é\r\nX-None:\r\n",
+            # A line break inside a value: the answer is not valid.
+            "broken": "HTTP/1.1 200 OK\r\nX-Broken: a\n:é\r\n", "body": "HTTP/1.1 500 No\r\n",
+        }
+        hooks = {name: self.hook(w, strange(self, head, b"" if name != "body" else ("x" + "é" * 9000).encode())) for name, head in answers.items()}
+        w.commit(here)
+        self.push(w, here)
+        until = time.monotonic() + 30
+        while not all(self.log(w, id) and self.log(w, id)[0]["tried_at"] and (self.log(w, id)[0]["problem"] or self.log(w, id)[0]["state"] == "done") for id in hooks.values()):
+            self.assertLess(time.monotonic(), until)
+            time.sleep(0.1)
+        for name, id in hooks.items():
+            for path in ("", "/" + self.log(w, id)[0]["uuid"]):
+                w.ask("bob", "GET", f"{HOOKS}/{id}/deliveries{path}", want=200)
+        self.assertIn("redirect to http://example.com/é", self.log(w, hooks["even"])[0]["problem"])
+        self.assertIn("redirect to http://example.comx/é", self.log(w, hooks["odd"])[0]["problem"])
+        [tight] = w.ask("bob", "GET", f"{HOOKS}/{hooks['tight']}/deliveries", want=200)
+        self.assertEqual({k: v for k, v in tight["response"]["headers"].items() if k.startswith("x-")}, {"x-tight": "é", "x-none": ""})
+        self.assertIsNone(self.log(w, hooks["broken"])[0]["response"])
+        self.assertIsNone(w.server.process.poll())
+
+    def test_slow_names_keep_nobody_from_signing_in(self):
+        """Names that nobody answers for take neither the place of the sign-in nor those of other people's webhooks."""
+        provider = socket.create_server(("127.0.0.1", 0), backlog=50)
+        self.addCleanup(provider.close)
+        config = LOCAL + f'[oidc]\nissuer = "https://localhost:{provider.getsockname()[1]}"\nclient_id = "x"\nclient_secret = "y"\n'
+        w, r = self.world(people=("ada", "bob", "eve"), config=config, start=False), self.receiver()
+        w.config.write_text('public_url = "http://127.0.0.1"\n' + w.config.read_text())
+        w.start(**w.pace, **slow_names(w.data.parent))
+        self.tool(w, push=False)
+        theirs = w.ask("eve", "POST", "user/repos", {"name": "slow"}, 201)["full_name"]
+
+        def make(n):
+            return self.hook(w, f"http://slow-{n}.example.com/", where=f"repos/{theirs}/hooks", who="eve")
+        with concurrent.futures.ThreadPoolExecutor(12) as pool:
+            list(pool.map(make, range(48)))
+        # Whoever wants to sign in is sent to the provider, whose name has to be looked up first.
+        began = time.monotonic()
+        provider.settimeout(8)
+        asker = threading.Thread(target=lambda: w.raw("GET", "/user/oauth2/oidc"), daemon=True)
+        asker.start()
+        came, _ = provider.accept()
+        came.close()
+        self.assertLess(time.monotonic() - began, 3)
+        asker.join(15)
+        # A webhook of somebody else still arrives.
+        id = self.hook(w, f"http://localhost:{r.server_port}/ok")
+        self.own(w, "POST", f"/{id}/tests", {}, 201)
+        r.wait(1, "/ok", seconds=8)
 
 
 class Events(Case):

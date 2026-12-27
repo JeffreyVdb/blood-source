@@ -172,11 +172,54 @@ priv fn compare_one(repository: i64) -> Compared needs { Parts } fails { Failure
 priv fn repair_all_open() -> Repaired needs { Parts } fails { Failure } {
     let ids = sql"SELECT DISTINCT repository_id AS id FROM pushes WHERE state = 'open' ORDER BY repository_id".query_as<Id>() catch { e => fail database(e) }
     let out = Repaired { repositories: 0, changes: 0, problems: [] }
-    for i in ids { add(mut out, compare_one(i.id)?) }
+    for i in ids {
+        // One that ended the server waits, so that the server comes up. Until it is compared, its open pushes stay
+        // open, and the next push to it compares it as well.
+        let done = compare_with_care(i.id)?
+        if done.wait_ms > 0 && done.wait_ms <= LONGEST_AT_START_MS {
+            std.time.sleep(std.time.millis(done.wait_ms))
+            done = compare_with_care(i.id)?
+        }
+        add(mut out, done)
+    }
     out
 }
 
 priv fn compare_next(after: i64) -> Option<Compared> needs { Parts } fails { Failure } {
     let next = sql"SELECT id FROM repositories WHERE id > $after ORDER BY id LIMIT 1".scalar_opt<i64>() catch { e => fail database(e) }
-    match next { .Some(id) => .Some(compare_one(id)?), .None => .None }
+    // Two commits for each repository would take long where there are many. So they are marked one by one only
+    // after a comparison of all that did not come to its end.
+    if after == 0 {
+        let was_cut = marked(ALL, 0)?
+        bs.tasks.mark(ALL, if was_cut { 1 } else { 0 }) catch { e => fail database(e) }
+    }
+    let .Some(id) = next else {
+        for n in 0..2 { bs.tasks.leave(ALL, n.to_i64()) catch { e => fail database(e) } }
+        return .None
+    }
+    if !marked(ALL, 1)? && !marked(ONE, id)? { return .Some(compare_one(id)?) }
+    .Some(compare_with_care(id)?)
+}
+
+/// What the steps are called, see [[bs.tasks.enter]].
+priv const ONE: str = "pushes"
+/// The comparison of all: 0 while it goes on, and 1 as well if the one before was cut short.
+priv const ALL: str = "pushes of all"
+
+priv fn marked(name: str, subject: i64) -> bool needs { sql.Db } fails { Failure } { bs.tasks.is_marked(name, subject) catch { e => fail database(e) } }
+
+/// So long the start waits for a repository that ended the server once. Mostly somebody just pulled the plug.
+priv const LONGEST_AT_START_MS: i64 = 1000
+
+/// As [[compare_one]], unless it ended the server before and has to wait or is left out.
+priv fn compare_with_care(repository: i64) -> Compared needs { Parts } fails { Failure } {
+    let nothing = Compared { repository, missing: 0, problem: .None }
+    match bs.tasks.enter(ONE, repository) catch { e => fail database(e) } {
+        .Go => (),
+        .Wait(ms) => return Compared { wait_ms: ms, ..nothing },
+        .Over | .Out => return Compared { problem: .Some("The server ended each time that it compared it. Please report this, with what it said."), ..nothing },
+    }
+    let done = compare_one(repository)?
+    bs.tasks.leave(ONE, repository) catch { e => fail database(e) }
+    done
 }

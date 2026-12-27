@@ -82,6 +82,7 @@ priv fn store_pairs(p: Pairs, tally: i64) needs { sql.Db } fails { bs.accounts.P
     let (keys, commits) = (p.all.keys_view(), p.all.values_view())
     for i in 0..keys.len() {
         let day = (try std.num.parse_i64(keys[i][0..8])).ok() ?? continue
+        // slice: our own keys begin with eight digits and a blank.
         let (address, n) = (keys[i][9..keys[i].len()].clone(), commits[i])
         let _ = bs.db.run(sql"INSERT INTO commit_addresses (address_key) SELECT $address WHERE NOT EXISTS (SELECT 1 FROM commit_addresses WHERE address_key = $address)")?
         let _ = bs.db.run(sql"INSERT INTO commit_counts (address_id, day, tally_id, commits)
@@ -176,7 +177,7 @@ priv fn read_all(l: bs.store.Layout, mut stream: bs.vcs.AuthorStream, tally: i64
         commits += some.len().to_i64()
         if some.is_empty() { break }
         if std.sys.Clock.now() >= aside_at {
-            let _ = follow(l) catch { p => fail Trouble.Database(p) }
+            let _ = follow(l, 0) catch { p => fail Trouble.Database(p) }
             aside_at = std.sys.Clock.now() + LOOK_ASIDE_NS
         }
     }

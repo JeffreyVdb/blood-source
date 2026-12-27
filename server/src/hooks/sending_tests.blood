@@ -9,7 +9,7 @@ priv struct Seen { lines: Vec<str> }
 /// answer. What is `then` can be empty: no such name.
 priv layer Pretend(first: str, then: str, status: u16, seen: std.sync.Shared<std.sync.Mutex<Seen>>): Wire {
     fn allowed() -> bs.config.Hosts { bs.config.Hosts { names: [], networks: [] } }
-    fn look_up(host: str, _: u32) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } {
+    fn look_up(host: str, _: u32, _: i64) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } {
         let before = count_lines(seen, "look up")
         write_down(seen, "look up $host")
         let out: Vec<std.sys.IpAddr> = []
@@ -24,8 +24,8 @@ priv layer Pretend(first: str, then: str, status: u16, seen: std.sync.Shared<std
         if status == 0 { fail copenssl.Failure { kind: .Connect, why: "nobody is there" } }
         copenssl.Reply { status: status.to_u64(), headers: [("location", "http://127.0.0.1/")], body: std.bytes.Bytes.new(), is_whole: true }
     }
-    fn enter(_: str, _: i64, _: bool) -> bool { true }
-    fn leave(_: str, _: i64, _: bool) { () }
+    fn enter(_: str, _: i64, _: i64, _: bool) -> bool { true }
+    fn leave(_: str, _: i64, _: i64, _: bool, _: bool) { () }
 }
 
 priv fn write_down(seen: std.sync.Shared<std.sync.Mutex<Seen>>, line: str) { seen.with_mutex({ mut s => s.lines.push(line.clone()) }) }
@@ -119,18 +119,69 @@ test "a redirect, a webhook that is off, and a key that is gone" {
     }
 }
 
+/// A turn of the owner 1.
+priv fn turn(mut all: Turns, host: str, now: i64, hurry: bool) -> bool { take_turn(mut all, host, 1, now, hurry, 100) }
+
 test "turns at a host" {
-    let all: Vec<Turn> = []
-    assert take_turn(mut all, "a", 0, false, 100) && take_turn(mut all, "a", 0, false, 100) && !take_turn(mut all, "a", 0, true, 100) && take_turn(mut all, "b", 0, false, 100)
-    give_back(mut all, "a", 10, false)
+    let all = Turns { hosts: [], owners: [] }
+    assert take_turn(mut all, "a", 1, 0, false, 100) && take_turn(mut all, "a", 2, 0, false, 100) && !take_turn(mut all, "a", 3, 0, true, 100) && turn(mut all, "b", 0, false)
+    give_back(mut all, "a", 1, 10, false, true)
     // It did not answer: one at a time, and only after a rest. A person does not wait for that.
-    assert !take_turn(mut all, "a", 200, false, 100)
-    give_back(mut all, "a", 20, false)
-    assert !take_turn(mut all, "a", 119, false, 100) && take_turn(mut all, "a", 120, false, 100) && !take_turn(mut all, "a", 120, false, 100)
-    give_back(mut all, "a", 130, false)
-    assert take_turn(mut all, "a", 131, true, 100)
-    give_back(mut all, "a", 140, true)
-    assert take_turn(mut all, "a", 141, false, 100) && take_turn(mut all, "a", 141, false, 100)
+    assert !turn(mut all, "a", 200, false)
+    give_back(mut all, "a", 2, 20, false, true)
+    assert !turn(mut all, "a", 119, false) && turn(mut all, "a", 120, false) && !take_turn(mut all, "a", 2, 120, false, 100)
+    give_back(mut all, "a", 1, 130, false, true)
+    assert turn(mut all, "a", 131, true)
+    give_back(mut all, "a", 1, 140, true, true)
+    assert turn(mut all, "a", 141, false) && take_turn(mut all, "a", 2, 141, false, 100)
+}
+
+test "neither one owner nor slow hosts get all turns" {
+    let all = Turns { hosts: [], owners: [] }
+    // Known to answer soon.
+    assert take_turn(mut all, "good", 9, 0, false, 100)
+    give_back(mut all, "good", 9, 1, true, true)
+    // Any number of names, but one owner.
+    assert take_turn(mut all, "s1", 1, 2, false, 100) && take_turn(mut all, "s2", 1, 2, false, 100) && take_turn(mut all, "s2", 1, 2, false, 100) && !take_turn(mut all, "s3", 1, 2, true, 100)
+    // Any number of owners, but nobody knows whether their hosts answer.
+    assert take_turn(mut all, "s3", 2, 2, false, 100) && take_turn(mut all, "s3", 2, 2, false, 100) && !take_turn(mut all, "s4", 3, 2, true, 100)
+    assert take_turn(mut all, "good", 9, 2, false, 100)
+    // It answers slowly from now on, and has to stand in line with the others.
+    give_back(mut all, "good", 9, 3, true, false)
+    assert !take_turn(mut all, "good", 9, 4, false, 100)
+    give_back(mut all, "s1", 1, 5, true, true)
+    assert take_turn(mut all, "s1", 1, 6, false, 100) && take_turn(mut all, "good", 9, 6, false, 100)
+}
+
+test "no more hosts are remembered than there is room for" {
+    let all = Turns { hosts: [], owners: [] }
+    assert take_turn(mut all, "busy", 1, 0, false, 100)
+    for i in 0i64..1100 {
+        assert take_turn(mut all, "h$i", 2, i, false, 100)
+        give_back(mut all, "h$i", 2, i, true, true)
+    }
+    assert all.hosts.len() == 1000 && all.hosts[0].host == "busy" && all.hosts[1].host == "h101" && all.owners.len() == 1
+    give_back(mut all, "busy", 1, 2 * bs.db.DAY, true, true)
+    assert all.hosts.len() == 1 && all.owners.is_empty()
+}
+
+test "a delivery that ended the server each time is given up" {
+    provide { bs.fixtures.Live, std.Log.Null, copenssl.Sys, NoVault, Pace.Usual, csqlite.Open("", .{ access: .Memory }) } {
+        let seen = std.sync.Shared.new_mutex<Seen>(Seen { lines: [] })
+        defer std.sync.Shared.release_mutex(move seen)
+        let id = settle()?
+        // As it is left when the server ended seven times after it counted the try.
+        let _ = bs.work.run(sql"UPDATE webhook_deliveries SET attempts = 7")?
+        provide { Pretend("1.1.1.1", "1.1.1.1", 200, seen) } {
+            assert deliver(work(id)) == .Done && left(id)?.state == "failed" && count_lines(seen, "look up") == 0
+        }
+    }
+}
+
+test "what is told of a redirect is cut between two characters" {
+    let long = "x${"é".repeat(400)}"
+    let reply = copenssl.Reply { status: 302, headers: [("location", long)], body: std.bytes.Bytes.new(), is_whole: true }
+    assert (read_answer(reply).problem ?? "").contains("redirect to xé")
 }
 
 test "a payload in a form or a query" { assert escaped("{\"a\": \"é&+\"}~") == "%7B%22a%22%3A%20%22%C3%A9%26%2B%22%7D~" }

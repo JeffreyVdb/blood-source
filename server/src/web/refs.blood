@@ -167,6 +167,7 @@ priv fn require_free(at: bs.web.At, name: bs.vcs.RefName) needs { bs.vcs.Version
     let full = name.full()
     let parts = full.split("/")
     let above: str = "refs/${parts[1]}"
+    // slice: a full name has three parts or more.
     for part in parts[2..parts.len() - 1] {
         above.push("/")
         above.push(part)

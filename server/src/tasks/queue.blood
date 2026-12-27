@@ -30,6 +30,8 @@ priv fn take(kinds: [Kind]) -> Look needs { sql.Db, std.sys.Clock } fails { bs.a
         let now = bs.db.now()
         if found.due_at > now { return .Due(found.due_at) }
         let id = found.id
+        // What ended the server before is done while no other such thing is, see `steps.blood`.
+        if bs.db.number(sql"SELECT cut_short > 0 FROM tasks WHERE id = $id")? == 1 && is_suspect_at_work()? { return .Due(now + LOOK_AGAIN_MS) }
         let begun = bs.db.write(|tx: u64| -> Option<Work> { provide { sql.InTx(tx) } {
             let w = bs.db.changed<Work>(sql"UPDATE tasks SET state = 'running', started_at = $now, attempts = attempts + 1
                 WHERE id = $id AND state = 'waiting' AND due_at <= $now RETURNING id, kind, subject, step, attempts AS attempt")?
@@ -46,7 +48,7 @@ priv fn take(kinds: [Kind]) -> Look needs { sql.Db, std.sys.Clock } fails { bs.a
 }
 
 @derive(Copy, sql.Row)
-priv struct Running { again_at: Option<i64>, attempts: i64 }
+priv struct Running { again_at: Option<i64>, attempts: i64, cut_short: i64 }
 
 /// How a task is left, after what became of it and what was asked for in the meantime.
 @derive(Eq, Show)
@@ -71,29 +73,41 @@ priv fn given_up(again: Option<i64>, reason: str) -> Next {
     if again is .Some(at) { .Wait { due: at, fresh: true, reason: reason.clone() } } else { .Fail { reason: reason.clone() } }
 }
 
-/// Writes down what became of a task that was running. Answers how it is left, or `None` if it is not
-/// running any more.
-priv fn settle(w: Work, most: i64, o: Outcome) -> Option<Next> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+/// The same for one that the server ended in. It waits longer each time, also if somebody asked for it. After
+/// its last try, only somebody who asks gets another one, and not more than one in an hour.
+priv fn state_after_cut(again: Option<i64>, attempts: i64, times: i64, most: i64, now: i64) -> Next {
+    if attempts < most { return .Wait { due: now + wait_after_cut(times), fresh: false, reason: CUT_SHORT.clone() } }
+    if again is .Some(_) { return .Wait { due: now + CUT_MOST_MS, fresh: false, reason: CUT_SHORT.clone() } }
+    .Fail { reason: CUT_SHORT.clone() }
+}
+
+/// Writes down what became of a task that was running. `o` is `None` if the server ended in it. Answers how
+/// it is left, or `None` if it is not running any more.
+priv fn settle(w: Work, most: i64, o: Option<Outcome>) -> Option<Next> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let (id, kind, now) = (w.id, w.kind.clone(), bs.db.now())
     bs.db.write(|tx: u64| -> Option<Next> { provide { sql.InTx(tx) } {
-        let row = bs.db.first<Running>(sql"SELECT again_at, attempts FROM tasks WHERE id = $id AND state = 'running'")? ?? return .None
-        // Something that is in the way for a while must not be asked for without a pause.
-        let after = if o is .Later { at } { Outcome.Later { at: std.num.max<i64>(at, now + 1000) } } else { o.clone() }
-        let next = next_state(after, row.again_at, row.attempts, most)
+        let row = bs.db.first<Running>(sql"SELECT again_at, attempts, cut_short FROM tasks WHERE id = $id AND state = 'running'")? ?? return .None
+        let (cut, was_put_off) = (if o is .None { row.cut_short + 1 } else { 0 }, o is .Some(.Later { .. }))
+        let next = match o {
+            .None => state_after_cut(row.again_at, row.attempts, cut, most, now),
+            // Something that is in the way for a while must not be asked for without a pause.
+            .Some(.Later { at }) => next_state(.Later { at: std.num.max<i64>(at, now + 1000) }, row.again_at, row.attempts, most),
+            .Some(end) => next_state(end, row.again_at, row.attempts, most),
+        }
         match next {
             .Gone => { let _ = bs.db.run(sql"DELETE FROM tasks WHERE id = $id")? },
             .Wait { due, fresh, reason } => {
                 // What was put off was no try.
-                let tries = if fresh { 0 } else if o is .Later { .. } { row.attempts - 1 } else { row.attempts }
-                let _ = bs.db.run(sql"UPDATE tasks SET state = 'waiting', due_at = $due, again_at = NULL, attempts = $tries,
+                let tries = if fresh { 0 } else if was_put_off { row.attempts - 1 } else { row.attempts }
+                let _ = bs.db.run(sql"UPDATE tasks SET state = 'waiting', due_at = $due, again_at = NULL, attempts = $tries, cut_short = $cut,
                     step = CASE WHEN $fresh THEN '' ELSE step END, last_error = $reason WHERE id = $id")?
             },
             .Fail { reason } => {
-                let _ = bs.db.run(sql"UPDATE tasks SET state = 'failed', again_at = NULL, last_error = $reason, failed_at = $now WHERE id = $id")?
+                let _ = bs.db.run(sql"UPDATE tasks SET state = 'failed', again_at = NULL, cut_short = $cut, last_error = $reason, failed_at = $now WHERE id = $id")?
             },
         }
         if w.subject == "" {
-            let _ = match o {
+            let _ = match (if o is .Some(end) { end } else { Outcome.Failed { reason: CUT_SHORT.clone() } }) {
                 .Later { .. } => 0,
                 .Done => bs.db.run(sql"UPDATE schedules SET runs = runs + 1, last_finished_at = $now, last_result = 'done', last_error = '' WHERE kind = $kind")?,
                 .Again { reason, .. } | .Failed { reason } =>
@@ -115,9 +129,9 @@ pub fn begin(kinds: [Kind]) needs { sql.Db, std.sys.Clock, std.Log } fails { bs.
     for w in bs.db.all<Work>(sql"SELECT id, kind, subject, step, attempts AS attempt FROM tasks WHERE state = 'running' ORDER BY id")? {
         let most = USUAL_ATTEMPTS
         for k in kinds { if k.name == w.kind { most = k.attempts } }
-        if settle(w, most, .Again { at: bs.db.now(), reason: CUT_SHORT.clone() })? is .Some(next) {
+        if settle(w, most, .None)? is .Some(next) {
             if next is .Fail { .. } { log_failed(w, "$CUT_SHORT It was tried $most times.") } else {
-                std.Log.log(.Warn, "tasks", "the last server ended during this task, so it is done again", [.Str("kind", w.kind), .Str("subject", w.subject)])
+                std.Log.log(.Warn, "tasks", "the last server ended during this task, so it is done again later", [.Str("kind", w.kind), .Str("subject", w.subject)])
             }
         }
     }

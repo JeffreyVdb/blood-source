@@ -58,7 +58,7 @@ priv fn listed(name: str, all: Vec<str>) -> str { if all.is_empty() { "" } else 
 priv fn indented(text: str) -> str { "  ${text.trim_end().replace("\n", "\n  ")}" }
 
 priv fn reference_words(r: SeenReference) -> str {
-    let place = if r.commit is .Some(c) { "commit ${c[0..c.floor_char_boundary(std.num.min(c.len(), 10))]} in ${r.repository}" } else { "${r.repository}#${r.number ?? 0} (${if r.kind == "merge-request" { "merge request" } else { "issue" }}, ${r.state ?? "?"})" }
+    let place = if r.commit is .Some(c) { "commit ${bs.system.beginning(c, 10)} in ${r.repository}" } else { "${r.repository}#${r.number ?? 0} (${if r.kind == "merge-request" { "merge request" } else { "issue" }}, ${r.state ?? "?"})" }
     "  $place${if r.title is .Some(t) { ": $t" } else { "" }}${if r.closes { " - closes this" } else { "" }}"
 }
 

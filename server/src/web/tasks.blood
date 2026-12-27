@@ -46,8 +46,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             let page = bs.web.wanted_page(call)
             let all = [show_cron(s) for s in bs.tasks.Tasks.schedules(who)? if s.other_name is .Some(_)]
             bs.web.set_page_headers(mut call, page, all.len().to_i64())
-            let from = std.num.min<u64>(page.offset(), all.len())
-            bs.web.reply_json(mut call, 200, all[from..std.num.min<u64>(from + page.size(), all.len())].to_vec())?
+            bs.web.reply_json(mut call, 200, bs.web.on_page(all, page))?
         },
         RUN_CRON => {
             let name = bs.web.word(call, "task")?

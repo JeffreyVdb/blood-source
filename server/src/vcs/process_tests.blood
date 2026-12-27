@@ -111,7 +111,7 @@ test "a missing or strange Git is told apart" {
         assert (try find_git(EngineOptions { program: fake.clone() })) is .Err(.Unusable { .. })
         fake_program(fake, "echo 'git version 3.0.1.windows.1'")?
         let found = find_git(EngineOptions { program: fake, processes: 3 })?
-        assert found.version == Version { major: 3, minor: 0 } && found.short == 3 && found.long == 16
+        assert found.version == Version { major: 3, minor: 0 } && found.short == 3 && found.long == 24
     }
 }
 

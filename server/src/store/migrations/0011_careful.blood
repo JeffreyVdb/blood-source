@@ -1,0 +1,22 @@
+/// What keeps work that ends the server from ending it again and again. docs/BACKGROUND-WORK.md explains it.
+namespace bs.store
+
+priv const M0011: str = r#"
+-- How often in a row the server ended while it did this task. Each time it waits longer until the next.
+ALTER TABLE tasks ADD COLUMN cut_short INTEGER NOT NULL DEFAULT 0 CHECK (cut_short >= 0);
+
+-- The same for work that is no task: following events, and putting things right after a start. The row is
+-- committed before the work and deleted after it.
+CREATE TABLE careful_steps (
+    -- Who does it, such as 'hooks'.
+    name       TEXT    NOT NULL,
+    -- What it is about, such as an event or a repository. Not a reference.
+    subject    INTEGER NOT NULL,
+    -- How often the server ended in it.
+    cut_short  INTEGER NOT NULL DEFAULT 0 CHECK (cut_short >= 0),
+    is_running INTEGER NOT NULL CHECK (is_running IN (0, 1)),
+    -- When it began, or for one that waits: when it may begin again.
+    at         INTEGER NOT NULL,
+    PRIMARY KEY (name, subject)
+) STRICT, WITHOUT ROWID;
+"#
