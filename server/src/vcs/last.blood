@@ -18,7 +18,7 @@ pub struct LastCommits {
 priv const HAS_LAST_MODIFIED: Version = Version { major: 2, minor: 52 }
 
 /// Git keeps up to 96 MiB of old objects for the next ones. With 16 each of these searches takes 80 MB less, and
-/// for `git.git` no longer.
+/// takes no longer for `git.git`.
 priv const SMALL_BASES: str = "core.deltaBaseCacheLimit=16m"
 
 /// For the entries of the directory `path` in the commit `at`. Stops after `limit_ms` with what it has.
@@ -89,7 +89,7 @@ priv fn walk_last_commits(repo: Repository, at: ObjectId, path: TreePath, limit_
     let out = LastCommits { found: [], is_cut: false }
     let missing: std.Map<Text, Entry> = std.Map.new()
     for e in entries_at(repo, at, path)? { missing.insert(e.name.clone(), e.clone()) }
-    let args: Vec<str> = ["log", "-z", "--raw", "-t", "--no-abbrev", "--no-renames", "-c", "--format=%H", at.hex()]
+    let args: Vec<str> = ["log", "-z", "--raw", "-t", "--no-abbrev", "--no-renames", "--diff-merges=off", "--format=%H", at.hex()]
     let until = std.u64.saturating_add(now_ns(), ns_of(limit_ms))
     let t = talk_about(repo, Command { args, paths: directory_paths(path), settings: [SMALL_BASES], limit_ms, stoppable: true }, [])?
     let read = try read_walk(mut t, path, mut missing, mut out)
