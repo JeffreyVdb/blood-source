@@ -176,6 +176,12 @@ class Shared(Case):
         path = f"{pull}/requested_reviewers"
         asked = self.ask("erin", "POST", path, {"reviewers": ["dave", "bob"]}, 201, ["PullReview"])
         self.assertEqual([(r["user"]["login"], r["state"]) for r in asked], [("bob", "REQUEST_REVIEW"), ("dave", "REQUEST_REVIEW")])
+        # Who was asked is in the list of reviews too, where gt and T3 Code look for it.
+        listed = self.ask(None, "GET", f"{pull}/reviews", shape=["PullReview"])
+        self.assertEqual([(r["id"], r["user"]["login"], r["state"]) for r in listed], [(r["id"], r["user"]["login"], r["state"]) for r in asked])
+        self.assertEqual(self.ask(None, "GET", f"{pull}/reviews/{listed[0]['id']}", shape="PullReview"), listed[0])
+        self.assertEqual(self.ask(None, "GET", f"{pull}/reviews/{listed[0]['id']}/comments"), [])
+        self.ask(None, "GET", f"{pull}/reviews/{listed[0]['id'] + 1000}", want=404)
         self.ask("dave", "POST", path, {"reviewers": ["carol"]}, 403)
         for body in ({"reviewers": ["nobody"]}, {"reviewers": ["erin"]}, {"team_reviewers": ["owners"]}, {"reviewers": ["dave"] * 101}, {"reviewers": "dave"}):
             self.ask("erin", "POST", path, body, 422)

@@ -194,7 +194,7 @@ pub fn issue_shape(i: bs.issues.Issue, people: Persons, site: str) -> IssueShape
     let assignees = [people.shape(.Some(a)) for a in i.assignees]
     IssueShape {
         id: i.id, url: "$site/api/v1/repos/$place/$kind/${i.number}", html_url: page.clone(), number: i.number, user: people.shape(.Some(i.author)),
-        original_author: "", original_author_id: 0, title: i.title.clone(), body: i.body.clone(), ref: "", assets: [],
+        original_author: "", original_author_id: 0, title: bs.merges.shown_title(i.title, i.merge is .Some(m) && m.is_draft), body: i.body.clone(), ref: "", assets: [],
         labels: [label_shape(l, i.owner, i.repository, site) for l in i.labels],
         milestone: if i.milestone is .Some(m) { .Some(milestone_shape(m)) } else { .None }, projects: [],
         assignee: if i.assignees.get_view(0) is .Some(a) { .Some(people.shape(.Some(a.to_owned()))) } else { .None },

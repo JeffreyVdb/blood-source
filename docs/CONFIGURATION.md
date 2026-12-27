@@ -116,6 +116,15 @@ format = "json"
 
 The name of a variable is `BLOOD_SOURCE_` and the name of the setting in capitals, with `_` for the dot. An empty variable is ignored. A variable that starts with `BLOOD_SOURCE_` but is not a setting triggers a warning and is ignored. It is not a mistake, because Kubernetes adds variables such as `BLOOD_SOURCE_SERVICE_HOST` by itself.
 
+The commands `issue`, `mr` and `waiting` talk to a server, perhaps on another machine, and have variables of their own. They are not settings and do not go into the file:
+
+| Variable | Option | What it is |
+|---|---|---|
+| `BLOOD_SOURCE_URL` | `--server` | The address of the server |
+| `BLOOD_SOURCE_REPOSITORY` | `--repo` | The repository, as `owner/name`. Without it, a remote of the current directory that is on that server counts |
+| `BLOOD_SOURCE_TOKEN` | none | The token |
+| `BLOOD_SOURCE_TOKEN_FILE` | `--token-file`, or `--token-stdin` | A file with the token in its first line |
+
 ## Secrets
 
 `oidc.client_secret` is a secret. It can also be read from a file: add `_file` to its name in the configuration file, or `_FILE` to its variable. Spaces and line breaks at the end of that file are dropped. Giving both the secret and its file is a mistake. No command shows the value of a secret.
@@ -143,6 +152,13 @@ Colours appear on a terminal only. Set `NO_COLOR=1` to turn them off.
 | 0 | Fine |
 | 1 | It failed |
 | 2 | Used wrongly: an unknown command or option, a mistake in the configuration, or something that `admin` refuses, such as a name that is taken. Trying again does not help |
-| 3 | `doctor`, `backup`, `backup verify`, `maintenance run` or `activity rebuild` did its work and found problems |
+| 3 | `doctor`, `backup`, `backup verify`, `maintenance run` or `activity rebuild` did its work and found problems. `mr checks`: a check failed |
+| 4 | The server does not have it, or your token may not see it |
+| 5 | The server wants a token, or one with more rights |
+| 6 | Not possible at the moment, such as merging something that lacks an approval |
+| 7 | The server did not answer, or is too busy. If something may have happened all the same, the message says so |
+| 8 | Something has to happen first: a check is still running or missing, or a merge waits for one |
 
-Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.
+Only the commands that talk to a server (`issue`, `mr`, `waiting`) end with 4 to 8.
+
+Answers go to standard output, everything else to standard error. `version`, `migrate`, `doctor`, `backup`, `backup verify`, `restore`, `serve --check` and the commands of `admin`, `issue`, `mr` and `waiting` take `--json` and then answer with one JSON object on one line. When a command ends with 1 or 2, standard output stays empty.
