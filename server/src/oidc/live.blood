@@ -1,0 +1,279 @@
+/// [[Provider]] over HTTPS.
+namespace bs.oidc
+
+/// How long the provider's description and keys are used before they are fetched again.
+priv const KEEP: u64 = 3_600_000_000_000
+
+/// After a failure others get the same answer for this long, so that a provider that is down
+/// does not hold up one request after another.
+priv const PAUSE: u64 = 5_000_000_000
+
+/// A key that is unknown makes us ask for the list again, but not more often than this.
+priv const KEY_PAUSE: u64 = 60_000_000_000
+
+/// What is known about the provider. The times are those of `Clock.now`.
+priv struct Memory {
+    metadata: Option<Metadata> = .None,
+    metadata_at: u64 = 0,
+    keys: Vec<Key> = [],
+    keys_at: u64 = 0,
+    /// When the keys were last asked for, whether they came or not.
+    keys_asked: u64 = 0,
+    /// The last failure to fetch one of them.
+    failed: Option<Failure> = .None,
+    failed_at: u64 = 0,
+}
+
+/// The layer for the server. It lives as long as the server, because it remembers the provider's
+/// description and keys. With `None` it answers that there is no provider.
+pub layer Provider.Live(config: Option<bs.config.OidcConfig>): Provider needs { copenssl.Sys, std.Log, std.sys.Clock } {
+    let memory: std.sync.Shared<std.sync.Mutex<Memory>> = new_memory()
+    defer release_memory(move memory)
+
+    fn button() -> Option<str> {
+        match config { .Some(c) => .Some(c.name.clone()), .None => .None }
+    }
+    fn start(s: Start) -> str fails { Failure } { logged(try start_with(config, memory, s))? }
+    fn finish(r: Return) -> Person fails { Failure } { logged(try finish_with(config, memory, r))? }
+}
+
+// A layer can only call plain functions for its own state, not generic ones.
+priv fn new_memory() -> std.sync.Shared<std.sync.Mutex<Memory>> { std.sync.Shared.new_mutex<Memory>(Memory {}) }
+priv fn release_memory(move memory: std.sync.Shared<std.sync.Mutex<Memory>>) { std.sync.Shared.release_mutex<Memory>(move memory) }
+
+priv fn logged<T>(move r: Result<T, Failure>) -> T needs { std.Log } fails { Failure } {
+    match move r {
+        .Ok(value) => value,
+        .Err(f) => {
+            std.Log.log(.Warn, "oidc", "signing in with the provider failed", [.Str("reason", f.why)])
+            fail f
+        },
+    }
+}
+
+priv bundle Network = { copenssl.Sys, std.sys.Clock }
+
+priv fn configured(config: Option<bs.config.OidcConfig>) -> view bs.config.OidcConfig fails { Failure } {
+    match config { .Some(c) => c, .None => fail failure(.Off, "No provider is configured. Set oidc.issuer, oidc.client_id and oidc.client_secret.") }
+}
+
+priv fn start_with(
+    config: Option<bs.config.OidcConfig>,
+    memory: std.sync.Shared<std.sync.Mutex<Memory>>,
+    s: Start,
+) -> str needs { Network } fails { Failure } {
+    let c = configured(config)?
+    let about = metadata(c, memory)?
+    let hash = copenssl.sha256(s.verifier) catch { f => fail failure(.Unreachable, "OpenSSL failed: ${f.why}.") }
+    let out = about.authorization.clone()
+    out.push(if out.contains("?") { "&" } else { "?" })
+    out.push(form([
+        ("response_type", "code"),
+        ("client_id", c.client_id.clone()),
+        ("redirect_uri", s.redirect_uri.clone()),
+        ("scope", "openid profile email"),
+        ("state", s.state.clone()),
+        ("nonce", s.nonce.clone()),
+        ("code_challenge", std.enc.base64_str(hash, .UrlNoPad)),
+        ("code_challenge_method", "S256"),
+    ]))
+    out
+}
+
+/// Names and values as an address or a form holds them. Spaces become `%20`, which both allow.
+priv fn form(pairs: Vec<(str, str)>) -> str {
+    let out: str = ""
+    for p in pairs {
+        if out != "" { out.push("&") }
+        out.push(p.0)
+        out.push("=")
+        std.url.encode_component(mut out, p.1)
+    }
+    out
+}
+
+priv fn finish_with(
+    config: Option<bs.config.OidcConfig>,
+    memory: std.sync.Shared<std.sync.Mutex<Memory>>,
+    r: Return,
+) -> Person needs { Network } fails { Failure } {
+    let c = configured(config)?
+    if r.code == "" || r.code.len() > 4096 { fail failure(.Refused, "The browser came back without a code that can be used.") }
+    let about = metadata(c, memory)?
+    let answer = exchange(c, about, r)?
+    let token = open_token(text_at(answer, "id_token") ?? fail untrusted("The provider sent no ID token."))?
+    check_signature(token, find_key(c, about, memory, token)?)?
+    let now = std.sys.Clock.wall().ns.to_f64() / 1_000_000_000.0
+    let want = Expected { issuer: c.issuer.clone(), client_id: c.client_id.clone(), nonce: r.nonce.clone(), now }
+    let subject = check_claims(token.claims, want)?
+    let person = read_person(c.issuer, subject, token.claims)
+    if person.email is .None && about.userinfo is .Some(place) { add_userinfo(c, place, answer, mut person)? }
+    person
+}
+
+/// Trades the code for tokens.
+priv fn exchange(c: bs.config.OidcConfig, about: Metadata, r: Return) -> std.json.Value needs { Network } fails { Failure } {
+    let headers: Vec<(str, str)> = [("Content-Type", "application/x-www-form-urlencoded"), ("Accept", "application/json")]
+    let fields: Vec<(str, str)> = [
+        ("grant_type", "authorization_code"),
+        ("code", r.code.clone()),
+        ("redirect_uri", r.redirect_uri.clone()),
+        ("code_verifier", r.verifier.clone()),
+    ]
+    if about.basic {
+        headers.push(("Authorization", basic(c.client_id, c.client_secret)))
+    } else {
+        fields.push(("client_id", c.client_id.clone()))
+        fields.push(("client_secret", c.client_secret.clone()))
+    }
+    let reply = ask(c, about.token, .Post, headers, form(fields))?
+    if reply.status != 200 { fail refusal(reply) }
+    read_json(reply.body) ?? fail failure(.Misconfigured, "The provider's answer to the code is not a JSON object.")
+}
+
+/// Both halves are encoded as in a form before they are joined, as RFC 6749 asks for in 2.3.1.
+priv fn basic(client_id: str, secret: str) -> str {
+    let pair: str = ""
+    std.url.encode_form(mut pair, client_id)
+    pair.push(":")
+    std.url.encode_form(mut pair, secret)
+    "Basic ${std.enc.base64_str(pair, .Standard)}"
+}
+
+/// Why the provider gave no tokens. Its own words stay out of the sentence, because they could
+/// repeat the code.
+priv fn refusal(reply: copenssl.Reply) -> Failure {
+    let word = match read_json(reply.body) { .Some(v) => text_at(v, "error") ?? "", .None => "" }
+    match word {
+        "invalid_grant" => failure(.Refused, "The provider does not accept the code. It may have been used before, or be too old."),
+        "invalid_client" | "unauthorized_client" => failure(.Misconfigured, "The provider does not accept this server ($word). Check oidc.client_id and oidc.client_secret."),
+        "invalid_request" | "unsupported_grant_type" | "invalid_scope" => failure(.Misconfigured, "The provider does not accept the request for tokens ($word). Check how this client is set up there."),
+        _ => bad_status("the request for tokens", reply.status),
+    }
+}
+
+priv fn bad_status(what: str, status: u64) -> Failure {
+    failure(if status >= 500 || status == 429 { .Unreachable } else { .Misconfigured }, "The provider answered $what with status $status.")
+}
+
+/// Asks for what the ID token left out. The address and whether it is verified come from the same
+/// answer, never one from each.
+priv fn add_userinfo(c: bs.config.OidcConfig, place: Endpoint, answer: std.json.Value, mut person: Person) needs { Network } fails { Failure } {
+    let access = text_at(answer, "access_token") ?? return
+    if std.text.ascii_lower_str(text_at(answer, "token_type") ?? "") != "bearer" || access.len() > 16_384 { return }
+    let v = fetch(c, place, "the question who signed in", [("Authorization", "Bearer $access")])?
+    if read_subject(v) != .Some(person.subject.clone()) { fail untrusted("The provider's userinfo is about another person than the ID token.") }
+    let more = read_person(person.issuer, person.subject, v)
+    person.email = more.email.clone()
+    person.email_verified = more.email_verified
+    if person.preferred_username is .None { person.preferred_username = more.preferred_username.clone() }
+    if person.name is .None { person.name = more.name.clone() }
+}
+
+/// The provider's description, from memory if it is fresh. Whoever comes while it is fetched
+/// waits for the same answer.
+priv fn metadata(c: bs.config.OidcConfig, memory: std.sync.Shared<std.sync.Mutex<Memory>>) -> Metadata needs { Network } fails { Failure } {
+    std.sync.Shared.with_mutex<Memory, Result<Metadata, Failure>>(memory, |mut m: Memory| -> Result<Metadata, Failure> { try metadata_in(mut m, c) })?
+}
+
+priv fn metadata_in(mut m: Memory, c: bs.config.OidcConfig) -> Metadata needs { Network } fails { Failure } {
+    let now = std.sys.Clock.now()
+    if m.metadata is .Some(known) && now - m.metadata_at < KEEP { return known.clone() }
+    still_failed(m, now)?
+    let got = remember(mut m, try fetch_metadata(c))?
+    m.metadata = .Some(got.clone())
+    m.metadata_at = std.sys.Clock.now()
+    got
+}
+
+priv fn fetch_metadata(c: bs.config.OidcConfig) -> Metadata needs { Network } fails { Failure } {
+    let place = description_of(c.issuer) ?? fail failure(.Misconfigured, "oidc.issuer is not an address that starts with https://.")
+    let reply = ask(c, place, .Get, [("Accept", "application/json")], "")?
+    if reply.status != 200 { fail bad_status("the request for its description", reply.status) }
+    read_metadata(reply.body, c.issuer)?
+}
+
+/// The key that has to have signed `token`.
+priv fn find_key(
+    c: bs.config.OidcConfig,
+    about: Metadata,
+    memory: std.sync.Shared<std.sync.Mutex<Memory>>,
+    token: Opened,
+) -> copenssl.PublicKey needs { Network } fails { Failure } {
+    std.sync.Shared.with_mutex<Memory, Result<copenssl.PublicKey, Failure>>(memory, |mut m: Memory| -> Result<copenssl.PublicKey, Failure> {
+        try find_key_in(mut m, c, about, token)
+    })?
+}
+
+priv fn find_key_in(mut m: Memory, c: bs.config.OidcConfig, about: Metadata, token: Opened) -> copenssl.PublicKey needs { Network } fails { Failure } {
+    let now = std.sys.Clock.now()
+    if !m.keys.is_empty() && now - m.keys_at < KEEP {
+        if pick_key(m.keys, token.method, token.key_id) is .Some(key) { return key }
+        if now - m.keys_asked < KEY_PAUSE { fail unknown_key() }
+    }
+    still_failed(m, now)?
+    m.keys_asked = now
+    m.keys = remember(mut m, try fetch_keys(c, about))?
+    m.keys_at = std.sys.Clock.now()
+    pick_key(m.keys, token.method, token.key_id) ?? fail unknown_key()
+}
+
+priv fn unknown_key() -> Failure { untrusted("The ID token is signed with a key that the provider does not list.") }
+
+priv fn fetch_keys(c: bs.config.OidcConfig, about: Metadata) -> Vec<Key> needs { Network } fails { Failure } {
+    let reply = ask(c, about.keys, .Get, [("Accept", "application/json")], "")?
+    if reply.status != 200 { fail bad_status("the request for its keys", reply.status) }
+    read_keys(reply.body)?
+}
+
+priv fn still_failed(m: Memory, now: u64) fails { Failure } {
+    if m.failed is .Some(f) && now - m.failed_at < PAUSE { fail f.clone() }
+}
+
+priv fn remember<T>(mut m: Memory, move r: Result<T, Failure>) -> T needs { std.sys.Clock } fails { Failure } {
+    match move r {
+        .Ok(value) => {
+            m.failed = .None
+            value
+        },
+        .Err(f) => {
+            m.failed = .Some(f.clone())
+            m.failed_at = std.sys.Clock.now()
+            fail f
+        },
+    }
+}
+
+priv fn fetch(c: bs.config.OidcConfig, place: Endpoint, what: str, move headers: Vec<(str, str)>) -> std.json.Value needs { Network } fails { Failure } {
+    headers.push(("Accept", "application/json"))
+    let reply = ask(c, place, .Get, headers, "")?
+    if reply.status != 200 { fail bad_status(what, reply.status) }
+    read_json(reply.body) ?? fail failure(.Misconfigured, "The provider answered $what with something else than a JSON object.")
+}
+
+priv fn ask(
+    c: bs.config.OidcConfig,
+    place: Endpoint,
+    method: copenssl.Method,
+    headers: Vec<(str, str)>,
+    body: str,
+) -> copenssl.Reply needs { Network } fails { Failure } {
+    let request = copenssl.Request { method, host: place.host.clone(), port: place.port, target: place.target.clone(), headers: headers.clone(), body: body.clone() }
+    copenssl.send(request, c.ca_file, .{}) catch {
+        f => fail failure(if f.kind == .CaFile { .Misconfigured } else { .Unreachable }, unreachable_because(place.host, f)),
+    }
+}
+
+/// What went wrong between here and the provider, and where to look.
+priv fn unreachable_because(host: str, f: copenssl.Failure) -> str {
+    let name = short(host)
+    let why = bs.system.without_hazards(f.why)
+    match f.kind {
+        .Lookup => "The provider's host name $name has no address: $why.",
+        .Connect => "No connection to the provider at $name: $why.",
+        .Certificate => "The certificate of the provider at $name is not trusted: $why. If its authority is your own, name it with oidc.ca_file.",
+        .Timeout => "The provider at $name took too long to answer.",
+        .CaFile => "oidc.ca_file cannot be used: $why.",
+        _ => "The conversation with the provider at $name failed: $why.",
+    }
+}

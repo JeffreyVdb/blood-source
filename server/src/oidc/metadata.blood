@@ -1,0 +1,96 @@
+/// What the provider says about itself, in `/.well-known/openid-configuration`.
+namespace bs.oidc
+
+/// An address of the provider, in the parts that a request needs.
+@derive(Eq)
+priv struct Endpoint {
+    host: str,
+    port: u16,
+    target: str,
+}
+
+priv struct Metadata {
+    /// An address for browsers, so it stays whole.
+    authorization: str,
+    token: Endpoint,
+    /// Whether the client's secret goes into the header `Authorization`, else into the body.
+    basic: bool,
+    keys: Endpoint,
+    userinfo: Option<Endpoint>,
+}
+
+/// Deeper than anything that a provider sends.
+priv const MAX_DEPTH: u64 = 16
+
+priv fn read_json(bytes: [u8]) -> Option<std.json.Value> {
+    let v = try { std.json.decode_value_bytes(bytes, MAX_DEPTH)? } catch { std.json.Bad { .. } => return .None }
+    if !v.is_object() { return .None }
+    .Some(v)
+}
+
+/// The text under `key`, `None` for anything that is no text.
+priv fn text_at(v: std.json.Value, key: str) -> Option<str> { v.get_view(key)?.as_str() }
+
+priv fn is_text(v: std.json.Value, wanted: str) -> bool { v.as_str() is .Some(text) && text == wanted }
+
+priv fn has_text(list: std.json.Value, wanted: str) -> bool {
+    for i in 0..list.len() {
+        if list.at_view(i) is .Some(item) && is_text(item, wanted) { return true }
+    }
+    false
+}
+
+/// `None` unless it is an `https` address. Secrets and tokens travel there.
+priv fn read_url(text: str) -> Option<std.url.Url> {
+    if text.len() > 2000 { return .None }
+    let url = try { std.url.parse(text)? } catch { std.Malformed { .. } => return .None }
+    if url.scheme != "https" || url.host == "" || url.userinfo != "" || url.fragment is .Some(_) { return .None }
+    .Some(url)
+}
+
+priv fn read_endpoint(text: str) -> Option<Endpoint> {
+    let url = read_url(text)?
+    let host = if url.host.starts_with("[") { url.host[1..url.host.len() - 1].clone() } else { url.host.clone() }
+    let target = match url.query { .Some(q) => "${url.path}?$q", .None => url.path.clone() }
+    .Some(Endpoint { host, port: url.port ?? 443, target })
+}
+
+/// Where the description is. A slash at the end of the issuer is not doubled.
+priv fn description_of(issuer: str) -> Option<Endpoint> {
+    let base = if issuer.ends_with("/") { issuer[0..issuer.len() - 1].clone() } else { issuer.clone() }
+    read_endpoint("$base/.well-known/openid-configuration")
+}
+
+priv fn read_metadata(body: [u8], issuer: str) -> Metadata fails { Failure } {
+    let v = read_json(body) ?? fail failure(.Misconfigured, "The provider's description is not a JSON object. Check oidc.issuer.")
+    let named = text_at(v, "issuer") ?? fail failure(.Misconfigured, "The provider's description names no issuer. Check oidc.issuer.")
+    if named != issuer {
+        fail failure(.Misconfigured, "The provider calls itself ${short(named)}, but oidc.issuer is ${short(issuer)}. They have to be the same, letter by letter.")
+    }
+    let authorization = read_url(text_at(v, "authorization_endpoint") ?? "") ?? fail no_address("authorization_endpoint")
+    let token = read_endpoint(text_at(v, "token_endpoint") ?? "") ?? fail no_address("token_endpoint")
+    let keys = read_endpoint(text_at(v, "jwks_uri") ?? "") ?? fail no_address("jwks_uri")
+    let userinfo: Option<Endpoint> = .None
+    if text_at(v, "userinfo_endpoint") is .Some(text) {
+        userinfo = .Some(read_endpoint(text) ?? fail no_address("userinfo_endpoint"))
+    }
+    Metadata { authorization: authorization.text.clone(), token, basic: uses_basic(v)?, keys, userinfo }
+}
+
+/// A provider that does not say how it wants the secret wants it in the header.
+priv fn uses_basic(v: std.json.Value) -> bool fails { Failure } {
+    let .Some(methods) = v.get_view("token_endpoint_auth_methods_supported") else { return true }
+    if has_text(methods, "client_secret_basic") { return true }
+    if has_text(methods, "client_secret_post") { return false }
+    fail failure(.Misconfigured, "The provider takes a client's secret neither with client_secret_basic nor with client_secret_post.")
+}
+
+priv fn no_address(name: str) -> Failure {
+    failure(.Misconfigured, "The provider's description has no $name that starts with https://.")
+}
+
+/// Text of the provider for a sentence: quoted, on one line, and not long.
+priv fn short(text: str) -> str {
+    if text.len() <= 200 { return bs.system.quoted(text) }
+    "a text of ${text.len()} bytes"
+}
