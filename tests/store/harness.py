@@ -191,6 +191,10 @@ class Skipped(Exception):
 
 def main(tests):
     """Run the functions in `tests`, and report each."""
+    part = os.environ.get("BLOOD_SOURCE_TEST_PART")
+    if part:
+        index, total = map(int, part.split("/"))
+        tests = tests[index - 1::total]
     print(f"seed {SEED}, about {SECONDS:g} seconds for each random test", flush=True)
     failed = 0
     for test in tests:

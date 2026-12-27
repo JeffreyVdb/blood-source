@@ -456,5 +456,5 @@ def a_missing_git_makes_no_backup():
 
 
 if __name__ == "__main__":
-    h.main([beside_pushes, what_is_in_it, packs_are_stored_once, damage_is_found, verify_asks_git_and_the_database,
-            a_damaged_repository_does_not_keep_the_others_out, damage_since_the_last_backup, what_a_push_replaced_is_missed, many_blemishes_are_no_damage, the_format_of_phase_1, killed_at_any_moment, a_missing_git_makes_no_backup])
+    h.main([beside_pushes, killed_at_any_moment, what_is_in_it, packs_are_stored_once, damage_is_found, verify_asks_git_and_the_database,
+            a_damaged_repository_does_not_keep_the_others_out, damage_since_the_last_backup, what_a_push_replaced_is_missed, many_blemishes_are_no_damage, the_format_of_phase_1, a_missing_git_makes_no_backup])

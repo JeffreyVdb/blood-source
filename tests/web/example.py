@@ -195,7 +195,7 @@ class Example(World):
     """The server with everybody and everything. `ada` administers it."""
 
     def __init__(self, top, big=0, config="", history=False):
-        super().__init__(top, people=PEOPLE, config=config, ssh=False)
+        super().__init__(top, people=PEOPLE, config=config, ssh=False, passwords=True)
         self.start()
         for name, (full_name, _) in PEOPLE.items():
             self.ask(name, "PATCH", "user/settings", {"full_name": full_name})

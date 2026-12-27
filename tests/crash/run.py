@@ -343,10 +343,11 @@ def main():
     top = tempfile.mkdtemp(prefix="bs-crash-")
     counts = collections.Counter()
     try:
-        with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
+        with concurrent.futures.ThreadPoolExecutor(5) as pool:
             for job in [pool.submit(half_a_repository, top), *(pool.submit(orphans, top, way, stage) for way in WAYS for stage in ("prepared", "committed"))]:
                 job.result()
             print("ok      a Git that outlives its server changes nothing after the next start", flush=True)
+        with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
             for one in [pool.submit(lambda n: Torment(top, n).run(), n) for n in range(SIDE_BY_SIDE)]:
                 counts += one.result()
     except BaseException:
