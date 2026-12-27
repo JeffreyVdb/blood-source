@@ -1,0 +1,76 @@
+namespace bs.cli
+
+/// The arguments of `serve`. The options are text, so that `bs.config` can report every wrong one
+/// at once, together with the mistakes in the file.
+@derive(cli.Command)
+pub struct ServeArguments {
+    @cli.Command(value_name: "ADDRESS", help: "Listen on this address and port [default: 127.0.0.1:3000]")
+    pub listen: Option<str>,
+    @cli.Command(value_name: "URL", help: "The address people type, such as https://git.example.com")
+    pub public_url: Option<str>,
+    @cli.Command(value_name: "N", help: "Answer up to N requests at the same time [default: 64]")
+    pub workers: Option<str>,
+    @cli.Command(value_name: "SECONDS", help: "On shutdown, let running requests finish for this long [default: 30]")
+    pub drain_seconds: Option<str>,
+    @cli.Command(value_name: "LEVEL", help: "Log from this level up: trace, debug, info, warn, error [default: info]")
+    pub log_level: Option<str>,
+    @cli.Command(value_name: "FORMAT", help: "Log as text for people or json for machines [default: text]")
+    pub log_format: Option<str>,
+    @cli.Command(help: "Only check the settings, and show where each came from")
+    pub check: bool,
+    @cli.Command(require: "check", help: "With --check, answer with one JSON object on one line")
+    pub json: bool,
+}
+
+priv fn serve(globals: Globals, a: ServeArguments) -> Exit needs { Machine } fails { Problem } {
+    let loaded = configure(globals, serve_flags(a))?
+    if a.check {
+        answer(CheckAnswer { file: loaded.file.clone(), settings: loaded.shown.clone() }, Output { json: a.json })?
+        return .Fine
+    }
+    let logging = loaded.config.log
+    provide { bs.system.LogOutput(logging.level, bs.system.log_shape(logging.format)) } {
+        run_server(loaded.config)?
+    }
+}
+
+/// Runs the server until it is told to stop. `std.Log` goes where the configuration says.
+priv fn run_server(_config: bs.config.Config) -> Exit needs { Machine } fails { Problem } {
+    fail not_built_yet("serve")
+}
+
+/// The options that are settings, under their names in the configuration.
+priv fn serve_flags(a: ServeArguments) -> Vec<bs.config.Flag> {
+    let out: Vec<bs.config.Flag> = []
+    add_flag(mut out, "http.listen", "--listen", a.listen)
+    add_flag(mut out, "public_url", "--public-url", a.public_url)
+    add_flag(mut out, "http.workers", "--workers", a.workers)
+    add_flag(mut out, "http.drain_seconds", "--drain-seconds", a.drain_seconds)
+    add_flag(mut out, "log.level", "--log-level", a.log_level)
+    add_flag(mut out, "log.format", "--log-format", a.log_format)
+    out
+}
+
+priv fn add_flag(mut out: Vec<bs.config.Flag>, key: str, option: str, value: Option<str>) {
+    if value is .Some(text) {
+        out.push(bs.config.Flag { key: key.clone(), option: option.clone(), value: text.clone() })
+    }
+}
+
+/// The answer of `serve --check`.
+@derive(std.Json)
+priv struct CheckAnswer {
+    file: Option<str>,
+    settings: Vec<bs.config.Shown>,
+}
+
+impl Answer for CheckAnswer {
+    fn words(a: Self) -> str {
+        let file = match a.file {
+            .Some(path) => "The file $path was read.",
+            .None => "No configuration file was read.",
+        }
+        let table = columns([[s.key.clone(), s.value.clone(), s.from.clone()] for s in a.settings])
+        "The settings are valid. $file\n\n$table"
+    }
+}

@@ -1,0 +1,302 @@
+/// Settings from the command line, the environment, a file and the defaults, in that order.
+///
+/// Everything is read and checked before anything is reported, so that a person sees every
+/// mistake at once.
+namespace bs.config
+
+/// The file that is read when nobody names another. It need not exist.
+pub const DEFAULT_FILE: str = "/etc/blood-source/config.toml"
+
+/// The variable that names another file.
+pub const FILE_VARIABLE: str = "BLOOD_SOURCE_CONFIG"
+
+/// Every variable of Blood Source starts with this.
+priv const PREFIX: str = "BLOOD_SOURCE_"
+
+/// Where a value came from.
+@derive(Eq)
+pub enum Source {
+    Default,
+    /// An option such as `--listen`.
+    Flag { option: str },
+    Env { name: str },
+    File { path: str, line: u64 },
+}
+
+/// The source in a few words, such as `BLOOD_SOURCE_DATA` or `/etc/blood-source/config.toml:3`.
+pub fn Source.text(s: Source) -> str {
+    match s {
+        .Default => "default",
+        .Flag { option } => option.clone(),
+        .Env { name } => name.clone(),
+        .File { path, line } => "$path:$line",
+    }
+}
+
+/// A setting given on the command line.
+pub struct Flag {
+    pub key: str,
+    /// As people type it, such as `--listen`.
+    pub option: str,
+    pub value: str,
+}
+
+/// What the command line says about the configuration.
+pub struct Input {
+    /// `--config`. The file must then exist.
+    pub file: Option<str> = .None,
+    pub flags: Vec<Flag> = [],
+}
+
+/// One setting as `serve --check` shows it. The value of a secret is not in it.
+@derive(Eq, Show, std.Json)
+pub struct Shown {
+    pub key: str,
+    pub value: str,
+    pub from: str,
+}
+
+/// A valid configuration and how it came about.
+pub struct Loaded {
+    pub config: Config,
+    /// The file that was read, if there was one.
+    pub file: Option<str>,
+    pub shown: Vec<Shown>,
+    /// Sentences for the person who runs the command. None of them stops it.
+    pub warnings: Vec<str>,
+}
+
+/// Every mistake in the configuration, each a sentence that says where it is and what to write.
+pub struct Invalid {
+    pub mistakes: Vec<str>,
+}
+
+/// Reads the configuration.
+pub fn load(input: Input) -> Loaded needs { std.sys.Env, std.sys.Fs } fails { Invalid } {
+    let gathered = gather(settings(), input)
+    let Gathered { reader, file, warnings } = move gathered
+    let config = read_config(mut reader)
+    let Reader { given, mistakes } = move reader
+    if !mistakes.is_empty() { fail Invalid { mistakes } }
+    let shown = [Shown { key: g.key.clone(), value: shown_value(g), from: g.source.text() } for g in given]
+    Loaded { config, file, shown, warnings }
+}
+
+/// One setting with the value that won. It has no `Show`, because the value may be a secret.
+priv struct Given {
+    key: str,
+    text: str,
+    source: Source,
+    secret: bool,
+}
+
+/// The value for people to see.
+priv fn shown_value(g: Given) -> str {
+    if g.text == "" { "(not set)" } else if g.secret { "(hidden)" } else { g.text.clone() }
+}
+
+/// The values that won, and the mistakes found so far.
+priv struct Reader {
+    given: Vec<Given>,
+    mistakes: Vec<str>,
+}
+
+/// The value of `key` as `parse` reads it, or `None` after noting what is wrong with it.
+priv fn take<T>(mut r: Reader, key: str, parse: str -> Result<T, str>) -> Option<T> {
+    for g in r.given {
+        if g.key != key { continue }
+        match parse(g.text) {
+            .Ok(value) => return .Some(value),
+            .Err(help) => {
+                let value = if g.secret { "The value" } else { bs.system.quoted(g.text) }
+                r.mistakes.push("$key (from ${g.source.text()}): $value is not valid. $help")
+                return .None
+            },
+        }
+    }
+    r.mistakes.push("$key is missing from the list of settings. This is a mistake in Blood Source.")
+    .None
+}
+
+/// Replaces the text of `key` by `text`, the form in which it is used.
+priv fn settle(mut r: Reader, key: str, text: str) {
+    for g in mut r.given {
+        if g.key == key { g.text = text.clone() }
+    }
+}
+
+priv struct Gathered {
+    reader: Reader,
+    file: Option<str>,
+    warnings: Vec<str>,
+}
+
+/// The name of the variable for `key`: `BLOOD_SOURCE_HTTP_LISTEN` for `http.listen`.
+pub fn env_name(key: str) -> str {
+    let name = std.text.ascii_upper_str(key).replace(".", "_")
+    "$PREFIX$name"
+}
+
+/// Finds the value that wins for each of `known`.
+priv fn gather(known: Vec<Setting>, input: Input) -> Gathered needs { std.sys.Env, std.sys.Fs } {
+    let mistakes: Vec<str> = []
+    let warnings: Vec<str> = []
+    let keys = known_keys(known)
+    let variables = read_environment(keys, mut mistakes, mut warnings)
+    let (file, entries) = read_file(keys, input, variables, mut mistakes)
+    let given: Vec<Given> = []
+    for s in known {
+        let plain = find(s.key, input.flags, variables, file, entries)
+        if !s.secret {
+            let (text, source) = plain ?? (s.default.clone(), Source.Default)
+            given.push(Given { key: s.key.clone(), text: place(s.key, move text, source, mut mistakes), source, secret: false })
+            continue
+        }
+        let in_file = find("${s.key}_file", [], variables, file, entries)
+        let (text, source) = pick_secret(s.key, move plain, move in_file, mut mistakes)
+        given.push(Given { key: s.key.clone(), text, source, secret: true })
+    }
+    Gathered { reader: Reader { given, mistakes }, file, warnings }
+}
+
+/// The names that may be used, with a `_file` twin for each secret.
+priv fn known_keys(known: Vec<Setting>) -> Vec<str> {
+    let keys: Vec<str> = []
+    for s in known {
+        keys.push(s.key.clone())
+        if s.secret { keys.push("${s.key}_file") }
+    }
+    keys
+}
+
+/// The value of `key` from the strongest source that has one.
+priv fn find(
+    key: str,
+    flags: Vec<Flag>,
+    variables: Vec<(str, str)>,
+    file: Option<str>,
+    entries: Vec<FileEntry>,
+) -> Option<(str, Source)> {
+    for flag in flags {
+        if flag.key == key { return .Some((flag.value.clone(), .Flag(flag.option.clone()))) }
+    }
+    let name = env_name(key)
+    for variable in variables {
+        if variable.0 == name { return .Some((variable.1.clone(), .Env(move name))) }
+    }
+    for entry in entries {
+        if entry.key == key && entry.text is .Some(text) {
+            return .Some((text.clone(), .File { path: file.clone() ?? "", line: entry.line }))
+        }
+    }
+    .None
+}
+
+/// Makes a data directory from the command line or the environment absolute, from the directory
+/// the command runs in. In a file it must be absolute already: a service runs anywhere.
+priv fn place(key: str, move text: str, source: Source, mut mistakes: Vec<str>) -> str needs { std.sys.Fs } {
+    if key != "data" || text == "" || text.starts_with("/") { return text }
+    if source is .File { .. } | .Default { return text }
+    let here = try { std.sys.Fs.resolve(".")? } catch {
+        std.sys.IoError { .. } => {
+            mistakes.push("data (from ${source.text()}): the current directory cannot be found. Write the full path, from /.")
+            return "/unknown"
+        },
+    }
+    std.path.normalize(std.path.join(here, text))
+}
+
+/// A secret, given as it is or by the name of a file that holds it, but not both.
+priv fn pick_secret(
+    key: str,
+    move plain: Option<(str, Source)>,
+    move in_file: Option<(str, Source)>,
+    mut mistakes: Vec<str>,
+) -> (str, Source) needs { std.sys.Fs } {
+    let .Some(named) = move in_file else { return plain ?? ("", Source.Default) }
+    let (path, source) = move named
+    if plain is .Some(other) {
+        mistakes.push("$key is given twice, by ${other.1.text()} and by ${source.text()}. Keep one of them.")
+        return ("", source)
+    }
+    let start = "${key}_file (from ${source.text()}): ${bs.system.quoted(path)}"
+    let text = try { read_small_file(path)? } catch {
+        Unreadable.Missing => { mistakes.push("$start does not exist."); "" },
+        Unreadable.Because { why } => { mistakes.push("$start $why"); "" },
+    }
+    // Editors and `echo` end a file with a line break that is no part of the secret.
+    (text.trim_end().clone(), source)
+}
+
+/// The variables that belong to Blood Source and are not empty. An unknown one is only a warning:
+/// Kubernetes, for one, adds `BLOOD_SOURCE_SERVICE_HOST` for a service named `blood-source`.
+priv fn read_environment(keys: Vec<str>, mut mistakes: Vec<str>, mut warnings: Vec<str>) -> Vec<(str, str)> needs { std.sys.Env } {
+    let names = [env_name(key) for key in keys]
+    names.push(FILE_VARIABLE.clone())
+    let out: Vec<(str, str)> = []
+    for entry in std.sys.Env.vars_bytes() {
+        let name = entry.key.to_str() ?? continue
+        if !name.starts_with(PREFIX) || entry.value.is_empty() { continue }
+        if !names.contains(name) {
+            let tail = name[PREFIX.len()..name.len()].clone()
+            let word = std.text.ascii_lower_str(tail)
+            let meant = match nearest(word, keys) { .Some(key) => " Did you mean ${env_name(key)}?", .None => "" }
+            warnings.push("${bs.system.quoted(name)} is in the environment, but it is not a setting.$meant")
+            continue
+        }
+        let value = entry.value.to_str() ?? {
+            mistakes.push("$name in the environment is not text in UTF-8.")
+            continue
+        }
+        out.push((move name, move value))
+    }
+    out
+}
+
+/// ` Did you mean "..."?`, or nothing.
+priv fn did_you_mean(word: str, known: [str]) -> str {
+    match nearest(word, known) {
+        .Some(name) => " Did you mean \"$name\"?",
+        .None => "",
+    }
+}
+
+/// The name of the file that was read, and what it says.
+priv fn read_file(
+    keys: Vec<str>,
+    input: Input,
+    variables: Vec<(str, str)>,
+    mut mistakes: Vec<str>,
+) -> (Option<str>, Vec<FileEntry>) needs { std.sys.Fs } {
+    let chosen = input.file.clone()
+    for variable in variables {
+        if chosen is .None && variable.0 == FILE_VARIABLE { chosen = .Some(variable.1.clone()) }
+    }
+    let named = chosen is .Some(_)
+    let path = move chosen ?? DEFAULT_FILE.clone()
+    let source = try { read_small_file(path)? } catch {
+        Unreadable.Missing => {
+            if named { mistakes.push("${bs.system.quoted(path)} does not exist. Give the name of a configuration file, or leave it out.") }
+            return (.None, [])
+        },
+        Unreadable.Because { why } => {
+            mistakes.push("${bs.system.quoted(path)} $why")
+            return (.None, [])
+        },
+    }
+    let entries = try { file_entries(source)? } catch {
+        toml.Error { line, col, msg, .. } => {
+            mistakes.push("$path:$line:$col: this is not TOML: ${bs.system.without_hazards(msg)}.")
+            return (.Some(path), [])
+        },
+    }
+    for entry in entries {
+        if !keys.contains(entry.key) {
+            let name = bs.system.quoted(entry.key)
+            mistakes.push("$path:${entry.line}: $name is not a setting.${did_you_mean(entry.key, keys)}")
+        } else if entry.text is .None {
+            mistakes.push("$path:${entry.line}: ${entry.key} needs a text between quotes or a whole number.")
+        }
+    }
+    (.Some(path), entries)
+}

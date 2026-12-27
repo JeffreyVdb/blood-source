@@ -1,0 +1,49 @@
+namespace bs.cli
+
+@derive(cli.Command)
+pub struct HelpArguments {
+    @cli.Command(positional: true, value_name: "COMMAND", help: "A command, such as backup verify, or settings")
+    pub topic: Vec<str>,
+}
+
+priv fn help(a: HelpArguments) -> Exit needs { Machine } fails { Problem } {
+    if a.topic == ["settings"] {
+        print(settings_help())?
+        return .Fine
+    }
+    // `help backup verify` is `backup verify --help`, with the same mistakes and suggestions.
+    let words = a.topic.clone()
+    words.push(if words.is_empty() { "-h" } else { "--help" })
+    try {
+        let _ = cli.parse_versioned<Arguments>("", version_line(), words)?
+        .Fine
+    } catch {
+        usage => if cli.report(move usage) == 0 { .Fine } else { .Misused },
+    }
+}
+
+/// Every setting with its names and its default.
+priv fn settings_help() -> str {
+    let out: str = r#"Settings
+
+Blood Source takes each setting from the first place that has it:
+  1. an option on the command line
+  2. an environment variable
+  3. the configuration file, in TOML. That is /etc/blood-source/config.toml,
+     unless --config or BLOOD_SOURCE_CONFIG names another
+  4. the default
+
+A name with a dot stands in a table of the file. These lines set http.listen:
+  [http]
+  listen = "0.0.0.0:3000"
+"#
+    for s in bs.config.settings() {
+        let default = if s.default == "" { "not set" } else { s.default }
+        out.push("\n${s.key}\n  ${s.about}\n  Variable: ${bs.config.env_name(s.key)}\n  Default:  $default\n")
+        if s.secret {
+            out.push("  ${s.key}_file or ${bs.config.env_name(s.key)}_FILE names a file that holds it.\n")
+        }
+    }
+    out.push("\n\"blood-source serve --check\" shows the values in use.")
+    out
+}

@@ -1,0 +1,30 @@
+/// Text that came from somebody else, made safe to show.
+namespace bs.system
+
+/// Whether `c` can drive a terminal or change the order in which a line is read. These are the
+/// C1 control characters, the line separators of Unicode, and its marks for writing direction.
+/// The controls below U+0020 and U+007F are left to whoever quotes the text.
+priv fn is_hazard(c: u32) -> bool {
+    (c >= 0x80 && c <= 0x9f)
+        || c == 0x061c
+        || (c >= 0x200e && c <= 0x200f)
+        || (c >= 0x2028 && c <= 0x202e)
+        || (c >= 0x2066 && c <= 0x2069)
+}
+
+/// `text` with every character that `is_hazard` names replaced by U+FFFD.
+pub fn without_hazards(text: str) -> str {
+    let out: str = ""
+    for c in text.chars() {
+        out.push(std.text.from_scalar(if is_hazard(c) { 0xfffd } else { c }))
+    }
+    out
+}
+
+/// `text` between double quotes, on one line and safe for a terminal. Messages use it for every
+/// word that a person, a file or a client supplied.
+pub fn quoted(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len() + 2)
+    std.json.push_str_with(mut out, without_hazards(text), std.json.PutStrOptions { escape_del: true })
+    out.to_str() ?? "\"?\""
+}

@@ -1,0 +1,43 @@
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum BackupArguments {
+    @cli.Command(root: true, help: r#"Copy everything while the server runs, or verify a copy
+
+The copy shows everything as it was at one moment. Keep it on another disk or
+machine, and check it with "backup verify"."#)
+    Create {
+        @cli.Command(positional: true, value_name: "DIRECTORY", help: "Write the backup into this directory")
+        directory: str,
+    },
+    @cli.Command(help: r#"Restore a backup to a temporary place and check it there
+
+Your data directory is not touched. The exit code is 3 when the backup has a
+problem."#)
+    Verify(VerifyArguments),
+}
+
+@derive(cli.Command)
+pub struct VerifyArguments {
+    @cli.Command(positional: true, value_name: "BACKUP", help: "The backup to check")
+    pub backup: str,
+    pub output: Output,
+}
+
+priv fn backup(globals: Globals, a: BackupArguments) -> Exit needs { Machine } fails { Problem } {
+    match a {
+        .Create { directory } => create_backup(configure(globals, [])?.config, directory)?,
+        .Verify(v) => verify_backup(v.backup, v.output)?,
+    }
+}
+
+/// Makes one consistent copy of everything in `directory`, while a server may be running.
+priv fn create_backup(_config: bs.config.Config, _directory: str) -> Exit needs { Machine } fails { Problem } {
+    fail not_built_yet("backup")
+}
+
+/// Checks the backup at `path` and answers with what is wrong: `.Found` if anything is. It needs
+/// no configuration, so that a backup can be checked on any machine.
+priv fn verify_backup(_path: str, _output: Output) -> Exit needs { Machine } fails { Problem } {
+    fail not_built_yet("backup verify")
+}

@@ -1,0 +1,53 @@
+/// What this server is and how it is doing.
+///
+/// This is the pattern for every subject of Blood Source. A `service` lists the operations, with
+/// plain types and named failures. A `layer` implements it on `sql.Db`. Routes and commands call
+/// the service and know nothing of the database.
+namespace bs.system
+
+/// The state of a server, as the API and the command line show it.
+@derive(Eq, Show, std.Json)
+pub struct Status {
+    pub version: str,
+    /// The commit this program was built from.
+    pub commit: str,
+    /// Whether the database answers.
+    pub ready: bool,
+    /// The newest migration in the database. `None` when the database does not answer, 0 when it
+    /// is empty.
+    pub schema: Option<i64>,
+}
+
+/// Questions about the server itself.
+pub service System {
+    /// The state right now. It names no failure: a database that does not answer is itself the
+    /// answer, with `ready: false`.
+    fn status() -> Status;
+}
+
+/// [[System]] on the database. The reason why a database does not answer goes to the log only,
+/// because everybody may ask for the status.
+pub layer System.Live: System needs { sql.Db, std.Log } {
+    fn status() -> Status {
+        let schema = try {
+            Option.Some(newest_migration()?)
+        } catch {
+            e => {
+                let reason = "$e"
+                std.Log.log(.Warn, "system", "the database does not answer", [.Str("reason", reason)])
+                .None
+            },
+        }
+        Status {
+            version: bs.build_info.VERSION,
+            commit: bs.build_info.COMMIT,
+            ready: schema.is_some(),
+            schema,
+        }
+    }
+}
+
+/// `sql.migrate` keeps this table.
+priv fn newest_migration() -> i64 needs { sql.Db } fails { sql.Error } {
+    sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()?
+}

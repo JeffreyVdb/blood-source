@@ -1,0 +1,65 @@
+/// Answers on standard output: words for people, or JSON for scripts and agents.
+///
+/// A command with an answer that others read has a type for it, with `@derive(std.Json)` and an
+/// `impl Answer`. It takes [[Output]] into its arguments and ends with [[answer]].
+namespace bs.cli
+
+/// The option that every command with a JSON answer has.
+@derive(Copy, cli.Command)
+pub struct Output {
+    @cli.Command(help: "Answer with one JSON object on one line")
+    pub json: bool,
+}
+
+/// An answer that can be put into words.
+pub trait Answer {
+    /// The answer for people, without a line break at the end.
+    fn words(a: Self) -> str;
+}
+
+/// Writes `a` to standard output in the form that `output` asks for.
+pub fn answer<T: Answer + std.Json>(a: T, output: Output) needs { std.sys.Stdio } fails { Problem } {
+    print(if output.json { std.json.encode(a) } else { Answer.words(a) })?
+}
+
+/// Writes `text` and a line break to standard output. A reader that has gone, as in
+/// `blood-source help | head -1`, is no problem.
+pub fn print(text: str) needs { std.sys.Stdio } fails { Problem } {
+    try { std.sys.Stdio.write_out_no_sigpipe("$text\n")? } catch {
+        std.sys.IoError { kind, .. } => if !(kind is .BrokenPipe) {
+            fail Problem {
+                what: "The answer could not be written to standard output.",
+                next: "Check that the disk is not full, then run the command again.",
+            }
+        },
+    }
+}
+
+/// `rows` with their cells in straight columns.
+pub fn columns(rows: Vec<Vec<str>>) -> str {
+    let widths: Vec<u64> = []
+    for row in rows {
+        for i in 0..row.len() {
+            let width = letters(row[i])
+            if i >= widths.len() { widths.push(width) } else { widths[i] = std.num.max(widths[i], width) }
+        }
+    }
+    let lines: Vec<str> = []
+    for row in rows {
+        let line: str = ""
+        for i in 0..row.len() {
+            line.push(row[i])
+            if i + 1 < row.len() {
+                for _ in letters(row[i])..widths[i] + 2 { line.push(" ") }
+            }
+        }
+        lines.push(line)
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn letters(s: str) -> u64 {
+    let n: u64 = 0
+    for _ in s.chars() { n += 1 }
+    n
+}
