@@ -7,17 +7,29 @@ export type ApiErrorKind =
   /** The answer is not what the interface expects, such as a page from a proxy. */
   | 'format';
 
+/** The facts in a message, such as `{ what: 'agents', most: 50 }`. */
+export type Values = Readonly<Record<string, string | number>>;
+
 export class ApiError extends Error {
   override name = 'ApiError';
+  /**
+   * What went wrong, to tell errors apart and to translate them: one of those in
+   * `server/src/errors/codes.txt`, or `unreachable` or `bad-format`, which the browser finds itself.
+   * An answer from something else, such as a proxy, has none.
+   */
+  readonly code: string | undefined;
+  readonly values: Values;
 
   constructor(
     readonly kind: ApiErrorKind,
     message: string,
     /** The HTTP status, or 0 without an answer. */
     readonly status = 0,
-    options?: ErrorOptions,
+    options: ErrorOptions & { code?: string; values?: Values } = {},
   ) {
     super(message, options);
+    this.code = options.code;
+    this.values = options.values ?? {};
   }
 }
 
@@ -77,17 +89,24 @@ export async function askWhole<T>(
     text = await response.text();
   } catch (cause) {
     signal?.throwIfAborted();
-    throw new ApiError('unreachable', 'The server is not responding.', 0, { cause });
+    throw new ApiError('unreachable', 'The server is not responding.', 0, {
+      code: 'unreachable',
+      cause,
+    });
   }
 
   const json = parse(text);
   if (!response.ok) {
-    throw new ApiError('status', messageOf(json) ?? response.statusText, response.status);
+    throw new ApiError('status', messageOf(json) ?? response.statusText, response.status, {
+      code: codeOf(json),
+      values: valuesOf(json),
+    });
   }
   try {
     return { value: read(json), response, size: text.length };
   } catch (cause) {
     throw new ApiError('format', 'The response format was not recognized.', response.status, {
+      code: 'bad-format',
       cause,
     });
   }
@@ -101,11 +120,34 @@ function parse(text: string): unknown {
   }
 }
 
+const isObject = (json: unknown): json is Record<string, unknown> =>
+  typeof json === 'object' && json !== null;
+const textOf = (json: unknown, name: string) => {
+  const found = isObject(json) ? json[name] : undefined;
+  return typeof found === 'string' && found ? found : undefined;
+};
+
 /** Errors of the server are JSON with a `message`, as in the API of Forgejo. */
-function messageOf(json: unknown): string | undefined {
-  if (typeof json !== 'object' || json === null || !('message' in json)) return undefined;
-  return typeof json.message === 'string' && json.message ? json.message : undefined;
+const messageOf = (json: unknown) => textOf(json, 'message');
+const codeOf = (json: unknown) => textOf(json, 'code');
+
+/** What is neither a text nor a number is left out. */
+function valuesOf(json: unknown): Values {
+  if (!isObject(json) || !isObject(json.values)) return {};
+  return Object.fromEntries(
+    Object.entries(json.values).filter(
+      (entry): entry is [string, string | number] =>
+        typeof entry[1] === 'string' || typeof entry[1] === 'number',
+    ),
+  );
 }
+
+/** Whether the server refuses the name of an account or a repository. */
+export const isAboutName = ({ code }: ApiError) => code?.startsWith('name-') ?? false;
+
+/** Which text the server refuses because of its length or its characters, in its words. */
+export const badText = ({ code, values }: ApiError) =>
+  code === 'bad-text' ? values.what : code === 'text-too-long' ? values.field : undefined;
 
 /** A sentence for an error that has nothing to do with what the person did. */
 export function inWords(error: unknown): string {

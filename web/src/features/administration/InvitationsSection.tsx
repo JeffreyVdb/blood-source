@@ -153,7 +153,7 @@ function Invite() {
     adds: true,
     explain: (error) =>
       error.status === 422 || error.status === 409
-        ? { at: /valid for/.test(error.message) ? 'days' : 'email', text: error.message }
+        ? { at: error.code === 'bad-expiry' ? 'days' : 'email', text: error.message }
         : undefined,
   });
   return (

@@ -82,7 +82,7 @@ export function Confirm(props: {
       setTimeout(back);
     },
     explain: (error) =>
-      error.status === 401 && props.password
+      error.code === 'wrong-password' && props.password
         ? { at: 'confirm-password', text: 'This is not your password.' }
         : undefined,
   });

@@ -104,7 +104,10 @@ it('says so when such an invitation cannot be accepted here', async () => {
 
 it('says when the invitation is not valid', async () => {
   server({
-    more: { [`POST ${API}/invitation`]: () => problem(403, 'This invitation is not valid.') },
+    more: {
+      [`POST ${API}/invitation`]: () =>
+        problem(403, 'This invitation is not valid.', 'bad-invitation'),
+    },
   });
   open('/invite');
   await shows('This invitation is not valid.');

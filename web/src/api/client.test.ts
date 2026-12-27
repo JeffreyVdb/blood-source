@@ -47,6 +47,31 @@ describe('getJson', () => {
     });
   });
 
+  it('gives the code and the values of an error', async () => {
+    answer('{"message":"At most 50","code":"too-many","values":{"what":"agents","most":50}}', {
+      status: 409,
+    });
+    expect(await failure(getJson('/x', { read }))).toMatchObject({
+      code: 'too-many',
+      values: { what: 'agents', most: 50 },
+    });
+  });
+
+  it('takes only codes and values of the right kind', async () => {
+    for (const [body, values] of [
+      ['{"message":"No"}', {}],
+      ['{"code":7,"values":[]}', {}],
+      ['{"code":"","values":"x"}', {}],
+      ['{"code":null,"values":{"a":1,"b":null,"c":{},"d":"e"}}', { a: 1, d: 'e' }],
+      ['null', {}],
+      ['<h1>', {}],
+    ] as const) {
+      answer(body, { status: 400 });
+      const error = await failure(getJson('/x', { read }));
+      expect([error.code, error.values]).toEqual([undefined, values]);
+    }
+  });
+
   it('gives the status of an error that is not JSON', async () => {
     answer('<h1>Bad gateway</h1>', { status: 502, statusText: 'Bad Gateway' });
     expect(await failure(getJson('/x', { read }))).toMatchObject({
@@ -58,13 +83,20 @@ describe('getJson', () => {
 
   it('tells a page from a JSON answer', async () => {
     answer('<!doctype html>');
-    expect(await failure(getJson('/x', { read }))).toMatchObject({ kind: 'format', status: 200 });
+    expect(await failure(getJson('/x', { read }))).toMatchObject({
+      kind: 'format',
+      status: 200,
+      code: 'bad-format',
+    });
   });
 
   it('asks once when the server does not answer', async () => {
     const fetch = vi.fn(async () => Promise.reject(new TypeError('Failed to fetch')));
     vi.stubGlobal('fetch', fetch);
-    expect(await failure(getJson('/x', { read }))).toMatchObject({ kind: 'unreachable' });
+    expect(await failure(getJson('/x', { read }))).toMatchObject({
+      kind: 'unreachable',
+      code: 'unreachable',
+    });
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 

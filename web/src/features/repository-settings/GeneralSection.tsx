@@ -1,5 +1,6 @@
 import { useNavigate } from '@solidjs/router';
 import { Show } from 'solid-js';
+import { badText } from '../../api/client';
 import { forgetOnLeaving } from '../../api/page';
 import type { GeneralData } from '../../api/shapes-settings';
 import { repoAddress } from '../../app/addresses';
@@ -52,13 +53,14 @@ function About(props: { data: GeneralData }) {
     saved: 'The settings are saved.',
     explain: (error) => {
       if (error.status !== 422) return undefined;
-      const field = /website/i.test(error.message)
-        ? 'website'
-        : /branch/i.test(error.message)
-          ? 'default-branch'
-          : /description/i.test(error.message)
-            ? 'description'
-            : 'form';
+      const field =
+        error.code === 'bad-website' || badText(error) === 'website'
+          ? 'website'
+          : error.code === 'bad-branch-name' || error.code === 'default-branch-missing'
+            ? 'default-branch'
+            : badText(error) === 'description'
+              ? 'description'
+              : 'form';
       return { at: field, text: error.message };
     },
   });

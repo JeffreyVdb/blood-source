@@ -21,7 +21,7 @@ export function Profile(props: { account: Account }) {
       toast('The profile was saved.');
     },
     explain: (error) => ({
-      at: /website/i.test(error.message) ? 'website' : 'form',
+      at: error.code === 'bad-website' ? 'website' : 'form',
       text: error.message,
     }),
   });

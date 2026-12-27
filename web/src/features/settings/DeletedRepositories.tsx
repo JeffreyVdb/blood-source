@@ -65,7 +65,7 @@ function Row(props: {
           { forget: [''] },
         );
       } catch (error) {
-        if (error instanceof ApiError && error.status === 409) setTaken(true);
+        if (error instanceof ApiError && error.code === 'name-taken') setTaken(true);
         throw error;
       }
       onRestored({ owner, name });
