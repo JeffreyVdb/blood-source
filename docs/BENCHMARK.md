@@ -2,7 +2,7 @@
 
 Measured on 2026-12-27 on GitHub's standard machines, x86-64 and arm64, in [one run](https://github.com/JeffreyVdb/blood-source/actions/runs/52115777314) of about 36 minutes: Blood Source at commit `166f4ef`, Forgejo 17.0.5 and Gitea 28.5.0. We make Blood Source, so read this with that in mind. [What could be unfair](#what-could-be-unfair) lists what we know of.
 
-- **What is measured and by which rules** was written down before anything was measured: [bench/TASKS.md](../bench/TASKS.md). It explains every name in the tables below.
+- **What is measured and by which rules** is in [bench/TASKS.md](../bench/TASKS.md), which explains every name in the tables below. The [first rules](https://github.com/JeffreyVdb/blood-source/blob/a25ab84/bench/TASKS.md) were published before any time was taken. They were revised during trials, in which we saw some numbers. The [final ones](https://github.com/JeffreyVdb/blood-source/blob/166f4ef/bench/TASKS.md) of the run on this page are those of commit `166f4ef`, made before it started. [Every change, and whom it favours](../bench/TASKS.md#what-changed-and-whom-it-favours), is listed. Changes marked "after the first run" are not in the numbers on this page yet.
 - **Raw results** are in [bench/results](../bench/results). [bench/tables](../bench/tables) makes every table of this page from them, so no number in a table was typed by hand.
 - **How to read the tables:** the median of 5 rounds, in brackets the smallest and the largest. Two programs count as different only if these ranges do not overlap and the medians are at least 10% apart. A value whose middle half spreads over more than 25% of the median is "too noisy" and not printed. "–" means not measured or not possible.
 
@@ -10,37 +10,41 @@ Forgejo and Gitea are mature projects that do far more than Blood Source. Blood 
 
 ## In short
 
-Medians. Where two numbers stand for one program, the first is x86-64 and the second arm64.
+Medians. Where two numbers stand for one program, the first is x86-64 and the second arm64. Memory is what the server and every Git it starts have allocated (`anon` in `memory.stat` of the control group), without the page cache.
 
-| | Blood Source | Forgejo | Gitea |
+<!-- table short -->
+|  | Blood Source | Forgejo | Gitea |
 |---|---|---|---|
 | Start until the first answer | 29 / 53 ms | 329 / 421 ms | 312 / 395 ms |
-| Allocated memory, idle | 5.3 / 5.3 MB | 100 / 105 MB | 95 / 95 MB |
-| Allocated memory, mixed load | 95 / 97 MB | 443 / 383 MB | 429 / 359 MB |
+| Memory (`anon`), idle | 5.3 / 5.3 MB | 100 / 105 MB | 95 / 95 MB |
+| Memory (`anon`), mixed load, highest | 95 / 97 MB | 443 / 383 MB | 429 / 359 MB |
+| The same, **nothing kept** by Blood Source | 705 / 704 MB | 443 / 383 MB | 429 / 359 MB |
 | A small push over HTTP | 43 / 41 ms | 357 / 285 ms | 333 / 257 ms |
-| A file nobody asked for before, server time | 9.0 / 10.7 ms | 50 / 63 ms | 97 / 112 ms |
-| Clone of git/git | 19.0 / 18.1 s | 18.7 / 18.1 s | 19.3 / 18.1 s |
+| A file nobody asked for before, server time | 9.0 / 11 ms | 50 / 63 ms | 96 / 112 ms |
+| Clone of git/git | 19 / 18 s | 19 / 18 s | 19 / 18 s |
 | First page of git/git, server time, answer kept | 1.9 / 2.0 ms | 80 / 123 ms | 71 / 94 ms |
-| The same, **nothing kept** by Blood Source | **371 / 481 ms** | 80 / 123 ms | 71 / 94 ms |
+| The same, **nothing kept** by Blood Source | 371 / 481 ms | 80 / 123 ms | 71 / 94 ms |
 | The same page in a browser, first visit, first screen | 180 / 276 ms | 155 / 232 ms | 172 / 204 ms |
+<!-- end -->
 
 - **Better on both architectures:** start, allocated memory, small pushes, and files and commits that nobody asked for before.
 - **No clear difference:** the time of large clones, shallow clones and the first push of a large repository.
-- **Worse:** first pages and large directories when their answer is not in memory, many first visits in a browser, and what an agent has to read for some tasks. Details follow.
+- **Worse:** first pages and large directories when their answer is not in memory, memory under load when no answers are kept, many first visits in a browser, and what an agent has to read for some tasks. Details follow.
 
 ## Where Blood Source is slower or worse
 
 The most important first. Numbers are medians, x86-64 / arm64.
 
-1. **First pages and directories of a large repository, when the answer is not in memory.** Blood Source then needs 371 / 481 ms for the first page of git/git, Forgejo 80 / 123 ms and Gitea 71 / 94 ms. For `t/` with 1,200 entries it is 848 ms / 1.19 s, against 119 / 190 ms and 177 / 229 ms. Even the first page of the small repository with pictures takes 40 / 48 ms, against 18 / 30 ms and 7.9 / 10 ms. The two others have their caches filled here. Right after a start, when nobody has anything in memory, Blood Source is the faster one ([table](#in-the-browser)).
-2. **The same with Git 2.47, which Debian 13 has:** 5.2 / 3.2 s for the first page of git/git and 5.5 / 3.7 s for `t/`. Forgejo and Gitea stay below 0.3 s. Use Git 2.52 or later.
-3. **Many at once with nothing kept:** 10 / 11 page views per second, against 13.7 / 13.4 for Forgejo and 12.9 / 12.8 for Gitea. 5% of them take longer than 5.7 / 5.2 s, against 3.5 / 3.7 s and 2.7 / 2.9 s.
-4. **First visits in a browser.** The server answers sooner, and the page is still often there later. On arm64 the first screen of `home`, `home-small`, `home-images`, `dir` and `diff` comes later than with both others, on x86-64 that of `home-images`, `history` and `diff`. The largest gap is 139 ms, for `history` against Gitea on arm64. These are visits without any network delay.
-5. **Work for agents.** Finding a file by its name and reading its beginning costs 539,879 tokens, against about 298,300 with both others: our API cannot give a part of a file. Reading the difference between two branches costs about 2,400 tokens and 10 requests, against about 860 tokens and 8 requests: our API cannot give it in one answer. Merge requests do not exist yet.
-6. **Bytes written for a small push:** 97 KB, against 27 KB for Forgejo and 30 KB for Gitea, also when those sync everything.
-7. **Work after a push.** After the first push of git/git, Blood Source spends another 10 / 14 s of CPU time on putting packs in order. With that, it has used 62 / 55 s, more than Forgejo (60 / 47 s) and Gitea (60 / 46 s), which do not do this work by default. This was seen once, not five times.
-8. **Clones over SSH on arm64** cost the server 2.5 s of CPU time, against 1.8 s for both others. On x86-64 there is no clear difference, and the time of the clone is the same on both.
-9. **Doing nothing:** on arm64 1.2 ms of CPU time each second, against 0.4 ms for both others. On x86-64 our rounds spread too widely to tell. Kernel memory at idle is 3.5 / 3.2 MB, against about 1.2 MB.
+1. **First pages and directories of a large repository, when the answer is not in memory.** Blood Source then needs <!--n page/home/server_ms blood-source-nocache-->371 / 481 ms<!--/--> for the first page of git/git, Forgejo <!--n page/home/server_ms forgejo-->80 / 123 ms<!--/--> and Gitea <!--n page/home/server_ms gitea-->71 / 94 ms<!--/-->. For `t/` with 1,200 entries it is <!--n page/dir/server_ms blood-source-nocache-->848 ms / 1.2 s<!--/-->, against <!--n page/dir/server_ms forgejo-->119 / 190 ms<!--/--> and <!--n page/dir/server_ms gitea-->177 / 229 ms<!--/-->. Even the first page of the small repository with pictures takes <!--n page/home-images/server_ms blood-source-nocache-->40 / 48 ms<!--/-->, against <!--n page/home-images/server_ms forgejo-->18 / 30 ms<!--/--> and <!--n page/home-images/server_ms gitea-->7.9 / 10 ms<!--/-->. The two others have their caches filled here. Right after a start, when nobody has anything in memory, Blood Source is the faster one ([table](#in-the-browser)).
+2. **The same with Git 2.47, which Debian 13 has:** <!--n old-git/page/home/server_ms blood-source-nocache-->5.2 / 3.2 s<!--/--> for the first page of git/git and <!--n old-git/page/dir/server_ms blood-source-nocache-->5.4 / 3.7 s<!--/--> for `t/`. Forgejo and Gitea stay below 0.3 s. Use Git 2.52 or later.
+3. **Memory under load when no answers are kept:** <!--n load/mixed/memory/anon blood-source-nocache-->705 / 704 MB<!--/-->, more than Forgejo with <!--n load/mixed/memory/anon forgejo-->443 / 383 MB<!--/--> and Gitea with <!--n load/mixed/memory/anon gitea-->429 / 359 MB<!--/-->. With its default settings it is <!--n load/mixed/memory/anon blood-source-->95 / 97 MB<!--/-->, because the mixed load asks for the same nine pages again and again.
+4. **Many at once with nothing kept:** <!--n load/mixed/views_per_s blood-source-nocache-->10 / 11<!--/--> page views per second, against <!--n load/mixed/views_per_s forgejo-->14 / 13<!--/--> for Forgejo and <!--n load/mixed/views_per_s gitea-->13 / 13<!--/--> for Gitea. 5% of them take longer than <!--n load/mixed/p95_ms blood-source-nocache-->5.7 / 5.2 s<!--/-->, against <!--n load/mixed/p95_ms forgejo-->3.5 / 3.7 s<!--/--> and <!--n load/mixed/p95_ms gitea-->2.7 / 2.9 s<!--/-->.
+5. **First visits in a browser.** The server answers sooner, and the page is still often there later. On arm64 the first screen of `home`, `home-small`, `home-images` and `dir` comes later than with both others, on x86-64 that of `home-images` and `history`. The largest gap is 139 ms, for `history` against Gitea on arm64. These are visits without any network delay. `diff` does not count in this run: its text was below our first screen. There, the first screen of Blood Source shows no changed line, where the two others show some.
+6. **Work for agents.** Finding a file by its name and reading its beginning through the API costs <!--n agents/find-and-read/tokens blood-source x86-64-->539,879<!--/--> tokens, against <!--n agents/find-and-read/tokens forgejo x86-64-->298,306<!--/--> with Forgejo and <!--n agents/find-and-read/tokens gitea x86-64-->298,315<!--/--> with Gitea. That has two causes: our API gives the tree of files in pages of up to 10,000 entries and theirs in pages of 1,000, so an agent there can stop as soon as it has found the file, and ours cannot give a part of a file. **With Git instead of the API the same task costs <!--n agents/find-and-read-git/tokens blood-source x86-64-->520<!--/--> tokens with all three.** Reading the difference between two branches costs <!--n agents/branch-and-diff/tokens blood-source x86-64-->2,420<!--/--> tokens and 10 requests, against <!--n agents/branch-and-diff/tokens forgejo x86-64-->861<!--/--> and <!--n agents/branch-and-diff/tokens gitea x86-64-->854<!--/--> tokens and 8 requests: our API cannot give it in one answer. Merge requests do not exist yet.
+7. **Bytes written for a small push:** <!--n git/push-row/written_bytes blood-source-->97 / 97 KB<!--/-->, against <!--n git/push-row/written_bytes forgejo-->26 / 27 KB<!--/--> for Forgejo and <!--n git/push-row/written_bytes gitea-->30 / 30 KB<!--/--> for Gitea, also when Git syncs everything there.
+8. **Work after a push.** After the first push of git/git, Blood Source puts packs in order. 90 seconds later it has used <!--n later/push-first-later/cpu_ms blood-source-->62 / 55 s<!--/--> of CPU time, <!--n later/push-first/cpu_ms blood-source-->53 / 41 s<!--/--> before that. That is more than Forgejo (<!--n git/push-first/cpu_ms forgejo-->60 / 47 s<!--/-->) and Gitea (<!--n git/push-first/cpu_ms gitea-->59 / 46 s<!--/-->), which do not do this work by default. This was seen once, not five times.
+9. **Clones over SSH on arm64** cost the server <!--n git/clone-ssh/cpu_ms blood-source arm64-->2.5 s<!--/--> of CPU time, against <!--n git/clone-ssh/cpu_ms forgejo arm64-->1.8 s<!--/--> for Forgejo and <!--n git/clone-ssh/cpu_ms gitea arm64-->1.8 s<!--/--> for Gitea. On x86-64 there is no clear difference, and the time of the clone is the same on both.
+10. **Doing nothing:** on arm64 <!--n idle/cpu_ms_per_s blood-source arm64-->1.2 ms<!--/--> of CPU time each second, against <!--n idle/cpu_ms_per_s forgejo arm64-->0.4 ms<!--/--> for both others. On x86-64 our rounds spread too widely to tell. Kernel memory at idle is <!--n idle/kernel blood-source-->3.5 / 3.2 MB<!--/-->, against <!--n idle/kernel forgejo-->1.2 / 1.2 MB<!--/--> and <!--n idle/kernel gitea-->1.2 / 1.1 MB<!--/-->.
 
 Its repositories are also 4% larger on disk (414 against 398 MB on x86-64), which is less than the 10% that we call a difference.
 
@@ -51,6 +55,7 @@ Every row of the tables on this page in which Blood Source is worse than one of 
 <!-- table worse -->
 |  |  |  |  |
 |---|---|---|---|
+| Memory, nothing kept | Mixed load, highest: allocated | worse than both | x86-64 and arm64 |
 | Memory | Idle: kernel | worse than both | x86-64 and arm64 |
 | Doing nothing | CPU for each second | worse than both | arm64 |
 | Server time, nothing kept | `home` | worse than both | x86-64 and arm64 |
@@ -122,8 +127,8 @@ Every row of the tables on this page in which Blood Source is worse than one of 
 | 16 at once, nothing kept | 99% | worse than both | x86-64 and arm64 |
 | 16 at once, nothing kept | CPU for each page view | worse than both | x86-64 and arm64 |
 | CPU time of the server | `clone-ssh` | worse than both | arm64 |
-| Written to disk | small push | worse than both | x86-64 and arm64 |
-| All with Git syncing everything | small push: written | worse than both | x86-64 and arm64 |
+| Written to disk | each of 30 small pushes in a row | worse than both | x86-64 and arm64 |
+| With `core.fsync=all`, `core.fsyncMethod=fsync` | each of 30 small pushes in a row: written | worse than both | x86-64 and arm64 |
 | Server time, nothing kept | `home`, Git 2.47.3 | worse than both | x86-64 and arm64 |
 | Server time, nothing kept | `dir`, Git 2.47.3 | worse than both | x86-64 and arm64 |
 | Requests | `branch-and-diff` | worse than both | x86-64 and arm64 |
@@ -148,7 +153,7 @@ Every row of the tables on this page in which Blood Source is worse than one of 
 <!-- table same -->
 |  |  |  |  |
 |---|---|---|---|
-| Doing nothing | CPU for each second | no clear difference | x86-64 |
+| Doing nothing | CPU for each second | no clear difference to Gitea | x86-64 |
 | Server time, nothing kept | `home-small` | no clear difference to Gitea | arm64 |
 | Server time, nothing kept | `history` | no clear difference to Gitea | x86-64 |
 | CPU time for a page view, nothing kept | `home-small` | no clear difference to Gitea | x86-64 and arm64 |
@@ -224,7 +229,7 @@ Forgejo and Gitea contain much that Blood Source does not have: issues, CI, pack
 
 ### Memory
 
-Allocated memory (`anon`) is what to compare. The page cache (`file`) depends on which files were read before, also by whom: a program file that is still in memory from the last round is not always counted again. The kernel can take most of it back.
+All numbers are those of the control group: the server, every Git it starts, and the files they have in the page cache. Allocated memory (`anon`) is what to compare. The page cache (`file`) depends on which files were read before, also by whom: a program file that is still in memory from the last round is not always counted again. The kernel can take most of it back.
 
 <!-- table memory -->
 | Memory |  | Blood Source | Forgejo | Gitea | Blood Source is |
@@ -247,6 +252,17 @@ Allocated memory (`anon`) is what to compare. The page cache (`file`) depends on
 | 3 s after the load: allocated | arm64 | **93.0 MB** (91.2 MB – 95.5 MB) | **212 MB** (187 MB – 221 MB) | too noisy | better than Forgejo |
 | Highest of all, everything together | x86-64 | **379 MB** (379 MB – 380 MB) | **936 MB** (875 MB – 953 MB) | **883 MB** (874 MB – 965 MB) | better than both |
 | Highest of all, everything together | arm64 | **380 MB** (377 MB – 380 MB) | **884 MB** (858 MB – 966 MB) | **883 MB** (871 MB – 1.02 GB) | better than both |
+<!-- end -->
+
+With nothing kept, every page is work, and many Gits run at once. Then Blood Source needs **more** memory than the two others:
+
+<!-- table memory-nocache -->
+| Memory, nothing kept |  | Blood Source | Forgejo | Gitea | Blood Source is |
+|---|---|---|---|---|---|
+| Mixed load, highest: allocated | x86-64 | **705 MB** (680 MB – 830 MB) | **443 MB** (345 MB – 519 MB) | **429 MB** (366 MB – 479 MB) | worse than both |
+| Mixed load, highest: allocated | arm64 | **704 MB** (670 MB – 900 MB) | **383 MB** (337 MB – 491 MB) | **359 MB** (325 MB – 474 MB) | worse than both |
+| 3 s after the load: allocated | x86-64 | **80.2 MB** (78.1 MB – 82.0 MB) | **208 MB** (197 MB – 223 MB) | **221 MB** (181 MB – 238 MB) | better than both |
+| 3 s after the load: allocated | arm64 | **83.0 MB** (80.8 MB – 83.3 MB) | **212 MB** (187 MB – 221 MB) | too noisy | better than Forgejo |
 <!-- end -->
 
 ### With what we do not have switched off
@@ -280,7 +296,7 @@ A fairer look at start and memory: "lean" is Forgejo and Gitea without issues, p
 <!-- table idle-cpu -->
 | Doing nothing |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
-| CPU for each second | x86-64 | **0.98 ms** (0.40 ms – 1.12 ms) | **0.39 ms** (0.34 ms – 0.48 ms) | **0.36 ms** (0.33 ms – 0.43 ms) | no clear difference |
+| CPU for each second | x86-64 | **0.98 ms** (0.40 ms – 1.12 ms) | too noisy | **0.36 ms** (0.33 ms – 0.43 ms) | no clear difference to Gitea |
 | CPU for each second | arm64 | **1.17 ms** (1.11 ms – 1.29 ms) | **0.43 ms** (0.41 ms – 0.44 ms) | **0.40 ms** (0.35 ms – 0.44 ms) | worse than both |
 <!-- end -->
 
@@ -312,7 +328,7 @@ The Blood Source program is the one that `scripts/build --release` made, compres
 
 A page view is every request that a browser makes for the page, without scripts, styles, fonts and pictures, one after the other. The server has answered the same page 10 times before, except for `file-once` and `diff-once`.
 
-**These numbers favour Blood Source in one respect:** it keeps finished answers in memory, up to 128 MB, and gives them out again until something is pushed. `file-once` and `diff-once` are 30 files and 30 commits that nobody asked for before. They show the work itself. So do the tables called "nothing kept", where this memory is switched off, as if the page had just changed. Forgejo and Gitea keep their own cache there, which is smaller and holds, among other things, the last commits of directories.
+**These numbers favour Blood Source in one respect:** it keeps finished answers in memory, up to 128 MiB, and gives them out again until something is pushed. `file-once` and `diff-once` are 30 files and 30 commits that nobody asked for before. They show the work itself. So do the tables called "nothing kept", where this memory is switched off, as if the page had just changed. Forgejo and Gitea keep their own cache there, which is smaller and holds, among other things, the last commits of directories.
 
 ### Time of the server
 
@@ -428,6 +444,22 @@ Of the server and every Git that it starts.
 | `blame` | arm64 | **241 ms** (238 ms – 241 ms) | **714 ms** (711 ms – 717 ms) | **684 ms** (679 ms – 695 ms) | better than both |
 <!-- end -->
 
+### After a push
+
+Somebody pushes one small commit to git/git, and the next one opens a page at once. All three have their default settings and were in use before. The commit changes the first page and `t/`. "What comes later" are last commits that a server leaves out of its page because finding them takes too long, and that the page then asks for by itself.
+
+<!-- table after-push -->
+Not measured yet.
+<!-- end -->
+
+### After a restart
+
+The server was in use, is stopped and started again, and somebody opens a page right after its first answer. The machine itself was not restarted.
+
+<!-- table restart -->
+Not measured yet.
+<!-- end -->
+
 ### Bytes
 
 As they travel. Blood Source compresses its answers. Forgejo and Gitea do not by default, and many put a proxy in front that does. So nobody is called better here.
@@ -465,7 +497,7 @@ As they travel. Blood Source compresses its answers. Forgejo and Gitea do not by
 
 Chromium without a window, with the network of the machine itself, so without any delay of a network. Blood Source sends data and lets the browser draw it. Forgejo and Gitea send finished HTML. The time until the content is there is therefore the fair comparison, not that of the server.
 
-First visit, with an empty cache, until a given text of the first screen is drawn:
+First visit, with an empty cache, until a given text of the first screen is drawn. In this run the text only had to be in the page, not visible. From the next run on it has to be visible in the window:
 
 <!-- table visit-first -->
 | First visit, first screen |  | Blood Source | Forgejo | Gitea | Blood Source is |
@@ -492,7 +524,7 @@ First visit, with an empty cache, until a given text of the first screen is draw
 | `blame` | arm64 | **266 ms** (230 ms – 316 ms) | **812 ms** (792 ms – 852 ms) | **648 ms** (638 ms – 652 ms) | better than both |
 <!-- end -->
 
-First visit, until also the last entry is there, and in directories its last commit:
+First visit, until the last entry is in the page too, however far down, and in directories its last commit. For `history-file` this run looked for the same text as for the first screen, so its row here says nothing more:
 
 <!-- table visit-complete -->
 | First visit, complete |  | Blood Source | Forgejo | Gitea | Blood Source is |
@@ -632,7 +664,7 @@ The same page again, with what the browser keeps:
 | `history-file` | arm64 | **190 ms** (176 ms – 236 ms) | **518 ms** (512 ms – 535 ms) | **570 ms** (560 ms – 598 ms) | better than both |
 <!-- end -->
 
-The very first page right after the server started, when it has nothing in memory:
+The very first page of a server that nobody ever asked for one:
 
 <!-- table after-start -->
 | First page after a start |  | Blood Source | Forgejo | Gitea | Blood Source is |
@@ -690,7 +722,7 @@ The very first page right after the server started, when it has nothing in memor
 
 ### Git 2.54 and Git 2.47
 
-Blood Source uses a command of Git 2.52 and later for directories. Debian 13 has Git 2.47.3, with which it has to take a slower way. With the answers kept in memory that would not show, so nothing is kept here:
+Blood Source uses a command of Git 2.52 and later for directories. Debian 13 has Git 2.47.3, with which it has to take a slower way. With the answers kept in memory that would not show, so nothing is kept here. In this run the two versions were measured one after the other on the same machine, not in turns:
 
 <!-- table old-git -->
 | Blood Source, nothing kept |  | Server time |
@@ -740,6 +772,12 @@ Blood Source uses a command of Git 2.52 and later for directories. Debian 13 has
 | 99% | arm64 | **6.29 s** (5.87 s – 6.74 s) | **3.94 s** (3.83 s – 4.48 s) | **3.46 s** (3.12 s – 3.74 s) | worse than both |
 | CPU for each page view | x86-64 | **199 ms** (187 ms – 201 ms) | **140 ms** (136 ms – 141 ms) | **146 ms** (142 ms – 146 ms) | worse than both |
 | CPU for each page view | arm64 | **182 ms** (165 ms – 195 ms) | **141 ms** (138 ms – 151 ms) | **145 ms** (144 ms – 155 ms) | worse than both |
+<!-- end -->
+
+In this run, 200 views were shuffled at once, so a slow server that got through only some of them was asked for a slightly different mix than a fast one. From the next run on every 20 views have the same mix, and the views are counted:
+
+<!-- table mix -->
+The views of each page were not counted in this run.
 <!-- end -->
 
 The same with files and commits that nobody asked for before:
@@ -807,6 +845,8 @@ The client is the same Git 2.54.1, on processors of its own, over the network of
 | `push-first` | arm64 | **30.9 s** (30.7 s – 31.2 s) | **31.2 s** (30.8 s – 31.4 s) | **31.0 s** (30.8 s – 31.2 s) | no clear difference |
 <!-- end -->
 
+CPU time and bytes of a small push come from 30 pushes in a row, which nobody fetched. In the table above pushes and fetches take turns, so the CPU time of a fetch was not separated and is not given.
+
 <!-- table git-cpu -->
 | CPU time of the server |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
@@ -826,8 +866,8 @@ The client is the same Git 2.54.1, on processors of its own, over the network of
 | 8 × `shallow` at once | arm64 | **14.8 s** (14.7 s – 14.9 s) | **14.8 s** (14.7 s – 14.8 s) | **14.8 s** (14.8 s – 14.9 s) | no clear difference |
 | `push-first` | x86-64 | **52.6 s** (52.5 s – 52.8 s) | **60.2 s** (60.0 s – 60.5 s) | **59.5 s** (59.3 s – 59.7 s) | better than both |
 | `push-first` | arm64 | **41.0 s** (40.7 s – 41.0 s) | **47.1 s** (46.7 s – 47.6 s) | **46.3 s** (46.1 s – 46.5 s) | better than both |
-| small push | x86-64 | **29.6 ms** (29.1 ms – 31.2 ms) | **490 ms** (483 ms – 495 ms) | **444 ms** (433 ms – 453 ms) | better than both |
-| small push | arm64 | **27.0 ms** (26.3 ms – 27.9 ms) | **351 ms** (346 ms – 363 ms) | **313 ms** (306 ms – 316 ms) | better than both |
+| each of 30 small pushes in a row | x86-64 | **29.6 ms** (29.1 ms – 31.2 ms) | **490 ms** (483 ms – 495 ms) | **444 ms** (433 ms – 453 ms) | better than both |
+| each of 30 small pushes in a row | arm64 | **27.0 ms** (26.3 ms – 27.9 ms) | **351 ms** (346 ms – 363 ms) | **313 ms** (306 ms – 316 ms) | better than both |
 <!-- end -->
 
 <!-- table git-disk -->
@@ -835,8 +875,8 @@ The client is the same Git 2.54.1, on processors of its own, over the network of
 |---|---|---|---|---|---|
 | `push-first` | x86-64 | **334 MB** | **330 MB** | **325 MB** | no clear difference |
 | `push-first` | arm64 | **335 MB** | **331 MB** | **326 MB** | no clear difference |
-| small push | x86-64 | **97.3 KB** (97.3 KB – 98.0 KB) | **26.5 KB** (22.5 KB – 26.5 KB) | **29.8 KB** | worse than both |
-| small push | arm64 | **97.1 KB** (96.4 KB – 99.4 KB) | **26.6 KB** | **29.8 KB** | worse than both |
+| each of 30 small pushes in a row | x86-64 | **97.3 KB** (97.3 KB – 98.0 KB) | **26.5 KB** (22.5 KB – 26.5 KB) | **29.8 KB** | worse than both |
+| each of 30 small pushes in a row | arm64 | **97.1 KB** (96.4 KB – 99.4 KB) | **26.6 KB** | **29.8 KB** | worse than both |
 <!-- end -->
 
 <!-- table git-memory -->
@@ -848,21 +888,21 @@ The client is the same Git 2.54.1, on processors of its own, over the network of
 | 8 × `shallow` at once | arm64 | **472 MB** (456 MB – 489 MB) | **553 MB** (541 MB – 568 MB) | **542 MB** (531 MB – 553 MB) | better than both |
 <!-- end -->
 
-### With everything synced to disk
+### With `core.fsync=all` and `core.fsyncMethod=fsync`
 
-Blood Source has Git sync everything that it writes before it says that a push was accepted. Forgejo and Gitea leave this to Git's default, which syncs packs, but neither loose objects nor refs. Here they are set to sync everything too:
+Blood Source sets both for Git. Forgejo and Gitea leave this to Git's default, which syncs packs, but neither loose objects nor refs. Here both settings were made for them too. That makes Git the same for all three. It does not say that the programs sync the same: what each does with its database and its other files was not looked at.
 
 <!-- table durable -->
-| All with Git syncing everything |  | Blood Source | Forgejo | Gitea | Blood Source is |
+| With `core.fsync=all`, `core.fsyncMethod=fsync` |  | Blood Source | Forgejo | Gitea | Blood Source is |
 |---|---|---|---|---|---|
 | `push`: time | x86-64 | **43.1 ms** (41.9 ms – 45.4 ms) | **368 ms** (352 ms – 371 ms) | **334 ms** (330 ms – 339 ms) | better than both |
 | `push`: time | arm64 | **40.5 ms** (39.2 ms – 41.9 ms) | **286 ms** (283 ms – 293 ms) | **258 ms** (254 ms – 263 ms) | better than both |
 | `push-ssh`: time | x86-64 | **114 ms** (113 ms – 116 ms) | **508 ms** (504 ms – 523 ms) | **465 ms** (459 ms – 482 ms) | better than both |
 | `push-ssh`: time | arm64 | **114 ms** (114 ms – 117 ms) | **424 ms** (412 ms – 430 ms) | **383 ms** (380 ms – 387 ms) | better than both |
-| small push: CPU, until settled | x86-64 | **29.6 ms** (29.1 ms – 31.2 ms) | **493 ms** (485 ms – 503 ms) | **441 ms** (438 ms – 443 ms) | better than both |
-| small push: CPU, until settled | arm64 | **27.0 ms** (26.3 ms – 27.9 ms) | **352 ms** (348 ms – 357 ms) | **311 ms** (307 ms – 315 ms) | better than both |
-| small push: written | x86-64 | **97.3 KB** (97.3 KB – 98.0 KB) | **28.3 KB** (26.5 KB – 28.4 KB) | **29.8 KB** | worse than both |
-| small push: written | arm64 | **97.1 KB** (96.4 KB – 99.4 KB) | **26.6 KB** (26.6 KB – 28.1 KB) | **29.8 KB** | worse than both |
+| each of 30 small pushes in a row: CPU, until settled | x86-64 | **29.6 ms** (29.1 ms – 31.2 ms) | **493 ms** (485 ms – 503 ms) | **441 ms** (438 ms – 443 ms) | better than both |
+| each of 30 small pushes in a row: CPU, until settled | arm64 | **27.0 ms** (26.3 ms – 27.9 ms) | **352 ms** (348 ms – 357 ms) | **311 ms** (307 ms – 315 ms) | better than both |
+| each of 30 small pushes in a row: written | x86-64 | **97.3 KB** (97.3 KB – 98.0 KB) | **28.3 KB** (26.5 KB – 28.4 KB) | **29.8 KB** | worse than both |
+| each of 30 small pushes in a row: written | arm64 | **97.1 KB** (96.4 KB – 99.4 KB) | **26.6 KB** (26.6 KB – 28.1 KB) | **29.8 KB** | worse than both |
 <!-- end -->
 
 ### What comes later
@@ -1005,7 +1045,7 @@ What the servers say when something is wrong:
 
 ## CPU cycles and instructions
 
-Planned, but not measured. GitHub's machines do not allow it, and the workstation meant for it was busy with other work, so by our own rules no visit would have counted.
+GitHub's machines do not allow this. It is done on a laptop that has nothing else to do, so its numbers stand in no row with those of the other tables.
 
 <!-- table cycles -->
 Not measured.
@@ -1080,7 +1120,7 @@ Against Blood Source:
 - **It has no choice for SSH.** It asks its own program for the key at each connection, where the two others read a file here.
 - **Requests of a page view run one after the other,** where a browser sends some at once.
 - **With nothing kept,** the two others still have their caches.
-- **It syncs more** at each push. The table with everything synced shows the others the same way.
+- **It syncs more** at each push. The table with `core.fsync=all` has the others with the same settings for Git.
 
 Neither:
 

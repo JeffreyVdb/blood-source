@@ -4,8 +4,9 @@
     bench/tables            writes them
     bench/tables --check    fails if one of them is not what the results say
 
-A table stands between `<!-- table NAME -->` and `<!-- end -->`. No number in the document is typed by
-hand. The rules for what is printed, and what is called a difference, are those of bench/TASKS.md.
+A table stands between `<!-- table NAME -->` and `<!-- end -->`. A number in a sentence stands between
+`<!--n KEY VARIANT-->` and `<!--/-->`: the medians of x86-64 and arm64, rounded once, from the raw value.
+`<!--n KEY VARIANT arm64-->` gives only one. The rules for what is printed, and what is called a difference, are those of bench/TASKS.md.
 """
 
 import json
@@ -22,6 +23,8 @@ NAMES = {OURS: "Blood Source", FORGEJO: "Forgejo", GITEA: "Gitea"}
 ARCHES = {"amd64": "x86-64", "arm64": "arm64"}
 PAGES = ["home", "home-small", "home-images", "dir", "dir-many", "file", "history", "history-file", "diff", "blame"]
 ONCE = ["file-once", "diff-once"]
+# Cycles are counted on a machine that is not GitHub's. Its results never stand in one row with those.
+BY_HAND = "by hand"
 NO_CACHE = ("blood-source-nocache", FORGEJO, GITEA)
 
 
@@ -36,7 +39,7 @@ class Results:
         assert not any(f["quick"] or f["dirty"] for f in self.files), "a trial, or a build with changes that nobody committed, is no result"
         self.values = {}
         for f in self.files:
-            f["where"] = f["machine"]["arch"] if f["run"] else "workstation"
+            f["where"] = f["machine"]["arch"] if f["run"] else BY_HAND
             for visit in f["visits"]:
                 for name, value in visit["values"].items():
                     self.values.setdefault((f["where"], name, visit["variant"]), []).append(value)
@@ -49,9 +52,9 @@ class Results:
         middle = statistics.median(found)
         out = {"median": middle, "min": min(found), "max": max(found), "runs": len(found)}
         low, _, high = statistics.quantiles(found, n=4, method="inclusive") if len(found) > 1 else (middle,) * 3
-        # What is only counted does not depend on chance. Next to nothing may vary by any part of itself.
+        # What is only counted does not depend on chance.
         counted = name.startswith("agents/") and not name.endswith("/ms") or name.startswith("later/")
-        out["noisy"] = not counted and (len(found) < 4 or high - low > max(0.25 * abs(middle), 1 if name.startswith("idle/cpu") else 0))
+        out["noisy"] = not counted and (len(found) < 4 or high - low > 0.25 * abs(middle))
         return out
 
 
@@ -99,6 +102,45 @@ def cell(value, show):
     if value["min"] == value["max"]:
         return f"**{show(value['median'])}**"
     return f"**{show(value['median'])}** ({show(value['min'])} – {show(value['max'])})"
+
+
+def headline(x, unit):
+    """Two or three digits, rounded once and from the raw value."""
+    k, unit = next((k, u) for k, u in {"ms": ((1000, "s"), (0, "ms")), "bytes": ((1e9, "GB"), (1e6, "MB"), (0, "KB")), "": ((0, ""),)}[unit] if abs(x) >= k)
+    x /= {"s": 1000, "GB": 1e9, "MB": 1e6, "KB": 1e3}.get(unit, 1)
+    return f"{x:,.0f}" if abs(x) >= 9.95 else f"{x:.1f}", unit
+
+
+def unit_of(name):
+    last = name.split("/")[-1]
+    if last in ("anon", "file", "kernel", "peak") or last.endswith("bytes"):
+        return "bytes"
+    return "ms" if last.endswith(("ms", "_s")) and last != "views_per_s" or last in ("first", "complete", "largest") else ""
+
+
+def both(r, name, variant, wheres=ARCHES):
+    """`95 / 96 MB`: the medians of the two architectures."""
+    found = [r.get(where, name, variant) for where in wheres]
+    shown = [None if v is None else ("too noisy", "") if v["noisy"] else headline(v["median"], unit_of(name)) for v in found]
+    if not all(shown):
+        return "–"
+    if len({unit for _, unit in shown}) == 1:
+        return f"{' / '.join(n for n, _ in shown)} {shown[0][1]}".strip()
+    return " / ".join(f"{n} {unit}".strip() for n, unit in shown)
+
+
+SHORT = [
+    ("start/first_answer_ms", "Start until the first answer", PLAIN), ("idle/anon", "Memory (`anon`), idle", PLAIN), ("load/mixed/memory/anon", "Memory (`anon`), mixed load, highest", PLAIN),
+    ("load/mixed/memory/anon", "The same, **nothing kept** by Blood Source", NO_CACHE), ("git/push/ms", "A small push over HTTP", PLAIN), ("page/file-once/server_ms", "A file nobody asked for before, server time", PLAIN),
+    ("git/clone/ms", "Clone of git/git", PLAIN), ("page/home/server_ms", "First page of git/git, server time, answer kept", PLAIN), ("page/home/server_ms", "The same, **nothing kept** by Blood Source", NO_CACHE),
+    ("after-push/home/server_ms", "The same, the first view **after a push**", PLAIN), ("restart/home/server_ms", "The same, the first view **after a restart**", PLAIN),
+    ("browser/home/visit/first", "The same page in a browser, first visit, first screen", PLAIN), ("after-push/home/browser/complete", "In a browser, first view after a push, complete", PLAIN),
+]
+
+
+def short(r):
+    rows = [[label, *(both(r, name, v) for v in variants)] for name, label, variants in SHORT]
+    return table(["", *NAMES.values()], [row for row in rows if set(row[1:]) != {"–"}])
 
 
 def verdict(r, where, name, better, variants=PLAIN):
@@ -163,6 +205,36 @@ def memory(r):
     return compare(r, rows, size, first="Memory")
 
 
+def memory_nocache(r):
+    return compare(r, [("load/mixed/memory/anon", "Mixed load, highest: allocated"), ("after/anon", "3 s after the load: allocated")], size, variants=NO_CACHE, first="Memory, nothing kept")
+
+
+def first_views(what, first):
+    """After a push or a restart."""
+    rows = [(f"{what}/{p}/{key}", f"`{p}`, {label}") for p in ("home", "dir") for key, label in (("server_ms", "server time"), ("page_only_ms", "server time, without what comes later"), ("browser/first", "in the browser, first screen"), ("browser/complete", "in the browser, complete"))]
+    if what == "after-push":
+        rows += [(f"{what}/{p}/cpu_ms", f"push and `{p}`: CPU, until settled") for p in ("home", "dir")]
+    return lambda r: compare(r, rows, ms, first=first) if any(k[1].startswith(what) for k in r.values) else "Not measured yet."
+
+
+# As in MIX of bench/lib/pages.py.
+MIX = {"home": 4, "home-small": 4, "file": 4, "history": 2, "diff": 2, "dir": 1, "history-file": 1, "blame": 1, "home-images": 1}
+
+
+def mix(r):
+    """Whether all were asked for the same."""
+    rows = []
+    for where, arch in ARCHES.items():
+        for v in (*PLAIN, NO_CACHE[0]):
+            counts = {p: sum(r.values.get((where, f"load/mixed/count/{p}", v), [])) for p in MIX}
+            whole = sum(counts.values())
+            if whole:
+                rows.append([NAMES[plain_of(v)] + (", nothing kept" if v == NO_CACHE[0] else ""), arch, f"{whole:,}", *(f"{counts[p] / whole:.1%}" for p in MIX)])
+    if not rows:
+        return "The views of each page were not counted in this run."
+    return table(["Views of each page", "", "All rounds", *map(CODE, MIX)], [["Planned", "", "", *(f"{n / 20:.0%}" for n in MIX.values())], *rows])
+
+
 def pages(kind, show, first, variants=PLAIN, judge=True):
     return lambda r: compare(r, [(f"page/{p}/{kind}", CODE(p)) for p in PAGES + (ONCE if variants == PLAIN else [])], show, variants=variants, first=first, judge=judge)
 
@@ -214,7 +286,7 @@ def git_time(r):
     return compare(r, [(f"git/{k}/ms", l) for k, l in GIT_OPS + PUSH_OPS], ms, first="Time")
 
 
-COSTS = [(k, l) for k, l in GIT_OPS] + [("push-first", "`push-first`"), ("push-row", "small push")]
+COSTS = [(k, l) for k, l in GIT_OPS] + [("push-first", "`push-first`"), ("push-row", "each of 30 small pushes in a row")]
 
 
 def git_cpu(r):
@@ -231,11 +303,11 @@ def git_memory(r):
 
 def durable(r):
     rows, show = [], {}
-    for k, l, form in (("git/push/ms", "`push`: time", ms), ("git/push-ssh/ms", "`push-ssh`: time", ms), ("git/push-row/cpu_ms", "small push: CPU, until settled", ms),
-                       ("git/push-row/written_bytes", "small push: written", size)):
+    for k, l, form in (("git/push/ms", "`push`: time", ms), ("git/push-ssh/ms", "`push-ssh`: time", ms), ("git/push-row/cpu_ms", "each of 30 small pushes in a row: CPU, until settled", ms),
+                       ("git/push-row/written_bytes", "each of 30 small pushes in a row: written", size)):
         rows.append((k, l))
         show[k] = form
-    return compare(r, rows, show, variants=(OURS, "forgejo-durable", "gitea-durable"), first="All with Git syncing everything")
+    return compare(r, rows, show, variants=(OURS, "forgejo-durable", "gitea-durable"), first="With `core.fsync=all`, `core.fsyncMethod=fsync`")
 
 
 def old_git(r):
@@ -306,8 +378,13 @@ def later(r):
 
 def cycles(what):
     def make(r):
-        rows = [(f"page/{p}/{what}", CODE(p)) for p in PAGES + ONCE] + [(f"git/{k}/{what}", l) for k, l in (("clone", "`clone`"), ("shallow", "`shallow`"), ("clone-small", "`clone-small`"), ("push-row", "small push, until settled"))]
-        return compare(r, rows, millions, first=what[0].upper() + what[1:], wheres={"workstation": "x86-64"}) if any(k[0] == "workstation" for k in r.values) else "Not measured."
+        rows = [(f"page/{p}/{what}", CODE(p)) for p in PAGES + ONCE] + [(f"git/{k}/{what}", l) for k, l in (("clone", "`clone`"), ("shallow", "`shallow`"), ("clone-small", "`clone-small`"), ("push-row", "each of 30 small pushes in a row, until settled"))]
+        file = next((f for f in r.files if f["where"] == BY_HAND), None)
+        if not file:
+            return "Not measured."
+        m = file["machine"]
+        where = f"{m['processor']}, {m['kernel'].split('-')[0]}, commit `{file['commit'][:9]}`, {file['begun'][:10]}, {len({v['round'] for v in file['visits']})} rounds:"
+        return where + "\n\n" + compare(r, rows, millions, first=what[0].upper() + what[1:], wheres={BY_HAND: "x86-64"})
     return make
 
 
@@ -336,7 +413,8 @@ def judged(word):
 
 
 TABLES = {
-    "machines": machines, "start": start, "lean": lean_all, "memory": memory,
+    "machines": machines, "short": short, "mix": mix, "memory-nocache": memory_nocache, "after-push": first_views("after-push", "First view after a push"), "restart": first_views("restart", "First view after a restart"),
+    "start": start, "lean": lean_all, "memory": memory,
     "idle-cpu": lambda r: compare(r, [("idle/cpu_ms_per_s", "CPU for each second")], ms, first="Doing nothing"),
     "page-time": pages("server_ms", ms, first="Server time"), "page-cpu": pages("cpu_ms", ms, first="CPU time for a page view"), "page-bytes": pages("bytes", size, first="Answers for a page view", judge=False),
     "page-time-nocache": pages("server_ms", ms, "Server time, nothing kept", NO_CACHE), "page-cpu-nocache": pages("cpu_ms", ms, "CPU time for a page view, nothing kept", NO_CACHE),
@@ -356,6 +434,8 @@ SUMMARY = [
     ("start_ms", "start/first_answer_ms", "ms"), ("idle_memory_bytes", "idle/anon", "bytes"), ("load_memory_bytes", "load/mixed/memory/anon", "bytes"),
     ("home_cpu_ms", "page/home/cpu_ms", "ms"), ("home_first_visit_ms", "browser/home/visit/first", "ms"),
     ("clone_ms", "git/clone/ms", "ms"), ("push_first_ms", "git/push-first/ms", "ms"), ("push_ms", "git/push/ms", "ms"),
+    *((f"{name}_{page}_{end}_ms", f"{what}/{page}/{key}", "ms") for name, what in (("after_push", "after-push"), ("after_restart", "restart")) for page in ("home", "dir")
+      for end, key in (("server", "server_ms"), ("browser_first", "browser/first"), ("browser_complete", "browser/complete"))),
     ("file_once_server_ms", "page/file-once/server_ms", "ms"), ("diff_once_server_ms", "page/diff-once/server_ms", "ms"),
 ]
 
@@ -365,11 +445,13 @@ def number(value):
 
 
 def summary(r):
-    out = {"date": min(f["begun"] for f in r.files)[:10], "rules": "bench/TASKS.md", "versions": r.files[0]["lock"], "numbers": {}}
+    ran = [f for f in r.files if f["where"] != BY_HAND]
+    assert len({f["commit"] for f in ran}) == 1, "the results of GitHub's machines are of more than one commit"
+    out = {"date": min(f["begun"] for f in ran)[:10], "rules": "bench/TASKS.md", "versions": ran[0]["lock"], "numbers": {}}
     for name, key, unit in SUMMARY:
         out["numbers"][name] = {"unit": unit} | {arch: {v: number(r.get(arch, key, v)) for v in PLAIN} for arch in ARCHES}
-    for name, key in (("home_cpu_nocache_ms", "page/home/cpu_ms"), ("home_server_nocache_ms", "page/home/server_ms")):
-        out["numbers"][name] = {"unit": "ms"} | {arch: {plain_of(v): number(r.get(arch, key, v)) for v in NO_CACHE} for arch in ARCHES}
+    for name, key in (("home_cpu_nocache_ms", "page/home/cpu_ms"), ("home_server_nocache_ms", "page/home/server_ms"), ("load_memory_nocache_bytes", "load/mixed/memory/anon")):
+        out["numbers"][name] = {"unit": name.split("_")[-1]} | {arch: {plain_of(v): number(r.get(arch, key, v)) for v in NO_CACHE} for arch in ARCHES}
     out["numbers"]["idle_memory_lean_bytes"] = {"unit": "bytes"} | {arch: {plain_of(v): number(r.get(arch, "idle/anon", v)) for v in (OURS, "forgejo-lean", "gitea-lean")} for arch in ARCHES}
     out["numbers"]["repositories_bytes"] = {"unit": "bytes"} | {arch: {v: next((f["sizes"][v]["repositories"] for f in r.files if f["where"] == arch and v in f["sizes"]), None) for v in PLAIN} for arch in ARCHES}
     return json.dumps(out, indent=2) + "\n"
@@ -384,6 +466,10 @@ def main():
     made = {name: make(r) for name, make in TABLES.items()}
     made |= {name: make(r) for name, make in LAST.items()}
     new = re.sub(r"(?ms)^<!-- table (\S+) -->\n.*?^<!-- end -->$", lambda m: f"<!-- table {m[1]} -->\n{made[m[1]]}\n<!-- end -->", text)
+    def said(m):
+        name, variant, *arch = m[1].split()
+        return f"<!--n {m[1]}-->{both(r, name, variant, arch and [{'x86-64': 'amd64'}.get(arch[0], arch[0])] or ARCHES)}<!--/-->"
+    new = re.sub(r"<!--n ([^>]+?)-->.*?<!--/-->", said, new)
     stale = []
     for path, content in ((DOCUMENT, new), (RESULTS / "summary.json", summary(r))):
         if not path.exists() or path.read_text() != content:
