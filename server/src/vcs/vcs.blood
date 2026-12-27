@@ -104,6 +104,11 @@ pub shareable service VersionControl {
     /// The whole diff as text, without limits.
     fn open_diff(repo: Repository, base: DiffBase, head: ObjectId, format: PatchFormat) -> Stream fails { Error };
     fn blame(repo: Repository, query: BlameQuery) -> Blame fails { Error };
+    // For comments at lines.
+    /// The files that differ between two commits and are or were at one of `paths`, with renames, and without their lines.
+    fn changed_files(repo: Repository, old: ObjectId, new: ObjectId, paths: Vec<TreePath>) -> Vec<FileDiff> fails { Error };
+    /// Which lines were replaced between two files. `None` if one of them is not text.
+    fn line_shifts(repo: Repository, old: ObjectId, new: ObjectId) -> Option<Vec<Shift>> fails { Error };
     /// Makes a commit. No ref leads to it until [[VersionControl.change_refs]] says so.
     fn commit(repo: Repository, new: NewCommit) -> Written fails { Error, EditProblem };
     /// Makes an annotated tag. As with a commit, no ref leads to it yet.
@@ -231,6 +236,11 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
         stream_diff(repo, base, head, format)?
     }
     fn blame(repo: Repository, query: BlameQuery) -> Blame fails { Error } { find_blame(repo, query)? }
+    // For comments at lines.
+    fn changed_files(repo: Repository, old: ObjectId, new: ObjectId, paths: Vec<TreePath>) -> Vec<FileDiff> fails { Error } {
+        files_that_changed(repo, old, new, paths)?
+    }
+    fn line_shifts(repo: Repository, old: ObjectId, new: ObjectId) -> Option<Vec<Shift>> fails { Error } { shifts_between(repo, old, new)? }
     fn commit(repo: Repository, new: NewCommit) -> Written fails { Error, EditProblem } { write_commit(repo, new)? }
     fn write_tag(repo: Repository, new: NewTag) -> ObjectId fails { Error } { write_tag_object(repo, new)? }
 
