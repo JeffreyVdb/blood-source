@@ -12291,9 +12291,14 @@ msgctxt "hooks.eventIssues"
 msgid "Issues"
 msgstr ""
 
-#. Below hooks.eventIssues. Three boxes follow.
+#. Below hooks.eventIssues. Five boxes follow.
 msgctxt "hooks.eventIssuesHint"
-msgid "When one is opened, changed, closed, reopened or deleted, and all of the following."
+msgid "Everything about them, which is all of the following."
+msgstr ""
+
+#. The first of the choices below "Issues".
+msgctxt "hooks.eventIssuesOnly"
+msgid "Opened, changed, closed, reopened or deleted"
 msgstr ""
 
 #. What a webhook can send.
@@ -12313,7 +12318,7 @@ msgstr ""
 
 #. What a webhook can send: those on issues and merge requests.
 msgctxt "hooks.eventComment"
-msgid "Comments"
+msgid "Comments on issues"
 msgstr ""
 
 #. What a webhook can send.
@@ -12326,9 +12331,14 @@ msgctxt "hooks.eventMerge"
 msgid "Merge requests"
 msgstr ""
 
-#. Below hooks.eventMerge. Five boxes follow.
+#. Below hooks.eventMerge. Eight boxes follow.
 msgctxt "hooks.eventMergeHint"
-msgid "When one is opened, changed, closed, reopened or merged, and all of the following."
+msgid "Everything about them, which is all of the following."
+msgstr ""
+
+#. The first of the choices below "Merge requests".
+msgctxt "hooks.eventMergeOnly"
+msgid "Opened, changed, closed, reopened or merged"
 msgstr ""
 
 #. What a webhook can send.

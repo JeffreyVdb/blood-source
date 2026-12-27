@@ -10,13 +10,15 @@ import {
   EVERYTHING,
   isIncluded,
   wantedInWords,
+  withBelow,
   withoutIncluded,
 } from './events';
 import { deliveryAddress, nameOf, placeOf } from './place';
 
 const server = readFileSync('../server/src/hooks/events.blood', 'utf8');
 const kinds = EVENTS.flatMap(({ events }) => events);
-const names = kinds.flatMap((event) => [event, ...(event.includes ?? [])]).map(({ name }) => name);
+const all = kinds.flatMap(withBelow);
+const names = all.map(({ name }) => name);
 
 it('offers every event that the server knows, once', () => {
   const types = /TYPES: \[str; \d+\] = \[(.*?)\n\]/s.exec(server)?.[1] ?? '';
@@ -27,16 +29,29 @@ it('offers every event that the server knows, once', () => {
 
 it('knows what comes along with an event, as the server does', () => {
   const groups = /fn group_of.*?\n}/s.exec(server)?.[0] ?? '';
-  const along: Record<string, string[]> = { pull_request_review: [] };
-  for (const [, events, group] of groups.matchAll(/^ +(".*") => "(\w+)",$/gm))
-    along[group ?? ''] = [...(events ?? '').matchAll(/"(\w+)"/g)].map((found) => found[1] ?? '');
-  for (const name of ['approved', 'rejected', 'comment'])
-    along.pull_request_review?.push(`pull_request_review_${name}`);
-  for (const { name, includes = [] } of kinds)
-    expect([name, includes.map((event) => event.name).sort()]).toEqual([
-      name,
-      (along[name] ?? []).sort(),
-    ]);
+  const inGroup = (group: string) => {
+    const [, events = ''] = new RegExp(`^ +(".*") => "${group}",$`, 'm').exec(groups) ?? [];
+    return [...events.matchAll(/"(\w+)"/g)].map((found) => found[1] ?? '');
+  };
+  const reviews = ['approved', 'rejected', 'comment'].map((name) => `pull_request_review_${name}`);
+  const along: Record<string, string[]> = {
+    issues: ['issues_only', 'issue_comment', ...inGroup('issues')],
+    pull_request: [
+      ...['pull_request_only', 'pull_request_comment', 'pull_request_review'],
+      ...reviews,
+      ...inGroup('pull_request'),
+    ],
+    pull_request_review: reviews,
+  };
+  expect(along.issues?.length).toBe(5);
+  for (const event of all)
+    expect([
+      event.name,
+      withBelow(event)
+        .slice(1)
+        .map(({ name }) => name)
+        .sort(),
+    ]).toEqual([event.name, (along[event.name] ?? []).sort()]);
 });
 
 it('says what a webhook asked for', () => {
@@ -45,6 +60,8 @@ it('says what a webhook asked for', () => {
   expect(choiceOf(['push', 'fork'])).toBe('some');
   expect(isIncluded(['issues'], 'issue_label')).toBe(true);
   expect(isIncluded(['issue_label'], 'issues')).toBe(false);
+  expect(isIncluded(['issues'], 'issues')).toBe(false);
+  expect(isIncluded(['pull_request'], 'pull_request_review_approved')).toBe(true);
   expect(withoutIncluded(['issues', 'issue_label', 'push', 'wiki'])).toEqual([
     'issues',
     'push',

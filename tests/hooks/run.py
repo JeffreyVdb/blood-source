@@ -689,6 +689,10 @@ class Rules(Case):
         # What is not mentioned stays. The authorization was meant for this address only.
         w.ask("bob", "PATCH", f"{HOOKS}/{id}", {"events": []}, 200)
         self.assertEqual({k: v for k, v in self.own(w, "GET", f"/{id}").items() if k != "updated_at"}, {k: v for k, v in shown.items() if k != "updated_at"})
+        # The compatible API says one by one what that stands for.
+        self.assertEqual(w.ask("bob", "GET", f"{HOOKS}/{id}")["events"], ["push", "issues", "issue_assign", "issue_label", "issue_milestone", "issue_comment"])
+        self.assertEqual(w.ask("bob", "PATCH", f"{HOOKS}/{id}", {"events": ["issues_only", "pull_request_review"]}, 200)["events"],
+                         ["issues", "pull_request_review_approved", "pull_request_review_rejected", "pull_request_review_comment", "pull_request_review"])
         moved = self.own(w, "PATCH", f"/{id}", {"url": r.url("/other")})
         self.assertEqual((moved["has_secret"], moved["has_authorization"], moved["url"]), (True, False, r.url("/other")))
         self.assertEqual(self.own(w, "PATCH", f"/{id}", {"secret": ""})["has_secret"], False)

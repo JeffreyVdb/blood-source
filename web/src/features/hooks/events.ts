@@ -13,8 +13,6 @@ export interface EventKind {
   includes?: EventKind[];
 }
 
-const comments: EventKind = { name: 'pull_request_review_comment', words: t.eventReviewComment };
-
 export const EVENTS: { words: string; events: EventKind[] }[] = [
   {
     words: t.groupRepository,
@@ -35,15 +33,12 @@ export const EVENTS: { words: string; events: EventKind[] }[] = [
         words: t.eventIssues,
         hint: t.eventIssuesHint,
         includes: [
+          { name: 'issues_only', words: t.eventIssuesOnly },
           { name: 'issue_assign', words: t.eventIssueAssign },
           { name: 'issue_label', words: t.eventIssueLabel },
           { name: 'issue_milestone', words: t.eventIssueMilestone },
+          { name: 'issue_comment', words: t.eventComment },
         ],
-      },
-      {
-        name: 'issue_comment',
-        words: t.eventComment,
-        includes: [{ name: 'pull_request_comment', words: t.eventMergeComment }],
       },
     ],
   },
@@ -55,20 +50,22 @@ export const EVENTS: { words: string; events: EventKind[] }[] = [
         words: t.eventMerge,
         hint: t.eventMergeHint,
         includes: [
+          { name: 'pull_request_only', words: t.eventMergeOnly },
           { name: 'pull_request_sync', words: t.eventMergeSync },
-          { name: 'pull_request_review_request', words: t.eventReviewRequest },
           { name: 'pull_request_assign', words: t.eventMergeAssign },
           { name: 'pull_request_label', words: t.eventMergeLabel },
           { name: 'pull_request_milestone', words: t.eventMergeMilestone },
-        ],
-      },
-      {
-        name: 'pull_request_review',
-        words: t.eventReview,
-        includes: [
-          { name: 'pull_request_review_approved', words: t.eventApproved },
-          { name: 'pull_request_review_rejected', words: t.eventRejected },
-          comments,
+          { name: 'pull_request_comment', words: t.eventMergeComment },
+          { name: 'pull_request_review_request', words: t.eventReviewRequest },
+          {
+            name: 'pull_request_review',
+            words: t.eventReview,
+            includes: [
+              { name: 'pull_request_review_approved', words: t.eventApproved },
+              { name: 'pull_request_review_rejected', words: t.eventRejected },
+              { name: 'pull_request_review_comment', words: t.eventReviewComment },
+            ],
+          },
         ],
       },
     ],
@@ -76,7 +73,12 @@ export const EVENTS: { words: string; events: EventKind[] }[] = [
 ];
 
 const tops = EVENTS.flatMap(({ events }) => events);
-const all = tops.flatMap((event) => [event, ...(event.includes ?? [])]);
+/** An event, and all that comes along with it. */
+export const withBelow = (event: EventKind): EventKind[] => [
+  event,
+  ...(event.includes ?? []).flatMap(withBelow),
+];
+const all = tops.flatMap(withBelow);
 
 /** Asking for these brings everything. */
 export const EVERYTHING = tops.map(({ name }) => name);
@@ -88,9 +90,11 @@ export const eventInWords = (name: string) => kindOf(name)?.words ?? name;
 
 /** Whether `name` comes along with something else that was asked for. */
 export const isIncluded = (wanted: readonly string[], name: string) =>
-  tops.some(
+  all.some(
     (event) =>
-      wanted.includes(event.name) && (event.includes ?? []).some((below) => below.name === name),
+      event.name !== name &&
+      wanted.includes(event.name) &&
+      withBelow(event).some((below) => below.name === name),
   );
 
 /** What to ask for: without what comes along anyway. What has no words here stays as it was. */

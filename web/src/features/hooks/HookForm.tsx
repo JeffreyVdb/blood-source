@@ -262,22 +262,7 @@ function PickEvents(props: { picked: string[]; setPicked: (picked: string[]) => 
         {(group) => (
           <fieldset class="choices-field">
             <legend>{group.words}</legend>
-            <For each={group.events}>
-              {(event) => (
-                <>
-                  <Pick event={event} picked={props.picked} pick={pick} />
-                  <Show when={event.includes}>
-                    {(below) => (
-                      <div class="hook-below">
-                        <For each={below()}>
-                          {(one) => <Pick event={one} picked={props.picked} pick={pick} />}
-                        </For>
-                      </div>
-                    )}
-                  </Show>
-                </>
-              )}
-            </For>
+            <Picks events={group.events} picked={props.picked} pick={pick} />
           </fieldset>
         )}
       </For>
@@ -285,11 +270,32 @@ function PickEvents(props: { picked: string[]; setPicked: (picked: string[]) => 
   );
 }
 
-function Pick(props: {
-  event: EventKind;
+interface Picking {
   picked: string[];
   pick: (name: string, isOn: boolean) => void;
-}) {
+}
+
+/** Events, each with those below it that come along. */
+function Picks(props: Picking & { events: EventKind[] }) {
+  return (
+    <For each={props.events}>
+      {(event) => (
+        <>
+          <Pick event={event} picked={props.picked} pick={props.pick} />
+          <Show when={event.includes}>
+            {(below) => (
+              <div class="hook-below">
+                <Picks events={below()} picked={props.picked} pick={props.pick} />
+              </div>
+            )}
+          </Show>
+        </>
+      )}
+    </For>
+  );
+}
+
+function Pick(props: Picking & { event: EventKind }) {
   const comesAlong = () => isIncluded(props.picked, props.event.name);
   return (
     <label class="choice">

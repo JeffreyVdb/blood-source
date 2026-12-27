@@ -275,7 +275,6 @@ def gt_accounts(s):
     do("org", "member", "remove", "guild", "carol", "--yes")
     do("org", "delete", "guild", "--yes")
     do("ssh-key", "list")
-    do("webhook", "list", "--account", no=True)
     admin = {"GITEA_TOKEN": w.tokens["ada"]}
     do("admin", "user", "list", says="carol", **admin)
     do("admin", "user", "view", "carol", says="carol", **admin)
@@ -283,7 +282,10 @@ def gt_accounts(s):
     do("admin", "user", "edit", "carol", "--full-name", "Carol C", **admin)
     do("admin", "org", "list", says="acme", **admin)
     do("admin", "email", "list", no=True, **admin)
-    do("admin", "cron", "list", no=True, **admin)
+    do("admin", "cron", "list", says="git_gc_repos", **admin)
+    do("admin", "cron", "run", "git_gc_repos", **admin)
+    do("admin", "cron", "run", "no_such_task", code=1, name="admin cron run UNKNOWN", **admin)
+    do("admin", "cron", "list", code=1, name="admin cron list AS NO ADMINISTRATOR")
     do("admin", "user", "list", code=1, name="admin user list AS NO ADMINISTRATOR")
 
 
@@ -365,7 +367,6 @@ def gt_repositories(s):
     do("project", "list", says="Board")
     do("search", "repo", "gear", says="carol/gear")
     do("search", "code", "line", no=True)
-    do("webhook", "list", no=True)
     do("release", "list", no=True)
     do("run", "list", no=True)
     do("workflow", "list", no=True)
@@ -512,6 +513,56 @@ def gt_pulls(s):
     do("pr", "backport", one, "--to", "stable", "--yes")
 
 
+def gt_webhooks(s):
+    """Of a repository, an organisation, an account and the server. Nothing is at these addresses: `.example` never exists."""
+    w, do = s.world, s.do
+    admin = {"GITEA_TOKEN": w.tokens["ada"]}
+    url = "https://hooks.example/in?key=1"
+    do("webhook", "list")
+    do("webhook", "create", url, "--events", "push,issues,pull_request_review", "--name", "Builds", "--branch-filter", "main", "--secret-file", "-",
+       "--authorization-header", "Bearer x", stdin="a secret\n")
+    # Sent as the documentation of gt says: without a name, for pushes, and paused.
+    step = do("webhook", "create", "--url", "http://hooks.example/two", "--active=false")
+    one = s.id_in(step)
+    do("webhook", "list", says="hooks.example/in")
+    do("webhook", "list", "--limit", 1, "--page", 2)
+    do("webhook", "list", "--json", "id,name,type,url,active,events,content_type,branch_filter")
+    do("webhook", "view", one, says="hooks.example")
+    do("webhook", "view", one, "--reveal-url", says="http://hooks.example/two")
+    do("webhook", "edit", one, "--url", "http://hooks.example/three", "--active", "--clear-authorization")
+    # gt sends the events back that the server told, whatever it changes.
+    do("webhook", "edit", 1, "--active=false", "--clear-authorization", name="webhook edit KEEPING THE EVENTS")
+    do("webhook", "view", 1, says="pull_request_review", name="webhook view WITH THE EVENTS KEPT")
+    do("webhook", "edit", one, "--events", "issue_comment,status", "--name", "Talk", "--branch-filter", "v*", "--authorization-header", "Bearer y")
+    do("webhook", "view", one, name="webhook view EDITED", says="Talk")
+    do("webhook", "test", one)
+    do("webhook", "delivery", "list", one, no=True)
+    do("webhook", "create", "http://hooks.example/all", "--events", "create,delete,fork,push,issues_only,issue_assign,issue_label,issue_milestone,issue_comment,"
+       "pull_request_only,pull_request_assign,pull_request_label,pull_request_milestone,pull_request_comment,pull_request_review,pull_request_sync,"
+       "pull_request_review_request,repository,status", name="webhook create EVERYTHING")
+    do("webhook", "create", "http://hooks.example/groups", "--events", "issues_only,pull_request", name="webhook create GROUPS")
+    for event in ["wiki", "release", "package", "workflow_run", "workflow_job"]:
+        do("webhook", "create", "http://hooks.example/later", "--events", event, name=f"webhook create {event}", no=True)
+    for kind, more in [("slack", ["--config", "channel=#builds"]), ("discord", []), ("dingtalk", []), ("telegram", []), ("msteams", []), ("feishu", []), ("wechatwork", [])]:
+        do("webhook", "create", f"http://hooks.example/{kind}", "--type", kind, *more, name=f"webhook create {kind}", no=True)
+    do("webhook", "create", "http://hooks.example/gogs", "--type", "gogs", name="webhook create GOGS")
+    do("webhook", "create", "ftp://hooks.example/", code=2, name="webhook create FTP")
+    do("webhook", "delete", one, "--yes")
+    do("webhook", "view", one, code=1, name="webhook view DELETED")
+    do("webhook", "delete", one, "--yes", code=1, name="webhook delete DELETED")
+    do("webhook", "list", code=1, name="webhook list AS A WRITER", GITEA_TOKEN=w.tokens["carol"])
+    for place, more in [(["--org", "acme"], {}), (["--account"], {}), (["--global"], admin)]:
+        do("webhook", "list", *place, name=f"webhook list {place[0]} NONE", **more)
+        one = s.id_in(do("webhook", "create", "http://hooks.example/wide", "--name", "Wide", *place, **more))
+        do("webhook", "list", *place, says="hooks.example/wide", **more)
+        do("webhook", "view", one, *place, says="Wide", **more)
+        do("webhook", "edit", one, "--active=false", "--clear-authorization", *place, **more)
+        do("webhook", "delete", one, "--yes", *place, **more)
+        do("webhook", "view", one, *place, code=1, name=f"webhook view {place[0]} DELETED", **more)
+    do("webhook", "list", "--org", "acme", code=1, name="webhook list --org AS A STRANGER", GITEA_TOKEN=w.tokens["carol"])
+    do("webhook", "list", "--global", code=1, name="webhook list --global AS NO ADMINISTRATOR")
+
+
 def t3_code(s):
     """What T3 Code sends itself, once fj or gt has signed somebody in. docs/COMPATIBILITY.md has the list."""
     w, own = s.world, "repos/bob/tool"
@@ -570,5 +621,5 @@ def t3_code(s):
 
 
 FJ = [fj_accounts, fj_repositories, fj_issues, fj_pulls]
-GT = [gt_accounts, gt_repositories, gt_issues, gt_pulls]
+GT = [gt_accounts, gt_repositories, gt_issues, gt_pulls, gt_webhooks]
 T3 = [t3_code]

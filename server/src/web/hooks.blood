@@ -158,6 +158,7 @@ priv fn new_wish(b: HookBody) -> bs.hooks.Wish fails { bs.web.Refusal } {
     wish.kind = .Some(kind.clone())
     // The descriptions say that one is off unless somebody says otherwise.
     wish.is_active = .Some(b.active ?? false)
+    wish.branch_filter = .Some(b.branch_filter.clone() ?? "")
     wish
 }
 
@@ -174,7 +175,7 @@ priv struct HookShape {
 priv fn shape_of(h: bs.hooks.Hook) -> HookShape {
     HookShape {
         id: h.id, r#type: h.kind.clone(), name: h.name.clone(), url: h.url.clone(), content_type: h.content_type.clone(),
-        config: SettingsShape { url: h.url.clone(), content_type: h.content_type.clone(), http_method: h.method.clone() }, metadata: .None, events: h.wanted(),
+        config: SettingsShape { url: h.url.clone(), content_type: h.content_type.clone(), http_method: h.method.clone() }, metadata: .None, events: bs.hooks.spelled_out(h.wanted()),
         branch_filter: h.branch_filter.clone(), authorization_header: "", active: h.is_active, created_at: bs.web.time_text(h.created_at),
         updated_at: bs.web.time_text(h.updated_at),
     }
