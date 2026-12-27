@@ -64,8 +64,14 @@ services:
       - run:/run/blood-source:ro
     restart: unless-stopped
     init: true
+    # "up --wait" of Docker needs one for every service. This looks whether somebody listens at port 2222 (08AE), and
+    # does not connect, which sshd would log each time.
     healthcheck:
-      disable: true
+      test: ["CMD", "grep", "-q", " 00000000:08AE 00000000:0000 0A ", "/proc/net/tcp"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
     read_only: true
     tmpfs:
       - /tmp
@@ -78,6 +84,8 @@ services:
 
 volumes:
   data:
+    # Another one after going back to a backup, so that this one stays as it is: docs/INSTALL.md.
+    name: ${BLOOD_SOURCE_DATA_VOLUME:-${COMPOSE_PROJECT_NAME:-blood-source}_data}
   backups:
   run:
   ssh-keys:

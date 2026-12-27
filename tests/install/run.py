@@ -15,6 +15,7 @@ workflow of its own.
 import argparse
 import concurrent.futures
 import hashlib
+import json
 import os
 import platform
 import shutil
@@ -42,7 +43,7 @@ SYSTEMS = {
     # The same as in .github/workflows/ci.yml.
     "alma": ("quay.io/almalinuxorg/9-minimal@sha256:3e24285c7341003c4448ce0a9c3295e3736bcb1a21c47220b32a87cd3716b621", DNF),
 }
-GROUPS = ["refusals", "fresh", "upgrade", "failures", "killed-script", "killed-both", "killed-anywhere", "ssh", "two-at-once", "memory", "two-services"]
+GROUPS = ["refusals", "fresh", "upgrade", "failures", "killed-script", "killed-both", "killed-anywhere", "ssh", "two-at-once", "memory", "two-services", "keep", "settings", "ssh-killed"]
 
 
 def script(name, *words):
@@ -53,8 +54,24 @@ def sign(directory, key):
     script("sign-release", directory, key)
 
 
-def release(top, name, binary, version="0.1.0", target=TARGET, key=None):
-    """A signed release as scripts/pack-release makes it, but with any program and version."""
+def version_of(binary):
+    said = subprocess.run([binary, "version", "--json"], check=True, stdout=subprocess.PIPE).stdout
+    return json.loads(said)["version"]
+
+
+def another(version, first, last):
+    """A version of the same length, to write over the real one in a copy of the program: 0.1.0 becomes 9.1.3."""
+    core = version.split("-")[0].split("+")[0]
+    return first + version[1:len(core) - 1] + last + version[len(core):]
+
+
+def lowest(version):
+    return "".join("0" if c.isdigit() else c for c in version)
+
+
+def release(top, name, binary, version=None, target=TARGET, key=None):
+    """A signed release as scripts/pack-release makes it, but with any program, and its version."""
+    version = version or version_of(binary)
     out = top / name
     out.mkdir()
     script("pack-release", binary, TARGET, out)
@@ -87,23 +104,34 @@ def make_releases(top, new, old):
         subprocess.run(["ssh-keygen", "-q", "-N", "", "-t", "ed25519", "-C", name, "-f", top / name], check=True)
     shutil.copy(ROOT / "install.sh", top / "install.sh")
     new, old = patched(top, new, "new"), patched(top, old, "old")
+    # Whatever version is built, the tests know older and newer ones.
+    version = version_of(new)
+    v = {"new": version, "old": version_of(old), "older": lowest(version), "early": another(version, "9", "1"), "late": another(version, "9", "2"),
+         "later": another(version, "9", "3"), "fixed": another(version, "9", "4"), "cut": another(version, "8", "8"), "foreign": another(version, "8", "7"), "none": another(version, "8", "6")}
+    assert len({v[k] for k in v if k != "old"}) == len(v) - 1, v
+    (top / "versions.json").write_text(json.dumps(v))
+
+    def as_version(name, *changes):
+        return patched(top, new, name, (version.encode(), v[name].encode()), *changes)
+
     good = release(top, "new", new)
-    archive = f"blood-source-0.1.0-{TARGET}.tar.gz"
+    archive = f"blood-source-{version}-{TARGET}.tar.gz"
     release(top, "old", old)
-    release(top, "older", patched(top, new, "older", (b"0.1.0", b"0.0.9")), "0.0.9")
-    release(top, "fixed", patched(top, new, "fixed", (b"0.1.0", b"0.9.3")), "0.9.3")
+    release(top, "older", as_version("older"))
+    release(top, "fixed", as_version("fixed"))
     # It cannot load OpenSSL, which comes before the database.
-    release(top, "broken-early", patched(top, new, "broken-early", (b"0.1.0", b"0.9.1"), (b"libssl.so.%s", b"libxxx.so.%s")), "0.9.1")
+    release(top, "broken-early", as_version("early", (b"libssl.so.%s", b"libxxx.so.%s")))
     # It cannot make its socket, which comes after the update of the database.
-    release(top, "broken-late", patched(top, new, "broken-late", (b"0.1.0", b"0.9.2"), (b"control.sock", b"control/sock")), "0.9.2")
+    release(top, "broken-late", as_version("late", (b"control.sock", b"control/sock")))
+    release(top, "broken-later", as_version("later", (b"control.sock", b"control/sock")))
     release(top, "other-machine", new, target=OTHER)
     release(top, "wrong-signer", new, key=top / "wrong")
     # The same length as the real one, but for the other processor.
     data = bytearray(new.read_bytes())
     data[18:20] = {"linux-x64": 183, "linux-arm64": 62}[TARGET].to_bytes(2, "little")
     (top / "other-processor.bin").write_bytes(data)
-    release(top, "other-processor", top / "other-processor.bin")
-    release(top, "not-running", patched(top, new, "not-running", (b"/ld-linux-", b"/ld-xxxxx-")))
+    release(top, "other-processor", top / "other-processor.bin", version)
+    release(top, "not-running", patched(top, new, "not-running", (b"/ld-linux-", b"/ld-xxxxx-")), version)
 
     def copy(name):
         shutil.copytree(good, top / name)
@@ -127,10 +155,22 @@ def make_releases(top, new, old):
     (where / archive).write_bytes(data)
     where = copy("cut-short")
     (where / archive).write_bytes((where / archive).read_bytes()[:100_000])
-    # As they would be on the web: by version. 0.0.7 has the files of another version.
-    (top / "web-0.1.0").symlink_to("new")
-    (top / "web-0.0.7").symlink_to("new")
-    release(top, "web-0.0.8", patched(top, new, "eight", (b"0.1.0", b"0.0.8")), "0.0.8")
+    # As they would be on the web: by version. One has the files of another version.
+    (top / f"web-{version}").symlink_to("new")
+    (top / f"web-{v['foreign']}").symlink_to("new")
+    release(top, f"web-{v['cut']}", as_version("cut"))
+
+
+def repacked(top, source, name, change):
+    """A copy of a release whose archive has other files, signed again."""
+    out = top / name
+    shutil.copytree(top / source, out)
+    archive = next(out.glob("*.tar.gz"))
+    with tempfile.TemporaryDirectory() as work:
+        subprocess.run(["tar", "xzf", archive, "-C", work], check=True)
+        change(next(Path(work).iterdir()))
+        subprocess.run(["tar", "czf", archive, "-C", work, *os.listdir(work)], check=True)
+    sign(out, top / "key")
 
 
 def with_a_second_service(top):
@@ -138,18 +178,11 @@ def with_a_second_service(top):
     text = (ROOT / "install.sh").read_text()
     assert text.count("UNITS=(blood-source.service)\n") == 1
     (top / "install-two.sh").write_text(text.replace("UNITS=(blood-source.service)\n", "UNITS=(blood-source.service second-test.service)\n"))
+    # It notes which program it started with, and stays.
+    unit = ("[Unit]\nDescription=A second service for a test\n[Service]\n"
+            "ExecStart=/bin/sh -c 'sha256sum < /usr/bin/blood-source > /run/second-test; exec sleep infinity'\n[Install]\nWantedBy=multi-user.target\n")
     for name, program in (("two", "new"), ("two-broken", "broken-late")):
-        out = top / name
-        shutil.copytree(top / program, out)
-        archive = next(out.glob("*.tar.gz"))
-        with tempfile.TemporaryDirectory() as work:
-            subprocess.run(["tar", "xzf", archive, "-C", work], check=True)
-            # It notes which program it started with, and stays.
-            (next(Path(work).iterdir()) / "second-test.service").write_text(
-                "[Unit]\nDescription=A second service for a test\n[Service]\n"
-                "ExecStart=/bin/sh -c 'sha256sum < /usr/bin/blood-source > /run/second-test; exec sleep infinity'\n[Install]\nWantedBy=multi-user.target\n")
-            subprocess.run(["tar", "czf", archive, "-C", work, *os.listdir(work)], check=True)
-        sign(out, top / "key")
+        repacked(top, program, name, lambda files: (files / "second-test.service").write_text(unit))
 
 
 def image(system):
@@ -207,6 +240,7 @@ def main():
         top.chmod(0o755)
         make_releases(top, asked.binary, asked.old)
         with_a_second_service(top)
+        repacked(top, "new", "bad-snippet", lambda files: (files / "sshd/40-blood-source.conf").write_text("NoSuchSetting yes\n"))
         with concurrent.futures.ThreadPoolExecutor(asked.jobs) as pool:
             for _ in pool.map(image, [s for s in systems if s != "machine"]):
                 pass

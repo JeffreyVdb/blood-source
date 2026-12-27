@@ -127,7 +127,7 @@ jobs:
         run: |
           podman load --input dist/*-"$TARGET"-container.tar.gz
           podman run --detach --name blood-source --publish 127.0.0.1:3000:3000 --volume data:/var/lib/blood-source localhost/blood-source
-          for _ in $(seq 50); do curl --fail --silent http://127.0.0.1:3000/readyz && break; sleep 0.2; done
+          curl --fail --silent --show-error --retry 60 --retry-delay 1 --retry-max-time 60 --retry-all-errors http://127.0.0.1:3000/readyz
           podman logs blood-source 2>&1 | grep 'url=http://localhost:3000/setup#'
           podman stop blood-source
 

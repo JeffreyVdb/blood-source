@@ -11,6 +11,8 @@ set -euo pipefail
 dir=$1 key=$2
 [ -d "$dir" ] || die "no such directory: $dir"
 [ -f "$key" ] || die "no such file: $key"
+# From here on this works in the other directory.
+key=$(realpath -- "$key")
 namespace=$(sed -nE 's/^SIGNED_FOR=(.*)/\1/p' "$root/install.sh")
 [ -n "$namespace" ] || die "install.sh does not say what signatures are for"
 

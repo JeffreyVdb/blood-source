@@ -3,6 +3,9 @@
 
     tests/install/container.py --compose "docker compose" --engine docker --image NEW [--old OLD_IMAGE]
 
+The upgrade and the way back are the commands of docs/INSTALL.md, read from there. Only names are other ones,
+"docker" is the engine under test, and instead of pulling and building there is NEW.
+
 NEW and OLD_IMAGE are images made with the Containerfile. With OLD_IMAGE the test begins with that one and
 upgrades. It uses free ports of 127.0.0.1 and a project of its own, and removes what it made.
 """
@@ -13,7 +16,9 @@ import os
 import re
 import socket
 import subprocess
+import shutil
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -34,7 +39,13 @@ class Compose:
     def __init__(self, asked, home):
         self.words, self.engine = asked.compose.split(), asked.engine.split()
         self.port, self.ssh_port = free_port(), free_port()
-        self.env = {**os.environ, "BLOOD_SOURCE_PORT": str(self.port), "BLOOD_SOURCE_SSH_PORT": str(self.ssh_port), "COMPOSE_PROFILES": "ssh"}
+        # A directory as somebody has it after cloning, where commands may write to .env.
+        self.site = home / "site"
+        self.site.mkdir()
+        shutil.copy(ROOT / "compose.yaml", self.site)
+        self.image = f"localhost/{PROJECT}"
+        self.new = asked.image
+        self.env = {**os.environ, "BLOOD_SOURCE_IMAGE": self.image, "BLOOD_SOURCE_PORT": str(self.port), "BLOOD_SOURCE_SSH_PORT": str(self.ssh_port), "COMPOSE_PROFILES": "ssh"}
         self.web = f"http://localhost:{self.port}"
         self.git_env = {
             "PATH": os.environ["PATH"], "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
@@ -49,7 +60,7 @@ class Compose:
         return r
 
     def __call__(self, *words, **more):
-        return self.run(*self.words, "-p", PROJECT, *words, cwd=ROOT, env=self.env, **more)
+        return self.run(*self.words, "-p", PROJECT, *words, cwd=self.site, env=self.env, **more)
 
     def server(self, *words, **more):
         """A command of the program, in the container of the server."""
@@ -76,9 +87,9 @@ class Compose:
             return None, ""
 
     def up(self, image):
-        self.env["BLOOD_SOURCE_IMAGE"] = image
+        self.run(*self.engine, "tag", image, self.image)
         began = time.monotonic()
-        self("up", "-d", "--no-build", "blood-source")
+        self("up", "-d", "--no-build", "--force-recreate", "blood-source")
         self.wait_until(lambda: self.ask("/readyz")[0] == 200)
         return time.monotonic() - began
 
@@ -87,6 +98,27 @@ class Compose:
         while not true():
             assert time.monotonic() < end, "waited in vain"
             time.sleep(0.1)
+
+    def documented(self, number, backup=""):
+        """Runs one of the blocks of commands about upgrades in docs/INSTALL.md, as it stands there."""
+        text = (ROOT / "docs/INSTALL.md").read_text()
+        text = text[text.index("### Upgrade the container"):]
+        block = re.findall(r"```sh\n(.*?)```", text[:text.index("\n### ", 5)], re.S)[number]
+        block = re.sub(r"blood-source-\d{8}T\d{9}Z", Path(backup).name, block)
+        block = block.replace("localhost/blood-source", self.image).replace("blood-source_data", f"{PROJECT}_data")
+        tools = self.site / ".tools"
+        tools.mkdir(exist_ok=True)
+        engine, compose = ([shutil.which(w[0]), *w[1:]] for w in (self.engine, self.words))
+        (tools / "docker").write_text(f"""#!/bin/sh
+if [ "$1 $2" = "compose build" ]; then exec {' '.join(engine)} tag {self.new} {self.image}; fi
+if [ "$1" = compose ]; then shift; exec {' '.join(compose)} -p {PROJECT} "$@"; fi
+exec {' '.join(engine)} "$@"
+""")
+        (tools / "git").write_text('#!/bin/sh\n[ "$*" = pull ]\n')
+        for tool in tools.iterdir():
+            tool.chmod(0o755)
+        r = self.run("bash", "-c", block, cwd=self.site, env={**self.env, "PATH": f"{tools}:{os.environ['PATH']}"})
+        return r.stdout + r.stderr
 
     def git(self, *words, **more):
         return self.run("git", *words, env=self.git_env, **more).stdout
@@ -178,34 +210,67 @@ def test(c, asked, home):
     c.up(asked.old or asked.image)
     there()
 
-    # As docs/INSTALL.md has it: a backup with the old version, a look at it, then the new version.
-    made = json.loads(c.server("backup", "/var/backups/blood-source", "--json"))["path"]
-    c.server("backup", "verify", made)
-    if asked.old:
-        print(f"        upgraded and ready after {c.up(asked.image):.1f} s")
-        c("up", "-d", "--no-build", "ssh")
-        assert "updated the database" in c.logs()
-        c.wait_until(lambda: c.logs("ssh").count("Server listening") > 0, 30)
-        there()
+    # The upgrade, while somebody pushes all the time.
+    old_id = json.loads(c.run(*c.engine, "inspect", c.container()).stdout)[0]["Image"]
+    acknowledged, stop = {}, threading.Event()
 
-    def healthy():
-        said = json.loads(c.run(*c.engine, "inspect", c.container()).stdout)[0]["State"]
+    def pushing():
+        c.git("clone", "-q", work, home / "pushing")
+        while not stop.is_set():
+            name = f"refs/heads/p{len(acknowledged)}"
+            c.git("-C", home / "pushing", "commit", "-q", "--allow-empty", "-m", name)
+            new = c.git("-C", home / "pushing", "rev-parse", "HEAD").strip()
+            if c.run("git", "-C", home / "pushing", "push", "-q", "--force", http, f"HEAD:{name}", env=c.git_env, ok=None).returncode == 0:
+                acknowledged[name] = new
+            else:
+                time.sleep(0.05)
+
+    def all_of(wanted):
+        refs = dict(reversed(line.split()) for line in c.git("ls-remote", http, "refs/heads/p*").splitlines())
+        missing = {name for name in wanted if refs.get(name) != wanted[name]}
+        assert not missing, f"{len(missing)} of {len(wanted)} acknowledged pushes are gone"
+
+    pusher = threading.Thread(target=pushing)
+    pusher.start()
+    try:
+        c.wait_until(lambda: len(acknowledged) > 5)
+        said = c.documented(0)
+        at_the_stop = dict(acknowledged)
+        assert c.ask("/readyz")[0] is None, "the server still takes pushes after its last backup"
+        made = re.search(r"/var/backups/blood-source/blood-source-\d{8}T\d{9}Z", said)[0]
+        c.documented(1, made)
+        c.wait_until(lambda: len(acknowledged) > len(at_the_stop) + 5)
+    finally:
+        stop.set()
+        pusher.join()
+    if asked.old:
+        assert "updated the database" in c.logs()
+        assert json.loads(c.run(*c.engine, "inspect", c.container()).stdout)[0]["Image"] != old_id, "it is still the old version"
+    c.wait_until(lambda: c.logs("ssh").count("Server listening") > 0, 30)
+    there()
+    all_of(acknowledged)
+    print(f"        upgraded: {len(at_the_stop)} pushes acknowledged before it stopped, {len(acknowledged)} at the end, none lost")
+
+    def healthy(service="blood-source"):
+        said = json.loads(c.run(*c.engine, "inspect", c.container(service)).stdout)[0]["State"]
         return said.get("Health", said.get("Healthcheck", {})).get("Status") == "healthy"
 
     c.run(*c.engine, "exec", c.container(), "/usr/libexec/blood-source/healthcheck")
     c.wait_until(healthy)
+    c.wait_until(lambda: healthy("ssh"))
 
-    # Going back: a new volume for the data, the backup into it, and the version that made it.
-    c("down")
-    volume = next(v for v in c.run(*c.engine, "volume", "ls", "--format", "{{.Name}}").stdout.split() if v == f"{PROJECT}_data")
-    c.run(*c.engine, "volume", "rm", volume)
-    c.env["BLOOD_SOURCE_IMAGE"] = asked.old or asked.image
-    c("run", "--rm", "--no-deps", "-T", "blood-source", "restore", made)
-    c.up(asked.old or asked.image)
-    c("up", "-d", "--no-build", "ssh")
+    # Back to the old version, with everything up to the moment when it stopped.
+    c.documented(2, made)
+    assert json.loads(c.run(*c.engine, "inspect", c.container()).stdout)[0]["Image"] == old_id
     c.wait_until(lambda: "Server listening" in c.logs("ssh"), 30)
     # Its host keys are the same, or ssh would refuse them here.
     there()
+    all_of(at_the_stop)
+    # And what the new version got since is still there, in the volume that nobody touched.
+    c("down")
+    (c.site / ".env").unlink()
+    c.up(asked.image)
+    all_of(acknowledged)
 
 
 def main():
@@ -228,6 +293,12 @@ def main():
             raise
         finally:
             c("down", "--volumes", ok=None)
+            volumes = c.run(*c.engine, "volume", "ls", "--format", "{{.Name}}").stdout.split()
+            for volume in volumes:
+                if volume.startswith(PROJECT + "_"):
+                    c.run(*c.engine, "volume", "rm", volume, ok=None)
+            for tag in ("latest", "before"):
+                c.run(*c.engine, "rmi", f"{c.image}:{tag}", ok=None)
 
 
 if __name__ == "__main__":
