@@ -236,12 +236,25 @@ test "a line with an SPDX identifier counts" {
         ("SPDX-License-Identifier: MIT AND LicenseRef-Mine\n", "custom MIT"),
         ("SPDX-License-Identifier:\n", "custom"),
         ("SPDX-License-Identifier: MIT\n\nNot for commercial use.\n", "custom MIT"),
+        // What stands before the tag could change what it says.
+        ("Not for commercial use. SPDX-License-Identifier: MIT\n", "custom MIT"),
+        (" ;; * SPDX-License-Identifier: MIT\n", "MIT"),
         ("MIT\n", "custom"),
         ("See https://opensource.org/licenses/MIT\n", "custom"),
         (" \n\t***\n", "empty"),
     ] { std.test.assert_eq(text, show(read("LICENSE.md", text)), want) }
     let .Known(found) = read_text("SPDX-License-Identifier: MIT") else { return assert false }
     assert found[0].evidence == .Tag
+    // Nobody read the rest of a file that is too long.
+    std.test.assert_eq("long", show(read_text("${std.text.repeat(" ", MOST_BYTES)}Not for commercial use")), "custom")
+}
+
+test "licences are in the order of the file, however they are named" {
+    provide { std.sys.Host } {
+        let mit = text_of("MIT")
+        std.test.assert_eq("tag first", show(read_text("SPDX-License-Identifier: Apache-2.0\n\n$mit")), "Apache-2.0 MIT")
+        std.test.assert_eq("tag last", show(read_text("$mit\nSPDX-License-Identifier: Apache-2.0\n")), "MIT Apache-2.0")
+    }
 }
 
 test "the Business Source License comes with what its author filled in" {
@@ -288,6 +301,7 @@ test "nothing settles a contradiction between only and or later" {
             .Known(found) => { assert found.len() == 1 && found[0].said == .Both && found[0].said.code() != "" },
             _ => { assert false },
         }
+        std.test.assert_eq("name against tag", show(read("GPL-3.0-only.txt", "SPDX-License-Identifier: GPL-3.0-or-later")), "GPL-3.0")
     }
 }
 

@@ -2,7 +2,9 @@
 namespace bs.browse
 
 /// More files are not looked at. Only `LICENSES/` could have so many.
-priv const MOST_LICENCE_FILES: u64 = 60
+/// So many are read. The others are listed as custom licences, because nobody looked at them.
+pub const MOST_LICENCE_FILES: u64 = 60
+priv const MOST_LISTED: u64 = 100
 /// `bs.licences` reads no more, but wants to know that there is more.
 pub const LICENCE_BYTES: u64 = 262_145
 
@@ -61,11 +63,15 @@ priv fn find_licences(p: Place, commit: bs.vcs.ObjectId) -> Licences needs { Rea
     }
     // Those at the top first: they are what somebody reads first.
     let sorted: Vec<(bs.vcs.TreePath, Entry)> = []
-    for deep in [false, true] { for one in asked { if one.0.lossy().contains("/") == deep && sorted.len() < MOST_LICENCE_FILES { sorted.push(one.clone()) } } }
+    for deep in [false, true] { for one in asked { if one.0.lossy().contains("/") == deep && sorted.len() < MOST_LISTED { sorted.push(one.clone()) } } }
 
     let readings: Vec<bs.licences.Reading> = []
     let files: Vec<LicenceFile> = []
     for (at, e) in sorted {
+        if files.len() >= MOST_LICENCE_FILES {
+            files.push(LicenceFile { path: at.lossy(), link: encoded(at.bytes()), id: e.id.clone(), reading: "custom", licences: [] })
+            continue
+        }
         let .Some((_, end)) = follow(p, commit, at, e)? else { continue }
         let id = id_in(end)?
         let part = bs.files.read(p.git, id, LICENCE_BYTES)?

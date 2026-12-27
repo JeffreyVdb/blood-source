@@ -113,6 +113,10 @@ test "footnotes" {
     assert std.text.contains(safe("a[^1]\n\n[^1]:\n        code"), "<pre class=\"code\"><code>code\n</code></pre>")
     // In a block of code they are text.
     same(safe("```\n[^1]: x\n```\n[^1]"), "<pre class=\"code\"><code>[^1]: x\n</code></pre>\n<p>[^1]</p>\n")
+    // In HTML whose content is taken as it is, too.
+    same(safe("<PRE>\n[^a]: example\n</pre>"), "<pre>\n[^a]: example\n</pre>\n")
+    assert std.text.contains(safe("<pre>\n\n[^a]: x\n</pre>\n\nb[^a]\n\n[^a]: y"), "[^a]: x\n</pre>")
+    assert !std.text.contains(safe("b[^a]\n\n<!--\n[^a]: x\n-->\n"), "footnote")
 }
 
 test "HTML as READMEs use it" {

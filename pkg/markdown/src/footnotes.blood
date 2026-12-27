@@ -61,11 +61,18 @@ priv fn split_notes(source: str) -> Option<(str, Notes, str)> {
     let blanks: u64 = 0
     // The fence of an open block of code outside the definitions.
     let fence: (u8, u64) = (0, 0)
+    // What ends the block of HTML whose content is not Markdown, such as `<pre>`, or nothing outside one.
+    let html_end: [u8] = b""
     let next: u64 = 0
     while next < s.len {
         let from = next
         next = std.num.min(std.bytes.find_byte(s, from, s.len, 10) + 1, s.len)
         let line = s[from..next]
+        if html_end.len > 0 {
+            rest.push_bytes(line)
+            if has_any_case(line, html_end) { html_end = b"" }
+            continue
+        }
         let i: u64 = 0
         while at(line, i) == ' ' { i += 1 }
         let deep = i >= 4 || at(line, i) == '\t'
@@ -103,6 +110,10 @@ priv fn split_notes(source: str) -> Option<(str, Notes, str)> {
         }
         rest.push_bytes(line)
         if deep { continue }
+        if fence.0 == 0 {
+            let end = end_of_raw(line[i..line.len])
+            if end.len > 0 && !has_any_case(line, end) { html_end = end; continue }
+        }
         let c = at(line, i)
         if c == '`' || c == '~' {
             let n: u64 = 0
@@ -124,6 +135,29 @@ priv fn split_notes(source: str) -> Option<(str, Notes, str)> {
         all[k].body = move marked
     }
     .Some((text.into_str_lossy(), Notes { all, order: [] }, links.into_str_lossy()))
+}
+
+/// What ends the block of HTML that begins with this line, if its content is taken as it is: the first two
+/// kinds of CommonMark. The others end at an empty line, before which no definition can stand alone.
+priv fn end_of_raw(line: [u8]) -> [u8] {
+    if std.bytes.starts_with(line, b"<!--") { return b"-->" }
+    let kinds: [([u8], [u8]); 4] = [(b"<pre", b"</pre>"), (b"<script", b"</script>"), (b"<style", b"</style>"), (b"<textarea", b"</textarea>")]
+    for (begin, end) in kinds {
+        let c = at(line, begin.len)
+        if line.len >= begin.len && has_any_case(line[0..begin.len], begin) && (c <= ' ' || c == '>') { return end }
+    }
+    b""
+}
+
+/// Whether `s` has `word`, which is in lower case, in any case.
+priv fn has_any_case(s: [u8], word: [u8]) -> bool {
+    if s.len < word.len { return false }
+    for from in 0..s.len - word.len + 1 {
+        let i: u64 = 0
+        while i < word.len && (s[from + i] == word[i] || (s[from + i] >= 'A' && s[from + i] <= 'Z' && s[from + i] + 32 == word[i])) { i += 1 }
+        if i == word.len { return true }
+    }
+    false
 }
 
 /// Whether a line that is not indented ends the paragraph of a definition.

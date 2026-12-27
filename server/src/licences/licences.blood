@@ -59,11 +59,18 @@ pub struct Together {
 pub fn read(name: str, content: [u8]) -> Reading {
     let bytes = readable(content)
     let w = words_of(bytes)
-    if word_count(w) == 0 { return .Empty }
+    // Nobody looked at the rest of a longer file, so it is not empty either.
+    if word_count(w) == 0 { return if content.len() > MOST_BYTES { .Custom { contains: [] } } else { .Empty } }
 
     let found: Vec<Found> = []
     let all = matches(w)
+    let tags = read_tags(bytes)
+    let next_tag: u64 = 0
     for m in all {
+        while next_tag < tags.found.len() && tags.found[next_tag].0 <= number(w.lines, m.from) {
+            add_found(mut found, tags.found[next_tag].1)
+            next_tag += 1
+        }
         let f = FINGERPRINTS[m.fingerprint]
         match f.kind {
             .Text => add_found(mut found, .{ licence: f.licence, said: f.said, evidence: .Text }),
@@ -76,11 +83,11 @@ pub fn read(name: str, content: [u8]) -> Reading {
             .Preface => {},
         }
     }
-    let tags = read_tags(bytes)
-    for tag in tags.found { add_found(mut found, tag) }
+    for i in next_tag..tags.found.len() { add_found(mut found, tags.found[i].1) }
     if from_spdx(without_ending(name)) is .Some(named) {
         for f in mut found {
-            if f.licence == named.licence && f.said == .Unsaid { f.said = named.said }
+            if f.licence != named.licence || named.said == .Unsaid || f.said == named.said { continue }
+            f.said = if f.said == .Unsaid { named.said } else { .Both }
         }
     }
     let known = !found.is_empty() && !tags.strange && content.len() <= MOST_BYTES && rest_is_harmless(w, all, tags.lines, found)
@@ -166,10 +173,11 @@ priv fn ends_with_any_case(text: str, end: str) -> bool {
 
 /// What the lines with `SPDX-License-Identifier` say.
 priv struct Tags {
-    found: Vec<Found>,
+    /// With the line of each.
+    found: Vec<(u64, Found)>,
     /// The lines they are on.
     lines: Vec<u64>,
-    /// One of them names a licence or an exception that we do not know.
+    /// One of them names a licence or an exception that we do not know, or has words before the tag.
     strange: bool,
 }
 
@@ -189,7 +197,9 @@ priv fn read_tags(d: [u8]) -> Tags {
                 return tags
             }
             tags.lines.push(line)
-            read_expression(mut tags, d[at + TAG.len()..end])
+            // Before it may be the sign of a comment, and no word: that could change what the tag says.
+            for i in from..at { if is_letter(byte_at(d, i)) || byte_at(d, i) >= 0x80 { tags.strange = true } }
+            read_expression(mut tags, line, d[at + TAG.len()..end])
         }
         from = end + 1
         line += 1
@@ -198,7 +208,7 @@ priv fn read_tags(d: [u8]) -> Tags {
 }
 
 /// Reads an expression such as `MIT OR Apache-2.0`. An exception makes a licence another one, so it is strange.
-priv fn read_expression(mut tags: Tags, rest: [u8]) {
+priv fn read_expression(mut tags: Tags, line: u64, rest: [u8]) {
     let names: u64 = 0
     let id = std.bytes.Bytes.new()
     for i in 0..=rest.len() {
@@ -214,7 +224,10 @@ priv fn read_expression(mut tags: Tags, rest: [u8]) {
         names += 1
         if from_spdx(name) is .Some(found) {
             // In a tag SPDX gives the short form a meaning: "GPL-2.0" is defined as version 2 only.
-            add_found(mut tags.found, if found.said == .Unsaid { .{ said: .Only, ..found } } else { found })
+            let one: Found = if found.said == .Unsaid { .{ said: .Only, ..found } } else { found }
+            let is_new = true
+            for old in tags.found { if old.1 == one { is_new = false } }
+            if is_new { tags.found.push((line, one)) }
         } else {
             tags.strange = true
         }

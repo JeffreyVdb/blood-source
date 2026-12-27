@@ -302,7 +302,8 @@ priv fn licence(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.
     let found = bs.web.from_git(try bs.browse.licences(s.place, here.commit))?
     let files: Vec<LicenceText> = []
     for f in found.files {
-        let (text, is_cut) = bs.web.from_git(try bs.browse.licence_text(s.place, f))?
+        // The page has the texts of those that were read. The others are a link.
+        let (text, is_cut) = if files.len() < bs.browse.MOST_LICENCE_FILES { bs.web.from_git(try bs.browse.licence_text(s.place, f))? } else { ("", true) }
         files.push(LicenceText { path: f.path.clone(), link: f.link.clone(), reading: f.reading.clone(), licences: f.licences.clone(), text, complete: !is_cut })
     }
     bs.web.page.reply(mut call, LicencePage { page: "licence", repo: s.repo, point: .Some(here.point), licences: found.licences, files })?

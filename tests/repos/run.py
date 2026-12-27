@@ -385,6 +385,19 @@ class Files(Case):
         self.assertEqual(git(where, "fsck", "--strict", "--no-dangling"), "")
         self.assertEqual(git(where, "log", "-1", "--format=%an <%ae>", "main"), "bob <bob@example.com>")
 
+    def test_licence_files_that_nobody_reads(self):
+        self.create()
+        self.ask("bob", "POST", "repos/bob/tool/contents", {"files": [
+            {"operation": "create", "path": f"LICENSES/{n:03}.txt", "content": b64("SPDX-License-Identifier: MIT")} for n in range(61)]}, 201, "FilesResponse")
+        status, answer, _ = self.raw(None, "GET", "/api/blood-source/v1/repos/bob/tool/licences")
+        self.assertEqual(status, 200)
+        found = json.loads(answer)
+        # 60 are read. The last one is not left out: it could say anything.
+        self.assertEqual([one["id"] for one in found["licences"]], ["MIT"])
+        self.assertEqual([f["reading"] for f in found["files"]], ["known"] * 60 + ["custom"])
+        status, answer, _ = self.raw(None, "GET", "/api/blood-source/v1/page/bob/tool/licence")
+        self.assertEqual([status, len(json.loads(answer)["files"])], [200, 61])
+
     def test_an_account_without_a_confirmed_address(self):
         self.create()
         self.admin("person", "create", "nomail", "--password-stdin", stdin=accounts.PASSWORD)
