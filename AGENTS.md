@@ -31,7 +31,7 @@ Read before you start:
 
 ## Blood
 
-Blood 0.0.24 is pinned in `workspace.blood`; the `blood` command switches to it by itself. `blood guide` explains the language, `blood guide std` the library, `blood guide traps` what goes wrong. Blood is pre-alpha: write a small probe before you rely on something.
+Blood 0.0.25 is pinned in `workspace.blood`; the `blood` command switches to it by itself. `blood guide` explains the language, `blood guide std` the library, `blood guide traps` what goes wrong. Blood is pre-alpha: write a small probe before you rely on something.
 
 What cost us time:
 
