@@ -447,13 +447,13 @@ jobs:
       - run: scripts/check external
 
   run-background-arm64:
-    name: Run webhooks, tasks (linux-arm64)
+    name: Run webhooks, tasks, all together (linux-arm64)
     needs: [build-arm64, helpers-arm64]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     env:
       TARGET: linux-arm64
-      EXTERNAL_SUITES: hooks tasks
+      EXTERNAL_SUITES: hooks tasks whole
       BLOOD_SOURCE_HOOK_SERVER: ${{ github.workspace }}/build/helpers/hook_server
       BLOOD_SOURCE_TASK_SERVER: ${{ github.workspace }}/build/helpers/task_server
     steps:
@@ -640,13 +640,13 @@ jobs:
       - run: scripts/check external
 
   run-background-x64:
-    name: Run webhooks, tasks (linux-x64)
+    name: Run webhooks, tasks, all together (linux-x64)
     needs: [build-x64, helpers-x64]
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
       TARGET: linux-x64
-      EXTERNAL_SUITES: hooks tasks
+      EXTERNAL_SUITES: hooks tasks whole
       BLOOD_SOURCE_HOOK_SERVER: ${{ github.workspace }}/build/helpers/hook_server
       BLOOD_SOURCE_TASK_SERVER: ${{ github.workspace }}/build/helpers/task_server
     steps:
