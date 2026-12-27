@@ -83,6 +83,10 @@ priv fn work(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind: Ki
         }
         require_space(repo, kind)?
         if kind == .Full {
+            let lender = bs.repositories.borrower(l, "") catch { e => fail from_system("look for borrowed objects", e) }
+            if lender is .Some(other) {
+                fail Trouble.Broken { reason: "$other borrows objects from another repository (objects/info/alternates), so nothing can be deleted for good. Run \"git repack -ad\" in it and remove that file." }
+            }
             let since = bs.db.now() - KEEP_DAYS * bs.db.DAY
             drop_kept(repo, since)?
             let replaced = bs.vcs.VersionControl.repack_all(repo, since / 1000)?

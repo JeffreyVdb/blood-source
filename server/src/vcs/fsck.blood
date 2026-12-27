@@ -7,6 +7,8 @@ pub enum FsckKind {
     Full,
     /// Only whether everything that the refs lead to is there. Much faster.
     Connectivity,
+    /// Reads every byte of the objects that have a file of their own, which [[Connectivity]] does not.
+    Loose,
 }
 
 @derive(Copy, Eq, Show)
@@ -37,7 +39,7 @@ priv const MOST_FINDINGS: u64 = 1000
 
 /// Checks the repository. An empty list means that all is well.
 priv fn check_repository(repo: Repository, kind: FsckKind) -> Vec<Finding> needs { Machine } fails { Error } {
-    let args: Vec<str> = ["fsck", "--full", "--no-dangling", "--no-progress"]
+    let args: Vec<str> = ["fsck", "--no-dangling", "--no-progress", if kind is .Loose { "--no-full" } else { "--full" }]
     if kind is .Connectivity { args.push("--connectivity-only") }
     let cmd = Command { args, slot: .Long, limit_ms: LONG_MS }
     let done = attempt(repo, cmd, [], MOST_OUTPUT)?
@@ -47,8 +49,10 @@ priv fn check_repository(repo: Repository, kind: FsckKind) -> Vec<Finding> needs
             if finding_in(bs.system.without_hazards(std.text.from_utf8_lossy(line))) is .Some(f) && out.len() < MOST_FINDINGS { out.push(f) }
         }
     }
-    // Never say that all is well when Git does not.
-    if done.code != 0 && out.is_empty() {
+    // Never say that all is well when Git does not. The code is a sum: 1 stands for objects, which can
+    // be no more than malformed, and everything else for something that is lost.
+    let explained = out.any({ f => f.is_error }) || (done.code == 1 && out.any({ f => f.kind is .Malformed }))
+    if done.code != 0 && !explained {
         let failure = failure_of(repo, cmd, done)
         if failure is .NoRepository { .. } { fail failure }
         out.push(Finding { kind: .Other, is_error: true, object: .None, detail: "git fsck ended with ${done.code}: ${detail_of(done.errors)}" })

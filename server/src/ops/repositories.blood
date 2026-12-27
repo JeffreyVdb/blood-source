@@ -110,6 +110,14 @@ priv struct Older {
     /// Repositories that were damaged in it. Their files are what its manifest says, damage included,
     /// so nothing of them is linked.
     damaged: std.Set<str>,
+    /// How many files with objects each repository has in it.
+    counts: std.Map<str, u64>,
+}
+
+/// The directory of the repository that a file with objects in a backup belongs to.
+priv fn owner_of(path: str) -> Option<str> {
+    let at = path.find(".git/objects/") ?? return .None
+    .Some(path[0..at + 4].clone())
 }
 
 /// `names` are the backups that were there when this one began.
@@ -122,10 +130,14 @@ priv fn find_older(target: str, names: Vec<str>, instance: str) -> Option<Older>
         let m = read_manifest(dir) catch { Unusable { .. } => continue }
         if m.instance != instance { continue }
         let files: std.Map<str, File> = std.Map.new()
-        for f in m.files { files.insert(f.path.clone(), f.clone()) }
+        let counts: std.Map<str, u64> = std.Map.new()
+        for f in m.files {
+            files.insert(f.path.clone(), f.clone())
+            if owner_of(f.path) is .Some(r) { counts.insert(r.clone(), (counts.lookup(r) ?? 0) + 1) }
+        }
         let damaged: std.Set<str> = std.Set.new()
         for d in m.damaged { damaged.insert(d.path.clone()) }
-        return .Some(Older { dir, files, damaged })
+        return .Some(Older { dir, files, damaged, counts })
     }
     .None
 }
@@ -160,7 +172,7 @@ priv fn copy_repositories(from: bs.store.Layout, to: str, older: Option<Older>, 
                 let Taken { changed, broken } = copy_repository(job, older, mut out)?
                 if broken is .None {
                     let known = known_refs(database, r.id) catch { e => fail unreadable_copy(e, nothing) }
-                    let wrong = problems_of(job.to(), known, if changed { .Some(.Connectivity) } else { .None })
+                    let wrong = problems_of(job.to(), known, if changed { [.Connectivity, .Loose] } else { [] })
                     if !wrong.is_empty() { broken = .Some(wrong[0].clone()) }
                 }
                 if broken is .Some(reason) { out.damaged.push(Damaged { path: r.path(), name: "${r.owner}/${r.name}", reason: reason.clone() }) }
@@ -235,10 +247,14 @@ priv fn copy_repository(job: Job, older: Option<Older>, mut out: Copied) -> Take
             return taken
         },
     }
+    let linked: u64 = 0
     for name in files {
         let dir = std.path.parent("${job.to()}/$name") ?? job.to()
         if !std.sys.Fs.exists(dir)? { std.sys.Fs.create_dir_mode(dir, PRIVATE_DIR)? }
-        if take_file(job, name, older, mut out, mut taken.broken)? { taken.changed = true }
+        if take_file(job, name, older, mut out, mut taken.broken)? { taken.changed = true } else { linked += 1 }
+    }
+    // Something that the older backup had is gone. Maintenance does that, and so does a failing disk.
+    if older is .Some(o) && (o.counts.lookup(job.below) ?? 0) != linked { taken.changed = true
     }
     taken
 }
@@ -255,7 +271,11 @@ priv fn take_file(job: Job, name: str, older: Option<Older>, mut out: Copied, mu
         }
     }
     match try copy_file(from, to, false) {
-        .Ok(d) => out.files.push(File { path, size: d.size, sha256: d.sha256 }),
+        .Ok(d) => {
+            out.files.push(File { path, size: d.size, sha256: d.sha256 })
+            // Git only looks into packs when it needs an object, so this is the moment to find out.
+            if name.starts_with("objects/pack/") && !has_true_end(to)? { broken = .Some("$name is damaged: it does not have the content that its last bytes are the hash of.") }
+        },
         .Err(e) => {
             if e.path == to { fail e }
             remove_quietly_file(to)
@@ -279,6 +299,21 @@ priv fn link_same(from: str, old: str, had: File, to: str) -> bool needs { std.s
     if (try digest(to)) is .Ok(d) && d.size == had.size && d.sha256 == had.sha256 { return true }
     std.sys.Fs.remove(to)?
     false
+}
+
+/// Whether the last 20 bytes of a file of a pack are the SHA-1 of the rest, as Git makes them.
+priv fn has_true_end(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let size = std.sys.Fs.stat(path)?.len
+    if size <= 20 { return false }
+    let hash = std.crypto.Sha1.new()
+    let (at, end) = (0u64, std.bytes.Bytes.new())
+    let _ = read_through<std.sys.IoError>(path) { chunk =>
+        let rest = std.num.min(chunk.len(), std.u64.saturating_sub(size - 20, at))
+        hash.update(chunk[0..rest])
+        end.push_bytes(chunk[rest..chunk.len()])
+        at += chunk.len()
+    }?
+    std.enc.hex_str(hash.finish()) == std.enc.hex_str(end)
 }
 
 /// The end of a file, where Git puts the hash of the rest.
@@ -397,14 +432,14 @@ priv fn read_refs(list: [u8]) -> Vec<(str, str)> {
     out
 }
 
-/// What is wrong with the repository in `dir`, which nobody changes: with its objects, if `kind`
-/// says how to look at them, and with its refs, compared with those that the database knows. Newer ones
+/// What is wrong with the repository in `dir`, which nobody changes: with its objects, looked at in
+/// each of the ways in `kinds`, and with its refs, compared with those that the database knows. Newer ones
 /// are fine, because the database was copied first. Lost ones are not.
-priv fn problems_of(dir: str, known: Vec<KnownRef>, kind: Option<bs.vcs.FsckKind>) -> Vec<str> needs { bs.vcs.VersionControl } {
+priv fn problems_of(dir: str, known: Vec<KnownRef>, kinds: Vec<bs.vcs.FsckKind>) -> Vec<str> needs { bs.vcs.VersionControl } {
     let repo = bs.vcs.Repository.at(dir)
     let out: Vec<str> = []
     try {
-        if kind is .Some(how) {
+        for how in kinds {
             let errors = [f.detail.clone() for f in bs.vcs.VersionControl.fsck(repo, how)? if f.is_error]
             for i in 0..std.num.min(errors.len(), 3) { out.push("Git says: ${errors[i]}.") }
             if errors.len() > 3 { out.push("Git found ${errors.len() - 3} more errors in it.") }
@@ -511,7 +546,7 @@ priv fn check_repositories(m: Manifest, restored: bs.store.Layout, purpose: Purp
             }
             let known = known_refs(restored.database, r.id) catch { e => return ["The refs in the database cannot be read: ${bs.store.describe_failure(e)}"] }
             let kind: bs.vcs.FsckKind = if purpose == .Check { .Full } else { .Connectivity }
-            for p in problems_of(std.path.join(restored.root, r.path()), known, .Some(kind)) { out.push("The repository ${titled(r)} is damaged. $p") }
+            for p in problems_of(std.path.join(restored.root, r.path()), known, [kind]) { out.push("The repository ${titled(r)} is damaged. $p") }
         }
     }
     out

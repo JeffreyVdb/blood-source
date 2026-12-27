@@ -8,6 +8,7 @@ import stat
 import subprocess
 import threading
 import time
+import zlib
 
 import harness as h
 import ops
@@ -291,6 +292,61 @@ def a_damaged_repository_does_not_keep_the_others_out():
     return with_data(test)
 
 
+def damage_since_the_last_backup():
+    """Every way in which only the objects changed: the older backup may be the last whole one."""
+
+    def lose_an_index(r):
+        os.remove(f"{r.path}/objects/pack/{repos.packs(r.path)[0][:-5]}.idx")
+
+    def lose_a_pack(r):
+        for ending in ("pack", "idx", "rev"):
+            os.remove(f"{r.path}/objects/pack/{repos.packs(r.path)[0][:-5]}.{ending}")
+
+    def swap_loose(r):
+        """A file that Git can unpack, with the content of another object."""
+        ids = repos.git("-C", r.path, "rev-list", "--objects", "--no-object-names", "--filter=object:type=blob", "--filter-provided-objects", "main").split()
+        path = f"{r.path}/objects/{ids[0][:2]}/{ids[0][2:]}"
+        os.chmod(path, 0o600)
+        with open(path, "wb") as f:
+            f.write(zlib.compress(b"blob 3\0bad"))
+
+    def change_a_new_pack(r):
+        before = set(repos.packs(r.path))
+        r.commit(60)
+        r.push()
+        new = f"{r.path}/objects/pack/{(set(repos.packs(r.path)) - before).pop()}"
+        os.chmod(new, 0o600)
+        with open(new, "r+b") as f:
+            f.seek(os.path.getsize(new) // 2)
+            byte = f.read(1)
+            f.seek(-1, 1)
+            f.write(bytes([byte[0] ^ 1]))
+
+    def test(top, data, there):
+        for r, harm in zip(there, (lose_an_index, lose_a_pack, swap_loose, change_a_new_pack)):
+            if harm is swap_loose:
+                # Every object gets a file of its own.
+                for name in repos.packs(r.path):
+                    pack = f"{r.path}/objects/pack/{name}"
+                    shutil.move(pack, f"{top}/{name}")
+                    for ending in ("idx", "rev"):
+                        os.remove(f"{pack[:-5]}.{ending}")
+                    with open(f"{top}/{name}", "rb") as f:
+                        subprocess.run(["git", "-C", r.path, "unpack-objects", "-q"], stdin=f, check=True, env=repos.GIT)
+            target = f"{top}/{harm.__name__}"
+            os.mkdir(target)
+            whole = ops.answer("backup", target, "--data", data)
+            assert not whole["damaged"], whole
+            harm(r)
+            made = ops.answer("backup", target, "--data", data, "--keep", "1", code=3)
+            assert [d["name"] for d in made["damaged"]] == [f"ann/{r.name}"] and made["deleted"] == [], (harm.__name__, made)
+            assert ops.answer("backup", "verify", whole["path"])["ok"]
+            shutil.rmtree(r.path)
+            shutil.copytree(f"{whole['path']}/{r.below}", r.path)
+
+    return with_data(test, ("one", "two", "three", "four"))
+
+
 def the_format_of_phase_1():
     """tests/ops/phase1/backup was made by the program of phase 1."""
     with h.scratch() as top:
@@ -349,4 +405,4 @@ def a_missing_git_makes_no_backup():
 
 if __name__ == "__main__":
     h.main([beside_pushes, what_is_in_it, packs_are_stored_once, damage_is_found, verify_asks_git_and_the_database,
-            a_damaged_repository_does_not_keep_the_others_out, the_format_of_phase_1, killed_at_any_moment, a_missing_git_makes_no_backup])
+            a_damaged_repository_does_not_keep_the_others_out, damage_since_the_last_backup, the_format_of_phase_1, killed_at_any_moment, a_missing_git_makes_no_backup])

@@ -171,3 +171,46 @@ test "fsck finds what is missing, damaged and wrong" {
         }
     }
 }
+
+test "an object whose file has other content is found without reading the packs" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1"), write_file(path("b"), "2")])?
+            VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
+            assert VersionControl.fsck(repo, .Loose)?.is_empty()
+            let files = VersionControl.directory(repo, one, TreePath.top(), 9)?.entries
+            let place = [ "${repo.dir}/objects/${f.id.hex()[0..2]}/${f.id.hex()[2..40]}" for f in files ]
+            std.sys.Fs.remove(place[0])?
+            std.sys.Fs.write(place[0], std.sys.Fs.read(place[1])?)?
+            assert VersionControl.fsck(repo, .Connectivity)?.is_empty()
+            assert VersionControl.fsck(repo, .Loose)?.any({ f => f.is_error })
+        }
+    }
+}
+
+test "a tag or a file is reachable only if a ref leads to itself" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
+            VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
+            let who = Person { name: Text.of("t"), email: Text.of("t@example.org"), seconds: 1, zone: 0 }
+            let name = must(RefName.tag("v1"))?
+            let tag = VersionControl.write_tag(repo, NewTag { name: name.clone(), target: one, kind: .Commit, tagger: who.clone(), message: "x" })?
+            let outer = VersionControl.write_tag(repo, NewTag { name: name.clone(), target: tag, kind: .Tag, tagger: who, message: "y" })?
+            let file = VersionControl.directory(repo, one, TreePath.top(), 9)?.entries[0].id
+            // Its commit is there, and it is not.
+            assert VersionControl.is_reachable(repo, one)? && !VersionControl.is_reachable(repo, tag)? && VersionControl.is_reachable(repo, file)?
+            VersionControl.change_refs(repo, [point(name, .Any, .Some(outer))], "")?
+            assert VersionControl.is_reachable(repo, tag)? && VersionControl.is_reachable(repo, outer)?
+            assert !VersionControl.is_reachable(repo, must(ObjectId.parse("12".repeat(20)))?)?
+            let lost = commit_on(repo, .Some(one), 0, "two", [write_file(path("b"), "other")])?
+            assert !VersionControl.is_reachable(repo, VersionControl.directory(repo, lost, TreePath.top(), 9)?.entries[1].id)?
+        }
+    }
+}

@@ -141,6 +141,12 @@ test "what a push replaced can be brought back for 30 days, and then goes" {
                 assert full.result == .Done && has(repo, gone) && has(repo, never)
 
                 days.with({ d => d.store(31, .Release) })
+                // Another repository could need what nothing here leads to.
+                std.sys.Fs.make_dir_all("${l.repositories}/zz/zz.git/objects/info")?
+                std.sys.Fs.write("${l.repositories}/zz/zz.git/objects/info/alternates", b"/elsewhere\n")?
+                assert must_have(maintain(l, c, .Full))?.result == .Failed && has(repo, never) && has(repo, gone)
+                std.sys.Fs.remove_tree("${l.repositories}/zz")?
+                let _ = sql"UPDATE maintenance SET failures = 0".exec()?
                 // A backup shares the lock: nothing begins.
                 {
                     let fd = bs.repositories.open_maintenance_lock(l)?

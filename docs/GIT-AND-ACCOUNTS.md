@@ -51,7 +51,7 @@ The services around accounts take the `Subject` of who asks and call `bs.access.
 
 There is no open registration. An unknown identity becomes an account with an invitation only.
 
-**An identity is never connected to an existing account because the email address is the same.** Addresses are given to other people, some providers confirm what they did not check, and whoever takes over a provider could take every account whose address they can guess. A person who is signed in connects an identity, or an invitation creates an account with it.
+**An identity is never connected to an existing account because the email address is the same.** Addresses are given to other people, some providers confirm what they did not check, and whoever takes over a provider could take every account whose address they can guess. An invitation creates an account with an identity. Connecting one to an account that exists needs a page where the person is signed in, which comes with phase 3.
 
 With OpenID Connect, `bs.signin` does everything but talk to the provider: `begin` gives state, nonce, PKCE verifier and a secret for a cookie, `resume` takes the sign-in back up once, in the same browser and within 10 minutes, and `finish` takes the claims of the checked ID token.
 
@@ -243,7 +243,8 @@ Two parts, in this order: the database, then every repository that the copy of t
 - **Refs first, then objects.** All refs go into one `packed-refs`, also those under `refs/blood-source/`. What they lead to is there at that moment, and stays. Git reads refs one after the other, so one reading can mix two moments. Two readings that are the same show one. If pushes never pause, the last reading counts after two seconds, and whatever only the one before had is kept under `refs/blood-source/kept/`.
 - **What is copied:** packs with index, reverse index and times, and objects in files of their own. Bitmaps, the index over all packs, commit graphs and the logs of refs are left out.
 - **Links.** A pack that the newest backup of this installation in the same directory has becomes a hard link to it. Name and size have to be the same, and the hash that Git writes at the end. Then the older copy is read as a whole and compared with the hash in its manifest. The pack of the server is not read then: the older copy is what the new backup has. If the older copy is damaged, or if the repository was damaged in that backup, the pack is copied.
-- **Check.** `git fsck --connectivity-only` for each repository that changed: 2.3 s for git/git and 12 s for rust-lang/rust, which is worth it for a backup that is known to be whole.
+- **Check.** A repository counts as changed if anything in it was copied, or if anything that the older backup had is gone. Then `git fsck --connectivity-only` looks whether all is there (2.3 s for git/git and 12 s for rust-lang/rust), and `git fsck --no-full` reads the objects that have a file of their own. Of each pack that is copied, the hash at its end is compared with its content. So what `--keep` relies on is known to be whole.
+- **Malformed objects**, which Git would not make that way, are no damage: they are what somebody pushed long ago. `backup verify` passes over them if Git finds nothing else.
 - **A damaged repository** does not keep the others out. The manifest names it in `damaged`, the exit code is 3, and `--keep` deletes nothing.
 - `backup verify` hashes every byte, runs a full `git fsck`, and compares refs with the list and with the database. Newer refs in Git are fine. A target in the database that no ref leads to is not.
 - The format is 2. Format 1, from before there were repositories, can still be verified and restored.

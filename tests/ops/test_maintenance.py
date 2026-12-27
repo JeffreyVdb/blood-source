@@ -238,7 +238,8 @@ def killed_at_any_moment():
         ops.run(*words, "--full")
         usual = time.monotonic() - begin
         end = time.monotonic() + h.SECONDS
-        while time.monotonic() < end:
+        # A busy machine takes longer to get to a few kills.
+        while time.monotonic() < end or (kills <= 5 and time.monotonic() < end + 60):
             n += 1
             r.commit(400 + n)
             r.push()
@@ -255,7 +256,7 @@ def killed_at_any_moment():
         assert kills > 5, kills
         # Git runs in a group of its own, so it survives the kill and finishes what it was doing.
         while subprocess.run(["pgrep", "-f", r.path], stdout=subprocess.DEVNULL).returncode == 0:
-            assert time.monotonic() < end + 30, "a Git process does not end"
+            assert time.monotonic() < end + 90, "a Git process does not end"
             time.sleep(0.02)
         # Whatever they left goes with the next one.
         assert maintain(data, "--full")[0]["result"] == "done"

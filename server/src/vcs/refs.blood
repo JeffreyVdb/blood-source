@@ -190,10 +190,29 @@ priv fn tips_of(repo: Repository) -> Vec<str> needs { Machine } fails { Error } 
 
 /// Whether any ref leads to this object, which can also be a tag.
 priv fn is_led_to(repo: Repository, id: ObjectId) -> bool needs { Machine } fails { Error } {
+    let t = open_objects(repo)?
+    let kinds = try read_kinds(mut t, [id])
+    Talk.stop(move t)
+    let kind = kinds?[0] ?? return false
+    if kind != .Commit { return is_led_to_other(repo, id, kind)? }
     let cmd = Command { args: ["rev-list", "--max-count=1", id.hex(), "--not", "--all"], slot: .Long, limit_ms: LONG_MS }
     let done = attempt(repo, cmd, [], MOST_OUTPUT)?
     // Git fails if the object is missing. If something else is wrong, nobody can rely on it either.
     done.code == 0 && done.output.is_empty()
+}
+
+/// The same for tags, directories and files. Git only answers questions about commits quickly, and
+/// looks through a tag to its commit.
+priv fn is_led_to_other(repo: Repository, id: ObjectId, kind: ObjectKind) -> bool needs { Machine } fails { Error } {
+    if tips_of(repo)?.contains(id.hex()) { return true }
+    let name: str = match kind { .Tag => "tag", .Tree => "tree", .Blob => "blob", .Commit => "commit" }
+    let args: Vec<str> = ["rev-list", "--objects", "--all", "--no-object-names", "--filter=object:type=$name", "--filter-provided-objects"]
+    let cmd = Command { args, slot: .Long, limit_ms: LONG_MS }
+    let done = attempt(repo, cmd, [], MOST_REFS)?
+    if done.code != 0 { fail failure_of(repo, cmd, done) }
+    if done.cut { fail .TooLarge { max: MOST_REFS } }
+    for line in split_bytes(done.output, '\n') { if id_of_digits(line) == .Some(id) { return true } }
+    false
 }
 
 priv fn read_all_refs(repo: Repository) -> AllRefs needs { Machine } fails { Error } {
