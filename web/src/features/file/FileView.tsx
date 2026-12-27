@@ -17,7 +17,7 @@ import { SourceTools } from '../source/SourceTools';
 import { FileHead, lastingAddress, rawAddress } from './FileHead';
 import { filesShown, isWide, showFiles } from './files-shown';
 import { FileTree } from './FileTree';
-import { sizeInWords } from './words';
+import { sizeInWords } from '../../app/size';
 import './file.css';
 
 /** One file, with all others beside it. */

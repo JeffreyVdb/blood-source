@@ -4,7 +4,8 @@ import { repoAddress } from '../../app/addresses';
 import { Icon, State } from '../../design/Icon';
 import { Time } from '../../design/Time';
 import { NotOffered, Part } from '../settings/parts';
-import { counted, sizeInWords } from '../settings/words';
+import { sizeInWords } from '../../app/size';
+import { counted } from '../settings/words';
 
 const number = (value: number) => value.toLocaleString('en-GB');
 

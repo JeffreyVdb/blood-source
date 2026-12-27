@@ -1,7 +1,7 @@
 import { createMemo, createSignal, For, Show } from 'solid-js';
 import type { Entry } from '../../api/shapes';
 import { Icon } from '../../design/Icon';
-import { sizeInWords } from '../file/words';
+import { sizeInWords } from '../../app/size';
 import { isPicture } from './is-picture';
 
 /** A larger one is not loaded for a preview: there are no small versions of them. */

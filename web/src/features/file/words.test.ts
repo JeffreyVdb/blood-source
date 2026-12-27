@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { ageOf, sizeInWords } from './words';
+import { sizeInWords } from '../../app/size';
+import { ageOf } from './words';
 
 it('says sizes in few letters', () => {
   expect([0, 1, 999, 1000, 9_940, 45_600, 999_499, 999_700, 5_280_000].map(sizeInWords)).toEqual([

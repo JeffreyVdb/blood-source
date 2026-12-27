@@ -401,7 +401,7 @@ a.licence:hover{border-color:var(--ink);background:var(--hover);color:var(--ink)
 /* People: the start page, exploring, accounts and organisations. One block, for that part. */
 /* A list with something beside it, which goes below on a narrow window */
 .beside{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,320px);gap:var(--s5);align-items:start}
-.stack>[role=alert]:empty{display:none}
+:is(.stack,.form)>[role=alert]:empty{display:none}
 :is(.beside,.settings-form) .sheet>header~.panel{padding-inline:var(--s4)}
 .stack{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:var(--s4);min-width:0}
 .sheet>header>:is(h2,h3){font-size:1rem;font-weight:650;min-width:0}

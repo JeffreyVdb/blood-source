@@ -7,7 +7,7 @@ import { CopyButton } from '../../design/CopyButton';
 import { Icon } from '../../design/Icon';
 import { Menu } from '../../design/Menu';
 import { toast } from '../../design/toast';
-import { sizeInWords } from './words';
+import { sizeInWords } from '../../app/size';
 
 /** The file as it is, from the server. Not a page of the interface. */
 export const rawAddress = (at: AtFile) => placeAddress(at.repo, at.point, at, 'raw');

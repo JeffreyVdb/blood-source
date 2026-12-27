@@ -1,3 +1,4 @@
+import { sizeInWords } from '../../app/size';
 import type { ApiError } from '../../api/client';
 import type { Wrong } from '../../app/form';
 
@@ -6,20 +7,6 @@ export const belongsTo =
   <Field extends string>(field: Field) =>
   (error: ApiError): Wrong<Field> | undefined =>
     [400, 409, 422].includes(error.status) ? { at: field, text: error.message } : undefined;
-
-const UNITS = ['bytes', 'KiB', 'MiB', 'GiB', 'TiB'];
-
-/** 1234567 → '1.2 MiB' */
-export function sizeInWords(bytes: number): string {
-  let size = bytes;
-  let unit = 0;
-  while (size >= 1024 && unit < UNITS.length - 1) {
-    size /= 1024;
-    unit += 1;
-  }
-  const digits = unit === 0 || size >= 100 ? 0 : 1;
-  return `${size.toLocaleString('en-GB', { maximumFractionDigits: digits })} ${UNITS[unit]}`;
-}
 
 /** The server measures a repository when it tidies it up, so after a push there may be no size yet. */
 export const measuredInWords = (bytes: number) =>

@@ -7,7 +7,8 @@ import { FormError, SendButton, TextField } from '../../design/Field';
 import { Icon } from '../../design/Icon';
 import { Time } from '../../design/Time';
 import { createSettingsForm } from './form';
-import { dayInWords, sizeInWords } from './words';
+import { sizeInWords } from '../../app/size';
+import { dayInWords } from './words';
 
 /** Deleted repositories, each with the way back. */
 export function DeletedRepositories(props: { repositories: DeletedRepository[]; none: string }) {

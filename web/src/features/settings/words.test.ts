@@ -1,14 +1,6 @@
 import { expect, test } from 'vitest';
 import { scopesInWords } from '../account-settings/scopes';
-import { browserInWords, counted, sizeInWords } from './words';
-
-test('sizes', () => {
-  expect(sizeInWords(0)).toBe('0 bytes');
-  expect(sizeInWords(1023)).toBe('1,023 bytes');
-  expect(sizeInWords(1536)).toBe('1.5 KiB');
-  expect(sizeInWords(200 * 1024 ** 2)).toBe('200 MiB');
-  expect(sizeInWords(5000 * 1024 ** 4)).toBe('5,000 TiB');
-});
+import { browserInWords, counted } from './words';
 
 test('counts', () => {
   expect(counted(1, 'repository', 'repositories')).toBe('1 repository');
