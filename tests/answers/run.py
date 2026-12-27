@@ -192,6 +192,21 @@ class Tests(Case):
         with db:
             db.execute("UPDATE repositories SET purge_after = 1 WHERE deleted_at IS NOT NULL")
         db.close()
+        self.make_clean_up_due()
+
+    def make_clean_up_due(self):
+        """It comes every hour, and then right after the next start. Only while no server runs."""
+        db = sqlite3.connect(self.w.data / "blood-source.db")
+        with db:
+            [(self.cleaned,)] = db.execute("SELECT runs FROM schedules WHERE kind = 'cleanup'")
+            db.execute("UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
+        db.close()
+
+    def wait_for_clean_up(self):
+        end = time.monotonic() + 20
+        while self.w.query("SELECT runs FROM schedules WHERE kind = 'cleanup' AND last_result IS NOT NULL")[:1] <= [(self.cleaned,)]:
+            self.assertLess(time.monotonic(), end, "nothing was cleaned up")
+            time.sleep(0.05)
 
     def test_a_private_repository_stays_private(self):
         head = self.commit("a", "d/x")
@@ -300,8 +315,10 @@ class Tests(Case):
             link = {"cache": self.answers.parent, "last-commits": self.answers, key: self.answers / key}[at]
             link.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
             link.symlink_to(outside)
-            # The start tidies, and pages are asked for, which would be kept.
+            # The clean-up tidies, and pages are asked for, which would be kept.
+            self.make_clean_up_due()
             self.w.start()
+            self.wait_for_clean_up()
             self.right(head)
             time.sleep(1)
             self.assertEqual([file for file in theirs if not file.is_file()], [], f"{at} is a link")

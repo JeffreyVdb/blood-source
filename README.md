@@ -48,32 +48,36 @@ Reload the page, and there is your code.
 
 An agent that uses your account can do everything you can, and its commits look like yours. Here each agent has its own identity:
 
-- **An account of its own.** Create one under **Settings → Agents**, without asking an administrator. It commits under its own name and can never do more than you can.
-- **Tokens with limits.** Choose what each one may do, in which repositories, and when it ends.
-- **Errors that programs can rely on.** Each has a fixed code and a plain sentence. What an agent may not see looks the same as what does not exist.
+<img src="docs/screenshots/review.webp" alt="A merge request that the agent Mender opened, marked as an agent, with the review of a person who asks for changes" width="100%">
 
-Add the agent to a repository, give it its token, and it works with plain Git and HTTP. This is the short form; outside a test, keep the token in a credential helper and not in the address:
+- **An account of its own.** Create one under **Settings → Agents**, without asking an administrator. It works under its own name and can never do more than you can.
+- **Tokens with limits.** Choose what each one may do, in which repositories, and when it ends.
+- **One question, one short answer.** `blood-source` is also the command for agents. It says what waits for them, and shows a merge request with its checks, reviews and the lines they are about:
 
 ```console
-$ git clone http://mender:$TOKEN@localhost:3000/ada/tide.git
-$ git push -u origin fix/silent-sensor
- * [new branch]      fix/silent-sensor -> fix/silent-sensor
+$ blood-source waiting
+Changes asked for in yours (1):
+  ada/tide!9  Add a fourth step to the pump  mender
 
-$ curl -H "Authorization: token $TOKEN" localhost:3000/api/v1/repos/ada/tide/raw/src/gauge.blood
-pub fn check() {}
-
-$ curl -H "Authorization: token $TOKEN" localhost:3000/api/v1/repos/ada/secret
-{"message": "This does not exist, or you may not see it.", "code": "not-found", ...}
+$ blood-source mr show 9
+...
+[1000000000001] src/pump.blood:26
+  +pub fn step_4(s: State) -> State {
+  +    let level = s.level.saturating_add(24)
+  bo: Why 24? The other steps add 17.
 ```
 
-Next for agents: [search across all code, an MCP server, and failed CI runs in one short answer](docs/AGENT-ACCESS.md).
+- **Errors to rely on.** Each has a fixed code and a plain sentence. What an agent may not see looks the same as what does not exist.
+
+[How agents work with it](docs/AGENT-ACCESS.md). Next: search across all code, an MCP server, and failed CI runs in one short answer.
 
 ## Good for people, too
 
-<img src="docs/screenshots/code.webp" alt="A source file with highlighted Blood code, the file tree beside it, and the agent that changed it last" width="100%">
+<img src="docs/screenshots/board.webp" alt="A board with the columns Ideas, Next, In progress and Done. People and agents have cards on it, and one is a merge request" width="100%">
 
-- **Reading code:** highlighting for 39 languages, a file tree, go to file, blame, and rendered READMEs
-- **History:** a graph of all branches, diffs that mark the changed words, and comparisons
+- **Issues and a board:** labels, milestones, templates, and cards to move with the mouse or the keyboard
+- **Merge requests:** reviews on lines, protected branches, forks, and merging as soon as the checks pass
+- **Reading code:** highlighting for 39 languages, blame, a graph of all branches, and diffs that mark the changed words
 - **By keyboard:** `Ctrl K` goes anywhere
 - **Your data:** a push is on the disk before Git says "done", backups need no pause, and a deleted repository can come back for 30 days
 
@@ -95,7 +99,7 @@ Both are mature and do far more today. This is what differs, as of 27 December 2
 | **The same page right after a push,** complete | 17 ms | 4.2 s | 6.9 s |
 | **Clone of git/git** | 31 s | 31 s | 31 s |
 | **Find a file and read its start,** by API / with Git | 540,000 / 520 tokens | 298,000 / 520 | 298,000 / 520 |
-| **Issues, merge requests, CI** | Not yet, [in progress](docs/PLAN.md#phases) | Yes | Yes |
+| **CI (Actions)** | [Next](docs/PLAN.md#phases); takes checks from others today | Yes | Yes |
 | **Packages, wiki, Git LFS, mirrors** | Planned | Yes | Yes |
 | **PostgreSQL, MySQL** | SQLite only | Yes | Yes |
 
@@ -103,7 +107,7 @@ Medians of five rounds on x86-64 with SQLite, tokens counted once. The others ke
 
 ## Works with your tools
 
-`git` over HTTP and SSH, and Forgejo's `fj` for accounts, organisations and repositories. The API follows Forgejo's: [what is there and what differs](docs/COMPATIBILITY.md).
+`git` over HTTP and SSH, Forgejo's `fj` and Gitea's `gt`. Our tests run the real programs, for repositories, issues, merge requests and webhooks. The API follows Forgejo's: [what is there and what differs](docs/COMPATIBILITY.md).
 
 ## Where it stands
 

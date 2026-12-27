@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { launch, openTab, visit } from "../../tests/web/browser.mjs";
 
-const { address, cookie, out, root } = JSON.parse(process.argv[2]);
+const { address, cookie, out, root, review } = JSON.parse(process.argv[2]);
 mkdirSync(out, { recursive: true });
 const browser = await launch();
 
@@ -34,6 +34,8 @@ try {
     shoot("window", "/ada/tide/graph", 1040, 900),
     shoot("graph", "/ada/tide/graph", 1200, 760),
     shoot("code", "/ada/tide/src/branch/main/src/gauge.blood", 1200, 760),
+    shoot("board", "/ada/tide/board", 1200, 780),
+    shoot("review", review, 1200, 860),
     shoot("agent", "/user/settings/agents/mender", 1200, 760),
   ]);
   const page = await browser.newPage({

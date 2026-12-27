@@ -68,7 +68,7 @@ jobs:
             runner: ubuntu-24.04-arm
     env:
       TARGET: ${{ matrix.target }}
-      # The end of phase 2: its database is three migrations behind.
+      # The end of phase 2: its database has older migrations.
       OLD: 8975f5d6b40b
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
