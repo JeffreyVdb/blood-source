@@ -42,6 +42,7 @@ bs.tasks.add(bs.tasks.WEBHOOK, "$delivery", bs.db.now())?
 
 (The real one counts its tries itself, because its log shows them.)
 
+- The page for administrators needs words for it: a name and a sentence in `locales/en-GB.po`, and a line in `web/src/features/administration/task-kinds.ts`. Without them it shows the name of the kind.
 - What the work needs goes into the bundle `Tools`.
 - `next_try` doubles the pause with each attempt, up to a day.
 - `save_step(w, "…")` writes down how far long work is. The next attempt finds it in `w.step`.
@@ -90,6 +91,7 @@ Packing, the index over packs and the commit graph run with `nice 19`, the idle 
 
 | | |
 |---|---|
+| `/admin/tasks` in the browser | What failed, runs and waits, what repeats, and buttons to run it now |
 | `blood-source tasks list [--failed] [--page N]` | What repeats, and the tasks, failed ones first |
 | `blood-source tasks show NUMBER` | Everything about one |
 | `blood-source tasks run NAME\|NUMBER` | Begins it now, with all its tries. The server does it in the background. Without a server, the next one does |
@@ -103,4 +105,4 @@ Only administrators can use them, with a session or a token with `write:admin`. 
 
 ## Tests
 
-`server/src/tasks/tasks_tests.blood` has the rules, with a clock that the test sets. `tests/tasks/run.py` kills a real server between all steps and at random moments, fills its disk and moves its clock. It uses `server/src/tasks/testing/task_server.blood`: the same program with some more kinds, which `blood-source` does not have.
+`server/src/tasks/tasks_tests.blood` has the rules, with a clock that the test sets. `tests/tasks/run.py` kills a real server between all steps and at random moments, fills its disk and moves its clock. It uses `server/src/tasks/testing/task_server.blood`: the same program with some more kinds, which `blood-source` does not have. `tests/web/tasks.mjs` has the page, on the server of `tests/web/tasks.py`.

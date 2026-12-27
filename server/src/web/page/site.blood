@@ -16,6 +16,7 @@ pub fn reply_section(mut call: httpd.Call, section: str) needs { bs.web.Services
         "people" => people(mut call, me)?,
         "invitations" => invitations(mut call, me)?,
         "repositories" => repositories(mut call, me)?,
+        "tasks" => tasks(mut call, me)?,
         "server" => server(mut call, me)?,
         _ => fail bs.web.missing(),
     }
@@ -157,6 +158,33 @@ priv fn repositories(mut call: httpd.Call, me: bs.identify.Caller) needs { bs.we
         for r in found.items
     ]
     bs.web.page.reply(mut call, Repositories { page: PAGE, section: "repositories", q, deleted, repositories: lines, total: found.total, at: page.page, size: page.size() })?
+}
+
+@derive(std.Json)
+priv struct Tasks {
+    page: str, section: str,
+    /// Of the tasks below: `waiting`, `running`, `failed`, or nothing for all.
+    state: str,
+    schedules: Vec<bs.web.tasks.Schedule>,
+    tasks: Vec<bs.web.tasks.Task>,
+    /// Which repositories the tasks are about, as far as they are about one.
+    places: Vec<bs.oversight.Place>,
+    /// Of all tasks, whatever was asked for.
+    counts: bs.tasks.Totals,
+    total: i64, at: u64, size: u64,
+}
+
+/// What the server does by itself. Failed tasks come first.
+priv fn tasks(mut call: httpd.Call, me: bs.identify.Caller) needs { bs.web.Services } fails { httpd.Error, bs.accounts.Problem } {
+    let page = bs.web.wanted_page(call)
+    let state = bs.tasks.State.parse(call.query("state") ?? "")
+    let found = bs.tasks.Tasks.list(me.subject, state, page)?
+    bs.web.page.reply(mut call, Tasks {
+        page: PAGE, section: "tasks", state: if state is .Some(s) { s.name() } else { "" },
+        schedules: [bs.web.tasks.show_schedule(s) for s in bs.tasks.Tasks.schedules(me.subject)?], tasks: [bs.web.tasks.show_task(t) for t in found.items],
+        places: bs.oversight.Oversight.places(me.subject, [t.id for t in found.items])?, counts: bs.tasks.Tasks.totals(me.subject)?,
+        total: found.total, at: page.page, size: page.size(),
+    })?
 }
 
 @derive(std.Json)

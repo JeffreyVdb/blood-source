@@ -749,8 +749,8 @@ jobs:
             files: source.mjs lasting.mjs
           - name: people
             files: people.mjs
-          - name: board
-            files: board.mjs
+          - name: board, tasks
+            files: board.mjs tasks.mjs
           - name: issues
             files: issues.mjs
           - name: pages, speed

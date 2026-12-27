@@ -1,0 +1,18 @@
+/* What the server does by itself: a state with its sign, and what is known about it beside. */
+.tasks > li {
+  align-items: start;
+  padding-block: var(--s4);
+}
+.tasks .thing {
+  gap: var(--s1);
+}
+.task-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px var(--s3);
+}
+/* Git can say something in several lines. */
+.task-reason {
+  white-space: pre-line;
+}
