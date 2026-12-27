@@ -51,7 +51,7 @@ sha256sum --check --ignore-missing SHA256SUMS
 
 ## How it is built
 
-`.github/workflows/release.yml` builds each architecture on a machine of that architecture, without a cache, and installs what it made on a fresh machine before anything is signed. It runs for pull requests that touch it and by hand: then a key that is made for that one run signs, the files stay for three days as artifacts of the run, and nothing is published. No attestation is made either, because those go into a public log.
+`.github/workflows/release.yml` builds each architecture on a machine of that architecture, without a cache, and installs what it made on a fresh machine before anything is signed. It runs on main when it changed, and by hand, also on a branch (`gh workflow run release.yml --ref <branch>`): then a key that is made for that one run signs, the files stay for three days as artifacts of the run, and nothing is published. No attestation is made either, because those go into a public log.
 
 **Can others build the same program?** The workflow builds it twice in different directories and fails if the two differ by a byte. So the same commit with the same Clang and LLD gives the same program on the same kind of machine. The compiler for Blood, the C library to link against and all packages are pinned, but Clang and LLD come from the machine: with another version the result differs. The archive is made from the program in a repeatable way too. The container image is not repeatable, because it takes the newest packages of its system.
 

@@ -434,6 +434,8 @@ def a_fresh_install():
     assert (PROGRAM.stat().st_uid, PROGRAM.stat().st_mode & 0o7777) == (0, 0o755)
     assert (CONFIG.stat().st_uid, CONFIG.stat().st_gid, CONFIG.stat().st_mode & 0o7777) == (0, who.pw_gid, 0o640)
     assert unit("UnitFileState") == "enabled" and unit("FragmentPath") == str(UNIT)
+    memory = int(next(line.split()[1] for line in Path("/proc/meminfo").read_text().splitlines() if line.startswith("MemTotal"))) * 1024
+    assert unit("OOMPolicy") == "continue" and 0 < int(unit("MemoryMax")) < memory, (unit("OOMPolicy"), unit("MemoryMax"), memory)
     assert not list(Path("/usr/bin").glob(".blood*")) and not list(Path("/tmp").glob("blood-source-install*")) and not OWN.exists()
     # The link in the answer creates the first administrator, once.
     link = re.search(r"^  (https://git\.example\.com/setup#(\S+))$", said, re.M)

@@ -113,7 +113,7 @@ def on_an_example(groups, check, before_last, kind=example.Example, **example_of
                 # multiple tabs concurrently); overlapping two files on 4-vCPU runners can starve
                 # browse's 500 ms image-sizing budget in source.mjs.
                 words = ["node", "--test", "--test-concurrency=1", "--test-reporter=spec", *files]
-                done = subprocess.run(words, env=env, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
+                done = subprocess.run(words, env=env, timeout=300 * len(files), stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
                 print(done.stdout, flush=True)
                 failed |= done.returncode != 0
             problems = w.server.problems()

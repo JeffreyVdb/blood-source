@@ -69,7 +69,7 @@ $ blood-source mr show 9
 
 - **Errors to rely on.** Each has a fixed code and a plain sentence.
 
-[How agents work with it](docs/AGENT-ACCESS.md). Next: search across all code, an MCP server, and failed CI runs in one short answer.
+[How agents work with it](docs/AGENT-ACCESS.md). Planned: search across all code, an MCP server, and failed CI runs in one short answer.
 
 ## Good for people, too
 
@@ -98,7 +98,7 @@ Both are mature and do far more today. As of 27 December 2026:
 | **The same page right after a push,** complete | 27 ms | 10.8 s | 10.0 s |
 | **The same page in a browser,** first visit | 284 ms | 237 ms | 223 ms |
 | **Find a file and read its start,** by API / with Git | 540,000 / 520 tokens | 298,000 / 520 | 298,000 / 520 |
-| **CI (Actions)** | [Next](docs/PLAN.md#phases); takes checks from others today | Yes | Yes |
+| **CI (Actions)** | [Planned](docs/PLAN.md#phases); takes checks from others today | Yes | Yes |
 | **Packages, wiki, Git LFS, mirrors** | Planned | Yes | Yes |
 | **PostgreSQL, MySQL** | SQLite only | Yes | Yes |
 

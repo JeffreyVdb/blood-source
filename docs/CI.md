@@ -1,0 +1,68 @@
+# CI
+
+What GitHub runs, where, and how to add to it. Every step calls a script, so all of it also runs on your own machine: `scripts/check`.
+
+**A new test suite goes into a job that is there. Never add a job.** A pull request has at most 8 jobs in `ci.yml`, and at most 10 with all workflows together, also those that only run when their own files change. GitHub counts each entry of a matrix, and so do we. A list of forty jobs is one that nobody reads.
+
+## A pull request
+
+[`ci.yml`](../.github/workflows/ci.yml), 8 jobs. It also runs on every push to main.
+
+| Job | What it does |
+|---|---|
+| Check and build (x64) | All static checks, the web interface with its tests, the release build, `binary`, `smoke`, and the programs that tests need. The jobs marked with * wait for it and use its programs |
+| Blood tests, sanitizers, httpd (x64) | `asan`, `tsan` and `test`, two at a time, and the suite `httpd`. `ubsan` too if a `.c` or `.h` file changed, because it looks at nothing else |
+| Build and test (arm64) | The release build, `binary`, `smoke`, `smoke` on Enterprise Linux 9, `test`, and the suites `httpd link oidc ops ssh store` |
+| SSH, sign-in, backups, webhooks, tasks (x64) * | `smoke` on Enterprise Linux 9, and the suites `hooks link oidc ops repositories ssh store tasks whole`. `ops` runs alone |
+| Git, crashes, merges (x64) * | The suites `git crash merges`, one after the other |
+| API, commands, issues, reviews (x64) * | All other suites |
+| Browser 1 of 2, 2 of 2 (x64) * | `tests/web`, in halves of about the same length. `speed.mjs` runs alone |
+
+## When its files change
+
+[`install.yml`](../.github/workflows/install.yml), 2 jobs, one for each architecture: installing, upgrading, killing the upgrade and removing, on fresh systems and on the machine itself, and the container. It runs for a pull request that changes how Blood Source is installed, upgraded or backed up, and on main for more paths.
+
+[`release.yml`](../.github/workflows/release.yml) runs on main when it or the scripts for packing changed, and by hand on a branch. [`benchmark.yml`](../.github/workflows/benchmark.yml) runs by hand or for a branch `bench/**`.
+
+## Only on main
+
+[`main.yml`](../.github/workflows/main.yml), at most 4 jobs, for what takes long and rarely finds something that a pull request does not: `ubsan` on x64, all three sanitizers on arm64, and the suites that a pull request does not run on arm64. There are no nightly runs.
+
+So a merge can turn main red. Look at main after a merge. A release and a deployment first ask
+
+```sh
+scripts/check-commit-green "$(git rev-parse origin/main)"
+```
+
+which fails unless every workflow that has to run on main was green for exactly that commit.
+
+## Rules
+
+`scripts/check workflows` checks them with [`scripts/lib/check_ci.py`](../scripts/lib/check_ci.py), and `tests/scripts` has a test for each.
+
+- `ci.yml` has at most 8 jobs, all workflows together at most 10 on a pull request, and a workflow only for main at most 4.
+- Every step of `scripts/check`, every suite and every file of `tests/web` runs on x64 for a pull request, and the list above on arm64.
+- What belongs to an architecture runs there, on a pull request or on main. Only `tests/web` does not belong to arm64, for which there is no Chrome.
+- A step with an `if`, or one that may fail, does not count.
+- Machines are `ubuntu-24.04` and `ubuntu-24.04-arm`, which are free. No cross-building, no emulation.
+- Only a push to main writes a cache. So use `actions/cache/restore`, and `actions/cache/save` with the condition that is there. `actions/cache` writes too.
+
+## Adding a suite
+
+1. Add `tests/<name>/run.py` and its line in `scripts/parts.txt`.
+2. Add the name to `EXTERNAL_SUITES` in `ci.yml`, in the x64 job that is over first, and to `main.yml` for arm64. If the way it works depends on the processor or the C library, put it into the arm64 job of `ci.yml` instead.
+3. `scripts/check external` runs two suites at a time. If yours keeps the disk or the processors busy, or has tight limits on time, name it in `ALONE` in [`scripts/lib/run_suites.py`](../scripts/lib/run_suites.py) with the reason. A test that counts what it got done in a time fails when something starves it.
+4. A program of its own goes into [`programs.blood`](../server/src/testing/programs.blood). It is one file for all, because most of each would be the server, which takes more than a minute to compile again.
+
+## Caches
+
+GitHub keeps 10 GB for a repository and throws away what was not used for longest.
+
+| Key | What | Written by |
+|---|---|---|
+| `downloads-<arch>` | Archives, Blood packages and npm packages. Compared with the hashes in the lock files whenever they are used | `ci.yml` on main |
+| `objects-build-<arch>` | Compiled code of the release build and, on arm64, of the Blood tests | `ci.yml` on main |
+| `objects-tests-X64` | Compiled code of `test`, `asan` and `tsan` | `ci.yml` on main |
+| `objects-ubsan-X64`, `objects-sanitizers-ARM64` | Compiled code of the sanitizers on main | `main.yml` |
+
+Results of tests are never kept: every test runs every time. `scripts/trim-objects` takes old code out before a cache is written.

@@ -81,7 +81,7 @@ jobs:
           node-version: 24
           package-manager-cache: false
       # Used in tests only, and by this commit it never changes.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         id: old
         with:
           path: old-binary
@@ -98,6 +98,11 @@ jobs:
           build/old/scripts/setup
           build/old/scripts/build
           install -D "build/old/build/$TARGET/blood-source" old-binary/blood-source
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.old.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: old-binary
+          key: install-old-${{ env.OLD }}-${{ runner.arch }}
       - run: |
           mkdir binaries
           cp "build/$TARGET/blood-source" binaries/new

@@ -7,15 +7,17 @@
 name: Release
 
 on:
-  pull_request:
+  workflow_dispatch:
+  # Not for pull requests, which would get six more jobs. Start it by hand on the branch if you change it.
+  # The paths count for main only, not for tags.
+  push:
+    branches: [main]
+    tags: ["v[0-9]*"]
     paths:
       - .github/workflows/release.yml
       - scripts/pack-release
       - scripts/pack-sbom
       - scripts/sign-release
-  workflow_dispatch:
-  push:
-    tags: ["v[0-9]*"]
 
 permissions:
   contents: read

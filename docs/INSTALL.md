@@ -216,6 +216,7 @@ It takes away from the server everything it does not need: it can write to its d
 - Data somewhere else: set `data` in the configuration file, and give the service the right to write there with `ReadWritePaths=/srv/blood-source`. Set it in the file and not with a variable or an option in the service: otherwise the script refuses to upgrade, because it would not know where the data is.
 - `TasksMax=4096` is there because the server works out from that number how many requests it can answer at the same time, and some systems give a service so few that it would not start.
 - `OOMPolicy=continue` keeps the server running when one Git process gets more memory than there is and the kernel ends it. Otherwise systemd would stop the whole service with it. It is not a guarantee: in 9 of 30 tries on the machines of CI the kernel ended the server too, a few milliseconds later, before the memory of the first process was free. Then `Restart=` starts it again.
+- `MemoryMax=80%` is for the server and all its Gits together, in per cent of the memory of the machine, so that they cannot take it from other programs. If other programs need more than a fifth, set less: `MemoryMax=2G` in `systemctl edit blood-source`. Under load we measured 134 MB with the page cache of the server, and about 900 MB without: [BENCHMARK.md](BENCHMARK.md). Packing a very large repository can take more.
 
 ### By hand
 

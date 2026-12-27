@@ -4,7 +4,7 @@
 Most tests talk to bs.testing.link_desk, which answers with stand-ins for accounts and repositories.
 sshd itself is in tests/ssh.
 
-BLOOD_SOURCE_LINK_DESK   a built bs.testing.link_desk to use instead of building one
+BLOOD_SOURCE_TEST_PROGRAMS   the built test_programs to use instead of building it
 """
 
 import base64
@@ -26,7 +26,7 @@ import threading
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from programs import copy_program, write_program  # noqa: E402
+from programs import copy_program, helper, write_program  # noqa: E402
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 USER = getpass.getuser()
@@ -586,13 +586,6 @@ TESTS = [
 ]
 
 
-def build():
-    path = os.path.join(ROOT, "build", "link_desk")
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    subprocess.run(["blood", "build", "bs.testing.link_desk.main", "-o", path], cwd=ROOT, check=True)
-    return path
-
-
 def attempt(test):
     began = time.monotonic()
     try:
@@ -610,7 +603,7 @@ def main():
     if len(sys.argv) < 2 or not os.path.isfile(sys.argv[1]):
         sys.exit(__doc__)
     BINARY = os.path.realpath(sys.argv[1])
-    DESK = os.path.abspath(os.environ["BLOOD_SOURCE_LINK_DESK"]) if "BLOOD_SOURCE_LINK_DESK" in os.environ else build()
+    DESK = helper("link_desk")
     tests = [t for t in TESTS if len(sys.argv) == 2 or any(word in t.__name__ for word in sys.argv[2:])]
     with concurrent.futures.ThreadPoolExecutor(6) as pool:
         results = list(pool.map(attempt, tests))

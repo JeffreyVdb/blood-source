@@ -48,14 +48,7 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      # The mirror of git/git is made once. Whatever comes out of here is compared with bench/lock.json.
-      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            build/bench/downloads
-            build/bench/repositories/git.git
-            build/bench/image.tar
-          key: bench-${{ runner.arch }}-${{ hashFiles('bench/lock.json', 'bench/image/**') }}
+      # No cache: only main may write one, and this never runs there.
       - run: scripts/ci-prepare
       - run: scripts/setup
       - run: scripts/build --release

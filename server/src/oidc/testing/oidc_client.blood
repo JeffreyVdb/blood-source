@@ -12,27 +12,24 @@
 /// A failure answers `failure`, its kind, and the reason. The log goes to standard error.
 namespace bs.testing.oidc_client
 
-pub fn main() -> u8 {
-    provide { std.sys.Host, std.tasks.PoolTasks, copenssl.Sys } {
-        let args = std.os.args()
-        if args.len() != 4 {
-            std.sys.Stdio.eprintln("usage: oidc_client ISSUER CLIENT_ID CLIENT_SECRET CA_FILE")
-            return 2
-        }
-        let config = bs.config.OidcConfig {
-            issuer: args[0].clone(),
-            client_id: args[1].clone(),
-            client_secret: args[2].clone(),
-            name: "Test",
-            ca_file: optional(args[3]),
-        }
-        let ahead = std.sync.Shared.new_atomic<u64>(0)
-        defer std.sync.Shared.release_atomic(move ahead)
-        provide { bs.system.LogOutput(.Debug, bs.system.log_shape(.Text)), Ahead(ahead) } {
-            provide { bs.oidc.Provider.Live(.Some(config)) } { answer_lines(ahead) }
-        }
-        0
+pub fn enter(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.Clock, std.tasks.Tasks, copenssl.Sys, std.Log } {
+    if args.len() != 4 {
+        std.sys.Stdio.eprintln("usage: oidc_client ISSUER CLIENT_ID CLIENT_SECRET CA_FILE")
+        return 2
     }
+    let config = bs.config.OidcConfig {
+        issuer: args[0].clone(),
+        client_id: args[1].clone(),
+        client_secret: args[2].clone(),
+        name: "Test",
+        ca_file: optional(args[3]),
+    }
+    let ahead = std.sync.Shared.new_atomic<u64>(0)
+    defer std.sync.Shared.release_atomic(move ahead)
+    provide { Ahead(ahead) } {
+        provide { bs.oidc.Provider.Live(.Some(config)) } { answer_lines(ahead) }
+    }
+    0
 }
 
 /// A clock whose `now` can be moved ahead, to see what happens after an hour without waiting.

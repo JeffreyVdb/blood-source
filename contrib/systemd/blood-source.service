@@ -21,6 +21,9 @@ RestartPreventExitStatus=2
 # Without this, systemd would then stop the whole server. If the kernel picks the server itself, Restart=
 # brings it back.
 OOMPolicy=continue
+# The server and all its Gits together, of the memory of this machine. If they need more, one of them ends, and
+# not another program of this machine.
+MemoryMax=80%
 # Threads and processes: one for each request, and those of Git. Some systems allow a service far fewer,
 # and the server then refuses to start.
 TasksMax=4096
