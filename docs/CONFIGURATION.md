@@ -60,7 +60,7 @@ Set `public_url` to the address in the browser. With `https://` it makes the ses
 
 ## Signing in with a provider
 
-Set `oidc.issuer`, `oidc.client_id` and `oidc.client_secret` together, or none of them. They also need `public_url`, because the provider sends people back to that address.
+Set `oidc.issuer`, `oidc.client_id` and `oidc.client_secret` together, or none of them. They also need `public_url`, because the provider sends people back to that address, at `/user/oauth2/oidc/callback`. [SIGN-IN.md](SIGN-IN.md) has the whole setup.
 
 ```toml
 public_url = "https://git.example.com"

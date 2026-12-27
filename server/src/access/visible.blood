@@ -1,0 +1,37 @@
+/// The rules of [[decide]] as SQL, for lists, searches and counts. A test in `bs.repositories`
+/// compares the two for every pair of somebody and a repository.
+namespace bs.access
+
+/// The condition that `who` may read a repository, for a query in which `r` is a row of
+/// `repositories`. Every query that answers with more than one repository has it in its `WHERE`.
+///
+/// It is false for all if a token lacks the scope. Then ask [[may_list]] first, to say so.
+pub fn visible_repositories(who: Subject) -> sql.Query {
+    if may_list(who) != .Allow { return sql"(0 = 1)" }
+    let (account, credential) = match who {
+        .Stranger => return sql"(r.deleted_at IS NULL AND r.is_private = 0)",
+        .Known { account, credential } => (account.clone(), credential.clone()),
+    }
+    let tied = match account.belongs_to {
+        .Some(person) => sql"(${has_tie(account.id)} AND (${has_tie(person)}
+            OR EXISTS (SELECT 1 FROM accounts p WHERE p.id = $person AND p.is_admin = 1)))",
+        .None => if account.is_admin { sql"(1 = 1)" } else { has_tie(account.id) },
+    }
+    let named = match credential {
+        .Token { id, limited: true, .. } => sql"EXISTS (SELECT 1 FROM token_repositories t WHERE t.token_id = $id AND t.repository_id = r.id)",
+        _ => sql"(1 = 1)",
+    }
+    sql"(r.deleted_at IS NULL AND (r.is_private = 0 OR ($named AND $tied)))"
+}
+
+/// Whether `who` may read repositories at all. What this refuses, it refuses for every one.
+pub fn may_list(who: Subject) -> Verdict { decide(who, .ReadRepository, .Repository(Repository { is_private: false })) }
+
+/// That the account owns the repository, itself or through an agent, or has any role or
+/// permission. The least of them is reading.
+priv fn has_tie(account: i64) -> sql.Query {
+    sql"(r.owner_id = $account
+        OR EXISTS (SELECT 1 FROM accounts o WHERE o.id = r.owner_id AND o.owner_id = $account)
+        OR EXISTS (SELECT 1 FROM organisation_members m WHERE m.organisation_id = r.owner_id AND m.account_id = $account)
+        OR EXISTS (SELECT 1 FROM collaborators c WHERE c.repository_id = r.id AND c.account_id = $account))"
+}

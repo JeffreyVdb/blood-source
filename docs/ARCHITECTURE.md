@@ -33,12 +33,15 @@ In `server/src/`, one directory per namespace:
 | `bs.web` | Routes, security headers, access log. One namespace below it for each subject, such as `bs.web.server` | 1 |
 | `bs.assets` | The web interface inside the binary | 1 |
 | `bs.system` | Version, health, status | 1 |
-| `bs.access`, `bs.names` | Who may do what, and which names are allowed | 2 |
+| `bs.access` | Who may do what: `decide`, and the same rules as SQL for lists | 2 |
+| `bs.names` | Which names are allowed | 2 |
 | `bs.accounts`, `bs.organisations` | People, agents, organisations, members, email addresses | 2 |
 | `bs.invitations`, `bs.signin`, `bs.sessions`, `bs.tokens`, `bs.keys` | What lets somebody in | 2 |
 | `bs.identify` | Turns a credential into the subject that `bs.access` asks about | 2 |
 | `bs.secrets` | Random values, hashes, passwords | 2 |
 | `bs.db`, `bs.events` | Transactions and pages for services, and the record of what happened | 2 |
+| `bs.repositories` | Finding, listing, creating, changing, deleting and purging repositories, and their directories | 2 |
+| `bs.pushes` | The record of every change of a ref | 2 |
 | `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
 | `bs.admin` | What the one who runs the server can do to accounts: one function, for the command and for the control socket | 2 |
 | `bs.link` | The two local sockets: frames, who may connect, sessions of Git over SSH, hooks, and the other end for commands | 2 |
@@ -61,7 +64,8 @@ In `server/src/`, one directory per namespace:
   snapshots/                 one copy of the database before each update
   tmp/                       unfinished files. The next start deletes those that Blood Source made there, and nothing else
   restore-unfinished         there while a restore runs, or after one was cut short. The store refuses such a directory
-  repositories/              phase 2
+  repositories/              <k[0..2]>/<k>.git for each repository, k being its storage_key
+    maintenance.lock         held with flock while files of repositories are deleted or backed up
 ```
 
 The first start of a new version makes one snapshot and then runs all its migrations. Each is a transaction of its own, so one that fails leaves the ones before it in place. The snapshot holds the database as it was before the update.
@@ -83,7 +87,7 @@ Only the holder of `lock` writes. Another process may open the database for read
 
 **One database, one directory.** The lock belongs to the directory. If a database had a second name in another data directory, by a hard link or a symbolic one, two servers would each hold a lock and write a log of their own for the same file, and acknowledged changes would be lost. So everything that opens a database in a data directory refuses such a file first: `serve`, `migrate`, `migrate --status`, `backup` and `doctor`. The data directory itself may be a symbolic link, because the lock is then the same file under both names. A bind mount of the database file alone is not noticed.
 
-**A lost database is not replaced by an empty one.** `installation` holds the same id as the database and is durable after the first start. If it is there, or a `-wal` file or a snapshot, and the database is not, the start fails and says what to do. If the first start is cut short after it created the database, the next start writes `installation`. A backup does not contain the file, because `restore` writes it again.
+**A lost database is not replaced by an empty one.** `installation` holds the same id as the database and is durable after the first start. If it is there, or a `-wal` file, a snapshot or a repository, and the database is not, the start fails and says what to do. If the first start is cut short after it created the database, the next start writes `installation`. A backup does not contain the file, because `restore` writes it again.
 
 **A database of another installation is refused.** If `installation` names another id than the database, somebody mixed up two data directories. `serve` and `migrate` then stop before they clean up, copy or migrate anything, and `migrate --status`, `backup` and `doctor` report it. A damaged `installation` is refused as well. The server does not write it again from the database, because that would hide such a mix-up. Only `backup` goes on then, with a warning: the database is sound, and a backup is better than none.
 
@@ -128,5 +132,7 @@ After an I/O error or damage in the file the database stops writing until the ne
 | `/api/blood-source/v1/status` | Version, commit, `ready`, and the version of the database |
 | `/api/v1/...` | Compatible with Forgejo, see [COMPATIBILITY.md](COMPATIBILITY.md) |
 | `/api/blood-source/v1/...` | Our own API, for what Forgejo has no address for |
+| `/user/login`, `/invite#<code>` | The pages for signing in and for accepting an invitation. The code stays in the browser: no address that is requested ever has it |
+| `/user/oauth2/oidc`, `/user/oauth2/oidc/callback` | To the identity provider and back, with the addresses of Forgejo. See [SIGN-IN.md](SIGN-IN.md) |
 | `/assets/...` | Embedded files with a hash in their name, cached for a year |
 | everything else | The web interface, which reads the address itself. `/{owner}/{repo}/...` keeps the addresses of Forgejo. |

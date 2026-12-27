@@ -14,6 +14,8 @@ pub struct Layout {
     pub identity: str,
     /// Is there from the first moment of a restore until everything is in place.
     pub restoring: str,
+    /// The Git repositories. See [[Layout.repository]].
+    pub repositories: str,
 }
 
 pub fn Layout.new(dir: str) -> Layout {
@@ -25,7 +27,25 @@ pub fn Layout.new(dir: str) -> Layout {
         tmp: std.path.join(dir, "tmp"),
         identity: std.path.join(dir, "installation"),
         restoring: std.path.join(dir, "restore-unfinished"),
+        repositories: std.path.join(dir, "repositories"),
     }
+}
+
+/// The directory of the repository with this `storage_key`. The two digits in between keep the
+/// directories small.
+pub fn Layout.repository(l: Layout, key: str) -> str requires is_storage_key(key) {
+    std.path.join(std.path.join(l.repositories, key[0..2].clone()), "$key.git")
+}
+
+/// Whether `key` is one of `repositories.storage_key`: 32 hexadecimal digits in lower case. What
+/// is not one never becomes part of a path.
+pub fn is_storage_key(key: str) -> bool {
+    if key.len() != 32 { return false }
+    for i in 0..key.len() {
+        let c = key.byte(i)
+        if !(c >= '0' && c <= '9') && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
 }
 
 priv const PRIVATE: u32 = 448 // 0700
@@ -122,7 +142,7 @@ pub fn check_inside(dir: str) needs { std.sys.Fs, std.os.Libc } fails { Error } 
         let fd = std.sys.Fs.open(l.root, .ReadNonBlock)?
         defer std.sys.Fs.close_quiet(move fd)
         let owner = owner_of(fd, l.root)?
-        for path in [l.tmp.clone(), l.snapshots.clone()] {
+        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone()] {
             if !std.sys.Fs.exists(path)? { continue }
             if !(std.sys.Fs.stat(path)?.kind is .Dir) { fail Error.NotADirectory { path: path.clone() } }
             refuse_unsafe(path, .Some(owner))?
@@ -186,14 +206,19 @@ priv fn bad_file(path: str, user: u32) -> Option<BadFile> needs { std.sys.Fs, st
     .Some(.ManyNames)
 }
 
-/// Whether this program makes files of this name in `tmp`. Nothing else there is ever deleted.
+/// Whether this program makes files or directories of this name in `tmp`. Nothing else there is
+/// ever deleted.
 pub fn is_temporary(name: str) -> bool {
+    if is_new_repository(name) { return true }
     for ours in [NEW_DATABASE, NEW_SNAPSHOT, NEW_IDENTITY] {
         if name == ours { return true }
         for end in BESIDE { if name == "$ours$end" { return true } }
     }
     false
 }
+
+/// Whether a repository has this name in `tmp` until it is complete and gets a row.
+priv fn is_new_repository(name: str) -> bool { name.ends_with(".git") && is_storage_key(name[0..name.len() - 4]) }
 
 priv const NEW_DATABASE: str = "new.db"
 priv const NEW_SNAPSHOT: str = "snapshot.db"
@@ -203,11 +228,15 @@ priv const NEW_IDENTITY: str = "installation"
 /// holder of the lock, and only once the directory is known to be ours.
 priv fn prepare_inside(l: Layout) needs { std.sys.Fs } fails { Error } {
     try {
-        for path in [l.tmp.clone(), l.snapshots.clone()] {
+        for path in [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone()] {
             if !std.sys.Fs.exists(path)? { std.sys.Fs.create_dir_mode(path, PRIVATE)? }
         }
         for entry in std.sys.Fs.list(l.tmp)? {
-            if entry.kind is .File && is_temporary(entry.name) { std.sys.Fs.remove(std.path.join(l.tmp, entry.name))? }
+            let path = std.path.join(l.tmp, entry.name)
+            if is_new_repository(entry.name) {
+                // Does not follow links, also not inside.
+                if entry.kind is .Dir { std.sys.Fs.remove_tree(path)? }
+            } else if entry.kind is .File && is_temporary(entry.name) { std.sys.Fs.remove(path)? }
         }
         sync_dir(l.root)?
         if !std.sys.Fs.exists(l.identity)? { sync_above(l)? }
@@ -242,6 +271,7 @@ priv fn has_content(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoEr
 priv fn find_trace(l: Layout, blank: bool) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
     if std.sys.Fs.exists(l.identity)? { return .Some(l.identity.clone()) }
     if list_snapshots(l)?.len() > 0 { return .Some(l.snapshots.clone()) }
+    if std.sys.Fs.exists(l.repositories)? && first_entry(l.repositories, { _ => true })? is .Some(_) { return .Some(l.repositories.clone()) }
     if blank { return .None }
     for trace in ["${l.database}-wal", "${l.database}-journal"] {
         if has_content(trace)? { return .Some(trace.clone()) }
@@ -258,7 +288,7 @@ priv fn refuse_strangers(l: Layout) needs { std.sys.Fs, std.os.Libc } fails { Er
 }
 
 priv fn find_stranger(l: Layout) -> Option<str> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    let ours: Vec<str> = [l.tmp.clone(), l.snapshots.clone(), l.database.clone()]
+    let ours: Vec<str> = [l.tmp.clone(), l.snapshots.clone(), l.repositories.clone(), l.database.clone()]
     for end in BESIDE { ours.push("${l.database}$end") }
     let lock = lock_file(l)?
     if !(lock is .Foreign) { ours.push(l.lock.clone()) }
@@ -271,6 +301,9 @@ priv fn find_stranger(l: Layout) -> Option<str> needs { std.sys.Fs, std.os.Libc 
     }
     if std.sys.Fs.exists(l.snapshots)? {
         if first_entry(l.snapshots, { _ => true })? is .Some(name) { return .Some("snapshots/$name") }
+    }
+    if std.sys.Fs.exists(l.repositories)? {
+        if first_entry(l.repositories, { _ => true })? is .Some(name) { return .Some("repositories/$name") }
     }
     .None
 }

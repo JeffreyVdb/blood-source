@@ -1,0 +1,101 @@
+/// Who changed which ref: the rules, without a database or Git.
+///
+/// Between the answer to its hook and the end of its process, a push has its refs to itself:
+/// [[blocked]] makes others wait. Before a push gets them, everything that happened to them until
+/// then is recorded, and it has to know their present values: [[outdated]]. So at any moment there
+/// is at most one push that can change a ref, and at most one change of it that is not recorded.
+/// That is why comparing Git with the table finds every change, also when a ref goes from A to B
+/// and back to A: the way back only begins when the way there is recorded.
+///
+/// `attribute_tests.blood` tries every order of events, with a crash at every step.
+namespace bs.pushes
+
+/// One change of a ref. `None` is a ref that did not exist, or that no longer does.
+@derive(Eq, Show)
+pub struct Change {
+    pub name: str,
+    pub old: Option<str>,
+    pub new: Option<str>,
+    /// `old` is not contained in `new`, so somebody could miss it. Also for every deletion.
+    pub forced: bool = false,
+}
+
+/// A push that has not been closed in the database.
+@derive(Eq, Show)
+pub struct Open {
+    pub push: i64,
+    /// Its process may still change refs. After the end of the process, or a crash of the server,
+    /// this is false.
+    pub running: bool,
+    /// What its hook announced. Empty before that.
+    pub proposed: Vec<Change>,
+}
+
+/// What a comparison found out.
+@derive(Eq, Show)
+pub struct Findings {
+    /// Pushes that are over, with their changes. Without any, Git refused all or never got to them.
+    pub ended: Vec<Ended>,
+    /// Changes that no push announced: a repair of the record.
+    pub unknown: Vec<Change>,
+}
+
+@derive(Eq, Show)
+pub struct Ended {
+    pub push: i64,
+    pub changes: Vec<Change>,
+}
+
+/// Compares the refs in Git with those in the table. `open` has to be from before `git` was read.
+///
+/// Refs of a push that is running are left alone, because Git may be changing them right now. The
+/// push records them itself when it ends. All others stand still, except for those that somebody
+/// changes without us. So it does no harm that Git reads one ref after the other.
+pub fn attribute(table: Map<str, str>, git: Map<str, str>, open: [Open]) -> Findings {
+    let busy: Set<str> = Set.new()
+    for o in open { if o.running { for c in o.proposed { let _ = busy.insert(c.name.clone()) } } }
+    let left = differences(table, git, busy)
+    let ended: Vec<Ended> = []
+    for o in open {
+        if o.running { continue }
+        let changes: Vec<Change> = []
+        for c in o.proposed {
+            let found = left.get_view(c.name) is .Some(d) && d.old == c.old && d.new == c.new
+            if found {
+                let _ = left.remove(c.name)
+                changes.push(c.clone())
+            }
+        }
+        ended.push(Ended { push: o.push, changes })
+    }
+    let unknown: Vec<Change> = [c.clone() for c in left.values_view()]
+    unknown.sort_by({ a, b => std.text.cmp(a.name, b.name) })
+    Findings { ended, unknown }
+}
+
+/// The refs that differ, except for the `busy` ones.
+priv fn differences(table: Map<str, str>, git: Map<str, str>, busy: Set<str>) -> Map<str, Change> {
+    let out: Map<str, Change> = Map.new()
+    for name in table.keys_view() {
+        let (old, new) = (table.lookup(name), git.lookup(name))
+        if old != new && !busy.contains(name) { out.insert(name.clone(), Change { name: name.clone(), old, new }) }
+    }
+    for name in git.keys_view() {
+        if !table.contains(name) && !busy.contains(name) { out.insert(name.clone(), Change { name: name.clone(), old: .None, new: git.lookup(name) }) }
+    }
+    out
+}
+
+/// A ref of `changes` that another push has to itself right now.
+pub fn blocked(open: [Open], push: i64, changes: [Change]) -> Option<str> {
+    let taken: Set<str> = Set.new()
+    for o in open { if o.running && o.push != push { for c in o.proposed { let _ = taken.insert(c.name.clone()) } } }
+    for c in changes { if taken.contains(c.name) { return .Some(c.name.clone()) } }
+    .None
+}
+
+/// A ref of `changes` that is not in Git what the client thinks it is.
+pub fn outdated(git: Map<str, str>, changes: [Change]) -> Option<str> {
+    for c in changes { if git.lookup(c.name) != c.old { return .Some(c.name.clone()) } }
+    .None
+}

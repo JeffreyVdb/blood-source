@@ -1,0 +1,387 @@
+/// Repositories on a database in memory and directories that go away again.
+namespace bs.repositories
+
+/// Random enough for names of directories.
+pub layer TestSecrets: bs.secrets.Secrets needs { std.sys.Random } {
+    fn random(count: u64) -> std.bytes.Bytes {
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(std.sys.Random.bytes(count) ?? [])
+        out
+    }
+    fn digest(bytes: [u8]) -> std.bytes.Bytes {
+        let out = std.bytes.Bytes.new()
+        out.push_bytes(bytes)
+        out
+    }
+    fn hash_password(password: str) -> str fails { bs.secrets.Busy } { password.clone() }
+    fn check_password(password: str, hash: Option<str>) -> bool fails { bs.secrets.Busy } { hash == .Some(password.clone()) }
+}
+
+/// Writes only `HEAD`. A branch called "broken" fails.
+priv layer PlainGit: Git needs { std.sys.Fs } {
+    fn init(path: str, branch: str) fails { StorageFailed } {
+        set(path, branch)?
+        std.sys.Fs.create_dir_mode(std.path.join(path, "refs"), 448) catch { _ => fail StorageFailed { reason: "refs" } }
+    }
+    fn set_head(path: str, branch: str) fails { StorageFailed } { set(path, branch)? }
+}
+
+priv fn set(path: str, branch: str) needs { std.sys.Fs } fails { StorageFailed } {
+    if branch == "broken" { fail StorageFailed { reason: "broken" } }
+    std.sys.write_text(std.path.join(path, "HEAD"), "ref: refs/heads/$branch\n") catch { _ => fail StorageFailed { reason: "HEAD" } }
+}
+
+priv fn prepare(l: bs.store.Layout) needs { sql.Db, std.sys.Fs } fails { sql.Error, std.sys.IoError } {
+    let _ = sql.migrate(bs.store.migrations())?
+    std.sys.Fs.create_dir_mode(l.tmp, 448)?
+    std.sys.Fs.create_dir_mode(l.repositories, 448)?
+}
+
+pub fn person(id: i64) -> bs.access.Subject { account(id, false, .None, .Person) }
+
+pub fn account(id: i64, is_admin: bool, belongs_to: Option<i64>, credential: bs.access.Credential) -> bs.access.Subject {
+    bs.access.Subject.Known { account: bs.access.Account { id, is_admin, belongs_to }, credential: credential.clone() }
+}
+
+/// People 1 ann, 2 bob, 3 eve and 6 root, 4 the agent bot of ann, and the organisation 5 acme,
+/// which ann owns and bob writes to.
+pub fn add_accounts() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("INSERT INTO accounts (id, kind, name, name_key, owner_id, is_admin, created_at, updated_at) VALUES
+        (1, 'person', 'Ann', 'ann', NULL, 0, 1, 1), (2, 'person', 'bob', 'bob', NULL, 0, 1, 1), (3, 'person', 'eve', 'eve', NULL, 0, 1, 1),
+        (4, 'agent', 'bot', 'bot', 1, 0, 1, 1), (5, 'organisation', 'Acme', 'acme', NULL, 0, 1, 1), (6, 'person', 'root', 'root', NULL, 1, 1, 1)", [])?
+    let _ = sql.exec("INSERT INTO organisation_members (organisation_id, account_id, role, created_at) VALUES (5, 1, 'owner', 1), (5, 2, 'writer', 1)", [])?
+}
+
+priv fn events_of(id: i64) -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    [e.kind.clone() for e in sql"SELECT id, kind, repository_id, account_id, push_id, happened_at, detail FROM events WHERE repository_id = $id ORDER BY id".query_as<bs.events.Event>()?]
+}
+
+priv fn named(name: str) -> New { New { name: name.clone() } }
+
+test "creating makes the directory, the row and the event" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let r = Repositories.create(person(1), named("Tools"))?
+            assert (r.owner.clone(), r.name.clone(), r.is_private, r.permission) == ("Ann", "Tools", true, bs.access.Permission.Owner)
+            assert std.sys.Fs.read_text(std.path.join(l.repository(r.storage_key), "HEAD"))? == "ref: refs/heads/main\n"
+            assert std.sys.Fs.stat(l.repository(r.storage_key))?.mode & 511 == 448
+            assert events_of(r.id)? == ["repository.created"]
+            // Whoever may not see it gets the same answer as for nothing at all.
+            let hidden = (try Repositories.find(person(2), "ann", "tools", .ReadRepository)).err()
+            assert hidden == .Some(Failure.NotFound) && hidden == (try Repositories.find(person(2), "ann", "nothing", .ReadRepository)).err()
+            assert (try Repositories.get(.Stranger, r.id, .OwnRepository)).err() == .Some(Failure.NotFound)
+            assert Repositories.find(person(1), "ANN", "tOOls", .ReadRepository)? == Found { repository: r.clone(), moved: false }
+
+            assert (try Repositories.create(person(1), named("TOOLS"))).err() == .Some(Failure.NameTaken)
+            assert (try Repositories.create(person(1), named("a.git"))).err() == .Some(Failure.BadName(.Ending))
+            assert (try Repositories.create(.Stranger, named("x"))).err() == .Some(Failure.Refused(.SignIn))
+            assert (try Repositories.create(person(1), New { name: "x", default_branch: "a..b" })).err() == .Some(Failure.BadBranch)
+            assert (try Repositories.create(person(1), New { name: "x", website: "javascript:alert(1)" })).err() == .Some(Failure.BadWebsite)
+            assert (try Repositories.create(person(1), New { name: "x", default_branch: "broken" })).err() == .Some(Failure.Storage { reason: "broken" })
+            // For organisations as their roles allow, for others never.
+            assert Repositories.create(person(2), New { name: "x", owner: .Some("acme"), is_private: false })?.owner == "Acme"
+            assert (try Repositories.create(person(3), New { name: "y", owner: .Some("acme") })).err() == .Some(Failure.Refused(.Permission))
+            assert (try Repositories.create(person(3), New { name: "y", owner: .Some("bob") })).err() == .Some(Failure.Refused(.Permission))
+            assert (try Repositories.create(person(3), New { name: "y", owner: .Some("nobody") })).err() == .Some(Failure.NoSuchAccount)
+            // Agents see what they made, and so does their person.
+            let own = Repositories.create(account(4, false, .Some(1), .Person), named("notes"))?
+            assert own.owner == "bot" && own.permission == .Owner
+            assert Repositories.get(person(1), own.id, .OwnRepository)?.name == "notes"
+            // Nothing is left of what failed.
+            assert std.sys.Fs.list(l.tmp)?.len() == 0
+            assert sql"SELECT count(*) FROM repositories".scalar<i64>()? == 3 && sql"SELECT count(*) FROM purges".scalar<i64>()? == 0
+        }
+    }
+}
+
+test "settings, and who may change which" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let id = Repositories.create(person(1), named("a"))?.id
+            Repositories.set_collaborator(person(1), id, "bob", .Admin)?
+            assert Repositories.collaborators(person(2), id)? == [Collaborator { account_id: 2, name: "bob", permission: .Admin }]
+            assert Repositories.update(person(2), id, Change { description: .Some("words") })?.description == "words"
+            // An administrator can hide it, and not show it to everybody.
+            assert (try Repositories.update(person(2), id, Change { is_private: .Some(false) })).err() == .Some(Failure.Refused(.Permission))
+            assert !Repositories.update(person(1), id, Change { is_private: .Some(false) })?.is_private
+            assert (try Repositories.update(person(3), id, Change { description: .Some("x") })).err() == .Some(Failure.Refused(.Permission))
+            assert Repositories.update(person(2), id, Change { is_private: .Some(true) })?.is_private
+
+            let r = Repositories.update(person(1), id, Change { default_branch: .Some("trunk") })?
+            assert std.sys.Fs.read_text(std.path.join(l.repository(r.storage_key), "HEAD"))? == "ref: refs/heads/trunk\n"
+            let _ = sql"INSERT INTO refs (repository_id, name, target) VALUES ($id, 'refs/heads/dev', '1')".exec()?
+            assert (try Repositories.update(person(1), id, Change { default_branch: .Some("main") })).err() == .Some(Failure.NoSuchBranch)
+            assert Repositories.update(person(1), id, Change { default_branch: .Some("dev") })?.default_branch == "dev"
+
+            assert (try Repositories.archive(person(2), id, true)).err() == .Some(Failure.Refused(.Permission))
+            assert Repositories.archive(person(1), id, true)?.archived_at is .Some(_)
+            assert (try Repositories.update(person(1), id, Change { description: .Some("x") })).err() == .Some(Failure.Refused(.Archived))
+            assert (try Repositories.rename(person(1), id, "b")).err() == .Some(Failure.Refused(.Archived))
+            assert Repositories.collaborators(person(1), id)?.len() == 1
+            assert Repositories.archive(person(1), id, false)?.archived_at is .None
+
+            let _ = Repositories.set_collaborator(person(1), id, "bob", .Read)?
+            assert (try Repositories.collaborators(person(2), id)).err() == .Some(Failure.Refused(.Permission))
+            assert (try Repositories.set_collaborator(person(1), id, "acme", .Read)).err() == .Some(Failure.BadCollaborator)
+            assert (try Repositories.set_collaborator(person(1), id, "ann", .Read)).err() == .Some(Failure.BadCollaborator)
+            Repositories.remove_collaborator(person(1), id, "bob")?
+            Repositories.remove_collaborator(person(1), id, "nobody")?
+            assert (try Repositories.get(person(2), id, .ReadRepository)).err() == .Some(Failure.NotFound)
+            assert events_of(id)?.len() == 11
+        }
+    }
+}
+
+test "earlier names lead on, but only those who may read" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let id = Repositories.create(person(1), named("one"))?.id
+            assert Repositories.rename(person(1), id, "One")?.name == "One"
+            assert sql"SELECT count(*) FROM repository_redirects".scalar<i64>()? == 0
+            assert Repositories.rename(person(1), id, "two")?.name == "two"
+            assert (try Repositories.transfer(person(1), id, "bob")).err() == .Some(Failure.BadReceiver)
+            Repositories.set_collaborator(person(1), id, "eve", .Read)?
+            let r = Repositories.transfer(person(1), id, "acme")?
+            assert (r.owner.clone(), r.name.clone()) == ("Acme", "two")
+            for old in ["one", "TWO"] {
+                assert Repositories.find(person(3), "ann", old, .ReadRepository)? == Found { repository: Repositories.get(person(3), id, .ReadRepository)?, moved: true }
+                assert (try Repositories.find(.Stranger, "ann", old, .ReadRepository)).err() == .Some(Failure.NotFound)
+                assert (try Repositories.find(person(3), "ann", old, .WriteRepository)).err() == .Some(Failure.Refused(.Permission))
+            }
+            // An organisation that changed its name.
+            let _ = sql.exec("UPDATE accounts SET name = 'Apex', name_key = 'apex' WHERE id = 5", [])?
+            let _ = sql.exec("INSERT INTO account_redirects (name_key, account_id, created_at) VALUES ('acme', 5, 1)", [])?
+            let found = Repositories.find(person(2), "acme", "two", .WriteRepository)?
+            assert found.moved && found.repository.owner == "Apex"
+            // A new repository takes the name, and later one with it comes back.
+            let new = Repositories.create(person(1), named("two"))?
+            assert Repositories.find(person(1), "ann", "two", .ReadRepository)?.repository.id == new.id
+            assert (try Repositories.find(person(3), "ann", "two", .ReadRepository)).err() == .Some(Failure.NotFound)
+            assert Repositories.rename(person(1), new.id, "three")?.id == new.id
+            assert Repositories.find(person(1), "ann", "two", .ReadRepository)?.repository.id == new.id
+            assert (try Repositories.rename(person(1), new.id, "a b")).err() == .Some(Failure.BadName(.Character))
+            assert Repositories.create(person(1), named("two"))?.id != new.id
+            assert (try Repositories.rename(person(1), new.id, "TWO")).err() == .Some(Failure.NameTaken)
+        }
+    }
+}
+
+test "a deleted repository can come back until it is purged" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let r = Repositories.create(person(1), New { name: "a", is_private: false })?
+            assert (try Repositories.delete(person(2), r.id)).err() == .Some(Failure.Refused(.Permission))
+            Repositories.delete(person(1), r.id)?
+            assert (try Repositories.get(person(1), r.id, .ReadRepository)).err() == .Some(Failure.NotFound)
+            assert Repositories.list(person(1), Filter {})?.total == 0
+            assert Repositories.deleted(person(1), "Ann")?.len() == 1 && Repositories.deleted(person(2), "ann")?.len() == 0
+            assert (try Repositories.undelete(person(2), r.id, .None)).err() == .Some(Failure.NotFound)
+            let _ = Repositories.create(person(1), named("a"))?
+            assert (try Repositories.undelete(person(1), r.id, .None)).err() == .Some(Failure.NameTaken)
+            assert Repositories.undelete(person(1), r.id, .Some("b"))?.name == "b"
+            assert (try Repositories.undelete(person(1), r.id, .None)).err() == .Some(Failure.Refused(.Permission))
+            // Not a day too early.
+            Repositories.delete(person(1), r.id)?
+            assert Repositories.purge()? == Purged { gone: 0, waiting: 0, problems: [] }
+            let _ = sql.exec("UPDATE repositories SET purge_after = 1 WHERE deleted_at IS NOT NULL", [])?
+            let path = l.repository(r.storage_key)
+            {
+                // A backup reads the directory.
+                let fd = std.sys.Fs.open(std.path.join(l.repositories, "maintenance.lock"), .ReadWriteCreateNoFollow)?
+                defer std.sys.Fs.close_quiet(move fd)
+                std.sys.Fs.lock(fd, .SharedNonBlocking)?
+                assert Repositories.purge()? == Purged { gone: 0, waiting: 1, problems: [] }
+                assert std.sys.Fs.exists(path)?
+            }
+            assert (try Repositories.undelete(person(1), r.id, .None)).err() == .Some(Failure.NotFound)
+            assert Repositories.purge()? == Purged { gone: 1, waiting: 0, problems: [] }
+            assert !std.sys.Fs.exists(path)? && sql"SELECT count(*) FROM purges".scalar<i64>()? == 0
+            assert events_of(r.id)? == ["repository.created", "repository.deleted", "repository.undeleted", "repository.deleted", "repository.purged"]
+        }
+    }
+}
+
+test "purging follows no links and spares what is in use" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let precious = tmp.join("precious")?
+            std.sys.Fs.make_dir_all(std.path.join(precious, "cccccccccccccccccccccccccccccccc.git"))?
+            std.sys.write_text(std.path.join(precious, "file"), "x")?
+            let r = Repositories.create(person(1), named("a"))?
+            let keys: Vec<str> = [
+                // Gone already, a link itself, one with a link inside, and one in a directory that is a link.
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "abababababababababababababababab", "acacacacacacacacacacacacacacacac",
+                "cccccccccccccccccccccccccccccccc", "../../precious/xxxxxxxxxxxxxxxxx", r.storage_key.clone(),
+            ]
+            for key in keys { let _ = sql"INSERT INTO purges (storage_key, created_at) VALUES ($key, 1)".exec()? }
+            for shelf in ["ab", "ac"] { std.sys.Fs.make_dir_all(std.path.join(l.repositories, shelf))? }
+            std.sys.Fs.symlink(precious, l.repository(keys[1]))?
+            std.sys.Fs.make_dir_all(l.repository(keys[2]))?
+            std.sys.Fs.symlink(precious, std.path.join(l.repository(keys[2]), "link"))?
+            std.sys.Fs.symlink(precious, std.path.join(l.repositories, "cc"))?
+            let done = Repositories.purge()?
+            assert (done.gone, done.waiting, done.problems.len()) == (3u64, 0u64, 3u64)
+            assert std.sys.Fs.exists(std.path.join(precious, "file"))? && std.sys.Fs.exists(std.path.join(precious, "cccccccccccccccccccccccccccccccc.git"))?
+            assert std.sys.Fs.exists(l.repository(r.storage_key))? && !std.sys.Fs.exists(l.repository(keys[2]))?
+        }
+    }
+}
+
+test "lists filter, sort and count" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            for name in ["beta", "Alpha", "a_c", "abc"] { let _ = Repositories.create(person(1), New { name: name.clone(), is_private: name != "beta" })? }
+            let _ = Repositories.create(person(2), New { name: "abc", owner: .Some("acme") })?
+            let all = Repositories.list(person(1), Filter {})?
+            assert all.total == 5 && [r.name.clone() for r in all.items] == ["a_c", "abc", "abc", "Alpha", "beta"]
+            let page = Repositories.list(person(1), Filter { page: 2, limit: 2, descending: true })?
+            assert page.total == 5 && [r.name.clone() for r in page.items] == ["abc", "abc"]
+            assert Repositories.list(person(1), Filter { page: std.u64.MAX, limit: 0 })?.items.len() == 0
+            assert Repositories.list(.Stranger, Filter {})?.total == 1 && Repositories.list(person(2), Filter {})?.total == 2
+            // The marks of LIKE are only text.
+            assert Repositories.list(person(1), Filter { text: "A_C" })?.total == 1 && Repositories.list(person(1), Filter { text: "%" })?.total == 0
+            assert Repositories.list(person(1), Filter { owner: .Some("ACME"), text: "b" })?.total == 1
+            assert Repositories.list(person(1), Filter { owner: .Some("nobody") })? == Listing { items: [], total: 0 }
+            assert Repositories.list(person(1), Filter { is_private: .Some(false), is_archived: .Some(false) })?.total == 1
+            let blind = account(1, false, .None, .Token { id: 1, scopes: [], limited: false })
+            assert (try Repositories.list(blind, Filter {})).err() is .Some(.Refused(.TokenScope { .. }))
+        }
+    }
+}
+
+/// Any of `values`.
+priv fn some_of(mut rng: std.rand.Rng, values: [str]) -> str { values[rng.below(values.len())].clone() }
+
+/// Random people, agents, organisations, roles, collaborators, tokens and repositories.
+priv fn fill(mut rng: std.rand.Rng) needs { sql.Db } fails { sql.Error } {
+    let nothing: Option<i64> = .None
+    for id in 1i64..=12 {
+        let kind = if id <= 5 { "person" } else if id <= 9 { "agent" } else { "organisation" }
+        let belongs_to: Option<i64> = if kind == "agent" { .Some(rng.range_i64(1, 6)) } else { .None }
+        let is_admin = id == 1
+        let _ = sql"INSERT INTO accounts (id, kind, name, name_key, owner_id, is_admin, is_private, created_at, updated_at)
+            VALUES ($id, $kind, ${"n$id"}, ${"n$id"}, $belongs_to, $is_admin, ${rng.below(2) == 0}, 1, 1)".exec()?
+    }
+    for organisation in 10i64..=12 {
+        for id in 1i64..=9 {
+            if rng.below(3) > 0 { continue }
+            let role = some_of(mut rng, ["owner", "writer", "reader"])
+            let _ = sql"INSERT INTO organisation_members (organisation_id, account_id, role, created_at) VALUES ($organisation, $id, $role, 1)".exec()?
+        }
+    }
+    for id in 1i64..=30 {
+        let owner = rng.range_i64(1, 13)
+        let deleted: Option<i64> = if rng.below(8) == 0 { .Some(1) } else { nothing }
+        let archived: Option<i64> = if rng.below(5) == 0 { .Some(1) } else { nothing }
+        let key = padded("${1000 + id}")
+        let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at, archived_at, deleted_at, purge_after)
+            VALUES ($id, $key, $owner, ${"r$id"}, ${"r$id"}, ${rng.below(4) > 0}, 'main', 1, 1, $archived, $deleted, $deleted)".exec()?
+        for who in 1i64..=9 {
+            if rng.below(7) > 0 { continue }
+            let permission = some_of(mut rng, ["read", "write", "admin"])
+            let _ = sql"INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES ($id, $who, $permission, 1)".exec()?
+        }
+    }
+    for token in 1i64..=9 {
+        let hash = std.bytes.Bytes.new()
+        for _ in 0u64..32 { hash.push_byte(token.to_u8()) }
+        let _ = sql"INSERT INTO tokens (id, account_id, name, secret_hash, last_eight, scopes, is_limited, created_at)
+            VALUES ($token, $token, 't', ${hash.into_vec()}, '', '', 1, 1)".exec()?
+        for id in 1i64..=30 {
+            if rng.below(3) == 0 { let _ = sql"INSERT INTO token_repositories (token_id, repository_id) VALUES ($token, $id)".exec()? }
+        }
+    }
+}
+
+/// 32 characters, as the table wants them.
+priv fn padded(s: str) -> str {
+    let out = s.clone()
+    while out.len() < 32 { out.push("0") }
+    out
+}
+
+@derive(Copy, sql.Row)
+priv struct Tied { id: i64, owner_id: Option<i64>, is_admin: bool }
+
+priv fn everybody() -> Vec<bs.access.Subject> needs { sql.Db } fails { sql.Error } {
+    let out: Vec<bs.access.Subject> = [.Stranger]
+    let read: Vec<bs.access.Scope> = [bs.access.Scope { area: .Repository, write: false }]
+    let other: Vec<bs.access.Scope> = [bs.access.Scope { area: .User, write: true }]
+    for a in sql"SELECT id, owner_id, is_admin FROM accounts WHERE kind <> 'organisation' ORDER BY id".query_as<Tied>()? {
+        let ways: Vec<bs.access.Credential> = [
+            .Person, .SshKey,
+            .Token { id: a.id, scopes: read.clone(), limited: false }, .Token { id: a.id, scopes: read.clone(), limited: true },
+            .Token { id: a.id, scopes: other.clone(), limited: false }, .Token { scopes: read.clone(), limited: true },
+        ]
+        for way in ways { out.push(account(a.id, a.is_admin, a.owner_id, way)) }
+    }
+    out
+}
+
+test "the filter for lists says the same as decide, for everybody and everything" {
+    provide { std.sys.Host, csqlite.Sys } {
+        let (shown, hidden) = (0u64, 0u64)
+        for seed in 0u64..12 {
+            let rng = std.rand.seeded(seed)
+            provide { csqlite.Open("", .{ access: .Memory }) } {
+                let _ = sql.migrate(bs.store.migrations())?
+                fill(mut rng)?
+                for who in everybody()? {
+                    let visible = sql"SELECT r.id FROM repositories r WHERE ${bs.access.visible_repositories(who)}".query_as<Id>()?
+                    let ids = [v.id for v in visible]
+                    for id in 1i64..=30 {
+                        let .Some(k) = look_up(who, id)? else { fail sql.Error.NotFound }
+                        let may = bs.access.decide(who, .ReadRepository, .Repository(k.facts)) == .Allow
+                        assert (seed, who.clone(), id, ids.contains(id)) == (seed, who.clone(), id, may)
+                        if may { shown += 1 } else { hidden += 1 }
+                    }
+                }
+            }
+        }
+        assert shown > 2000 && hidden > 2000
+    }
+}
+
+test "names of refs" {
+    for good in ["refs/heads/main", "refs/heads/a/b.c", "refs/tags/v1.0", "refs/notes/commits", "refs/heads/@", "refs/heads/é", "refs/heads/x/HEAD"] { assert (good.clone(), is_ref_name(good)) == (good.clone(), true) }
+    for bad in [
+        "", "HEAD", "refs", "refs/heads", "refs/heads/", "refs//x", "heads/main", "refs/heads/HEAD", "refs/tags/HEAD", "refs/heads/-x", "refs/heads/.x", "refs/heads/x.lock",
+        "refs/heads/x.lock/y", "refs/heads/a..b", "refs/heads/a b", "refs/heads/a\nb", "refs/heads/a~1", "refs/heads/a^", "refs/heads/a:b", "refs/heads/a*",
+        "refs/heads/a[b", "refs/heads/a\\b", "refs/heads/a@{1}", "refs/heads/x.", "refs/heads/a?", "/refs/heads/x", "refs/../x/y",
+    ] { assert (bad.clone(), is_ref_name(bad)) == (bad.clone(), false) }
+    let long = ""
+    while long.len() < 201 { long.push("a") }
+    assert !is_branch_name(long) && is_branch_name(long[0..200].clone())
+    assert is_object_id("0123456789abcdef0123456789abcdef01234567") && !is_object_id("0000000000000000000000000000000000000000")
+    assert !is_object_id("0123456789ABCDEF0123456789abcdef01234567") && !is_object_id("0123")
+}

@@ -54,9 +54,9 @@ pub service Invitations {
     fn revoke(who: bs.access.Subject, id: i64) fails { bs.accounts.Problem };
     /// The invitation, for who has its code. Fails with `BadInvitation` if it cannot be accepted.
     fn look_up(code: str) -> Invitation fails { bs.accounts.Problem };
-    /// Creates the account. Of several people with the same code, one succeeds. To accept with an
+    /// Creates the account and signs in to it, both or neither. Of several people with the same code, one succeeds. To accept with an
     /// identity instead of a password, see `bs.signin`.
-    fn accept(code: str, newcomer: Newcomer) -> bs.accounts.Account fails { bs.accounts.Problem };
+    fn accept(code: str, newcomer: Newcomer, client: bs.sessions.Client) -> bs.signin.SignedIn fails { bs.accounts.Problem };
 }
 
 /// [[Invitations]] on the database.
@@ -82,11 +82,13 @@ pub layer Invitations.Live: Invitations needs { sql.Db, std.sys.Clock, bs.secret
         let .Some(found) = find(code)? else { fail bs.accounts.Problem.BadInvitation }
         found.clone()
     }
-    fn accept(code: str, newcomer: Newcomer) -> bs.accounts.Account fails { bs.accounts.Problem } {
+    fn accept(code: str, newcomer: Newcomer, client: bs.sessions.Client) -> bs.signin.SignedIn fails { bs.accounts.Problem } {
         // Before the password is hashed, which is slow on purpose: strangers can ask for this.
         let _ = check(code, newcomer)?
         let hash = bs.signin.hash_password(newcomer.password)?
-        bs.db.write(|tx: u64| -> bs.accounts.Account { provide { sql.InTx(tx) } { accept_in(code, newcomer, hash)? } })?
+        bs.db.write(|tx: u64| -> bs.signin.SignedIn {
+            provide { sql.InTx(tx) } { bs.signin.start(accept_in(code, newcomer, hash)?.id, "/", client, true)? }
+        })?
     }
 }
 

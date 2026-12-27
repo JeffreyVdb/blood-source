@@ -1,0 +1,47 @@
+/* Signing in and accepting an invitation: one narrow column. */
+.sign-in,
+.sign-in-form,
+.sign-in-help {
+  display: grid;
+  gap: var(--s4);
+}
+.sign-in {
+  max-width: 440px;
+}
+/* The place for an error takes no room until there is one. */
+.sign-in > [role='alert']:empty {
+  margin-bottom: calc(-1 * var(--s4));
+}
+.sign-in-form > [role='alert']:empty {
+  margin-bottom: calc(-1 * var(--s2));
+}
+.sign-in-help pre {
+  white-space: pre-wrap;
+}
+.sign-in-help .option {
+  white-space: nowrap;
+}
+.sign-in > .title {
+  margin-top: var(--s3);
+}
+.sign-in-form {
+  gap: var(--s2);
+}
+.sign-in > .button:not(.large),
+.sign-in-form > .button {
+  justify-self: start;
+}
+.sign-in-form > .button {
+  margin-top: var(--s2);
+}
+.sign-in-help {
+  min-width: 0;
+  gap: var(--s2);
+}
+/* Up to 60 characters, from the settings of the server. */
+.sign-in .fits {
+  padding-block: var(--s2);
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+}

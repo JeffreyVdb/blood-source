@@ -1,7 +1,9 @@
 import { useLocation } from '@solidjs/router';
 import { createEffect, Errored, Loading, type ParentProps } from 'solid-js';
 import mark from '../../../ui/brand/mark-on-scarlet.svg?no-inline';
+import { AccountMenu } from './AccountMenu';
 import { PageError } from './PageError';
+import { SessionProvider } from './session';
 
 /** What stays when the page changes: the skip link, the bar and the main region. */
 export function Frame(props: ParentProps) {
@@ -17,7 +19,7 @@ export function Frame(props: ParentProps) {
   );
 
   return (
-    <>
+    <SessionProvider>
       <a
         class="skip button on-scarlet"
         href="#main"
@@ -33,12 +35,13 @@ export function Frame(props: ParentProps) {
           <img src={mark} alt="" width="34" height="34" />
           Blood Source
         </a>
+        <AccountMenu />
       </header>
       <main id="main" class="page" tabindex="-1" ref={(element) => (main = element)}>
         <Errored fallback={(error, retry) => <PageError error={error()} retry={retry} />}>
           <Loading fallback={<p class="muted">Loading the page…</p>}>{props.children}</Loading>
         </Errored>
       </main>
-    </>
+    </SessionProvider>
   );
 }

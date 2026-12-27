@@ -1,0 +1,391 @@
+/// The record of pushes on a real database and a Git that is only a list.
+namespace bs.pushes
+
+/// One repository of the pretended Git, and what really happened to it.
+priv struct Shelf {
+    head: str,
+    targets: Map<str, str>,
+    kept: Vec<Kept>,
+    /// Every change with the push that made it, in order.
+    truth: Vec<(i64, Change)>,
+    synced: Vec<str>,
+    /// What fails, once: "refs", "sync", "keep" or "change".
+    fails: str,
+}
+
+/// The repositories by the last digit of their path, for any thread.
+priv shareable service Pretend {
+    fn look(path: str) -> Refs;
+    fn truth(path: str) -> Vec<(i64, Change)>;
+    fn kept(path: str) -> Vec<Kept>;
+    fn synced(path: str) -> Vec<str>;
+    fn set_head(path: str, head: str);
+    /// Changes a ref as Git does: only if it is what `c` says. 0 is nobody.
+    fn change(path: str, by: i64, c: Change) -> bool;
+    fn keep(path: str, refs: [Kept]);
+    fn note_sync(path: str, names: [str]);
+    fn break_next(path: str, what: str);
+    /// Whether `what` has to fail now.
+    fn is_broken(path: str, what: str) -> bool;
+}
+
+priv layer Pretend.Live: Pretend {
+    let all: std.sync.Shared<std.sync.Mutex<Map<str, Shelf>>> = new_shelves()
+    defer drop_shelves(move all)
+
+    fn look(path: str) -> Refs { all.with_mutex({ mut m => { let s = shelf(m, path); Refs { head: s.head.clone(), targets: s.targets.clone() } } }) }
+    fn truth(path: str) -> Vec<(i64, Change)> { all.with_mutex({ mut m => shelf(m, path).truth.clone() }) }
+    fn kept(path: str) -> Vec<Kept> { all.with_mutex({ mut m => shelf(m, path).kept.clone() }) }
+    fn synced(path: str) -> Vec<str> { all.with_mutex({ mut m => shelf(m, path).synced.clone() }) }
+    fn set_head(path: str, head: str) {
+        all.with_mutex({ mut m => { let s = shelf(m, path); s.head = head.clone(); m.insert(path.clone(), s) } })
+    }
+    fn change(path: str, by: i64, c: Change) -> bool { all.with_mutex({ mut m => change_in(mut m, path, by, c) }) }
+    fn keep(path: str, refs: [Kept]) {
+        all.with_mutex({ mut m => { let s = shelf(m, path); for k in refs { s.kept.push(k.clone()) }; m.insert(path.clone(), s) } })
+    }
+    fn note_sync(path: str, names: [str]) {
+        all.with_mutex({ mut m => { let s = shelf(m, path); for n in names { s.synced.push(n.clone()) }; m.insert(path.clone(), s) } })
+    }
+    fn break_next(path: str, what: str) {
+        all.with_mutex({ mut m => { let s = shelf(m, path); s.fails = what.clone(); m.insert(path.clone(), s) } })
+    }
+    fn is_broken(path: str, what: str) -> bool {
+        all.with_mutex({ mut m => {
+            let s = shelf(m, path)
+            let now = s.fails == what
+            if now { s.fails = ""; m.insert(path.clone(), s) }
+            now
+        } })
+    }
+}
+
+priv fn new_shelves() -> std.sync.Shared<std.sync.Mutex<Map<str, Shelf>>> { std.sync.Shared.new_mutex<Map<str, Shelf>>(Map.new()) }
+priv fn drop_shelves(move s: std.sync.Shared<std.sync.Mutex<Map<str, Shelf>>>) { std.sync.Shared.release_mutex(move s) }
+
+priv fn shelf(all: Map<str, Shelf>, path: str) -> Shelf {
+    match all.get_view(path) {
+        .Some(s) => Shelf { head: s.head.clone(), targets: s.targets.clone(), kept: s.kept.clone(), truth: s.truth.clone(), synced: s.synced.clone(), fails: s.fails.clone() },
+        .None => Shelf { head: "refs/heads/main", targets: Map.new(), kept: [], truth: [], synced: [], fails: "" },
+    }
+}
+
+priv fn change_in(mut all: Map<str, Shelf>, path: str, by: i64, c: Change) -> bool {
+    let s = shelf(all, path)
+    if s.targets.lookup(c.name) != c.old { return false }
+    match c.new { .Some(t) => s.targets.insert(c.name.clone(), t.clone()), .None => { let _ = s.targets.remove(c.name) } }
+    s.truth.push((by, c.clone()))
+    all.insert(path.clone(), s)
+    true
+}
+
+priv fn broken(path: str, what: str) needs { Pretend } fails { GitFailed } { if Pretend.is_broken(path, what) { fail GitFailed { reason: what.clone() } } }
+
+/// `f` in a target makes a change to it a forced one.
+priv layer PretendGit: Git needs { Pretend } {
+    fn refs(path: str) -> Refs fails { GitFailed } {
+        broken(path, "refs")?
+        Pretend.look(path)
+    }
+    fn sync(path: str, names: [str]) fails { GitFailed } {
+        broken(path, "sync")?
+        Pretend.note_sync(path, names)
+    }
+    fn is_forced(path: str, quarantine: Option<str>, old: str, new: str) -> bool fails { GitFailed } { new.contains("f") }
+    fn keep(path: str, refs: [Kept]) fails { GitFailed } {
+        broken(path, "keep")?
+        Pretend.keep(path, refs)
+    }
+    fn change(path: str, changes: [Change]) fails { GitFailed } {
+        broken(path, "change")?
+        for c in changes { if !Pretend.change(path, 0, c) { fail GitFailed { reason: "changed" } } }
+    }
+}
+
+/// The path is the key.
+priv layer Shelves: bs.repositories.Storage needs { Pretend } {
+    fn path(key: str) -> str fails { bs.repositories.StorageFailed } { key.clone() }
+    fn create(key: str, branch: str) fails { bs.repositories.StorageFailed } { () }
+    fn set_head(key: str, branch: str) fails { bs.repositories.StorageFailed } { Pretend.set_head(key, "refs/heads/$branch") }
+    fn remove(key: str) -> bs.repositories.Removal fails { bs.repositories.StorageFailed } { .Gone }
+}
+
+/// An object id of one letter.
+priv fn id(letter: str) -> str {
+    let out = ""
+    while out.len() < 40 { out.push(letter) }
+    out
+}
+
+priv fn to(name: str, old: str, new: str) -> Change {
+    Change { name: name.clone(), old: object(old), new: object(new) }
+}
+priv fn object(letter: str) -> Option<str> { if letter == "" { .None } else { .Some(id(letter)) } }
+priv const MAIN: str = "refs/heads/main"
+priv const DEV: str = "refs/heads/dev"
+
+/// Repositories 1 and 2 of ann, for whom bob collaborates in the first.
+priv fn add_repositories() needs { sql.Db } fails { sql.Error } {
+    bs.repositories.add_accounts()?
+    for n in 1i64..=2 {
+        let key = std.text.join(["0000000000000000000000000000000", "$n"], "")
+        let _ = sql"INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at)
+            VALUES ($n, $key, 1, ${"r$n"}, ${"r$n"}, 1, 'main', 1, 1)".exec()?
+    }
+    let _ = sql.exec("INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES (1, 2, 'write', 1)", [])?
+}
+
+priv fn begun(who: i64) -> Begun needs { Pushes } fails { Failure } { Pushes.begin(bs.repositories.person(who), 1, .Http)? }
+
+/// Begins a push of `c` and gets a yes for it.
+priv fn announced(who: i64, c: Change) -> Begun needs { Pushes } fails { Failure } {
+    let b = begun(who)?
+    Pushes.propose(b.push, b.secret, .None, [c.clone()])?
+    b
+}
+
+/// Every recorded change: push, account, name, old, new.
+@derive(sql.Row, Eq, Show)
+priv struct Recorded { push_id: i64, account_id: Option<i64>, name: str, old_target: Option<str>, new_target: Option<str> }
+
+priv fn recorded(repository: i64) -> Vec<Recorded> needs { sql.Db } fails { sql.Error } {
+    sql"SELECT e.push_id, e.account_id, c.name, c.old_target, c.new_target FROM ref_changes c JOIN events e ON e.id = c.event_id
+        WHERE e.repository_id = $repository ORDER BY e.id, c.name".query_as<Recorded>()?
+}
+
+priv fn line(push: i64, account: Option<i64>, c: Change) -> Recorded { Recorded { push_id: push, account_id: account, name: c.name.clone(), old_target: c.old.clone(), new_target: c.new.clone() } }
+
+priv fn state_of(push: i64) -> str needs { sql.Db } fails { sql.Error } { sql"SELECT state FROM pushes WHERE id = $push".scalar<str>()? }
+
+test "a push is recorded with everything that belongs to it" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { PretendGit, Shelves, bs.repositories.TestSecrets, Pushes.Live } {
+            let b = announced(1, to(MAIN, "", "a"))?
+            // Until Git is done, nothing is recorded, also when somebody compares.
+            assert Pretend.change(b.path, b.push, to(MAIN, "", "a"))
+            assert Pushes.reconcile(1)? == 0 && recorded(1)?.is_empty() && state_of(b.push)? == "open"
+            assert Pushes.finish(b.push)? == Outcome { push: b.push, changes: [to(MAIN, "", "a")] }
+            assert recorded(1)? == [line(b.push, .Some(1), to(MAIN, "", "a"))]
+            assert state_of(b.push)? == "done" && Pretend.synced(b.path) == [MAIN.clone()]
+            assert sql"SELECT pushed_at FROM repositories WHERE id = 1 AND pushed_at > 1700000000000".scalar_opt<i64>()? is .Some(_)
+            assert sql"SELECT pushes_since FROM maintenance WHERE repository_id = 1".scalar<i64>()? == 1
+            assert sql"SELECT count(*) FROM proposed_changes".scalar<i64>()? == 0
+
+            // What a forced push replaces is kept, and what a plain one does not.
+            for (old, new, kept) in [("a", "b", 0u64), ("b", "f", 1u64), ("f", "", 2u64)] {
+                let next = announced(2, to(MAIN, old, new))?
+                assert Pretend.kept(b.path).len() == kept
+                let _ = Pretend.change(b.path, next.push, to(MAIN, old, new))
+                let _ = Pushes.finish(next.push)?
+            }
+            assert Pretend.kept(b.path)[1].target == id("f") && Pretend.kept(b.path)[0].name.starts_with("refs/blood-source/kept/")
+            assert recorded(1)?.len() == 4 && sql"SELECT count(*) FROM refs".scalar<i64>()? == 0
+
+            // Later parts of the program follow the events, and each is there once.
+            let news = bs.events.unread("search", 2)?
+            assert news.len() == 2 && news[0].kind == "push"
+            bs.events.advance("search", news[1].id)?
+            bs.events.advance("search", news[0].id)?
+            assert bs.events.unread("search", 10)?.len() == 2 && bs.events.unread("ci", 10)?.len() == 4
+        }
+    }
+}
+
+test "what a push may not do" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { PretendGit, Shelves, bs.repositories.TestSecrets, Pushes.Live } {
+            assert (try begun(3)).err() == .Some(Failure.NotFound)
+            assert (try Pushes.begin(.Stranger, 9, .Http)).err() == .Some(Failure.NotFound)
+            let good = to(MAIN, "", "a")
+            let b = begun(1)?
+            assert (try Pushes.propose(b.push, "0", .None, [good.clone()])).err() == .Some(Failure.NotUnderWay)
+            assert (try Pushes.propose(b.push + 1, b.secret, .None, [good.clone()])).err() == .Some(Failure.NotUnderWay)
+            Pushes.propose(b.push, b.secret, .None, [good.clone()])?
+            assert (try Pushes.propose(b.push, b.secret, .None, [good.clone()])).err() == .Some(Failure.NotUnderWay)
+            // Git refused in the end.
+            assert Pushes.finish(b.push)?.changes.is_empty() && state_of(b.push)? == "refused"
+            let cases: Vec<(Vec<Change>, Failure)> = [
+                ([to("refs/pull/1/head", "", "a")], Failure.ReservedRef { name: "refs/pull/1/head" }),
+                ([to("refs/blood-source/kept/1", "a", "")], Failure.ReservedRef { name: "refs/blood-source/kept/1" }),
+                ([to("HEAD", "", "a")], Failure.BadRef { name: "HEAD" }),
+                ([to("refs/heads/a..b", "", "a")], Failure.BadRef { name: "refs/heads/a..b" }),
+                ([good.clone(), to(MAIN, "a", "b")], Failure.TwiceInOne { name: MAIN }),
+                ([to(MAIN, "", "x")], Failure.BadTarget { name: MAIN }),
+                ([to(MAIN, "b", "a")], Failure.Outdated { name: MAIN }),
+            ]
+            for (changes, wrong) in cases {
+                let x = begun(1)?
+                assert (try Pushes.propose(x.push, x.secret, .None, changes.clone())).err() == .Some(wrong.clone())
+                let _ = Pushes.abandon(x.push)?
+                assert state_of(x.push)? == "failed"
+            }
+            // Rights that end during the upload.
+            let slow = begun(2)?
+            let _ = sql.exec("DELETE FROM collaborators", [])?
+            assert (try Pushes.propose(slow.push, slow.secret, .None, [good.clone()])).err() == .Some(Failure.NotFound)
+            let _ = Pushes.finish(slow.push)?
+            assert recorded(1)?.is_empty() && Pretend.kept(b.path).is_empty()
+        }
+    }
+}
+
+test "two pushes at the same time" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { PretendGit, Shelves, bs.repositories.TestSecrets, Pushes.Live } {
+            let one = announced(1, to(MAIN, "", "a"))?
+            let two = announced(2, to(DEV, "", "b"))?
+            // Both are finished in Git, and neither is recorded.
+            assert Pretend.change(one.path, one.push, to(MAIN, "", "a")) && Pretend.change(two.path, two.push, to(DEV, "", "b"))
+            assert Pushes.finish(two.push)?.changes == [to(DEV, "", "b")]
+            assert recorded(1)? == [line(two.push, .Some(2), to(DEV, "", "b"))]
+            // A third one has to wait for the first, because both change main.
+            let three = begun(2)?
+            let running = Underway.find(three.push) ?? fail Failure.NotUnderWay
+            let back = to(MAIN, "a", "")
+            assert try_announce(running, three.path, [back.clone()])? == .Some(MAIN.clone())
+            assert Pushes.finish(one.push)?.changes == [to(MAIN, "", "a")]
+            assert try_announce(running, three.path, [back.clone()])? is .None
+            assert Pretend.change(three.path, three.push, back)
+            assert Pushes.finish(three.push)?.changes.len() == 1
+            assert recorded(1)?[2] == line(three.push, .Some(2), to(MAIN, "a", ""))
+        }
+    }
+}
+
+test "after a crash the next start knows who changed what" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live, std.tasks.PoolTasks } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        let (one, two, three) = provide { PretendGit, Shelves, bs.repositories.TestSecrets, Underway.Live, bs.repositories.Locks.Live, Pushes.Live } {
+            let one = announced(1, to(MAIN, "", "a"))?
+            let _ = Pretend.change(one.path, one.push, to(MAIN, "", "a"))
+            // Git did not get to this one, and the hook of the third had not asked.
+            (one.push, announced(2, to(DEV, "", "b"))?.push, begun(2)?.push)
+        }
+        let path = std.text.join(["0000000000000000000000000000000", "1"], "")
+        // Somebody at work in the directory without us, and a default branch that did not reach Git.
+        assert Pretend.change(path, 0, to("refs/tags/v1", "", "c"))
+        let _ = sql.exec("UPDATE repositories SET default_branch = 'dev' WHERE id = 1", [])?
+        provide { PretendGit, Shelves, bs.repositories.TestSecrets, Underway.Live, bs.repositories.Locks.Live, Pushes.Live } {
+            Pretend.break_next(path, "refs")
+            let failed = Pushes.repair_open()?
+            assert failed.problems == [(1i64, "refs")] && recorded(1)?.is_empty()
+            assert Pushes.repair_open()? == Repaired { repositories: 1, changes: 2, problems: [] }
+            assert Pushes.repair_open()? == Repaired { repositories: 0, changes: 0, problems: [] }
+            assert (state_of(one)?, state_of(two)?, state_of(three)?) == ("done", "failed", "failed")
+            let all = recorded(1)?
+            assert all[0] == line(one, .Some(1), to(MAIN, "", "a"))
+            assert all[1] == line(all[1].push_id, .None, to("refs/tags/v1", "", "c")) && state_of(all[1].push_id)? == "repaired"
+            assert Pretend.look(path).head == "refs/heads/dev"
+            // The other repository had no push, and is compared in the background.
+            let other = std.text.join(["0000000000000000000000000000000", "2"], "")
+            assert Pretend.change(other, 0, to(MAIN, "", "a"))
+            let stop = std.tasks.CancelSource.new()
+            defer stop.close()
+            assert reconcile_all(stop.token())? == Repaired { repositories: 2, changes: 1, problems: [] }
+            assert recorded(2)?.len() == 1
+        }
+    }
+}
+
+test "a comparison that fails is made up for by the next one" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { PretendGit, Shelves, bs.repositories.TestSecrets, Pushes.Live } {
+            let last = ""
+            for (n, what) in [(0u64, "refs"), (1u64, "sync")] {
+                let next = if n == 0 { "a" } else { "b" }
+                let c = to(MAIN, last, next)
+                let b = announced(1, c)?
+                let _ = Pretend.change(b.path, b.push, c)
+                Pretend.break_next(b.path, what)
+                // The client hears nothing, because nothing is known to be safe.
+                assert (try Pushes.finish(b.push)).err() == .Some(Failure.Git { reason: what.clone() })
+                assert recorded(1)?.len() == n
+                last = next.clone()
+                // The next push to the same ref finds the record complete.
+                let after = announced(2, to(MAIN, next, "c"))?
+                assert recorded(1)?.len() == n + 1 && recorded(1)?[n] == line(b.push, .Some(1), c)
+                assert Pushes.finish(after.push)?.changes.is_empty()
+            }
+        }
+    }
+}
+
+test "the server changes refs itself" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        provide { PretendGit, Shelves, bs.repositories.TestSecrets, Pushes.Live } {
+            let ann = bs.repositories.person(1)
+            let both: Vec<Change> = [to(DEV, "", "b"), to(MAIN, "", "a")]
+            let done = Pushes.change_refs(ann, 1, both)?
+            assert done.changes == both && recorded(1)?.len() == 2
+            assert (try Pushes.change_refs(ann, 1, [to(MAIN, "", "b")])).err() == .Some(Failure.Outdated { name: MAIN })
+            assert (try Pushes.change_refs(bs.repositories.person(3), 1, [to(MAIN, "a", "b")])).err() == .Some(Failure.NotFound)
+            let path = std.text.join(["0000000000000000000000000000000", "1"], "")
+            Pretend.break_next(path, "change")
+            assert (try Pushes.change_refs(ann, 1, [to(MAIN, "a", "b")])).err() == .Some(Failure.Git { reason: "change" })
+            assert recorded(1)?.len() == 2 && sql"SELECT count(*) FROM pushes WHERE state = 'open'".scalar<i64>()? == 0
+            assert Underway.of(1).is_empty()
+        }
+    }
+}
+
+/// One client that pushes to a few refs, again and again, and is unlucky at times.
+priv fn hammer(db: bs.store.Handle, who: u64, rounds: u64) -> u64 needs { csqlite.Sys, Pretend, Underway, bs.repositories.Locks, std.sys.Clock, std.sys.Random } {
+    let rng = std.rand.seeded(who + 1)
+    let letters = ["", "a", "b", "f"]
+    let done: u64 = 0
+    provide { bs.store.Database(db), PretendGit, Shelves, bs.repositories.TestSecrets, Pushes.Live } {
+        for _ in 0..rounds {
+            let b = begun(if who % 2 == 0 { 1 } else { 2 }) ?? continue
+            let now = Pretend.look(b.path).targets
+            let wanted: Vec<Change> = []
+            for name in [MAIN, DEV] {
+                if rng.below(3) == 0 { continue }
+                let new = letters[rng.below(4)]
+                wanted.push(Change { name: name.clone(), old: now.lookup(name), new: if new == "" { .None } else { .Some(id(new)) } })
+            }
+            if (try Pushes.propose(b.push, b.secret, .None, wanted)).is_ok() {
+                for c in wanted {
+                    if rng.below(8) > 0 && c.old != c.new && Pretend.change(b.path, b.push, c) { done += 1 }
+                }
+            }
+            if rng.below(10) == 0 { Pretend.break_next(b.path, if rng.below(2) == 0 { "refs" } else { "sync" }) }
+            let _ = (try Pushes.finish(b.push)).is_ok()
+        }
+    }
+    done
+}
+
+test "many pushes at once are recorded one by one, as they happened" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, Pretend.Live, Underway.Live, bs.repositories.Locks.Live, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("pushes")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.path(), .{})?
+        defer bs.store.Store.close(move store)
+        let db = store.handle()
+        provide { bs.store.Database(db) } { add_repositories()? }
+        let _ = std.tasks.run_workers(6) { who => hammer(db, who, 40) }
+        provide { bs.store.Database(db), PretendGit, Shelves, bs.repositories.TestSecrets, Pushes.Live } {
+            let path = std.text.join(["0000000000000000000000000000000", "1"], "")
+            // The last ones can have failed at the end.
+            for _ in 0u64..2 { let _ = (try Pushes.reconcile(1)).is_ok() }
+            let all = recorded(1)?
+            assert all.len() > 20
+            for name in [MAIN, DEV] {
+                let was = [(r.push_id, r.old_target.clone(), r.new_target.clone()) for r in all if r.name == name]
+                let truth = [(by, c.old.clone(), c.new.clone()) for (by, c) in Pretend.truth(path) if c.name == name]
+                assert was == truth
+            }
+        }
+    }
+}

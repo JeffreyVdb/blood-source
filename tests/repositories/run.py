@@ -1,0 +1,155 @@
+#!/usr/bin/env python3
+"""Kill a program that creates, changes and purges repositories: tests/repositories/run.py
+
+It drives the services with the real git, in the program bs.testing.repository_writer, which is
+built here. After every kill the next start puts things in order, and then the database, the
+directories and Git have to agree, with everything in them that was acknowledged. That is looked
+at with Python's own SQLite and with git, not with our code.
+
+This proves that a crash of the process loses nothing. It says nothing about a power cut.
+
+BLOOD_SOURCE_REPOSITORY_WRITER   a built program to use instead
+BLOOD_SOURCE_TEST_SECONDS        how long the random kills go on, 10 by default
+BLOOD_SOURCE_TEST_SEED           repeat the choices of an earlier run
+"""
+
+import concurrent.futures
+import os
+import random
+import re
+import shutil
+import signal
+import sqlite3
+import subprocess
+import tempfile
+import threading
+import time
+
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "10"))
+SIDE_BY_SIDE = 4
+SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", str(random.randrange(1 << 32))))
+GIT = {"PATH": os.environ["PATH"], "HOME": "/nonexistent", "GIT_CONFIG_GLOBAL": "/dev/null", "GIT_CONFIG_NOSYSTEM": "1"}
+
+
+def build():
+    path = os.path.join(ROOT, "build", "repository_writer")
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    subprocess.run(["blood", "build", "bs.testing.repository_writer.main", "-o", path], cwd=ROOT, check=True)
+    return path
+
+
+def run_and_kill(binary, data, threads, after, rng):
+    """The whole lines that the program printed, killed `after` seconds after its start was over."""
+    # A group of its own, so that git dies with it, as it does with the server.
+    p = subprocess.Popen([binary, "work", data, str(threads)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True)
+    lines, ready = [], threading.Event()
+
+    def read():
+        for raw in p.stdout:
+            if raw.endswith(b"\n"):
+                lines.append(raw.decode(errors="replace").rstrip("\n"))
+                ready.set()
+
+    reader = threading.Thread(target=read)
+    reader.start()
+    if after is not None:
+        assert ready.wait(30), "the program does not start"
+        time.sleep(after)
+    else:
+        time.sleep(rng.random() * 0.2)
+    os.killpg(p.pid, signal.SIGKILL)
+    p.wait()
+    reader.join()
+    p.stdout.close()
+    wrong = [line for line in lines if not re.match(r"ready$|[CRDPd] ", line)]
+    assert not wrong, wrong[:3]
+    return lines
+
+
+def git_refs(path):
+    out = subprocess.run(["git", "-C", path, "for-each-ref", "--format=%(refname) %(objectname)"], env=GIT, capture_output=True, text=True, check=True)
+    refs = dict(line.split(" ") for line in out.stdout.splitlines())
+    return {name: target for name, target in refs.items() if not name.startswith("refs/blood-source/")}
+
+
+def check(data, acked, doomed):
+    """Compares what is there with itself and with what was acknowledged."""
+    db = sqlite3.connect(f"file:{data}/blood-source.db?mode=ro", uri=True)
+    rows = {i: (key, name) for i, key, name in db.execute("SELECT id, storage_key, name FROM repositories")}
+    assert db.execute("SELECT count(*) FROM pushes WHERE state = 'open'").fetchone() == (0,)
+    assert db.execute("SELECT count(*) FROM pushes WHERE state = 'repaired'").fetchone() == (0,), "a change without its author"
+    assert db.execute("SELECT count(*) FROM purges").fetchone() == (0,)
+    for i, (key, name) in rows.items():
+        path = f"{data}/repositories/{key[:2]}/{key}.git"
+        table = dict(db.execute("SELECT name, target FROM refs WHERE repository_id = ?", (i,)))
+        assert git_refs(path) == table, i
+        # The changes lead from nothing to there, without a gap.
+        now = {}
+        changes = db.execute("SELECT c.name, old_target, new_target FROM ref_changes c JOIN events e ON e.id = event_id WHERE repository_id = ? ORDER BY e.id", (i,))
+        for ref, old, new in changes:
+            assert now.get(ref) == old, (i, ref)
+            now[ref] = new
+        assert {k: v for k, v in now.items() if v} == table, i
+    pushed = {}
+    for push, ref, new in db.execute("SELECT push_id, c.name, new_target FROM ref_changes c JOIN events e ON e.id = event_id"):
+        assert (push, ref) not in pushed, "recorded twice"
+        pushed[push, ref] = new or "-"
+    for line in acked:
+        kind, i, *rest = line.split(" ")
+        i = int(i)
+        if kind == "C":
+            assert i in rows or i in doomed, line
+        if kind == "R":
+            assert i in doomed or rows[i][1].endswith("-done"), line
+        if kind == "D":
+            assert i not in rows, line
+        for change in rest[1:]:
+            ref, new = change.split("=")
+            assert pushed[int(rest[0]), ref] == new, line
+    db.close()
+    on_disk = {n[:-4] for shelf in os.scandir(f"{data}/repositories") if shelf.is_dir() for n in os.listdir(shelf.path)}
+    known = {key for key, _ in rows.values()}
+    assert known <= on_disk and os.listdir(f"{data}/tmp") == []
+    return len(on_disk - known)
+
+
+def torment(binary, top, number):
+    """Kills the program again and again in a directory of its own."""
+    rng = random.Random(SEED + number)
+    data = f"{top}/{number}"
+    acked, doomed, kills, left = [], set(), 0, 0
+    end = time.monotonic() + SECONDS
+    while time.monotonic() < end:
+        # Now and then the kill hits the start, with its repairs.
+        after = None if kills % 5 == 4 else rng.random() * 1.2
+        lines = run_and_kill(binary, data, rng.randint(1, 6), after, rng)
+        kills += 1
+        doomed |= {int(line.split(" ")[1]) for line in lines if line.startswith("d ")}
+        acked += [line for line in lines if line[0] in "CRDP"]
+        done = subprocess.run([binary, "settle", data], capture_output=True, text=True, timeout=60)
+        assert (done.returncode, done.stdout) == (0, "ready\n"), done.stdout + done.stderr
+        left = check(data, acked, doomed)
+    # A create that was cut short leaves at most one directory for each thread.
+    assert left <= kills * 6
+    return kills, acked, left
+
+
+def main():
+    binary = os.environ.get("BLOOD_SOURCE_REPOSITORY_WRITER") or build()
+    top = tempfile.mkdtemp(prefix="blood-source-repositories-")
+    try:
+        with concurrent.futures.ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
+            results = list(pool.map(lambda n: torment(binary, top, n), range(SIDE_BY_SIDE)))
+        kinds = {kind: sum(line[0] == kind for _, acked, _ in results for line in acked) for kind in "CPRD"}
+        assert min(kinds.values()) > 3, f"too little happened to prove anything: {kinds}"
+        print(f"ok      {sum(r[0] for r in results)} kills, acknowledged {kinds}, {sum(r[2] for r in results)} directories without a row")
+    except BaseException:
+        print(f"FAILED. Repeat with BLOOD_SOURCE_TEST_SEED={SEED}")
+        raise
+    finally:
+        shutil.rmtree(top, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()
