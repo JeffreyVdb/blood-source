@@ -118,13 +118,14 @@ The shapes are in [`shapes-board.ts`](../web/src/api/shapes-board.ts). A page ha
 | `/user/waiting` | `waiting` | What somebody has to do, for people who are signed in: `reviews` that others want from them, `changes` and `checks` for their own merge requests that a reviewer asked changes for or whose checks failed, and `merges` and `issues` that are assigned to them. Each has its `total` and the 20 that changed last. One merge request can be in several |
 | `/pulls` | `all-merge-requests` | Merge requests of all repositories, for people who are signed in. `type` is `created_by`, `assigned` or `review_requested`; also `q`, `state`, `sort`, `page` |
 | `/{owner}/{repo}/pulls` | `merge-requests` | `list`, the numbers of `open` and `closed` ones, and `filter` as for issues. `closed` counts merged ones too. `?asked=` is one more filter: whose review is waited for. Each line has its branches, `checks`, `review` and `conflict` |
-| `.../pulls/new?base=&head=` | `new-merge-request` | Where it can go and come from (`into`, `from`), what it would bring (`commits`, `diff`), a `title` and `body` made of the commits, `problem` with the code of what is against it, and `existing`, the number of one that is open already. 401 for strangers |
+| `.../pulls/new?base=&head=` | `new-merge-request` | Where it can go and come from (`into`, `from`), what it would bring (`commits`, `diff`), a `title` and `body` made of the commits, `problem` with the code of what is against it, `needs_sharing` if whoever opens it has to agree that others see the commits, and `existing`, the number of one that is open already. 401 for strangers |
 | `.../pulls/{n}` | `merge-request` | `merge`, `text`, `timeline`, `talks`, `reviewers`, `checks`, `merging`, `may`. The number of an issue answers 307 to `/issues/{n}` |
 | `.../pulls/{n}/commits` | `merge-request-commits` | `commits`. `complete` is `false` if finding them took too long |
 | `.../pulls/{n}/files` | `merge-request-files` | `diff` as for a commit, and `talks`. `diff` is `null` if it is not there in time |
 
 - **`/user/waiting`** answers the same question as `GET /api/blood-source/v1/waiting`, which is for agents and shorter ([AGENT-ACCESS.md](AGENT-ACCESS.md#one-request-for-each-question)). It is not `/waiting`, because an account can have that name already, and reserving it would hide its page and its repositories. Nothing counts or asks again by itself: that comes with notifications in phase 4b.
 - **`merging`** says all that the box at the end shows: whether it fits (`fit`, with the files of `conflicts`), which `obstacles` there are with their numbers and names, which `ways` whoever asks can use, with the title and message that the server would write, and what they may do with the branch. The page decides nothing about rights. `ways` is empty for those who may not merge.
+- **`merge.head.paused`** has the code of why the merge request does not follow its branch at the moment, or is empty. `merging.may_share_head` and `may_unshare_head` say whether whoever asks can agree to go on, or take that back. [Commits between repositories](ISSUES-AND-MERGE-REQUESTS.md#commits-between-repositories) has the rules.
 - **`may_delete_after`** is false where the branch would stay anyway: it is the default one, another merge request needs it, or whoever merges may not write to the fork. A rule for that branch can still keep it.
 - **`talks`** has the reviews that were sent, all conversations at lines, and `pending_review`, which only its author gets. A conversation has the lines as they were (`hunk`), and in `now` where they are in the present diff. That is `null` once they changed. Accounts are names, and `people` has the rest of them.
 - With the merge requests of a repository switched off, all of these are 404, also for its owner.
@@ -327,6 +328,7 @@ The same four pages stand in the settings of a repository, of an organisation an
 | `/hooks/{id}/deliveries/{uuid}` | `hook-delivery` | `hook`, and `delivery` with the whole request and the whole answer |
 
 - `hook` and `delivery` look as at [our own addresses](COMPATIBILITY.md), where changes go too. A secret is never in an answer, only `has_secret` and `has_authorization`.
+- `off_because` says why the server switched a webhook off, and `maker` who answers for it. The page shows both, and what switching it on again means.
 - While something is about to be sent, the pages ask again every 2 seconds, as long as they can be seen.
 - The answer of a receiver is what a stranger wrote. It is shown in a `<pre>`, as text, and is not even formatted. Only our own request gets a line for each value.
 - What people can ask for is in `events.ts`. A test compares it with `server/src/hooks/events.blood`, also what comes along with what.
