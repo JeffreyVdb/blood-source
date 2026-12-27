@@ -9,6 +9,7 @@ one of which the repository has only a pointer of Git LFS. bo/patchwork has seve
 import struct
 import subprocess
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 
 XSS = "<script>window.hacked=1</script><img src=x onerror=window.hacked=1>"
 SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 120" width="320" height="120" onload="window.hacked=1">
@@ -66,13 +67,16 @@ GUIDE = "# Guide\n\n" + "How to look after a circuit, in more words than fit on 
 
 def png(width, height):
     """A picture with a few bands of colour."""
-    rows = b"".join(b"\0" + b"".join(bytes((207, 15, 39)) if (x // 40 + y // 40) % 2 else bytes((255, 225, 218)) for x in range(width)) for y in range(height))
+    a, b = bytes((255, 225, 218)), bytes((207, 15, 39))
+    even = b"\0" + b"".join((b if (x // 40) % 2 else a) * min(40, width - x) for x in range(0, width, 40))
+    odd = b"\0" + b"".join((a if (x // 40) % 2 else b) * min(40, width - x) for x in range(0, width, 40))
+    rows = b"".join((odd if (y // 40) % 2 else even) * min(40, height - y) for y in range(0, height, 40))
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
     return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
 
 
-def showcase(e):
+def showcase(e, id_length=40):
     ada, bo, cleo = e.PEOPLE["ada"], e.PEOPLE["bo"], e.PEOPLE["cleo"]
     h = e.History()
     code = e.source("circuit", 40)
@@ -98,7 +102,7 @@ def showcase(e):
         lines.append(f"M 120000 inline {path}\ndata {len(target)}\n{target}\n".encode())
     modules = '[submodule "pump"]\n\tpath = lib/pump\n\turl = https://example.org/ada/pump.git\n'
     lines.append(f"M 100644 inline .gitmodules\ndata {len(modules)}\n{modules}\n".encode())
-    lines.append(b"M 160000 " + b"3" * e.ID_LENGTH + b" lib/pump\n")
+    lines.append(b"M 160000 " + b"3" * id_length + b" lib/pump\n")
     lines.append(b'M 100644 inline "strange/caf\\351.txt"\ndata 5\nname\n\n')
     h.out.append(b"".join(lines))
     h.heads["main"] = h.count
@@ -140,12 +144,15 @@ def album(e):
 
 
 def add(w, e):
-    e.ID_LENGTH = 40
-    w.add("ada", "showcase", "One of everything that a file can be", False, showcase(e))
-    w.add("ada", "album", "Many pictures", False, album(e))
-    w.add("bo", "patchwork", "Parts under several licences", False, patchwork(e))
-    e.ID_LENGTH = 64
-    add_sha256(w, "ada", "seal", "The showcase, with SHA-256", showcase(e))
+    tasks = (
+        lambda: w.add("ada", "showcase", "One of everything that a file can be", False, showcase(e, 40)),
+        lambda: w.add("ada", "album", "Many pictures", False, album(e)),
+        lambda: w.add("bo", "patchwork", "Parts under several licences", False, patchwork(e)),
+        lambda: add_sha256(w, "ada", "seal", "The showcase, with SHA-256", showcase(e, 64)),
+    )
+    with ThreadPoolExecutor(4) as pool:
+        for job in [pool.submit(task) for task in tasks]:
+            job.result()
 
 
 def add_sha256(w, owner, name, about, commits):
@@ -153,5 +160,6 @@ def add_sha256(w, owner, name, about, commits):
     work = w.work / f"{owner}-{name}"
     w.git(None, "init", "-q", "--bare", "--object-format=sha256", "-b", "main", work)
     subprocess.run(["git", "-C", str(work), "fast-import", "--quiet", "--done"], input=commits, env=w.env(None, GIT_CEILING_DIRECTORIES=str(w.top)), check=True, timeout=120)
-    for what in ("refs/heads/main:refs/heads/main", "--all", "--tags"):
-        w.git(owner, "push", "-q", w.url(f"{owner}/{name}.git", owner, "http"), what, cwd=work)
+    address = w.url(f"{owner}/{name}.git", owner, "http")
+    w.git(owner, "push", "-q", address, "refs/heads/main:refs/heads/main", cwd=work)
+    w.git(owner, "push", "-q", address, "refs/heads/*:refs/heads/*", "refs/tags/*:refs/tags/*", cwd=work)

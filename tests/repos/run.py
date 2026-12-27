@@ -81,7 +81,7 @@ class Case(accounts.Case):
         self.tokens = {}
         for name in ["ada", "bob", "carol", "dave", "erin"]:
             admin = ["--admin"] if name == "ada" else []
-            self.admin("person", "create", name, *admin, "--email", f"{name}@example.com", "--password-stdin", stdin=accounts.PASSWORD)
+            self.admin("person", "create", name, *admin, "--email", f"{name}@example.com")
             self.tokens[name] = self.admin("token", "create", name, "--name", "t", "--scopes", "all").strip()
         self.server = self.serve()
 
@@ -467,7 +467,7 @@ class Files(Case):
 
     def test_an_account_without_a_confirmed_address(self):
         self.create()
-        self.admin("person", "create", "nomail", "--password-stdin", stdin=accounts.PASSWORD)
+        self.admin("person", "create", "nomail")
         self.tokens["nomail"] = self.admin("token", "create", "nomail", "--name", "t", "--scopes", "all").strip()
         self.create("mine", who="nomail")
         commit = self.write("a", "b", who="nomail", repo="nomail/mine")["commit"]

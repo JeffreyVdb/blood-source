@@ -117,7 +117,13 @@ def strange(hash_length):
 
 def png(width, height, shade, step=1):
     """A picture with a pattern, so that two of them look different."""
-    rows = b"".join(b"\0" + b"".join(bytes(((x * step + shade) % 256, (y * 2) % 256, shade)) for x in range(width)) for y in range(height))
+    row = bytearray(1 + width * 3)
+    row[1::3] = bytes((x * step + shade) % 256 for x in range(width))
+    row[3::3] = bytes([shade]) * width
+    rows = bytearray()
+    for y in range(height):
+        row[2::3] = bytes([(y * 2) % 256]) * width
+        rows += row
 
     def chunk(kind, data):
         return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))

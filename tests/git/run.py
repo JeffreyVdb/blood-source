@@ -271,36 +271,41 @@ class Formats(Case):
     def purges(self, w):
         return [f"{key}.git" for (key,) in w.query("SELECT storage_key FROM purges")]
 
-    def test_the_first_push_chooses(self):
+    def test_the_first_push_chooses_sha256(self):
+        self.the_first_push_chooses("sha1", "sha256")
+
+    def test_the_first_push_chooses_sha1(self):
+        self.the_first_push_chooses("sha256", "sha1")
+
+    def the_first_push_chooses(self, is_, comes):
         w = self.world()
         left = 0
-        for is_, comes in (("sha1", "sha256"), ("sha256", "sha1")):
-            # More than git sends over HTTP in one piece. Before that it asks with an empty request, which decides nothing.
-            here = w.make(comes, commits=3, size=1_500_000, format=comes)
-            w.git(None, "tag", "-a", "v1", "-m", "One", cwd=here)
-            for way in WAYS:
-                for version in ("0", "1", "2"):
-                    with self.subTest(comes=comes, way=way, version=version):
-                        name = f"{comes}-{way}{version}"
-                        v = ("-c", f"protocol.version={version}")
-                        r = w.create(name, object_format_name=is_)["id"]
-                        url, old = w.url(f"bob/{name}", "bob", way), w.directory(r).name
-                        w.git("bob", *v, "push", url, "main", "v1", cwd=here)
-                        left += 1
-                        self.assertEqual(sorted(w.check(r)), ["refs/heads/main", "refs/tags/v1"])
-                        self.assertEqual(w.format(r), comes)
-                        self.assertEqual(w.ask("bob", "GET", f"repos/bob/{name}")["object_format_name"], comes)
-                        self.assertEqual(w.query("SELECT p.state, a.name, p.via FROM pushes p JOIN accounts a ON a.id = account_id WHERE repository_id = ?", r),
-                                         [("done", "bob", way)])
-                        # The directory from before has nothing in it, and goes as that of a deleted repository does.
-                        self.assertNotEqual(w.directory(r).name, old)
-                        self.assertIn(old, self.purges(w))
-                        w.git("bob", *v, "clone", "-q", url, f"{name}-clone")
-                        there = w.work / f"{name}-clone"
-                        self.assertEqual((here / "blob").read_bytes(), (there / "blob").read_bytes())
-                        new = w.commit(there, "more")
-                        w.git("bob", *v, "push", "-q", cwd=there)
-                        self.assertEqual(w.check(r)["refs/heads/main"], new)
+        # More than git sends over HTTP in one piece. Before that it asks with an empty request, which decides nothing.
+        here = w.make(comes, commits=3, size=1_500_000, format=comes)
+        w.git(None, "tag", "-a", "v1", "-m", "One", cwd=here)
+        for way in WAYS:
+            for version in ("0", "1", "2"):
+                with self.subTest(comes=comes, way=way, version=version):
+                    name = f"{comes}-{way}{version}"
+                    v = ("-c", f"protocol.version={version}")
+                    r = w.create(name, object_format_name=is_)["id"]
+                    url, old = w.url(f"bob/{name}", "bob", way), w.directory(r).name
+                    w.git("bob", *v, "push", url, "main", "v1", cwd=here)
+                    left += 1
+                    self.assertEqual(sorted(w.check(r)), ["refs/heads/main", "refs/tags/v1"])
+                    self.assertEqual(w.format(r), comes)
+                    self.assertEqual(w.ask("bob", "GET", f"repos/bob/{name}")["object_format_name"], comes)
+                    self.assertEqual(w.query("SELECT p.state, a.name, p.via FROM pushes p JOIN accounts a ON a.id = account_id WHERE repository_id = ?", r),
+                                     [("done", "bob", way)])
+                    # The directory from before has nothing in it, and goes as that of a deleted repository does.
+                    self.assertNotEqual(w.directory(r).name, old)
+                    self.assertIn(old, self.purges(w))
+                    w.git("bob", *v, "clone", "-q", url, f"{name}-clone")
+                    there = w.work / f"{name}-clone"
+                    self.assertEqual((here / "blob").read_bytes(), (there / "blob").read_bytes())
+                    new = w.commit(there, "more")
+                    w.git("bob", *v, "push", "-q", cwd=there)
+                    self.assertEqual(w.check(r)["refs/heads/main"], new)
         self.assertEqual(len(self.purges(w)), left)
         w.server.stop()
         self.assertEqual(w.server.problems(), [])
@@ -505,7 +510,7 @@ class Rights(Case):
 
     def test_what_lets_nobody_in(self):
         """An account's password, a cookie, two headers, rubbish. And a stranger is asked for a password."""
-        w = self.world()
+        w = self.world(passwords=True)
         w.create("open", private=False)
         w.create("secret")
         path = "/bob/secret.git/info/refs?service=git-upload-pack"
@@ -950,4 +955,17 @@ class Shell(Case):
 if __name__ == "__main__":
     if not SSHD:
         sys.exit("These tests need sshd: install openssh-server.")
-    accounts.main(__name__)
+    accounts.main(__name__, first=(
+        "Limits.test_a_client_that_pauses",
+        "Limits.test_a_git_that_takes_its_time",
+        "Limits.test_a_large_file",
+        "Trouble.test_a_server_that_stops",
+        "Trouble.test_a_client_that_leaves",
+        "Trouble.test_a_full_disk",
+        "Limits.test_many_refs",
+        "Trouble.test_a_push_finishes_before_the_stop",
+        "Formats.test_the_first_push_chooses_sha256",
+        "Formats.test_the_first_push_chooses_sha1",
+        "Formats.test_a_kill_between_the_steps",
+        "Formats.test_a_used_one_keeps_its_format",
+    ))
