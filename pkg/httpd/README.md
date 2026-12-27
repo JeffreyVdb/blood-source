@@ -79,7 +79,7 @@ Dep { name: "httpd", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], a
 - `call.reply(response)` sends a whole `http.Response`.
 - `call.start(status, headers)`, then `call.write(bytes)`: a stream, chunked for HTTP/1.1 and until the connection closes for 1.0. `start_sized` announces the length. `start_events` begins server-sent events.
 - `call.flush()` sends what is gathered, `call.pause(ms)` waits and says if the client left or the server is stopping.
-- If a handler fails before anything was sent, the client gets the status that fits the `httpd.Error`. After that the connection is closed, so the client does not treat a partial reply as complete.
+- If a handler fails before anything was sent, the client gets the status that fits the `httpd.Error`. If it fails later, the connection is closed, so the client does not treat a partial reply as complete.
 
 Header names and values are checked in `call.set_header`, `http.HeaderBuf` and `Response.with_header`. Don't write to `Response.headers` by hand: that is raw text.
 

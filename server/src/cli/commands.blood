@@ -15,15 +15,14 @@ namespace bs.cli
   blood-source serve --data ./blood-source-data
 
 Run it as a service:
-  1. If you want other settings than the defaults, create the directory
-     /etc/blood-source and write them into config.toml there
+  1. To change settings, create /etc/blood-source/config.toml
      ("blood-source help settings" lists them)
   2. blood-source serve --check     shows the settings and where each came from
   3. blood-source serve
 
 Look after it:
   blood-source doctor               looks for problems
-  blood-source backup /srv/backup   copies everything while the server runs
+  blood-source backup /srv/backup   copies the server's data while it runs
 
 Exit codes: 0 fine, 1 failed, 2 used wrongly, 3 doctor or backup verify found problems.
 "blood-source help COMMAND" says more about one command."#
@@ -62,11 +61,12 @@ snapshots/ first."#)
 
 It changes nothing. The exit code is 3 when it found a problem."#)
     Doctor(DoctorArguments),
-    @cli.Command(help: r#"Copy everything while the server runs, or verify a copy
+    @cli.Command(help: r#"Copy the server's data while it runs, or verify a backup
 
 It makes a new directory inside DIRECTORY, named after the time. Keep backups on
 another disk or machine, and check them with "backup verify". They hold
-everything the server knows, so keep them private."#)
+all of the server's data, so keep them private. The configuration file is not in
+them."#)
     Backup(BackupArguments),
     @cli.Command(help: r#"Fill an empty data directory from a backup
 

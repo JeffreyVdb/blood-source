@@ -101,7 +101,7 @@ priv fn not_started(e: httpd.StartError) -> Problem {
         },
         .BadWorkers { requested, limit } => Problem {
             what: "On this machine the server can answer at most $limit requests at the same time, not $requested.",
-            next: "Choose a smaller number for http.workers.",
+            next: "Set http.workers (or --workers) to $limit or less.",
             exit: .Misused,
         },
         // A mistake in this program. A test looks for it.

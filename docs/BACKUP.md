@@ -1,6 +1,6 @@
 # Backup and restore
 
-`blood-source backup` copies everything while the server runs. The server does not have to stop, and nobody has to wait.
+`blood-source backup` copies the server's data while the server runs. The server does not have to stop, and nobody has to wait. Your configuration file is not in the copy: see [what is not in a backup](#what-is-not-in-a-backup).
 
 A backup on the same disk is lost if that disk fails. Keep backups on another disk or machine.
 
@@ -28,7 +28,7 @@ This makes a new directory, named after the time in UTC:
 - `/srv/backup` has to exist. If the disk for backups is not mounted, the command fails, and the backup does not go to the wrong disk.
 - If a backup is cut short, for example by a power cut, its `.partial` directory stays. The next backup names it. Delete it when no backup or check is running.
 
-**A backup holds everything the server knows.** Only its owner can read it. Keep it that way when you copy it, and encrypt it if it goes to somebody else's machine.
+**A backup holds all of the server's data.** Only its owner can read it. Keep it that way when you copy it, and encrypt it if it goes to somebody else's machine.
 
 ## Make one every night
 
@@ -137,7 +137,7 @@ The hashes show damage. They do not show who made a backup: somebody who can wri
    sudo -u blood-source blood-source doctor
    ```
 
-   Start the server when `doctor` ends with "No problems found." Its exit code is then 0. If a line begins with `PROBLEM`, do first what the line below it says.
+   Start the server when `doctor` ends with "No problems found." Its exit code is then 0. If a line begins with `PROBLEM`, first follow the advice below it.
 
 Good to know:
 
@@ -171,6 +171,6 @@ Never put a backup or a snapshot next to an old `-wal` file: the two do not belo
 blood-source doctor --backups /srv/backup
 ```
 
-It changes nothing and works while the server runs. It looks at the data directory, the free space, the database, the newest snapshot, files left in `tmp/`, and Git. With `--backups` it also looks for the newest backup and for unfinished ones. The exit code is 3 when it finds a problem.
+It changes nothing and works while the server runs. It looks at the data directory, the free space, the database, the file `installation`, the newest snapshot, files left in `tmp/`, and Git. With `--backups` it also looks for the newest backup and for unfinished ones. The exit code is 3 when it finds a problem.
 
 It reads the whole database, so it takes a while on a big one.

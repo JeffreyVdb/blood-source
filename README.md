@@ -10,7 +10,7 @@ scripts/build
 build/linux-x64/blood-source serve --data ./data
 ```
 
-Then open <http://localhost:3000>. [CONTRIBUTING.md](CONTRIBUTING.md) says what you need for that, [docs/CONFIGURATION.md](docs/CONFIGURATION.md) lists the settings, and [docs/BACKUP.md](docs/BACKUP.md) explains backups.
+Then open <http://localhost:3000>. [CONTRIBUTING.md](CONTRIBUTING.md) lists what you need to build it, [docs/CONFIGURATION.md](docs/CONFIGURATION.md) lists the settings, and [docs/BACKUP.md](docs/BACKUP.md) explains backups.
 
 The design system needs no build:
 

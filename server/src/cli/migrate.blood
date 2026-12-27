@@ -62,7 +62,7 @@ impl Answer for StatusAnswer {
         if a.pending.len() == 0 {
             out.push("\nThere is nothing to do.")
         } else {
-            out.push("\nRun \"blood-source migrate\" (with the server stopped) or restart the server to apply:")
+            out.push("\nRun \"blood-source migrate\" (with the server stopped), or start or restart the server, to apply:")
             for p in a.pending { out.push("\n  ${p.version} ${p.name}") }
         }
         out

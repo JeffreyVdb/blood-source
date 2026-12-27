@@ -62,7 +62,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 - **SQLite** 3.55.0, vendored in `pkg/csqlite`. `scripts/check vendor` compares it with the published hashes.
 - **Format check.** Blood 0.0.24 has no formatter, so `scripts/check format` looks at tabs, blanks and line length. Replace it when `blood fmt` exists.
 - **Builds** link against a pinned Debian 11 sysroot, for x86-64-v2 and armv8-a. CI checks which glibc symbols a binary needs.
-- **Addresses.** `/api/v1/` is for the Forgejo-compatible API, `/api/blood-source/v1/` for our own. `/healthz`, `/readyz`, `/assets/` and `/brand/` are taken too. Everything else belongs to the web interface. Phase 2 has to refuse account names that clash with these.
+- **Addresses.** `/api/v1/` is for the Forgejo-compatible API, `/api/blood-source/v1/` for our own. `/healthz`, `/readyz`, `/assets/`, `/brand/`, `/app.webmanifest`, `/favicon.ico` and `/index.html` are taken too. Everything else belongs to the web interface. Phase 2 has to refuse account names that clash with these.
 - **Lost databases.** The file `installation` in the data directory keeps the server from starting with an empty database where there once was one.
 - **Old backups** are deleted only on request, with `backup --keep N`.
 
@@ -99,11 +99,11 @@ Interface work uses the `impeccable` skill.
 
 From phase 1:
 
-- If syncing the log fails during a commit, the commit reports an error and the database stops writing. SQLite may still bring that commit back at the next start. So an error there means "not known", not "did not happen".
+- If syncing the database's write-ahead log (`-wal`) fails during a commit, the commit reports an error and the database stops writing. SQLite may still bring that commit back at the next start. So an error there means "not known", not "did not happen".
 - Tests kill the process and make system calls fail. None of them cuts the power.
 - There is only one migration so far. Updates from one version to the next are tested with migrations made for the tests, not with two real versions of the server.
 - `http.workers` cannot go above what the runtime allows, about 380 on a machine with 32 cores. The server refuses to start with more.
-- Clients that send just fast enough can occupy all workers. Put a proxy in front that takes in whole requests.
+- Clients that send just fast enough can occupy all workers. Put a reverse proxy in front that waits for the whole request before it passes it on.
 - An unknown web address answers 200 with the web interface, which then says that there is no such page.
 - The web shell was tested in Chrome only.
-- The arm64 build runs its tests on GitHub's arm64 machines and was started in Oracle Linux 9 under emulation, not yet on the server it is meant for.
+- The arm64 build runs its tests on GitHub's arm64 machines and was started in Oracle Linux 9 under emulation, not yet on a real server with that system.

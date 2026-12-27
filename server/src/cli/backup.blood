@@ -2,7 +2,7 @@ namespace bs.cli
 
 @derive(cli.Command)
 pub enum BackupArguments {
-    @cli.Command(root: true, help: "Copy everything while the server runs, or verify a copy")
+    @cli.Command(root: true, help: "Copy the server's data while it runs, or verify a backup")
     Create {
         @cli.Command(positional: true, value_name: "DIRECTORY", help: "Put the backup into this directory. It has to exist")
         directory: str,
@@ -30,7 +30,7 @@ pub struct VerifyArguments {
 impl Answer for bs.ops.BackupMade {
     fn words(a: Self) -> str {
         let out = "${a.path}\n\nThe backup is complete: ${bs.ops.size_text(a.bytes)} in ${a.milliseconds} ms.\nTo check it: blood-source backup verify ${a.path}"
-        for path in a.deleted { out.push("\nDeleted the old backup $path") }
+        for path in a.deleted { out.push("\nDeleted old backup: $path") }
         out
     }
 }

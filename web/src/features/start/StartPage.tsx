@@ -52,9 +52,8 @@ export default function StartPage() {
                     <strong>The server is not ready.</strong>
                   </p>
                   <p>
-                    It is running, but it can't work yet. Its log says why. The log is in the output
-                    of <code>blood-source</code>. If systemd runs it, <code>journalctl</code> shows
-                    it.
+                    It is running, but it can't work yet. To see why, look at its log: on standard
+                    error, or with <code>journalctl</code> under systemd.
                   </p>
                 </div>
               </div>

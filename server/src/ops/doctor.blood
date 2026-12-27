@@ -180,6 +180,12 @@ priv fn check_restore(l: bs.store.Layout) -> Vec<Finding> needs { std.sys.Fs } {
     []
 }
 
+/// What to do when the database cannot be checked. The advice of the store may be to run doctor.
+priv fn advise_check(f: csqlite.Failure) -> str {
+    if f.is_full() || f.is_damaged() { return bs.store.advise_failure(f) }
+    "Check the disk and who may read the files, then run doctor again."
+}
+
 /// A log beyond this size means that something keeps SQLite from copying it into the database.
 priv const BIG_LOG: u64 = 500_000_000
 
@@ -208,7 +214,7 @@ priv fn check_open_database(l: bs.store.Layout) -> Vec<Finding> needs { Machine 
         std.sys.IoError { kind, path } => [unreadable(name, std.sys.io(kind, path))],
         csqlite.Failure { code, os_error, at, message } => {
             let f = csqlite.Failure { code, os_error, at, message }
-            [problem(name, "${l.database} could not be checked: ${bs.store.describe_failure(f)}", bs.store.advise_failure(f))]
+            [problem(name, "${l.database} could not be checked: ${bs.store.describe_failure(f)}", advise_check(f))]
         },
         e => [refused_by_store(name, e)],
     }
@@ -237,7 +243,7 @@ priv fn check_snapshots(l: bs.store.Layout) -> Vec<Finding> needs { std.sys.Fs, 
     let all = bs.store.snapshots(l.root) catch { e => return [refused_by_store(name, e)] }
     if all.is_empty() { return [ok(name, "There are none yet. The server makes one before it updates the database.")] }
     let newest = all[all.len() - 1]
-    let remedy = "This snapshot is of no use, and you can delete it. Make a backup now."
+    let remedy = "This snapshot cannot be used, so you can delete it. Make a backup now."
     match try csqlite.check(newest.path, WAIT_MS) {
         .Ok(damage) => if damage.is_empty() {
             [ok(name, "${all.len()} found. The newest is sound: ${newest.path}")]

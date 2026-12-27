@@ -20,7 +20,7 @@ pub struct Setting {
 pub fn settings() -> Vec<Setting> {
     [
         Setting { key: "data", default: "/var/lib/blood-source", about: "The directory that holds everything Blood Source keeps." },
-        Setting { key: "public_url", about: "The address people type to reach this server, such as https://git.example.com." },
+        Setting { key: "public_url", about: "The address people type to reach this server, such as https://git.example.com, without a path." },
         Setting { key: "http.listen", default: "127.0.0.1:3000", about: "The address and port to listen on. Port 0 takes any free port." },
         Setting { key: "http.workers", default: "64", about: "How many requests are answered at the same time, from 1 to 4096." },
         Setting { key: "http.drain_seconds", default: "30", about: "How long running requests may take to finish on shutdown, from 0 to 3600." },
