@@ -202,7 +202,10 @@ class Copies(Case):
                     return None
             with concurrent.futures.ThreadPoolExecutor() as pool:
                 job = pool.submit(fork)
-                if n % 2:
+                if n % 4 == 1:
+                    # Right after the answer, whenever that comes.
+                    concurrent.futures.wait([job], 60)
+                elif n % 2:
                     # From before the copy to after the answer.
                     time.sleep(random.uniform(0, 3) * usual)
                 else:
