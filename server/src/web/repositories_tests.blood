@@ -167,7 +167,7 @@ priv fn address_in(name: str, r: Route) -> str {
         "*rest" => "side/x",
         "*range" => "main...side/x",
         "{id}" => FILE.clone(),
-        "{section}" => "collaborators",
+        "{section}" => "people",
         "{archive}" | "*archive" => "side/x.zip",
         "{sha}" | "*sha" => if r.path.contains("/trees/") || r.path.contains("/commits/") { "side/x" } else { FILE.clone() },
         _ => last.clone(),

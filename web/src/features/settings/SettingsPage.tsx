@@ -1,4 +1,5 @@
 import { createMemo, onSettled, Show, type Component } from 'solid-js';
+import { useActions } from '../../app/actions';
 import { Answered } from '../../app/Answered';
 import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
@@ -58,6 +59,13 @@ export function SettingsPage(props: {
   // The sections are small, and one goes from one to the next. Nobody should wait for their code.
   onSettled(() => {
     for (const section of props.sections) void section.component.preload?.();
+  });
+
+  // Every section is a command of the palette, on each page of these settings.
+  useActions(() => {
+    const data = known();
+    if (!data) return [];
+    return tabs(data).map(({ words, to }) => ({ words, group: props.label, to }));
   });
 
   const content = () => (

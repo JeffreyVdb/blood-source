@@ -157,8 +157,7 @@ From phase 2:
 - Nobody independent looked for security holes. The reviewers compared the code with what the documents demand, and declined to search for vulnerabilities. This should happen before the server is open to the internet.
 - If more than 500 things did not come back with a deleted account, `admin restore` names 500 and counts the rest.
 - OpenID Connect was tested with a provider made for the tests, not with Pocket ID or another real one.
-- Nobody can connect a provider to an account that exists already. Changing a password has an address but no page. Both belong to the settings of phase 3.
-- Of two sign-ins with a provider that are begun in one browser at the same time, only the later one works.
+- Connecting a provider to an account that exists was tested with the provider made for the tests, at the level of HTTP, and its page with answers made up in tests. No browser went to a provider and back.
 - The sign-in pages were not tried with a real screen reader.
 - Behind a proxy that is missing from `http.trusted_proxies`, all clients share one count of failed sign-ins.
 

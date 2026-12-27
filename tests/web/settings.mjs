@@ -73,6 +73,7 @@ const EVERYWHERE = [
   ["noura", "/user/settings"],
   ["dot", "/user/settings/emails"],
   ["dot", "/user/settings/sign-in"],
+  ["dot", "/user/settings/sign-in?error=identity-taken"],
   ["dot", "/user/settings/keys"],
   ["dot", "/user/settings/tokens"],
   ["dot", "/user/settings/agents"],
