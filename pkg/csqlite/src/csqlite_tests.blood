@@ -166,6 +166,8 @@ test "a commit that fails is over and rolled back" {
         let _ = sql.Db.run(.In(id), .Exec, "INSERT INTO child VALUES(5)", [], 0)?
         assert error_of(try sql.Db.commit(id)) is .Some(.ForeignKeyViolation)
         assert error_of(try sql.Db.rollback(id)) is .Some(.Transaction)
+        // The rollback that came too late does not hide why the commit failed.
+        assert Control.last_failure().code == 787
         assert sql"SELECT count(*) FROM child".scalar<i64>()? == 0
         assert add("next")? == 1
     }
@@ -478,5 +480,34 @@ test "after damage is found the pool stops writing" {
             assert Control.last_failure().is_stopped()
             assert (try sql.Db.begin(.Immediate)).err() is .Some(.Connection)
         }
+    }
+}
+
+/// How many locks the kernel holds on the file at `path`, for any process.
+priv fn locks_on(path: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    let inode = std.sys.Fs.stat(path)?.inode
+    let n: u64 = 0
+    for line in std.sys.Fs.read_text("/proc/locks")?.lines() {
+        if line.contains(":$inode ") { n += 1 }
+    }
+    n
+}
+
+@target(os: "linux")
+test "checking a database that this process has open keeps its locks" {
+    provide { std.sys.Host, Sys } {
+        let dir = std.r#test.TempDir.with_prefix("csqlite")?
+        defer { dir.close()? }
+        let path = dir.join("a.db")?
+        create(path)?
+        provide { Open(path, .{ readers: 1 }) } {
+            // Closing any descriptor of a file drops every lock that the process has on it. SQLite
+            // guards against that. Opening the file past SQLite would break it.
+            let before = locks_on(path)?
+            assert before > 0
+            assert check(path, 1000)? == []
+            assert locks_on(path)? == before
+        }
+        assert !std.sys.Fs.exists("$path-shm")?
     }
 }

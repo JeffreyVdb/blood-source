@@ -111,5 +111,7 @@ priv fn check_code(code: i32) needs { Sys } fails { Failure } {
 
 /// As `check_code`, for `sql.Db`.
 priv fn check_sql(code: i32) needs { Sys } fails { sql.Error } {
+    // Rolling back what has ended leaves the failure before it in place, so do not ask for it.
+    if code == TRANSACTION { fail sql.Error.Transaction }
     if code != 0 { fail failure_now().to_sql() }
 }

@@ -830,8 +830,15 @@ int csq_begin(uint64_t handle, int32_t mode, uint64_t *id) {
  * that fails has been rolled back. */
 int csq_end(uint64_t handle, uint64_t id, int32_t commit) {
     struct pool *p = (struct pool *)(uintptr_t)handle;
+    struct failure before = last;
     struct conn *c = enter_tx(p, id);
-    if (!c) return last.code;
+    if (!c) {
+        int code = last.code;
+        /* After a failed commit, sql.tx rolls back once more to be sure. Keep
+         * the failure that says why the commit failed. */
+        if (!commit && code == CSQ_TRANSACTION) last = before;
+        return code;
+    }
     int rc = SQLITE_OK;
     if (commit) {
         if (c->tx_dead) rc = fail_with(CSQ_TRANSACTION, 0, "the transaction was rolled back after an earlier error");
@@ -959,9 +966,10 @@ static int has_side_file(const char *path, const char *suffix) {
     return found;
 }
 
-/* A file without a log or journal beside it is complete in itself. */
+/* Whether nobody has the file open and it is complete in itself. A -shm file
+ * can mean that somebody has it open and may write at any moment. */
 static int is_settled(const char *path) {
-    return !has_side_file(path, "-wal") && !has_side_file(path, "-journal");
+    return !has_side_file(path, "-wal") && !has_side_file(path, "-journal") && !has_side_file(path, "-shm");
 }
 
 static int open_file(struct conn *c, const char *path, int mode) {
