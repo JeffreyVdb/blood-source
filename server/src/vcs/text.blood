@@ -1,0 +1,124 @@
+/// Text from a repository, which can hold anything.
+namespace bs.vcs
+
+/// Bytes that somebody committed: the name of a file or an author, a message, a line of code. Mostly
+/// UTF-8, but nothing promises that. Show it with [[Text.lossy]]; compare and store the bytes.
+@derive(Eq, Hash)
+pub struct Text {
+    priv raw: Vec<u8>,
+}
+
+pub fn Text.of(text: str) -> Text { Text { raw: std.bytes.of_str(text) } }
+pub fn Text.of_bytes(bytes: [u8]) -> Text { Text { raw: bytes.to_vec() } }
+
+pub fn Text.bytes(t: Text) -> [u8] { t.raw }
+pub fn Text.is_empty(t: Text) -> bool { t.raw.is_empty() }
+
+/// The text, or `None` if it is not UTF-8.
+pub fn Text.utf8(t: Text) -> Option<str> { .Some(std.bytes.to_str(t.raw) ?? return .None) }
+
+/// The text with U+FFFD in place of what is not UTF-8.
+pub fn Text.lossy(t: Text) -> str { std.text.from_utf8_lossy(t.raw) }
+
+impl std.Show for Text {
+    fn show(t: Self, mut s: str) { s.push(bs.system.quoted(t.lossy())) }
+}
+
+/// The way to a file or directory in a tree: names with `/` between them, and nothing that Git or
+/// a file system would read as something else. The empty path is the top.
+@derive(Eq, Hash)
+pub struct TreePath {
+    priv raw: Vec<u8>,
+}
+
+/// The longest path that is accepted, and the longest name in it, as on Linux.
+pub const MAX_PATH: u64 = 4096
+pub const MAX_NAME: u64 = 255
+
+pub fn TreePath.top() -> TreePath { TreePath { raw: [] } }
+
+/// `None` for a path with an empty part, `.`, `..` or a NUL in it, or that starts or ends with `/`.
+pub fn TreePath.parse(bytes: [u8]) -> Option<TreePath> {
+    if bytes.len() > MAX_PATH || has_byte(bytes, 0) { return .None }
+    let at: u64 = 0
+    while at < bytes.len() || (at > 0 && at == bytes.len()) {
+        let end = std.bytes.find_byte(bytes, at, bytes.len(), '/')
+        let name = bytes[at..end]
+        if name.is_empty() || name == b"." || name == b".." { return .None }
+        at = end + 1
+    }
+    .Some(TreePath { raw: bytes.to_vec() })
+}
+
+pub fn TreePath.of(text: str) -> Option<TreePath> { TreePath.parse(std.bytes.of_str(text)) }
+
+pub fn TreePath.bytes(p: TreePath) -> [u8] { p.raw }
+pub fn TreePath.is_top(p: TreePath) -> bool { p.raw.is_empty() }
+pub fn TreePath.lossy(p: TreePath) -> str { std.text.from_utf8_lossy(p.raw) }
+
+/// The directory it is in, and its last name. `None` for the top.
+pub fn TreePath.split(p: TreePath) -> Option<(TreePath, Text)> {
+    if p.raw.is_empty() { return .None }
+    let at = p.raw.len()
+    while at > 0 && p.raw[at - 1] != '/' { at -= 1 }
+    let dir = if at == 0 { TreePath.top() } else { TreePath { raw: p.raw[0..at - 1].to_vec() } }
+    .Some((dir, Text.of_bytes(p.raw[at..p.raw.len()])))
+}
+
+/// The path of `name` in this directory, or `None` if the name cannot be one.
+pub fn TreePath.join(p: TreePath, name: Text) -> Option<TreePath> {
+    let raw = p.raw.clone()
+    if !raw.is_empty() { raw.push('/') }
+    for b in name.raw { raw.push(b) }
+    TreePath.parse(raw)
+}
+
+/// Whether a file of this path may be written. Clients refuse to check out some names, because
+/// they would change the working copy itself, such as `.git` in any case. Reading them is fine.
+pub fn TreePath.is_writable(p: TreePath) -> bool {
+    if p.raw.is_empty() { return false }
+    for name in split_bytes(p.raw, '/') {
+        if name.len() > MAX_NAME { return false }
+        // What NTFS and HFS+ read as ".git": blanks and dots at the end, its short name, a stream,
+        // and characters that have no width.
+        let plain: Vec<u8> = []
+        for i in 0..name.len() {
+            let b = name[i]
+            if b == ':' { break }
+            if b < 0x80 { plain.push(if b >= 'A' && b <= 'Z' { b + 32 } else { b }) }
+        }
+        while plain.len() > 0 && (plain[plain.len() - 1] == ' ' || plain[plain.len() - 1] == '.') { plain.truncate(plain.len() - 1) }
+        if plain.view_of() == b".git" || plain.view_of() == b"git~1" { return false }
+    }
+    true
+}
+
+impl std.Show for TreePath {
+    fn show(p: Self, mut s: str) { s.push(bs.system.quoted(p.lossy())) }
+}
+
+priv fn has_byte(bytes: [u8], b: u8) -> bool { std.bytes.find_byte(bytes, 0, bytes.len(), b) < bytes.len() }
+
+/// The parts of `bytes` between each `b`.
+priv fn split_bytes(bytes: [u8], b: u8) -> Vec<Vec<u8>> {
+    let out: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(bytes, at, bytes.len(), b)
+        out.push(bytes[at..end].to_vec())
+        if end >= bytes.len() { break }
+        at = end + 1
+    }
+    out
+}
+
+/// The number that `bytes` are in decimal digits, or `None`.
+priv fn number_in(bytes: [u8]) -> Option<u64> {
+    if bytes.is_empty() || bytes.len() > 19 { return .None }
+    let n: u64 = 0
+    for b in bytes {
+        if b < '0' || b > '9' { return .None }
+        n = n * 10 + (b - '0').to_u64()
+    }
+    .Some(n)
+}

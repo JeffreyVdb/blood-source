@@ -1,0 +1,298 @@
+/// Clients of Git: a real one over a socket, and fakes that are slow, stop or vanish.
+namespace bs.vcs
+
+/// Our end of a socket.
+@derive(Copy)
+priv struct Socket {
+    priv raw: i32,
+}
+
+pub fn Socket.read(mut s: Socket, mut into: std.bytes.Bytes) -> PeerRead needs { std.os.Libc } {
+    match try read_some(s.raw, mut into, PIPE_BYTES) {
+        .Ok(.None) => .Nothing,
+        .Ok(.Some(0)) => .End,
+        .Ok(.Some(_)) => .Some,
+        .Err(_) => .Gone,
+    }
+}
+
+pub fn Socket.write(mut s: Socket, mut from: std.bytes.Bytes) -> bool needs { std.os.Libc } {
+    match try std.os.Libc.write(s.raw, from.view_of()) {
+        .Ok(n) => {
+            from.consume(std.num.max<i64>(n, 0).to_u64())
+            true
+        },
+        .Err(e) => e.code == std.os.EAGAIN || e.code == std.os.EINTR,
+    }
+}
+
+/// Serves the client at the other end of `raw`.
+priv fn serve(repo: Repository, what: Exchange, o: ExchangeOptions, raw: i32, idle_ms: u64) -> Pumped needs { VersionControl, std.os.Libc, std.sys.Process } fails { Error } {
+    // As in the server: writing to a client that has gone is a failure, not the end of the process.
+    let quiet = std.sys.ignore_sigpipe_scoped() catch { std.os.Errno { code } => fail system("ignore a signal", std.sys.io_of(code, "")) }
+    let done = try serve_quietly(repo, what, o, raw, idle_ms)
+    std.sys.SigpipeGuard.restore(move quiet)
+    done?
+}
+
+priv fn serve_quietly(repo: Repository, what: Exchange, o: ExchangeOptions, raw: i32, idle_ms: u64) -> Pumped needs { VersionControl, std.os.Libc } fails { Error } {
+    let s = VersionControl.open_session(repo, what, o)?
+    let peer = Socket { raw }
+    pump(move s, mut peer, PumpOptions { fd: raw, idle_ms }, { mut p, mut into => Socket.read(mut p, mut into) }, { mut p, mut from => Socket.write(mut p, mut from) }, { mut _p => false })?
+}
+
+/// Stands in for ssh: connects its input and output with a socket.
+priv const BRIDGE: str = r#"#!/usr/bin/env python3
+import os, socket, sys, threading
+s = socket.socket(socket.AF_UNIX)
+s.connect(os.environ["BRIDGE"])
+def up():
+    while data := os.read(0, 65536):
+        s.sendall(data)
+    s.shutdown(socket.SHUT_WR)
+threading.Thread(target=up, daemon=True).start()
+while data := s.recv(65536):
+    os.write(1, data)
+"#
+
+/// Runs a client of Git against `repo`, and answers what both sides said.
+priv fn with_client(dir: str, args: Vec<str>, repo: Repository, what: Exchange, o: ExchangeOptions) -> (Pumped, Done)
+    needs { Machine, VersionControl } fails { Error, std.os.Errno, std.sys.IoError } {
+    let at = "$dir/socket"
+    if std.sys.Fs.exists(at)? { std.sys.Fs.remove(at)? }
+    let listener = std.os.unix_listen(at, 4)?
+    defer { std.os.close(move listener) ?? () }
+    let script = "$dir/bridge"
+    if !std.sys.Fs.exists(script)? {
+        std.sys.Fs.write(script, std.bytes.of_str(BRIDGE))?
+        std.sys.Fs.write("$dir/ssh", std.bytes.of_str("exec python3 '$script'\n"))?
+    }
+    let vars: Vec<str> = ["GIT_SSH_COMMAND=sh '$dir/ssh'", "GIT_SSH_VARIANT=simple", "BRIDGE=$at"]
+    let client = start_git(.None, Command { args: args.clone(), vars })?
+    let served = try serve_one(listener, repo, what, o)
+    let done = capture(move client, [], 100_000)?
+    (served?, done)
+}
+
+priv fn serve_one(listener: std.os.Fd, repo: Repository, what: Exchange, o: ExchangeOptions) -> Pumped needs { VersionControl, std.os.Libc, std.sys.Process } fails { Error } {
+    let conn = std.os.unix_accept(listener) catch { std.os.Errno { code } => fail system("accept", std.sys.io_of(code, "")) }
+    std.os.set_nonblocking(conn) ?? ()
+    let served = try serve(repo, what, o, conn.borrow().raw_fd(), 20_000)
+    std.os.close(move conn) ?? ()
+    served?
+}
+
+/// Bytes that do not compress, always the same.
+priv fn noise(count: u64) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let x: u32 = 12345
+    for i in 0..count {
+        x ^= x << 13
+        x ^= x >> 17
+        x ^= x << 5
+        out.push((x & 0xff).to_u8())
+    }
+    out
+}
+
+test "a real client clones, pushes with our hooks only, and asks for an archive" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let dir = tmp.path().clone()
+            let repo = VersionControl.create("$dir/r.git", branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [.Create { path: path("noise"), content: noise(1_500_000), kind: .File }])?
+            VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
+            VersionControl.change_refs(repo, [point(must(RefName.parse("refs/blood-source/kept/1"))?, .Any, .Some(one))], "")?
+            for asked in ["version=2", "version=0", "nonsense; rm"] {
+                let copy = "$dir/${asked[8..9]}.git"
+                let (served, done) = with_client(dir, ["clone", "-q", "--mirror", "x:r", copy.clone()], repo, .Fetch, ExchangeOptions { protocol: .Some(asked.clone()) })?
+                if done.code != 0 { std.sys.Stdio.eprintln("${detail_of(done.errors)} $served") }
+                assert done.code == 0 && served.code == 0 && !served.is_peer_gone && served.sent > 1_500_000 && served.received > 100
+                // Refs of the server itself are not shown.
+                assert VersionControl.list_refs(Repository.at(copy), RefQuery { prefix: "refs/" })?.refs.len() == 1
+            }
+
+            // The client makes a commit and pushes it.
+            let copy = Repository.at("$dir/2.git")
+            let two = commit_on(copy, .Some(one), 1, "two", [.Create { path: path("more"), content: noise(900_000), kind: .File }])?
+            VersionControl.change_refs(copy, [point(branch("main"), .Is(one), .Some(two)), point(branch("new/x"), .Missing, .Some(two))], "")?
+            for (place, says) in [("$dir/hooks", "ours"), ("${repo.dir}/hooks", "theirs")] {
+                std.sys.Fs.make_dir_all(place)?
+                fake_program("$place/pre-receive", "echo \"$says $$BLOOD_SOURCE_PUSH $$GIT_QUARANTINE_PATH\" >> '$dir/ran'")?
+            }
+            let o = ExchangeOptions { hooks: .Some("$dir/hooks"), vars: [("BLOOD_SOURCE_PUSH", "12")] }
+            let push: Vec<str> = ["--git-dir=${copy.dir}", "push", "-q", "x:r", "refs/heads/main", "refs/heads/new/x"]
+            let (served, done) = with_client(dir, push, repo, .Push, o)?
+            assert done.code == 0 && served.code == 0 && served.received > 900_000
+            let ran = std.sys.Fs.read_text("$dir/ran")?
+            assert ran.starts_with("ours 12 ${repo.dir}/./objects/tmp_objdir-incoming-") && ran.lines().len() == 1
+            assert VersionControl.resolve(repo, .Named(branch("new/x")))? == two
+            VersionControl.sync_push(repo, [branch("main"), branch("new/x")])?
+            assert VersionControl.fsck(repo, .Full)?.is_empty()
+            assert VersionControl.count_objects(repo)?.packs == 1
+
+            // A hook that says no.
+            fake_program("$dir/hooks/pre-receive", "echo not today; exit 1")?
+            let gone: Vec<str> = ["--git-dir=${copy.dir}", "push", "-q", "x:r", ":refs/heads/new/x"]
+            let (refused, said) = with_client(dir, gone, repo, .Push, o)?
+            assert said.code == 1 && std.text.from_utf8_lossy(said.errors).contains("not today") && refused.code == 0
+            assert VersionControl.read_ref(repo, branch("new/x"))? is .Some(_)
+
+            let (_, tar) = with_client(dir, ["archive", "--remote=x:r", "--format=zip", "main", "more"], repo, .Archive, ExchangeOptions {})?
+            assert tar.code == 0 && tar.output.view_of()[0..2] == b"PK"
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Pair {
+    priv ours: i32,
+    priv theirs: i32,
+}
+
+priv fn pair() -> Pair needs { std.os.Libc } fails { std.os.Errno } {
+    let (a, b) = std.os.unix_pair()?
+    let p = Pair { ours: std.os.into_raw(move a), theirs: std.os.into_raw(move b) }
+    std.os.fcntl_nonblocking(p.ours, true)?
+    p
+}
+
+test "a client that stops or vanishes ends the exchange" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
+            // Written by hand, because Git syncs each new branch by itself, which takes seconds.
+            let packed = "# pack-refs with: peeled fully-peeled sorted \n"
+            for i in 10_000..16_000 { packed.push("${one.hex()} refs/heads/many-branches-to-fill-the-buffers/$i\n") }
+            std.sys.Fs.write("${repo.dir}/packed-refs", std.bytes.of_str(packed))?
+            let before = open_descriptors()
+            let start = now_ns()
+
+            // It never reads, so the list of refs gets stuck.
+            let silent = pair()?
+            let idle = serve(repo, .Fetch, ExchangeOptions {}, silent.ours, 300)?
+            assert idle.is_peer_gone && idle.sent > 0 && idle.code >= 256
+            std.sys.close_raw(silent.ours)
+            std.sys.close_raw(silent.theirs)
+
+            // It has gone before the answer.
+            let left = pair()?
+            std.sys.close_raw(left.theirs)
+            assert serve(repo, .Fetch, ExchangeOptions {}, left.ours, 60_000)?.is_peer_gone
+            std.sys.close_raw(left.ours)
+
+            // It goes in the middle of a pack.
+            let broken = pair()?
+            let line = "${zero_id(.Sha1).hex()} ${one.hex()} refs/heads/x\0report-status"
+            let _ = std.os.Libc.write(broken.theirs, std.bytes.of_str("00${two_digits(line.len() + 4)}${line}0000PACK\0\0\0\u{2}\0\0"))?
+            std.sys.close_raw(broken.theirs)
+            let cut = serve(repo, .Push, ExchangeOptions {}, broken.ours, 60_000)?
+            assert cut.is_peer_gone || cut.code != 0
+            std.sys.close_raw(broken.ours)
+            assert VersionControl.read_ref(repo, branch("x"))? is .None
+            assert !std.sys.Fs.list("${repo.dir}/objects")?.any({ e => e.name.starts_with("tmp_objdir") })
+
+            // The time of the whole is over.
+            let late = pair()?
+            assert (try serve(repo, .Fetch, ExchangeOptions { limit_ms: 300 }, late.ours, 60_000)) is .Err(.TooSlow)
+            std.sys.close_raw(late.ours)
+            std.sys.close_raw(late.theirs)
+
+            assert now_ns() - start < ns_of(10_000)
+            assert open_descriptors() == before
+        }
+    }
+}
+
+priv fn two_digits(n: u64) -> str {
+    let out = ""
+    std.enc.push_hex(mut out, [n.to_u8()], 1)
+    out
+}
+
+/// A client of HTTP without a descriptor: it gives and takes a few bytes at a time.
+priv struct Trickle {
+    priv request: Vec<u8>,
+    priv at: u64 = 0,
+    priv got: Vec<u8> = [],
+    /// Goes away after so many bytes of the answer.
+    priv patience: u64 = std.u64.MAX,
+}
+
+test "a request of HTTP is answered, however slowly it comes" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
+            VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
+            let o = ExchangeOptions { protocol: .Some("version=2"), stateless: true }
+            let first = std.text.from_utf8_lossy(drain(VersionControl.advertise(repo, .Fetch, o)?, 100)?)
+            assert first.starts_with("000eversion 2\n") && advertisement_start(.Fetch, o.protocol) == ""
+            let old = std.text.from_utf8_lossy(drain(VersionControl.advertise(repo, .Push, ExchangeOptions {})?, 100)?)
+            assert old.contains("${one.hex()} refs/heads/main\0") && advertisement_start(.Push, .None) == "001f# service=git-receive-pack\n0000"
+            assert advertisement_start(.Fetch, .Some("version=1")) == "001e# service=git-upload-pack\n0000"
+
+            for patience in [std.u64.MAX, 10] {
+                let peer = Trickle { request: std.bytes.of_str("0014command=ls-refs\n00010009peel\n0000"), patience }
+                let s = VersionControl.open_session(repo, .Fetch, o)?
+                let done = pump(move s, mut peer, PumpOptions {}, { mut p, mut into =>
+                    if p.at >= p.request.len() { PeerRead.End } else {
+                        into.push_byte(p.request[p.at])
+                        p.at += 1
+                        PeerRead.Some
+                    }
+                }, { mut p, mut from =>
+                    if p.got.len() >= p.patience { false } else {
+                        let n = std.num.min<u64>(7, from.len())
+                        for b in from.view_range(0, n) { p.got.push(b) }
+                        from.consume(n)
+                        true
+                    }
+                }, { mut _p => false })?
+                assert done.received == peer.request.len() && done.sent == peer.got.len()
+                if patience > 10 {
+                    assert done.code == 0 && std.text.from_utf8_lossy(peer.got).contains("${one.hex()} refs/heads/main\n")
+                } else {
+                    assert done.is_peer_gone
+                }
+            }
+        }
+    }
+}
+
+test "objects of a push that is being checked can be read, and nothing of elsewhere" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let incoming = "${repo.dir}/./objects/tmp_objdir-incoming-abc"
+            std.sys.Fs.make_dir_all(incoming)?
+            let vars: Vec<str> = ["GIT_OBJECT_DIRECTORY=$incoming"]
+            let id = id_said(ask(repo, Command { args: ["hash-object", "-w", "--stdin"], vars }, b"new")?)?
+            assert (try VersionControl.read_file(repo, id, 0, 9)) is .Err(.NotFound)
+            assert VersionControl.read_file(Repository { dir: repo.dir.clone(), incoming: .Some(incoming) }, id, 0, 9)?.bytes.view_of() == b"new"
+            for bad in ["/etc", "${repo.dir}/objects", "${repo.dir}/objects/tmp_objdir-a/../../..", "${repo.dir}/objects/tmp_objdir-a:/etc", "${repo.dir}/objects/tmp_objdir-a\""] {
+                let other = Repository { dir: repo.dir.clone(), incoming: .Some(bad.clone()) }
+                assert (try VersionControl.read_file(other, id, 0, 9)) is .Err(.Invalid { .. })
+            }
+        }
+    }
+}
+
+test "only what we know gets into the environment" {
+    for good in ["version=0", "version=1", "version=2"] { assert known_protocol(good) == .Some(good.clone()) }
+    for bad in ["", "version=3", "version=2:x", "VERSION=2", "version=2\n", "2"] { assert known_protocol(bad) is .None }
+    let repo = Repository.at("/x")
+    for bad in ["GIT_DIR", "LD_PRELOAD", "BLOOD_SOURCE_a", "BLOOD_SOURCE_=x", "PATH"] {
+        assert (try exchange_command(repo, .Push, ExchangeOptions { vars: [(bad.clone(), "1")] }, [])) is .Err(.Invalid { .. })
+    }
+    assert (try exchange_command(repo, .Push, ExchangeOptions { hooks: .Some("hooks") }, [])) is .Err(.Invalid { .. })
+}

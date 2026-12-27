@@ -108,7 +108,7 @@ sshd runs `blood-source ssh keys --socket S %u %t %k` as `AuthorizedKeysCommandU
 restrict,command="/usr/bin/blood-source ssh session --socket S --key 12" ssh-ed25519 AAAA...
 ```
 
-`ssh session` only passes bytes. It sends the key's number, `SSH_ORIGINAL_COMMAND`, `GIT_PROTOCOL` and `SSH_CONNECTION`, and the **server** reads the command, asks `bs.access`, and runs Git. So the SSH user needs no rights on the data directory, and pushes over SSH and HTTP take the same path. The server knows exactly `git-upload-pack`, `git-receive-pack` and `git-upload-archive`, with one path. With no command it says hello. Everything else is refused.
+`ssh session` only passes bytes. It sends the key's number, `SSH_ORIGINAL_COMMAND`, `GIT_PROTOCOL` and `SSH_CONNECTION`, and the **server** reads the command, asks `bs.access`, and runs Git. So the SSH user needs no rights on the data directory, and pushes over SSH and HTTP take the same path. The server knows exactly `git-upload-pack`, `git-receive-pack` and `git-upload-archive`, with one path. `git-upload-archive` does not know `transfer.hideRefs`: whoever may read a repository and knows the full name of a kept ref can ask for its files. With no command it says hello. Everything else is refused.
 
 ## A push
 
@@ -118,7 +118,7 @@ One function, `bs.pushes.receive`, does this for SSH and HTTP.
 2. `git receive-pack` runs. Its input goes from the client through a pipe, never held as a whole. New objects are in Git's quarantine.
 3. The `pre-receive` hook asks the server over `control.sock`, with a secret that only this push has and that the server keeps in memory only. The server refuses names under `refs/blood-source/` and `refs/pull/`, invalid names, `HEAD`, and two changes of one ref. It looks at the rights again, because an upload can take hours. While another push is between its own step 3 and 7 with one of the same refs, this one waits, for ten seconds at most. Then the server compares the repository as in step 7, and refuses a ref that is not what the client thinks it is. For each ref that is deleted or forced it keeps the old commit in `refs/blood-source/kept/<milliseconds>-<push>-<n>`, durably. Then it commits the proposed changes to `proposed_changes`, and answers yes. Phase 4 puts protected branches here.
 4. From the moment the hook asked, nothing that Git says is passed to the client yet.
-5. Git moves the objects in and updates the refs. The process ends.
+5. Git moves the objects in and updates the refs. The process ends. If the client goes away meanwhile, Git is not killed: its input ends, and it either gives up or finishes.
 6. The server compares the refs with the table `refs`, and syncs the directories of those that differ, because Git syncs files but not the entries of refs in their directories.
 7. In one transaction: write `ref_changes` and an event, update `refs`, close the push.
 8. Now the client gets Git's answer. **So whatever a client was told is on disk, in Git and in the database.** If step 6 or 7 fails, the connection is cut, and the outcome is unknown to the client, which is the truth.
@@ -146,7 +146,25 @@ Changes of refs by the API go the same way, without hooks: `bs.pushes.change_ref
 - **Create:** make it in `<data>/tmp`, sync, move it to its place, then commit the row. A crash leaves a directory in `tmp`, which the next start deletes, or one in its place that nobody refers to; `doctor` names that one. If the row is refused, the directory goes the way of a purge.
 - **Redirects:** earlier names of owners and repositories lead to the present ones, for those who may read the repository. For others there is nothing. Whatever takes a name ends its redirect.
 - **Delete:** sets `deleted_at` and `purge_after` (30 days). Undelete clears them. Purging commits a row in `purges` together with the deletion of the repository's row, then removes the directory, then the row in `purges`. If a backup holds `maintenance.lock`, the directory waits for the next time.
-- Git's configuration of each repository comes from the server with every command (`-c`), not from files that a push could change. `core.fsync=all`, `core.fsyncMethod=fsync`, `receive.fsckObjects=true`, `transfer.hideRefs=refs/blood-source/`, `receive.unpackLimit=1`, `gc.auto=0`, `maintenance.auto=false`, `core.logAllRefUpdates=always`, `uploadpack.allowFilter=true`.
+- Git's configuration of each repository comes from the server with every command (`-c`), not from files that a push could change. `core.fsync=all`, `core.fsyncMethod=fsync`, `receive.fsckObjects=true`, `transfer.hideRefs=refs/blood-source/`, `receive.unpackLimit=1`, `gc.auto=0`, `maintenance.auto=false`, `receive.autogc=false`, `core.logAllRefUpdates=always`, `uploadpack.allowFilter=true`, `core.hooksPath` (ours for a push, `/dev/null` for everything else). The whole list with everything else that a call gets is in `server/src/vcs/run.blood`.
+- Git gets an environment made from nothing: no `GIT_*` of the server, no configuration of the user or the system.
+
+**What Git syncs, and what we do.** Seen with `strace` on Git 2.43 and 2.56, with `core.fsync=all`:
+
+| Operation | Git syncs | Git does not sync |
+|---|---|---|
+| Object | its file, before it gets its name | `objects/`, `objects/xx/` |
+| Push | pack, index and reverse index, and the lock file of each ref before it is renamed | any directory |
+| Ref created or changed | the lock file, before it is renamed | `refs/...`, the log of the ref |
+| Ref deleted | `packed-refs.new`, before it is renamed | the directory of the repository |
+| `symbolic-ref` | nothing | `HEAD`, the directory of the repository |
+| Repack, commit graph | each new file, except the list of commit graphs | `objects/pack/`, `objects/info/` |
+
+So Git never syncs a directory. `bs.vcs` syncs those that changed before an operation returns, `HEAD` too, and `VersionControl.sync_push` does it after a push: first `objects/pack`, then the refs. The logs of refs are not synced: they are a help, and `ref_changes` is the record.
+
+A repack deletes old files right after it named the new ones, without a sync in between. That is safe on file systems that keep the order of changes to directories, which ext4, XFS, Btrfs and ZFS do.
+
+Each ref costs a sync of its own. On a busy laptop disk a change took 20 to 200 ms for one ref and 0.6 to 6.7 seconds for a hundred.
 
 ## Maintenance
 
@@ -154,7 +172,8 @@ Runs in the background, one repository at a time, after enough pushes or once a 
 
 - Geometric repack with a multi-pack index and bitmap, commit graph with changed paths.
 - Pruning: `refs/blood-source/kept/` holds what deletes and forced pushes replaced. After 30 days such a ref goes, and the objects that only it held go with the next full repack (`--cruft`). It is the kept ref that promises the 30 days, not the age of a file, because Git takes the age of an object from its pack.
-- A full repack never drops an object younger than 30 days, so a push that is under way is safe.
+- A full repack never drops an object younger than 30 days, so a push that is under way is safe. It first removes entries older than that from the logs of the refs, because `core.logAllRefUpdates=always` would otherwise keep every object forever.
+- Leftovers of a crash (temporary files, quarantine directories, lock files) go after two days. An old lock would otherwise block its ref for good.
 
 `<data>/repositories/maintenance.lock`: maintenance and purging hold it exclusively (flock) while they delete files; `backup` holds it shared. So a backup never sees a pack vanish, and pushes do not wait for either.
 

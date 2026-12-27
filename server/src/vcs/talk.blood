@@ -1,0 +1,136 @@
+/// Reading what a process writes piece by piece, while it is told more.
+namespace bs.vcs
+
+/// A conversation with a process. It has to be ended with `end`, or `stop` if the rest is of no interest.
+pub linear struct Talk {
+    priv child: Child,
+    /// What the process is still to be told: `ask[sent..]`.
+    priv ask: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv sent: u64 = 0,
+    /// Whether `ask` is all it will be told.
+    priv closing: bool = false,
+    /// What it wrote and nobody has taken yet: `got[at..]`.
+    priv got: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv at: u64 = 0,
+    priv over: bool = false,
+    /// For messages.
+    priv command: str,
+    priv dir: str,
+}
+
+/// The longest piece that is read, so that a damaged answer cannot fill the memory.
+priv const LONGEST_PIECE: u64 = 67_108_864
+
+priv fn talk(repo: Repository, cmd: Command) -> Talk needs { Machine } fails { Error } {
+    let child = start_git(.Some(repo.clone()), cmd)?
+    Talk { child, command: cmd.args[0].clone(), dir: repo.dir.clone() }
+}
+
+/// As `talk`, for a process that is told `input` and nothing more.
+priv fn talk_about(repo: Repository, cmd: Command, input: [u8]) -> Talk needs { Machine } fails { Error } {
+    let t = talk(repo, cmd)?
+    t.ask.push_bytes(input)
+    t.closing = true
+    t
+}
+
+/// Waits for more to read. `false` at the end.
+pub fn Talk.more(mut t: Talk) -> bool needs { Machine } fails { Error } {
+    if t.over { return false }
+    if t.at > 0 && t.at * 2 >= t.got.len() {
+        t.got.consume(t.at)
+        t.at = 0
+    }
+    loop {
+        if t.sent >= t.ask.len() && t.closing { t.child.close_input() }
+        let ready = t.child.wait(Wants { input: t.sent < t.ask.len(), output: true })?
+        if ready.input {
+            t.sent += t.child.write(t.ask.view_range(t.sent, t.ask.len()))?
+            if t.sent >= t.ask.len() {
+                t.ask.clear()
+                t.sent = 0
+            }
+        }
+        if ready.output {
+            match t.child.read(mut t.got, PIPE_BYTES)? {
+                .Some(0) => {
+                    t.over = true
+                    return false
+                },
+                .Some(_) => return true,
+                .None => (),
+            }
+        } else if ready.ended && !ready.input {
+            t.over = true
+            return false
+        }
+    }
+}
+
+/// What comes before the next `b`, which is dropped. `None` at the end, also if something without
+/// a `b` was left there.
+pub fn Talk.until(mut t: Talk, b: u8) -> Option<Vec<u8>> needs { Machine } fails { Error } {
+    let looked: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(t.got.view_of(), t.at + looked, t.got.len(), b)
+        if end < t.got.len() {
+            let piece = t.got.view_range(t.at, end).to_vec()
+            t.at = end + 1
+            return .Some(piece)
+        }
+        looked = t.got.len() - t.at
+        if looked > LONGEST_PIECE { fail .TooLarge { max: LONGEST_PIECE } }
+        if !t.more()? { return .None }
+    }
+}
+
+/// The next line without its end, and whether it was longer than `most` and is cut.
+pub fn Talk.line(mut t: Talk, most: u64) -> Option<(Vec<u8>, bool)> needs { Machine } fails { Error } {
+    let line: Vec<u8> = []
+    let is_cut = false
+    let any = false
+    loop {
+        let end = std.bytes.find_byte(t.got.view_of(), t.at, t.got.len(), '\n')
+        let is_end = end < t.got.len()
+        let take = std.num.min(end - t.at, most - line.len())
+        for b in t.got.view_range(t.at, t.at + take) { line.push(b) }
+        if take < end - t.at { is_cut = true }
+        any = any || is_end || end > t.at
+        t.at = if is_end { end + 1 } else { end }
+        if is_end { return .Some((line, is_cut)) }
+        if !t.more()? { return if any { .Some((line, is_cut)) } else { .None } }
+    }
+}
+
+/// The next `count` bytes. Fails if there are fewer.
+pub fn Talk.exactly(mut t: Talk, count: u64) -> Vec<u8> needs { Machine } fails { Error } {
+    if count > LONGEST_PIECE { fail .TooLarge { max: LONGEST_PIECE } }
+    while t.got.len() - t.at < count { if !t.more()? { fail t.broken() } }
+    let piece = t.got.view_range(t.at, t.at + count).to_vec()
+    t.at += count
+    piece
+}
+
+/// The next byte, which stays there. `None` at the end.
+pub fn Talk.peek(mut t: Talk) -> Option<u8> needs { Machine } fails { Error } {
+    if t.at >= t.got.len() && !t.more()? { return .None }
+    .Some(t.got.byte(t.at))
+}
+
+/// The failure for an answer that is not what Git should write.
+pub fn Talk.broken(t: Talk) -> Error {
+    .Git { command: t.command.clone(), code: 0, detail: "the answer is not complete: ${detail_of(t.child.said.view_of())}" }
+}
+
+/// Ends it, whatever it was still going to say.
+pub fn Talk.stop(move t: Talk) needs { Machine } {
+    let Talk { child, .. } = move t
+    let _ = Child.kill(move child)
+}
+
+/// Ends it after everything was read, and fails if Git did.
+pub fn Talk.end(move t: Talk) needs { Machine } fails { Error } {
+    let Talk { child, command, dir, .. } = move t
+    let end = Child.finish(move child)?
+    if end.code != 0 { fail git_failure(command, end.code, end.errors, dir) }
+}

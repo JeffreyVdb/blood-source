@@ -1,0 +1,72 @@
+/// What the tests of this namespace share.
+namespace bs.vcs
+
+bundle TestMachine = { std.sys.Host, std.os.Libc, Sys }
+
+/// The Git to test with. `BLOOD_SOURCE_TEST_GIT` names another one, to try an older version.
+priv fn test_git() -> Found needs { Host, std.sys.Env } fails { EngineProblem } {
+    find_git(EngineOptions { program: std.sys.Env.var("BLOOD_SOURCE_TEST_GIT") ?? "git" })?
+}
+
+priv fn someone() -> Person { Person { name: Text.of("Ada Läufer"), email: Text.of("ada@example.org"), seconds: 1_700_000_000, zone: 90 } }
+
+priv fn path(text: str) -> TreePath { TreePath.of(text) ?? TreePath.top() }
+priv fn odd_path(bytes: [u8]) -> TreePath { TreePath.parse(bytes) ?? TreePath.top() }
+priv fn branch(name: str) -> RefName { RefName.branch(name) ?? RefName { name: "" } }
+priv fn some_id(digit: str) -> ObjectId { ObjectId.parse(digit.repeat(40)) ?? zero_id(.Sha1) }
+
+priv fn write_file(at: TreePath, text: str) -> Edit { .Create { path: at.clone(), content: std.bytes.of_str(text), kind: .File } }
+
+/// A commit by [[someone]], a minute later for each `minute`.
+priv fn commit_on(repo: Repository, parent: Option<ObjectId>, minute: i64, message: str, move edits: Vec<Edit>) -> ObjectId needs { VersionControl } fails { Error, EditProblem } {
+    let who = someone()
+    who.seconds += minute * 60
+    VersionControl.commit(repo, NewCommit { parent, edits: move edits, author: who.clone(), committer: who, message: message.clone() })?.commit
+}
+
+/// A commit with these parents and the directory of the first.
+priv fn merge_of(repo: Repository, parents: Vec<ObjectId>, minute: i64) -> ObjectId needs { Machine } fails { Error } {
+    let tree = read_commits(repo, [parents[0]])?[0].tree
+    let args: Vec<str> = ["commit-tree", tree.hex(), "-m", "merge"]
+    for p in parents { args.push("-p"); args.push(p.hex()) }
+    let who = someone()
+    who.seconds += minute * 60
+    id_said(ask(repo, Command { args, vars: person_vars("COMMITTER", who) }, [])?)?
+}
+
+priv fn point(name: RefName, before: Before, after: Option<ObjectId>) -> RefChange { RefChange { name: name.clone(), before, after } }
+
+/// All of a stream, in pieces of `piece` bytes, and closes it.
+priv fn drain(move s: Stream, piece: u64) -> Vec<u8> needs { VersionControl } fails { Error } {
+    let all = std.bytes.Bytes.new()
+    loop {
+        let got = try VersionControl.read(mut s, mut all, piece)
+        if got is .Ok(0) { break }
+        if got is .Err(e) {
+            VersionControl.close(move s)
+            fail e.clone()
+        }
+    }
+    VersionControl.close(move s)
+    all.into_vec()
+}
+
+/// Why it could not be opened. Closes it if it could.
+priv fn stream_failure(move opened: Result<Stream, Error>) -> Option<Error> needs { VersionControl } {
+    match move opened {
+        .Ok(s) => {
+            VersionControl.close(move s)
+            .None
+        },
+        .Err(e) => .Some(e),
+    }
+}
+
+/// How many descriptors this process has open.
+priv fn open_descriptors() -> u64 needs { std.sys.Fs } { (std.sys.Fs.list("/proc/self/fd") ?? Vec<std.sys.DirEntry>.new()).len() }
+
+@derive(Copy, Show)
+priv struct Absent {}
+
+/// What is there, or the test fails.
+priv fn must<T: std.Clone>(x: Option<T>) -> T fails { Absent } { x.clone() ?? fail Absent {} }

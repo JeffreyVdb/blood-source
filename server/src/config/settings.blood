@@ -35,6 +35,8 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "ssh.host", about: "The host in SSH addresses for cloning. Not set, it is the one of public_url." },
         Setting { key: "ssh.port", default: "22", about: "The port in SSH addresses for cloning. It is sshd that listens on it." },
         Setting { key: "ssh.sessions", default: "32", about: "How many people can use Git over SSH at the same time, from 1 to 1024." },
+        Setting { key: "git.program", default: "git", about: "The Git to use: a name to look for in PATH, or an absolute path. Version 2.43 or newer." },
+        Setting { key: "git.processes", default: "0", about: "How many short Git commands run at the same time, up to 1024. 0 chooses by the number of processor cores." },
         Setting { key: "log.level", default: "info", about: "The lowest log level to write: trace, debug, info, warn or error." },
         Setting { key: "log.format", default: "text", about: "How log lines look: text for people, json for machines." },
     ]
@@ -50,6 +52,7 @@ pub struct Config {
     /// `None` when people do not sign in with a provider.
     pub oidc: Option<OidcConfig>,
     pub ssh: SshConfig,
+    pub git: GitConfig,
     pub log: LogConfig,
 }
 
@@ -87,6 +90,13 @@ pub struct SshConfig {
     pub sessions: u64,
 }
 
+pub struct GitConfig {
+    /// A name to look for in `PATH`, or an absolute path.
+    pub program: str,
+    /// Short commands at the same time, or 0 to choose by the number of cores.
+    pub processes: u64,
+}
+
 @derive(Copy)
 pub struct LogConfig {
     pub level: std.log.Level,
@@ -114,6 +124,10 @@ priv fn read_config(mut r: Reader) -> Config {
             host: take(mut r, "ssh.host", read_host) ?? .None,
             port: take(mut r, "ssh.port", { text => read_number(text, 1, 65535) }) ?? 22,
             sessions: take(mut r, "ssh.sessions", { text => read_number(text, 1, 1024) }) ?? 1,
+        },
+        git: GitConfig {
+            program: take(mut r, "git.program", read_program) ?? "",
+            processes: take(mut r, "git.processes", { text => read_number(text, 0, 1024) }) ?? 0,
         },
         log: LogConfig {
             level: take(mut r, "log.level", read_level) ?? .Info,

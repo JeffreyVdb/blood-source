@@ -30,6 +30,7 @@ In `server/src/`, one directory per namespace:
 | `bs.config` | Settings from flags, environment and file | 1 |
 | `bs.store` | Data directory, lock, opening the database, migrations, snapshots | 1 |
 | `bs.ops` | `backup`, `backup verify`, `restore`, `doctor` | 1 |
+| `bs.vcs` | Repositories on the disk: everything that runs `git`, as the service `VersionControl`. Knows nothing of accounts, the database or HTTP | 2 |
 | `bs.web` | Routes, security headers, access log. One namespace below it for each subject, such as `bs.web.server` | 1 |
 | `bs.assets` | The web interface inside the binary | 1 |
 | `bs.system` | Version, health, status | 1 |
@@ -96,7 +97,7 @@ Only the holder of `lock` writes. Another process may open the database for read
 
 ## Start and stop
 
-`serve` loads OpenSSL and opens its port first, then the store, and answers only after that. So a missing OpenSSL, a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
+`serve` loads OpenSSL and opens its port first, then looks for Git, then opens the store, and answers only after that. So a missing OpenSSL, an old Git, a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
 
 The socket for sshd is opened between the port and the store, and `control.sock` after the store, because only the holder of `lock` may have it. A socket that a crash left is replaced; one that a living server answers on, and anything that is no socket, stops the start. When the server stops, sshd's socket goes at once. Sessions of Git over SSH get `http.drain_seconds` too, then they are ended. `control.sock` stays until the last session and the last request are done, because a push that is under way still needs its hook.
 

@@ -1,0 +1,103 @@
+/// Keeping a repository small, fast and healthy. Nothing here blocks reading or pushing.
+namespace bs.vcs
+
+/// What the objects of a repository take.
+@derive(Copy, Eq, Show)
+pub struct ObjectCount {
+    /// Objects in files of their own.
+    pub loose: u64,
+    pub packed: u64,
+    pub packs: u64,
+    /// All together, with files that belong to nothing.
+    pub bytes: u64,
+    /// Files that belong to nothing, mostly left by a crash.
+    pub garbage: u64,
+}
+
+/// These take as long as the repository is large.
+priv const LONG_MS: u64 = 21_600_000
+
+/// Puts new objects into packs so that each pack is at least twice as large as the next, and writes
+/// an index over all packs with a bitmap. Quick, because it leaves large packs alone. Drops nothing.
+priv fn pack_new(repo: Repository) needs { Machine } fails { Error } {
+    long(repo, ["repack", "-q", "-n", "-d", "--geometric=2", "--write-midx", "--write-bitmap-index"])?
+    sync_objects(repo)?
+}
+
+/// Puts everything into one pack, and what no ref leads to into another. Of that, objects from
+/// before `keep_since` (seconds since 1970) are dropped for good. The logs of the refs would hold
+/// them, so what is older goes from there too.
+priv fn pack_all(repo: Repository, keep_since: i64) needs { Machine } fails { Error } {
+    let since = "@${std.num.max<i64>(keep_since, 0)}"
+    long(repo, ["reflog", "expire", "--expire=$since", "--expire-unreachable=$since", "--all"])?
+    long(repo, ["repack", "-q", "-n", "-a", "-d", "--cruft", "--cruft-expiration=$since", "--write-midx", "--write-bitmap-index"])?
+    sync_objects(repo)?
+}
+
+/// Writes down the shape of the history, and for each commit which paths it changed. This is what
+/// makes the history of a path and the last commits of a directory fast.
+priv fn graph_commits(repo: Repository) needs { Machine } fails { Error } {
+    long(repo, ["commit-graph", "write", "--reachable", "--changed-paths", "--split", "--no-progress"])?
+    sync_objects(repo)?
+}
+
+priv fn long(repo: Repository, args: Vec<str>) needs { Machine } fails { Error } {
+    let _ = ask(repo, Command { args: args.clone(), slot: .Long, limit_ms: LONG_MS }, [])?
+}
+
+priv fn measure_objects(repo: Repository) -> ObjectCount needs { Machine } fails { Error } {
+    let said = ask(repo, Command { args: ["count-objects", "-v"] }, [])?
+    let out = ObjectCount { loose: 0, packed: 0, packs: 0, bytes: 0, garbage: 0 }
+    for line in split_bytes(said, '\n') {
+        let parts = split_bytes(line, ' ')
+        if parts.len() != 2 { continue }
+        let n = number_in(parts[1]) ?? continue
+        let name = std.text.from_utf8_lossy(parts[0])
+        match name {
+            "count:" => { out.loose = n },
+            "in-pack:" => { out.packed = n },
+            "packs:" => { out.packs = n },
+            "garbage:" => { out.garbage = n },
+            // These are in KiB.
+            "size:" | "size-pack:" | "size-garbage:" => { out.bytes += n * 1024 },
+            _ => (),
+        }
+    }
+    out
+}
+
+/// Removes what a crash left behind and nobody will finish: temporary files, the directories of
+/// broken pushes, and locks. Only what is older than `older_than_s`, which has to be longer than
+/// anything may run: two days. Answers what it removed, below the directory of the repository.
+priv fn remove_leftovers(repo: Repository, older_than_s: u64) -> Vec<str> needs { Machine, std.sys.Clock } fails { Error } {
+    let before = std.sys.Clock.wall().ns - ns_of(std.num.min<u64>(older_than_s, 1_000_000_000) * 1000).to_i64()
+    let removed: Vec<str> = []
+    stale_in(repo.dir, "", before, mut removed) catch { e => fail system("remove old temporary files", e) }
+    removed
+}
+
+/// `below` is empty or ends with `/`.
+priv fn stale_in(root: str, below: str, before: i64, mut removed: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    for e in std.sys.Fs.list("$root/$below")? {
+        let name = "$below${e.name}"
+        let path = "$root/$name"
+        let is_dir = e.kind is .Dir
+        if !is_leftover(below, e.name, is_dir) {
+            if is_dir { stale_in(root, "$name/", before, mut removed)? }
+            continue
+        }
+        // It can end at this moment.
+        let st = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => continue }
+        if st.modified.ns >= before { continue }
+        if is_dir { std.sys.Fs.remove_tree(path)? } else { std.sys.Fs.remove(path)? }
+        removed.push(name)
+    }
+}
+
+/// Whether Git gives this name only to what it is still writing.
+priv fn is_leftover(below: str, name: str, is_dir: bool) -> bool {
+    if is_dir { return below == "objects/" && name.starts_with("tmp_objdir-") }
+    if name.ends_with(".lock") || (below.is_empty() && name == "packed-refs.new") { return true }
+    if below == "objects/" && name.starts_with("bitmap-ref-tips_") { return true }
+    below.starts_with("objects/") && (name.starts_with("tmp_") || name.starts_with(".tmp-"))
+}

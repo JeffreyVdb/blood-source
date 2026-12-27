@@ -1,0 +1,154 @@
+/// Listing and changing refs.
+namespace bs.vcs
+
+/// A ref and what it points to.
+@derive(Eq, Show)
+pub struct Ref {
+    pub name: RefName,
+    pub target: ObjectId,
+    /// `Tag` for an annotated tag, see [[VersionControl.read_tag]].
+    pub kind: ObjectKind,
+    /// The commit in the end, through annotated tags. `None` for the rare tag of something else.
+    pub commit: Option<ObjectId>,
+}
+
+pub struct RefQuery {
+    /// How the full names start, such as `refs/heads/` or `refs/tags/v1`.
+    pub prefix: str,
+    pub skip: u64 = 0,
+    pub limit: u64 = 100,
+    /// The newest first, by the date of the commit or tag, instead of by name.
+    pub newest: bool = false,
+}
+
+pub struct RefPage {
+    pub refs: Vec<Ref>,
+    /// Whether there are more after these.
+    pub more: bool,
+    /// How many were passed over because their names are not UTF-8.
+    pub unreadable: u64,
+}
+
+/// How many commits only one of two sides has.
+@derive(Copy, Eq, Show)
+pub struct AheadBehind {
+    pub ahead: u64,
+    pub behind: u64,
+}
+
+priv const REF_FORMAT: str = "--format=%(refname)%00%(objecttype)%00%(objectname)%00%(*objecttype)%00%(*objectname)%00"
+
+priv fn page_of_refs(repo: Repository, query: RefQuery) -> RefPage needs { Machine } fails { Error } {
+    if !query.prefix.starts_with("refs/") || has_byte(std.bytes.of_str(query.prefix), 0) { fail invalid("A prefix of refs has to start with refs/.") }
+    let page = RefPage { refs: [], more: false, unreadable: 0 }
+    // Git takes whole parts of a name only, and patterns; both are avoided by asking for the directory.
+    let end = query.prefix.len()
+    while query.prefix.byte(end - 1) != '/' { end -= 1 }
+    let dir = query.prefix[0..end - 1].clone()
+    if dir != "refs" && !is_ref_format(std.bytes.of_str(dir)) { return page }
+    let args: Vec<str> = ["for-each-ref", REF_FORMAT.clone()]
+    if query.newest { args.push("--sort=refname"); args.push("--sort=-creatordate") }
+    args.push("--end-of-options")
+    args.push("$dir/")
+    let t = talk_about(repo, Command { args }, [])?
+    let read = try read_page(mut t, repo, query, mut page)
+    if read is .Err(e) {
+        Talk.stop(move t)
+        fail e
+    }
+    if page.more { Talk.stop(move t) } else { Talk.end(move t)? }
+    page
+}
+
+priv fn read_page(mut t: Talk, repo: Repository, query: RefQuery, mut page: RefPage) needs { Machine } fails { Error } {
+    let passed: u64 = 0
+    loop {
+        let .Some(one) = next_ref(mut t)? else { break }
+        let name = std.bytes.to_str(one.name) ?? {
+            page.unreadable += 1
+            continue
+        }
+        if !name.starts_with(query.prefix) { continue }
+        let .Some(known) = RefName.parse(name) else {
+            page.unreadable += 1
+            continue
+        }
+        if passed < query.skip { passed += 1; continue }
+        if page.refs.len() >= query.limit {
+            page.more = true
+            break
+        }
+        page.refs.push(one.with_name(repo, known)?)
+    }
+}
+
+/// A line of `for-each-ref`.
+priv struct RawRef {
+    priv name: Vec<u8>,
+    priv kind: ObjectKind,
+    priv target: ObjectId,
+    /// What an annotated tag points to.
+    priv inner: Option<(ObjectKind, ObjectId)>,
+}
+
+priv fn next_ref(mut t: Talk) -> Option<RawRef> needs { Machine } fails { Error } {
+    let .Some(name) = t.until(0)? else { return .None }
+    let fields: Vec<Vec<u8>> = []
+    for i in 0..4 { fields.push(t.until(0)? ?? fail t.broken()) }
+    let _ = t.until('\n')?
+    let kind = kind_of(fields[0]) ?? fail t.broken()
+    let target = id_of_digits(fields[1]) ?? fail t.broken()
+    let inner = match (kind_of(fields[2]), id_of_digits(fields[3])) {
+        (.Some(k), .Some(id)) => Option<(ObjectKind, ObjectId)>.Some((k, id)),
+        _ => Option<(ObjectKind, ObjectId)>.None,
+    }
+    .Some(RawRef { name, kind, target, inner })
+}
+
+pub fn RawRef.with_name(r: RawRef, repo: Repository, name: RefName) -> Ref needs { Machine } fails { Error } {
+    let commit = match (r.kind, r.inner) {
+        (.Commit, _) => Option<ObjectId>.Some(r.target),
+        (.Tag, .Some((.Commit, id))) => Option<ObjectId>.Some(id),
+        // A tag of a tag. Older versions of Git look only one step ahead.
+        (.Tag, .Some((.Tag, _))) => peel_or_none(repo, r.target)?,
+        _ => Option<ObjectId>.None,
+    }
+    Ref { name: name.clone(), target: r.target, kind: r.kind, commit }
+}
+
+priv fn peel_or_none(repo: Repository, id: ObjectId) -> Option<ObjectId> needs { Machine } fails { Error } {
+    match try peel(repo, id.hex()) {
+        .Ok(commit) => .Some(commit),
+        .Err(.NotFound) | .Err(.WrongKind) => .None,
+        .Err(e) => fail e,
+    }
+}
+
+/// One ref, or `None` if it is not there.
+priv fn one_ref(repo: Repository, name: RefName) -> Option<Ref> needs { Machine } fails { Error } {
+    let page = page_of_refs(repo, RefQuery { prefix: name.full(), limit: 1 })?
+    if page.refs.is_empty() || page.refs[0].name != name { .None } else { .Some(page.refs[0].clone()) }
+}
+
+/// For each ref how far it is from `base`, in the same order. `None` for one that is missing or has no commit.
+priv fn distances(repo: Repository, names: Vec<RefName>, base: ObjectId) -> Vec<Option<AheadBehind>> needs { Machine } fails { Error } {
+    if names.is_empty() { return [] }
+    let input = std.bytes.Bytes.new()
+    for n in names { input.push_str("${n.full()}\n") }
+    let cmd = Command { args: ["for-each-ref", "--format=%(refname)%00%(ahead-behind:${base.hex()})", "--stdin"] }
+    let found: std.Map<str, AheadBehind> = std.Map.new()
+    for line in split_bytes(ask(repo, cmd, input.view_of())?, '\n') {
+        let parts = split_bytes(line, 0)
+        if parts.len() == 2 && pair_in(parts[1], ' ') is .Some(both) { found.insert(std.text.from_utf8_lossy(parts[0]), both) }
+    }
+    let out: Vec<Option<AheadBehind>> = []
+    for n in names { out.push((try found.get(n.full())).ok()) }
+    out
+}
+
+/// Two numbers with `b` in between.
+priv fn pair_in(text: [u8], b: u8) -> Option<AheadBehind> {
+    let parts = split_bytes(text, b)
+    if parts.len() != 2 { return .None }
+    .Some(AheadBehind { ahead: number_in(parts[0]) ?? return .None, behind: number_in(parts[1]) ?? return .None })
+}

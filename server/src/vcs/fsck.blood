@@ -1,0 +1,80 @@
+/// Checking whether a repository is whole.
+namespace bs.vcs
+
+@derive(Copy, Eq, Show)
+pub enum FsckKind {
+    /// Reads every byte of every object.
+    Full,
+    /// Only whether everything that the refs lead to is there. Much faster.
+    Connectivity,
+}
+
+@derive(Copy, Eq, Show)
+pub enum FindingKind {
+    /// An object is needed and not there.
+    Missing,
+    /// It is there and cannot be read, or its content is not what its id says.
+    Corrupt,
+    /// It can be read, but Git would not make it this way. Often from old or foreign programs.
+    Malformed,
+    /// A ref leads to nothing, or its file is damaged.
+    BadRef,
+    Other,
+}
+
+@derive(Eq, Show)
+pub struct Finding {
+    pub kind: FindingKind,
+    /// Whether something is lost or cannot be trusted. Otherwise it is only a blemish.
+    pub is_error: bool,
+    pub object: Option<ObjectId>,
+    /// What Git said.
+    pub detail: str,
+}
+
+/// More than these are not listed.
+priv const MOST_FINDINGS: u64 = 1000
+
+/// Checks the repository. An empty list means that all is well.
+priv fn check_repository(repo: Repository, kind: FsckKind) -> Vec<Finding> needs { Machine } fails { Error } {
+    let args: Vec<str> = ["fsck", "--full", "--no-dangling", "--no-progress"]
+    if kind is .Connectivity { args.push("--connectivity-only") }
+    let cmd = Command { args, slot: .Long, limit_ms: LONG_MS }
+    let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    let out: Vec<Finding> = []
+    for text in [done.output.clone(), done.errors.clone()] {
+        for line in split_bytes(text, '\n') {
+            if finding_in(bs.system.without_hazards(std.text.from_utf8_lossy(line))) is .Some(f) && out.len() < MOST_FINDINGS { out.push(f) }
+        }
+    }
+    // Never say that all is well when Git does not.
+    if done.code != 0 && out.is_empty() {
+        let failure = failure_of(repo, cmd, done)
+        if failure is .NoRepository { .. } { fail failure }
+        out.push(Finding { kind: .Other, is_error: true, object: .None, detail: "git fsck ended with ${done.code}: ${detail_of(done.errors)}" })
+    }
+    out
+}
+
+priv fn finding_in(line: str) -> Option<Finding> {
+    let text = line.trim().clone()
+    // "notice: HEAD points to an unborn branch" is how an empty repository looks.
+    if text.is_empty() || text.starts_with("notice: ") { return .None }
+    let object: Option<ObjectId> = .None
+    for word in text.split(" ") {
+        if object is .None && id_of_digits(split_bytes(std.bytes.of_str(word), ':')[0]) is .Some(id) { object = .Some(id) }
+    }
+    let is_warning = text.starts_with("warning")
+    let kind = if text.starts_with("missing ") || text.starts_with("broken link") || text.starts_with("to ") {
+        FindingKind.Missing
+    } else if text.starts_with("error in ") || text.starts_with("warning in ") {
+        FindingKind.Malformed
+    } else if text.contains("invalid sha1 pointer") || text.contains("invalid reflog entry") || text.contains("refs/") {
+        FindingKind.BadRef
+    } else if text.contains("corrupt") || text.contains("mismatch") || text.contains("unable to") || text.contains("inflate") {
+        FindingKind.Corrupt
+    } else {
+        FindingKind.Other
+    }
+    .Some(Finding { kind, is_error: !is_warning && !(kind is .Malformed), object, detail: text })
+}

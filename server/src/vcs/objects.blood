@@ -1,0 +1,249 @@
+/// Directories and files as a commit holds them.
+namespace bs.vcs
+
+@derive(Copy, Eq, Show)
+pub enum ObjectKind { Commit, Tree, Blob, Tag }
+
+/// What an entry of a directory is.
+@derive(Copy, Eq, Show)
+pub enum EntryKind {
+    File,
+    /// A file that may be run.
+    Program,
+    /// A symbolic link. Its content is where it points to, which can be anywhere.
+    Link,
+    Directory,
+    /// A commit of another repository. It is not in this one.
+    Submodule,
+}
+
+/// One entry of a directory.
+@derive(Eq, Show)
+pub struct Entry {
+    pub name: Text,
+    pub kind: EntryKind,
+    pub id: ObjectId,
+    /// The bytes of a file or link. `None` for the others.
+    pub size: Option<u64> = .None,
+}
+
+/// A directory of a commit.
+@derive(Eq, Show)
+pub struct Directory {
+    pub id: ObjectId,
+    /// In the order of Git: by bytes, a directory as if its name ended with `/`.
+    pub entries: Vec<Entry>,
+    /// How many there are. More than `entries` has, if that was cut short.
+    pub total: u64,
+}
+
+/// A part of a file.
+pub struct FilePart {
+    /// The size of the whole file.
+    pub size: u64,
+    /// Whether Git takes the file for binary: there is a NUL in its first 8000 bytes.
+    pub is_binary: bool,
+    pub bytes: Vec<u8>,
+}
+
+/// How much of a file says whether it is binary.
+priv const LOOK_BYTES: u64 = 8000
+
+/// What `cat-file` says about an object before its content.
+@derive(Copy)
+priv struct Head {
+    priv id: ObjectId,
+    priv kind: ObjectKind,
+    priv size: u64,
+}
+
+/// A process that answers any number of questions about objects.
+priv fn open_objects(repo: Repository) -> Talk needs { Machine } fails { Error } {
+    talk(repo, Command { args: ["cat-file", "--batch-command", "-Z", "--buffer"] })?
+}
+
+/// Asks for the content of `name`, or with `info` only what it is. The answers come after `flush`.
+priv fn ask_object(mut t: Talk, info: bool, name: [u8]) {
+    t.ask.push_str(if info { "info " } else { "contents " })
+    t.ask.push_bytes(name)
+    t.ask.push_byte(0)
+}
+
+priv fn flush_questions(mut t: Talk) {
+    t.ask.push_str("flush")
+    t.ask.push_byte(0)
+}
+
+/// The start of the next answer, or `None` if there is no such object.
+priv fn read_head(mut t: Talk) -> Option<Head> needs { Machine } fails { Error } {
+    let .Some(line) = t.until(0)? else { fail t.broken() }
+    for end in [b" missing".to_vec(), b" ambiguous".to_vec(), b" submodule".to_vec()] {
+        if line.len() >= end.len() && line[line.len() - end.len()..line.len()] == end.view_of() { return .None }
+    }
+    let words = split_bytes(line, ' ')
+    if words.len() != 3 { fail t.broken() }
+    let head = match (id_of_digits(words[0]), kind_of(words[1]), number_in(words[2])) {
+        (.Some(id), .Some(kind), .Some(size)) => Option.Some(Head { id, kind, size }),
+        _ => .None,
+    }
+    if head is .None { fail t.broken() }
+    head
+}
+
+/// The content after its head.
+priv fn read_body(mut t: Talk, head: Head) -> Vec<u8> needs { Machine } fails { Error } {
+    let body = t.exactly(head.size)?
+    let _ = t.exactly(1)?
+    body
+}
+
+priv fn kind_of(word: [u8]) -> Option<ObjectKind> {
+    if word == b"commit" { return .Some(.Commit) }
+    if word == b"tree" { return .Some(.Tree) }
+    if word == b"blob" { return .Some(.Blob) }
+    if word == b"tag" { return .Some(.Tag) }
+    .None
+}
+
+/// `<id>:<path>`. The path is one of ours, so Git reads nothing else into it.
+priv fn name_in(root: ObjectId, path: TreePath) -> Vec<u8> {
+    let out = std.bytes.of_str(if path.is_top() { "${root.hex()}^{tree}" } else { "${root.hex()}:" })
+    for b in path.bytes() { out.push(b) }
+    out
+}
+
+/// The entries of a tree as it is stored: a mode in octal digits, a blank, the name, NUL, the id.
+priv fn entries_of(raw: [u8], hash: HashKind) -> Vec<Entry> fails { Error } {
+    let width: u64 = if hash is .Sha256 { 32 } else { 20 }
+    let out: Vec<Entry> = []
+    let at: u64 = 0
+    while at < raw.len() {
+        let blank = std.bytes.find_byte(raw, at, raw.len(), ' ')
+        let end = std.bytes.find_byte(raw, std.num.min(blank + 1, raw.len()), raw.len(), 0)
+        if end >= raw.len() || raw.len() - end - 1 < width { fail damaged_tree() }
+        let id = id_of_bytes(raw[end + 1..end + 1 + width]) ?? fail damaged_tree()
+        out.push(Entry { name: Text.of_bytes(raw[blank + 1..end]), kind: entry_kind(raw[at..blank]), id })
+        at = end + 1 + width
+    }
+    out
+}
+
+priv fn damaged_tree() -> Error { .Damaged { detail: "a tree cannot be read" } }
+
+/// Old programs wrote modes such as 100664. Git reads those as files too.
+priv fn entry_kind(mode: [u8]) -> EntryKind {
+    if mode == b"40000" || mode == b"040000" { return .Directory }
+    if mode == b"120000" { return .Link }
+    if mode == b"160000" { return .Submodule }
+    if mode == b"100755" || mode == b"100775" { return .Program }
+    .File
+}
+
+/// Asks for the tree at `path` and reads it.
+priv fn read_tree(mut t: Talk, root: ObjectId, path: TreePath) -> (ObjectId, Vec<Entry>) needs { Machine } fails { Error } {
+    ask_object(mut t, false, name_in(root, path))
+    flush_questions(mut t)
+    let .Some(head) = read_head(mut t)? else { fail .NotFound }
+    if !(head.kind is .Tree) { fail .WrongKind }
+    let raw = read_body(mut t, head)?
+    (head.id, entries_of(raw, root.hash())?)
+}
+
+/// Fills in the sizes of files and links.
+priv fn add_sizes(mut t: Talk, mut entries: Vec<Entry>) needs { Machine } fails { Error } {
+    let asked: Vec<u64> = []
+    for i in 0..entries.len() {
+        if entries[i].kind is .Directory | .Submodule { continue }
+        ask_object(mut t, true, std.bytes.of_str(entries[i].id.hex()))
+        asked.push(i)
+    }
+    if asked.is_empty() { return }
+    flush_questions(mut t)
+    for i in asked {
+        // An object that is missing is a damaged repository, but the rest can still be shown.
+        if read_head(mut t)? is .Some(head) { entries[i].size = .Some(head.size) }
+    }
+}
+
+priv fn entries_at(repo: Repository, root: ObjectId, path: TreePath) -> Vec<Entry> needs { Machine } fails { Error } {
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    let (_, entries) = read_tree(mut t, root, path)?
+    entries
+}
+
+priv fn read_directory(repo: Repository, root: ObjectId, path: TreePath, most: u64) -> Directory needs { Machine } fails { Error } {
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    let (id, entries) = read_tree(mut t, root, path)?
+    let total = entries.len()
+    entries.truncate(most)
+    add_sizes(mut t, mut entries)?
+    Directory { id, entries, total }
+}
+
+priv fn find_entry(repo: Repository, root: ObjectId, path: TreePath) -> Option<Entry> needs { Machine } fails { Error } {
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    let .Some((dir, name)) = path.split() else {
+        let (id, _) = read_tree(mut t, root, path)?
+        return .Some(Entry { name: Text.of(""), kind: .Directory, id })
+    }
+    let found = try read_tree(mut t, root, dir)
+    match found {
+        .Err(e) => if e is .WrongKind || (e is .NotFound && !dir.is_top()) { .None } else { fail e },
+        .Ok(tree) => {
+            let one = [e.clone() for e in tree.1 if e.name == name]
+            add_sizes(mut t, mut one)?
+            if one.is_empty() { .None } else { .Some(one[0].clone()) }
+        },
+    }
+}
+
+/// A process that is about to write the content of the file `id`, after its head was read.
+priv fn talk_to_file(repo: Repository, id: ObjectId, slot: Slot, limit_ms: u64) -> (Talk, u64) needs { Machine } fails { Error } {
+    let line = std.bytes.of_str(id.hex())
+    line.push(0)
+    let t = talk_about(repo, Command { args: ["cat-file", "--batch", "-Z"], slot, limit_ms }, line)?
+    let found = try read_head(mut t)
+    match move found {
+        .Ok(.Some(head)) if head.kind is .Blob => (move t, head.size),
+        .Ok(.Some(_)) => {
+            Talk.stop(move t)
+            fail .WrongKind
+        },
+        .Ok(.None) => {
+            Talk.stop(move t)
+            fail .NotFound
+        },
+        .Err(e) => {
+            Talk.stop(move t)
+            fail e.clone()
+        },
+    }
+}
+
+priv fn read_file_part(repo: Repository, id: ObjectId, from: u64, most: u64) -> FilePart needs { Machine } fails { Error } {
+    let (t, size) = talk_to_file(repo, id, .Short, QUICK_MS)?
+    defer Talk.stop(move t)
+    let looked = t.exactly(std.num.min(size, LOOK_BYTES))?
+    let bytes: Vec<u8> = []
+    if most > 0 && from < size {
+        let to = from + std.num.min(most, size - from)
+        let at = looked.len()
+        if from < at { for b in looked[from..std.num.min(to, at)] { bytes.push(b) } }
+        while at < to {
+            let piece = t.exactly(std.num.min(to - at, PIPE_BYTES))?
+            let end = at + piece.len()
+            if end > from { for b in piece[std.u64.saturating_sub(from, at)..piece.len()] { bytes.push(b) } }
+            at = end
+        }
+    }
+    FilePart { size, is_binary: has_byte(looked, 0), bytes }
+}
+
+priv fn stream_file(repo: Repository, id: ObjectId) -> Stream needs { Machine } fails { Error } {
+    let (t, size) = talk_to_file(repo, id, .Long, STREAM_MS)?
+    let Talk { child, got, at, command, dir, .. } = move t
+    Stream { child: .Some(move child), held: got, at, size: .Some(size), left: .Some(size), command, dir }
+}
