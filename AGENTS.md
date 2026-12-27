@@ -7,6 +7,7 @@ Read before you start:
 - [PRODUCT.md](PRODUCT.md): what it is, for whom, and what is undecided
 - [DESIGN.md](DESIGN.md): before touching anything people see
 - [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md): before touching the API, web addresses or CI
+- [docs/SETTINGS.md](docs/SETTINGS.md): before touching settings of a repository
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): where code goes, which rules it follows, how to add a route, service, migration or command
 - [docs/WEB.md](docs/WEB.md) and [web/README.md](web/README.md): before touching the web interface, with the steps for adding a page
 - [docs/AGENT-ACCESS.md](docs/AGENT-ACCESS.md): before touching search, tokens or MCP
