@@ -18,6 +18,10 @@ priv const LONGEST_WAIT: i64 = 60
 /// After this time without another one, failures are forgotten.
 priv const FORGET: i64 = 15 * bs.db.MINUTE
 
+/// How many names and addresses are remembered. There are more only while thousands of addresses guess at
+/// the same time, and then those with the fewest failures are forgotten first.
+priv const MOST_COUNTED: i64 = 20_000
+
 /// What an attempt is counted under.
 priv struct Attempt {
     /// `None` at an address where the account has a session.
@@ -65,6 +69,10 @@ priv fn admit_in(a: Attempt) needs { sql.Db, std.sys.Clock } fails { bs.accounts
     check_wait(a.address, FREE_FOR_ADDRESS, now)?
     if a.name is .Some(key) { count(key, now)? }
     count(a.address, now)?
+    let too_many = bs.db.number(sql"SELECT count(*) FROM sign_in_failures")? - MOST_COUNTED
+    if too_many > 0 {
+        let _ = bs.db.run(sql"DELETE FROM sign_in_failures WHERE key_hash IN (SELECT key_hash FROM sign_in_failures ORDER BY count, last_at LIMIT $too_many)")?
+    }
 }
 
 priv fn check_wait(key: Vec<u8>, free: i64, now: i64) needs { sql.Db } fails { bs.accounts.Problem } {
@@ -85,6 +93,8 @@ priv fn count(key: Vec<u8>, now: i64) needs { sql.Db } fails { bs.accounts.Probl
 priv fn forgive(a: Attempt) needs { sql.Db } fails { bs.accounts.Problem } {
     let none: Vec<u8> = []
     let _ = bs.db.run(sql"UPDATE sign_in_failures SET count = count - 1 WHERE count > 0 AND key_hash IN (${a.address}, ${a.name ?? none})")?
+    // Otherwise each attempt that nobody had time for would leave rows behind.
+    let _ = bs.db.run(sql"DELETE FROM sign_in_failures WHERE count <= 0 AND key_hash IN (${a.address}, ${a.name ?? none})")?
 }
 
 /// Forgets the failures of the name. Those of the address stay, except for this attempt: else

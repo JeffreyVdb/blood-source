@@ -15,7 +15,9 @@ pub shareable extern service Sys {
     priv fn cos_random(mut out: [u8]) -> i32 = "cos_random";
     priv fn cos_sha256(data: [u8], mut out: [u8]) -> i32 = "cos_sha256";
     priv fn cos_equal(a: [u8], b: [u8]) -> i32 = "cos_equal";
-    priv fn cos_scrypt(password: [u8], salt: [u8], n: u64, r: u64, p: u64, at_once: u32, wait_ms: u32, mut out: [u8]) -> i32 = "cos_scrypt";
+    priv fn cos_scrypt(password: [u8], salt: [u8], n: u64, r: u64, p: u64, at_once: u32, wait_ms: u32, first: i32, mut out: [u8]) -> i32 = "cos_scrypt";
+    priv fn cos_enter(first: i32, most: u32) -> i32 = "cos_enter";
+    priv fn cos_leave(first: i32) = "cos_leave";
     priv fn cos_verify_rsa(pss: i32, n: [u8], e: [u8], data: [u8], signature: [u8]) -> i32 = "cos_verify_rsa";
     priv fn cos_verify_p256(x: [u8], y: [u8], data: [u8], signature: [u8]) -> i32 = "cos_verify_p256";
     priv fn cos_verify_ed25519(x: [u8], data: [u8], signature: [u8]) -> i32 = "cos_verify_ed25519";
@@ -106,12 +108,19 @@ pub struct Cost {
 pub struct Turns {
     pub at_once: u32,
     pub wait_ms: u32,
+    /// Whether it goes before those that do not.
+    pub first: bool = false,
 }
+
+/// Takes one of `most` places for work that is going to need [[scrypt]]: those that go first have their own.
+/// Answers at once whether there was one. In the whole process, like the turns. After it, call [[leave]].
+pub fn enter(first: bool, most: u32) -> bool needs { Sys } { Sys.cos_enter(if first { 1 } else { 0 }, most) == 1 }
+pub fn leave(first: bool) needs { Sys } { Sys.cos_leave(if first { 1 } else { 0 }) }
 
 /// `len` bytes made from a password with scrypt.
 pub fn scrypt(password: [u8], salt: [u8], cost: Cost, len: u64, turns: Turns) -> std.bytes.Bytes needs { Sys } fails { Failure } {
     let out = std.bytes.Bytes.zeroed(len)
-    check(Sys.cos_scrypt(password, salt, cost.n, cost.r, cost.p, turns.at_once, turns.wait_ms, mut out.slice_mut(0, len)))?
+    check(Sys.cos_scrypt(password, salt, cost.n, cost.r, cost.p, turns.at_once, turns.wait_ms, if turns.first { 1 } else { 0 }, mut out.slice_mut(0, len)))?
     out
 }
 

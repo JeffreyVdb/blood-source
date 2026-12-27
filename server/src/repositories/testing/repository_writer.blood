@@ -109,7 +109,9 @@ priv layer PlainSecrets: bs.secrets.Secrets needs { std.sys.Random } {
     }
     fn digest(bytes: [u8]) -> std.bytes.Bytes { std.bytes.Bytes.new() }
     fn hash_password(password: str) -> str fails { bs.secrets.Busy } { "" }
-    fn check_password(password: str, hash: Option<str>) -> bool fails { bs.secrets.Busy } { false }
+    fn enter(is_known: bool) -> bool { true }
+    fn leave(is_known: bool) {}
+    fn check_password(password: str, hash: Option<str>, is_known: bool) -> bool fails { bs.secrets.Busy } { false }
 }
 
 priv bundle Around = { std.sys.Fs, std.sys.Stdio, std.sys.Process, std.sys.Clock, std.sys.Random, std.tasks.Tasks, csqlite.Sys, bs.pushes.Underway, bs.repositories.Locks }

@@ -168,6 +168,31 @@ test "scrypt lets no more run at once than it is told to" {
     }
 }
 
+test "who goes first waits for nobody that does not, and places have an end" {
+    provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
+        let cost = Cost { n: 65536, r: 8, p: 1 }
+        // Eight want in. Then somebody comes who goes first, and waits for one of them at most.
+        let ended = std.tasks.par_map(std.Vec.from_fn<u64>(9) { i => i }) { i =>
+            if i == 8 { std.time.sleep(std.time.millis(20)) }
+            let fine = (try scrypt("a", "b", cost, 32, Turns { first: i == 8, ..ALONE })).is_ok()
+            if fine { std.sys.Clock.now() } else { 0 }
+        }
+        let later: u64 = 0
+        for i in 0..8u64 {
+            assert ended[i] > 0
+            if ended[i] > ended[8] { later += 1 }
+        }
+        // With few processors, not all of the eight have begun to wait by then.
+        assert later >= 4
+        assert enter(false, 2) && enter(false, 2) && !enter(false, 2) && enter(true, 1) && !enter(true, 1)
+        leave(false)
+        assert enter(false, 2) && !enter(false, 2)
+        leave(false)
+        leave(false)
+        leave(true)
+    }
+}
+
 // RFC 7515, A.2 and A.3.
 priv const RFC_RSA_N: str = "ofgWCuLjybRlzo0tZWJjNiuSfb4p4fAkd_wWJcyQoTbji9k0l8W26mPddxHmfHQp-Vaw-4qPCJrcS2mJPMEzP1Pt0Bm4d4QlL-yRT-SFd2lZS-pCgNMsD1W_YpRPEwOWvG6b32690r2jZ47soMZo9wGzjb_7OMg0LOL-bSf63kpaSHSXndS5z5rexMdbBYUsLA9e-KXBdQOS-UTo7WTBEMa2R2CapHg665xsmtdVMTBQY4uDZlxvb3qCo5ZwKh9kG4LT6_I5IhlJH7aGhyxXFvUK-DWNmoudF8NAco9_h9iaGNj8q2ethFkMLs91kzk2PAcDTW9gb54h4FRWyuXpoQ"
 priv const RFC_CLAIMS: str = "eyJpc3MiOiJqb2UiLA0KICJleHAiOjEzMDA4MTkzODAsDQogImh0dHA6Ly9leGFtcGxlLmNvbS9pc19yb290Ijp0cnVlfQ"

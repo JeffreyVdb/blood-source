@@ -103,6 +103,10 @@ static char load_message[MESSAGE_SIZE];
 static pthread_mutex_t gate_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t gate_free;
 static unsigned gate_running;
+/* How many wait: [1] those that go first, [0] the others. */
+static unsigned gate_waiting[2];
+/* Places before the gate, see cos_enter. */
+static unsigned gate_places[2];
 static unsigned lookups_running;
 static int64_t lookup_owners[MAX_FOR_OWNERS]; /* 0 is a free place */
 
@@ -304,19 +308,46 @@ int32_t cos_equal(const uint8_t *a, size_t a_len, const uint8_t *b, size_t b_len
     return api.CRYPTO_memcmp(a, b, a_len) == 0;
 }
 
+/* 1 if there was a place among the `most` of its kind. Give it back with cos_leave. */
+int32_t cos_enter(int32_t first, uint32_t most) {
+    int kind = first ? 1 : 0;
+    pthread_mutex_lock(&gate_lock);
+    int fits = gate_places[kind] < most;
+    if (fits) gate_places[kind]++;
+    pthread_mutex_unlock(&gate_lock);
+    return fits;
+}
+
+void cos_leave(int32_t first) {
+    int kind = first ? 1 : 0;
+    pthread_mutex_lock(&gate_lock);
+    if (gate_places[kind]) gate_places[kind]--;
+    pthread_mutex_unlock(&gate_lock);
+}
+
 /* Runs at most `at_once` of these at the same time in the whole process. Others wait for up to
- * `wait_ms` and then get COS_BUSY. */
+ * `wait_ms` and then get COS_BUSY. Nobody gets a turn while one waits that goes `first`. */
 int32_t cos_scrypt(const uint8_t *password, size_t password_len, const uint8_t *salt, size_t salt_len, uint64_t n,
-                   uint64_t r, uint64_t p, uint32_t at_once, uint32_t wait_ms, uint8_t *out, size_t out_len) {
+                   uint64_t r, uint64_t p, uint32_t at_once, uint32_t wait_ms, int32_t first,
+                   uint8_t *out, size_t out_len) {
     int code = cos_load();
     if (code != COS_OK) return code;
     if (n < 2 || (n & (n - 1)) != 0 || n > 1u << 24 || r < 1 || r > 64 || p < 1 || p > 64 || out_len == 0)
         return fail_with(COS_USAGE, "these parameters of scrypt are not allowed");
     struct timespec until = at_ms(now_ms() + wait_ms);
-    int waited = 0;
+    int waited = 0, kind = first ? 1 : 0;
     pthread_mutex_lock(&gate_lock);
-    while (gate_running >= at_once && waited != ETIMEDOUT) waited = pthread_cond_timedwait(&gate_free, &gate_lock, &until);
-    int mine = gate_running < at_once;
+    int mine = gate_running < at_once && (kind || !gate_waiting[1]);
+    if (!mine) {
+        gate_waiting[kind]++;
+        while (!mine && waited != ETIMEDOUT) {
+            waited = pthread_cond_timedwait(&gate_free, &gate_lock, &until);
+            mine = gate_running < at_once && (kind || !gate_waiting[1]);
+        }
+        gate_waiting[kind]--;
+        /* The last one that goes first gave up or goes, so others may have been waiting for that. */
+        if (kind && !gate_waiting[1]) pthread_cond_broadcast(&gate_free);
+    }
     if (mine) gate_running++;
     pthread_mutex_unlock(&gate_lock);
     if (!mine) return fail_with(COS_BUSY, "too many passwords are being checked");
@@ -326,7 +357,7 @@ int32_t cos_scrypt(const uint8_t *password, size_t password_len, const uint8_t *
     int done = api.EVP_PBE_scrypt((const char *)password, password_len, salt, salt_len, n, r, p, memory, out, out_len);
     pthread_mutex_lock(&gate_lock);
     gate_running--;
-    pthread_cond_signal(&gate_free);
+    pthread_cond_broadcast(&gate_free);
     pthread_mutex_unlock(&gate_lock);
     return done == 1 ? COS_OK : fail_openssl(COS_FAILED, "scrypt failed");
 }

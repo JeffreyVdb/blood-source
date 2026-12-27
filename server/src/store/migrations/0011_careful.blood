@@ -1,4 +1,5 @@
-/// What keeps work that ends the server from ending it again and again. docs/BACKGROUND-WORK.md explains it.
+/// What keeps one part or one address from taking everything: work that ends the server again and again
+/// (docs/BACKGROUND-WORK.md), and sign-ins that are begun and never finished (docs/GIT-AND-ACCOUNTS.md).
 namespace bs.store
 
 priv const M0011: str = r#"
@@ -19,4 +20,9 @@ CREATE TABLE careful_steps (
     at         INTEGER NOT NULL,
     PRIMARY KEY (name, subject)
 ) STRICT, WITHOUT ROWID;
+
+-- Who began a sign-in at the provider: the SHA-256 of the address, for a limit. NULL in older rows.
+ALTER TABLE sign_ins ADD COLUMN address_hash BLOB;
+CREATE INDEX sign_ins_by_address ON sign_ins (address_hash, expires_at);
+CREATE INDEX sign_ins_by_end ON sign_ins (expires_at);
 "#

@@ -112,6 +112,24 @@ pub fn note_use(s: Session) needs { sql.Db, std.sys.Clock } {
     let _ = (try bs.db.run(sql"UPDATE sessions SET last_seen_at = $now WHERE id = ${s.id}")).ok()
 }
 
+/// Whether anybody is signed in at `address`, to whatever account. With IPv6 a customer has many addresses, so
+/// all that share the first half count.
+pub fn is_known_address(address: str) -> bool needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let from = bs.accounts.tidy_text(address, 64)
+    if from == "" { return false }
+    if bs.db.number(sql"SELECT EXISTS (SELECT 1 FROM sessions s WHERE s.address = $from AND ${valid()})")? == 1 { return true }
+    if !from.contains(":") { return false }
+    let mine = bs.signin.customer(from)
+    for a in bs.db.all<Address>(sql"SELECT DISTINCT s.address FROM sessions s WHERE s.address LIKE '%:%' AND ${valid()} LIMIT $MOST_ADDRESSES")? {
+        if bs.signin.customer(a.address) == mine { return true }
+    }
+    false
+}
+
+@derive(sql.Row)
+priv struct Address { address: str }
+priv const MOST_ADDRESSES: i64 = 10_000
+
 /// Whether somebody is signed in to the account at `address`.
 pub fn is_used_at(account: i64, address: str) -> bool needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
     let from = bs.accounts.tidy_text(address, 64)

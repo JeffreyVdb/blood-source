@@ -84,6 +84,16 @@ An invitation is valid for 7 days, at most 30, and is used once. It ends with th
 
 Failed passwords are counted per account name and per address (per /64 with IPv6), in the table `sign_in_failures`. After 10 for a name or 30 for an address, the next attempt has to wait, from 1 second up to 60. The count of a name does not matter at an address where the account has a session, so others cannot keep somebody out there. After 15 minutes without a failure it is forgotten. The address comes from `X-Forwarded-For` only if the connection comes from one of `http.trusted_proxies`. If a proxy is not among them, all its clients share one count.
 
+**Many addresses at once.** Checking a password costs 128 MB and a third of a second, on purpose, and two are checked at a time. So guesses from enough addresses use up all of it, and a limit for each address does not help. Three things keep that from shutting everybody out:
+
+- Whoever comes from an address where anybody is signed in goes first. Only the address counts. If the name did, the time would tell which names exist.
+- At most ten passwords of such addresses and ten of others are looked at or waiting. The next one is told "busy" at once, before anything is written, so neither the threads of the web server nor the database fill up.
+- Sessions, tokens, SSH keys and the identity provider need no password, and go on as always.
+
+What stays: during such an attack, somebody at a new address who has only a password may have to try several times.
+
+**Rows for people without an account have a limit.** `sign_in_failures` keeps at most 20,000 names and addresses, and those with the fewest failures go first. `sign_ins` keeps at most 100 sign-ins under way for one address and 20,000 in all, and the oldest go first, so whoever begins many loses their own. An attempt that nobody had time for leaves no row. The daily clean-up deletes what is over.
+
 A session ends 30 days after its last use, and after 90 days in any case. Changing a password needs the old one and ends the other sessions.
 
 ## Secrets

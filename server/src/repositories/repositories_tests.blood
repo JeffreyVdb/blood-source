@@ -14,7 +14,9 @@ pub layer TestSecrets: bs.secrets.Secrets needs { std.sys.Random } {
         out
     }
     fn hash_password(password: str) -> str fails { bs.secrets.Busy } { password.clone() }
-    fn check_password(password: str, hash: Option<str>) -> bool fails { bs.secrets.Busy } { hash == .Some(password.clone()) }
+    fn enter(is_known: bool) -> bool { true }
+    fn leave(is_known: bool) {}
+    fn check_password(password: str, hash: Option<str>, is_known: bool) -> bool fails { bs.secrets.Busy } { hash == .Some(password.clone()) }
 }
 
 /// Writes only `HEAD`. A branch called "broken" fails.
