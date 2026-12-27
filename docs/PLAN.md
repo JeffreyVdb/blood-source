@@ -48,7 +48,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 
 1. **Foundation.** Done on 2026-12-27; see [what it decided](#decided-in-phase-1). Package layout, pinned Blood version, SQLite binding and `sql.Db` adapter, migrations with snapshots, configuration, HTTP server, structured logs, health, `doctor`, graceful shutdown, backup and restore of what exists, embedded web shell, builds for x86-64 and arm64. CI on GitHub for pull requests: format, lint, tests, sanitizers, both builds. `CONTRIBUTING.md`, `SECURITY.md`, templates.
 2. **Git and accounts.** Done on 2026-12-27; see [what it decided](#decided-in-phase-2). Version control interface and Git implementation. Accounts, OpenID Connect, invitations, sessions, tokens, SSH keys. Organisations. Public and private repositories. Push, fetch and clone over SSH and HTTPS. Maintenance and repacking. Backup of repositories. Crash tests.
-3. **Web interface.** Sign-in, repository lists and creation, source browser with rendered README, licence and highlighted code including Blood (see below), history with the commit graph, diffs, blame, branches, tags, profile with commit heat map, settings, keyboard navigation and command palette. Performance budget, tested in CI.
+3. **Web interface.** Done on 2026-12-27; see [what it decided](#decided-in-phase-3). Sign-in, repository lists and creation, source browser with rendered README, licence and highlighted code including Blood (see below), history with the commit graph, diffs, blame, branches, tags, profile with commit heat map, settings, keyboard navigation and command palette. Performance budget, tested in CI.
    **3b. First impression.** The README as a shop window, installation in one step, and a fair benchmark against Forgejo and Gitea (see below). Runs beside phase 4, because it touches other files.
 4. **Issues and merge requests.** Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks. Forks, and merge requests from them. The settings marked 4 in [SETTINGS.md](SETTINGS.md).
    **Then it is deployed, and the project moves onto itself.** GitHub becomes a mirror. Later phases are pushed to Blood Source.
@@ -93,6 +93,22 @@ Browsing code comes first in the web interface. Asked for by the user on 2026-12
 - **Highlighting.** Blood is highlighted from the first version, in files, diffs, blame and Markdown code blocks, by the binary itself. No outside service, and no waiting for GitHub's support. The sources are Blood's own, all MIT: `editors/tree-sitter` (grammar and queries), `editors/textmate`, and the lexer in `pkg/syntax`, which also covers about a dozen other languages. Pick by a test on real Blood code, and cover the common languages the lexer lacks. Classes and colours are in [DESIGN.md](../DESIGN.md#code). A file that cannot be parsed still shows as plain text.
 - **README.** `README.md` and its usual variants, as GitHub-flavoured Markdown: tables, task lists, footnotes, alerts, heading links, highlighted code, relative links and images that resolve within the branch being viewed. The HTML is cleaned on the server. `README` and `.txt` show as plain text.
 - **Licence.** The repository page names the licence near the top, for example "MIT", as a link. Its page shows a short summary above the full text: what is permitted, what is required, what is excluded, as choosealicense.com and GitHub do, with a note that this is not legal advice. Detection compares the normalised text of `LICENSE`, `LICENCE`, `COPYING` and `LICENSES/` with the SPDX texts and gives the SPDX identifier. Several licences are all listed. A text that is not recognised says "Custom licence" and links to the file; it never guesses. No licence says so to the owner. The API gives the same result. Check the terms of the licence data before embedding it.
+
+### Decided in phase 3
+
+How it is built is in [WEB.md](WEB.md), and how it looks in [DESIGN.md](../DESIGN.md).
+
+- **One question for each page.** A page asks the server once, at an address of its own, and the answer has everything that is in the first picture. What takes long is left out after a set time and fetched afterwards, so that a page never waits for it.
+- **Pages are fetched before the click**, when the pointer rests on a link, and are kept in memory. The server answers with an ETag.
+- **A budget for each page**, checked by the build, and limits on time that CI tests in Chrome: [PERFORMANCE.md](PERFORMANCE.md).
+- **Highlighting and Markdown** are packages of our own in `pkg/`, and work on the server. No code runs in the browser for them. [HIGHLIGHTING.md](HIGHLIGHTING.md) has the choice.
+- **Pictures and badges of other hosts** in a README become links. Loading them would tell the other host who reads the page.
+- **Licences** are recognised from the texts of SPDX. A text that differs is a "Custom licence": it never guesses. [LICENCES.md](LICENCES.md).
+- **The heat map** counts the commits of the default branch by the day in the author's own time zone, and shows to each visitor only what that visitor may see. [GIT-AND-ACCOUNTS.md](GIT-AND-ACCOUNTS.md) has the details.
+- **A deleted branch** can be brought back for 30 days. A tag cannot: its button says so.
+- **Merges are compared with their first parent.**
+- **New organisations are private** unless somebody chooses otherwise.
+- **Errors have codes.** `server/src/errors/codes.txt` is the list, and the interface words them.
 
 ### Languages (from phase 3)
 
@@ -251,3 +267,21 @@ From phase 3:
 - Previews in the grid of pictures are the files themselves, up to 3 MB each and 60 at a time. There are no thumbnails.
 - A file of Git LFS is shown as the pointer that it is in Git, until phase 4b.
 - The links beside the lines of blame are 22 pixels high.
+- READMEs have no emoji codes, mentions, formulas or Mermaid diagrams.
+- A licence file that begins with a line of the project's own name can be a "Custom licence".
+- Licences are in our own API only, not in the one that is like Forgejo's.
+
+*History and diffs*
+- The graph of all branches takes the 1,000 that changed last. It was not tried with 10,000 branches.
+- A comparison has no `.diff` to download.
+- Right after a first push, before the maintenance about a minute later, the first page of a long history took 364 ms.
+
+*People and settings*
+- The heat map of an organisation with very many repositories took 41 to 74 ms.
+- The lists in the administration were not timed with thousands of accounts.
+- A repository cannot be transferred to another person, because that person would have to accept it first.
+- If a provider does not say when somebody signed in, "Sign in again" before a dangerous step proves less.
+
+*Everywhere*
+- Tested in Chrome only, by machine and by eye. Not in Firefox or Safari, not on a real phone, and not with a real screen reader. The tests in the browser run on x86-64 only.
+- English is the only language, and there is no way to choose one yet.

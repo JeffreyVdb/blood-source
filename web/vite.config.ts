@@ -16,6 +16,8 @@ const REPOSITORY = ['src/features/repository/RepoFrame.tsx', 'src/features/sourc
  * `scripts/pack-i18n --made-up` writes for the tests.
  */
 const texts = process.env.BLOOD_SOURCE_TEXTS;
+/** Kilobytes on top of a budget for another language: its words are often a third longer. */
+const longer = texts ? 2 : 0;
 const inPlace = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 
 export default defineConfig({
@@ -32,8 +34,12 @@ export default defineConfig({
     fixedFiles(),
     early(REPOSITORY),
     budget([
-      { name: 'the start page', modules: ['src/features/start/StartPage.tsx'], maxKilobytes: 52 },
-      { name: 'the first page of a repository', modules: REPOSITORY, maxKilobytes: 60 },
+      {
+        name: 'the start page',
+        modules: ['src/features/start/StartPage.tsx'],
+        maxKilobytes: 52 + longer,
+      },
+      { name: 'the first page of a repository', modules: REPOSITORY, maxKilobytes: 60 + longer },
     ]),
   ],
   server: {

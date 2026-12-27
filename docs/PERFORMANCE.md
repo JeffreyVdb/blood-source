@@ -8,10 +8,12 @@ What pages cost, how that is measured, and what a check fails on. No number here
 
 | Page | Budget | On 2026-12-27 |
 |---|---|---|
-| Start page | 52 KB | 49.8 KB |
-| First page of a repository | 60 KB | 57.9 KB |
+| Start page | 52 KB | 51.2 KB |
+| First page of a repository | 60 KB | 58.7 KB |
 
 The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The start page had 48 KB while it only showed the state of the server. Now it has repositories with a search, pushes and organisations, and needs what every other page needs for its answer, rows and times. The palette, the help sheet, go to file, the list of branches and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
+
+Moving all 1,389 texts into a catalogue took the start page from 50.3 to 51.2 KB and the first page of a repository from 58.3 to 58.7 KB, with the texts of errors in a file that loads only with an error. A page in the made-up language of the tests, 40% longer and full of accents, may have 2 KB more.
 
 ## Limits that CI tests
 
