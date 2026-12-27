@@ -22,7 +22,7 @@ priv fn shown(p: Place, q: ChangeQuery, from: u64) -> str needs { Reading } fail
 
 test "a diff is drawn with colours, words, limits and pointers" {
     provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000) } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
             let tmp = std.r#test.TempDir.with_prefix("browse")?
             defer { tmp.close()? }
             for hash in [bs.vcs.HashKind.Sha1, bs.vcs.HashKind.Sha256] {
@@ -71,7 +71,7 @@ test "a diff is drawn with colours, words, limits and pointers" {
 
 test "histories are kept in pages" {
     provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000) } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
             let tmp = std.r#test.TempDir.with_prefix("browse")?
             defer { tmp.close()? }
             let repo = bs.vcs.VersionControl.create(tmp.join("r.git")?, bs.vcs.RefName.branch("main") ?? { return }, .Sha1)?
@@ -133,7 +133,7 @@ priv fn pieces(mut x: u64, count: u64) -> Vec<u8> {
 
 test "characters of several bytes can stand anywhere, whole or cut" {
     provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000) } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
             let tmp = std.r#test.TempDir.with_prefix("browse")?
             defer { tmp.close()? }
             let repo = bs.vcs.VersionControl.create(tmp.join("r.git")?, bs.vcs.RefName.branch("main") ?? { return }, .Sha1)?
@@ -185,7 +185,7 @@ test "characters of several bytes can stand anywhere, whole or cut" {
 
 test "a pointer that only moved still stands for a large file" {
     provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000) } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
             let tmp = std.r#test.TempDir.with_prefix("browse")?
             defer { tmp.close()? }
             let repo = bs.vcs.VersionControl.create(tmp.join("r.git")?, bs.vcs.RefName.branch("main") ?? { return }, .Sha1)?
@@ -207,7 +207,7 @@ test "a pointer that only moved still stands for a large file" {
 
 test "a pointer behind more text than gets colours is still one" {
     provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000) } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
             let tmp = std.r#test.TempDir.with_prefix("browse")?
             defer { tmp.close()? }
             let repo = bs.vcs.VersionControl.create(tmp.join("r.git")?, bs.vcs.RefName.branch("main") ?? { return }, .Sha1)?
@@ -228,7 +228,7 @@ test "a pointer behind more text than gets colours is still one" {
 
 test "only an id in the format of the repository names a commit for good" {
     provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000) } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
             let tmp = std.r#test.TempDir.with_prefix("browse")?
             defer { tmp.close()? }
             for (hash, other) in [(bs.vcs.HashKind.Sha1, 64u64), (bs.vcs.HashKind.Sha256, 40)] {
@@ -257,7 +257,7 @@ test "only an id in the format of the repository names a commit for good" {
 
 test "entries whose names look the same have their own last commit" {
     provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000) } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
             let tmp = std.r#test.TempDir.with_prefix("browse")?
             defer { tmp.close()? }
             let repo = bs.vcs.VersionControl.create(tmp.join("r.git")?, bs.vcs.RefName.branch("main") ?? { return }, .Sha1)?
@@ -277,7 +277,7 @@ test "entries whose names look the same have their own last commit" {
 
 test "a list goes on in the order that it began with" {
     provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000) } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
             let tmp = std.r#test.TempDir.with_prefix("browse")?
             defer { tmp.close()? }
             let repo = bs.vcs.VersionControl.create(tmp.join("r.git")?, bs.vcs.RefName.branch("main") ?? { return }, .Sha1)?
@@ -310,7 +310,7 @@ test "a list goes on in the order that it began with" {
 
 test "images in a README are sized in batches and fall back for large files" {
     provide { TestMachine } {
-        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000) } {
+        provide { bs.vcs.Engine.Of(found_git()?), bs.vcs.Git, Cache.Live(50_000_000), Answers.Nowhere } {
             let tmp = std.r#test.TempDir.with_prefix("browse")?
             defer { tmp.close()? }
             let repo = bs.vcs.VersionControl.create(tmp.join("r.git")?, bs.vcs.RefName.branch("main") ?? { return }, .Sha1)?

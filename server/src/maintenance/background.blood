@@ -28,7 +28,7 @@ pub fn keep_house(l: bs.store.Layout) needs { House } {
         }
         let now = std.sys.Clock.now()
         if now >= clean_at {
-            let wait = if clean() { CLEAN_MS } else { CLEAN_AGAIN_MS }
+            let wait = if clean(l) { CLEAN_MS } else { CLEAN_AGAIN_MS }
             clean_at = std.sys.Clock.now() + wait * 1_000_000
         }
         if now >= look_at {

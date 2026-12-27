@@ -1,0 +1,143 @@
+/// The commit that last changed each entry of a directory, from the answer for an earlier commit.
+///
+/// Only what happened since has to be looked at. After a push that is a moment, where the whole search
+/// takes as long as the history of the entry that nobody has touched for longest.
+namespace bs.vcs
+
+/// An entry of a directory, and the commit that last changed it.
+@derive(Eq, Show)
+pub struct Dated {
+    pub name: Text,
+    pub kind: EntryKind,
+    pub id: ObjectId,
+    pub last: ObjectId,
+}
+
+/// A directory with all of its entries as they were at `commit`.
+@derive(Eq, Show)
+pub struct DatedDirectory {
+    pub commit: ObjectId,
+    pub entries: Vec<Dated>,
+}
+
+/// A [[DatedDirectory]] that was made from an earlier one, and how much work that was.
+pub struct Continued {
+    pub now: DatedDirectory,
+    /// How many commits are between the two.
+    pub between: u64,
+    /// How many entries had to be asked for by themselves.
+    pub alone: u64,
+}
+
+/// More commits than this are not looked at: the whole search would take about as long. For `git.git`
+/// 1,200 commits take 60 ms, and the whole search 190 ms at the top.
+priv const MOST_BETWEEN: u64 = 1000
+
+/// How many entries are asked for by themselves, at 3 to 5 ms each, where the whole search is quick,
+/// and where it takes seconds.
+priv const MOST_ALONE: u64 = 16
+priv const MOST_ALONE_OLD_GIT: u64 = 100
+
+/// What is known of an entry that is there now.
+priv struct Pending {
+    priv kind: EntryKind,
+    priv id: ObjectId,
+    /// The newest commit since then that left it as it is now.
+    priv found: Option<ObjectId> = .None,
+    /// There is another such commit, so it takes a closer look to tell which of them it was.
+    priv is_unsure: bool = false,
+}
+
+/// The same for `at`. `None` if `earlier` does not help: its commit did not lead to `at`, too much
+/// happened since, or `limit_ms` was over.
+priv fn continue_last_commits(repo: Repository, earlier: DatedDirectory, at: ObjectId, path: TreePath, limit_ms: u64) -> Option<Continued> needs { Machine } fails { Error } {
+    let until = std.u64.saturating_add(now_ns(), ns_of(limit_ms))
+    let between = commits_between(repo, earlier.commit, at, until)?
+    if between is .None { return .None }
+    let between = between ?? 0
+    let entries = entries_at(repo, at, path)?
+    let pending: std.Map<Text, Pending> = std.Map.new()
+    for e in entries { pending.insert(e.name.clone(), Pending { kind: e.kind, id: e.id }) }
+    let before: std.Map<Text, Dated> = std.Map.new()
+    for e in earlier.entries { before.insert(e.name.clone(), e.clone()) }
+
+    if between > 0 {
+        let args: Vec<str> = ["log", "-z", "--raw", "-t", "--topo-order", "--no-abbrev", "--no-renames", "--diff-merges=off", "--format=%H", at.hex(), "^${earlier.commit.hex()}"]
+        let t = talk_about(repo, Command { args, paths: directory_paths(path), limit_ms: ms_left(until), stoppable: true }, [])?
+        match try read_changes(mut t, path, mut pending) {
+            .Ok(_) => Talk.end(move t)?,
+            .Err(e) => {
+                Talk.stop(move t)
+                fail e
+            },
+        }
+    }
+
+    // First those that nothing explains, which only merges changed.
+    let (lost, unsure): (Vec<Text>, Vec<Text>) = ([], [])
+    for e in entries {
+        let p = pending.lookup(e.name) ?? continue
+        let is_same = before.lookup(e.name) is .Some(b) && b.id == e.id && b.kind == e.kind
+        if p.found is .None {
+            if !is_same { lost.push(e.name.clone()) }
+        } else if p.is_unsure || is_same { unsure.push(e.name.clone()) }
+    }
+    let most = if Engine.found().version.includes(HAS_LAST_MODIFIED) { MOST_ALONE } else { MOST_ALONE_OLD_GIT }
+    if lost.len() > most { return .None }
+    let alone: std.Map<Text, ObjectId> = std.Map.new()
+    for name in lost { alone.insert(name.clone(), last_of(repo, at, path, name, until)? ?? return .None) }
+    for name in unsure {
+        // Each of the commits did leave it as it is, so without an answer the newest will do.
+        if alone.len() >= most { break }
+        if last_of(repo, at, path, name, until)? is .Some(id) { alone.insert(name.clone(), id) }
+    }
+
+    let now = DatedDirectory { commit: at, entries: [] }
+    for e in entries {
+        let p = pending.lookup(e.name) ?? continue
+        let last = if alone.lookup(e.name) is .Some(id) { id } else if p.found is .Some(id) { id } else {
+            (before.lookup(e.name) ?? return .None).last
+        }
+        now.entries.push(Dated { name: e.name.clone(), kind: e.kind, id: e.id, last })
+    }
+    .Some(Continued { now, between, alone: alone.len() })
+}
+
+priv fn ms_left(until: u64) -> u64 { std.u64.saturating_sub(until, now_ns()) / 1_000_000 + 1 }
+
+/// How many commits led from `old` to `new`. `None` if `old` did not lead to it, if they are more than
+/// [[MOST_BETWEEN]], or if `old` is not there any more.
+priv fn commits_between(repo: Repository, old: ObjectId, new: ObjectId, until: u64) -> Option<u64> needs { Machine } fails { Error } {
+    if old == new { return .Some(0) }
+    let args: Vec<str> = ["rev-list", "--count", "--left-right", "--max-count=${MOST_BETWEEN + 1}", "${old.hex()}...${new.hex()}"]
+    let done = attempt(repo, Command { args, limit_ms: ms_left(until), stoppable: true }, [], MOST_OUTPUT)?
+    if done.code != 0 { return .None }
+    let d = pair_in(split_bytes(done.output, '\n')[0], '\t')?
+    if d.ahead > 0 || d.behind == 0 || d.behind > MOST_BETWEEN { .None } else { .Some(d.behind) }
+}
+
+priv fn read_changes(mut t: Talk, path: TreePath, mut pending: std.Map<Text, Pending>) needs { Machine } fails { Error } {
+    let commit: Option<ObjectId> = .None
+    loop {
+        let .Some(c) = next_change(mut t, mut commit, path)? else { return }
+        let .Some(p) = pending.lookup(c.name) else { continue }
+        if p.id != c.id || p.kind != c.kind { continue }
+        pending.insert(c.name.clone(), if p.found is .None { Pending { kind: p.kind, id: p.id, found: .Some(c.commit) } } else { Pending { kind: p.kind, id: p.id, found: p.found, is_unsure: true } })
+    }
+}
+
+/// The commit that last changed one entry, or `None` if the time is over.
+priv fn last_of(repo: Repository, at: ObjectId, dir: TreePath, name: Text, until: u64) -> Option<ObjectId> needs { Machine } fails { Error } {
+    if now_ns() >= until { return .None }
+    find_last_change(repo, at, dir.join(name)?, ms_left(until))?
+}
+
+/// `found` with what each entry is, for [[continue_last_commits]] later. `None` if it lacks one.
+priv fn date_directory(repo: Repository, at: ObjectId, path: TreePath, found: LastCommits) -> Option<DatedDirectory> needs { Machine } fails { Error } {
+    if found.is_cut { return .None }
+    let last: std.Map<Text, ObjectId> = std.Map.new()
+    for f in found.found { last.insert(f.name.clone(), f.commit) }
+    let out = DatedDirectory { commit: at, entries: [] }
+    for e in entries_at(repo, at, path)? { out.entries.push(Dated { name: e.name.clone(), kind: e.kind, id: e.id, last: last.lookup(e.name)? }) }
+    .Some(out)
+}

@@ -1,0 +1,290 @@
+/// Last commits from an earlier answer, against the whole search.
+namespace bs.vcs
+
+/// What a file is in a made history: its mode, and a word from which its content follows.
+@derive(Eq)
+priv struct Made { mode: str, word: str }
+
+priv struct Tree { files: std.Map<str, Made> }
+
+priv fn Tree.copy_of(t: Tree) -> Tree {
+    let out = Tree { files: std.Map.new() }
+    for (k, v) in t.files.entries() { out.files.insert(k.clone(), Made { mode: v.mode.clone(), word: v.word.clone() }) }
+    out
+}
+
+/// Puts a file there. A directory in its place goes, and so does a file in the place of a directory above it.
+priv fn Tree.put(mut t: Tree, name: str, mode: str, word: str) {
+    for other in t.files.keys() {
+        if other.starts_with("$name/") || name.starts_with("$other/") { t.files.remove(other) }
+    }
+    t.files.insert(name.clone(), Made { mode: mode.clone(), word: word.clone() })
+}
+
+/// A history that is written all at once, with any tree in any commit. Names are as `git fast-import` takes them.
+priv struct Story { said: str, trees: Vec<Tree>, parents: Vec<Vec<u64>> }
+
+priv fn Story.new() -> Story { Story { said: "", trees: [], parents: [] } }
+
+/// Adds a commit with this tree, and answers its number.
+priv fn Story.add(mut s: Story, parents: Vec<u64>, time: u64, tree: Tree) -> u64 {
+    let n = s.trees.len()
+    s.said.push("commit refs/heads/line$n\nmark :${n + 1}\ncommitter A <a@x> ${1_700_000_000 + time} +0000\ndata 1\nx\n")
+    for i in 0..parents.len() { s.said.push("${if i == 0 { "from" } else { "merge" }} :${parents[i] + 1}\n") }
+    s.said.push("deleteall\n")
+    for (name, f) in tree.files.entries() {
+        if f.mode == "160000" { s.said.push("M 160000 ${f.word.repeat(40)} \"$name\"\n") } else {
+            s.said.push("M ${f.mode} inline \"$name\"\ndata ${f.word.len()}\n${f.word}\n")
+        }
+    }
+    s.said.push("\n")
+    s.trees.push(tree.copy_of())
+    s.parents.push(parents.clone())
+    n
+}
+
+/// Writes it and answers the ids of the commits.
+priv fn Story.write(s: Story, repo: Repository) -> Vec<ObjectId> needs { Machine } fails { Error } {
+    let marks = "${repo.dir}/marks"
+    let _ = ask(repo, Command { args: ["fast-import", "--quiet", "--force", "--export-marks=$marks"] }, std.bytes.of_str(s.said))?
+    let ids: Vec<ObjectId> = []
+    for _ in s.trees { ids.push(some_id("0")) }
+    let text = std.sys.Fs.read(marks) catch { e => fail system("read marks", e) }
+    for line in std.text.from_utf8_lossy(text).lines() {
+        let at = line.find(" ") ?? continue
+        let n = std.num.parse_u64(line[1..at]) ?? continue
+        ids[n - 1] = ObjectId.parse(line[at + 1..line.len()]) ?? continue
+    }
+    ids
+}
+
+/// Numbers that look random and are the same every time.
+priv struct Dice { state: u64 }
+priv fn Dice.below(mut d: Dice, n: u64) -> u64 {
+    d.state = (d.state * 1_103_515_245 + 12_345) % 2_147_483_648
+    (d.state / 65_536) % n
+}
+
+priv fn is_before(s: Story, old: u64, new: u64) -> bool {
+    // Parents have smaller numbers, so one way down over all of them is enough.
+    let led: std.Set<u64> = std.Set.new()
+    let _ = led.insert(new)
+    let n = new
+    while n > old {
+        if led.contains(n) { for p in s.parents[n] { let _ = led.insert(p) } }
+        n -= 1
+    }
+    led.contains(old)
+}
+
+priv fn named(d: DatedDirectory) -> std.Map<Text, Dated> {
+    let out: std.Map<Text, Dated> = std.Map.new()
+    for e in d.entries { out.insert(e.name.clone(), e.clone()) }
+    out
+}
+
+priv fn is_directory(repo: Repository, at: ObjectId, dir: TreePath) -> bool needs { VersionControl } fails { Error } {
+    if dir.is_top() { return true }
+    VersionControl.find(repo, at, dir)? is .Some(e) && e.kind is .Directory
+}
+
+priv fn whole(repo: Repository, at: ObjectId, dir: TreePath) -> DatedDirectory needs { VersionControl } fails { Error, Absent } {
+    must(VersionControl.date_entries(repo, at, dir, VersionControl.last_commits(repo, at, dir, 20_000)?)?)?
+}
+
+/// Whether `commit` has one parent at most, and made the entry what it is.
+priv fn made_it(repo: Repository, commit: ObjectId, dir: TreePath, e: Dated) -> bool needs { VersionControl } fails { Error } {
+    let at = dir.join(e.name) ?? return false
+    let parents = VersionControl.commits(repo, [commit])?[0].parents.clone()
+    if parents.len() > 1 { return false }
+    let now = VersionControl.find(repo, commit, at)? ?? return false
+    if now.id != e.id || now.kind != e.kind { return false }
+    if parents.is_empty() { return true }
+    match VersionControl.find(repo, parents[0], at)? { .Some(b) => b.id != e.id || b.kind != e.kind, .None => true }
+}
+
+/// Continues from `old` to `new` and compares. Answers how many entries name another commit than the
+/// whole search, each of which must have made the same change.
+priv fn compare(repo: Repository, old: ObjectId, new: ObjectId, dir: TreePath) -> u64 needs { VersionControl, std.test.Asserts } fails { Error, Absent } {
+    let c = must(VersionControl.last_commits_since(repo, whole(repo, old, dir)?, new, dir, 20_000)?)?
+    let want = whole(repo, new, dir)?
+    assert c.now.commit == new && c.now.entries.len() == want.entries.len()
+    let all = named(want)
+    let others: u64 = 0
+    for e in c.now.entries {
+        let w = must(all.lookup(e.name))?
+        assert w.id == e.id && w.kind == e.kind
+        if w.last == e.last { continue }
+        others += 1
+        if !made_it(repo, e.last, dir, e)? && VersionControl.last_change(repo, new, must(dir.join(e.name))?, 20_000)? != .Some(e.last) {
+            std.test.fail_msg("${e.name.lossy()} in ${new.hex()} from ${old.hex()}: ${e.last.hex()} and not ${w.last.hex()}")
+        }
+    }
+    others
+}
+
+priv fn tree_of(files: [(str, str)]) -> Tree {
+    let t = Tree { files: std.Map.new() }
+    for (name, word) in files { t.put(name, "100644", word) }
+    t
+}
+
+test "what happened since is added to an earlier answer" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            for hash in [HashKind.Sha1, HashKind.Sha256] {
+                let repo = VersionControl.create(tmp.join("$hash.git")?, branch("main"), hash)?
+                let s = Story.new()
+                let start = tree_of([("a", "1"), ("b", "1"), ("d/x", "1"), ("d/y", "1"), ("f", "1"), ("gone", "1"), ("same", "1"), ("odd\\377\\012\\\"", "1"), ("quiet", "1")])
+                let zero = s.add([], 0, start)
+                // On one line: a change that is taken back, a rename, a file that becomes a directory and the reverse.
+                let t = start.copy_of()
+                t.put("a", "100644", "2")
+                let one = s.add([zero], 1, t)
+                t.put("a", "100644", "1")
+                t.put("same", "100644", "2")
+                t.files.remove("b")
+                t.put("renamed", "100644", "1")
+                let two = s.add([one], 2, t)
+                t.put("f/inner", "100644", "1")
+                t.put("d", "100644", "1")
+                t.files.remove("gone")
+                let three = s.add([two], 3, t)
+                t.put("gone", "100644", "1")
+                t.put("d/x", "100755", "1")
+                t.put("odd\\377\\012\\\"", "100755", "1")
+                let four = s.add([three], 4, t)
+                // On another: the same change as `two`, and one of its own.
+                let u = start.copy_of()
+                u.put("same", "100644", "2")
+                u.put("side", "100644", "1")
+                let side = s.add([zero], 5, u)
+                // The merge changes something that neither has.
+                t.put("side", "100644", "1")
+                t.put("a", "100644", "by the merge")
+                let merge = s.add([four, side], 6, t)
+                t.put("quiet", "100755", "1")
+                let last = s.add([merge], 7, t)
+                let ids = s.write(repo)?
+                for old in [zero, one, two, three, four, side, merge, last] {
+                    for new in [one, two, three, four, side, merge, last] {
+                        if !is_before(s, old, new) { continue }
+                        let others = compare(repo, ids[old], ids[new], TreePath.top())?
+                        assert others <= 1
+                        if is_directory(repo, ids[old], path("d"))? && is_directory(repo, ids[new], path("d"))? { let _ = compare(repo, ids[old], ids[new], path("d"))? }
+                    }
+                }
+                let top = whole(repo, ids[zero], TreePath.top())?
+                let c = must(VersionControl.last_commits_since(repo, top, ids[last], TreePath.top(), 20_000)?)?
+                assert c.between == 7 && c.alone >= 1
+                let now = named(c.now)
+                assert must(now.lookup(Text.of("a")))?.last == ids[merge] && must(now.lookup(Text.of("quiet")))?.last == ids[last]
+                assert must(now.lookup(Text.of("gone")))?.last == ids[four] && now.lookup(Text.of("b")) is .None
+
+                // A commit that did not lead to it, one that is not there, and no time.
+                let away = whole(repo, ids[side], TreePath.top())?
+                assert VersionControl.last_commits_since(repo, away, ids[four], TreePath.top(), 20_000)? is .None
+                assert VersionControl.last_commits_since(repo, whole(repo, ids[last], TreePath.top())?, ids[zero], TreePath.top(), 20_000)? is .None
+                let lost = DatedDirectory { commit: if hash is .Sha1 { some_id("1") } else { must(ObjectId.parse("1".repeat(64)))? }, entries: [] }
+                assert VersionControl.last_commits_since(repo, lost, ids[last], TreePath.top(), 20_000)? is .None
+                assert !((try VersionControl.last_commits_since(repo, top, ids[last], TreePath.top(), 0)) is .Ok(.Some(_)))
+                // An answer that is not whole cannot be continued.
+                assert VersionControl.date_entries(repo, ids[last], TreePath.top(), LastCommits { found: [], is_cut: true })? is .None
+                assert VersionControl.date_entries(repo, ids[last], TreePath.top(), LastCommits { found: [], is_cut: false })? is .None
+            }
+        }
+    }
+}
+
+test "too much since then is left to the whole search" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let s = Story.new()
+            let t = tree_of([("a", "0")])
+            let _ = s.add([], 0, t)
+            for i in 1..MOST_BETWEEN + 2 {
+                t.put("a", "100644", "$i")
+                let _ = s.add([i - 1], i, t)
+            }
+            let ids = s.write(repo)?
+            let first = whole(repo, ids[0], TreePath.top())?
+            assert VersionControl.last_commits_since(repo, first, ids[MOST_BETWEEN], TreePath.top(), 20_000)? is .Some(_)
+            assert VersionControl.last_commits_since(repo, first, ids[MOST_BETWEEN + 1], TreePath.top(), 20_000)? is .None
+        }
+    }
+}
+
+/// Histories by dice: few names and few contents, so that everything happens that is rare elsewhere.
+priv fn roll(mut d: Dice, commits: u64) -> Story {
+    let names = ["a", "b", "c", "d", "d/x", "d/y", "e/deep/z", "e", "n\\377", "module"]
+    let s = Story.new()
+    for n in 0..commits {
+        let parents: Vec<u64> = []
+        if n > 0 { parents.push(n - 1 - d.below(std.num.min<u64>(n, 4))) }
+        if n > 2 && d.below(3) == 0 {
+            let other = n - 1 - d.below(std.num.min<u64>(n, 6))
+            if other != parents[0] { parents.push(other) }
+        }
+        let t = if n == 0 { tree_of([("a", "1"), ("d/x", "1")]) } else { s.trees[parents[0]].copy_of() }
+        if parents.len() == 2 {
+            // Each file as in one of them, as people solve conflicts.
+            for (name, f) in s.trees[parents[1]].files.entries() { if d.below(2) == 0 { t.put(name, f.mode, f.word) } }
+        }
+        if parents.len() < 2 || d.below(4) == 0 {
+            for _ in 0..1 + d.below(3) {
+                let name = names[d.below(names.len())].clone()
+                if d.below(4) == 0 { t.files.remove(name) } else if name == "module" { t.put(name, "160000", ["1", "2"][d.below(2)]) } else {
+                    t.put(name, ["100644", "100644", "100755", "120000"][d.below(4)], ["1", "2", "3"][d.below(3)])
+                }
+            }
+        }
+        // Clocks are not always right.
+        let _ = s.add(parents, n * 10 + d.below(40), t)
+    }
+    s
+}
+
+/// Compares in histories by dice with these numbers.
+priv fn compare_rolled(git: Found, seeds: [u64]) needs { TestMachine, std.sys.Clock, std.test.Asserts } fails { Error, Absent, std.sys.IoError } {
+    let (looked, others): (u64, u64) = (0, 0)
+    for seed in seeds {
+        provide { Engine.Of(git), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let d = Dice { state: seed * 7919 }
+            let s = roll(mut d, 40)
+            let repo = VersionControl.create(tmp.join("$seed.git")?, branch("main"), .Sha1)?
+            let ids = s.write(repo)?
+            for _ in 0..12 {
+                let new = 10 + d.below(30)
+                let old = d.below(new)
+                if !is_before(s, old, new) { continue }
+                for dir in [TreePath.top(), path("d")] {
+                    // It can be a file there, or nothing.
+                    if !is_directory(repo, ids[old], dir)? || !is_directory(repo, ids[new], dir)? { continue }
+                    others += compare(repo, ids[old], ids[new], dir)?
+                    looked += 1
+                }
+            }
+        }
+    }
+    // Where two commits made the same change, it can be the other one. That is rare even here.
+    assert looked > 20 && others <= looked / 10
+}
+
+test "made histories give the same as the whole search" {
+    provide { TestMachine } { compare_rolled(test_git()?, [1, 3, 5])? }
+}
+
+test "made histories give the same with a Git that has no last-modified" {
+    provide { TestMachine } {
+        let git = test_git()?
+        git.version = OLDEST
+        compare_rolled(git, [2, 4, 6, 7, 8])?
+    }
+}
