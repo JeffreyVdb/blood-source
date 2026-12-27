@@ -124,7 +124,7 @@ def no_backup_that_could_not_be_restored():
         changed, unknown, foreign = top + "/changed", top + "/unknown", top + "/foreign"
         for data, change in (
             (changed, "UPDATE schema_migrations SET checksum = 'other'"),
-            (unknown, "UPDATE schema_migrations SET version = -1"),
+            (unknown, "UPDATE schema_migrations SET version = -1 WHERE version = 1"),
             (foreign, "PRAGMA application_id = 5"),
         ):
             ops.filled(data, 1)

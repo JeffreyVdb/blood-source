@@ -13,6 +13,7 @@ def the_restored_directory_equals_the_original():
         os.mkdir(top + "/b")
         backup = ops.answer("backup", top + "/b", "--data", data)["path"]
         before = ops.state(top + "/b"), ops.dump(data)
+        schema = h.newest()
         # A backup on a medium that cannot be written, and a check that goes elsewhere.
         for where, _, _ in os.walk(backup):
             os.chmod(where, 0o500)
@@ -28,12 +29,12 @@ def the_restored_directory_equals_the_original():
             for where, _, _ in os.walk(top + "/b"):
                 os.chmod(where, 0o700)
         assert os.listdir(top + "/tmp") == [], "verify left something behind"
-        assert done["data"] == new and done["schema"] == 1, done
+        assert done["data"] == new and done["schema"] == schema, done
         assert sorted(os.listdir(new)) == ["blood-source.db", "installation", "lock"]
         assert ops.dump(new) == before[1]
         assert len(set(h.instance(new) + h.instance(data))) == 1
         assert {k: v[2] for k, v in ops.state(top + "/b").items()} == {k: v[2] for k, v in before[0].items()}
-        assert h.run("start", new) == (0, ["open from 1 to 1"])
+        assert h.run("start", new) == (0, [f"open from {schema} to {schema}"])
         assert ops.dump(new) == before[1]
         h.check_ledger(new, acked)
 
@@ -145,7 +146,7 @@ def a_lost_database_comes_back_as_the_message_says():
             assert "is still there" in text and "blood-source restore" in text, text
         os.rename(data, top + "/old")
         ops.run("restore", backup, "--data", data)
-        assert h.run("start", data) == (0, ["open from 1 to 1"])
+        assert h.run("start", data) == (0, [f"open from {h.newest()} to {h.newest()}"])
         h.check_ledger(data, acked)
 
 

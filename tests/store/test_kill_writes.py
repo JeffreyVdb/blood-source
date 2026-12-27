@@ -16,7 +16,8 @@ def random_kills_lose_nothing():
     with h.scratch() as top:
         data = top + "/data"
         end = time.monotonic() + h.SECONDS
-        while time.monotonic() < end:
+        # On a slow disk it goes on until there is enough to prove something.
+        while time.monotonic() < end or (sum(map(len, acked.values())) <= 100 and time.monotonic() < end + 60):
             w = h.Writer("write", data, f"r{rounds}", random.randint(1, 8))
             # Now and then the kill hits the start, with its recovery of the log.
             if random.random() < 0.8:
