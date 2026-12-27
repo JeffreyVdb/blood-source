@@ -116,7 +116,7 @@ priv fn record_head(m: MergeRequest, git: bs.vcs.Repository, id: bs.vcs.ObjectId
 priv struct Fit { result: str, conflicts: str, merge_base: str }
 
 /// Asks Git whether the branches fit, if it was not asked about these two commits. Answers false if the
-/// merge request changed meanwhile.
+/// merge request or the setting for blanks changed meanwhile: an answer from before would stay for good.
 priv fn look_whether_it_fits(m: MergeRequest) -> bool needs { Parts } fails { bs.work.Failure } {
     let git = place_of(m.repository_id)?
     // `checked_head` also says that everything is done that a new head needs, so it is written last: a crash
@@ -134,7 +134,8 @@ priv fn look_whether_it_fits(m: MergeRequest) -> bool needs { Parts } fails { bs
     let had_something = m.checked_head == .Some(m.head_commit.clone()) && m.checked_result != .Some("nothing")
     if f.result == "nothing" && had_something && settings.find_merged_by_hand { return note_found(m, git, base, ours, theirs)? }
     let written = bs.work.run(sql"UPDATE merge_requests SET checked_base = $base, checked_head = head_commit, checked_result = ${f.result}, conflicts = ${f.conflicts},
-        merge_base = ${f.merge_base} WHERE issue_id = ${m.id} AND head_commit = ${m.head_commit} AND base_branch = ${m.base_branch} AND merged_at IS NULL")?
+        merge_base = ${f.merge_base} WHERE issue_id = ${m.id} AND head_commit = ${m.head_commit} AND base_branch = ${m.base_branch} AND merged_at IS NULL
+            AND COALESCE((SELECT ignore_blanks FROM repository_settings WHERE repository_id = ${m.repository_id}), 0) = ${settings.ignore_blanks}")?
     written == 1
 }
 

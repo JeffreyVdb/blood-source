@@ -1098,7 +1098,9 @@ def killed_anywhere():
 
 
 def the_server_outlives_a_child_without_memory():
-    """The kernel ends a program that Git started, because the service has no memory left for it."""
+    """The kernel ends a program that Git started, because the service has no memory left for it.
+
+    By itself the server gives Git less than the service has, and then Git is refused memory before that."""
     install()
     world = World()
     drop = Path("/etc/systemd/system/blood-source.service.d")
@@ -1106,7 +1108,7 @@ def the_server_outlives_a_child_without_memory():
 
     def starve(more=""):
         drop.mkdir(exist_ok=True)
-        (drop / "memory.conf").write_text(f"[Service]\nMemoryMax=300M\nMemorySwapMax=0\n{more}")
+        (drop / "memory.conf").write_text(f"[Service]\nMemoryMax=300M\nMemorySwapMax=0\nEnvironment=BLOOD_SOURCE_GIT_MEMORY_MB=1024\n{more}")
         run("systemctl", "daemon-reload")
         # systemd allows five starts in ten seconds, and this is about something else.
         run("systemctl", "reset-failed", "blood-source")

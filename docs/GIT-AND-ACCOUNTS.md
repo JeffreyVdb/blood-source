@@ -255,7 +255,7 @@ What a repository holds decides how much memory Git needs, and it can be far mor
 | Long | Clones, pushes, forks, maintenance, backups | `git.memory_mb` | One for each that `http.exchanges` and `ssh.sessions` let in, and for the server itself `git.processes`, at least 8 |
 | Aside | What prepares pages after a push, first to go when memory runs out | 1.5 GiB | One |
 
-The smaller of physical memory and the limits of the enclosing control groups counts. Short commands, listings and files get at most an eighth of it each, heavy commands, streams and preparation at most a quarter. Below 16 GiB, at most one long command runs per 2 GiB, with at least one place. Its automatic limit never exceeds half the available memory. [Measurements on small machines](INSTALL.md#memory).
+The smaller of physical memory and the limits of the enclosing control groups counts. Short commands, listings and files get at most an eighth of it each, heavy commands, streams and preparation at most a quarter. Clones, pushes and other long commands get at most half of it each by default. Their number does not depend on memory, because most of them wait for a client and slow clients must not keep others waiting. [Measurements on small machines](INSTALL.md#memory).
 
 - **The limit counts what a process writes** (`RLIMIT_DATA`), not the packs that it maps. Those can be larger than the memory, and the system takes them back when it needs room. So a large repository does not fail for its size. [The measurements](PERFORMANCE.md#memory-of-git).
 - **What is still too much** is answered with 413 by the API, and pages say that a comparison is too large. Webhooks are sent without the list of files then. Nothing is tried again and again.

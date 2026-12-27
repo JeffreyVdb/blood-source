@@ -266,6 +266,30 @@ def blanks_can_be_ignored(w, format):
     p.check()
 
 
+def blanks_change_during_a_look(w):
+    """Whoever looks while the setting changes must not write down what was true before."""
+    slow, begun = w.top / "slow-git", w.top / "begun"
+    slow.write_text(f'#!/bin/sh\ncase "$*" in *ignore-space*) ;; *merge-tree*) touch "{begun}"; sleep 2;; esac\nexec git "$@"\n')
+    slow.chmod(0o755)
+    p = Place(w, "blanks")
+    p.write("side", {"a.txt": lines(9, l3="line   3", l5="new")})
+    p.write("main", {"a.txt": lines(9, l3="  line 3")}, start=None)
+    p.push("side", "main")
+    p.open("side")
+    assert not p.pull(1)["mergeable"]
+    w.server.stop()
+    with w.config.open("a") as f:
+        f.write(f'\n[git]\nprogram = "{slow}"\n')
+    w.start()
+    p.write("main", {"new.txt": "new\n"}, start=None, push=True)
+    wait(begun.exists)
+    p.settings(ignore_blanks=1)
+    wait(lambda: p.pull(1)["mergeable"])
+    time.sleep(3)
+    assert p.pull(1)["mergeable"], "a look from before the change had the last word"
+    p.check()
+
+
 # Opening and changing
 
 
@@ -1382,7 +1406,8 @@ def main():
     if not SSHD:
         sys.exit("This test needs sshd: install openssh-server.")
     tests = [*both_formats(every_method), *both_formats(what_git_refuses), *both_formats(blanks_can_be_ignored), *both_formats(races)]
-    tests += [(t.__name__, t) for t in (opening, lists_and_reading, following, branches, merged_by_hand, closing_issues, forks, nobody_gives_away_what_is_not_theirs,
+    tests += [(t.__name__, t) for t in (opening, lists_and_reading, following, branches, merged_by_hand, closing_issues, forks, blanks_change_during_a_look,
+                                        nobody_gives_away_what_is_not_theirs,
                                         strangers_learn_nothing, automatically, nothing_changes_during_a_merge, taken_back_in_time,
                                         earlier_heads_come_back, deleted_for_good, a_killed_server_still_merges_by_itself,
                                         private_commits_stay_private, made_private, without_the_author, secret_from_one_moment_on, orders_end_with_their_token,

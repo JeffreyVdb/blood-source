@@ -15,7 +15,7 @@ test "Git fits the memory of the service" {
     for mb in [3200u64, 1600, 800] {
         let all = mb * MIB
         fit(mut git, all, 0)
-        assert git.large_room == all / 2 && git.long == 1 && git.heavy == 1 && git.streams == 1
+        assert git.large_room == all / 2 && git.long == 24 && git.heavy == 1 && git.streams == 1
         for slot in [Slot.Stream, .Heavy, .Aside, .Long, .Short] { assert git.allowance(slot).memory <= all / 2 }
     }
     fit(mut git, 800 * MIB, 4096)
