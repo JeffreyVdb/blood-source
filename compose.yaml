@@ -71,8 +71,9 @@ services:
       - /tmp
       - /run/sshd
     cap_drop: [ALL]
-    # To become the user git after a login, and to lock itself in before one.
-    cap_add: [SETUID, SETGID, SYS_CHROOT]
+    # To become the user git after a login, to lock itself in before one, and to end its own parts. This sshd
+    # refuses everybody if it cannot write to the audit log of the kernel.
+    cap_add: [SETUID, SETGID, SYS_CHROOT, KILL, AUDIT_WRITE]
     security_opt: ["no-new-privileges:true"]
 
 volumes:
