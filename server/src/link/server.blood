@@ -224,7 +224,7 @@ priv fn attend(move doors: Vec<Door>, hub: Hub, state: std.sync.Shared<State>, s
                 continue
             }
             for i in 0..doors.len_linear() {
-                if doors[i].purpose.token().raw == ev.token.raw { accept_some(mut poll, mut slots, doors[i], now, limits) }
+                if doors[i].purpose.token().raw == ev.token.raw { accept_some(mut poll, mut slots, doors[i], now, limits, state) }
             }
         }
         sweep(mut poll, mut slots, now)
@@ -271,7 +271,7 @@ priv fn close_ssh(mut poll: std.sys.Poller, move doors: Vec<Door>) -> Vec<Door> 
     left
 }
 
-priv fn accept_some(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, door: Door, now: u64, limits: Limits) needs { Wire, std.os.Libc, std.Log } {
+priv fn accept_some(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, door: Door, now: u64, limits: Limits, state: std.sync.Shared<State>) needs { Wire, std.os.Libc, std.Log } {
     for _ in 0..ACCEPT_TURN {
         let fd = try { std.sys.Net.accept_nonblocking(door.fd)? } catch {
             std.sys.IoError { kind, .. } => {
@@ -286,7 +286,7 @@ priv fn accept_some(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, d
             decoder: Decoder.new(if door.purpose is .Ssh { MOST_ASKED } else { MOST }),
             until_ns: now + limits.first_ms * 1_000_000,
         }
-        if !may_enter(door, w.fd) {
+        if !may_enter(door, w.fd, state) {
             refuse_waiting(move w, "This user may not use this socket of Blood Source.")
             continue
         }
@@ -299,11 +299,13 @@ priv fn accept_some(mut poll: std.sys.Poller, mut slots: Vec<Option<Waiting>>, d
 }
 
 /// Whether the system says that the other end is root, our own user or one of the others allowed.
-priv fn may_enter(door: Door, fd: std.os.Fd) -> bool needs { std.os.Libc, std.Log } {
+priv fn may_enter(door: Door, fd: std.os.Fd, state: std.sync.Shared<State>) -> bool needs { std.os.Libc, std.Log, std.sys.Clock } {
     let peer = std.os.unix_peer(fd) catch { std.os.Errno { .. } => return false }
     let uid = peer.uid()
     if uid == 0 || uid == (std.os.current_euid() ?? 0) || door.others.contains(uid) { return true }
-    std.Log.log(.Warn, "link", "refused a user", [.Str("socket", door.path), .Uint("uid", uid.to_u64())])
+    if turn_to_log(state, .User) is .Some(more) {
+        std.Log.log(.Warn, "link", "refused a user", [.Str("socket", door.path), .Uint("uid", uid.to_u64()), .Uint("not_logged", more)])
+    }
     false
 }
 
@@ -370,7 +372,9 @@ priv fn hand_over(move w: Waiting, move asked: Asked, hub: Hub, state: std.sync.
         let now = std.sys.Clock.now()
         place = state.with { st => take_place(st.places, owner, limits.sessions, now) }
         if place is .None {
-            std.Log.log(.Warn, "ssh", "refused a session, because too many are running", [.Int("key", s.key), .Uint("limit", limits.sessions)])
+            if turn_to_log(state, .Session) is .Some(more) {
+                std.Log.log(.Warn, "ssh", "refused a session, because too many are running", [.Int("key", s.key), .Uint("limit", limits.sessions), .Uint("not_logged", more)])
+            }
             refuse_waiting(move w, "Too many Git connections over SSH are open. Try again in a moment.")
             return
         }
@@ -470,7 +474,9 @@ priv fn refuse(stream: Stream, sentence: str) needs { Wire } fails { Lost } { se
 priv fn answer_keys(stream: Stream, k: KeysRequest, ssh_user: str) needs { Keys, Wire, std.Log } fails { Lost } {
     if k.user != ssh_user {
         // Then the snippet of sshd is not limited to that user. Nobody else logs in with our keys.
-        std.Log.log(.Warn, "ssh", "sshd asked for the keys of another user than ssh.user, and got none", [.Str("user", k.user), .Str("ssh_user", ssh_user)])
+        if turn_to_log(stream.state, .Keys) is .Some(more) {
+            std.Log.log(.Warn, "ssh", "sshd asked for the keys of another user than ssh.user, and got none", [.Str("user", k.user), .Str("ssh_user", ssh_user), .Uint("not_logged", more)])
+        }
         refuse(stream, "Blood Source has keys for the user $ssh_user only (ssh.user in its settings).")?
         return
     }

@@ -156,7 +156,7 @@ It greets you and ends. `ssh git@git.example.com ls` says that only Git works he
 |---|---|
 | `journalctl -u sshd` says `AuthorizedKeysCommand ... failed, status 1` | The server does not run, or refuses. sshd drops the message, so run the command above by hand to see it |
 | `Unsafe AuthorizedKeysCommand` in the same log | The program or a directory above it does not belong to root, or others can write to it |
-| `This user may not use this socket` from the command by hand | `ssh.user` and `AuthorizedKeysCommandUser` are not the same user |
+| `This user may not use this socket` from the command by hand | `ssh.user` and `AuthorizedKeysCommandUser` are not the same user. The log of the server says `refused a user` with its number, once a minute at most |
 | `drop connection ... penalty: failed authentication` in the same log | sshd shuts out an address for a while after failed logins (`PerSourcePenalties`). Many people behind one address can get this together, also when Blood Source was down and is back. It ends by itself |
 | The command by hand is fine, and `sshd` still fails | [SELinux](#selinux): `ausearch -m avc -ts recent` |
 | Nothing at all in the log of sshd about a command | The snippet is not read. `sshd -T -C user=git,host=localhost,addr=127.0.0.1` shows it |

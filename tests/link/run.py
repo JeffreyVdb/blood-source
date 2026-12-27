@@ -427,6 +427,17 @@ def nobody_can_block_or_break_the_sockets():
         assert d.stop() == 0
 
 
+def the_log_says_a_refusal_once():
+    with place() as p:
+        d = p.desk()
+        for _ in range(200):
+            assert p.connect().send(ask(op="keys", user="somebody", kind="ssh-ed25519", content="b")).rest()[0][0] == REFUSED
+        assert visit(p, "git-upload-pack 'test/echo'", b"fine").stdout == b"fine"
+        assert d.stop() == 0
+        said = [line for line in d.lines if "keys of another user" in line]
+        assert len(said) == 1, (len(said), said[:2])
+
+
 def what_a_crash_leaves_is_replaced_and_nothing_else():
     with place() as p:
         d = p.desk()

@@ -40,6 +40,31 @@ priv struct State {
     /// Hooks and short questions that were accepted and have not ended.
     priv others: std.sync.Atomic<u64>,
     priv places: Places,
+    /// For each [[Refusal]], when the log last had it, and how many it did not get since.
+    priv logged: [std.sync.Atomic<u64>; 3],
+    priv left_out: [std.sync.Atomic<u64>; 3],
+}
+
+/// What anybody who may connect can cause as often as they like, so the log gets each once a minute. Two threads at
+/// the same moment may both write one.
+@derive(Copy)
+priv enum Refusal { User, Session, Keys }
+
+priv const LOG_NS: u64 = 60_000_000_000
+
+/// Whether the log gets this one: then how many it did not get since the last.
+priv fn turn_to_log(state: std.sync.Shared<State>, what: Refusal) -> Option<u64> needs { std.sys.Clock } {
+    let now = std.num.max<u64>(std.sys.Clock.now(), 1)
+    let at = match what { .User => 0u64, .Session => 1, .Keys => 2 }
+    state.with { st =>
+        let last = st.logged[at].load(.SeqCst)
+        if last != 0 && std.u64.saturating_sub(now, last) < LOG_NS {
+            let _ = st.left_out[at].fetch_add(1, .SeqCst)
+            return .None
+        }
+        st.logged[at].store(now, .SeqCst)
+        .Some(st.left_out[at].swap(0, .SeqCst))
+    }
 }
 
 priv fn new_state(limits: Limits) -> std.sync.Shared<State> {
@@ -48,6 +73,8 @@ priv fn new_state(limits: Limits) -> std.sync.Shared<State> {
         sessions: std.sync.Atomic.new<u64>(0),
         others: std.sync.Atomic.new<u64>(0),
         places: new_places(limits.sessions),
+        logged: [std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0)],
+        left_out: [std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0), std.sync.Atomic.new<u64>(0)],
     })
 }
 
