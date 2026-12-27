@@ -27,3 +27,5 @@ required file tests/ssh/run.py
 required file contrib/selinux/blood-source.cil
 required file tests/accounts/run.py
 required file tests/signin/run.py
+required file tests/repos/run.py
+required file tests/repos/shapes.json

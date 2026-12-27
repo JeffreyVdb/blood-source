@@ -1,0 +1,29 @@
+/// What repositories need of Git, from `bs.vcs`.
+namespace bs.repositories
+
+pub layer Git.Real: Git needs { bs.vcs.VersionControl } {
+    fn init(path: str, branch: str) fails { StorageFailed } {
+        let first = branch_of(branch)?
+        let _ = bs.vcs.VersionControl.create(path, first, .Sha1) catch { e => fail StorageFailed { reason: "$e" } }
+    }
+    fn set_head(path: str, branch: str) fails { StorageFailed } {
+        let name = branch_of(branch)?
+        bs.vcs.VersionControl.set_default_branch(bs.vcs.Repository.at(path), name) catch { e => fail StorageFailed { reason: "$e" } }
+    }
+}
+
+priv fn branch_of(name: str) -> bs.vcs.RefName fails { StorageFailed } {
+    bs.vcs.RefName.branch(name) ?? fail StorageFailed { reason: "${bs.system.quoted(name)} cannot be a branch." }
+}
+
+/// Where the files of a repository are, for whoever reads them with `bs.vcs`. It decides nothing:
+/// find the repository with [[Repositories]] first.
+pub service Places {
+    fn of(r: Repository) -> bs.vcs.Repository fails { Failure };
+}
+
+pub layer Places.Live: Places needs { Storage } {
+    fn of(r: Repository) -> bs.vcs.Repository fails { Failure } {
+        bs.vcs.Repository.at(Storage.path(r.storage_key) catch { StorageFailed { reason } => fail Failure.Storage { reason } })
+    }
+}

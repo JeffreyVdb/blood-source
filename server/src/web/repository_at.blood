@@ -1,0 +1,191 @@
+/// Finding what an address below `/repos/{owner}/{repo}` speaks of. Every handler for one repository
+/// begins with [[repository_at]], and nothing else decides whether the repository is there for whoever asks.
+namespace bs.web
+
+/// A repository that whoever asks may do the asked action to.
+pub struct At {
+    pub who: bs.access.Subject,
+    /// `None` for a stranger.
+    pub caller: Option<bs.identify.Caller>,
+    pub it: bs.repositories.Repository,
+    /// Its files.
+    pub git: bs.vcs.Repository,
+}
+
+/// The repository of the address, for `action`. One that is private or missing is answered alike. An
+/// earlier name is answered with a redirect, but only to those who may read the repository. It keeps
+/// the method, and is not for ever: another repository may take the name.
+pub fn repository_at(call: httpd.Call, action: bs.access.Action) -> At needs { Services } fails { Refusal, bs.accounts.Problem } {
+    let asker = who_asks(call)?
+    let who = asker.subject()
+    let found = from_repositories(try bs.repositories.Repositories.find(who, word(call, "owner")?, word(call, "repo")?, action))?
+    if found.moved { fail moved(call, found.repository) }
+    At { who, caller: asker.caller.clone(), it: found.repository.clone(), git: from_repositories(try bs.repositories.Places.of(found.repository))? }
+}
+
+/// The same address with the present names. Everything behind them stays as it was sent.
+priv fn moved(call: httpd.Call, r: bs.repositories.Repository) -> Refusal {
+    let pattern = call.route().split("/")
+    let parts = call.raw_path().split("/")
+    for i in 0..std.num.min(pattern.len(), parts.len()) {
+        if pattern[i] == "{owner}" { parts[i] = r.owner.clone() }
+        if pattern[i] == "{repo}" { parts[i] = r.name.clone() }
+    }
+    let query = if call.raw_query() == "" { "" } else { "?${call.raw_query()}" }
+    Refusal { status: 307, message: "The repository has another name now.", location: .Some("${std.text.join(parts, "/")}$query") }
+}
+
+/// The account that sent the request, for what needs one.
+pub fn At.signed_in(at: At) -> bs.identify.Caller fails { bs.accounts.Problem } {
+    if at.caller is .Some(c) { c.clone() } else { fail bs.accounts.Problem.Refused(.SignIn) }
+}
+
+/// The routes for an address that ends with something in which `/` can stand, such as the name of a
+/// branch: written as it is, or as `%2F`. The router needs a pattern for each. Both have `id`, the
+/// second one [[AS_WRITTEN]] higher: [[plain_id]] takes it away again.
+pub fn wide_routes(method: http.Method, path: str, name: str, id: u32, max_body: Option<u64>) -> Vec<Route> {
+    [
+        Route { method, path: "$path/{$name}", id, policy: http.RoutePolicy { encoding: .Encoded, max_body } },
+        Route { method, path: "$path/*$name", id: id + AS_WRITTEN, policy: http.RoutePolicy { max_body } },
+    ]
+}
+
+pub const AS_WRITTEN: u32 = 500
+pub fn plain_id(id: u32) -> u32 { id % AS_WRITTEN }
+
+/// The bytes of a part of the address or of its query. Names of files need not be UTF-8, and `%FF`
+/// can name each of them.
+pub fn unescape(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        let b = text.byte(i)
+        if b == '%' && i + 2 < text.len() {
+            if std.enc.hex_nibble(text.byte(i + 1)) is .Some(high) && std.enc.hex_nibble(text.byte(i + 2)) is .Some(low) {
+                out.push(high * 16 + low)
+                i += 3
+                continue
+            }
+        }
+        out.push(b)
+        i += 1
+    }
+    out
+}
+
+/// The path of a file or directory that the address ends with.
+pub fn path_at(call: httpd.Call) -> bs.vcs.TreePath fails { Refusal } {
+    let raw = call.request().param(2) ?? ""
+    bs.vcs.TreePath.parse(without_last_slash(unescape(raw))) ?? fail missing()
+}
+
+/// The path in the parameter `path` of the query, or the top.
+pub fn path_in_query(call: httpd.Call) -> bs.vcs.TreePath fails { Refusal } {
+    let raw = raw_query_value(call, "path") ?? ""
+    bs.vcs.TreePath.parse(without_last_slash(unescape(raw.replace("+", " ")))) ?? fail missing()
+}
+
+priv fn without_last_slash(move path: Vec<u8>) -> Vec<u8> {
+    if path.len() > 0 && path[path.len() - 1] == '/' { path.truncate(path.len() - 1) }
+    path
+}
+
+priv fn raw_query_value(call: httpd.Call, name: str) -> Option<str> {
+    for part in call.raw_query().split("&") {
+        if part.starts_with("$name=") { return .Some(part[name.len() + 1..part.len()].clone()) }
+    }
+    .None
+}
+
+/// A commit, and what it was called.
+pub struct Point {
+    pub commit: bs.vcs.ObjectId,
+    /// For links to pages: `branch/main`, `tag/v1` or `commit/<id>`.
+    pub page: str,
+}
+
+/// The commit that a client means with a word: a full id, a branch, a tag, or the start of an id, in
+/// this order, so that nobody can make a branch that stands for a commit. Empty and `HEAD` are the
+/// default branch.
+pub fn find_point(at: At, text: str) -> Point needs { bs.vcs.VersionControl } fails { Refusal } {
+    let default = at.it.default_branch.clone()
+    if text == "" || text == "HEAD" { return Point { commit: commit_of(at, .Head)?, page: "branch/$default" } }
+    if bs.vcs.ObjectId.parse(text) is .Some(id) { return Point { commit: commit_of(at, .Commit(id.hex()))?, page: "commit/${id.hex()}" } }
+    let is_branch = !text.starts_with("refs/tags/")
+    let is_tag = !text.starts_with("refs/heads/")
+    let short = if text.starts_with("refs/heads/") { text[11..text.len()].clone() } else if text.starts_with("refs/tags/") { text[10..text.len()].clone() } else { text.clone() }
+    if is_branch && bs.vcs.RefName.branch(short) is .Some(name) && commit_or_none(at, .Named(name))? is .Some(id) {
+        return Point { commit: id, page: "branch/$short" }
+    }
+    if is_tag && bs.vcs.RefName.tag(short) is .Some(name) && commit_or_none(at, .Named(name))? is .Some(id) {
+        return Point { commit: id, page: "tag/$short" }
+    }
+    let id = commit_of(at, .Commit(text.clone()))?
+    Point { commit: id, page: "commit/${id.hex()}" }
+}
+
+priv fn commit_of(at: At, rev: bs.vcs.Revision) -> bs.vcs.ObjectId needs { bs.vcs.VersionControl } fails { Refusal } {
+    from_git(try bs.vcs.VersionControl.resolve(at.git, rev))?
+}
+
+priv fn commit_or_none(at: At, rev: bs.vcs.Revision) -> Option<bs.vcs.ObjectId> needs { bs.vcs.VersionControl } fails { Refusal } {
+    match try bs.vcs.VersionControl.resolve(at.git, rev) {
+        .Ok(id) => .Some(id),
+        .Err(.NotFound) | .Err(.WrongKind) => .None,
+        .Err(e) => fail refusal_of_git(e),
+    }
+}
+
+/// These commits by their ids, each once.
+pub fn read_commits(at: At, ids: Vec<bs.vcs.ObjectId>) -> Map<str, bs.vcs.Commit> needs { bs.vcs.VersionControl } fails { Refusal } {
+    let wanted: Map<str, bs.vcs.ObjectId> = Map.new()
+    for id in ids { wanted.insert(id.hex(), id) }
+    let once = [id for (_, id) in wanted.entries()]
+    let out: Map<str, bs.vcs.Commit> = Map.new()
+    let from: u64 = 0
+    while from < once.len() {
+        let end = std.num.min(from + bs.vcs.MAX_COMMITS, once.len())
+        for c in from_git(try bs.vcs.VersionControl.commits(at.git, once[from..end].to_vec()))? { out.insert(c.id.hex(), c.clone()) }
+        from = end
+    }
+    out
+}
+
+/// A parameter of the query that is yes or no. Go's words for both, as the API takes them.
+pub fn flag(call: httpd.Call, name: str, usual: bool) -> bool {
+    match call.query(name) ?? "" {
+        "true" | "1" | "t" | "T" | "TRUE" | "True" => true,
+        "false" | "0" | "f" | "F" | "FALSE" | "False" => false,
+        _ => usual,
+    }
+}
+
+/// Whether the client has this version already. Then it is told so, and the handler is done.
+pub fn is_known(mut call: httpd.Call, tag: str) -> bool needs { httpd.Io } fails { httpd.Error } {
+    let _ = call.set_header("ETag", "\"$tag\"")
+    // Rights can end, so every use asks again.
+    let _ = call.set_header("Cache-Control", "private, no-cache")
+    for one in (call.header_list("If-None-Match") ?? "").split(",") {
+        let known = one.trim()
+        if known == "*" || known == "\"$tag\"" || known == "W/\"$tag\"" {
+            call.reply(http.Response.empty(304))?
+            return true
+        }
+    }
+    false
+}
+
+/// Bytes of a path as a part of an address. The `/` stay.
+pub fn path_text(bytes: [u8]) -> str {
+    let out = ""
+    let from: u64 = 0
+    for i in 0..bytes.len() + 1 {
+        if i < bytes.len() && bytes[i] != '/' { continue }
+        std.url.encode_component_bytes(mut out, bytes[from..i])
+        if i < bytes.len() { out.push("/") }
+        from = i + 1
+    }
+    out
+}
+
+pub fn ref_text(name: str) -> str { path_text(std.bytes.of_str(name)) }

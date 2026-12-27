@@ -1,0 +1,164 @@
+/// Commits: lists of them, one with what it changed, and what lies between two.
+namespace bs.web.commits
+
+priv const LIST: u32 = 1
+priv const GET: u32 = 2
+priv const COMPARE: u32 = 3
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let all: Vec<bs.web.Route> = [
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/commits", id: LIST },
+        // Also with `.diff` or `.patch` behind the id.
+        bs.web.Route { method: .Get, path: "/api/v1/repos/{owner}/{repo}/git/commits/{sha}", id: GET, policy: http.RoutePolicy { encoding: .Encoded } },
+    ]
+    for r in bs.web.wide_routes(.Get, "/api/v1/repos/{owner}/{repo}/compare", "basehead", COMPARE, .None) { all.push(r.clone()) }
+    all
+}
+
+pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    match bs.web.plain_id(wide_id) {
+        LIST => list(mut call, at)?,
+        GET => {
+            let name = call.param(2) ?? fail bs.web.missing()
+            for (end, format) in [(".diff", bs.vcs.PatchFormat.Diff), (".patch", bs.vcs.PatchFormat.Mail)] {
+                if name.ends_with(end) { return reply_patch(mut call, at, name[0..name.len() - end.len()].clone(), format)? }
+            }
+            let point = bs.web.find_point(at, name)?
+            let read = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [point.commit]))?
+            let site = bs.web.site_url(call)
+            bs.web.reply_json(mut call, 200, show(call, at, read, site)?[0])?
+        },
+        _ => compare(mut call, at)?,
+    }
+}
+
+/// The text of what a commit changed, of any size.
+priv fn reply_patch(mut call: httpd.Call, at: bs.web.At, name: str, format: bs.vcs.PatchFormat) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let point = bs.web.find_point(at, name)?
+    let kind: str = if format == .Diff { "diff" } else { "patch" }
+    if bs.web.is_known(mut call, "${point.commit.hex()}-$kind")? { return }
+    let content = bs.web.opened(try bs.vcs.VersionControl.open_diff(at.git, .Parent, point.commit, format))?
+    bs.web.reply_stream(mut call, move content, bs.web.Sent { content_type: "text/plain; charset=utf-8" })?
+}
+
+/// How far a list counts. Beyond this, Git would work for seconds on every page, only for a number.
+priv const MOST_COUNTED: u64 = 100_000
+/// With a path, Git has to look into every commit.
+priv const MOST_COUNTED_OF_PATH: u64 = 1000
+
+/// What led to a branch, tag or commit, the newest first. `path` leaves out what did not touch it.
+priv fn list(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if bs.web.from_git(try bs.vcs.VersionControl.is_empty(at.git))? { fail bs.web.refuse(409, "The repository is empty.") }
+    let from = bs.web.find_point(at, call.query("sha") ?? "")?.commit
+    let not = call.query("not") ?? ""
+    let without: Option<bs.vcs.ObjectId> = if not == "" { .None } else { .Some(bs.web.find_point(at, not)?.commit) }
+    let whole = bs.web.path_in_query(call)?
+    let path: Option<bs.vcs.TreePath> = if whole.is_top() { .None } else { .Some(whole) }
+
+    let page = bs.web.wanted_page(call)
+    let query = bs.vcs.HistoryQuery { from, without, path: path.clone(), skip: page.offset(), limit: page.size() }
+    let found = bs.web.from_git(try bs.vcs.VersionControl.history(at.git, query))?
+    // Nothing ever was at this path.
+    if path is .Some(_) && found.steps.is_empty() && page.page == 1 { fail bs.web.missing() }
+    let most = if path is .Some(_) { MOST_COUNTED_OF_PATH } else { MOST_COUNTED }
+    let count = bs.web.from_git(try bs.vcs.VersionControl.count_commits(at.git, from, without, path, most))?
+    set_counts(mut call, page, count, found.more)
+    let site = bs.web.site_url(call)
+    bs.web.reply_json(mut call, 200, show(call, at, [s.commit.clone() for s in found.steps], site)?)?
+}
+
+/// Forgejo has headers of its own here, beside those that all lists have. If there are more commits
+/// than anybody counted, the ones with a total are missing rather than wrong.
+priv fn set_counts(mut call: httpd.Call, page: bs.db.Page, count: bs.vcs.Count, more: bool) needs { bs.web.Front } {
+    let _ = call.set_header("X-Page", "${page.page}")
+    let _ = call.set_header("X-PerPage", "${page.size()}")
+    let _ = call.set_header("X-HasMore", if more { "true" } else { "false" })
+    if count.is_more { return bs.web.set_open_page_headers(mut call, page, more) }
+    let _ = call.set_header("X-Total", "${count.number}")
+    let _ = call.set_header("X-PageCount", "${(count.number + page.size() - 1) / page.size()}")
+    bs.web.set_page_headers(mut call, page, count.number.to_i64())
+}
+
+/// How long one answer may look for what commits changed. The ones after that have null there.
+priv const LOOK_MS: u64 = 10_000
+
+/// The commits with what the query asks for: `stat`, `files` and `verification` are there unless it
+/// says no.
+priv fn show(call: httpd.Call, at: bs.web.At, all: Vec<bs.vcs.Commit>, site: str) -> Vec<bs.web.CommitShape> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let stat = bs.web.flag(call, "stat", true)
+    let files = bs.web.flag(call, "files", true)
+    let verify = bs.web.flag(call, "verification", true)
+    let authors = bs.web.Authors.new(site)
+    let until = std.sys.Clock.now() + LOOK_MS * 1_000_000
+    let out: Vec<bs.web.CommitShape> = []
+    for c in all {
+        let shape = bs.web.commit_shape(at.it, c, mut authors, verify)?
+        if (stat || files) && std.sys.Clock.now() < until { add_changes(mut shape, at, c, stat, files)? }
+        out.push(move shape)
+    }
+    out
+}
+
+/// The most files that one commit lists.
+priv const MOST_FILES: u64 = 3000
+
+priv fn add_changes(mut shape: bs.web.CommitShape, at: bs.web.At, c: bs.vcs.Commit, stat: bool, files: bool) needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+    // Only names and numbers, so no lines.
+    let limits = bs.vcs.DiffLimits { files: MOST_FILES, file_lines: 0, lines: 0, bytes: 0 }
+    let d = match try bs.vcs.VersionControl.diff(at.git, bs.vcs.DiffQuery { head: c.id, context: 0, limits }) {
+        .Ok(d) => d,
+        // A commit can be too large to compare in time. The rest of the answer is still good.
+        .Err(.TooSlow) => return,
+        .Err(e) => fail bs.web.refusal_of_git(e),
+    }
+    if stat { shape.stats = .Some(bs.web.CommitStats { total: d.additions + d.deletions, additions: d.additions, deletions: d.deletions }) }
+    if files { shape.files = .Some(affected(d)) }
+}
+
+/// The words of Forgejo. A file that moved is one that went and one that came.
+priv fn affected(d: bs.vcs.Diff) -> Vec<bs.web.AffectedFile> {
+    let out: Vec<bs.web.AffectedFile> = []
+    for f in d.files {
+        match f.kind {
+            .Added => out.push(one(f.new, "added")),
+            .Deleted => out.push(one(f.old, "removed")),
+            .Renamed => { out.push(one(f.old, "removed")); out.push(one(f.new, "added")) },
+            _ => out.push(one(f.new, "modified")),
+        }
+    }
+    out
+}
+
+priv fn one(side: Option<bs.vcs.Side>, status: str) -> bs.web.AffectedFile {
+    let filename = match side { .Some(s) => s.path.lossy(), .None => "" }
+    bs.web.AffectedFile { filename, status: status.clone() }
+}
+
+/// `Compare`. `files` are those of all commits together.
+@derive(std.Json)
+priv struct Comparison { total_commits: u64, commits: Vec<bs.web.CommitShape>, files: Vec<bs.web.AffectedFile> }
+
+/// The most commits a comparison lists. `total_commits` counts all of them.
+priv const MOST_COMPARED: u64 = 250
+
+/// `base...head`: what `head` has since it left `base`. With two dots, what differs between them.
+priv fn compare(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let text = call.param(2) ?? fail bs.web.missing()
+    let (dots, is_direct): (str, bool) = if text.contains("...") { ("...", false) } else { ("..", true) }
+    let ends = text.split(dots)
+    if ends.len() != 2 { fail bs.web.missing() }
+    let base = bs.web.find_point(at, ends[0])?.commit
+    let head = bs.web.find_point(at, ends[1])?.commit
+    let c = bs.web.from_git(try bs.vcs.VersionControl.compare(at.git, base, head))?
+    let query = bs.vcs.HistoryQuery { from: head, without: .Some(base), limit: MOST_COMPARED }
+    let history = bs.web.from_git(try bs.vcs.VersionControl.history(at.git, query))?
+    // Without a common commit there is nothing to start from but the base itself.
+    let against: bs.vcs.DiffBase = if is_direct || c.merge_base is .None { .Commit(base) } else { .MergeBase(base) }
+    let limits = bs.vcs.DiffLimits { files: MOST_FILES, file_lines: 0, lines: 0, bytes: 0 }
+    let files: Vec<bs.web.AffectedFile> = if !bs.web.flag(call, "files", true) { [] } else {
+        affected(bs.web.from_git(try bs.vcs.VersionControl.diff(at.git, bs.vcs.DiffQuery { head, base: against, context: 0, limits }))?)
+    }
+    let commits = show(call, at, [s.commit.clone() for s in history.steps], bs.web.site_url(call))?
+    bs.web.reply_json(mut call, 200, Comparison { total_commits: c.distance.ahead, commits, files })?
+}

@@ -11,6 +11,8 @@ bundle TownServices = {
 /// `bot`, and owns `acme` and `hidden`, which is private. Carol has nothing to do with any of it.
 priv struct Town {
     db: bs.store.Handle,
+    /// The data directory, for tests that need repositories on disk.
+    data: str,
     ada: Who,
     bob: Who,
     carol: Who,
@@ -38,7 +40,7 @@ priv fn settle(db: bs.store.Handle) -> Town needs { csqlite.Sys, std.sys.Clock, 
         let _ = bs.organisations.Organisations.create(who, bob, bs.organisations.NewOrganisation { name: "acme" })?
         let _ = bs.organisations.Organisations.create(who, bob, bs.organisations.NewOrganisation { name: "hidden", is_private: true })?
         Town {
-            db, ada: session_of(ada)?, bob: session_of(bob)?, carol: session_of(carol)?, bot: token_of(who, bot, "all")?,
+            db, data: "", ada: session_of(ada)?, bob: session_of(bob)?, carol: session_of(carol)?, bot: token_of(who, bot, "all")?,
             reader: token_of(who, bob, "read:user")?,
         }
     }
@@ -54,15 +56,15 @@ priv fn token_of(who: bs.access.Subject, id: i64, scope: str) -> Who needs { bs.
 }
 
 priv fn send(t: Town, who: Who, method: str, path: str, body: str) -> httpd.Reply needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets,
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
 } fails { http.RouteConflict } {
     let r = httpd.Request.new(method, path).with_header(who.header, who.value).with_header("Sec-Fetch-Site", "same-origin")
-    ask(if body == "" { r } else { r.with_body(std.bytes.of_str(body)) }, t.db)?
+    ask_in(if body == "" { r } else { r.with_body(std.bytes.of_str(body)) }, t.db, t.data)?
 }
 
 /// Sends a request and fails with everything about it unless the status is `want`. Answers the body.
 priv fn expect(t: Town, who: Who, method: str, path: str, body: str, want: u16) -> str needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, std.test.Asserts,
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host, std.test.Asserts,
 } fails { http.RouteConflict } {
     let r = send(t, who, method, path, body)?
     if r.status != want { std.test.fail_msg("$method $path is ${r.status}, not $want: ${r.text()}") }
@@ -91,6 +93,9 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/v1/users/search", 200, 200),
         ("GET /api/v1/users/{username}", 200, 200),
         ("GET /api/v1/orgs", 200, 200),
+        ("GET /api/v1/repos/search", 200, 200),
+        ("GET /api/v1/users/{username}/repos", 200, 200),
+        ("GET /api/v1/repositories/{id}", 404, 404),
 
         // For the account that asks.
         ("GET /api/v1/user", 401, 200),
@@ -105,6 +110,10 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("GET /api/v1/user/keys/{id}", 401, 404),
         ("DELETE /api/v1/user/keys/{id}", 401, 404),
         ("POST /api/v1/orgs", 401, 201),
+        ("GET /api/v1/user/repos", 401, 200),
+        ("POST /api/v1/user/repos", 401, 201),
+        ("GET /api/blood-source/v1/deleted-repositories", 401, 200),
+        ("POST /api/blood-source/v1/deleted-repositories/{id}/undelete", 401, 404),
         ("GET /api/blood-source/v1/agents", 401, 200),
         ("POST /api/blood-source/v1/agents", 401, 201),
         ("GET /api/blood-source/v1/sessions", 401, 200),
@@ -142,6 +151,9 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("PATCH /api/v1/orgs/{org}", 404, 404),
         ("DELETE /api/v1/orgs/{org}", 404, 404),
         ("POST /api/v1/orgs/{org}/rename", 404, 404),
+        ("GET /api/v1/orgs/{org}/repos", 404, 404),
+        ("POST /api/v1/orgs/{org}/repos", 404, 404),
+        ("POST /api/v1/org/{org}/repos", 404, 404),
         ("GET /api/v1/orgs/{org}/members", 404, 404),
         ("GET /api/v1/orgs/{org}/members/{username}", 404, 404),
         ("DELETE /api/v1/orgs/{org}/members/{username}", 404, 404),
@@ -167,6 +179,7 @@ priv fn decisions() -> Vec<(str, u16, u16)> {
         ("POST /api/v1/admin/users/{username}/rename", 401, 403),
         ("POST /api/v1/admin/users/{username}/keys", 401, 403),
         ("DELETE /api/v1/admin/users/{username}/keys/{id}", 401, 403),
+        ("POST /api/v1/admin/users/{username}/repos", 401, 403),
         ("GET /api/blood-source/v1/invitations", 401, 403),
         ("POST /api/blood-source/v1/invitations", 401, 403),
         ("DELETE /api/blood-source/v1/invitations/{id}", 401, 403),
@@ -184,11 +197,14 @@ test "every address has a decision about strangers and unrelated people" {
         let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
         defer bs.store.Store.close(move store)
         let t = settle(store.handle())?
+        t.data = tmp.join("data")?
         let hidden = field(expect(t, t.bob, "GET", "/api/v1/orgs/hidden", "", 200)?, "id")
 
         let table = decisions()
         let wrong: Vec<str> = []
         for r in all_routes() {
+            // Those have a table of their own, in repositories_tests.blood.
+            if r.path.contains("/repos/{owner}/{repo}") { continue }
             let name = "${http.method_name(r.method)} ${r.path}"
             let .Some((_, for_stranger, for_carol)) = table.find({ d => d.0 == name }) else {
                 wrong.push("$name has no line")

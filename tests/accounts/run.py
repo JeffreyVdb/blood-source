@@ -264,13 +264,13 @@ class Fj(Case):
         self.server = self.serve()
         self.fj("auth", "add-token", token)
 
-    def fj(self, *words, code=0):
+    def fj(self, *words, code=0, stdin="", **more):
         """Runs fj with a home of its own, so that it never sees the logins of whoever runs this."""
         home = self.dir / "home"
         home.mkdir(exist_ok=True)
-        env = {"HOME": str(home), "XDG_DATA_HOME": str(home / "data"), "XDG_CONFIG_HOME": str(home / "config"), "PATH": os.environ["PATH"]}
+        env = {"HOME": str(home), "XDG_DATA_HOME": str(home / "data"), "XDG_CONFIG_HOME": str(home / "config"), "PATH": os.environ["PATH"], **more}
         before = len(self.server.asked())
-        r = subprocess.run([FJ, "--host", f"http://{self.server.address}", *words], cwd=self.dir, env=env, stdin=subprocess.DEVNULL,
+        r = subprocess.run([FJ, "--host", f"http://{self.server.address}", *words], cwd=self.dir, env=env, input=stdin,
                            capture_output=True, encoding="utf-8", timeout=30)
         self.assertEqual(r.returncode, code, f"fj {words}: {r.stdout}{r.stderr}")
         self.calls = self.server.asked()[before:]
@@ -314,21 +314,22 @@ class Fj(Case):
         self.assertNotIn("bob", self.fj("org", "members", "acme"))
 
 
-def main():
+def main(module=__name__):
+    """Runs the tests of `module`. Other files that take `Case` from here call it with their own."""
     global BINARY
     words = sys.argv[1:]
     if words and words[0].startswith("-"):
-        sys.exit(__doc__)
+        sys.exit(sys.modules[module].__doc__)
     if words:
         BINARY = Path(words[0]).resolve()
     if not BINARY.is_file():
-        sys.exit(f"{BINARY} does not exist. Build it first, or name the binary: tests/accounts/run.py BINARY")
+        sys.exit(f"{BINARY} does not exist. Build it first, or name the binary as the first word")
 
     def flat(suite):
         for item in suite:
             yield from flat(item) if isinstance(item, unittest.TestSuite) else [item]
 
-    tests = [t for t in flat(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[__name__]))
+    tests = [t for t in flat(unittest.defaultTestLoader.loadTestsFromModule(sys.modules[module]))
              if not words[1:] or any(name in t.id() for name in words[1:])]
     if not tests:
         sys.exit("no test has such a name")

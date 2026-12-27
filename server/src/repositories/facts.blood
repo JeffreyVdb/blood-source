@@ -6,7 +6,7 @@ namespace bs.repositories
 priv struct Row {
     id: i64, storage_key: str, owner_id: i64, owner: str, name: str, description: str, website: str,
     is_private: bool, default_branch: str, created_at: i64, updated_at: i64, pushed_at: Option<i64>,
-    size: i64, archived_at: Option<i64>, deleted_at: Option<i64>, purge_after: Option<i64>,
+    size: i64, is_empty: bool, archived_at: Option<i64>, deleted_at: Option<i64>, purge_after: Option<i64>,
     owns: bool, role: Option<str>, given: Option<str>,
     person_is_admin: bool, person_owns: bool, person_role: Option<str>, person_given: Option<str>,
     in_token: bool,
@@ -37,7 +37,8 @@ priv fn select(who: bs.access.Subject) -> sql.Query {
     }
     sql"SELECT r.id, r.storage_key, r.owner_id, o.name AS owner, r.name, r.description, r.website,
             r.is_private, r.default_branch, r.created_at, r.updated_at, r.pushed_at,
-            r.size, r.archived_at, r.deleted_at, r.purge_after,
+            r.size, NOT EXISTS (SELECT 1 FROM refs WHERE refs.repository_id = r.id
+                AND (refs.name LIKE 'refs/heads/%' OR refs.name LIKE 'refs/tags/%')) AS is_empty, r.archived_at, r.deleted_at, r.purge_after,
             (r.owner_id = $me OR COALESCE(o.owner_id = $me, FALSE)) AS owns, m.role AS role, c.permission AS given,
             COALESCE(p.is_admin = 1, FALSE) AS person_is_admin,
             (r.owner_id = $person OR COALESCE(o.owner_id = $person, FALSE)) AS person_owns,
@@ -74,7 +75,7 @@ priv fn know(who: bs.access.Subject, move row: Row) -> Known {
     let repository = Repository {
         id: r.id, owner_id: r.owner_id, owner: r.owner, name: r.name, description: r.description, website: r.website,
         is_private: r.is_private, default_branch: r.default_branch, created_at: r.created_at, updated_at: r.updated_at,
-        pushed_at: r.pushed_at, size: r.size, archived_at: r.archived_at, deleted_at: r.deleted_at,
+        pushed_at: r.pushed_at, size: r.size, is_empty: r.is_empty, archived_at: r.archived_at, deleted_at: r.deleted_at,
         purge_after: r.purge_after, permission: bs.access.permission(who, facts), storage_key: r.storage_key,
     }
     Known { repository, facts }
@@ -168,7 +169,9 @@ priv fn require_creating(who: bs.access.Subject, owner: Owner) fails { Failure }
         let facts = bs.access.Organisation { is_private: owner.is_private, role: role_of(owner.role), person_role: role_of(owner.person_role) }
         bs.access.decide(who, .CreateInOrganisation, .Organisation(facts))
     } else {
-        bs.access.decide(who, .WriteOwnAccount, .Account { id: owner.id, belongs_to: owner.belongs_to })
+        let own = bs.access.decide(who, .WriteOwnAccount, .Account { id: owner.id, belongs_to: owner.belongs_to })
+        // Administrators of the site own every repository anyway, so they may also make one.
+        if own != .Allow && bs.access.decide(who, .AdminSite, .Site) == .Allow { bs.access.Verdict.Allow } else { own }
     }
     if verdict == .Hide { fail Failure.NoSuchAccount }
     require(verdict)?

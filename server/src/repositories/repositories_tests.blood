@@ -142,6 +142,97 @@ test "settings, and who may change which" {
     }
 }
 
+test "several changes at once are all made or none" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let id = Repositories.create(person(1), named("a"))?.id
+            let _ = Repositories.create(person(1), named("taken"))?
+            let both = Change { description: .Some("new"), name: .Some("taken") }
+            assert (try Repositories.update(person(1), id, both)).err() == .Some(Failure.NameTaken)
+            assert Repositories.get(person(1), id, .ReadRepository)?.description == ""
+
+            // Archiving is the last change, and unarchiving the first.
+            let shut = Repositories.update(person(1), id, Change { description: .Some("done"), name: .Some("b"), is_archived: .Some(true) })?
+            assert shut.archived_at is .Some(_) && shut.name == "b" && shut.description == "done"
+            assert (try Repositories.update(person(1), id, Change { name: .Some("c") })).err() == .Some(Failure.Refused(.Archived))
+            let open = Repositories.update(person(1), id, Change { name: .Some("c"), is_archived: .Some(false) })?
+            assert open.archived_at is .None && open.name == "c"
+
+            // Each change needs its own right. Eve administers the repository, but does not own it.
+            Repositories.set_collaborator(person(1), id, "eve", .Admin)?
+            assert Repositories.update(person(3), id, Change { description: .Some("hers") })?.description == "hers"
+            for c in [Change { name: .Some("d") }, Change { is_archived: .Some(true) }, Change { is_private: .Some(false) }] {
+                assert (try Repositories.update(person(3), id, c)).err() == .Some(Failure.Refused(.Permission))
+            }
+            Repositories.set_collaborator(person(1), id, "eve", .Read)?
+            assert (try Repositories.update(person(3), id, Change {})).err() == .Some(Failure.Refused(.Permission))
+        }
+    }
+}
+
+test "who has access, and who may know" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let id = Repositories.create(person(1), New { name: "a", owner: .Some("acme") })?.id
+            Repositories.set_collaborator(person(1), id, "bot", .Write)?
+            for (name, has) in [("ann", bs.access.Permission.Owner), ("bob", .Write), ("eve", .None), ("bot", .Write), ("root", .Owner)] {
+                assert Repositories.standing(person(1), id, name)?.permission == has
+            }
+            // About oneself everybody may ask who may see the repository at all.
+            assert Repositories.standing(person(2), id, "BOB")? == Standing { account_id: 2, permission: .Write }
+            assert (try Repositories.standing(person(2), id, "ann")).err() == .Some(Failure.Refused(.Permission))
+            assert (try Repositories.standing(person(2), id, "nobody")).err() == .Some(Failure.Refused(.Permission))
+            assert (try Repositories.standing(person(1), id, "acme")).err() == .Some(Failure.NoSuchAccount)
+            assert (try Repositories.standing(person(3), id, "eve")).err() == .Some(Failure.NotFound)
+
+            // Without the administrator of the site, who has no part in it.
+            assert Repositories.writers(person(2), id)? == [1, 2, 4]
+            assert (try Repositories.writers(person(3), id)).err() == .Some(Failure.NotFound)
+            // An agent has at most what its person has.
+            let _ = sql.exec("UPDATE organisation_members SET role = 'reader' WHERE account_id = 1", [])?
+            assert Repositories.writers(person(2), id)? == [2]
+        }
+    }
+}
+
+test "administrators of the site create for others" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let tmp = std.r#test.TempDir.with_prefix("repositories")?
+        defer { tmp.close()? }
+        let l = bs.store.Layout.new(tmp.path())
+        prepare(l)?
+        add_accounts()?
+        provide { PlainGit, Storage.On(l), Locks.Live, TestSecrets, Repositories.Live } {
+            let root = account(6, true, .None, .Person)
+            let r = Repositories.create(root, New { name: "a", owner: .Some("eve"), description: "Steam engine" })?
+            assert r.owner == "eve" && r.is_empty
+            let scope = bs.access.Scope { area: .Repository, write: true }
+            let narrow = account(6, true, .None, .Token { id: 1, scopes: [scope], limited: false })
+            assert (try Repositories.create(narrow, New { name: "b", owner: .Some("eve") })) is .Err(.Refused(_))
+
+            // Whoever administers the site sees everything, but not everything is theirs.
+            assert Repositories.list(root, Filter {})?.total == 1 && Repositories.list(root, Filter { is_own: true })?.total == 0
+            assert Repositories.list(person(3), Filter { is_own: true })?.total == 1
+            assert Repositories.list(person(3), Filter { text: "ENGINE" })?.total == 0
+            assert Repositories.list(person(3), Filter { text: "ENGINE", in_description: true })?.total == 1
+            assert Repositories.list(root, Filter { owner_id: .Some(3) })?.total == 1 && Repositories.list(root, Filter { owner_id: .Some(1) })?.total == 0
+
+            let _ = sql"INSERT INTO refs (repository_id, name, target) VALUES (${r.id}, 'refs/heads/main', ${"0".repeat(40)})".exec()?
+            assert !Repositories.get(root, r.id, .ReadRepository)?.is_empty
+        }
+    }
+}
+
 test "earlier names lead on, but only those who may read" {
     provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
         let tmp = std.r#test.TempDir.with_prefix("repositories")?
