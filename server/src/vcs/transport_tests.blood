@@ -71,7 +71,7 @@ priv fn with_client(dir: str, args: Vec<str>, repo: Repository, what: Exchange, 
         std.sys.Fs.write(script, std.bytes.of_str(BRIDGE))?
         std.sys.Fs.write("$dir/ssh", std.bytes.of_str("exec python3 '$script'\n"))?
     }
-    let vars: Vec<str> = ["GIT_SSH_COMMAND=sh '$dir/ssh'", "GIT_SSH_VARIANT=simple", "BRIDGE=$at"]
+    let vars: Vec<str> = ["GIT_SSH_COMMAND=sh '$dir/ssh'", "GIT_SSH_VARIANT=simple", "GIT_ALLOW_PROTOCOL=ssh", "BRIDGE=$at"]
     let client = start_git(.None, Command { args: args.clone(), vars })?
     let served = try serve_one(listener, repo, what, o)
     let done = capture(move client, [], 100_000)?

@@ -167,6 +167,8 @@ Good to know:
 
 - The backup is checked before anything is written, and it is never changed.
 - The restored files are copies. They share nothing with the backup.
+- **Only restore a backup from a place that you trust.** Whoever can change a backup can change everything in it: accounts, rights, keys and code. The hashes in the manifest find damage, not intent, because whoever changes a file can change its hash as well. Backups are not signed.
+- Git's settings in each repository are the one thing that is not taken over, because they can start programs. `restore` writes the server's own. Files that change how Git works, such as hooks, are refused. `doctor` says so if any of these appear later.
 - After the first start, the server writes the indexes that make repositories fast. Large repositories are slower until then.
 - A directory with anything in it is refused, so nothing is overwritten. The only exception is a file `lock` that Blood Source left there and no process uses.
 - A directory inside the backup is refused too.

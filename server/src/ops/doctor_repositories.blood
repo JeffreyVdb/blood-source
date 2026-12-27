@@ -46,7 +46,8 @@ priv fn read_known(path: str) -> Known needs { csqlite.Sys } fails { csqlite.Fai
             let out = Known { repositories: [], deleted: std.Set.new(), purges: std.Set.new(), open: [], failing: [], uncounted: [], never_counted: 0 }
             let version = sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()?
             if version < WITH_REPOSITORIES { return out }
-            out.repositories = sql"SELECT r.id, r.storage_key, a.name AS owner, r.name FROM repositories r JOIN accounts a ON a.id = r.owner_id ORDER BY r.id"
+            out.repositories = sql"SELECT r.id, r.storage_key, a.name AS owner, r.name, ${if version < WITH_FORMATS { sql"'sha1'" } else { sql"r.object_format" }} AS object_format
+                FROM repositories r JOIN accounts a ON a.id = r.owner_id ORDER BY r.id"
                 .query_as<KnownRepository>()?
             for n in sql"SELECT id FROM repositories WHERE deleted_at IS NOT NULL".query_as<Number>()? { out.deleted.insert(n.id) }
             for k in sql"SELECT storage_key FROM purges".query_as<Key>()? { out.purges.insert(k.storage_key.clone()) }
@@ -92,6 +93,7 @@ priv fn check_all_repositories(p: Patient, l: bs.store.Layout, running: bool, gi
         let out = tell_misplaced(wrong, running)
         out.append_move(check_modes(l, known)?)
         out.append_move(check_locks(l, known, running)?)
+        out.append_move(check_settings(l, known))
         for f in known.failing {
             out.push(problem(name, "The maintenance of ${f.owner}/${f.name} has failed ${times(f.failures)}. The last reason: ${f.last_error ?? "unknown"} Until it works, the repository takes more space and gets slower.",
                 "Remove the reason, then run: blood-source maintenance run ${f.owner}/${f.name}"))
@@ -223,6 +225,34 @@ priv fn check_modes(l: bs.store.Layout, known: Known) -> Vec<Finding> needs { st
     }
     out
 }
+
+/// Whether something in a repository makes Git behave in another way than the server expects. The file
+/// `config` can even name programs that Git starts.
+priv fn check_settings(l: bs.store.Layout, known: Known) -> Vec<Finding> needs { std.sys.Fs } {
+    let (configs, files): (Vec<str>, Vec<str>) = ([], [])
+    for r in known.repositories {
+        let top = l.repository(r.storage_key)
+        match try std.sys.Fs.read_regular_bounded_nofollow("$top/config", MOST_SETTINGS) {
+            .Ok(text) => if !bs.vcs.is_own_config(std.text.from_utf8_lossy(text), kind_of_hash(r)) { configs.push("$top/config") },
+            // Without its directory, or without this file, Git says so.
+            .Err(e) => if !(e.kind is .NotFound) { configs.push("$top/config") },
+        }
+        for name in bs.vcs.FOREIGN_FILES { if (try std.sys.Fs.exists("$top/$name")) is .Ok(true) { files.push("$top/$name") } }
+    }
+    let out: Vec<Finding> = []
+    if !configs.is_empty() {
+        out.push(problem(REPOSITORY_CHECK, "These files have other settings than the server writes: ${some_of(configs)}. Git obeys them, and some settings start programs.",
+            "Find out who changed them. Then stop the server and replace the content of each. For a repository with SHA-1 that is:\n${bs.vcs.config_text(.Sha1)}With SHA-256:\n${bs.vcs.config_text(.Sha256)}"))
+    }
+    if !files.is_empty() {
+        out.push(problem(REPOSITORY_CHECK, "The server did not make these, and they change how Git works: ${some_of(files)}.",
+            "Find out who made them. Then stop the server and move them out of the repositories. If a file \"alternates\" is among them, first run \"git repack -a -d\" in that repository, or it loses objects."))
+    }
+    out
+}
+
+/// Files with settings are short. A longer one is not ours.
+priv const MOST_SETTINGS: u64 = 10_000
 
 /// The number of the owner and the mode of a directory.
 priv fn owner_and_mode(path: str, how: std.sys.OpenHow) -> (u32, u32) needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {

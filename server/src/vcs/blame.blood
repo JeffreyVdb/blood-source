@@ -36,7 +36,7 @@ priv fn find_blame(repo: Repository, q: BlameQuery) -> Blame needs { Machine } f
     if q.first == 0 || q.lines == 0 { fail invalid("Lines are counted from 1, and at least one has to be asked for.") }
     if q.path.is_top() { fail .WrongKind }
     if !(find_entry(repo, q.at, q.path)? ?? fail .NotFound).kind.is_file() { fail .WrongKind }
-    let args: Vec<str> = ["blame", "--incremental", "-L", "${q.first},+${q.lines}", q.at.hex()]
+    let args: Vec<str> = ["blame", "--incremental", "--no-textconv", "-L", "${q.first},+${q.lines}", q.at.hex()]
     let t = talk_about(repo, Command { args, paths: [q.path.bytes().to_vec()], limit_ms: std.num.max<u64>(q.limit_ms, 1) }, [])?
     let out = Blame { ranges: [], is_cut: false }
     let read = try read_blame(mut t, mut out)
