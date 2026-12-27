@@ -384,6 +384,67 @@ describe("a new one", { concurrency: 4 }, () => {
     await says(page, "has all of these commits already");
   });
 
+  inPages(
+    "asks before it shows private commits, and says when it stops",
+    ["cleo", "bo"],
+    async (page, other) => {
+      const pushMore = async () => {
+        const path = `${address}/api/v1/repos/cleo/quiet/contents/hidden.txt`;
+        const headers = {
+          Authorization: `token ${people.cleo.token}`,
+          "Content-Type": "application/json",
+        };
+        const there = await fetch(`${path}?ref=hidden`, { headers });
+        const { sha } = await there.json();
+        const body = { content: btoa("2"), sha, branch: "hidden" };
+        const answer = await fetch(path, {
+          method: "PUT",
+          headers,
+          body: JSON.stringify({ ...body, message: "One more" }),
+        });
+        assert.equal(answer.status, 200);
+      };
+      await visit(
+        page,
+        "/ada/share-it/pulls/new?base=main&head=cleo%2Fquiet%3Ahidden",
+      );
+      const yes = page.getByRole("checkbox", {
+        name: /Show the commits to everybody/,
+      });
+      await says(page, "cleo/quiet is private, and this repository is not.");
+      await button(page, "Open the merge request").click();
+      await says(page, "Without this the merge request cannot be opened.");
+      assert.equal(await yes.getAttribute("aria-invalid"), "true");
+      await checkAxe(page);
+      await page.setViewportSize(NARROWEST);
+      await checkWidth(page);
+      await page.setViewportSize(DESKTOP);
+      await yes.check();
+      await button(page, "Open the merge request").click();
+      await page.waitForURL(/\/pulls\/1$/);
+      await button(page, "Stop showing new commits").click();
+      await says(page, "because its repository is private");
+      const first = (await merge("share-it")).head.sha;
+      await pushMore();
+      assert.equal((await merge("share-it")).head.sha, first);
+      await checkAxe(page);
+      await page.setViewportSize(NARROWEST);
+      await checkWidth(page);
+      await page.setViewportSize(DESKTOP);
+      // Bo may not know that there is a private repository.
+      await visit(other, at("share-it"));
+      await says(other, "because of who may read the two repositories");
+      assert.equal(await button(other, "Show new commits").count(), 0);
+      assert.equal(await other.getByText("is private").count(), 0);
+      await button(page, "Show new commits").click();
+      await says(page, "agreed that its commits are shown here");
+      await until(
+        () => merge("share-it"),
+        ({ head }) => head.sha !== first,
+      );
+    },
+  );
+
   inPages("keeps what was typed until it is sent", "bo", async (page) => {
     const path = "/ada/drafts/pulls/new?base=main&head=later";
     await visit(page, path);
@@ -664,7 +725,9 @@ describe("merging", { concurrency: 4 }, () => {
   inPages("as one commit", "bo", async (page) => {
     await visit(page, at("squash-it"));
     await button(page, "Merge…").click();
-    await page.getByLabel("How").selectOption({ label: "Squashed into one commit" });
+    await page
+      .getByLabel("How")
+      .selectOption({ label: "Squashed into one commit" });
     await page.getByLabel("Title of the commit").fill("");
     await button(page, "Merge now").click();
     await says(page, "Enter a title for the commit.");

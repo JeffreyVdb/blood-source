@@ -13,7 +13,7 @@ import {
 } from "./browser.mjs";
 
 const { address, people } = JSON.parse(process.env.EXAMPLE);
-const { receiver, builds, strange, broken } = people.hooks;
+const { receiver, builds, strange, broken, left } = people.hooks;
 const NARROW = { width: 320, height: 640 };
 const HERE = "/ada/engine/settings/hooks";
 const SCRIPT = "<img src=x onerror=alert(1)><script>alert(2)</script>";
@@ -197,8 +197,13 @@ describe("the pages of webhooks", { concurrency: 4 }, () => {
     for (let press = 0; press < 5 && !scrolled; press++) {
       await page.keyboard.press("PageDown");
       scrolled = await page
-        .waitForFunction(() => document.activeElement.scrollTop > 0, null, { timeout: 2000 })
-        .then(() => true, () => false);
+        .waitForFunction(() => document.activeElement.scrollTop > 0, null, {
+          timeout: 2000,
+        })
+        .then(
+          () => true,
+          () => false,
+        );
     }
     assert.ok(scrolled, "the text does not scroll with keys");
   });
@@ -328,6 +333,19 @@ describe("changing webhooks", { concurrency: 4 }, () => {
       (await own(`repos/ada/pumps/hooks/${hook.id}/deliveries`)).length,
       2,
     );
+  });
+
+  inPage("says why the server switched one off", {}, async (page) => {
+    await visit(page, `/ada/left/settings/hooks/${left}`);
+    const why = page.getByText(/The server switched this webhook off/);
+    await why.waitFor();
+    assert.match(await why.textContent(), /Bo Lind|bo/);
+    await checkAxe(page);
+    await page.getByRole("checkbox", { name: "Switched on" }).check();
+    await page.getByRole("button", { name: "Save", exact: true }).click();
+    await why.waitFor({ state: "detached" });
+    const [hook] = await own("repos/ada/left/hooks");
+    assert.deepEqual([hook.is_active, hook.maker], [true, "ada"]);
   });
 
   inPage("changes one and deletes it", {}, async (page) => {
