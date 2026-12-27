@@ -38,6 +38,8 @@ def split():
     return server, client
 
 
+# What this program may use while nothing is measured.
+ALL = os.sched_getaffinity(0)
 SERVER, CLIENT = split()
 
 

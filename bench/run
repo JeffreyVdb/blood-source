@@ -30,16 +30,21 @@ DURABLE = [v for v in VARIANTS if v.endswith("-durable")]
 WHO = {
     "resources": [*PLAIN, NO_CACHE, *LEAN], "pages": [*PLAIN, NO_CACHE], "browser": [*PLAIN, NO_CACHE], "new-git": [NO_CACHE], "old-git": [NO_CACHE, FORGEJO, GITEA],
     "clone": PLAIN, "push": PLAIN + DURABLE, "push-first": PLAIN, "later": [OURS], "later-row": [OURS], "agents": PLAIN, "cycles": PLAIN,
+    "after-push": PLAIN, "restart": PLAIN,
 }
 # What does not depend on chance, and only says what the server does later.
 ONCE = ("later", "later-row")
-PAGES = {"resources", "pages", "browser", "new-git", "old-git", "cycles"}
+PAGES = {"resources", "pages", "browser", "new-git", "old-git", "cycles", "after-push", "restart"}
+# These are compared with each other, so their visits take turns.
+TOGETHER = {"new-git", "old-git"}
+# These open only two of the pages.
+TWO_PAGES = {"new-git", "old-git", "after-push", "restart"}
 
 
 def stop_all():
     """Containers of a run that was cut off."""
     for name in subprocess.run(["podman", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split():
-        if name.startswith("bs3b-bench-"):
+        if name.startswith(f"{server.NAME}-"):
             server.podman("rm", "-f", "-t", "0", name)
 
 
@@ -51,7 +56,7 @@ def clean():
 
 def main():
     parse = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parse.add_argument("--parts", default="resources,pages,browser,new-git,old-git,clone,push,push-first,later,later-row,agents", help="which, with commas between them")
+    parse.add_argument("--parts", default="resources,pages,browser,new-git,old-git,clone,push,push-first,later,later-row,agents,after-push,restart", help="which, with commas between them")
     parse.add_argument("--rounds", type=int, default=5)
     parse.add_argument("--quick", action="store_true", help="one round with few repeats, to see that it works")
     parse.add_argument("--variants", help="only these, with commas between them")
@@ -71,7 +76,7 @@ def main():
     begun = datetime.datetime.now(datetime.timezone.utc)
 
     # Making things ready may use the whole machine.
-    os.sched_setaffinity(0, range(os.cpu_count()))
+    os.sched_setaffinity(0, machine.ALL)
     say("Image, programs and repositories")
     stop_all()
     saved = ROOT / "build" / "bench" / "image.tar"
@@ -95,15 +100,19 @@ def main():
 
     tools = {"quick": said.quick, "sources": sources, "pages": pages.pages(sources), "once": parts.never_asked(sources), "requests": {}, "cold": {}, "outcomes": {}}
     if PAGES & set(which):
+        if PAGES & set(which) <= TWO_PAGES:
+            tools["pages"] = [p for p in tools["pages"] if p["name"] in ("home", "dir")]
         for program in [v for v in (*PLAIN, NO_CACHE) if v in only and any(v in WHO[p] or plain_of(v) == v and p == "resources" for p in which if p in PAGES)]:
             say("Which requests the pages of", program, "make")
-            one = server.Server(program, state=plain_of(program))
+            one = server.Server(program, state=f"{program}-visit")
+            prepare.remove_and_copy(server.STATE / plain_of(program), one.place)
             one.settings()
             one.start()
             try:
-                tools["requests"][program], tools["cold"][program] = pages.requests(tools["pages"])
+                tools["requests"][program], tools["cold"][program] = pages.requests(one, tools["pages"])
             finally:
                 one.stop()
+                server.remove(one.place)
     if {"clone", "push", "push-first", "later", "later-row", "agents", "cycles"} & set(which):
         parts.client()
     result = {
@@ -114,12 +123,13 @@ def main():
     said.out.mkdir(parents=True, exist_ok=True)
     dice = random.Random("bench order")
     again = 6
-    for part in which:
-        for number in range(1 if said.quick or part in ONCE else said.rounds):
+    groups = [[p for p in which if p in TOGETHER], *([p] for p in which if p not in TOGETHER)]
+    for group in filter(None, groups):
+        for number in range(1 if said.quick or group[0] in ONCE else said.rounds):
             tools["round"] = number
-            order = [v for v in WHO[part] if v in only]
+            order = [(part, v) for part in group for v in WHO[part] if v in only]
             dice.shuffle(order)
-            for place, variant in enumerate(order):
+            for place, (part, variant) in enumerate(order):
                 while True:
                     started = time.monotonic()
                     try:

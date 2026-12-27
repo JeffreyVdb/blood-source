@@ -32,7 +32,7 @@ static View *views;
 static int port, view_count;
 static long limit;
 static double end_at;
-static atomic_long next;
+static atomic_long next, repeated;
 
 static double now(void) {
     struct timespec t;
@@ -146,6 +146,7 @@ static void *work(void *arg) {
                     in.s = -1;
                 }
                 if (fine) break;
+                atomic_fetch_add(&repeated, 1);
                 if (again == 2) die("no answer", v->request[i]);
             }
         }
@@ -201,8 +202,8 @@ int main(int argc, char **argv) {
     getrusage(RUSAGE_SELF, &own);
     unsigned long long bytes = 0;
     for (int i = 0; i < connections; i++) bytes += workers[i].bytes;
-    printf("{\"ms\": %.3f, \"bytes\": %llu, \"own_cpu_ms\": %.1f, \"views\": [", took, bytes,
-        (own.ru_utime.tv_sec + own.ru_stime.tv_sec) * 1e3 + (own.ru_utime.tv_usec + own.ru_stime.tv_usec) / 1e3);
+    printf("{\"ms\": %.3f, \"bytes\": %llu, \"own_cpu_ms\": %.1f, \"repeated\": %ld, \"views\": [", took, bytes,
+        (own.ru_utime.tv_sec + own.ru_stime.tv_sec) * 1e3 + (own.ru_utime.tv_usec + own.ru_stime.tv_usec) / 1e3, atomic_load(&repeated));
     const char *between = "";
     for (int i = 0; i < connections; i++)
         for (size_t k = 0; k < workers[i].count; k++, between = ", ")

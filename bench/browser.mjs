@@ -4,6 +4,7 @@
 //
 // "time" opens each page in a new profile and once more, "once" only once, "requests" writes down which requests a page
 // makes on a server that has seen it before. The answer is one line of JSON.
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
 
@@ -12,7 +13,7 @@ const { chromium } = require("playwright-core");
 const { address, pages, mode } = JSON.parse(process.argv[2]);
 
 // Runs in the page before anything of it. It looks once in each frame, for all three alike.
-const watch = ({ first, last, times }) => {
+const watch = ({ first, last, times, fresh }) => {
   const seen = (window.benchSeen = {});
   const note = (name) => {
     seen[name] = -1;
@@ -26,13 +27,33 @@ const watch = ({ first, last, times }) => {
   new PerformanceObserver((list) => {
     for (const entry of list.getEntries()) seen.largest = entry.startTime;
   }).observe({ type: "largest-contentful-paint", buffered: true });
+  // Whether somebody sees the text: it belongs to an element that is not hidden, and a part of it is
+  // inside the window. Texts that wait further down, or in a closed menu, do not count.
+  const visible = (text) => {
+    const inside = (element) => {
+      let deeper = false;
+      for (const child of element.children)
+        if (child.textContent.includes(text)) {
+          deeper = true;
+          if (inside(child)) return true;
+        }
+      if (deeper || !element.checkVisibility({ opacityProperty: true, visibilityProperty: true })) return false;
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return [...range.getClientRects()].some(
+        (r) => r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 && r.top < innerHeight && r.left < innerWidth,
+      );
+    };
+    return inside(document.body);
+  };
   const look = () => {
     const text = document.body?.textContent ?? "";
-    if (seen.first === undefined && text.includes(first)) note("first");
+    if (seen.first === undefined && text.includes(first) && visible(first)) note("first");
     if (
       seen.complete === undefined &&
       last &&
       text.includes(last) &&
+      (!fresh || text.includes(fresh)) &&
       document.querySelectorAll("time, relative-time").length >= times
     )
       note("complete");
@@ -41,6 +62,17 @@ const watch = ({ first, last, times }) => {
   };
   requestAnimationFrame(look);
 };
+
+// Our page asks who is signed in, and 401 is the answer that nobody is.
+const NOBODY = "/api/blood-source/v1/session";
+
+function push([program, ...words]) {
+  try {
+    execFileSync(program, words, { env: { PATH: process.env.PATH, GIT_CONFIG_GLOBAL: "/dev/null" }, stdio: "ignore" });
+  } catch {
+    throw new Error("the push failed");
+  }
+}
 
 const STATIC = /javascript|css|font|image|manifest/;
 
@@ -58,6 +90,7 @@ async function open(browser, page, again) {
   let running = [];
   const waiting = new Map();
   let last = Date.now();
+  const failed = [];
   const byId = new Map();
   wire.on("Network.requestWillBeSent", (event) => {
     if (!event.request.url.startsWith("http")) return;
@@ -83,6 +116,7 @@ async function open(browser, page, again) {
     last = Date.now();
   });
   wire.on("Network.loadingFailed", (event) => {
+    if (byId.has(event.requestId)) failed.push(`${byId.get(event.requestId).url}: ${event.errorText}`);
     waiting.delete(event.requestId);
     last = Date.now();
   });
@@ -98,6 +132,8 @@ async function open(browser, page, again) {
   for (let visit = 0; visit < (again ? 2 : 1); visit += 1) {
     running = [];
     waiting.clear();
+    // The browser and its tab are ready by then, so the page is asked for at once.
+    if (page.before) push(page.before);
     const answer = await tab.goto(address + page.path, { waitUntil: "load" });
     if (answer.status() !== 200) throw new Error(`${page.path}: ${answer.status()}`);
     await tab
@@ -117,6 +153,9 @@ async function open(browser, page, again) {
         );
       });
     await quiet();
+    for (const r of running)
+      if (r.status >= 400 && !(r.status === 401 && r.url.endsWith(NOBODY))) failed.push(`${r.url}: ${r.status}`);
+    if (failed.length) throw new Error(`${page.name}: requests failed: ${failed.join(", ")}`);
     const seen = await tab.evaluate(() => window.benchSeen);
     const sent = running.filter((r) => !r.kept);
     visits.push({

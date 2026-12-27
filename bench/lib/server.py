@@ -15,7 +15,9 @@ from . import machine
 from .products import LOCK, NO_CACHE, OURS, ROOT, VARIANTS, binary, ini
 
 STATE = ROOT / "build" / "bench" / "state"
-IMAGE = "bs3b-bench-image"
+# Two runs on one machine need another name, port and processors each: BENCH_NAME, BENCH_PORT, BENCH_CPUS.
+NAME = os.environ.get("BENCH_NAME", "bs3b-bench")
+IMAGE = f"{NAME}-image"
 PORT, SSH_PORT = int(os.environ.get("BENCH_PORT", 3400)), int(os.environ.get("BENCH_PORT", 3400)) + 1
 LIMIT = "4g"
 PASSWORD = "only-for-the-benchmark"
@@ -45,7 +47,7 @@ class Server:
         self.variant, self.cycles, self.ssh, self.old_git = variant, cycles, ssh, old_git
         self.program, self.extra = VARIANTS[variant]
         self.place = STATE / (state or variant)
-        self.name = f"bs3b-bench-{variant}"
+        self.name = f"{NAME}-{variant}"
         self.group = None
         self.cookie = None
 

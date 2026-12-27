@@ -5,7 +5,7 @@ import random
 import subprocess
 
 from . import machine
-from .products import ROOT
+from .products import OURS, ROOT
 from .repos import git
 from .server import PORT
 
@@ -22,7 +22,9 @@ def pages(sources):
     code = git(sources["git"], "show", "main:convert.c").splitlines()[3]
     commits = git(sources["git"], "log", "-50", "--format=%h", "main").split()
     # Blood Source leaves merges out of the history of a file, so the last of 50 is not the same everywhere.
-    makefile = git(sources["git"], "log", "-1", "--no-merges", "--format=%h", "main", "--", "Makefile")
+    without = git(sources["git"], "log", "-50", "--no-merges", "--format=%h", "main", "--", "Makefile").split()
+    merges = git(sources["git"], "log", "-50", "--format=%h", "main", "--", "Makefile").split()
+    makefile, last_of = without[0], {OURS: without[-1][:8], "forgejo": merges[-1][:8], "gitea": merges[-1][:8]}
     return [
         {"name": "home", "path": "/ada/git", "first": "block-sha1", **entries("git")},
         {"name": "home-small", "path": "/ada/small", "first": "Makefile", **entries("small")},
@@ -31,24 +33,25 @@ def pages(sources):
         {"name": "dir-many", "path": "/ada/many/src/branch/main/all", "first": "item-00005.txt", **entries("many", "all")},
         {"name": "file", "path": "/ada/git/src/branch/main/convert.c", "first": code.split('"')[1]},
         {"name": "history", "path": "/ada/git/commits/branch/main", "first": commits[4][:8], "last": commits[-1][:8], "times": 50},
-        {"name": "history-file", "path": "/ada/git/commits/branch/main/Makefile", "first": makefile[:8], "last": makefile[:8], "times": 50},
-        {"name": "diff", "path": f"/ada/git/commit/{SMALL_DIFF}", "first": "void parse_alternates"},
+        {"name": "history-file", "path": "/ada/git/commits/branch/main/Makefile", "first": makefile[:8], "last_of": last_of, "times": 50},
+        {"name": "diff", "path": f"/ada/git/commit/{SMALL_DIFF}", "first": "source-files.c"},
         {"name": "blame", "path": "/ada/git/blame/branch/main/convert.c", "first": code.split('"')[1]},
     ]
 
 
-def browser(which, mode):
+def browser(server, which, mode):
+    which = [{**page, "last": page["last_of"][server.program]} if "last_of" in page else page for page in which]
     words = {"address": f"http://127.0.0.1:{PORT}", "pages": which, "mode": mode}
     done = subprocess.run(["taskset", "-c", ",".join(map(str, machine.CLIENT)), "node", str(ROOT / "bench" / "browser.mjs"), json.dumps(words)], capture_output=True, text=True, timeout=900)
     assert done.returncode == 0, done.stderr[-3000:]
-    return json.loads(done.stdout)
+    return json.loads(done.stdout)["pages"]
 
 
-def requests(which):
+def requests(server, which):
     """The requests of each page, as Chromium makes them: on a server that has seen the page before, and
     on one that has not. Forgejo and Gitea then let the browser ask for the last commits of a directory
     by themselves. Only after that they are in their cache."""
-    found = browser(which, "requests")["pages"]
+    found = browser(server, which, "requests")
     return {name: one["warm"] for name, one in found.items()}, {name: one["cold"] for name, one in found.items()}
 
 
@@ -58,8 +61,13 @@ def lines(requests_of, names):
 
 
 def mix():
-    names = [name for name, count in MIX.items() for _ in range(count)] * 10
-    random.Random("bench mix").shuffle(names)
+    """Blocks of 20 views, each with all pages in their shares and shuffled by itself. So a server that gets
+    through 100 views in its time is asked for the same mix as one that gets through 10,000."""
+    dice, names = random.Random("bench mix"), []
+    for _ in range(10):
+        block = [name for name, count in MIX.items() for _ in range(count)]
+        dice.shuffle(block)
+        names += block
     return names
 
 
@@ -75,4 +83,7 @@ def load_lines(server, views_of, connections, seconds=0, views=0):
     words = [PORT, connections, seconds, views, place / "plan.txt", place / "headers.txt"]
     done = subprocess.run(["taskset", "-c", ",".join(map(str, machine.CLIENT)), str(place / "bin" / "load"), *map(str, words)], capture_output=True, text=True, timeout=600)
     assert done.returncode == 0, f"{server.variant}: {done.stderr}"
-    return json.loads(done.stdout)
+    out = json.loads(done.stdout)
+    # Rule 5: a request that had to be sent twice is a request that failed.
+    assert not out["repeated"], f"{server.variant}: {out['repeated']} requests had to be sent again"
+    return out

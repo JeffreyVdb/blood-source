@@ -78,7 +78,7 @@ jobs:
       fail-fast: false
       matrix:
         arch: [amd64, arm64]
-        parts: ["resources", "pages", "browser", "clone", "push", "push-first,later,later-row", "agents", "new-git,old-git"]
+        parts: ["resources", "pages", "browser", "clone", "push", "push-first,later,later-row", "agents", "new-git,old-git", "after-push", "restart"]
     env:
       PARTS: ${{ matrix.parts }}
     steps:

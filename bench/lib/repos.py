@@ -4,7 +4,9 @@ The made ones come from a fixed seed, and the commit they end at is in bench/loc
 program makes anything else, it stops.
 """
 
+import os
 import random
+import shutil
 import struct
 import subprocess
 import zlib
@@ -122,6 +124,27 @@ def fetch_git():
         part.rename(place)
     assert git(place, "rev-parse", "main") == want["commit"], "this is not the git/git of bench/lock.json"
     return place
+
+
+def small_commits(source, count):
+    """Commits on top of `main`, one after the other, in a repository of their own. Each changes one line of
+    convert.c and one of t/README, so the first page and t/ both change. Gives them with their subjects."""
+    place = PLACE.parent / "pushes.git"
+    shutil.rmtree(place, ignore_errors=True)
+    subprocess.run(["git", "clone", "--quiet", "--bare", "--shared", str(source), str(place)], check=True)
+    env = {**os.environ, "GIT_INDEX_FILE": str(place / "bench-index"), "GIT_AUTHOR_NAME": "Ada Example", "GIT_AUTHOR_EMAIL": "ada@example.org", "GIT_COMMITTER_NAME": "Ada Example", "GIT_COMMITTER_EMAIL": "ada@example.org"}
+    git(place, "read-tree", "main", env=env)
+    parent, out = git(place, "rev-parse", "main"), []
+    files = {name: subprocess.run(["git", "-C", str(place), "show", f"main:{name}"], check=True, capture_output=True).stdout for name in ("convert.c", "t/README")}
+    for n in range(1, count + 1):
+        for name, data in files.items():
+            blob = subprocess.run(["git", "-C", str(place), "hash-object", "-w", "--stdin"], input=data + f"/* {n} */\n".encode(), check=True, capture_output=True).stdout.decode().strip()
+            git(place, "update-index", "--cacheinfo", f"100644,{blob},{name}", env=env)
+        subject = f"Turn valve {n} of the benchmark"
+        when = {"GIT_AUTHOR_DATE": f"{1_798_000_000 + n * 60} +0000", "GIT_COMMITTER_DATE": f"{1_798_000_000 + n * 60} +0000"}
+        parent = git(place, "commit-tree", git(place, "write-tree", env=env), "-p", parent, "-m", subject, env=env | when)
+        out.append((parent, subject))
+    return place, out
 
 
 def all_of_them():

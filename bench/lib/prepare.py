@@ -46,9 +46,12 @@ def fetch(name):
     return len(data)
 
 
+def push_words(place, name, token, refs):
+    return ["git", "-C", str(place), "push", "--quiet", f"http://ada:{token}@127.0.0.1:{PORT}/ada/{name}.git", refs]
+
+
 def push(place, name, token, refs="main:refs/heads/main"):
-    address = f"http://ada:{token}@127.0.0.1:{PORT}/ada/{name}.git"
-    done = subprocess.run(["git", "-C", str(place), "push", "--quiet", address, refs], capture_output=True, text=True, env={"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": "/dev/null"})
+    done = subprocess.run(push_words(place, name, token, refs), capture_output=True, text=True, env={"PATH": os.environ["PATH"], "GIT_CONFIG_GLOBAL": "/dev/null"})
     assert done.returncode == 0, done.stderr[-2000:].replace(token, "…")
 
 

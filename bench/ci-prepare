@@ -17,7 +17,7 @@ sudo systemctl restart "user@$(id -u).service"
 sudo systemctl stop apt-daily.timer apt-daily-upgrade.timer man-db.timer fstrim.timer unattended-upgrades.service 2> /dev/null || true
 
 # Only what asks for pages needs a browser, and only the agents' part counts tokens.
-case ",${PARTS:-}," in *,resources,* | *,pages,* | *,browser,* | *,new-git,*) ;; *) no_browser=1 ;; esac
+case ",${PARTS:-}," in *,resources,* | *,pages,* | *,browser,* | *,new-git,* | *,after-push,* | *,restart,*) ;; *) no_browser=1 ;; esac
 [ -n "${no_browser:-}" ] || (cd "$root/web" && npm ci --no-audit --no-fund --loglevel=error && npx --no-install playwright-core install --with-deps --only-shell chromium)
 python3 -m venv "$build_dir/bench/venv" 2> /dev/null || {
     sudo apt-get install --quiet=2 --yes python3-venv

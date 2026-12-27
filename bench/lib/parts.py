@@ -3,17 +3,22 @@
 A visit gives a flat table: "page/home/cpu_ms": 12.3. bench/tables makes everything else from these.
 """
 
+import collections
+import html
+import http.client
+import json
 import os
 import re
 import statistics
 import subprocess
 import time
+import zlib
 
-from . import machine, pages, prepare
+from . import machine, pages, prepare, repos
 from .prepare import say
 from .products import NO_CACHE, OURS, plain_of
 from .repos import git
-from .server import PORT, SSH_PORT, STATE, Sampler, Server, podman
+from .server import IMAGE, NAME, PORT, SSH_PORT, STATE, Sampler, Server, podman
 
 
 class Disturbed(Exception):
@@ -105,6 +110,8 @@ def under_load(server, out, name, lines, seconds, connections=16):
     out[f"load/{name}/p95_ms"] = percentile(took, 0.95)
     out[f"load/{name}/p99_ms"] = percentile(took, 0.99)
     out[f"load/{name}/cpu_ms"] = cpu / len(took)
+    # What was really asked for: every program should have had the same mix.
+    out |= {f"load/{name}/count/{page}": count for page, count in collections.Counter(page for page, _ in done["views"]).items()}
     out[f"load/{name}/client_share"] = machine.used(before, after, machine.CLIENT)
     for key, value in sampler.most.items():
         out[f"load/{name}/memory/{key}"] = value
@@ -115,18 +122,16 @@ def resources(server, tools):
     out, quick = {}, tools["quick"]
     machine.drop_caches()
     out |= {f"start/{k}": v for k, v in server.start().items()}
-    if server.variant != NO_CACHE:
-        # Nobody has asked for a page yet: the first one makes their memory grow for good.
-        begin = time.monotonic()
-        time.sleep(1 if quick else 5)
-        cpu, since = server.cpu(), time.monotonic()
-        time.sleep(max(0, (3 if quick else 15) - (time.monotonic() - begin)))
-        out["idle/cpu_ms_per_s"] = (server.cpu() - cpu) / (time.monotonic() - since)
-        out |= {f"idle/{k}": v for k, v in server.memory().items()}
+    # Nobody has asked for a page yet: the first one makes their memory grow for good.
+    begin = time.monotonic()
+    time.sleep(1 if quick else 5)
+    cpu, since = server.cpu(), time.monotonic()
+    time.sleep(max(0, (3 if quick else 15) - (time.monotonic() - begin)))
+    out["idle/cpu_ms_per_s"] = (server.cpu() - cpu) / (time.monotonic() - since)
+    out |= {f"idle/{k}": v for k, v in server.memory().items()}
     lines = pages.lines(tools["requests"][NO_CACHE if server.variant == NO_CACHE else server.program], pages.mix())
     # Not counted: their caches fill during the first views.
-    if server.variant != NO_CACHE:
-        warm_up(server, tools, list(pages.MIX))
+    warm_up(server, tools, list(pages.MIX))
     pages.load_lines(server, lines, 16, seconds=2 if quick else 3)
     under_load(server, out, "mixed", lines, 3 if quick else 10)
     time.sleep(1 if quick else 3)
@@ -140,11 +145,10 @@ def page_part(server, tools):
     out, quick, keeps = {}, tools["quick"], server.variant != NO_CACHE
     server.start()
     requests = tools["requests"][server.variant]
-    if keeps:
-        warm_up(server, tools)
+    # Also for the server that keeps no answers: Git's files and its own program are warm afterwards.
+    warm_up(server, tools)
     for name in requests:
-        # A server that keeps nothing has nothing to warm up.
-        page_views(server, requests, out, name, pages.lines(requests, [name]), (2 if quick else 10) if keeps else 0, 5 if quick else 10)
+        page_views(server, requests, out, name, pages.lines(requests, [name]), 2 if quick else 10, 5 if quick else 10)
     if keeps:
         for kind, names in zip(("file", "diff"), tools["once"]):
             some = names[:10 if quick else 30]
@@ -157,13 +161,12 @@ def page_part(server, tools):
 def two_gits(prefix):
     """Directories with the Git of the image or that of Debian 13, both on the same machine."""
     def run(server, tools):
-        out, keeps = {}, server.variant != NO_CACHE
+        out = {}
         server.start()
         requests = tools["requests"][server.variant]
-        if keeps:
-            warm_up(server, tools, ["home", "dir"])
+        warm_up(server, tools, ["home", "dir"])
         for name in ("home", "dir"):
-            page_views(server, requests, out, name, pages.lines(requests, [name]), (2 if tools["quick"] else 10) if keeps else 0, 5 if tools["quick"] else 10)
+            page_views(server, requests, out, name, pages.lines(requests, [name]), 2 if tools["quick"] else 10, 5 if tools["quick"] else 10)
         return {f"{prefix}/{k}": v for k, v in out.items()}
     return run
 
@@ -210,11 +213,10 @@ def cycles(server, tools):
 def in_browser(server, tools):
     out, keeps = {}, server.variant != NO_CACHE
     server.start()
-    if keeps:
-        first = pages.browser(tools["pages"][:1], "time")["pages"]["home"][0]
-        out |= {f"browser/home-after-start/{k}": first[k] for k in ("first", "complete", "largest")}
-        warm_up(server, tools)
-    for name, visits in pages.browser(tools["pages"], "time" if keeps else "once")["pages"].items():
+    first = pages.browser(server, tools["pages"][:1], "once")["home"][0]
+    out |= {f"browser/home-after-start/{k}": first[k] for k in ("first", "complete", "largest")}
+    warm_up(server, tools)
+    for name, visits in pages.browser(server, tools["pages"], "time" if keeps else "once").items():
         for which, seen in zip(("visit", "again"), visits):
             out |= {f"browser/{name}/{which}/{k}": v for k, v in seen.items() if v is not None}
     return out
@@ -222,15 +224,112 @@ def in_browser(server, tools):
 
 def warm_up(server, tools, names=None):
     """Asks once for everything that a browser asks for on a cold server, so that the caches are filled."""
-    cold = tools["cold"][server.program]
+    cold = tools["cold"].get(server.variant) or tools["cold"][server.program]
     lines = pages.lines(cold, [name for name in names or cold])
     pages.load_lines(server, lines, 1, views=len(lines))
     server.settle(60)
 
 
+# The first view after something happened
+
+def first_view(server, name, requests, must_have=""):
+    """The first view of a page, by hand: which requests it takes depends on the answers. Forgejo and Gitea
+    leave the last commits out of a directory if finding them takes too long, and their page asks for them
+    by themselves. Ours then asks the same once more, with patience. Gives the milliseconds of all requests,
+    and of those without what comes later."""
+    later = re.compile(r"/ada/git/lastcommit/[^\"' >]+")
+    link = http.client.HTTPConnection("127.0.0.1", PORT, timeout=300)
+    head = {"User-Agent": pages.AGENT, "Accept": "text/html,application/xhtml+xml,*/*;q=0.8", "Accept-Encoding": "gzip", "Accept-Language": "en-GB"}
+    took, bodies, more = [], [], []
+
+    def ask(status, path):
+        begin = time.perf_counter()
+        link.request("GET", path, headers=head)
+        answer = link.getresponse()
+        data = answer.read()
+        took.append((time.perf_counter() - begin) * 1000)
+        assert answer.status == status, f"{server.variant}: {path} gave {answer.status} instead of {status}"
+        if cookies := answer.headers.get_all("Set-Cookie"):
+            head["Cookie"] = "; ".join(c.split(";")[0] for c in cookies)
+        text = (zlib.decompress(data, 31) if answer.headers.get("Content-Encoding") == "gzip" else data).decode(errors="replace")
+        bodies.append(text)
+        return text
+
+    for status, path in requests[name]:
+        if "/lastcommit/" in path or "patient=1" in path:
+            continue
+        text = ask(status, path)
+        if server.program == OURS and "/v1/page/" in path:
+            page = json.loads(text)
+            if page["last"] is None or page["last_commits"] is None or "commits" in page and page["commits"] is None:
+                more.append(path + "?patient=1")
+        elif server.program != OURS:
+            more += [html.unescape(p) for p in dict.fromkeys(later.findall(text))]
+    page_only = sum(took)
+    for path in more:
+        ask(200, path)
+    assert must_have in "".join(bodies), f"{server.variant}: {name} does not show {must_have!r}"
+    return sum(took), page_only, len(took)
+
+
+def browser_moments(out, prefix, visits):
+    for key in ("first", "complete"):
+        out[f"{prefix}/{key}"] = middle([v[key] for v in visits])
+
+
+def after_push(server, tools):
+    """Pushes one small commit to git/git and asks for a page at once, again and again."""
+    out, quick, token = {}, tools["quick"], server.facts["token"]
+    by_hand, seen = (1, 1) if quick else (3, 2)
+    source, commits = repos.small_commits(tools["sources"]["git"], 2 * (by_hand + seen))
+    commits = iter(commits)
+    server.start()
+    warm_up(server, tools, ["home", "dir"])
+    for name in ("home", "dir"):
+        views = []
+        for _ in range(by_hand):
+            server.settle(120)
+            commit, subject = next(commits)
+            cpu = server.cpu()
+            prepare.push(source, "git", token, f"{commit}:refs/heads/main")
+            took = first_view(server, name, tools["requests"][server.program], subject)
+            server.settle(120)
+            views.append((*took, server.cpu() - cpu))
+        for key, column in zip(("server_ms", "page_only_ms", "requests", "cpu_ms"), zip(*views)):
+            out[f"after-push/{name}/{key}"] = middle(column)
+        page = next(p for p in tools["pages"] if p["name"] == name)
+        visits = []
+        for _ in range(seen):
+            server.settle(120)
+            commit, subject = next(commits)
+            visits += pages.browser(server, [{**page, "fresh": subject, "before": prepare.push_words(source, "git", token, f"{commit}:refs/heads/main")}], "once")[name]
+        browser_moments(out, f"after-push/{name}/browser", visits)
+    return out
+
+
+def restart(server, tools):
+    """Asks for a page at once when a server that was in use has been started again."""
+    out = {}
+    server.start()
+    warm_up(server, tools, ["home", "dir"])
+    for name in ("home", "dir"):
+        server.stop()
+        server.start()
+        out[f"restart/{name}/server_ms"], out[f"restart/{name}/page_only_ms"], out[f"restart/{name}/requests"] = first_view(server, name, tools["requests"][server.program])
+        server.settle(120)
+        # Everything has been seen again before the next one.
+        warm_up(server, tools, ["home", "dir"])
+        server.stop()
+        server.start()
+        browser_moments(out, f"restart/{name}/browser", pages.browser(server, [p for p in tools["pages"] if p["name"] == name], "once")[name])
+        if name == "home":
+            warm_up(server, tools, ["home", "dir"])
+    return out
+
+
 # Git
 
-CLIENT = "bs3b-bench-client"
+CLIENT = f"{NAME}-client"
 SSH = "ssh -F none -i /key -o BatchMode=yes -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o IdentitiesOnly=yes"
 
 
@@ -240,7 +339,7 @@ def client():
     podman("run", "-d", "--name", CLIENT, "--network", "host", "--tmpfs", "/work:size=5g,mode=777", "-v", f"{prepare.repos.PLACE}:/sources:ro", "-v", f"{STATE}/key:/key.host:ro", "-v", f"{prepare.BIN}:/tools:ro",
            "-e", "HOME=/work", "-e", "GIT_CONFIG_NOSYSTEM=1", "-e", f"GIT_SSH_COMMAND={SSH}", "-e", "GIT_TERMINAL_PROMPT=0",
            "-e", "GIT_AUTHOR_NAME=Ada", "-e", "GIT_AUTHOR_EMAIL=ada@example.org", "-e", "GIT_COMMITTER_NAME=Ada", "-e", "GIT_COMMITTER_EMAIL=ada@example.org",
-           "bs3b-bench-image", "sh", "-c", "cp /key.host /key; chmod 600 /key; touch /ready; exec sleep infinity")
+           IMAGE, "sh", "-c", "cp /key.host /key; chmod 600 /key; touch /ready; exec sleep infinity")
     while podman("exec", CLIENT, "test", "-e", "/ready", ok=False).returncode:
         time.sleep(0.1)
     # git/git belongs to somebody else in here.
@@ -359,13 +458,11 @@ def git_part(*which):
 
 
 def visit(variant, part, tools):
-    """One server from start to stop. The programs that change something get a fresh copy of the data."""
+    """One server from start to stop, with a fresh copy of the data. So nothing that a server has written
+    down in an earlier visit, such as an answer kept on disk, helps it in this one."""
     from .server import remove
-    changing = part in ("push", "push-first", "later", "later-row", "cycles", "agents")
-    base = plain_of(variant)
-    server = Server(variant, ssh=part in ("clone", "push"), cycles=part == "cycles", old_git=part == "old-git", state=f"{variant}-visit" if changing or variant != base else None)
-    if changing or variant != base:
-        prepare.remove_and_copy(STATE / base, server.place)
+    server = Server(variant, ssh=part in ("clone", "push"), cycles=part == "cycles", old_git=part == "old-git", state=f"{variant}-visit")
+    prepare.remove_and_copy(STATE / plain_of(variant), server.place)
     server.settings()
     os.sync()
     try:
@@ -376,8 +473,7 @@ def visit(variant, part, tools):
         raise
     finally:
         server.stop()
-        if server.place != STATE / base:
-            remove(server.place)
+        remove(server.place)
 
 
 def agents_part(server, tools):
@@ -388,5 +484,5 @@ def agents_part(server, tools):
 PARTS = {
     "resources": resources, "pages": page_part, "browser": in_browser, "new-git": two_gits("new-git"), "old-git": two_gits("old-git"),
     "clone": git_part("clone"), "push": git_part("push"), "push-first": git_part("push-first"), "later": git_part("later"), "later-row": git_part("later-row"),
-    "agents": agents_part, "cycles": cycles,
+    "agents": agents_part, "cycles": cycles, "after-push": after_push, "restart": restart,
 }
