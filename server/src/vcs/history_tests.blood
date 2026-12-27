@@ -87,19 +87,24 @@ test "last commits agree with asking for each path, with both ways to find them"
     }
 }
 
+priv fn record_of(raw: [u8]) -> Record {
+    let (fields, start) = fields_of(raw)
+    Record { head: Head { id: some_id("1"), kind: .Commit, size: raw.len() }, fields, message: raw[start..raw.len()].to_vec(), is_cut: false, kept: 0 }
+}
+
 test "commits of other times and tools can be read" {
     let id = some_id("1")
     let head = "tree ${"2".repeat(40)}\nparent ${"3".repeat(40)}\n"
     let latin = std.bytes.of_str("${head}author J")
     for b in b"\xf6rg <j@x> 1 +0000\ncommitter J <j@x> -5 -0130\nencoding ISO-8859-1\ngpgsig -----BEGIN\n \n line\n -----END\nmergetag x\n y\n\nGr\xfc\xdfe\n" { latin.push(b) }
-    let c = must(commit_of(id, latin, false))?
+    let c = must(commit_of(id, record_of(latin)))?
     assert c.author.name == Text.of("Jörg") && c.message == Text.of("Grüße\n") && c.committer.zone == 0 - 90 && c.committer.seconds == 0 - 5
     assert must(c.signature)?.lossy() == "-----BEGIN\n\nline\n-----END" && c.parents.len() == 1
     for broken in ["author", "author ", "author x", "author <", "author > <", "author <a> b c d", "author n <a> 99999999999999999999 +99999"] {
-        let _ = must(commit_of(id, std.bytes.of_str("$head$broken\n\nm"), false))?
+        let _ = must(commit_of(id, record_of(std.bytes.of_str("$head$broken\n\nm"))))?
     }
-    assert commit_of(id, b"", false) is .None && commit_of(id, b"tree x\n\n", false) is .None
-    assert must(commit_of(id, std.bytes.of_str(head), false))?.message == Text.of("")
+    assert commit_of(id, record_of(b"")) is .None && commit_of(id, record_of(b"tree x\n\n")) is .None
+    assert must(commit_of(id, record_of(std.bytes.of_str(head))))?.message == Text.of("")
 }
 
 test "blame names the commit of each line" {

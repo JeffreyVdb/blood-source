@@ -1837,6 +1837,10 @@ msgctxt "errors.answer-too-large"
 msgid "The answer would be too large. Ask for less at once."
 msgstr ""
 
+msgctxt "errors.no-patch-date"
+msgid "A commit has a date that cannot be written into a patch. Ask for its .diff instead."
+msgstr ""
+
 msgctxt "errors.merge-too-large"
 msgid "These branches differ in too much to be merged here. Merge them with your own Git."
 msgstr ""
@@ -4218,6 +4222,13 @@ msgstr ""
 msgctxt "diff.tooLong"
 msgid "This file is too long to be shown whole. These are its first changes."
 msgstr ""
+
+#. Above the changed files.
+msgctxt "diff.leftOut"
+msgid "{count} more file changed, but its path is too long to be shown."
+msgid_plural "{count} more files changed, but their paths are too long to be shown."
+msgstr[0] ""
+msgstr[1] ""
 
 #. In the place of all changes of a commit, a comparison or a merge request.
 msgctxt "diff.tooMuch"

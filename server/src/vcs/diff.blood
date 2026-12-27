@@ -74,6 +74,8 @@ pub struct FileDiff {
     pub hunks: Vec<Hunk>,
     /// Whether there are lines that `hunks` does not have.
     pub is_cut: bool,
+    /// Its path cannot be read. Nobody outside of [[read_diff]] sees such a file.
+    priv is_odd: bool = false,
 }
 
 /// Changed lines that are close together, with some around them.
@@ -108,6 +110,8 @@ pub struct Diff {
     pub files: Vec<FileDiff>,
     /// Of all files, also those beyond the limit.
     pub total_files: u64,
+    /// How many more there are whose paths are longer than [[MAX_PATH]], or cannot be paths at all.
+    pub left_out: u64 = 0,
     pub additions: u64,
     pub deletions: u64,
 }
@@ -186,5 +190,7 @@ priv fn stream_diff(repo: Repository, base: DiffBase, head: ObjectId, format: Pa
     } else {
         args.push(match from { .Some(id) => "${id.hex()}..${head.hex()}", .None => head.hex() })
     }
-    open_stream(repo, Command { args, settings: [compares_little()] }, .Stream)?
+    open_stream(repo, Command { args, settings: [compares_little()] }, .Stream) catch {
+        e => fail if e is .Git { detail, .. } && detail.lower().contains("timestamp") { Error.OddDate } else { e.clone() },
+    }
 }

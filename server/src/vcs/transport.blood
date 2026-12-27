@@ -106,11 +106,18 @@ priv fn is_variable(name: str) -> bool {
 @derive(Copy, Eq, Show)
 pub enum ArchiveFormat { TarGz, Zip }
 
+/// The end of 2105, as far as a ZIP file can count.
+priv const LAST_IN_ARCHIVE: i64 = 4_291_747_199
+
 /// All files of a commit in one. Each gets `folder` in front of its name.
 priv fn stream_archive(repo: Repository, commit: ObjectId, format: ArchiveFormat, folder: str) -> Stream needs { Machine } fails { Error } {
     let prefix = TreePath.of(folder) ?? fail invalid("The folder of an archive has to be a path.")
     let name = if format is .Zip { "zip" } else { "tar.gz" }
-    let args: Vec<str> = ["archive", "--format=$name", "--prefix=${prefix.lossy()}/", commit.hex()]
+    let args: Vec<str> = ["archive", "--format=$name", "--prefix=${prefix.lossy()}/"]
+    // The files get the date of the commit, which can be one that no archive can hold.
+    let seconds = read_commits(repo, [commit])?[0].committer.seconds
+    if seconds < 0 || seconds > LAST_IN_ARCHIVE { args.push("--mtime=@${std.num.clamp<i64>(seconds, 0, LAST_IN_ARCHIVE)} +0000") }
+    args.push(commit.hex())
     check_extent(repo, .None, commit, [], MOST_ARCHIVED)?
     // A large file goes through in pieces, where it is not stored as a difference.
     open_stream(repo, Command { args, settings: ["tar.umask=0022", BIG_IN_PIECES] }, .Stream)?

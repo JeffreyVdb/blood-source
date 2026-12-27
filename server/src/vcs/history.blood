@@ -117,8 +117,9 @@ priv fn read_followed(mut t: Talk, q: HistoryQuery, path: TreePath, mut out: Vec
         if status.is_empty() { continue }
         let first = t.until(0)? ?? fail t.broken()
         if status[0] == 'R' || status[0] == 'C' {
-            before = TreePath.parse(first) ?? fail t.broken()
             let _ = t.until(0)? ?? fail t.broken()
+            // Under a path that is longer than ours can be, nobody could follow it any further.
+            before = TreePath.parse(first) ?? break
         }
     }
 }

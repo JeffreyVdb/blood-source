@@ -7,7 +7,7 @@ priv const SOURCES: str = "server/src/errors"
 /// Every error, with each word that it can have. Numbers and other facts are examples.
 priv fn samples() -> Vec<Code> {
     let all: Vec<Code> = [
-        .NotFound, .NoSuchAddress, .BadMethod, .BadChunks, .SlowBody, .BadBody, .TookTooLong, .AnswerTooLarge, .MergeTooLarge,
+        .NotFound, .NoSuchAddress, .BadMethod, .BadChunks, .SlowBody, .BadBody, .TookTooLong, .AnswerTooLarge, .MergeTooLarge, .NoPatchDate,
         .Stopping, .Failed, .NoAnswer, .DatabaseFailed, .NotReady, .SignIn, .Permission, .InPerson, .NoSudo,
         .TwoAuthorizations, .BadAuthorization, .BadCredentials, .SessionEnded, .OtherSite, .OtherAccount, .NoName, .NameCharacters,
         .NameMarks, .NameEnding, .NameReserved, .BadEmail, .EmailTaken, .PrimaryEmail, .WrongAccountKind,

@@ -99,6 +99,8 @@ export interface Diff {
   additions: number;
   deletions: number;
   files: FileChange[];
+  /** How many files are missing because their paths are too long. They are not in `total`. */
+  left_out?: number;
   /** It changes too much to be compared, so the rest is empty. */
   too_large?: boolean;
 }

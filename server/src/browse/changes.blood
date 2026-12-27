@@ -92,6 +92,9 @@ priv struct DiffShape {
     additions: u64,
     deletions: u64,
     files: Vec<FileShape>,
+    /// How many files are missing here because of their paths, which are longer than any system can hold.
+    @std.Json(omit_empty)
+    left_out: Option<u64> = .None,
     /// It changes more than anybody can compare here, so nothing is known but that.
     @std.Json(omit_empty)
     too_large: Option<bool> = .None,
@@ -134,7 +137,7 @@ pub fn changes(p: Place, q: ChangeQuery, from: u64, limit_ms: u64) -> Option<str
     for i in 0..files.len() { if files[i].is_cut { files[i].hunks = [] } }
     let out = std.json.encode(DiffShape {
         base: if d.base is .Some(id) { .Some(id.hex()) } else { .None }, head: q.head.hex(), total: d.total_files, additions: d.additions, deletions: d.deletions,
-        files: drawn(p, files, false)?,
+        files: drawn(p, files, false)?, left_out: if d.left_out > 0 { .Some(d.left_out) } else { .None },
     })
     Cache.put(key, std.bytes.of_str(out))
     .Some(out)

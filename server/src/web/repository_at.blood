@@ -154,16 +154,27 @@ priv fn commit_or_none(at: At, rev: bs.vcs.Revision) -> Option<bs.vcs.ObjectId> 
     }
 }
 
-/// These commits by their ids, each once.
+/// What stays of a message after others were too long.
+priv const LEAST_KEPT: u64 = 1024
+
+/// These commits by their ids, each once. If they have very long messages, only the first ones are whole.
 pub fn read_commits(at: At, ids: Vec<bs.vcs.ObjectId>) -> Map<str, bs.vcs.Commit> needs { bs.vcs.VersionControl } fails { Refusal } {
     let wanted: Map<str, bs.vcs.ObjectId> = Map.new()
     for id in ids { wanted.insert(id.hex(), id) }
     let once = [id for (_, id) in wanted.entries()]
     let out: Map<str, bs.vcs.Commit> = Map.new()
-    let from: u64 = 0
+    let (from, kept) = (0u64, 0u64)
     while from < once.len() {
         let end = std.num.min(from + bs.vcs.MAX_COMMITS, once.len())
-        for c in from_git(try bs.vcs.VersionControl.commits(at.git, once[from..end].to_vec()))? { out.insert(c.id.hex(), c.clone()) }
+        for c in from_git(try bs.vcs.VersionControl.commits(at.git, once[from..end].to_vec()))? {
+            let one = c.clone()
+            kept += one.message.bytes().len()
+            if kept > bs.vcs.MAX_TOGETHER && one.message.bytes().len() > LEAST_KEPT {
+                one.message = bs.vcs.Text.of_bytes(one.message.bytes()[0..LEAST_KEPT])
+                one.is_cut = true
+            }
+            out.insert(c.id.hex(), move one)
+        }
         from = end
     }
     out

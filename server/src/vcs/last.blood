@@ -14,6 +14,9 @@ pub struct LastCommits {
     pub is_cut: bool,
 }
 
+/// For at most so many entries of a directory. The others are missing, as if the time had been over.
+pub const MOST_LAST: u64 = 10_000
+
 /// `git last-modified` exists since this version.
 priv const HAS_LAST_MODIFIED: Version = Version { major: 2, minor: 52 }
 
@@ -37,6 +40,10 @@ priv fn ask_last_modified(repo: Repository, at: ObjectId, path: TreePath, limit_
     let t = talk_about(repo, Command { args, paths: directory_paths(path), limit_ms }, [])?
     let out = LastCommits { found: [], is_cut: false }
     let read = try read_last_modified(mut t, path, mut out)
+    if out.is_cut {
+        Talk.stop(move t)
+        return out
+    }
     if read is .Err(e) {
         Talk.stop(move t)
         if !(e is .TooSlow) { fail e }
@@ -52,6 +59,7 @@ priv fn read_last_modified(mut t: Talk, path: TreePath, mut out: LastCommits) ne
         let .Some(line) = t.until(0)? else { break }
         let tab = std.bytes.find_byte(line, 0, line.len(), '\t')
         let id = id_of_digits(line[0..tab]) ?? fail t.broken()
+        if out.found.len() >= MOST_LAST { out.is_cut = true; break }
         out.found.push(LastCommit { name: below(path, line[std.num.min(tab + 1, line.len())..line.len()]) ?? continue, commit: id })
     }
 }
@@ -72,7 +80,9 @@ priv fn below(dir: TreePath, path: [u8]) -> Option<Text> {
 priv fn walk_last_commits(repo: Repository, at: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits needs { Machine } fails { Error } {
     let out = LastCommits { found: [], is_cut: false }
     let missing: std.Map<Text, ObjectId> = std.Map.new()
-    for e in entries_at(repo, at, path)? { missing.insert(e.name.clone(), e.id) }
+    let dir = entries_of_directory(repo, at, path, MOST_LAST)?
+    if dir.total > MOST_LAST { out.is_cut = true }
+    for e in dir.entries { missing.insert(e.name.clone(), e.id) }
     let args: Vec<str> = ["log", "-z", "--raw", "-t", "--no-abbrev", "--no-renames", "--diff-merges=off", "--format=%H", at.hex()]
     let until = std.u64.saturating_add(now_ns(), ns_of(limit_ms))
     let t = talk_about(repo, Command { args, paths: directory_paths(path), limit_ms }, [])?

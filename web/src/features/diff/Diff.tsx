@@ -226,6 +226,9 @@ export function Diff(props: {
           </div>
         </div>
       </div>
+      <Show when={props.diff.left_out}>
+        {(count) => <p class="muted">{t.leftOut({ count: count() })}</p>}
+      </Show>
       <Show when={files().length > 1}>
         <FileList files={files()} total={props.diff.total} onGo={goTo} />
       </Show>
