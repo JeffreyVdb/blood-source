@@ -16,3 +16,17 @@
 .begin .clone {
   max-width: 640px;
 }
+.begin-way {
+  display: grid;
+  gap: var(--s2);
+}
+/* Commands, with the button to copy them in the corner. */
+.begin-commands {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  padding-right: var(--s2);
+}
+.begin-commands .icon-button {
+  margin-top: var(--s2);
+}

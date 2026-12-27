@@ -13,7 +13,7 @@ SIM = {
     "tritan": ((1.255528, -.076749, -.178779), (-.078411, .930809, .147602), (.004733, .691367, .303900)),
 }
 front = (pathlib.Path(__file__).parent.parent / "DESIGN.md").read_text().split("---")[1]
-C = dict(re.findall(r'^  ([a-z-]+): "(#[0-9a-f]{6})"', front, re.M))
+C = dict(re.findall(r'^  ([a-z0-9-]+): "(#[0-9a-f]{6})"', front, re.M))
 
 def see(name, sim):
     v = [int(C[name][i:i + 2], 16) / 255 for i in (1, 3, 5)]
@@ -43,6 +43,9 @@ READ = [("clot", g, 7) for g in ("serum", "paper", "added", "removed", "added-wo
 TELL = [("added", "removed", .08), ("added", "paper", .07), ("removed", "paper", .08), ("added-word", "removed-word", .15),
         ("added-word", "added", .07), ("removed-word", "removed", .07), ("pass", "scarlet", .1), ("pass", "clot", .2),
         ("pass", "nucleus", .1), ("plasma", "clot", .4), ("coral", "clot", .3), ("syn-type", "syn-keyword", .15), ("syn-type", "syn-string", .15), ("syn-type", "syn-comment", .08)]
+# The heat map: five steps of one colour on Clot. Size tells them apart too, so the distances may be small.
+READ += [("flow-1", "clot", 3)]
+TELL += [(f"flow-{n}", f"flow-{n + 1}", .05) for n in range(1, 5)] + [("flow-5", "blush", .07)]
 bad = 0
 for a, b, need in READ:
     got = contrast(a, b); bad += got < need

@@ -13,6 +13,8 @@ pub struct Push {
     pub is_private: bool,
     /// Who pushed. `None` when nobody knows, and for an account that was deleted.
     pub account: Option<str>,
+    /// Empty if there is none, or no account.
+    pub full_name: str,
     pub is_agent: bool,
     /// In milliseconds since 1970.
     pub happened_at: i64,
@@ -96,7 +98,7 @@ priv fn require_creating(who: bs.access.Subject, owner: bs.accounts.Account) nee
 
 @derive(sql.Row)
 priv struct PushRow {
-    id: i64, owner: str, repository: str, is_private: bool, account: Option<str>, is_agent: bool, happened_at: i64, total: i64,
+    id: i64, owner: str, repository: str, is_private: bool, account: Option<str>, full_name: str, is_agent: bool, happened_at: i64, total: i64,
 }
 
 /// The latest pushes are all in the repositories that were pushed to last, and there are no more of
@@ -109,7 +111,7 @@ priv fn list_pushes(who: bs.access.Subject, most: u64) -> Vec<Push> needs { sql.
             SELECT r.id, r.owner_id, r.name, r.is_private FROM repositories r
             WHERE r.pushed_at IS NOT NULL AND ${bs.access.visible_repositories(who)} AND $near
             ORDER BY r.pushed_at DESC, r.id DESC LIMIT $limit)
-        SELECT e.id, o.name AS owner, l.name AS repository, l.is_private, a.name AS account, COALESCE(a.kind = 'agent', FALSE) AS is_agent, e.happened_at,
+        SELECT e.id, o.name AS owner, l.name AS repository, l.is_private, a.name AS account, COALESCE(a.full_name, '') AS full_name, COALESCE(a.kind = 'agent', FALSE) AS is_agent, e.happened_at,
             (SELECT count(*) FROM ref_changes c WHERE c.event_id = e.id) AS total
         FROM latest l CROSS JOIN events e ON e.repository_id = l.id AND e.id IN (
             SELECT p.id FROM events p WHERE p.repository_id = l.id AND p.kind = 'push' ORDER BY p.id DESC LIMIT $limit)
@@ -121,7 +123,7 @@ priv fn list_pushes(who: bs.access.Subject, most: u64) -> Vec<Push> needs { sql.
         let changes = bs.db.all<Change>(sql"SELECT name, old_target, new_target, is_forced FROM ref_changes WHERE event_id = ${r.id} ORDER BY name LIMIT $MOST_CHANGES")?
         out.push(Push {
             id: r.id, owner: r.owner.clone(), repository: r.repository.clone(), is_private: r.is_private, account: r.account.clone(),
-            is_agent: r.is_agent, happened_at: r.happened_at, changes, total: r.total,
+            full_name: r.full_name.clone(), is_agent: r.is_agent, happened_at: r.happened_at, changes, total: r.total,
         })
     }
     out

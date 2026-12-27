@@ -1,158 +1,96 @@
-import { Match, Show, Switch } from 'solid-js';
-import type { Status } from '../../api/status';
-import { setOverlay } from '../../app/overlay';
+import { lazy, Loading, Match, Show, Switch } from 'solid-js';
+import type { FrontData, StartData } from '../../api/shapes-people';
+import { Answered } from '../../app/Answered';
 import { Page } from '../../app/Page';
-import { Problem } from '../../app/Problem';
-import { useSession } from '../../app/session';
-import { Icon, State } from '../../design/Icon';
-import { createStatus } from './create-status';
+import { counted } from '../../app/query';
+import { usePage } from '../../app/use-page';
+import { Empty } from '../../design/Empty';
+import { Icon } from '../../design/Icon';
+import { RowsShape } from '../../design/Shape';
+import { SearchList } from '../explore/ListTools';
+import { Listed, RepositoryRows } from '../explore/Repositories';
+import { Aside } from './Aside';
 import './start.css';
 
+/** Strangers have a page of their own, whose code nobody else needs. */
+const Front = lazy(() => import('./Front'));
+
+/** `/`: what somebody works on, or for a stranger what this server is. */
 export default function StartPage() {
-  const { knowledge, ask } = createStatus();
-  const trouble = () => Boolean(knowledge().error) || knowledge().status?.ready === false;
-  let section: HTMLElement | undefined;
-  let button: HTMLElement | undefined;
-
-  const checkAgain = async () => {
-    await ask();
-    // The button is gone after a good answer. Don't let keyboard focus go with it, and don't take
-    // it from where the person has moved on to.
-    const at = document.activeElement;
-    const lost = !at || at === document.body || at === button || !at.isConnected;
-    if (!trouble() && lost) section?.focus({ preventScroll: true });
-  };
-
+  const page = usePage<StartData | FrontData>();
   return (
-    <Page title="This server">
-      <p class="lead prose">
-        It runs Blood Source, a Git forge you host yourself. This is an early version.
-      </p>
-      <WhoAmI />
-
-      <div class="start">
-        <section
-          class="start-status"
-          tabindex="-1"
-          ref={(element) => (section = element)}
-          aria-label="Status"
-          aria-busy={knowledge().asking ? 'true' : 'false'}
-        >
-          <div role="status">
-            <Show when={knowledge().error}>
-              {(error) => (
-                <div class="notice fail on-clot">
-                  <Icon name="issue" />
-                  <Problem error={error()} />
-                </div>
-              )}
-            </Show>
-            <Show when={knowledge().status?.ready === false}>
-              <div class="notice wait">
-                <Icon name="wait" />
-                <div>
-                  <p>
-                    <strong>The server is not ready.</strong>
-                  </p>
-                  <p>
-                    It is running, but it can't work yet. To see why, look at its log: on standard
-                    error, or with <code>journalctl</code> under systemd.
-                  </p>
-                </div>
-              </div>
-            </Show>
-            <Show when={!knowledge().error}>
-              <Facts status={knowledge().status} />
-            </Show>
-          </div>
-          <Show when={trouble()}>
-            <button
-              class="button"
-              type="button"
-              ref={(element) => (button = element)}
-              aria-busy={knowledge().asking ? 'true' : 'false'}
-              onClick={checkAgain}
-            >
-              <Show when={knowledge().asking}>
-                <Icon name="wait" />
-              </Show>
-              {knowledge().asking ? 'Checking' : 'Check again'}
-            </button>
-          </Show>
-        </section>
-
-        <section class="sheet empty on-scarlet">
-          <h2 class="headline">Repositories</h2>
-          <p>Find one by its name, and go through its files and branches.</p>
-          <button class="button" type="button" onClick={() => setOverlay('palette')}>
-            Go to a repository
-          </button>
-        </section>
-      </div>
-    </Page>
-  );
-}
-
-/** Takes its line from the beginning, so that nothing moves when the answer arrives. */
-function WhoAmI() {
-  const { session } = useSession();
-  return (
-    <p class="start-who">
-      <Switch>
-        <Match when={session().person}>
-          {(person) => (
-            <>
-              Signed in as <strong class="address">{person().name}</strong>.
-            </>
-          )}
-        </Match>
-        <Match when={session().state === 'nobody'}>
-          You are not signed in. <a href="/user/login">Sign in</a>
-        </Match>
-      </Switch>
-    </p>
-  );
-}
-
-function Facts(props: { status?: Status }) {
-  return (
-    <div class="sheet">
-      <header>
-        <h2 class="title">Status</h2>
+    <Answered page={page()} waiting={<RowsShape title="Your repositories" />}>
+      {(data) => (
         <Switch>
-          <Match when={!props.status}>
-            <State name="running" word="Checking" />
-          </Match>
-          <Match when={props.status?.ready}>
-            <State name="passed" word="Ready" />
-          </Match>
-          <Match when={!props.status?.ready}>
-            <State name="running" word="Not ready" />
+          <Match when={asStart(data())}>{(start) => <Start data={start()} />}</Match>
+          <Match when={asFront(data())}>
+            {(front) => (
+              <Loading fallback={null}>
+                <Front data={front()} />
+              </Loading>
+            )}
           </Match>
         </Switch>
-      </header>
-      <dl class="facts">
-        <div>
-          <dt>Version</dt>
-          <dd>{props.status?.version ?? '…'}</dd>
+      )}
+    </Answered>
+  );
+}
+
+const asStart = (data: StartData | FrontData) => (data.page === 'start' ? data : undefined);
+const asFront = (data: StartData | FrontData) => (data.page === 'front' ? data : undefined);
+
+function Start(props: { data: StartData }) {
+  const list = () => props.data.repositories;
+  const hasNone = () => list().total === 0 && !props.data.q;
+  return (
+    <Page title="Your repositories">
+      <Show when={props.data.server?.ready === false}>
+        <div class="notice wait" role="status">
+          <Icon name="wait" />
+          <p>
+            <strong>The server is not ready.</strong> It is running, but something it needs is
+            missing. Its log says what: on standard error, or with <code>journalctl</code> under
+            systemd.
+          </p>
         </div>
-        <div>
-          <dt>Commit</dt>
-          <dd>
-            <Show when={props.status} fallback="…">
-              {(status) => (
-                <Show when={status().commit} fallback="Unknown">
-                  <code title={status().commit}>{status().commit.slice(0, 10)}</code>
-                </Show>
-              )}
-            </Show>
-          </dd>
-        </div>
-        <div>
-          <dt>Database version</dt>
-          <dd class="num">{props.status ? (props.status.schema ?? 'Unavailable') : '…'}</dd>
-        </div>
-      </dl>
-    </div>
+      </Show>
+      <div class="beside">
+        <section class="stack" aria-label="Your repositories">
+          <Show when={!hasNone()}>
+            <div class="list-tools">
+              <SearchList label="Find one of your repositories" q={props.data.q} />
+              <a class="button" href="/repo/create">
+                <Icon name="plus" />
+                New <span class="wide-words">repository</span>
+              </a>
+            </div>
+          </Show>
+          <Listed
+            list={list()}
+            narrowed={props.data.q !== ''}
+            thing="repository of yours"
+            q={props.data.q}
+            none={
+              <Empty title="No repositories yet">
+                <p>
+                  Yours will be here, with those of your organisations and those that others share
+                  with you.
+                </p>
+                <a class="button" href="/repo/create">
+                  New repository
+                </a>
+              </Empty>
+            }
+          >
+            <RepositoryRows items={list().items} />
+            <p class="list-count muted num">
+              {counted(list().total, 'repository', 'repositories')}, last push first.{' '}
+              <a href="/explore/repos">Explore all on this server</a>
+            </p>
+          </Listed>
+        </section>
+        <Aside data={props.data} />
+      </div>
+    </Page>
   );
 }

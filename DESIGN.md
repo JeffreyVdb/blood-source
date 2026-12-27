@@ -23,6 +23,11 @@ colors:
   syn-type: "#17568c"
   syn-string: "#7f4300"
   syn-comment: "#75505a"
+  flow-1: "#ba3a4b"
+  flow-2: "#db4350"
+  flow-3: "#ff6661"
+  flow-4: "#ff8f88"
+  flow-5: "#ffbab1"
   hairline: "#e9bdb8"
   edge: "#a9545f"
 typography:

@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { forgetAllAtOnce } from '../api/page';
 import { open, problem, shows, shut, text } from './testing';
 
-const ready = { version: '0.1.0', commit: '5d20b7e0c1a2b3', ready: true, schema: 1 };
 const json =
   (body: unknown, status = 200) =>
   async () =>
     Response.json(body, { status });
 
-/** Answers for the server's status. Who is signed in is another question, with answers of its own. */
+/** Answers for the start page. Who is signed in is another question, with answers of its own. */
 const fetch = vi.fn<() => Promise<Response>>();
 const session = vi.fn<() => Promise<Response>>();
 
@@ -16,91 +16,48 @@ const link = (words: string) =>
   [...document.querySelectorAll('a')].find((a) => a.textContent?.trim() === words);
 
 beforeEach(() => {
+  forgetAllAtOnce();
   fetch.mockReset();
   session.mockReset().mockImplementation(async () => problem(401, 'Sign in first.'));
   vi.stubGlobal('fetch', (path: string) => (path.endsWith('/session') ? session() : fetch()));
 });
 afterEach(shut);
 
-it('shows that it is checking, then the version and state of the server', async () => {
-  let respond: (response: Response) => void = () => {};
-  fetch.mockReturnValue(new Promise((resolve) => (respond = resolve)));
+const list = { items: [], total: 0, page: 1, more: false };
+const front = { page: 'front', host: 'git.example.org', repositories: [], total: 0 };
+const start = {
+  page: 'start',
+  q: '',
+  repositories: list,
+  organisations: [],
+  more_organisations: false,
+  pushes: [],
+  server: null,
+};
+
+it('tells a stranger whose server this is', async () => {
+  fetch.mockImplementation(json(front));
   open('/');
-  await shows('Checking');
-  respond(Response.json(ready));
-  await shows('Ready');
+  await shows('Public repositories');
+  expect(heading()?.textContent).toBe('git.example.org');
+  expect(document.title).toBe('git.example.org: Blood Source');
+  expect(text()).toContain('There are none.');
+});
+
+it('shows an administrator which version runs, and that it is not ready', async () => {
+  const server = { version: '0.1.0', commit: '5d20b7e0c1a2b3', ready: false, schema: null };
+  fetch.mockImplementation(json({ ...start, server }));
+  open('/');
+  await shows('The server is not ready.');
   expect(text()).toContain('0.1.0');
   expect(text()).toContain('5d20b7e0c1');
-  expect(text()).not.toContain('Checking');
-  expect(document.title).toBe('This server: Blood Source');
+  expect(text()).toContain('database version unknown');
 });
 
-it('says when the build did not record its commit', async () => {
-  fetch.mockImplementation(json({ ...ready, commit: '' }));
-  open('/');
-  await shows('Unknown');
-});
-
-it('says when the server is not ready', async () => {
-  fetch.mockImplementation(json({ ...ready, ready: false }));
-  open('/');
-  await shows('The server is not ready.');
-  expect(text()).toContain('0.1.0');
-});
-
-it('says so when the database does not answer at all', async () => {
-  fetch.mockImplementation(json({ ...ready, ready: false, schema: null }));
-  open('/');
-  await shows('The server is not ready.');
-  expect(text()).toContain('Unavailable');
-});
-
-it('says when the server does not answer, and checks again only on request', async () => {
-  fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+it('says when the server does not answer', async () => {
+  fetch.mockRejectedValue(new TypeError('Failed to fetch'));
   open('/');
   await shows('The server is not responding.');
-  expect(fetch).toHaveBeenCalledTimes(1);
-
-  fetch.mockImplementation(json(ready));
-  const button = document.querySelector<HTMLButtonElement>('main button');
-  button?.focus();
-  button?.click();
-  await shows('Ready');
-  expect(document.activeElement?.getAttribute('aria-label')).toBe('Status');
-  expect(text()).not.toContain('not responding');
-  expect(fetch).toHaveBeenCalledTimes(2);
-});
-
-it('leaves the focus where the person has moved it during a check', async () => {
-  fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-  open('/');
-  await shows('The server is not responding.');
-
-  let respond: (response: Response) => void = () => {};
-  fetch.mockReturnValue(new Promise((resolve) => (respond = resolve)));
-  const button = document.querySelector<HTMLButtonElement>('main button');
-  button?.focus();
-  button?.click();
-  await shows('Checking');
-  const elsewhere = document.querySelector('a');
-  elsewhere?.focus();
-  expect(document.activeElement).toBe(elsewhere);
-  respond(Response.json(ready));
-  await shows('Ready');
-  // The focus would move only after the answer shows.
-  await new Promise((resolve) => setTimeout(resolve));
-  expect(document.activeElement).toBe(elsewhere);
-});
-
-it('moves the focus to the status when nothing has it', async () => {
-  fetch.mockRejectedValueOnce(new TypeError('Failed to fetch'));
-  open('/');
-  await shows('The server is not responding.');
-  fetch.mockImplementation(json(ready));
-  // Some browsers don't focus a button that is clicked.
-  document.querySelector<HTMLButtonElement>('main button')?.click();
-  await shows('Ready');
-  await vi.waitFor(() => expect(document.activeElement?.getAttribute('aria-label')).toBe('Status'));
 });
 
 it('shows the error of the server', async () => {
@@ -123,24 +80,24 @@ it('answers any other address with a page of its own', async () => {
 });
 
 it('moves focus and title along with the page, but not on the first one', async () => {
-  fetch.mockImplementation(json(ready));
+  fetch.mockImplementation(json(start));
   open('/user/nowhere/at/all');
   await shows('Nothing here');
   expect(document.activeElement).toBe(document.body);
 
   link('Blood Source')?.click();
-  await shows('Ready');
+  await shows('No repositories yet');
   expect(window.location.pathname).toBe('/');
-  expect(document.title).toBe('This server: Blood Source');
+  expect(document.title).toBe('Your repositories: Blood Source');
   expect(document.activeElement).toBe(heading());
-  expect(heading()?.textContent).toBe('This server');
+  expect(heading()?.textContent).toBe('Your repositories');
 });
 
 it('says who is signed in, on the page and in the bar', async () => {
-  fetch.mockImplementation(json(ready));
+  fetch.mockImplementation(json(start));
   session.mockImplementation(json({ name: 'ada', full_name: 'Ada', is_admin: false }));
   open('/');
-  await shows('Signed in as ada.');
+  await shows('No repositories yet');
   const menu = document.querySelector('header .account-button');
   expect(menu?.getAttribute('aria-label')).toBe('Account: ada');
   expect(link('Sign in')).toBeUndefined();
@@ -158,10 +115,10 @@ it('leads a stranger to the sign-in page and back', async () => {
 });
 
 it('says nothing about signing in when the server did not', async () => {
-  fetch.mockImplementation(json(ready));
+  fetch.mockImplementation(json(start));
   session.mockRejectedValue(new TypeError('Failed to fetch'));
   open('/');
-  await shows('Ready');
+  await shows('No repositories yet');
   expect(text()).not.toContain('igned in');
   expect(link('Sign in')).toBeUndefined();
 });

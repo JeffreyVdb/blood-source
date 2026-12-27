@@ -1,26 +1,64 @@
-/* The start page: status and repositories, side by side when there is room. */
-.start-who {
-  min-height: 1.55em;
+/* The start page of somebody who is signed in, and the front for everybody else. */
+.pushes > li {
+  display: flex;
+  gap: var(--s3);
+  padding: var(--s3) var(--s4);
 }
-.start {
+.pushes > li + li {
+  border-top: 1px solid var(--line);
+}
+.pushes > li > div {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.pushes a {
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+.pushes a:hover {
+  text-decoration: underline;
+}
+
+/* The poster runs from edge to edge. The page around it gives up its own edges. */
+main:has(> .front) {
+  max-width: none;
+  gap: 0;
+  padding: 0;
+}
+.front {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));
-  gap: var(--s5);
-  align-items: start;
-  margin-top: var(--s4);
+  align-items: center;
+  min-height: min(56vh, 520px);
+  padding: var(--s7) max(clamp(16px, 4vw, 40px), calc((100vw - 1100px) / 2));
+  background: var(--scarlet) url('../../../../ui/art/hero-flow.webp') right center / auto 125%
+    no-repeat;
 }
-.start-status,
-.start-status > [role='status'] {
+.front-words {
   display: grid;
   gap: var(--s4);
+  justify-items: start;
+  max-width: min(46%, 560px);
 }
-.start-status:focus {
-  outline: none;
+.front .choices {
+  margin-top: var(--s2);
 }
-.start-status > .button {
-  justify-self: start;
+.front-list {
+  width: 100%;
+  max-width: 1180px;
+  margin: auto;
+  padding: var(--s7) clamp(16px, 4vw, 40px) var(--s8);
 }
-/* In a sheet this narrow, the vessel shows only when the picture stands on the lower edge. */
-.start > .empty {
-  background-position: center bottom;
+@media (max-width: 860px) {
+  /* The words need the whole width, so the vessels run below them. */
+  .front {
+    align-items: start;
+    min-height: 0;
+    padding-block: var(--s6) 200px;
+    background-position: right bottom;
+    background-size: auto 220px;
+  }
+  .front-words {
+    max-width: none;
+  }
 }

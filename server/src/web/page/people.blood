@@ -111,7 +111,7 @@ priv struct ChangeLine {
 
 @derive(std.Json)
 priv struct PushLine {
-    id: i64, owner: str, name: str, private: bool, account: Option<str>, agent: bool, at: str, changes: Vec<ChangeLine>, total: i64,
+    id: i64, owner: str, name: str, private: bool, account: Option<str>, full_name: str, agent: bool, at: str, changes: Vec<ChangeLine>, total: i64,
 }
 
 /// `server` is there for administrators only.
@@ -156,7 +156,7 @@ priv fn organisation_line(m: bs.organisations.Membership) -> OrganisationLine {
 
 priv fn push_line(p: bs.people.Push) -> PushLine {
     PushLine {
-        id: p.id, owner: p.owner.clone(), name: p.repository.clone(), private: p.is_private, account: p.account.clone(), agent: p.is_agent,
+        id: p.id, owner: p.owner.clone(), name: p.repository.clone(), private: p.is_private, account: p.account.clone(), full_name: p.full_name.clone(), agent: p.is_agent,
         at: bs.web.time_text(p.happened_at), changes: [change_line(c) for c in p.changes], total: p.total,
     }
 }

@@ -342,6 +342,88 @@ pre.code{padding:var(--s4)}
 .rendered blockquote>*+*{margin-top:var(--s2)}
 .rendered hr{height:1px;border:0;background:var(--line)}
 
+/* People: the start page, exploring, accounts and organisations. One block, for that part. */
+/* A list with something beside it, which goes below on a narrow window */
+.beside{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,320px);gap:var(--s5);align-items:start}
+.stack>[role=alert]:empty{display:none}
+:is(.beside,.settings-form) .sheet>header~.panel{padding-inline:var(--s4)}
+.stack{display:grid;grid-template-columns:minmax(0,1fr);align-content:start;gap:var(--s4);min-width:0}
+.sheet>header>:is(h2,h3){font-size:1rem;font-weight:650;min-width:0}
+/* What stands above a list: a search, and how it is sorted */
+.list-tools{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s2) var(--s3)}
+.list-tools>.title{margin-right:auto}
+.list-search{position:relative;flex:1 1 220px;max-width:480px}
+.list-search .icon{position:absolute;left:12px;top:calc(50% - .625em);color:var(--muted);pointer-events:none}
+.list-search .input{padding-left:40px}
+.list-tools>.title+.list-search{max-width:300px}
+.list-count{font-size:var(--t-small)}
+.menu.list>.pick{justify-content:space-between}
+.menu.list>.pick[aria-current]{font-weight:700}
+/* Entries of a list: a name with its labels, a line about it, and when */
+.entries>li{align-items:start;flex-wrap:nowrap;padding-block:var(--s3)}
+.entries>li>.icon{margin-top:2px;color:var(--muted)}
+.entries>li>.end{flex:none;line-height:1.5rem}
+.entry{flex:1;min-width:0}
+.entry-name{display:flex;flex-wrap:wrap;align-items:center;gap:2px var(--s2);overflow-wrap:anywhere}
+.entry-name>*{min-width:0}
+.entry-owner{font-weight:450}
+.entry-full{color:var(--muted)}
+.entry-about{display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden;color:var(--muted);font-size:var(--t-small);overflow-wrap:anywhere}
+.nothing-fits{display:flex;flex-wrap:wrap;justify-content:space-between;gap:var(--s2) var(--s4)}
+.cut{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+/* A person or agent by some letters of the name, with a list below the field */
+.suggest{position:relative}
+.suggest-list{position:absolute;inset:calc(100% + 4px) 0 auto;z-index:3;max-height:320px;overflow-y:auto;padding:var(--s2)}
+.suggest-list>li{display:flex;align-items:center;gap:var(--s2);min-height:var(--control);padding:var(--s1) var(--s3);border-radius:var(--r-control);cursor:pointer}
+.suggest-list>li[aria-selected=true]{background:var(--hover);box-shadow:inset 0 0 0 1.5px var(--control-edge)}
+.suggest-list>li>.label,.suggest-list>li>.agent{margin-left:auto}
+/* The heat map: a year of commits as cells in a vessel */
+.heat{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--s3)}
+.heat-head{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s1) var(--s4)}
+.heat-years{margin-left:auto}
+/* As wide as the vessel, so that both ends are in line */
+.heat{max-width:1070px}.heat.small{max-width:800px}
+.heat-none{height:44px;border:4px solid #f3c3bb;border-left:0;border-radius:0 22px 22px 0}
+.heat-map{position:relative;display:grid;grid-template-columns:auto minmax(0,1fr);max-width:max-content}
+.heat-weekdays{display:grid;grid-auto-rows:19px;margin-top:35px;padding-right:var(--s2);color:var(--muted);font-size:.8125rem;line-height:19px}
+.heat-scroll{overflow-x:auto;overscroll-behavior-x:contain;scrollbar-width:thin}
+.heat svg{max-width:none}
+.heat text{fill:var(--muted);font-size:13px}
+.heat-inside{fill:var(--clot)}
+.heat-wall{fill:none;stroke:var(--crimson)}
+.heat-vessel{outline:none}
+.heat-vessel [role=gridcell]{outline:none}
+.flow-0{fill:#8a3a49}.flow-1{fill:var(--flow-1)}.flow-2{fill:var(--flow-2)}.flow-3{fill:var(--flow-3)}.flow-4{fill:var(--flow-4)}.flow-5{fill:var(--flow-5)}
+.heat-told,.heat-chosen{fill:none;stroke:var(--bone);stroke-width:1.5;pointer-events:none}
+.heat-chosen,.heat-vessel:focus-within .heat-told{stroke-width:2.5}
+.heat-told-words{position:absolute;top:-10px;left:0;z-index:2;padding:4px 12px;border-radius:var(--r-control);background:var(--clot);color:var(--bone);font-size:var(--t-small);white-space:nowrap}
+.heat-foot{display:flex;flex-wrap:wrap;align-items:start;justify-content:space-between;gap:var(--s3) var(--s5)}
+.heat-legend{display:flex;align-items:start;gap:var(--s3);color:var(--muted)}
+.heat-legend figcaption{line-height:27px}
+.heat-table[open]{flex:1 0 100%}
+.heat-table summary{width:max-content;color:var(--act);font-size:var(--t-small);font-weight:600;line-height:27px;cursor:pointer}
+.heat-table[open] summary{margin-bottom:var(--s2)}
+.heat-table tbody th{padding-block:10px;border-top:1px solid var(--line);color:var(--ink);font-size:1rem}
+.heat.small .heat-weekdays{grid-auto-rows:14px;font-size:.75rem;line-height:14px}
+.heat-day{max-width:640px}
+/* Kept free while the numbers of an organisation are on their way */
+.heat-place{min-height:260px}
+@media (max-width:900px){.beside{grid-template-columns:minmax(0,1fr)}}
+@media (max-width:640px){
+  .list-tools>.title{flex:1 0 100%}
+  .list-tools>.list-search,.list-tools>.title+.list-search{flex:1 1 180px;max-width:none}
+  .entries>li{flex-wrap:wrap;row-gap:2px}
+  .entries>li>.end{flex-basis:100%;margin-left:calc(20px + var(--s3))}
+  .heat-legend{flex-wrap:wrap}
+  .heat-place{min-height:330px}
+}
+@media (forced-colors:active){
+  .heat-inside{fill:Canvas;stroke:CanvasText}.heat-wall{stroke:CanvasText}.heat text{fill:CanvasText}
+  .flow-0{fill:GrayText}.flow-1,.flow-2,.flow-3,.flow-4,.flow-5{fill:CanvasText}
+  .heat-told,.heat-chosen{stroke:Highlight}.heat-told-words{border:1px solid}
+  .suggest-list>li[aria-selected=true]{outline:2px solid Highlight}
+}
+
 /* Nothing here yet: an empty vessel */
 .empty{display:grid;justify-items:start;gap:var(--s3);padding:var(--s6);background:var(--scarlet) url(art/empty.webp) center calc(100% + 90px)/cover no-repeat;color:var(--bone);min-height:300px;align-content:start}
 
