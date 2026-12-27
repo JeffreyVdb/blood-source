@@ -255,7 +255,9 @@ priv fn push(mut call: httpd.Call) needs { bs.web.Services } fails { No, httpd.E
         .Answered { code, errors } => {
             if code != 0 { log(call, .Info, "git ended a push with code $code", errors.lossy()) }
             if code != 0 && !call.has_reply() && exchange.problem is .None { fail not_understood() }
-            exchange.end(mut call, true)?
+            // Git can send progress and then fail before it reports what became of the refs.
+            // A complete HTTP reply then leaves send-pack waiting for the missing report.
+            exchange.end(mut call, code == 0)?
         },
         .Unknown { reason } => {
             log(call, .Error, "the outcome of a push is unknown to its client", reason)

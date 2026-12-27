@@ -87,7 +87,8 @@ priv const SETTINGS: [str; 29] = [
     // Settings that start programs. Those whose names somebody can choose, such as `filter.<name>.smudge`,
     // cannot be set from here: see [[config_text]].
     "core.sshCommand=false",
-    "core.alternateRefsCommand=",
+    // No refs from alternates. An empty value makes Git try to run a program with an empty name.
+    "core.alternateRefsCommand=true",
     "commit.gpgSign=false",
     "tar.tar.gz.command=git archive gzip",
     "tar.tgz.command=git archive gzip",

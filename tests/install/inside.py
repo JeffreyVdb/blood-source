@@ -148,7 +148,7 @@ class World:
     def url(self, name, who="ada"):
         return f"http://x:{self.tokens[who]}@127.0.0.1:3000/ada/{name}"
 
-    def push(self, name):
+    def push(self, name, timeout=300):
         """Pushes a new commit. True if Git was told that it worked; otherwise nobody knows."""
         self.count += 1
         ref = f"refs/heads/{'main' if name not in self.acknowledged else f'b{self.count % 5}'}"
@@ -157,8 +157,16 @@ class World:
         # All of them count, not only the last: one can have arrived and lost its answer, and the next
         # ones found nobody.
         self.open.setdefault((name, ref), []).append(new)
-        if self.git("push", "-q", "--force", self.url(name), f"{new}:{ref}", ok=None).returncode != 0:
-            return False
+        # A stuck push can leave remote-http and send-pack waiting for one another.
+        command = ["git", "push", "-q", "--force", self.url(name), f"{new}:{ref}"]
+        with subprocess.Popen(command, cwd=WORK / "clone", env=CLIENT, start_new_session=True,
+                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL) as client:
+            try:
+                if client.wait(timeout) != 0:
+                    return False
+            except subprocess.TimeoutExpired:
+                os.killpg(client.pid, signal.SIGKILL)
+                raise AssertionError(f"push to {name} did not finish in {timeout} seconds") from None
         self.acknowledged.setdefault(name, {})[ref] = new
         del self.open[name, ref]
         return True
@@ -1079,11 +1087,13 @@ def the_server_outlives_a_child_without_memory():
 
         asker = threading.Thread(target=asking)
         asker.start()
-        world.push("engine")
-        time.sleep(0.5)
-        stop.set()
-        asker.join()
-        hook.unlink(missing_ok=True)
+        try:
+            world.push("engine", timeout=60)
+            time.sleep(0.5)
+        finally:
+            stop.set()
+            asker.join()
+            hook.unlink(missing_ok=True)
         if events.exists():
             assert int(dict(line.split() for line in events.read_text().splitlines())["oom_kill"]) > int(before) or more, "nothing was ended, so this shows nothing"
         return pid, unit("MainPID"), answers, deaths() - ended

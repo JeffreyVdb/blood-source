@@ -892,6 +892,35 @@ class Trouble(Case):
             w.start()
             self.assertEqual(len(w.check(r)), 1)
 
+    def test_a_push_that_ends_after_progress(self):
+        """Git spoke to the client but stopped before it could report what became of the refs."""
+        w = self.world(ssh=False)
+        r = w.create("tool")["id"]
+        here = w.make()
+        url = w.url("bob/tool", "bob", "http")
+        w.git("bob", "push", "-q", url, "main", cwd=here)
+        before = w.check(r)
+        hooks = w.data / "hooks"
+        pre = hooks / "pre-receive"
+        pre.write_text("#!/bin/sh\necho checking >&2\n" + pre.read_text())
+        hook = hooks / "reference-transaction"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+        job = w.start_git("bob", "push", "-q", url, "main:other", cwd=here)
+        try:
+            out, _ = job.communicate(timeout=20)
+        except subprocess.TimeoutExpired:
+            os.killpg(job.pid, signal.SIGKILL)
+            job.communicate()
+            raise AssertionError("git push still waits for the report") from None
+        self.assertNotEqual(job.returncode, 0)
+        self.assertIn("checking", out)
+        self.assertEqual(w.check(r), before)
+        hook.unlink()
+        sent = w.git("bob", "push", "-q", url, "main:other", cwd=here)
+        self.assertNotIn("error:", sent.stderr)
+        self.assertEqual(w.check(r)["refs/heads/other"], before["refs/heads/main"])
+
     def test_a_hook_that_cannot_ask(self):
         """Without an answer to the hook, nothing changes."""
         w = self.world()
