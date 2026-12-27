@@ -34,6 +34,10 @@ code,kbd,samp,pre{font-family:var(--mono);font-size:var(--t-code)}
 .wordmark:hover{color:var(--ink)}
 .wordmark img{width:34px;height:34px}
 
+/* Skip link: the first thing in a page, seen only with keyboard focus */
+.skip{position:absolute;top:8px;left:8px;z-index:9;transform:translateY(-200%)}
+.skip:focus{transform:none}
+
 /* Bar */
 .bar{display:flex;align-items:center;gap:var(--s2) var(--s5);min-height:64px;padding:var(--s2) var(--s5);flex-wrap:wrap}
 .bar nav{display:flex;gap:var(--s1);flex:1;flex-wrap:wrap}
@@ -78,6 +82,18 @@ select.input{appearance:none;padding-right:36px;background-image:linear-gradient
 .rows a:hover{text-decoration:underline}
 .rows .end{margin-left:auto;color:var(--muted)}
 .float{box-shadow:var(--float);border-color:var(--control-edge)}
+
+/* A working page: everything below the bar */
+.page{display:grid;align-content:start;gap:var(--s4);max-width:1180px;margin:auto;padding:var(--s7) clamp(16px,4vw,40px) var(--s8)}
+.page:focus,.page-title:focus{outline:none}
+.choices{display:flex;flex-wrap:wrap;align-items:center;gap:var(--s3) var(--s5)}
+.address{overflow-wrap:anywhere}
+
+/* Facts: a name and a value to a line */
+.facts>div{display:flex;flex-wrap:wrap;justify-content:space-between;gap:0 var(--s4);padding:var(--s3) var(--s4)}
+.facts>div+div{border-top:1px solid var(--line)}
+.facts dt{color:var(--muted)}
+.facts dd{font-weight:600;overflow-wrap:anywhere}
 
 /* Tabs */
 .tabs{display:flex;gap:var(--s1);border-bottom:1px solid var(--line);overflow-x:auto}
