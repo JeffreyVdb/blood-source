@@ -108,10 +108,10 @@ pub struct RepoShape {
     pub open: OpenShape,
 }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub struct PartsShape { pub issues: bool, pub merge_requests: bool, pub board: bool }
 
-@derive(std.Json)
+@derive(std.Json, Copy)
 pub struct OpenShape { pub issues: i64, pub merge_requests: i64 }
 
 /// `Point` of docs/WEB.md: a commit, and what the address calls it.

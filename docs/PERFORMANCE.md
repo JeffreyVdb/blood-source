@@ -25,9 +25,9 @@ The tab for issues, the addresses of their pages and the way to one's own issues
 
 | What | Limit | On 2026-12-27 |
 |---|---|---|
-| Start page of a stranger, all that travels, with fonts and pictures | 270 KB | 266 KB |
-| First page of a repository, the same | 200 KB | 198 KB |
-| File of 50,404 lines, the same | 290 KB | 280 KB |
+| Start page of a stranger, all that travels, with fonts and pictures | 270 KB | 269 KB |
+| First page of a repository, the same | 200 KB | 199.9 KB |
+| File of 50,404 lines, the same | 290 KB | 282 KB |
 | First visit until the files are drawn | 500 ms | 59 ms |
 | A click on a file, not fetched before | 200 ms | 20 ms |
 | The same after the pointer rested on it | 100 ms | 15 ms |

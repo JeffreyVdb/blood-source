@@ -371,7 +371,7 @@ describe("one issue", { concurrency: 4 }, () => {
     async (page) => {
       const number = await open("bo", "Here and gone");
       await visit(page, `${HOME}/issues/${number}`);
-      const more = page.locator(".issue-title .icon-button");
+      const more = page.getByRole("button", { name: "More for this issue" });
       await more.click();
       await shown(page, "Lock the conversation").click();
       const dialog = page.getByRole("dialog");
