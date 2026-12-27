@@ -148,7 +148,7 @@ priv fn migrations(set: str) -> Vec<sql.Migration> {
 }
 
 priv fn add(mut all: Vec<sql.Migration>, name: str, up: str) {
-    all.push(sql.Migration { version: all.len().to_i64() + 1, name: name.clone(), up: up.clone() })
+    all.push(sql.Migration { version: all[all.len() - 1].version + 1, name: name.clone(), up: up.clone() })
 }
 
 /// Commits by turns a single statement, a batch and a transaction. On a failure it says so,
