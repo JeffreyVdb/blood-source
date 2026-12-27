@@ -44,17 +44,31 @@ A **`Tree`** has at most 3,000 entries, and `total` says how many there are. `en
 | `/src/{branch,tag,commit}/...` | `dir` or `file` | `point`, `path`, and `Tree`, `readme`\*, or `file`\*, `last`\* |
 | `/blame/{branch,tag,commit}/...` | `blame` | `point`, `path`, `file`, `ranges`, `commits` |
 | `/raw/...`, `/media/...`, `/archive/...` | none | Files, sent as the API's `raw` does |
-| `/commits/{branch,tag,commit}/...` | `commits` | `point`, `path`, `commits` with `parents` and `refs`, `next` |
-| `/graph` | `commits` | The same for all branches |
-| `/commit/{id}` | `commit` | `commit`, `diff` |
-| `/compare/{base}...{head}` | `compare` | `base`, `head`, `merge_base`, `ahead`, `behind`, `commits`, `diff` |
-| `/branches`, `/tags` | `branches`, `tags` | a page of them |
+| `/commits/{branch,tag,commit}/...`, `/graph` | `commits` | [Commits, diffs, branches and tags](#commits-diffs-branches-and-tags) |
+| `/commit/{id}` | `commit` | the same |
+| `/compare/{base}...{head}` | `compare` | the same |
+| `/branches`, `/tags` | `branches`, `tags` | the same |
 | `/licence` | `licence` | `licences` with summaries and texts |
 | `/settings/...` | `settings` | what the section shows |
 
-Today only `home`, `empty` and `dir` are complete. What has a \* is still to come, and the other pages answer with `page`, `repo` and, where the address names one, `point` and `path`. Outside repositories `/` is `start`, `/explore/{repos,users,organizations}` is `explore`, `/{name}` is `account` with `account: { name, full_name, kind }`, and the settings are in `server/src/web/page/settings.blood`.
+Today `home`, `empty`, `dir` and the pages of history are complete. What has a \* is still to come, and the other pages answer with `page`, `repo` and, where the address names one, `point` and `path`. Outside repositories `/` is `start`, `/explore/{repos,users,organizations}` is `explore`, `/{name}` is `account` with `account: { name, full_name, kind }`, and the settings are in `server/src/web/page/settings.blood`.
 
 `/issues`, `/pulls`, `/projects`, `/actions` and `/releases` belong to later phases. Nothing links there yet.
+
+### Commits, diffs, branches and tags
+
+The shapes are in [`shapes-history.ts`](../web/src/api/shapes-history.ts), each field with what it means. What they promise:
+
+- **`?patient=1`.** These pages look 40 ms for what can take long: names of the branches and tags that have a commit, a large diff, an order for the graph. What is not there by then is `null`, or `complete` is `false`. The interface then asks once more with `patient=1`, which may take 20 seconds and keeps what it finds, and shows the page again.
+- **`commits`** has 100 commits and `next: { at, skip }`, or `null` at the end. The next page is the same address with `?at=&skip=`. `at` stands for the tips that the list began with, so a push in between moves nothing. When they are gone, `changed` is `true` and the list has to begin again.
+- With `graph: true` no parent comes before its child, whatever the dates say. `parents`, `refs` and `trunk`, the place of the default branch, are what the interface needs to draw. The server knows no lanes. `/graph` takes the 1,000 branches that changed last, and `branches` says how many it took.
+- The history of a path has no graph and is in the order of dates. That of a file follows its renames: `path` in a commit is what it was called then.
+- **`commit`**: everything of the message that is longer than 64 KB is cut, and `cut` says so. `signature` names the kind of a signature. Nobody has checked it, and the page has to say that.
+- **`diff`** has the first 1,000 changed files of `total`. The `state` of each is `here` if its `hunks` are complete, `large` or `later` if they have to be asked for, `cut` if it is too large to be shown at all. A merge is compared with its first parent. `?w=1` ignores blanks.
+- `hunks` have `signs`, `lines`, `marks` as in `Code`, and `words`, the changed parts of each line as start and length. Colours come from the whole file, so a comment that began far above is right.
+- A file in Git LFS has `lfs: true` and the size of the real file. Its pointer is an ordinary file with hunks.
+- **`compare`** answers 200 also for names that do not exist: `point` is then `null` on that side. `merge_base` is `null` if there is no common history. With `...` it shows what `head` brought since the two parted, with `..` the difference between the two. Links of ours always have both names.
+- **`branches`** and **`tags`** have 50 to a page, `?page=` and `?q=`. The default branch is first, then the last change decides. `apart` is `null` for the default branch and when counting took too long. `deleted` lists branches of the last 30 days, only for those who may write.
 
 ### Addresses beside the pages
 
@@ -66,10 +80,15 @@ Below `/api/blood-source/v1`:
 | `/repos/{owner}/{repo}/refs?kind=&q=&page=&limit=` | `{ names, more }`: branches or tags with `q` in their name, for the switcher |
 | `/repos/{owner}/{repo}/commit-count?commit=` | What `home` left out as `commits: null` |
 | `/repos/{owner}/{repo}/last-commits?ref=&path=` | What a `Tree` left out as `last_commits: null` |
+| `/repos/{owner}/{repo}/diff?head=&base=&w=&from=` | The next 1,000 files of a diff, from number `from`. Without `base` it is what a first commit brought |
+| `/repos/{owner}/{repo}/diff-file?head=&base=&w=&path=&old=` | One file of a diff with its hunks. `old` is its name before, if that was another |
+| `/repos/{owner}/{repo}/file-lines?blob=&path=&from=&to=` | Lines of a file with their colours, for what a diff leaves out |
 | `/find/repositories?q=` | Repositories by a part of their name, for the palette |
 | `/admin/cache` | Size, hits and misses of the cache, for administrators |
 
-`commit` is a complete id.
+`commit`, `head`, `base` and `blob` are complete ids.
+
+`/{owner}/{repo}/commit/{id}.diff` and `.patch` are text, outside `/api`, as on Forgejo.
 
 ## Fast answers
 
@@ -86,6 +105,8 @@ Below `/api/blood-source/v1`:
 - **Intent.** Pointing at a link for a moment, focusing it, or touching it fetches the page's data and code. Clicking then shows it without a wait.
 - **No spinners for fast answers.** While a page loads, the one before stays. After 200 ms a thin bar shows that something happens; after a second, a placeholder in the shape of the page.
 - **Long files and diffs** are split into blocks of lines. Every block has its text in the document, so searching in the page, selecting and screen readers work. Colours are added to blocks near the screen, and blocks far away cost no layout (`content-visibility`).
+- **The graph** is drawn by the browser. `Lanes` in `web/src/features/commits/lanes.ts` reads commit after commit and only remembers which lanes are open, so a further page never moves what is above it. Each block of 50 rows has a drawing of its own, made when it comes near the screen.
+- **A diff** is a list of things for each file: lines, and gaps that open (`itemsOf` in `web/src/features/diff/rows.ts`). Comments at lines are to become a third kind there.
 - **After a change** the interface forgets what it knows about the repository or account, and asks again.
 - **Go to file** and the file tree use one list of all paths of a commit: `/api/blood-source/v1/repos/{owner}/{repo}/files?commit=`.
 
