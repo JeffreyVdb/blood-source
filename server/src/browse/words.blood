@@ -8,6 +8,7 @@ priv const MOST_EDITS: u64 = 160
 /// How much one diff may cost, in steps. Some tens of milliseconds.
 pub const WORK: u64 = 12_000_000
 
+@derive(Copy)
 priv struct Piece {
     /// In the text of its line.
     priv from: u64,

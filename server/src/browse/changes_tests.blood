@@ -11,7 +11,9 @@ priv fn at(text: str) -> bs.vcs.TreePath { bs.vcs.TreePath.of(text) ?? bs.vcs.Tr
 priv fn put(path: str, text: str) -> bs.vcs.Edit { .Create { path: at(path), content: std.bytes.of_str(text), kind: .File } }
 priv fn change(path: str, text: str) -> bs.vcs.Edit { .Update { path: at(path), content: std.bytes.of_str(text), kind: .None, before: .None } }
 
-priv fn made(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, message: str, move edits: Vec<bs.vcs.Edit>) -> bs.vcs.ObjectId needs { bs.vcs.VersionControl } fails { bs.vcs.Error, bs.vcs.EditProblem } {
+priv fn made(repo: bs.vcs.Repository, parent: Option<bs.vcs.ObjectId>, message: str, move edits: Vec<bs.vcs.Edit>) -> bs.vcs.ObjectId
+    needs { bs.vcs.VersionControl } fails { bs.vcs.Error, bs.vcs.EditProblem }
+{
     let who = bs.vcs.Person { name: bs.vcs.Text.of("Ada"), email: bs.vcs.Text.of("ada@example.org"), seconds: 1_700_000_000, zone: 0 }
     bs.vcs.VersionControl.commit(repo, bs.vcs.NewCommit { parent, edits: move edits, author: who.clone(), committer: who, message: message.clone() })?.commit
 }

@@ -11,7 +11,8 @@ API = "/api/blood-source/v1"
 
 def get(w, path, who="ada"):
     more = {"Cookie": "blood_source=" + w.sessions[who]} if who else {}
-    return w.raw("GET", path, None, **more)
+    status, body, headers = w.raw("GET", path, None, **more)
+    return status, body if isinstance(body, str) else body.decode(), headers
 
 
 def page(w, path, who="ada"):

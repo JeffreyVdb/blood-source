@@ -144,7 +144,9 @@ priv fn commits(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.
 
 priv fn trunk_in(s: bs.web.page.Shown, tips: [bs.vcs.ObjectId]) -> Option<Trunk> needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let .Some(main) = bs.web.page.default_point(s)? else { return .None }
-    let entry: Option<bs.vcs.ObjectId> = if tips.any({ id => id == main.commit }) { .Some(main.commit) } else if tips.len() == 1 { bs.web.from_git(try bs.browse.entry_of(s.place, main.commit, tips[0]))? } else { .None }
+    let entry: Option<bs.vcs.ObjectId> = if tips.any({ id => id == main.commit }) { .Some(main.commit) } else if tips.len() == 1 {
+        bs.web.from_git(try bs.browse.entry_of(s.place, main.commit, tips[0]))?
+    } else { .None }
     if entry is .Some(id) { .Some(Trunk { name: s.repo.default_branch.clone(), entry: id.hex(), is_tip: id == main.commit }) } else { .None }
 }
 

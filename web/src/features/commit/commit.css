@@ -99,6 +99,11 @@
   gap: 0 var(--s2);
   min-width: 0;
 }
+.person .author {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .email {
   overflow-wrap: anywhere;
 }
