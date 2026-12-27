@@ -493,18 +493,18 @@ describe("The board", { concurrency: 6 }, () => {
     await dialog.getByText("Enter a name.").waitFor();
     await dialog.getByLabel("Name").fill("Review");
     await dialog.getByLabel("Teal").check();
-    await dialog.getByLabel("Most cards").fill("many");
+    await dialog.getByLabel("Card limit").fill("many");
     await dialog.getByRole("button", { name: "Add", exact: true }).click();
     await dialog.getByText("Enter a whole number").waitFor();
     await checkAxe(page);
-    await dialog.getByLabel("Most cards").fill("4");
+    await dialog.getByLabel("Card limit").fill("4");
     await dialog.getByRole("button", { name: "Add", exact: true }).click();
     await onServerToo(["To do", "Doing", "Done", "Review"]);
     await column(page, "Review").getByText("0 / 4").waitFor();
 
     // With the menu, and by its head with the mouse.
     const menu = async (name, choice) => {
-      await button(page, `Change column ${name}`).click();
+      await button(page, `Options for column ${name}`).click();
       await button(page, choice).click();
     };
     await menu("Review", "Move one place back");

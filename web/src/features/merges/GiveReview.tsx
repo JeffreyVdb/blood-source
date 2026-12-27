@@ -2,7 +2,7 @@ import { createSignal, Show, untrack } from 'solid-js';
 import * as d from '#texts/discussion';
 import * as fields from '#texts/fields';
 import * as t from '#texts/one-merge';
-import { ApiError } from '../../api/client';
+import { ApiError, inWords } from '../../api/client';
 import { forget } from '../../api/page';
 import { repoAddress } from '../../app/addresses';
 import { createForm } from '../../app/form';
@@ -32,6 +32,8 @@ export function GiveReview(props: { here: Here; onClose: () => void }) {
   });
   /** What the server had when the writing began, or when somebody saw that it had changed. */
   let base = untrack(now);
+  /** Why nothing was thrown away. */
+  const [refused, setRefused] = createSignal<string>();
   const [conflict, setConflict] = createSignal<{ saved: string; mine: string }>();
   const at = () => `${props.here.api()}/pending-review?review=${base.id}&version=${base.version}`;
   /** Another window can have changed the review, sent it or thrown it away. Then this shows what is there now. */
@@ -63,6 +65,7 @@ export function GiveReview(props: { here: Here; onClose: () => void }) {
         : undefined,
     send: async ({ review, verdict }) => {
       const { here, onClose } = untrack(() => ({ ...props }));
+      setRefused(undefined);
       const said = (verdict || 'comment') as keyof typeof SENT;
       try {
         await changeIn(here.repo(), 'POST', at(), {
@@ -91,7 +94,12 @@ export function GiveReview(props: { here: Here; onClose: () => void }) {
           done={t.discarded}
           act={() =>
             changeIn(props.here.repo(), 'DELETE', at()).then(draft.sent, (error) =>
-              lookAgain(error),
+              lookAgain(error).catch((error: unknown) => {
+                // Before it asks once more, it shows what there is now.
+                setRefused(inWords(error));
+                setDiscarding(false);
+                throw error;
+              }),
             )
           }
           onClose={() => props.onClose()}
@@ -102,7 +110,7 @@ export function GiveReview(props: { here: Here; onClose: () => void }) {
     >
       <Dialog title={t.giveReview} onClose={() => props.onClose()}>
         <form class="form review-form" ref={draft.keep} onSubmit={form.submit} novalidate>
-          <FormError text={form.at('form')} />
+          <FormError text={form.at('form') ?? refused()} />
           <DraftNote draft={draft} />
           <Show when={conflict()}>
             {(both) => (

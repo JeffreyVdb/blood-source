@@ -1838,7 +1838,7 @@ msgid "The answer would be too large. Ask for less at once."
 msgstr ""
 
 msgctxt "errors.author-as-reviewer"
-msgid "The author of a merge request cannot review it. An agent counts as the person it belongs to."
+msgid "The author of a merge request cannot be asked to review it. An agent counts as the person it belongs to."
 msgstr ""
 
 msgctxt "errors.bad-body"
@@ -1880,7 +1880,7 @@ msgid "The field {field} is missing or has the wrong type."
 msgstr ""
 
 msgctxt "errors.bad-file-patterns"
-msgid "Separate the patterns of files by semicolons, at most 50 of them with 4096 bytes together. * stands for anything but /, and ** for anything. Question marks, brackets, braces and backslashes are not possible."
+msgid "Separate the patterns of files by semicolons. There can be 50 of them, and 4096 bytes in all. * stands for anything but /, and ** for anything. Question marks, brackets, braces and backslashes are not allowed."
 msgstr ""
 
 msgctxt "errors.bad-invitation"
@@ -1888,7 +1888,7 @@ msgid "This invitation is not valid. It may have expired or been used. Ask for a
 msgstr ""
 
 msgctxt "errors.bad-label-color"
-msgid "The colour of a label has to look like #1a2b3c."
+msgid "Enter the colour as six digits or letters from a to f, such as #1a2b3c."
 msgstr ""
 
 msgctxt "errors.bad-object-format"
@@ -1904,7 +1904,7 @@ msgid "No file can have this path."
 msgstr ""
 
 msgctxt "errors.bad-pattern"
-msgid "This cannot be a name or pattern of branches. * stands for anything but /, and ** for anything. Question marks, brackets, braces and backslashes are not possible."
+msgid "This is neither the name of a branch nor a pattern for branches. * stands for anything but /, and ** for anything. Question marks, brackets, braces and backslashes are not possible."
 msgstr ""
 
 msgctxt "errors.bad-receiver"
@@ -2012,11 +2012,11 @@ msgid "This branch is protected, and you may not delete it."
 msgstr ""
 
 msgctxt "errors.branch-protected.files"
-msgid "This branch is protected, and some of these files cannot be changed in it."
+msgid "This branch is protected, and some of these files cannot be changed in it. Take those changes out first."
 msgstr ""
 
 msgctxt "errors.branch-protected.force"
-msgid "This branch is protected, and its history cannot be rewritten."
+msgid "This branch is protected, and its history cannot be rewritten. Push without force."
 msgstr ""
 
 msgctxt "errors.branch-protected.push"
@@ -2064,7 +2064,7 @@ msgid "The default branch cannot be deleted. Make another one the default first.
 msgstr ""
 
 msgctxt "errors.disk-full"
-msgid "The disk of the server has no room for this. Ask an administrator of this server."
+msgid "The disk of the server is full. Ask an administrator to make room, then try again."
 msgstr ""
 
 msgctxt "errors.email-taken"
@@ -2076,7 +2076,7 @@ msgid "The end of its validity has to be in the future."
 msgstr ""
 
 msgctxt "errors.fork-diverged"
-msgid "This branch has commits that the original does not have, so it cannot simply follow. Merge the two with Git and push."
+msgid "This branch has commits that the original does not have, so it cannot be fast-forwarded. Merge the two with Git and push."
 msgstr ""
 
 msgctxt "errors.fork-stays-private"
@@ -2221,7 +2221,7 @@ msgid "This server has no identity provider."
 msgstr ""
 
 msgctxt "errors.no-roles-here"
-msgid "Only the repository of an organisation can have roles in a rule."
+msgid "Only the rules of repositories that belong to an organisation can name roles."
 msgstr ""
 
 msgctxt "errors.no-such-account"
@@ -2301,7 +2301,7 @@ msgid "Somebody else has changed the text. Look at it again and retry."
 msgstr ""
 
 msgctxt "errors.own-fork"
-msgid "A fork has to belong to somebody else than the original. To work on your own repository, make a branch."
+msgid "A fork cannot belong to the same account as the original. To work on your own repository, make a branch."
 msgstr ""
 
 #. {count} is a number of repositories.
@@ -2459,7 +2459,7 @@ msgid "This took too long. Ask for less at once, or try again."
 msgstr ""
 
 msgctxt "errors.update-method-off"
-msgid "Updating by rebase is not allowed here, so it cannot be the usual way."
+msgid "Updating by rebase is not allowed here, so it cannot be offered first."
 msgstr ""
 
 msgctxt "errors.wrong-account-kind"
@@ -2501,7 +2501,7 @@ msgid "The form does not offer this answer to question {question}."
 msgstr ""
 
 msgctxt "errors.bad-color"
-msgid "A colour has six hexadecimal digits, such as 1d76db."
+msgid "Enter the colour as six digits or letters from a to f, such as 1d76db."
 msgstr ""
 
 #. {most} is a number.
@@ -7565,7 +7565,7 @@ msgstr ""
 
 #. In the empty field for a comment. @ and # are signs to type.
 msgctxt "discussion.commentPlaceholder"
-msgid "Write in Markdown. Type @ for a person and # for an issue."
+msgid "Write in Markdown. Type @ for a person and # for an issue or merge request."
 msgstr ""
 
 #. On the button that sends a comment. A verb.
@@ -7854,7 +7854,7 @@ msgstr ""
 
 #. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
 msgctxt "events.unassignedSelf"
-msgid "<person/> no longer works on this <time/>"
+msgid "<person/> unassigned themselves <time/>"
 msgstr ""
 
 #. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> is one name or several.
@@ -7959,12 +7959,12 @@ msgstr ""
 
 #. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <issue/> is a link to a merge request.
 msgctxt "events.willCloseInMerge"
-msgid "<person/> wants to close this by merging <issue/> <time/>"
+msgid "<person/> noted that merging <issue/> will close this <time/>"
 msgstr ""
 
 #. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <commit/> is a link to a commit.
 msgctxt "events.willCloseInCommit"
-msgid "<person/> wants to close this with the commit <commit/> <time/>"
+msgid "<person/> noted that the commit <commit/> will close this <time/>"
 msgstr ""
 
 #. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
@@ -8016,12 +8016,12 @@ msgstr ""
 
 #. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> is one name or several.
 msgctxt "events.reviewUnrequested"
-msgid "<person/> no longer asks <people/> for a review <time/>"
+msgid "<person/> took back the request for a review by <people/> <time/>"
 msgstr ""
 
 #. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago. <people/> and <others/> are names.
 msgctxt "events.reviewersChanged"
-msgid "<person/> asked <people/> for a review and no longer <others/> <time/>"
+msgid "<person/> asked <people/> for a review, and took back the request to <others/> <time/>"
 msgstr ""
 
 #. In the timeline of an issue or merge request. <person/> did it, <time/> is how long ago.
@@ -8818,7 +8818,7 @@ msgid "{file}, line {line}"
 msgstr ""
 
 msgctxt "new-issue.brokenAbout"
-msgid "Others do not see this. The templates are not offered until they are repaired."
+msgid "Others do not see this. A broken template is not offered until it is repaired."
 msgstr ""
 
 msgctxt "labels.title"
@@ -8982,7 +8982,7 @@ msgid "Archived"
 msgstr ""
 
 msgctxt "labels.archivedAbout"
-msgid "It stays where it is, and no issue can get it any more."
+msgid "It stays where it is, and cannot be given to other issues or merge requests."
 msgstr ""
 
 msgctxt "milestones.title"
@@ -9245,7 +9245,7 @@ msgid "Protected branches"
 msgstr ""
 
 msgctxt "errors.usual-method-off"
-msgid "The usual way to merge has to be one that is allowed."
+msgid "The way to merge that is offered first has to be one that is allowed."
 msgstr ""
 
 msgctxt "errors.closed-to-reviews"
@@ -9385,7 +9385,7 @@ msgstr ""
 
 #. Read out: the name of a button that opens a menu. {column} is the name of a column.
 msgctxt "board.moreAboutColumn"
-msgid "Change column {column}"
+msgid "Options for column {column}"
 msgstr ""
 
 #. In the menu of a column, and the title of a window.
@@ -9610,7 +9610,7 @@ msgstr ""
 
 #. Label of a field for a number.
 msgctxt "board.limit"
-msgid "Most cards"
+msgid "Card limit"
 msgstr ""
 
 #. Below that field.
@@ -9719,7 +9719,7 @@ msgstr ""
 
 #. On a card whose date has passed. {day} is a date such as 3 May.
 msgctxt "issue.overdue"
-msgid "Overdue since {day}"
+msgid "Was due {day}"
 msgstr ""
 
 #. Two numbers of approvals.
@@ -9751,7 +9751,7 @@ msgid "This merge request is set to merge by itself already."
 msgstr ""
 
 msgctxt "errors.merge-behind"
-msgid "The base branch has new commits. Update the branch first."
+msgid "The base branch has new commits. Update the branch of this merge request first."
 msgstr ""
 
 msgctxt "errors.merge-blocked"
@@ -9760,8 +9760,8 @@ msgstr ""
 
 #. {count} is a number of files.
 msgctxt "errors.merge-conflicts"
-msgid "Both sides changed the same lines in {count} file. Solve this in the branch first."
-msgid_plural "Both sides changed the same lines in {count} files. Solve this in the branch first."
+msgid "Both sides changed the same lines in {count} file. Merge the base branch into yours, resolve the conflict and push."
+msgid_plural "Both sides changed the same lines in {count} files. Merge the base branch into yours, resolve the conflicts and push."
 msgstr[0] ""
 msgstr[1] ""
 
@@ -9828,8 +9828,8 @@ msgstr ""
 
 #. {count} is a number of files.
 msgctxt "errors.protected-files"
-msgid "It changes {count} file that nobody may change."
-msgid_plural "It changes {count} files that nobody may change."
+msgid "This changes {count} protected file. Take that change out first."
+msgid_plural "This changes {count} protected files. Take those changes out first."
 msgstr[0] ""
 msgstr[1] ""
 
@@ -9912,8 +9912,8 @@ msgstr ""
 
 #. Checks are what a machine tries with a commit. {passed} is how many of all of them passed.
 msgctxt "merges.someFailed"
-msgid "{passed} of {count} check passed"
-msgid_plural "{passed} of {count} checks passed"
+msgid "Checks failed: {passed} of {count} passed"
+msgid_plural "Checks failed: {passed} of {count} passed"
 msgstr[0] ""
 msgstr[1] ""
 
@@ -10216,11 +10216,11 @@ msgid "The merge request is a draft now."
 msgstr ""
 
 msgctxt "one-merge.changeBase"
-msgid "Merge into another branch"
+msgid "Change the target branch"
 msgstr ""
 
 msgctxt "one-merge.changeBaseAbout"
-msgid "It is to go into <branch/> now. Approvals can lose their value, because the changes are others then."
+msgid "It is meant for <branch/> now. With another target branch the changes can differ, so approvals may no longer count."
 msgstr ""
 
 msgctxt "one-merge.baseChanged"
@@ -10276,7 +10276,7 @@ msgstr ""
 
 #. The same for a review of commits that are not the last ones. {said} is “Approved” or “Asks for changes”.
 msgctxt "one-merge.wasEarlier"
-msgid "{said}, before the last commits"
+msgid "{said}, before the latest commits"
 msgstr ""
 
 msgctxt "one-merge.askAgain"
@@ -10614,7 +10614,7 @@ msgid "The files are the same as before."
 msgstr ""
 
 msgctxt "one-merge.noCommits"
-msgid "There are no commits that the base branch does not have."
+msgid "The base branch has all commits of this branch already."
 msgstr ""
 
 msgctxt "one-merge.lastCommits"
@@ -10699,7 +10699,7 @@ msgid "It has no conflicts with <base/>."
 msgstr ""
 
 msgctxt "merging.looking"
-msgid "Trying whether it has conflicts with <base/>."
+msgid "Checking for conflicts with <base/>."
 msgstr ""
 
 msgctxt "merging.nothingAbout"
@@ -10732,14 +10732,14 @@ msgstr ""
 
 #. <base/> is the branch to merge into.
 msgctxt "merging.behind"
-msgid "<base/> has {count} commit that is not in here."
-msgid_plural "<base/> has {count} commits that are not in here."
+msgid "<base/> has {count} commit that is not in this branch."
+msgid_plural "<base/> has {count} commits that are not in this branch."
 msgstr[0] ""
 msgstr[1] ""
 
 msgctxt "merging.behindRule"
-msgid "The rules ask for the last commits of <base/>, and {count} of them is not in here."
-msgid_plural "The rules ask for the last commits of <base/>, and {count} of them are not in here."
+msgid "The rules ask for the latest commits of <base/>, and {count} is missing from this branch."
+msgid_plural "The rules ask for the latest commits of <base/>, and {count} are missing from this branch."
 msgstr[0] ""
 msgstr[1] ""
 
@@ -10766,13 +10766,13 @@ msgstr ""
 #. {passed} is how many of all checks passed.
 msgctxt "merging.checksRunning"
 msgid "The check is still running"
-msgid_plural "{passed} of {count} checks passed, and some are still running"
+msgid_plural "{passed} of {count} checks passed, and the rest are not finished yet"
 msgstr[0] ""
 msgstr[1] ""
 
 msgctxt "merging.checksFailed"
 msgid "The check failed"
-msgid_plural "{passed} of {count} checks passed, and some failed"
+msgid_plural "{passed} of {count} checks passed, and at least one failed"
 msgstr[0] ""
 msgstr[1] ""
 
@@ -10801,7 +10801,7 @@ msgid "Failed"
 msgstr ""
 
 msgctxt "merging.checkBroken"
-msgid "Broken"
+msgid "Error"
 msgstr ""
 
 msgctxt "merging.checkSkipped"
@@ -10901,7 +10901,7 @@ msgid "Each commit is made again on top of the other branch, and one more says t
 msgstr ""
 
 msgctxt "merging.bySquash"
-msgid "As one commit"
+msgid "Squashed into one commit"
 msgstr ""
 
 msgctxt "merging.bySquashAbout"
@@ -10909,7 +10909,7 @@ msgid "All changes become a single commit."
 msgstr ""
 
 msgctxt "merging.byForward"
-msgid "Only by moving the branch forward"
+msgid "Fast-forward only"
 msgstr ""
 
 msgctxt "merging.byForwardAbout"
@@ -10945,7 +10945,7 @@ msgid "Merge anyway"
 msgstr ""
 
 msgctxt "merging.mergeWhenReady"
-msgid "Merge when nothing is missing"
+msgid "Merge when ready"
 msgstr ""
 
 msgctxt "merging.merged"
@@ -11039,7 +11039,7 @@ msgid "Allow rebasing"
 msgstr ""
 
 msgctxt "merging-settings.rebaseUpdateAbout"
-msgid "Rebasing makes the commits again and forces the branch. Whoever has it on their computer has to take it over."
+msgid "Rebasing rewrites the commits and force-pushes the branch. Whoever has a copy of it on their computer has to fetch it again."
 msgstr ""
 
 msgctxt "merging-settings.defaultUpdate"
@@ -11055,7 +11055,7 @@ msgid "Rebasing"
 msgstr ""
 
 msgctxt "merging-settings.beginWith"
-msgid "Usually"
+msgid "Defaults"
 msgstr ""
 
 msgctxt "merging-settings.beginWithAbout"
@@ -11234,7 +11234,7 @@ msgid "Merge requests are merged by other rules, which are below."
 msgstr ""
 
 msgctxt "branch-rules.mayForce"
-msgid "Who may force it?"
+msgid "Who may force-push?"
 msgstr ""
 
 msgctxt "branch-rules.mayForceHint"
@@ -11291,7 +11291,7 @@ msgid "Wait for everybody who was asked for a review"
 msgstr ""
 
 msgctxt "branch-rules.blockOnOutdated"
-msgid "Ask for the last commits of the branch before a merge"
+msgid "Merge only what has the latest commits of this branch"
 msgstr ""
 
 msgctxt "branch-rules.dismissStale"
@@ -11363,7 +11363,7 @@ msgid "Exceptions"
 msgstr ""
 
 msgctxt "branch-rules.forAdmins"
-msgid "The rule holds for administrators, too"
+msgid "The rule also applies to administrators of the repository"
 msgstr ""
 
 msgctxt "branch-rules.forAdminsHint"
@@ -11411,21 +11411,21 @@ msgstr ""
 
 #. {most} is a number.
 msgctxt "errors.bad-webhook-url"
-msgid "The address has to begin with https:// or http://, with at most {most} characters, all of them ASCII, and without a user name, a password or a #."
+msgid "The address has to begin with https:// or http://, with at most {most} characters, only plain letters, digits and signs, and without a user name, a password or a #."
 msgstr ""
 
 #. {host} is a name such as ci.example.com, or an address of the internet.
 msgctxt "errors.webhook-internal"
-msgid "{host} leads to an internal address, and webhooks may not go there. Whoever runs the server can allow it with the setting webhooks.allowed_hosts."
+msgid "{host} leads to an internal address, and webhooks may not go there. An administrator can allow it with the setting webhooks.allowed_hosts."
 msgstr ""
 
 msgctxt "errors.bad-webhook-filter"
-msgid "This cannot be a pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] and \\ are not possible."
+msgid "This is no pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] and \\ are not allowed."
 msgstr ""
 
 #. {most} is a number.
 msgctxt "errors.bad-webhook-header"
-msgid "The authorization header can have at most {most} characters, all of them visible ASCII."
+msgid "The authorization header can have at most {most} characters: only plain letters, digits, signs and spaces, and no line breaks."
 msgstr ""
 
 #. {most} is a number.
@@ -11439,7 +11439,7 @@ msgid "The name can have at most {most} bytes, in one line."
 msgstr ""
 
 msgctxt "errors.secret-key-unusable"
-msgid "The server cannot keep secrets, because its key for them is missing or damaged. Whoever runs it finds the reason with blood-source doctor."
+msgid "The server cannot keep secrets, because its key for them is missing or damaged. An administrator can find the reason with blood-source doctor."
 msgstr ""
 
 #. In the list of sections, and heading: what the server does by itself, such as cleaning up.
@@ -11536,8 +11536,8 @@ msgstr ""
 
 #. After background-work.taskFailed. {count} is how often it was tried, <time/> is such as “3 days ago”.
 msgctxt "background-work.failedAfter"
-msgid "{count} try, given up <time/>"
-msgid_plural "{count} tries, given up <time/>"
+msgid "Stopped after {count} try, <time/>"
+msgid_plural "Stopped after {count} tries, <time/>"
 msgstr[0] ""
 msgstr[1] ""
 
@@ -11617,7 +11617,7 @@ msgstr ""
 
 #. Heading above the list of what the server does again and again.
 msgctxt "background-work.repeats"
-msgid "What repeats"
+msgid "Scheduled tasks"
 msgstr ""
 
 #. Below the heading background-work.repeats.
@@ -11706,7 +11706,7 @@ msgstr ""
 
 #. What the server does, as the name of a task. A verb.
 msgctxt "background-work.sweep"
-msgid "Look for unfinished merges"
+msgid "Finish interrupted merges"
 msgstr ""
 
 #. Below background-work.sweep: what that does and why.
@@ -11768,7 +11768,7 @@ msgid "Somebody wants to know what you think of these changes."
 msgstr ""
 
 msgctxt "waiting.changes"
-msgid "Answer a review"
+msgid "Make the changes that a review asks for"
 msgstr ""
 
 msgctxt "waiting.changesAbout"
@@ -11990,7 +11990,7 @@ msgstr ""
 
 #. Below hooks.secret.
 msgctxt "hooks.secretHint"
-msgid "A word that only you and the other server know. Requests are signed with it, so that the other server can tell who sent them."
+msgid "A long random text that only you and the other server know. Requests are signed with it, so that the other server can tell who sent them."
 msgstr ""
 
 #. A box to tick below hooks.secret and hooks.authorization: shows what somebody types there.
@@ -12075,7 +12075,7 @@ msgstr ""
 
 #. Below hooks.kind.
 msgctxt "hooks.kindHint"
-msgid "What the other server expects. The requests are the same for all three."
+msgid "Only a note for you. The requests are the same for all three."
 msgstr ""
 
 #. A box to tick: whether the webhook sends anything.
@@ -12185,7 +12185,7 @@ msgstr ""
 
 #. A state: it did not arrive yet, and the server tries again.
 msgctxt "hooks.triedAgain"
-msgid "Tried again later"
+msgid "Will be tried again"
 msgstr ""
 
 #. Heading above the form of a webhook.
@@ -12393,7 +12393,7 @@ msgctxt "hooks.eventIssueMilestone"
 msgid "Milestones of issues"
 msgstr ""
 
-#. What a webhook can send: those on issues and merge requests.
+#. What a webhook can send: those on issues, without those on merge requests.
 msgctxt "hooks.eventComment"
 msgid "Comments on issues"
 msgstr ""
@@ -12477,7 +12477,7 @@ msgstr ""
 
 #. {count} is how many there are, and the most there can be.
 msgctxt "hooks.most"
-msgid "There is room for {count} webhook, and it is taken. Delete one to add another."
-msgid_plural "There is room for {count} webhooks, and all of it is taken. Delete one to add another."
+msgid "There can be {count} webhook here at most. Delete it to add another."
+msgid_plural "There can be {count} webhooks here at most. Delete one to add another."
 msgstr[0] ""
 msgstr[1] ""

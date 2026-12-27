@@ -12,9 +12,9 @@ pub fn Guarded.term(g: Guarded) -> Term {
     match g {
         .Push => term("push", "This branch is protected, and you may not change it directly. Use another branch and open a merge request."),
         .Create => term("create", "A rule protects branches of this name, and you may not create one. Choose another name."),
-        .Force => term("force", "This branch is protected, and its history cannot be rewritten."),
+        .Force => term("force", "This branch is protected, and its history cannot be rewritten. Push without force."),
         .Delete => term("delete", "This branch is protected, and you may not delete it."),
-        .Files => term("files", "This branch is protected, and some of these files cannot be changed in it."),
+        .Files => term("files", "This branch is protected, and some of these files cannot be changed in it. Take those changes out first."),
     }
 }
 

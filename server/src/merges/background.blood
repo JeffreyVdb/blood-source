@@ -191,7 +191,7 @@ priv fn hold_past(git: bs.vcs.Repository, repository: i64, p: Past, name: str) n
     bs.repositories.Locks.enter(repository)
     defer bs.repositories.Locks.leave(repository)
     // It can have been deleted for good meanwhile.
-    let _ = again(p.issue_id)?
+    let _ = even_deleted(p.issue_id)?
     point_to(git, [bs.vcs.RefChange { name: ref_named(name)?, before: .Any, after: .Some(id_of(p.head)?) }], "an earlier head of !${p.number}")?
 }
 
@@ -214,11 +214,11 @@ priv fn merge_asked(issue: i64, host: str) -> Attempt needs { Following } fails 
     let .Some(o) = bs.work.first<Order>(sql"SELECT account_id, method, title, message, delete_branch, created_at FROM auto_merges WHERE issue_id = $issue")? else {
         return .Never { reason: "gone" }
     }
-    let .Some(who) = subject_of(o.account_id)? else { return end_for(m, "rights")? }
-    let method = method_named(o.method) ?? return end_for(m, "method")?
+    let .Some(who) = subject_of(o.account_id)? else { return end_for(m, o.created_at, "rights")? }
+    let method = method_named(o.method) ?? return end_for(m, o.created_at, "method")?
     let sign = bs.accounts.Accounts.signature(o.account_id) catch {
         bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
-        _ => return end_for(m, "rights")?,
+        _ => return end_for(m, o.created_at, "rights")?,
     }
     let committer = bs.vcs.Person {
         name: bs.vcs.Text.of(sign.name), email: bs.vcs.Text.of(sign.email ?? "${sign.account}@noreply.$host"),
@@ -233,9 +233,9 @@ priv fn merge_asked(issue: i64, host: str) -> Attempt needs { Following } fails 
         // Taken back while the commits were made. Whoever asked again has a task of their own for that.
         .Err(.Conflict(.MergeNotAsked)) => .Never { reason: "gone" },
         // Turning it on again some day must not merge what everybody has forgotten.
-        .Err(.Forbidden(.MergeMethodOff)) => end_for(m, "method")?,
+        .Err(.Forbidden(.MergeMethodOff)) => end_for(m, o.created_at, "method")?,
         .Err(.Forbidden(code)) => .Waits { missing: code.clone() },
-        .Err(.NotFound) | .Err(.Refused(_)) => end_for(m, "rights")?,
+        .Err(.NotFound) | .Err(.Refused(_)) => end_for(m, o.created_at, "rights")?,
         .Err(e) => fail e,
     }
 }
@@ -245,7 +245,11 @@ priv fn merge_as(who: bs.access.Subject, m: MergeRequest, method: Method, w: Wis
     merge_now(who, m, method, w)?
 }
 
-priv fn end_for(m: MergeRequest, reason: str) -> Attempt needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
-    bs.work.write({ tx => provide { sql.InTx(tx) } { let _ = end_asked(m, .None, reason)? } })?
+priv fn end_for(m: MergeRequest, order: i64, reason: str) -> Attempt needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        // Somebody may have taken it back and asked for something else.
+        let is_there = bs.work.number(sql"SELECT count(*) FROM auto_merges WHERE issue_id = ${m.id} AND created_at = $order")? > 0
+        if is_there { let _ = end_asked(m, .None, reason)? }
+    } })?
     .Never { reason: reason.clone() }
 }

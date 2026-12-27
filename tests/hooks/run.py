@@ -399,6 +399,17 @@ class Sending(Case):
         self.assertEqual(d["state"], "failed")
         self.assertIn("switched off", d["problem"])
         self.assertEqual(w.query("SELECT count(*) FROM webhook_deliveries WHERE webhook_id = ?", gone), [(0,)])
+        # Neither is what it had not sent before it was switched off and on again.
+        back = self.hook(w, r.url("/status/500/back"))
+        w.commit(here)
+        self.push(w, here)
+        r.wait(3, "/status/500/back")
+        for active in (False, True):
+            w.ask("bob", "PATCH", f"{HOOKS}/{back}", {"active": active}, 200)
+        [d] = self.settled(w, back)
+        self.assertEqual((d["state"], len(r.at("/status/500/back"))), ("failed", 3))
+        self.assertIn("switched off", d["problem"])
+        w.ask("bob", "DELETE", f"{HOOKS}/{back}", want=204)
         # What happens while it is off is not sent afterwards.
         w.commit(here)
         self.push(w, here)

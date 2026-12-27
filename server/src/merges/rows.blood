@@ -34,6 +34,11 @@ priv fn load(issue: i64) -> Option<MergeRequest> needs { sql.Db } fails { bs.wor
     bs.work.first<MergeRequest>(sql"${select()} WHERE i.id = $issue AND i.deleted_at IS NULL")?
 }
 
+/// Also one that was deleted and can still come back.
+priv fn even_deleted(issue: i64) -> MergeRequest needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.first<MergeRequest>(sql"${select()} WHERE i.id = $issue")? ?? fail bs.work.Failure.NotFound
+}
+
 priv fn again(issue: i64) -> MergeRequest needs { sql.Db } fails { bs.work.Failure } {
     let .Some(m) = load(issue)? else { fail bs.work.Failure.NotFound }
     m

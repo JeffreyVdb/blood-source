@@ -158,8 +158,16 @@ priv fn first_with(git: bs.vcs.Repository, trunk: bs.vcs.ObjectId, tip: bs.vcs.O
     if before == .Some(trunk) || trunk == tip { return trunk.hex() }
     // The branch was moved onto it, without a commit of its own.
     if before == .Some(tip) { return tip.hex() }
-    let h = asked(try bs.vcs.VersionControl.history(git, bs.vcs.HistoryQuery { from: trunk, without: .Some(tip), first_parent: true, limit: bs.vcs.MAX_COMMITS }))?
-    if h.more || h.steps.is_empty() { return trunk.hex() }
+    let skip: u64 = 0
+    let h = asked(try line_of(git, trunk, tip, skip))?
+    if h.steps.is_empty() { return trunk.hex() }
+    // A long history comes in parts. The one to look in begins with a commit that has `tip`.
+    while h.more {
+        let next = asked(try line_of(git, trunk, tip, skip + bs.vcs.MAX_COMMITS))?
+        if next.steps.is_empty() || !asked(try bs.vcs.VersionControl.is_ancestor(git, tip, next.steps[0].commit.id))? { break }
+        skip += bs.vcs.MAX_COMMITS
+        h = move next
+    }
     // The newest first. Others may have pushed before the merge, so the oldest that has `tip` is somewhere in between.
     let (has, lacks) = (0u64, h.steps.len())
     while has + 1 < lacks {
@@ -167,6 +175,10 @@ priv fn first_with(git: bs.vcs.Repository, trunk: bs.vcs.ObjectId, tip: bs.vcs.O
         if asked(try bs.vcs.VersionControl.is_ancestor(git, tip, h.steps[middle].commit.id))? { has = middle } else { lacks = middle }
     }
     h.steps[has].commit.id.hex()
+}
+
+priv fn line_of(git: bs.vcs.Repository, trunk: bs.vcs.ObjectId, tip: bs.vcs.ObjectId, skip: u64) -> bs.vcs.History needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
+    bs.vcs.VersionControl.history(git, bs.vcs.HistoryQuery { from: trunk, without: .Some(tip), first_parent: true, skip, limit: bs.vcs.MAX_COMMITS })?
 }
 
 /// Marks it as merged without moving a branch, unless it changed since `m` was read. Answers whether it did.
@@ -183,12 +195,12 @@ priv fn note_by_hand(m: MergeRequest, d: Merged) -> bool needs { Parts } fails {
 
 /// Makes the refs of a merge request lead to its head again, if they do not: a crash came in between.
 priv fn hold_present(issue: i64) needs { Parts } fails { bs.work.Failure } {
-    let .Some(m) = load(issue)? else { return }
+    let m = even_deleted(issue)?
     let git = place_of(m.repository_id)?
     if is_held(git, m)? { return }
     bs.repositories.Locks.enter(m.repository_id)
     defer bs.repositories.Locks.leave(m.repository_id)
-    let now = again(issue)?
+    let now = even_deleted(issue)?
     if is_held(git, now)? { return }
     hold_heads(git, now.number, now.head_version, id_of(now.head_commit)?)?
 }

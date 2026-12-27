@@ -492,8 +492,8 @@ pub fn Code.said(c: Code) -> Said {
             said_with("branch-protected", [("from", .Word(term.code.clone()))], term.english)
         },
         .RuleExists => said("rule-exists", "There is a rule for this name or pattern already. Change that one."),
-        .BadPattern => said("bad-pattern", "This cannot be a name or pattern of branches. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \\ are not possible."),
-        .BadFilePatterns => said("bad-file-patterns", "The patterns of files have to be separated by ;, at most 50 of them with 4096 bytes together. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \\ are not possible."),
+        .BadPattern => said("bad-pattern", "This is neither the name of a branch nor a pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \\ are not allowed."),
+        .BadFilePatterns => said("bad-file-patterns", "The patterns of files have to be separated by ;, at most 50 of them with 4096 bytes together. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \\ are not allowed."),
         .BadChecks => said("bad-checks", "There can be at most 100 checks, each with a name of 1 to 255 bytes."),
         .NotEnforced { field } => said_with("rule-not-enforced", [("field", .Word(field.clone()))], "Blood Source cannot enforce $field yet, so nothing was saved. Switch it off or leave it out."),
         .SameSwitch { one, other } => said_with("fields-contradict", [("one", .Word(one.clone())), ("other", .Word(other.clone()))], "The fields $one and $other mean the same, so they cannot have different values."),
@@ -503,10 +503,10 @@ pub fn Code.said(c: Code) -> Said {
         // Forks
         .ForkStaysPrivate => said("fork-stays-private", "This repository has commits of a private one, so it can never be public."),
         .AlreadyForked => said("already-forked", "There is a fork of this repository in this place already."),
-        .OwnFork => said("own-fork", "A fork has to belong to somebody else than the original. To work on your own repository, make a branch."),
-        .DiskFull => said("disk-full", "The disk of the server has no room for this. Ask an administrator of this server."),
+        .OwnFork => said("own-fork", "A fork cannot belong to the same account as the original. To work on your own repository, make a branch."),
+        .DiskFull => said("disk-full", "The disk of the server is full. Ask an administrator to make room, then try again."),
         .NotAFork => said("not-a-fork", "This repository is not a fork, or you may not see the original."),
-        .ForkDiverged => said("fork-diverged", "This branch has commits that the original does not have, so it cannot simply follow. Merge the two with Git and push."),
+        .ForkDiverged => said("fork-diverged", "This branch has commits that the original does not have, so it cannot be fast-forwarded. Merge the two with Git and push."),
         .OriginalPrivate => said("original-private", "The original is private and this fork is public. Everybody would see the new commits, so nothing was copied."),
 
         // Checks of commits
@@ -516,18 +516,18 @@ pub fn Code.said(c: Code) -> Said {
         .TooManyChecks { most } => said_with("too-many-checks", [("most", .Count(most.to_i64()))], "One commit can have at most $most different contexts."),
 
         // Webhooks
-        .BadHookUrl { most } => said_with("bad-webhook-url", [("most", .Count(most.to_i64()))], "The address of a webhook has to begin with https:// or http://, with at most $most characters, all of them ASCII, and without a user name, a password or a #."),
-        .HookInternal { host } => said_with("webhook-internal", [("host", .Word(host.clone()))], "$host leads to an internal address, and webhooks may not go there. Whoever runs the server can allow it with webhooks.allowed_hosts."),
+        .BadHookUrl { most } => said_with("bad-webhook-url", [("most", .Count(most.to_i64()))], "The address of a webhook has to begin with https:// or http://, with at most $most characters, only plain letters, digits and signs, and without a user name, a password or a #."),
+        .HookInternal { host } => said_with("webhook-internal", [("host", .Word(host.clone()))], "$host leads to an internal address, and webhooks may not go there. An administrator can allow it with webhooks.allowed_hosts."),
         .HookKind { kind } => said_with("webhook-kind-unknown", [("kind", .Word(kind.clone()))], "Blood Source has no webhooks of the type $kind. It has forgejo, gitea and gogs."),
         .HookEvent { event } => said_with("webhook-event-unknown", [("event", .Word(event.clone()))], "Blood Source has no event $event, so nothing was saved. Leave it out."),
         .NothingToTest => said("webhook-nothing-to-test", "There is no repository yet that this webhook would hear of, so there is nothing to test it with."),
         .BadHookMethod => said("bad-webhook-method", "A webhook is sent with POST or GET, and one of the type gogs with POST only."),
         .BadHookContentType => said("bad-webhook-content-type", "The content type of a webhook is json or form."),
-        .BadHookFilter => said("bad-webhook-filter", "This cannot be a pattern for branches. * stands for anything but /, ** for anything, and {a,b} for one of several. The characters ? [ ] and \\ are not possible."),
-        .BadHookHeader { most } => said_with("bad-webhook-header", [("most", .Count(most.to_i64()))], "The authorization header can have at most $most characters, all of them visible ASCII."),
+        .BadHookFilter => said("bad-webhook-filter", "This cannot be a pattern for branches. * stands for anything but /, ** for anything, and {a,b} for one of several. The characters ? [ ] and \\ are not allowed."),
+        .BadHookHeader { most } => said_with("bad-webhook-header", [("most", .Count(most.to_i64()))], "The authorization header can have at most $most characters: only plain letters, digits, signs and spaces, and no line breaks."),
         .BadHookSecret { most } => said_with("bad-webhook-secret", [("most", .Count(most.to_i64()))], "The secret of a webhook can have at most $most bytes."),
         .BadHookName { most } => said_with("bad-webhook-name", [("most", .Count(most.to_i64()))], "The name of a webhook can have at most $most bytes, in one line."),
-        .NoSecretKey => said("secret-key-unusable", "The server cannot keep secrets, because its key for them is missing or damaged. Whoever runs it finds the reason with blood-source doctor."),
+        .NoSecretKey => said("secret-key-unusable", "The server cannot keep secrets, because its key for them is missing or damaged. An administrator can find the reason with blood-source doctor."),
 
         // Files
         .NoSuchFile => said("no-such-file", "There is no such file."),
@@ -558,12 +558,12 @@ pub fn Code.said(c: Code) -> Said {
         .BadVerdict => said("bad-verdict", "A review can be a comment, an approval or a request for changes."),
         .NoVerdict => said("review-without-verdict", "Only a submitted review that approves or asks for changes can be dismissed."),
         .BadReviewer => said("bad-reviewer", "There is no such account, or it cannot read this repository."),
-        .AuthorReviews => said("author-as-reviewer", "The author of a merge request cannot review it. An agent counts as the person it belongs to."),
+        .AuthorReviews => said("author-as-reviewer", "The author of a merge request cannot be asked to review it. An agent counts as the person it belongs to."),
         .NoTeamReviewers => said("no-team-reviewers", "Teams cannot be asked for a review here. Name the people instead."),
         .CommentEmpty => said("comment-empty", "A comment needs a text."),
         .BadReaction => said("bad-reaction", "A reaction can be +1, -1, laugh, hooray, confused, heart, rocket or eyes."),
         // The board, references and templates
-        .BadColor => said("bad-color", "A colour has six hexadecimal digits, such as 1d76db."),
+        .BadColor => said("bad-color", "Enter the colour as six digits or letters from a to f, such as 1d76db."),
         .CardsNeedColumn => said("cards-need-column", "The column still has cards. Choose another column for them."),
         .LastColumn => said("last-column", "A board needs at least one column."),
         .OneBoard => said("one-board", "A repository has exactly one board. It cannot be renamed, closed or deleted, and there cannot be a second one."),
@@ -578,7 +578,7 @@ pub fn Code.said(c: Code) -> Said {
             let term = what.term()
             said_with("not-possible-yet", [("what", .Word(term.code.clone()))], "Blood Source does not have ${term.english} yet.")
         },
-        .BadLabelColor => said("bad-label-color", "The colour of a label has to look like #1a2b3c."),
+        .BadLabelColor => said("bad-label-color", "Enter the colour as six digits or letters from a to f, such as #1a2b3c."),
         .LabelScope => said("label-scope-missing", "An exclusive label needs a scope in its name, such as priority/high."),
         .LabelArchived => said("label-archived", "This label is archived, so nothing can get it any more."),
         .NoSuchLabel => said("no-such-label", "There is no such label here."),
@@ -596,8 +596,8 @@ pub fn Code.said(c: Code) -> Said {
         .BadMergeStyle => said("bad-merge-style", "The usual way to merge can be merge, rebase, rebase-merge, squash or fast-forward-only."),
         .BadUpdateStyle => said("bad-update-style", "The usual way to update can be merge or rebase."),
         .NoMergeMethod => said("no-merge-method", "At least one way to merge has to be allowed."),
-        .MethodOff => said("usual-method-off", "The usual way to merge has to be one that is allowed."),
-        .UpdateOff => said("update-method-off", "Updating by rebase is not allowed here, so it cannot be the usual way."),
+        .MethodOff => said("usual-method-off", "The way to merge that is offered first has to be one that is allowed."),
+        .UpdateOff => said("update-method-off", "Updating by rebase is not allowed here, so it cannot be offered first."),
         // Merge requests
         .SameBranches => said("same-branches", "A merge request needs two different branches."),
         .NoBaseBranch => said("no-base-branch", "There is no such branch to merge into."),
@@ -607,7 +607,7 @@ pub fn Code.said(c: Code) -> Said {
         .MergeRequestClosed => said("merge-request-closed", "The merge request is closed. Open it again first."),
         .MergeRequestMerged => said("merge-request-merged", "The merge request is merged already."),
         .MergeDraft => said("merge-draft", "This is a draft. Mark it as ready first."),
-        .MergeConflicts { count } => said_with("merge-conflicts", [("count", .Count(count))], "Both sides changed the same lines in $count files. Solve this in the branch first."),
+        .MergeConflicts { count } => said_with("merge-conflicts", [("count", .Count(count))], "Both sides changed the same lines in $count files. Merge the base branch into yours, resolve the conflicts and push."),
         .NothingToMerge => said("nothing-to-merge", "The base branch has all of these changes already."),
         .MergeHeadGone => said("merge-head-gone", "The branch of this merge request is gone. Restore it first."),
         .BadMergeMethod => said("bad-merge-method", "A merge can be merge, rebase, rebase-merge, squash, fast-forward-only or manually-merged."),
@@ -624,10 +624,10 @@ pub fn Code.said(c: Code) -> Said {
         .ApprovalsMissing { has, needs } => said_with("approvals-missing", [("has", .Count(has)), ("needs", .Count(needs))], "It has $has of the $needs approvals that it needs."),
         .ChangesAsked => said("changes-asked", "Somebody asked for changes."),
         .ReviewsOpen => said("reviews-open", "Somebody who was asked for a review has not given one yet."),
-        .MergeBehind => said("merge-behind", "The base branch has new commits. Update the branch first."),
+        .MergeBehind => said("merge-behind", "The base branch has new commits. Update the branch of this merge request first."),
         .ChecksMissing { count } => said_with("checks-missing", [("count", .Count(count))], "$count checks have not passed yet."),
         .NoChecks => said("no-checks", "Checks have to pass first, and there are none yet."),
-        .ProtectedFiles { count } => said_with("protected-files", [("count", .Count(count))], "It changes $count files that nobody may change."),
+        .ProtectedFiles { count } => said_with("protected-files", [("count", .Count(count))], "This changes $count protected files. Take those changes out first."),
     }
 }
 

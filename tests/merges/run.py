@@ -488,7 +488,26 @@ def merged_by_hand(w):
     p.push("main")
     wait(lambda: p.timeline(4))
     assert p.timeline(4)[0][2]["commit"] == head, p.timeline(4)
-    assert [k for k, _ in p.events()].count("merge.merged") == 4
+
+    # Far behind the last commit, and long after the branch began.
+    def many(message):
+        begin = p.git("rev-parse", "main")
+        stream = "".join(f"commit refs/heads/main\ncommitter t <t@example.org> 1700000000 +0000\ndata {len(message)}\n{message}\n" + (f"from {begin}\n" if n == 0 else "") for n in range(1100))
+        p.git("checkout", "-q", "--detach")
+        subprocess.run(["git", "-C", p.here, "fast-import", "--quiet"], input=stream, text=True, check=True)
+        p.git("checkout", "-q", "main")
+
+    p.write("fix5", {"e.txt": "fix5\n"}, push=True)
+    p.open("fix5")
+    p.git("checkout", "-q", "main")
+    many("before")
+    p.git("merge", "-q", "--no-ff", "-m", "by hand", "fix5")
+    merged = p.git("rev-parse", "HEAD")
+    many("after")
+    p.push("main")
+    wait(lambda: p.timeline(5))
+    assert p.timeline(5)[0][2]["commit"] == merged, p.timeline(5)
+    assert [k for k, _ in p.events()].count("merge.merged") == 5
     p.check()
 
 
@@ -794,6 +813,15 @@ def earlier_heads_come_back(w):
     w.start()
     wait(lambda: subprocess.run([*git, "rev-parse", "-q", "--verify", "refs/blood-source/heads/1/1"], capture_output=True, text=True).stdout.strip() == first)
     assert subprocess.run([*git, "rev-parse", "refs/pull/1/head"], capture_output=True, text=True, check=True).stdout.strip() == second
+    # Also those of one that was deleted, as long as it can come back.
+    p.ask("DELETE", "issues/1", want=204)
+    w.server.stop()
+    names = {"refs/blood-source/heads/1/1": first, "refs/blood-source/heads/1/2": second, "refs/pull/1/head": second}
+    for name in names:
+        subprocess.run([*git, "update-ref", "-d", name], check=True)
+    w.start()
+    for name, head in names.items():
+        wait(lambda: subprocess.run([*git, "rev-parse", "-q", "--verify", name], capture_output=True, text=True).stdout.strip() == head)
     p.check()
 
 

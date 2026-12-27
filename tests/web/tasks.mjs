@@ -131,11 +131,11 @@ describe("the page about background work", { concurrency: 4 }, () => {
     // Where a webhook leads is nobody's business here.
     assert.ok(!(await page.content()).includes("hooks.example.org"));
 
-    const cleaning = rows(page, "What repeats").filter({ hasText: "Clean up" });
+    const cleaning = rows(page, "Scheduled tasks").filter({ hasText: "Clean up" });
     await cleaning.getByText("Worked", { exact: true }).waitFor();
     await cleaning.getByText("Every hour").waitFor();
     await cleaning.getByText("Next run in").waitFor();
-    const packing = rows(page, "What repeats").filter({
+    const packing = rows(page, "Scheduled tasks").filter({
       hasText: "Pack all repositories",
     });
     await packing.getByText("Only when somebody starts it").waitFor();
@@ -181,7 +181,7 @@ describe("the page about background work", { concurrency: 4 }, () => {
         });
       });
       await visit(page, HERE);
-      const first = rows(page, "What repeats").first();
+      const first = rows(page, "Scheduled tasks").first();
       await first.getByText("Failed", { exact: true }).waitFor();
       await first.getByText("Reason: No space left").waitFor();
       await first.getByText("By the rule 30 2 * * *, in UTC").waitFor();
@@ -228,7 +228,7 @@ describe("running something", { concurrency: 1 }, () => {
         order[2].includes("Running"),
     );
     await row(page, "No space left on device")
-      .getByText("10 tries, given up 2 hours ago")
+      .getByText("Stopped after 10 tries, 2 hours ago")
       .waitFor();
 
     const again = page.getByRole("button", {
@@ -274,7 +274,7 @@ describe("running something", { concurrency: 1 }, () => {
 
   inPage("runs what repeats now", {}, async (page) => {
     await visit(page, HERE);
-    const packing = rows(page, "What repeats").filter({
+    const packing = rows(page, "Scheduled tasks").filter({
       hasText: "Pack all repositories",
     });
     await packing.getByText("Has not run yet").waitFor();

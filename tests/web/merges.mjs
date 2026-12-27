@@ -213,12 +213,12 @@ describe("over all repositories", { concurrency: 4 }, () => {
           .filter({ hasText: "ada/engine#6" })
           .waitFor();
         assert.deepEqual(await titles(bo), [
-          "Answer a review",
+          "Make the changes that a review asks for",
           "Look at failed checks",
           "Merge requests assigned to you",
           "Issues assigned to you",
         ]);
-        await group(bo, "Answer a review")
+        await group(bo, "Make the changes that a review asks for")
           .filter({ hasText: "Keep the pressure" })
           .waitFor();
         await group(bo, "Look at failed checks")
@@ -290,7 +290,7 @@ describe("the list", { concurrency: 4 }, () => {
     for (const [title, words] of [
       ["Try plasma", "Draft"],
       ["Close valves", "Has conflicts"],
-      ["A gauge that", "1 of 2 checks passed"],
+      ["A gauge that", "Checks failed: 1 of 2 passed"],
       ["A gauge that", "Waits for a review"],
       ["Keep the pressure", "Changes asked for"],
       ["Name the largest", "cleo:largest-circuit"],
@@ -537,6 +537,13 @@ describe("conversations at lines", { concurrency: 4 }, () => {
       await says(page, "This review has changed in another window");
       await says(page, "From the second window");
       assert.equal(await text(page).inputValue(), "From the first window");
+      // Nor is it thrown away: asked a second time, it shows what there is now.
+      assert.equal(await keep(other, "The second window again"), 200);
+      await button(page, "Throw the review away").click();
+      await button(page, "Throw the review away").click();
+      await says(page, "You have changed this review in another window");
+      assert.equal(await text(page).inputValue(), "The second window again");
+      await text(page).fill("From the first window");
       // Whoever has seen both decides.
       await button(page, "Send the review").click();
       await page.locator(".dialog").waitFor({ state: "detached" });
@@ -657,7 +664,7 @@ describe("merging", { concurrency: 4 }, () => {
   inPages("as one commit", "bo", async (page) => {
     await visit(page, at("squash-it"));
     await button(page, "Merge…").click();
-    await page.getByLabel("How").selectOption({ label: "As one commit" });
+    await page.getByLabel("How").selectOption({ label: "Squashed into one commit" });
     await page.getByLabel("Title of the commit").fill("");
     await button(page, "Merge now").click();
     await says(page, "Enter a title for the commit.");
@@ -721,12 +728,12 @@ describe("merging", { concurrency: 4 }, () => {
       await says(page, "has not reported yet: build");
       await button(page, "Merge…").click();
       assert.equal(await button(page, "Merge anyway").count(), 0);
-      await button(page, "Merge when nothing is missing").click();
+      await button(page, "Merge when ready").click();
       await says(page, "wants it to be merged by itself");
       await button(page, "Take that back").click();
       await gone(page, "wants it to be merged by itself");
       await button(page, "Merge…").click();
-      await button(page, "Merge when nothing is missing").click();
+      await button(page, "Merge when ready").click();
       await says(page, "wants it to be merged by itself");
       // Who administers the repository may go past the rule, and is told so.
       await visit(admin, at("protect"));
@@ -816,14 +823,14 @@ describe("one merge request", { concurrency: 4 }, () => {
         message: "More on main",
       });
       await visit(page, at("branches"));
-      await says(page, "has 1 commit that is not in here");
+      await says(page, "has 1 commit that is not in this branch");
       await button(page, "Update by merging").click();
-      await gone(page, "has 1 commit that is not in here");
+      await gone(page, "has 1 commit that is not in this branch");
       await page
         .getByRole("link", { name: /^Commits ?4|^Commits ?3/ })
         .waitFor();
       await menuOf(page).click();
-      await button(page, "Merge into another branch").click();
+      await button(page, "Change the target branch").click();
       await page.locator(".dialog").getByText("later", { exact: true }).click();
       await until(
         () => merge("branches"),
@@ -888,7 +895,7 @@ describe("settings", { concurrency: 4 }, () => {
       .getByLabel("How")
       .locator("option")
       .allTextContents();
-    assert.equal(ways[0], "As one commit");
+    assert.equal(ways[0], "Squashed into one commit");
     assert.ok(!ways.includes("With a merge commit"));
     assert.ok(
       await page

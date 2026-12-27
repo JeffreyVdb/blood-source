@@ -216,7 +216,7 @@ describe("the pages of webhooks", { concurrency: 4 }, () => {
     await visit(page, `${HERE}/${broken}`);
     const sent = (text) => rows(page, "What it sent").filter({ hasText: text });
     await sent("There was no answer in time.").getByText("Failed").waitFor();
-    const waits = sent("Tried again later");
+    const waits = sent("Will be tried again");
     await waits.getByText("3 tries so far, next one in 2").waitFor();
     assert.equal(await waits.getByRole("button").count(), 0);
     await page.getByRole("link", { name: "Next" }).click();
@@ -233,7 +233,7 @@ describe("the pages of webhooks", { concurrency: 4 }, () => {
   inPage("say when there is no room for more", {}, async (page) => {
     for (const path of ["", "/new"]) {
       await visit(page, `/ada/full/settings/hooks${path}`);
-      await page.getByText("There is room for 50 webhooks").waitFor();
+      await page.getByText("There can be 50 webhooks here").waitFor();
       assert.equal(await page.locator("main a.button").count(), 0);
       assert.equal(await page.locator("main form").count(), 0);
     }
