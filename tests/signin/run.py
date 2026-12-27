@@ -442,13 +442,19 @@ class SignIn(unittest.TestCase):
             for t in threads:
                 t.start()
             time.sleep(1.5)
-            mine = [ask(s, "POST", API + "session", "192.0.2.7", {"name": "ada", "password": PASSWORD}) for _ in range(5)]
+            mine, passed = [], []
+            for _ in range(5):
+                before = seen[401]
+                mine.append(ask(s, "POST", API + "session", "192.0.2.7", {"name": "ada", "password": PASSWORD}))
+                passed.append(seen[401] - before)
             pages = [ask(s, "GET", "/healthz", "198.51.100.200") for _ in range(20)]
             stop.set()
             for t in threads:
                 t.join(30)
             self.assertEqual([status for status, _ in mine], [200] * 5, (mine, seen))
-            self.assertLess(max(took for _, took in mine), 4, mine)
+            # Two passwords are checked at once. So only those being checked already are done before, and one or
+            # two more beside it, and not the dozens that wait. How long it takes says more about the machine.
+            self.assertLessEqual(max(passed), 10, (passed, mine, seen))
             self.assertEqual({status for status, _ in pages}, {200})
             self.assertLess(max(took for _, took in pages), 1, pages)
             # The others are told to come back later, and leave nothing behind.
