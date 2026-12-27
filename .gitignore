@@ -13,4 +13,5 @@ node_modules/
 /build/
 /web/dist/
 /server/generated/
+/server/src/generated/
 __pycache__/

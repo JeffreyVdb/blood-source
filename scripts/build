@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Builds the binary for Linux with glibc 2.34 or later.
+#
+#   scripts/build [--target linux-x64|linux-arm64] [--release|--dev]
+#
+# The default is a release build for this machine. It writes build/<target>/blood-source, and
+# build/<target>-dev/blood-source with --dev.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+usage="usage: scripts/build [--target linux-x64|linux-arm64] [--release|--dev]"
+target=$(host_target)
+mode=release
+while [ "$#" -gt 0 ]; do
+    case $1 in
+        --target)
+            [ "$#" -ge 2 ] || die "$usage"
+            target=$2
+            shift
+            ;;
+        --release) mode=release ;;
+        --dev) mode=dev ;;
+        *) die "$usage" ;;
+    esac
+    shift
+done
+
+# The oldest processors that Enterprise Linux 9 runs on, so that the binary asks for no more than
+# the system does. Blood's own defaults are higher: x86-64-v3, and armv8.2-a on arm64.
+# "generic" is armv8-a, where atomic operations look for the faster instructions of
+# armv8.1 (LSE) at run time.
+case $target in
+    linux-x64) cpu=x86-64-v2 ;;
+    linux-arm64) cpu=generic ;;
+    *) die "unknown target $target. $usage" ;;
+esac
+
+use_blood
+write_build_info
+build_web
+sysroot=$("$root/scripts/sysroot" "$target")
+
+# Blood starts the program in BLOOD_CC as its C compiler and linker. The name has to be "clang".
+mkdir -p "$build_dir/cc/$target"
+cat > "$build_dir/cc/$target/clang.$$" <<END
+#!/bin/sh
+exec "$(command -v clang)" --sysroot="$sysroot" "\$@"
+END
+chmod +x "$build_dir/cc/$target/clang.$$"
+mv "$build_dir/cc/$target/clang.$$" "$build_dir/cc/$target/clang"
+
+name=$target
+[ "$mode" = release ] || name=$target-dev
+out=$build_dir/$name/blood-source
+mkdir -p "$build_dir/$name" "$build_dir/db"
+entry=$(manifest_field "$root/server/package.blood" entry)
+
+# Settings from the shell of whoever builds must not change the result.
+unset BLOOD_LTO BLOOD_PGO_USE BLOOD_PGO_GENERATE BLOOD_KEEP_SYMS BLOOD_EMIT_RELOCS
+# Loaders before glibc 2.36 do not know packed relocations (DT_RELR).
+export BLOOD_NO_RELR=1 BLOOD_CC="$build_dir/cc/$target/clang" BLOOD_CPU=$cpu
+cd "$root"
+blood --frozen --db "$build_dir/db/$name" build --target "$target" "--$mode" "$entry" -o "$out"
+say "$out ($(stat -c %s "$out") bytes, $cpu)"

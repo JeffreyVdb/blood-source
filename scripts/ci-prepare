@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Makes a fresh Ubuntu 24.04 machine of a CI service ready for scripts/setup. It changes the
+# system, so it refuses to run anywhere else.
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+[ -n "${CI:-}" ] || die "scripts/ci-prepare changes the system and is only for CI. You want scripts/setup."
+
+as_root() { if [ "$(id -u)" -eq 0 ]; then "$@"; else sudo "$@"; fi; }
+
+packages=()
+for package in binutils clang curl git libclang-rt-18-dev lld podman python3 xz-utils; do
+    dpkg-query --show --showformat='${Status}' "$package" 2>/dev/null | grep -c '^install ok' >/dev/null ||
+        packages+=("$package")
+done
+if [ "${#packages[@]}" -gt 0 ]; then
+    say "Installing ${packages[*]}"
+    as_root apt-get update --quiet=2
+    as_root env DEBIAN_FRONTEND=noninteractive apt-get install --quiet=2 --yes --no-install-recommends "${packages[@]}"
+fi
+
+# Tests of a full disk mount a small file system in a user namespace, which Ubuntu 24.04 forbids.
+if [ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]; then
+    as_root sysctl --write kernel.apparmor_restrict_unprivileged_userns=0
+fi
+unshare --user --map-root-user --mount true || die "user namespaces do not work here"
