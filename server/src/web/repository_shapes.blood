@@ -22,7 +22,8 @@ pub struct RepositoryShape {
     pub private: bool,
     pub fork: bool,
     pub template: bool,
-    pub parent: Option<Never>,
+    /// What it is a fork of, for whoever may read that too. Its own `parent` is null.
+    pub parent: Option<std.json.Value>,
     pub mirror: bool,
     /// In KiB, as last measured.
     pub size: i64,
@@ -145,21 +146,45 @@ priv fn owner_shape(who: bs.access.Subject, r: bs.repositories.Repository, site:
     }, "", site)
 }
 
-pub fn show_repository(call: httpd.Call, who: bs.access.Subject, r: bs.repositories.Repository) -> RepositoryShape needs { bs.accounts.Accounts, Front } fails { bs.accounts.Problem } {
-    let site = site_url(call)
-    repository_shape(r, owner_shape(who, r, site)?, site)
+pub fn show_repository(call: httpd.Call, who: bs.access.Subject, r: bs.repositories.Repository) -> RepositoryShape
+needs { bs.accounts.Accounts, bs.forks.Forks, Front } fails { Refusal, bs.accounts.Problem } {
+    show_repositories(call, who, [r.clone()])?[0].clone()
 }
 
 /// As [[show_repository]] for many, asking once for each owner.
-pub fn show_repositories(call: httpd.Call, who: bs.access.Subject, all: [bs.repositories.Repository]) -> Vec<RepositoryShape> needs { bs.accounts.Accounts, Front } fails { bs.accounts.Problem } {
+pub fn show_repositories(call: httpd.Call, who: bs.access.Subject, all: [bs.repositories.Repository]) -> Vec<RepositoryShape>
+needs { bs.accounts.Accounts, bs.forks.Forks, Front } fails { Refusal, bs.accounts.Problem } {
     let site = site_url(call)
     let owners: Map<i64, UserShape> = Map.new()
     let out: Vec<RepositoryShape> = []
-    for r in all {
-        if !owners.contains(r.owner_id) { owners.insert(r.owner_id, owner_shape(who, r, site)?) }
-        let .Some(owner) = owners.lookup(r.owner_id) else { continue }
-        out.push(repository_shape(r, owner, site))
+    let families = from_repositories(try bs.forks.Forks.families(who, [r.id for r in all]))?
+    let parents: Vec<bs.repositories.Repository> = []
+    for f in families { if f.parent is .Some(p) { parents.push(p.clone()) } }
+    let above = from_repositories(try bs.forks.Forks.families(who, [p.id for p in parents]))?
+    for r in all { out.push(shape_in_family(who, r, families, mut owners, site)?) }
+    for i in 0..out.len() {
+        // One for each, in the same order.
+        let .Some(p) = families[i].parent else { continue }
+        out[i].parent = as_value(shape_in_family(who, p, above, mut owners, site)?)
     }
+    out
+}
+
+priv fn shape_in_family(who: bs.access.Subject, r: bs.repositories.Repository, families: [bs.forks.Family], mut owners: Map<i64, UserShape>, site: str) -> RepositoryShape
+needs { bs.accounts.Accounts, Front } fails { bs.accounts.Problem } {
+    if !owners.contains(r.owner_id) { owners.insert(r.owner_id, owner_shape(who, r, site)?) }
+    let shape = repository_shape(r, owners.lookup(r.owner_id) ?? owner_shape(who, r, site)?, site)
+    for f in families {
+        if f.id != r.id { continue }
+        shape.fork = f.parent is .Some(_)
+        shape.forks_count = f.forks
+    }
+    shape
+}
+
+/// A shape cannot have itself as a field.
+priv fn as_value(shape: RepositoryShape) -> Option<std.json.Value> {
+    let out: Option<std.json.Value> = .Some(std.json.decode<std.json.Value>(std.json.encode(shape)) catch { std.json.Bad { .. } => return .None })
     out
 }
 

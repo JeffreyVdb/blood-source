@@ -1,0 +1,160 @@
+/// Forks: who has one, and bringing them up to date with their original.
+/// docs/ISSUES-AND-MERGE-REQUESTS.md says how they work.
+namespace bs.forks
+
+/// What somebody may know of the relatives of a repository. An original that they may not read is not
+/// there, as if the repository were no fork, and neither are such forks.
+@derive(Eq, Show)
+pub struct Family {
+    pub id: i64,
+    pub parent: Option<bs.repositories.Repository>,
+    pub forks: i64,
+}
+
+/// How a branch of a fork stands to the same branch of its original.
+@derive(Eq, Show)
+pub struct Standing {
+    pub branch: str,
+    /// The commit of the original.
+    pub theirs: str,
+    /// The commit of the fork. `None` if it does not have the branch yet.
+    pub ours: Option<str>,
+    /// Commits that only the fork has. With any of them, it cannot simply follow.
+    pub ahead: u64,
+    /// Commits that only the original has.
+    pub behind: u64,
+}
+
+@derive(Eq, Show)
+pub enum Failure {
+    /// The repository is no fork, or the subject may not read the original. Both sound the same.
+    NotAFork,
+    /// The original has no such branch.
+    NoBranch,
+    /// The fork has commits of its own there.
+    Diverged,
+    /// The original is private now and the fork is public.
+    OriginalPrivate,
+    Repository(bs.repositories.Failure),
+    Push(bs.pushes.Failure),
+}
+
+pub service Forks {
+    /// Copies the repository. See [[bs.repositories.create_fork]].
+    fn create(who: bs.access.Subject, original: i64, wish: bs.repositories.NewFork) -> bs.repositories.Repository fails { bs.repositories.Failure };
+    /// One for each of `ids`, in their order. The caller may read these.
+    fn families(who: bs.access.Subject, ids: Vec<i64>) -> Vec<Family> fails { bs.repositories.Failure };
+    /// `None` is the default branch of the fork.
+    fn compare(who: bs.access.Subject, fork: i64, branch: Option<str>) -> Standing fails { Failure };
+    /// Moves the branch of the fork to where the original has it, if that loses nothing, or creates it.
+    /// It is a push of `who`, so the rules for branches hold. Answers how it was before.
+    fn sync(who: bs.access.Subject, fork: i64, branch: Option<str>) -> Standing fails { Failure };
+}
+
+priv bundle Parts = { sql.Db, bs.repositories.Storage, bs.repositories.Copies, bs.pushes.Pushes, bs.secrets.Secrets, std.sys.Clock }
+
+pub layer Forks.Live: Forks needs { Parts } {
+    fn create(who: bs.access.Subject, original: i64, wish: bs.repositories.NewFork) -> bs.repositories.Repository fails { bs.repositories.Failure } {
+        bs.repositories.create_fork(who, original, wish)?
+    }
+    fn families(who: bs.access.Subject, ids: Vec<i64>) -> Vec<Family> fails { bs.repositories.Failure } {
+        families_of(who, ids) catch { e => fail bs.repositories.Failure.Database(e) }
+    }
+    fn compare(who: bs.access.Subject, fork: i64, branch: Option<str>) -> Standing fails { Failure } { stand(who, pair_of(who, fork, .ReadRepository)?, branch)? }
+    fn sync(who: bs.access.Subject, fork: i64, branch: Option<str>) -> Standing fails { Failure } { follow(who, fork, branch)? }
+}
+
+@derive(sql.Row, Copy)
+priv struct Link { id: i64, fork_of: Option<i64> }
+@derive(sql.Row, Copy)
+priv struct Count { fork_of: i64, forks: i64 }
+
+priv fn families_of(who: bs.access.Subject, ids: [i64]) -> Vec<Family> needs { sql.Db } fails { sql.Error } {
+    if ids.is_empty() { return [] }
+    let these = sql"${ids[0]}"
+    for id in ids[1..ids.len()] { these = sql"$these, $id" }
+    let links = sql"SELECT id, fork_of FROM repositories WHERE id IN ($these) AND fork_of IS NOT NULL".query_as<Link>()?
+    let counts = sql"SELECT r.fork_of, count(*) AS forks FROM repositories r
+        WHERE r.fork_of IN ($these) AND ${bs.access.visible_repositories(who)} GROUP BY r.fork_of".query_as<Count>()?
+    let out: Vec<Family> = []
+    for id in ids {
+        let family = Family { id, parent: .None, forks: 0 }
+        if links.find({ l => l.id == id }) is .Some(l) && l.fork_of is .Some(original) { family.parent = readable(who, original)? }
+        if counts.find({ c => c.fork_of == id }) is .Some(c) { family.forks = c.forks }
+        out.push(family)
+    }
+    out
+}
+
+priv fn readable(who: bs.access.Subject, id: i64) -> Option<bs.repositories.Repository> needs { sql.Db } fails { sql.Error } {
+    let .Some(k) = bs.repositories.look_up(who, id)? else { return .None }
+    if bs.access.decide(who, .ReadRepository, .Repository(k.facts)) == .Allow { .Some(k.repository.clone()) } else { .None }
+}
+
+priv struct Pair { fork: bs.repositories.Repository, original: bs.repositories.Repository }
+
+priv fn database(e: sql.Error) -> Failure { Failure.Repository(.Database(e)) }
+
+/// Both, if `who` may do `action` to the fork and read the original.
+priv fn pair_of(who: bs.access.Subject, fork: i64, action: bs.access.Action) -> Pair needs { sql.Db } fails { Failure } {
+    let found = bs.repositories.look_up(who, fork) catch { e => fail database(e) }
+    let .Some(k) = found else { fail Failure.Repository(.NotFound) }
+    match bs.access.decide(who, action, .Repository(k.facts)) {
+        .Allow => (),
+        .Hide => fail Failure.Repository(.NotFound),
+        .Refuse(reason) => fail Failure.Repository(.Refused(reason)),
+    }
+    let link = sql"SELECT id, fork_of FROM repositories WHERE id = $fork".query_opt<Link>() catch { e => fail database(e) }
+    let .Some(l) = link else { fail Failure.Repository(.NotFound) }
+    let .Some(id) = l.fork_of else { fail Failure.NotAFork }
+    let original = readable(who, id) catch { e => fail database(e) }
+    Pair { fork: k.repository.clone(), original: original ?? fail Failure.NotAFork }
+}
+
+priv fn target_of(repository: i64, name: str) -> Option<str> needs { sql.Db } fails { Failure } {
+    sql"SELECT target FROM refs WHERE repository_id = $repository AND name = $name".scalar_opt<str>() catch { e => fail database(e) }
+}
+
+priv fn stand(who: bs.access.Subject, p: Pair, wanted: Option<str>) -> Standing needs { sql.Db, bs.repositories.Copies } fails { Failure } {
+    let branch = p.fork.default_branch.clone()
+    if wanted is .Some(name) { branch = name.clone() }
+    let theirs = target_of(p.original.id, "refs/heads/$branch")? ?? fail Failure.NoBranch
+    let ours = target_of(p.fork.id, "refs/heads/$branch")?
+    // Only possible if both were empty when the fork was made.
+    if p.fork.object_format != p.original.object_format {
+        fail Failure.Push(.OtherFormat { is: p.fork.object_format, sent: p.original.object_format })
+    }
+    if ours == .Some(theirs.clone()) { return Standing { branch, theirs, ours, ahead: 0, behind: 0 } }
+    let apart = bs.repositories.Copies.distance(p.fork.storage_key, ours, p.original.storage_key, theirs) catch { e => fail from_copy(e) }
+    Standing { branch, theirs, ours, ahead: apart.ahead, behind: apart.behind }
+}
+
+priv fn from_copy(e: bs.repositories.CopyFailed) -> Failure {
+    Failure.Repository(match e {
+        // Somebody changed or deleted it a moment ago, so asking again gives the right answer.
+        .Busy | .Gone => .Busy,
+        .DiskFull => .DiskFull,
+        .Broken { reason } => .Storage { reason: reason.clone() },
+    })
+}
+
+priv fn follow(who: bs.access.Subject, fork: i64, wanted: Option<str>) -> Standing needs { Parts } fails { Failure } {
+    let p = pair_of(who, fork, .WriteRepository)?
+    let s = stand(who, p, wanted)?
+    if s.ahead > 0 { fail Failure.Diverged }
+    if s.ours == .Some(s.theirs.clone()) { return s }
+    keep_secret(p)?
+    bs.repositories.Copies.bring(p.original.storage_key, p.fork.storage_key, s.branch, s.theirs) catch { e => fail from_copy(e) }
+    // Copying takes a while. The original can have become private, and the fork public.
+    keep_secret(pair_of(who, fork, .WriteRepository)?)?
+    let change = bs.pushes.Change { name: "refs/heads/${s.branch}", old: s.ours.clone(), new: .Some(s.theirs.clone()) }
+    let _ = bs.pushes.Pushes.change_refs(who, fork, [change]) catch { e => fail Failure.Push(e) }
+    s
+}
+
+/// The commits of a private original may only go where they can never become public.
+priv fn keep_secret(p: Pair) needs { sql.Db } fails { Failure } {
+    if !p.original.is_private { return }
+    let marked = sql"UPDATE repositories SET stays_private = 1 WHERE id = ${p.fork.id} AND is_private = 1".exec() catch { e => fail database(e) }
+    if marked == 0 { fail Failure.OriginalPrivate }
+}

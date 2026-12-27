@@ -1802,6 +1802,10 @@ msgctxt "errors.agent-beyond-person"
 msgid "An agent can only be where its person is a member, and with no higher role."
 msgstr ""
 
+msgctxt "errors.already-forked"
+msgid "There is a fork of this repository in this place already."
+msgstr ""
+
 msgctxt "errors.already-member"
 msgid "The account is a member already."
 msgstr ""
@@ -1820,6 +1824,10 @@ msgstr ""
 
 msgctxt "errors.bad-branch-name"
 msgid "This cannot be the name of a branch."
+msgstr ""
+
+msgctxt "errors.bad-checks"
+msgid "There can be at most 100 checks, each with a name of 1 to 255 bytes."
 msgstr ""
 
 msgctxt "errors.bad-collaborator"
@@ -1848,6 +1856,10 @@ msgctxt "errors.bad-field"
 msgid "The field {field} is missing or has the wrong type."
 msgstr ""
 
+msgctxt "errors.bad-file-patterns"
+msgid "Separate the patterns of files by semicolons, at most 50 of them with 4096 bytes together. * stands for anything but /, and ** for anything. Question marks, brackets, braces and backslashes are not possible."
+msgstr ""
+
 msgctxt "errors.bad-invitation"
 msgid "This invitation is not valid. It may have expired or been used. Ask for a new one."
 msgstr ""
@@ -1862,6 +1874,10 @@ msgstr ""
 
 msgctxt "errors.bad-path"
 msgid "No file can have this path."
+msgstr ""
+
+msgctxt "errors.bad-pattern"
+msgid "This cannot be a name or pattern of branches. * stands for anything but /, and ** for anything. Question marks, brackets, braces and backslashes are not possible."
 msgstr ""
 
 msgctxt "errors.bad-receiver"
@@ -1946,6 +1962,26 @@ msgctxt "errors.branch-in-the-way"
 msgid "Another branch is in the way. If one is called “fix”, no other can begin with “fix/”."
 msgstr ""
 
+msgctxt "errors.branch-protected.create"
+msgid "A rule protects branches of this name, and you may not create one. Choose another name."
+msgstr ""
+
+msgctxt "errors.branch-protected.delete"
+msgid "This branch is protected, and you may not delete it."
+msgstr ""
+
+msgctxt "errors.branch-protected.files"
+msgid "This branch is protected, and some of these files cannot be changed in it."
+msgstr ""
+
+msgctxt "errors.branch-protected.force"
+msgid "This branch is protected, and its history cannot be rewritten."
+msgstr ""
+
+msgctxt "errors.branch-protected.push"
+msgid "This branch is protected, and you may not change it directly. Use another branch and open a merge request."
+msgstr ""
+
 msgctxt "errors.busy.anything"
 msgid "The server is busy. Try again in a moment."
 msgstr ""
@@ -1974,12 +2010,24 @@ msgctxt "errors.default-branch-stays"
 msgid "The default branch cannot be deleted. Make another one the default first."
 msgstr ""
 
+msgctxt "errors.disk-full"
+msgid "The disk of the server has no room for this. Ask an administrator of this server."
+msgstr ""
+
 msgctxt "errors.email-taken"
 msgid "This email address is already in use."
 msgstr ""
 
 msgctxt "errors.expiry-in-the-past"
 msgid "The end of its validity has to be in the future."
+msgstr ""
+
+msgctxt "errors.fork-diverged"
+msgid "This branch has commits that the original does not have, so it cannot simply follow. Merge the two with Git and push."
+msgstr ""
+
+msgctxt "errors.fork-stays-private"
+msgid "This repository has commits of a private one, so it can never be public."
 msgstr ""
 
 msgctxt "errors.higher-role"
@@ -2083,6 +2131,10 @@ msgctxt "errors.no-provider"
 msgid "This server has no identity provider."
 msgstr ""
 
+msgctxt "errors.no-roles-here"
+msgid "Only the repository of an organisation can have roles in a rule."
+msgstr ""
+
 msgctxt "errors.no-such-account"
 msgid "There is no such account."
 msgstr ""
@@ -2103,12 +2155,20 @@ msgctxt "errors.not-a-file"
 msgid "This is a directory or a submodule, or a part of the path is a file."
 msgstr ""
 
+msgctxt "errors.not-a-fork"
+msgid "This repository is not a fork, or you may not see the original."
+msgstr ""
+
 msgctxt "errors.not-found"
 msgid "This does not exist, or you do not have permission to see it."
 msgstr ""
 
 msgctxt "errors.not-in-person"
 msgid "Sign in to do this. A token or a key is not enough."
+msgstr ""
+
+msgctxt "errors.original-private"
+msgid "The original is private and this fork is public. Everybody would see the new commits, so nothing was copied."
 msgstr ""
 
 msgctxt "errors.other-site"
@@ -2125,6 +2185,10 @@ msgstr ""
 
 msgctxt "errors.outdated.ref"
 msgid "The branch or tag has changed in the meantime. Look at it again and retry."
+msgstr ""
+
+msgctxt "errors.own-fork"
+msgid "A fork has to belong to somebody else than the original. To work on your own repository, make a branch."
 msgstr ""
 
 #. {count} is a number of repositories.
@@ -2180,6 +2244,10 @@ msgstr ""
 
 msgctxt "errors.request-too-slow"
 msgid "The request took too long to arrive."
+msgstr ""
+
+msgctxt "errors.rule-exists"
+msgid "There is a rule for this name or pattern already. Change that one."
 msgstr ""
 
 msgctxt "errors.server-failed"

@@ -50,7 +50,7 @@ test "the id of a route stays within its subject" {
     for r in bs.web.signin.routes() { assert r.id > 0 && r.id < IDS }
 }
 
-bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.secrets.Secrets.Testing, bs.vcs.Sys }
+bundle TestMachine = { std.sys.Host, std.os.Libc, csqlite.Sys, bs.assets.Packed, httpd.Io.Memory, std.Log.Null, bs.ops.Disk, bs.secrets.Secrets.Testing, bs.vcs.Sys }
 
 /// For [[bs.vcs.Engine.Of]] in tests of routes. It is not looked at before something needs Git.
 pub fn usual_git() -> bs.vcs.Found { bs.vcs.Found { program: "/usr/bin/git", version: bs.vcs.OLDEST, short: 4, long: 4 } }
@@ -144,7 +144,7 @@ priv layer NoDatabase: sql.Db {
 }
 
 /// The routes of `bs.web` with a database that does not answer.
-priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std.sys.Clock, bs.secrets.Secrets, Shared } {
+priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std.sys.Clock, bs.secrets.Secrets, Shared, bs.ops.Disk } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         for r in all_routes() { b.add(r.method, r.path, r.id, r.policy)? }
     }
@@ -157,6 +157,8 @@ priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In("/"), bs.activity.Activity.Live,
             bs.people.People.Live,
             bs.oversight.Oversight.Live,
+            bs.protection.Protections.Live, bs.statuses.Statuses.Live,
+            bs.repositories.Copies.On(bs.store.Layout.new("/nonexistent")), bs.forks.Forks.Live,
         } { answer(mut call)? }
     }
 }

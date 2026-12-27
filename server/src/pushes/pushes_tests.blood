@@ -100,6 +100,8 @@ priv layer PretendGit: Git needs { Pretend } {
         let s = Pretend.look(path)
         s.targets.len() > 0 || !Pretend.kept(path).is_empty()
     }
+    fn changed_paths(path: str, quarantine: Option<str>, old: Option<str>, new: str) -> Vec<str> fails { GitFailed } { [] }
+    fn parting(path: str, quarantine: Option<str>, a: str, b: str) -> Option<str> fails { GitFailed } { .None }
     fn change(path: str, changes: [Change]) fails { GitFailed } {
         broken(path, "change")?
         for c in changes { if !Pretend.change(path, 0, c) { fail GitFailed { reason: "changed" } } }

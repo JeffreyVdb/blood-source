@@ -126,7 +126,6 @@ pub enum Code {
     NoLabels,
     NoTemplates,
     NoMirrors,
-    NoForks,
     NotYet { what: Feature },
     YearOrDay,
     BadDay,
@@ -159,6 +158,34 @@ pub enum Code {
     NoMergePatch,
     BadRefKind,
     BadArchive,
+
+    // Protected branches
+    BranchProtected { from: Guarded },
+    RuleExists,
+    BadPattern,
+    BadFilePatterns,
+    BadChecks,
+    /// `field` is a name of ours in the API.
+    NotEnforced { field: str },
+    /// Two fields that mean the same have two values.
+    SameSwitch { one: str, other: str },
+    NoRolesHere,
+    BadRuleOrder,
+
+    // Forks
+    ForkStaysPrivate,
+    AlreadyForked,
+    OwnFork,
+    DiskFull,
+    NotAFork,
+    ForkDiverged,
+    OriginalPrivate,
+
+    // Checks of commits
+    BadCheckState,
+    BadCheckName { most: u64 },
+    BadCheckAddress { most: u64 },
+    TooManyChecks { most: u64 },
 
     // Files
     NoSuchFile,
@@ -320,7 +347,6 @@ pub fn Code.said(c: Code) -> Said {
         .NoLabels => said("no-labels", "There are no labels yet. Leave issue_labels out."),
         .NoTemplates => said("no-template-repositories", "There are no template repositories. Leave template out."),
         .NoMirrors => said("no-mirrors", "There are no mirrors yet. Leave mirror_interval out."),
-        .NoForks => said("no-forks", "Blood Source cannot fork yet. Create a repository and push to it."),
         .NotYet { what } => {
             let term = what.term()
             said_with("not-there-yet", [("what", .Word(term.code.clone()))], "Blood Source does not have ${term.english} yet. Leave the field out.")
@@ -361,6 +387,35 @@ pub fn Code.said(c: Code) -> Said {
         .NoMergePatch => said("no-merge-patch", "A merge commit has no patch. Ask for .diff to see what it changed against its first parent."),
         .BadRefKind => said("bad-ref-kind", "The parameter kind can be branch or tag."),
         .BadArchive => said("bad-archive", "An archive can be a .zip or a .tar.gz."),
+
+        // Protected branches
+        .BranchProtected { from } => {
+            let term = from.term()
+            said_with("branch-protected", [("from", .Word(term.code.clone()))], term.english)
+        },
+        .RuleExists => said("rule-exists", "There is a rule for this name or pattern already. Change that one."),
+        .BadPattern => said("bad-pattern", "This cannot be a name or pattern of branches. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \\ are not possible."),
+        .BadFilePatterns => said("bad-file-patterns", "The patterns of files have to be separated by ;, at most 50 of them with 4096 bytes together. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \\ are not possible."),
+        .BadChecks => said("bad-checks", "There can be at most 100 checks, each with a name of 1 to 255 bytes."),
+        .NotEnforced { field } => said_with("rule-not-enforced", [("field", .Word(field.clone()))], "Blood Source cannot enforce $field yet, so nothing was saved. Switch it off or leave it out."),
+        .SameSwitch { one, other } => said_with("fields-contradict", [("one", .Word(one.clone())), ("other", .Word(other.clone()))], "The fields $one and $other mean the same, so they cannot have different values."),
+        .NoRolesHere => said("no-roles-here", "Only the repository of an organisation can have teams in a rule: Owners, Writers or Readers."),
+        .BadRuleOrder => said("bad-rule-order", "The order has to name rules of this repository, each once."),
+
+        // Forks
+        .ForkStaysPrivate => said("fork-stays-private", "This repository has commits of a private one, so it can never be public."),
+        .AlreadyForked => said("already-forked", "There is a fork of this repository in this place already."),
+        .OwnFork => said("own-fork", "A fork has to belong to somebody else than the original. To work on your own repository, make a branch."),
+        .DiskFull => said("disk-full", "The disk of the server has no room for this. Ask an administrator of this server."),
+        .NotAFork => said("not-a-fork", "This repository is not a fork, or you may not see the original."),
+        .ForkDiverged => said("fork-diverged", "This branch has commits that the original does not have, so it cannot simply follow. Merge the two with Git and push."),
+        .OriginalPrivate => said("original-private", "The original is private and this fork is public. Everybody would see the new commits, so nothing was copied."),
+
+        // Checks of commits
+        .BadCheckState => said("bad-check-state", "The state can be pending, success, error, failure, warning or skipped."),
+        .BadCheckName { most } => said_with("bad-check-name", [("most", .Count(most.to_i64()))], "The context can have at most $most bytes on one line."),
+        .BadCheckAddress { most } => said_with("bad-check-address", [("most", .Count(most.to_i64()))], "The field target_url has to be an address that begins with https:// or http://, with at most $most bytes and no spaces."),
+        .TooManyChecks { most } => said_with("too-many-checks", [("most", .Count(most.to_i64()))], "One commit can have at most $most different contexts."),
 
         // Files
         .NoSuchFile => said("no-such-file", "There is no such file."),

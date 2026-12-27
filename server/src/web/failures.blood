@@ -37,8 +37,10 @@ pub fn refusal_of_repository(f: bs.repositories.Failure) -> Refusal {
     match f {
         .NotFound => missing(),
         .Refused(reason) => refusal_of_reason(reason),
-        .BadName(_) | .TooLong { .. } | .BadWebsite | .BadBranch | .NoSuchBranch | .BadReceiver | .BadCollaborator => refuse(422, code),
-        .NameTaken => refuse(409, code),
+        .BadName(_) | .TooLong { .. } | .BadWebsite | .BadBranch | .NoSuchBranch | .BadReceiver | .BadCollaborator | .StaysPrivate | .OwnFork => refuse(422, code),
+        .NameTaken | .AlreadyForked => refuse(409, code),
+        .Busy => Refusal { status: 503, code, wait: .Some(5) },
+        .DiskFull => Refusal { status: 507, code, reason: .Some("there is no room on the disk for a copy of a repository") },
         .NoSuchAccount => refuse(404, code),
         .Storage { reason } => broken(reason),
         .Database(e) => refusal_of_database(e),
@@ -50,7 +52,7 @@ pub fn refusal_of_push(f: bs.pushes.Failure) -> Refusal {
     match f {
         .NotFound => missing(),
         .Refused(reason) => refusal_of_reason(reason),
-        .ReservedRef { .. } => refuse(403, code),
+        .ReservedRef { .. } | .Protected { .. } => refuse(403, code),
         .BadRef { .. } => refuse(422, code),
         .TwiceInOne { .. } => refuse(422, code),
         .BadTarget { .. } => refuse(422, code),

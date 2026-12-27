@@ -27,6 +27,18 @@ pub layer Git.Real: Git needs { bs.vcs.VersionControl } {
         let all = bs.vcs.VersionControl.packed_refs(bs.vcs.Repository.at(path)) catch { e => fail failed(e) }
         !all.is_empty()
     }
+    fn changed_paths(path: str, quarantine: Option<str>, old: Option<str>, new: str) -> Vec<str> fails { GitFailed } {
+        let repo = bs.vcs.Repository { dir: path.clone(), incoming: quarantine.clone() }
+        let from: Option<bs.vcs.ObjectId> = match old { .Some(id) => .Some(object_of(id)?), .None => .None }
+        let to = object_of(new)?
+        bs.vcs.VersionControl.changed_paths(repo, from, to) catch { e => fail failed(e) }
+    }
+    fn parting(path: str, quarantine: Option<str>, a: str, b: str) -> Option<str> fails { GitFailed } {
+        let repo = bs.vcs.Repository { dir: path.clone(), incoming: quarantine.clone() }
+        let (one, other) = (object_of(a)?, object_of(b)?)
+        let found = bs.vcs.VersionControl.merge_base(repo, one, other) catch { e => fail failed(e) }
+        if found is .Some(id) { .Some(id.hex()) } else { .None }
+    }
     fn change(path: str, changes: [Change]) fails { GitFailed } {
         let all: Vec<bs.vcs.RefChange> = []
         for c in changes {

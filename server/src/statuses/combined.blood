@@ -21,3 +21,17 @@ pub fn latest(repository: i64, commit: str) -> Vec<Status> needs { sql.Db } fail
             AND id = (SELECT max(l.id) FROM commit_statuses l WHERE l.repository_id = s.repository_id AND l.commit_id = s.commit_id AND l.context = s.context)
         ORDER BY context")?
 }
+
+/// Whether a check that says this does not stand in the way of a merge.
+pub fn is_passed(state: str) -> bool { state == "success" || state == "skipped" || state == "warning" }
+
+/// The longest name of a check, in bytes.
+pub const MOST_CONTEXT: u64 = 255
+
+/// What these say together: the worst of them. Empty if there are none. What was skipped is in nobody's way.
+pub fn together(all: [Status]) -> str {
+    if all.is_empty() { return "" }
+    for bad in ["error", "failure"] { if all.any({ s => s.state == bad }) { return "failure" } }
+    for word in ["pending", "warning"] { if all.any({ s => s.state == word }) { return word.clone() } }
+    "success"
+}

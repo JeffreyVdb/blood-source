@@ -2,6 +2,22 @@
 /// words of its own for them.
 namespace bs.errors
 
+// Protected branches
+
+/// What a protected branch does not allow. The English is the whole sentence.
+@derive(Copy, Eq, Show)
+pub enum Guarded { Push, Create, Force, Delete, Files }
+
+pub fn Guarded.term(g: Guarded) -> Term {
+    match g {
+        .Push => term("push", "This branch is protected, and you may not change it directly. Use another branch and open a merge request."),
+        .Create => term("create", "A rule protects branches of this name, and you may not create one. Choose another name."),
+        .Force => term("force", "This branch is protected, and its history cannot be rewritten."),
+        .Delete => term("delete", "This branch is protected, and you may not delete it."),
+        .Files => term("files", "This branch is protected, and some of these files cannot be changed in it."),
+    }
+}
+
 /// What there can be too many of.
 @derive(Copy, Eq, Show)
 pub enum Things { Agents, EmailAddresses }

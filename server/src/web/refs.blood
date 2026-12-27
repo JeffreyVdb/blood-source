@@ -42,7 +42,7 @@ pub fn handle(mut call: httpd.Call, wide_id: u32) needs { bs.web.Services } fail
             let found = existing(at, branch_at(call)?)?
             let authors = bs.web.Authors.new(bs.web.site_url(call))
             let commit = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [found.target]))?
-            bs.web.reply_json(mut call, 200, branch_shape(at, found, commit[0], mut authors)?)?
+            bs.web.reply_json(mut call, 200, branch_shape(at, found, commit[0], standings(at, [found.name.short()])?[0], mut authors)?)?
         },
         RENAME_BRANCH => rename_branch(mut call, at)?,
         DELETE_BRANCH => {
@@ -98,7 +98,7 @@ priv fn page_of(mut call: httpd.Call, at: bs.web.At, prefix: str) -> Vec<bs.vcs.
     bs.web.on_page(shown, page)
 }
 
-/// `Branch`. Protecting branches comes later, so everybody who may write may push to all of them.
+/// `Branch`. What a merge needs is for everybody who may read, which rule says so for those who may write.
 @derive(std.Json)
 priv struct BranchShape {
     name: str,
@@ -112,12 +112,24 @@ priv struct BranchShape {
     effective_branch_protection_name: str,
 }
 
-priv fn branch_shape(at: bs.web.At, r: bs.vcs.Ref, c: bs.vcs.Commit, mut authors: bs.web.Authors) -> BranchShape needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
-    let may = at.it.permission.includes(.Write) && at.it.archived_at is .None
-    BranchShape {
-        name: r.name.short(), commit: bs.web.payload_commit(at.it, c, mut authors)?, protected: false, required_approvals: 0,
-        enable_status_check: false, status_check_contexts: [], user_can_push: may, user_can_merge: may, effective_branch_protection_name: "",
+priv fn branch_shape(at: bs.web.At, r: bs.vcs.Ref, c: bs.vcs.Commit, s: bs.protection.Standing, mut authors: bs.web.Authors) -> BranchShape
+needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let out = BranchShape {
+        name: r.name.short(), commit: bs.web.payload_commit(at.it, c, mut authors)?, protected: s.rule is .Some(_), required_approvals: 0,
+        enable_status_check: false, status_check_contexts: [], user_can_push: s.may_push, user_can_merge: s.may_merge, effective_branch_protection_name: "",
     }
+    if s.rule is .Some(rule) {
+        out.required_approvals = rule.approvals
+        out.enable_status_check = rule.needs_checks
+        out.status_check_contexts = rule.checks.clone()
+        if at.it.permission.includes(.Write) { out.effective_branch_protection_name = rule.pattern.clone() }
+    }
+    out
+}
+
+/// What the rules say about these branches.
+priv fn standings(at: bs.web.At, names: Vec<str>) -> Vec<bs.protection.Standing> needs { bs.protection.Protections } fails { bs.web.Refusal } {
+    bs.web.from_work(try bs.protection.Protections.standings(at.who, at.it.id, names))?
 }
 
 priv fn list_branches(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
@@ -125,7 +137,8 @@ priv fn list_branches(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Servic
     let commits = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [r.target for r in refs]))?
     let authors = bs.web.Authors.new(bs.web.site_url(call))
     let out: Vec<BranchShape> = []
-    for i in 0..refs.len() { out.push(branch_shape(at, refs[i], commits[i], mut authors)?) }
+    let rules = standings(at, [r.name.short() for r in refs])?
+    for i in 0..refs.len() { out.push(branch_shape(at, refs[i], commits[i], rules[i], mut authors)?) }
     bs.web.reply_json(mut call, 200, out)?
 }
 
@@ -142,7 +155,7 @@ priv fn create_branch(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Servic
     let commit = bs.web.from_git(try bs.vcs.VersionControl.commits(at.git, [from.commit]))?
     let authors = bs.web.Authors.new(bs.web.site_url(call))
     let now = bs.vcs.Ref { name, target: from.commit, kind: .Commit, commit: .Some(from.commit) }
-    bs.web.reply_json(mut call, 201, branch_shape(at, now, commit[0], mut authors)?)?
+    bs.web.reply_json(mut call, 201, branch_shape(at, now, commit[0], standings(at, [now.name.short()])?[0], mut authors)?)?
 }
 
 /// Fails with 409 if `name` is there, or if something is that it cannot be beside: a file and a
@@ -183,6 +196,10 @@ priv fn rename_branch(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Servic
         // Asked before anything changes: whoever may only push cannot change the settings.
         let _ = bs.web.from_repositories(try bs.repositories.Repositories.get(at.who, at.it.id, .AdminRepository))?
         require_free(at, name) catch { r => fail for_renaming(r) }
+        // The rules would stop the last step, when the others are done.
+        let rules = standings(at, [old.name.short(), name.short()])?
+        if !rules[0].may_delete { fail bs.web.refuse(403, .BranchProtected { from: .Delete }) }
+        if !rules[1].may_push { fail bs.web.refuse(403, .BranchProtected { from: .Create }) }
         change(at, [made(name, old.target)])?
         let settings = bs.repositories.Change { default_branch: .Some(name.short()) }
         let _ = bs.web.from_repositories(try bs.repositories.Repositories.update(at.who, at.it.id, settings))?

@@ -159,7 +159,10 @@ CREATE TABLE protected_branches (
     priority              INTEGER NOT NULL,
     push                  TEXT    NOT NULL DEFAULT 'nobody' CHECK (push IN ('nobody', 'writers', 'listed')),
     force_push            TEXT    NOT NULL DEFAULT 'nobody' CHECK (force_push IN ('nobody', 'writers', 'listed')),
+    deletion              TEXT    NOT NULL DEFAULT 'nobody' CHECK (deletion IN ('nobody', 'writers', 'listed')),
     merge                 TEXT    NOT NULL DEFAULT 'writers' CHECK (merge IN ('writers', 'listed')),
+    -- Who may merge although the rule is not met, besides administrators if it does not apply to them.
+    bypass                TEXT    NOT NULL DEFAULT 'nobody' CHECK (bypass IN ('nobody', 'listed')),
     approvals             INTEGER NOT NULL DEFAULT 0 CHECK (approvals >= 0),
     -- 'writers': the approval of anybody who may write counts.
     approve               TEXT    NOT NULL DEFAULT 'writers' CHECK (approve IN ('writers', 'listed')),
@@ -183,7 +186,7 @@ CREATE TABLE protected_branches (
 -- Who is listed for what. Either an account, or a role in the organisation that owns the repository.
 CREATE TABLE protected_branch_lists (
     protection_id INTEGER NOT NULL REFERENCES protected_branches (id) ON DELETE CASCADE,
-    what          TEXT    NOT NULL CHECK (what IN ('push', 'force-push', 'merge', 'approve')),
+    what          TEXT    NOT NULL CHECK (what IN ('push', 'force-push', 'delete', 'merge', 'approve', 'bypass')),
     account_id    INTEGER REFERENCES accounts (id),
     role          TEXT CHECK (role IN ('owner', 'writer', 'reader')),
     CHECK ((account_id IS NULL) <> (role IS NULL))
