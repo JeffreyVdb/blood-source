@@ -62,12 +62,19 @@ Only the holder of `lock` writes. Another process may open the database for read
 **What the start refuses, it leaves as it was.** It looks first and writes after that, so an error that says "Nothing was changed." is true for the whole directory. The order is:
 
 1. The directory and the parts of it that we use belong to us, and neither the group nor others may write to them.
-2. The directory is empty, or has our database or a trace of it. Files of somebody else without a database are refused.
-3. Only then is a missing `lock` created. It has to be an ordinary file of ours with one name, and it is never followed as a link. Its content is written after flock has succeeded.
-4. Under the lock everything is looked at again, and the database has to be ours and not newer than the program.
-5. Now `tmp/` is tidied, and the database is created or updated.
+2. The database and the files beside it (`-wal`, `-shm`, `-journal`) are ordinary files of ours with one name each. See below.
+3. The directory is empty, or has our database or a trace of it. Files of somebody else without a database are refused. Files in `tmp/` are ours only if `lock` has our two lines in it: the name `tmp/new.db` alone proves nothing.
+4. The file `installation`, if there is one, names the same installation as the database.
+5. Only then is a missing `lock` created. It has to be an ordinary file of ours with one name, and it is never followed as a link. Its content is written after flock has succeeded.
+6. Under the lock everything is looked at again, and the database has to be ours and not newer than the program.
+7. `lock` is written and synced. From here on, files in `tmp/` are known to be ours, also after a crash. One write replaces the old text, so the proof is never missing in between.
+8. Now `tmp/` is tidied, and the database is created or updated.
 
-**A lost database is not replaced by an empty one.** `installation` holds the same id as the database and is durable after the first start. If it is there, or a `-wal` file or a snapshot, and the database is not, the start fails and says what to do. If the first start is cut off between the two, the next one writes `installation`. A backup does not need the file, `restore` writes it from the database. `doctor` compares both ids.
+**One database, one directory.** The lock belongs to the directory. If a database had a second name in another data directory, by a hard link or a symbolic one, two servers would each hold a lock and write a log of their own for the same file, and acknowledged changes would be lost. So everything that opens a database in a data directory refuses such a file first: `serve`, `migrate`, `migrate --status`, `backup` and `doctor`. The data directory itself may be a symbolic link, because the lock is then the same file under both names. A bind mount of the database file alone is not noticed.
+
+**A lost database is not replaced by an empty one.** `installation` holds the same id as the database and is durable after the first start. If it is there, or a `-wal` file or a snapshot, and the database is not, the start fails and says what to do. If the first start is cut off between the two, the next one writes `installation`. A backup does not need the file, `restore` writes it from the database.
+
+**A database of another installation is refused.** If `installation` names another id than the database, somebody mixed up two data directories. `serve` and `migrate` then stop before they clean up, copy or migrate anything, and `migrate --status`, `backup` and `doctor` report it. A damaged `installation` is refused as well and not written again from the database, because that would hide such a mix-up. Only `backup` goes on then, with a warning: the database is sound, and a backup is better than none.
 
 **Names are durable, not only content.** Missing parent directories are made one at a time, and the parent of each is synced. SQLite ignores a failed sync of the directory after it created the log, so `pkg/csqlite` syncs it again when it opens a database for writing, and does not open it if that fails.
 

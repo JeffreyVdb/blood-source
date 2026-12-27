@@ -61,6 +61,11 @@ pub fn backup(data: str, directory: str, keep: Option<u64>) -> BackupMade needs 
             next: "$nothing Check the data directory. A server that starts there for the first time fills the database.",
         },
     }
+    match try bs.store.check_instance(data, contents.instance) {
+        .Ok(_) => (),
+        // The database is sound, and a backup of it is better than none.
+        .Err(e) => if e is .BadIdentity { .. } { notes.push("${e.what()} ${e.next()}") } else { fail from_store(e, nothing) },
+    }
     let m = Manifest {
         format: FORMAT,
         program: bs.build_info.VERSION,

@@ -20,6 +20,12 @@ pub enum Error {
     BadLock { path: str },
     /// The directory has no database of Blood Source, and `entry` of somebody else.
     NotAnInstallation { path: str, entry: str },
+    /// The database or a file of SQLite beside it is not a file of this directory alone.
+    BadDatabaseFile { path: str, reason: BadFile },
+    /// The database at `path` belongs to the installation `found`, and the file `identity` names another.
+    OtherInstallation { path: str, found: str, identity: str, named: str },
+    /// The file `installation` at `path` cannot be read as one.
+    BadIdentity { path: str },
     /// There is no database at `path`.
     NoDatabase { path: str },
     /// The database is gone, but something shows that there was one.
@@ -48,6 +54,18 @@ pub enum Error {
     System { doing: str, reason: std.sys.IoError },
 }
 
+/// What is wrong with a file of the database.
+@derive(Copy, Eq, Show)
+pub enum BadFile {
+    SymbolicLink,
+    /// A directory, a pipe or a device.
+    NotAFile,
+    /// It has other names, perhaps in another data directory. That one would have a lock of its own.
+    ManyNames,
+    /// It does not belong to `user`, who owns the data directory.
+    Owner { owner: u32, user: u32 },
+}
+
 /// Why there is no snapshot.
 @derive(Eq, Show)
 pub enum SnapshotReason {
@@ -65,6 +83,14 @@ pub fn Error.what(e: Error) -> str {
         .Locked { path, pid, since } => "The data directory $path is in use by ${holder(pid, since)}. Only one server can use it.",
         .BadLock { path } => "The lock $path is not an ordinary file of this user, or it has a second name elsewhere.",
         .NotAnInstallation { path, entry } => "The directory $path has no database of Blood Source, but ${bs.system.quoted(entry)} is in it.",
+        .BadDatabaseFile { path, reason } => match reason {
+            .SymbolicLink => "$path is a symbolic link. Two data directories could share one database that way, and lose data.",
+            .NotAFile => "$path is not an ordinary file.",
+            .ManyNames => "The file $path has a second name elsewhere (a hard link). Two servers could use it at the same time that way, and lose data.",
+            .Owner { owner, user } => "The file $path belongs to user $owner, but the data directory belongs to user $user.",
+        },
+        .OtherInstallation { path, found, identity, named } => "The database $path belongs to the installation ${bs.system.quoted(found)}, but $identity names $named.",
+        .BadIdentity { path } => "$path is damaged. It says which database belongs here, so nobody can tell whether this is the right one.",
         .NoDatabase { path } => "There is no database at $path.",
         .DatabaseGone { path, trace } => "The database $path is missing or empty, but $trace is still there.",
         .NotOurs { path, application_id } => "The database $path belongs to another program (application id $application_id).",
@@ -90,6 +116,14 @@ pub fn Error.next(e: Error) -> str {
         .Locked { .. } => "Stop the other one first.",
         .BadLock { path } => "Look at $path. If no server is running, move it away.",
         .NotAnInstallation { .. } => "Check the data directory. A new installation needs a new or empty directory.",
+        .BadDatabaseFile { path, reason } => match reason {
+            .SymbolicLink => "Stop every server that uses the file. Then move the real file here, together with its -wal file if it has one. The whole data directory may be a link, but not a file in it.",
+            .NotAFile => "Look at $path. If it is not yours, move it away.",
+            .ManyNames => "Stop every server that uses the file. Find the other name with: find / -xdev -samefile $path. Keep the name that has a -wal file beside it, because that can hold the last changes, and delete the other name. If both have one, copy both directories first.",
+            .Owner { user, .. } => "Look why that is. If the file is the right one, give it to user $user.",
+        },
+        .OtherInstallation { identity, .. } => "Somebody put another database here. Stop the server and look for the right one. If this one is right, move $identity away: the server writes it again.",
+        .BadIdentity { .. } => "Stop the server and check that the database is the right one. If it is, move the damaged file away: the server writes it again.",
         .NoDatabase { .. } => "Check the data directory. The server creates the database when it starts.",
         .DatabaseGone { path, .. } => advise_gone(path),
         .NotOurs { .. } => "Choose another data directory.",
@@ -117,6 +151,7 @@ priv fn Error.left_alone(e: Error) -> bool {
     match e {
         .NotOurs { .. } | .Newer { .. } | .UnknownMigration { .. } | .SkippedMigration { .. } | .ChangedMigration { .. } => true,
         .NotAnInstallation { .. } | .DatabaseGone { .. } | .RestoreUnfinished { .. } | .NotEmpty { .. } | .BadLock { .. } => true,
+        .BadDatabaseFile { .. } | .OtherInstallation { .. } | .BadIdentity { .. } => true,
         .SnapshotFailed { .. } => true,
         _ => false,
     }

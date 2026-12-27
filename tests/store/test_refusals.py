@@ -6,6 +6,8 @@ import signal
 
 import harness as h
 
+SIGNED = "pid 1\nsince 2026-12-27T09:30:00Z\n"
+
 
 def prepared(data):
     status, lines = h.run("write", data, "old", 2, 9)
@@ -107,9 +109,134 @@ def directories_of_others_stay_as_they_are():
         assert os.listdir(top + "/elsewhere") == ["new.db"]
         # What a start leaves that was cut off early is no obstacle.
         data = fresh("early")
-        put(data + "/lock", "")
+        put(data + "/lock", SIGNED)
         put(data + "/tmp/new.db-wal", "half")
         assert h.run("open", data, "base")[0] == 0
+        assert os.listdir(data + "/tmp") == []
+        # Nor is a lock that was not written yet. At that moment nothing else is there.
+        data = fresh("earlier")
+        put(data + "/lock", "")
+        assert h.run("open", data, "base")[0] == 0
+
+
+def files_in_tmp_are_ours_only_with_proof():
+    """The name tmp/new.db alone proves nothing. A refused start leaves nothing that the next one takes
+    for proof."""
+    with h.scratch() as top:
+        def blank(data):
+            h.sqlite3.connect(h.database(data)).execute("PRAGMA user_version = 1").connection.close()
+
+        cases = {
+            "alone": lambda data: None,
+            "empty-lock": lambda data: open(data + "/lock", "w").close(),
+            "empty-database": lambda data: open(h.database(data), "w").close(),
+            "blank-database": blank,
+        }
+        for case, prepare in cases.items():
+            for name in ("new.db", "snapshot.db-wal", "installation"):
+                data = f"{top}/{case}-{name}"
+                os.makedirs(data + "/tmp", 0o700)
+                with open(f"{data}/tmp/{name}", "w") as f:
+                    f.write("somebody's only copy")
+                prepare(data)
+                before = h.state(top)
+                for _ in range(2):
+                    status, lines = h.run("open", data, "base")
+                    assert status == 1 and "NotAnInstallation" in lines[0] and f"tmp/{name}" in lines[1], (case, lines)
+                    assert h.state(top) == before, f"{case}: a refused start changed something"
+
+
+def a_database_with_two_names_is_refused():
+    """Each directory would have a lock of its own, and SQLite a log in each."""
+    with h.scratch() as top:
+        first, second = top + "/first", top + "/second"
+        w = h.Writer("write", first, "a", 2)
+        w.wait_for(lambda lines: len(lines) > 20)
+        os.mkdir(second, 0o700)
+        os.link(h.database(first), h.database(second))
+        seen = len(w.lines)
+        w.wait_for(lambda lines: len(lines) > seen + 50)
+        w.kill()
+        acked = h.acknowledged(w.lines)
+        assert os.path.getsize(h.database(first) + "-wal") > 0
+        text = refused_untouched(second, "base", "ManyNames")
+        assert os.listdir(second) == ["blood-source.db"] and "find / -xdev -samefile" in text, text
+        refused_untouched(first, "base", "ManyNames")
+        h.check_ledger(first, acked)
+        os.remove(h.database(second))
+        assert h.run("open", first, "base")[0] == 0
+        h.check_ledger(first, acked)
+
+
+def links_and_other_things_in_place_of_the_database():
+    with h.scratch() as top:
+        data, away = top + "/data", top + "/away"
+        os.mkdir(away)
+        w = h.Writer("write", data, "a", 2)
+        w.wait_for(lambda lines: len(lines) > 20)
+        w.kill()
+        acked = h.acknowledged(w.lines)
+        for end in ("", "-wal", "-shm"):
+            path, real = h.database(data) + end, f"{away}/file{end}"
+            os.link(path, real)
+            refused_untouched(data, "base", "ManyNames")
+            os.remove(path)
+            for make, wanted in ((lambda: os.symlink(real, path), "SymbolicLink"), (lambda: os.symlink(top + "/nowhere", path), "SymbolicLink"),
+                                 (lambda: os.mkfifo(path), "NotAFile"), (lambda: os.mkdir(path), "NotAFile")):
+                make()
+                refused_untouched(data, "base", wanted)
+                os.rmdir(path) if os.path.isdir(path) and not os.path.islink(path) else os.remove(path)
+            os.rename(real, path)
+        assert not os.path.exists(top + "/nowhere")
+        assert h.run("open", data, "base")[0] == 0
+        h.check_ledger(data, acked)
+
+
+def a_data_directory_may_be_a_link():
+    """Then the lock is the same file under both names."""
+    with h.scratch() as top:
+        real, link = top + "/real", top + "/link"
+        os.mkdir(real, 0o700)
+        os.symlink(real, link)
+        for used, other in ((link, real), (real, link)):
+            w = h.Writer("write", used, os.path.basename(used), 2)
+            w.wait_for(lambda lines: len(lines) > 20)
+            status, lines = h.run("open", other, "base")
+            assert status == 1 and "Locked" in lines[0], lines
+            w.kill()
+            acked = h.acknowledged(w.lines)
+            assert h.run("open", other, "base")[0] == 0
+            h.check_ledger(real, acked)
+
+
+def another_installation_is_refused():
+    """The file `installation` names one, and the database is another. Nothing is cleaned up, migrated or
+    copied before somebody has looked."""
+    with h.scratch() as top:
+        data, other = top + "/data", top + "/other"
+        acked = prepared(data)
+        prepared(other)
+        os.rename(h.database(data), top + "/kept.db")
+        h.shutil.copyfile(h.database(other), h.database(data))
+        with open(data + "/tmp/new.db", "w") as f:
+            f.write("left over")
+        os.rmdir(data + "/snapshots")
+        for which in ("base", "bigger"):
+            text = refused_untouched(data, which, "OtherInstallation")
+            assert h.instance(other)[0] in text and h.instance(data)[1] in text, text
+        os.replace(top + "/kept.db", h.database(data))
+        with open(data + "/installation") as f:
+            good = f.read()
+        # A damaged file could hide the same mix-up, so it is not written again by itself.
+        for bad in ("", good[:20], good.upper(), "something else\n"):
+            with open(data + "/installation", "w") as f:
+                f.write(bad)
+            assert "move the damaged file away" in refused_untouched(data, "bigger", "BadIdentity")
+        os.remove(data + "/installation")
+        assert h.run("open", data, "bigger")[0] == 0
+        with open(data + "/installation") as f:
+            assert f.read() == good
+        h.check_ledger(data, acked)
 
 
 def a_lock_that_is_none_is_never_written():
@@ -195,5 +322,10 @@ if __name__ == "__main__":
         a_lock_that_is_none_is_never_written,
         directories_that_others_can_change_are_refused,
         a_lost_database_is_not_replaced,
+        files_in_tmp_are_ours_only_with_proof,
+        a_database_with_two_names_is_refused,
+        links_and_other_things_in_place_of_the_database,
+        a_data_directory_may_be_a_link,
+        another_installation_is_refused,
         one_server_at_a_time,
     ])

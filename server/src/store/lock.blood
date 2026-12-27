@@ -65,31 +65,73 @@ priv fn take_lock(l: Layout) -> Lock needs { std.sys.Fs, std.sys.Clock, std.os.L
     Lock { fd }
 }
 
-/// Writes down who has the lock. Until then the file can name the one before.
+/// Writes down who has the lock, and returns once that is on disk. Until then the file can name the
+/// one before.
+///
+/// This is also the proof that Blood Source began to use the directory: only with it are files in `tmp`
+/// ours, and may be deleted. So it is written before the first of them, and it is never missing in
+/// between: one write replaces the old text, and line ends fill up what was longer.
 priv fn sign_lock(k: Lock, l: Layout) needs { std.sys.Fs, std.sys.Clock, std.sys.Process } fails { Error } {
     let now = std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns / 1_000_000_000 * 1_000_000_000 })
     try {
-        std.sys.Fs.truncate(k.fd, 0)?
-        let _ = std.sys.Fs.write_at(k.fd, 0, "pid ${std.sys.Process.pid()}\nsince $now\n")?
+        let had = std.sys.Fs.size(k.fd)?
+        // A first start that cannot write all of it leaves an empty file, not one that looks like
+        // somebody else's.
+        errdefer if had == 0 { forget_signature(k) }
+        let text = "pid ${std.sys.Process.pid()}\nsince $now\n"
+        while text.len() < std.num.min(had, LOCK_BYTES) { text.push("\n") }
+        if std.sys.Fs.write_at(k.fd, 0, text)? != text.len() { fail std.sys.io_of(ENOSPC, l.lock) }
+        // More than this was never ours.
+        if had > LOCK_BYTES { std.sys.Fs.truncate(k.fd, text.len())? }
+        std.sys.Fs.sync(k.fd, .Stable)?
+        sync_dir(l.root)?
     } catch {
         e => fail system("lock the data directory ${l.root}", e),
     }
 }
 
-/// Whether the lock file is one that this program left: an ordinary file of this user, empty or with
-/// the lines of `sign_lock`. Also true if there is none.
+priv fn forget_signature(k: Lock) needs { std.sys.Fs } {
+    match try std.sys.Fs.truncate(k.fd, 0) { .Ok(_) | .Err(_) => () }
+}
+
+/// What a lock file says about who made it.
+@derive(Copy, Eq, Show)
+priv enum LockFile {
+    Missing,
+    /// It could be ours, from a start that was cut off or refused. It proves nothing.
+    Empty,
+    /// It has the lines of `sign_lock`.
+    Signed,
+    /// It has other text, or is no ordinary file of this user.
+    Foreign,
+}
+
+/// Whether the lock file is one that this program left, or missing.
 priv fn is_own_lock(l: Layout) -> bool needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    if !std.sys.Fs.exists(l.lock)? { return true }
-    if !(std.sys.Fs.stat(l.lock)?.kind is .File) { return false }
+    !(lock_file(l)? is .Foreign)
+}
+
+priv fn lock_file(l: Layout) -> LockFile needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(l.lock)? { return .Missing }
+    if !(std.sys.Fs.stat(l.lock)?.kind is .File) { return .Foreign }
     let fd = std.sys.Fs.open(l.lock, .ReadNonBlockNoFollow)?
     defer std.sys.Fs.close_quiet(move fd)
-    if !is_plain(fd, l.lock)? { return false }
+    if !is_plain(fd, l.lock)? { return .Foreign }
     let text = std.bytes.Bytes.new()
     let _ = std.sys.Fs.read_at(fd, 0, LOCK_BYTES, mut text)?
-    if text.len() == 0 { return true }
-    let words = text.to_str() ?? ""
-    let (pid, since) = parse_holder(words)
-    pid is .Some(p) && since is .Some(s) && words == "pid $p\nsince $s\n" && (try std.time.parse_rfc3339(s)).is_ok()
+    if text.len() == 0 { return .Empty }
+    if is_signature(text.to_str() ?? "") { .Signed } else { .Foreign }
+}
+
+/// Whether `sign_lock` writes a text like this one.
+priv fn is_signature(text: str) -> bool {
+    let (pid, since) = parse_holder(text)
+    let .Some(p) = pid else { return false }
+    let .Some(s) = since else { return false }
+    let lines = "pid $p\nsince $s\n"
+    if !text.starts_with(lines) || (try std.time.parse_rfc3339(s)).is_err() { return false }
+    for i in lines.len()..text.len() { if text.byte(i) != 10 { return false } }
+    true
 }
 
 /// Whether a process holds the lock of a data directory.

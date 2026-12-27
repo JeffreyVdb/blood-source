@@ -306,3 +306,24 @@ test "the file that names the installation is read strictly" {
         assert parse_identity(bad) is .Unreadable
     }
 }
+
+test "a file of the database has one name and the right owner" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("store")?
+        defer { tmp.close()? }
+        let path = tmp.join("file")?
+        let user = std.os.current_euid() ?? 0
+        assert bad_file(path, user)? is .None
+        std.sys.write_text(path, "x")?
+        assert bad_file(path, user)? is .None
+        assert bad_file(path, user + 1)? == .Some(BadFile.Owner { owner: user, user: user + 1 })
+        std.sys.Fs.link_os(std.path.OsPath.from_str(path), std.path.OsPath.from_str(tmp.join("other")?))?
+        assert bad_file(path, user)? == .Some(BadFile.ManyNames)
+    }
+}
+
+test "only the lines of a lock count as its signature" {
+    let good = "pid 12\nsince 2026-12-27T09:30:00Z\n"
+    assert is_signature(good) && is_signature("$good\n\n")
+    for bad in ["", "\n", "pid 12\n", "pid 12\nsince today\n", "$good\nx", "${good}pid 12\n", "\n$good", "pid 012\nsince 2026-12-27T09:30:00Z\n"] { assert !is_signature(bad) }
+}
