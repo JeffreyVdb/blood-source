@@ -73,9 +73,10 @@ pub fn refusal_of_git(e: bs.vcs.Error) -> Refusal {
         .WrongKind => refuse(422, .WrongKind),
         .Ambiguous => refuse(422, .AmbiguousId),
         .Unrelated => refuse(422, .Unrelated),
+        .NoPatch => refuse(422, .NoPatch),
         .Busy => Refusal { status: 503, code: .Busy { with: .Requests }, wait: .Some(1) },
         .TooSlow => Refusal { status: 503, code: .TookTooLong, wait: .Some(5) },
-        .TooLarge { .. } => refuse(413, .AnswerTooLarge),
+        .TooLarge { .. } | .NoRoom => refuse(413, .AnswerTooLarge),
         _ => broken("$e"),
     }
 }

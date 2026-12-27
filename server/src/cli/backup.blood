@@ -84,7 +84,8 @@ priv fn backup(globals: Globals, a: BackupArguments) -> Exit needs { Machine } f
 
 /// Which Git the settings want.
 priv fn git_options(config: bs.config.Config) -> bs.vcs.EngineOptions {
-    bs.vcs.EngineOptions { program: config.git.program.clone(), processes: config.git.processes }
+    let git = config.git
+    bs.vcs.EngineOptions { program: git.program.clone(), processes: git.processes, memory_mb: git.memory_mb, push_cpu_s: git.push_cpu_seconds }
 }
 
 /// The same for a command that works without settings, or with some that have mistakes.

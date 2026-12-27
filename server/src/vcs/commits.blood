@@ -17,14 +17,15 @@ pub struct Commit {
     pub id: ObjectId,
     /// The directory at the top.
     pub tree: ObjectId,
-    /// None for the first commit, two and more for a merge.
+    /// None for the first commit, two and more for a merge. At most [[MAX_PARENTS]].
     pub parents: Vec<ObjectId>,
     pub author: Person,
     pub committer: Person,
     /// Everything, with the first line as subject. Latin-1 was made UTF-8, other old encodings are
     /// as they were written.
     pub message: Text,
-    /// Whether the message was longer than [[MAX_MESSAGE]] and is cut.
+    /// Whether the message is cut: it was longer than [[MAX_MESSAGE]], or came late in a list of commits that
+    /// together have more than [[MAX_TOGETHER]]. Also set for a commit that cannot be read.
     pub is_cut: bool,
     /// An OpenPGP, SSH or X.509 signature as text. Nobody has checked it.
     pub signature: Option<Text>,
@@ -45,12 +46,23 @@ pub struct Tag {
     pub is_cut: bool,
 }
 
-/// How much of a commit or tag is read.
+/// How much of a message is read.
 pub const MAX_MESSAGE: u64 = 1_048_576
 /// How many commits can be asked for at once.
 pub const MAX_COMMITS: u64 = 1000
+/// How much the commits of one answer may have together. The messages that come late in it are cut then.
+pub const MAX_TOGETHER: u64 = 2_097_152
+/// What a message has at least, however much came before it.
+priv const LEAST_MESSAGE: u64 = 1024
+/// The most parents that are told. Nobody merges as many, and a commit can name any number.
+pub const MAX_PARENTS: u64 = 256
+/// The most of one header, and of a name or an address in it.
+priv const MAX_HEADER: u64 = 65_536
+priv const MAX_NAME_SHOWN: u64 = 1024
 
-/// These commits, in the same order. Fails with `NotFound` if one is missing.
+/// These commits, in the same order. Fails with `NotFound` if one is missing. One that is there and cannot
+/// be read has no author, no message and an empty directory: old histories have such commits, and Git
+/// shows the others too.
 priv fn read_commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> needs { Machine } fails { Error } {
     if ids.is_empty() { return [] }
     if ids.len() > MAX_COMMITS { fail .TooLarge { max: MAX_COMMITS } }
@@ -59,12 +71,23 @@ priv fn read_commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> needs 
     for id in ids { ask_object(mut t, false, std.bytes.of_str(id.hex())) }
     flush_questions(mut t)
     let out: Vec<Commit> = []
-    for id in ids {
-        let (head, raw) = read_record(mut t)?
-        if !(head.kind is .Commit) { fail .WrongKind }
-        out.push(commit_of(id, raw, head.size > raw.len()) ?? fail .Damaged { detail: "commit ${id.hex()} cannot be read" })
+    let left = MAX_TOGETHER
+    for i in 0..ids.len() {
+        // Those that come after this one keep their share.
+        let after = (ids.len() - i - 1) * LEAST_MESSAGE
+        let r = read_record(mut t, std.num.clamp<u64>(std.u64.saturating_sub(left, after), LEAST_MESSAGE, MAX_MESSAGE))?
+        if !(r.head.kind is .Commit) { fail .WrongKind }
+        left = std.u64.saturating_sub(left, r.message.len() + r.kept)
+        out.push(commit_of(ids[i], r) ?? unreadable_commit(ids[i]))
     }
     out
+}
+
+priv fn unreadable_commit(id: ObjectId) -> Commit {
+    Commit {
+        id, tree: id_of_digits(std.bytes.of_str(empty_tree(id.hash()))) ?? id, parents: [], author: nobody(), committer: nobody(),
+        message: Text.of(""), is_cut: true, signature: .None,
+    }
 }
 
 priv fn read_annotated_tag(repo: Repository, id: ObjectId) -> Tag needs { Machine } fails { Error } {
@@ -72,19 +95,20 @@ priv fn read_annotated_tag(repo: Repository, id: ObjectId) -> Tag needs { Machin
     defer Talk.stop(move t)
     ask_object(mut t, false, std.bytes.of_str(id.hex()))
     flush_questions(mut t)
-    let (head, raw) = read_record(mut t)?
-    if !(head.kind is .Tag) { fail .WrongKind }
-    tag_of(id, raw, head.size > raw.len()) ?? fail .Damaged { detail: "tag ${id.hex()} cannot be read" }
+    let r = read_record(mut t, MAX_MESSAGE)?
+    if !(r.head.kind is .Tag) { fail .WrongKind }
+    tag_of(id, r) ?? fail .Damaged { detail: "tag ${id.hex()} cannot be read" }
 }
 
-/// The next object, at most `MAX_MESSAGE` of it.
-priv fn read_record(mut t: Talk) -> (Head, Vec<u8>) needs { Machine } fails { Error } {
-    let .Some(head) = read_head(mut t)? else { fail .NotFound }
-    let raw = t.exactly(std.num.min(head.size, MAX_MESSAGE))?
-    let left = head.size - raw.len()
-    while left > 0 { left -= t.exactly(std.num.min(left, PIPE_BYTES))?.len() }
-    let _ = t.exactly(1)?
-    (head, raw)
+/// A commit or tag as it is stored, without what is too much of it.
+priv struct Record {
+    priv head: Head,
+    priv fields: Vec<Field>,
+    priv message: Vec<u8>,
+    /// Whether there is more of the message.
+    priv is_cut: bool,
+    /// The bytes of `fields`.
+    priv kept: u64,
 }
 
 /// A header of a commit or tag. Its value can have several lines.
@@ -93,37 +117,114 @@ priv struct Field {
     priv value: Vec<u8>,
 }
 
-/// The headers, and where the message starts.
-priv fn fields_of(raw: [u8]) -> (Vec<Field>, u64) {
-    let fields: Vec<Field> = []
-    let at: u64 = 0
-    while at < raw.len() {
-        let end = std.bytes.find_byte(raw, at, raw.len(), '\n')
-        let next = std.num.min(end + 1, raw.len())
-        if end == at { return (fields, next) }
-        if raw[at] == ' ' && !fields.is_empty() {
-            // The next line of the same value.
-            let last = fields.len() - 1
-            fields[last].value.push('\n')
-            for b in raw[at + 1..end] { fields[last].value.push(b) }
-        } else {
-            let blank = std.bytes.find_byte(raw, at, end, ' ')
-            fields.push(Field { name: raw[at..blank].to_vec(), value: raw[std.num.min(blank + 1, end)..end].to_vec() })
-        }
-        at = next
-    }
-    (fields, raw.len())
+/// The headers of a record, which comes in pieces.
+priv struct Headers {
+    priv fields: Vec<Field> = [],
+    priv line: Vec<u8> = [],
+    /// How long the line really is.
+    priv length: u64 = 0,
+    /// Whether the last header is among `fields`, for the lines that go on with it.
+    priv is_kept: bool = false,
+    /// Parents are only told right behind the directory, as Git reads them.
+    priv in_parents: bool = false,
+    priv parents: u64 = 0,
+    priv kept: u64 = 0,
 }
 
-priv fn commit_of(id: ObjectId, raw: [u8], is_cut: bool) -> Option<Commit> {
-    let (fields, start) = fields_of(raw)
+/// Takes the next piece, and answers where in it the message begins, if it does.
+priv fn Headers.feed(mut h: Headers, piece: [u8]) -> Option<u64> {
+    let at: u64 = 0
+    while at < piece.len() {
+        let end = std.bytes.find_byte(piece, at, piece.len(), '\n')
+        let room = std.u64.saturating_sub(MAX_HEADER, h.line.len())
+        for b in piece[at..std.num.min(end, at + room)] { h.line.push(b) }
+        h.length += end - at
+        if end == piece.len() { return .None }
+        if h.length == 0 { return .Some(end + 1) }
+        h.take_line()
+        at = end + 1
+    }
+    .None
+}
+
+/// Keeps the line that has ended, if it is one of those that anybody reads.
+priv fn Headers.take_line(mut h: Headers) {
+    let line = std.mem.replace<Vec<u8>>(mut h.line, [])
+    h.length = 0
+    if line.is_empty() { return }
+    if line[0] == ' ' {
+        let last = h.fields.len()
+        if !h.is_kept || last == 0 || h.fields[last - 1].value.len() + line.len() > MAX_HEADER { return }
+        h.fields[last - 1].value.push('\n')
+        for b in line[1..line.len()] { h.fields[last - 1].value.push(b) }
+        h.kept += line.len()
+        return
+    }
+    let blank = std.bytes.find_byte(line, 0, line.len(), ' ')
+    let name = line[0..blank]
+    let is_parent = name == b"parent"
+    if is_parent && h.in_parents { h.parents += 1 } else { h.in_parents = name == b"tree" && h.fields.is_empty() }
+    h.is_kept = if is_parent { h.in_parents && h.parents <= MAX_PARENTS } else { is_known_header(name) && !h.fields.any({ f => f.name.view_of() == name }) }
+    if !h.is_kept { return }
+    h.kept += line.len()
+    h.fields.push(Field { name: name.to_vec(), value: line[std.num.min(blank + 1, line.len())..line.len()].to_vec() })
+}
+
+priv fn is_known_header(name: [u8]) -> bool {
+    for known in ["tree", "author", "committer", "encoding", "gpgsig", "gpgsig-sha256", "object", "type", "tag", "tagger"] {
+        if std.bytes.of_str(known).view_of() == name { return true }
+    }
+    false
+}
+
+/// The next object, with at most `most` bytes of its message. All headers are looked at, however many there are.
+priv fn read_record(mut t: Talk, most: u64) -> Record needs { Machine } fails { Error } {
+    let .Some(head) = read_head(mut t)? else { fail .NotFound }
+    let h = Headers {}
+    let message = std.bytes.Bytes.new()
+    let left = head.size
+    let (in_message, is_cut) = (false, false)
+    while left > 0 {
+        let piece = t.exactly(std.num.min(left, PIPE_BYTES))?
+        left -= piece.len()
+        let from: u64 = 0
+        if !in_message {
+            let .Some(start) = h.feed(piece) else { continue }
+            in_message = true
+            from = start
+        }
+        let end = std.num.min(piece.len(), from + std.u64.saturating_sub(most, message.len()))
+        message.push_bytes(piece[from..end])
+        is_cut = is_cut || end < piece.len()
+    }
+    if !in_message && h.length > 0 { h.take_line() }
+    let _ = t.exactly(1)?
+    Record { head, fields: h.fields, message: message.into_vec(), is_cut, kept: h.kept }
+}
+
+/// The whole of a commit, for one that is made from it. `TooLarge` if that is more than `MAX_MESSAGE`.
+priv fn read_whole_record(mut t: Talk) -> Vec<u8> needs { Machine } fails { Error } {
+    let .Some(head) = read_head(mut t)? else { fail .NotFound }
+    if head.size > MAX_MESSAGE { fail .TooLarge { max: MAX_MESSAGE } }
+    read_body(mut t, head)?
+}
+
+/// The headers, and where the message starts.
+priv fn fields_of(raw: [u8]) -> (Vec<Field>, u64) {
+    let h = Headers {}
+    let start = h.feed(raw)
+    if start is .None && h.length > 0 { h.take_line() }
+    (h.fields, start ?? raw.len())
+}
+
+priv fn commit_of(id: ObjectId, r: Record) -> Option<Commit> {
     let tree: Option<ObjectId> = .None
     let parents: Vec<ObjectId> = []
     let author = nobody()
     let committer = nobody()
     let signature: Option<Text> = .None
     let latin = false
-    for f in fields {
+    for f in r.fields {
         let name = std.text.from_utf8_lossy(f.name)
         match name {
             "tree" => { tree = id_of_digits(f.value) },
@@ -135,30 +236,29 @@ priv fn commit_of(id: ObjectId, raw: [u8], is_cut: bool) -> Option<Commit> {
             _ => (),
         }
     }
-    let message = text_in(raw[start..raw.len()], latin)
+    let message = text_in(r.message, latin)
     author.name = text_in(author.name.bytes(), latin)
     committer.name = text_in(committer.name.bytes(), latin)
-    .Some(Commit { id, tree: tree ?? return .None, parents, author, committer, message, is_cut, signature })
+    .Some(Commit { id, tree: tree ?? return .None, parents, author, committer, message, is_cut: r.is_cut, signature })
 }
 
-priv fn tag_of(id: ObjectId, raw: [u8], is_cut: bool) -> Option<Tag> {
-    let (fields, start) = fields_of(raw)
+priv fn tag_of(id: ObjectId, r: Record) -> Option<Tag> {
     let target: Option<ObjectId> = .None
     let kind: Option<ObjectKind> = .None
     let tag = Text.of("")
     let tagger: Option<Person> = .None
-    for f in fields {
+    for f in r.fields {
         let name = std.text.from_utf8_lossy(f.name)
         match name {
             "object" => { target = id_of_digits(f.value) },
             "type" => { kind = kind_of(f.value) },
-            "tag" => { tag = Text.of_bytes(f.value) },
+            "tag" => { tag = shown(f.value) },
             "tagger" => { tagger = .Some(person_of(f.value)) },
             _ => (),
         }
     }
-    let message = Text.of_bytes(raw[start..raw.len()])
-    .Some(Tag { id, target: target ?? return .None, kind: kind ?? return .None, name: tag, tagger, message, is_cut })
+    let message = Text.of_bytes(r.message)
+    .Some(Tag { id, target: target ?? return .None, kind: kind ?? return .None, name: tag, tagger, message, is_cut: r.is_cut })
 }
 
 priv fn nobody() -> Person { Person { name: Text.of(""), email: Text.of(""), seconds: 0, zone: 0 } }
@@ -169,15 +269,17 @@ priv fn person_of(line: [u8]) -> Person {
     let open = std.bytes.find_byte(line, 0, line.len(), '<')
     let close = line.len()
     while close > open && line[close - 1] != '>' { close -= 1 }
-    if close <= open { return Person { name: Text.of_bytes(trimmed(line)), ..nobody() } }
+    if close <= open { return Person { name: shown(trimmed(line)), ..nobody() } }
     let words = [w.clone() for w in split_bytes(line[close..line.len()], ' ') if !w.is_empty()]
     Person {
-        name: Text.of_bytes(trimmed(line[0..open])),
-        email: Text.of_bytes(trimmed(line[open + 1..close - 1])),
+        name: shown(trimmed(line[0..open])),
+        email: shown(trimmed(line[open + 1..close - 1])),
         seconds: if words.len() > 0 { seconds_in(words[0]) } else { 0 },
         zone: if words.len() > 1 { zone_in(words[1]) } else { 0 },
     }
 }
+
+priv fn shown(name: [u8]) -> Text { Text.of_bytes(name[0..std.num.min(name.len(), MAX_NAME_SHOWN)]) }
 
 priv fn trimmed(bytes: [u8]) -> [u8] {
     let from: u64 = 0

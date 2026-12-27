@@ -81,6 +81,14 @@ priv fn owned(who: bs.access.Subject, repository: i64) -> bs.repositories.Reposi
     }
 }
 
+/// Removes the locks of a Git that was killed, unless a push besides `but` may be changing refs now. Only
+/// while holding the lock of the repository: no push gets the answer that it may, without that.
+priv fn unlock(repository: i64, path: str, but: i64) needs { Git, Underway } {
+    if Underway.asking(repository).any({ push => push != but }) { return }
+    // If it fails, Git says which lock is in the way, and the next push tries again.
+    let _ = (try Git.unlock(path)).is_ok()
+}
+
 /// Who pushes, as they are now. The upload may have taken hours, and meanwhile an account can be disabled, a token or a
 /// key revoked, and any right taken away.
 priv fn still(running: Running) -> bs.access.Subject needs { sql.Db, std.sys.Clock } fails { Failure } {
@@ -190,6 +198,7 @@ priv fn try_announce(running: Running, path: str, quarantine: Option<str>, wante
     let who = still(running)?
     let r = if merge is .Some(_) { owned(who, repository)? } else { writable(who, repository, .Some(wanted.to_vec()))? }
     if blocked(open_pushes(repository)?, push, wanted) is .Some(name) { return .Some(name.clone()) }
+    unlock(repository, path, push)
     // Records what happened to these refs before, so that the table has their present values.
     let compared = compare(repository, .None)?
     if outdated(compared.refs, wanted) is .Some(name) { fail Failure.Outdated { name: name.clone() } }

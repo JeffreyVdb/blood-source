@@ -96,6 +96,7 @@ priv layer PretendGit: Git needs { Pretend } {
         broken(path, "keep")?
         Pretend.keep(path, refs)
     }
+    fn unlock(path: str) fails { GitFailed } { () }
     fn has_refs(path: str) -> bool fails { GitFailed } {
         let s = Pretend.look(path)
         s.targets.len() > 0 || !Pretend.kept(path).is_empty()

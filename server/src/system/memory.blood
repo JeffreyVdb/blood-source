@@ -1,0 +1,14 @@
+/// The memory of the server itself.
+namespace bs.system
+
+/// The call in memory.c.
+pub shareable extern service Memory {
+    fn give_back(from: u64) -> i32 = "bs_system_return_memory"
+}
+
+/// From this size on, memory that is free goes back to the system at once. docs/PERFORMANCE.md has the
+/// measurements.
+priv const LARGE_PIECE: u64 = 262_144
+
+/// Once, before other threads need much.
+pub fn give_memory_back() needs { Memory } { let _ = Memory.give_back(LARGE_PIECE) }

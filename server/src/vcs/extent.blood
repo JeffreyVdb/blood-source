@@ -1,0 +1,161 @@
+/// How many files a comparison or an archive is about, counted before Git is asked for it.
+///
+/// Git collects all files that differ before it writes the first one. A commit whose directories stand
+/// for each other again and again names more files than any machine can hold, and takes no space itself.
+/// So this counts first: at each depth it reads a directory once, however often it is there, and
+/// adds up what the names stand for.
+namespace bs.vcs
+
+/// The most files that a comparison may be about. With more, nobody would read it.
+pub const MOST_CHANGED: u64 = 300_000
+/// The most files and directories that an archive may have.
+pub const MOST_ARCHIVED: u64 = 1_000_000
+
+/// How many bytes of directories are kept at a time while counting, and how many are looked through.
+priv const MOST_TREES: u64 = 67_108_864
+priv const MOST_LOOKED: u64 = 268_435_456
+/// How deep directories may lie. Git itself stops there too.
+priv const DEEPEST: u64 = 2048
+
+/// Two directories that are compared, or one and nothing.
+@derive(Copy, Eq, Hash)
+priv struct TreePair {
+    priv old: Option<ObjectId>,
+    priv new: Option<ObjectId>,
+}
+
+priv struct Counting {
+    /// The content of the directories that are looked at now.
+    priv trees: std.Map<ObjectId, Vec<u8>>,
+    priv kept: u64 = 0,
+    priv looked: u64 = 0,
+    priv files: u64 = 0,
+    priv most: u64,
+}
+
+/// One entry of a stored directory: `raw[mode..blank]`, `raw[blank + 1..end]` and its id.
+@derive(Copy)
+priv struct Place {
+    priv from: u64,
+    priv blank: u64,
+    priv end: u64,
+    priv next: u64,
+    priv id: ObjectId,
+    priv is_directory: bool,
+}
+
+/// Fails with `TooLarge` if `old` and `new` differ in more than `most` files, at `paths` or at all.
+/// `None` stands for an empty directory. Both can be commits or directories.
+priv fn check_extent(repo: Repository, old: Option<ObjectId>, new: ObjectId, paths: Vec<TreePath>, most: u64) needs { Machine } fails { Error } {
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    let c = Counting { trees: std.Map.new(), most }
+    let starts: Vec<TreePath> = if paths.is_empty() { [TreePath.top()] } else { paths.clone() }
+    let level: std.Map<TreePair, u64> = std.Map.new()
+    for path in starts {
+        let before = if old is .Some(id) { directory_at(mut t, id, path)? } else { Option<ObjectId>.None }
+        let pair = TreePair { old: before, new: directory_at(mut t, new, path)? }
+        if pair.old != pair.new { level.insert(pair, 1) }
+    }
+    let depth: u64 = 0
+    while level.len() > 0 {
+        if depth >= DEEPEST { fail .TooLarge { max: most } }
+        depth += 1
+        c.trees = std.Map.new()
+        c.kept = 0
+        read_missing(mut t, level, mut c)?
+        level = count_level(level, mut c)?
+    }
+}
+
+/// The id of the directory at `path`, or `None` if there is something else or nothing.
+priv fn directory_at(mut t: Talk, root: ObjectId, path: TreePath) -> Option<ObjectId> needs { Machine } fails { Error } {
+    ask_object(mut t, true, name_in(root, path))
+    flush_questions(mut t)
+    match read_head(mut t)? { .Some(head) if head.kind is .Tree => .Some(head.id), _ => .None }
+}
+
+priv fn read_missing(mut t: Talk, level: std.Map<TreePair, u64>, mut c: Counting) needs { Machine } fails { Error } {
+    let missing: std.Set<ObjectId> = std.Set.new()
+    for pair in level.keys() { for side in [pair.old, pair.new] { if side is .Some(id) { let _ = missing.insert(id) } } }
+    let ids: Vec<ObjectId> = []
+    for id in missing.items_view() { ids.push(id) }
+    // A few at a time, so that Git does not wait for us while we still write.
+    let from: u64 = 0
+    while from < ids.len() {
+        let end = std.num.min(from + 1000, ids.len())
+        for id in ids[from..end] { ask_object(mut t, false, std.bytes.of_str(id.hex())) }
+        flush_questions(mut t)
+        for id in ids[from..end] {
+            // Git says it better if it is missing.
+            let .Some(head) = read_head(mut t)? else { fail .Damaged { detail: "the directory ${id.hex()} is missing" } }
+            c.kept += head.size
+            if c.kept > MOST_TREES { fail .TooLarge { max: c.most } }
+            c.trees.insert(id, read_body(mut t, head)?)
+        }
+        from = end
+    }
+}
+
+/// Counts what differs in these directories, each as often as it is there, and answers those in them.
+priv fn count_level(level: std.Map<TreePair, u64>, mut c: Counting) -> std.Map<TreePair, u64> fails { Error } {
+    let next: std.Map<TreePair, u64> = std.Map.new()
+    let nothing: Vec<u8> = []
+    // How many times directories are there. Each has at least one file in it, or nothing would differ.
+    let times_all: u64 = 0
+    for pair in level.keys() {
+        let times = level.lookup(pair) ?? 0
+        let old = if pair.old is .Some(id) { c.trees.get(id) ?? nothing } else { nothing }
+        let new = if pair.new is .Some(id) { c.trees.get(id) ?? nothing } else { nothing }
+        let width: u64 = if (pair.old ?? pair.new ?? zero_id(.Sha1)).hash() is .Sha256 { 32 } else { 20 }
+        c.looked += old.len() + new.len()
+        if c.looked > MOST_LOOKED { fail .TooLarge { max: c.most } }
+        let files: u64 = 0
+        let a = place_at(old, 0, width)?
+        let b = place_at(new, 0, width)?
+        while a is .Some(_) || b is .Some(_) {
+            let order = order_of(old, a, new, b)
+            let left = if order <= 0 { a } else { Option<Place>.None }
+            let right = if order >= 0 { b } else { Option<Place>.None }
+            if left is .Some(one) { a = place_at(old, one.next, width)? }
+            if right is .Some(one) { b = place_at(new, one.next, width)? }
+            if left is .Some(l) && right is .Some(r) && l.id == r.id && old[l.from..l.blank] == new[r.from..r.blank] { continue }
+            let inner = TreePair { old: directory_in(left), new: directory_in(right) }
+            if is_file_in(left) || is_file_in(right) { files += 1 }
+            if inner.old is .None && inner.new is .None { continue }
+            let sum = std.u64.saturating_add(next.lookup(inner) ?? 0, times)
+            next.insert(inner, sum)
+            times_all = std.u64.saturating_add(times_all, times)
+        }
+        c.files = std.u64.saturating_add(c.files, std.u64.saturating_mul(files, times))
+        if c.files > c.most || times_all > c.most { fail .TooLarge { max: c.most } }
+    }
+    next
+}
+
+priv fn directory_in(p: Option<Place>) -> Option<ObjectId> { if p is .Some(one) && one.is_directory { .Some(one.id) } else { .None } }
+priv fn is_file_in(p: Option<Place>) -> bool { if p is .Some(one) { !one.is_directory } else { false } }
+
+priv fn place_at(raw: [u8], from: u64, width: u64) -> Option<Place> fails { Error } {
+    if from >= raw.len() { return .None }
+    let blank = std.bytes.find_byte(raw, from, raw.len(), ' ')
+    let end = std.bytes.find_byte(raw, std.num.min(blank + 1, raw.len()), raw.len(), 0)
+    if end >= raw.len() || raw.len() - end - 1 < width { fail damaged_tree() }
+    let next = end + 1 + width
+    let id = id_of_bytes(raw[end + 1..next]) ?? fail damaged_tree()
+    .Some(Place { from, blank, end, next, id, is_directory: entry_kind(raw[from..blank]) is .Directory })
+}
+
+/// Which of the two names comes first: below 0 for that of `a`, 0 if they are the same. In the order of
+/// Git, where a directory has a `/` behind its name; but a file and a directory of one name belong together.
+priv fn order_of(old: [u8], a: Option<Place>, new: [u8], b: Option<Place>) -> i32 {
+    let .Some(x) = a else { return 1 }
+    let .Some(y) = b else { return -1 }
+    let (p, q) = (old[x.blank + 1..x.end], new[y.blank + 1..y.end])
+    if p == q { return 0 }
+    let i: u64 = 0
+    while i < p.len() && i < q.len() && p[i] == q[i] { i += 1 }
+    let left: u8 = if i < p.len() { p[i] } else if x.is_directory { '/' } else { 0 }
+    let right: u8 = if i < q.len() { q[i] } else if y.is_directory { '/' } else { 0 }
+    if left < right { -1 } else { 1 }
+}

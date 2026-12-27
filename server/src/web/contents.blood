@@ -99,14 +99,18 @@ priv fn get(mut call: httpd.Call, at: bs.web.At, path: bs.vcs.TreePath) needs { 
     let place = place_of(at, point, ref, bs.web.site_url(call))
     if !path.is_top() {
         let .Some(entry) = bs.web.from_git(try bs.vcs.VersionControl.find(at.git, point.commit, path))? else { fail bs.web.missing() }
-        if entry.kind != .Directory { return bs.web.reply_json(mut call, 200, one_file(at, place, path, entry)?)? }
+        if entry.kind != .Directory {
+            let is_large = bs.web.enter_large(entry.size ?? 0)?
+            defer { if is_large { bs.web.Large.leave() } }
+            return bs.web.reply_json(mut call, 200, one_file(at, place, path, entry)?)?
+        }
     }
     list(mut call, at, place, path)?
 }
 
 priv fn list(mut call: httpd.Call, at: bs.web.At, place: Place, path: bs.vcs.TreePath) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
     let dir = bs.web.from_git(try bs.vcs.VersionControl.directory(at.git, place.commit, path, MOST_ENTRIES))?
-    let last = last_in(at, place.commit, path)?
+    let last = last_in(at, place.commit, path, dir.entries)?
     let modules = modules_of(at, place.commit, dir.entries)?
     let out: Vec<Contents> = []
     for e in dir.entries {
@@ -126,9 +130,12 @@ priv fn below(dir: bs.vcs.TreePath, name: bs.vcs.Text) -> Option<bs.vcs.TreePath
     bs.vcs.TreePath.parse(bytes)
 }
 
-/// The last commit of each entry, as far as they were found in time.
-priv fn last_in(at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -> Map<bs.vcs.Text, bs.vcs.Commit> needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
-    let found = bs.web.from_git(try bs.vcs.VersionControl.last_commits(at.git, commit, path, bs.vcs.Effort.awaited(LOOK_MS)))?.found
+/// The last commit of each of these entries, as far as they were found in time.
+priv fn last_in(at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, entries: Vec<bs.vcs.Entry>) -> Map<bs.vcs.Text, bs.vcs.Commit> needs { bs.vcs.VersionControl } fails { bs.web.Refusal } {
+    let wanted: std.Set<bs.vcs.Text> = std.Set.new()
+    for e in entries { let _ = wanted.insert(e.name.clone()) }
+    let all = bs.web.from_git(try bs.vcs.VersionControl.last_commits(at.git, commit, path, bs.vcs.Effort.awaited(LOOK_MS)))?.found
+    let found = [f.clone() for f in all if wanted.contains(f.name)]
     let commits = bs.web.read_commits(at, [f.commit for f in found])?
     let out: Map<bs.vcs.Text, bs.vcs.Commit> = Map.new()
     for f in found { if commits.lookup(f.commit.hex()) is .Some(c) { out.insert(f.name.clone(), c.clone()) } }

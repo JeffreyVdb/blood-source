@@ -1,0 +1,106 @@
+/// What a killed Git leaves behind, and that the locks of a living one stay.
+namespace bs.vcs
+
+/// Git in the middle of changing `name`: it has the lock, and waits for the word to go on.
+priv fn holding(repo: Repository, name: str, id: ObjectId) -> Talk needs { Machine } fails { Error } {
+    let t = talk(repo, Command { args: ["update-ref", "--stdin"] })?
+    t.ask.push_str("start\ncreate $name ${id.hex()}\nprepare\n")
+    for i in 0u64..2 {
+        // "start: ok" and "prepare: ok".
+        if !((try t.until('\n')) is .Ok(.Some(_))) {
+            let why = t.broken()
+            Talk.stop(move t)
+            fail why
+        }
+    }
+    t
+}
+
+test "the lock of a killed Git goes, and that of a living one stays" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("a.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
+            let main: Vec<RefChange> = [point(branch("main"), .Any, .Some(one))]
+            let lock = "${repo.dir}/refs/heads/main.lock"
+
+            let living = holding(repo, "refs/heads/main", one)?
+            // Even if another one was killed.
+            Engine.note_broken(repo.dir)
+            let removed = try VersionControl.unlock(repo)
+            // Without the end of its input first, which would let it give up in order.
+            let how = Sys.end(living.child.pid)
+            Talk.stop(move living)
+            assert how == 256 + 9 && removed is .Ok(none) && none.is_empty()
+            assert std.sys.Fs.exists(lock)?
+            assert refusal_of(repo, main).contains("Locked")
+            let keep = "${repo.dir}/objects/pack/pack-1.keep"
+            std.sys.Fs.write(keep, b"receive-pack 7 on host")?
+            assert VersionControl.unlock(repo)?.contains(lock)
+            assert !std.sys.Fs.exists(lock)? && !std.sys.Fs.exists(keep)?
+            VersionControl.change_refs(repo, main, "")?
+            assert VersionControl.read_ref(repo, branch("main"))? is .Some(_)
+
+            // Nobody was killed since, so nobody looks.
+            std.sys.Fs.write(lock, b"")?
+            assert VersionControl.unlock(repo)?.is_empty() && std.sys.Fs.exists(lock)?
+        }
+    }
+}
+
+test "packing that was cut short leaves everything as it was, and does not hold up the next one" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("vcs")?
+        defer { tmp.close()? }
+        let git = test_git()?
+        let repo = Repository.at(tmp.join("a.git")?)
+        let before: Vec<str> = []
+        provide { Engine.Of(git.clone()), Git } {
+            let _ = VersionControl.create(repo.dir, branch("main"), .Sha1)?
+            let last: Option<ObjectId> = .None
+            for i in 0u64..3 {
+                last = .Some(commit_on(repo, last, 0, "$i", [write_file(path("f$i"), "$i")])?)
+                VersionControl.change_refs(repo, [point(branch("main"), .Any, last)], "")?
+                if i == 1 { let _ = VersionControl.repack(repo)? }
+            }
+            before = names_below(repo)?
+        }
+        // So little that Git cannot pack, but can still start.
+        let small = git.clone()
+        small.large_room = 3 * MIB
+        provide { Engine.Of(small), Git } {
+            assert (try VersionControl.repack_all(repo, 0)) is .Err(.NoRoom)
+            assert names_below(repo)? == before
+            assert VersionControl.count_objects(repo)?.packs == 1
+        }
+        provide { Engine.Of(git.clone()), Git } {
+            assert VersionControl.fsck(repo, .Full)?.is_empty()
+            // What a process leaves that a signal ended.
+            let left = ["objects/pack/multi-pack-index.lock", "objects/info/commit-graph.lock", "objects/info/commit-graphs/commit-graph-chain.lock", "objects/pack/tmp_pack_abc"]
+            std.sys.Fs.make_dir_all("${repo.dir}/objects/info/commit-graphs")?
+            for name in left { std.sys.Fs.write("${repo.dir}/$name", b"")? }
+            // A fetch could be writing that pack.
+            Engine.begin_change(repo.dir)
+            assert (try VersionControl.repack_all(repo, 0)) is .Err(_)
+            for name in left { assert std.sys.Fs.exists("${repo.dir}/$name")? }
+            Engine.end_change(repo.dir)
+            let replaced = VersionControl.repack_all(repo, 0)?
+            VersionControl.write_commit_graph(repo, true)?
+            VersionControl.drop_replaced(repo, replaced)?
+            for name in left { assert !std.sys.Fs.exists("${repo.dir}/$name")? }
+            assert VersionControl.fsck(repo, .Full)?.is_empty()
+        }
+    }
+}
+
+/// The packs and refs of a repository, without what Git may leave of a pack that it did not finish.
+priv fn names_below(repo: Repository) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for below in ["objects/pack", "refs/heads"] {
+        for e in std.sys.Fs.list("${repo.dir}/$below")? { if !e.name.starts_with("tmp_") { out.push("$below/${e.name}") } }
+    }
+    out.sort()
+    out
+}

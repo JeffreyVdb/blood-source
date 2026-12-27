@@ -87,7 +87,7 @@ export interface CommitData extends OfRepo {
   branches: Names | null;
   tags: Names | null;
   ignores_space: boolean;
-  /** Null when finding it took too long for the page, or it is too large. */
+  /** Null when finding it took too long for the page. */
   diff: Diff | null;
 }
 
@@ -99,6 +99,10 @@ export interface Diff {
   additions: number;
   deletions: number;
   files: FileChange[];
+  /** How many files are missing because their paths are too long. They are not in `total`. */
+  left_out?: number;
+  /** It changes too much to be compared, so the rest is empty. */
+  too_large?: boolean;
 }
 
 export type FileKind = 'dir' | 'file' | 'program' | 'link' | 'submodule';

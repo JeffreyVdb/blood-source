@@ -7,10 +7,12 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
+#include <pthread.h>
 #include <signal.h>
-#include <spawn.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
@@ -23,38 +25,119 @@ static void close_pair(int pair[2]) {
     if (pair[1] >= 0) close(pair[1]);
 }
 
-static int start(pid_t *pid, char **argv, char **envp, int in, int out, int err, int keep) {
-    posix_spawn_file_actions_t actions;
-    posix_spawnattr_t attributes;
-    sigset_t none, all;
-    int failed = posix_spawn_file_actions_init(&actions);
-    if (failed) return failed;
-    failed = posix_spawnattr_init(&attributes);
-    if (failed) {
-        posix_spawn_file_actions_destroy(&actions);
-        return failed;
-    }
-    /* The ends come from above 2, see bs_vcs_spawn, so no dup2 overwrites another one. */
-    failed = posix_spawn_file_actions_adddup2(&actions, in, 0);
-    if (!failed) failed = posix_spawn_file_actions_adddup2(&actions, out, 1);
-    if (!failed) failed = posix_spawn_file_actions_adddup2(&actions, err, 2);
+/* What a child gets before its program runs. */
+struct plan {
+    char **argv, **envp;
+    int in, out, err, keep;
+    /* The most memory of its own and the most seconds of the processor, for it and for each process
+     * that it starts. 0 for no limit. */
+    uint64_t memory, seconds;
+    /* For /proc/self/oom_score_adj. */
+    char score[16];
+    size_t score_len;
+};
+
+/* Lowers a limit, never raises one that somebody else set. */
+static int lower(int what, rlim_t soft, rlim_t hard) {
+    struct rlimit now;
+    if (getrlimit(what, &now) != 0) return errno;
+    if (now.rlim_max != RLIM_INFINITY && now.rlim_max < hard) hard = now.rlim_max;
+    if (now.rlim_cur != RLIM_INFINITY && now.rlim_cur < soft) soft = now.rlim_cur;
+    now.rlim_cur = soft < hard ? soft : hard;
+    now.rlim_max = hard;
+    if (setrlimit(what, &now) == 0) return 0;
+    /* A filter around the server can forbid this. Then Git runs without: see bs_vcs_can_limit. */
+    return errno == EPERM || errno == ENOSYS ? 0 : errno;
+}
+
+/* Whether the system lets the server limit what its children may use. */
+int32_t bs_vcs_can_limit(void) {
+    struct rlimit now;
+    return getrlimit(RLIMIT_CORE, &now) == 0 && setrlimit(RLIMIT_CORE, &now) == 0;
+}
+
+/* Copies a descriptor to a number that the program keeps. */
+static int place(int from, int to) {
+    if (from != to) return dup2(from, to) < 0 ? errno : 0;
+    return fcntl(to, F_SETFD, 0) < 0 ? errno : 0;
+}
+
+/* Everything that a child does itself. It still shares the memory of the server, whose thread waits
+ * for it, so it only makes calls of the system and changes nothing but its own variables. Returns why
+ * the program could not be started. */
+static int become(const struct plan *p) {
+    struct sigaction plain;
+    sigset_t none;
+    int failed;
+    memset(&plain, 0, sizeof plain);
+    plain.sa_handler = SIG_DFL;
+    /* The server blocks and ignores some signals. A child starts as from a shell. Two that the C library
+     * keeps for itself are refused, and nobody can change them. */
+    for (int i = 1; i < NSIG; i++) (void)sigaction(i, &plain, NULL);
+    if (setpgid(0, 0) != 0) return errno;
+    /* The ends come from above 2, see bs_vcs_spawn, so no copy overwrites another one. */
+    if ((failed = place(p->in, 0)) || (failed = place(p->out, 1)) || (failed = place(p->err, 2))) return failed;
     /* Last, because an end that is 3 was copied by now. See leash.blood. */
-    if (!failed && keep >= 0) failed = posix_spawn_file_actions_adddup2(&actions, keep, 3);
-    if (!failed) failed = posix_spawn_file_actions_addchdir_np(&actions, "/");
-    /* The server blocks and ignores some signals. A child starts as from a shell. */
-    sigemptyset(&none);
-    sigfillset(&all);
-    if (!failed) failed = posix_spawnattr_setsigmask(&attributes, &none);
-    if (!failed) failed = posix_spawnattr_setsigdefault(&attributes, &all);
-    if (!failed) failed = posix_spawnattr_setpgroup(&attributes, 0);
-    if (!failed) {
-        failed = posix_spawnattr_setflags(
-            &attributes, POSIX_SPAWN_SETPGROUP | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF);
+    if (p->keep >= 0 && (failed = place(p->keep, 3))) return failed;
+    if (chdir("/") != 0) return errno;
+    /* When memory runs out, the kernel ends this before the server. Without /proc it is as before. */
+    int score = open("/proc/self/oom_score_adj", O_WRONLY | O_CLOEXEC);
+    if (score >= 0) {
+        ssize_t wrote = write(score, p->score, p->score_len);
+        (void)wrote;
+        close(score);
     }
-    if (!failed) failed = posix_spawn(pid, argv[0], &actions, &attributes, argv, envp);
-    posix_spawnattr_destroy(&attributes);
-    posix_spawn_file_actions_destroy(&actions);
+    /* The limits come last: they are for the program, and not for what is still done here.
+     * What a process writes to itself counts, and not the files that it maps: the packs of a large
+     * repository do not. The kernel takes stacks of threads as well, and a whole one at once. */
+    if (p->memory && (failed = lower(RLIMIT_DATA, p->memory, p->memory))) return failed;
+    /* The first signal can be told apart from others, the second one cannot be ignored. */
+    if (p->seconds && (failed = lower(RLIMIT_CPU, p->seconds, p->seconds + 10))) return failed;
+    (void)lower(RLIMIT_CORE, 0, 0);
+    sigemptyset(&none);
+    if (sigprocmask(SIG_SETMASK, &none, NULL) != 0) return errno;
+    execve(p->argv[0], p->argv, p->envp);
+    return errno;
+}
+
+/* Starts the program of a plan. The limits are set in the child, before its first instruction: set from
+ * outside afterwards, the program would already run, and what it had started would have none. */
+static int start(pid_t *pid, const struct plan *p) {
+    sigset_t all, before;
+    volatile int failed = 0;
+    sigfillset(&all);
+    /* No handler of the server may run in the child, which shares its memory. */
+    int refused = pthread_sigmask(SIG_BLOCK, &all, &before);
+    if (refused) return refused;
+    pid_t child = vfork();
+    if (child == 0) {
+        failed = become(p);
+        _exit(127);
+    }
+    if (child < 0) failed = errno;
+    /* The child did that before it went on, and then this is refused. But under a sanitizer vfork is fork, and
+     * nobody may signal the group before it is there. */
+    if (child > 0) (void)setpgid(child, child);
+    pthread_sigmask(SIG_SETMASK, &before, NULL);
+    if (child > 0 && failed) {
+        int status;
+        while (waitpid(child, &status, 0) < 0 && errno == EINTR) {}
+    }
+    *pid = child;
     return failed;
+}
+
+/* How ready a child is to be ended when memory runs out: at least as much as the server itself. */
+static void set_score(struct plan *p, int32_t wanted) {
+    int own = 0;
+    FILE *f = fopen("/proc/self/oom_score_adj", "re");
+    if (f) {
+        if (fscanf(f, "%d", &own) != 1) own = 0;
+        fclose(f);
+    }
+    int score = wanted > own ? wanted : own;
+    if (score > 1000) score = 1000;
+    p->score_len = (size_t)snprintf(p->score, sizeof p->score, "%d", score);
 }
 
 /* Makes every descriptor of the server one that a new program does not get. All are opened that way
@@ -86,8 +169,11 @@ static int make_pipe(int pair[2]) {
  * the path of the program, and then `vars` variables, each ending with NUL. `ends` gets our side of
  * its input, output and errors, none of which blocks, and a descriptor that can be read once it has
  * ended, or -1 where the system has none. `keep` is above 2 and becomes descriptor 3 of the child and
- * of all that it starts, unless it is -1. Returns its id, or an errno below zero. */
-int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t keep, int32_t *ends, size_t count) {
+ * of all that it starts, unless it is -1. `memory` is in bytes and `seconds` of the processor, each for
+ * one process and 0 for no limit, and `score` goes to oom_score_adj. Returns its id, or an errno below
+ * zero. */
+int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t vars, int32_t keep, uint64_t memory,
+                     uint64_t seconds, int32_t score, int32_t *ends, size_t count) {
     if (count != 4 || args == 0 || args > len || vars > len || len == 0 || words[len - 1] != 0) return -EINVAL;
     char **list = calloc(args + vars + 2, sizeof *list);
     if (!list) return -ENOMEM;
@@ -112,7 +198,12 @@ int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t v
         failed = errno;
     }
     keep_descriptors_here();
-    if (!failed) failed = start(&pid, list, list + args + 1, in[0], out[1], err[1], keep);
+    if (!failed) {
+        struct plan plan = {.argv = list, .envp = list + args + 1, .in = in[0], .out = out[1], .err = err[1],
+                            .keep = keep, .memory = memory, .seconds = seconds};
+        set_score(&plan, score);
+        failed = start(&pid, &plan);
+    }
     free(list);
     if (failed) {
         close_pair(in);
@@ -174,4 +265,42 @@ int32_t bs_vcs_end(int32_t pid) {
     } while (done < 0 && errno == EINTR);
     if (done != pid) return 256;
     return WIFEXITED(status) ? WEXITSTATUS(status) : 256 + WTERMSIG(status);
+}
+
+/* The limit of the control group at `path`, or of one around it, whichever is lowest. Containers and
+ * systemd set such limits. */
+static uint64_t limit_of_groups(char *path) {
+    uint64_t least = UINT64_MAX;
+    for (;;) {
+        char file[4200];
+        uint64_t found;
+        if (snprintf(file, sizeof file, "/sys/fs/cgroup%s/memory.max", path) < (int)sizeof file) {
+            FILE *f = fopen(file, "re");
+            if (f) {
+                if (fscanf(f, "%" SCNu64, &found) == 1 && found < least) least = found;
+                fclose(f);
+            }
+        }
+        char *last = strrchr(path, '/');
+        if (!last) return least;
+        *last = 0;
+    }
+}
+
+/* How much memory there is for the server and all it starts, in bytes. 0 if the system does not say. */
+uint64_t bs_vcs_memory(void) {
+    long pages = sysconf(_SC_PHYS_PAGES), size = sysconf(_SC_PAGESIZE);
+    uint64_t all = pages > 0 && size > 0 ? (uint64_t)pages * (uint64_t)size : 0;
+    char line[4096];
+    FILE *f = fopen("/proc/self/cgroup", "re");
+    if (!f) return all;
+    while (fgets(line, sizeof line, f)) {
+        if (strncmp(line, "0::/", 4) != 0) continue;
+        line[strcspn(line, "\n")] = 0;
+        uint64_t limit = limit_of_groups(line + 3);
+        if (limit < all || (all == 0 && limit != UINT64_MAX)) all = limit;
+        break;
+    }
+    fclose(f);
+    return all;
 }

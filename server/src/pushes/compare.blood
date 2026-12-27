@@ -27,6 +27,7 @@ priv fn compare(repository: i64, ending: Option<(i64, str)>) -> Comparison needs
     let row = sql"SELECT storage_key, default_branch FROM repositories WHERE id = $repository".query_opt<RepositoryRow>() catch { e => fail database(e) }
     let .Some(r) = row else { fail Failure.NotFound }
     let path = path_of(r.storage_key)?
+    unlock(repository, path, 0)
     let open = open_pushes(repository)?
     let git = Git.refs(path) catch { GitFailed { reason } => fail Failure.Git { reason } }
     if git.head != "refs/heads/${r.default_branch}" {

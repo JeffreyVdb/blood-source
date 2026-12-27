@@ -83,6 +83,7 @@ priv fn work(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind: Ki
     let free = lock_files(l)? ?? fail Trouble.Later { reason: "A backup or a fork is copying repositories." }
     std.sys.Fs.close_quiet(move free)
     try {
+        unlock(repo, c.id)?
         let before = bs.vcs.VersionControl.count_objects(repo)?
         note_size(mut report, before)
         report.bytes_before = before.bytes
@@ -117,6 +118,16 @@ priv fn work(l: bs.store.Layout, repo: bs.vcs.Repository, c: Candidate, kind: Ki
         Trouble.Broken { reason } => fail Trouble.Broken { reason },
         Trouble.Stopping => fail Trouble.Stopping,
         e => fail from_git(e),
+    }
+}
+
+/// Removes the locks of a Git that was killed. If a push is under way, that one does it at its end.
+priv fn unlock(repo: bs.vcs.Repository, id: i64) needs { Parts } fails { bs.vcs.Error } {
+    bs.repositories.Locks.enter(id)
+    defer bs.repositories.Locks.leave(id)
+    if !bs.pushes.Underway.of(id).is_empty() { return }
+    for path in bs.vcs.VersionControl.unlock(repo)? {
+        std.Log.log(.Info, "maintenance", "removed the lock of a process that was ended", [.Str("file", path)])
     }
 }
 

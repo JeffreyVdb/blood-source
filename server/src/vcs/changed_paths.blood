@@ -2,6 +2,7 @@
 namespace bs.vcs
 
 priv fn paths_between(repo: Repository, old: Option<ObjectId>, new: ObjectId) -> Vec<str> needs { Machine } fails { Error } {
+    check_extent(repo, old, new, [], MOST_CHANGED)?
     let args: Vec<str> = ["diff-tree", "-r", "--name-only", "--no-renames", "--no-ext-diff", "-z"]
     args.push(match old { .Some(id) => id.hex(), .None => empty_tree(new.hash()) })
     args.push(new.hex())

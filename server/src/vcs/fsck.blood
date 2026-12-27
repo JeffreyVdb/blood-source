@@ -46,6 +46,8 @@ priv fn check_repository(repo: Repository, kind: FsckKind) -> Vec<Finding> needs
     if kind is .Connectivity { args.push("--connectivity-only") }
     let cmd = Command { args, slot: .Long, limit_ms: LONG_MS, is_fsck: true }
     let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    // Without enough memory nothing is known, neither good nor bad.
+    if done.code != 0 && is_out_of_memory(detail_of(done.errors)) { fail .NoRoom }
     let out: Vec<Finding> = []
     for text in [done.output.clone(), done.errors.clone()] {
         for line in split_bytes(text, '\n') {

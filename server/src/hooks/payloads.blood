@@ -368,8 +368,8 @@ priv fn commit_json(c: Context, git: bs.vcs.Repository, commit: bs.vcs.Commit, m
                 _ => modified.push(is),
             }
         },
-        // Too large to compare in time. The rest is still good.
-        .Err(.TooSlow) => (),
+        // Too large to compare, or to compare in time. The rest is still good.
+        .Err(.TooSlow) | .Err(.TooLarge { .. }) => (),
         .Err(.Busy) => fail bs.work.Failure.Busy,
         .Err(e) => fail bs.work.Failure.Git { reason: "$e" },
     }

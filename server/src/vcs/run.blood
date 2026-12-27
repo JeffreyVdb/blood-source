@@ -12,6 +12,9 @@ pub struct Repository {
     /// The directory of another repository whose objects can be read as if they were here: to compare
     /// with a fork before anything of it was fetched. Nothing may be written with this set.
     pub beside: Option<str> = .None,
+    /// Questions about it may use much memory, because one that may not was not enough. Only
+    /// [[in_room]] sets it.
+    pub is_roomy: bool = false,
 }
 
 pub fn Repository.at(dir: str) -> Repository { Repository { dir: dir.clone() } }
@@ -28,6 +31,8 @@ priv struct Command {
     priv vars: Vec<str> = [],
     /// 0 for no limit.
     priv limit_ms: u64 = QUICK_MS,
+    /// The most seconds of the processor, for it and for each process that it starts. 0 for no limit.
+    priv cpu_s: u64 = 0,
     /// When it has to be over, on the clock of `now_ns`, with the wait for a slot. For [[Effort]].
     priv until: Option<u64> = .None,
     priv slot: Slot = Slot.Short,
@@ -116,12 +121,54 @@ priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machi
     }
     for v in cmd.vars { words.add(v) }
     if words.broken { fail invalid("An argument of Git has a NUL in it.") }
-    take_slot(cmd)?
-    let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, cmd.slot)?
+    let slot = slot_of(repo, cmd)
+    let may = Engine.found().allowance(slot)
+    may.seconds = cmd.cpu_s
+    take_slot(cmd, slot)?
+    let changed: Option<str> = if repo is .Some(r) && is_change(cmd) { .Some(r.dir.clone()) } else { .None }
+    if changed is .Some(dir) { Engine.begin_change(dir) }
+    let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, slot, may) catch {
+        e => {
+            if changed is .Some(dir) { Engine.end_change(dir) }
+            fail e
+        },
+    }
     if cmd.until is .Some(until) { child.until_ns = .Some(until) }
+    child.is_change = changed is .Some(_)
+    if repo is .Some(r) && (child.is_change || cmd.args[0] == "receive-pack") { child.locks_in = .Some(r.dir.clone()) }
     // If the system refuses, it only runs as any other.
     if cmd.steps_back { let _ = Sys.step_back(child.pid) }
     child
+}
+
+/// Whether it locks refs, or brings objects to where all others are.
+priv fn is_change(cmd: Command) -> bool { cmd.args[0] is "update-ref" | "symbolic-ref" | "reflog" | "pack-refs" | "fetch" }
+
+priv fn slot_of(repo: Option<Repository>, cmd: Command) -> Slot {
+    if repo is .Some(r) && r.is_roomy && cmd.slot is .Short | .Listing { .Heavy } else { cmd.slot }
+}
+
+/// How a question fails that needs more memory than any may use: whoever asked can only ask for less.
+priv fn too_large(e: Error) -> Error { if e is .NoRoom { .TooLarge { max: HEAVY_ROOM } } else { e.clone() } }
+
+/// With this, Git reads files of more than 16 MiB in pieces, if they are stored as a whole.
+priv const BIG_IN_PIECES: str = "core.bigFileThreshold=16m"
+
+/// Does something with Git that needs little memory for nearly every repository. If that was not
+/// enough, does it again from the start, as one of the few that may use much. So `body` must not leave
+/// anything behind that matters if it fails.
+@inline
+priv fn in_room<T>(repo: Repository, body: |Repository| -> Result<T, Error> from { body }) -> T fails { Error } {
+    let now = repo.clone()
+    loop {
+        let got = body(now)
+        if got is .Err(.NoRoom) && !now.is_roomy {
+            now.is_roomy = true
+            continue
+        }
+        if got is .Err(e) { fail too_large(e) }
+        return got?
+    }
 }
 
 priv fn same_name(a: str, b: str) -> bool {

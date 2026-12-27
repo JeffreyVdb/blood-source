@@ -304,19 +304,20 @@ priv fn go_singly(mut t: Trace, mut talk: Talk, effort: Effort) needs { Machine 
         if places.is_empty() { return }
         for place in places { ask_object(mut talk, false, std.bytes.of_str(place)) }
         flush_questions(mut talk)
-        let commits: Vec<Commit> = []
+        let commits: Vec<(ObjectId, Vec<ObjectId>)> = []
         for _ in places {
-            let head = read_head(mut talk)? ?? fail .NotFound
-            let raw = read_body(mut talk, head)?
-            commits.push(commit_of(head.id, raw, false) ?? fail talk.broken())
+            let r = read_record(mut talk, 0)?
+            let id = r.head.id
+            // Nothing leads on from one that cannot be read, so it made of its entries what they are.
+            commits.push((id, if commit_of(id, r) is .Some(c) { c.parents } else { [] }))
         }
-        for c in commits { for p in c.parents { ask_object(mut talk, false, name_in(p, t.path)) } }
+        for (_, parents) in commits { for p in parents { ask_object(mut talk, false, name_in(p, t.path)) } }
         flush_questions(mut talk)
-        for c in commits {
-            let waiting = if t.at.lookup(c.id.hex()) is .Some(group) { empty_group(mut t, group) } else { [] }
-            t.at.remove(c.id.hex())
+        for (id, parents) in commits {
+            let waiting = if t.at.lookup(id.hex()) is .Some(group) { empty_group(mut t, group) } else { [] }
+            t.at.remove(id.hex())
             waiting.sort()
-            for p in c.parents {
+            for p in parents {
                 effort.look()?
                 let head = read_head(mut talk)?
                 let raw: Vec<u8> = if head is .Some(h) { read_body(mut talk, h)? } else { [] }
@@ -326,7 +327,7 @@ priv fn go_singly(mut t: Trace, mut talk: Talk, effort: Effort) needs { Machine 
                 for k in 0..waiting.len() { if has[k] { t.place(waiting[k], p.hex()) } else { differing.push(waiting[k]) } }
                 waiting = differing
             }
-            for e in waiting { set_answer(mut t, e, c.id) }
+            for e in waiting { set_answer(mut t, e, id) }
         }
     }
 }

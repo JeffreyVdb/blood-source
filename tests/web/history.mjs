@@ -22,7 +22,7 @@ const commits = {};
 before(async () => {
   browser = await launch();
   const headers = { Cookie: people.ada.cookie };
-  for (const name of ["strange", "strange-256", "pictures"]) {
+  for (const name of ["strange", "strange-256", "pictures", "too-large"]) {
     const answer = await fetch(`${address}${API}/page/ada/${name}/graph`, {
       headers,
     });
@@ -96,6 +96,7 @@ const EVERYWHERE = {
   "a commit without words": () => at("strange", "") && commits["strange: "],
   "an empty commit": () => at("strange", "An empty commit"),
   images: () => at("pictures", "Draw it again"),
+  "too many files": () => at("too-large", "A million files"),
   "a comparison": () => "/ada/strange/compare/main...topic/ahead",
   "nothing in common": () => "/ada/strange/compare/main...alone",
   "an unknown name": () => "/ada/strange/compare/main...%3Cimg%20src=x%3E",
@@ -478,6 +479,18 @@ describe("a commit", { concurrency: 6 }, () => {
   );
 });
 
+describe("what cannot be compared", () => {
+  inPage("a commit of very many files says so", {}, async (page) => {
+    await visit(page, at("too-large", "A million files"));
+    await page.getByText("This changes too many files").waitFor();
+  });
+
+  inPage("a file with too long a path is counted", {}, async (page) => {
+    await visit(page, at("too-large", "A path that is too long"));
+    await page.getByText("1 more file changed").waitFor();
+  });
+});
+
 describe("comparisons", { concurrency: 4 }, () => {
   inPage("both sides can be chosen and swapped", {}, async (page) => {
     await visit(page, "/ada/strange/compare/main...topic/ahead");
@@ -541,9 +554,7 @@ describe("branches and tags", () => {
       await page.getByText("kept for 30 days").waitFor();
       await checkPage(page);
       await page.getByRole("button", { name: "Delete branch" }).click();
-      await page
-        .getByRole("button", { name: "Restore work/renamed" })
-        .click();
+      await page.getByRole("button", { name: "Restore work/renamed" }).click();
       await branch("work/renamed")
         .getByRole("button", { name: /^More/ })
         .waitFor();

@@ -114,8 +114,8 @@ priv fn add_changes(mut shape: bs.web.CommitShape, at: bs.web.At, c: bs.vcs.Comm
     let limits = bs.vcs.DiffLimits { files: MOST_FILES, file_lines: 0, lines: 0, bytes: 0 }
     let d = match try bs.vcs.VersionControl.diff(at.git, bs.vcs.DiffQuery { head: c.id, context: 0, limits, limit_ms }) {
         .Ok(d) => d,
-        // A commit can be too large to compare in time. The rest of the answer is still good.
-        .Err(.TooSlow) => return,
+        // A commit can be too large to compare, or to compare in time. The rest of the answer is still good.
+        .Err(.TooSlow) | .Err(.TooLarge { .. }) => return,
         .Err(e) => fail bs.web.refusal_of_git(e),
     }
     if stat { shape.stats = .Some(bs.web.CommitStats { total: d.additions + d.deletions, additions: d.additions, deletions: d.deletions }) }

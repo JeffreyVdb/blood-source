@@ -19,6 +19,7 @@ import { CodeShape } from '../../design/Shape';
 import { Time } from '../../design/Time';
 import { named, RefLabel } from '../commits/CommitRow';
 import { Diff } from '../diff/Diff';
+import { whyEmpty } from '../diff/empty';
 import { linked } from './links';
 import '../commits/history.css';
 import './commit.css';
@@ -196,7 +197,10 @@ function Commit(props: { data: CommitData }) {
                 })}
               </p>
             </Show>
-            <Show when={diff().total > 0} fallback={<p class="lead">{emptyInWords(props.data)}</p>}>
+            <Show
+              when={diff().total > 0}
+              fallback={<p class="lead">{whyEmpty(diff(), emptyInWords(props.data))}</p>}
+            >
               <Diff repo={props.data.repo} diff={diff()} ignoresSpace={props.data.ignores_space} />
             </Show>
           </>
