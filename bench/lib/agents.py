@@ -57,6 +57,8 @@ class Counter:
                 pass
 
     def close(self):
+        # Wakes the thread that waits in accept(). Without it the port would stay in use.
+        self.socket.shutdown(socket.SHUT_RDWR)
         self.socket.close()
 
 
@@ -107,7 +109,7 @@ def find_and_read(a):
 
 def find_and_read_git(a):
     done = podman("exec", "-i", "bs3b-bench-client", "sh", "-s", input=f"""set -e; cd /work; mkdir -p agent; cd agent
-git clone -q --depth 1 --filter=blob:none --no-checkout {a.http}/git.git find; cd find
+git clone -q --depth 1 --filter=blob:none --no-checkout {a.http}/git.git {a.name}; cd {a.name}
 path=$(git ls-tree -r --name-only HEAD | grep '/files-backend\\.c$'); echo $path; git show HEAD:$path | head -c 2048""")
     assert "refs/files-backend.c" in done.stdout
     a.told.append(done.stdout)
@@ -220,6 +222,8 @@ def before_command_line(a):
 git config --global user.name Ada; git config --global user.email ada@example.org; git config --global credential.helper store
 git config --global push.autoSetupRemote true; git config --global --add safe.directory '*'
 echo "http://ada:{a.token}@127.0.0.1%3a{a.port}" > .git-credentials
+# The server names its own address. What Git asks there has to pass the proxy that counts, too.
+[ {a.port} = {PORT} ] || git config --global url.http://127.0.0.1:{a.port}/.insteadOf http://127.0.0.1:{PORT}/
 git init -q -b main {a.name}; cd {a.name}; echo '# Notes' > README.md; git add .; git commit -qm Begin""")
     tool(a, sign_in)
     a.told.clear()
