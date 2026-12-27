@@ -25,6 +25,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
+from programs import write_program  # noqa: E402
 from git.world import FORMATS, ME, SSHD, WAYS, ZERO, World, processes  # noqa: E402
 
 LARGE = int(os.environ.get("BLOOD_SOURCE_TEST_LARGE_MB", "300")) * 1_000_000
@@ -380,8 +381,7 @@ class Formats(Case):
         there, slow, go = w.top / "there", w.top / "git", w.top / "on"
         words = {"init": "init", "table": "init", "receive": "receive-pack"}[stage]
         # What Git is asked for shows how far the server is. `on` arms it.
-        slow.write_text(f'#!/bin/sh\ncase " $* " in *--advertise-refs* | *info-refs*) ;; *" {words} "*) if [ -e {go} ]; then touch {there}; sleep {1 if stage == "table" else 30}; fi;; esac\nexec git "$@"\n')
-        slow.chmod(0o755)
+        write_program(slow, f'#!/bin/sh\ncase " $* " in *--advertise-refs* | *info-refs*) ;; *" {words} "*) if [ -e {go} ]; then touch {there}; sleep {1 if stage == "table" else 30}; fi;; esac\nexec git "$@"\n')
         with w.config.open("a") as f:
             f.write(f'\n[git]\nprogram = "{slow}"\n')
         w.start()
@@ -667,8 +667,7 @@ class Limits(Case):
         """While Git counts objects nothing is sent. This must not look like a dead client or server."""
         w = self.world(start=False)
         slow = w.top / "git"
-        slow.write_text('#!/bin/sh\ncase "$*" in *--advertise-refs* | *-info-refs*) ;; *upload-pack*) sleep 35;; esac\nexec git "$@"\n')
-        slow.chmod(0o755)
+        write_program(slow, '#!/bin/sh\ncase "$*" in *--advertise-refs* | *-info-refs*) ;; *upload-pack*) sleep 35;; esac\nexec git "$@"\n')
         with w.config.open("a") as f:
             f.write(f'\n[git]\nprogram = "{slow}"\n')
         w.start()
