@@ -187,7 +187,9 @@ priv fn on_issues(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.S
             list(mut call, who, f)?
         },
         CREATE => {
-            let new = read_new(bs.web.read_large_json<New>(mut call, bs.web.MOST_TEXT_JSON)?)?
+            let sent = bs.web.read_large_json<New>(mut call, bs.web.MOST_TEXT_JSON)?
+            let new = read_new(sent)?
+            if sent.template is .Some(file) && file != "" { new.template_labels = labels_of_template(who, repository, file)? }
             reply_issue(mut call, who, 201, bs.web.from_work(try bs.issues.Issues.open(who, repository, new))?)?
         },
         GET => reply_issue(mut call, who, 200, bs.web.from_work(try bs.issues.Issues.get(who, repository, index(call)?))?)?,
@@ -320,11 +322,22 @@ priv fn refuse_time(updated_at: Option<str>) fails { bs.web.Refusal } {
     if (updated_at ?? "") != "" { fail bs.web.refuse(422, .NotPossible { what: .OwnTimes }) }
 }
 
-/// `CreateIssueOption`.
+/// None for a template that is not there any more: that is no reason to refuse what somebody wrote.
+priv fn labels_of_template(who: bs.access.Subject, repository: i64, file: str) -> Vec<bs.issues.Which> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let found = bs.web.from_work(try bs.templates.Templates.all(who, repository))?
+    for t in found.issues {
+        if t.file != file { continue }
+        return [bs.issues.Which.Id(l.id) for l in bs.web.from_work(try bs.templates.Templates.labels(who, repository, t.labels))?]
+    }
+    []
+}
+
+/// `CreateIssueOption`, and the `template` that somebody began with, which only we have.
 @derive(std.Json)
 priv struct New {
     title: Option<str>, body: Option<str>, assignee: Option<str>, assignees: Option<Vec<str>>, closed: Option<bool>, due_date: Option<str>,
     labels: Option<Vec<i64>>, milestone: Option<i64>, projects: Option<Vec<i64>>, ref: Option<str>,
+    template: Option<str>,
 }
 
 priv fn read_new(n: New) -> bs.issues.New fails { bs.web.Refusal } {

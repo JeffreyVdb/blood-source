@@ -30,7 +30,7 @@ import { WritingIcon } from '../discussion/WritingIcon';
 import { SearchList } from '../explore/ListTools';
 import { createAct } from '../settings/act';
 import { Confirm } from '../settings/parts';
-import { StateLinks } from './ListParts';
+import { StateLinks } from './IssueRows';
 import './issues.css';
 
 /** `/{owner}/{repo}/milestones` */

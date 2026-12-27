@@ -22,8 +22,7 @@ import { LabelColor } from '../discussion/LabelChip';
 import { Menu } from '../../design/Menu';
 import { SearchList } from '../explore/ListTools';
 import { Pick } from '../explore/Pick';
-import { IssueRows } from './IssueRows';
-import { sortsFor, StateLinks } from './ListParts';
+import { IssueRows, sortsFor, StateLinks } from './IssueRows';
 import './issues.css';
 
 /** `/{owner}/{repo}/issues`. Everything that is chosen here is in the address. */

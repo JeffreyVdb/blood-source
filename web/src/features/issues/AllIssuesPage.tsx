@@ -11,8 +11,7 @@ import { RowsShape } from '../../design/Shape';
 import { Tabs } from '../../design/Tabs';
 import { SearchList } from '../explore/ListTools';
 import { Pick } from '../explore/Pick';
-import { IssueRows } from './IssueRows';
-import { sortsFor, StateLinks } from './ListParts';
+import { IssueRows, sortsFor, StateLinks } from './IssueRows';
 import './issues.css';
 
 const KINDS = [

@@ -220,7 +220,8 @@ function Write(props: { data: NewIssueData; template?: Template; query: URLSearc
                 milestone: chosen.milestone?.id,
                 due_date: chosen.due_at?.slice(0, 10),
               }
-            : {}),
+            : // The server gives the labels of a template also to those who may not choose any.
+              { template: template?.file }),
         },
         { forget: [repoAddress(repo), '/issues'], read: (json) => json as { number: number } },
       );

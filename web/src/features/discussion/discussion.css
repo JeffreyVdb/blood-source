@@ -538,6 +538,9 @@ button.reaction:hover {
 .fact-value > [role='alert']:empty {
   display: none;
 }
+.fact-choose:empty {
+  display: none;
+}
 .fact-choose {
   margin-inline-end: -10px;
 }

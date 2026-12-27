@@ -9,7 +9,7 @@ import { getRevisions, getText, type Revision, type Saved, type TextPlace } from
 import { Differences } from './Differences';
 
 /** Every change of a text, with what it changed. Loaded when somebody asks for it. */
-export default function Versions(props: { place: TextPlace; onClose: () => void }) {
+export function Versions(props: { place: TextPlace; onClose: () => void }) {
   const [all, setAll] = createSignal<{ revisions: Revision[]; now: Saved }>();
   const [wrong, setWrong] = createSignal<string>();
   const [at, setAt] = createSignal(0);
