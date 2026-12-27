@@ -17,6 +17,10 @@ pub struct LastCommits {
 /// `git last-modified` exists since this version.
 priv const HAS_LAST_MODIFIED: Version = Version { major: 2, minor: 52 }
 
+/// Git keeps up to 96 MiB of old objects for the next ones. With 16 each of these searches takes 80 MB less, and
+/// for `git.git` no longer.
+priv const SMALL_BASES: str = "core.deltaBaseCacheLimit=16m"
+
 /// For the entries of the directory `path` in the commit `at`. Stops after `limit_ms` with what it has.
 priv fn find_last_commits(repo: Repository, at: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits needs { Machine } fails { Error } {
     // For Git, 0 would be no limit at all.
@@ -46,7 +50,7 @@ priv fn ask_last_modified(repo: Repository, at: ObjectId, path: TreePath, limit_
 /// The same for only some entries of the directory, with their whole paths.
 priv fn ask_last_modified_of(repo: Repository, at: ObjectId, path: TreePath, paths: Vec<Vec<u8>>, limit_ms: u64) -> LastCommits needs { Machine } fails { Error } {
     let args: Vec<str> = ["last-modified", "-z", "--max-depth=0", at.hex()]
-    let t = talk_about(repo, Command { args, paths: paths.clone(), limit_ms, stoppable: true }, [])?
+    let t = talk_about(repo, Command { args, paths: paths.clone(), settings: [SMALL_BASES], limit_ms, stoppable: true }, [])?
     let out = LastCommits { found: [], is_cut: false }
     let read = try read_last_modified(mut t, path, mut out)
     if read is .Err(e) {
@@ -85,9 +89,9 @@ priv fn walk_last_commits(repo: Repository, at: ObjectId, path: TreePath, limit_
     let out = LastCommits { found: [], is_cut: false }
     let missing: std.Map<Text, Entry> = std.Map.new()
     for e in entries_at(repo, at, path)? { missing.insert(e.name.clone(), e.clone()) }
-    let args: Vec<str> = ["log", "-z", "--raw", "-t", "--no-abbrev", "--no-renames", "--diff-merges=off", "--format=%H", at.hex()]
+    let args: Vec<str> = ["log", "-z", "--raw", "-t", "--no-abbrev", "--no-renames", "-c", "--format=%H", at.hex()]
     let until = std.u64.saturating_add(now_ns(), ns_of(limit_ms))
-    let t = talk_about(repo, Command { args, paths: directory_paths(path), limit_ms, stoppable: true }, [])?
+    let t = talk_about(repo, Command { args, paths: directory_paths(path), settings: [SMALL_BASES], limit_ms, stoppable: true }, [])?
     let read = try read_walk(mut t, path, mut missing, mut out)
     Talk.stop(move t)
     if read is .Err(e) && !(e is .TooSlow) { fail e.clone() }
@@ -143,12 +147,15 @@ priv fn next_change(mut t: Talk, mut commit: Option<ObjectId>, dir: TreePath) ->
             commit = .Some(id_of_digits(word) ?? fail t.broken())
             continue
         }
-        // ":100644 100644 <old id> <new id> M", then the path.
+        // ":100644 100644 <old id> <new id> M", then the path. For a merge that is like none of its parents
+        // there is a colon, a mode and an id for each parent: "::100644 100644 100644 <old> <old> <new> MM".
         let changed = t.until(0)? ?? fail t.broken()
         let parts = split_bytes(word, ' ')
-        if parts.len() != 5 { fail t.broken() }
+        let parents: u64 = 0
+        while parents < word.len() && word[parents] == ':' { parents += 1 }
+        if parts.len() != 2 * parents + 3 { fail t.broken() }
         let name = below(dir, changed) ?? continue
-        return .Some(Change { commit: commit ?? fail t.broken(), name, kind: entry_kind(parts[1]), id: id_of_digits(parts[3]) ?? fail t.broken() })
+        return .Some(Change { commit: commit ?? fail t.broken(), name, kind: entry_kind(parts[parents]), id: id_of_digits(parts[2 * parents + 1]) ?? fail t.broken() })
     }
 }
 

@@ -61,6 +61,7 @@ pub layer Answers.Nowhere: Answers {
 }
 
 /// What all files take, or `None` if they have to be counted again.
+@derive(Copy)
 priv struct Total { bytes: Option<u64> }
 
 // A layer can only call plain functions for its own state, not generic ones.

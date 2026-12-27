@@ -25,7 +25,9 @@ test "answers stay within their limits, and the oldest goes first" {
         provide { Answers.On(l, limits) } {
             for n in 1u64..7 {
                 Answers.write(KEY, name(n), filled(n, 100))
-                std.time.sleep(std.time.millis(3))
+                // The first is the oldest, however quick this goes.
+                let then = std.sys.FileTime.At(std.time.Timestamp { ns: 1_600_000_000_000_000_000 + n.to_i64() })
+                std.sys.Fs.set_times("${l.answers_of(KEY)}/${name(n)}", then, then)?
             }
             assert Answers.names(KEY).len() == 4 && Answers.read(KEY, name(2)) is .None && Answers.read(KEY, name(6)) == .Some(filled(6, 100))
             // The new one takes the place of the old one, and nothing else goes.

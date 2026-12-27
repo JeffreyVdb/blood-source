@@ -34,18 +34,21 @@ pub struct Continued {
 priv const MOST_BETWEEN: u64 = 1000
 
 /// How many entries may need a question of their own. `git last-modified` answers it for all of them at
-/// once, in about 3 ms for 8 of them. An older Git is asked one by one, at 3 ms each, which is still far from
-/// the seconds that its whole search takes.
-priv const MOST_ALONE: u64 = 200
+/// once, but takes longer with each path: 10 that nobody touched for long take 100 ms in `git.git`. An older
+/// Git is asked one by one, which is still far from the seconds that its whole search takes.
+priv const MOST_ALONE: u64 = 20
 priv const MOST_ALONE_OLD_GIT: u64 = 100
 
 /// What is known of an entry that is there now.
 priv struct Pending {
     priv kind: EntryKind,
     priv id: ObjectId,
+    /// Whether anything happened to it since then, also if it was taken back.
+    priv is_touched: bool = false,
     /// The newest commit since then that left it as it is now.
     priv found: Option<ObjectId> = .None,
-    /// There is another such commit, so it takes a closer look to tell which of them it was.
+    /// Something else happened to it after that, or another commit left it so too. Then a merge may have
+    /// dropped the one that was found, and it takes a closer look.
     priv is_unsure: bool = false,
 }
 
@@ -63,7 +66,7 @@ priv fn continue_last_commits(repo: Repository, earlier: DatedDirectory, at: Obj
     for e in earlier.entries { before.insert(e.name.clone(), e.clone()) }
 
     if between > 0 {
-        let args: Vec<str> = ["log", "-z", "--raw", "-t", "--topo-order", "--no-abbrev", "--no-renames", "--diff-merges=off", "--format=%H", at.hex(), "^${earlier.commit.hex()}"]
+        let args: Vec<str> = ["log", "-z", "--raw", "-t", "--topo-order", "--no-abbrev", "--no-renames", "-c", "--format=%H", at.hex(), "^${earlier.commit.hex()}"]
         let t = talk_about(repo, Command { args, paths: directory_paths(path), limit_ms: ms_left(until), stoppable: true }, [])?
         match try read_changes(mut t, path, mut pending) {
             .Ok(_) => Talk.end(move t)?,
@@ -74,21 +77,17 @@ priv fn continue_last_commits(repo: Repository, earlier: DatedDirectory, at: Obj
         }
     }
 
-    // First those that nothing explains, which only merges changed.
-    let (lost, unsure): (Vec<Text>, Vec<Text>) = ([], [])
+    // Certain are those that nobody touched, and those whose newest change is the only one that explains them.
+    let asked: Vec<Text> = []
     for e in entries {
         let p = pending.lookup(e.name) ?? continue
         let is_same = before.lookup(e.name) is .Some(b) && b.id == e.id && b.kind == e.kind
-        if p.found is .None {
-            if !is_same { lost.push(e.name.clone()) }
-        } else if p.is_unsure || is_same { unsure.push(e.name.clone()) }
+        let is_certain = if p.is_touched { p.found is .Some(_) && !p.is_unsure && !is_same } else { is_same }
+        if !is_certain { asked.push(e.name.clone()) }
     }
-    if lost.len() > MOST_ALONE { return .None }
-    let asked = lost.clone()
-    for name in unsure { if asked.len() < MOST_ALONE { asked.push(name.clone()) } }
+    if asked.len() > (if Engine.found().version.includes(HAS_LAST_MODIFIED) { MOST_ALONE } else { MOST_ALONE_OLD_GIT }) { return .None }
     let alone = ask_alone(repo, at, path, asked, until)?
-    // Those that are unsure have a commit that did leave them as they are, so without an answer it will do.
-    if lost.any({ name => !alone.contains(name) }) { return .None }
+    if asked.any({ name => !alone.contains(name) }) { return .None }
 
     let now = DatedDirectory { commit: at, entries: [] }
     for e in entries {
@@ -119,8 +118,13 @@ priv fn read_changes(mut t: Talk, path: TreePath, mut pending: std.Map<Text, Pen
     loop {
         let .Some(c) = next_change(mut t, mut commit, path)? else { return }
         let .Some(p) = pending.lookup(c.name) else { continue }
-        if p.id != c.id || p.kind != c.kind { continue }
-        pending.insert(c.name.clone(), if p.found is .None { Pending { kind: p.kind, id: p.id, found: .Some(c.commit) } } else { Pending { kind: p.kind, id: p.id, found: p.found, is_unsure: true } })
+        let fits = p.id == c.id && p.kind == c.kind
+        let next = Pending { kind: p.kind, id: p.id, is_touched: true, found: p.found, is_unsure: p.is_unsure }
+        if fits {
+            if p.found is .None { next.found = .Some(c.commit) }
+            if p.is_touched { next.is_unsure = true }
+        }
+        pending.insert(c.name.clone(), next)
     }
 }
 
@@ -137,11 +141,9 @@ priv fn ask_alone(repo: Repository, at: ObjectId, dir: TreePath, names: Vec<Text
             .Err(e) => fail e,
         }
     }
-    let one_by_one: u64 = 0
     for name in names {
         if out.contains(name) { continue }
-        if one_by_one >= MOST_ALONE_OLD_GIT || now_ns() >= until { break }
-        one_by_one += 1
+        if now_ns() >= until { break }
         if find_last_change(repo, at, dir.join(name) ?? continue, ms_left(until))? is .Some(id) { out.insert(name.clone(), id) }
     }
     out
