@@ -1,9 +1,16 @@
 // Commits, the graph, diffs, comparisons, branches and tags in a real browser, on the
 // repositories of example_history.py. run.py starts the server.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { after, before, describe, it } from "node:test";
-import { axePath, DESKTOP, launch, openTab, PHONE, visit } from "./browser.mjs";
+import {
+  axeSource,
+  contextPool,
+  DESKTOP,
+  launch,
+  openTab,
+  PHONE,
+  visit,
+} from "./browser.mjs";
 
 const { address, people } = JSON.parse(process.env.EXAMPLE);
 const API = "/api/blood-source/v1";
@@ -58,7 +65,7 @@ async function checkPage(page) {
     document.documentElement.scrollWidth,
   ]);
   assert.ok(wide <= inner, `${wide} pixels wide in a window of ${inner}`);
-  await page.evaluate(await readFile(axePath, "utf8"));
+  await page.evaluate(axeSource);
   const found = await page.evaluate(() =>
     window.axe.run(document, { resultTypes: ["violations"] }),
   );
@@ -98,20 +105,33 @@ const EVERYWHERE = {
 };
 
 describe("pages of history", { concurrency: 6 }, () => {
+  let pool;
+  before(() => (pool = contextPool(browser, { address })));
+  after(() => pool.close());
   for (const [name, where] of Object.entries(EVERYWHERE))
     for (const [device, size] of Object.entries({
       desktop: DESKTOP,
       phone: PHONE,
       narrow: NARROW,
     }))
-      inPage(
-        `${name}, ${device}`,
-        { size, touch: size !== DESKTOP },
-        async (page) => {
+      it(`${name}, ${device}`, { timeout: 60_000 }, async () => {
+        const page = await pool.open({
+          cookie: people.ada.cookie,
+          size,
+          touch: size !== DESKTOP,
+        });
+        page.on("dialog", (dialog) => {
+          page.problems.push(`a script ran: ${dialog.message()}`);
+          return dialog.dismiss();
+        });
+        try {
           await visit(page, where());
           await checkPage(page);
-        },
-      );
+          assert.deepEqual(page.problems, []);
+        } finally {
+          await page.close();
+        }
+      });
 
   inPage(
     "a private repository is not there for others",
@@ -343,6 +363,9 @@ describe("a commit", { concurrency: 6 }, () => {
     await page.keyboard.press("k");
     assert.equal(await here(), "bin.dat");
     await page.keyboard.press("f");
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute("role") === "combobox",
+    );
     await page.keyboard.type("valve");
     await page.keyboard.press("Enter");
     await page.waitForFunction(
@@ -460,6 +483,9 @@ describe("comparisons", { concurrency: 4 }, () => {
     await visit(page, "/ada/strange/compare/main...topic/ahead");
     assert.equal(await rows(page).count(), 3);
     await page.keyboard.press("e");
+    await page.waitForFunction(
+      () => document.activeElement?.getAttribute("role") === "combobox",
+    );
     await page.keyboard.type("fix/two");
     await page.locator(".picker-choice", { hasText: "fix/two" }).waitFor();
     await page.waitForFunction(

@@ -21,6 +21,15 @@ How Blood Source gets built, decided on 2026-12-27. Read [AGENTS.md](../AGENTS.m
 | Runners | They connect out to the server, so they need no open port. Tailscale helps to find and add machines, and is never required. |
 | Logs | A store of our own, modelled on VictoriaLogs: see phase 6. |
 
+### The newest Forgejo and the newest Gitea
+
+Decided by the user on 2026-12-27: compatible with the current release of **both**, not with an old Gitea. On that day these are Forgejo 17.0.5 with `fj` 0.7, and Gitea 28.5.0 with its command line `gt` 2.3.0.
+
+- **Why it said 1.22:** Forgejo answers `17.0…+gitea-1.22.0` to this day, and we had taken over its form. `gt` 2 is made for Gitea 28 or newer and reads what stands behind `+gitea-`. So we answer `<Forgejo>+gitea-<Gitea>-blood-source-<ours>`, for example `17.0.5+gitea-28.5.0-blood-source-0.1.0`. Raise a number only once the operations that `fj`, `gt` and T3 Code use from that version work here.
+- **The API is both together.** In the descriptions of both (Forgejo 17.0.0 of Codeberg, Gitea 29.0.0-dev of gitea.com, both MIT for this purpose) 424 operations have the same address, 95 exist only in Forgejo, 159 only in Gitea. We have the shared ones, and those of either side as their feature is built. Answers have the fields of both.
+- **Where they contradict each other** (15 shared operations name different success codes): what both kinds of clients accept, found out by running them. If nothing suits both, Forgejo's way, and it is written down in [COMPATIBILITY.md](COMPATIBILITY.md).
+- **Proof** is a run of the real `fj` and `gt` in their newest releases. Every phase looks up the newest releases, compares the descriptions again and updates the numbers here.
+
 ## Data is never lost
 
 These rules outrank features and dates. A change that breaks one does not merge.
@@ -147,6 +156,36 @@ The interface is built for many languages and ships in English (`en-GB`) only. A
 - **Contributed translations** are under MIT like the rest, and the contributing file says so.
 
 Considered: ICU MessageFormat (its libraries take 10 KB or more; its syntax is harder for translators), MessageFormat 2 (Weblate cannot read it yet), Fluent (large at runtime), Lingui (its Solid package is for Solid 1), Paraglide (every language in every page, or the whole interface once per language).
+
+### Scheduled and background work
+
+Asked for by the user on 2026-12-27: like the cron tasks of Forgejo, but quick, in our own code, and not disturbed when the server restarts. Two independent studies (Gemini Neon, Claude Opus) came to the same core. Decided the same day:
+
+- **`serve` alone opens the database.** Two writing processes lost 37% of the writes in one probe, and in the other a paced writer failed with `Busy` after 5 s beside one that never paused. Threads on our pool waited 50 ms at most in that test.
+- **What takes seconds or less stays in `serve`:** expiry, schedules, deadlines, webhooks. Separate threads for network, database and heavy work, so that a slow webhook holds up nothing else. A restart delays these by seconds and loses none.
+- **What takes long goes to `blood-source worker`:** a second process of the same binary with its own systemd unit, for packing, mirrors, clean-up of large files, and later indexes. It goes on while `serve` restarts, crashes or is upgraded.
+  - It never opens the database and **never writes into a repository**. `serve` gives it a job by socket and a directory `<data>/work/<id>/` with hard links to the packs. It writes there, syncs, and renames the result to `done`. `serve` then takes the repository's lock, checks again what today's maintenance checks, and installs it.
+  - So the result waits on the disk for as long as `serve` is away. There are no leases that run out. A `flock` that its Git inherits shows whether a job is alive. The worker's Git does not hold `git.lock`, because `serve` ends whoever does when it starts.
+  - `serve` and worker may be of different versions during an upgrade: the old worker finishes its job and exits. A result in an unknown format is thrown away and the job repeated.
+  - Without that unit, as in a container, `serve` starts the worker as its child. Then there is still one thing to start, and restarting the whole container repeats the step that was running.
+- **Tables:** `tasks` (kind, subject, state, due time, attempts, step, last error; one open task for each kind and subject) and `schedules` (rule, zone, next and last run, duration, result). The number of attempts is committed before the work, so that a task which crashes the server cannot do so for ever. After too many it is `failed`, and `doctor` says so. A missed schedule runs once, not once for each time missed.
+- **Nothing polls.** Whoever commits a task rings a bell; the scheduler sleeps until then or the next due time, at most a minute because clocks get changed. It works on what is due, by index, and never walks all repositories.
+- **Low priority is what keeps pages quick,** not the second process. In probes with two cores, the slowest 1% of requests that need Git took 48 ms beside a repack as today, 7 ms with `nice`, idle I/O and one thread, and 2 ms without a repack. A real small server has yet to confirm that.
+- **Clean-up never deletes wrongly:** mark, wait for the time of grace, check again in the deleting step, keep when in doubt. In batches that let others write in between.
+- **Never automatic:** creating or deleting repositories whose directory is missing, as Forgejo and Gitea offer. The disk may just not be mounted. `doctor` reports it.
+- **For people and agents:** `blood-source tasks list`, `show`, `run`; a page for administrators; our API; `/api/v1/admin/cron` with the names Forgejo and Gitea use, for tasks that do something here.
+- **Schedules of workflows** (phase 5): UTC unless a zone is given; a time skipped in spring moves forward, one that comes twice in autumn runs once.
+
+| When | What |
+|---|---|
+| Phase 3b | `OOMPolicy=continue` in the unit of `serve`. By default systemd stops the whole server when the kernel ends one Git for lack of memory |
+| Phase 4 | Low priority, fewer threads and a memory limit for the Git of maintenance. The two tables and the scheduler, with webhooks first, then the hourly clean-up. The bell in place of the two loops that look four and five times a second. `tasks`, `/admin/cron`, `doctor` |
+| Phase 4b, first job | Packing in `work/`, then the worker with its unit. Before that a probe of a full repack there, which leaves objects out while people push. Then mirrors and the clean-up of large files on it |
+| Phases 5 to 7b | Schedules and deadlines of workflows, expiry of logs and artifacts, search index, packages |
+
+Each step has tests with `kill -9` of `serve`, the worker and Git at every stage. If the probe shows no safe way for full repacks, those stay in `serve`.
+
+**Against the worker:** repeating a repack costs little (34 s for rust-lang/rust, 5 s for git/git), and restarts are rare. It is built all the same, because mirrors and indexes take longer, and because its memory can be limited apart from the server's.
 
 ### README, installation and benchmark (phase 3b)
 

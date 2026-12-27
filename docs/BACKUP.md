@@ -49,6 +49,8 @@ One damaged repository does not stop the backup of all others. The backup is mad
 
 **A backup holds all of the server's data.** Only its owner can read it. Keep it that way when you copy it, and encrypt it if it goes to somebody else's machine.
 
+**Before an upgrade** `install.sh` makes backups by itself, in `/var/backups/blood-source`: see [INSTALL.md](INSTALL.md#upgrade-with-the-script). With the container you make one: see [there](INSTALL.md#upgrade-the-container). Neither replaces backups on another disk.
+
 ## Make one every night
 
 Two files for systemd. Change the user and the paths to yours.
@@ -63,7 +65,7 @@ RequiresMountsFor=/srv/backup
 [Service]
 Type=oneshot
 User=blood-source
-ExecStart=/usr/local/bin/blood-source backup /srv/backup --keep 30
+ExecStart=/usr/bin/blood-source backup /srv/backup --keep 30
 ```
 
 `/etc/systemd/system/blood-source-backup.timer`:
@@ -87,7 +89,7 @@ systemctl enable --now blood-source-backup.timer
 Or one line for cron:
 
 ```
-30 3 * * * /usr/local/bin/blood-source backup /srv/backup --keep 30
+30 3 * * * /usr/bin/blood-source backup /srv/backup --keep 30
 ```
 
 The exit code is 0 only when the backup is complete and every repository in it is whole. Let your system tell you when it is not. With systemd, `OnFailure=` can start a unit that sends you a message. cron can mail what the command prints to the address in `MAILTO`.

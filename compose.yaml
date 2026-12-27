@@ -1,0 +1,83 @@
+# Blood Source in a container, built from this source:
+#
+#   docker compose up          or: podman compose up
+#
+# It answers at http://localhost:3000 on this machine only. docs/INSTALL.md has the rest: HTTPS, Git over
+# SSH, backups and upgrades. Settings go into a file .env beside this one:
+#
+#   BLOOD_SOURCE_PUBLIC_URL=https://git.example.com
+#   COMPOSE_PROFILES=ssh
+name: blood-source
+
+services:
+  blood-source:
+    image: ${BLOOD_SOURCE_IMAGE:-localhost/blood-source}
+    build:
+      context: .
+      dockerfile: Containerfile
+      target: source
+    ports:
+      - "${BLOOD_SOURCE_BIND:-127.0.0.1}:${BLOOD_SOURCE_PORT:-3000}:3000"
+    environment:
+      # The address in the browser. Links, also the one for the first administrator, begin with it.
+      BLOOD_SOURCE_PUBLIC_URL: ${BLOOD_SOURCE_PUBLIC_URL:-http://localhost:${BLOOD_SOURCE_PORT:-3000}}
+      # Whose X-Forwarded-For counts. Name your proxy here, and never an address from which people connect directly.
+      BLOOD_SOURCE_HTTP_TRUSTED_PROXIES: ${BLOOD_SOURCE_HTTP_TRUSTED_PROXIES:-none}
+      # Set only when the profile ssh is in .env. An empty value counts as not set.
+      BLOOD_SOURCE_SSH_SOCKET: ${COMPOSE_PROFILES:+/run/blood-source/ssh.sock}
+      BLOOD_SOURCE_SSH_PORT: ${BLOOD_SOURCE_SSH_PORT:-2222}
+    volumes:
+      - data:/var/lib/blood-source
+      - backups:/var/backups/blood-source
+      - run:/run/blood-source
+    restart: unless-stopped
+    # Ends what Git leaves behind.
+    init: true
+    # Longer than http.drain_seconds, so that pushes can finish.
+    stop_grace_period: 60s
+    healthcheck:
+      test: ["CMD", "/usr/libexec/blood-source/healthcheck"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 3
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+
+  # Git over SSH: an sshd that knows nobody but the user git, and asks the server whose key it is.
+  ssh:
+    profiles: [ssh]
+    image: ${BLOOD_SOURCE_IMAGE:-localhost/blood-source}
+    depends_on:
+      blood-source:
+        condition: service_healthy
+    user: "0:0"
+    entrypoint: ["/usr/libexec/blood-source/sshd"]
+    command: []
+    ports:
+      - "${BLOOD_SOURCE_BIND:-127.0.0.1}:${BLOOD_SOURCE_SSH_PORT:-2222}:2222"
+    volumes:
+      - ssh-keys:/etc/ssh/keys
+      - run:/run/blood-source:ro
+    restart: unless-stopped
+    init: true
+    healthcheck:
+      disable: true
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run/sshd
+    cap_drop: [ALL]
+    # To become the user git after a login, to lock itself in before one, and to end its own parts. This sshd
+    # refuses everybody if it cannot write to the audit log of the kernel.
+    cap_add: [SETUID, SETGID, SYS_CHROOT, KILL, AUDIT_WRITE]
+    security_opt: ["no-new-privileges:true"]
+
+volumes:
+  data:
+  backups:
+  run:
+  ssh-keys:

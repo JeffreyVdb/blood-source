@@ -3,6 +3,7 @@ that are hard to show. Example of example.py calls `add` once, after everything 
 
 import random
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 DAY = 24 * 3600
 FINN = ("Finn Arkwright", "finn@example.org")
@@ -35,11 +36,16 @@ def add(w, example):
     assert len(LONG_ACCOUNT) == 39 and len(LONG_REPOSITORY) == 100
     names = {"finn": {"full_name": FINN[0], "description": "Keeps the lights on, and writes down how.", "website": "https://lights.example.org/finn/", "location": "Ostend"},
              "gil": {}, "mariam": {"full_name": RTL, "description": f"{EVIL} مرحبا", "website": "https://valves.example/\"><script>alert(3)</script>", "location": EVIL}}
-    for name, about in names.items():
+    def setup_person(item):
+        name, about = item
         w.add_person(name)
         if about:
             w.ask(name, "PATCH", "user/settings", about)
         w.sessions[name] = w.sign_in(name)
+
+    with ThreadPoolExecutor(2) as pool:
+        for job in [pool.submit(setup_person, item) for item in names.items()]:
+            job.result()
     w.post("finn", "agents", {"name": "finch", "full_name": "Finch"})
     w.ask("finn", "POST", "orgs", {"username": "lighthouse", "full_name": "The Lighthouse Keepers", "description": "Lights along the coast, and what turns them.", "visibility": "public"}, 201)
     w.ask("finn", "POST", "orgs", {"username": LONG_ACCOUNT, "full_name": "The Society for the Study of Old Valves and Other Things that Open and Close", "visibility": "private"}, 201)
@@ -58,10 +64,15 @@ def add(w, example):
     for n in range(8):
         make("finn", f"chart-{n + 1:02}", f"Sheet {n + 1} of the coast", n % 2 == 0)
 
-    push(w, example, "finn", "logbook", "One line for every day", False, history(example, FINN, 1, 2.4, 6))
-    push(w, example, "finn", "diary", "Not for others", True, history(example, FINN, 2, 1.2, 3))
-    push(w, example, "lighthouse", "lamp", "Turns, and is seen from far away", False, history(example, FINN, 3, 1, 9))
-    push(w, example, "lighthouse", "foghorn", "For when the lamp is not enough", True, history(example, ("Finch", "finch@noreply.127.0.0.1"), 4, .5, 4))
+    repos = (
+        ("finn", "logbook", "One line for every day", False, (FINN, 1, 2.4, 6)),
+        ("finn", "diary", "Not for others", True, (FINN, 2, 1.2, 3)),
+        ("lighthouse", "lamp", "Turns, and is seen from far away", False, (FINN, 3, 1, 9)),
+        ("lighthouse", "foghorn", "For when the lamp is not enough", True, (("Finch", "finch@noreply.127.0.0.1"), 4, .5, 4)),
+    )
+    with ThreadPoolExecutor(4) as pool:
+        for job in [pool.submit(lambda r=r: push(w, example, r[0], r[1], r[2], r[3], history(example, *r[4]))) for r in repos]:
+            job.result()
 
 
 def push(w, example, owner, name, about, private, commits):

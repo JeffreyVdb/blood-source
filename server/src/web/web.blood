@@ -41,6 +41,7 @@ priv const SOURCE: u32 = 41
 priv const HISTORY: u32 = 42
 priv const NAMES: u32 = 43
 priv const ACCOUNT: u32 = 44
+priv const SETUP: u32 = 45
 
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000
@@ -66,10 +67,11 @@ pub bundle Services = {
     bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace, bs.browse.Cache, bs.browse.Refs, bs.activity.Activity,
     bs.people.People,
     bs.oversight.Oversight,
+    bs.setup.Setup,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
-pub bundle Shared = { std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache }
+pub bundle Shared = { std.sys.Fs, bs.vcs.VersionControl, bs.repositories.Locks, bs.pushes.Underway, bs.browse.Cache, bs.setup.Door }
 
 /// What the web server has to know of the settings.
 pub struct Setup {
@@ -137,6 +139,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, HISTORY, bs.web.history.routes())
     add_subject(mut all, SOURCE, bs.web.source.routes())
     add_subject(mut all, NAMES, bs.web.accountnames.routes())
+    add_subject(mut all, SETUP, bs.web.setup.routes())
     all
 }
 
@@ -192,6 +195,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         HISTORY => bs.web.history.handle(mut call, id)?,
         SOURCE => bs.web.source.handle(mut call, id)?,
         NAMES => bs.web.accountnames.handle(mut call, id)?,
+        SETUP => bs.web.setup.handle(mut call, id)?,
         _ => (),
     }
 }
@@ -240,6 +244,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
             bs.people.People.Live,
             bs.oversight.Oversight.Live,
+            bs.setup.Setup.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

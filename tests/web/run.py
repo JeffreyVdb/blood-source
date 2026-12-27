@@ -3,7 +3,7 @@
 
 Every .mjs here with tests in it is run: pages.mjs, and one for each part of the interface.
 history.mjs has a server of its own, with the repositories of example_history.py, and patience.mjs has
-one with a slow Git, see patience.py. Both run beside the others. speed.mjs follows alone, because it measures. There is no Chrome for Linux on arm64, so they are
+one with a slow Git, see patience.py. setup.mjs has a new one, without anybody. They run beside the others. speed.mjs follows alone, because it measures. There is no Chrome for Linux on arm64, so they are
 skipped there. Anywhere else a missing browser is an error: set CHROME to one that is not in a usual
 place. Names after BINARY, such as people.mjs, run only those files.
 """
@@ -11,6 +11,7 @@ place. Names after BINARY, such as people.mjs, run only those files.
 import json
 import os
 import platform
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,14 +20,15 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[0]))
-from web import example, history, patience  # noqa: E402
+from web import example, history, new_server, patience  # noqa: E402
 
 FIND = "import { findChrome } from './browser.mjs'; console.log(findChrome() ?? '')"
 
 SPEED = str(HERE / "speed.mjs")
 HISTORY = str(HERE / "history.mjs")
 PATIENCE = str(HERE / "patience.mjs")
-TESTS = sorted({str(file) for file in HERE.glob("*.mjs") if '"node:test"' in file.read_text()} - {SPEED, HISTORY, PATIENCE})
+SETUP = str(HERE / "setup.mjs")
+TESTS = sorted({str(file) for file in HERE.glob("*.mjs") if '"node:test"' in file.read_text()} - {SPEED, HISTORY, PATIENCE, SETUP})
 
 
 # Not --test-name-pattern: a file in which it leaves no test never ends, because Node skips the `after`.
@@ -42,7 +44,7 @@ def main():
     found = subprocess.run(["node", "--input-type=module", "-e", FIND], cwd=HERE, stdout=subprocess.PIPE, encoding="utf-8", check=True)
     if not found.stdout.strip():
         sys.exit("No Chrome found. Install google-chrome-stable, or set CHROME to the path of one.")
-    known = {Path(file).name for file in [*TESTS, HISTORY, PATIENCE, SPEED]}
+    known = {Path(file).name for file in [*TESTS, HISTORY, PATIENCE, SETUP, SPEED]}
     if not set(ONLY) <= known:
         sys.exit(f"There are only these files with tests: {', '.join(sorted(known))}.")
     example.accounts.BINARY = Path(sys.argv[1]).resolve()
@@ -50,14 +52,24 @@ def main():
         build_made_up()
     with ThreadPoolExecutor(2) as pool:
         beside = [
-            pool.submit(on_an_example, [[HISTORY]], history.check, None, history=True),
+            pool.submit(on_an_example, [[HISTORY]], history.check, None, history=True, extras=False),
             pool.submit(on_an_example, [[PATIENCE]], patience.check, None, patience.Forgetful),
+            pool.submit(on_an_example, [[SETUP]], None, None, new_server.NewServer),
         ]
         # Machines of CI have four cores. A browser and a server more would only make everything wait.
         if (os.cpu_count() or 1) < 8:
             wait(beside)
-        failed = on_an_example([TESTS, [SPEED]], None, lambda: [one.result() for one in beside], big=60_000)
+        big = 60_000 if not ONLY or set(ONLY) & {"pages.mjs", "speed.mjs"} else 0
+        failed = on_an_example([TESTS, [SPEED]], None, lambda: [one.result() for one in beside], big=big)
         return int(failed or any(one.result() for one in beside))
+
+
+def scratch_dir():
+    """Browser tests prove nothing about disk durability, so tmpfs avoids slow fsyncs when roomy."""
+    shm = Path("/dev/shm")
+    if shm.is_dir() and os.access(shm, os.W_OK) and shutil.disk_usage(shm).free >= 1 << 30:
+        return str(shm)
+    return None
 
 
 def build_made_up():
@@ -75,19 +87,22 @@ def on_an_example(groups, check, before_last, kind=example.Example, **example_of
     groups = [[file for file in files if not ONLY or Path(file).name in ONLY] for files in groups]
     if not any(groups):
         return False
-    with tempfile.TemporaryDirectory(prefix="blood-source-web-") as top:
+    with tempfile.TemporaryDirectory(prefix="blood-source-web-", dir=scratch_dir()) as top:
         w = kind(Path(top).resolve(), **example_of)
         try:
             if check:
                 check(w)
-            server = {"address": f"http://{w.server.address}", "people": w.people_for_browsers(), "slow": str(getattr(w, "slow", ""))}
+            server = {"address": f"http://{w.server.address}", "people": w.people_for_browsers(), "slow": str(getattr(w, "slow", "")), "link": getattr(w, "link", "")}
             env = {**os.environ, "EXAMPLE": json.dumps(server)}
             for files in groups:
                 if before_last and files is groups[-1]:
                     before_last()
                 if not files:
                     continue
-                words = ["node", "--test", "--test-reporter=spec", *files]
+                # Run one browser test file at a time against this server (each file already runs
+                # multiple tabs concurrently); overlapping two files on 4-vCPU runners can starve
+                # browse's 500 ms image-sizing budget in source.mjs.
+                words = ["node", "--test", "--test-concurrency=1", "--test-reporter=spec", *files]
                 done = subprocess.run(words, env=env, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
                 print(done.stdout, flush=True)
                 failed |= done.returncode != 0

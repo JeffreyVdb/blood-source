@@ -26,6 +26,43 @@ This runs what CI runs. `scripts/check --list` shows the steps, and `scripts/che
 
 `server/src/generated/` is not in Git. If `blood check` cannot find `bs.build_info`, run `scripts/setup`.
 
+## Try it out
+
+`scripts/build` makes the binary. This starts it with an empty directory of its own:
+
+```sh
+scripts/build
+build/linux-x64/blood-source serve --data ./data
+```
+
+To look around in a server that already has people, agents and repositories, all of them made up and gone when you press Ctrl+C:
+
+```sh
+tests/web/example.py build/linux-x64/blood-source
+```
+
+It prints its address and a password that works for every example account, such as `ada`.
+
+The design system needs no build. `python3 -m http.server --directory ui` shows the landing page at <http://localhost:8000> and every component at <http://localhost:8000/system.html>.
+
+## Where things are
+
+| | |
+|---|---|
+| `server/` | The program `blood-source` |
+| `pkg/` | SQLite for Blood's `sql`, OpenSSL, the HTTP server, colours for code, and Markdown |
+| `web/`, `locales/` | The web interface, built into the program, and its texts |
+| `tests/`, `scripts/` | Tests against the real program; setup, checks and builds |
+| `bench/` | The comparison with Forgejo and Gitea |
+| `contrib/` | Files for systemd, sshd and SELinux |
+| `ui/` | What ships of the design: tokens, components, fonts, icons, mark, commit graph, landing page. No build step |
+| `design/` | What makes it: scripts for the mark, artery and code colours, the colour check, original art, the pictures of the README |
+| [PRODUCT.md](PRODUCT.md) | What it is and for whom |
+| [DESIGN.md](DESIGN.md) | How it looks, and why |
+| [docs/](docs/) | Everything else. Start with [ARCHITECTURE.md](docs/ARCHITECTURE.md) and [PLAN.md](docs/PLAN.md) |
+
+After changing a colour, run `design/check-colors.py`. After changing the example code: `npm install --no-save shiki && node design/highlight.mjs`. After changing how pages look: `design/readme/pictures.py build/linux-x64/blood-source` takes the pictures of the README again.
+
 ## Rules
 
 - **Never read or translate Forgejo's source.** It is GPL v3 or later, and this repository is MIT. That holds for people and for their AI. Use its documentation, its API description, and what a running server does. The same goes for its runner. If you know Forgejo's source well, say so in the merge request.
@@ -47,6 +84,10 @@ Every text of the web interface is in `locales/en-GB.po`, and none is written st
 A language is one more file in `locales/`, which you can fill in with Weblate, Poedit or a text editor. You don't have to write any code. [locales/README.md](locales/README.md) explains both. English is the only language so far, and choosing one gets built with the first translation: open an issue before you start on it.
 
 Translations are under the MIT licence like everything else. Do not copy them, or texts, from Forgejo or Gitea.
+
+## Other people's work
+
+The program contains the work of others: [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) says whose, with every licence in full. Which licences may be added is in [the plan](docs/PLAN.md#other-peoples-work). In the repository only, the Blood grammar in `design/syntax/` is MIT, by Anomaly, and the examples in `pkg/markdown/spec/` are under CC BY-SA 4.0 and BSD; only tests use them.
 
 ## Commits and merge requests
 

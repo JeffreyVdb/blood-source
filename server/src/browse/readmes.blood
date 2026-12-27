@@ -110,29 +110,95 @@ pub struct Image {
 
 /// So many images of one page are looked at. The others come without a size.
 priv const MOST_IMAGES: u64 = 500
+/// Total bytes read in one batch for images in a README; larger ones fall back to a prefix read.
+priv const IMAGE_BATCH_BYTES: u64 = 4 * 1024 * 1024
+
+priv struct WantedImage { src: str, key: str, id: bs.vcs.ObjectId }
+
+priv fn image_of(start: bs.files.Content) -> Image {
+    let image = Image { src: "", pointer: start.pointer.clone() }
+    if picture_of(start.bytes) is .Some(picture) {
+        image.width = picture.width
+        image.height = picture.height
+    }
+    image
+}
+
+priv fn cached_image(key: str) -> Option<Image> needs { Cache } {
+    if Cache.get(key) is .Some(bytes) && (try std.json.decode_bytes<Image>(bytes)) is .Ok(value) { .Some(value) } else { .None }
+}
+
+/// Resolves `path` through its cached parent directory so many images in one folder need one `ls-tree`.
+priv fn image_entry(
+    p: Place,
+    commit: bs.vcs.ObjectId,
+    path: bs.vcs.TreePath,
+    mut loaded: std.Set<str>,
+    mut cut: std.Set<str>,
+    mut entries: std.Map<str, Entry>,
+) -> Option<Entry> needs { Reading } fails { bs.vcs.Error } {
+    let .Some((parent, leaf)) = path.split() else { return .None }
+    let dir_key = encoded(parent.bytes())
+    if loaded.insert(dir_key.clone()) {
+        match try directory(p, commit, parent) {
+            .Ok(dir) => {
+                if dir.total > dir.entries.len() { let _ = cut.insert(dir_key.clone()) }
+                for e in dir.entries { let _ = entries.insert("$dir_key/${e.key()}", e.clone()) }
+            },
+            .Err(.NotFound) => (),
+            .Err(.WrongKind) => (),
+            .Err(other) => fail other,
+        }
+    }
+    let leaf_key = entry_name(leaf.lossy(), link_of(leaf))
+    if entries.lookup("$dir_key/$leaf_key") is .Some(e) { return .Some(e.clone()) }
+    if cut.contains(dir_key) { return entry(p, commit, path)? }
+    .None
+}
 
 /// The images in `html`, which [[rendered]] made with `base`, for as long as `is_time_left` says so. Those that
 /// were looked at before cost next to nothing, so a page that is opened again soon has all of them.
 pub fn images_in(p: Place, commit: bs.vcs.ObjectId, base: Base, html: str, is_time_left: () -> bool) -> Vec<Image> needs { Reading } fails { bs.vcs.Error } {
-    let out: Vec<Image> = []
     let seen: std.Set<str> = std.Set.new()
+    let queued: std.Set<str> = std.Set.new()
+    let loaded: std.Set<str> = std.Set.new()
+    let cut: std.Set<str> = std.Set.new()
+    let entries: std.Map<str, Entry> = std.Map.new()
+    let items: Vec<WantedImage> = []
+    let batch_keys: Vec<str> = []
+    let batch_ids: Vec<bs.vcs.ObjectId> = []
     for src in sources_in(html, base.images) {
-        if out.len() >= MOST_IMAGES || !is_time_left() { break }
+        if items.len() >= MOST_IMAGES || !is_time_left() { break }
         if !seen.insert(src.clone()) { continue }
         let path = bs.vcs.TreePath.parse(decoded(src[base.images.len()..src.len()])) ?? continue
-        let e = entry(p, commit, path)? ?? continue
+        let e = image_entry(p, commit, path, mut loaded, mut cut, mut entries)? ?? continue
         if e.kind != "file" && e.kind != "program" { continue }
-        let known = kept<Image>(key_of(p, "image", e.id, []), {
-            =>
-            let start = bs.files.read(p.git, id_in(e)?, PICTURE_BYTES)?
-            let image = Image { src: "", pointer: start.pointer.clone() }
-            if picture_of(start.bytes) is .Some(picture) {
-                image.width = picture.width
-                image.height = picture.height
+        let key = key_of(p, "image", e.id, [])
+        let id = id_in(e)?
+        if cached_image(key) is .None && queued.insert(key.clone()) {
+            batch_keys.push(key.clone())
+            batch_ids.push(id)
+        }
+        items.push(WantedImage { src: src.clone(), key, id })
+    }
+    if !batch_ids.is_empty() && is_time_left() {
+        let blobs = bs.files.read_all(p.git, batch_ids, PICTURE_BYTES, IMAGE_BATCH_BYTES)?
+        for i in 0..batch_keys.len() {
+            if blobs[i] is .Some(start) {
+                Cache.put(batch_keys[i], std.bytes.of_str(std.json.encode(image_of(start))))
             }
-            image
-        })?
-        out.push(Image { src: src.clone(), width: known.width, height: known.height, pointer: known.pointer.clone() })
+        }
+    }
+    let out: Vec<Image> = []
+    for item in items {
+        let known = match cached_image(item.key) {
+            .Some(value) => value,
+            .None => {
+                if !is_time_left() { break }
+                kept<Image>(item.key, { => image_of(bs.files.read(p.git, item.id, PICTURE_BYTES)?) })?
+            },
+        }
+        out.push(Image { src: item.src.clone(), width: known.width, height: known.height, pointer: known.pointer.clone() })
     }
     out
 }

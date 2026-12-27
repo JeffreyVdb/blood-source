@@ -2,13 +2,23 @@
 // built from the same source with the texts of `scripts/pack-i18n --made-up`; the server stays as it
 // is, and only the files of the interface are replaced on the way.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { after, before, describe, it } from "node:test";
-import { axePath, DESKTOP, launch, openTab, PHONE, visit } from "./browser.mjs";
+import { fileURLToPath } from "node:url";
+import {
+  axeSource,
+  contextPool,
+  DESKTOP,
+  launch,
+  openTab,
+  PHONE,
+  visit,
+} from "./browser.mjs";
 import { findGlued } from "./glued.mjs";
 
 const { address, people } = JSON.parse(process.env.EXAMPLE);
-const BUILT = new URL("../../build/web-en-XA/", import.meta.url);
+const BUILT = fileURLToPath(new URL("../../build/web-en-XA/", import.meta.url));
 const TYPES = {
   js: "text/javascript",
   css: "text/css",
@@ -17,29 +27,67 @@ const TYPES = {
   woff2: "font/woff2",
   webp: "image/webp",
 };
+const ASSETS = new Map();
+for (const entry of readdirSync(BUILT, {
+  recursive: true,
+  withFileTypes: true,
+})) {
+  if (!entry.isFile()) continue;
+  const full = join(entry.parentPath, entry.name);
+  const pathname = "/" + relative(BUILT, full).replaceAll("\\", "/");
+  ASSETS.set(pathname, {
+    body: readFileSync(full),
+    type: TYPES[pathname.split(".").at(-1)],
+  });
+}
+
 let browser;
-before(async () => (browser = await launch()));
-after(() => browser.close());
+let pool;
+before(async () => {
+  browser = await launch();
+  pool = contextPool(browser, {
+    address,
+    setup: async (context) => {
+      await context.route("**/*", async (route) => {
+        const request = route.request();
+        const { pathname } = new URL(request.url());
+        if (pathname.startsWith("/assets/")) {
+          const asset = ASSETS.get(pathname);
+          return route.fulfill({
+            body: asset.body,
+            contentType: asset.type,
+            headers: {
+              "cache-control": "public, max-age=31536000, immutable",
+            },
+          });
+        }
+        if (request.resourceType() !== "document") return route.continue();
+        // The headers of the server, with its policy. Those that name its own files would fetch them.
+        const response = await route.fetch({ maxRedirects: 0 });
+        const { link: _, ...headers } = response.headers();
+        delete headers["content-length"];
+        delete headers["content-encoding"];
+        return route.fulfill({
+          status: response.status(),
+          headers,
+          body: ASSETS.get("/index.html").body,
+        });
+      });
+    },
+  });
+});
+after(async () => {
+  await pool.close();
+  await browser.close();
+});
 
 async function madeUp(options, path) {
-  const page = await openTab(browser, { address, ...options });
-  await page.route("**/*", async (route) => {
-    const request = route.request();
-    const { pathname } = new URL(request.url());
-    if (pathname.startsWith("/assets/")) {
-      const body = await readFile(new URL(`.${pathname}`, BUILT));
-      const type = TYPES[pathname.split(".").at(-1)];
-      return route.fulfill({ body, contentType: type });
-    }
-    if (request.resourceType() !== "document") return route.continue();
-    // The headers of the server, with its policy. Those that name its own files would fetch them.
-    const response = await route.fetch({ maxRedirects: 0 });
-    const { link: _, ...headers } = response.headers();
-    delete headers["content-length"];
-    delete headers["content-encoding"];
-    const body = await readFile(new URL("index.html", BUILT));
-    return route.fulfill({ status: response.status(), headers, body });
-  });
+  const page = await pool.open(options);
+  // This server has accounts. With a code in the address, the page is that of one without.
+  if (path.includes("#"))
+    await page.route("**/api/blood-source/v1/setup", (route) =>
+      route.fulfill({ json: { open: true } }),
+    );
   await visit(page, path);
   return page;
 }
@@ -48,6 +96,8 @@ const PAGES = [
   ["/", null],
   ["/", "ada"],
   ["/user/login", null],
+  ["/setup", null],
+  ["/setup#CODE", null],
   ["/explore/repos", null],
   ["/explore/users", null],
   ["/ada", "ada"],
@@ -103,7 +153,13 @@ for (const direction of ["ltr", "rtl"])
               await page.locator(press).last().click();
               await page.locator(opened).first().waitFor();
             }
-            await page.waitForTimeout(100);
+            if (direction === "rtl" || press)
+              await page.evaluate(
+                () =>
+                  new Promise((resolve) =>
+                    requestAnimationFrame(() => requestAnimationFrame(resolve)),
+                  ),
+              );
             const heading = await page.locator("main h1").first().innerText();
             assert.ok(heading.length > 0);
             assert.ok(
@@ -115,7 +171,7 @@ for (const direction of ["ltr", "rtl"])
             assert.deepEqual(await page.evaluate(findGlued), []);
             if (size === DESKTOP) {
               // The policy allows no script of ours, so it comes in by the browser's own way.
-              await page.evaluate(await readFile(axePath, "utf8"));
+              await page.evaluate(axeSource);
               const wrong = await page.evaluate(async () => {
                 const said = await window.axe.run(document, {
                   resultTypes: ["violations"],
@@ -128,7 +184,7 @@ for (const direction of ["ltr", "rtl"])
             }
             assert.deepEqual(page.problems, []);
           } finally {
-            await page.context().close();
+            await page.close();
           }
         }
       });

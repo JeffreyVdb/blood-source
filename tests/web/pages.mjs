@@ -1,7 +1,15 @@
 // The interface in a real browser, on the example server that run.py has started.
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
-import { axePath, DESKTOP, launch, openTab, PHONE, visit } from "./browser.mjs";
+import {
+  axeSource,
+  contextPool,
+  DESKTOP,
+  launch,
+  openTab,
+  PHONE,
+  visit,
+} from "./browser.mjs";
 
 const { address, people } = JSON.parse(process.env.EXAMPLE);
 const API = "/api/blood-source/v1";
@@ -47,9 +55,7 @@ const path = (page) =>
 
 async function checkAxe(page) {
   // The policy of the page allows no script of ours. This one comes in by the browser's own way.
-  await page.evaluate(
-    await (await import("node:fs/promises")).readFile(axePath, "utf8"),
-  );
+  await page.evaluate(axeSource);
   const found = await page.evaluate(() =>
     window.axe.run(document, { resultTypes: ["violations"] }),
   );
@@ -78,26 +84,39 @@ const EVERYWHERE = [
 ];
 
 describe("pages", { concurrency: 6 }, () => {
-  for (const [who, address] of EVERYWHERE) {
+  let pool;
+  before(() => (pool = contextPool(browser, { address })));
+  after(() => pool.close());
+  for (const [who, target] of EVERYWHERE) {
     for (const [name, size] of [
       ["desktop", DESKTOP],
       ["phone", PHONE],
       ["a narrow phone", NARROW],
     ]) {
-      inPage(
-        `${address} for ${who ?? "nobody"} on ${name}`,
-        { who, size, touch: size !== DESKTOP },
-        async (page) => {
-          await visit(page, address);
-          const [inner, wide] = await page.evaluate(() => [
-            innerWidth,
-            document.documentElement.scrollWidth,
-          ]);
-          assert.ok(
-            wide <= inner,
-            `${wide} pixels wide in a window of ${inner}`,
-          );
-          await checkAxe(page);
+      it(
+        `${target} for ${who ?? "nobody"} on ${name}`,
+        { timeout: 60_000 },
+        async () => {
+          const page = await pool.open({
+            cookie: people[who]?.cookie,
+            size,
+            touch: size !== DESKTOP,
+          });
+          try {
+            await visit(page, target);
+            const [inner, wide] = await page.evaluate(() => [
+              innerWidth,
+              document.documentElement.scrollWidth,
+            ]);
+            assert.ok(
+              wide <= inner,
+              `${wide} pixels wide in a window of ${inner}`,
+            );
+            await checkAxe(page);
+            assert.deepEqual(page.problems, []);
+          } finally {
+            await page.close();
+          }
         },
       );
     }

@@ -1,0 +1,125 @@
+/// The code that opens the setup of a new server, and how many wrong ones may be tried.
+///
+/// The code is 120 random bits. Nobody guesses that, however often they may try, so what the limits
+/// save is noise and work. They must never become a way to keep the owner out. So:
+///
+/// - Failures count for each address. After a few, the next attempt from there has to wait, up to a
+///   minute, and until then no code is looked at.
+/// - All failures together only take the free attempts away: after many of them, an address may fail
+///   once before it waits. No number of strangers makes an address wait that has not failed itself.
+/// - A right code counts for nothing, and what has to wait is not counted either. After a quarter of
+///   an hour without a failure all is forgotten.
+///
+/// Whoever shares an address with somebody who keeps trying, as behind a proxy that is not in
+/// `http.trusted_proxies`, may have to wait for as long as that goes on. For them there is
+/// `blood-source admin person create`, which asks for no code.
+namespace bs.setup
+
+/// What came of a code.
+@derive(Copy, Eq, Show)
+pub enum Knock {
+    Right,
+    Wrong,
+    /// It was not looked at.
+    TooEarly { seconds: i64 },
+    /// There is no code, because there is no setup.
+    Shut,
+}
+
+/// One for the whole server, and only in memory: every start makes a new code.
+pub shareable service Door {
+    /// Opens the setup for the code with this hash. The code itself is kept nowhere.
+    fn open(hash: [u8]);
+    fn is_open() -> bool;
+    /// For good, until the next start.
+    fn shut();
+    /// Tries a code by its hash. `address` is where it comes from, `now` as `bs.db.now` has it.
+    fn knock(hash: [u8], address: str, now: i64) -> Knock;
+}
+
+pub layer Door.Live: Door {
+    let state: std.sync.Shared<std.sync.Mutex<Lock>> = new_lock()
+    defer drop_lock(move state)
+
+    fn open(hash: [u8]) { state.with_mutex({ mut l => l.hash = .Some(hash.to_vec()) }) }
+    fn is_open() -> bool { state.with_mutex({ mut l => l.hash is .Some(_) }) }
+    fn shut() { state.with_mutex({ mut l => l.forget() }) }
+    fn knock(hash: [u8], address: str, now: i64) -> Knock { state.with_mutex({ mut l => l.knock(hash, address, now) }) }
+}
+
+// A layer can only call plain functions for its own state, not generic ones.
+priv fn new_lock() -> std.sync.Shared<std.sync.Mutex<Lock>> { std.sync.Shared.new_mutex<Lock>(Lock {}) }
+priv fn drop_lock(move state: std.sync.Shared<std.sync.Mutex<Lock>>) { std.sync.Shared.release_mutex<Lock>(move state) }
+
+/// How many failures cost an address nothing.
+priv const FREE: i64 = 10
+/// After this many altogether, only one does.
+priv const MANY: i64 = 100
+/// The longest wait, in seconds.
+priv const LONGEST_WAIT: i64 = 60
+/// After this time without another one, failures are forgotten.
+priv const FORGET: i64 = 15 * bs.db.MINUTE
+/// How many addresses are remembered. The one that failed longest ago goes first.
+priv const MOST_ADDRESSES: u64 = 1000
+
+priv struct Failures { address: str, count: i64, last_at: i64 }
+
+priv struct Lock {
+    priv hash: Option<Vec<u8>> = .None,
+    priv failures: Vec<Failures> = [],
+    /// Of all addresses, also of those that are not remembered any more.
+    priv total: i64 = 0,
+    priv last_at: i64 = 0,
+}
+
+priv fn Lock.forget(mut l: Lock) {
+    l.hash = .None
+    l.failures = []
+    l.total = 0
+}
+
+priv fn Lock.knock(mut l: Lock, hash: [u8], address: str, now: i64) -> Knock {
+    if l.hash is .None { return .Shut }
+    // A clock that was set back must not make anybody wait for longer.
+    l.failures.retain({ f => f.last_at <= now && f.last_at > now - FORGET })
+    if l.last_at > now || l.last_at <= now - FORGET { l.total = 0 }
+    let free = if l.total >= MANY { 1i64 } else { FREE }
+    let at = l.failures.find_index({ f => f.address == address })
+    if at is .Some(i) {
+        let left = wait_after(l.failures[i].count, l.failures[i].last_at, free, now)
+        if left > 0 { return .TooEarly { seconds: left } }
+    }
+    if l.hash is .Some(right) && same(right, hash) { return .Right }
+    l.total = std.i64.saturating_add(l.total, 1)
+    l.last_at = now
+    if at is .Some(i) {
+        l.failures[i].count = std.i64.saturating_add(l.failures[i].count, 1)
+        l.failures[i].last_at = now
+        return .Wrong
+    }
+    if l.failures.len() >= MOST_ADDRESSES { l.drop_oldest() }
+    l.failures.push(Failures { address: address.clone(), count: 1, last_at: now })
+    .Wrong
+}
+
+/// How many seconds an address still has to wait: 1, 2, 4 and so on after its last failure.
+priv fn wait_after(count: i64, last_at: i64, free: i64, now: i64) -> i64 {
+    if count < free { return 0 }
+    let seconds = std.num.min(LONGEST_WAIT, 1i64 << std.num.min(count - free, 10))
+    let left = last_at + seconds * 1000 - now
+    if left > 0 { (left + 999) / 1000 } else { 0 }
+}
+
+priv fn Lock.drop_oldest(mut l: Lock) {
+    let oldest: u64 = 0
+    for i in 0..l.failures.len() { if l.failures[i].last_at < l.failures[oldest].last_at { oldest = i } }
+    let _ = try l.failures.swap_remove(oldest)
+}
+
+/// Whether two hashes are the same, in a time that does not say where they differ.
+priv fn same(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let differ: u8 = 0
+    for i in 0..a.len() { differ = differ | (a[i] ^ b[i]) }
+    differ == 0
+}

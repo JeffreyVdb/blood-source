@@ -218,5 +218,5 @@ def what_verify_rejects_is_neither_counted_nor_deleted():
 
 
 if __name__ == "__main__":
-    h.main([many_at_once_leave_enough, a_backup_made_in_the_meantime_counts_and_stays, without_the_lock_nothing_is_deleted,
+    h.main([many_at_once_leave_enough, without_the_lock_nothing_is_deleted, a_backup_made_in_the_meantime_counts_and_stays,
             a_lock_that_is_none_is_left_alone, a_file_system_without_locks, the_lock_is_no_backup, what_verify_rejects_is_neither_counted_nor_deleted])

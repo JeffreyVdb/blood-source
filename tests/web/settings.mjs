@@ -1,16 +1,23 @@
 // Settings, administration, signing in and invitations in a real browser. example_settings.py has
 // who is in it. Tests that change the same thing are one test, because all run side by side.
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
 import { after, before, describe, it } from "node:test";
-import { axePath, DESKTOP, launch, openTab, PHONE, visit } from "./browser.mjs";
+import {
+  axeSource,
+  contextPool,
+  DESKTOP,
+  launch,
+  openTab,
+  PHONE,
+  visit,
+} from "./browser.mjs";
 
 const { address, people } = JSON.parse(process.env.EXAMPLE);
 const NARROW = { width: 320, height: 640 };
 const PASSWORD = "six drops of blood";
 const LONG =
   "a-repository-with-a-name-that-goes-on-and-on-until-there-is-no-room-for-any-more-of-it-in-a-name-xyz";
-const axe = await readFile(axePath, "utf8");
+const axe = axeSource;
 
 let browser;
 before(async () => (browser = await launch()));
@@ -94,25 +101,42 @@ const EVERYWHERE = [
 ];
 
 describe("pages of settings", { concurrency: 6 }, () => {
+  let pool;
+  before(() => (pool = contextPool(browser, { address })));
+  after(() => pool.close());
   for (const [who, path] of EVERYWHERE) {
     for (const [name, size] of [
       ["desktop", DESKTOP],
       ["phone", PHONE],
       ["a narrow phone", NARROW],
     ]) {
-      inPage(
+      it(
         `${path} for ${who ?? "nobody"} on ${name}`,
-        { who, size, touch: size !== DESKTOP },
-        async (page) => {
-          await visit(page, path);
-          const title = await page.locator("main h1").textContent();
-          assert.ok(!/Nothing here|did not load|can't be shown/.test(title));
-          const [inner, wide] = await page.evaluate(() => [
-            innerWidth,
-            document.documentElement.scrollWidth,
-          ]);
-          assert.ok(wide <= inner, `${wide} wide in a window of ${inner}`);
-          await checkAxe(page);
+        { timeout: 60_000 },
+        async () => {
+          const page = await pool.open({
+            cookie: people[who]?.cookie,
+            size,
+            touch: size !== DESKTOP,
+          });
+          page.on("dialog", (dialog) => {
+            if (dialog.type() !== "beforeunload")
+              page.problems.push(`dialog: ${dialog.message()}`);
+          });
+          try {
+            await visit(page, path);
+            const title = await page.locator("main h1").textContent();
+            assert.ok(!/Nothing here|did not load|can't be shown/.test(title));
+            const [inner, wide] = await page.evaluate(() => [
+              innerWidth,
+              document.documentElement.scrollWidth,
+            ]);
+            assert.ok(wide <= inner, `${wide} wide in a window of ${inner}`);
+            await checkAxe(page);
+            assert.deepEqual(page.problems, []);
+          } finally {
+            await page.close();
+          }
         },
       );
     }

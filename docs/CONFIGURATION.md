@@ -1,6 +1,6 @@
 # Configuration
 
-Blood Source runs without a configuration file. Every setting has a default that is safe on one machine.
+[INSTALL.md](INSTALL.md) says how to install it. Blood Source runs without a configuration file. Every setting has a default that is safe on one machine.
 
 ## Try it
 
@@ -112,7 +112,11 @@ Log lines go to standard error, with the time in UTC. If systemd runs the server
 2026-12-27T10:00:00Z INFO  http: request method=GET path=/ada/engine route=/{owner}/{repo} status=200 bytes=5120 ms=3 peer=127.0.0.1:51234 request_id=6f1c
 ```
 
-`serve` logs the address it listens on as `serve: listening address=127.0.0.1:3000`, also when the port was 0. Every answer has an `X-Request-Id` header, and the same id is in the log. Health checks (`/healthz` and `/readyz`) are logged at `debug` only.
+`serve` logs the address it listens on as `serve: listening address=127.0.0.1:3000`, also when the port was 0.
+
+One line comes at every level, also with `log.level = "error"`: while a server has no account, each start writes the link for creating the administrator, as `setup: this server has no account yet; ... url=<address>/setup#<code>`. Without it nobody could use the server. [SIGN-IN.md](SIGN-IN.md#the-first-administrator) says more.
+
+Every answer has an `X-Request-Id` header, and the same id is in the log. Health checks (`/healthz` and `/readyz`) are logged at `debug` only.
 
 With `log.format = "json"` each line is one object with `ts`, `level`, `kind`, `target`, `msg` and `fields`. This setting changes only log lines: when a command fails to start or exits with an error, it prints the reason in plain text.
 

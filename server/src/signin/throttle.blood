@@ -35,7 +35,7 @@ priv fn attempt(name: str, account: Option<i64>, address: str) -> Attempt needs 
 }
 
 /// What counts as one address. With IPv6, a single customer has at least a /64.
-priv fn network(address: str) -> str {
+pub fn network(address: str) -> str {
     let ip = std.sys.IpAddr.parse(address) catch { std.Malformed { .. } => return address.clone() }
     match ip {
         .V4(_) => address.clone(),

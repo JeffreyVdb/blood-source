@@ -1,12 +1,33 @@
 # Signing in
 
-For whoever runs a Blood Source server. There is no open registration: an account comes from the command line or from an invitation. People sign in with a password, through an OpenID Connect provider such as Pocket ID, or both.
+For whoever runs a Blood Source server. There is no open registration: the first account comes from the setup page, and every other one from an invitation or the command line. People sign in with a password, through an OpenID Connect provider such as Pocket ID, or both.
 
 > The sign-in through a provider was tested against a provider made for tests (`tests/oidc/provider.py`), with a real browser as well. **It was not tested with Pocket ID itself, nor with any other real provider.** What this page says about Pocket ID follows from the standard and from what Blood Source asks for. If something differs, please open an issue.
 
 ## The first administrator
 
-A new server has no accounts. Create the first one on the machine it runs on, as the user of the server:
+A new server has no accounts. When it starts, it writes a link to its log:
+
+```
+2026-12-27T10:00:00Z WARN  setup: this server has no account yet; open the address to create the administrator url=https://git.example.com/setup#7KQ2-M9XA-4T0C-WJ8R-E5ZN-1HVB
+```
+
+| How it runs | Where the log is |
+|---|---|
+| As a service of systemd | `journalctl -u blood-source` |
+| In a container | `docker compose logs`, or `podman logs` and the name of the container |
+| In a terminal | In that window |
+
+Open the link and choose a name and a password. Then you are signed in as the administrator. Until that is done, the start page and the sign-in page lead to `/setup`, which also takes the code by hand: upper and lower case, dashes and spaces do not matter.
+
+- The address in the link is `public_url`, or else the one that the server listens on. For all addresses of the machine (`0.0.0.0`) it is `localhost`: put the name of the machine there if you sit at another one.
+- **The code is a secret until it is used.** Whoever can read the log can become the administrator, so set the server up soon after its first start. Without HTTPS anybody on the way can read the code and the password.
+- It works once. Every start makes a new one, so take the last one in the log. It is only in memory, so it is not in the database or a backup.
+- It is over as soon as there is an account, also one from the command line or an invitation. It does not come back when all accounts are deleted.
+
+### Without the browser
+
+Create the administrator on the machine the server runs on, as the user of the server:
 
 ```sh
 blood-source admin person create ada --admin --password-stdin
@@ -19,6 +40,18 @@ If you want to use the provider only, make an invitation instead, and open its l
 ```sh
 blood-source admin invite --admin
 ```
+
+### Wrong codes
+
+The code has 120 random bits. Nobody can guess it, however often they try, so the limits on wrong codes only save work. That is why they are made so that strangers cannot use them to keep you out:
+
+- After 10 wrong codes from one address, the next attempt from there has to wait, from 1 second up to 60. Until then no code is looked at, not even the right one.
+- After 100 wrong codes from all addresses together, each address has one free attempt instead of 10. An address that never sent a wrong code never waits, so the link from the log works at the first try, whatever others do.
+- Attempts that have to wait are not counted. After 15 minutes without a wrong code all is forgotten, and a restart forgets it too.
+
+If you share an address with somebody who keeps trying, you may have to wait for as long as they go on. That happens behind a proxy that is not in `http.trusted_proxies`. The command line helps then: it needs no code.
+
+A wrong code gets the same answer whatever name and password came with it, and no password is hashed for it.
 
 ## Before you start
 
@@ -148,7 +181,7 @@ A session ends 30 days after its last use (the server notes a use at most every 
 
 ## For programs
 
-These addresses belong to the web interface, under `/api/blood-source/v1/`. Programs use [tokens](AGENT-ACCESS.md) instead. A request that signs in, signs out or accepts an invitation has to come from a page of this server.
+These addresses belong to the web interface, under `/api/blood-source/v1/`. Programs use [tokens](AGENT-ACCESS.md) instead. A request that signs in, signs out, accepts an invitation or sets the server up has to come from a page of this server.
 
 | Request | Answer |
 |---|---|
@@ -160,5 +193,7 @@ These addresses belong to the web interface, under `/api/blood-source/v1/`. Prog
 | `POST invitation` with `code` | `email` or `null`, `is_admin`, `expires_at` |
 | `POST invitation/accept` with `code`, `name`, `password`, and optionally `full_name`, `email` | 201, `name`, `return_to`, and the cookie |
 | `PUT password` with `current`, `password` | 204. Without a password so far, `current` is left out, and the session has to be at most 10 minutes old |
+| `GET setup` | `open`: whether the first administrator can be created now |
+| `POST setup` with `code`, `name`, `password` | 201, `name`, `return_to`, and the cookie. 403 with `bad-setup-code` or `setup-closed` |
 | `POST identities` with `password` | `address`: where to send the browser to connect the provider |
 | `DELETE identities` with `issuer`, `subject`, `password` | 204 |
