@@ -181,7 +181,31 @@ pub struct Filter {
     pub first: Option<i64> = .None,
     pub sort: Sort = Sort.Latest,
     pub page: bs.db.Page = bs.db.Page {},
+    /// Numbers of labels. An issue needs all of these.
+    pub with_labels: Vec<i64> = [],
+    pub in_milestone: Option<i64> = .None,
+    /// Only issues that have none of these.
+    pub without: Vec<Part> = [],
 }
+
+/// What an issue can be without.
+@derive(Copy, Eq, Show)
+pub enum Part { Labels, Milestone, Assignees }
+
+/// One page of a list, and how many issues in all states fit its filter.
+pub struct Survey { pub items: Vec<Issue>, pub total: i64, pub open: i64, pub closed: i64 }
+
+/// Who has to do with the issues of a repository, those with most of them first. At most [[MOST_IN_CROWD]] of each.
+pub struct Crowd { pub authors: Vec<i64>, pub assignees: Vec<i64> }
+pub const MOST_IN_CROWD: u64 = 50
+
+/// A reaction and what it is to: an entry of the timeline, or the text of the issue itself.
+@derive(sql.Row, Eq, Show)
+pub struct Reacted { pub entry: Option<i64>, pub account_id: i64, pub content: str }
+
+/// An issue or merge request in few words, for whoever types its number.
+@derive(sql.Row, Eq, Show)
+pub struct Brief { pub number: i64, pub title: str, pub is_merge: bool, pub is_closed: bool, pub is_merged: bool }
 
 /// A comment, and the issue or merge request it is about.
 @derive(sql.Row, Eq, Show)
@@ -240,6 +264,11 @@ pub struct Reaction { pub id: i64, pub account_id: i64, pub content: str, pub cr
 pub service Issues {
     fn get(who: bs.access.Subject, repository: i64, number: i64) -> Issue fails { bs.work.Failure };
     fn list(who: bs.access.Subject, filter: Filter) -> bs.db.Listed<Issue> fails { bs.work.Failure };
+    /// As `list`, with the numbers of open and closed ones.
+    fn survey(who: bs.access.Subject, filter: Filter) -> Survey fails { bs.work.Failure };
+    /// Those with the words in their title or whose number begins like this, the latest first. All without a text.
+    fn alike(who: bs.access.Subject, repository: i64, text: str, most: u64) -> Vec<Brief> fails { bs.work.Failure };
+    fn crowd(who: bs.access.Subject, repository: i64, is_merge: bool) -> Crowd fails { bs.work.Failure };
     /// Those of these issues that `who` may read, in this order.
     fn several(who: bs.access.Subject, ids: Vec<i64>) -> Vec<Issue> fails { bs.work.Failure };
     /// In their order.
@@ -278,9 +307,13 @@ pub service Issues {
     fn deleted_comments(who: bs.access.Subject, repository: i64, number: i64) -> Vec<Comment> fails { bs.work.Failure };
 
     fn timeline(who: bs.access.Subject, repository: i64, number: i64, since: Option<i64>, before: Option<i64>, page: bs.db.Page) -> bs.db.Listed<Entry> fails { bs.work.Failure };
+    /// How many entries of the timeline come before this one, as `who` sees it. Nothing if it is not there.
+    fn place_of(who: bs.access.Subject, repository: i64, number: i64, entry: i64) -> Option<i64> fails { bs.work.Failure };
     /// What the text was before each change, the latest first.
     fn revisions(who: bs.access.Subject, repository: i64, on: On) -> Vec<Revision> fails { bs.work.Failure };
     fn reactions(who: bs.access.Subject, repository: i64, on: On) -> Vec<Reaction> fails { bs.work.Failure };
+    /// The reactions to an issue itself and to these comments of it, the oldest first.
+    fn reactions_on(who: bs.access.Subject, repository: i64, number: i64, comments: Vec<i64>) -> Vec<Reacted> fails { bs.work.Failure };
     /// The reaction, and whether it is new.
     fn react(who: bs.access.Subject, repository: i64, on: On, content: str) -> (Reaction, bool) fails { bs.work.Failure };
     /// Fine if there is none.
@@ -292,6 +325,9 @@ pub service Issues {
 pub layer Issues.Live: Issues needs { sql.Db, std.sys.Clock } {
     fn get(who: bs.access.Subject, repository: i64, number: i64) -> Issue fails { bs.work.Failure } { get_one(who, repository, number)? }
     fn list(who: bs.access.Subject, filter: Filter) -> bs.db.Listed<Issue> fails { bs.work.Failure } { find_all(who, filter)? }
+    fn survey(who: bs.access.Subject, filter: Filter) -> Survey fails { bs.work.Failure } { survey_all(who, filter)? }
+    fn alike(who: bs.access.Subject, repository: i64, text: str, most: u64) -> Vec<Brief> fails { bs.work.Failure } { find_alike(who, repository, text, most)? }
+    fn crowd(who: bs.access.Subject, repository: i64, is_merge: bool) -> Crowd fails { bs.work.Failure } { read_crowd(who, repository, is_merge)? }
     fn several(who: bs.access.Subject, ids: Vec<i64>) -> Vec<Issue> fails { bs.work.Failure } {
         let seen = visible_among(who, ids)?
         load_many([id for id in ids if seen.contains(id)])?
@@ -348,6 +384,10 @@ pub layer Issues.Live: Issues needs { sql.Db, std.sys.Clock } {
     fn deleted_comments(who: bs.access.Subject, repository: i64, number: i64) -> Vec<Comment> fails { bs.work.Failure } { list_deleted_comments(who, repository, number)? }
     fn timeline(who: bs.access.Subject, repository: i64, number: i64, since: Option<i64>, before: Option<i64>, page: bs.db.Page) -> bs.db.Listed<Entry> fails { bs.work.Failure } {
         read_timeline(who, repository, number, since, before, page)?
+    }
+    fn place_of(who: bs.access.Subject, repository: i64, number: i64, entry: i64) -> Option<i64> fails { bs.work.Failure } { find_place(who, repository, number, entry)? }
+    fn reactions_on(who: bs.access.Subject, repository: i64, number: i64, comments: Vec<i64>) -> Vec<Reacted> fails { bs.work.Failure } {
+        read_reactions(who, repository, number, comments)?
     }
     fn revisions(who: bs.access.Subject, repository: i64, on: On) -> Vec<Revision> fails { bs.work.Failure } { list_revisions(who, repository, on)? }
     fn reactions(who: bs.access.Subject, repository: i64, on: On) -> Vec<Reaction> fails { bs.work.Failure } { list_reactions(who, repository, on)? }

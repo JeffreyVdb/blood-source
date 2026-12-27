@@ -1,0 +1,64 @@
+/// The pages of labels and milestones.
+namespace bs.web.page.issues
+
+/// A label, and how many open issues have it that whoever asks may read.
+@derive(std.Json)
+pub struct LabelCounted { pub label: LabelLine, pub open: i64 }
+
+pub fn labels_at(who: bs.access.Subject, home: bs.issues.Home) -> Vec<LabelCounted> needs { bs.issues.Labels } fails { bs.web.Refusal } {
+    [LabelCounted { label: label_line(c.label), open: c.open } for c in bs.web.from_work(try bs.issues.Labels.counted(who, home))?]
+}
+
+@derive(std.Json)
+priv struct LabelsPage {
+    page: str, repo: bs.web.page.RepoShape, may: MayHere, labels: Vec<LabelCounted>,
+    /// Those of the organisation. `open` counts the issues of this repository only.
+    shared: Vec<LabelCounted>,
+    /// Whether they may change those too.
+    owner: bool,
+}
+
+priv fn labels(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let s = bs.web.page.show(call, .ReadIssues)?
+    let (who, id) = (s.at.who.clone(), s.at.it.id)
+    let own = labels_at(who, .Repository(id))?
+    let shared: Vec<LabelCounted> = []
+    let owner = false
+    if s.repo.owner_kind == "organisation" {
+        for c in bs.web.from_work(try bs.issues.Labels.shared_counted(who, id))? { shared.push(LabelCounted { label: label_line(c.label), open: c.open }) }
+        if s.at.caller is .Some(me) { owner = bs.web.page.people.may_settings(who, s.at.it.owner_id, me.account)? }
+    }
+    bs.web.page.reply(mut call, LabelsPage { page: "labels", repo: s.repo, may: may_here(s.at), labels: own, shared, owner })?
+}
+
+/// `description` is Markdown, and `html` how it looks.
+@derive(std.Json)
+priv struct MilestoneFull { id: i64, title: str, description: str, html: str, open: i64, closed: i64, due_at: Option<str>, closed_at: Option<str>, updated_at: str }
+
+@derive(std.Json)
+priv struct MilestoneList { items: Vec<MilestoneFull>, total: i64, page: u64, more: bool }
+
+@derive(std.Json)
+priv struct MilestonesPage { page: str, repo: bs.web.page.RepoShape, may: MayHere, q: str, state: str, open: i64, closed: i64, list: MilestoneList }
+
+priv fn milestones(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let s = bs.web.page.show(call, .ReadIssues)?
+    let (who, id) = (s.at.who.clone(), s.at.it.id)
+    let (q, page) = (wanted_text(call), page_wanted(call))
+    let is_closed = wanted_state(call) == "closed"
+    let found = bs.web.from_work(try bs.issues.Labels.milestones(who, id, if is_closed { .Closed } else { .Open }, q, page))?
+    let others = bs.web.from_work(try bs.issues.Labels.milestones(who, id, if is_closed { .Open } else { .Closed }, q, bs.db.Page { page: 1, limit: 1 }))?.total
+    let html = bs.web.from_work(try bs.references.References.render_all(who, id, [m.description.clone() for m in found.items], bs.web.site_url(call)))?
+    let items: Vec<MilestoneFull> = []
+    for i in 0..found.items.len() {
+        let m = found.items[i].clone()
+        items.push(MilestoneFull {
+            id: m.id, title: m.title.clone(), description: m.description.clone(), html: html[i].clone(), open: m.open, closed: m.closed,
+            due_at: bs.web.time_or_none(m.due_at), closed_at: bs.web.time_or_none(m.closed_at), updated_at: bs.web.time_text(m.updated_at),
+        })
+    }
+    bs.web.page.reply(mut call, MilestonesPage {
+        page: "milestones", repo: s.repo, may: may_here(s.at), q, state: if is_closed { "closed" } else { "open" }, open: if is_closed { others } else { found.total },
+        closed: if is_closed { found.total } else { others }, list: MilestoneList { items, total: found.total, page: page.page, more: more_after(page, found.total) },
+    })?
+}

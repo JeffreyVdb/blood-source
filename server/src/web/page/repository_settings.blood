@@ -16,6 +16,7 @@ pub struct Section {
 pub fn all_sections() -> Vec<Section> {
     [
         Section { name: "general", needs: .Admin },
+        Section { name: "issues", needs: .Admin },
         Section { name: "people", needs: .Admin },
         Section { name: "danger", needs: .Admin },
     ]
@@ -43,6 +44,8 @@ pub fn reply_section(mut call: httpd.Call, wanted: str) needs { bs.web.Services 
     let head = Head { section: section.clone(), sections, repo: shown.repo }
     match section {
         "general" => general(mut call, move head, r)?,
+        // What is turned on is in the head of every page already.
+        "issues" => bs.web.page.reply(mut call, Parts { page: PAGE, section: head.section, sections: head.sections, repo: head.repo })?,
         "people" => people(mut call, move head, me, r)?,
         "danger" => danger(mut call, move head, me, r)?,
         _ => fail bs.web.missing(),
@@ -92,6 +95,9 @@ priv fn facts_of(r: bs.repositories.Repository) -> Facts needs { bs.oversight.Ov
         failed_at: bs.web.time_or_none(failed),
     }
 }
+
+@derive(std.Json)
+priv struct Parts { page: str, section: str, sections: Vec<str>, repo: bs.web.page.RepoShape }
 
 // People
 

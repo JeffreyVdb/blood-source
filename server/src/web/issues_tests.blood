@@ -66,6 +66,9 @@ priv fn issue_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("OUR GET /issues/comments/{id}/revisions", 200, 200, 200, 200),
         ("OUR POST /issues/comments/{id}/undelete", 401, 404, 404, 404),
 
+        ("OUR GET /issue-choices", 200, 200, 200, 200),
+        ("OUR GET /find-issues", 200, 200, 200, 200),
+
         ("GET /labels", 200, 200, 200, 200),
         ("POST /labels", 401, 403, 201, 201),
         ("GET /labels/{id}", 200, 200, 200, 200),

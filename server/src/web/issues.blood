@@ -49,6 +49,8 @@ priv const OWN_COMMENT: u32 = 66
 priv const OWN_CHANGE_COMMENT: u32 = 67
 priv const OWN_COMMENT_REVISIONS: u32 = 68
 priv const OWN_UNDELETE_COMMENT: u32 = 69
+priv const OWN_CHOICES: u32 = 70
+priv const OWN_FIND: u32 = 71
 
 /// The addresses of comments that older clients use are this much higher.
 priv const OLDER: u32 = 100
@@ -123,6 +125,10 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Patch, path: "$own/issues/comments/{id}", id: OWN_CHANGE_COMMENT, policy },
         bs.web.Route { method: .Get, path: "$own/issues/comments/{id}/revisions", id: OWN_COMMENT_REVISIONS },
         bs.web.Route { method: .Post, path: "$own/issues/comments/{id}/undelete", id: OWN_UNDELETE_COMMENT },
+        // What an issue can have, for the menus of a page. `type=pulls` for merge requests.
+        bs.web.Route { method: .Get, path: "$own/issue-choices", id: OWN_CHOICES },
+        // Issues and merge requests with the words of `q` in their title, or whose number begins like it.
+        bs.web.Route { method: .Get, path: "$own/find-issues", id: OWN_FIND },
     ]
     let comment = "$api/issues/comments/{id}"
     let missing: Vec<(http.Method, str, u32)> = [
@@ -380,7 +386,8 @@ priv fn names_in_query(call: httpd.Call, name: str) -> Vec<str> {
     all[0..std.num.min(all.len(), 100)].to_vec()
 }
 
-priv fn read_sort(word: str) -> bs.issues.Sort fails { bs.web.Refusal } {
+/// The words of Forgejo and Gitea for the order of a list.
+pub fn read_sort(word: str) -> bs.issues.Sort fails { bs.web.Refusal } {
     match word {
         "" | "latest" => .Latest,
         "relevance" => .Relevance,
@@ -635,6 +642,11 @@ priv fn on_own(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Serv
             let c = bs.web.from_work(try bs.issues.Issues.undelete_comment(who, repository, bs.web.number(call, "id")?))?
             bs.web.reply_json(mut call, 200, own_comment(c, at.it, site)?)?
         },
+        OWN_CHOICES => bs.web.reply_json(mut call, 200, bs.web.page.issues.choices(at, (call.query("type") ?? "") == "pulls")?)?,
+        OWN_FIND => {
+            let found = bs.web.from_work(try bs.issues.Issues.alike(who, repository, bs.accounts.tidy_text(call.query("q") ?? "", 200), 8))?
+            bs.web.reply_json(mut call, 200, FoundIssues { issues: [bs.web.page.issues.brief_shape(b) for b in found] })?
+        },
         OWN_REVISIONS | OWN_COMMENT_REVISIONS => {
             let on: bs.issues.On = if id == OWN_REVISIONS { .Issue(index(call)?) } else { .Comment(bs.web.number(call, "id")?) }
             let all = bs.web.from_work(try bs.issues.Issues.revisions(who, repository, on))?
@@ -646,6 +658,9 @@ priv fn on_own(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Serv
         _ => (),
     }
 }
+
+@derive(std.Json)
+priv struct FoundIssues { issues: Vec<bs.web.page.issues.BriefShape> }
 
 /// `WatchInfo`.
 @derive(std.Json)
