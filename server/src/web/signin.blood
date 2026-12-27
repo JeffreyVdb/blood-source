@@ -299,7 +299,9 @@ priv fn end_session_before(call: httpd.Call) needs { bs.web.Services } {
     let known: Option<bs.web.Asker> = try bs.web.who_asks(call)
     let .Some(asker) = known else { return }
     if asker.caller is .Some(c) && asker.session() is .Some(id) {
-        let _ = try bs.sessions.Sessions.end(c.subject, c.account, id)
+        bs.sessions.Sessions.end(c.subject, c.account, id) catch {
+            _ => std.Log.log(.Warn, "http", "could not end the session that a new one replaces; it ends by itself later"),
+        }
     }
 }
 

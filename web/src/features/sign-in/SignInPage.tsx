@@ -148,7 +148,7 @@ function NothingOffered() {
         </p>
         <p>If you run it, create the first administrator on its command line:</p>
         <pre class="code sheet" tabindex="0" aria-label="Command">
-          blood-source admin person create NAME --admin --password-stdin
+          blood-source admin person create NAME --admin <span class="option">--password-stdin</span>
         </pre>
         <p>
           Or connect an identity provider.{' '}

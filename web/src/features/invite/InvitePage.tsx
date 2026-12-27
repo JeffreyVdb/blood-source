@@ -202,7 +202,7 @@ function WithPassword(props: { code: string; quiet: boolean }) {
         name="name"
         label="Account name"
         autocomplete="username"
-        hint="Part of the address of your repositories. Letters, digits and - _ . between them."
+        hint="Part of the address of your repositories. Letters and digits, with - _ or . between them."
         error={at('name')}
       />
       <PasswordField

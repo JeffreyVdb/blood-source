@@ -2,7 +2,7 @@
  * Why a sign-in with the provider did not work. The server puts one of these codes into the
  * address of the sign-in page. They are listed in server/src/web/signin.blood too.
  */
-const REASONS: Record<string, string> = {
+export const REASONS: Record<string, string> = {
   cancelled: 'The sign-in was cancelled at the provider.',
   expired:
     'This sign-in took longer than 10 minutes, was used already, or began in another browser. Sign in again.',

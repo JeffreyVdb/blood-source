@@ -12,7 +12,7 @@ namespace bs.web
 
 // The number of each subject. The id of a route is this number times `IDS`, plus its own.
 priv const SERVER: u32 = 1
-priv const SIGNIN: u32 = 2
+priv const SIGNIN: u32 = 20
 
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000

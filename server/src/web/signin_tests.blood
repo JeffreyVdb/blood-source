@@ -122,7 +122,7 @@ test "an invitation, a password, and the session" {
 
         let accept = "{\"code\":\"$code\",\"name\":\"ada\",\"password\":\"correct horse battery\"}"
         let elsewhere = httpd.Request.post("/api/blood-source/v1/invitation/accept", accept)
-        assert ask(elsewhere.clone(), db)?.status == 403
+        assert ask(elsewhere, db)?.status == 403
         assert ask(elsewhere.with_header("Origin", "https://evil.example"), db)?.status == 403
         let made = ask(from_here("POST", "invitation/accept", accept), db)?
         assert made.status == 201 && made.text() == "{\"name\":\"ada\",\"return_to\":\"/\"}"

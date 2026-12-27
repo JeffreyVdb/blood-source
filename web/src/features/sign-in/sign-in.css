@@ -8,6 +8,19 @@
 .sign-in {
   max-width: 440px;
 }
+/* The place for an error takes no room until there is one. */
+.sign-in > [role='alert']:empty {
+  margin-bottom: calc(-1 * var(--s4));
+}
+.sign-in-form > [role='alert']:empty {
+  margin-bottom: calc(-1 * var(--s2));
+}
+.sign-in-help pre {
+  white-space: pre-wrap;
+}
+.sign-in-help .option {
+  white-space: nowrap;
+}
 .sign-in > .title {
   margin-top: var(--s3);
 }

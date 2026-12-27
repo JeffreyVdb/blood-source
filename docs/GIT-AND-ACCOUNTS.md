@@ -51,6 +51,10 @@ There is no open registration. An unknown identity becomes an account with an in
 
 With OpenID Connect, `bs.signin` does everything but talk to the provider: `begin` gives state, nonce, PKCE verifier and a secret for a cookie, `resume` takes the sign-in back up once, in the same browser and within 10 minutes, and `finish` takes the claims of the checked ID token.
 
+The secret for the cookie is a cookie of its own, `SameSite=Lax`, because the provider sends people back from another site. `bs.oidc` is asked between `resume` and `finish`, when no transaction is open. Whatever goes wrong there leads to the sign-in page with a short code, never with the words of the provider. A new session always has a new secret, and ends the one that the browser had before.
+
+The code of an invitation is never part of an address that a server sees: the link is `/invite#<code>`, and the page sends the code in the body of a request. Accepting one with a password creates the account and its first session in one transaction.
+
 An invitation is valid for 7 days, at most 30, and is used once. It ends with the rights of the administrator who made it. One for an email address can only be accepted by a sign-in that confirms this address, not with a password, because nothing else here proves whose an address is.
 
 Failed passwords are counted per account name and per address (per /64 with IPv6), in the table `sign_in_failures`. After 10 for a name or 30 for an address, the next attempt has to wait, from 1 second up to 60. The count of a name does not matter at an address where the account has a session, so others cannot keep somebody out there. After 15 minutes without a failure it is forgotten. The address comes from `X-Forwarded-For` only if the connection comes from one of `http.trusted_proxies`. If a proxy is not among them, all its clients share one count.
