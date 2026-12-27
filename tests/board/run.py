@@ -10,13 +10,13 @@ BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. Its timing ca
 """
 
 import collections
+import concurrent.futures
 import http.client
 import json
 import os
 import random
 import sqlite3
 import sys
-import threading
 import time
 from pathlib import Path
 
@@ -551,14 +551,14 @@ class Moves(Case):
 
         ids = dict(self.w.query("SELECT number, id FROM issues WHERE repository_id = ?", r))
         end = time.monotonic() + SECONDS
-        while time.monotonic() < end:
-            people = [threading.Thread(target=work, args=([n for n in may if n % clients == i], self.w.server.address, choose.random())) for i in range(clients)]
-            for p in people:
-                p.start()
-            time.sleep(choose.uniform(0.1, 1.2))
-            self.w.server.kill()
-            for p in people:
-                p.join(60)
+        while time.monotonic() < end or seen["acknowledged"] <= 100:
+            self.assertLess(time.monotonic(), end + 60, seen)
+            with concurrent.futures.ThreadPoolExecutor(clients) as pool:
+                people = [pool.submit(work, [n for n in may if n % clients == i], self.w.server.address, choose.random()) for i in range(clients)]
+                time.sleep(choose.uniform(0.1, 1.2))
+                self.w.server.kill()
+                for p in people:
+                    p.result(timeout=60)
             self.w.server.process.wait()
             self.assertEqual(failed, [], f"seed {SEED}")
             there = self.in_database(r)

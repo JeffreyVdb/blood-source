@@ -8,6 +8,7 @@ shapes.json has the fields that the two descriptions name together, and nothing 
 are written into the database, between commits that the real git made. Python's standard library and git only.
 """
 
+import concurrent.futures
 import json
 import random
 import re
@@ -440,7 +441,9 @@ class Killed(Case):
         pull = self.merge_request()
         chance = random.Random(4)
         promised = {}
-        for _ in range(8):
+        kills, end = 0, time.monotonic() + 90
+        while kills < 8 or len(promised) <= 20:
+            self.assertLess(time.monotonic(), end, (kills, len(promised)))
             stop = threading.Event()
 
             def work(who):
@@ -456,14 +459,16 @@ class Killed(Case):
                     except (OSError, repos.http.client.HTTPException):
                         return
 
-            workers = [threading.Thread(target=work, args=(who,)) for who in ("bob", "dave", "carol")]
-            for w in workers:
-                w.start()
-            time.sleep(0.2 + chance.random() * 0.6)
-            self.server.stop(signal.SIGKILL)
-            stop.set()
-            for w in workers:
-                w.join()
+            with concurrent.futures.ThreadPoolExecutor(3) as pool:
+                workers = [pool.submit(work, who) for who in ("bob", "dave", "carol")]
+                try:
+                    time.sleep(0.2 + chance.random() * 0.6)
+                    self.server.stop(signal.SIGKILL)
+                finally:
+                    stop.set()
+                for worker in workers:
+                    worker.result()
+            kills += 1
             self.server = self.serve()
             submitted = "SELECT id FROM reviews WHERE state <> 'pending'"
             count = lambda words: self.database((words,))[0][0]

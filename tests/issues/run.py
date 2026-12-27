@@ -435,7 +435,8 @@ class Killed(Case):
         said = {}
         end = time.monotonic() + SECONDS
         kills = 0
-        while time.monotonic() < end or kills < 5:
+        while time.monotonic() < end or kills < 5 or len(told) <= 20:
+            self.assertLess(time.monotonic(), end + 60, (kills, len(told)))
             stop = threading.Event()
 
             def write(n):
