@@ -164,26 +164,79 @@ Changes of refs by the API go the same way, without hooks: `bs.pushes.change_ref
 
 So Git never syncs a directory. `bs.vcs` syncs those that changed before an operation returns, `HEAD` too, and `VersionControl.sync_push` does it after a push: first `objects/pack`, then the refs. The logs of refs are not synced: they are a help, and `ref_changes` is the record.
 
-A repack deletes old files right after it named the new ones, without a sync in between. That is safe on file systems that keep the order of changes to directories, which ext4, XFS, Btrfs and ZFS do.
+`git repack -d` deletes old packs right after it named the new ones, without a sync in between. So the server does not use it. It runs the two commands that it consists of, `pack-objects` and `multi-pack-index write`, syncs, and deletes the old packs itself, the index of each first. A power cut leaves the old packs, the new ones, or both.
 
 Each ref costs a sync of its own. On a busy laptop disk a change took 20 to 200 ms for one ref and 0.6 to 6.7 seconds for a hundred.
 
 ## Maintenance
 
-Runs in the background, one repository at a time, after enough pushes or once a day. It never blocks a push: Git only adds files and removes what it replaced.
+One thread of the server (`bs.maintenance`) does it, one repository at a time. It looks once a minute for what is due:
 
-- Geometric repack with a multi-pack index and bitmap, commit graph with changed paths.
-- Pruning: `refs/blood-source/kept/` holds what deletes and forced pushes replaced. After 30 days such a ref goes, and the objects that only it held go with the next full repack (`--cruft`). It is the kept ref that promises the 30 days, not the age of a file, because Git takes the age of an object from its pack.
-- A full repack never drops an object younger than 30 days, so a push that is under way is safe. It first removes entries older than that from the logs of the refs, because `core.logAllRefUpdates=always` would otherwise keep every object forever.
+| When | What |
+|---|---|
+| The first push, then after 50 pushes, or a day after the last time if anything was pushed | **Quick:** new objects go into one pack, and small packs become one, so that each pack has at least twice as many objects as the next. Index over all packs with a bitmap, commit graph with changed paths |
+| A week after the last full one, if anything was pushed. After a month without a push, if there are kept refs or objects that no ref leads to | **Full:** everything into one pack, and what nobody needs goes |
+| After a start | Quick, for repositories without an index over their packs. A backup leaves it out, so that is each one after a restore |
+| Every hour | Sessions and sign-ins that ended, invitations that ended 30 days ago, old wrong passwords, deleted repositories whose 30 days are over |
+
+`blood-source maintenance run [OWNER/NAME] [--full]` puts an order on the list of that thread and waits. Without a server it does the same itself, with the server's lock.
+
+- **50 pushes**, because each push adds a pack. Git's own limit is 50 too. In the measurements below, even 300 packs made neither a push nor a clone slower, so packing more often would only cost time.
+- **The 30 days.** `refs/blood-source/kept/` holds what deletes and forced pushes replaced. The time is in the name. A full repack first deletes such refs that are older than 30 days, and entries that old in the logs of the refs. Then it leaves out objects that no ref leads to and that are older than 30 days. It is the kept ref that promises the 30 days, not the age of a file, because Git takes the age of an object from its pack.
+- **Old packs go last.** Until then the repository has everything twice. They are deleted with `<data>/repositories/maintenance.lock` held exclusively (flock), and `backup` holds it shared. Nobody waits long for that lock: maintenance skips a repository while a backup has it, and tries again after ten minutes.
+- **Clones** that run meanwhile go on. Git keeps the packs open that it reads from, and looks for new ones when an object is not where it was. Tests replace all packs under a slow clone, and run hundreds of clones beside repacks.
+- **Pushes** are safe beside a quick one, because the new packs have everything that was in the old. A full one leaves objects out, and a push could refer to one of these at that moment. So its old packs go only while no push to this repository is under way, with the repository's lock, and after Git confirmed that nothing that a ref leads to would be missing. If there is no such moment within a minute, both sets of packs stay until the next time.
+- **Space.** Nothing begins if the new packs could fill the disk: 100 MB have to be left for pushes.
+- **A failure** is in the log once, and in the table `maintenance` until it works again, where `doctor` finds it. The next try comes after an hour, then after two, and so on up to a day.
+- **Stopping.** `Engine.halt()` ends the Git process of the maintenance. Its unfinished files go at the next run.
 - Leftovers of a crash (temporary files, quarantine directories, lock files) go after two days. An old lock would otherwise block its ref for good.
-
-`<data>/repositories/maintenance.lock`: maintenance and purging hold it exclusively (flock) while they delete files; `backup` holds it shared. So a backup never sees a pack vanish, and pushes do not wait for either.
+- Refs stay in files of their own. `git pack-refs` would hold locks that a push needs. Repositories with very many refs may want it one day.
 
 ## Backup
 
-The database first, then each repository in that copy, deleted ones included: refs first, then objects. New objects that arrive meanwhile do no harm. Packs do not change once written, so a pack that the previous backup in the same directory has, with the same name, size and hash, becomes a hard link. `backup verify` reads every byte again and runs `git fsck`.
+Two parts, in this order: the database, then every repository that the copy of the database names, deleted ones included. [BACKUP.md](BACKUP.md) explains how to use it.
+
+- **Nobody waits.** `maintenance.lock` is held shared from before the database is copied until the last repository is. So nothing that the copy names can go. Pushes only add files.
+- **Refs first, then objects.** All refs go into one `packed-refs`, also those under `refs/blood-source/`. What they lead to is there at that moment, and stays. Git reads refs one after the other, so one reading can mix two moments. Two readings that are the same show one. If pushes never pause, the last reading counts after two seconds, and whatever only the one before had is kept under `refs/blood-source/kept/`.
+- **What is copied:** packs with index, reverse index and times, and objects in files of their own. Bitmaps, the index over all packs, commit graphs and the logs of refs are left out.
+- **Links.** A pack that the newest backup of this installation in the same directory has becomes a hard link to it. Name and size have to be the same, and the hash that Git writes at the end. Then the older copy is read as a whole and compared with the hash in its manifest. The pack of the server is not read then: the older copy is what the new backup has. If the older copy is damaged, or if the repository was damaged in that backup, the pack is copied.
+- **Check.** `git fsck --connectivity-only` for each repository that changed: 2.3 s for git/git and 12 s for rust-lang/rust, which is worth it for a backup that is known to be whole.
+- **A damaged repository** does not keep the others out. The manifest names it in `damaged`, the exit code is 3, and `--keep` deletes nothing.
+- `backup verify` hashes every byte, runs a full `git fsck`, and compares refs with the list and with the database. Newer refs in Git are fine. A target in the database that no ref leads to is not.
+- The format is 2. Format 1, from before there were repositories, can still be verified and restored.
 
 After a restore the refs can be newer than the database. The comparison at the start brings the database up to date.
+
+## Measurements
+
+On 2026-12-27, with the release build for x86-64, Git 2.56.1, Linux 7.3 and Btrfs, on an Intel i9-14900KF with 32 GB of memory and an SSD, while other programs were running. Each number is from one run. They say how things compare on that machine, and not what another one will do.
+
+All branches and tags of two public repositories were pushed at once into a new one, then 300 small commits, one push each. A clone is `git clone --bare` from the same machine through `upload-pack`, without HTTP or SSH. Memory is the largest process, with the parts of packs that it has mapped.
+
+| | git/git | rust-lang/rust |
+|---|---|---|
+| Objects, refs | 427,041 and 1,031 | 3,662,811 and 179 |
+| First push, with `receive.fsckObjects` | 18 s, 530 MiB | 58 s, 2.0 GiB |
+| On disk after it | 329 MiB | 1,174 MiB |
+| Clone | 7.3 s | 36 s |
+| Quick maintenance after it | 5.6 s, 610 MiB | 34 s, 2.7 GiB |
+| On disk with bitmap and commit graph | 351 MiB | 1,334 MiB |
+| Clone | 5.8 s | 25 s |
+| One push, with 1 to 300 packs beside the large one | 0.08 to 0.11 s | 0.08 to 0.16 s |
+| Clone with 301 packs | 5.4 s | 25 s |
+| Quick maintenance of 300 pushes | 1.6 s, 550 MiB | 12 s, 2.5 GiB |
+| Full maintenance | 4.6 s, 550 MiB | 34 s, 2.5 GiB |
+| Clone after it | 5.6 s | 25 s |
+| First backup | 2.4 s, 330 MiB | 13 s, 1,175 MiB |
+| Second one, nothing changed | 0.3 s, 0 MiB more for packs | 0.7 s, 0 MiB more for packs |
+| After one more small push | 2.2 s, 0.4 MB more | 13 s, 0.2 MB more |
+| `backup verify` | 20 s, 520 MiB | 87 s, 1.6 GiB |
+| `restore` | 2.7 s | 13 s |
+
+- What makes clones faster is the bitmap, which the first maintenance writes. The number of packs did not matter up to 300.
+- After any change, a backup takes as long as Git needs to check that everything is there.
+- Maintenance of a repository as large as rust-lang/rust needs some gigabytes of memory for half a minute. On a machine with less memory this was not tried.
+- When the server stopped during a full maintenance, it was gone after 0.1 and 0.3 s.
 
 ## Names
 

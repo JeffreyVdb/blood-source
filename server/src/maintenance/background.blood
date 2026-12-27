@@ -88,9 +88,12 @@ priv fn kind_now(l: bs.store.Layout, c: Candidate, first: bool) -> Option<Kind> 
 
 /// Whether there is something that a full repack could delete: kept refs, or objects that no ref leads to.
 priv fn has_old(dir: str) -> bool needs { std.sys.Fs, bs.vcs.VersionControl } {
-    // If they cannot be read, the full repack finds out why.
-    let refs = bs.vcs.VersionControl.packed_refs(bs.vcs.Repository.at(dir)) catch { _ => return true }
-    if std.text.from_utf8_lossy(refs).contains(" $KEPT") { return true }
+    let kept = match try bs.vcs.VersionControl.packed_refs(bs.vcs.Repository.at(dir)) {
+        .Ok(refs) => std.text.from_utf8_lossy(refs).contains(" $KEPT"),
+        // If they cannot be read, the full repack finds out why.
+        .Err(_) => true,
+    }
+    if kept { return true }
     (std.sys.Fs.list("$dir/objects/pack") ?? []).any({ e => e.name.ends_with(".mtimes") })
 }
 

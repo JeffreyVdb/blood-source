@@ -45,8 +45,8 @@ pub struct Report {
 }
 
 /// After this many pushes, new objects are packed. Each push adds a pack, and Git looks into one after
-/// the other for an object. docs/GIT-AND-ACCOUNTS.md has the measurements.
-pub const PUSHES: i64 = 20
+/// the other for an object. Git itself packs at 50. docs/GIT-AND-ACCOUNTS.md has the measurements.
+pub const PUSHES: i64 = 50
 
 /// How long what a push deleted or replaced can be brought back, and how old an object has to be before
 /// it goes.

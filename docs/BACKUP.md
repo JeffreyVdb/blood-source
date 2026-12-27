@@ -20,13 +20,32 @@ This makes a new directory, named after the time in UTC:
   manifest.json              what is in the backup, with the size and hash of every file
   manifest.sha256            the hash of manifest.json
   database/blood-source.db   the database
+  repositories/ab/ab….git/   every repository, also deleted ones that can still be brought back
 ```
 
 - Until everything is on disk, the name ends in `.partial`. A backup without that ending is complete.
 - The database shows one moment. Everything saved before the backup began is in it.
 - The copy of the database is checked before the backup gets its name: it must not be damaged, and this version of Blood Source must be able to restore it. Otherwise no backup is made, and the command fails.
+- Each repository in it has every ref and every object that was there when the backup came to it, or that the database refers to. Pushes and clones go on. Only the server's own deleting of old files waits until the backup is done.
+- After copying, Git checks each repository that changed since the last backup: everything that its refs lead to has to be there.
 - `/srv/backup` has to exist. If the disk for backups is not mounted, the command fails, and the backup does not go to the wrong disk.
 - If a backup is cut short, for example by a power cut, its `.partial` directory stays. The next backup names it. Delete it when no backup or check is running.
+
+Each repository in a backup is one that Git can read, so `git clone /srv/backup/…/repositories/ab/ab….git` works without Blood Source. The names of the directories are in the table `repositories` of the database.
+
+### Later backups take little space
+
+Git never changes the large files of a repository, its packs. If the newest backup in the same directory has the same pack, the new backup gets another name for that file (a hard link) instead of a copy. The first backup is as large as your repositories. A later one adds the database and what is new, and all of a repository after the server has packed it as a whole, which it does at most once a week.
+
+- **Each backup is complete.** You can delete any of them, and the others still have all of their files.
+- **Damage to a shared pack damages every backup that shares it.** So each backup first reads the older copy to its end. If a byte is wrong, it copies the pack from the server again. Backups on one disk still do not replace a second disk or machine.
+- **Never change a file in a backup.** You may change it in other backups too.
+- When you copy backups to another place, tell the tool to keep hard links, as `rsync -aH` does. Otherwise each copy has its full size.
+- If the file system has no hard links, every backup is a full copy.
+
+### If a repository is damaged
+
+One damaged repository does not stop the backup of all others. The backup is made with what can still be read. The command names the repository and what is wrong, and the exit code is 3. As long as that is so, `--keep` deletes nothing: an older backup may have the repository whole. Such a backup does not count for `--keep` later either.
 
 **A backup holds all of the server's data.** Only its owner can read it. Keep it that way when you copy it, and encrypt it if it goes to somebody else's machine.
 
@@ -71,7 +90,7 @@ Or one line for cron:
 30 3 * * * /usr/local/bin/blood-source backup /srv/backup --keep 30
 ```
 
-The exit code is 0 only when the backup is complete. Let your system tell you when it is not. With systemd, `OnFailure=` can start a unit that sends you a message. cron can mail what the command prints to the address in `MAILTO`.
+The exit code is 0 only when the backup is complete and every repository in it is whole. Let your system tell you when it is not. With systemd, `OnFailure=` can start a unit that sends you a message. cron can mail what the command prints to the address in `MAILTO`.
 
 ## Delete old backups
 
@@ -96,9 +115,9 @@ Do not use a shell line with `ls` and `rm` for this. An unusual file name can ma
 blood-source backup verify /srv/backup/blood-source-20261227T093000123Z
 ```
 
-It compares every file with the manifest. Then it restores the backup to a temporary place and looks at the result as a server would when it starts. The backup and your data directory are not changed.
+It reads every file and compares it with the manifest. Then it restores the backup to a temporary place and looks at the result as a server would when it starts. Git reads every object of every repository, and the refs are compared with what the database says. The backup and your data directory are not changed.
 
-The temporary place is beside the backup and needs as much space as the backup. `--tmp DIR` names another one, for example when the backup is on a read-only disk.
+The temporary place is beside the backup. Packs are linked there, so it needs little more space than the database. On another file system it needs as much as the whole backup. `--tmp DIR` names another one, for example when the backup is on a read-only disk.
 
 The exit code is 0 for a good backup and 3 for one with problems, which are listed. With 1, the check itself could not be done. `--json` gives the same answer to scripts.
 
@@ -144,6 +163,8 @@ The hashes show damage. They do not show who made a backup: somebody who can wri
 Good to know:
 
 - The backup is checked before anything is written, and it is never changed.
+- The restored files are copies. They share nothing with the backup.
+- After the first start, the server writes the indexes that make repositories fast. Large repositories are slower until then.
 - A directory with anything in it is refused, so nothing is overwritten. The only exception is a file `lock` that Blood Source left there and no process uses.
 - A directory inside the backup is refused too.
 - If a restore is cut short, the file `restore-unfinished` stays in the directory. The server refuses to start there. Delete everything in the directory and restore again.
@@ -165,6 +186,7 @@ Never put a backup or a snapshot next to an old `-wal` file: the two do not belo
 - The configuration file, `/etc/blood-source/config.toml`. Copy it yourself.
 - `snapshots/`, the copies of the database that the server makes before an update. The backup has the database itself.
 - `tmp/` and `lock`, which Blood Source uses only while it is running.
+- Indexes over the packs of repositories, and the logs of refs. The server makes the indexes again.
 - `installation`, a file with the id of the installation. The id is also in the database, and `restore` writes the file again.
 
 ## Look for problems
@@ -173,6 +195,22 @@ Never put a backup or a snapshot next to an old `-wal` file: the two do not belo
 blood-source doctor --backups /srv/backup
 ```
 
-It changes nothing and works while the server runs. It looks at the data directory, the free space, the database, the file `installation`, the newest snapshot, files left in `tmp/`, and Git. With `--backups` it also looks for the newest backup and for unfinished ones. The exit code is 3 when it finds a problem.
+It changes nothing and works while the server runs. It looks at the data directory, the free space, the database, the file `installation`, the newest snapshot, files left in `tmp/`, the repositories, Git, and OpenSSL. With `--backups` it also looks for the newest backup and for unfinished ones. The exit code is 3 when it finds a problem.
+
+For repositories it looks for directories that are missing or that nobody uses, refs that differ from what the database says, locks that a crash left, wrong modes and owners, and maintenance that fails. `doctor --full` also lets Git read every object, which can take long.
 
 It reads the whole database, so it takes a while on a big one.
+
+## Maintenance
+
+The server packs repositories in the background after enough pushes, and removes what is no longer needed. You do not have to do anything. To do it at once, for example after a large import:
+
+```sh
+blood-source maintenance run            # all repositories
+blood-source maintenance run ann/site --full
+```
+
+- With `--full`, everything is packed anew, and what nobody needs any more goes. The server does this once a week by itself.
+- What a deleted branch or a forced push replaced is kept for 30 days, also with `--full`.
+- It needs free space for a while: up to the size of the repository. If there is too little, nothing is done, and `doctor` says so.
+- While a backup runs, it waits and tries again later. The exit code is then 3.
