@@ -98,6 +98,8 @@ pub service SignIn {
     /// Signs in with the claims of the ID token, or creates the account of an invitation, or
     /// connects the identity.
     fn finish(returned: Returned, claims: Claims, client: bs.sessions.Client) -> SignedIn fails { bs.accounts.Problem };
+    /// Whether anybody can sign in with a password.
+    fn has_passwords() -> bool fails { bs.accounts.Problem };
     /// Fails with `WrongPassword` whatever is wrong, and with `Throttled` after many failures.
     fn with_password(name: str, password: str, return_to: str, client: bs.sessions.Client) -> SignedIn fails { bs.accounts.Problem };
     fn set_password(who: bs.access.Subject, account: i64, change: PasswordChange) fails { bs.accounts.Problem };
@@ -114,6 +116,9 @@ pub layer SignIn.Live: SignIn needs { sql.Db, std.sys.Clock, bs.secrets.Secrets 
     fn resume(state: str, browser: str) -> Returned fails { bs.accounts.Problem } { take_back(state, browser)? }
     fn finish(returned: Returned, claims: Claims, client: bs.sessions.Client) -> SignedIn fails { bs.accounts.Problem } {
         bs.db.write(|tx: u64| -> SignedIn { provide { sql.InTx(tx) } { finish_in(returned, claims, client)? } })?
+    }
+    fn has_passwords() -> bool fails { bs.accounts.Problem } {
+        bs.db.number(sql"SELECT count(*) FROM (SELECT 1 FROM passwords w JOIN accounts a ON a.id = w.account_id WHERE ${bs.accounts.acting()} LIMIT 1) t")? > 0
     }
     fn with_password(name: str, password: str, return_to: str, client: bs.sessions.Client) -> SignedIn fails { bs.accounts.Problem } {
         check_return_to(return_to)?
@@ -204,7 +209,8 @@ priv fn finish_in(r: Returned, claims: Claims, client: bs.sessions.Client) -> Si
     start(id, r.return_to, client, true)?
 }
 
-priv fn start(id: i64, return_to: str, client: bs.sessions.Client, is_new: bool) -> SignedIn needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
+/// Begins the session, in a transaction of the caller, who knows that the account may sign in.
+pub fn start(id: i64, return_to: str, client: bs.sessions.Client, is_new: bool) -> SignedIn needs { sql.Db, std.sys.Clock, bs.secrets.Secrets } fails { bs.accounts.Problem } {
     let session = bs.sessions.start(id, client)?
     SignedIn { account: bs.accounts.load(id)?, session: .Some(session), return_to: return_to.clone(), is_new }
 }

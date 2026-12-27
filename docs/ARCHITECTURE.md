@@ -129,5 +129,7 @@ After an I/O error or damage in the file the database stops writing until the ne
 | `/api/blood-source/v1/status` | Version, commit, `ready`, and the version of the database |
 | `/api/v1/...` | Compatible with Forgejo, see [COMPATIBILITY.md](COMPATIBILITY.md) |
 | `/api/blood-source/v1/...` | Our own API, for what Forgejo has no address for |
+| `/user/login`, `/invite#<code>` | The pages for signing in and for accepting an invitation. The code stays in the browser: no address that is requested ever has it |
+| `/user/oauth2/oidc`, `/user/oauth2/oidc/callback` | To the identity provider and back, with the addresses of Forgejo. See [SIGN-IN.md](SIGN-IN.md) |
 | `/assets/...` | Embedded files with a hash in their name, cached for a year |
 | everything else | The web interface, which reads the address itself. `/{owner}/{repo}/...` keeps the addresses of Forgejo. |

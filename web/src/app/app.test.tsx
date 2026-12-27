@@ -1,7 +1,5 @@
-import { render } from '@solidjs/web';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { Frame } from './Frame';
-import { Router } from './router';
+import { open, problem, shows, shut, text } from './testing';
 
 const ready = { version: '0.1.0', commit: '5d20b7e0c1a2b3', ready: true, schema: 1 };
 const json =
@@ -9,31 +7,20 @@ const json =
   async () =>
     Response.json(body, { status });
 
+/** Answers for the server's status. Who is signed in is another question, with answers of its own. */
 const fetch = vi.fn<() => Promise<Response>>();
-let close: (() => void) | undefined;
+const session = vi.fn<() => Promise<Response>>();
 
-/** Opens the interface at an address, as a browser does. */
-function open(path: string) {
-  window.history.replaceState(null, '', path);
-  const root = document.body.appendChild(document.createElement('div'));
-  close = render(() => <Router>{Frame}</Router>, root);
-}
-const text = () => document.querySelector('main')?.textContent ?? '';
-const shows = (words: string) => vi.waitFor(() => expect(text()).toContain(words));
 const heading = () => document.querySelector('h1');
 const link = (words: string) =>
   [...document.querySelectorAll('a')].find((a) => a.textContent?.trim() === words);
 
 beforeEach(() => {
   fetch.mockReset();
-  vi.stubGlobal('fetch', fetch);
-  vi.stubGlobal('scrollTo', vi.fn());
+  session.mockReset().mockImplementation(async () => problem(401, 'Sign in first.'));
+  vi.stubGlobal('fetch', (path: string) => (path.endsWith('/session') ? session() : fetch()));
 });
-afterEach(() => {
-  close?.();
-  document.body.replaceChildren();
-  vi.unstubAllGlobals();
-});
+afterEach(shut);
 
 it('shows that it is checking, then the version and state of the server', async () => {
   let respond: (response: Response) => void = () => {};
@@ -148,4 +135,33 @@ it('moves focus and title along with the page, but not on the first one', async 
   expect(document.title).toBe('This server: Blood Source');
   expect(document.activeElement).toBe(heading());
   expect(heading()?.textContent).toBe('This server');
+});
+
+it('says who is signed in, on the page and in the bar', async () => {
+  fetch.mockImplementation(json(ready));
+  session.mockImplementation(json({ name: 'ada', full_name: 'Ada', is_admin: false }));
+  open('/');
+  await shows('Signed in as ada.');
+  const menu = document.querySelector('header .account-button');
+  expect(menu?.getAttribute('aria-label')).toBe('Account: ada');
+  expect(link('Sign in')).toBeUndefined();
+});
+
+it('leads a stranger to the sign-in page and back', async () => {
+  open('/ada/engine?tab=1');
+  await shows('Page not found');
+  await vi.waitFor(() =>
+    expect(link('Sign in')?.getAttribute('href')).toBe(
+      '/user/login?redirect_to=%2Fada%2Fengine%3Ftab%3D1',
+    ),
+  );
+});
+
+it('says nothing about signing in when the server did not', async () => {
+  fetch.mockImplementation(json(ready));
+  session.mockRejectedValue(new TypeError('Failed to fetch'));
+  open('/');
+  await shows('Ready');
+  expect(text()).not.toContain('igned in');
+  expect(link('Sign in')).toBeUndefined();
 });

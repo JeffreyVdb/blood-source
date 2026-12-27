@@ -13,7 +13,7 @@ export default defineConfig({
     budget({ firstPage: 'src/features/start/StartPage.tsx', maxKilobytes: 40 }),
   ],
   server: {
-    proxy: { '/api': server },
+    proxy: { '/api': server, '/user/oauth2': server },
     // The design system lives beside this directory, in ui/.
     fs: { allow: ['..'] },
   },

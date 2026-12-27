@@ -24,6 +24,7 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "http.listen", default: "127.0.0.1:3000", about: "The address and port to listen on. Port 0 takes any free port." },
         Setting { key: "http.workers", default: "64", about: "How many requests are answered at the same time, from 1 to 4096." },
         Setting { key: "http.drain_seconds", default: "30", about: "How long running requests may take to finish on shutdown, from 0 to 3600." },
+        Setting { key: "http.trusted_proxies", default: "127.0.0.0/8, ::1", about: "The proxies that may say in X-Forwarded-For who the client is: addresses or prefixes with commas between them, or none." },
         Setting { key: "oidc.issuer", about: "The address of the OpenID Connect provider that people sign in with, exactly as it calls itself." },
         Setting { key: "oidc.client_id", about: "The name under which the provider knows this server." },
         Setting { key: "oidc.client_secret", secret: true, about: "The secret that the provider gave to this server." },
@@ -52,13 +53,14 @@ pub struct Config {
     pub log: LogConfig,
 }
 
-@derive(Copy)
 pub struct HttpConfig {
     pub listen: std.sys.SocketAddr,
     /// Requests answered at the same time.
     pub workers: u64,
     /// How long running requests may take to finish on shutdown.
     pub drain_seconds: u64,
+    /// Only what these say in `X-Forwarded-For` counts.
+    pub trusted_proxies: Vec<Network>,
 }
 
 /// The OpenID Connect provider. It has no `Show`, because of the secret.
@@ -103,6 +105,7 @@ priv fn read_config(mut r: Reader) -> Config {
             listen: take(mut r, "http.listen", read_listen) ?? std.sys.SocketAddr.localhost(0),
             workers: take(mut r, "http.workers", { text => read_number(text, 1, 4096) }) ?? 1,
             drain_seconds: take(mut r, "http.drain_seconds", { text => read_number(text, 0, 3600) }) ?? 0,
+            trusted_proxies: take(mut r, "http.trusted_proxies", read_networks) ?? [],
         },
         oidc,
         ssh: SshConfig {

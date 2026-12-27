@@ -1,0 +1,78 @@
+/// Who is asking: addresses, credentials, cookies and the site a request comes from. How the
+/// routes use it is in `routes_tests.blood`.
+namespace bs.web
+
+priv fn ip(text: str) -> std.sys.IpAddr fails { std.Malformed } { std.sys.IpAddr.parse(text)? }
+
+priv fn networks(texts: [str]) -> Vec<bs.config.Network> {
+    let out: Vec<bs.config.Network> = []
+    for t in texts { if bs.config.read_network(t) is .Some(n) { out.push(n) } }
+    out
+}
+
+test "only a trusted proxy says who the client is" {
+    let trusted = networks(["127.0.0.0/8", "::1", "10.0.0.0/8"])
+    let cases: Vec<(str, str, str)> = [
+        // Nobody else can claim to be a proxy.
+        ("192.0.2.1", "203.0.113.9", "192.0.2.1"),
+        ("127.0.0.1", "", "127.0.0.1"),
+        ("127.0.0.1", "203.0.113.9", "203.0.113.9"),
+        ("::ffff:127.0.0.1", "203.0.113.9", "203.0.113.9"),
+        // What the client sent itself stands before what the proxy added.
+        ("127.0.0.1", "1.1.1.1, 203.0.113.9", "203.0.113.9"),
+        ("127.0.0.1", "1.1.1.1, 203.0.113.9, 10.1.2.3", "203.0.113.9"),
+        ("::1", "2001:db8::1", "2001:db8::1"),
+        ("127.0.0.1", "[2001:db8::1]:4711", "2001:db8::1"),
+        ("127.0.0.1", "[2001:db8::1]", "2001:db8::1"),
+        ("127.0.0.1", "203.0.113.9:80", "203.0.113.9"),
+        // An unreadable hop ends the search at the proxy that sent it.
+        ("127.0.0.1", "203.0.113.9, unknown", "127.0.0.1"),
+        ("127.0.0.1", "203.0.113.9, unknown, 10.0.0.1", "10.0.0.1"),
+        ("127.0.0.1", "10.0.0.2, 10.0.0.1", "10.0.0.2"),
+    ]
+    for (peer, forwarded, want) in cases {
+        let got = client_address(.Some(ip(peer)?), forwarded, trusted)
+        if got != want { std.test.fail_msg("$peer with $forwarded is $got, not $want") }
+        assert got == want
+    }
+    assert client_address(.Some(ip("127.0.0.1")?), "203.0.113.9", []) == "127.0.0.1"
+    assert client_address(.None, "203.0.113.9", trusted) == ""
+}
+
+test "the header Authorization" {
+    let cases: Vec<(str, Option<bs.identify.Proof>)> = [
+        ("token abc", .Some(.Token { secret: "abc" })),
+        ("Bearer  abc ", .Some(.Token { secret: "abc" })),
+        ("BASIC YWRhOmE6Yg==", .Some(.Password { name: "ada", password: "a:b", address: "x" })),
+        ("Basic YWRh", .None),
+        ("Basic %%%", .None),
+        ("Basic /////w==", .None),
+        ("Digest abc", .None),
+        ("abc", .None),
+        ("", .None),
+    ]
+    for (header, want) in cases { assert read_authorization(header, "x") == want }
+}
+
+test "cookies are bound to the host with HTTPS" {
+    let session = bs.sessions.Started { id: 1, secret: "s3cret", expires_at: 0 }
+    provide { FrontOf(Setup { public_url: .Some("https://git.example.com") }) } {
+        assert session_cookie(session) == "__Host-blood_source=s3cret; Path=/; Max-Age=7776000; SameSite=Lax; Secure; HttpOnly"
+        assert ended_session_cookie() == "__Host-blood_source=; Path=/; Max-Age=0; SameSite=Lax; Secure; HttpOnly"
+    }
+    provide { FrontOf(Setup {}) } {
+        assert session_cookie(session) == "blood_source=s3cret; Path=/; Max-Age=7776000; SameSite=Lax; HttpOnly"
+        assert cookie_line("x", "a; Domain=b", 1) == ""
+    }
+}
+
+test "problems become statuses" {
+    let cases: Vec<(bs.accounts.Problem, bool, u16)> = [
+        (.NotFound, true, 404), (.Refused(.SignIn), true, 401), (.Refused(.Permission), true, 403), (.Refused(.Archived), true, 403),
+        (.NameTaken, true, 422), (.NameTaken, false, 409), (.BadEmail, false, 422), (.Busy, false, 503), (.Database(.Decode), false, 500),
+    ]
+    for (p, as_forgejo, want) in cases { assert refusal_of(p, as_forgejo).status == want }
+    assert refusal_of(.Throttled { seconds: 7 }, true) == Refusal {
+        status: 429, message: "Too many failed attempts. Try again in 7 seconds.", wait: .Some(7),
+    }
+}

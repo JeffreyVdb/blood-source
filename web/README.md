@@ -4,7 +4,7 @@ SolidJS 2 and Vite. Tokens, styles, fonts and icons come from [`ui/`](../ui), th
 
 ```sh
 npm ci
-npm run dev      # on http://localhost:5173, with /api from the server at BLOOD_SOURCE_URL
+npm run dev      # on http://localhost:5173, with /api and /user/oauth2 from the server at BLOOD_SOURCE_URL
 npm run check    # types, lint, format
 npm test
 npm run build    # writes dist/, and fails when the first page is over its budget

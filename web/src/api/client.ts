@@ -22,7 +22,7 @@ export class ApiError extends Error {
 }
 
 interface Options<T> {
-  /** Turns the JSON into a value, or throws if it does not fit. */
+  /** Turns the JSON into a value, or throws if it does not fit. An empty answer is `undefined`. */
   read: (json: unknown) => T;
   signal?: AbortSignal;
   /** Milliseconds until the server counts as unreachable. */
@@ -33,7 +33,25 @@ interface Options<T> {
  * Gets JSON from the server. It asks once: trying again is up to the caller, who can show it.
  * Fails with an ApiError, or with the reason of `signal` when that was aborted.
  */
-export async function getJson<T>(path: string, options: Options<T>): Promise<T> {
+export function getJson<T>(path: string, options: Options<T>): Promise<T> {
+  return ask(path, {}, options);
+}
+
+/** Sends something that changes the server, once, and fails like getJson. */
+export function sendJson<T>(
+  method: 'POST' | 'PUT' | 'DELETE',
+  path: string,
+  body: object | undefined,
+  options: Options<T>,
+): Promise<T> {
+  const init = body && {
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  };
+  return ask(path, { method, ...init }, options);
+}
+
+async function ask<T>(path: string, init: RequestInit, options: Options<T>): Promise<T> {
   const { read, signal, timeout = 10_000 } = options;
   const limit = AbortSignal.timeout(timeout);
 
@@ -41,7 +59,8 @@ export async function getJson<T>(path: string, options: Options<T>): Promise<T> 
   let text: string;
   try {
     response = await fetch(path, {
-      headers: { Accept: 'application/json' },
+      ...init,
+      headers: { Accept: 'application/json', ...init.headers },
       signal: signal ? AbortSignal.any([signal, limit]) : limit,
     });
     text = await response.text();

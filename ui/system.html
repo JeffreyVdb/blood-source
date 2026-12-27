@@ -46,7 +46,8 @@ main>.page-title{margin-bottom:12px}
 <div class="region on-scarlet"><div class="line"><a class="button" href="#buttons">Create repository</a><button class="button quiet">Copy address</button><button class="button" disabled>Merge</button><a href="#buttons">A link in text</a></div></div>
 <div class="region on-clot"><div class="line"><a class="button" href="#buttons">Create repository</a><button class="button quiet">Copy address</button><button class="button" disabled>Merge</button><a href="#buttons">A link in text</a></div></div></section>
 
-<section id="fields"><h2 class="title">Fields</h2><div class="pair">
+<section id="fields"><h2 class="title">Fields</h2>
+<p class="prose">In a form that checks what people typed, put the hint or the error in <code>.note</code>. It keeps its line when it is empty, so nothing moves.</p><div class="pair">
 <div class="field"><label for="f1">Repository name</label><input class="input" id="f1" placeholder="my-project" aria-describedby="h1"><p class="hint" id="h1">Letters, digits, dots and dashes.</p></div>
 <div class="field"><label for="f2">Repository name</label><input class="input" id="f2" value="my project" aria-invalid="true" aria-describedby="h2"><p class="error" id="h2"><svg class="icon" aria-hidden="true"><use href="icons.svg#issue"/></svg>Names cannot have spaces. Try “my-project”.</p></div>
 <div class="field"><label for="f3">Default branch</label><select class="input" id="f3"><option>main</option><option>trunk</option></select></div>
@@ -65,7 +66,7 @@ main>.page-title{margin-bottom:12px}
 <li><svg class="icon" aria-hidden="true"><use href="icons.svg#pull"/></svg><a href="#lists">Keep long lines in view</a><span class="state end"><svg aria-hidden="true"><use href="icons.svg#running"/></svg>Running</span></li></ul></div></section>
 
 <section id="page"><h2 class="title">Working page</h2>
-<p class="prose">A page starts with a skip link, <code>.skip.button.on-scarlet</code>, and the bar. Its content is in <code>.page</code>. Put the main action and the links beside it in <code>.choices</code>, and facts about one thing in <code>.facts</code>.</p>
+<p class="prose">A page starts with a skip link, <code>.skip.button.on-scarlet</code>, and the bar. At the end of the bar stands <code>.account</code>: a button with the name, and an <code>.account-menu</code> that is a popover. Its content is in <code>.page</code>. Put the main action and the links beside it in <code>.choices</code>, and facts about one thing in <code>.facts</code>.</p>
 <div class="pair" style="margin-top:20px"><div class="sheet"><header><span>Status</span><span class="state"><svg aria-hidden="true"><use href="icons.svg#passed"/></svg>Ready</span></header><dl class="facts"><div><dt>Version</dt><dd>0.1.0</dd></div><div><dt>Built from commit</dt><dd><code>5d20b7e</code></dd></div></dl></div>
 <div class="choices"><button class="button">Load again</button><a href="#page">Go to the start page</a></div></div></section>
 

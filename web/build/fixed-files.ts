@@ -6,7 +6,7 @@ import type { Plugin } from 'vite';
  * Files that browsers look for under a fixed name, and the files of ui/ they come from.
  * Everything else gets a hash in its name and lands in /assets/.
  */
-const FILES: Record<string, string> = {
+export const FILES: Record<string, string> = {
   'favicon.ico': 'brand/favicon.ico',
   'app.webmanifest': 'app.webmanifest',
   'brand/favicon.svg': 'brand/favicon.svg',
