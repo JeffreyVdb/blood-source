@@ -148,7 +148,9 @@ priv fn note_found(m: MergeRequest, git: bs.vcs.Repository, base: str, ours: bs.
     let by = who_moved(m.repository_id, m.base_branch, .Some(base.clone()))?
     // `entry` is where the branch was before it had these commits, or none of them came through a merge.
     let commit = if entry is .Some(_) { first_with(git, ours, theirs, entry)? } else { base.clone() }
-    note_by_hand(m, Merged { by, method: Method.ByHand.word(), head: m.head_commit.clone(), commit, onto: m.checked_base.clone(), by_hand: true })?
+    // Changed settings make us forget what was checked, and Git still knows it.
+    let onto: Option<str> = if m.checked_base is .Some(b) { .Some(b.clone()) } else if entry is .Some(e) { .Some(e.hex()) } else { .None }
+    note_by_hand(m, Merged { by, method: Method.ByHand.word(), head: m.head_commit.clone(), commit, onto, by_hand: true })?
 }
 
 /// The oldest commit on the line of `trunk` after `before`: the one that brought `tip`.
