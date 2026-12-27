@@ -1,0 +1,14 @@
+# sshd in the container, for Git and nothing else: compose.yaml, profile "ssh".
+Port 22
+HostKey /etc/ssh/keys/ssh_host_ed25519_key
+HostKey /etc/ssh/keys/ssh_host_ecdsa_key
+HostKey /etc/ssh/keys/ssh_host_rsa_key
+PidFile none
+UsePAM no
+AllowUsers git
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+AuthorizedKeysFile none
+PrintMotd no
+Include /etc/ssh/sshd_config.d/40-blood-source.conf

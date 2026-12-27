@@ -1,0 +1,6 @@
+#!/usr/bin/bash
+# Fine if the server answers that it is ready. The image has no other program that speaks HTTP.
+exec 3<> "/dev/tcp/127.0.0.1/${BLOOD_SOURCE_HTTP_LISTEN##*:}" || exit 1
+printf 'GET /readyz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n' >&3
+read -r -t 4 _ status _ <&3
+[ "$status" = 200 ]

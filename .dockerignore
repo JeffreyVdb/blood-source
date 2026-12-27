@@ -1,0 +1,11 @@
+# What a build of the container does not get: whatever Git does not know either. Nothing that is in Git may
+# stand here, because the program would then call itself changed ("-dirty").
+/build
+**/node_modules
+**/__pycache__
+/web/dist
+/web/src/texts
+/server/generated
+/server/src/generated
+# Settings of whoever starts it.
+/.env
