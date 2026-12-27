@@ -4,13 +4,15 @@ namespace bs.config
 /// A larger file is no configuration.
 priv const MAX_FILE: u64 = 1048576
 
-/// One `key = value` of a file.
+/// One `key = value` of a file, or a table with nothing in it.
 priv struct FileEntry {
     /// The full name with its table, such as `http.listen`.
     key: str,
     line: u64,
     /// The value as text, or `None` when it is no text, whole number, `true` or `false`.
     text: Option<str>,
+    /// Written as a table, which is right for `http` and wrong for `http.listen`.
+    table: bool = false,
 }
 
 /// Every setting written in `source`, in order, or the mistake that makes it no TOML.
@@ -20,15 +22,21 @@ priv fn file_entries(source: str) -> Vec<FileEntry> fails { toml.Error } {
     let out: Vec<FileEntry> = []
     for section in doc.sections {
         let table: Vec<str> = [segment.name.clone() for segment in section.header_keys]
+        let line = line_of(bytes, section.header_keys)
         // `[[name]]` starts a list of tables, and no setting is a list.
         if section.kind is .ArrayTable {
-            out.push(FileEntry { key: key_text(table), line: line_at(bytes, section.start_offset), text: .None })
+            out.push(FileEntry { key: key_text(table), line, text: .None })
             continue
         }
+        let before = out.len()
         for item in section.items {
             if item is .Entry { entry } {
                 add_entry(mut out, bytes, table, entry.keys, entry.value)?
             }
+        }
+        // What is in a table shows by its own names whether the table is right. An empty one has none.
+        if section.kind is .Table && out.len() == before {
+            out.push(FileEntry { key: key_text(table), line, text: .None, table: true })
         }
     }
     out
@@ -44,11 +52,12 @@ priv fn add_entry(
 ) fails { toml.Error } {
     let path = table.clone()
     for segment in keys { path.push(segment.name.clone()) }
+    let line = line_of(bytes, keys)
     if value is .InlineTable { table: members } {
+        if members.entries.is_empty() { out.push(FileEntry { key: key_text(path), line, text: .None, table: true }) }
         for member in members.entries { add_entry(mut out, bytes, path, member.keys, member.value)? }
         return
     }
-    let line = if keys.get_view(0) is .Some(first) { line_at(bytes, first.span.start) } else { 1 }
     let text = if value is .Scalar { span } { scalar_text(bytes[span.start..span.end])? } else { Option<str>.None }
     out.push(FileEntry { key: key_text(path), line, text })
 }
@@ -71,6 +80,11 @@ priv fn key_text(parts: Vec<str>) -> str {
     let out = std.bytes.Bytes.new()
     toml.write_toml_key_path(mut out, parts)
     out.to_str() ?? ""
+}
+
+/// The line, from 1, that a name starts on.
+priv fn line_of(bytes: [u8], keys: Vec<toml.KeySegment>) -> u64 {
+    if keys.get_view(0) is .Some(first) { line_at(bytes, first.span.start) } else { 1 }
 }
 
 /// The line, from 1, that byte `at` stands on.

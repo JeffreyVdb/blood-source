@@ -291,6 +291,8 @@ priv fn read_file(
         },
     }
     for entry in entries {
+        // `[http]` with nothing in it says nothing, and that is fine.
+        if entry.table && keys.any({ key => key.starts_with("${entry.key}.") }) { continue }
         if !keys.contains(entry.key) {
             let name = bs.system.quoted(entry.key)
             mistakes.push("$path:${entry.line}: $name is not a setting.${did_you_mean(entry.key, keys)}")

@@ -83,6 +83,24 @@ test "the file may write tables in every way TOML has" {
     }
 }
 
+test "a table is no setting, and an unknown one is a mistake even when it is empty" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        for (text, name) in [
+            ("# note\ndata = {}", "data"), ("# note\n[data]", "data"), ("[http]\nworkers = {}", "http.workers"),
+            ("\nhttp.workers = {}", "http.workers"), ("\nhttp = { workers = {} }", "http.workers"), ("# note\n[http.workers]\n# note", "http.workers"),
+        ] {
+            assert mistakes_in_file(text)? == "$PATH:2: $name needs a text between quotes or a whole number."
+        }
+        for (text, name) in [("# note\n[lgo]", "lgo"), ("\nlgo = {}", "lgo"), ("[http]\ntls = {}", "http.tls"), ("[http]\n[http.tls]\n", "http.tls")] {
+            let said = mistakes_in_file(text)?
+            assert std.text.lines(said).len() == 1 && said.starts_with("$PATH:2: ") && said.contains("is not a setting.")
+            assert said.contains("\"$name\"")
+        }
+        assert mistakes_in_file("[\"http.workers\"]")?.contains("is not a setting.")
+        for text in ["[http]", "http = {}", "[http]\n# note\n[log]\n", ""] { assert mistakes_in_file(text)? == "" }
+    }
+}
+
 test "a file that makes no sense is a mistake and never a trap" {
     provide { std.sys.Env.Test, std.sys.MemFs } {
         assert mistakes_in_file("data = \n")?.contains("config.toml:1:")
