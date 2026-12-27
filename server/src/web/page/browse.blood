@@ -147,7 +147,7 @@ priv fn home(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Ser
     let dir = bs.web.from_git(try bs.browse.directory(s.place, here.commit, here.path))?
     let Listed { entries, total, last, last_commits } = list(call, s, here, dir)?
     let commits = bs.web.from_git(try bs.browse.count_commits(s.place, here.commit, bs.web.page.time_for(call)))?
-    let found = bs.web.from_git(try bs.browse.licences(s.place, here.commit))?
+    let found = bs.web.from_git(try bs.browse.licences(s.place, here.commit, .Some(dir.clone())))?
     let licences = LicenceNames { known: [l.id.clone() for l in found.licences], custom: [CustomLicence { path: f.path.clone(), link: f.link.clone() } for f in found.files if f.reading == "custom"] }
     let readme = readme(s, here, dir)?
     bs.web.page.reply(mut call, Home { page: "home", repo: s.repo, point: here.point, entries, total, last, last_commits, commits, readme, licences })?

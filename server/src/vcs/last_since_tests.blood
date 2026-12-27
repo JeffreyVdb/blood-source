@@ -1,4 +1,5 @@
-/// Last commits from an earlier answer, against the whole search.
+/// Last commits from an earlier answer, against the whole search. And how commits are counted, on histories
+/// that are made in the same way.
 namespace bs.vcs
 
 /// What a file is in a made history: its mode, and a word from which its content follows.
@@ -286,5 +287,69 @@ test "made histories give the same with a Git that has no last-modified" {
         let git = test_git()?
         git.version = OLDEST
         compare_rolled(git, [2, 4, 6, 7, 8])?
+    }
+}
+
+/// The bitmaps of a repository, wherever they are.
+priv fn bitmaps(repo: Repository) -> Vec<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let out: Vec<str> = []
+    for e in std.sys.Fs.list("${repo.dir}/objects/pack")? {
+        if e.name.ends_with(".bitmap") { out.push("${repo.dir}/objects/pack/${e.name}") }
+    }
+    out
+}
+
+/// Two lines that meet now and then. Commit `n` leads to exactly `n` others.
+priv fn braid(commits: u64) -> Story {
+    let s = Story.new()
+    let t = Tree { files: std.Map.new() }
+    for i in 0..commits {
+        t.put("f${i % 7}", "100644", "$i")
+        let parents: Vec<u64> = []
+        if i > 0 { parents.push(i - 1) }
+        if i > 4 && i % 5 == 0 { parents.push(i - 4) }
+        let _ = s.add(parents, i, t)
+    }
+    s
+}
+
+test "commits are counted right with and without bitmaps" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let story = braid(400)
+            let ids = story.write(repo)?
+            let look: Vec<u64> = [0, 1, 57, 200, 298, 299, 300, 399]
+            assert bitmaps(repo)?.is_empty()
+            for n in look { assert VersionControl.count_all(repo, ids[n], 20_000)? == .Some(n + 1) }
+
+            // A bitmap that covers only the first 300: everything after them comes later, as after a push.
+            for i in 0..400 {
+                let _ = ask(repo, Command { args: ["update-ref", "-d", "refs/heads/line$i"] }, [])?
+            }
+            let _ = ask(repo, Command { args: ["update-ref", "refs/heads/main", ids[299].hex()] }, [])?
+            let _ = ask(repo, Command { args: ["repack", "-A", "-d", "-b", "-q"] }, [])?
+            assert bitmaps(repo)?.len() == 1
+            for n in look { assert VersionControl.count_all(repo, ids[n], 20_000)? == .Some(n + 1) }
+
+            // One over several packs, which is what the upkeep of a repository writes.
+            let _ = ask(repo, Command { args: ["update-ref", "refs/heads/main", ids[399].hex()] }, [])?
+            let _ = ask(repo, Command { args: ["repack", "-d", "-q"] }, [])?
+            for old in bitmaps(repo)? { std.sys.Fs.remove(old)? }
+            let _ = ask(repo, Command { args: ["multi-pack-index", "write", "--bitmap"] }, [])?
+            assert bitmaps(repo)?.len() == 1
+            for n in look { assert VersionControl.count_all(repo, ids[n], 20_000)? == .Some(n + 1) }
+
+            // Cut off, empty and something else: Git counts without it.
+            let file = bitmaps(repo)?[0]
+            let whole = std.sys.Fs.read(file)?
+            std.sys.Fs.remove(file)?
+            for bad in [whole[0..whole.len() / 2].to_vec(), whole[0..10].to_vec(), std.bytes.of_str(""), std.bytes.of_str("not a bitmap".repeat(50))] {
+                std.sys.Fs.write(file, bad)?
+                for n in look { assert VersionControl.count_all(repo, ids[n], 20_000)? == .Some(n + 1) }
+            }
+        }
     }
 }

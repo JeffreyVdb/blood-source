@@ -40,8 +40,13 @@ priv fn directory_paths(path: TreePath) -> Vec<Vec<u8>> {
 }
 
 priv fn ask_last_modified(repo: Repository, at: ObjectId, path: TreePath, limit_ms: u64) -> LastCommits needs { Machine } fails { Error } {
+    ask_last_modified_of(repo, at, path, directory_paths(path), limit_ms)?
+}
+
+/// The same for only some entries of the directory, with their whole paths.
+priv fn ask_last_modified_of(repo: Repository, at: ObjectId, path: TreePath, paths: Vec<Vec<u8>>, limit_ms: u64) -> LastCommits needs { Machine } fails { Error } {
     let args: Vec<str> = ["last-modified", "-z", "--max-depth=0", at.hex()]
-    let t = talk_about(repo, Command { args, paths: directory_paths(path), limit_ms, stoppable: true }, [])?
+    let t = talk_about(repo, Command { args, paths: paths.clone(), limit_ms, stoppable: true }, [])?
     let out = LastCommits { found: [], is_cut: false }
     let read = try read_last_modified(mut t, path, mut out)
     if read is .Err(e) {

@@ -68,6 +68,7 @@ priv fn new_total() -> std.sync.Shared<std.sync.Mutex<Total>> { std.sync.Shared.
 priv fn drop_total(move t: std.sync.Shared<std.sync.Mutex<Total>>) { std.sync.Shared.release_mutex(move t) }
 
 priv const PRIVATE_DIR: u32 = 448 // 0700
+priv const PRIVATE_FILE: u32 = 384 // 0600
 /// Where a file is until it is whole. Nothing else has this name.
 priv const UNFINISHED: str = "unfinished"
 
@@ -141,11 +142,19 @@ priv fn write_answer(l: bs.store.Layout, limits: AnswerLimits, key: str, name: s
     let fresh = "${l.answers()}/$UNFINISHED"
     // Not into what an earlier process left: that could be a link.
     match try std.sys.Fs.remove(fresh) { .Ok(_) => (), .Err(e) => if !(e.kind is .NotFound) { fail e } }
-    std.sys.Fs.write(fresh, bytes)?
     errdefer { let _ = (try std.sys.Fs.remove(fresh)).is_ok() }
+    write_without_sync(fresh, bytes)?
     need_directory(dir)?
     std.sys.Fs.rename(fresh, "$dir/$name")?
     total.bytes = .Some(used + size)
+}
+
+/// `Fs.write` waits for the disk, which takes longer than most answers. What a power cut leaves of a file
+/// has a wrong hash.
+priv fn write_without_sync(path: str, bytes: Vec<u8>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .ReadWriteCreateNoFollow, PRIVATE_FILE)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, bytes)?
 }
 
 priv fn sum_of(files: Vec<AnswerFile>) -> u64 {

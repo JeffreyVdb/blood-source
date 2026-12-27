@@ -8,10 +8,8 @@ namespace bs.browse
 /// The first line of a file. Another form gets another number, and then the old files are replaced.
 priv const FORM: str = "blood-source last commits 1\n"
 
-/// An answer is made anew when it takes this many commits to bring it up to date. An entry that has to be
-/// asked for by itself counts as ten: it takes about as long.
+/// An answer is made anew when it takes this many commits to bring it up to date.
 priv const RENEW_FROM: u64 = 20
-priv const ALONE: u64 = 10
 
 /// How long [[prepare]] may take for one repository.
 priv const PREPARE_MS: u64 = 60_000
@@ -120,7 +118,7 @@ priv fn search_last_commits(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.Tree
         if known.commit == commit { return as_found(known) }
         match try bs.vcs.VersionControl.last_commits_since(p.git, known, commit, path, limit_ms) {
             .Ok(.Some(c)) => {
-                if c.between + ALONE * c.alone >= RENEW_FROM { keep(p, path, c.now) }
+                if c.between >= RENEW_FROM { keep(p, path, c.now) }
                 return as_found(c.now)
             },
             .Err(.Busy) => fail .Busy,
