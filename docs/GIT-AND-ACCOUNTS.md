@@ -282,13 +282,13 @@ One thread of the server (`bs.maintenance`) does it, one repository at a time. I
 
 `bs.activity` knows how many commits each address made on each day in each repository. The heat map on a profile shows them.
 
-**What counts.** Commits that the default branch leads to, merges too, by the address of the author, on the day of the author's date in the author's own time zone. Upper and lower case do not matter in addresses. A commit without a date that Git can read, or from before 1970 or after 2099, does not count. A zone of a day or more is taken as UTC.
+**What counts.** Commits that the default branch leads to, merges too, by the address of the author, on the day of the author's date in the author's own time zone. Upper and lower case do not matter in addresses. A commit without a date that Git can read, or from before 1970 or after 2099, does not count. Neither does one from the very first second of 1970: Git gives the same 0 for a date that it cannot read, and the two are not told apart. Changing that would mean counting every repository anew. A zone of a day or more is taken as UTC.
 
 **Whose they are** is found when somebody asks. An account has its confirmed addresses, and `<name>@noreply.<host>` for its name and its earlier names. So an address that is confirmed today brings its past along. For an organisation, everybody's commits in its repositories count.
 
 **Who sees what.** Every query has the condition `bs.access.visible_repositories`, so each viewer gets their own numbers. Nothing says that there is more. A test compares the numbers with `decide` for strangers, people, agents, limited tokens and administrators. A token needs `read:user` and `read:repository`, and without them the answer is 403.
 
-**The period.** The last 53 weeks end today in UTC, or tomorrow if a commit has that date already, because it was made in the east. Commits with a later date do not show until their day comes.
+**The period.** The last 53 weeks end today in UTC, or tomorrow if a commit has that date already, because it was made in the east. Then they begin a day later too, so they are always 371 days. Commits with a later date do not show until their day comes.
 
 **The tables** (migration 4):
 

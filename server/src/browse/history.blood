@@ -8,8 +8,7 @@ pub const PAGE_COMMITS: u64 = 100
 /// How many are asked for at once. The first hundred cost Git nearly as much as the first thousands.
 priv const WALKED_AT_ONCE: u64 = 2000
 /// How long a page waits for its commits, which are most of what it shows.
-priv const WALK_MS: u64 = 1000
-priv const PATH_MS: u64 = 150
+priv const WALK_MS: u64 = 150
 /// How long a patient question may take.
 pub const PATIENT_MS: u64 = 20_000
 
@@ -57,34 +56,43 @@ pub fn name_of(ids: [bs.vcs.ObjectId]) -> str {
     std.text.to_hex(hash.to_vec())
 }
 
-/// A page of a history. `skip` is a multiple of [[PAGE_COMMITS]].
-pub fn steps(p: Place, t: Trail, skip: u64, is_patient: bool) -> Steps needs { Reading } fails { bs.vcs.Error } {
-    let start = key_of(p, if t.follow { "file-walk" } else { "walk" }, "${if t.name.is_empty() { name_of(t.tips) } else { t.name }}/${if t.without is .Some(id) { id.hex() } else { "" }}", t.path.bytes())
-    let key = "$start/$skip"
-    let kept: Option<Steps> = .None
-    if Cache.get(key) is .Some(bytes) && (try std.json.decode_bytes<Steps>(bytes)) is .Ok(one) { kept = .Some(one) }
-    if kept is .Some(one) && ((!one.is_cut && one.is_ordered) || one.is_patient || !is_patient) { return one }
+/// In which order a history is. A list keeps the order that it began with.
+@derive(Copy, Eq, Show)
+pub enum Order {
+    /// As the graph is: no commit before one that led to it.
+    Graph,
+    Date,
+}
 
-    // Along a path every commit costs Git a look, so nothing is asked for that nobody wants yet.
+/// A page of a history. `skip` is a multiple of [[PAGE_COMMITS]]. A list that begins gets the order of the
+/// graph, or of the dates if that takes too long for whoever asks, or if it goes along a path. For what
+/// follows, `order` is the one that the page before had: in the other one, commits would come twice or never.
+pub fn steps(p: Place, t: Trail, skip: u64, order: Option<Order>, is_patient: bool) -> Steps needs { Reading } fails { bs.vcs.Error } {
+    // Along a path the graph means nothing.
+    if !t.path.is_top() { return steps_in(p, t, skip, .Date, is_patient)? }
+    if order is .Some(one) { return steps_in(p, t, skip, one, is_patient)? }
+    let found = steps_in(p, t, skip, .Graph, is_patient)?
+    // Git sorts before it says anything, so there can be nothing yet. By date it can begin at once. Not in
+    // the middle of a list: nobody knows how that began.
+    if skip > 0 || !found.is_cut || !found.steps.is_empty() { return found }
+    steps_in(p, t, skip, .Date, is_patient)?
+}
+
+priv fn steps_in(p: Place, t: Trail, skip: u64, order: Order, is_patient: bool) -> Steps needs { Reading } fails { bs.vcs.Error } {
     let along = !t.path.is_top()
+    let is_ordered = along || order == .Graph
+    let kind: str = if t.follow { "file-walk" } else if is_ordered { "walk" } else { "walk-by-date" }
+    let start = key_of(p, kind, "${if t.name.is_empty() { name_of(t.tips) } else { t.name }}/${if t.without is .Some(id) { id.hex() } else { "" }}", t.path.bytes())
+    if Cache.get("$start/$skip") is .Some(bytes) && (try std.json.decode_bytes<Steps>(bytes)) is .Ok(one) {
+        if !one.is_cut || one.is_patient || !is_patient { return one }
+    }
+    // Along a path every commit costs Git a look, so nothing is asked for that nobody wants yet.
     let count = if along && skip == 0 && !is_patient { PAGE_COMMITS } else { WALKED_AT_ONCE }
     let path: Option<bs.vcs.TreePath> = if along { .Some(t.path.clone()) } else { .None }
-    let q = bs.vcs.WalkQuery {
-        tips: t.tips.clone(), without: t.without, path, follow: t.follow, order: if along { .Date } else { .Topology }, skip, limit: count,
-        limit_ms: if is_patient { PATIENT_MS } else if along { PATH_MS } else { WALK_MS },
-    }
-    let found = bs.vcs.VersionControl.walk(p.git, q)?
-    let is_ordered = true
-    if found.is_cut && !along {
-        // Nothing yet, because Git sorts first. By date it can begin at once.
-        q.order = .Date
-        q.limit = PAGE_COMMITS
-        q.limit_ms = PATH_MS
-        if found.nodes.len() < PAGE_COMMITS {
-            found = bs.vcs.VersionControl.walk(p.git, q)?
-            is_ordered = false
-        }
-    }
+    let found = bs.vcs.VersionControl.walk(p.git, bs.vcs.WalkQuery {
+        tips: t.tips.clone(), without: t.without, path, follow: t.follow, order: if order == .Graph && !along { .Topology } else { .Date }, skip, limit: count,
+        limit_ms: if is_patient { PATIENT_MS } else { WALK_MS },
+    })?
     let first = Steps { steps: [], more: false, is_cut: false, is_ordered, is_patient }
     let from: u64 = 0
     loop {
@@ -325,7 +333,7 @@ pub fn whole(p: Place, id: bs.vcs.ObjectId) -> Whole needs { Reading } fails { b
 /// The text of a message without blank lines around it, and whether it is cut.
 pub fn shortened(message: bs.vcs.Text) -> (str, bool) {
     let raw = message.bytes()
-    let text = std.text.from_utf8_lossy(raw[0..std.num.min(raw.len(), LONGEST_MESSAGE)])
+    let text = if raw.len() > LONGEST_MESSAGE { std.text.from_utf8_lossy(whole_characters(raw[0..LONGEST_MESSAGE])) } else { std.text.from_utf8_lossy(raw) }
     (text.trim(), raw.len() > LONGEST_MESSAGE)
 }
 

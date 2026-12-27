@@ -49,8 +49,8 @@ priv struct Count { commit: str, commits: Option<u64> }
 /// The repository, and the commit whose full id is in `commit`.
 priv fn commit_in_query(call: httpd.Call) -> (bs.browse.Place, bs.vcs.ObjectId) needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
     let at = bs.web.repository_at(call, .ReadRepository)?
-    let place = bs.browse.Place { git: at.git.clone(), key: at.it.storage_key.clone() }
-    let id = bs.vcs.ObjectId.parse(call.query("commit") ?? "") ?? fail bs.web.refuse(422, .BadId { of: .Commit })
+    let place = at.place()
+    let id = at.object(call.query("commit") ?? "") ?? fail bs.web.refuse(422, .BadId { of: .Commit })
     let commit = bs.web.from_git(try bs.browse.commit_of(place, id))?
     (place, commit)
 }

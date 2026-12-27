@@ -5,6 +5,7 @@ import * as sizes from '#texts/sizes';
 import * as repository from '#texts/repository';
 import * as source from '#texts/source';
 import { createSignal, Match, Show, Switch } from 'solid-js';
+import { usePatience } from '../../api/patient';
 import type { FileAnswer } from '../../api/shapes-source';
 import { useActions } from '../../app/actions';
 import { encodePath, placeAddress, pointName, repoAddress, shortId } from '../../app/addresses';
@@ -16,7 +17,6 @@ import { Dialog } from '../../design/Dialog';
 import { Icon } from '../../design/Icon';
 import { readRange } from '../../design/lines';
 import { toast } from '../../design/toast';
-import { useLastCommitLater } from '../source/later';
 import { LastCommitLine } from '../source/LastCommitLine';
 import { Markdown } from '../source/Markdown';
 import { SourceTools } from '../source/SourceTools';
@@ -31,7 +31,10 @@ const HASH = 'SHA-256';
 
 /** One file, with all others beside it. */
 export default function FileView(props: { data: FileAnswer }) {
-  const later = useLastCommitLater(() => props.data);
+  const later = usePatience(
+    () => props.data,
+    ({ last }) => !last,
+  );
   const location = useLocation();
   const navigate = useNavigate();
   const [drawer, setDrawer] = createSignal(false);

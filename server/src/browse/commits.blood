@@ -6,6 +6,8 @@ pub struct Place {
     pub git: bs.vcs.Repository,
     /// `Repository.storage_key`: what all keys in the cache begin with.
     pub key: str,
+    /// Its format: an id of the other one names nothing in it.
+    pub hash: bs.vcs.HashKind,
 }
 
 /// What reading a repository needs.
@@ -20,8 +22,11 @@ priv fn key_of(p: Place, kind: str, id: str, path: [u8]) -> str {
 @derive(std.Json)
 priv struct Word { text: str }
 
-/// The commit that an id leads to, through annotated tags. Fails as `VersionControl.resolve` does.
+/// The commit that an id leads to, through annotated tags. Fails as `VersionControl.resolve` does. What is
+/// kept here is kept for good, so an id in the other format, which could only be the start of one or the
+/// name of a branch, is `NotFound`: `bs.web.At.object` tells them apart.
 pub fn commit_of(p: Place, id: bs.vcs.ObjectId) -> bs.vcs.ObjectId needs { Reading } fails { bs.vcs.Error } {
+    if id.hash() != p.hash { fail .NotFound }
     let found = kept<Word>(key_of(p, "commit", id.hex(), []), { => Word { text: bs.vcs.VersionControl.resolve(p.git, .Commit(id.hex()))?.hex() } })?
     bs.vcs.ObjectId.parse(found.text) ?? fail bs.vcs.Error.NotFound
 }
@@ -48,7 +53,8 @@ pub fn subject_of(message: bs.vcs.Text) -> str {
     let raw = message.bytes()
     let from: u64 = 0
     while from < raw.len() && (raw[from] == '\n' || raw[from] == '\r' || raw[from] == ' ') { from += 1 }
-    let text = std.text.from_utf8_lossy(raw[from..std.num.min(raw.len(), from + 4 * LONGEST_SUBJECT)])
+    let end = std.num.min(raw.len(), from + 4 * LONGEST_SUBJECT)
+    let text = std.text.from_utf8_lossy(if end < raw.len() { whole_characters(raw[from..end]) } else { raw[from..end] })
     let out = ""
     for line in text.split("\n") {
         let one = line.trim()
@@ -143,7 +149,18 @@ pub fn directory(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) -> Di
 
 /// The commit that last changed an entry.
 @derive(Eq, Show, std.Json)
-pub struct Touched { pub name: str, pub commit: str }
+pub struct Touched {
+    pub name: str,
+    /// As in [[Entry]]. Two names that are not UTF-8 can look the same.
+    @std.Json(omit_empty)
+    pub link: Option<str> = .None,
+    pub commit: str,
+}
+
+/// What tells two entries of a directory apart, whatever their bytes. No link has a `/` in it.
+pub fn Touched.key(t: Touched) -> str { entry_name(t.name, t.link) }
+pub fn Entry.key(e: Entry) -> str { entry_name(e.name, e.link) }
+priv fn entry_name(name: str, link: Option<str>) -> str { "${link ?? ""}/$name" }
 
 @derive(Eq, Show, std.Json)
 pub struct LastCommits {
@@ -175,7 +192,7 @@ pub fn last_commits(p: Place, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath, li
         took_too_long(key)
         return .None
     }
-    let out = LastCommits { found: [Touched { name: f.name.lossy(), commit: f.commit.hex() } for f in found.found], is_cut: found.is_cut }
+    let out = LastCommits { found: [Touched { name: f.name.lossy(), link: link_of(f.name), commit: f.commit.hex() } for f in found.found], is_cut: found.is_cut }
     Cache.put(key, std.bytes.of_str(std.json.encode(out)))
     .Some(out)
 }

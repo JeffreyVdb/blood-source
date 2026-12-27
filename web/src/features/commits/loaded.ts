@@ -21,7 +21,8 @@ const signals = () => {
   const [busy, setBusy] = createSignal(false);
   const [wrong, setWrong] = createSignal('');
   const [changed, setChanged] = createSignal(false);
-  return { count, setCount, busy, setBusy, wrong, setWrong, changed, setChanged };
+  const [cut, setCut] = createSignal(false);
+  return { count, setCount, busy, setBusy, wrong, setWrong, changed, setChanged, cut, setCut };
 };
 
 export class Loaded {
@@ -30,11 +31,13 @@ export class Loaded {
   private next: CommitsData['next'];
   private readonly of = signals();
   private readonly begun: number;
+  private readonly isWhole: boolean;
 
   constructor(page: CommitsData) {
     this.rows = [...page.commits];
     this.begun = this.rows.length;
     this.next = page.next;
+    this.isWhole = page.complete;
     if (page.graph && !page.path) {
       this.lanes = new Lanes(page.trunk);
       this.lanes.add(this.rows);
@@ -48,6 +51,9 @@ export class Loaded {
   /** The history was replaced on the server, and there is no more of this one. */
   changed = () => this.of.changed();
 
+  /** There may be more than the server had time to find. */
+  cut = () => !this.isWhole || this.of.cut();
+
   get more(): boolean {
     return this.next !== null;
   }
@@ -60,7 +66,9 @@ export class Loaded {
     this.of.setWrong('');
     flush();
     try {
-      const page = await getJson(`${BASE}/page${address}?at=${next.at}&skip=${next.skip}`, {
+      // In the same order, or commits would be missing. Nothing else shows meanwhile, so it may take long.
+      const query = `at=${next.at}&skip=${next.skip}&order=${next.order}&patient=1`;
+      const page = await getJson(`${BASE}/page${address}?${query}`, {
         read: (json) => json as CommitsData,
         timeout: 60_000,
       });
@@ -70,6 +78,7 @@ export class Loaded {
         this.rows.push(...page.commits);
         this.lanes?.add(page.commits);
         this.next = page.next;
+        this.of.setCut(!page.complete);
         this.of.setCount(this.rows.length - this.begun);
       }
     } catch (error) {

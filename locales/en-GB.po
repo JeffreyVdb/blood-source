@@ -6965,3 +6965,8 @@ msgstr ""
 msgctxt "later.tookTooLong"
 msgid "This took too long."
 msgstr ""
+
+#. For screen readers: the links to more pages of deleted branches. The branches themselves have some too, see branches.pages.
+msgctxt "branches.deletedPages"
+msgid "Pages of deleted branches"
+msgstr ""

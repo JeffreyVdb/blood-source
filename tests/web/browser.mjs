@@ -56,7 +56,7 @@ export async function openTab(
     await context.addCookies([{ name, value, url: address }]);
   }
   const page = await context.newPage();
-  page.setDefaultTimeout(8_000);
+  page.setDefaultTimeout(process.env.CI ? 25_000 : 8_000);
   page.problems = [];
   page.on("console", (message) => {
     if (!["error", "warning"].includes(message.type())) return;

@@ -51,8 +51,8 @@ pub service Refs {
     fn count(repository: i64) -> RefCount fails { bs.accounts.Problem };
     /// A number that grows whenever a branch or tag changes, for the keys of what follows from them.
     fn version(repository: i64) -> i64 fails { bs.accounts.Problem };
-    /// The branches that were deleted since then, the last one first, unless there is one of that name again.
-    fn deleted(repository: i64, since: i64, limit: u64) -> Vec<DeletedBranch> fails { bs.accounts.Problem };
+    /// The branches that were deleted and can be brought back, the last one first. A name that is in use again is not there.
+    fn deleted(repository: i64, query: DeletedQuery) -> DeletedList fails { bs.accounts.Problem };
     /// In the order of their names. Those that begin with the text come before those that have it elsewhere.
     fn list(repository: i64, query: RefQuery) -> RefList fails { bs.accounts.Problem };
 }
@@ -66,7 +66,7 @@ pub layer Refs.Live: Refs needs { sql.Db } {
     fn version(repository: i64) -> i64 fails { bs.accounts.Problem } {
         bs.db.number(sql"SELECT coalesce(max(id), 0) FROM events WHERE repository_id = $repository")?
     }
-    fn deleted(repository: i64, since: i64, limit: u64) -> Vec<DeletedBranch> fails { bs.accounts.Problem } { find_deleted(repository, since, limit)? }
+    fn deleted(repository: i64, query: DeletedQuery) -> DeletedList fails { bs.accounts.Problem } { find_deleted(repository, query)? }
     fn list(repository: i64, query: RefQuery) -> RefList fails { bs.accounts.Problem } { list_refs(repository, query)? }
 }
 
@@ -79,45 +79,85 @@ pub struct DeletedBranch {
     pub deleted_at: i64,
 }
 
-/// How many of the last events are looked through.
-priv const MOST_EVENTS: i64 = 2000
+/// Which deleted branches somebody asks for.
+@derive(Eq, Show)
+pub struct DeletedQuery {
+    /// In milliseconds since 1970.
+    pub since: i64,
+    /// Any part of the name.
+    pub text: str = "",
+    pub skip: u64 = 0,
+    pub limit: u64 = 20,
+}
 
-priv fn find_deleted(repository: i64, since: i64, limit: u64) -> Vec<DeletedBranch> needs { sql.Db } fails { bs.accounts.Problem } {
-    let most = std.num.min<u64>(limit, 1000).to_i64()
-    bs.db.all<DeletedBranch>(sql"SELECT substr(c.name, 12) AS name, c.old_target AS target, e.happened_at AS deleted_at
-        FROM (SELECT id, happened_at FROM events WHERE repository_id = $repository ORDER BY id DESC LIMIT $MOST_EVENTS) e
-        JOIN ref_changes c ON c.event_id = e.id
-        WHERE e.happened_at >= $since AND c.new_target IS NULL AND c.name >= 'refs/heads/' AND c.name < 'refs/heads0'
+@derive(Eq, Show)
+pub struct DeletedList {
+    pub items: Vec<DeletedBranch>,
+    pub more: bool,
+}
+
+/// The order of the joins is said, because it decides how long this takes: an index has the events of a
+/// repository, and only those that deleted something are read. No event is left out for its age before
+/// that: a clock can have been wrong.
+priv fn find_deleted(repository: i64, q: DeletedQuery) -> DeletedList needs { sql.Db } fails { bs.accounts.Problem } {
+    let limit = std.num.clamp<u64>(q.limit, 1, 100)
+    let (rows, skip) = (limit.to_i64() + 1, std.num.min<u64>(q.skip, 1_000_000_000).to_i64())
+    let (since, part) = (q.since, bs.db.containing(q.text))
+    let found = bs.db.all<DeletedBranch>(sql"SELECT substr(c.name, 12) AS name, c.old_target AS target, e.happened_at AS deleted_at
+        FROM events i CROSS JOIN ref_changes c ON c.event_id = i.id CROSS JOIN events e ON e.id = c.event_id
+        WHERE i.repository_id = $repository AND c.new_target IS NULL AND c.name >= 'refs/heads/' AND c.name < 'refs/heads0'
+            AND substr(c.name, 12) LIKE $part ESCAPE '\\' AND e.happened_at >= $since
             AND NOT EXISTS (SELECT 1 FROM refs r WHERE r.repository_id = $repository AND r.name = c.name)
-        GROUP BY c.name HAVING e.id = max(e.id) ORDER BY e.id DESC LIMIT $most")?
+        GROUP BY c.name HAVING e.id = max(e.id) ORDER BY e.id DESC LIMIT $rows OFFSET $skip")?
+    let more = found.len() > limit
+    found.truncate(limit)
+    DeletedList { items: found, more }
 }
 
 /// Git takes no longer names, because each is also a file.
 priv const LONGEST_NAME: u64 = 4096
-/// How many `/` a name may have. More than anybody uses, and each costs a look into the table.
-priv const MOST_PARTS: u64 = 64
-
-@derive(sql.Row)
-priv struct TargetRow { target: str }
 
 @derive(sql.Row)
 priv struct RefRow { name: str, target: str }
 
+/// Every name that `text` begins with is at or before `text` in the order of names. So the last one there is
+/// it, or shows how far the two agree, and the search goes on from there. That takes a look or two, however
+/// many parts the text has.
 priv fn split_ref(repository: i64, kind: RefKind, text: [u8]) -> Option<Split> needs { sql.Db } fails { bs.accounts.Problem } {
-    let ends: Vec<u64> = []
-    for i in 0..std.num.min(text.len(), LONGEST_NAME) { if text[i] == '/' && ends.len() < MOST_PARTS { ends.push(i) } }
-    if text.len() <= LONGEST_NAME && ends.len() < MOST_PARTS { ends.push(text.len()) }
-    while (try ends.pop()) is .Ok(end) {
-        if end == 0 { continue }
-        let name = std.text.from_utf8_slice(text[0..end]) catch { std.Malformed => continue }
-        let full = "${kind.prefix()}$name"
-        let row = bs.db.first<TargetRow>(sql"SELECT target FROM refs WHERE repository_id = $repository AND name = $full")?
-        if row is .Some(r) {
-            let rest = text[std.num.min(end + 1, text.len())..text.len()].to_vec()
+    let from = kind.prefix()
+    let end = readable_end(text)
+    while end > 0 {
+        let to = "$from${std.text.from_utf8_lossy(text[0..end])}"
+        let row = bs.db.first<RefRow>(sql"SELECT name, target FROM refs WHERE repository_id = $repository AND name > $from AND name <= $to ORDER BY name DESC LIMIT 1")?
+        let .Some(r) = row else { return .None }
+        let name = r.name[from.len()..r.name.len()].clone()
+        let bytes: [u8] = name
+        let same: u64 = 0
+        while same < bytes.len() && same < end && bytes[same] == text[same] { same += 1 }
+        if same == bytes.len() && is_end(text, same) {
+            let rest = text[std.num.min(same + 1, text.len())..text.len()].to_vec()
             return .Some(Split { found: NamedRef { name, target: r.target.clone() }, rest })
         }
+        end = end_before(text, same)
     }
     .None
+}
+
+/// Whether a name can end at `i`.
+priv fn is_end(text: [u8], i: u64) -> bool { i == text.len() || text[i] == '/' }
+
+/// The last place up to `i` where a name can end.
+priv fn end_before(text: [u8], i: u64) -> u64 {
+    let end = i
+    while end > 0 && !is_end(text, end) { end -= 1 }
+    end
+}
+
+/// Where the longest name in `text` could end. No name is longer than Git allows, and all are UTF-8.
+priv fn readable_end(text: [u8]) -> u64 {
+    let end = end_before(text, std.num.min(text.len(), LONGEST_NAME))
+    while end > 0 && (try std.text.from_utf8_slice(text[0..end])) is .Err(_) { end = end_before(text, end - 1) }
+    end
 }
 
 priv fn count_kind(repository: i64, kind: RefKind) -> i64 needs { sql.Db } fails { bs.accounts.Problem } {

@@ -80,10 +80,9 @@ def measure_files(w):
     measure(w, "`file` of 50,404 lines, Blood", f"{page}/showcase/src/branch/main/src/long.blood", 3, 50)
     measure(w, "`file`, Markdown", f"{page}/measured/src/branch/main/README.md", 3, 300)
     measure(w, "`home` with 60 images in its README", f"{page}/album", 3, 300)
-    commit = json.loads(ask_whole(w, f"{page}/measured"))["point"]["commit"]
     for name in ("convert.c", "diff.c"):
-        late = [f"{V1}/repos/ada/measured/blame-file?ref={commit}&path={name}"]
-        measure(w, f"`blame` of `{name}`", f"{page}/measured/blame/branch/main/{name}", 3, 100, late)
+        address = f"{page}/measured/blame/branch/main/{name}"
+        measure(w, f"`blame` of `{name}`", address, 3, 100, [address + "?patient=1"])
     measure(w, "`dir` of 10,000 files", f"{page}/wide/src/branch/main/all", 3, 50, [f"{V1}/repos/ada/wide/last-commits?ref={json.loads(ask_whole(w, page + '/wide'))['point']['commit']}&path=all"])
     server = {"address": f"http://{w.server.address}"}
     return subprocess.run(["node", str(HERE / "measure_files.mjs"), json.dumps(server)], timeout=120).returncode

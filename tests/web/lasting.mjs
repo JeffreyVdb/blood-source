@@ -161,13 +161,16 @@ describe("what comes after its page", { concurrency: 4 }, () => {
     );
     return now;
   };
+  /** The question that a page asks when something is missing. */
+  const patient = (path) => (url) =>
+    url.pathname === `${API}/page${path}` && url.search === "?patient=1";
   const allowed = (page) =>
     (page.problems = page.problems.filter((p) => !/ERR_FAILED/.test(p)));
 
   inPage("blame says when it failed", undefined, async (page) => {
     const path = "/ada/showcase/blame/branch/main/src/circuit.blood";
     const now = await without(page, path, "blame");
-    const later = `**${API}/repos/ada/showcase/blame-file?*`;
+    const later = patient(path);
     await page.route(later, (route) => route.abort());
     await visit(page, path);
     const head = page.locator(".blame-head");
@@ -198,7 +201,7 @@ describe("what comes after its page", { concurrency: 4 }, () => {
   inPage("the last commit of a file", undefined, async (page) => {
     const path = "/ada/showcase/src/branch/main/src/circuit.blood";
     const now = await without(page, path, "last");
-    const later = `**${API}/repos/ada/showcase/last-commits?*`;
+    const later = patient(path);
     await page.route(later, (route) => route.abort());
     await visit(page, path);
     const line = page.locator(".last-commit-later");

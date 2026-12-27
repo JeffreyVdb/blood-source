@@ -398,6 +398,18 @@ class Files(Case):
         status, answer, _ = self.raw(None, "GET", "/api/blood-source/v1/page/bob/tool/licence")
         self.assertEqual([status, len(json.loads(answer)["files"])], [200, 61])
 
+    def test_a_long_licence_is_cut_between_letters(self):
+        self.create()
+        self.ask("bob", "POST", "repos/bob/tool/contents", {"files": [
+            {"operation": "create", "path": f"LICENSES/{len(start)}.txt", "content": b64(start + "\u20ac" * 90_000)} for start in ("", "x", "xx")]}, 201, "FilesResponse")
+        status, answer, _ = self.raw(None, "GET", "/api/blood-source/v1/page/bob/tool/licence")
+        files = json.loads(answer)["files"]
+        self.assertEqual([status, len(files)], [200, 3])
+        for file in files:
+            self.assertFalse(file["complete"])
+            self.assertEqual(set(file["text"]) - {"x"}, {"\u20ac"})
+            self.assertGreater(len(file["text"]), 87_000)
+
     def test_an_account_without_a_confirmed_address(self):
         self.create()
         self.admin("person", "create", "nomail", "--password-stdin", stdin=accounts.PASSWORD)

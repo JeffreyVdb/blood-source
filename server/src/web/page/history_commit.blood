@@ -77,15 +77,16 @@ priv fn one_commit(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.w
             committer: contact(line.committer, mut faces)?, committed_at: bs.web.time_there(line.committer.seconds, line.committer.zone),
             parents: [Parent { id: p.hex(), subject: if known.lookup(p.hex()) is .Some(l) { l.subject.clone() } else { "" } } for p in parents], signature: c.signature.clone(),
         },
-        branches: bs.web.from_git(try bs.browse.holding(s.place, version, here.commit, .Branch, time_for(call)))?,
-        tags: bs.web.from_git(try bs.browse.holding(s.place, version, here.commit, .Tag, time_for(call)))?,
-        ignores_space, diff: changes(s, query)?,
+        branches: bs.web.from_git(try bs.browse.holding(s.place, version, here.commit, .Branch, bs.web.page.time_for(call)))?,
+        tags: bs.web.from_git(try bs.browse.holding(s.place, version, here.commit, .Tag, bs.web.page.time_for(call)))?,
+        ignores_space, diff: changes(call, s, query)?,
     })?
 }
 
-/// The diff, or `null` if Git took too long, because the rest of the page is still good.
-priv fn changes(s: bs.web.page.Shown, q: bs.browse.ChangeQuery) -> str needs { bs.web.Services } fails { bs.web.Refusal } {
-    try { bs.browse.changes(s.place, q, 0)? } catch {
+/// The diff, or `null` if it is not there in time, because the rest of the page is good without it.
+priv fn changes(call: httpd.Call, s: bs.web.page.Shown, q: bs.browse.ChangeQuery) -> str needs { bs.web.Services } fails { bs.web.Refusal } {
+    let limit = if bs.web.page.is_patient(call) { bs.browse.PATIENT_MS } else { bs.browse.DIFF_FIRST_MS }
+    try { bs.browse.changes(s.place, q, 0, limit)? ?? "null" } catch {
         bs.vcs.Error.TooSlow => "null",
         bs.vcs.Error.TooLarge { max } => "null",
         e => fail bs.web.refusal_of_git(e),
@@ -163,6 +164,8 @@ priv struct ComparePage {
     commits: Vec<Row>,
     /// Whether there are more than `commits` has.
     more: bool,
+    /// `false` if finding `commits` took too long for the page.
+    complete: bool,
     ignores_space: bool,
     @std.Json(raw)
     diff: str,
@@ -177,7 +180,7 @@ priv fn compare(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.
     let head = end_of(s, right)?
     let ignores_space = (call.query("w") ?? "") == "1"
     let out = ComparePage {
-        page: "compare", repo: s.repo.clone(), base, head, direct, merge_base: .None, ahead: 0, behind: 0, commits: [], more: false, ignores_space, diff: "null",
+        page: "compare", repo: s.repo.clone(), base, head, direct, merge_base: .None, ahead: 0, behind: 0, commits: [], more: false, complete: true, ignores_space, diff: "null",
     }
     if out.base.point is .Some(b) && out.head.point is .Some(h) && bs.vcs.ObjectId.parse(b.commit) is .Some(from) && bs.vcs.ObjectId.parse(h.commit) is .Some(to) {
         let r = bs.web.from_git(try bs.browse.relation(s.place, from, to))?
@@ -185,17 +188,20 @@ priv fn compare(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.
         out.ahead = r.ahead
         out.behind = r.behind
         let steps: Vec<bs.browse.Step> = []
+        let order: Option<bs.browse.Order> = .None
         for i in 0..COMPARED_PAGES {
             let trail = bs.browse.Trail { tips: [to], without: .Some(from), path: bs.vcs.TreePath.top() }
-            let found = bs.web.from_git(try bs.browse.steps(s.place, trail, i * bs.browse.PAGE_COMMITS, is_patient(call)))?
+            let found = bs.web.from_git(try bs.browse.steps(s.place, trail, i * bs.browse.PAGE_COMMITS, order, bs.web.page.is_patient(call)))?
             for t in found.steps { steps.push(t.clone()) }
             out.more = found.more
+            if found.is_cut { out.complete = false }
+            order = .Some(if found.is_ordered { .Graph } else { .Date })
             if !found.more { break }
         }
         out.commits = rows(call, s, steps)?
         let start: Option<bs.vcs.ObjectId> = if direct { .Some(from) } else if r.merge_base is .Some(text) { bs.vcs.ObjectId.parse(text) } else { .None }
         // Without a common commit there is nothing that `head` could have changed.
-        if start is .Some(id) { out.diff = changes(s, bs.browse.ChangeQuery { head: to, base: .Some(id), ignore_space: ignores_space })? }
+        if start is .Some(id) { out.diff = changes(call, s, bs.browse.ChangeQuery { head: to, base: .Some(id), ignore_space: ignores_space })? }
     }
     bs.web.page.reply(mut call, out)?
 }

@@ -22,23 +22,43 @@ priv fn find_commit(repo: Repository, rev: Revision) -> ObjectId needs { Machine
         .Head => peel(repo, "HEAD")?,
         .Named(name) => peel(repo, name.full())?,
         .Commit(digits) => {
-            if ObjectId.parse(digits) is .Some(id) { return peel(repo, id.hex())? }
+            if ObjectId.parse(digits) is .Some(id) { return peel_id(repo, id)? }
             find_short(repo, digits)?
         },
     }
 }
 
-/// The commit that `name`, a full ref or id, leads to.
+/// The commit that a whole id leads to. In a repository with SHA-256, 40 digits are only the start of an
+/// id, and Git would first look for a branch of that name. So it also says which format the repository has.
+priv fn peel_id(repo: Repository, id: ObjectId) -> ObjectId needs { Machine } fails { Error } {
+    let cmd = Command { args: ["rev-parse", "--show-object-format", "--verify", "--end-of-options", "${id.hex()}^{commit}"] }
+    let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    let lines = split_bytes(done.output, '\n')
+    let format = hash_named(std.text.from_utf8_lossy(lines[0])) ?? fail failure_of(repo, cmd, done)
+    if format != id.hash() {
+        if format is .Sha1 { fail .NotFound }
+        return find_short(repo, id.hex())?
+    }
+    check_peeled(repo, cmd, done)?
+    if lines.len() < 2 { fail .NotFound }
+    id_of_digits(lines[1]) ?? fail .NotFound
+}
+
+/// The commit that `name`, a full ref, leads to.
 priv fn peel(repo: Repository, name: str) -> ObjectId needs { Machine } fails { Error } {
     let cmd = Command { args: ["rev-parse", "--verify", "--end-of-options", "$name^{commit}"] }
     let done = attempt(repo, cmd, [], MOST_OUTPUT)?
+    check_peeled(repo, cmd, done)?
+    id_of_digits(split_bytes(done.output, '\n')[0]) ?? fail .NotFound
+}
+
+priv fn check_peeled(repo: Repository, cmd: Command, done: Done) needs { Machine } fails { Error } {
     if done.code != 0 {
         let said = detail_of(done.errors)
         if said.contains("expected commit type") { fail .WrongKind }
         if said.contains("Needed a single revision") { fail .NotFound }
         fail failure_of(repo, cmd, done)
     }
-    id_of_digits(split_bytes(done.output, '\n')[0]) ?? fail .NotFound
 }
 
 priv fn find_short(repo: Repository, digits: str) -> ObjectId needs { Machine } fails { Error } {

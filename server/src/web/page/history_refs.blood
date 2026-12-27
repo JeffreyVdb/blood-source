@@ -8,7 +8,7 @@ priv const PAGE_REFS: u64 = 50
 priv struct BranchRow {
     name: str,
     commit: bs.web.page.CommitLine,
-    /// Compared with the default branch. `None` if counting took too long for the page.
+    /// Compared with the default branch. `None` for that one, and if counting took too long for the page.
     apart: Option<bs.browse.Apart>,
 }
 
@@ -28,8 +28,11 @@ priv struct BranchesPage {
     total: u64,
     /// The first of them is the default branch, on the first page.
     items: Vec<BranchRow>,
-    /// Those of the last 30 days, for whoever may write.
+    /// Those of the last 30 days that fit `q`, for whoever may write, on the first page. They have pages
+    /// of their own, with `?deleted=`.
     deleted: Vec<DeletedRow>,
+    deleted_number: u64,
+    deleted_more: bool,
 }
 
 /// Which page, counted from 1, and what is searched for.
@@ -58,7 +61,7 @@ priv fn commits_of(s: bs.web.page.Shown, refs: [bs.browse.Dated]) -> std.Map<str
 }
 
 priv const THIRTY_DAYS_MS: i64 = 2_592_000_000
-priv const MOST_DELETED: u64 = 20
+priv const PAGE_DELETED: u64 = 20
 
 priv fn branches(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let (number, q) = part_in(call)
@@ -68,17 +71,23 @@ priv fn branches(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web
     let lines = commits_of(s, shown)?
     let main = bs.web.page.default_point(s)?
     let distances: Vec<Option<bs.browse.Apart>> = if main is .Some(here) {
-        bs.web.from_git(try bs.browse.apart(s.place, shown, here.commit, time_for(call)))?
+        bs.web.from_git(try bs.browse.apart(s.place, shown, here.commit, bs.web.page.time_for(call)))?
     } else { [.None for _ in shown] }
     let faces = bs.web.page.Faces.new(call)
     let items: Vec<BranchRow> = []
     for i in 0..shown.len() {
         let .Some(l) = lines.lookup(shown[i].target) else { continue }
-        items.push(BranchRow { name: shown[i].name.clone(), commit: faces.line(l)?, apart: distances[i] })
+        items.push(BranchRow { name: shown[i].name.clone(), commit: faces.line(l)?, apart: if shown[i].name == s.repo.default_branch { .None } else { distances[i] } })
     }
     let deleted: Vec<DeletedRow> = []
-    if number == 1 && q.is_empty() && s.at.it.permission.includes(.Write) && s.at.it.archived_at is .None {
-        for d in bs.browse.Refs.deleted(s.repo.id, bs.db.now() - THIRTY_DAYS_MS, MOST_DELETED)? {
+    let deleted_number = std.num.clamp<u64>(std.num.parse_u64(call.query("deleted") ?? "1") ?? 1, 1, 1_000_000)
+    let deleted_more = false
+    if number == 1 && s.at.it.permission.includes(.Write) && s.at.it.archived_at is .None {
+        let found = bs.browse.Refs.deleted(s.repo.id, bs.browse.DeletedQuery {
+            since: bs.db.now() - THIRTY_DAYS_MS, text: q.trim(), skip: (deleted_number - 1) * PAGE_DELETED, limit: PAGE_DELETED,
+        })?
+        deleted_more = found.more
+        for d in found.items {
             // Offered only if its commit is really there.
             let id = bs.vcs.ObjectId.parse(d.target) ?? continue
             let known = try bs.browse.lines_of(s.place, [id])
@@ -87,7 +96,7 @@ priv fn branches(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web
             }
         }
     }
-    bs.web.page.reply(mut call, BranchesPage { page: "branches", repo: s.repo, q, number, size: PAGE_REFS, total: all.len(), items, deleted })?
+    bs.web.page.reply(mut call, BranchesPage { page: "branches", repo: s.repo, q, number, size: PAGE_REFS, total: all.len(), items, deleted, deleted_number, deleted_more })?
 }
 
 @derive(std.Json)

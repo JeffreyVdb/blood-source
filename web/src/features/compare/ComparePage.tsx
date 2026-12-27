@@ -46,7 +46,10 @@ function Compare(props: { data: CompareData }) {
   const isApart = () => isKnown() && !props.data.merge_base && !props.data.direct;
   const isSame = () => props.data.base.point?.commit === props.data.head.point?.commit;
   const swapped = () => address(props.data.head.text, props.data.base.text);
-  const later = usePatience(() => isKnown() && !isApart() && !isSame() && props.data.diff === null);
+  const later = usePatience(
+    () => props.data,
+    ({ complete, diff }) => !complete || (isKnown() && !isApart() && !isSame() && !diff),
+  );
   const [all, setAll] = createSignal(false);
   const names = {
     head: () => <strong>{head()}</strong>,

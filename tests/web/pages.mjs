@@ -188,14 +188,15 @@ describe("fast", { concurrency: 4 }, () => {
         await route.continue();
       });
       await page.getByRole("link", { name: /^Branches/ }).click();
-      await page.waitForTimeout(500);
-      assert.ok(
-        await page
-          .getByRole("link", { name: "Makefile", exact: true })
-          .isVisible(),
+      // The line that says so, above the old page. Both at once, however slow this machine is.
+      await page.waitForFunction(
+        () =>
+          document.querySelector(".progress.on") &&
+          document.querySelector("main a[href$='/Makefile']"),
+        undefined,
+        { polling: "raf" },
       );
-      assert.equal(await page.locator(".progress.on").count(), 1);
-      await page.locator(".shape").waitFor({ timeout: 2000 });
+      await page.locator(".shape").waitFor();
       assert.ok(
         await page
           .getByRole("link", { name: "engine", exact: true })

@@ -86,7 +86,13 @@ priv fn look_over(who: bs.access.Subject, account: i64, noreply: str, period: Pe
         let until = std.num.min(to, last)
         rows = bs.db.all<DayRow>(sql"SELECT c.day, SUM(c.commits) AS commits FROM ${with_days(found, from, until)} GROUP BY c.day ORDER BY c.day")?
     }
-    if period == .Recent && (rows.is_empty() || rows[rows.len() - 1].day != last) { to = day_number(now) }
+    if period == .Recent {
+        // The period is as long either way: with tomorrow, it begins a day later.
+        if rows.is_empty() || rows[rows.len() - 1].day != last { to = day_number(now) } else {
+            from = day_number(now + 2 - RECENT_DAYS)
+            rows = [r for r in rows if r.day >= from]
+        }
+    }
     let total: i64 = 0
     for r in rows { total += r.commits }
     Overview {

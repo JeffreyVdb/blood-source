@@ -2,6 +2,7 @@ import * as t from '#texts/branches';
 import * as commits from '#texts/commits';
 import { createSignal, For, Show } from 'solid-js';
 import { inWords } from '../../api/client';
+import { usePatience } from '../../api/patient';
 import type { Repo } from '../../api/shapes';
 import type { BranchesData, BranchLine, DeletedBranch } from '../../api/shapes-history';
 import { commitAddress, pointAddress, shortId } from '../../app/addresses';
@@ -39,6 +40,10 @@ const STALE_MS = 90 * 24 * 60 * 60 * 1000;
 
 function Branches(props: { data: BranchesData }) {
   const repo = () => props.data.repo;
+  usePatience(
+    () => props.data,
+    ({ items, repo }) => items.some(({ name, apart }) => !apart && name !== repo.default_branch),
+  );
   const [open, setOpen] = createSignal<Open>();
   const close = () => setOpen(undefined);
   const nameOf = (what: 'rename' | 'delete') => {
@@ -93,8 +98,19 @@ function Branches(props: { data: BranchesData }) {
         more={props.data.number * props.data.size < props.data.total}
         label={t.pages}
       />
-      <Show when={props.data.deleted.length > 0}>
+      <Show
+        when={
+          props.data.deleted.length > 0 || props.data.deleted_more || props.data.deleted_number > 1
+        }
+      >
         <Deleted repo={repo()} branches={props.data.deleted} />
+        <Pages
+          page={props.data.deleted_number}
+          more={props.data.deleted_more}
+          label={t.deletedPages}
+          name="deleted"
+          anchor="deleted-branches"
+        />
       </Show>
       <Show when={open()?.what === 'new'}>
         <NewBranch repo={repo()} onClose={close} />

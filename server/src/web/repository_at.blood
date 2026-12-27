@@ -23,6 +23,11 @@ pub fn repository_at(call: httpd.Call, action: bs.access.Action) -> At needs { S
     At { who, caller: asker.caller.clone(), it: found.repository.clone(), git: from_repositories(try bs.repositories.Places.of(found.repository))? }
 }
 
+/// Where `bs.browse` finds it.
+pub fn At.place(at: At) -> bs.browse.Place {
+    bs.browse.Place { git: at.git.clone(), key: at.it.storage_key.clone(), hash: at.it.object_format }
+}
+
 /// The same address with the present names. Everything behind them stays as it was sent.
 priv fn moved(call: httpd.Call, r: bs.repositories.Repository) -> Refusal {
     let pattern = call.route().split("/")

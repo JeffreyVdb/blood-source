@@ -139,7 +139,7 @@ pub fn show(call: httpd.Call, action: bs.access.Action) -> Shown needs { bs.web.
         object_format: r.object_format.name(), permission: permission_word(r.permission), clone_http: "${bs.web.page_url(site, r)}.git", clone_ssh: bs.web.ssh_url(site, r),
         branches: count.branches, tags: count.tags, pushed_at: if r.pushed_at is .Some(ms) { .Some(bs.web.time_text(ms)) } else { .None },
     }
-    Shown { place: bs.browse.Place { git: at.git.clone(), key: r.storage_key.clone() }, repo, at }
+    Shown { place: at.place(), repo, at }
 }
 
 /// Only an organisation can be hidden from somebody who sees a repository of it.
@@ -185,6 +185,13 @@ pub fn point_in(call: httpd.Call, s: Shown) -> Here needs { bs.web.Services } fa
     find_here(s, bs.web.word(call, "kind")?, bs.web.unescape(call.request().param(3) ?? ""))?
 }
 
+/// Whether the page asks again for what an earlier answer left out, and waits for it. What is found is in
+/// this answer, because the cache need not have room for it.
+pub fn is_patient(call: httpd.Call) -> bool { (call.query("patient") ?? "") == "1" }
+
+/// How long this answer may look for something that is not needed at once.
+pub fn time_for(call: httpd.Call) -> u64 { if is_patient(call) { bs.browse.PATIENT_MS } else { bs.browse.PAGE_MS } }
+
 /// The table of branches and tags says where the name ends and the path begins. A commit needs no
 /// table: an id has no `/`.
 pub fn find_here(s: Shown, kind: str, rest: [u8]) -> Here needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
@@ -198,7 +205,7 @@ pub fn find_here(s: Shown, kind: str, rest: [u8]) -> Here needs { bs.web.Service
     }
     let end = std.bytes.find_byte(rest, 0, rest.len(), '/')
     let text = std.text.from_utf8_lossy(rest[0..end])
-    let commit = if bs.vcs.ObjectId.parse(text) is .Some(id) { commit_or_missing(s, id)? } else {
+    let commit = if s.at.object(text) is .Some(id) { commit_or_missing(s, id)? } else {
         bs.web.from_git(try bs.vcs.VersionControl.resolve(s.at.git, .Commit(text)))?
     }
     let id = commit.hex()

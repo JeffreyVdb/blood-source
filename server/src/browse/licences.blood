@@ -97,5 +97,9 @@ pub fn licence_text(p: Place, f: LicenceFile) -> (str, bool) needs { Reading } f
     let part = bs.files.read(p.git, bs.vcs.ObjectId.parse(f.id) ?? fail bs.vcs.Error.NotFound, LICENCE_BYTES)?
     let is_cut = part.size > part.bytes.len()
     let bs.files.Content { bytes, .. } = move part
+    // The cut can go through a letter of UTF-8. Half of one would make the whole text look like another encoding.
+    let end = bytes.len()
+    while is_cut && end > 0 && end + 3 > bytes.len() && bytes[end - 1] >= 0x80 { end -= 1 }
+    let bytes = bytes[0..end].to_vec()
     (if decode(move bytes) is .Some(d) { d.text.clone() } else { "" }, is_cut)
 }

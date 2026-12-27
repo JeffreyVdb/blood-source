@@ -16,6 +16,10 @@ export interface PageState<T = unknown> {
   error?: ApiError;
   /** There is nothing yet, and it takes so long that people want to see something happen. */
   slow?: boolean;
+  /** What `data` lacks, it will not get: the server was asked for it with patience already. */
+  final?: boolean;
+  /** Why the patient question got no answer. The page itself is as it was. */
+  late?: ApiError;
   /** The server knows this page by another address: an account or repository was renamed. */
   moved?: string;
 }
@@ -41,6 +45,8 @@ export class PageEntry {
   private etag: string | null = null;
   private asked = -Infinity;
   private flight?: Promise<PageState>;
+  /** The question that takes its time, and the data that it is to complete. */
+  private patience?: { for: unknown };
   private now: PageState = {};
 
   constructor(readonly address: string) {
@@ -81,8 +87,35 @@ export class PageEntry {
     return flight;
   }
 
+  /**
+   * Asks once more for a page that lacks something, and gives the server time to find it. What comes
+   * back is the page itself, because the server need not have room to keep what it found.
+   */
+  async askPatiently(again = false): Promise<void> {
+    const { data, error, final, late } = this.now;
+    if (!data || ((final || late) && !again) || this.patience?.for === data) return;
+    const patience = { for: data };
+    this.patience = patience;
+    if (final || late) this.set({ data, error });
+    const more = `${this.address.includes('?') ? '&' : '?'}patient=1`;
+    const answer = await this.get(more).catch((error: unknown) => {
+      if (error instanceof ApiError) return error;
+      throw error;
+    });
+    if (this.patience !== patience) return;
+    this.patience = undefined;
+    // The page can be another one meanwhile. That asks for itself if it lacks something.
+    if (this.now.data !== data) return;
+    if (answer instanceof ApiError) return this.set({ ...this.now, late: answer });
+    this.size = answer.size;
+    // The ETag stays that of the plain answer: as long as that is the same, this one is as good.
+    this.set({ ...this.now, data: share(data, answer.value), final: true });
+    tidy();
+  }
+
   /** The next question starts from nothing. */
   drop() {
+    this.patience = undefined;
     this.flight = undefined;
     this.etag = null;
     this.asked = -Infinity;
@@ -115,11 +148,7 @@ export class PageEntry {
   /** Asks, and gives what to do with the answer. Nothing changes before: it can come too late. */
   private async fetch(): Promise<() => PageState> {
     try {
-      const { value, response, size } = await askWhole(
-        `${BASE}/page${this.address}`,
-        {},
-        { read: readPage, timeout: TIMEOUT_MS },
-      );
+      const { value, response, size } = await this.get();
       return () => this.take(value, response, size);
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
@@ -135,6 +164,7 @@ export class PageEntry {
     this.etag = etag;
     this.size = size;
     const state: PageState = { data: share(data, value) };
+    if (state.data === data && this.now.final) state.final = true;
     const moved = this.movedTo(response);
     if (!moved) return state;
     const there = entryFor(moved);
@@ -145,6 +175,11 @@ export class PageEntry {
   /** Says beside what is there why it may no longer be true. */
   doubt(error: ApiError) {
     this.set({ data: this.now.data, error });
+  }
+
+  private get(more = '') {
+    const address = `${BASE}/page${this.address}${more}`;
+    return askWhole(address, {}, { read: readPage, timeout: TIMEOUT_MS });
   }
 
   private movedTo(response: Response): string | undefined {
@@ -194,6 +229,11 @@ export function openPage(address: string): PageEntry {
   const entry = entryFor(address);
   void entry.ask();
   return entry;
+}
+
+/** The page that has this answer. Of several, the one that was used last. */
+export function entryWith(data: object): PageEntry | undefined {
+  return [...entries.values()].reverse().find((entry) => entry.peek().data === data);
 }
 
 /** For a link that somebody may follow, or for something that a part of the interface needs. */

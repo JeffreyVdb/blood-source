@@ -36,8 +36,8 @@ export interface CommitsData extends OfRepo {
   /** What the path is, or empty if it is gone at the end of the history. */
   kind: 'file' | 'dir' | '';
   commits: CommitRow[];
-  /** The next page has `?at=&skip=` with these. */
-  next: { at: string; skip: number } | null;
+  /** The next page has `?at=&skip=&order=` with these. Another order would leave commits out. */
+  next: { at: string; skip: number; order: 'graph' | 'date' } | null;
   /** The order is good for a graph: no parent comes before its child. */
   graph: boolean;
   trunk: Trunk | null;
@@ -87,6 +87,7 @@ export interface CommitData extends OfRepo {
   branches: Names | null;
   tags: Names | null;
   ignores_space: boolean;
+  /** Null when finding it took too long for the page, or it is too large. */
   diff: Diff | null;
 }
 
@@ -172,7 +173,10 @@ export interface CompareData extends OfRepo {
   behind: number;
   commits: CommitRow[];
   more: boolean;
+  /** False if there was no time to find `commits`. */
+  complete: boolean;
   ignores_space: boolean;
+  /** Null when finding it took too long, and when there is nothing to compare. */
   diff: Diff | null;
 }
 
@@ -201,7 +205,10 @@ export interface BranchesData extends OfRepo {
   size: number;
   total: number;
   items: BranchLine[];
+  /** Those of the last 30 days that fit `q`, for whoever may bring them back. `?deleted=` is their page. */
   deleted: DeletedBranch[];
+  deleted_number: number;
+  deleted_more: boolean;
 }
 
 export interface TagLine {

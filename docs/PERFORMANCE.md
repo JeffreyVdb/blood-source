@@ -8,12 +8,14 @@ What pages cost, how that is measured, and what a check fails on. No number here
 
 | Page | Budget | On 2026-12-27 |
 |---|---|---|
-| Start page | 52 KB | 51.2 KB |
-| First page of a repository | 60 KB | 58.7 KB |
+| Start page | 53 KB | 52.0 KB |
+| First page of a repository | 60 KB | 59.3 KB |
 
 The first budget was 40 KB, before there was a shell. The router, the cache of pages, menus and the keyboard are on every page and come to 44 KB. The start page had 48 KB while it only showed the state of the server. Now it has repositories with a search, pushes and organisations, and needs what every other page needs for its answer, rows and times. The palette, the help sheet, go to file, the list of branches and every page load on demand. Raise a budget only for something that every visit needs, and write the reason here.
 
 Moving all 1,389 texts into a catalogue took the start page from 50.3 to 51.2 KB and the first page of a repository from 58.3 to 58.7 KB, with the texts of errors in a file that loads only with an error. A page in the made-up language of the tests, 40% longer and full of accents, may have 2 KB more.
+
+Noticing that the browser is signed in as somebody else now, so that nothing is changed in the name of another account, is needed on every page and took 0.5 KB. The budget of the start page went from 52 to 53 KB for it.
 
 ## Limits that CI tests
 
@@ -154,19 +156,20 @@ tests/web/measure.py --only-history --repository /tmp/git.git build/linux-x64/bl
 
 | Answer | Cold | Whole, cold | Warm, median | Warm, 95% | Size |
 |---|---|---|---|---|---|
-| `commits`, page 1 | 25.0 ms | 23 ms | 0.72 ms | 0.96 ms | 7.7 KB |
-| `commits`, after 60,000 | 42.0 ms | 41 ms | 0.82 ms | 1.00 ms | 8.5 KB |
-| `/graph`, page 1 | 19.3 ms | 22 ms | 0.73 ms | 0.94 ms | 7.4 KB |
-| `commits` of `Makefile` | 83.7 ms | 569 ms | 0.81 ms | 1.01 ms | 7.6 KB |
-| `commits` of `xdiff/` | 33.8 ms | 62 ms | 0.70 ms | 0.88 ms | 6.3 KB |
-| `commit`, an ordinary one | 20.2 ms | 22 ms | 0.38 ms | 0.48 ms | 1.7 KB |
-| `compare` of v2.40.0 and v2.50.0 | 393.0 ms | 392 ms | 2.67 ms | 4.38 ms | 227.3 KB |
-| `branches` | 6.4 ms | | 0.29 ms | 0.45 ms | 0.7 KB |
-| `tags` | 15.5 ms | | 0.62 ms | 0.81 ms | 3.2 KB |
+| `commits`, page 1 | 24.6 ms | 26 ms | 0.78 ms | 0.95 ms | 7.7 KB |
+| `commits`, after 60,000 | 42.8 ms | 42 ms | 0.86 ms | 1.00 ms | 8.6 KB |
+| `/graph`, page 1 | 20.7 ms | 24 ms | 0.76 ms | 0.93 ms | 7.4 KB |
+| `commits` of `Makefile` | 67.8 ms | 560 ms | 0.81 ms | 1.06 ms | 7.6 KB |
+| `commits` of `xdiff/` | 34.5 ms | 63 ms | 0.59 ms | 0.81 ms | 6.4 KB |
+| `commit`, an ordinary one | 20.6 ms | 22 ms | 0.36 ms | 0.47 ms | 1.7 KB |
+| `compare` of v2.40.0 and v2.50.0 | 240.0 ms | 408 ms | 2.53 ms | 4.38 ms | 227.3 KB |
+| `branches` | 6.5 ms | | 0.29 ms | 0.45 ms | 0.7 KB |
+| `tags` | 15.5 ms | | 0.61 ms | 0.80 ms | 3.2 KB |
 
 - **Cold** is the median of 5 starts of the server, **whole, cold** of 3: the first answer that lacks nothing, asked with `?patient=1`. Warm is 200 questions.
-- The comparison is a diff of 3,197 files with 257,571 lines added and 100,914 deleted. It is made once and kept.
-- This is after the maintenance of the repository, which the server does within about a minute after a first push. It took 1 to 2 s here and writes Git's commit graph. Before it, page 1 of `commits` took 364 ms cold, and all branches and tags that have a commit took 2.9 s, which the page does not wait for.
+- The comparison is a diff of 3,197 files with 257,571 lines added and 100,914 deleted. It is made once and kept. The first answer comes without it after 200 ms, and the patient one brings it.
+- **Why 200 ms for a diff:** of 400 commits of `git.git`, every 20th before v2.50.0, merges against their first parent, `git diff-tree` took 2.5 ms in the median, 174 ms for the 95th percentile and 726 ms at worst. So nearly every commit has its diff in the first answer.
+- This is after the maintenance of the repository, which the server does within about a minute after a first push. It took 1 to 2 s here and writes Git's commit graph. Before it, page 1 of `commits` took 175 ms cold, because the graph gets 150 ms and then the list begins by date, and all branches and tags that have a commit took 2.9 s, which the page does not wait for.
 
 | In Chrome, a click until it is drawn, not fetched before | Median | Worst |
 |---|---|---|

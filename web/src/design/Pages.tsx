@@ -2,15 +2,26 @@ import * as t from '#texts/list';
 import { useLocation } from '@solidjs/router';
 import { Show } from 'solid-js';
 
-/** Links to the pages before and after. The number is `?page=` in the address, counted from 1. */
-export function Pages(props: { page: number; more: boolean; label?: string }) {
+/**
+ * Links to the pages before and after. The number is `?page=` in the address, counted from 1. A second
+ * list on the same page has another `name` for it, and an `anchor` where it begins.
+ */
+export function Pages(props: {
+  page: number;
+  more: boolean;
+  label?: string;
+  name?: string;
+  anchor?: string;
+}) {
   const location = useLocation();
   const to = (page: number) => {
     const query = new URLSearchParams(location.search);
-    if (page > 1) query.set('page', String(page));
-    else query.delete('page');
+    const name = props.name ?? 'page';
+    if (page > 1) query.set(name, String(page));
+    else query.delete(name);
     const text = query.toString();
-    return location.pathname + (text && `?${text}`);
+    const anchor = props.anchor ? `#${props.anchor}` : '';
+    return location.pathname + (text && `?${text}`) + anchor;
   };
   return (
     <Show when={props.more || props.page > 1}>

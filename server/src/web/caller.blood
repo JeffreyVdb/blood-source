@@ -76,7 +76,10 @@ pub fn say_for_whom(mut call: httpd.Call) needs { Services } {
     } catch {
         Refusal { code, .. } => if code == .SessionEnded { .Some(0) } else { .None },
         // The database did not answer. That says nothing about who it is.
-        _ => .None,
+        problem => {
+            std.Log.log(.Warn, "web", "could not say for whom an answer is", [.Str("reason", problem.message())])
+            .None
+        },
     }
     if known is .Some(account) { let _ = call.set_header(FOR_WHOM, "$account") }
 }

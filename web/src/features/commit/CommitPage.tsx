@@ -36,7 +36,8 @@ export default function CommitPage() {
 function Commit(props: { data: CommitData }) {
   const commit = () => props.data.commit;
   const later = usePatience(
-    () => props.data.diff === null || props.data.branches === null || props.data.tags === null,
+    () => props.data,
+    ({ diff, branches, tags }) => !diff || !branches || !tags,
   );
   const files = () => pointAddress(props.data.repo, { kind: 'commit', name: commit().id });
   const plain = (end: string) => `${commitAddress(props.data.repo, commit().id)}${end}`;

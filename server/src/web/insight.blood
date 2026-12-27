@@ -24,7 +24,13 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
 priv const LOOK_MS: u64 = 10_000
 
 @derive(std.Json)
-priv struct Entry { name: str, sha: str }
+priv struct Entry {
+    name: str,
+    /// Only for a name that is not UTF-8: its bytes, as an address has them.
+    @std.Json(omit_empty)
+    link: Option<str>,
+    sha: str,
+}
 
 /// `commits` has each commit once, because many entries can have the same.
 @derive(std.Json)
@@ -32,7 +38,7 @@ priv struct Last { commit: str, entries: Vec<Entry>, commits: Vec<bs.web.CommitS
 
 priv fn last(mut call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, path: bs.vcs.TreePath) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     // The next page that shows this directory finds it in the cache.
-    let place = bs.browse.Place { git: at.git.clone(), key: at.it.storage_key.clone() }
+    let place = at.place()
     let is_file = false
     let all = try bs.browse.last_commits(place, commit, path, LOOK_MS)
     // The path of a file: it has no entries, only a last commit of its own.
@@ -42,7 +48,7 @@ priv fn last(mut call: httpd.Call, at: bs.web.At, commit: bs.vcs.ObjectId, path:
     let _ = bs.web.from_git(try bs.browse.last_change(place, commit, path, LOOK_MS))?
     let commits = show(call, at, [id for f in found.found if bs.vcs.ObjectId.parse(f.commit) is .Some(id)])?
     bs.web.reply_json(mut call, 200, Last {
-        commit: commit.hex(), entries: [Entry { name: f.name.clone(), sha: f.commit.clone() } for f in found.found], commits, complete: !found.is_cut,
+        commit: commit.hex(), entries: [Entry { name: f.name.clone(), link: f.link.clone(), sha: f.commit.clone() } for f in found.found], commits, complete: !found.is_cut,
     })?
 }
 
