@@ -8,7 +8,7 @@ import time
 
 import harness as h
 
-SLOW = 5  # migrations in the set "slow", after the two of "base"
+SLOW = 5  # migrations in the set "slow", after those of "base"
 ROWS = 20000
 
 
@@ -16,20 +16,10 @@ def check_migrated(data):
     with h.copy_of(data) as db:
         h.check_sound(db)
         versions = [row[0] for row in db.execute("SELECT version FROM schema_migrations ORDER BY version")]
-        assert versions == list(range(1, 3 + SLOW)), versions
+        assert versions == list(range(1, h.newest("base") + SLOW + 1)), versions
         for n in range(SLOW):
             assert db.execute(f"SELECT count(*) FROM slow_{n}").fetchone() == (ROWS,)
         assert db.execute("SELECT count(*) FROM instance").fetchone() == (1,)
-
-
-def version_of(data):
-    """The version that the next start finds: 0 without a database or without tables."""
-    if not os.path.exists(h.database(data)):
-        return 0
-    with h.copy_of(data) as db:
-        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'schema_migrations'").fetchone():
-            return 0
-        return db.execute("SELECT coalesce(max(version), 0) FROM schema_migrations").fetchone()[0]
 
 
 def check_new_snapshots(data, had, version):
@@ -69,7 +59,7 @@ def kill_and_repeat(prepare):
             n += 1
             before = prepare(data)
             for _ in range(random.randint(1, 3)):
-                had, version = h.snapshots(data), version_of(data)
+                had, version = h.snapshots(data), h.version_of(data)
                 w = h.Writer("open", data, "slow")
                 time.sleep(random.random() * full * (0.1 if random.random() < 0.3 else 1.0))
                 w.kill()
@@ -77,11 +67,11 @@ def kill_and_repeat(prepare):
                 hits += not any(line.startswith("open") for line in w.lines)
                 assert not any(line.startswith("refused") for line in w.lines), w.lines
                 check_new_snapshots(data, had, version)
-            had, version = h.snapshots(data), version_of(data)
+            had, version = h.snapshots(data), h.version_of(data)
             status, lines = h.run("open", data, "slow")
             assert status == 0, lines
             made = check_new_snapshots(data, had, version)
-            assert made == (0 < version < 2 + SLOW), "an update without a snapshot, or one without an update"
+            assert made == (0 < version < h.newest("base") + SLOW), "an update without a snapshot, or one without an update"
             assert len(set(h.instance(data))) == 1, h.instance(data)
             check_migrated(data)
             copies += check_snapshots(data)

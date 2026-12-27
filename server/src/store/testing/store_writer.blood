@@ -139,7 +139,7 @@ priv fn migrations(set: str) -> Vec<sql.Migration> {
             add(mut all, "good", "CREATE TABLE good(x); INSERT INTO good VALUES(1);")
             add(mut all, "failing", "CREATE TABLE half(x); INSERT INTO good VALUES(2); INSERT INTO nowhere VALUES(1);")
         },
-        "tampered" => { all[1].up.push("-- changed") },
+        "tampered" => { all[all.len() - 1].up.push("-- changed") },
         "older" => all.truncate(all.len() - 1),
         "bigger" => add(mut all, "bigger", "CREATE TABLE bigger(x);"),
         _ => (),

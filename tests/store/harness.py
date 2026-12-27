@@ -5,6 +5,7 @@ code, and the next round finds the files exactly as the killed process left them
 """
 
 import contextlib
+import functools
 import hashlib
 import os
 import random
@@ -131,6 +132,25 @@ def check_ledger(directory, acked):
         assert not half, f"half transactions: {half}"
         lost = (acked.get("S", set()) - single) | ((acked.get("B", set()) | acked.get("T", set())) - set(groups))
         assert not lost, f"{len(lost)} acknowledged ids are lost, such as {sorted(lost)[:5]}"
+
+
+def version_of(data):
+    """The version that the next start finds: 0 without a database or without tables."""
+    if not os.path.exists(database(data)):
+        return 0
+    with copy_of(data) as db:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE name = 'schema_migrations'").fetchone():
+            return 0
+        return db.execute("SELECT coalesce(max(version), 0) FROM schema_migrations").fetchone()[0]
+
+
+@functools.cache
+def newest(which="shipped"):
+    """The newest migration that is shipped, or of a set of the writer."""
+    with scratch() as top:
+        status, lines = run("start", top + "/data") if which == "shipped" else run("open", top + "/data", which)
+        assert status == 0, lines
+        return version_of(top + "/data")
 
 
 def digest(path):
