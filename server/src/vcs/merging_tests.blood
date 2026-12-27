@@ -1,0 +1,125 @@
+/// Merging without a working copy, compared with what Git makes of the same.
+namespace bs.vcs
+
+/// The commit `on` with the file `name` changed to `text`.
+priv fn edit(repo: Repository, on: ObjectId, minute: i64, name: str, text: str) -> ObjectId needs { VersionControl } fails { Error, EditProblem } {
+    let edits: Vec<Edit> = if VersionControl.find(repo, on, path(name))? is .Some(_) {
+        [.Update { path: path(name), content: std.bytes.of_str(text), kind: .None, before: .None }]
+    } else { [write_file(path(name), text)] }
+    commit_on(repo, .Some(on), minute, "$name is $text", edits)?
+}
+
+priv fn asked(ours: ObjectId, theirs: ObjectId) -> MergeQuery { MergeQuery { ours, theirs } }
+
+priv fn text_at(repo: Repository, at: ObjectId, name: str) -> str needs { VersionControl } fails { Error } {
+    let .Some(e) = VersionControl.find(repo, at, path(name))? else { return "-" }
+    std.text.from_utf8_lossy(VersionControl.read_file(repo, e.id, 0, 1000)?.bytes)
+}
+
+priv fn merged(repo: Repository, ours: ObjectId, theirs: ObjectId, kind: MergeKind) -> Merging needs { VersionControl } fails { Error } {
+    let who = someone()
+    VersionControl.merge(repo, NewMerge { ours, theirs, kind, author: who.clone(), committer: who, message: "joined" })?
+}
+
+priv fn rebased(repo: Repository, onto: ObjectId, head: ObjectId) -> Rebased needs { VersionControl } fails { Error } {
+    VersionControl.rebase(repo, NewRebase { onto, head, committer: Person { name: Text.of("Eve"), email: Text.of("eve@example.org"), seconds: 1_800_000_000, zone: 0 } })?
+}
+
+test "merges, squashes and rebases in both formats, and names conflicts" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            for hash in [HashKind.Sha1, HashKind.Sha256] {
+                let repo = VersionControl.create(tmp.join("$hash.git")?, branch("main"), hash)?
+                let root = commit_on(repo, .None, 0, "root", [write_file(path("a"), "1\n2\n3\n"), write_file(path("b"), "x\n")])?
+                let main = edit(repo, root, 1, "c", "main\n")?
+                let one = edit(repo, root, 2, "d", "one\n")?
+                let two = edit(repo, one, 3, "b", "two\n")?
+                let before = std.sys.Fs.list("${repo.dir}/objects")?.len()
+                assert VersionControl.try_merge(repo, asked(main, two))? == Mergeable.Clean { changes: true }
+                // Nothing stays of a question.
+                assert std.sys.Fs.list("${repo.dir}/objects")?.len() == before
+                assert VersionControl.try_merge(repo, asked(two, root))? == Mergeable.Clean { changes: false }
+
+                let Merging.Made { commit } = merged(repo, main, two, .Merge)? else { assert false; return }
+                let joined = VersionControl.commits(repo, [commit])?[0].clone()
+                assert joined.parents == [main, two] && joined.message.lossy() == "joined\n"
+                assert text_at(repo, commit, "c")? == "main\n" && text_at(repo, commit, "b")? == "two\n" && text_at(repo, commit, "d")? == "one\n"
+
+                let Merging.Made { commit: single } = merged(repo, main, two, .Squash)? else { assert false; return }
+                let squashed = VersionControl.commits(repo, [single])?[0].clone()
+                assert squashed.parents == [main] && squashed.tree == joined.tree
+                assert merged(repo, single, two, .Squash)? == Merging.NothingChanged
+
+                let Rebased.Done { tip } = rebased(repo, main, two)? else { assert false; return }
+                let steps = VersionControl.history(repo, HistoryQuery { from: tip, without: .Some(main) })?.steps
+                assert steps.len() == 2 && steps[0].commit.tree == joined.tree && steps[1].commit.parents == [main]
+                assert steps[0].commit.author == VersionControl.commits(repo, [two])?[0].author
+                assert steps[0].commit.committer.name.lossy() == "Eve" && steps[0].commit.message.lossy() == "b is two\n"
+                // What is on top already stays as it is, and what is there already is left out.
+                assert rebased(repo, root, two)? == Rebased.Done { tip: two }
+                assert rebased(repo, single, two)? == Rebased.Done { tip: single }
+                assert rebased(repo, main, commit)? == Rebased.HasMerges
+
+                let other = edit(repo, main, 4, "b", "other\n")?
+                assert VersionControl.try_merge(repo, asked(other, two))? == Mergeable.Conflict { paths: [path("b")] }
+                assert merged(repo, other, two, .Merge)? == Merging.Conflict { paths: [path("b")] }
+                assert rebased(repo, other, two)? == Rebased.Conflict { commit: two, paths: [path("b")] }
+
+                let apart = commit_on(repo, .None, 5, "apart", [write_file(path("z"), "z")])?
+                assert (try VersionControl.try_merge(repo, asked(main, apart))) == Result.Err(Error.Unrelated)
+                assert (try rebased(repo, main, apart)) == Result.Err(Error.Unrelated)
+                VersionControl.change_refs(repo, [point(branch("main"), .Missing, .Some(commit)), point(branch("tip"), .Missing, .Some(tip))], "")?
+                assert VersionControl.fsck(repo, .Full)?.is_empty()
+            }
+        }
+    }
+}
+
+test "blanks count, unless they are to be ignored" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let root = commit_on(repo, .None, 0, "root", [write_file(path("a"), "if x\n  y z\nend\n")])?
+            let ours = edit(repo, root, 1, "a", "if x\n  y  z\nend\n")?
+            let theirs = edit(repo, root, 2, "a", "if x\n  y z!\nend\n")?
+            assert VersionControl.try_merge(repo, asked(ours, theirs))? is .Conflict { .. }
+            assert VersionControl.try_merge(repo, MergeQuery { ours, theirs, ignore_blanks: true })? == Mergeable.Clean { changes: true }
+        }
+    }
+}
+
+test "commits come from another repository, and are read there before" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            for hash in [HashKind.Sha1, HashKind.Sha256] {
+                let repo = VersionControl.create(tmp.join("$hash.git")?, branch("main"), hash)?
+                let fork = VersionControl.create(tmp.join("$hash-fork.git")?, branch("main"), hash)?
+                let files: Vec<Edit> = [write_file(path("a"), "1\n")]
+                let root = commit_on(repo, .None, 0, "root", files.clone())?
+                assert commit_on(fork, .None, 0, "root", files)? == root
+                let new = edit(fork, root, 1, "b", "new\n")?
+                // No ref leads to it, as when somebody pushes over it at this moment.
+                VersionControl.change_refs(repo, [point(branch("main"), .Missing, .Some(root))], "")?
+                VersionControl.change_refs(fork, [point(branch("main"), .Missing, .Some(root))], "")?
+                assert (try VersionControl.commits(repo, [new])) == Result.Err(Error.NotFound)
+                let both = Repository { dir: repo.dir.clone(), beside: .Some(fork.dir.clone()) }
+                assert VersionControl.compare(both, root, new)? == Comparison { merge_base: .Some(root), distance: AheadBehind { ahead: 1, behind: 0 } }
+                VersionControl.fetch(repo, fork, new)?
+                VersionControl.fetch(repo, fork, new)?
+                assert VersionControl.commits(repo, [new])?[0].parents == [root]
+                assert (try VersionControl.fetch(repo, fork, zero_id(hash))).is_err()
+                let pull = RefName.parse("refs/pull/3/head") ?? branch("x")
+                VersionControl.change_refs(repo, [point(pull, .Missing, .Some(new))], "")?
+                assert VersionControl.all_refs(repo)?.targets.len() == 1
+                assert VersionControl.is_reachable(repo, new)?
+                assert VersionControl.fsck(repo, .Full)?.is_empty()
+            }
+        }
+    }
+}

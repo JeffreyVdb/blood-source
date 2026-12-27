@@ -217,7 +217,7 @@ priv fn is_led_to_other(repo: Repository, id: ObjectId, kind: ObjectKind) -> boo
 
 priv fn read_all_refs(repo: Repository) -> AllRefs needs { Machine } fails { Error } {
     // Without the kinds, so that Git does not open every object.
-    let cmd = Command { args: ["for-each-ref", "--exclude=refs/blood-source/", "--format=%(objectname) %(refname)"] }
+    let cmd = Command { args: ["for-each-ref", "--exclude=refs/blood-source/", "--exclude=refs/pull/", "--format=%(objectname) %(refname)"] }
     let done = attempt(repo, cmd, [], MOST_OUTPUT)?
     if done.cut { fail .TooLarge { max: MOST_OUTPUT } }
     if done.code != 0 { fail failure_of(repo, cmd, done) }
