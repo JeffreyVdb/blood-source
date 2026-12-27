@@ -1,0 +1,366 @@
+#!/usr/bin/env python3
+"""Writes every table of docs/BENCHMARK.md, and bench/results/summary.json, from the raw results.
+
+    bench/tables            writes them
+    bench/tables --check    fails if one of them is not what the results say
+
+A table stands between `<!-- table NAME -->` and `<!-- end -->`. No number in the document is typed by
+hand. The rules for what is printed, and what is called a difference, are those of bench/TASKS.md.
+"""
+
+import json
+import re
+import statistics
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+RESULTS = ROOT / "bench" / "results"
+DOCUMENT = ROOT / "docs" / "BENCHMARK.md"
+OURS, FORGEJO, GITEA = PLAIN = ("blood-source", "forgejo", "gitea")
+NAMES = {OURS: "Blood Source", FORGEJO: "Forgejo", GITEA: "Gitea"}
+ARCHES = {"amd64": "x86-64", "arm64": "arm64"}
+PAGES = ["home", "home-small", "home-many", "home-images", "dir", "dir-many", "file", "history", "history-file", "diff", "diff-wide", "blame"]
+ONCE = ["file-once", "diff-once"]
+
+
+class Results:
+    def __init__(self, place):
+        self.files = [json.loads(p.read_text()) for p in sorted(place.glob("*.json"))]
+        assert self.files, f"no results in {place}"
+        assert not any(f["quick"] or f["dirty"] for f in self.files), "a trial, or a build with changes that nobody committed, is no result"
+        self.values = {}
+        for f in self.files:
+            f["where"] = f["machine"]["arch"] if f["run"] else "workstation"
+            for visit in f["visits"]:
+                for name, value in visit["values"].items():
+                    self.values.setdefault((f["where"], name, visit["variant"]), []).append(value)
+
+    def get(self, where, name, variant):
+        """None if it was not measured, otherwise the numbers and whether they may be printed."""
+        found = self.values.get((where, name, variant))
+        if not found:
+            return None
+        middle = statistics.median(found)
+        out = {"median": middle, "min": min(found), "max": max(found), "runs": len(found)}
+        low, _, high = statistics.quantiles(found, n=4, method="inclusive") if len(found) > 1 else (middle,) * 3
+        out["noisy"] = len(found) < 5 or (high - low > 0.25 * abs(middle))
+        return out
+
+
+def differ(a, b):
+    """Rule 3: -1 if a is smaller than b, 1 if it is larger, 0 if there is no difference, None if one cannot be printed."""
+    if a is None or b is None or a["noisy"] or b["noisy"]:
+        return None
+    if a["max"] >= b["min"] and b["max"] >= a["min"]:
+        return 0
+    if abs(a["median"] - b["median"]) < 0.05 * min(abs(a["median"]), abs(b["median"])):
+        return 0
+    return -1 if a["median"] < b["median"] else 1
+
+
+# How numbers look
+
+def digits(x):
+    return f"{x:,.0f}" if abs(x) >= 100 else f"{x:.1f}" if abs(x) >= 10 else f"{x:.2f}"
+
+
+def ms(x):
+    return (lambda k: f"{digits(x / k[0])} {k[1]}")((1000, "s") if abs(x) >= 1000 else (1, "ms"))
+
+
+def size(x):
+    for k, unit in ((1e9, "GB"), (1e6, "MB"), (1e3, "KB")):
+        if abs(x) >= k:
+            return f"{digits(x / k)} {unit}"
+    return f"{x:.0f} B"
+
+
+def millions(x):
+    return f"{digits(x / 1e6)} M"
+
+
+def plain(x):
+    return digits(x) if x != int(x) else f"{int(x):,}"
+
+
+def cell(value, show):
+    if value is None:
+        return "–"
+    if value["noisy"]:
+        return "too noisy"
+    if value["min"] == value["max"]:
+        return f"**{show(value['median'])}**"
+    return f"**{show(value['median'])}** ({show(value['min'])} – {show(value['max'])})"
+
+
+def verdict(r, where, name, better, variants=PLAIN):
+    """What rule 3 says about Blood Source against the two others. `better` is -1 if less is better."""
+    parts = {}
+    for other in variants[1:]:
+        found = differ(r.get(where, name, variants[0]), r.get(where, name, other))
+        if found is not None:
+            word = "no difference" if found == 0 else "better" if found == better else "worse"
+            parts.setdefault(word, []).append(NAMES[other.split("-")[0]])
+    if not parts:
+        return "–"
+    if len(parts) == 1 and len(next(iter(parts.values()))) == 2:
+        return next(iter(parts)) + (" than both" if "difference" not in next(iter(parts)) else "")
+    return ", ".join(f"no difference to {' and '.join(who)}" if word == "no difference" else f"{word} than {' and '.join(who)}" for word, who in parts.items())
+
+
+def table(head, rows):
+    return "\n".join(["| " + " | ".join(head) + " |", "|" + "---|" * len(head), *("| " + " | ".join(row) + " |" for row in rows)])
+
+
+def compare(r, rows, show, better=-1, variants=PLAIN, first="", wheres=ARCHES):
+    """One table with both architectures: a row for each name and architecture."""
+    out = []
+    for name, label in rows:
+        for where, arch in wheres.items():
+            cells = [r.get(where, name, v) for v in variants]
+            if any(cells):
+                shown = show[name] if isinstance(show, dict) else show
+                out.append([label, arch, *(cell(c, shown) for c in cells), verdict(r, where, name, better, variants)])
+                JUDGED.append((label, first, arch, name, out[-1][-1]))
+    return table([first, "", *(NAMES[v.split("-")[0]] for v in variants), "Blood Source is"], out)
+
+
+JUDGED = []
+CODE = "`{}`".format
+
+
+def start(r):
+    rows = [("start/first_answer_ms", "First answer"), ("start/first_page_ms", "First repository page")]
+    return compare(r, rows, ms, first="Start until")
+
+
+def lean(r, name, label, show):
+    rows = []
+    for where, arch in ARCHES.items():
+        rows.append([arch, cell(r.get(where, name, OURS), show), *(cell(r.get(where, name, f"{o}{end}"), show) for o in (FORGEJO, GITEA) for end in ("", "-lean"))])
+    return table([label, "Blood Source", "Forgejo", "Forgejo, lean", "Gitea", "Gitea, lean"], rows)
+
+
+def lean_all(r):
+    parts = [("start/first_answer_ms", "Start until the first answer", ms), ("idle/anon", "Idle memory", size), ("load/mixed/memory/anon", "Memory under load", size), ("after/anon", "Memory 30 s after the load", size)]
+    return "\n\n".join(lean(r, *p) for p in parts)
+
+
+def memory(r):
+    rows = [("idle/anon", "Idle: allocated"), ("idle/file", "Idle: page cache"), ("idle/kernel", "Idle: kernel"),
+            ("load/mixed/memory/anon", "Mixed load, highest: allocated"), ("load/mixed/memory/file", "Mixed load, highest: page cache"), ("load/mixed/memory/kernel", "Mixed load, highest: kernel"),
+            ("load/once/memory/anon", "Every page once, highest: allocated"), ("after/anon", "30 s after the load: allocated"), ("after/peak", "Highest of all, everything together")]
+    return compare(r, rows, size, first="Memory")
+
+
+def pages(kind, show, better=-1, first="Page"):
+    return lambda r: compare(r, [(f"page/{p}/{kind}", CODE(p)) for p in PAGES + ONCE], show, better, first=first)
+
+
+def browser(which, moment, first):
+    return lambda r: compare(r, [(f"browser/{p}/{which}/{moment}", CODE(p)) for p in PAGES], ms, first=first)
+
+
+def browser_after(r):
+    return compare(r, [("browser/home-after-start/first", "`home`, first screen"), ("browser/home-after-start/complete", "`home`, complete")], ms, first="First page after a start")
+
+
+def travels(r):
+    rows, show = [], {}
+    for p in ("home", "home-images", "dir", "file", "diff"):
+        for which, label in (("visit", "first visit"), ("again", "again")):
+            for what, form in (("requests", plain), ("bytes", size)):
+                name = f"browser/{p}/{which}/{what}"
+                rows.append((name, f"`{p}`, {label}: {what}"))
+                show[name] = form
+    return compare(r, rows, show, first="What travels")
+
+
+def load(name):
+    def make(r):
+        more = compare(r, [(f"load/{name}/views_per_s", "Page views per second")], plain, 1, first="16 at once")
+        less = compare(r, [(f"load/{name}/{k}", l) for k, l in (("p50_ms", "Median"), ("p95_ms", "95%"), ("p99_ms", "99%"), ("cpu_ms", "CPU for each page view"))], ms, first="16 at once")
+        return more + "\n" + less.split("\n", 2)[2]
+    return make
+
+
+def limits(r):
+    """Rule 6: where the client was the limit."""
+    found = []
+    for where, arch in ARCHES.items():
+        for name in ("load/mixed", "load/once", "git/shallow-8"):
+            for v in PLAIN:
+                value = r.get(where, f"{name}/client_share", v)
+                if value and value["median"] > 0.8:
+                    found.append(f"- {arch}, `{name.split('/')[1]}`, {NAMES[v]}: the client used {value['median']:.0%} of its processors, so the server could have done more.")
+    return "\n".join(found) or "In no load did the client use more than 80% of its processors."
+
+
+GIT_OPS = [("clone", "`clone`"), ("clone-ssh", "`clone-ssh`"), ("shallow", "`shallow`"), ("clone-small", "`clone-small`"), ("clone-small-ssh", "`clone-small-ssh`"), ("clone-images", "`clone-images`"), ("shallow-8", "8 × `shallow` at once")]
+PUSH_OPS = [("push", "`push`"), ("push-ssh", "`push-ssh`"), ("fetch", "`fetch`"), ("fetch-ssh", "`fetch-ssh`"), ("push-first", "`push-first`")]
+
+
+def git_time(r):
+    return compare(r, [(f"git/{k}/ms", l) for k, l in GIT_OPS + PUSH_OPS], ms, first="Time")
+
+
+COSTS = [(k, l) for k, l in GIT_OPS] + [("push-first", "`push-first`, until settled"), ("push-first-later", "`push-first`, 90 s later"), ("push-row", "small push, until settled"), ("push-row-later", "small push, with what follows")]
+
+
+def git_cpu(r):
+    return compare(r, [(f"git/{k}/cpu_ms", l) for k, l in COSTS], ms, first="CPU time of the server")
+
+
+def git_disk(r):
+    return compare(r, [(f"git/{k}/written_bytes", l) for k, l in COSTS[-4:]], size, first="Written to disk")
+
+
+def git_memory(r):
+    return compare(r, [("git/push-first/memory/anon", "`push-first`"), ("git/shallow-8/memory/anon", "8 × `shallow` at once")], size, first="Allocated memory, highest")
+
+
+def durable(r):
+    rows, show = [], {}
+    for k, l, form in (("git/push/ms", "`push`: time", ms), ("git/push-ssh/ms", "`push-ssh`: time", ms), ("git/push-first/ms", "`push-first`: time", ms), ("git/push-row-later/cpu_ms", "small push: CPU, with what follows", ms),
+                       ("git/push-first/cpu_ms", "`push-first`: CPU, until settled", ms), ("git/push-row/written_bytes", "small push: written", size)):
+        rows.append((k, l))
+        show[k] = form
+    return compare(r, rows, show, variants=(OURS, "forgejo-durable", "gitea-durable"), first="All with Git syncing and checking everything")
+
+
+def old_git(r):
+    rows = [(f"{prefix}page/{p}/server_ms", f"`{p}`, Git {version}") for p in ("home", "dir", "dir-many") for prefix, version in (("", "2.54.1"), ("old-git/", "2.47.3"))]
+    return compare(r, rows, ms, first="Server time")
+
+
+def fixed(r, get, rows, show):
+    out = []
+    for where, arch in ARCHES.items():
+        files = [f for f in r.files if f["where"] == where]
+        for key, label in rows:
+            values = [get(files, key, p) for p in PLAIN]
+            if all(v is not None for v in values):
+                out.append([label, arch, *(show(v) for v in values)])
+    return table(["", "", *NAMES.values()], out)
+
+
+def sizes(r):
+    return fixed(r, lambda files, key, p: next((f["sizes"][p][key] for f in files if p in f["sizes"]), None), [("repositories", "The four repositories"), ("everything", "The whole data directory")], size)
+
+
+def programs(r):
+    return fixed(r, lambda files, key, p: files[0]["programs"][p][key], [("program", "Program"), ("download", "Download, `xz`")], size)
+
+
+AGENT = ["find-and-read", "find-and-read-git", "branch-and-diff", "file-history", "private-token", "errors", "merge-request", "command-line-create", "command-line-history", "command-line-merge-request"]
+
+
+def agents(what, show):
+    def make(r):
+        out = compare(r, [(f"agents/{t}/{what}", CODE(t)) for t in AGENT], show, first=what[0].upper() + what[1:] if what != "ms" else "Time")
+        lines = []
+        for line in out.split("\n"):
+            if "merge-request`" in line:
+                line = line.replace("| – |", "| not yet |", 1)
+            elif "command-line-history`" in line:
+                line = line.replace("| – | – |", "| no command | no command |", 1)
+            lines.append(line)
+        return "\n".join(lines)
+    return make
+
+
+def outcomes(name):
+    def make(r):
+        found = next(f["outcomes"][name] for f in r.files if name in f["outcomes"])
+        rows = []
+        for n, one in enumerate(found[OURS]):
+            rows.append([one[0], *(str(found[p][n][1]) + (f" `{found[p][n][2]}`" if len(one) > 2 else "") for p in PLAIN)])
+        return table(["", *NAMES.values()], [[c.replace("|", "\\|") for c in row] for row in rows])
+    return make
+
+
+def cycles(what):
+    def make(r):
+        rows = [(f"page/{p}/{what}", CODE(p)) for p in PAGES + ONCE] + [(f"git/{k}/{what}", l) for k, l in (("clone", "`clone`"), ("shallow", "`shallow`"), ("clone-small", "`clone-small`"), ("push-row", "small push, until settled"), ("push-row-later", "small push, with what follows"))]
+        return compare(r, rows, millions, first=what[0].upper() + what[1:], wheres={"workstation": "x86-64"}) if any(k[0] == "workstation" for k in r.values) else "Not measured."
+    return make
+
+
+def machines(r):
+    rows = []
+    for f in r.files:
+        m = f["machine"]
+        run = f"[{f['run']}](https://github.com/JeffreyVdb/blood-source/actions/runs/{f['run']})" if f["run"] else "by hand"
+        what = ", ".join(dict.fromkeys(v["part"] for v in f["visits"]))
+        rows.append([what, m["processor"], f"{m['processors']}, {m['memory_gib']} GiB", m["kernel"], f["begun"].replace("T", " ").replace("Z", " UTC"), run, f"`{f['commit'][:9]}`", str(len(f["discarded"]))])
+    return table(["Parts", "Processor", "Processors, memory", "Linux", "Begun", "Run", "Commit", "Visits that did not count"], rows)
+
+
+def judged(word):
+    """All rows of all tables above and below in which Blood Source is worse, or there is no difference."""
+    def make(r):
+        rows = {}
+        for label, first, arch, name, said in JUDGED:
+            for part in said.split(", "):
+                if part.startswith(word):
+                    rows.setdefault((first or "", label, part), []).append(arch)
+        if not rows:
+            return "Nothing."
+        return table(["", "", "", ""], [[first, label, part, " and ".join(dict.fromkeys(a))] for (first, label, part), a in rows.items()])
+    return make
+
+
+TABLES = {
+    "machines": machines, "start": start, "lean": lean_all, "memory": memory,
+    "idle-cpu": lambda r: compare(r, [("idle/cpu_ms_per_s", "CPU for each second")], ms, first="Doing nothing"),
+    "page-time": pages("server_ms", ms, first="Server time"), "page-cpu": pages("cpu_ms", ms, first="CPU time for a page view"), "page-bytes": pages("bytes", size, first="Answers for a page view"),
+    "visit-first": browser("visit", "first", "First visit, first screen"), "visit-complete": browser("visit", "complete", "First visit, complete"), "visit-largest": browser("visit", "largest", "First visit, largest contentful paint"),
+    "again-first": browser("again", "first", "Again, first screen"), "again-complete": browser("again", "complete", "Again, complete"), "after-start": browser_after, "travels": travels,
+    "load-mixed": load("mixed"), "load-once": load("once"), "limits": limits,
+    "git-time": git_time, "git-cpu": git_cpu, "git-disk": git_disk, "git-memory": git_memory, "durable": durable, "old-git": old_git,
+    "sizes": sizes, "programs": programs,
+    "agents-requests": agents("requests", plain), "agents-bytes": agents("bytes", size), "agents-tokens": agents("tokens", plain), "agents-time": agents("ms", ms),
+    "private-token": outcomes("private-token"), "errors": outcomes("errors"),
+    "cycles": cycles("cycles"), "instructions": cycles("instructions"),
+}
+LAST = {"worse": judged("worse"), "same": judged("no difference")}
+
+SUMMARY = [
+    ("start_ms", "start/first_answer_ms", "ms"), ("idle_memory_bytes", "idle/anon", "bytes"), ("load_memory_bytes", "load/mixed/memory/anon", "bytes"),
+    ("home_cpu_ms", "page/home/cpu_ms", "ms"), ("home_server_ms", "page/home/server_ms", "ms"), ("home_first_visit_ms", "browser/home/visit/first", "ms"),
+    ("clone_ms", "git/clone/ms", "ms"), ("push_first_ms", "git/push-first/ms", "ms"), ("push_ms", "git/push/ms", "ms"),
+    ("file_once_server_ms", "page/file-once/server_ms", "ms"), ("diff_once_server_ms", "page/diff-once/server_ms", "ms"),
+]
+
+
+def summary(r):
+    out = {"date": min(f["begun"] for f in r.files)[:10], "rules": "bench/TASKS.md", "versions": r.files[0]["lock"], "numbers": {}}
+    for name, key, unit in SUMMARY:
+        out["numbers"][name] = {"unit": unit} | {arch: {v: (lambda x: None if x is None or x["noisy"] else {k: round(x[k], 3) for k in ("median", "min", "max")})(r.get(arch, key, v)) for v in PLAIN} for arch in ARCHES}
+    out["numbers"]["repositories_bytes"] = {"unit": "bytes"} | {arch: {v: next((f["sizes"][v]["repositories"] for f in r.files if f["where"] == arch and v in f["sizes"]), None) for v in PLAIN} for arch in ARCHES}
+    return json.dumps(out, indent=2) + "\n"
+
+
+def main():
+    check = sys.argv[1:] == ["--check"]
+    r = Results(max(p for p in RESULTS.iterdir() if p.is_dir()))
+    text = DOCUMENT.read_text()
+    used = re.findall(r"^<!-- table (\S+) -->$", text, re.M)
+    assert set(used) == {*TABLES, *LAST}, f"tables without a place or unknown: {set(used) ^ {*TABLES, *LAST}}"
+    made = {name: make(r) for name, make in TABLES.items()}
+    made |= {name: make(r) for name, make in LAST.items()}
+    new = re.sub(r"(?ms)^<!-- table (\S+) -->\n.*?^<!-- end -->$", lambda m: f"<!-- table {m[1]} -->\n{made[m[1]]}\n<!-- end -->", text)
+    stale = []
+    for path, content in ((DOCUMENT, new), (RESULTS / "summary.json", summary(r))):
+        if not path.exists() or path.read_text() != content:
+            stale.append(path.relative_to(ROOT))
+            if not check:
+                path.write_text(content)
+    for path in stale:
+        print(f"{path} {'is not what the results say. Run bench/tables' if check else 'written'}")
+    return 1 if check and stale else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

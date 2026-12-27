@@ -172,7 +172,7 @@ Requests and bytes are counted by a small proxy in between, in a pass of its own
 
 ## The few numbers for a chart
 
-Chosen now, whoever wins, always for the plain variants and in this order, and for both architectures: start until the first answer, idle memory (`anon`), memory under load (`anon`), CPU time for `home`, server time for `home`, first visit of `home` until the first screen, `clone`, `push-first`, `push`, size of the repositories after maintenance. [results/summary.json](results/) has them. One that is too noisy stays in the list, without a number.
+Chosen now, whoever wins, always for the plain variants and in this order, and for both architectures: start until the first answer, idle memory (`anon`), memory under load (`anon`), CPU time for `home`, server time for `home`, first visit of `home` until the first screen, `clone`, `push-first`, `push`, server time for `file-once` and `diff-once`, size of the repositories after maintenance. [results/summary.json](results/) has them. One that is too noisy stays in the list, without a number.
 
 ## Known differences
 

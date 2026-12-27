@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""Measures Blood Source, Forgejo and Gitea as bench/TASKS.md says.
+
+    scripts/build && bench/run --quick              a trial of everything, in some minutes; judges nothing
+    scripts/build && bench/run --parts web,old-git  7 rounds of these parts, for bench/results
+
+It needs podman (rootless), Node.js with web/node_modules (scripts/setup), a C compiler, git, and
+`tiktoken` for the part "agents". Nothing is installed on the machine. bench/run --clean removes what it
+leaves: containers, their image and the data in build/bench/state.
+"""
+
+import argparse
+import datetime
+import json
+import os
+import random
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "bench"))
+from lib import machine, pages, parts, prepare, repos, server  # noqa: E402
+from lib.prepare import say  # noqa: E402
+from lib.products import LOCK, OURS, PLAIN, VARIANTS, binary  # noqa: E402
+
+LEAN = [v for v in VARIANTS if v.endswith("-lean")]
+DURABLE = [v for v in VARIANTS if v.endswith("-durable")]
+WHO = {"web": PLAIN + LEAN, "old-git": PLAIN, "browser": PLAIN, "git": PLAIN + DURABLE, "agents": PLAIN, "cycles": PLAIN}
+
+
+def stop_all():
+    """Containers of a run that was cut off."""
+    for name in subprocess.run(["podman", "ps", "-a", "--format", "{{.Names}}"], capture_output=True, text=True).stdout.split():
+        if name.startswith("bs3b-bench-"):
+            server.podman("rm", "-f", "-t", "0", name)
+
+
+def clean():
+    stop_all()
+    server.podman("rmi", "-f", server.IMAGE, ok=False)
+    server.remove(server.STATE)
+
+
+def main():
+    parse = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parse.add_argument("--parts", default="web,old-git,browser,git,agents", help="which, with commas between them")
+    parse.add_argument("--rounds", type=int, default=7)
+    parse.add_argument("--quick", action="store_true", help="one round with few repeats, to see that it works")
+    parse.add_argument("--variants", help="only these, with commas between them")
+    parse.add_argument("--out", type=Path, default=ROOT / "build" / "bench" / "out", help="a directory for the JSON")
+    parse.add_argument("--keep", action="store_true", help="use the data of the last time instead of making them again")
+    parse.add_argument("--clean", action="store_true")
+    parse.add_argument("--fetch", action="store_true", help="only download, build the image and make the repositories")
+    said = parse.parse_args()
+    if said.clean:
+        return clean()
+    which = said.parts.split(",")
+    only = said.variants.split(",") if said.variants else list(VARIANTS)
+    # This program and what it starts stay on the processors of the client.
+    os.sched_setaffinity(0, machine.CLIENT)
+    commit = subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    dirty = bool(subprocess.run(["git", "-C", str(ROOT), "status", "--porcelain", "--", "server", "pkg", "web", "bench"], capture_output=True, text=True).stdout.strip())
+    begun = datetime.datetime.now(datetime.timezone.utc)
+
+    # Making things ready may use the whole machine.
+    os.sched_setaffinity(0, range(os.cpu_count()))
+    say("Image, programs and repositories")
+    stop_all()
+    saved = ROOT / "build" / "bench" / "image.tar"
+    if saved.exists():
+        server.podman("load", "-q", "-i", saved)
+    else:
+        server.build_image()
+    for name in ("forgejo", "gitea", "fj", "gt"):
+        prepare.fetch(name)
+    subprocess.run([os.environ.get("CC", "cc"), "-O2", "-D_GNU_SOURCE", "-pthread", "-o", str(prepare.BIN / "load"), str(ROOT / "bench" / "load.c")], check=True)
+    sources = repos.all_of_them()
+    if said.fetch:
+        server.podman("save", "-q", "-o", saved, server.IMAGE)
+        return 0
+    needed = sorted({v.split("-durable")[0].split("-lean")[0] for part in which for v in WHO[part] if v in only}, key=PLAIN.index)
+    sizes = {}
+    for program in needed:
+        if not (said.keep and (server.STATE / program / "bench.json").exists()):
+            sizes[program] = prepare.prepare(program, sources)
+    os.sched_setaffinity(0, machine.CLIENT)
+
+    tools = {"quick": said.quick, "sources": sources, "pages": pages.pages(sources), "once": parts.never_asked(sources), "requests": {}, "outcomes": {}}
+    if {"web", "old-git", "cycles"} & set(which):
+        for program in needed:
+            say("Which requests the pages of", program, "make")
+            one = server.Server(program)
+            one.settings()
+            one.start()
+            try:
+                tools["requests"][program] = pages.requests(tools["pages"])
+            finally:
+                one.stop()
+    if {"git", "agents", "cycles"} & set(which):
+        parts.client()
+    result = {
+        "begun": begun.strftime("%Y-%m-%dT%H:%MZ"), "quick": said.quick, "commit": commit, "dirty": dirty,
+        "run": os.environ.get("GITHUB_RUN_ID"), "machine": machine.about(), "lock": {k: LOCK[k]["version"] for k in ("forgejo", "gitea", "fj", "gt")} | {"git": LOCK["image"]["git"], "older_git": LOCK["image"]["older_git"], "blood-source": subprocess.run([str(binary(OURS, machine.ARCH)), "version"], capture_output=True, text=True).stdout.strip().splitlines()[0]},
+        "requests": tools["requests"], "sizes": sizes, "programs": prepare.sizes_of_programs(), "outcomes": tools["outcomes"], "discarded": [], "visits": [],
+    }
+    said.out.mkdir(parents=True, exist_ok=True)
+    dice = random.Random("bench order")
+    again = 6
+    for part in which:
+        for number in range(1 if said.quick else said.rounds):
+            order = [v for v in WHO[part] if v in only]
+            dice.shuffle(order)
+            for place, variant in enumerate(order):
+                while True:
+                    started = time.monotonic()
+                    try:
+                        values = parts.visit(variant, part, tools)
+                        break
+                    except parts.Disturbed as why:
+                        result["discarded"].append({"part": part, "round": number, "variant": variant, "why": str(why)})
+                        say("Does not count:", part, variant, why)
+                        again -= 1
+                        if again < 0:
+                            values = None
+                            break
+                say(f"{part}, round {number + 1}, {variant}: {time.monotonic() - started:.0f} s")
+                if values:
+                    result["visits"].append({"part": part, "round": number, "place": place, "variant": variant, "values": {k: round(v, 4) if isinstance(v, float) else v for k, v in values.items()}})
+                (said.out / f"{'+'.join(which)}-{machine.ARCH}.json").write_text(json.dumps(result, indent=None, separators=(",", ":")) + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
