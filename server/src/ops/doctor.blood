@@ -222,7 +222,7 @@ priv fn check_open_database(l: bs.store.Layout) -> Vec<Finding> needs { Machine 
 
 /// The file `installation` and the database have to name the same installation. Otherwise somebody put
 /// a database here that belongs to other data.
-priv fn check_identity(l: bs.store.Layout) -> Vec<Finding> needs { std.sys.Fs, std.os.Libc, csqlite.Sys } {
+priv fn check_identity(l: bs.store.Layout) -> Vec<Finding> needs { std.sys.Fs, std.sys.Clock, std.os.Libc, csqlite.Sys } {
     let name = "installation"
     let written = bs.store.identity(l.root) catch { e => return [refused_by_store(name, e)] }
     // SQLite must not open a database that another directory shares.

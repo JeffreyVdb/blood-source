@@ -139,7 +139,7 @@ pub fn check_inside(dir: str) needs { std.sys.Fs, std.os.Libc } fails { Error } 
 /// two logs for it. Files that are missing are fine. Changes nothing.
 ///
 /// It never opens the files: closing one would drop the locks that SQLite holds on it in this process.
-pub fn check_database_files(dir: str) needs { std.sys.Fs, std.os.Libc } fails { Error } {
+pub fn check_database_files(dir: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Error } {
     let l = Layout.new(dir)
     try {
         if !std.sys.Fs.exists(l.root)? { return }
@@ -157,8 +157,12 @@ pub fn check_database_files(dir: str) needs { std.sys.Fs, std.os.Libc } fails { 
     }
 }
 
-priv fn bad_file(path: str, user: u32) -> Option<BadFile> needs { std.sys.Fs, std.os.Libc } fails { std.sys.IoError } {
-    for _ in 0..3 {
+/// How often `bad_file` looks at a file without a name, and how long it waits in between.
+priv const NAMELESS_TRIES: u64 = 200
+priv const NAMELESS_PAUSE_MS: i64 = 5
+
+priv fn bad_file(path: str, user: u32) -> Option<BadFile> needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { std.sys.IoError } {
+    for _ in 0..NAMELESS_TRIES {
         if !std.sys.Fs.exists(path)? { return .None }
         let raw = match try std.os.lstat(path) {
             .Ok(found) => found,
@@ -168,8 +172,12 @@ priv fn bad_file(path: str, user: u32) -> Option<BadFile> needs { std.sys.Fs, st
         let st = std.sys.stat_meta(raw)
         if st.kind is .Symlink { return .Some(.SymbolicLink) }
         if !(st.kind is .File) { return .Some(.NotAFile) }
-        // Without a name it was deleted while we looked.
-        if st.nlink == 0 { continue }
+        // A server that stops is deleting it right now. The system takes the count down first and the
+        // name away a moment later, which takes longer on some file systems than on others.
+        if st.nlink == 0 {
+            std.time.sleep(std.time.millis(NAMELESS_PAUSE_MS))
+            continue
+        }
         if st.nlink > 1 { return .Some(.ManyNames) }
         let owner = std.sys.stat_uid(raw)
         return if owner == user { .None } else { .Some(.Owner { owner, user }) }

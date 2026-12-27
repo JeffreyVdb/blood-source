@@ -7,7 +7,7 @@ How Blood Source gets built, decided on 2026-12-27. Read [AGENTS.md](../AGENTS.m
 | Subject | Decision |
 |---|---|
 | Delivery | One binary, `blood-source`: server, web interface, migrations, administration, SSH command, runner and agent command line. Git and OpenSSH are the only programs a server needs beside it. A runner also needs Podman or Docker. |
-| Platforms | Linux x86-64 and arm64, glibc 2.34 or later. Both are built and smoke-tested in CI. |
+| Platforms | Linux x86-64 and arm64, glibc 2.34 or later. CI builds and tests each one on a machine of that architecture (`ubuntu-24.04`, `ubuntu-24.04-arm`), without cross-building or emulation. That goes for release builds too. |
 | Database | SQLite, through the official C library compiled in (amalgamation, pinned by hash), behind Blood's `sql.Db` service so that PostgreSQL can follow. Not `pkg/bsqlite`: it is too young to be the only copy of somebody's data. |
 | Migrations | `sql.migrate` from Blood's `pkg/sql`: embedded, forward-only, with checksums. |
 | Git | The installed `git`, behind a version control interface that names no Git specifics where it can avoid them, so that Jujutsu can follow. Blood's own `pkg/git` may serve reads where it is measured to be faster and gives equal results. |
@@ -46,7 +46,7 @@ These rules outrank features and dates. A change that breaks one does not merge.
 
 Every phase ends with a working program, its tests, and up-to-date documentation.
 
-1. **Foundation.** Done on 2026-12-27; see [what it decided](#decided-in-phase-1). Package layout, pinned Blood version, SQLite binding and `sql.Db` adapter, migrations with snapshots, configuration, HTTP server, structured logs, health, `doctor`, graceful shutdown, backup and restore of what exists, embedded web shell, cross-build for arm64. CI on GitHub for pull requests: format, lint, tests, sanitizers, both builds. `CONTRIBUTING.md`, `SECURITY.md`, templates.
+1. **Foundation.** Done on 2026-12-27; see [what it decided](#decided-in-phase-1). Package layout, pinned Blood version, SQLite binding and `sql.Db` adapter, migrations with snapshots, configuration, HTTP server, structured logs, health, `doctor`, graceful shutdown, backup and restore of what exists, embedded web shell, builds for x86-64 and arm64. CI on GitHub for pull requests: format, lint, tests, sanitizers, both builds. `CONTRIBUTING.md`, `SECURITY.md`, templates.
 2. **Git and accounts.** Version control interface and Git implementation. Accounts, OpenID Connect, invitations, sessions, tokens, SSH keys. Organisations. Public and private repositories. Push, fetch and clone over SSH and HTTPS. Maintenance and repacking. Backup of repositories. Crash tests.
 3. **Web interface.** Sign-in, repository lists and creation, source browser with rendered README, licence and highlighted code including Blood (see below), history with the commit graph, diffs, blame, branches, tags, profile with commit heat map, settings, keyboard navigation and command palette. Performance budget, tested in CI.
 4. **Issues and merge requests.** Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks.
@@ -54,7 +54,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 5. **Actions and runner.** Workflow parser, expressions, scheduler, runner in rootless containers, `uses:` actions, matrices, services, secrets, artifacts, caches, re-runs, cancelling, statuses as checks. Approval for outside contributors.
 6. **Logs, easy runners, agents.** Log store, live streaming, search in logs, failed-step summaries, `blood-source` commands made for agents, adding a runner with one command, finding machines through Tailscale. The project's own CI moves over.
 7. **Code search and MCP.** What [AGENT-ACCESS.md](AGENT-ACCESS.md) describes: Zoekt's query language over a trigram index, and an MCP server.
-8. **Release.** Whole-system review for security, data safety, speed and accessibility. Install and upgrade guides, signed release builds, Forgejo import if it fits.
+8. **Release.** Whole-system review for security, data safety, speed and accessibility. Install and upgrade guides, signed release builds, each made on a machine of its architecture, Forgejo import if it fits.
 
 ### Decided in phase 1
 
@@ -108,4 +108,4 @@ From phase 1:
 - Clients that send just fast enough can occupy all workers. Put a reverse proxy in front that waits for the whole request before it passes it on.
 - An unknown web address answers 200 with the web interface, which then says that there is no such page.
 - The web shell was tested in Chrome only.
-- The arm64 build runs its tests on GitHub's arm64 machines and was started in Oracle Linux 9 under emulation, not yet on a real server with that system.
+- The arm64 build is made and tested on GitHub's arm64 machines, also in a container of AlmaLinux 9. In Oracle Linux 9 it was only started under emulation, not yet on a real server.

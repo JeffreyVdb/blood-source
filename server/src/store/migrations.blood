@@ -42,7 +42,7 @@ priv fn open_pool(l: Layout, access: csqlite.Access, options: Options) -> csqlit
 }
 
 /// Reads the versions through a connection that cannot write.
-priv fn read_status(l: Layout, access: csqlite.Access, known: [sql.Migration]) -> Status needs { std.sys.Fs, std.os.Libc, csqlite.Sys } fails { Error } {
+priv fn read_status(l: Layout, access: csqlite.Access, known: [sql.Migration]) -> Status needs { std.sys.Fs, std.sys.Clock, std.os.Libc, csqlite.Sys } fails { Error } {
     refuse_missing(l)?
     let pool = open_pool(l, access, .{ readers: 1 })?
     defer csqlite.Pool.close(move pool)
@@ -50,7 +50,7 @@ priv fn read_status(l: Layout, access: csqlite.Access, known: [sql.Migration]) -
 }
 
 /// Refuses a directory without a database, or with an empty file or one of others in its place.
-priv fn refuse_missing(l: Layout) needs { std.sys.Fs, std.os.Libc } fails { Error } {
+priv fn refuse_missing(l: Layout) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Error } {
     check_database_files(l.root)?
     let found = has_content(l.database) catch { e => fail system("read the database ${l.database}", e) }
     if found { return }

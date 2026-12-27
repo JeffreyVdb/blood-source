@@ -18,6 +18,10 @@ defaults:
   run:
     shell: bash
 
+# Each architecture is built and tested on a machine of that architecture. Nothing here is
+# cross-built or emulated. The glibc that a binary needs comes from scripts/sysroot, not from the
+# machine.
+#
 # About the caches: they only hold downloads, and each download is compared with a hash from the
 # repository whenever it is used. A cache made by a pull request is not visible to main either.
 
@@ -76,12 +80,16 @@ jobs:
 
   build:
     name: Build ${{ matrix.target }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 20
     strategy:
       fail-fast: false
       matrix:
-        target: [linux-x64, linux-arm64]
+        include:
+          - target: linux-x64
+            runner: ubuntu-24.04
+          - target: linux-arm64
+            runner: ubuntu-24.04-arm
     env:
       TARGET: ${{ matrix.target }}
     steps:
@@ -97,7 +105,7 @@ jobs:
           path: |
             build/downloads
             ~/.npm
-          key: downloads-build-${{ matrix.target }}-${{ hashFiles('scripts/*.lock', 'web/package-lock.json') }}
+          key: downloads-build-${{ runner.arch }}-${{ hashFiles('scripts/*.lock', 'web/package-lock.json') }}
       - run: scripts/ci-prepare
       - run: scripts/setup
       - run: scripts/build --release --target "$TARGET"

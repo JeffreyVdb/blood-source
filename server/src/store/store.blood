@@ -101,7 +101,7 @@ pub fn open_with(dir: str, options: Options, move known: Vec<sql.Migration>) -> 
 }
 
 /// As `read_status`, for a database that a first start just made or is about to finish.
-priv fn read_status_of_new(l: Layout, known: [sql.Migration]) -> Status needs { std.sys.Fs, std.os.Libc, csqlite.Sys } fails { Error } {
+priv fn read_status_of_new(l: Layout, known: [sql.Migration]) -> Status needs { std.sys.Fs, std.sys.Clock, std.os.Libc, csqlite.Sys } fails { Error } {
     let status = read_status(l, .Inspect, known)?
     if status.problem is .Some(problem) { fail problem.clone() }
     status
@@ -164,7 +164,7 @@ pub fn Store.status(s: Store) -> Status needs { csqlite.Sys } fails { Error } {
 /// answers for a database that this program refuses to open: see `Status.problem`.
 ///
 /// Fails as a start would if a restore did not finish, or if the database is gone or not the right one.
-pub fn status(dir: str) -> Status needs { std.sys.Fs, std.os.Libc, csqlite.Sys } fails { Error } {
+pub fn status(dir: str) -> Status needs { std.sys.Fs, std.sys.Clock, std.os.Libc, csqlite.Sys } fails { Error } {
     let l = Layout.new(dir)
     refuse_unfinished(l)?
     // Not `.Read`, which can leave files behind when no server runs.
@@ -176,13 +176,13 @@ pub fn status(dir: str) -> Status needs { std.sys.Fs, std.os.Libc, csqlite.Sys }
 
 /// As `status`, also while a restore fills the directory. Leaves no files beside a database that
 /// no process has open.
-pub fn inspect(dir: str) -> Status needs { std.sys.Fs, std.os.Libc, csqlite.Sys } fails { Error } {
+pub fn inspect(dir: str) -> Status needs { std.sys.Fs, std.sys.Clock, std.os.Libc, csqlite.Sys } fails { Error } {
     read_status(Layout.new(dir), .Inspect, migrations())?
 }
 
 /// Fails if there is nothing in `dir` to make a backup of: a restore did not finish, there is no
 /// database, or it is gone or shared with another directory.
-pub fn check_source(dir: str) needs { std.sys.Fs, std.os.Libc } fails { Error } {
+pub fn check_source(dir: str) needs { std.sys.Fs, std.sys.Clock, std.os.Libc } fails { Error } {
     let l = Layout.new(dir)
     refuse_unfinished(l)?
     refuse_missing(l)?

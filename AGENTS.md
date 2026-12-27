@@ -22,6 +22,7 @@ Read before you start:
 
 `scripts/setup` once, then `scripts/check` before you commit. `scripts/check --list` shows the steps, `scripts/check test` runs one. In a fresh clone `blood check` fails until `scripts/setup` has written the generated files.
 
+- In CI, each architecture is built and tested on a machine of that architecture: `ubuntu-24.04` for x86-64, `ubuntu-24.04-arm` for arm64. No cross-building and no emulation, also not for releases.
 - A migration that was merged is never edited. `server/src/store/migrations.lock` and its test catch it.
 - Python tests in `tests/<name>/run.py` drive the real binary. New ones go into `scripts/parts.txt`.
 - A change that touches data needs a test which kills the process or fills the disk.
