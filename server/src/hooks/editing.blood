@@ -81,7 +81,7 @@ priv fn sealed(text: str, what: str) -> Option<str> needs { bs.secrets.Vault } f
     .Some(std.enc.hex_str(bs.secrets.Vault.seal(text, what) catch { bs.secrets.Sealed { .. } => fail bs.work.Failure.Conflict(.NoSecretKey) }))
 }
 
-@derive(std.Json)
+@derive(Copy, std.Json)
 priv struct Told { webhook: i64 }
 
 /// Writes down that a webhook was set up, changed or deleted.

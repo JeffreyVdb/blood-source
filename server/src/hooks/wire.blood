@@ -67,9 +67,9 @@ priv fn give_back(mut all: Vec<Turn>, host: str, now: i64, answered: bool) {
         if all[i].host != host { continue }
         if all[i].busy > 0 { all[i].busy -= 1 }
         all[i].silent_at = if answered { .None } else { .Some(now) }
-        if all[i].busy == 0 && answered { let _ = try all.remove(i) }
-        return
     }
+    // What was silent a day ago says nothing any more, and its host may never be asked again.
+    all.retain({ t => t.busy > 0 || (t.silent_at is .Some(at) && now - at < bs.db.DAY) })
 }
 
 priv fn new_turns() -> std.sync.Shared<std.sync.Mutex<Vec<Turn>>> { std.sync.Shared.new_mutex<Vec<Turn>>([]) }

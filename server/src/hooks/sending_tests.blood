@@ -134,3 +134,29 @@ test "turns at a host" {
 }
 
 test "a payload in a form or a query" { assert escaped("{\"a\": \"é&+\"}~") == "%7B%22a%22%3A%20%22%C3%A9%26%2B%22%7D~" }
+
+test "the log keeps the last hundred for thirty days, and all that waits" {
+    provide { bs.fixtures.Live, csqlite.Open("", .{ access: .Memory }) } {
+        let waits = settle()?
+        let hook = bs.work.number(sql"SELECT max(id) FROM webhooks")?
+        let payload = add_payload("{}")?
+        for i in 0i64..105 {
+            let now = bs.db.now()
+            let _ = bs.work.run(sql"INSERT INTO webhook_deliveries (webhook_id, uuid, event, payload_id, state, created_at, finished_at)
+                VALUES ($hook, ${"u$i"}, 'push', $payload, 'done', $now, $now)")?
+        }
+        assert clear_log()? == 5 && clear_log()? == 0
+        assert bs.work.number(sql"SELECT count(*) FROM webhook_deliveries WHERE uuid IN ('u0', 'u4')")? == 0
+        assert bs.work.number(sql"SELECT count(*) FROM webhook_deliveries WHERE uuid IN ('u5', 'u104')")? == 2 && left(waits)?.state == "waiting"
+        bs.fixtures.pass(31 * 86_400)
+        // With their payload, which nobody needs any more. The one that waits keeps its own.
+        assert clear_log()? == 101 && left(waits)?.state == "waiting"
+        assert bs.work.number(sql"SELECT count(*) FROM webhook_payloads")? == 1
+        // The webhooks of an account that is gone for good go too.
+        let _ = bs.work.run(sql"INSERT INTO webhooks (account_id, name, kind, url, method, content_type, events, branch_filter, is_active, since_event, created_at, updated_at)
+            SELECT id, '', 'gitea', 'http://x/', 'POST', 'json', '[]', '*', 1, 0, 0, 0 FROM accounts")?
+        assert clear_log()? == 0
+        let _ = bs.work.run(sql"UPDATE accounts SET deleted_at = 1")?
+        assert clear_log()? == 1
+    }
+}

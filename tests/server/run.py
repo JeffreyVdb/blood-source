@@ -406,7 +406,7 @@ class Log(Case):
         # `log` fails if a line is not JSON.
         entries = server.log()
         self.assertGreaterEqual(sum(entry["path"].startswith("/byte") for entry in server.requests()), 60)
-        self.assertTrue(all(entry["target"] in ("serve", "git", "store", "http") for entry in entries))
+        self.assertTrue(all(entry["target"] in ("serve", "git", "store", "http", "secrets", "tasks") for entry in entries))
         self.assertNotIn("error", {entry["level"] for entry in entries})
         self.assertNotIn("SECRET", server.text())
         self.assertFalse(re.search(r"[\x00-\x09\x0b-\x1f\x7f-\x9f]", server.text()))
@@ -519,8 +519,8 @@ class Trouble(Case):
         self.assertFalse(server.ask(STATUS).json()["ready"])
         server.signal()
         self.assertEqual(server.end(), 0, server.text())
-        # Maintenance and counting commits begin with the server, and say for themselves what they could not do.
-        loud = [entry for entry in server.log() if entry["level"] == "error" and entry["target"] not in ("maintenance", "activity")]
+        # Maintenance, tasks, webhooks and counting commits begin with the server, and say for themselves what they could not do.
+        loud = [entry for entry in server.log() if entry["level"] == "error" and entry["target"] not in ("maintenance", "activity", "tasks", "hooks")]
         self.assertEqual(len(loud), 1, server.text())
         self.assertIn("stopped accepting writes", loud[0]["msg"])
         self.assertIn("damaged", loud[0]["fields"]["reason"])

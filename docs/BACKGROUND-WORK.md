@@ -22,23 +22,25 @@ A task is a row in `tasks`: a kind, a subject, and when it is due.
 Kinds are registered in one place, `server/src/tasks/kinds.blood`: name, how many attempts, which lane, the function, and the schedule if there is one. For example, to send a webhook:
 
 ```
-pub const SEND_HOOK: str = "webhook"
+pub const WEBHOOK: str = "webhook.deliver"
 
 // in own_kinds()
-Kind { name: SEND_HOOK.clone(), lane: .Network, start: .Asked, attempts: 8 },
+Kind { name: WEBHOOK.clone(), lane: .Network, start: .Asked, attempts: 8 },
 
 // in do_own()
-if w.kind == SEND_HOOK { return .Some(bs.webhooks.send(w)) }
+if w.kind == WEBHOOK { return .Some(bs.hooks.deliver(w)) }
 
 // beside the code of webhooks
-pub fn send(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock, … } {
+pub fn deliver(w: bs.tasks.Work) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock, … } {
     if answered { return .Done }
     .Again { at: bs.tasks.next_try(w, 10_000), reason: "The other server did not answer." }
 }
 
 // in the transaction of the change that needs it
-bs.tasks.add(bs.tasks.SEND_HOOK, "$delivery", bs.db.now())?
+bs.tasks.add(bs.tasks.WEBHOOK, "$delivery", bs.db.now())?
 ```
+
+(The real one counts its tries itself, because its log shows them.)
 
 - What the work needs goes into the bundle `Tools`.
 - `next_try` doubles the pause with each attempt, up to a day.
@@ -56,7 +58,7 @@ Each lane has threads of its own, so that a slow one holds up nothing else:
 
 | Lane | For |
 |---|---|
-| network, 4 threads | Requests to other servers: webhooks. The threads only wait, and three slow receivers still leave one free |
+| network, 4 threads | Requests to other servers: webhooks. The threads only wait. One host gets two of them at most, and one that did not answer gets one, with rests in between |
 | data, 2 threads | Short work with the database and small changes of refs: following branches, merging automatically, clean-up. SQLite lets one write at a time, so more would not be quicker, but nothing waits for a long clean-up |
 | heavy, 1 thread | Long Git work, one at a time: packing. Git uses several cores by itself, and two at once would need the memory twice. It keeps apart from the scheduler's own code, because it moves to `blood-source worker` in phase 4b |
 

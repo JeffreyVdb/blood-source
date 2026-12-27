@@ -165,12 +165,21 @@ Deleting the branch afterwards is a change of its own. It is lost if the server 
 
 ## Webhooks
 
-- **What is sent** is decided in the transaction that moves the consumer `hooks` in `event_consumers`: the payload goes into `webhook_deliveries` once for each event and webhook. Then a thread sends it. So a crash loses no delivery, and can only send one twice, with the same `X-Gitea-Delivery`.
-- **Signed** with HMAC-SHA-256 in `X-Hub-Signature-256`, `X-Forgejo-Signature`, `X-Gitea-Signature` and `X-Gogs-Signature`.
-- **Tried again** after 1 and 5 minutes, half an hour, 2, 6 and 12 hours if there was no answer or one that is not 2xx. Then it counts as failed, and people can repeat it. The log keeps the last 100 for each webhook, for 30 days at most.
-- **Internal addresses are refused**: loopback, link-local, private, shared (100.64/10), multicast, reserved, and all of these inside IPv6. The name is looked up once, every address in the answer is checked, and the connection goes to the address that was checked, so DNS that changes its mind in between changes nothing. Redirects are not followed. `webhooks.allowed_hosts` in the configuration names hosts and networks that are allowed all the same.
-- **The payload has only what belongs to the repository of the webhook.** Whoever may set up a webhook may read all of that. A reference from another repository is not in it.
-- **Secrets are encrypted** with AES-256-GCM and the key in `<data>/secret-key`, which the first start makes. The backup has that file. It protects a copy of the database alone, not one of the whole data directory. They are never shown again.
+`bs.hooks` reads the events, writes down what has to be sent, and sends it. `Hooks` is its service, for the API and for pages.
+
+- **What is sent** is decided in the transaction that moves the consumer `hooks` in `event_consumers`. It writes the payload into `webhook_payloads`, once for all webhooks that get the same, a row into `webhook_deliveries` for each webhook, and a task `webhook.deliver` for each row. So a crash loses no delivery, and can only send one twice, with the same `X-Gitea-Delivery`.
+- **A payload says what is there when it is made**, which is moments after the event. What was deleted until then comes without its words. Git is asked before the transaction, never in it. If it cannot say what a push brought, the push is sent without its commits.
+- **A webhook hears only of what happens after it was made or switched on again** (`since_event`). Of a push of many refs, the first 100 are told, and the log of the server says so.
+- **Signed** with HMAC-SHA-256 in `X-Hub-Signature-256`, `X-Forgejo-Signature`, `X-Gitea-Signature` and `X-Gogs-Signature`, and with HMAC-SHA-1 in `X-Hub-Signature` for old receivers. Always over the JSON, also when it is sent as a form or in the address.
+- **Tried again** after 1 and 5 minutes, half an hour, 2, 6 and 12 hours if there was no answer or one that is not 2xx. So there are seven tries. Then it counts as failed, and people can repeat it: that is a new delivery with an id of its own that names the first (`repeats`). The log keeps the last 100 for each webhook, for 30 days at most. What waits is never deleted.
+- **Not tried again:** an internal address, a secret that cannot be decrypted, and a webhook that was switched off meanwhile. The log has the reason.
+- **Limits:** 5 seconds to connect, 10 seconds in all, and 8 KB of the answer are kept. Two at once for each host. A host that did not answer is left alone for 30 seconds, and then gets one at a time until it answers, so that it does not hold up the others. What waits for that loses none of its tries.
+- **Internal addresses are refused**: loopback, link-local, private, shared (100.64/10), multicast, reserved, and all of these inside IPv6. The name is looked up when a webhook is saved and again before every try. Every address in the answer is checked, and the connection goes to one that was checked, so DNS that changes its mind in between changes nothing. Redirects are not followed. The log shows them as failed, with where they would have led. `webhooks.allowed_hosts` in the configuration names hosts and networks that are allowed all the same.
+- **The payload has only what belongs to the repository of the webhook, or what everybody may read.** Whoever may set up a webhook may read all of that. A fork or a source branch in a repository that not everybody may read is not named, and `repository.forked` with a private fork is not sent at all. Accounts look as they do to strangers.
+- **Secrets are encrypted** with AES-256-GCM and the key in `<data>/secret-key`, which the first start makes. The backup has that file. It protects a copy of the database alone, not one of the whole data directory. They are never shown again. This holds for the header `Authorization` too, which goes away when only the address changes.
+- **Not sent, because receivers have no word for it:** transferred and restored repositories, changed settings, restored comments, conversations that are resolved, reviews that are dismissed, and changed texts of reviews. A draft that becomes ready is an `edited` merge request.
+
+Whoever administers a repository sets up its webhooks, and sees their log also while it is archived. Those of an organisation belong to its owners, those of a person to that person, and those of the server to its administrators. One place can have 50.
 
 ## Events
 

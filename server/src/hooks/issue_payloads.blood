@@ -90,13 +90,13 @@ priv fn load_subject(c: Context, id: i64) -> Option<Subject> needs { Sources } f
     let .Some(row) = move found else { return .None }
     if row.deleted_at is .Some(_) { row.body = "" }
     let api = bs.web.api_url(c.site, c.repository)
+    let of_owner = "${c.site}/api/v1/orgs/${c.repository.owner}"
     let labels: Vec<LabelShape> = []
     for l in bs.work.all<LabelRow>(sql"SELECT l.id, l.account_id, l.name, l.color, l.description, l.is_exclusive, l.archived_at FROM labels l
         JOIN issue_labels i ON i.label_id = l.id WHERE i.issue_id = $id ORDER BY l.name, l.id")? {
-        let home = if l.account_id is .Some(_) { "${c.site}/api/v1/orgs/${c.repository.owner}" } else { api.clone() }
         labels.push(LabelShape {
             id: l.id, name: l.name.clone(), exclusive: l.is_exclusive, is_archived: l.archived_at is .Some(_), color: l.color.clone(), description: l.description.clone(),
-            url: "$home/labels/${l.id}",
+            url: "${if l.account_id is .Some(_) { of_owner } else { api }}/labels/${l.id}",
         })
     }
     let milestone: Option<MilestoneShape> = .None

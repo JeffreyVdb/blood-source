@@ -288,7 +288,7 @@ priv fn failure_of_accounts(p: bs.accounts.Problem) -> bs.work.Failure {
     match p {
         .NotFound => bs.work.Failure.NotFound,
         .Refused(reason) => bs.work.Failure.Refused(reason),
-        .Database(e) => bs.work.Failure.Database(e.clone()),
+        .Database(e) => bs.work.Failure.Database(e),
         _ => bs.work.Failure.Git { reason: p.message() },
     }
 }
@@ -364,7 +364,8 @@ priv fn test_push(site: str, l: bs.store.Layout, repository: i64, by: Option<i64
     let .Some(k) = known else { fail bs.work.Failure.NotFound }
     let r = k.repository.clone()
     let event = bs.events.Event { id: 0, kind: "push", repository_id: .Some(repository), account_id: by, push_id: .None, happened_at: 0, detail: "{}" }
-    let c = Context { site: site.clone(), repository: r.clone(), here: repository_json(site, r)?, sender: person_json(site, by)?, event, detail: std.json.decode<Detail>("{}") ?? fail bs.work.Failure.NotFound }
+    let c = Context { site: site.clone(), repository: r.clone(), here: repository_json(site, r)?, sender: person_json(site, by)?, event,
+        detail: std.json.decode<Detail>("{}") ?? fail bs.work.Failure.NotFound }
     let trunk = "refs/heads/${r.default_branch}"
     let wanted = if ref == "" { trunk.clone() } else { ref.clone() }
     let row = bs.work.first<RefRow>(sql"SELECT name, NULL AS old_target, target AS new_target FROM refs WHERE repository_id = $repository
