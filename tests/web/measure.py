@@ -22,7 +22,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[0]))
-from web import example  # noqa: E402
+from web import example, measure_history  # noqa: E402
 
 V1 = "/api/blood-source/v1"
 
@@ -69,14 +69,18 @@ def main():
     parse.add_argument("--branch", default="master")
     parse.add_argument("--directory", default="t", help="a large directory in it")
     parse.add_argument("--small", default="xdiff", help="an ordinary directory in it")
+    parse.add_argument("--part", choices=["all", "files", "history"], default="all")
+    parse.add_argument("--releases", nargs=2, default=["v2.40.0", "v2.50.0"], help="two tags to compare, the older one first")
     said = parse.parse_args()
     example.accounts.BINARY = said.binary.resolve()
     with tempfile.TemporaryDirectory(prefix="blood-source-measure-") as top:
-        w = example.Example(Path(top).resolve(), big=60_000)
+        w = example.Example(Path(top).resolve(), big=0 if said.part == "history" else 60_000)
         try:
             w.add("ada", "measured", "A public repository", False, None)
             ref = f"refs/heads/{said.branch}"
             w.git("ada", "push", "-q", w.url("ada/measured.git", "ada", "http"), f"{ref}:refs/heads/main", cwd=said.repository.resolve())
+            if said.part == "history":
+                return measure_history.measure(w, said.repository.resolve(), *said.releases, example.accounts.BINARY)
             link = connect(w)
             commits = {}
             for name in ("measured", "atlas"):
@@ -93,7 +97,10 @@ def main():
             measure(w, "`files` of 60,000", f"{V1}/repos/ada/atlas/files?commit={commits['atlas']}", 5, 300)
             restart(w)
             server = {"address": f"http://{w.server.address}", "directory": said.directory, "small": said.small}
-            return subprocess.run(["node", str(HERE / "measure.mjs"), json.dumps(server)], timeout=120).returncode
+            failed = subprocess.run(["node", str(HERE / "measure.mjs"), json.dumps(server)], timeout=120).returncode
+            if said.part == "all":
+                failed = measure_history.measure(w, said.repository.resolve(), *said.releases, example.accounts.BINARY) or failed
+            return failed
         finally:
             w.close()
 

@@ -52,3 +52,39 @@ scripts/build && tests/web/measure.py --repository /tmp/git.git build/linux-x64/
 | The same after the pointer has rested on it | 128 ms | 147 ms |
 
 11 times each. A click on `t/` is mostly the browser laying out 1,204 rows. Smaller directories don't have that.
+
+## Commits, diffs, branches and tags
+
+The same day, machine and repository, with its 986 releases as tags and three more branches.
+
+```sh
+tests/web/measure.py --part history --repository /tmp/git.git build/linux-x64/blood-source
+```
+
+| Answer | Cold | Whole, cold | Warm, median | Warm, 95% | Size |
+|---|---|---|---|---|---|
+| `commits`, page 1 | 23.0 ms | 26 ms | 0.73 ms | 0.94 ms | 7.7 KB |
+| `commits`, after 60,000 | 39.7 ms | 40 ms | 0.86 ms | 1.05 ms | 8.5 KB |
+| `/graph`, page 1 | 21.1 ms | 23 ms | 0.73 ms | 0.91 ms | 7.4 KB |
+| `commits` of `Makefile` | 68.2 ms | 561 ms | 0.81 ms | 1.04 ms | 7.6 KB |
+| `commits` of `xdiff/` | 31.1 ms | 59 ms | 0.61 ms | 0.86 ms | 6.3 KB |
+| `commit`, an ordinary one | 21.1 ms | 21 ms | 0.36 ms | 0.49 ms | 1.7 KB |
+| `compare` of v2.40.0 and v2.50.0 | 381.9 ms | 394 ms | 2.52 ms | 4.40 ms | 227.3 KB |
+| `branches` | 6.2 ms | | 0.28 ms | 0.45 ms | 0.7 KB |
+| `tags` | 15.1 ms | | 0.69 ms | 0.85 ms | 3.2 KB |
+
+- **Cold** is the median of 5 starts of the server, **whole, cold** of 3: the first answer that lacks nothing, asked with `?patient=1`. Warm is 200 questions.
+- The comparison is a diff of 3,197 files with 257,571 lines added and 100,914 deleted. It is made once and kept.
+- This is after the maintenance of the repository, which the server does within about a minute after a first push. It took 1.6 s here and writes Git's commit graph. Before it, page 1 of `commits` took 360 ms cold, and all branches and tags that have a commit took 2.9 s, which the page does not wait for.
+
+| In Chrome, a click until it is drawn, not fetched before | Median | Worst |
+|---|---|---|
+| The history of `main` | 35 ms | 60 ms |
+| A commit of it, with its diff | 25 ms | 36 ms |
+
+| In Chrome, time between frames while scrolling | Median | 95% | Worst |
+|---|---|---|---|
+| 10,250 commits loaded, 600 pixels a frame | 16.7 ms | 16.8 ms | 33 ms |
+| The comparison above, 600 pixels a frame | 16.7 ms | 16.7 ms | 17 ms |
+
+7 clicks each, and 300 frames each. 16.7 ms is every frame of a screen with 60 a second.
