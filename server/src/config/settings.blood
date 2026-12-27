@@ -24,6 +24,8 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "http.listen", default: "127.0.0.1:3000", about: "The address and port to listen on. Port 0 takes any free port." },
         Setting { key: "http.workers", default: "64", about: "How many requests are answered at the same time, from 1 to 4096." },
         Setting { key: "http.drain_seconds", default: "30", about: "How long running requests may take to finish on shutdown, from 0 to 3600." },
+        Setting { key: "git.program", default: "git", about: "The Git to use: a name to look for in PATH, or an absolute path. Version 2.43 or newer." },
+        Setting { key: "git.processes", default: "0", about: "How many short Git commands run at the same time, up to 1024. 0 chooses by the number of processor cores." },
         Setting { key: "log.level", default: "info", about: "The lowest log level to write: trace, debug, info, warn or error." },
         Setting { key: "log.format", default: "text", about: "How log lines look: text for people, json for machines." },
     ]
@@ -36,6 +38,7 @@ pub struct Config {
     /// Scheme and host, and the port if there is one, without a slash at the end.
     pub public_url: Option<str>,
     pub http: HttpConfig,
+    pub git: GitConfig,
     pub log: LogConfig,
 }
 
@@ -46,6 +49,13 @@ pub struct HttpConfig {
     pub workers: u64,
     /// How long running requests may take to finish on shutdown.
     pub drain_seconds: u64,
+}
+
+pub struct GitConfig {
+    /// A name to look for in `PATH`, or an absolute path.
+    pub program: str,
+    /// Short commands at the same time, or 0 to choose by the number of cores.
+    pub processes: u64,
 }
 
 @derive(Copy)
@@ -64,6 +74,10 @@ priv fn read_config(mut r: Reader) -> Config {
             listen: take(mut r, "http.listen", read_listen) ?? std.sys.SocketAddr.localhost(0),
             workers: take(mut r, "http.workers", { text => read_number(text, 1, 4096) }) ?? 1,
             drain_seconds: take(mut r, "http.drain_seconds", { text => read_number(text, 0, 3600) }) ?? 0,
+        },
+        git: GitConfig {
+            program: take(mut r, "git.program", read_program) ?? "",
+            processes: take(mut r, "git.processes", { text => read_number(text, 0, 1024) }) ?? 0,
         },
         log: LogConfig {
             level: take(mut r, "log.level", read_level) ?? .Info,

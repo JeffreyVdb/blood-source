@@ -191,6 +191,19 @@ class Configuration(Case):
         self.assertTrue(r.stderr.startswith("warning: "), r.stderr)
         self.assertIn("BLOOD_SOURCE_HTTP_LISTEN", r.stderr)
 
+    def test_a_git_that_cannot_be_used(self):
+        old = Path(self.dir) / "old-git"
+        old.write_text("#!/bin/sh\necho git version 2.30.2\n")
+        old.chmod(0o755)
+        data = Path(self.dir) / "data"
+        for program, says in [("no-such-git", "Could not find"), (str(old), "Git 2.30, which is too old"), ("/bin/true", "does not work as Git")]:
+            r = self.run_it("--data", str(data), "serve", "--listen", "127.0.0.1:0", env={"BLOOD_SOURCE_GIT_PROGRAM": program})
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertIn(says, r.stderr)
+            self.assertIn("git.program", r.stderr)
+            # Nothing was made or changed.
+            self.assertFalse(data.exists())
+
     def test_colour_only_on_a_terminal(self):
         for env, coloured in [({"TERM": "xterm"}, True), ({"TERM": "xterm", "NO_COLOR": "1"}, False)]:
             ours, theirs = pty.openpty()

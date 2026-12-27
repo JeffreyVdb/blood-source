@@ -36,6 +36,14 @@ priv fn read_number(text: str, least: u64, most: u64) -> Result<u64, str> {
     .Ok(n)
 }
 
+/// A name without a directory, or an absolute path. A relative path would depend on where the server is started.
+priv fn read_program(text: str) -> Result<str, str> {
+    let help = "Write the name of a program, such as git, or an absolute path."
+    if text == "" || bs.system.without_hazards(text) != text { return .Err(help) }
+    if text.contains("/") && !text.starts_with("/") { return .Err(help) }
+    .Ok(text.clone())
+}
+
 priv fn read_level(text: str) -> Result<std.log.Level, str> {
     for level in [std.log.Level.Trace, .Debug, .Info, .Warn, .Error] {
         if text == level.as_str() { return .Ok(level) }

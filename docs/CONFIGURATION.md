@@ -32,6 +32,8 @@ Blood Source takes each setting from the first place that has it:
 | `http.listen` | `BLOOD_SOURCE_HTTP_LISTEN` | `--listen` | `127.0.0.1:3000` | Address and port to listen on. IPv6 goes in brackets: `[::1]:3000`. Port 0 takes any free port |
 | `http.workers` | `BLOOD_SOURCE_HTTP_WORKERS` | `--workers` | `64` | How many requests are answered at the same time, 1 to 4096. The highest number for your machine can be lower, because it depends on the number of processor cores. If yours is too high, the server says so and does not start |
 | `http.drain_seconds` | `BLOOD_SOURCE_HTTP_DRAIN_SECONDS` | `--drain-seconds` | `30` | How long running requests may take to finish on shutdown, 0 to 3600 |
+| `git.program` | `BLOOD_SOURCE_GIT_PROGRAM` | | `git` | The Git to use: a name that is looked for in `PATH`, or an absolute path. Git 2.43 or newer has to be installed, and the server does not start without it. From 2.52 on, directories of large repositories are shown faster |
+| `git.processes` | `BLOOD_SOURCE_GIT_PROCESSES` | | `0` | How many short Git commands run at the same time, up to 1024. `0` takes twice the number of processor cores, but at least 8 and at most 64. Others wait, and after 20 seconds the server says that it is busy. Clones, pushes and maintenance count apart: twice as many of them, at least 16 |
 | `log.level` | `BLOOD_SOURCE_LOG_LEVEL` | `--log-level` | `info` | The lowest log level to write: `trace`, `debug`, `info`, `warn` or `error` |
 | `log.format` | `BLOOD_SOURCE_LOG_FORMAT` | `--log-format` | `text` | `text` for people, `json` for machines |
 

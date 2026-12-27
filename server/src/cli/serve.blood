@@ -36,7 +36,7 @@ priv fn serve(globals: Globals, a: ServeArguments) -> Exit needs { Machine } fai
 
 /// Runs the server until it is told to stop. `std.Log` goes where the configuration says.
 ///
-/// The port and the threads come before the store, so that a wrong setting does not update the
+/// The port, the threads and Git come before the store, so that a wrong setting does not update the
 /// database. Clients
 /// that connect in between wait in the system's queue until the store is ready.
 priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { Problem } {
@@ -49,6 +49,18 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     if config.http.workers > most { fail not_started(.BadWorkers { requested: config.http.workers, limit: most }) }
     let listener = httpd.bind(config.http.listen.text()) catch { e => fail not_started(e) }
     let address = listener.address().text()
+    let git = bs.vcs.find_git(bs.vcs.EngineOptions { program: config.git.program.clone(), processes: config.git.processes }) catch {
+        e => {
+            httpd.Listener.close(move listener)
+            fail git_refused(e)
+        },
+    }
+    let version = "${git.version.major}.${git.version.minor}"
+    std.Log.log(.Info, "git", "found Git", [
+        .Str("program", git.program),
+        .Str("version", version),
+        .Int("processes", git.short.to_i64()),
+    ])
     let store = bs.store.open(config.data, .{}) catch {
         e => {
             httpd.Listener.close(move listener)
@@ -80,6 +92,25 @@ priv fn log_opened(done: bs.store.Migrated) needs { std.Log } {
     }
     if done.cleanup_failed is .Some(reason) {
         std.Log.log(.Warn, "store", "could not delete old snapshots", [.Str("reason", reason)])
+    }
+}
+
+/// Why this machine's Git cannot be used, and what to do about it.
+priv fn git_refused(e: bs.vcs.EngineProblem) -> Problem {
+    let oldest = "${bs.vcs.OLDEST.major}.${bs.vcs.OLDEST.minor}"
+    match e {
+        .Missing { program } => Problem {
+            what: "Could not find the program ${bs.system.quoted(program)}. Blood Source needs Git $oldest or newer.",
+            next: "Install Git, or set git.program to where it is, such as /usr/bin/git.",
+        },
+        .Unusable { program, reason } => Problem {
+            what: "$program does not work as Git: $reason.",
+            next: "Run \"$program version\" as the user of the server to see what is wrong, or set git.program to another Git.",
+        },
+        .TooOld { program, found } => Problem {
+            what: "$program is Git ${found.major}.${found.minor}, which is too old. Blood Source needs $oldest or newer.",
+            next: "Update Git, or install a newer one beside it and set git.program to it.",
+        },
     }
 }
 
