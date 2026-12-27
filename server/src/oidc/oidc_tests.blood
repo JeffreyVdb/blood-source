@@ -1,0 +1,181 @@
+namespace bs.oidc
+
+priv const ISSUER: str = "https://id.example.com"
+priv const NOW: f64 = 1_800_000_000.0
+
+/// Double quotes are a burden in here, so tests write JSON with single ones.
+priv fn json(text: str) -> str { text.replace("'", "\"") }
+priv fn value(text: str) -> std.json.Value fails { std.json.Bad } { std.json.decode_value_bytes(json(text), 8)? }
+priv fn part(text: str) -> str { std.enc.base64_str(json(text), .UrlNoPad) }
+
+priv fn why<T>(move r: Result<T, Failure>) -> str {
+    match move r { .Ok(_) => "", .Err(f) => "${f.kind}: ${f.why}" }
+}
+
+priv fn described(more: str) -> str {
+    json("{'issuer':'$ISSUER','authorization_endpoint':'https://id.example.com/authorize','token_endpoint':'https://id.example.com:8443/token?a=b','jwks_uri':'https://keys.example.com/'$more}")
+}
+
+test "the description of a provider" {
+    let m = read_metadata(described(",'userinfo_endpoint':'https://[::1]/me'"), ISSUER)?
+    assert m.authorization == "https://id.example.com/authorize" && m.basic
+    assert m.token == Endpoint { host: "id.example.com", port: 8443, target: "/token?a=b" }
+    assert m.keys == Endpoint { host: "keys.example.com", port: 443, target: "/" }
+    assert m.userinfo == .Some(Endpoint { host: "::1", port: 443, target: "/me" })
+    assert description_of("$ISSUER/a/") == .Some(Endpoint { host: "id.example.com", port: 443, target: "/a/.well-known/openid-configuration" })
+    assert description_of(ISSUER) == .Some(Endpoint { host: "id.example.com", port: 443, target: "/.well-known/openid-configuration" })
+}
+
+test "the issuer has to be the same letter by letter, and every address has to be https" {
+    for other in ["https://id.example.com/", "https://ID.example.com", "http://id.example.com", ""] {
+        assert why(try read_metadata(described(""), other)).contains("letter by letter")
+    }
+    for bad in ["", "[]", "{", "null", "{}", json("{'issuer':1}")] { assert why(try read_metadata(bad, ISSUER)).contains("Misconfigured: ") }
+    for name in ["authorization_endpoint", "token_endpoint", "jwks_uri", "userinfo_endpoint"] {
+        for address in ["http://id.example.com/x", "https://u:p@id.example.com/", "https://id.example.com/#x", "javascript:alert(1)", "/x", ""] {
+            // The last one of two counts.
+            assert why(try read_metadata(described(",'$name':'$address'"), ISSUER)).contains(name)
+        }
+    }
+}
+
+test "the way in which the provider wants the secret" {
+    for (methods, basic) in [("['client_secret_post','client_secret_basic']", true), ("['client_secret_post']", false)] {
+        assert read_metadata(described(",'token_endpoint_auth_methods_supported':$methods"), ISSUER)?.basic == basic
+    }
+    for methods in ["['private_key_jwt']", "[]", "'client_secret_basic'", "null"] {
+        assert why(try read_metadata(described(",'token_endpoint_auth_methods_supported':$methods"), ISSUER)).contains("neither")
+    }
+}
+
+test "only four methods for signatures are known" {
+    for alg in ["none", "None", "HS256", "HS512", "RS1", "RS512", "rs256", "ES384", "ES256K", ""] {
+        assert why(try open_token("${part("{'alg':'$alg'}")}.${part("{}")}.AAAA")).contains("Only RS256")
+    }
+    for alg in ["RS256", "PS256", "ES256", "EdDSA"] {
+        let t = open_token("${part("{'alg':'$alg','kid':'k'}")}.${part("{}")}.AAAA")?
+        assert t.key_id == .Some("k") && t.signature.len() == 3 && t.signed == "${part("{'alg':'$alg','kid':'k'}")}.e30"
+    }
+}
+
+test "what is no token is refused" {
+    let head = part("{'alg':'RS256'}")
+    for bad in ["", ".", "..", "...", "$head.e30", "$head.e30.", "$head..AAAA", ".e30.AAAA", "$head.e30.AAAA.AAAA", "$head.e30=.AAAA", "$head.e30.A+/A", "$head.e30.A", "$head.W10.AAAA", "é.é.é", "${part("{}")}.e30.AAAA", "${part("{'alg':1}")}.e30.AAAA", "${part("{'alg':'RS256','kid':7}")}.e30.AAAA", "${part("{'alg':'RS256','crit':['b64']}")}.e30.AAAA"] {
+        assert why(try open_token(bad)).contains("Untrusted: ")
+    }
+    let long = "A".repeat(MAX_TOKEN)
+    assert why(try open_token("$head.$long.AAAA")).contains("too long")
+}
+
+priv const KEYS: str = r#"{'keys':[
+    {'kty':'oct','kid':'secret','k':'AAAA'},
+    {'kty':'RSA','kid':'a','n':'AQAB','e':'AQAB'},
+    {'kty':'RSA','kid':'only-ps','alg':'PS256','n':'AQAC','e':'AQAB'},
+    {'kty':'RSA','kid':'enc','use':'enc','n':'AQAB','e':'AQAB'},
+    {'kty':'RSA','kid':'wrap','key_ops':['wrapKey'],'n':'AQAB','e':'AQAB'},
+    {'kty':'RSA','kid':'long','alg':'RS512','n':'AQAB','e':'AQAB'},
+    {'kty':'EC','kid':'b','crv':'P-256','use':'sig','x':'AAAB','y':'AAAC'},
+    {'kty':'EC','kid':'big','crv':'P-384','x':'AAAB','y':'AAAC'},
+    {'kty':'OKP','kid':'c','crv':'Ed25519','x':'AAAD'},
+    {'kty':'OKP','kid':'x','crv':'X25519','x':'AAAD'},
+    {'kty':'RSA','kid':'half','n':'AQAB'}, 7, null]}"#
+
+test "a key is used only for its own type and purpose" {
+    let keys = read_keys(json(KEYS))?
+    assert keys.len() == 4
+    assert pick_key(keys, .Rs256, .Some("a")) == .Some(copenssl.PublicKey.Rs256 { n: [1, 0, 1], e: [1, 0, 1] })
+    assert pick_key(keys, .Ps256, .Some("a")) == .Some(copenssl.PublicKey.Ps256 { n: [1, 0, 1], e: [1, 0, 1] })
+    assert pick_key(keys, .Es256, .Some("b")) == .Some(copenssl.PublicKey.Es256 { x: [0, 0, 1], y: [0, 0, 2] })
+    assert pick_key(keys, .EdDsa, .Some("c")) == .Some(copenssl.PublicKey.Ed25519 { x: [0, 0, 3] })
+    assert pick_key(keys, .Rs256, .Some("only-ps")) is .None && pick_key(keys, .Ps256, .Some("only-ps")) is .Some(_)
+    for method in [Method.Rs256, .Ps256, .EdDsa] { assert pick_key(keys, method, .Some("b")) is .None }
+    for id in ["secret", "enc", "wrap", "long", "big", "x", "half", "", "A"] {
+        for method in [Method.Rs256, .Ps256, .Es256, .EdDsa] { assert pick_key(keys, method, .Some(id.clone())) is .None }
+    }
+}
+
+test "a token without a key id must leave no choice" {
+    let keys = read_keys(json(KEYS))?
+    assert pick_key(keys, .Es256, .None) is .Some(_) && pick_key(keys, .Rs256, .None) is .Some(_)
+    // Two keys can do this one.
+    assert pick_key(keys, .Ps256, .None) is .None
+    for bad in ["", "{}", "[]", "{'keys':[]}", "{'keys':{}}", "{'keys':[{'kty':'oct','k':'AAAA'}]}"] {
+        assert why(try read_keys(json(bad))).contains("Misconfigured: ")
+    }
+}
+
+/// Claims that are right, but for what `change` says again at the end, where it counts.
+priv fn checked(change: str) -> str fails { std.json.Bad } {
+    let claims = value("{'iss':'$ISSUER','aud':'forge','sub':'u1','exp':1800000300,'iat':1800000000,'nonce':'n'$change}")?
+    let r = try check_claims(claims, Expected { issuer: ISSUER.clone(), client_id: "forge", nonce: "n", now: NOW })
+    match r { .Ok(subject) => subject, .Err(f) => "! ${f.why}" }
+}
+
+test "claims that are right" {
+    for change in ["", ",'aud':['forge']", ",'aud':['x','forge'],'azp':'forge'", ",'azp':'forge'", ",'exp':1800000300.5", ",'exp':1.8000003e9", ",'nbf':1800000059"] {
+        assert checked(change)? == "u1"
+    }
+}
+
+test "claims that are wrong, each alone" {
+    for (change, part) in [
+        (",'iss':'https://id.example.com/'", "not from oidc.issuer"), (",'iss':null", "no issuer"), (",'iss':['https://id.example.com']", "no issuer"),
+        (",'aud':'other'", "another client"), (",'aud':[]", "another client"), (",'aud':['other']", "another client"), (",'aud':null", "another client"),
+        (",'aud':'forge2'", "another client"), (",'aud':{'forge':'forge'}", "another client"),
+        (",'aud':['forge','other']", "several clients"), (",'azp':'other'", "issued to another"), (",'aud':['forge','other'],'azp':'other'", "issued to another"), (",'azp':null", "issued to another"),
+        (",'nonce':'m'", "another sign-in"), (",'nonce':null", "another sign-in"), (",'nonce':''", "another sign-in"),
+        (",'exp':'1800000300'", "when it expires"), (",'exp':null", "when it expires"), (",'iat':null", "when it was issued"), (",'nbf':'x'", "not valid yet"),
+        (",'sub':''", "who signed in"), (",'sub':1", "who signed in"), (",'sub':'a\\nb'", "who signed in"),
+    ] {
+        assert checked(change)?.starts_with("! ") && checked(change)?.contains(part)
+    }
+    let long = "x".repeat(256)
+    assert checked(",'sub':'$long'")?.starts_with("! ")
+}
+
+test "clocks may differ by a minute" {
+    assert checked(",'exp':1799999941")? == "u1" && checked(",'exp':1799999940")?.contains("expired")
+    assert checked(",'iat':1800000060")? == "u1" && checked(",'iat':1800000061")?.contains("in the future")
+    assert checked(",'nbf':1800000061")?.contains("not valid yet")
+    assert checked(",'exp':-1")?.contains("expired") && checked(",'exp':1e999")?.starts_with("! ")
+}
+
+test "an empty nonce never fits" {
+    let claims = value("{'iss':'$ISSUER','aud':'forge','sub':'u1','exp':1800000300,'iat':1800000000,'nonce':''}")?
+    let r = try check_claims(claims, Expected { issuer: ISSUER.clone(), client_id: "forge", nonce: "", now: NOW })
+    assert why(move r).contains("another sign-in")
+}
+
+test "only a real true makes an address verified" {
+    let good = read_person(ISSUER, "u1", value("{'email':'ada@example.com','email_verified':true,'preferred_username':'ada','name':'Ada'}")?)
+    assert good == Person { issuer: ISSUER.clone(), subject: "u1", email: .Some("ada@example.com"), email_verified: true, preferred_username: .Some("ada"), name: .Some("Ada") }
+    for word in ["'true'", "1", "false", "null", "[true]"] {
+        assert !read_person(ISSUER, "u1", value("{'email':'ada@example.com','email_verified':$word}")?).email_verified
+    }
+    for claims in ["{'email_verified':true}", "{'email':'','email_verified':true}", "{'email':7,'email_verified':true}", "{'email':'a\\u0000@b','email_verified':true}"] {
+        let p = read_person(ISSUER, "u1", value(claims)?)
+        assert p.email is .None && !p.email_verified
+    }
+}
+
+test "name and secret in the header are encoded first" {
+    assert basic("a:b", "p w%é") == "Basic ${std.enc.base64_str("a%3Ab:p+w%25%C3%A9", .Standard)}"
+    assert form([("a", "b c&d"), ("e", "https://x/?y=z")]) == "a=b%20c%26d&e=https%3A%2F%2Fx%2F%3Fy%3Dz"
+}
+
+test "why there are no tokens is said without the provider's own words" {
+    for (body, part) in [("{'error':'invalid_grant','error_description':'code s3cret'}", "may have been used before"), ("{'error':'invalid_client'}", "oidc.client_secret"), ("{'error':'s3cret'}", "status 400"), ("s3cret", "status 400")] {
+        let text = std.bytes.Bytes.new()
+        text.push_str(json(body))
+        let f = refusal(copenssl.Reply { status: 400, headers: [], body: text })
+        assert f.why.contains(part) && !f.why.contains("s3cret")
+    }
+}
+
+test "without a provider there is no button and nothing to start" {
+    provide { copenssl.Sys, std.Log.Null, std.sys.Clock.Test, Provider.Live(.None) } {
+        assert Provider.button() is .None
+        assert why(try Provider.start(Start { redirect_uri: "https://a", state: "s", nonce: "n", verifier: "v" })).contains("Off: ")
+        assert why(try Provider.finish(Return { code: "c", redirect_uri: "https://a", nonce: "n", verifier: "v" })).contains("Off: ")
+    }
+}

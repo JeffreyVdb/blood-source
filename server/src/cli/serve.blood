@@ -36,15 +36,16 @@ priv fn serve(globals: Globals, a: ServeArguments) -> Exit needs { Machine } fai
 
 /// Runs the server until it is told to stop. `std.Log` goes where the configuration says.
 ///
-/// The port and the threads come before the store, so that a wrong setting does not update the
-/// database. Clients
-/// that connect in between wait in the system's queue until the store is ready.
+/// OpenSSL, the port and the threads come before the store, so that a server that cannot run does
+/// not update the database. Clients that connect in between wait in the system's queue until the store is ready.
 priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { Problem } {
     std.Log.log(.Info, "serve", "starting", [
         .Str("version", bs.build_info.VERSION),
         .Str("commit", bs.build_info.COMMIT),
         .Str("data", config.data),
     ])
+    let version = copenssl.load() catch { e => fail no_openssl(e) }
+    std.Log.log(.Info, "serve", "loaded OpenSSL", [.Str("version", version)])
     let most = httpd.most_workers()
     if config.http.workers > most { fail not_started(.BadWorkers { requested: config.http.workers, limit: most }) }
     let listener = httpd.bind(config.http.listen.text()) catch { e => fail not_started(e) }
@@ -66,6 +67,14 @@ priv fn run_server(config: bs.config.Config) -> Exit needs { Machine } fails { P
     if served is .Err(e) { fail not_started(e) }
     std.Log.log(.Info, "serve", "stopped")
     .Fine
+}
+
+priv fn no_openssl(e: copenssl.Failure) -> Problem {
+    Problem {
+        what: "OpenSSL cannot be used, and Blood Source needs it for passwords and secure connections.",
+        details: ["The reason: ${bs.system.without_hazards(e.why)}."],
+        next: "Install OpenSSL 3.0 or newer: the package is called libssl3 or libssl3t64 on Debian and Ubuntu, openssl-libs on Fedora and Enterprise Linux, openssl on Arch Linux. Then start the server again.",
+    }
 }
 
 priv fn log_opened(done: bs.store.Migrated) needs { std.Log } {

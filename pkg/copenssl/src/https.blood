@@ -1,0 +1,253 @@
+/// One HTTPS request at a time, with a limit on everything: how long it takes, and how much comes
+/// back. Each has a connection of its own. Redirects are answers like any other and are not
+/// followed.
+namespace copenssl
+
+/// The status line and headers of an answer together.
+priv const MAX_HEAD: u64 = 32_768
+
+/// The size line of a chunk, or a line after the last one.
+priv const MAX_LINE: u64 = 1024
+
+priv const BLOCK: u64 = 16_384
+
+@derive(Copy, Eq, Show)
+pub enum Method { Get, Post }
+
+pub struct Request {
+    pub method: Method = .Get,
+    /// A name, or an IP address without brackets.
+    pub host: str,
+    pub port: u16 = 443,
+    /// Path and query, such as `/token`.
+    pub target: str,
+    /// `Host`, `Content-Length`, `Connection` and `Accept-Encoding` come by themselves.
+    pub headers: Vec<(str, str)> = [],
+    pub body: str = "",
+}
+
+@derive(Copy, Eq, Show)
+pub struct Limits {
+    /// For everything together, from the lookup of the name to the last byte.
+    pub time_ms: u32 = 10_000,
+    pub max_body: u64 = 262_144,
+}
+
+pub struct Reply {
+    pub status: u64,
+    /// The names are in lower case.
+    pub headers: Vec<(str, str)>,
+    pub body: std.bytes.Bytes,
+}
+
+/// The first header called `name`, which has to be in lower case.
+pub fn Reply.header(r: Reply, name: str) -> Option<str> {
+    for h in r.headers { if h.0 == name { return .Some(h.1.clone()) } }
+    .None
+}
+
+/// Sends `request` to a server that proves who it is, by the authorities in `ca_file` if there is
+/// one, else by those of the system. A file replaces the others.
+pub fn send(request: Request, ca_file: Option<str>, limits: Limits) -> Reply needs { Sys } fails { Failure } {
+    let text = head_of(request)?
+    text.push_str(request.body)
+    let handle: u64 = 0
+    check(Sys.cos_open(request.host, request.port.to_u32(), ca_file ?? "", limits.time_ms, mut handle))?
+    defer Sys.cos_close(handle)
+    check(Sys.cos_write(handle, text))?
+    let source = Incoming { handle, data: std.bytes.Bytes.new(), over: false }
+    read_reply(mut source, limits.max_body)?
+}
+
+/// Whether `text` can be part of a request without starting a line of its own.
+priv fn is_plain(text: str) -> bool {
+    for i in 0..text.len() {
+        let b = text.byte(i)
+        if b < 0x20 || b >= 0x7f { return false }
+    }
+    true
+}
+
+priv fn head_of(r: Request) -> std.bytes.Bytes fails { Failure } {
+    if !r.target.starts_with("/") || r.target.contains(" ") || !is_plain(r.target) || !is_plain(r.host) || r.host.contains(" ") {
+        fail problem(.Usage, "this is not an address to ask")
+    }
+    let host = if r.host.contains(":") { "[${r.host}]" } else { r.host.clone() }
+    let out = std.bytes.Bytes.new()
+    out.push_str(match r.method { .Get => "GET ", .Post => "POST " })
+    out.push_str(r.target)
+    out.push_str(" HTTP/1.1\r\nHost: $host")
+    if r.port != 443 { out.push_str(":${r.port}") }
+    out.push_str("\r\nConnection: close\r\nAccept-Encoding: identity\r\n")
+    if r.method == .Post { out.push_str("Content-Length: ${r.body.len()}\r\n") }
+    for h in r.headers {
+        if h.0 == "" || h.0.contains(":") || h.0.contains(" ") || !is_plain(h.0) || !is_plain(h.1) {
+            fail problem(.Usage, "a header holds characters that are not allowed")
+        }
+        out.push_str("${h.0}: ${h.1}\r\n")
+    }
+    out.push_str("\r\n")
+    out
+}
+
+/// What has arrived and was not used yet.
+priv struct Incoming {
+    handle: u64,
+    data: std.bytes.Bytes,
+    /// The server said that nothing more comes.
+    over: bool,
+}
+
+/// Waits for more. Answers whether there was any.
+priv fn more(mut in: Incoming) -> bool needs { Sys } fails { Failure } {
+    if in.over { return false }
+    let block = std.bytes.Bytes.zeroed(BLOCK)
+    let got = Sys.cos_read(in.handle, mut block.slice_mut(0, BLOCK))
+    if got < 0 { fail failure_now((0 - got).to_i32()) }
+    if got == 0 {
+        in.over = true
+        return false
+    }
+    in.data.push_bytes(block.view_range(0, std.num.min(got.to_u64(), BLOCK)))
+    true
+}
+
+priv fn cut() -> Failure { problem(.Cut, "the answer ended too early") }
+
+/// Takes what comes before `end`, which is dropped. Fails when there are more than `most` bytes.
+priv fn take_until(mut in: Incoming, end: str, most: u64) -> std.bytes.Bytes needs { Sys } fails { Failure } {
+    let from: u64 = 0
+    while true {
+        let len = in.data.len()
+        let at = std.bytes.find(in.data, from, len, end)
+        if at < len {
+            if at > most { fail problem(.TooLarge, "the head of the answer is too long") }
+            let out = std.bytes.Bytes.new()
+            out.push_bytes(in.data.view_range(0, at))
+            in.data.consume(at + end.len())
+            return out
+        }
+        if len > most + end.len() { fail problem(.TooLarge, "the head of the answer is too long") }
+        // The end may have arrived in part.
+        from = if len >= end.len() { len - end.len() + 1 } else { 0 }
+        if !more(mut in)? { fail cut() }
+    }
+    fail cut()
+}
+
+/// Moves exactly `count` bytes to `out`.
+priv fn take_into(mut in: Incoming, count: u64, mut out: std.bytes.Bytes) needs { Sys } fails { Failure } {
+    let left = count
+    while left > 0 {
+        if in.data.is_empty() && !more(mut in)? { fail cut() }
+        let part = std.num.min(left, in.data.len())
+        out.push_bytes(in.data.view_range(0, part))
+        in.data.consume(part)
+        left = left - part
+    }
+}
+
+priv fn no_http() -> Failure { problem(.Reply, "the answer is not valid HTTP") }
+
+priv fn read_reply(mut in: Incoming, max_body: u64) -> Reply needs { Sys } fails { Failure } {
+    // Answers from 100 to 199 only announce the one that counts. Nobody needs many of them.
+    for _ in 0u64..8 {
+        let head = take_until(mut in, "\r\n\r\n", MAX_HEAD)?
+        let (status, headers) = parse_head(head) ?? fail no_http()
+        if status == 101 { fail no_http() }
+        if status >= 200 {
+            let body = if status == 204 || status == 304 { std.bytes.Bytes.new() } else { read_body(mut in, headers, max_body)? }
+            return Reply { status, headers, body }
+        }
+    }
+    fail no_http()
+}
+
+/// The status and the headers, or `None` if this is no HTTP/1.
+priv fn parse_head(head: std.bytes.Bytes) -> Option<(u64, Vec<(str, str)>)> {
+    let text = std.text.from_utf8_lossy(head)
+    let lines = text.split("\r\n")
+    let first = lines.get_view(0)?
+    if !first.starts_with("HTTP/1.") || first.len() < 12 || first.byte(8) != ' ' { return .None }
+    if first.len() > 12 && first.byte(12) != ' ' { return .None }
+    let status: u64 = 0
+    for i in 9u64..12 {
+        let b = first.byte(i)
+        if b < '0' || b > '9' { return .None }
+        status = status * 10 + (b - '0').to_u64()
+    }
+    if status < 100 || status > 599 { return .None }
+    let headers: Vec<(str, str)> = []
+    for i in 1..lines.len() {
+        let line = lines.get_view(i)?
+        // A line that starts with a space would continue the one before it, which HTTP forbids now.
+        let colon = line.find(":") ?? return .None
+        let name = line[0..colon].clone()
+        if name == "" || name.contains(" ") || name.contains("\t") || name.contains("\n") || name.contains("\r") { return .None }
+        headers.push((std.text.ascii_lower_str(name), line[colon + 1..line.len()].trim().clone()))
+    }
+    .Some((status, headers))
+}
+
+/// The one value of the header `name`, `None` without it, and a failure if there are two, because
+/// then nobody knows where the body ends.
+priv fn only_header(headers: Vec<(str, str)>, name: str) -> Option<str> fails { Failure } {
+    let found: Option<str> = .None
+    for h in headers {
+        if h.0 != name { continue }
+        if found is .Some(_) { fail no_http() }
+        found = .Some(h.1.clone())
+    }
+    found
+}
+
+priv fn too_large() -> Failure { problem(.TooLarge, "the answer is too large") }
+
+priv fn read_body(mut in: Incoming, headers: Vec<(str, str)>, most: u64) -> std.bytes.Bytes needs { Sys } fails { Failure } {
+    let length = only_header(headers, "content-length")?
+    let out = std.bytes.Bytes.new()
+    if only_header(headers, "transfer-encoding")? is .Some(coding) {
+        if length is .Some(_) || std.text.ascii_lower_str(coding) != "chunked" { fail no_http() }
+        read_chunks(mut in, mut out, most)?
+        return out
+    }
+    if length is .Some(text) {
+        let count = parse_number(text, 10) ?? fail no_http()
+        if count > most { fail too_large() }
+        take_into(mut in, count, mut out)?
+        return out
+    }
+    // Until the server ends the connection. A connection that is cut fails in `more`.
+    while true {
+        if in.data.len() > most { fail too_large() }
+        if !more(mut in)? { break }
+    }
+    out.push_bytes(in.data)
+    out
+}
+
+priv fn read_chunks(mut in: Incoming, mut out: std.bytes.Bytes, most: u64) needs { Sys } fails { Failure } {
+    while true {
+        let line = take_until(mut in, "\r\n", MAX_LINE)?
+        let text = std.text.from_utf8_lossy(line)
+        // What follows a semicolon is an extension that nobody uses.
+        let end = text.find(";") ?? text.len()
+        let count = parse_number(text[0..end].trim(), 16) ?? fail no_http()
+        if count == 0 { return }
+        if count > most || out.len() + count > most { fail too_large() }
+        take_into(mut in, count, mut out)?
+        if !take_until(mut in, "\r\n", MAX_LINE)?.is_empty() { fail no_http() }
+    }
+}
+
+/// Digits only: no sign, no spaces, and few enough to fit.
+priv fn parse_number(text: str, radix: u64) -> Option<u64> {
+    if text == "" || text.len() > 15 { return .None }
+    let n: u64 = 0
+    for i in 0..text.len() {
+        let digit = std.enc.hex_nibble(text.byte(i))?.to_u64()
+        if digit >= radix { return .None }
+        n = n * radix + digit
+    }
+    .Some(n)
+}

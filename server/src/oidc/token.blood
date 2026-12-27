@@ -1,0 +1,213 @@
+/// The ID token: the signed statement of the provider about who signed in.
+///
+/// Everything here is a pure function except [[check_signature]], so that tests can try every way
+/// in which a token can be wrong.
+namespace bs.oidc
+
+/// Longer than any token that a provider sends.
+priv const MAX_TOKEN: u64 = 65_536
+priv const MAX_KEYS: u64 = 100
+
+/// How far the clocks of the provider and of this server may be apart, in seconds.
+priv const SKEW: f64 = 60.0
+
+/// The methods for signatures that are accepted. Each fits one type of key, so a public key can
+/// never pass as the secret of another method. `none` and those with a shared secret are missing
+/// on purpose.
+@derive(Copy, Eq, Show)
+priv enum Method { Rs256, Ps256, Es256, EdDsa }
+
+priv fn read_method(name: str) -> Option<Method> {
+    match name {
+        "RS256" => .Some(.Rs256),
+        "PS256" => .Some(.Ps256),
+        "ES256" => .Some(.Es256),
+        "EdDSA" => .Some(.EdDsa),
+        _ => .None,
+    }
+}
+
+/// A token in its parts. Nothing of it is proven yet.
+priv struct Opened {
+    method: Method,
+    key_id: Option<str>,
+    /// What the signature is for.
+    signed: str,
+    signature: Vec<u8>,
+    claims: std.json.Value,
+}
+
+priv fn untrusted(why: str) -> Failure { failure(.Untrusted, why) }
+
+priv fn open_token(token: str) -> Opened fails { Failure } {
+    if token.len() > MAX_TOKEN { fail untrusted("The ID token is too long.") }
+    let parts = token.split(".")
+    if parts.len() != 3 { fail untrusted("The ID token does not have three parts.") }
+    let head = read_part(parts[0]) ?? fail untrusted("The head of the ID token cannot be read.")
+    let named = text_at(head, "alg") ?? fail untrusted("The ID token does not say how it is signed.")
+    let method = read_method(named) ?? fail untrusted("The ID token is signed with ${short(named)}. Only RS256, PS256, ES256 and EdDSA are accepted.")
+    // It would list rules that a reader must know, and we know none.
+    if head.get_view("crit") is .Some(_) { fail untrusted("The ID token asks for rules that are not known here.") }
+    let key_id: Option<str> = .None
+    if head.get_view("kid") is .Some(id) { key_id = .Some(id.as_str() ?? fail untrusted("The key id of the ID token is no text.")) }
+    let claims = read_part(parts[1]) ?? fail untrusted("The content of the ID token cannot be read.")
+    let signature = read_base64(parts[2]) ?? fail untrusted("The signature of the ID token cannot be read.")
+    Opened { method, key_id, signed: "${parts[0]}.${parts[1]}", signature, claims }
+}
+
+priv fn read_part(text: str) -> Option<std.json.Value> { read_json(read_base64(text)?) }
+
+priv fn read_base64(text: str) -> Option<Vec<u8>> {
+    if text == "" { return .None }
+    .Some(std.enc.base64_decode_vec(text, .UrlNoPad) ?? return .None)
+}
+
+/// A key of the provider, with the numbers for its type.
+priv enum Numbers {
+    Rsa { n: Vec<u8>, e: Vec<u8> },
+    P256 { x: Vec<u8>, y: Vec<u8> },
+    Ed25519 { x: Vec<u8> },
+}
+
+priv struct Key {
+    id: Option<str>,
+    /// The only method that the provider uses it for, if it says so.
+    method: Option<Method>,
+    numbers: Numbers,
+}
+
+/// The keys that can check signatures. Others are left out: a provider may have keys for
+/// encryption or for methods that we do not know.
+priv fn read_keys(body: [u8]) -> Vec<Key> fails { Failure } {
+    let v = read_json(body) ?? fail failure(.Misconfigured, "The provider's list of keys is not a JSON object.")
+    let list = v.get_view("keys") ?? fail failure(.Misconfigured, "The provider's list of keys is empty.")
+    let keys: Vec<Key> = []
+    for i in 0..std.num.min(list.len(), MAX_KEYS) {
+        if list.at_view(i) is .Some(item) && read_key(item) is .Some(key) { keys.push(move key) }
+    }
+    if keys.is_empty() { fail failure(.Misconfigured, "The provider has no key for RS256, PS256, ES256 or EdDSA.") }
+    keys
+}
+
+priv fn read_key(v: std.json.Value) -> Option<Key> {
+    if v.get_view("use") is .Some(purpose) && purpose.as_str() != .Some("sig") { return .None }
+    if v.get_view("key_ops") is .Some(uses) && !has_text(uses, "verify") { return .None }
+    let method: Option<Method> = .None
+    // A key for another method is not ours to use, whatever its type.
+    if v.get_view("alg") is .Some(alg) { method = .Some(read_method(alg.as_str()?)?) }
+    let numbers = match (text_at(v, "kty")?, text_at(v, "crv") ?? "") {
+        ("RSA", _) => Numbers.Rsa { n: number_at(v, "n")?, e: number_at(v, "e")? },
+        ("EC", "P-256") => Numbers.P256 { x: number_at(v, "x")?, y: number_at(v, "y")? },
+        ("OKP", "Ed25519") => Numbers.Ed25519 { x: number_at(v, "x")? },
+        _ => return .None,
+    }
+    .Some(Key { id: text_at(v, "kid"), method, numbers })
+}
+
+priv fn number_at(v: std.json.Value, name: str) -> Option<Vec<u8>> { read_base64(text_at(v, name)?) }
+
+/// The key that must have made the signature. A token without a key id has to leave no choice.
+priv fn pick_key(keys: Vec<Key>, method: Method, key_id: Option<str>) -> Option<copenssl.PublicKey> {
+    let found: Option<copenssl.PublicKey> = .None
+    for key in keys {
+        if key_id is .Some(id) && key.id != .Some(id.clone()) { continue }
+        if key.method is .Some(only) && only != method { continue }
+        let .Some(fits) = public_key(key.numbers, method) else { continue }
+        if found is .Some(_) { return .None }
+        found = .Some(move fits)
+    }
+    found
+}
+
+/// The key together with the method, or `None` if they do not belong together.
+priv fn public_key(numbers: Numbers, method: Method) -> Option<copenssl.PublicKey> {
+    match (numbers, method) {
+        (.Rsa { n, e }, .Rs256) => .Some(.Rs256 { n: n.clone(), e: e.clone() }),
+        (.Rsa { n, e }, .Ps256) => .Some(.Ps256 { n: n.clone(), e: e.clone() }),
+        (.P256 { x, y }, .Es256) => .Some(.Es256 { x: x.clone(), y: y.clone() }),
+        (.Ed25519 { x }, .EdDsa) => .Some(.Ed25519 { x: x.clone() }),
+        _ => .None,
+    }
+}
+
+priv fn check_signature(token: Opened, key: copenssl.PublicKey) needs { copenssl.Sys } fails { Failure } {
+    copenssl.verify(key, token.signed, token.signature) catch {
+        f => fail untrusted(match f.kind {
+            .Signature => "The signature of the ID token is wrong.",
+            _ => "The signature of the ID token cannot be checked: ${f.why}.",
+        }),
+    }
+}
+
+/// What a token has to say to count for this sign-in.
+priv struct Expected {
+    issuer: str,
+    client_id: str,
+    nonce: str,
+    /// Seconds since 1970.
+    now: f64,
+}
+
+/// Checks everything that the token says about itself, and answers its subject.
+priv fn check_claims(claims: std.json.Value, want: Expected) -> str fails { Failure } {
+    let issuer = text_at(claims, "iss") ?? fail untrusted("The ID token names no issuer.")
+    if issuer != want.issuer { fail untrusted("The ID token is from ${short(issuer)} and not from oidc.issuer.") }
+    check_audience(claims, want.client_id)?
+    check_times(claims, want.now)?
+    // An empty nonce would fit a token that has none to speak of.
+    if want.nonce == "" || text_at(claims, "nonce") != .Some(want.nonce.clone()) {
+        fail untrusted("The ID token belongs to another sign-in.")
+    }
+    read_subject(claims) ?? fail untrusted("The ID token does not say who signed in.")
+}
+
+priv fn check_audience(claims: std.json.Value, client_id: str) fails { Failure } {
+    let audience = claims.get_view("aud") ?? fail untrusted("The ID token does not say whom it is for.")
+    let several = audience.is_array() && audience.len() > 1
+    if !is_text(audience, client_id) && !(audience.is_array() && has_text(audience, client_id)) {
+        fail untrusted("The ID token is for another client than oidc.client_id.")
+    }
+    match claims.get_view("azp") {
+        .Some(party) => if !is_text(party, client_id) { fail untrusted("The ID token was issued to another client than oidc.client_id.") },
+        .None => if several { fail untrusted("The ID token is for several clients and does not say to which it was issued.") },
+    }
+}
+
+priv fn check_times(claims: std.json.Value, now: f64) fails { Failure } {
+    let expires = time_at(claims, "exp") ?? fail untrusted("The ID token does not say when it expires.")
+    if now >= expires + SKEW { fail untrusted("The ID token has expired. Check the clocks of the provider and of this server.") }
+    let issued = time_at(claims, "iat") ?? fail untrusted("The ID token does not say when it was issued.")
+    if issued > now + SKEW { fail untrusted("The ID token was issued in the future. Check the clocks of the provider and of this server.") }
+    if claims.get_view("nbf") is .Some(from) && (from.as_f64() ?? std.f64.MAX) > now + SKEW {
+        fail untrusted("The ID token is not valid yet. Check the clocks of the provider and of this server.")
+    }
+}
+
+priv fn time_at(claims: std.json.Value, name: str) -> Option<f64> { claims.get_view(name)?.as_f64() }
+
+/// The standard allows 255 characters.
+priv fn read_subject(claims: std.json.Value) -> Option<str> { words_at(claims, "sub", 255) }
+
+/// Text of one line. `None` if it is missing, empty, too long, or has characters that could
+/// mislead in a log or a page.
+priv fn words_at(v: std.json.Value, name: str, most: u64) -> Option<str> {
+    let text = text_at(v, name)?
+    if text == "" || text.len() > most || bs.system.without_hazards(text) != text { return .None }
+    for i in 0..text.len() { if text.byte(i) < 0x20 || text.byte(i) == 0x7f { return .None } }
+    .Some(text)
+}
+
+/// The person that `claims` describe. The subject has been checked by the caller.
+priv fn read_person(issuer: str, subject: str, claims: std.json.Value) -> Person {
+    let email = words_at(claims, "email", 254)
+    // Some providers send the text "true", which the standard does not allow.
+    let verified = email is .Some(_) && claims.get_view("email_verified") is .Some(word) && word.as_bool() == .Some(true)
+    Person {
+        issuer: issuer.clone(),
+        subject: subject.clone(),
+        email,
+        email_verified: verified,
+        preferred_username: words_at(claims, "preferred_username", 255),
+        name: words_at(claims, "name", 255),
+    }
+}

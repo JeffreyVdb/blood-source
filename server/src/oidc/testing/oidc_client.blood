@@ -1,0 +1,133 @@
+/// A program for `tests/oidc`: it uses `bs.oidc.Provider` and `copenssl` as the server does and
+/// answers one line for each line that it reads. It is not part of `blood-source`.
+///
+///     oidc_client ISSUER CLIENT_ID CLIENT_SECRET CA_FILE      "-" for the system's authorities
+///
+///     start REDIRECT_URI STATE NONCE VERIFIER    url ADDRESS
+///     finish CODE REDIRECT_URI NONCE VERIFIER    person JSON
+///     later SECONDS                              ok: from now on this much time has passed
+///     get HOST PORT TARGET CA_FILE MS BYTES      reply STATUS BYTES
+///     together N and one of the lines above      how many of N at the same time began with url or reply
+///
+/// A failure answers `failure`, its kind, and the reason. The log goes to standard error.
+namespace bs.testing.oidc_client
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, copenssl.Sys } {
+        let args = std.os.args()
+        if args.len() != 4 {
+            std.sys.Stdio.eprintln("usage: oidc_client ISSUER CLIENT_ID CLIENT_SECRET CA_FILE")
+            return 2
+        }
+        let config = bs.config.OidcConfig {
+            issuer: args[0].clone(),
+            client_id: args[1].clone(),
+            client_secret: args[2].clone(),
+            name: "Test",
+            ca_file: optional(args[3]),
+        }
+        let ahead = std.sync.Shared.new_atomic<u64>(0)
+        defer std.sync.Shared.release_atomic(move ahead)
+        provide { bs.system.LogOutput(.Debug, bs.system.log_shape(.Text)), Ahead(ahead) } {
+            provide { bs.oidc.Provider.Live(.Some(config)) } { answer_lines(ahead) }
+        }
+        0
+    }
+}
+
+/// A clock whose `now` can be moved ahead, to see what happens after an hour without waiting.
+/// The time of day stays right, because the provider in the test uses it too.
+priv layer Ahead(ahead: std.sync.Shared<std.sync.Atomic<u64>>): std.sys.Clock needs { std.sys.Clock } {
+    fn now() -> u64 { std.sys.Clock.now() + ahead.with { a => a.load(.Acquire) } }
+    ..
+}
+
+priv bundle Used = { std.sys.Stdio, std.tasks.Tasks, copenssl.Sys, bs.oidc.Provider }
+
+priv fn optional(text: str) -> Option<str> { if text == "-" { .None } else { .Some(text.clone()) } }
+
+priv fn answer_lines(ahead: std.sync.Shared<std.sync.Atomic<u64>>) needs { Used } {
+    let waiting = std.bytes.Bytes.new()
+    while true {
+        let end = std.bytes.find(waiting, 0, waiting.len(), "\n")
+        if end < waiting.len() {
+            let line = std.text.from_utf8_lossy(waiting.view_range(0, end))
+            waiting.consume(end + 1)
+            let words = line.split(" ")
+            say(if words[0] == "together" && words.len() > 2 { together(number(words[1]), line, ahead) } else { answer(words, ahead) })
+            continue
+        }
+        let got = try { std.sys.Stdio.read_in(mut waiting)? } catch { std.sys.IoError { .. } => 0 }
+        if got == 0 { return }
+    }
+}
+
+priv fn say(line: str) needs { std.sys.Stdio } {
+    if (try std.sys.Stdio.write_out("$line\n")).is_err() { std.sys.Stdio.eprintln("cannot print") }
+}
+
+priv fn together(count: u64, line: str, ahead: std.sync.Shared<std.sync.Atomic<u64>>) -> str needs { Used } {
+    let good = std.sync.Shared.new_atomic<u64>(0)
+    let _ = std.tasks.run_workers(count) { _ =>
+        let words = line.split(" ")
+        let said = answer([words[i].clone() for i in 2..words.len()], ahead)
+        if said.starts_with("url ") || said.starts_with("reply ") { let _ = good.with { g => g.fetch_add(1, .AcqRel) } }
+    }
+    let sum = good.with { g => g.load(.Acquire) }
+    std.sync.Shared.release_atomic(move good)
+    "$sum"
+}
+
+/// The kind as the source calls it, without the name of its type.
+priv fn failed(kind: str, why: str) -> str { "failure ${kind.replace("Kind.", "")} $why" }
+
+priv fn number(text: str) -> u64 { std.num.parse_u64(text) ?? 0 }
+
+priv fn answer(words: Vec<str>, ahead: std.sync.Shared<std.sync.Atomic<u64>>) -> str needs { Used } {
+    match (words[0], words.len()) {
+        ("start", 5) => {
+            let s = bs.oidc.Start { redirect_uri: words[1].clone(), state: words[2].clone(), nonce: words[3].clone(), verifier: words[4].clone() }
+            match try bs.oidc.Provider.start(s) { .Ok(url) => "url $url", .Err(f) => failed("${f.kind}", f.why) }
+        },
+        ("finish", 5) => {
+            let r = bs.oidc.Return { code: words[1].clone(), redirect_uri: words[2].clone(), nonce: words[3].clone(), verifier: words[4].clone() }
+            match try bs.oidc.Provider.finish(r) { .Ok(p) => "person ${std.json.encode(shown(p))}", .Err(f) => failed("${f.kind}", f.why) }
+        },
+        ("later", 2) => {
+            let _ = ahead.with { a => a.fetch_add(number(words[1]) * 1_000_000_000, .AcqRel) }
+            "ok"
+        },
+        ("get", 7) => get(words),
+        _ => "unknown",
+    }
+}
+
+priv fn get(words: Vec<str>) -> str needs { copenssl.Sys } {
+    let request = copenssl.Request { host: words[1].clone(), port: number(words[2]).to_u16(), target: words[3].clone() }
+    let limits = copenssl.Limits { time_ms: number(words[5]).to_u32(), max_body: number(words[6]) }
+    match try copenssl.send(request, optional(words[4]), limits) {
+        .Ok(r) => "reply ${r.status} ${r.body.len()}",
+        .Err(f) => failed("${f.kind}", f.why),
+    }
+}
+
+@derive(std.Json)
+priv struct Shown {
+    issuer: str,
+    subject: str,
+    email: Option<str>,
+    email_verified: bool,
+    preferred_username: Option<str>,
+    name: Option<str>,
+}
+
+priv fn shown(p: bs.oidc.Person) -> Shown {
+    Shown {
+        issuer: p.issuer.clone(),
+        subject: p.subject.clone(),
+        email: p.email.clone(),
+        email_verified: p.email_verified,
+        preferred_username: p.preferred_username.clone(),
+        name: p.name.clone(),
+    }
+}

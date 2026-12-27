@@ -4,6 +4,7 @@ Package {
     src: "src"
     entry: "bs.main"
     deps: [
+        Dep { name: "copenssl", caps: [], allow_ffi: true }
         Dep { name: "csqlite", caps: [.Clock], allow_ffi: true }
         Dep { name: "httpd", caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler], allow_ffi: true }
         Dep { name: "sql", source: .Blood, caps: [.Clock] }

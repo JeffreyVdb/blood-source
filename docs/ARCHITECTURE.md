@@ -13,6 +13,7 @@ One process, one binary, one data directory. What to build when is in [PLAN.md](
 |---|---|
 | `workspace.blood` | Members, the pinned compiler, capability grants. `package.lock` pins Blood's own packages. |
 | `pkg/csqlite/` | The official SQLite C library, compiled in, as an `sql.Db` layer. The only place that calls SQLite. Knows nothing of Blood Source. |
+| `pkg/copenssl/` | The system's OpenSSL, loaded with `dlopen` when the program runs: random values, hashes, signatures, HTTPS requests. Knows nothing of Blood Source. |
 | `pkg/httpd/` | HTTP server with blocking handlers and streamed bodies, on the parser and router of Blood's `http`. Knows nothing of Blood Source. |
 | `server/` | The program: package `blood_source`, namespace `bs`. |
 | `web/` | Web interface: SolidJS and Vite. Its build is packed into the binary. |
@@ -38,6 +39,7 @@ In `server/src/`, one directory per namespace:
 | `bs.identify` | Turns a credential into the subject that `bs.access` asks about | 2 |
 | `bs.secrets` | Random values, hashes, passwords | 2 |
 | `bs.db`, `bs.events` | Transactions and pages for services, and the record of what happened | 2 |
+| `bs.oidc` | The conversation with an OpenID Connect provider. It keeps nothing about a sign-in and knows no accounts | 2 |
 
 ## Rules
 
@@ -88,7 +90,7 @@ Only the holder of `lock` writes. Another process may open the database for read
 
 ## Start and stop
 
-`serve` opens its port first, then the store, and answers only after that. So a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
+`serve` loads OpenSSL and opens its port first, then the store, and answers only after that. So a missing OpenSSL, a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
 
 After an I/O error or damage in the file the database stops writing until the next start. `/readyz` then answers 503, `ready` is false in the status, and the log says why, once. `/healthz` stays 200, because a restart by a supervisor does not repair a disk.
 

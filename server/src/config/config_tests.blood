@@ -221,3 +221,40 @@ test "a secret given twice, or by a file that is not there, is a mistake" {
         assert twice.len() == 1 && twice[0].contains("given twice") && !twice[0].contains("hunter2")
     }
 }
+
+test "a provider needs its three settings and the public address, and only then is there one" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        assert load(Input {})?.config.oidc is .None
+        assert mistakes_in_file("[oidc]\nname = 'Work'")? == ""
+        let whole = "[oidc]\nissuer = 'https://id.example.com/a/'\nclient_id = 'forge'\nclient_secret = 'hunter2'\n"
+        let alone = mistakes_in_file(whole)?
+        assert alone.starts_with("public_url must be set too.") && std.text.lines(alone).len() == 1
+        assert mistakes_in_file("public_url = 'https://git.example.com'\n$whole")? == ""
+        let loaded = load(Input {})?
+        let .Some(oidc) = loaded.config.oidc else {
+            assert false
+            return
+        }
+        assert oidc.issuer == "https://id.example.com/a/" && oidc.client_id == "forge" && oidc.client_secret == "hunter2"
+        assert oidc.name == "Single sign-on" && oidc.ca_file is .None
+        for s in loaded.shown { assert !s.value.contains("hunter2") && (s.key != "oidc.client_secret" || s.value == "(hidden)") }
+        let part = mistakes_in_file("[oidc]\nclient_id = 'forge'\nca_file = '/ca.pem'")?
+        assert part.starts_with("oidc.issuer and oidc.client_secret must be set too.") && std.text.lines(part).len() == 1
+    }
+}
+
+test "a secret file that is missing is one mistake, not two" {
+    provide { std.sys.Env.Test, std.sys.MemFs } {
+        let said = mistakes_in_file("public_url = 'https://a.example'\n[oidc]\nissuer = 'https://b.example'\nclient_id = 'c'\nclient_secret_file = '/nowhere'")?
+        assert std.text.lines(said).len() == 1 && said.contains("oidc.client_secret_file") && said.contains("does not exist")
+    }
+}
+
+test "the provider is reached over https only" {
+    for good in ["https://id.example.com", "https://id.example.com:8443/realms/a/", "https://[::1]:1/", ""] { assert read_issuer(good) == Result<str, str>.Ok(good.clone()) }
+    for bad in ["http://id.example.com", "HTTPS://id.example.com", "id.example.com", "https://", "https://u:p@a", "https://a?b", "https://a/#b", "https://a b", "https://a\n", "https:\\\\a", "https://é.example"] {
+        assert read_issuer(bad).is_err()
+    }
+    assert read_ca_file("ca.pem").is_err() && read_ca_file("") == Result<Option<str>, str>.Ok(.None)
+    assert read_words("a\nb", 9).is_err() && read_words(" a", 9).is_err() && read_words("abc", 2).is_err()
+}
