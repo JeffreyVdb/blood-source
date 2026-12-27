@@ -97,7 +97,10 @@ def on_an_example(groups, check, before_last, kind=example.Example, **example_of
                     before_last()
                 if not files:
                     continue
-                words = ["node", "--test", "--test-concurrency=2", "--test-reporter=spec", *files]
+                # Run one browser test file at a time against this server (each file already runs
+                # multiple tabs concurrently); overlapping two files on 4-vCPU runners can starve
+                # browse's 500 ms image-sizing budget in source.mjs.
+                words = ["node", "--test", "--test-concurrency=1", "--test-reporter=spec", *files]
                 done = subprocess.run(words, env=env, timeout=300, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8")
                 print(done.stdout, flush=True)
                 failed |= done.returncode != 0
