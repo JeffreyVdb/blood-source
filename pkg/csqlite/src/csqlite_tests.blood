@@ -640,3 +640,56 @@ test "check looks at foreign keys itself, and lists a hundred at most" {
         assert found.len() == 100 && found[0] == "table child, row 1 refers to a missing row in items"
     }
 }
+
+test "commits that change a watched table are news, and nothing else is" {
+    provide { std.sys.Host, Sys, std.tasks.PoolTasks } {
+        let tmp = std.r#test.TempDir.with_prefix("csqlite")?
+        defer { tmp.close()? }
+        let pool = Pool.open(tmp.join("bell.db")?, .{ readers: 1 })?
+        defer Pool.close(move pool)
+        pool.watch(0, "items")?
+        pool.watch(3, "others")?
+        assert (try pool.watch(3, "more")).is_err() && (try pool.watch(16, "more")).is_err()
+        let db = pool.handle()
+        provide { On(db) } {
+            setup()?
+            sql.exec_script("CREATE TABLE others(id INTEGER PRIMARY KEY) STRICT; CREATE TABLE quiet(id INTEGER PRIMARY KEY) STRICT;")?
+            assert db.heard(9) == 0
+            // A statement of its own, one with RETURNING, a transaction and a script.
+            let _ = add("one")?
+            assert db.heard(1) == 1 && db.heard(8) == 0
+            let _ = sql"INSERT INTO items(name) VALUES('two') RETURNING id, name".returning_one<Item>()?
+            assert db.heard(1) == 2
+            let tx = sql.Db.begin(.Immediate)?
+            provide { sql.InTx(tx) } {
+                for name in ["three", "four"] { let _ = add(name)? }
+                let _ = sql"INSERT INTO others VALUES(1)".exec()?
+                assert db.heard(9) == 2
+            }
+            sql.Db.commit(tx)?
+            assert db.heard(1) == 3 && db.heard(8) == 1 && db.heard(9) == 4
+            sql.exec_script("DELETE FROM items WHERE name = 'four'; UPDATE items SET name = 'five' WHERE name = 'three';")?
+            assert db.heard(1) == 4
+            // What changed nothing, what failed, and what was rolled back.
+            let _ = sql"INSERT INTO quiet VALUES(1)".exec()?
+            let _ = sql"DELETE FROM items WHERE id = 99".exec()?
+            assert error_of(try add("one")) == .Some(.UniqueViolation)
+            let given_up = sql.Db.begin(.Immediate)?
+            provide { sql.InTx(given_up) } { let _ = add("six")? }
+            sql.Db.rollback(given_up)?
+            assert count_items()? == 3 && db.heard(9) == 5
+            db.ring(8)
+            assert db.heard(1) == 4 && db.heard(9) == 6
+            // News that came before the wait ends it, and so does news from another thread.
+            assert db.listen(1, 3, 60_000) == 4
+            assert db.listen(1, 4, 20) == 4
+            // Whichever of the two is first, the wait ends.
+            let heard = scope {
+                let waiting = fork { db.listen(1, 4, 20_000) }
+                let added = try add("seven")
+                (std.tasks.Task.join_ok(move waiting), added.is_ok())
+            }
+            assert heard == (5, true)
+        }
+    }
+}

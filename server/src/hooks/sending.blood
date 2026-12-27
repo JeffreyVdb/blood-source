@@ -1,0 +1,214 @@
+/// Sending one delivery. `bs.tasks` calls it, and calls it again when it says so.
+namespace bs.hooks
+
+/// How long to wait after each try that did not work. After the last one it counts as failed.
+priv const DISTANCES: [i64; 6] = [bs.db.MINUTE, 5 * bs.db.MINUTE, 30 * bs.db.MINUTE, 120 * bs.db.MINUTE, 360 * bs.db.MINUTE, 720 * bs.db.MINUTE]
+/// For everything together, and for reaching the host.
+priv const TIME_MS: u32 = 10_000
+priv const REACH_MS: u32 = 5000
+/// What is kept of an answer, in bytes.
+priv const MOST_BODY: u64 = 8192
+priv const MOST_HEADERS: u64 = 4096
+/// When all turns at a host are taken.
+priv const TURN_MS: i64 = 2000
+/// After the database did not work.
+priv const BROKEN_AGAIN_MS: i64 = bs.db.MINUTE
+
+/// A delivery with its webhook as it is now.
+@derive(sql.Row)
+priv struct Letter {
+    id: i64, uuid: str, event: str, payload: str, state: str, attempts: i64, by_person: bool,
+    hook: i64, repository_id: Option<i64>, account_kind: Option<str>, kind: str, url: str, method: str, content_type: str,
+    secret: Option<str>, authorization: Option<str>, is_active: bool,
+}
+
+pub bundle Sending = { sql.Db, std.sys.Clock, std.Log, bs.secrets.Vault, copenssl.Sys, Wire, Pace }
+
+/// Sends the delivery that `w` is about, once.
+///
+/// Whatever happens, it can be called again: one that is over is not sent any more, and one that a crash
+/// cut short goes out with the same uuid.
+pub fn deliver(w: bs.tasks.Work) -> bs.tasks.Outcome needs { Sending } {
+    let id = std.num.parse_i64(w.subject) ?? 0
+    match try send_letter(id) {
+        .Ok(outcome) => outcome,
+        // Nothing is lost: it still waits.
+        .Err(e) => .Again { at: bs.db.now() + BROKEN_AGAIN_MS, reason: e.code().message() },
+    }
+}
+
+priv fn send_letter(id: i64) -> bs.tasks.Outcome needs { Sending } fails { bs.work.Failure } {
+    let found = bs.work.first<Letter>(sql"SELECT d.id, d.uuid, d.event, p.content AS payload, d.state, d.attempts, (d.event_id IS NULL OR d.repeats IS NOT NULL) AS by_person,
+            h.id AS hook, h.repository_id, (SELECT a.kind FROM accounts a WHERE a.id = h.account_id) AS account_kind, h.kind, h.url, h.method, h.content_type,
+            hex(h.secret) AS secret, hex(h.authorization) AS authorization, h.is_active
+        FROM webhook_deliveries d JOIN webhooks h ON h.id = d.webhook_id JOIN webhook_payloads p ON p.id = d.payload_id WHERE d.id = $id")?
+    // The webhook was deleted, and its log with it.
+    let .Some(l) = move found else { return .Done }
+    if l.state != "waiting" { return .Done }
+    if !l.is_active && !l.by_person { return give_up(l, "The webhook was switched off before this could be sent.")? }
+    let .Some(place) = read_url(l.url) else { return give_up(l, "The address of the webhook cannot be used.")? }
+    if !Wire.enter(place.host, bs.db.now(), l.by_person && l.attempts == 0) { return .Later { at: bs.db.now() + TURN_MS } }
+    let answered = true
+    let done = try try_once(l, place, mut answered)
+    Wire.leave(place.host, bs.db.now(), answered)
+    done?
+}
+
+/// `answered` becomes false if the host did not.
+priv fn try_once(l: Letter, place: Place, mut answered: bool) -> bs.tasks.Outcome needs { Sending } fails { bs.work.Failure } {
+    let secret = open_secret(l.secret, secret_of(l.hook)) catch { bs.secrets.Sealed { reason } => return give_up(l, reason)? }
+    let authorization = open_secret(l.authorization, authorization_of(l.hook)) catch { bs.secrets.Sealed { reason } => return give_up(l, reason)? }
+    let headers = headers_of(l, secret)?
+    let shown = std.text.join(["${h.0}: ${h.1}" for h in headers], "\n")
+    if authorization != "" {
+        headers.push(("Authorization", authorization))
+        shown.push("\nAuthorization: (hidden)")
+    }
+    // Counted before it goes out, so that a crash in between counts too.
+    let begin = bs.db.now()
+    let attempt = l.attempts + 1
+    let _ = bs.work.run(sql"UPDATE webhook_deliveries SET attempts = $attempt, tried_at = $begin, url = ${l.url}, method = ${l.method}, request_headers = $shown,
+        status = NULL, took_ms = NULL, answer_headers = '', answer_body = '', problem = '' WHERE id = ${l.id}")?
+    let clock = std.sys.Clock.now()
+    let answer = send_to(l, place, headers)
+    answered = !answer.is_silent
+    let took = ((std.sys.Clock.now() - clock) / 1_000_000).to_i64()
+    let (problem, is_final): (str, bool) = match answer.problem { .None => ("", true), .Some(p) => (p.clone(), answer.is_final) }
+    let now = bs.db.now()
+    let is_over = is_final || attempt.to_u64() > DISTANCES.len()
+    let state = if problem == "" { "done" } else if is_over { "failed" } else { "waiting" }
+    let finished: Option<i64> = if state == "waiting" { .None } else { .Some(now) }
+    let _ = bs.work.run(sql"UPDATE webhook_deliveries SET state = $state, finished_at = $finished, status = ${answer.status}, took_ms = $took,
+        answer_headers = ${answer.headers}, answer_body = ${answer.body}, problem = $problem WHERE id = ${l.id}")?
+    if state == "waiting" { return .Again { at: now + Pace.wait(DISTANCES[std.num.clamp<i64>(attempt - 1, 0, 5).to_u64()]), reason: problem } }
+    // The log of the webhook has the reason. For `bs.tasks` the work is done: nobody else has to look at it.
+    .Done
+}
+
+/// Writes down that it is not sent at all, and why.
+priv fn give_up(l: Letter, reason: str) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock, std.Log } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    let _ = bs.work.run(sql"UPDATE webhook_deliveries SET state = 'failed', finished_at = $now, url = ${l.url}, method = ${l.method}, problem = $reason WHERE id = ${l.id}")?
+    std.Log.log(.Warn, "hooks", "a webhook was not sent", [.Int("webhook", l.hook), .Int("delivery", l.id), .Str("reason", reason)])
+    .Done
+}
+
+priv fn open_secret(sealed: Option<str>, what: str) -> str needs { bs.secrets.Vault } fails { bs.secrets.Sealed } {
+    let .Some(text) = sealed else { return "" }
+    // Without a secret, `hex` gives nothing rather than NULL.
+    if text == "" { return "" }
+    bs.secrets.Vault.unseal(unhex(text), what)?
+}
+
+priv fn unhex(text: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for i in 0..text.len() / 2 { out.push(((std.enc.hex_nibble(text.byte(2 * i)) ?? 0) << 4) | (std.enc.hex_nibble(text.byte(2 * i + 1)) ?? 0)) }
+    out
+}
+
+/// The headers that receivers of Gitea, Forgejo, Gogs and GitHub look for. The signatures are over the
+/// JSON, also when it is sent as a form.
+priv fn headers_of(l: Letter, secret: str) -> Vec<(str, str)> needs { copenssl.Sys } fails { bs.work.Failure } {
+    let group = group_of(l.event)
+    let place = if l.repository_id is .Some(_) { "repository" } else if l.account_kind is .Some(kind) { if kind == "organisation" { "organization" } else { "user" } } else { "system" }
+    let out: Vec<(str, str)> = [("User-Agent", "Blood-Source"), ("Accept", "*/*")]
+    if l.method == "POST" { out.push(("Content-Type", if l.content_type == "form" { "application/x-www-form-urlencoded" } else { "application/json" })) }
+    for brand in ["Forgejo", "Gitea", "Gogs", "GitHub"] {
+        out.push(("X-$brand-Delivery", l.uuid.clone()))
+        out.push(("X-$brand-Event", group.clone()))
+        out.push(("X-$brand-Event-Type", l.event.clone()))
+    }
+    for brand in ["Gitea", "GitHub"] { out.push(("X-$brand-Hook-Installation-Target-Type", place.clone())) }
+    if secret != "" {
+        let long = std.enc.hex_str(signed(try copenssl.hmac_sha256(secret, l.payload))?)
+        for brand in ["Forgejo", "Gitea", "Gogs"] { out.push(("X-$brand-Signature", long.clone())) }
+        out.push(("X-Hub-Signature-256", "sha256=$long"))
+        out.push(("X-Hub-Signature", "sha1=${std.enc.hex_str(signed(try copenssl.hmac_sha1(secret, l.payload))?)}"))
+    }
+    out
+}
+
+priv fn signed(move r: Result<std.bytes.Bytes, copenssl.Failure>) -> std.bytes.Bytes fails { bs.work.Failure } {
+    match move r { .Ok(b) => b, .Err(f) => fail bs.work.Failure.Git { reason: "OpenSSL cannot sign: ${f.why}" } }
+}
+
+/// `text` for a form or a query.
+priv fn escaped(text: str) -> str {
+    let digits = "0123456789ABCDEF"
+    let out: Vec<u8> = []
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if std.text.is_ascii_alnum(c) || c == '-' || c == '_' || c == '.' || c == '~' {
+            out.push(c)
+        } else {
+            out.push('%')
+            out.push(digits.byte((c >> 4).to_u64()))
+            out.push(digits.byte((c & 15).to_u64()))
+        }
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// What came of one try. Without a problem it arrived.
+priv struct Answer {
+    status: Option<i64> = .None,
+    headers: str = "",
+    body: str = "",
+    problem: Option<str> = .None,
+    /// Trying again does not help.
+    is_final: bool = false,
+    /// The host was tried, and nothing came back.
+    is_silent: bool = false,
+}
+
+priv fn send_to(l: Letter, place: Place, headers: Vec<(str, str)>) -> Answer needs { Wire, std.sys.Clock } {
+    let end = std.sys.Clock.now() + TIME_MS.to_u64() * 1_000_000
+    let addresses = find_place(place, REACH_MS) catch {
+        NoWay.Internal => return Answer {
+            problem: .Some("${place.host} leads to an internal address, and webhooks may not go there. Whoever runs the server can allow it with webhooks.allowed_hosts."), is_final: true,
+        },
+        NoWay.Lookup(f) => return Answer { problem: .Some("The host ${place.host} cannot be looked up: ${f.why}.") },
+    }
+    let target = place.target.clone()
+    if l.method == "GET" { target.push("${if target.contains("?") { "&" } else { "?" }}payload=${escaped(l.payload)}") }
+    let body = if l.method == "GET" { "" } else if l.content_type == "form" { "payload=${escaped(l.payload)}" } else { l.payload.clone() }
+    let trouble = ""
+    for ip in addresses {
+        let now = std.sys.Clock.now()
+        if now >= end { break }
+        let left = ((end - now) / 1_000_000).to_u32()
+        let request = copenssl.Request {
+            method: if l.method == "GET" { .Get } else { .Post }, secure: place.is_secure, host: place.host.clone(), address: .Some(ip), port: place.port,
+            target: target.clone(), headers: headers.clone(), body: body.clone(),
+        }
+        match try Wire.send(request, copenssl.Limits { time_ms: std.num.max(left, 1), connect_ms: std.num.min(std.num.max(left, 1), REACH_MS), max_body: MOST_BODY, any_body: true }) {
+            .Ok(reply) => return read_answer(reply),
+            .Err(f) => {
+                trouble = f.why
+                // Only when nothing was sent there: otherwise it could arrive twice.
+                if f.kind != .Connect { break }
+            },
+        }
+    }
+    Answer { is_silent: true, problem: .Some(if trouble == "" { "There was no answer in time." } else { "There was no answer: ${bs.system.without_hazards(trouble)}." }) }
+}
+
+priv fn read_answer(reply: copenssl.Reply) -> Answer {
+    let lines: Vec<str> = []
+    let size: u64 = 0
+    for h in reply.headers {
+        size += h.0.len() + h.1.len() + 3
+        if size > MOST_HEADERS { break }
+        lines.push("${h.0}: ${h.1}")
+    }
+    let bytes = reply.body.view_of()
+    let body = std.text.from_utf8_lossy(bytes[0..std.num.min(bytes.len(), MOST_BODY)])
+    let problem: Option<str> = if reply.status >= 200 && reply.status < 300 {
+        .None
+    } else if reply.status >= 300 && reply.status < 400 && reply.header("location") is .Some(to) {
+        .Some("The answer was a redirect to ${bs.system.without_hazards(to[0..std.num.min(to.len(), 500)].clone())}, and redirects are not followed.")
+    } else {
+        .Some("The answer had the status ${reply.status}.")
+    }
+    Answer { status: .Some(reply.status.to_i64()), headers: std.text.join(lines, "\n"), body, problem }
+}

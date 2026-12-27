@@ -177,8 +177,10 @@ priv fn drop_job(move j: Job) needs { std.sys.Net } {
 
 /// Doors have the numbers below this one, connections those from it on.
 priv const FIRST_SLOT: u64 = 16
-/// How often it looks at deadlines and whether to stop.
+/// How often it looks at deadlines while it has any, and at the sessions when the server stops.
 priv const TICK_NS: u64 = 200_000_000
+/// How long it sleeps when nobody waits. A connection and the stopper wake it.
+priv const QUIET_NS: u64 = 60_000_000_000
 /// How many connections of one socket it accepts before it looks at others again.
 priv const ACCEPT_TURN: u64 = 64
 
@@ -197,15 +199,25 @@ priv fn attend(move doors: Vec<Door>, hub: Hub, state: std.sync.Shared<State>, s
     for i in 0..doors.len_linear() {
         std.sys.Poll.register_fd(mut poll, doors[i].fd.borrow(), doors[i].purpose.token(), std.sys.Interest.of(.Readable)) ?? ()
     }
+    // Without it, stopping would only take longer to be noticed.
+    let quiet_ns = match try std.sys.Poller.waker(mut poll, std.sys.WAKE_TOKEN) {
+        .Ok(waker) => {
+            stopper.wake_at_stop(waker)
+            waker.release()
+            QUIET_NS
+        },
+        .Err(_) => TICK_NS,
+    }
     let events: Vec<std.sys.PollEvent> = []
     let drain_until: Option<u64> = .None
     let last_until: Option<u64> = .None
     loop {
+        let is_quiet = !stopper.is_stopping() && !anybody_waits(slots)
         // An interrupted or failed wait is only an early turn.
-        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(TICK_NS)) ?? 0
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(if is_quiet { quiet_ns } else { TICK_NS })) ?? 0
         let now = std.sys.Clock.now()
         for ev in events {
-            if ev.token.raw >= FIRST_SLOT {
+            if ev.token.raw >= FIRST_SLOT && ev.token.raw != std.sys.WAKE_TOKEN.raw {
                 listen_to(mut poll, mut slots, ev.token.raw - FIRST_SLOT, hub, state, limits)
                 continue
             }
@@ -289,6 +301,11 @@ priv fn may_enter(door: Door, fd: std.os.Fd) -> bool needs { std.os.Libc, std.Lo
     let uid = peer.uid()
     if uid == 0 || uid == (std.os.current_euid() ?? 0) || door.others.contains(uid) { return true }
     std.Log.log(.Warn, "link", "refused a user", [.Str("socket", door.path), .Uint("uid", uid.to_u64())])
+    false
+}
+
+priv fn anybody_waits(slots: Vec<Option<Waiting>>) -> bool {
+    for i in 0..slots.len_linear() { if slots[i] is .Some(_) { return true } }
     false
 }
 

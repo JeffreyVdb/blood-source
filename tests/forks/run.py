@@ -110,6 +110,8 @@ class Copies(Case):
         gone = w.directory(made)
         w.server.stop()
         self.change(w, f"UPDATE repositories SET purge_after = 1 WHERE id = {made}")
+        # The clean-up comes every hour, and here at once.
+        self.change(w, "UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
         w.start()
         end = time.monotonic() + 30
         while gone.exists() or w.query("SELECT 1 FROM repositories WHERE id = ?", made):

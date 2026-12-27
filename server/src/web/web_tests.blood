@@ -72,7 +72,8 @@ priv fn ask_in(r: httpd.Request, db: bs.store.Handle, data: str) -> httpd.Reply 
     httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.vcs.Host,
 } fails { http.RouteConflict } {
     let setup = Setup { data: data.clone() }
-    provide { NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(8_388_608), Site(db, setup) } { r.send()? }
+    provide { NoProvider, bs.vcs.Engine.Of(usual_git()), bs.vcs.Git, bs.repositories.Locks.Live, bs.pushes.Underway.Live, bs.browse.Cache.Live(8_388_608), NoVault, NoWire,
+        NoPayloads, Site(db, setup) } { r.send()? }
 }
 
 test "answers on a real store" {
@@ -143,6 +144,25 @@ priv layer NoDatabase: sql.Db {
     fn rollback(_id: u64) fails { sql.Error } { fail sql.Error.Busy }
 }
 
+/// What the webhooks of a site in memory need. Nothing is sent from it.
+pub layer NoVault: bs.secrets.Vault {
+    fn seal(_: str, _: str) -> Vec<u8> fails { bs.secrets.Sealed } { fail bs.secrets.Sealed { reason: "" } }
+    fn unseal(_: [u8], _: str) -> str fails { bs.secrets.Sealed } { fail bs.secrets.Sealed { reason: "" } }
+}
+
+pub layer NoWire: bs.hooks.Wire {
+    fn allowed() -> bs.config.Hosts { bs.config.Hosts { names: [], networks: [] } }
+    fn look_up(_: str, _: u32) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } { fail copenssl.Failure { kind: .Lookup, why: "" } }
+    fn send(_: copenssl.Request, _: copenssl.Limits) -> copenssl.Reply fails { copenssl.Failure } { fail copenssl.Failure { kind: .Connect, why: "" } }
+    fn enter(_: str, _: i64, _: bool) -> bool { true }
+    fn leave(_: str, _: i64, _: bool) { () }
+}
+
+pub layer NoPayloads: bs.hooks.Payloads {
+    fn of_event(_: bs.events.Event) -> Vec<bs.hooks.Parcel> fails { bs.work.Failure } { [] }
+    fn of_test(_: i64, _: Option<i64>, _: str) -> bs.hooks.Parcel fails { bs.work.Failure } { fail bs.work.Failure.NotFound }
+}
+
 /// The routes of `bs.web` with a database that does not answer.
 priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std.sys.Clock, bs.secrets.Secrets, Shared, bs.ops.Disk } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -156,11 +176,11 @@ priv layer SiteDown: httpd.Site needs { httpd.Io, bs.assets.Packed, std.Log, std
             bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new("/")), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In("/"), bs.activity.Activity.Live,
             bs.people.People.Live,
-            bs.oversight.Oversight.Live,
+            bs.oversight.Oversight.Live, bs.tasks.Tasks.Live,
             // Reviews.
             bs.reviews.Reviews.Live,
             bs.protection.Protections.Live, bs.statuses.Statuses.Live,
-            bs.repositories.Copies.On(bs.store.Layout.new("/nonexistent")), bs.forks.Forks.Live,
+            bs.repositories.Copies.On(bs.store.Layout.new("/nonexistent")), bs.forks.Forks.Live, NoVault, NoWire, NoPayloads, bs.hooks.Hooks.Live,
             // The board, references and templates.
             bs.board.Board.Live,
             bs.references.References.Live,

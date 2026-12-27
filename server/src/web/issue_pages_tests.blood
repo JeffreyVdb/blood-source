@@ -104,7 +104,7 @@ test "a list of issues is what its address says" {
         assert for_dave.contains("\"writers\":[]") && for_dave.contains("late, very") && for_dave.contains("\"assignees\":[{\"name\":\"erin\"")
         assert expect(t, v.erin, "GET", "$OWN_VAULT/issue-choices", "", 200)?.contains("\"writers\":[{")
         assert expect(t, v.dave, "GET", "$OWN_VAULT/find-issues?q=bug", "", 200)? == r#"{"issues":[{"number":4,"title":"Only a bug","merge":false,"state":"closed"}]}"#
-        assert field(expect(t, v.dave, "GET", "$OWN_VAULT/find-issues?q=4", "", 200)?, "number") == "4" && times(expect(t, v.dave, "GET", "$OWN_VAULT/find-issues", "", 200)?, "number") == 6
+        assert field(expect(t, v.dave, "GET", "$OWN_VAULT/find-issues?q=5", "", 200)?, "number") == "5" && times(expect(t, v.dave, "GET", "$OWN_VAULT/find-issues", "", 200)?, "number") == 6
 
         // The page for a new one takes labels, milestone and people from the address of whoever may choose them.
         let query = "/bob/vault/issues/new?labels=BUG,$late,nothing&milestone=one&assignees=erin,carol"

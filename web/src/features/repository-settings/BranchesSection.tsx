@@ -10,7 +10,7 @@ import { createAct } from '../settings/act';
 import { Confirm, NotOffered, Part } from '../settings/parts';
 import { repoApi } from './api';
 import { RuleForm } from './RuleForm';
-import { moved, whoOf } from './rules';
+import { canMove, moved, whoOf } from './rules';
 
 /** The rules for branches that not everybody who may write can do everything with. */
 export default function BranchesSection(props: { data: BranchesData }) {
@@ -21,6 +21,7 @@ export default function BranchesSection(props: { data: BranchesData }) {
   let box!: HTMLDivElement;
   const repo = () => props.data.repo;
   const rules = () => props.data.rules;
+  const names = () => rules().map(({ rule_name }) => rule_name);
   const at = () => `${repoApi(repo())}/branch_protections`;
   const show = (id: number | undefined) => {
     const before = open();
@@ -92,7 +93,7 @@ export default function BranchesSection(props: { data: BranchesData }) {
                             >
                               {(close) => (
                                 <>
-                                  <Show when={index() > 0}>
+                                  <Show when={canMove(names(), index(), -1)}>
                                     <button
                                       type="button"
                                       onClick={() => {
@@ -103,7 +104,7 @@ export default function BranchesSection(props: { data: BranchesData }) {
                                       {t.moveUp}
                                     </button>
                                   </Show>
-                                  <Show when={index() < rules().length - 1}>
+                                  <Show when={canMove(names(), index(), 1)}>
                                     <button
                                       type="button"
                                       onClick={() => {

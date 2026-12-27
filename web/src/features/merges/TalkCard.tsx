@@ -34,6 +34,8 @@ export function TalkCard(props: {
   const [isAnswering, setAnswering] = createSignal(false);
   const { run, busy, error } = createAct();
   let card!: HTMLElement;
+  /** Something is left that can be answered. */
+  const isLiving = () => props.talk.comments.some((said) => !said.deleted);
   const isOpen = () => wantsOpen() ?? !props.talk.resolved;
   const at = () => `${props.here.api()}/conversations/${props.talk.id}`;
   /** Where these lines are now, or where they were. */
@@ -121,7 +123,7 @@ export function TalkCard(props: {
             when={isAnswering()}
             fallback={
               <>
-                <Show when={props.here.may().review && !props.talk.pending}>
+                <Show when={props.here.may().review && !props.talk.pending && isLiving()}>
                   <button class="button quiet" type="button" onClick={() => setAnswering(true)}>
                     {t.answer}
                   </button>

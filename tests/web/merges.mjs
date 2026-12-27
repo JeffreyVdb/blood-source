@@ -315,9 +315,10 @@ describe("conversations at lines", { concurrency: 4 }, () => {
       assert.equal(await page.locator(".talk-new").count(), 0);
 
       await visit(other, at("talk-here"));
-      const there = other
-        .locator(".talk")
-        .filter({ hasText: "Is this the third one?" });
+      const id = (await talks("talk-here")).find(
+        ({ comments }) => comments[0].body === "Is this the third one?",
+      ).id;
+      const there = other.locator(`#conversation-${id}`);
       await button(there, "Reply").click();
       await there.locator("textarea").fill("It is.");
       await button(there, "Reply").click();
@@ -708,7 +709,7 @@ describe("one merge request", { concurrency: 4 }, () => {
       await button(page, "Choose labels").click();
       await page.getByRole("checkbox", { name: /^bug/ }).click();
       await page.keyboard.press("Escape");
-      await facts.locator(".chip", { hasText: "bug" }).waitFor();
+      await facts.locator("a.chip", { hasText: "bug" }).waitFor();
       await button(page, "Take it on").click();
       await facts.getByText("Ada Fox").first().waitFor();
       await button(page, "Choose a milestone").click();
@@ -771,7 +772,9 @@ describe("settings", { concurrency: 4 }, () => {
       await says(page, "No branch is protected.");
       await button(page, "Protect a branch").click();
       await page.getByLabel("Branch or pattern").fill("main");
-      await page.getByLabel("Who may push directly?").selectOption("listed");
+      await page
+        .getByLabel("Who may push directly?", { exact: true })
+        .selectOption("listed");
       await button(page, "Protect").click();
       await says(page, "Choose somebody below");
       await button(page, "Choose people and teams").first().click();
@@ -792,17 +795,27 @@ describe("settings", { concurrency: 4 }, () => {
       assert.deepEqual(rule.push_whitelist_usernames, ["bo"]);
       assert.deepEqual(rule.status_check_contexts, ["build", "lint"]);
       await button(page, "Change the rule for main").click();
-      await page.getByLabel("Who may push directly?").selectOption("nobody");
+      await page
+        .getByLabel("Who may push directly?", { exact: true })
+        .selectOption("nobody");
       await button(page, "Save").click();
       await says(page, "Nobody pushes directly.");
-      await button(page, "Protect a branch").click();
-      await page.getByLabel("Branch or pattern").fill("release/*");
-      await button(page, "Protect").click();
+      for (const name of ["release/*", "release/0.*"]) {
+        await button(page, "Protect a branch").click();
+        await page.getByLabel("Branch or pattern").fill(name);
+        await button(page, "Protect").click();
+        await button(page, `More for ${name}`).waitFor();
+      }
+      // A rule for one branch stays before all patterns.
       await button(page, "More for release/*").click();
+      await button(page, "Move down").waitFor();
+      assert.equal(await button(page, "Move up").count(), 0);
+      await page.keyboard.press("Escape");
+      await button(page, "More for release/0.*").click();
       await button(page, "Move up").click();
       await until(
         () => page.locator(".rules code").allTextContents(),
-        (names) => names[0] === "release/*",
+        (names) => names.join() === "main,release/0.*,release/*",
       );
       await button(page, "More for main").click();
       await button(page, "Delete the rule").filter({ visible: true }).click();
@@ -812,7 +825,7 @@ describe("settings", { concurrency: 4 }, () => {
         .click();
       await until(
         () => api("ada", "GET", "restore/branch_protections"),
-        (all) => all.length === 1,
+        (all) => all.length === 2,
       );
     },
   );

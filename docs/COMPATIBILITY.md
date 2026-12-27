@@ -124,6 +124,7 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Members | `GET orgs/{org}/members/{name}` answers outsiders 204 or 404 for public members, without the redirect to `public_members` |
 | Teams | The three roles of an organisation look like the teams `Owners`, `Writers` and `Readers`. They cannot be created, changed or deleted. A member is in exactly one. Adding somebody to a higher one moves them there, and to a lower one is answered with 409, because in Forgejo one more team never takes anything away |
 | Administrators | They cannot set passwords, or add keys to other accounts: 403 or 422. `restricted` accounts do not exist. `active: false` and `prohibit_login: true` both disable. Reading `admin/` needs `write:admin` |
+| `admin/cron` | Only tasks that do something here have a name: `git_gc_repos`, which packs all repositories. It has no `schedule`, because each repository is packed when it is due, so `next` is the time 0001-01-01. `POST admin/cron/{task}` answers 204 as soon as the task is written down, and 404 for any other name |
 | Deleting an account | Refused while it owns repositories, also with `purge`. The one who runs the server can undo it for 30 days |
 | An earlier name | 307 to the same address with the new name |
 | `users/{username}/heatmap` | Counts commits on default branches and nothing else, one entry for each day at noon in UTC, for the last 53 weeks. Private work only for those who may see it. A token also needs `read:repository`. Organisations have one too |
@@ -301,6 +302,31 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 - `html_url` ends in `#issuecomment-` and a number, which for a review is that of its entry in the timeline.
 
 Our own addresses, under `/api/blood-source/v1` and `P`: `conversations` with everything that is said at lines and where it is now, `/{id}/replies`, `/resolve` and `/unresolve`; `pending-review` for the review that one is writing; `line-comments/{id}` with `/restore`, `/revisions` and `/reactions`; `reviews/{id}` and `/revisions`.
+
+### Webhooks: what is the same, and what differs from Forgejo and Gitea
+
+Every operation on `/hooks` of both descriptions exists: for repositories, organisations, oneself and the server, with `tests` of Forgejo and `deliveries` of Gitea. An answer has the fields of both. Receivers get the headers and signatures that the documentation of both names. `tests/hooks` compares the answers with the descriptions and checks the signatures on its own. No receiver that somebody else wrote was tried yet.
+
+| Area | Difference |
+|---|---|
+| `type` | `forgejo`, `gitea` and `gogs`, which send the same. Others, such as `slack` and `telegram`, are refused with 422 by their name |
+| `events` | Those that exist here: `push`, `create`, `delete`, `fork`, `repository`, `status`, `issues`, `issue_assign`, `issue_label`, `issue_milestone`, `issue_comment`, `pull_request` and its relatives. Others, such as `wiki` and `release`, are refused with 422 by their name. Without any it is `push`. `issues` and `pull_request` bring everything of their group. The documentation does not say whether Forgejo does so too |
+| `active` | False when it is missing in `POST`, as the descriptions say |
+| `config` | `url`, `content_type`, `http_method` and `secret`. The answer has the first three. Other keys are ignored |
+| Secrets | `secret` and `authorization_header` are never shown again. The latter is always empty in answers, and goes away when only `url` changes, as Gitea's description says |
+| `branch_filter` | `*` stands for anything but `/`, `**` for anything, `{a,b}` for one of several. `?` and `[…]` are refused. It looks at pushed, new and deleted branches and tags |
+| `metadata` | Always null |
+| `admin/hooks` | Webhooks of the whole server. There are none that are copied into new repositories: `type=default` gives an empty list |
+| `tests` | Sends a push of the newest commit of `ref`. The webhook gets it whatever it asked for, also if it is off |
+| `deliveries` | The headers in `request` show that there was an `Authorization`, and not what it was |
+| Payloads | Fields that nobody can fill are there and empty. A repository looks as it does to a stranger, also in `permissions`. A push has at most 15 commits, `total_commits` counts all. New and deleted branches of one push are told one by one, at most 100 |
+| Internal addresses | Refused with 422 (`webhook-internal`), unless [`webhooks.allowed_hosts`](CONFIGURATION.md#webhooks) has them |
+
+Our own addresses, under `/api/blood-source/v1/repos/{owner}/{repo}/hooks`, have the same operations with fields of our own, and besides:
+- `has_secret`, `has_authorization`, `last_state` (`done`, `failed` or null) and `last_at` for each webhook
+- `deliveries` with `state` (`waiting`, `done`, `failed`), `attempts`, `next_at`, `took_ms`, `problem` and `repeats`
+- `POST …/{id}/tests` answers 201 with the delivery
+- `POST …/{id}/deliveries/{uuid}/repeat` sends the same again, and answers 201 with the new delivery
 
 ### Errors
 

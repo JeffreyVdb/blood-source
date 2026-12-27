@@ -45,7 +45,7 @@ Four actions of `bs.access` are new. An archived repository refuses the last thr
 
 **Editing.** `issues.version`, `timeline.version` and `line_comments.version` go up with each change of the text. A change may name the version it was made from, and gets 409 with the code `outdated` if there is a newer one. So two people never overwrite each other without noticing. The text before goes into `revisions`, which everybody may read who may read the issue. In the API a change without a version overwrites, as in Forgejo, and the revision is there to undo it.
 
-**Deleting** an issue or a comment hides it at once and purges it after 30 days. Until then whoever may delete it can bring it back.
+**Deleting** an issue or a comment hides it at once and purges it after 30 days. Until then whoever may delete it can bring it back. With a merge request that is purged go the refs that lead to its commits.
 
 **Closing** has a reason: `done`, `not-planned` or `duplicate`. An issue that is closed by a commit or merge request says by which.
 
@@ -118,7 +118,7 @@ A merge request is an issue (`is_merge`) with a row in `merge_requests`.
 
 So a merge request is merged exactly if the record says that its branch moved. If the server dies between 4 and 5, the comparison at the next start finds the moved branch and the open push, and does 5 then. If Git refused, 5 only deletes the intent. If somebody was faster in step 4, it begins again, ten times at most. With three, people who merged at the same moment got a 503 in `tests/merges/run.py`.
 
-Not only a dead server can come between 4 and 5: a full disk does too, and then the same server goes on. A merge that takes longer than half a second makes whoever waits for it compare the repository, which finishes or forgets it. Without anybody waiting, the thread does that, which looks every 15 seconds. A merge that is really under way is left alone, because the server knows its own running pushes.
+Not only a dead server can come between 4 and 5: a full disk does too, and then the same server goes on. A merge that takes longer than half a second makes whoever waits for it compare the repository, which finishes or forgets it. Without anybody waiting, the task that the merge asked for when it was announced does that, a quarter of a minute later. A merge that is really under way is left alone, because the server knows its own running pushes.
 
 Deleting the branch afterwards is a change of its own. It does not happen to the default branch, if a rule is against it, or if another open merge request needs the branch. `DELETE` and `POST /api/blood-source/v1/repos/{owner}/{repo}/pulls/{index}/branch` delete it and bring it back later. It is lost if the server dies in between, and then the branch is still there: that can be repaired with one click.
 
@@ -145,7 +145,7 @@ Deleting the branch afterwards is a change of its own. It does not happen to the
 - Numbers of comments at lines begin after 1,000,000,000,000. So they are never the number of an entry in the timeline, and an address such as `issues/comments/{id}` can tell them apart.
 - If the last verdict of an account is dismissed, it has none. An approval before it does not come back.
 - A review that was submitted cannot be deleted, only dismissed: by administrators, and by its author.
-- A comment that is deleted can come back for 30 days. If others answered it, an empty place stays where it was.
+- A comment that is deleted can come back for 30 days. If others answered it, an empty place stays where it was. A conversation of which nothing is left is only shown to those who can still bring something of it back.
 
 ## Protected branches
 
@@ -177,12 +177,21 @@ Deleting the branch afterwards is a change of its own. It does not happen to the
 
 ## Webhooks
 
-- **What is sent** is decided in the transaction that moves the consumer `hooks` in `event_consumers`: the payload goes into `webhook_deliveries` once for each event and webhook. Then a thread sends it. So a crash loses no delivery, and can only send one twice, with the same `X-Gitea-Delivery`.
-- **Signed** with HMAC-SHA-256 in `X-Hub-Signature-256`, `X-Forgejo-Signature`, `X-Gitea-Signature` and `X-Gogs-Signature`.
-- **Tried again** after 1 and 5 minutes, half an hour, 2, 6 and 12 hours if there was no answer or one that is not 2xx. Then it counts as failed, and people can repeat it. The log keeps the last 100 for each webhook, for 30 days at most.
-- **Internal addresses are refused**: loopback, link-local, private, shared (100.64/10), multicast, reserved, and all of these inside IPv6. The name is looked up once, every address in the answer is checked, and the connection goes to the address that was checked, so DNS that changes its mind in between changes nothing. Redirects are not followed. `webhooks.allowed_hosts` in the configuration names hosts and networks that are allowed all the same.
-- **The payload has only what belongs to the repository of the webhook.** Whoever may set up a webhook may read all of that. A reference from another repository is not in it.
-- **Secrets are encrypted** with AES-256-GCM and the key in `<data>/secret-key`, which the first start makes. The backup has that file. It protects a copy of the database alone, not one of the whole data directory. They are never shown again.
+`bs.hooks` reads the events, writes down what has to be sent, and sends it. `Hooks` is its service, for the API and for pages.
+
+- **What is sent** is decided in the transaction that moves the consumer `hooks` in `event_consumers`. It writes the payload into `webhook_payloads`, once for all webhooks that get the same, a row into `webhook_deliveries` for each webhook, and a task `webhook.deliver` for each row. So a crash loses no delivery, and can only send one twice, with the same `X-Gitea-Delivery`.
+- **A payload says what is there when it is made**, which is moments after the event. What was deleted until then comes without its words. Git is asked before the transaction, never in it. If it cannot say what a push brought, the push is sent without its commits.
+- **A webhook hears only of what happens after it was made or switched on again** (`since_event`). Of a push of many refs, the first 100 are told, and the log of the server says so.
+- **Signed** with HMAC-SHA-256 in `X-Hub-Signature-256`, `X-Forgejo-Signature`, `X-Gitea-Signature` and `X-Gogs-Signature`, and with HMAC-SHA-1 in `X-Hub-Signature` for old receivers. Always over the JSON, also when it is sent as a form or in the address.
+- **Tried again** after 1 and 5 minutes, half an hour, 2, 6 and 12 hours if there was no answer or one that is not 2xx. So there are seven tries. Then it counts as failed, and people can repeat it: that is a new delivery with an id of its own that names the first (`repeats`). The log keeps the last 100 for each webhook, for 30 days at most. What waits is never deleted.
+- **Not tried again:** an internal address, a secret that cannot be decrypted, and a webhook that was switched off meanwhile. The log has the reason.
+- **Limits:** 5 seconds to connect, 10 seconds in all, and 8 KB of the answer are kept. Two at once for each host. A host that did not answer is left alone for 30 seconds, and then gets one at a time until it answers, so that it does not hold up the others. What waits for that loses none of its tries.
+- **Internal addresses are refused**: loopback, link-local, private, shared (100.64/10), multicast, reserved, and all of these inside IPv6. The name is looked up when a webhook is saved and again before every try. Every address in the answer is checked, and the connection goes to one that was checked, so DNS that changes its mind in between changes nothing. Redirects are not followed. The log shows them as failed, with where they would have led. `webhooks.allowed_hosts` in the configuration names hosts and networks that are allowed all the same.
+- **The payload has only what belongs to the repository of the webhook, or what everybody may read.** Whoever may set up a webhook may read all of that. A fork or a source branch in a repository that not everybody may read is not named, and `repository.forked` with a private fork is not sent at all. Accounts look as they do to strangers.
+- **Secrets are encrypted** with AES-256-GCM and the key in `<data>/secret-key`, which the first start makes. The backup has that file. It protects a copy of the database alone, not one of the whole data directory. They are never shown again. This holds for the header `Authorization` too, which goes away when only the address changes.
+- **Not sent, because receivers have no word for it:** transferred and restored repositories, changed settings, restored comments, conversations that are resolved, reviews that are dismissed, and changed texts of reviews. A draft that becomes ready is an `edited` merge request.
+
+Whoever administers a repository sets up its webhooks, and sees their log also while it is archived. Those of an organisation belong to its owners, those of a person to that person, and those of the server to its administrators. One place can have 50.
 
 ## Events
 

@@ -111,7 +111,7 @@ priv fn play(r: Request, router: http.Router, config: Config) -> (std.bytes.Byte
     let next = converse(mut c, router, config)
     let Call { link, .. } = move c
     let Link { control, script, fd, poll, .. } = move link
-    std.sync.Shared.release(move control)
+    release_control(move control)
     if move fd is .Some(f) { impossible_fd(move f) }
     if move poll is .Some(p) { impossible_poll(move p) }
     (script.output.clone(), next)

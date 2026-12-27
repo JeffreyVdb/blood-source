@@ -23,14 +23,15 @@ const ONLY_PROGRAMS = new Set(
   bad-check-state bad-chunked-body bad-close-reason bad-date bad-direction bad-file-count bad-id
   bad-issue-sort bad-issue-state bad-issue-type bad-merge-style bad-operation bad-order
   bad-permission bad-reaction bad-ref-kind bad-rule-order bad-sort bad-update-style bad-verdict
-  date-too-early email-always-hidden field-missing fields-contradict file-exists file-too-large
-  new-branch-exists no-annotated-tag no-labels no-licence-templates no-limited-token-here
-  no-merge-patch no-mirrors no-organisation-email no-password-by-administrator no-project-workflows
-  no-pronouns no-read-only-keys no-restricted-accounts no-sudo no-team-repositories
-  no-team-reviewers no-template-repositories not-base64 not-pinned not-possible-yet not-there-yet
-  nothing-changed nul-in-message nul-in-text object-format-undecided one-board other-object-format
-  path-missing profile-always-public ref-changed-twice rule-not-enforced several-authorizations
-  token-scope-missing too-many-checks
+  bad-webhook-content-type bad-webhook-method date-too-early email-always-hidden field-missing
+  fields-contradict file-exists file-too-large new-branch-exists no-annotated-tag no-labels
+  no-licence-templates no-limited-token-here no-merge-patch no-mirrors no-organisation-email
+  no-password-by-administrator no-project-workflows no-pronouns no-read-only-keys
+  no-restricted-accounts no-sudo no-team-repositories no-team-reviewers no-template-repositories
+  not-base64 not-pinned not-possible-yet not-there-yet nothing-changed nul-in-message nul-in-text
+  object-format-undecided one-board other-object-format path-missing profile-always-public
+  ref-changed-twice rule-not-enforced several-authorizations token-scope-missing too-many-checks
+  webhook-event-unknown webhook-kind-unknown
   `.match(/\S+/g),
 );
 

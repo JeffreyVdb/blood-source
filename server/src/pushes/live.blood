@@ -218,9 +218,12 @@ priv fn insert_proposed(push: i64, wanted: [Change]) needs { sql.Db } fails { Fa
     }
 }
 
+/// When to look whether a merge was finished. It takes a few dozen milliseconds.
+priv const LOOK_AGAIN_MS: i64 = 15_000
+
 /// Writes down what the push is for, if the merge request is still what the one who merges has seen, and
 /// nobody else is merging it.
-priv fn insert_merge(repository: i64, push: i64, wanted: [Change], m: Merge) needs { sql.Db } fails { Failure } {
+priv fn insert_merge(repository: i64, push: i64, wanted: [Change], m: Merge) needs { sql.Db, std.sys.Clock } fails { Failure } {
     if wanted.len() != 1 { fail Failure.MergeChanged }
     let name = wanted[0].name.clone()
     let new = wanted[0].new.clone() ?? fail Failure.MergeChanged
@@ -230,6 +233,8 @@ priv fn insert_merge(repository: i64, push: i64, wanted: [Change], m: Merge) nee
             AND m.is_draft = 0 AND m.head_commit = ${m.head} AND 'refs/heads/' || m.base_branch = $name
             AND NOT EXISTS (SELECT 1 FROM merge_intents o WHERE o.issue_id = i.id)")?
     if written != 1 { fail Failure.MergeChanged }
+    // If this ends halfway without the server ending, because the disk is full for example, that finishes it.
+    bs.tasks.add(bs.merges.FOLLOW, "$repository", bs.db.now() + LOOK_AGAIN_MS) catch { e => fail Failure.Database(e) }
 }
 
 @derive(sql.Row)

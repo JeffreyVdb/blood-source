@@ -149,7 +149,8 @@ pub fn of(repository: i64) -> Kept needs { sql.Db } fails { bs.work.Failure } {
     }
 }
 
-priv fn summary(id: i64) -> Summary needs { sql.Db } fails { bs.work.Failure } {
+/// Asks for no rights.
+pub fn summary(id: i64) -> Summary needs { sql.Db } fails { bs.work.Failure } {
     let settings = of(id)?
     let open = sql"SELECT count(*) FROM issues WHERE repository_id = $id AND deleted_at IS NULL AND closed_at IS NULL"
     Summary {

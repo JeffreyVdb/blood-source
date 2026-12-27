@@ -92,6 +92,15 @@ export const linesOf = (text: string) => [
   ),
 ];
 
+/**
+ * Whether the rule at `at` can go one place on. The server asks a rule for one branch before any
+ * pattern, whatever their order is, so they never change places.
+ */
+export function canMove(names: string[], at: number, by: 1 | -1): boolean {
+  const [one, other] = [names[at], names[at + by]];
+  return one !== undefined && other !== undefined && one.includes('*') === other.includes('*');
+}
+
 /** The ids in their new order, with the one at `at` moved by one. */
 export function moved(ids: number[], at: number, by: 1 | -1): number[] {
   const all = [...ids];

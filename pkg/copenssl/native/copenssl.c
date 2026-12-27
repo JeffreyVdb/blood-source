@@ -21,6 +21,7 @@
 #include <errno.h>
 #include <limits.h>
 #include <netdb.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <signal.h>
@@ -231,6 +232,64 @@ int32_t cos_sha256(const uint8_t *data, size_t len, uint8_t *out, size_t cap) {
     if (api.EVP_Digest(data, len, out, &written, api.EVP_sha256(), NULL) != 1 || written != 32)
         return fail_openssl(COS_FAILED, "SHA-256 failed");
     return COS_OK;
+}
+
+/* HMAC with SHA-256, or with SHA-1 for receivers that know nothing newer. */
+int32_t cos_hmac(int32_t sha1, const uint8_t *key, size_t key_len, const uint8_t *data, size_t len, uint8_t *out, size_t cap) {
+    int code = cos_load();
+    size_t written = 0, size = sha1 ? 20 : 32;
+    if (code != COS_OK) return code;
+    if (cap != size) return fail_with(COS_USAGE, "there is not the right space for the HMAC");
+    api.ERR_clear_error();
+    if (!api.EVP_Q_mac(NULL, "HMAC", NULL, sha1 ? "SHA1" : "SHA256", NULL, key_len ? key : (const uint8_t *)"", key_len, data, len, out, cap, &written) ||
+        written != size)
+        return fail_openssl(COS_FAILED, "HMAC failed");
+    return COS_OK;
+}
+
+enum { GCM_NONCE = 12, GCM_TAG = 16 };
+
+/* AES-256-GCM. `extra` is protected but not hidden. Sealing appends the tag to `out`. Opening takes it
+ * from the end of `data`, and leaves nothing in `out` if it does not fit. */
+int32_t cos_gcm(int32_t seal, const uint8_t *key, size_t key_len, const uint8_t *nonce, size_t nonce_len, const uint8_t *extra,
+                size_t extra_len, const uint8_t *data, size_t len, uint8_t *out, size_t cap) {
+    uint8_t tag[GCM_TAG], end[GCM_TAG];
+    int part = 0, last_part = 0;
+    int code = cos_load();
+    if (code != COS_OK) return code;
+    if (key_len != 32 || nonce_len != GCM_NONCE) return fail_with(COS_USAGE, "AES-256-GCM has a key of 32 bytes and a nonce of 12");
+    if (len > INT_MAX - GCM_TAG || extra_len > INT_MAX) return fail_with(COS_USAGE, "too much to encrypt at once");
+    if (!seal && len < GCM_TAG) return fail_with(COS_SIGNATURE, "what is encrypted was cut");
+    size_t size = seal ? len : len - GCM_TAG;
+    if (cap != (seal ? size + GCM_TAG : size)) return fail_with(COS_USAGE, "there is not the right space for the result");
+    EVP_CIPHER_CTX *ctx = api.EVP_CIPHER_CTX_new();
+    if (!ctx) return fail_openssl(COS_FAILED, "cannot encrypt");
+    api.ERR_clear_error();
+    code = COS_FAILED;
+    /* The usual length of a nonce is 12. */
+    if (api.EVP_CipherInit_ex(ctx, api.EVP_aes_256_gcm(), NULL, key, nonce, seal ? 1 : 0) != 1) goto done;
+    if (!seal) {
+        memcpy(tag, data + size, GCM_TAG);
+        if (api.EVP_CIPHER_CTX_ctrl(ctx, API_CTRL_AEAD_SET_TAG, GCM_TAG, tag) != 1) goto done;
+    }
+    if (extra_len && api.EVP_CipherUpdate(ctx, NULL, &part, extra, (int)extra_len) != 1) goto done;
+    part = 0;
+    if (size && api.EVP_CipherUpdate(ctx, out, &part, data, (int)size) != 1) goto done;
+    if (part != (int)size) goto done;
+    if (api.EVP_CipherFinal_ex(ctx, end, &last_part) != 1) {
+        if (!seal) code = COS_SIGNATURE;
+        goto done;
+    }
+    if (last_part != 0) goto done;
+    if (seal && api.EVP_CIPHER_CTX_ctrl(ctx, API_CTRL_AEAD_GET_TAG, GCM_TAG, out + size) != 1) goto done;
+    code = COS_OK;
+done:
+    if (code != COS_OK && cap) memset(out, 0, cap);
+    if (code == COS_SIGNATURE) fail_with(code, "this was not encrypted with this key, or was changed");
+    if (code == COS_FAILED) fail_openssl(code, "AES-256-GCM failed");
+    api.ERR_clear_error();
+    api.EVP_CIPHER_CTX_free(ctx);
+    return code;
 }
 
 /* 1 when both are the same. The time it takes says nothing about where they differ. */
@@ -540,7 +599,7 @@ struct connection {
     int fd;
     int64_t deadline;
     SSL_CTX *ctx;
-    SSL *ssl;
+    SSL *ssl; /* NULL without TLS */
     BIO *in, *out; /* belong to ssl */
     int broken;    /* after a fatal error OpenSSL allows nothing but freeing */
 };
@@ -598,22 +657,39 @@ static int connect_any(const char *host, const char *port, int64_t deadline, int
     return fail_errno(COS_CONNECT, "cannot connect", error);
 }
 
+static int send_all(struct connection *c, const uint8_t *data, size_t len) {
+    for (size_t at = 0; at < len;) {
+        ssize_t sent = send(c->fd, data + at, len - at, MSG_NOSIGNAL);
+        if (sent > 0) {
+            at += (size_t)sent;
+        } else if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+            if (!wait_for(c->fd, POLLOUT, c->deadline)) return fail_with(COS_TIMEOUT, "the server read too slowly");
+        } else if (sent == 0 || errno != EINTR) {
+            return fail_errno(COS_CUT, "the connection was lost", sent == 0 ? EPIPE : errno);
+        }
+    }
+    return COS_OK;
+}
+
+/* Waits for something and receives it. The number of bytes, 0 at the end, or a failure below zero. */
+static int64_t receive(struct connection *c, uint8_t *out, size_t cap) {
+    for (;;) {
+        if (!wait_for(c->fd, POLLIN, c->deadline)) return -fail_with(COS_TIMEOUT, "the server did not answer in time");
+        ssize_t got = recv(c->fd, out, cap, 0);
+        if (got >= 0) return got;
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
+            return -fail_errno(COS_CUT, "the connection was lost", errno);
+    }
+}
+
 /* Sends what OpenSSL wrote. */
 static int flush(struct connection *c) {
     uint8_t block[BLOCK];
     while (api.BIO_ctrl_pending(c->out) > 0) {
         int len = api.BIO_read(c->out, block, sizeof block);
         if (len <= 0) return fail_openssl(COS_FAILED, "cannot read what is to be sent");
-        for (int at = 0; at < len;) {
-            ssize_t sent = send(c->fd, block + at, (size_t)(len - at), MSG_NOSIGNAL);
-            if (sent > 0) {
-                at += (int)sent;
-            } else if (sent < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
-                if (!wait_for(c->fd, POLLOUT, c->deadline)) return fail_with(COS_TIMEOUT, "the server read too slowly");
-            } else if (sent == 0 || errno != EINTR) {
-                return fail_errno(COS_CUT, "the connection was lost", sent == 0 ? EPIPE : errno);
-            }
-        }
+        int code = send_all(c, block, (size_t)len);
+        if (code != COS_OK) return code;
     }
     return COS_OK;
 }
@@ -621,17 +697,11 @@ static int flush(struct connection *c) {
 /* Gives OpenSSL what the server sent, and waits for at least one byte of it. */
 static int fill(struct connection *c) {
     uint8_t block[BLOCK];
-    for (;;) {
-        if (!wait_for(c->fd, POLLIN, c->deadline)) return fail_with(COS_TIMEOUT, "the server did not answer in time");
-        ssize_t got = recv(c->fd, block, sizeof block, 0);
-        if (got > 0) {
-            if (api.BIO_write(c->in, block, (int)got) != (int)got) return fail_openssl(COS_FAILED, "cannot keep what was received");
-            return COS_OK;
-        }
-        if (got == 0) return fail_with(COS_CUT, "the server closed the connection");
-        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
-            return fail_errno(COS_CUT, "the connection was lost", errno);
-    }
+    int64_t got = receive(c, block, sizeof block);
+    if (got < 0) return (int)-got;
+    if (got == 0) return fail_with(COS_CUT, "the server closed the connection");
+    if (api.BIO_write(c->in, block, (int)got) != (int)got) return fail_openssl(COS_FAILED, "cannot keep what was received");
+    return COS_OK;
 }
 
 /* Says what the end of an SSL call means that returned `result`, which was no success. COS_OK:
@@ -763,12 +833,50 @@ void cos_close(uint64_t handle) {
     free(c);
 }
 
-/* Connects to `host` and checks that it is who it says. Everything on this connection has to be
- * done within `limit_ms` from now. An empty `ca_file` means the authorities of the system. */
-int32_t cos_open(const uint8_t *host, size_t host_len, uint32_t port, const uint8_t *ca_file, size_t ca_len, uint32_t limit_ms,
-                 uint64_t *handle) {
-    char name[MAX_HOST + 1], service[8], path[PATH_MAX];
+/* The addresses of `host`, 17 bytes each: 4 or 6, and the address, with zeros behind one of IPv4.
+ * Answers how many bytes there are, or a failure below zero. An address stands for itself, in every
+ * way of writing it that the system knows, such as 0x7f.1. What does not fit into `out` is a failure. */
+int64_t cos_look_up(const uint8_t *host, size_t host_len, uint32_t limit_ms, uint8_t *out, size_t cap) {
+    char name[MAX_HOST + 1];
     int64_t deadline = now_ms() + limit_ms;
+    struct addrinfo *all = NULL;
+    size_t used = 0;
+    if (!is_host((const char *)host, host_len)) return -fail_with(COS_USAGE, "this is not a host name");
+    memcpy(name, host, host_len);
+    name[host_len] = 0;
+    if (strchr(name, ':') && !is_address(name)) return -fail_with(COS_USAGE, "this is not a host name");
+    int code = look_up(name, "80", deadline, &all);
+    if (code != COS_OK) return -code;
+    for (struct addrinfo *a = all; a; a = a->ai_next) {
+        if (a->ai_family != AF_INET && a->ai_family != AF_INET6) continue;
+        if (cap - used < 17) {
+            freeaddrinfo(all);
+            return -fail_with(COS_LOOKUP, "the host name has too many addresses");
+        }
+        memset(out + used, 0, 17);
+        if (a->ai_family == AF_INET) {
+            out[used] = 4;
+            memcpy(out + used + 1, &((const struct sockaddr_in *)(const void *)a->ai_addr)->sin_addr, 4);
+        } else {
+            out[used] = 6;
+            memcpy(out + used + 1, &((const struct sockaddr_in6 *)(const void *)a->ai_addr)->sin6_addr, 16);
+        }
+        used += 17;
+    }
+    freeaddrinfo(all);
+    if (used == 0) return -fail_with(COS_LOOKUP, "the host name has no address");
+    return (int64_t)used;
+}
+
+/* Connects to `host`, and with `secure` checks that it is who it says. Everything on this connection
+ * has to be done within `limit_ms` from now, and connecting within `connect_ms`. `address` is where to
+ * connect to if the caller has chosen that, as a plain address. Then nobody is asked for the name. An
+ * empty `ca_file` means the authorities of the system. */
+int32_t cos_open(const uint8_t *host, size_t host_len, const uint8_t *address, size_t address_len, uint32_t port, int32_t secure,
+                 const uint8_t *ca_file, size_t ca_len, uint32_t connect_ms, uint32_t limit_ms, uint64_t *handle) {
+    char name[MAX_HOST + 1], place[INET6_ADDRSTRLEN], service[8], path[PATH_MAX];
+    int64_t begin = now_ms();
+    int64_t deadline = begin + limit_ms, connected = begin + (connect_ms < limit_ms ? connect_ms : limit_ms);
     *handle = 0;
     int code = cos_load();
     if (code != COS_OK) return code;
@@ -778,6 +886,10 @@ int32_t cos_open(const uint8_t *host, size_t host_len, uint32_t port, const uint
     memcpy(name, host, host_len);
     name[host_len] = 0;
     if (strchr(name, ':') && !is_address(name)) return fail_with(COS_USAGE, "this is not a host name");
+    if (address_len >= sizeof place) return fail_with(COS_USAGE, "this is not an address");
+    memcpy(place, address, address_len);
+    place[address_len] = 0;
+    if (address_len && !is_address(place)) return fail_with(COS_USAGE, "this is not an address");
     if (ca_len) memcpy(path, ca_file, ca_len);
     path[ca_len] = 0;
     snprintf(service, sizeof service, "%u", port);
@@ -785,9 +897,9 @@ int32_t cos_open(const uint8_t *host, size_t host_len, uint32_t port, const uint
     if (!c) return fail_with(COS_FAILED, "out of memory");
     c->fd = -1;
     c->deadline = deadline;
-    code = prepare(c, name, ca_len ? path : NULL);
-    if (code == COS_OK) code = connect_any(name, service, deadline, &c->fd);
-    if (code == COS_OK) code = shake_hands(c);
+    code = secure ? prepare(c, name, ca_len ? path : NULL) : COS_OK;
+    if (code == COS_OK) code = connect_any(address_len ? place : name, service, connected, &c->fd);
+    if (code == COS_OK && secure) code = shake_hands(c);
     if (code != COS_OK) {
         char first[MESSAGE_SIZE];
         memcpy(first, last, sizeof first);
@@ -804,6 +916,11 @@ int32_t cos_open(const uint8_t *host, size_t host_len, uint32_t port, const uint
 int32_t cos_write(uint64_t handle, const uint8_t *data, size_t len) {
     struct connection *c = (struct connection *)(uintptr_t)handle;
     if (c->broken) return fail_with(COS_USAGE, "the connection has failed before");
+    if (!c->ssl) {
+        int code = send_all(c, data, len);
+        if (code != COS_OK) c->broken = 1;
+        return code;
+    }
     for (size_t at = 0; at < len;) {
         int part = len - at > BLOCK ? BLOCK : (int)(len - at);
         api.ERR_clear_error();
@@ -826,7 +943,7 @@ int32_t cos_write(uint64_t handle, const uint8_t *data, size_t len) {
 }
 
 /* The number of bytes read, at least 1, or 0 after the server said that this is all. A failure is
- * its code below zero. A connection that is cut is a failure and never the end. */
+ * its code below zero. With TLS, a connection that is cut is a failure and never the end. */
 int64_t cos_read(uint64_t handle, uint8_t *out, size_t cap) {
     struct connection *c = (struct connection *)(uintptr_t)handle;
     if (c->broken) return -fail_with(COS_USAGE, "the connection has failed before");
@@ -835,6 +952,11 @@ int64_t cos_read(uint64_t handle, uint8_t *out, size_t cap) {
         if (now_ms() >= c->deadline) {
             c->broken = 1;
             return -fail_with(COS_TIMEOUT, "the server did not finish its answer in time");
+        }
+        if (!c->ssl) {
+            int64_t got = receive(c, out, cap);
+            if (got < 0) c->broken = 1;
+            return got;
         }
         api.ERR_clear_error();
         int result = api.SSL_read(c->ssl, out, cap > INT_MAX ? INT_MAX : (int)cap);

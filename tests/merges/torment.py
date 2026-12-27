@@ -173,8 +173,8 @@ class Torment:
     def start(self):
         server = self.w.start()
         for line in server.problems():
-            assert line["msg"].startswith("repaired the record"), f"the start had a problem: {line}"
-            self.counts["changes that a start wrote down"] += line["fields"]["missing_changes"]
+            assert line["msg"].startswith(("repaired the record", "the last server ended during this task")), f"the start had a problem: {line}"
+            self.counts["changes that a start wrote down"] += line["fields"].get("missing_changes", 0)
 
     def round(self):
         self.stop.clear()

@@ -292,3 +292,16 @@ test "networks have the addresses that begin alike" {
     assert read_networks("none") is .Ok(none) && none.is_empty()
     assert read_networks("127.0.0.1,") is .Err(_)
 }
+
+test "hosts by name, by address and by network" {
+    let .Ok(h) = read_hosts("CI.example.com, *.lan.example.com, 10.1.0.0/16, ::1") else {
+        assert false
+        return
+    }
+    assert h.has_name("ci.example.com") && h.has_name("a.lan.example.com") && h.has_name("a.b.lan.example.com")
+    for name in ["example.com", "lan.example.com", ".lan.example.com", "xlan.example.com", "ci.example.com.evil.example", "x.ci.example.com", ""] { assert !h.has_name(name) }
+    assert h.has_address(std.sys.IpAddr.parse("10.1.2.3")?) && h.has_address(std.sys.IpAddr.parse("::ffff:10.1.2.3")?) && h.has_address(std.sys.IpAddr.parse("::1")?)
+    assert !h.has_address(std.sys.IpAddr.parse("10.2.0.1")?) && !h.has_address(std.sys.IpAddr.parse("127.0.0.1")?)
+    assert read_hosts("none") == .Ok(Hosts {}) && read_hosts("") == .Ok(Hosts {})
+    for bad in ["*", "*.", "a,,b", "10.1.0.0/33", "10.1.0", "http://a", "a:80", "a b", "*.*.example.com", "-a"] { assert read_hosts(bad).is_err() }
+}

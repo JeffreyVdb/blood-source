@@ -201,16 +201,19 @@ priv fn talk_shapes(call: httpd.Call, at: bs.web.At, t: bs.reviews.Talks, mut na
         if !there { all.push(Reactions { content: r.content.clone(), accounts: [name] }) }
         reactions.insert(r.line_id, all)
     }
+    let now = bs.db.now()
+    // Nobody can answer or resolve what is only there to be brought back.
+    let living = [c.thread for c in t.comments if c.deleted_at is .None]
     let out: Vec<Talk> = []
     for i in 0..t.comments.len() {
         let c = t.comments[i].clone()
         // The first comment of a conversation is the first in the list.
         if c.id == c.thread {
-            let now: Option<Now> = if c.now() is .Some(s) { .Some(Now { path: s.path.clone(), first: s.range.first, last: s.range.last }) } else { .None }
+            let spot: Option<Now> = if c.now() is .Some(s) { .Some(Now { path: s.path.clone(), first: s.range.first, last: s.range.last }) } else { .None }
             out.push(Talk {
                 id: c.id, path: c.path.clone(), side: c.side.clone(), first: c.first_line, last: c.last_line, commit: c.head_commit.clone(), base_commit: c.base_commit.clone(),
-                hunk: c.hunk.clone(), outdated: now is .None, now, resolved: c.resolved_at is .Some(_), resolved_by: names.maybe(at.who, c.resolved_by)?,
-                resolved_at: bs.web.time_or_none(c.resolved_at), can_resolve: !c.is_pending && me is .Some(_) && (t.is_author || t.may_moderate || me == .Some(c.author_id)),
+                hunk: c.hunk.clone(), outdated: spot is .None, now: spot, resolved: c.resolved_at is .Some(_), resolved_by: names.maybe(at.who, c.resolved_by)?,
+                resolved_at: bs.web.time_or_none(c.resolved_at), can_resolve: !c.is_pending && living.contains(c.thread) && me is .Some(_) && (t.is_author || t.may_moderate || me == .Some(c.author_id)),
                 pending: c.is_pending, comments: [],
             })
         }
@@ -221,7 +224,7 @@ priv fn talk_shapes(call: httpd.Call, at: bs.web.At, t: bs.reviews.Talks, mut na
         let last = out.len() - 1
         out[last].comments.push(Said {
             id: c.id, review: c.review_id, author, body: c.body.clone(), html: html[i].clone(), version: c.version, created_at: bs.web.time_text(c.created_at),
-            edited_at: bs.web.time_or_none(c.edited_at), deleted, pending: c.is_pending, can_edit: mine && !deleted, can_delete: mine && !deleted, can_restore: mine && deleted,
+            edited_at: bs.web.time_or_none(c.edited_at), deleted, pending: c.is_pending, can_edit: mine && !deleted, can_delete: mine && !deleted, can_restore: mine && c.can_return(now),
             reactions: reactions.lookup(c.id) ?? [],
         })
     }

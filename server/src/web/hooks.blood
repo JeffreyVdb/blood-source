@@ -1,6 +1,284 @@
-/// Webhooks of repositories, organisations and the server, and what they sent.
+/// Webhooks of repositories, organisations, people and the server, and what they sent. Requests and
+/// answers have the fields of Forgejo and those of Gitea. What a page needs beyond that is at our own
+/// addresses of a repository.
 namespace bs.web.hooks
 
-pub fn routes() -> Vec<bs.web.Route> { [] }
+priv const LIST: u32 = 1
+priv const CREATE: u32 = 2
+priv const GET: u32 = 3
+priv const CHANGE: u32 = 4
+priv const DELETE: u32 = 5
+priv const TEST: u32 = 6
+priv const DELIVERIES: u32 = 7
+priv const DELIVERY: u32 = 8
+priv const REPEAT: u32 = 9
+/// Whose webhooks an address speaks of is in the tens of its id.
+priv const OF_REPOSITORY: u32 = 0
+priv const OF_ORGANISATION: u32 = 1
+priv const OF_SELF: u32 = 2
+priv const OF_SERVER: u32 = 3
+/// Our own addresses.
+priv const OURS: u32 = 4
 
-pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } { () }
+pub fn routes() -> Vec<bs.web.Route> {
+    let all: Vec<bs.web.Route> = []
+    for (home, base) in [
+        (OF_REPOSITORY, "/api/v1/repos/{owner}/{repo}/hooks"), (OF_ORGANISATION, "/api/v1/orgs/{org}/hooks"), (OF_SELF, "/api/v1/user/hooks"),
+        (OF_SERVER, "/api/v1/admin/hooks"), (OURS, "/api/blood-source/v1/repos/{owner}/{repo}/hooks"),
+    ] {
+        let first = home * 10
+        all.push(bs.web.Route { method: .Get, path: base.clone(), id: first + LIST })
+        all.push(bs.web.Route { method: .Post, path: base.clone(), id: first + CREATE })
+        all.push(bs.web.Route { method: .Get, path: "$base/{id}", id: first + GET })
+        all.push(bs.web.Route { method: .Patch, path: "$base/{id}", id: first + CHANGE })
+        all.push(bs.web.Route { method: .Delete, path: "$base/{id}", id: first + DELETE })
+        if home == OF_REPOSITORY || home == OURS { all.push(bs.web.Route { method: .Post, path: "$base/{id}/tests", id: first + TEST }) }
+        if home == OF_REPOSITORY || home == OF_ORGANISATION || home == OURS {
+            all.push(bs.web.Route { method: .Get, path: "$base/{id}/deliveries", id: first + DELIVERIES })
+            all.push(bs.web.Route { method: .Get, path: "$base/{id}/deliveries/{uuid}", id: first + DELIVERY })
+        }
+        if home == OURS { all.push(bs.web.Route { method: .Post, path: "$base/{id}/deliveries/{uuid}/repeat", id: first + REPEAT }) }
+    }
+    all
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let (of, what) = (id / 10, id % 10)
+    let (who, home) = home_at(call, of, what)?
+    let ours = of == OURS
+    if what == LIST {
+        let page = bs.web.wanted_page(call)
+        let found = bs.web.from_work(try bs.hooks.Hooks.list(who, home, page))?
+        // Those that would only be copied into new repositories do not exist here.
+        let none = of == OF_SERVER && call.query("type") == .Some("default")
+        bs.web.set_page_headers(mut call, page, if none { 0 } else { found.total })
+        if ours { return bs.web.reply_json(mut call, 200, [own_shape(h) for h in found.items])? }
+        return bs.web.reply_json(mut call, 200, if none { [] } else { [shape_of(h) for h in found.items] })?
+    }
+    if what == CREATE {
+        // Before the body is read: whoever may not do it hears that, and not what is wrong with the body.
+        let _ = bs.web.from_work(try bs.hooks.Hooks.list(who, home, bs.db.Page { page: 1, limit: 1 }))?
+        let wish = if ours { own_wish(bs.web.read_json<OwnBody>(mut call)?) } else { new_wish(bs.web.read_json<HookBody>(mut call)?)? }
+        return reply_hook(mut call, 201, ours, bs.web.from_work(try bs.hooks.Hooks.create(who, home, wish))?)?
+    }
+    // What is no number is no webhook, and that is said only to who may know.
+    let hook = bs.web.from_work(try bs.hooks.Hooks.get(who, home, bs.web.number(call, "id") ?? 0))?
+    match what {
+        GET => reply_hook(mut call, 200, ours, hook)?,
+        CHANGE => {
+            let wish = if ours { own_wish(bs.web.read_json<OwnBody>(mut call)?) } else { wish_of(bs.web.read_json<HookBody>(mut call)?) }
+            reply_hook(mut call, 200, ours, bs.web.from_work(try bs.hooks.Hooks.change(who, home, hook.id, wish))?)?
+        },
+        DELETE => {
+            bs.web.from_work(try bs.hooks.Hooks.delete(who, home, hook.id))?
+            bs.web.reply_nothing(mut call)?
+        },
+        TEST => {
+            let made = bs.web.from_work(try bs.hooks.Hooks.try_out(who, home, hook.id, call.query("ref") ?? ""))?
+            if ours { bs.web.reply_json(mut call, 201, own_delivery(made))? } else { bs.web.reply_nothing(mut call)? }
+        },
+        DELIVERIES => {
+            let page = bs.web.wanted_page(call)
+            let found = bs.web.from_work(try bs.hooks.Hooks.deliveries(who, home, hook.id, page))?
+            bs.web.set_page_headers(mut call, page, found.total)
+            if ours { bs.web.reply_json(mut call, 200, [own_delivery(d) for d in found.items])? } else { bs.web.reply_json(mut call, 200, [delivery_of(d) for d in found.items])? }
+        },
+        DELIVERY => {
+            let d = bs.web.from_work(try bs.hooks.Hooks.delivery(who, home, hook.id, bs.web.word(call, "uuid")?))?
+            if ours { bs.web.reply_json(mut call, 200, own_delivery(d))? } else { bs.web.reply_json(mut call, 200, delivery_of(d))? }
+        },
+        _ => {
+            let made = bs.web.from_work(try bs.hooks.Hooks.repeat(who, home, hook.id, bs.web.word(call, "uuid")?))?
+            bs.web.reply_json(mut call, 201, own_delivery(made))?
+        },
+    }
+}
+
+/// Who asks, and whose webhooks the address speaks of. The service decides again who may.
+priv fn home_at(call: httpd.Call, of: u32, what: u32) -> (bs.access.Subject, bs.hooks.Home) needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    match of {
+        OF_ORGANISATION => {
+            let who = bs.web.who_asks(call)?.subject()
+            (who.clone(), .Account(bs.web.organisation_at(call, who, "org")?.id))
+        },
+        OF_SELF => {
+            let caller = bs.web.signed_in(call)?
+            (caller.subject.clone(), .Account(caller.account))
+        },
+        OF_SERVER => {
+            let who = bs.web.signed_in(call)?.subject.clone()
+            bs.accounts.require(who, .AdminSite, .Site)?
+            (who, .Server)
+        },
+        _ => {
+            let at = bs.web.repository_at(call, .ReadRepository)?
+            let looks = what == LIST || what == GET || what == DELIVERIES || what == DELIVERY
+            if !looks { let _ = bs.web.repository_at(call, .AdminRepository)? }
+            (at.who.clone(), .Repository(at.it.id))
+        },
+    }
+}
+
+priv fn reply_hook(mut call: httpd.Call, status: u16, ours: bool, h: bs.hooks.Hook) needs { httpd.Io } fails { httpd.Error } {
+    if ours { bs.web.reply_json(mut call, status, own_shape(h))? } else { bs.web.reply_json(mut call, status, shape_of(h))? }
+}
+
+// The API of Forgejo and Gitea.
+
+/// `config` in `CreateHookOption` and `EditHookOption` of both. What else is in it is not looked at.
+@derive(std.Json)
+priv struct Settings { url: Option<str>, content_type: Option<str>, http_method: Option<str>, secret: Option<str> }
+
+/// `CreateHookOption` and `EditHookOption` of both.
+@derive(std.Json)
+priv struct HookBody {
+    r#type: Option<str>,
+    name: Option<str>,
+    config: Option<Settings>,
+    events: Option<Vec<str>>,
+    branch_filter: Option<str>,
+    authorization_header: Option<str>,
+    active: Option<bool>,
+}
+
+priv fn wish_of(b: HookBody) -> bs.hooks.Wish {
+    let c = b.config.clone() ?? Settings { url: .None, content_type: .None, http_method: .None, secret: .None }
+    bs.hooks.Wish {
+        name: b.name.clone(), url: c.url.clone(), method: c.http_method.clone(), content_type: c.content_type.clone(), secret: c.secret.clone(),
+        authorization: b.authorization_header.clone(), events: b.events.clone() ?? [], branch_filter: b.branch_filter.clone(), is_active: b.active,
+    }
+}
+
+priv fn new_wish(b: HookBody) -> bs.hooks.Wish fails { bs.web.Refusal } {
+    let .Some(kind) = b.r#type else { fail bs.web.refuse(422, .BadField { field: "type" }) }
+    if b.config is .None { fail bs.web.refuse(422, .BadField { field: "config" }) }
+    let wish = wish_of(b)
+    wish.kind = .Some(kind.clone())
+    // The descriptions say that one is off unless somebody says otherwise.
+    wish.is_active = .Some(b.active ?? false)
+    wish
+}
+
+@derive(std.Json)
+priv struct SettingsShape { url: str, content_type: str, http_method: str }
+
+/// `Hook` of both. `authorization_header` is always empty: what is secret is not shown again.
+@derive(std.Json)
+priv struct HookShape {
+    id: i64, r#type: str, name: str, url: str, content_type: str, config: SettingsShape, metadata: Option<bs.web.Never>, events: Vec<str>, branch_filter: str,
+    authorization_header: str, active: bool, created_at: str, updated_at: str,
+}
+
+priv fn shape_of(h: bs.hooks.Hook) -> HookShape {
+    HookShape {
+        id: h.id, r#type: h.kind.clone(), name: h.name.clone(), url: h.url.clone(), content_type: h.content_type.clone(),
+        config: SettingsShape { url: h.url.clone(), content_type: h.content_type.clone(), http_method: h.method.clone() }, metadata: .None, events: h.wanted(),
+        branch_filter: h.branch_filter.clone(), authorization_header: "", active: h.is_active, created_at: bs.web.time_text(h.created_at),
+        updated_at: bs.web.time_text(h.updated_at),
+    }
+}
+
+@derive(std.Json)
+priv struct Asked { url: str, http_method: str, headers: std.json.Value, body: str }
+
+@derive(std.Json)
+priv struct Answered { status: i64, headers: std.json.Value, body: str }
+
+/// `HookDelivery` of Gitea.
+@derive(std.Json)
+priv struct DeliveryShape { uuid: str, event_type: str, is_delivered: bool, is_succeeded: bool, delivered_at: Option<str>, request: Asked, response: Option<Answered> }
+
+priv fn delivery_of(d: bs.hooks.Delivery) -> DeliveryShape {
+    DeliveryShape {
+        uuid: d.uuid.clone(), event_type: d.event.clone(), is_delivered: d.state != "waiting", is_succeeded: d.state == "done",
+        delivered_at: bs.web.time_or_none(d.tried_at),
+        request: Asked { url: d.url.clone(), http_method: d.method.clone(), headers: headers_in(d.request_headers), body: d.payload.clone() },
+        response: if d.status is .Some(status) { .Some(Answered { status, headers: headers_in(d.answer_headers), body: d.answer_body.clone() }) } else { .None },
+    }
+}
+
+/// Lines of `Name: value` as an object. Of headers that come twice, the last counts.
+priv fn headers_in(lines: str) -> std.json.Value {
+    let (names, values): (Vec<str>, Vec<str>) = ([], [])
+    for line in lines.split("\n") {
+        let end = std.bytes.find_byte(line, 0, line.len(), ':')
+        if end + 2 > line.len() { continue }
+        let (name, value): (str, str) = (line[0..end].clone(), line[end + 2..line.len()].clone())
+        if names.find_index({ n => n == name }) is .Some(i) { values[i] = value } else {
+            names.push(name)
+            values.push(value)
+        }
+    }
+    let parts: Vec<str> = []
+    for i in 0..names.len() { parts.push("${std.json.encode(names[i])}:${std.json.encode(values[i])}") }
+    std.json.decode<std.json.Value>("{${std.text.join(parts, ",")}}") ?? .Null
+}
+
+// Our own.
+
+/// A field that is missing stays as it is, or is the usual for a new webhook.
+@derive(std.Json)
+priv struct OwnBody {
+    kind: Option<str>,
+    name: Option<str>,
+    url: Option<str>,
+    method: Option<str>,
+    content_type: Option<str>,
+    secret: Option<str>,
+    authorization: Option<str>,
+    events: Option<Vec<str>>,
+    branch_filter: Option<str>,
+    is_active: Option<bool>,
+}
+
+priv fn own_wish(b: OwnBody) -> bs.hooks.Wish {
+    bs.hooks.Wish {
+        kind: b.kind.clone(), name: b.name.clone(), url: b.url.clone(), method: b.method.clone(), content_type: b.content_type.clone(), secret: b.secret.clone(),
+        authorization: b.authorization.clone(), events: b.events.clone() ?? [], branch_filter: b.branch_filter.clone(), is_active: b.is_active,
+    }
+}
+
+@derive(std.Json)
+priv struct OwnHook {
+    id: i64, kind: str, name: str, url: str, method: str, content_type: str, has_secret: bool, has_authorization: bool, events: Vec<str>, branch_filter: str,
+    is_active: bool, created_at: str, updated_at: str,
+    /// Of the last delivery that is over: `done` or `failed`.
+    last_state: Option<str>,
+    last_at: Option<str>,
+}
+
+priv fn own_shape(h: bs.hooks.Hook) -> OwnHook {
+    OwnHook {
+        id: h.id, kind: h.kind.clone(), name: h.name.clone(), url: h.url.clone(), method: h.method.clone(), content_type: h.content_type.clone(),
+        has_secret: h.has_secret, has_authorization: h.has_authorization, events: h.wanted(), branch_filter: h.branch_filter.clone(), is_active: h.is_active,
+        created_at: bs.web.time_text(h.created_at), updated_at: bs.web.time_text(h.updated_at),
+        last_state: if h.last_state == "" { .None } else { .Some(h.last_state.clone()) }, last_at: bs.web.time_or_none(h.last_at),
+    }
+}
+
+@derive(std.Json)
+priv struct OwnDelivery {
+    uuid: str,
+    /// The uuid of the one that this repeats.
+    repeats: Option<str>,
+    event: str,
+    /// `waiting`, `done` or `failed`.
+    state: str,
+    attempts: i64, created_at: str, tried_at: Option<str>, finished_at: Option<str>,
+    /// When it is tried again.
+    next_at: Option<str>,
+    took_ms: Option<i64>,
+    /// Why it did not work the last time, for people. Empty if it did.
+    problem: str,
+    request: Asked,
+    response: Option<Answered>,
+}
+
+priv fn own_delivery(d: bs.hooks.Delivery) -> OwnDelivery {
+    let both = delivery_of(d)
+    OwnDelivery {
+        uuid: d.uuid.clone(), repeats: d.repeats.clone(), event: d.event.clone(), state: d.state.clone(), attempts: d.attempts, created_at: bs.web.time_text(d.created_at),
+        tried_at: bs.web.time_or_none(d.tried_at), finished_at: bs.web.time_or_none(d.finished_at), next_at: bs.web.time_or_none(d.next_at), took_ms: d.took_ms,
+        problem: d.problem.clone(), request: both.request.clone(), response: both.response.clone(),
+    }
+}

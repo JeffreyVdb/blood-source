@@ -34,6 +34,8 @@ priv struct Command {
     /// The directory for new objects, instead of the one of the repository. It is one of our own that is
     /// thrown away afterwards.
     priv objects: Option<str> = .None,
+    /// Nobody waits for it, so it leaves the processor and the disk to those that somebody waits for.
+    priv steps_back: bool = false,
     /// It is `git fsck`: of the many lines about blemishes that it can write, only the first are kept.
     priv is_fsck: bool = false,
 }
@@ -113,7 +115,10 @@ priv fn start_git(repo: Option<Repository>, cmd: Command) -> Child needs { Machi
     for v in cmd.vars { words.add(v) }
     if words.broken { fail invalid("An argument of Git has a NUL in it.") }
     if !Engine.take(cmd.slot) { fail .Busy }
-    start_child(words.bytes, args, words.count - args, cmd.limit_ms, cmd.slot)?
+    let child = start_child(words.bytes, args, words.count - args, cmd.limit_ms, cmd.slot)?
+    // If the system refuses, it only runs as any other.
+    if cmd.steps_back { let _ = Sys.step_back(child.pid) }
+    child
 }
 
 priv fn same_name(a: str, b: str) -> bool {

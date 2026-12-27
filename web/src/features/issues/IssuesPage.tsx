@@ -160,14 +160,17 @@ function NewIssue(props: { data: IssuesData }) {
 function NoIssues(props: { data: IssuesData }) {
   const home = () => repoAddress(props.data.repo);
   return (
-    <Empty title={t.noIssues}>
-      <p class="prose">{t.noIssuesAbout}</p>
-      <Show when={props.data.may.open}>
-        <a class="button" href={`${home()}/issues/new`}>
-          <Icon name="plus" />
-          {t.newIssue}
-        </a>
-      </Show>
+    <>
+      <Empty title={t.noIssues}>
+        <p class="prose">{t.noIssuesAbout}</p>
+        <Show when={props.data.may.open}>
+          <a class="button" href={`${home()}/issues/new`}>
+            <Icon name="plus" />
+            {t.newIssue}
+          </a>
+        </Show>
+      </Empty>
+      {/* Below, because the drawing in the box leaves no quiet place for more words. */}
       <Show when={props.data.may.manage}>
         <p>
           {t.prepare({
@@ -176,6 +179,6 @@ function NoIssues(props: { data: IssuesData }) {
           })}
         </p>
       </Show>
-    </Empty>
+    </>
   );
 }

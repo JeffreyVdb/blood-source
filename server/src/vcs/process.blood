@@ -4,6 +4,7 @@ namespace bs.vcs
 /// The calls in spawn.c and leash.c.
 pub shareable extern service Sys {
     fn spawn(words: [u8], args: u64, vars: u64, keep: i32, mut ends: [i32]) -> i64 = "bs_vcs_spawn"
+    fn step_back(pid: i32) -> i32 = "bs_vcs_step_back"
     fn has_ended(pid: i32) -> i32 = "bs_vcs_has_ended"
     fn end(pid: i32) -> i32 = "bs_vcs_end"
     fn keep(fd: i32) -> i32 = "bs_vcs_keep"

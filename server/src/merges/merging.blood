@@ -44,6 +44,8 @@ priv fn ask(who: bs.access.Subject, by: i64, issue: i64, method: Method, w: Wish
         let written = bs.work.run(sql"INSERT INTO auto_merges (issue_id, account_id, method, title, message, delete_branch, created_at)
             VALUES ($issue, $by, ${method.word()}, ${w.title}, ${w.message}, $is_deleting, $now) ON CONFLICT (issue_id) DO NOTHING")?
         if written != 1 { fail bs.work.Failure.Conflict(.MergeAsked) }
+        // The last check may have passed since the merge was tried.
+        add(AUTO, issue)?
         let _ = bs.issues.note(issue, "auto-merge", .Some(by), "{\"method\":${json(method.word())}}")?
     } })?
 }
@@ -109,10 +111,15 @@ priv fn try_merge_once(who: bs.access.Subject, issue: i64, method: Method, w: Wi
     }
 }
 
-/// How many checks of the head did not pass, whatever the rules say about them.
+/// How many checks of the head did not pass, whatever the rules say about them. If an earlier head had checks and this
+/// one has none yet, they are still to come.
 priv fn open_checks(m: MergeRequest) -> i64 needs { sql.Db } fails { bs.work.Failure } {
     let n: i64 = 0
     for one in bs.statuses.latest(m.repository_id, m.head_commit)? { if one.state is "pending" | "error" | "failure" { n += 1 } }
+    if n == 0 && bs.statuses.latest(m.repository_id, m.head_commit)?.is_empty() {
+        n = bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM timeline t JOIN commit_statuses s ON s.commit_id = t.detail ->> 'old'
+            WHERE t.issue_id = ${m.id} AND t.kind = 'pushed' AND s.repository_id = ${m.repository_id})")?
+    }
     n
 }
 

@@ -97,15 +97,11 @@ class Place:
         return [(kind, json.loads(detail)) for kind, detail in rows]
 
     def settings(self, **values):
-        """As the part for settings will write them."""
-        import sqlite3
-        db = sqlite3.connect(self.w.data / "blood-source.db", timeout=20)
-        with db:
-            db.execute("INSERT OR IGNORE INTO repository_settings (repository_id) VALUES (?)", (self.id,))
-            for name, value in values.items():
-                db.execute(f"UPDATE repository_settings SET {name} = ? WHERE repository_id = ?", (value, self.id))
-            db.execute("INSERT INTO events (kind, repository_id, happened_at, detail) VALUES ('settings.changed', ?, 0, '{}')", (self.id,))
-        db.close()
+        names = {
+            "ignore_blanks": "ignore_whitespace_conflicts", "allow_update_rebase": "allow_rebase_update", "allow_by_hand": "allow_manual_merge",
+            "find_merged_by_hand": "autodetect_manual_merge", "has_merge_requests": "has_pull_requests",
+        }
+        self.w.ask(self.who, "PATCH", self.path, {names[name]: bool(value) for name, value in values.items()})
 
     def check(self):
         self.w.check(self.id)
@@ -655,8 +651,7 @@ def automatically(w):
     p.open("fix")
 
     def status(state, commit):
-        execute(w, "INSERT INTO commit_statuses (repository_id, commit_id, context, state, created_at) VALUES (?, ?, 'test', ?, 1)", p.id, commit, state)
-        execute(w, "INSERT INTO events (kind, repository_id, happened_at, detail) VALUES ('status.created', ?, 1, '{}')", p.id)
+        p.ask("POST", f"statuses/{commit}", {"context": "test", "state": state}, 201)
 
     status("pending", head)
     p.ask("DELETE", "pulls/1/merge", want=404)
@@ -676,9 +671,12 @@ def automatically(w):
     status("pending", head)
     p.merge(1, "squash", merge_when_checks_succeed=True, MergeTitleField="By itself", delete_branch_after_merge=True)
     head = p.write("fix", {"a.txt": lines(9, l1="bob")}, start=None)
-    status("failure", head)
     p.push("fix")
     wait(lambda: p.kinds(1)[-1] == "pushed" and followed(w))
+    time.sleep(0.5)
+    assert not p.pull(1)["merged"], "the last head had checks, so this one waits for them"
+    status("failure", head)
+    time.sleep(0.5)
     assert not p.pull(1)["merged"]
     status("success", head)
     wait(lambda: p.kinds(1)[-1] == "head-deleted")
@@ -709,9 +707,10 @@ def a_killed_server_still_merges_by_itself(w):
         # First without a server at all, then while it works on it: kills after more and more time.
         if n == 1:
             w.server.kill()
-        execute(w, "INSERT INTO commit_statuses (repository_id, commit_id, context, state, created_at) VALUES (?, ?, 'test', 'success', 2)", p.id, head)
-        execute(w, "INSERT INTO events (kind, repository_id, happened_at, detail) VALUES ('status.created', ?, 1, '{}')", p.id)
-        if n > 1:
+            execute(w, "INSERT INTO commit_statuses (repository_id, commit_id, context, state, created_at) VALUES (?, ?, 'test', 'success', 2)", p.id, head)
+            execute(w, "INSERT INTO events (kind, repository_id, happened_at, detail) VALUES ('status.created', ?, 1, '{}')", p.id)
+        else:
+            p.ask("POST", f"statuses/{head}", {"context": "test", "state": "success"}, 201)
             time.sleep((n - 2) * 0.08)
             w.server.kill()
         w.start()
@@ -720,6 +719,34 @@ def a_killed_server_still_merges_by_itself(w):
         assert p.kinds(n) == ["auto-merge", "merged"] and w.query("SELECT count(*) FROM auto_merges") == [(0,)]
         assert len(p.git("log", "--format=%H", "--fixed-strings", f"--grep=(!{n})", p.tip()).split()) == 1
     assert [k for k, _ in p.events()].count("merge.merged") == 6
+    p.check()
+
+
+def deleted_for_good(w):
+    """With a merge request that is purged go the refs that lead to its commits, and no others."""
+    p = Place(w, "purged")
+    for name in ("one", "two"):
+        p.write(name, {name: "1\n"}, push=True)
+        p.open(name)
+    git = ("git", f"--git-dir={w.directory(p.id)}")
+    head = subprocess.run([*git, "rev-parse", "refs/pull/1/head"], capture_output=True, text=True, check=True).stdout.strip()
+    # A number that this database never gave: the Git of a backup can be newer.
+    subprocess.run([*git, "update-ref", "refs/pull/99/head", head], check=True)
+    p.ask("DELETE", "issues/1", want=204)
+
+    def refs():
+        out = subprocess.run([*git, "for-each-ref", "--format=%(refname)", "refs/pull", "refs/blood-source/heads"], capture_output=True, text=True, check=True).stdout
+        return sorted(out.split())
+
+    left = ["refs/blood-source/heads/2/1", "refs/pull/2/head", "refs/pull/99/head"]
+    assert refs() == sorted([*left, "refs/blood-source/heads/1/1", "refs/pull/1/head"]), "it can still come back"
+    w.server.stop()
+    execute(w, "UPDATE issues SET purge_after = 1 WHERE number = 1 AND repository_id = ?", p.id)
+    execute(w, "UPDATE schedules SET next_at = 0 WHERE kind = 'cleanup'")
+    w.start()
+    wait(lambda: refs() == left)
+    p.ask("GET", "pulls/1", want=404)
+    subprocess.run([*git, "update-ref", "-d", "refs/pull/99/head"], check=True)
     p.check()
 
 
@@ -737,7 +764,7 @@ def main():
         sys.exit("This test needs sshd: install openssh-server.")
     tests = [*both_formats(every_method), *both_formats(what_git_refuses), *both_formats(blanks_can_be_ignored), *both_formats(races)]
     tests += [(t.__name__, t) for t in (opening, lists_and_reading, following, branches, merged_by_hand, closing_issues, forks, nobody_gives_away_what_is_not_theirs,
-                                        strangers_learn_nothing, automatically, a_killed_server_still_merges_by_itself)]
+                                        strangers_learn_nothing, automatically, deleted_for_good, a_killed_server_still_merges_by_itself)]
     tests = [(name, test) for name, test in tests if not words or any(word in name for word in words)]
     top = Path(tempfile.mkdtemp(prefix="bs-merges-"))
 
@@ -749,7 +776,7 @@ def main():
         try:
             w.start()
             test(w)
-            problems = [line for line in w.server.problems() if not line["msg"].startswith("repaired")]
+            problems = [line for line in w.server.problems() if not line["msg"].startswith(("repaired", "the last server ended during this task"))]
             assert not problems, problems
         except BaseException:
             print(f"FAILED  {name}\n{traceback.format_exc()}", flush=True)

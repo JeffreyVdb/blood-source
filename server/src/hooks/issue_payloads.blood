@@ -1,0 +1,289 @@
+/// The payloads about issues, merge requests, their comments and reviews.
+///
+/// They say what is there when the payload is made. What was deleted until then comes without its words.
+namespace bs.hooks
+
+/// `Label` of both.
+@derive(std.Json)
+priv struct LabelShape { id: i64, name: str, exclusive: bool, is_archived: bool, color: str, description: str, url: str }
+
+/// `Milestone` of both.
+@derive(std.Json)
+priv struct MilestoneShape {
+    id: i64, title: str, description: str, state: str, open_issues: i64, closed_issues: i64, created_at: str, updated_at: Option<str>, closed_at: Option<str>, due_on: Option<str>,
+}
+
+@derive(std.Json)
+priv struct MergeMeta { merged: bool, merged_at: Option<str>, draft: bool, html_url: str }
+
+@derive(std.Json)
+priv struct RepositoryMeta { id: i64, name: str, owner: str, full_name: str }
+
+/// `Issue` of both.
+@derive(std.Json)
+priv struct IssueShape {
+    id: i64, url: str, html_url: str, number: i64, user: bs.web.UserShape, original_author: str, original_author_id: i64, title: str, body: str, ref: str,
+    assets: Vec<bs.web.Never>, labels: Vec<LabelShape>, milestone: Option<MilestoneShape>, assignee: Option<bs.web.UserShape>,
+    assignees: Option<Vec<bs.web.UserShape>>, state: str, is_locked: bool, comments: i64, created_at: str, updated_at: str, closed_at: Option<str>,
+    due_date: Option<str>, pull_request: Option<MergeMeta>, repository: RepositoryMeta, pin_order: i64, content_version: i64,
+}
+
+/// `PRBranchInfo` of both, without `repo`, which is put in as JSON.
+@derive(std.Json)
+priv struct End { label: str, ref: str, sha: str, repo_id: i64, repo: Option<std.json.Value> }
+
+/// `PullRequest` of both.
+@derive(std.Json)
+priv struct PullShape {
+    id: i64, url: str, number: i64, user: bs.web.UserShape, title: str, body: str, labels: Vec<LabelShape>, milestone: Option<MilestoneShape>,
+    assignee: Option<bs.web.UserShape>, assignees: Option<Vec<bs.web.UserShape>>, requested_reviewers: Vec<bs.web.UserShape>,
+    requested_reviewers_teams: Vec<bs.web.Never>, state: str, draft: bool, is_locked: bool, comments: i64, html_url: str, diff_url: str, patch_url: str,
+    mergeable: bool, merged: bool, merged_at: Option<str>, merge_commit_sha: Option<str>, merged_by: Option<bs.web.UserShape>, allow_maintainer_edit: bool,
+    base: End, head: End, merge_base: str, due_date: Option<str>, created_at: str, updated_at: str, closed_at: Option<str>, pin_order: i64, flow: i64,
+    content_version: i64,
+}
+
+/// `Comment` of both. One at lines of a merge request has its place too.
+@derive(std.Json)
+priv struct CommentShape {
+    id: i64, html_url: str, pull_request_url: str, issue_url: str, user: bs.web.UserShape, original_author: str, original_author_id: i64, body: str,
+    assets: Vec<bs.web.Never>, created_at: str, updated_at: str,
+    @std.Json(omit_empty)
+    path: Option<str>,
+    @std.Json(omit_empty)
+    diff_hunk: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct IssueRow {
+    id: i64, number: i64, is_merge: bool, title: str, body: str, version: i64, author_id: i64, milestone_id: Option<i64>, due_at: Option<i64>, created_at: i64,
+    updated_at: i64, closed_at: Option<i64>, locked_at: Option<i64>, pinned: Option<i64>, comments: i64, deleted_at: Option<i64>,
+}
+
+@derive(sql.Row)
+priv struct MergeRow {
+    base_branch: str, head_repository_id: Option<i64>, head_branch: str, merge_base: str, head_commit: str, head_gone_at: Option<i64>, is_draft: bool,
+    maintainers_may_edit: bool, checked_result: Option<str>, merged_at: Option<i64>, merged_by: Option<i64>, merge_commit: Option<str>,
+}
+
+@derive(sql.Row)
+priv struct LabelRow { id: i64, account_id: Option<i64>, name: str, color: str, description: str, is_exclusive: bool, archived_at: Option<i64> }
+
+@derive(sql.Row)
+priv struct MilestoneRow {
+    id: i64, title: str, description: str, due_at: Option<i64>, created_at: i64, updated_at: i64, closed_at: Option<i64>, open: i64, closed: i64,
+}
+
+/// An issue with everything that hangs on it.
+priv struct Subject {
+    row: IssueRow,
+    merge: Option<MergeRow>,
+    labels: Vec<LabelShape>,
+    milestone: Option<MilestoneShape>,
+    author: bs.web.UserShape,
+    assignees: Vec<bs.web.UserShape>,
+}
+
+priv fn load_subject(c: Context, id: i64) -> Option<Subject> needs { Sources } fails { bs.work.Failure } {
+    let found = bs.work.first<IssueRow>(sql"SELECT id, number, is_merge, title, body, version, author_id, milestone_id, due_at, created_at, updated_at, closed_at,
+        locked_at, pinned, comments, deleted_at FROM issues WHERE id = $id AND repository_id = ${c.repository.id}")?
+    let .Some(row) = move found else { return .None }
+    if row.deleted_at is .Some(_) { row.body = "" }
+    let api = bs.web.api_url(c.site, c.repository)
+    let of_owner = "${c.site}/api/v1/orgs/${c.repository.owner}"
+    let labels: Vec<LabelShape> = []
+    for l in bs.work.all<LabelRow>(sql"SELECT l.id, l.account_id, l.name, l.color, l.description, l.is_exclusive, l.archived_at FROM labels l
+        JOIN issue_labels i ON i.label_id = l.id WHERE i.issue_id = $id ORDER BY l.name, l.id")? {
+        labels.push(LabelShape {
+            id: l.id, name: l.name.clone(), exclusive: l.is_exclusive, is_archived: l.archived_at is .Some(_), color: l.color.clone(), description: l.description.clone(),
+            url: "${if l.account_id is .Some(_) { of_owner } else { api }}/labels/${l.id}",
+        })
+    }
+    let milestone: Option<MilestoneShape> = .None
+    if row.milestone_id is .Some(number) {
+        if bs.work.first<MilestoneRow>(sql"SELECT m.id, m.title, m.description, m.due_at, m.created_at, m.updated_at, m.closed_at,
+                (SELECT count(*) FROM issues i WHERE i.milestone_id = m.id AND i.deleted_at IS NULL AND i.closed_at IS NULL) AS open,
+                (SELECT count(*) FROM issues i WHERE i.milestone_id = m.id AND i.deleted_at IS NULL AND i.closed_at IS NOT NULL) AS closed
+            FROM milestones m WHERE m.id = $number")? is .Some(m) {
+            milestone = .Some(MilestoneShape {
+                id: m.id, title: m.title.clone(), description: m.description.clone(), state: state_word(m.closed_at), open_issues: m.open, closed_issues: m.closed,
+                created_at: bs.web.time_text(m.created_at), updated_at: .Some(bs.web.time_text(m.updated_at)), closed_at: bs.web.time_or_none(m.closed_at),
+                due_on: bs.web.time_or_none(m.due_at),
+            })
+        }
+    }
+    let assignees: Vec<bs.web.UserShape> = []
+    for a in bs.work.ids(sql"SELECT account_id AS id FROM issue_assignees WHERE issue_id = $id ORDER BY assigned_at, account_id")? { assignees.push(person(c.site, .Some(a))?) }
+    let merge: Option<MergeRow> = if row.is_merge {
+        bs.work.first<MergeRow>(sql"SELECT base_branch, head_repository_id, head_branch, merge_base, head_commit, head_gone_at, is_draft, maintainers_may_edit,
+            checked_result, merged_at, merged_by, merge_commit FROM merge_requests WHERE issue_id = $id")?
+    } else { .None }
+    let author = person(c.site, .Some(row.author_id))?
+    .Some(Subject { row, merge, labels, milestone, author, assignees })
+}
+
+priv fn state_word(closed_at: Option<i64>) -> str { if closed_at is .Some(_) { "closed" } else { "open" } }
+
+priv fn Subject.page(s: Subject, c: Context) -> str { "${page_of(c)}/${if s.row.is_merge { "pulls" } else { "issues" }}/${s.row.number}" }
+
+priv fn issue_json(c: Context, s: Subject) -> str {
+    let r = s.row.clone()
+    let page = s.page(c)
+    std.json.encode(IssueShape {
+        id: r.id, url: "${bs.web.api_url(c.site, c.repository)}/issues/${r.number}", html_url: page.clone(), number: r.number, user: s.author.clone(), original_author: "",
+        original_author_id: 0, title: r.title.clone(), body: r.body.clone(), ref: "", assets: [], labels: s.labels.clone(), milestone: s.milestone.clone(),
+        assignee: if s.assignees.is_empty() { .None } else { .Some(s.assignees[0].clone()) },
+        assignees: if s.assignees.is_empty() { .None } else { .Some(s.assignees.clone()) }, state: state_word(r.closed_at), is_locked: r.locked_at is .Some(_),
+        comments: r.comments, created_at: bs.web.time_text(r.created_at), updated_at: bs.web.time_text(r.updated_at), closed_at: bs.web.time_or_none(r.closed_at),
+        due_date: bs.web.time_or_none(r.due_at),
+        pull_request: if s.merge is .Some(m) {
+            .Some(MergeMeta { merged: m.merged_at is .Some(_), merged_at: bs.web.time_or_none(m.merged_at), draft: m.is_draft, html_url: page })
+        } else { .None },
+        repository: RepositoryMeta {
+            id: c.repository.id, name: c.repository.name.clone(), owner: c.repository.owner.clone(), full_name: "${c.repository.owner}/${c.repository.name}",
+        },
+        pin_order: r.pinned ?? 0, content_version: r.version,
+    })
+}
+
+priv fn as_value(text: str) -> Option<std.json.Value> { (try std.json.decode<std.json.Value>(text)).ok() }
+
+/// `null` if the row of the merge request is missing, which cannot be.
+priv fn pull_json(c: Context, s: Subject) -> str needs { Sources } fails { bs.work.Failure } {
+    let .Some(m) = s.merge else { return "null" }
+    let r = s.row.clone()
+    let page = s.page(c)
+    let tip = bs.work.first<TargetRow>(sql"SELECT target FROM refs WHERE repository_id = ${c.repository.id} AND name = ${"refs/heads/${m.base_branch}"}")?
+    let reviewers: Vec<bs.web.UserShape> = []
+    for a in bs.work.ids(sql"SELECT account_id AS id FROM review_requests WHERE issue_id = ${r.id} ORDER BY requested_at, account_id")? { reviewers.push(person(c.site, .Some(a))?) }
+    // A fork that not everybody may read is not named at all.
+    let (head_id, head_repository): (i64, Option<std.json.Value>) = match m.head_repository_id {
+        .Some(id) if id == c.repository.id => (id, as_value(c.here)),
+        .Some(id) => match repository_of_others(c.site, id)? { .Some(text) => (id, as_value(text)), .None => (0, .None) },
+        .None => (0, .None),
+    }
+    std.json.encode(PullShape {
+        id: r.id, url: page.clone(), number: r.number, user: s.author.clone(), title: r.title.clone(), body: r.body.clone(), labels: s.labels.clone(),
+        milestone: s.milestone.clone(), assignee: if s.assignees.is_empty() { .None } else { .Some(s.assignees[0].clone()) },
+        assignees: if s.assignees.is_empty() { .None } else { .Some(s.assignees.clone()) }, requested_reviewers: reviewers, requested_reviewers_teams: [],
+        state: state_word(r.closed_at), draft: m.is_draft, is_locked: r.locked_at is .Some(_), comments: r.comments, html_url: page.clone(), diff_url: "$page.diff",
+        patch_url: "$page.patch", mergeable: r.closed_at is .None && !m.is_draft && m.checked_result == .Some("clean"), merged: m.merged_at is .Some(_),
+        merged_at: bs.web.time_or_none(m.merged_at), merge_commit_sha: m.merge_commit.clone(),
+        merged_by: if m.merged_by is .Some(id) { .Some(person(c.site, .Some(id))?) } else { .None }, allow_maintainer_edit: m.maintainers_may_edit,
+        base: End {
+            label: m.base_branch.clone(), ref: m.base_branch.clone(), sha: if tip is .Some(t) { t.target.clone() } else { m.merge_base.clone() },
+            repo_id: c.repository.id, repo: as_value(c.here),
+        },
+        head: End {
+            label: m.head_branch.clone(), ref: if m.head_gone_at is .Some(_) { "refs/pull/${r.number}/head" } else { m.head_branch.clone() },
+            sha: m.head_commit.clone(), repo_id: head_id, repo: head_repository,
+        },
+        merge_base: m.merge_base.clone(), due_date: bs.web.time_or_none(r.due_at), created_at: bs.web.time_text(r.created_at),
+        updated_at: bs.web.time_text(r.updated_at), closed_at: bs.web.time_or_none(r.closed_at), pin_order: r.pinned ?? 0, flow: 0, content_version: r.version,
+    })
+}
+
+/// The start of every payload about an issue or a merge request.
+priv struct Base { c: Context, about: Vec<(str, str)> }
+
+priv fn Base.parcel(b: Base, event: str, action: str, more: Vec<(str, str)>) -> Parcel {
+    parcel_of(b.c, event, .None, all_of([("action", json(action))], b.about, more))
+}
+
+/// What an event of an issue or merge request is for receivers. Nothing, for what they have no word for.
+priv fn of_issue(c: Context) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
+    let .Some(id) = c.detail.issue else { return [] }
+    let .Some(s) = load_subject(c, id)? else { return [] }
+    let is_merge = s.row.is_merge
+    let what = c.event.kind[(try c.event.kind.find(".")).ok() ?? 0..c.event.kind.len()].clone()
+    let (main, start): (str, str) = if is_merge { ("pull_request", "pull_request") } else { ("issues", "issue") }
+    let about: Vec<(str, str)> = [("number", "${s.row.number}")]
+    if is_merge { about.push(("pull_request", pull_json(c, s)?)) } else { about.push(("issue", issue_json(c, s))) }
+    let base = Base { c: c.clone(), about: about.clone() }
+    let has_added = !(c.detail.added ?? []).is_empty()
+    let has_removed = !(c.detail.removed ?? []).is_empty()
+    match what {
+        ".opened" => [base.parcel(main, "opened", [])],
+        ".reopened" => [base.parcel(main, "reopened", [])],
+        ".closed" | ".merged" => [base.parcel(main, "closed", [("commit_id", json(""))])],
+        ".deleted" => [base.parcel(main, "deleted", [])],
+        ".edited" => [base.parcel(main, "edited", [("changes", changes_of(c))])],
+        // Receivers know a draft by its field.
+        ".draft" | ".ready" => [base.parcel(main, "edited", [("changes", "{}")])],
+        ".labels" => [base.parcel("${start}_label", if s.labels.is_empty() { "label_cleared" } else { "label_updated" }, [])],
+        ".assignees" => {
+            let out: Vec<Parcel> = []
+            if has_added { out.push(base.parcel("${start}_assign", "assigned", [])) }
+            if has_removed { out.push(base.parcel("${start}_assign", "unassigned", [])) }
+            out
+        },
+        ".milestone" => [base.parcel("${start}_milestone", if has_added { "milestoned" } else { "demilestoned" }, [])],
+        ".commented" => comment_of(c, s, about, "created")?,
+        ".comment-edited" => comment_of(c, s, about, "edited")?,
+        ".comment-deleted" => comment_of(c, s, about, "deleted")?,
+        ".pushed" => [base.parcel("pull_request_sync", "synchronized", [("before", json(c.detail.old ?? "")), ("after", json(c.detail.new ?? ""))])],
+        ".review-requested" => {
+            let action = if c.detail.asked ?? true { "review_requested" } else { "review_request_removed" }
+            [base.parcel("pull_request_review_request", action, [("requested_reviewer", person_json(c.site, c.detail.account)?)])]
+        },
+        ".reviewed" => review_of(c, about)?,
+        _ => [],
+    }
+}
+
+priv fn all_of(first: [(str, str)], middle: [(str, str)], last: [(str, str)]) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for part in [first, middle, last] { for f in part { out.push((f.0.clone(), f.1.clone())) } }
+    out
+}
+
+/// What was there before an edit.
+priv fn changes_of(c: Context) -> str {
+    let out: Vec<(str, str)> = []
+    for (name, before) in [("title", c.detail.from_title.clone()), ("body", c.detail.from_body.clone()), ("ref", c.detail.from_base.clone())] {
+        if before is .Some(text) { out.push((name.clone(), object([("from", json(text))]))) }
+    }
+    object(out)
+}
+
+@derive(sql.Row)
+priv struct CommentRow { id: i64, author_id: Option<i64>, body: str, path: Option<str>, hunk: Option<str>, created_at: i64, updated_at: i64, deleted_at: Option<i64> }
+
+priv fn comment_of(c: Context, s: Subject, about: [(str, str)], action: str) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
+    let is_merge = s.row.is_merge
+    let row: Option<CommentRow> = if c.detail.entry is .Some(id) {
+        bs.work.first<CommentRow>(sql"SELECT id, actor_id AS author_id, body, NULL AS path, NULL AS hunk, created_at, updated_at, deleted_at FROM timeline
+            WHERE id = $id AND issue_id = ${s.row.id} AND kind = 'comment'")?
+    } else if c.detail.line is .Some(id) {
+        // One that belongs to a review nobody has seen yet has no event, and is not looked for here.
+        bs.work.first<CommentRow>(sql"SELECT l.id, l.author_id, l.body, l.path, l.hunk, l.created_at, l.updated_at, l.deleted_at FROM line_comments l
+            JOIN reviews r ON r.id = l.review_id WHERE l.id = $id AND l.issue_id = ${s.row.id} AND r.state <> 'pending'")?
+    } else { .None }
+    // The text of a review was changed. Receivers have no event for that.
+    let .Some(found) = row else { return [] }
+    let page = s.page(c)
+    let (issue_url, pull_request_url): (str, str) = if is_merge { ("", page.clone()) } else { (page.clone(), "") }
+    let shape = CommentShape {
+        id: found.id, html_url: "$page#issuecomment-${found.id}", pull_request_url, issue_url, user: person(c.site, found.author_id)?, original_author: "",
+        original_author_id: 0, body: if found.deleted_at is .Some(_) { "" } else { found.body.clone() }, assets: [],
+        created_at: bs.web.time_text(found.created_at), updated_at: bs.web.time_text(found.updated_at), path: found.path.clone(), diff_hunk: found.hunk.clone(),
+    }
+    let fields = all_of([("action", json(action))], about, [("comment", std.json.encode(shape)), ("is_pull", if is_merge { "true" } else { "false" })])
+    // Receivers expect the issue in both.
+    if is_merge { fields.push(("issue", issue_json(c, s))) }
+    if action == "edited" { fields.push(("changes", changes_of(c))) }
+    [parcel_of(c, if is_merge { "pull_request_comment" } else { "issue_comment" }, .None, fields)]
+}
+
+@derive(sql.Row)
+priv struct ReviewRow { state: str, body: str }
+
+priv fn review_of(c: Context, about: [(str, str)]) -> Vec<Parcel> needs { Sources } fails { bs.work.Failure } {
+    let id = c.detail.review ?? 0
+    let row = bs.work.first<ReviewRow>(sql"SELECT state, body FROM reviews WHERE id = $id AND issue_id = ${c.detail.issue ?? 0} AND state <> 'pending'")?
+    let .Some(r) = row else { return [] }
+    let event = match r.state { "approve" => "pull_request_review_approved", "changes" => "pull_request_review_rejected", _ => "pull_request_review_comment" }
+    [parcel_of(c, event, .None, all_of([("action", json("reviewed"))], about, [
+        ("requested_reviewer", "null"), ("review", object([("type", json(event)), ("content", json(r.body))])),
+    ]))]
+}

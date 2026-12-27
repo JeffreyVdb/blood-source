@@ -86,6 +86,7 @@ pub fn open_with(dir: str, options: Options, move known: Vec<sql.Migration>) -> 
     }
     let pool = open_pool(layout, .Write, options)?
     errdefer csqlite.Pool.close(move pool)
+    watch(pool) catch { e => fail Error.Database { path: layout.database.clone(), reason: e } }
     if before.pending.len() > 0 {
         apply(pool.handle(), layout, known, before.pending, migrated.snapshot)?
         migrated.to = known[known.len() - 1].version

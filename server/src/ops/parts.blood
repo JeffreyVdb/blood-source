@@ -26,15 +26,17 @@ namespace bs.ops
 @derive(Copy, Eq, Show)
 priv enum Part {
     Database,
+    /// The key for what is encrypted in the database. After it: the key is there before anything that needs it.
+    Key,
     Repositories,
 }
 
 /// Every part, in the order in which they are copied.
-priv fn parts() -> Vec<Part> { [.Database, .Repositories] }
+priv fn parts() -> Vec<Part> { [.Database, .Key, .Repositories] }
 
 /// The directory of the part in a backup.
 priv fn part_directory(p: Part) -> str {
-    match p { .Database => "database", .Repositories => REPOSITORIES }
+    match p { .Database => "database", .Key => "secrets", .Repositories => REPOSITORIES }
 }
 
 /// The part that the file at `path` belongs to.
@@ -49,6 +51,7 @@ priv fn part_of(path: str) -> Option<Part> {
 priv fn copy_part(p: Part, from: bs.store.Layout, to: str, older: Option<Older>, git: bs.vcs.EngineOptions) -> Copied needs { Machine } fails { Error } {
     match p {
         .Database => Copied { files: copy_database(from, to)? },
+        .Key => copy_key(from, to)?,
         .Repositories => copy_repositories(from, to, older, git)?,
     }
 }
@@ -58,6 +61,7 @@ priv fn copy_part(p: Part, from: bs.store.Layout, to: str, older: Option<Older>,
 priv fn check_part_list(p: Part, files: Vec<File>, mut problems: Vec<str>) {
     match p {
         .Database => check_database_list(files, mut problems),
+        .Key => check_key_list(files, mut problems),
         .Repositories => check_repository_list(files, mut problems),
     }
 }
@@ -67,6 +71,7 @@ priv fn check_part_list(p: Part, files: Vec<File>, mut problems: Vec<str>) {
 priv fn restore_part(p: Part, from: str, files: Vec<File>, to: bs.store.Layout, purpose: Purpose) needs { Machine } fails { Error } {
     match p {
         .Database => restore_database(from, files, to)?,
+        .Key => restore_key(from, files, to)?,
         .Repositories => restore_repositories(from, files, to, purpose)?,
     }
 }
@@ -75,6 +80,7 @@ priv fn restore_part(p: Part, from: str, files: Vec<File>, to: bs.store.Layout, 
 priv fn check_part(p: Part, m: Manifest, restored: bs.store.Layout, purpose: Purpose, git: bs.vcs.EngineOptions) -> Vec<str> needs { Machine } {
     match p {
         .Database => check_database(m, restored),
+        .Key => check_key(m, restored, purpose),
         .Repositories => check_repositories(m, restored, purpose, git),
     }
 }
