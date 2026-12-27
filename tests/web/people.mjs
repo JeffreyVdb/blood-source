@@ -112,7 +112,7 @@ describe("licences", () => {
     assert.ok(!asked.includes("/licences.txt"));
     await page.getByRole("link", { name: "Open-source licences" }).click();
     await page.getByRole("heading", { level: 1, name: "Open-source licences" }).waitFor();
-    await page.getByText("SQLite").waitFor();
+    await page.getByText(/^SQLite/).waitFor();
   });
 });
 
