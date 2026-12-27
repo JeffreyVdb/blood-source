@@ -55,6 +55,7 @@ What cost us time:
 - Method names that a trait also has, such as `.read`, can be ambiguous in dot calls. A method named `copy` is refused.
 - `if f { x => .. } == 0` does not parse. Bind the result first.
 - The parameters of a closure cannot name its failure (`fails E`).
+- A `$name` inside `sql"..."` is always a value, also between quotes. Join it in SQL: `$prefix || i.number`.
 - `errdefer` that consumes a `linear` value clashes with consuming it later. In tests, give linear values back with `defer`.
 - "Address in use" is `IoKind.Other { code }` with `std.os.EADDRINUSE`.
 - `accept_nonblocking` still waits unless the listener itself is non-blocking.

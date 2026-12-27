@@ -93,9 +93,12 @@ A merge request is an issue (`is_merge`) with a row in `merge_requests`.
 
 **The commits stay in the base repository.** `refs/pull/<number>/head` leads to the present head, and `refs/blood-source/heads/<number>/<version>` to each head there was. So nothing is lost if the branch or the fork goes, or if somebody forces a push. Clients see and can fetch the first; the second ones are hidden like all of `refs/blood-source/`. `refs/pull/` is not in the table `refs`: the server alone writes it, and `doctor` and `backup verify` compare it with `merge_requests.head_commit`.
 
-**Order.** Objects first, then `refs/blood-source/heads/…`, then `refs/pull/…`, then the row. After a crash in between there is a ref too many and never a row whose commits are missing. The next look repairs the refs.
+**Order.** Never is there a row whose commits are missing.
+- A new head: objects first, then in one step of Git `refs/blood-source/heads/…` and `refs/pull/…`, then the rows. After a crash in between there is a ref too many, and the next look goes on from there.
+- Opening: the number is only known with the row. So the objects come first, then a ref under `refs/blood-source/kept/` that keeps them from maintenance, then the rows, then the two refs.
+- `merge_requests.checked_head` is written last. Whoever finds it different from `head_commit` makes sure of the refs first and lets the reviews follow. After each start all refs are compared once as well.
 
-**Following a branch.** `bs.merges` reads the events in a thread of its own and brings each merge request up to date whose head or base branch moved: head, merge base, version, timeline, comments at lines, reviews, conflicts, merging automatically, merges made by hand. The same function, `catch_up`, runs before a merge and before a merge request is shown, so nobody sees or merges an old state while the thread is behind.
+**Following a branch.** An event says that something happened in a repository, and `bs.merges.follow_repository` brings each merge request there up to date whose head or base branch moved: head, merge base, version, timeline, comments at lines, reviews, conflicts, merges made by hand. What is behind follows from comparing with the table `refs`, so it can be called at any time, and twice. The position in `event_consumers` moves after the work. The function for one merge request, `catch_up`, runs before a merge and before a merge request is shown, so nobody sees or merges an old state while the thread is behind.
 
 **Whether it can be merged** is asked of Git, `git merge-tree --write-tree`, which works without files on the disk. The answer is kept in `merge_requests` together with the two commits it is for. It is `clean`, `conflict` with the paths, or `nothing` if there is nothing left to merge.
 
@@ -107,17 +110,21 @@ A merge request is an issue (`is_merge`) with a row in `merge_requests`.
 4. Git moves the base branch, only if it is still what it was. That is one step for Git.
 5. The transaction that records this change in `refs`, `events` and `ref_changes` calls `bs.merges.settle`: it marks the merge request as merged, writes the timeline and the event, closes issues, moves cards and deletes the row of `merge_intents`.
 
-So a merge request is merged exactly if the record says that its branch moved. If the server dies between 4 and 5, the comparison at the next start finds the moved branch and the open push, and does 5 then. If Git refused, 5 only deletes the intent. If somebody was faster in step 4, it begins again, three times at most.
+So a merge request is merged exactly if the record says that its branch moved. If the server dies between 4 and 5, the comparison at the next start finds the moved branch and the open push, and does 5 then. If Git refused, 5 only deletes the intent. If somebody was faster in step 4, it begins again, ten times at most. With three, people who merged at the same moment got a 503 in `tests/merges/run.py`.
 
-Deleting the branch afterwards is a change of its own. It is lost if the server dies in between, and then the branch is still there: that can be repaired with one click.
+Not only a dead server can come between 4 and 5: a full disk does too, and then the same server goes on. A merge that takes longer than half a second makes whoever waits for it compare the repository, which finishes or forgets it. Without anybody waiting, the thread does that, which looks every 15 seconds. A merge that is really under way is left alone, because the server knows its own running pushes.
 
-**Methods.** `merge` (a merge commit, also if it could be fast-forwarded), `rebase` (each commit again on the base, without a merge commit), `rebase-merge` (that, and a merge commit), `squash` (one commit), `fast-forward-only`, and `manually-merged`, which only notes it. Rebasing makes the commits with `git merge-tree` and `git commit-tree`, one by one, with the author and date of each. Merge commits in between are refused for a rebase. The committer is whoever merges.
+Deleting the branch afterwards is a change of its own. It does not happen to the default branch, if a rule is against it, or if another open merge request needs the branch. `DELETE` and `POST /api/blood-source/v1/repos/{owner}/{repo}/pulls/{index}/branch` delete it and bring it back later. It is lost if the server dies in between, and then the branch is still there: that can be repaired with one click.
 
-**Automatically.** `auto_merges` says who wants it and how. The thread tries when a check, a review or the head changes. It merges in the name of that account, with its rights at that moment. A push by somebody else to the head ends it.
+**Methods.** `merge` (a merge commit, also if it could be fast-forwarded), `rebase` (each commit again on the base, without a merge commit), `rebase-merge` (that, and a merge commit), `squash` (one commit), `fast-forward-only`, and `manually-merged`, which only notes it. Rebasing makes the commits with `git merge-tree` and `git commit-tree`, one by one, with the author and date of each. Merge commits in between are refused for a rebase. The committer is whoever merges. If the settings say so, changes in the amount of blanks are no conflict (`-X ignore-space-change`, which `git merge-tree` has since 2.43).
+
+`tests/merges/torment.py` kills the server and its Git at random moments of merges, and `tests/merges/full_disk.py` fills the disk page by page. Neither of them proves anything about a power cut.
+
+**Automatically.** `auto_merges` says who wants it and how. `bs.merges.try_auto_merge` merges if it can now, in the name of that account and with its rights at that moment. Otherwise it answers what is missing, or that it cannot work any more. It is tried after each event in the repository, after a start, and now and then. Not only the checks that a rule asks for count: none of the head may be pending or have failed. It ends (`auto-merge-ended`) with a `reason`: `pushed` by somebody else, `base-changed`, `closed`, `cancelled`, `rights`, or `method` if the settings do not allow that any more.
 
 **From a fork.** The commits are fetched from the directory of the fork into that of the base, before the row is written. Whoever opens it needs `ReadRepository` on both. If the fork is private and the base is not, its commits become visible to everybody who may read the base, so the interface says so before.
 
-**Maintainers may edit.** If the author allowed it, whoever may write to the base may also push to that one branch of the fork, and update it. `bs.access` stays as it is: `bs.merges.may_push_to_head` decides, and only for this branch.
+**Maintainers may edit.** If the author allowed it, whoever may write to the base may also push to that one branch of the fork, and update it. `bs.access` stays as it is: `bs.merges.may_push_to_head` decides, and only for this branch. Only the author can change this, and it counts only while the author may write to the fork: nobody gives away a right that they do not have.
 
 ## Reviews
 
@@ -161,4 +168,4 @@ Written in the transaction of the change, with the number of the issue row in `i
 
 `issue.opened`, `.edited`, `.closed`, `.reopened`, `.deleted`, `.labels`, `.assignees`, `.milestone`, `.commented` (`entry`), `.comment-edited`, `.comment-deleted`, and the same for `merge.`, plus `merge.pushed` (`old`, `new`), `merge.merged`, `merge.review-requested` (`account`, `asked`: true or false), `merge.reviewed` (`review`), `merge.draft`, `merge.ready`. Besides: `status.created` (`commit`, `context`, `state`), `repository.forked` (`fork`), `protection.changed`, `settings.changed`, `webhook.changed`.
 
-`.edited` has `from_title` or `from_body` if they changed. Labels, assignees and milestones have `added` and `removed`, as numbers.
+`.edited` has `from_title` or `from_body` if they changed, and for a merge request `from_base`. Labels, assignees and milestones have `added` and `removed`, as numbers.

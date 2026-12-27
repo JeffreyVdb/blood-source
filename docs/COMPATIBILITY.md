@@ -148,6 +148,42 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Names that are not UTF-8 | In JSON with U+FFFD for each wrong byte. The addresses in the answer have the real bytes (`caf%E9.txt`) and work |
 | Commits that no branch leads to | Can be read by their id by whoever may read the repository, as long as Git has them |
 
+### Merge requests: what is the same, and what differs from Forgejo and Gitea
+
+`tests/merges/run.py` drives these addresses with real requests and the real git. The names and types of the fields come from the API descriptions of both servers, and some values from what a public Forgejo server answered. No client has been run against them yet. `P` is `repos/{owner}/{repo}/pulls`.
+
+| Address | Works |
+|---|---|
+| `GET P`, `POST P`, `GET P/pinned` | Yes |
+| `GET`, `PATCH P/{index}`, `P/{index}.diff`, `P/{index}.patch` | Yes |
+| `GET P/{base}/{head}` | Yes. A `/` in a branch is `%2F`. `head` can be `branch`, `owner:branch` or `owner/repo:branch` |
+| `GET P/{index}/commits`, `/files` | Yes. The newest commit is first, as on Forgejo |
+| `GET`, `POST`, `DELETE P/{index}/merge` | Yes. `DELETE` takes back the wish to merge automatically |
+| `POST P/{index}/update?style=` | Yes, `merge` or `rebase`. It answers 409 if that conflicts |
+| `refs/pull/{index}/head` | Can be fetched over HTTP and SSH, and `ls-remote` shows it. Nobody can push to it |
+
+Where Forgejo and Gitea ask for different things, both are accepted:
+
+| Where | Forgejo | Gitea |
+|---|---|---|
+| Listing | `base` | `base_branch` |
+| Creating | | `allow_maintainer_edit`. `reviewers` and `team_reviewers` are refused with 422 for now |
+| Changing | | `content_version`: 409 if somebody changed the title or text since then, and nothing is changed |
+| Merging | `Do`, `MergeTitleField`, `MergeMessageField`, `MergeCommitID` | `do`, `merge_title_field`, `merge_message_field`, `merge_commit_id` |
+| The answer to merging | 200 | 200 or 201: here always 200 |
+| A merge request | `flow`, always 0 | `auto_merge`, `content_version` |
+
+| Area | Difference |
+|---|---|
+| Merge queues | There are none, and no addresses or fields for them |
+| Drafts | A state of their own. In the API they are known by `WIP:` at the start of the title, and `WIP:`, `[WIP]`, `Draft:` and `[Draft]` are understood |
+| Merging | 405 with a sentence that says why it cannot be merged, 409 if the head is not `head_commit_id` any more, 423 if the repository is archived. With `merge_when_checks_succeed` the answer is 200 whether it merged at once or waits |
+| Messages of merges | Ours: `Merge !5: title`, with `Merge-request:` and `Reviewed-by:` below. For a squash `title (!5)`, the subjects of the commits and `Co-authored-by:` |
+| `additions`, `deletions`, `changed_files` | Null if counting took longer than 5 seconds for one answer |
+| `head.ref` | `refs/pull/{index}/head` if the branch is gone. `head.repo` is null if the fork is gone, or if whoever asks may not read it |
+| `diff_url`, `patch_url` | Lead to the addresses in the API |
+| `files` | At most 3000. All values of `whitespace` but `show-all` do the same |
+
 What Forgejo has no address for is under `/api/blood-source/v1`:
 
 | Path | What |
@@ -162,6 +198,7 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 | `accounts/{username}/activity?day=YYYY-MM-DD` | The repositories of one day |
 | `repos/{owner}/{repo}/last-commits?ref=&path=` | The commit that last changed each entry of a directory. An entry whose name is not UTF-8 has a `link` with its bytes, as an address has them. `complete` is false if 10 seconds were not enough |
 | `repos/{owner}/{repo}/blame?ref=&path=&first=&lines=` | Which commit each range of lines comes from, at most 5000 lines, with the same `complete` |
+| `repos/{owner}/{repo}/pulls/{index}/branch` | `DELETE` deletes the branch of a merge request, if nothing was pushed to it that the server has not seen, and `POST` brings it back |
 | `invitations`, `invitations/{id}` | For administrators: list, create, revoke. The code is shown once |
 
 ### Errors
