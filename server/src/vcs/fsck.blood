@@ -37,6 +37,9 @@ pub struct Finding {
 /// More than these are not listed.
 priv const MOST_FINDINGS: u64 = 1000
 
+/// What `git fsck` adds to its exit code for the commit graph.
+priv const IN_COMMIT_GRAPH: u32 = 16
+
 /// Checks the repository. An empty list means that all is well.
 priv fn check_repository(repo: Repository, kind: FsckKind) -> Vec<Finding> needs { Machine } fails { Error } {
     let args: Vec<str> = ["fsck", "--no-dangling", "--no-progress", if kind is .Loose { "--no-full" } else { "--full" }]
@@ -49,10 +52,16 @@ priv fn check_repository(repo: Repository, kind: FsckKind) -> Vec<Finding> needs
             if finding_in(bs.system.without_hazards(std.text.from_utf8_lossy(line))) is .Some(f) && out.len() < MOST_FINDINGS { out.push(f) }
         }
     }
+    // The graph of commits only makes Git faster, and maintenance writes it anew. A full disk can
+    // leave a list of its files with one missing.
+    let code = done.code & ~IN_COMMIT_GRAPH
+    if code != done.code {
+        out.push(Finding { kind: .Other, is_error: false, object: .None, detail: "the commit graph is not whole; the next maintenance writes it anew" })
+    }
     // Never say that all is well when Git does not. The code is a sum: 1 stands for objects, which can
     // be no more than malformed, and everything else for something that is lost.
-    let explained = out.any({ f => f.is_error }) || (done.code == 1 && out.any({ f => f.kind is .Malformed }))
-    if done.code != 0 && !explained {
+    let explained = out.any({ f => f.is_error }) || (code == 1 && out.any({ f => f.kind is .Malformed }))
+    if code != 0 && !explained {
         let failure = failure_of(repo, cmd, done)
         if failure is .NoRepository { .. } { fail failure }
         out.push(Finding { kind: .Other, is_error: true, object: .None, detail: "git fsck ended with ${done.code}: ${detail_of(done.errors)}" })

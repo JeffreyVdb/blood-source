@@ -191,6 +191,28 @@ test "an object whose file has other content is found without reading the packs"
     }
 }
 
+test "a commit graph with a file missing is no damage, and is written anew" {
+    provide { TestMachine } {
+        provide { Engine.Of(test_git()?), Git } {
+            let tmp = std.r#test.TempDir.with_prefix("vcs")?
+            defer { tmp.close()? }
+            let repo = VersionControl.create(tmp.join("r.git")?, branch("main"), .Sha1)?
+            let one = commit_on(repo, .None, 0, "one", [write_file(path("a"), "1")])?
+            VersionControl.change_refs(repo, [point(branch("main"), .Any, .Some(one))], "")?
+            VersionControl.write_commit_graph(repo, false)?
+            let dir = "${repo.dir}/objects/info/commit-graphs"
+            for e in std.sys.Fs.list(dir)? { if e.name.ends_with(".graph") { std.sys.Fs.remove("$dir/${e.name}")? } }
+            for kind in [FsckKind.Full, FsckKind.Connectivity] {
+                let found = VersionControl.fsck(repo, kind)?
+                assert !found.is_empty() && !found.any({ f => f.is_error })
+            }
+            assert !VersionControl.packed_refs(repo)?.is_empty() && VersionControl.is_reachable(repo, one)?
+            VersionControl.write_commit_graph(repo, false)?
+            assert VersionControl.fsck(repo, .Full)?.is_empty()
+        }
+    }
+}
+
 test "many blemishes leave room for what is lost" {
     let said = std.bytes.Bytes.new()
     for i in 0..1000 {
