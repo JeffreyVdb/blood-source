@@ -70,6 +70,7 @@ priv const BROKEN: u32 = 12
 priv const INJECT: u32 = 13
 priv const EMPTY: u32 = 14
 priv const PAGE: u32 = 15
+priv const UPLOAD: u32 = 16
 
 priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
@@ -79,6 +80,7 @@ priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
         b.add(.Post, "/echo", ECHO, any_length)?
         b.add(.Post, "/count", COUNT, any_length)?
         b.add(.Post, "/small", SMALL, http.RoutePolicy { max_body: .Some(1000) })?
+        b.add(.Post, "/upload", UPLOAD, http.RoutePolicy { max_body: .Some(20_000_000) })?
         b.add(.Post, "/ignore", IGNORE, any_length)?
         b.add(.Get, "/stream/{bytes}", STREAM)?
         b.add(.Get, "/sized/{bytes}", SIZED)?
@@ -119,6 +121,14 @@ priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
                     buffer.clear()
                 }
                 call.reply(http.Response.text(200, "$total $sum\n"))?
+            },
+            UPLOAD => {
+                if call.query("may") != .Some("yes") {
+                    call.reply(http.Response.text(403, "no\n"))?
+                    return
+                }
+                let body = call.read_all(20_000_000)?
+                call.reply(http.Response.text(200, "${body.len()} ${std.hash.crc32_from(0, body)}\n"))?
             },
             SMALL => {
                 let body = call.read_all(1_000_000)?

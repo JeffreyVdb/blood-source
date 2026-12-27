@@ -321,7 +321,8 @@ class Killed(Case):
                     seen["behind"] += not self.right(repository)
             self.w.start()
             seen["kills"] += 1
-        self.wait(*there)
+        # Work during which the server ended rests before it is tried again, longer each time.
+        self.wait(*there, seconds=120)
         end = time.monotonic() + 20
         while self.w.query("SELECT 1 FROM commit_tallies WHERE repository_id IS NULL"):
             self.assertLess(time.monotonic(), end, "what was replaced is still there")

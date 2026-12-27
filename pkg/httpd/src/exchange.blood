@@ -134,9 +134,14 @@ priv fn gather(mut c: Call) -> bool needs { Io } {
     }
 }
 
+/// A body of this length costs the client enough time that it should hear first whether it is wanted.
+priv const EARLY_BYTES: u64 = 1_048_576
+
 priv fn has_enough(mut c: Call) -> bool {
     // The handler of a body of any length decides whether the client may send it at all.
     if c.is_pipe && c.expects { return true }
+    // So can that of a large one, or of one that the client only announced. It begins again to read it.
+    if !c.tried && (c.expects || (c.body is .Length { left } && left > EARLY_BYTES)) { return true }
     let limit = c.max_body ?? std.u64.MAX
     let have = c.rest.len() - c.at
     match c.body {
@@ -193,6 +198,7 @@ priv fn renew(mut c: Call, move req: http.Request) needs { Io } {
     c.lane = .Short
     c.gather = Gather {}
     c.is_pipe = false
+    c.tried = false
     c.moving = false
     c.owed = .None
     c.out.clear()

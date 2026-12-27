@@ -4,6 +4,8 @@ An HTTP/1.1 and 1.0 server for handlers that block. A handler may query a databa
 
 One thread, the poller, accepts connections and watches the silent ones. It also waits for the bodies of requests and for clients that read their replies slowly. A worker gets a request when all of it is there, and is free as soon as the reply is written, however slowly the client takes it. So neither an idle nor a slow client costs a thread.
 
+A handler begins earlier when the body is larger than 1 MiB, or when the client asks with `Expect: 100-continue`, so that it can refuse before anything is sent. If it reads the body, it ends there and begins again once the body is whole. So read with `?`, and change nothing before that.
+
 That holds for what fits into memory. A handler that streams calls `call.move_to(.Exchange)` or `call.move_to(.Download)` first and goes on in a lane with threads and places of its own. There a request keeps a thread as long as its client takes, and [the places are shared out](#lanes).
 
 ## A site

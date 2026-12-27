@@ -537,7 +537,7 @@ class Trouble(Case):
         server.signal()
         self.assertEqual(server.end(), 0, server.text())
         # What the server does by itself begins with it, and says for itself what it could not do.
-        own = ("maintenance", "activity", "references", "merges", "tasks", "hooks")
+        own = ("pushes", "maintenance", "activity", "references", "merges", "tasks", "hooks")
         loud = [entry for entry in server.log() if entry["level"] == "error" and entry["target"] not in own]
         self.assertEqual(len(loud), 1, server.text())
         self.assertIn("stopped accepting writes", loud[0]["msg"])

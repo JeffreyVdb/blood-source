@@ -425,6 +425,29 @@ def slow_clients_hold_no_worker():
 
 
 @case
+def who_may_not_send_hears_it_first():
+    """The handler can refuse a large body before it comes, and still nobody holds a worker with one."""
+    with Server(workers=1, drain_ms=200) as s:
+        for how in ("Content-Length: 15000000\r\n", "Content-Length: 3\r\nExpect: 100-continue\r\n", "Transfer-Encoding: chunked\r\nExpect: 100-continue\r\n"):
+            with s.client() as c:
+                c.send(f"POST /upload HTTP/1.1\r\nHost: a\r\n{how}\r\n")
+                assert c.reply()[0] == 403, how
+        slow = [s.client() for _ in range(20)]
+        for n, c in enumerate(slow):
+            more = "Expect: 100-continue\r\n" if n % 2 else ""
+            c.send(f"POST /upload?may=yes HTTP/1.1\r\nHost: a\r\nContent-Length: 2000000\r\n{more}\r\n" + ("" if n % 2 else "x"))
+        time.sleep(0.2)
+        quick(s)
+        body = random.Random(5).randbytes(2_000_000)
+        assert slow[1].until(b"\r\n\r\n") == b"HTTP/1.1 100 Continue"
+        slow[1].send(body)
+        assert slow[1].reply()[2] == b"2000000 %d\n" % zlib.crc32(body)
+        assert slow[1].get("/hello")[0] == 200
+        slow[0].send(b"x" * 1_999_999)
+        assert slow[0].reply()[2] == b"2000000 %d\n" % zlib.crc32(b"x" * 2_000_000)
+
+
+@case
 def long_requests_take_turns():
     """Slow clients in a lane neither shut out other addresses nor, for long, others of their own."""
     with Server(exchanges=4, downloads=4, workers=2, drain_ms=200) as s:

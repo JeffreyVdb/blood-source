@@ -101,7 +101,9 @@ pub linear struct Call {
     priv gather: Gather = Gather {},
     /// The route takes a body of any length, so only its beginning is gathered.
     priv is_pipe: bool = false,
-    /// [[Call.move_to]] was called: the handler begins again elsewhere.
+    /// The handler began before the body was there, and wanted to read it.
+    priv tried: bool = false,
+    /// [[Call.move_to]] was called: the handler begins again elsewhere. Or it begins again once the body is there.
     priv moving: bool = false,
     /// What [[Site.finished]] hears once the client has the whole reply.
     priv owed: Option<Done> = .None,
@@ -314,8 +316,17 @@ pub fn Call.limit_wait(mut c: Call, ms: u64) {
 /// Appends at most `max` bytes of the body to `into`, waiting for the client if none are there.
 /// Returns how many, and `0` only at the end. The first read is what makes the server send
 /// `100 Continue`. Fails with `BodyTooLarge` as soon as the body is known to pass its limit.
+///
+/// A handler can begin before a large body, or one that the client only announced with `Expect`, so that
+/// it can refuse before anything is sent. Its first read then fails with `Elsewhere`, and it begins again
+/// once the body is there. So call this with `?`, and change nothing before it.
 pub fn Call.read(mut c: Call, mut into: std.bytes.Bytes, max: u64) -> u64 needs { Io } fails { Error } {
     if max == 0 { return 0 }
+    if c.may_begin_again() {
+        c.tried = true
+        c.moving = true
+        fail .Elsewhere
+    }
     let got = try c.read_some(mut into, max)
     match got {
         .Ok(n) => n,
@@ -325,6 +336,13 @@ pub fn Call.read(mut c: Call, mut into: std.bytes.Bytes, max: u64) -> u64 needs 
             fail e
         },
     }
+}
+
+/// Whether the body is still to come and no worker should wait for it.
+priv fn Call.may_begin_again(c: Call) -> bool {
+    if c.tried || c.is_pipe || c.received > 0 || c.reply != .None || c.link.fd is .None || c.has_whole_body() { return false }
+    // What is too long is refused now.
+    if c.body is .Length { left } { left <= (c.max_body ?? std.u64.MAX) } else { c.body is .Chunked { .. } }
 }
 
 /// The whole body, at most `max` bytes of it: a longer one fails with `BodyTooLarge`.
