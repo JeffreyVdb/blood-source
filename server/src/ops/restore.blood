@@ -22,7 +22,7 @@ pub struct Verified {
 pub fn verify(path: str, tmp: Option<str>) -> Verified needs { Machine } fails { Error } {
     let nothing = "The backup was not checked."
     let dir = find_backup(path, nothing)?
-    let Inspected { manifest, problems } = inspect(dir)?
+    let Inspected { manifest, problems } = inspect(dir, true)?
     if problems.is_empty() && manifest is .Some(m) {
         let doing = "restore the backup to a temporary place"
         let hint = "$nothing Another place can be named with --tmp DIR."
@@ -65,7 +65,7 @@ pub fn restore(path: str, data: str) -> Restored needs { Machine } fails { Error
     refuse_inside_backup(data, dir, nothing)?
     // Again below, but nobody wants to wait for a big backup to hear this.
     bs.store.check_restore_target(data) catch { e => fail from_store(e, nothing) }
-    let Inspected { manifest, problems } = inspect(dir)?
+    let Inspected { manifest, problems } = inspect(dir, true)?
     let next = "Nothing was restored, and the backup was not changed. Restore another backup, or another copy of this one."
     let .Some(m) = manifest else { fail Error { what: "The backup $dir cannot be used.", details: problems, next } }
     if !problems.is_empty() { fail Error { what: "The backup $dir cannot be used.", details: problems, next } }

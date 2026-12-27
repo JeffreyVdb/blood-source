@@ -65,7 +65,7 @@ def a_full_disk_leaves_no_backup():
                 continue
             assert done.returncode == 1 and "disk is full" in done.stderr and not done.stdout, done
             # Not even an unfinished one, which would keep the disk full.
-            assert os.listdir(there) == [], os.listdir(there)
+            assert ops.finished(there) + ops.partial(there) == [], os.listdir(there)
             failed += 1
         assert failed >= 5, failed
         disk.free()

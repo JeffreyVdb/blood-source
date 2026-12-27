@@ -82,8 +82,10 @@ blood-source backup /srv/backup --keep 30
 ```
 
 - It deletes only after the new backup is complete. If the new one fails, all old ones stay.
-- It deletes and counts only complete backups of the same installation: with the exact name, a valid manifest, and the files that the manifest lists, no more and no fewer. It does not read those files again, so run `backup verify` now and then.
+- It deletes and counts only complete backups of the same installation that this version could restore: with the exact name, a manifest that `backup verify` accepts, and the files that the manifest lists, no more and no fewer. It does not read those files again, so run `backup verify` now and then.
 - Everything else in the directory stays, also `.partial` directories and links.
+- Several backups may go into the same directory at the same time. They take turns to finish. One that appears while another is being made counts, but is not deleted by it, so for a while there can be more than 30.
+- For this, the empty file `.blood-source-backup.lock` is in the directory. Leave it there. If a backup cannot get the lock within 20 seconds, or the file system has no locks, the new backup is kept, nothing is deleted, and a warning says so.
 - It lists what it deleted. If one cannot be deleted, it says so, and the new backup still counts.
 
 Do not use a shell line with `ls` and `rm` for this. A strange name can make it delete the wrong thing.
@@ -104,7 +106,7 @@ The hashes show damage. They do not show who made a backup: somebody who can wri
 
 ## If a backup is refused
 
-`blood-source backup` refuses a database that is damaged, or that this program could not restore. Then there is no complete backup, but you may still want a copy of what is there:
+`blood-source backup` refuses a database that is damaged, that this program could not restore, that has a second name in another place, or that belongs to another installation than the file `installation` says. Then there is no complete backup, but you may still want a copy of what is there:
 
 1. Stop the server. A copy of a running database can be broken.
 2. Copy the whole data directory, with every file in it. The `-wal` file beside the database can hold the last changes.

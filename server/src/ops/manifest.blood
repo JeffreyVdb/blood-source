@@ -53,9 +53,9 @@ priv struct Inspected {
     problems: Vec<str>,
 }
 
-/// Compares the backup at `dir` with its manifest: every file, by its hash. Everything in it is
-/// treated as if an enemy had written it. Changes nothing.
-priv fn inspect(dir: str) -> Inspected needs { std.sys.Fs } fails { Error } {
+/// Compares the backup at `dir` with its manifest: every file, by its size and, if `read_all`, by its
+/// hash. Everything in it is treated as if an enemy had written it. Changes nothing.
+priv fn inspect(dir: str, read_all: bool) -> Inspected needs { std.sys.Fs } fails { Error } {
     let tree = walk(dir) catch { e => fail refused("read the backup $dir", e, "Nothing was checked or changed.") }
     let Tree { files: found, problems } = move tree
     if dir.ends_with(PARTIAL) {
@@ -70,7 +70,7 @@ priv fn inspect(dir: str) -> Inspected needs { std.sys.Fs } fails { Error } {
     if manifest is .Some(m) {
         check_statements(m, mut problems)
         found.retain({ f => f.path != MANIFEST && f.path != MANIFEST_SUM })
-        compare_files(dir, m.files, found, mut problems)
+        compare_files(dir, m.files, found, read_all, mut problems)
     }
     Inspected { manifest, problems }
 }
@@ -121,7 +121,7 @@ priv fn newest_known() -> i64 {
 
 /// Compares the files that the manifest names with those that were found, which are in order of
 /// their paths.
-priv fn compare_files(dir: str, listed: Vec<File>, found: Vec<Found>, mut problems: Vec<str>) needs { std.sys.Fs } {
+priv fn compare_files(dir: str, listed: Vec<File>, found: Vec<Found>, read_all: bool, mut problems: Vec<str>) needs { std.sys.Fs } {
     let wanted = listed.clone()
     wanted.sort_by({ (a: File, b: File) -> Ordering => a.path.cmp(b.path) })
     let next: u64 = 0
@@ -151,6 +151,7 @@ priv fn compare_files(dir: str, listed: Vec<File>, found: Vec<Found>, mut proble
             problems.push("$name has $size bytes, but it had ${f.size} when the backup was made.")
             continue
         }
+        if !read_all { continue }
         match try digest(std.path.join(dir, f.path)) {
             .Ok(d) => if d.sha256 != f.sha256 || d.size != f.size { problems.push("$name was changed: its hash is another one than when the backup was made.") },
             .Err(e) => problems.push("$name cannot be read: ${e.kind}."),

@@ -236,6 +236,21 @@ def at_every_step(fail):
             f.write(SHIM)
         subprocess.run([compiler, "-O1", "-shared", "-fPIC", "-o", top + "/shim.so", top + "/shim.c", "-ldl"], check=True)
 
+        def cut_off():
+            """What a first start leaves that is killed while it makes the database."""
+            for n in range(1, 1000):
+                place = f"{top}/cut{n}"
+                subprocess.run([h.binary(), "start", place], capture_output=True, env={"LD_PRELOAD": top + "/shim.so", "SHIM_AT": str(n)}, timeout=60)
+                if os.path.exists(place + "/tmp/new.db") and os.path.getsize(place + "/tmp/new.db") > 0:
+                    assert not os.path.exists(h.database(place))
+                    # Longer than what the next start writes, so that a part of it could be left over.
+                    with open(place + "/lock", "w") as f:
+                        f.write("pid 99999999999\nsince 2026-12-27T09:30:00Z\n")
+                    return place
+            raise AssertionError("no start made a file in tmp")
+
+        half = cut_off()
+
         def at(what, n):
             """Stops the command at call number `n`. Returns how it ended and what it left."""
             place = f"{top}/{what}{n}"
@@ -244,18 +259,21 @@ def at_every_step(fail):
             if what == "keep":
                 for day in (1, 2):
                     shutil.copytree(backup, f"{place}/blood-source-2020010{day}T000000000Z")
+            if what == "start again":
+                shutil.copytree(half, place)
             words = {
                 "restore": ops.command("restore", backup, "--data", place),
                 "backup": ops.command("backup", place, "--data", top + "/data"),
                 "keep": ops.command("backup", place, "--keep", "1", "--data", top + "/data"),
                 "start": [h.binary(), "start", place],
+                "start again": [h.binary(), "start", place],
             }[what]
             env = {"LD_PRELOAD": top + "/shim.so", "SHIM_AT": str(n), **({"SHIM_FAIL": "1"} if fail else {})}
             done = subprocess.run(words, capture_output=True, text=True, env=env, timeout=60)
             assert done.returncode in ((0, 1) if fail else (0, -9)) and "trap" not in done.stderr, done
             if what == "restore":
                 kind = check_restored(place, backup, original)
-            elif what == "start":
+            elif what in ("start", "start again"):
                 had = h.instance(place)[0] if done.returncode == 0 else None
                 # Whatever was missing, also the file that names the installation, comes by itself.
                 status, lines = h.run("start", place)
@@ -273,7 +291,7 @@ def at_every_step(fail):
                 assert len(there) > len(old) or len(old) == 2, there
                 kind = 0 if len(old) == len(there) else 2 if not old and not ops.partial(place) else 1
                 if fail and done.returncode == 0 and kind == 1:
-                    assert "Could not delete the old backup" in done.stderr, done
+                    assert "Could not delete the old backup" in done.stderr or "No old backup was deleted" in done.stderr, done
                     kind = 2
                 shutil.rmtree(place)
             else:
@@ -284,9 +302,10 @@ def at_every_step(fail):
             assert done.returncode != 0 or kind == 2, f"{what} answered that all is well, and it is not"
             return kind
 
-        with concurrent.futures.ThreadPoolExecutor(WORKERS) as pool:
+        # They mostly wait for the disk, so each batch of 8 runs at once.
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
             notes = []
-            for what in ("backup", "keep", "restore", "start"):
+            for what in ("backup", "keep", "restore", "start", "start again"):
                 # The first number that no call has is found by looking for it.
                 kinds = []
                 while kinds[-8:] != [2] * 8:

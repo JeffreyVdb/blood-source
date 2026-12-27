@@ -35,10 +35,11 @@ pub struct BackupMade {
 }
 
 /// Copies the data directory `data` into a new directory inside `directory`, which has to exist. A
-/// server may be running: it does not wait, and no lock is taken.
+/// server may be running: it does not wait, and its lock is not taken.
 ///
 /// The copy gets its name when all of it is on disk. Until then the name ends in `.partial`. After that,
 /// and only then, `keep` limits how many backups of this installation stay there: see `delete_older`.
+/// Several backups may go into one directory at the same time: see `lock_target`.
 pub fn backup(data: str, directory: str, keep: Option<u64>) -> BackupMade needs { Machine } fails { Error } {
     let nothing = "No backup was made."
     let begin = std.sys.Clock.now()
@@ -47,6 +48,7 @@ pub fn backup(data: str, directory: str, keep: Option<u64>) -> BackupMade needs 
     let target = find_target(data, directory)?
     let doing = "write a backup into $target"
     let notes = unfinished_notes(target) catch { e => fail refused(doing, e, nothing) }
+    let before = backup_names(target) catch { e => fail refused(doing, e, nothing) }
 
     let at = std.sys.Clock.wall()
     let made = make_partial(target, mut at) catch { e => fail refused(doing, e, nothing) }
@@ -77,16 +79,21 @@ pub fn backup(data: str, directory: str, keep: Option<u64>) -> BackupMade needs 
     try {
         write_manifest(partial, m)?
         sync_dir(partial)?
-        // Fails if a directory with something in it has that name already.
-        std.sys.Fs.rename(partial, path)?
     } catch {
         e => fail refused(doing, e, nothing),
     }
-    sync_dir(target) catch {
-        e => fail refused(doing, e, "The backup $path is complete, but a power cut could still undo it."),
-    }
     let deleted: Vec<str> = []
-    if keep is .Some(count) { deleted = delete_older(target, path, m.instance, count, mut notes) }
+    match try lock_target(target) {
+        .Ok(lock) => {
+            defer std.sys.Fs.close_quiet(move lock)
+            publish(target, partial, path)?
+            if keep is .Some(count) { deleted = delete_older(target, path, m.instance, count, before, mut notes) }
+        },
+        .Err(why) => {
+            publish(target, partial, path)?
+            if keep is .Some(_) { notes.push(not_deleted(target, why)) }
+        },
+    }
     BackupMade {
         path,
         created: m.created.clone(),
