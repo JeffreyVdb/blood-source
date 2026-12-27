@@ -34,6 +34,8 @@ COMMANDS = {
     "admin person set-password": ["somebody"],
     "admin person verify-email": ["somebody", "somebody@example.com"],
     "admin invite": [],
+    "admin deleted": [],
+    "admin restore": ["somebody"],
     "admin token create": ["somebody", "--name", "x", "--scopes", "all"],
     "admin key add": ["somebody", "somewhere"],
 }
