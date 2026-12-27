@@ -138,6 +138,26 @@ How it is built is in [WEB.md](WEB.md), and how it looks in [DESIGN.md](../DESIG
 - **New organisations are private** unless somebody chooses otherwise.
 - **Errors have codes.** `server/src/errors/codes.txt` is the list, and the interface words them.
 
+### Decided in phase 4
+
+How the parts work together is in [ISSUES-AND-MERGE-REQUESTS.md](ISSUES-AND-MERGE-REQUESTS.md) and [BACKGROUND-WORK.md](BACKGROUND-WORK.md).
+
+- **One table and one numbering** for issues and merge requests, as Forgejo's API has it. Numbers are never given twice, not even after something was deleted for good.
+- **A merge is one step.** The database first writes down what is to be merged, then Git moves the branch, then one transaction records the merge, the closed issues and the deleted branch. After a crash the server looks at the branch and either finishes or forgets. Merging makes the commits in a directory of its own, so a merge that fails leaves no objects behind.
+- **The commits of a merge request stay in the repository it goes to**, under refs that only the server writes. So nothing is lost if a fork or a branch goes.
+- **Forks are full copies.** Shared storage would lose objects when the original is packed or deleted, or show them when it becomes private. A fork of a private repository stays private for ever.
+- **Rules for branches are asked in one place**, for pushes over HTTP and SSH, the API and the interface alike. A rule that we do not enforce is refused with an error, never accepted in silence.
+- **Texts keep their versions.** Whoever changes a text says which version they saw, and gets both texts back if somebody was faster.
+- **The order on the board** is kept by the server. A move says beside which card, not at which place, so two people who move at once both get what they meant.
+- **References to what somebody may not see** are plain text for that person, without a title and without a link, and they are not counted.
+- **Webhooks never reach internal addresses** unless an administrator names them. The address is looked up once, checked, and that one is connected to. Redirects are not followed. What a webhook sends holds nothing of other repositories that not everybody may read.
+- **Secrets that have to be read again**, such as those of webhooks, are encrypted with a key beside the database. The key is in every backup, so a backup has to be kept as safe as the server.
+- **Merging as soon as the checks pass** waits for the checks of the newest commit, also while there are none yet, if an earlier commit had some.
+- **The newest Forgejo and Gitea** are what tests compare with. The official servers were asked in containers. The form of their answers is in `tests/clients/shapes.json`.
+- **Exit codes and short answers for agents.** `blood-source issue`, `mr` and `waiting` ask any server over HTTP. An answer that leaves something out says so.
+- **Notifications** are, for now, one list of what waits for you. The rest is phase 4b.
+- **The importer** can keep numbers and dates: no table prevents that. Authors without an account here will need accounts that stand in for them, and the old address a column.
+
 ### Languages (from phase 3)
 
 The interface is built for many languages and ships in English (`en-GB`) only. Adding one later means adding a file, not changing code.
@@ -339,7 +359,7 @@ From phase 2:
 - A crash in the middle of creating a repository with `auto_init` can leave it empty, without the README.
 - Transfers happen at once, and only to oneself or to an organisation.
 - Topics, stars, watchers and languages are always empty. `editorconfig` has no address.
-- `fj` was tested, but not T3 Code or `gt`, and not `fj repo clone --ssh`.
+- `fj repo clone --ssh` was not tested.
 
 From phase 3:
 
@@ -369,7 +389,27 @@ From phase 3:
 
 *Everywhere*
 - Nobody independent compared who may see what with the documents: the reviewer declined in both rounds. A test of ours asks every address of a private repository as somebody without access and compares it with one that does not exist, and compares lists, counts and searches before and after there is one. A look at security from outside is still to come.
-- The JavaScript of the first pages is close to its budget, 52.1 of 53 KB and 59.5 of 60 KB, and so are all bytes of a first visit. What phase 4 adds has to load with its own pages.
+- The JavaScript of the first pages is close to its budget, and so are all bytes of a first visit: [PERFORMANCE.md](PERFORMANCE.md).
 - Two tabs with different accounts were tested, but not real focus between two windows, nor the browser's back button after the account changed.
 - Tested in Chrome only, by machine and by eye. Not in Firefox or Safari, not on a real phone, and not with a real screen reader. The tests in the browser run on x86-64 only.
 - English is the only language, and there is no way to choose one yet.
+
+From phase 4:
+
+*Issues and the board*
+- Searching the texts of 10,000 issues took 14 to 15 ms, and the goal was 10.
+- Two comments with the same headings on one page have the same ids for them, so a link to a heading finds the first.
+- A closing word in a merge request does nothing if nobody knows who merged, for example after a push with a deploy key.
+- Dependencies between issues, time tracking and an external tracker are for phase 4b.
+
+*Merge requests*
+- With "dismiss old approvals", an approval of an earlier commit stops to count, but it is not shown as dismissed.
+- The commits of a deleted merge request can be fetched for 30 days, until it is deleted for good.
+- There is no queue for merges.
+
+*Webhooks and background work*
+- Two threads still wake up once a second. All others sleep until there is something to do.
+- If the clean-up finds a repository in use, it puts that off for ten minutes, and the message speaks of a backup, whatever the reason was.
+- Some strict filters for system calls in systemd end the server when it lowers the priority of Git. [BACKGROUND-WORK.md](BACKGROUND-WORK.md) says what to write.
+- Low priority for the disk made no difference on the disk that it was measured on, and lower priority for the processor little for pages. Packing beside busy pages took 77 s instead of 50.
+- Packing in `work/` and the second process are the first job of phase 4b.
