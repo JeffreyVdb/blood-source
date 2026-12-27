@@ -6,7 +6,7 @@
     --container  run it in this image with podman, or docker, read-only and without a user of its own
     --under      a program and its arguments to run it with, in one word, such as "qemu-aarch64-static -L DIR"
 
-What the binary cannot do yet is named at the end, and is an error once EXPECTED lists it.
+EXPECTED lists the parts that have to be there.
 """
 import argparse
 import os
@@ -22,8 +22,8 @@ import time
 import urllib.error
 import urllib.request
 
-# The parts that have to be there. Add "server" when `blood-source serve` is merged.
-EXPECTED = {"start"}
+# The parts that have to be there.
+EXPECTED = {"start", "server"}
 
 arguments = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 arguments.add_argument("--container", metavar="IMAGE")
@@ -119,7 +119,3 @@ with tempfile.TemporaryDirectory(prefix="blood-source-smoke-") as data:
 
 if EXPECTED - found:
     fail(f"expected but not there: {', '.join(sorted(EXPECTED - found))}")
-if "server" not in found:
-    print("note: `blood-source --help` names no `serve`, so no server was tested")
-elif "server" not in EXPECTED:
-    print("note: the server works, so add \"server\" to EXPECTED in tests/smoke/run.py")
