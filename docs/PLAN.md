@@ -102,6 +102,8 @@ From phase 1:
 - If syncing the database's write-ahead log (`-wal`) fails during a commit, the commit reports an error and the database stops writing. SQLite may still bring that commit back at the next start. So an error there means "not known", not "did not happen".
 - Tests kill the process and make system calls fail. None of them cuts the power.
 - There is only one migration so far. Updates from one version to the next are tested with migrations made for the tests, not with two real versions of the server.
+- The locks for the data directory and for backups were tested on local file systems only, not on NFS or SMB. If the database file alone is bind-mounted into two data directories, nothing notices it.
+- The HTTP server got tests with malformed and ambiguous requests and a look at its security by its own builders. The reviewer from outside did not do that part. Phase 8 has to.
 - `http.workers` cannot go above what the runtime allows, about 380 on a machine with 32 cores. The server refuses to start with more.
 - Clients that send just fast enough can occupy all workers. Put a reverse proxy in front that waits for the whole request before it passes it on.
 - An unknown web address answers 200 with the web interface, which then says that there is no such page.
