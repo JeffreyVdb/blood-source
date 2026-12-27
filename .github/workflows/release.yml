@@ -13,10 +13,6 @@ on:
       - scripts/pack-release
       - scripts/pack-sbom
       - scripts/sign-release
-      - scripts/build
-      - scripts/sysroot*
-      - Containerfile
-      - contrib/**
   workflow_dispatch:
   push:
     tags: ["v[0-9]*"]
