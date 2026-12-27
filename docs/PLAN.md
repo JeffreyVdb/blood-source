@@ -49,6 +49,7 @@ Every phase ends with a working program, its tests, and up-to-date documentation
 1. **Foundation.** Done on 2026-12-27; see [what it decided](#decided-in-phase-1). Package layout, pinned Blood version, SQLite binding and `sql.Db` adapter, migrations with snapshots, configuration, HTTP server, structured logs, health, `doctor`, graceful shutdown, backup and restore of what exists, embedded web shell, builds for x86-64 and arm64. CI on GitHub for pull requests: format, lint, tests, sanitizers, both builds. `CONTRIBUTING.md`, `SECURITY.md`, templates.
 2. **Git and accounts.** Done on 2026-12-27; see [what it decided](#decided-in-phase-2). Version control interface and Git implementation. Accounts, OpenID Connect, invitations, sessions, tokens, SSH keys. Organisations. Public and private repositories. Push, fetch and clone over SSH and HTTPS. Maintenance and repacking. Backup of repositories. Crash tests.
 3. **Web interface.** Sign-in, repository lists and creation, source browser with rendered README, licence and highlighted code including Blood (see below), history with the commit graph, diffs, blame, branches, tags, profile with commit heat map, settings, keyboard navigation and command palette. Performance budget, tested in CI.
+   **3b. First impression.** The README as a shop window, installation in one step, and a fair benchmark against Forgejo and Gitea (see below). Runs beside phase 4, because it touches other files.
 4. **Issues and merge requests.** Issues, labels, milestones, assignees, comments, Kanban board with drag and keyboard. Merge requests with reviews, line comments, merge methods, conflicts, checks and protected branches. The Forgejo API that T3 Code, `fj` and `gt` need, with tests that run the real command lines. Webhooks. Forks, and merge requests from them. The settings marked 4 in [SETTINGS.md](SETTINGS.md).
    **Then it is deployed, and the project moves onto itself.** GitHub becomes a mirror. Later phases are pushed to Blood Source.
    **4b. Large files and full settings.** Git LFS and fast clones (see below). Everything in [SETTINGS.md](SETTINGS.md) that is marked 4b: deploy keys, mirrors, tag protection, releases with assets, wiki, templates, topics, stars and notifications, chat webhooks. It is built after the first deployment.
@@ -92,6 +93,41 @@ Browsing code comes first in the web interface. Asked for by the user on 2026-12
 - **Highlighting.** Blood is highlighted from the first version, in files, diffs, blame and Markdown code blocks, by the binary itself. No outside service, and no waiting for GitHub's support. The sources are Blood's own, all MIT: `editors/tree-sitter` (grammar and queries), `editors/textmate`, and the lexer in `pkg/syntax`, which also covers about a dozen other languages. Pick by a test on real Blood code, and cover the common languages the lexer lacks. Classes and colours are in [DESIGN.md](../DESIGN.md#code). A file that cannot be parsed still shows as plain text.
 - **README.** `README.md` and its usual variants, as GitHub-flavoured Markdown: tables, task lists, footnotes, alerts, heading links, highlighted code, relative links and images that resolve within the branch being viewed. The HTML is cleaned on the server. `README` and `.txt` show as plain text.
 - **Licence.** The repository page names the licence near the top, for example "MIT", as a link. Its page shows a short summary above the full text: what is permitted, what is required, what is excluded, as choosealicense.com and GitHub do, with a note that this is not legal advice. Detection compares the normalised text of `LICENSE`, `LICENCE`, `COPYING` and `LICENSES/` with the SPDX texts and gives the SPDX identifier. Several licences are all listed. A text that is not recognised says "Custom licence" and links to the file; it never guesses. No licence says so to the owner. The API gives the same result. Check the terms of the licence data before embedding it.
+
+### README, installation and benchmark (phase 3b)
+
+Asked for by the user on 2026-12-27: the README has to make people want the product, show how to install it very easily, and say why it is quicker than Forgejo and Gitea and what it offers beyond them.
+
+What popular projects do, from the READMEs of Immich, uv, Uptime Kuma, PocketBase, Gitea, Soft Serve, Coolify, Ollama, Caddy, Bun, Memos, Vaultwarden and Biome, read on 2026-12-27:
+- Name, one sentence that says what it is, and one strong picture before any scrolling. uv shows a bar chart with its speed there, Uptime Kuma and Immich the product.
+- Then a short list of what you get, and installation as one command to copy. In uv and Uptime Kuma the first command is around line 45, in Ollama at 15.
+- 500 to 1,100 words in most. Details, building from source and layout of the repository are elsewhere.
+- Few badges, few pictures. A long gallery of screenshots at the end, as Gitea has, is not needed.
+
+**The README**, in this order, about 600 to 900 words:
+1. Mark, name, one sentence, and one wide picture of the real product in the look of [DESIGN.md](../DESIGN.md).
+2. The chart: Blood Source, Forgejo and Gitea side by side, with a link to how it was measured.
+3. Install: one command, the address to open, and the first account. Then the choices: container, binary, from source.
+4. What it does, in groups of a few words, with at most three more screenshots: reading code, the Kanban board, a merge request. Only what works.
+5. A table of differences from Forgejo and Gitea: what is better here, what is the same, **and what they have and we don't yet**.
+6. Works with your tools: `git`, `fj`, `gt`, T3 Code, existing workflows. Only what was tested.
+7. An honest status: young, written in a pre-alpha language, built with AI, how data is protected.
+8. Links to documentation, contributing, licence. What is in the README today about layout and development moves to CONTRIBUTING.md.
+
+Each later phase updates the README when a feature really works.
+
+**Installation.** From nothing to a signed-in first account in under two minutes, tested on fresh machines of both architectures:
+- A script that finds the architecture, downloads a release, checks its checksum and signature, installs the binary, a system user, a hardened systemd service and an example configuration, and prints the next step. It can be read first, run again to upgrade with a backup beforehand, and undone without touching the data.
+- A small container image for both architectures, with a `compose.yaml`.
+- A first start without any account offers to create the administrator in the browser, protected by a one-time code from the server's log.
+- Release builds are made on a machine of their architecture. **The first public release comes after the security review.** Until then the README shows only commands that work today.
+
+**Benchmark.** Numbers are only printed when anybody can repeat them:
+- Current stable Forgejo and Gitea in their official builds and with their recommended settings, SQLite, the same machine, the same limits, the same repositories (small, `git/git`, many files, many images). They get the same care as ours: warm caches, indexes built.
+- Measured: memory when idle and under load, start until the first answer, size of the download, pages of the repository, a file, history and a diff (server time, and in the browser until drawn), clone, fetch and push over HTTP and SSH, many at once, and disk space after maintenance.
+- Several runs in changing order, median and spread, exact versions and dates. One script, a workflow on GitHub's x86-64 and arm64 machines, and `docs/BENCHMARK.md` with everything, **including where we are slower**.
+- The README says why something is quicker only if the cause was measured too. Where there is no difference, it says so. Clone and push are mostly Git's own work in all three.
+- Names of other projects are used factually and with respect. Differences are dated, because they age.
 
 ### Large files and fast clones (phase 4b)
 
