@@ -1,0 +1,270 @@
+/// Gitea's projects: a second door to the board of a repository, for clients such as `gt`.
+///
+/// A repository has exactly one project, and its id is that of the repository. It always exists, so creating,
+/// changing and deleting one is refused. The default column of Gitea is our first one: making a column the
+/// default moves it to the front. Issues have their id here, not their number.
+///
+/// Organisations and accounts have no projects: their lists are empty.
+namespace bs.web.board
+
+priv const FIRST_OF_PROJECTS: u32 = 100
+priv const LIST: u32 = 100
+priv const CREATE: u32 = 101
+priv const GET: u32 = 102
+priv const EDIT: u32 = 103
+priv const DELETE: u32 = 104
+priv const COLUMNS: u32 = 105
+priv const COLUMN_ADD: u32 = 106
+priv const COLUMNS_MOVE: u32 = 107
+priv const COLUMN: u32 = 108
+priv const COLUMN_EDIT: u32 = 109
+priv const COLUMN_DELETE: u32 = 110
+priv const COLUMN_DEFAULT: u32 = 111
+priv const ISSUES: u32 = 112
+priv const ISSUE_ADD: u32 = 113
+priv const ISSUE_REMOVE: u32 = 114
+priv const ISSUE_MOVE: u32 = 115
+priv const WORKFLOWS: u32 = 116
+priv const WORKFLOW_ADD: u32 = 117
+priv const WORKFLOW: u32 = 118
+priv const WORKFLOW_EDIT: u32 = 119
+priv const WORKFLOW_DELETE: u32 = 120
+priv const OF_ORGANISATION: u32 = 121
+priv const MINE: u32 = 122
+priv const OF_USER: u32 = 123
+
+/// What every board is called there.
+pub const PROJECT_TITLE: str = "Board"
+
+priv fn project_routes() -> Vec<bs.web.Route> {
+    let base = "/api/v1/repos/{owner}/{repo}/projects"
+    let one = "$base/{id}"
+    [
+        bs.web.Route { method: .Get, path: base.clone(), id: LIST },
+        bs.web.Route { method: .Post, path: base.clone(), id: CREATE },
+        bs.web.Route { method: .Get, path: one.clone(), id: GET },
+        bs.web.Route { method: .Patch, path: one.clone(), id: EDIT },
+        bs.web.Route { method: .Delete, path: one.clone(), id: DELETE },
+        bs.web.Route { method: .Get, path: "$one/columns", id: COLUMNS },
+        bs.web.Route { method: .Post, path: "$one/columns", id: COLUMN_ADD },
+        bs.web.Route { method: .Post, path: "$one/columns/move", id: COLUMNS_MOVE },
+        bs.web.Route { method: .Get, path: "$one/columns/{column_id}", id: COLUMN },
+        bs.web.Route { method: .Patch, path: "$one/columns/{column_id}", id: COLUMN_EDIT },
+        bs.web.Route { method: .Delete, path: "$one/columns/{column_id}", id: COLUMN_DELETE },
+        bs.web.Route { method: .Post, path: "$one/columns/{column_id}/default", id: COLUMN_DEFAULT },
+        bs.web.Route { method: .Get, path: "$one/columns/{column_id}/issues", id: ISSUES },
+        bs.web.Route { method: .Post, path: "$one/columns/{column_id}/issues/{issue_id}", id: ISSUE_ADD },
+        bs.web.Route { method: .Delete, path: "$one/columns/{column_id}/issues/{issue_id}", id: ISSUE_REMOVE },
+        bs.web.Route { method: .Post, path: "$one/issues/{issue_id}/move", id: ISSUE_MOVE },
+        bs.web.Route { method: .Get, path: "$one/workflows", id: WORKFLOWS },
+        bs.web.Route { method: .Post, path: "$one/workflows", id: WORKFLOW_ADD },
+        bs.web.Route { method: .Get, path: "$one/workflows/{workflow_id}", id: WORKFLOW },
+        bs.web.Route { method: .Patch, path: "$one/workflows/{workflow_id}", id: WORKFLOW_EDIT },
+        bs.web.Route { method: .Delete, path: "$one/workflows/{workflow_id}", id: WORKFLOW_DELETE },
+        bs.web.Route { method: .Get, path: "/api/v1/orgs/{org}/projects", id: OF_ORGANISATION },
+        bs.web.Route { method: .Get, path: "/api/v1/user/projects", id: MINE },
+        bs.web.Route { method: .Get, path: "/api/v1/users/{username}/projects", id: OF_USER },
+    ]
+}
+
+priv fn handle_project(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id >= OF_ORGANISATION {
+        no_projects(mut call, id)?
+        return
+    }
+    let reads = id == LIST || id == GET || id == COLUMNS || id == COLUMN || id == ISSUES || id == WORKFLOWS || id == WORKFLOW
+    let at = bs.web.repository_at(call, if reads { .ReadIssues } else { .ManageIssues })?
+    // This also says that there is nothing if the repository has no board, before anything else is answered.
+    let columns = bs.web.from_work(try bs.board.Board.columns(at.who, at.it.id))?
+    if id == CREATE { fail bs.web.refuse(409, .OneBoard) }
+    if id == LIST {
+        // It is always open. `closed` is the only state that leaves it out.
+        let all: Vec<ProjectShape> = if call.query("state") == .Some("closed") { [] } else { [project_shape(call, at.it, totals(at)?)] }
+        let page = bs.web.wanted_page(call)
+        bs.web.set_page_headers(mut call, page, all.len().to_i64())
+        bs.web.reply_json(mut call, 200, bs.web.on_page(all, page))?
+        return
+    }
+    if bs.web.number(call, "id")? != at.it.id { fail bs.web.missing() }
+    match id {
+        GET => bs.web.reply_json(mut call, 200, project_shape(call, at.it, totals(at)?))?,
+        EDIT => {
+            let sent = bs.web.read_json<ProjectSent>(mut call)?
+            // Sending what is so already is fine. Clients send every field.
+            let same = (sent.title ?? PROJECT_TITLE) == PROJECT_TITLE && (sent.state ?? "open") == "open"
+                && (sent.description ?? "") == "" && (sent.card_type ?? CARD_TYPE) == CARD_TYPE
+            if !same { fail bs.web.refuse(409, .OneBoard) }
+            bs.web.reply_json(mut call, 200, project_shape(call, at.it, totals(at)?))?
+        },
+        DELETE => fail bs.web.refuse(409, .OneBoard),
+        COLUMNS => {
+            let all: Vec<ProjectColumnShape> = []
+            for i in 0..columns.len() { all.push(project_column(at.it, columns[i], i)) }
+            let page = bs.web.wanted_page(call)
+            bs.web.set_page_headers(mut call, page, all.len().to_i64())
+            bs.web.reply_json(mut call, 200, bs.web.on_page(all, page))?
+        },
+        COLUMN => reply_column(mut call, at, 200, bs.web.number(call, "column_id")?)?,
+        COLUMN_ADD => {
+            let sent = bs.web.read_json<ProjectColumnSent>(mut call)?
+            let made = bs.web.from_work(try bs.board.Board.add_column(at.who, at.it.id, bs.board.NewColumn { name: sent.title ?? "", color: sent.color ?? "" }))?
+            reply_column(mut call, at, 201, made.id)?
+        },
+        COLUMN_EDIT => {
+            let sent = bs.web.read_json<ProjectColumnSent>(mut call)?
+            if sent.sorting is .Some(n) && (n < -128 || n > 127) { fail bs.web.refuse(422, .BadField { field: "sorting" }) }
+            let change = bs.board.ColumnChange { name: sent.title.clone(), color: sent.color.clone(), position: sent.sorting }
+            let changed = bs.web.from_work(try bs.board.Board.change_column(at.who, at.it.id, bs.web.number(call, "column_id")?, change))?
+            reply_column(mut call, at, 200, changed.id)?
+        },
+        COLUMN_DEFAULT => {
+            let change = bs.board.ColumnChange { position: .Some(0) }
+            let _ = bs.web.from_work(try bs.board.Board.change_column(at.who, at.it.id, bs.web.number(call, "column_id")?, change))?
+            bs.web.reply_nothing(mut call)?
+        },
+        COLUMNS_MOVE => {
+            let order = bs.web.read_json<ColumnsSent>(mut call)?.column_ids
+            let _ = bs.web.from_work(try bs.board.Board.order_columns(at.who, at.it.id, order))?
+            bs.web.reply_nothing(mut call)?
+        },
+        COLUMN_DELETE => {
+            // As at our own address, cards are never deleted along: `to` says who gets them.
+            bs.web.from_work(try bs.board.Board.delete_column(at.who, at.it.id, bs.web.number(call, "column_id")?, wanted_number(call, "to")?))?
+            bs.web.reply_nothing(mut call)?
+        },
+        ISSUES => {
+            let page = bs.web.wanted_page(call)
+            let found = bs.web.from_work(try bs.board.Board.page(at.who, at.it.id, bs.web.number(call, "column_id")?, page))?
+            bs.web.set_page_headers(mut call, page, found.total)
+            let issues = bs.web.from_work(try bs.issues.Issues.several(at.who, [c.issue for c in found.items]))?
+            let shapes = bs.web.issue_shapes(issues, bs.web.site_url(call))?
+            bs.web.issues.add_projects(call, at.who, mut shapes)?
+            bs.web.reply_json(mut call, 200, shapes)?
+        },
+        ISSUE_ADD => {
+            let column = bs.web.number(call, "column_id")?
+            // The column is a part of the address here, so one that is missing is not there.
+            let _ = bs.web.from_work(try bs.board.Board.column(at.who, at.it.id, column))?
+            let _ = bs.web.from_work(try bs.board.Board.place(at.who, at.it.id, .Id(bs.web.number(call, "issue_id")?), bs.board.Move { column }))?
+            call.reply(http.Response.empty(201))?
+        },
+        ISSUE_REMOVE => {
+            let from = Option.Some(bs.web.number(call, "column_id")?)
+            bs.web.from_work(try bs.board.Board.remove(at.who, at.it.id, .Id(bs.web.number(call, "issue_id")?), from))?
+            bs.web.reply_nothing(mut call)?
+        },
+        ISSUE_MOVE => {
+            let sent = bs.web.read_json<IssueMoveSent>(mut call)?
+            let to = bs.board.Move { column: sent.column_id, position: sent.sorting }
+            let _ = bs.web.from_work(try bs.board.Board.place(at.who, at.it.id, .Id(bs.web.number(call, "issue_id")?), to))?
+            bs.web.reply_nothing(mut call)?
+        },
+        WORKFLOWS => {
+            bs.web.set_page_headers(mut call, bs.web.wanted_page(call), 0)
+            let none: Vec<str> = []
+            bs.web.reply_json(mut call, 200, none)?
+        },
+        WORKFLOW_ADD | WORKFLOW_EDIT | WORKFLOW_DELETE => fail bs.web.refuse(409, .NoProjectWorkflows),
+        // There is none to read.
+        _ => fail bs.web.missing(),
+    }
+}
+
+/// The empty lists of organisations and accounts. Whoever may not know of one learns nothing from its list.
+priv fn no_projects(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let asker = bs.web.who_asks(call)?
+    match id {
+        OF_ORGANISATION => { let _ = bs.web.organisation_at(call, asker.subject(), "org")? },
+        OF_USER => { let _ = bs.web.person_at(call, "username")? },
+        _ => if asker.caller is .None { fail bs.accounts.Problem.Refused(.SignIn) },
+    }
+    bs.web.set_page_headers(mut call, bs.web.wanted_page(call), 0)
+    let none: Vec<ProjectShape> = []
+    bs.web.reply_json(mut call, 200, none)?
+}
+
+priv fn totals(at: bs.web.At) -> bs.board.Totals needs { bs.web.Services } fails { bs.web.Refusal } {
+    bs.web.from_work(try bs.board.Board.totals(at.who, at.it.id))?
+}
+
+priv fn reply_column(mut call: httpd.Call, at: bs.web.At, status: u16, id: i64) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let wanted = bs.web.from_work(try bs.board.Board.column(at.who, at.it.id, id))?.id
+    let columns = bs.web.from_work(try bs.board.Board.columns(at.who, at.it.id))?
+    for i in 0..columns.len() {
+        if columns[i].id == wanted {
+            bs.web.reply_json(mut call, status, project_column(at.it, columns[i], i))?
+            return
+        }
+    }
+    fail bs.web.missing()
+}
+
+@derive(std.Json)
+priv struct ProjectSent { title: Option<str>, description: Option<str>, card_type: Option<str>, state: Option<str> }
+@derive(std.Json)
+priv struct ProjectColumnSent { title: Option<str>, color: Option<str>, sorting: Option<i64> }
+@derive(std.Json)
+priv struct ColumnsSent { column_ids: Vec<i64> }
+@derive(Copy, std.Json)
+priv struct IssueMoveSent { column_id: i64, sorting: Option<i64> }
+
+priv const CARD_TYPE: str = "text_only"
+
+/// As Gitea shows a project. We keep neither who made the board nor when it changed.
+@derive(std.Json)
+pub struct ProjectShape {
+    pub id: i64,
+    pub title: str,
+    pub description: str,
+    pub owner_id: i64,
+    pub repo_id: i64,
+    pub creator: Option<bs.web.UserShape>,
+    pub creator_id: i64,
+    pub state: str,
+    pub is_closed: bool,
+    pub template_type: str,
+    pub card_type: str,
+    pub type: str,
+    pub num_issues: i64,
+    pub num_open_issues: i64,
+    pub num_closed_issues: i64,
+    pub created_at: str,
+    pub updated_at: Option<str>,
+    pub closed_at: Option<str>,
+    pub html_url: str,
+}
+
+/// The project of a repository, for a caller that may read its issues. `at` is only asked for the site's address.
+pub fn project_shape(call: httpd.Call, r: bs.repositories.Repository, n: bs.board.Totals) -> ProjectShape needs { bs.web.Front } {
+    ProjectShape {
+        id: r.id, title: PROJECT_TITLE, description: "", owner_id: 0, repo_id: r.id, creator: .None, creator_id: 0, state: "open", is_closed: false,
+        template_type: "basic_kanban", card_type: CARD_TYPE, type: "repository", num_issues: n.open + n.closed, num_open_issues: n.open,
+        num_closed_issues: n.closed, created_at: bs.web.time_text(r.created_at), updated_at: .None, closed_at: .None,
+        html_url: "${bs.web.site_url(call)}/${r.owner}/${r.name}/board",
+    }
+}
+
+/// What the field `projects` of Gitea's issues needs: which of these issues of one repository are on its board,
+/// and the project to put there. The caller has found out that `who` may see the issues.
+pub fn projects_for(call: httpd.Call, who: bs.access.Subject, r: bs.repositories.Repository, issues: Vec<i64>) -> (std.Set<i64>, Option<ProjectShape>)
+    needs { bs.web.Services } fails { bs.web.Refusal } {
+    let on = bs.web.from_work(try bs.board.Board.with_cards(who, r.id, issues))?
+    let out: std.Set<i64> = std.Set.new()
+    for id in on { let _ = out.insert(id) }
+    if out.is_empty() { return (out, .None) }
+    (out, .Some(project_shape(call, r, bs.web.from_work(try bs.board.Board.totals(who, r.id))?)))
+}
+
+@derive(std.Json)
+priv struct ProjectColumnShape {
+    id: i64, title: str, default: bool, sorting: i64, color: str, project_id: i64, creator: Option<bs.web.UserShape>,
+    created_at: str, updated_at: Option<str>,
+}
+
+/// Gitea writes colours with `#`, we store them without.
+priv fn project_column(r: bs.repositories.Repository, c: bs.board.Column, index: u64) -> ProjectColumnShape {
+    ProjectColumnShape {
+        id: c.id, title: c.name.clone(), default: index == 0, sorting: index.to_i64(), color: if c.color == "" { "" } else { "#${c.color}" },
+        project_id: r.id, creator: .None, created_at: bs.web.time_text(c.created_at ?? r.created_at), updated_at: .None,
+    }
+}

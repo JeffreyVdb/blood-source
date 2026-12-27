@@ -1,0 +1,39 @@
+/// Whose branches a maintainer may push to.
+namespace bs.merges
+
+/// Whether `who` may push to the branch `name` (as `refs/heads/fix`) of `repository`, because it is the head of
+/// an open merge request, its author allowed it, and `who` may write to the base. Without a name, whether that
+/// is so for any branch. `bs.access` knows nothing of this, so whoever asks has seen that it refuses.
+pub fn may_push_to_head(who: bs.access.Subject, repository: i64, name: Option<str>) -> bool needs { sql.Db } fails { sql.Error } {
+    let .Some(k) = bs.repositories.look_up(who, repository)? else { return false }
+    if k.facts.is_archived || k.facts.is_deleted { return false }
+    // What somebody may not read, they do not get to know of here either.
+    if bs.access.decide(who, .ReadRepository, .Repository(k.facts)) != .Allow { return false }
+    // A token for some repositories is for no others.
+    if who is .Known { credential: .Token { limited: true, .. }, .. } && !k.facts.in_token { return false }
+    let start = "refs/heads/"
+    let branch: Option<str> = match name {
+        .None => .None,
+        .Some(full) => if full.starts_with(start) { .Some(full[start.len()..full.len()].clone()) } else { return false },
+    }
+    let bases = sql"SELECT DISTINCT i.repository_id AS id, i.author_id AS author FROM merge_requests m JOIN issues i ON i.id = m.issue_id
+        WHERE m.head_repository_id = $repository AND ($branch IS NULL OR m.head_branch = $branch) AND m.maintainers_may_edit = 1
+            AND m.merged_at IS NULL AND i.closed_at IS NULL AND i.deleted_at IS NULL AND i.repository_id <> $repository".query_as<Base>()?
+    for b in bases {
+        // Only as long as the author may push there: nobody can give away what they do not have.
+        let gives = subject_of(b.author) catch {
+            bs.work.Failure.Database(e) => fail e,
+            bs.work.Failure.NotFound | bs.work.Failure.Refused(_) | bs.work.Failure.Bad(_) | bs.work.Failure.Conflict(_) | bs.work.Failure.Forbidden(_)
+                | bs.work.Failure.Busy | bs.work.Failure.Git { .. } => continue,
+        }
+        if gives is .Some(author) && may_write_to(author, repository)? && may_write_to(who, b.id)? { return true }
+    }
+    false
+}
+
+priv fn may_write_to(who: bs.access.Subject, repository: i64) -> bool needs { sql.Db } fails { sql.Error } {
+    if bs.repositories.look_up(who, repository)? is .Some(k) { bs.access.decide(who, .WriteRepository, .Repository(k.facts)) == .Allow } else { false }
+}
+
+@derive(Copy, sql.Row)
+priv struct Base { id: i64, author: i64 }

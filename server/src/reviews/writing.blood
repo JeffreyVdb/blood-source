@@ -1,0 +1,493 @@
+/// Writing reviews and comments. What ends in `_in` runs in the transaction of the change.
+namespace bs.reviews
+
+/// The details of an event. Only what is there is written.
+@derive(std.Json)
+priv struct About {
+    issue: i64,
+    number: i64,
+    @std.Json(omit_empty)
+    review: Option<i64> = .None,
+    /// A comment at lines.
+    @std.Json(omit_empty)
+    line: Option<i64> = .None,
+    @std.Json(omit_empty)
+    account: Option<i64> = .None,
+    @std.Json(omit_empty)
+    asked: Option<bool> = .None,
+    @std.Json(omit_empty)
+    dismissed: Option<bool> = .None,
+    @std.Json(omit_empty)
+    resolved: Option<bool> = .None,
+    /// What a comment said before.
+    @std.Json(omit_empty)
+    from_body: Option<str> = .None,
+}
+
+@derive(std.Json)
+priv struct ReviewNote { review: i64, @std.Json(omit_empty) reason: Option<str> = .None }
+@derive(std.Json, Copy)
+priv struct AccountNote { account: i64 }
+
+priv fn about(m: Merge) -> About { About { issue: m.id, number: m.number } }
+
+priv fn tell(kind: str, m: Merge, me: i64, what: About) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.tell(kind, m.repository_id, .Some(me), std.json.encode(what))?
+}
+
+priv fn check_text(body: str, field: bs.errors.Text) fails { bs.work.Failure } {
+    if body.len() > MOST_TEXT { fail bs.work.Failure.Bad(.LongText { field, most: MOST_TEXT }) }
+}
+
+priv fn check_comment(body: str) fails { bs.work.Failure } {
+    if body.trim() == "" { fail bs.work.Failure.Bad(.CommentEmpty) }
+    check_text(body, .LineComment)?
+}
+
+/// Refuses new words in a merge request that is locked.
+priv fn check_lock(who: bs.access.Subject, m: Merge) needs { sql.Db } fails { bs.work.Failure } {
+    if m.locked_at is .Some(_) && !may_moderate(who, m.repository_id)? { fail bs.work.Failure.Forbidden(.MergeLocked) }
+}
+
+/// Refuses a verdict about one's own work, and one that comes too late.
+priv fn check_verdict(m: Merge, me: i64, state: State) needs { sql.Db } fails { bs.work.Failure } {
+    if !is_verdict(state) { return }
+    if person_behind(me)? == person_behind(m.author_id)? { fail bs.work.Failure.Bad(.OwnWork) }
+    if m.closed_at is .Some(_) || m.merged_at is .Some(_) { fail bs.work.Failure.Conflict(.MergeClosed) }
+}
+
+// Reviews.
+
+/// The pending review of `me`, which is begun if there is none.
+priv fn pending_for(m: Merge, me: i64, commit: str) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    let there = bs.work.ids(sql"SELECT id FROM reviews WHERE issue_id = ${m.id} AND author_id = $me AND state = 'pending'")?
+    if !there.is_empty() { return there[0] }
+    let head = if commit == "" { m.head_commit.clone() } else { commit.clone() }
+    bs.work.insert(sql"INSERT INTO reviews (issue_id, author_id, state, commit_id, created_at, updated_at, is_stale)
+        VALUES (${m.id}, $me, 'pending', $head, $now, $now, ${head != m.head_commit}) RETURNING id")?
+}
+
+priv fn create_review(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, new: NewReview) -> i64 needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let before = open(who, of, .Propose)?
+    check_text(new.body, .Review)?
+    if new.comments.len() > MOST_AT_ONCE { fail bs.work.Failure.Bad(.TooMany { what: .ReviewComments, most: MOST_AT_ONCE }) }
+    for c in new.comments { check_comment(c.body)? }
+    let at = compared(git, before, new.commit)?
+    let places = measure(git, at, [c.spot.clone() for c in new.comments])?
+    let id = bs.work.write(|tx: u64| -> i64 { provide { sql.InTx(tx) } { create_in(who, of, new, at, places)? } })?
+    if !places.is_empty() { follow_head(git, before.id)? }
+    id
+}
+
+priv fn create_in(who: bs.access.Subject, of: Of, new: NewReview, at: Compared, places: [Measured]) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let m = open(who, of, .Propose)?
+    let me = bs.work.doer(who)?
+    check_lock(who, m)?
+    check_verdict(m, me, new.state)?
+    let now = bs.db.now()
+    let head = at.head.hex()
+    let id = if new.state == .Pending {
+        let id = pending_for(m, me, head)?
+        if new.body != "" { let _ = bs.work.run(sql"UPDATE reviews SET body = ${new.body}, updated_at = $now, version = version + 1 WHERE id = $id")? }
+        id
+    } else {
+        // Written at once. A pending review that is there stays what it is.
+        bs.work.insert(sql"INSERT INTO reviews (issue_id, author_id, state, body, commit_id, created_at, updated_at, submitted_at, is_stale)
+            VALUES (${m.id}, $me, 'comment', ${new.body}, $head, $now, $now, $now, ${head != m.head_commit}) RETURNING id")?
+    }
+    for i in 0..places.len() { let _ = insert_comment(m, me, id, at, places[i], new.comments[i].body)? }
+    if new.state != .Pending { publish(who, m, me, id, new.state)? }
+    id
+}
+
+/// The first comment of a conversation. Its place in the present diff is for [[follow_head]], unless it was written there.
+priv fn insert_comment(m: Merge, me: i64, review: i64, at: Compared, place: Measured, body: str) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let now = bs.db.now()
+    let (base, head, s) = (at.base.hex(), at.head.hex(), place.spot.clone())
+    let is_now = base == m.merge_base && head == m.head_commit
+    let (path, first, last): (Option<str>, Option<i64>, Option<i64>) = if is_now { (.Some(s.path.clone()), .Some(s.range.first), .Some(s.range.last)) } else { (.None, .None, .None) }
+    let placed = if is_now { m.head_version } else { 0 }
+    touch_pending(review)?
+    bs.work.insert(sql"INSERT INTO line_comments (review_id, issue_id, author_id, body, path, side, base_commit, head_commit, first_line, last_line, hunk,
+            now_path, now_first, now_last, placed_at, placed_base, created_at, updated_at)
+        VALUES ($review, ${m.id}, $me, $body, ${s.path}, ${s.side.word()}, $base, $head, ${s.range.first}, ${s.range.last}, ${place.hunk},
+            $path, $first, $last, $placed, $base, $now, $now) RETURNING id")?
+}
+
+/// Makes a review known to all: its state, the timeline, the event, the number of comments and what it refers to.
+priv fn publish(who: bs.access.Subject, m: Merge, me: i64, review: i64, state: State) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let r = one_review(who, m, review)?
+    if r.body.trim() == "" && r.comments == 0 && state != .Approve { fail bs.work.Failure.Bad(.ReviewEmpty) }
+    let now = bs.db.now()
+    let entry = bs.issues.note(m.id, "review", .Some(me), std.json.encode(ReviewNote { review }))?
+    let _ = bs.work.run(sql"UPDATE reviews SET state = ${state.word()}, submitted_at = $now, updated_at = $now, timeline_id = $entry WHERE id = $review")?
+    // When somebody drafted them is nobody's business.
+    let _ = bs.work.run(sql"UPDATE line_comments SET created_at = $now, updated_at = $now WHERE review_id = $review")?
+    count_comments(m, r.comments)?
+    let _ = bs.work.run(sql"DELETE FROM review_requests WHERE issue_id = ${m.id} AND account_id = $me")?
+    refer(who, m, review)?
+    tell("merge.reviewed", m, me, About { review: .Some(review), ..about(m) })?
+}
+
+priv fn count_comments(m: Merge, more: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"UPDATE issues SET comments = max(comments + $more, 0), updated_at = ${bs.db.now()} WHERE id = ${m.id}")?
+}
+
+@derive(sql.Row)
+priv struct Words { priv body: str }
+
+/// Brings up to date what a review and its comments refer to. They have one entry in the timeline, so they are read as
+/// one text.
+priv fn refer(who: bs.access.Subject, m: Merge, review: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let r = one_review(who, m, review)?
+    let .Some(entry) = r.timeline_id else { return }
+    let parts: Vec<str> = [r.body.clone()]
+    for w in bs.work.all<Words>(sql"SELECT body FROM line_comments WHERE review_id = $review AND deleted_at IS NULL ORDER BY id")? { parts.push(w.body.clone()) }
+    bs.references.scan(who, bs.references.Source { repository: m.repository_id, issue: m.id, entry: .Some(entry) }, std.text.join(parts, "\n\n"))?
+}
+
+/// Whether a text could refer to something. If neither the old nor the new one does, nothing has to be looked up again.
+priv fn may_refer(text: str) -> bool { text.contains("#") || text.contains("!") || text.contains("://") }
+
+priv fn submit_pending(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, id: i64, state: State, body: Option<str>, commit: str, seen: Option<Seen>)
+    needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } fails { bs.work.Failure }
+{
+    let before = open(who, of, .Propose)?
+    let looked_at: Option<str> = if commit == "" { .None } else { .Some(compared(git, before, commit)?.head.hex()) }
+    if body is .Some(text) { check_text(text, .Review)? }
+    bs.work.write(|tx: u64| -> () { provide { sql.InTx(tx) } { submit_in(who, of, id, state, body, looked_at, seen)? } })?
+}
+
+priv fn submit_in(who: bs.access.Subject, of: Of, id: i64, state: State, body: Option<str>, looked_at: Option<str>, seen: Option<Seen>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let m = open(who, of, .Propose)?
+    let me = bs.work.doer(who)?
+    let r = one_review(who, m, id)?
+    if r.state != .Pending { fail bs.work.Failure.Conflict(.ReviewSubmitted) }
+    check_seen(seen, .Some(r.clone()))?
+    check_lock(who, m)?
+    check_verdict(m, me, state)?
+    if state == .Pending { fail bs.work.Failure.Bad(.BadVerdict) }
+    let text = body.clone() ?? r.body.clone()
+    let head = looked_at.clone() ?? r.commit_id.clone()
+    let _ = bs.work.run(sql"UPDATE reviews SET body = $text, commit_id = $head, is_stale = ${head != m.head_commit} WHERE id = $id")?
+    drop_deleted(id)?
+    publish(who, m, me, id, state)?
+}
+
+/// Others never learn that there was a comment which its author deleted before submitting it. One that has an answer
+/// of the same review stays as an empty place, because it says where the conversation is.
+priv fn drop_deleted(review: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let gone = sql"SELECT c.id FROM line_comments c WHERE c.review_id = $review AND c.deleted_at IS NOT NULL"
+    for table in [sql"DELETE FROM reactions", sql"DELETE FROM revisions"] { let _ = bs.work.run(sql"$table WHERE line_id IN ($gone)")? }
+    let _ = bs.work.run(sql"DELETE FROM line_comments WHERE review_id = $review AND deleted_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM line_comments a WHERE a.thread_id = line_comments.id AND a.deleted_at IS NULL)")?
+}
+
+/// Fails if the pending review is another one than was seen, or has changed since: its text or one of its comments.
+pub fn check_seen(seen: Option<Seen>, now: Option<Review>) fails { bs.work.Failure } {
+    let .Some(s) = seen else { return }
+    let is_same = if now is .Some(r) { s == Seen { id: r.id, version: r.version } } else { s.id == 0 }
+    if !is_same { fail bs.work.Failure.Conflict(.Outdated { what: .Review }) }
+}
+
+/// Counts a change of a comment as one of the pending review that it is in.
+priv fn touch_pending(review: i64) needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.run(sql"UPDATE reviews SET version = version + 1 WHERE id = $review AND state = 'pending'")?
+}
+
+priv fn keep_draft(who: bs.access.Subject, of: Of, body: str, seen: Option<Seen>) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let m = open(who, of, .Propose)?
+    let me = bs.work.doer(who)?
+    check_lock(who, m)?
+    check_text(body, .Review)?
+    check_seen(seen, pending_of(who, m)?)?
+    let id = pending_for(m, me, "")?
+    let _ = bs.work.run(sql"UPDATE reviews SET body = $body, updated_at = ${bs.db.now()}, version = version + 1 WHERE id = $id")?
+    id
+}
+
+priv fn discard_in(who: bs.access.Subject, of: Of, id: i64, seen: Option<Seen>) needs { sql.Db } fails { bs.work.Failure } {
+    let m = open(who, of, .Propose)?
+    let r = one_review(who, m, id)?
+    if r.state != .Pending { fail bs.work.Failure.Forbidden(.ReviewStays) }
+    check_seen(seen, .Some(r.clone()))?
+    for table in [sql"DELETE FROM reactions", sql"DELETE FROM revisions"] {
+        let _ = bs.work.run(sql"$table WHERE line_id IN (SELECT c.id FROM line_comments c WHERE c.review_id = $id)")?
+    }
+    let _ = bs.work.run(sql"DELETE FROM reviews WHERE id = $id AND state = 'pending'")?
+}
+
+priv fn check_version(asked: Option<i64>, is: i64, what: bs.errors.Changed) fails { bs.work.Failure } {
+    if asked is .Some(v) && v != is { fail bs.work.Failure.Conflict(.Outdated { what }) }
+}
+
+priv fn rewrite_in(who: bs.access.Subject, of: Of, id: i64, text: NewText) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let m = open(who, of, .Propose)?
+    let me = bs.work.doer(who)?
+    let r = one_review(who, m, id)?
+    if r.author_id != me && !may_moderate(who, m.repository_id)? { fail bs.work.Failure.Refused(.Permission) }
+    check_text(text.body, .Review)?
+    check_version(text.version, r.version, .Review)?
+    if text.body == r.body { return }
+    if text.body.trim() == "" && r.state is .Comment | .Changes && r.comments == 0 { fail bs.work.Failure.Bad(.ReviewEmpty) }
+    let now = bs.db.now()
+    let .Some(entry) = r.timeline_id else {
+        let _ = bs.work.run(sql"UPDATE reviews SET body = ${text.body}, version = version + 1, updated_at = $now WHERE id = $id")?
+        return
+    }
+    let _ = bs.work.run(sql"INSERT INTO revisions (issue_id, timeline_id, body, edited_by, edited_at) VALUES (${m.id}, $entry, ${r.body}, $me, $now)")?
+    let _ = bs.work.run(sql"UPDATE reviews SET body = ${text.body}, version = version + 1, updated_at = $now, edited_at = $now WHERE id = $id")?
+    if may_refer(r.body) || may_refer(text.body) { refer(who, m, id)? }
+    tell("merge.comment-edited", m, me, About { review: .Some(id), ..about(m) })?
+}
+
+/// Whether `who` may dismiss `r`: whoever administers the repository, and everybody their own.
+priv fn check_dismissal(who: bs.access.Subject, m: Merge, me: i64, r: Review) needs { sql.Db } fails { bs.work.Failure } {
+    if r.author_id != me { let _ = bs.work.allowed(who, m.repository_id, .AdminRepository)? }
+    if !is_verdict(r.state) { fail bs.work.Failure.Bad(.NoVerdict) }
+}
+
+priv fn dismiss_in(who: bs.access.Subject, of: Of, id: i64, reason: str, priors: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let m = open(who, of, .Propose)?
+    let me = bs.work.doer(who)?
+    let r = one_review(who, m, id)?
+    check_dismissal(who, m, me, r)?
+    check_text(reason, .Review)?
+    let all: Vec<i64> = [id]
+    if priors {
+        for other in bs.work.ids(sql"SELECT id FROM reviews WHERE issue_id = ${m.id} AND author_id = ${r.author_id} AND id <> $id
+            AND state IN ('approve', 'changes') AND (submitted_at < ${r.submitted_at} OR (submitted_at = ${r.submitted_at} AND id < $id)) ORDER BY id")? { all.push(other) }
+    }
+    let now = bs.db.now()
+    for one in all {
+        let changed = bs.work.run(sql"UPDATE reviews SET dismissed_at = $now, dismissed_by = $me, dismiss_reason = $reason, updated_at = $now
+            WHERE id = $one AND dismissed_at IS NULL")?
+        if changed == 0 { continue }
+        let _ = bs.issues.note(m.id, "review-dismissed", .Some(me), std.json.encode(ReviewNote { review: one, reason: .Some(reason.clone()) }))?
+        tell("merge.review-dismissed", m, me, About { review: .Some(one), dismissed: .Some(true), ..about(m) })?
+    }
+}
+
+priv fn undismiss_in(who: bs.access.Subject, of: Of, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let m = open(who, of, .Propose)?
+    let me = bs.work.doer(who)?
+    let r = one_review(who, m, id)?
+    check_dismissal(who, m, me, r)?
+    if r.dismissed_at is .None { return }
+    // What somebody else dismissed, its author does not bring back.
+    if r.dismissed_by != .Some(me) { let _ = bs.work.allowed(who, m.repository_id, .AdminRepository)? }
+    let _ = bs.work.run(sql"UPDATE reviews SET dismissed_at = NULL, dismissed_by = NULL, dismiss_reason = '', updated_at = ${bs.db.now()} WHERE id = $id")?
+    let _ = bs.issues.note(m.id, "review-restored", .Some(me), std.json.encode(ReviewNote { review: id }))?
+    tell("merge.review-dismissed", m, me, About { review: .Some(id), dismissed: .Some(false), ..about(m) })?
+}
+
+/// Asks for reviews. The author of the merge request does that, and whoever may write. Everybody can take back what was
+/// asked of themselves. In a transaction. `bs.merges` calls it for a new merge request.
+pub fn ask_in(who: bs.access.Subject, of: Of, names: Vec<str>, is_asked: bool) -> Vec<Request> needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let m = open(who, of, .Propose)?
+    let me = bs.work.doer(who)?
+    let may_ask = m.author_id == me || may_moderate(who, m.repository_id)?
+    let ids: Vec<i64> = []
+    for name in names {
+        let found = bs.accounts.load_named(name) catch { bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e), _ => fail bs.work.Failure.Bad(.BadReviewer) }
+        let .Some(a) = found else {
+            if !may_ask { fail bs.work.Failure.Refused(.Permission) }
+            fail bs.work.Failure.Bad(.BadReviewer)
+        }
+        if !may_ask && (is_asked || a.id != me) { fail bs.work.Failure.Refused(.Permission) }
+        if !ids.contains(a.id) { ids.push(a.id) }
+    }
+    if !may_ask && ids.is_empty() { fail bs.work.Failure.Refused(.Permission) }
+    if is_asked && (m.closed_at is .Some(_) || m.merged_at is .Some(_)) { fail bs.work.Failure.Conflict(.MergeClosed) }
+    let now = bs.db.now()
+    for id in ids {
+        if is_asked {
+            let reads = if as_subject(id)? is .Some(one) { may(one, m.repository_id, .ReadRepository)? } else { false }
+            if !reads { fail bs.work.Failure.Bad(.BadReviewer) }
+            if person_behind(id)? == person_behind(m.author_id)? { fail bs.work.Failure.Bad(.AuthorReviews) }
+        }
+        let changed = bs.work.run(if is_asked {
+            sql"INSERT INTO review_requests (issue_id, account_id, requested_by, requested_at) VALUES (${m.id}, $id, $me, $now) ON CONFLICT DO NOTHING"
+        } else { sql"DELETE FROM review_requests WHERE issue_id = ${m.id} AND account_id = $id" })?
+        if changed == 0 { continue }
+        let _ = bs.issues.note(m.id, if is_asked { "review-requested" } else { "review-unrequested" }, .Some(me), std.json.encode(AccountNote { account: id }))?
+        tell("merge.review-requested", m, me, About { account: .Some(id), asked: .Some(is_asked), ..about(m) })?
+    }
+    [r for r in requested(m.id)? if ids.contains(r.account_id)]
+}
+
+// Comments at lines.
+
+priv fn start_talk(who: bs.access.Subject, git: bs.vcs.Repository, of: Of, new: NewComment, commit: str, into: Into) -> i64
+    needs { sql.Db, std.sys.Clock, bs.vcs.VersionControl } fails { bs.work.Failure }
+{
+    let before = open(who, of, .Propose)?
+    check_comment(new.body)?
+    let at = compared(git, before, commit)?
+    let place = measure(git, at, [new.spot.clone()])?
+    let id = bs.work.write(|tx: u64| -> i64 { provide { sql.InTx(tx) } { start_in(who, of, new, at, place[0], into)? } })?
+    follow_head(git, before.id)?
+    id
+}
+
+/// A comment that is no part of a review is one by itself, as clients of Forgejo expect it.
+priv fn start_in(who: bs.access.Subject, of: Of, new: NewComment, at: Compared, place: Measured, into: Into) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let m = open(who, of, .Propose)?
+    let me = bs.work.doer(who)?
+    check_lock(who, m)?
+    if into is .Pending { return insert_comment(m, me, pending_for(m, me, at.head.hex())?, at, place, new.body)? }
+    if into is .Review(review) {
+        let r = one_review(who, m, review)?
+        if r.author_id != me { fail bs.work.Failure.Refused(.Permission) }
+        let id = insert_comment(m, me, review, at, place, new.body)?
+        if r.state != .Pending { say_comment(who, m, me, review, id, new.body)? }
+        return id
+    }
+    let now = bs.db.now()
+    let head = at.head.hex()
+    let review = bs.work.insert(sql"INSERT INTO reviews (issue_id, author_id, state, commit_id, created_at, updated_at, submitted_at, is_stale)
+        VALUES (${m.id}, $me, 'comment', $head, $now, $now, $now, ${head != m.head_commit}) RETURNING id")?
+    let id = insert_comment(m, me, review, at, place, new.body)?
+    // A remark on the side does not answer a request for a review.
+    let asked = requested(m.id)?.find({ r => r.account_id == me })
+    publish(who, m, me, review, .Comment)?
+    if asked is .Some(r) {
+        let _ = bs.work.run(sql"INSERT INTO review_requests (issue_id, account_id, requested_by, requested_at) VALUES (${m.id}, $me, ${r.requested_by}, ${r.requested_at})")?
+    }
+    id
+}
+
+/// An answer that is not pending goes to the review that the conversation began with, whoever wrote that one.
+priv fn reply_in(who: bs.access.Subject, of: Of, to: i64, body: str, is_pending: bool) -> i64 needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let m = open(who, of, .Propose)?
+    let me = bs.work.doer(who)?
+    let root = root_of(who, m, to)?
+    check_lock(who, m)?
+    check_comment(body)?
+    let now = bs.db.now()
+    // Nobody else can see what it would answer.
+    let stays_mine = is_pending || root.is_pending
+    let review = if stays_mine { pending_for(m, me, "")? } else { root.review_id }
+    // Where the conversation is stands in its first comment.
+    let id = bs.work.insert(sql"INSERT INTO line_comments (review_id, issue_id, author_id, thread_id, body, path, side, base_commit, head_commit, first_line, last_line, hunk,
+            placed_at, placed_base, created_at, updated_at)
+        VALUES ($review, ${m.id}, $me, ${root.id}, $body, ${root.path}, ${root.side}, ${root.base_commit}, ${root.head_commit}, ${root.first_line}, ${root.last_line}, '',
+            0, '', $now, $now) RETURNING id")?
+    if stays_mine { touch_pending(review)? } else { say_comment(who, m, me, review, id, body)? }
+    id
+}
+
+/// Makes a comment known that came to a review that was submitted before.
+priv fn say_comment(who: bs.access.Subject, m: Merge, me: i64, review: i64, id: i64, body: str) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    count_comments(m, 1)?
+    if may_refer(body) { refer(who, m, review)? }
+    tell("merge.commented", m, me, About { line: .Some(id), ..about(m) })?
+}
+
+/// The first comment of the conversation that `id` is in. Fails if nothing of it is left.
+priv fn root_of(who: bs.access.Subject, m: Merge, id: i64) -> LineComment needs { sql.Db } fails { bs.work.Failure } {
+    let c = any_comment(who, m, id)?
+    let root = if c.thread == c.id { c.clone() } else { any_comment(who, m, c.thread)? }
+    let left = bs.work.number(sql"SELECT count(*) FROM line_comments c JOIN reviews r ON r.id = c.review_id
+        WHERE COALESCE(c.thread_id, c.id) = ${root.id} AND c.issue_id = ${m.id} AND c.deleted_at IS NULL AND ${seen_by(who)}")?
+    if left == 0 { fail bs.work.Failure.NotFound }
+    root
+}
+
+priv fn resolve_in(who: bs.access.Subject, of: Of, id: i64, is_resolved: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let m = open(who, of, .Propose)?
+    let me = bs.work.doer(who)?
+    let root = root_of(who, m, id)?
+    if root.is_pending { fail bs.work.Failure.NotFound }
+    if m.author_id != me && root.author_id != me && !may_moderate(who, m.repository_id)? { fail bs.work.Failure.Refused(.Permission) }
+    if root.resolved_at is .Some(_) == is_resolved { return }
+    let now = bs.db.now()
+    let (at, by): (Option<i64>, Option<i64>) = if is_resolved { (.Some(now), .Some(me)) } else { (.None, .None) }
+    let _ = bs.work.run(sql"UPDATE line_comments SET resolved_at = $at, resolved_by = $by WHERE id = ${root.id}")?
+    count_comments(m, 0)?
+    tell("merge.conversation", m, me, About { line: .Some(root.id), resolved: .Some(is_resolved), ..about(m) })?
+}
+
+/// A comment that `who` may change: their own, or with the rights for the words of others.
+priv fn own_comment(who: bs.access.Subject, m: Merge, me: i64, id: i64) -> LineComment needs { sql.Db } fails { bs.work.Failure } {
+    let c = any_comment(who, m, id)?
+    if c.author_id != me && !may_moderate(who, m.repository_id)? {
+        if c.deleted_at is .Some(_) { fail bs.work.Failure.NotFound }
+        fail bs.work.Failure.Refused(.Permission)
+    }
+    c
+}
+
+priv fn edit_in(who: bs.access.Subject, of: Of, id: i64, text: NewText) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let m = open(who, of, .Propose)?
+    let me = bs.work.doer(who)?
+    let c = own_comment(who, m, me, id)?
+    if c.deleted_at is .Some(_) { fail bs.work.Failure.NotFound }
+    check_comment(text.body)?
+    check_version(text.version, c.version, .LineComment)?
+    if text.body == c.body { return }
+    let now = bs.db.now()
+    let edited: Option<i64> = if c.is_pending { .None } else { .Some(now) }
+    let _ = bs.work.run(sql"UPDATE line_comments SET body = ${text.body}, version = version + 1, updated_at = $now, edited_at = $edited WHERE id = $id")?
+    if c.is_pending { return touch_pending(c.review_id)? }
+    let _ = bs.work.run(sql"INSERT INTO revisions (issue_id, line_id, body, edited_by, edited_at) VALUES (${m.id}, $id, ${c.body}, $me, $now)")?
+    if may_refer(c.body) || may_refer(text.body) { refer(who, m, c.review_id)? }
+    tell("merge.comment-edited", m, me, About { line: .Some(id), from_body: .Some(c.body.clone()), ..about(m) })?
+}
+
+priv fn delete_in(who: bs.access.Subject, of: Of, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let m = open(who, of, .Propose)?
+    let me = bs.work.doer(who)?
+    let c = own_comment(who, m, me, id)?
+    if c.deleted_at is .Some(_) { fail bs.work.Failure.NotFound }
+    let now = bs.db.now()
+    let _ = bs.work.run(sql"UPDATE line_comments SET deleted_at = $now, deleted_by = $me, purge_after = ${now + bs.issues.GRACE_DAYS * bs.db.DAY} WHERE id = $id")?
+    if c.is_pending { return touch_pending(c.review_id)? }
+    count_comments(m, -1)?
+    if may_refer(c.body) { refer(who, m, c.review_id)? }
+    tell("merge.comment-deleted", m, me, About { line: .Some(id), ..about(m) })?
+}
+
+priv fn restore_in(who: bs.access.Subject, of: Of, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let m = open(who, of, .Propose)?
+    let me = bs.work.doer(who)?
+    let c = own_comment(who, m, me, id)?
+    if c.deleted_at is .None { return }
+    let changed = bs.work.run(sql"UPDATE line_comments SET deleted_at = NULL, deleted_by = NULL, purge_after = NULL WHERE id = $id AND purge_after > ${bs.db.now()}")?
+    if changed == 0 { fail bs.work.Failure.NotFound }
+    if c.is_pending { return touch_pending(c.review_id)? }
+    count_comments(m, 1)?
+    refer(who, m, c.review_id)?
+    tell("merge.comment-restored", m, me, About { line: .Some(id), ..about(m) })?
+}
+
+/// The reactions that Forgejo has too.
+pub fn is_reaction(content: str) -> bool {
+    match content { "+1" | "-1" | "laugh" | "hooray" | "confused" | "heart" | "rocket" | "eyes" => true, _ => false }
+}
+
+priv fn react_in(who: bs.access.Subject, of: Of, id: i64, content: str, is_there: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let m = open(who, of, .Discuss)?
+    let me = bs.work.doer(who)?
+    let c = live_comment(who, m, id)?
+    if !is_reaction(content) { fail bs.work.Failure.Bad(.BadReaction) }
+    if is_there { check_lock(who, m)? }
+    let _ = bs.work.run(if is_there {
+        sql"INSERT INTO reactions (issue_id, line_id, account_id, content, created_at) VALUES (${m.id}, ${c.id}, $me, $content, ${bs.db.now()}) ON CONFLICT DO NOTHING"
+    } else { sql"DELETE FROM reactions WHERE line_id = ${c.id} AND account_id = $me AND content = $content" })?
+}
+
+/// Deletes for good what was deleted 30 days ago. The first comment of a conversation that goes on stays as an empty place,
+/// because it says where the conversation is. Answers how many rows went. For `bs.maintenance`.
+pub fn purge_deleted() -> i64 needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let now = bs.db.now()
+    let over = sql"purge_after <= $now"
+    for table in [sql"DELETE FROM reactions", sql"DELETE FROM revisions"] {
+        let _ = bs.db.run(sql"$table WHERE line_id IN (SELECT id FROM line_comments WHERE $over)")?
+    }
+    let _ = bs.db.run(sql"UPDATE line_comments SET body = '' WHERE $over AND body <> ''")?
+    // Answers first, so that a conversation goes as a whole once nothing in it is left.
+    let gone = bs.db.run(sql"DELETE FROM line_comments WHERE thread_id IS NOT NULL AND $over")?
+    gone + bs.db.run(sql"DELETE FROM line_comments WHERE thread_id IS NULL AND $over AND NOT EXISTS (SELECT 1 FROM line_comments a WHERE a.thread_id = line_comments.id)")?
+}

@@ -1,0 +1,80 @@
+/// Statuses on a real database.
+namespace bs.statuses
+
+priv const COMMIT: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+priv fn say(context: str, state: str) -> Status needs { Statuses } fails { bs.work.Failure } {
+    Statuses.add(bs.repositories.person(1), 1, COMMIT, New { state: state.clone(), context: context.clone() })?
+}
+
+priv fn furnish() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate(bs.store.migrations())?
+    bs.repositories.add_accounts()?
+    let _ = sql.exec("INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at)
+        VALUES (1, '00000000000000000000000000000001', 1, 'r', 'r', 1, 'main', 1, 1)", [])?
+    let _ = sql.exec("INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES (1, 2, 'read', 1)", [])?
+}
+
+priv fn all(words: str) -> str {
+    together([Status { id: 1, context: "", state: w.clone(), description: "", target_url: "", creator_id: .None, created_at: 1 } for w in words.split(" ") if w != ""])
+}
+
+test "the worst one counts" {
+    for (words, want) in [
+        ("", ""), ("success skipped", "success"), ("skipped", "success"), ("success warning", "warning"), ("pending warning", "pending"),
+        ("pending failure", "failure"), ("error success", "failure"),
+    ] { assert all(words) == want }
+}
+
+priv fn refused(new: New) -> Option<bs.work.Failure> needs { Statuses } { (try Statuses.add(bs.repositories.person(1), 1, COMMIT, new)).err() }
+
+test "reporting, listing and what is refused" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        furnish()?
+        provide { Statuses.Live } {
+            let (bob, eve) = (bs.repositories.person(2), bs.repositories.person(3))
+            assert say("", "pending")?.context == "default"
+            let _ = say("lint", "failure")?
+            let _ = say(" lint ", "success")?
+            assert [(s.context.clone(), s.state.clone()) for s in Statuses.last(bob, 1, COMMIT)?] == [("default", "pending"), ("lint", "success")]
+            let page = bs.db.Page { page: 1, limit: 2 }
+            let first = Statuses.list(bob, 1, COMMIT, "", .NewestFirst, page)?
+            assert first.total == 3 && [s.state.clone() for s in first.items] == ["success", "failure"]
+            assert Statuses.list(bob, 1, COMMIT, "", .OldestFirst, page)?.items[0].state == "pending"
+            assert Statuses.list(bob, 1, COMMIT, "failure", .NewestFirst, page)?.total == 1
+            assert Statuses.last(bob, 1, "b".repeat(40))?.is_empty()
+            assert sql"SELECT detail FROM events WHERE kind = 'status.created' ORDER BY id DESC LIMIT 1".scalar<str>()?
+                == "{\"commit\":\"$COMMIT\",\"context\":\"lint\",\"state\":\"success\"}"
+
+            assert (try Statuses.add(bob, 1, COMMIT, New { state: "success" })).err() == .Some(bs.work.Failure.Refused(.Permission))
+            assert (try Statuses.add(eve, 1, COMMIT, New { state: "success" })).err() == .Some(bs.work.Failure.NotFound)
+            assert (try Statuses.last(eve, 1, COMMIT)).err() == .Some(bs.work.Failure.NotFound)
+            assert (try Statuses.list(bob, 1, COMMIT, "good", .NewestFirst, page)).err() == .Some(bs.work.Failure.Bad(.BadCheckState))
+            assert refused(New { state: "good" }) == .Some(bs.work.Failure.Bad(.BadCheckState))
+            for context in ["x".repeat(256), "a\nb"] { assert refused(New { state: "success", context: context.clone() }) == .Some(bs.work.Failure.Bad(.BadCheckName { most: 255 })) }
+            assert refused(New { state: "success", description: "x".repeat(2001) }) == .Some(bs.work.Failure.Bad(.LongText { field: .Description, most: 2000 }))
+            for target_url in ["javascript:alert(1)", "ftp://a", "//a", "https://", "https:///x", "https://a b", "https://a\"b", "https://${"x".repeat(2048)}"] {
+                assert refused(New { state: "success", target_url: target_url.clone() }) == .Some(bs.work.Failure.Bad(.BadCheckAddress { most: 2048 }))
+            }
+            for target_url in ["https://ci.example.org/1?a=b#c", "HTTP://localhost:1/"] { assert refused(New { state: "success", target_url: target_url.clone() }) is .None }
+        }
+    }
+}
+
+test "the table does not grow without end" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        furnish()?
+        provide { Statuses.Live } {
+            let _ = say("other", "success")?
+            for n in 0i64..KEPT + 5 { let _ = say("loop", if n % 2 == 0 { "pending" } else { "failure" })? }
+            assert sql"SELECT count(*) FROM commit_statuses WHERE context = 'loop'".scalar<i64>()? == KEPT
+            assert sql"SELECT min(id) FROM commit_statuses WHERE context = 'loop'".scalar<i64>()? == 7
+            assert Statuses.last(bs.repositories.person(1), 1, COMMIT)?.len() == 2
+
+            let _ = sql"WITH RECURSIVE n (i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ${MOST_CONTEXTS - 2})
+                INSERT INTO commit_statuses (repository_id, commit_id, context, state, created_at) SELECT 1, $COMMIT, 'c' || i, 'success', 1 FROM n".exec()?
+            assert (try say("one more", "success")).err() == .Some(bs.work.Failure.Bad(.TooManyChecks { most: 1000 }))
+            let _ = say("loop", "success")?
+        }
+    }
+}

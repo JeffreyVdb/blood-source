@@ -1,0 +1,105 @@
+/// Which issue, person or commit a text means.
+namespace bs.references
+
+/// References of one text that count. More of them are no longer about something.
+priv const MOST_IN_COMMIT: u64 = 50
+
+/// What a reference says, before anybody looked whether there is such an issue.
+priv struct Wanted {
+    /// As it stands in the text.
+    text: str,
+    /// `None` for the repository of the text itself.
+    place: Option<(str, str)>,
+    number: i64,
+    closes: bool,
+}
+
+/// An issue or merge request that a text means.
+@derive(sql.Row, Eq, Show)
+priv struct Meant { word: str, id: i64, number: i64, title: str, is_merge: bool, repository_id: i64, owner: str, name: str, author_id: i64, created_at: i64 }
+
+/// `#4`, `owner/name#4` or the address of an issue here, in its parts. `None` for anything else.
+priv fn wanted_of(c: markdown.Candidate, site: str) -> Option<Wanted> {
+    match c.kind {
+        .Number => {
+            let mark = c.text.replace("!", "#").split("#")
+            if mark.len() != 2 { return .None }
+            let number = std.num.parse_i64(mark[1]) ?? return .None
+            if mark[0] == "" { return .Some(Wanted { text: c.text.clone(), place: .None, number, closes: c.closes }) }
+            let names = mark[0].split("/")
+            if names.len() != 2 { return .None }
+            .Some(Wanted { text: c.text.clone(), place: .Some((names[0].clone(), names[1].clone())), number, closes: c.closes })
+        },
+        .Address => {
+            if site == "" || !c.text.starts_with("$site/") { return .None }
+            let path = c.text.replace("?", "#").split("#")[0].clone()
+            let behind = path[site.len()..path.len()].clone()
+            let parts = behind.split("/")
+            if parts.len() != 5 || !(parts[3] == "issues" || parts[3] == "pulls") { return .None }
+            let number = std.num.parse_i64(parts[4]) ?? return .None
+            .Some(Wanted { text: c.text.clone(), place: .Some((parts[1].clone(), parts[2].clone())), number, closes: c.closes })
+        },
+        _ => .None,
+    }
+}
+
+@derive(std.Json)
+priv struct Given { word: str, owner: str, name: str, number: i64 }
+
+/// The issues that these references mean, of those repositories that `visible` lets through. In it, `r` is the
+/// repository of the issue. What is hidden, deleted, switched off or was never there is missing alike.
+///
+/// Earlier names of accounts and repositories count, as they do in addresses.
+priv fn issues_meant(repository: i64, wanted: Vec<Wanted>, visible: sql.Query) -> Vec<Meant> needs { sql.Db } fails { bs.work.Failure } {
+    if wanted.is_empty() { return [] }
+    let list: Vec<Given> = []
+    for w in wanted {
+        let (owner, name) = w.place.clone() ?? ("", "")
+        list.push(Given { word: w.text.clone(), owner: bs.names.key(owner), name: bs.names.key(name), number: w.number })
+    }
+    let given = std.json.encode(list)
+    // CROSS JOIN keeps SQLite to this order. Its own would read all issues of the repository for a single `#1`.
+    bs.work.all<Meant>(sql"WITH given AS (
+            SELECT value ->> 'word' AS word, value ->> 'owner' AS owner_key, value ->> 'name' AS repo_key, value ->> 'number' AS number FROM json_each($given)
+        ), places AS (
+            SELECT owner_key, repo_key, COALESCE(
+                (SELECT a.id FROM accounts a WHERE a.name_key = owner_key AND a.deleted_at IS NULL),
+                (SELECT d.account_id FROM account_redirects d WHERE d.name_key = owner_key)) AS owner_id
+            FROM (SELECT DISTINCT owner_key, repo_key FROM given)
+        ), found AS (
+            SELECT owner_key, repo_key, CASE WHEN owner_key = '' THEN $repository ELSE COALESCE(
+                (SELECT x.id FROM repositories x WHERE x.owner_id = places.owner_id AND x.name_key = repo_key AND x.deleted_at IS NULL),
+                (SELECT d.repository_id FROM repository_redirects d WHERE d.owner_id = places.owner_id AND d.name_key = repo_key)) END AS id
+            FROM places
+        )
+        SELECT g.word, i.id, i.number, i.title, i.is_merge, r.id AS repository_id, o.name AS owner, r.name, i.author_id, i.created_at
+        FROM given g CROSS JOIN found f ON f.owner_key = g.owner_key AND f.repo_key = g.repo_key
+        CROSS JOIN repositories r ON r.id = f.id CROSS JOIN accounts o ON o.id = r.owner_id
+        CROSS JOIN issues i ON i.repository_id = r.id AND i.number = g.number
+        WHERE ${is_there()} AND r.deleted_at IS NULL AND $visible")?
+}
+
+/// The condition that people can see the issue `i` of a repository `r` that they may read: it is not deleted,
+/// and that part of the repository is not switched off.
+priv fn is_there() -> sql.Query {
+    sql"(i.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM repository_settings s WHERE s.repository_id = i.repository_id
+        AND CASE i.is_merge WHEN 1 THEN s.has_merge_requests ELSE s.has_issues END = 0))"
+}
+
+priv fn wanted_in(found: Vec<markdown.Candidate>, site: str) -> Vec<Wanted> {
+    let out: Vec<Wanted> = []
+    for c in found { if wanted_of(c, site) is .Some(w) { out.push(w) } }
+    out
+}
+
+@derive(sql.Row)
+priv struct Person { word: str, name: str, full_name: str }
+
+/// The accounts that `@name` can mean. Everybody may know of people and agents, and of an organisation only if
+/// it is public.
+priv fn people_meant(names: Vec<str>) -> Vec<Person> needs { sql.Db } fails { bs.work.Failure } {
+    if names.is_empty() { return [] }
+    let given = std.json.encode([Given { word: n.clone(), owner: "", name: bs.names.key(n[1..n.len()].clone()), number: 0 } for n in names])
+    bs.work.all<Person>(sql"SELECT g.value ->> 'word' AS word, a.name, a.full_name FROM json_each($given) g
+        JOIN accounts a ON a.name_key = g.value ->> 'name' WHERE a.deleted_at IS NULL AND a.is_private = 0")?
+}

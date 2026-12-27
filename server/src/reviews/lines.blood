@@ -1,0 +1,169 @@
+/// Lines of a diff: where they are after a change, and the piece of the diff around them. Computes only.
+namespace bs.reviews
+
+/// The side of a diff: the file before, or after.
+@derive(Copy, Eq, Show)
+pub enum Side { Old, New }
+
+pub fn Side.word(s: Side) -> str { match s { .Old => "old", .New => "new" } }
+pub fn side_named(word: str) -> Option<Side> { match word { "old" => .Some(.Old), "new" => .Some(.New), _ => .None } }
+
+/// Lines of a file, counted from 1, the last one included.
+@derive(Copy, Eq, Show)
+pub struct Range { pub first: i64, pub last: i64 }
+
+/// So many lines before and after the ones that a comment is about are kept with it.
+priv const AROUND: u64 = 3
+/// The most lines of the diff that are kept with a comment. Of more, the last ones stay.
+priv const MOST_KEPT: u64 = 60
+/// The most bytes of one line that are kept.
+priv const LINE_KEPT: u64 = 500
+
+/// Where `r` is after `shifts`. `None` if one of its lines changed, or if something came in between.
+priv fn moved_by(shifts: [bs.vcs.Shift], r: Range) -> Option<Range> {
+    if r.first < 1 || r.last < r.first { return .None }
+    let (first, last) = (r.first.to_u64(), r.last.to_u64())
+    let (gone, come): (u64, u64) = (0, 0)
+    for s in shifts {
+        if s.old_lines == 0 {
+            // It came in behind the line `old_start`.
+            if s.old_start >= last { break }
+            if s.old_start >= first { return .None }
+        } else {
+            if s.old_start > last { break }
+            if s.old_start + s.old_lines > first { return .None }
+        }
+        gone += s.old_lines
+        come += s.new_lines
+    }
+    // Everything that is gone was before the first line, so this is not below 1.
+    .Some(Range { first: (first - gone + come).to_i64(), last: (last - gone + come).to_i64() })
+}
+
+/// Where each line of a text begins, and after them its end.
+priv struct Lines { priv text: Vec<u8>, priv starts: Vec<u64> }
+
+priv fn lines_of(move text: Vec<u8>) -> Lines {
+    let starts: Vec<u64> = [0]
+    let at: u64 = 0
+    while at < text.len() {
+        let end = std.bytes.find_byte(text, at, text.len(), '\n')
+        at = std.num.min(end + 1, text.len())
+        starts.push(at)
+    }
+    Lines { text, starts }
+}
+
+priv fn Lines.total(l: Lines) -> u64 { l.starts.len() - 1 }
+
+/// The line with this number, from 1, without its end. Text that is cut stays whole letters.
+priv fn Lines.line(l: Lines, number: u64) -> str {
+    if number == 0 || number > l.total() { return "" }
+    let (from, to) = (l.starts[number - 1], l.starts[number])
+    let end = if to > from && l.text[to - 1] == '\n' { to - 1 } else { to }
+    if end - from > LINE_KEPT {
+        end = from + LINE_KEPT
+        // Not in the middle of a letter, which has at most 4 bytes.
+        for _ in 0..3 { if l.text[end] & 0xC0 == 0x80 { end -= 1 } }
+    }
+    std.text.from_utf8_lossy(l.text[from..end])
+}
+
+/// A line of a diff: its sign, and the numbers that the next line has on both sides before it.
+@derive(Copy)
+priv struct Row { priv sign: u8, priv old: u64, priv new: u64 }
+
+/// The piece of the unified diff around `r`, which has to be there on its side.
+priv fn hunk_around(old: Lines, new: Lines, shifts: [bs.vcs.Shift], side: Side, r: Range) -> str {
+    let (first, last) = (std.num.max(r.first, 1).to_u64(), std.num.max(r.last, 1).to_u64())
+    let kept: std.VecDeque<Row> = std.VecDeque.new()
+    // How many lines came after the last one of `r`, once it was there.
+    let after: Option<u64> = .None
+    let (o, n): (u64, u64) = (1, 1)
+    let (next, gone, come): (u64, u64, u64) = (0, 0, 0)
+    while o <= old.total() || n <= new.total() {
+        if gone == 0 && come == 0 && next < shifts.len() {
+            let s = shifts[next]
+            if o == s.old_start + (if s.old_lines == 0 { 1 } else { 0 }) {
+                gone = s.old_lines
+                come = s.new_lines
+                next += 1
+            }
+        }
+        let row = Row { sign: if gone > 0 { '-' } else if come > 0 { '+' } else { ' ' }, old: o, new: n }
+        if row.sign == '-' { gone -= 1 }
+        if row.sign == '+' { come -= 1 }
+        if after is .Some(k) {
+            if k >= AROUND { break }
+            after = .Some(k + 1)
+        }
+        kept.push_back(row)
+        let is_there = match side { .Old => row.sign != '+', .New => row.sign != '-' }
+        let number = match side { .Old => o, .New => n }
+        if after is .None {
+            if is_there && number == last { after = .Some(0) }
+            // Before the first line, only the last few are of interest.
+            let most = if number < first || (number == first && !is_there) { AROUND } else { MOST_KEPT }
+            while kept.len() > most { let _ = kept.pop_front() }
+        }
+        if row.sign != '+' { o += 1 }
+        if row.sign != '-' { n += 1 }
+    }
+    let body: Vec<(u8, str)> = []
+    let start: Option<Row> = .None
+    while kept.pop_front() is .Some(row) {
+        if start is .None { start = .Some(row) }
+        body.push((row.sign, if row.sign == '-' { old.line(row.old) } else { new.line(row.new) }))
+    }
+    let from = start ?? return ""
+    written(body, from.old, from.new)
+}
+
+/// The lines with their head. `old` and `new` are the numbers that the first line has or would have.
+priv fn written(body: [(u8, str)], old: u64, new: u64) -> str {
+    let (olds, news): (u64, u64) = (0, 0)
+    for (sign, _) in body {
+        if sign != '+' { olds += 1 }
+        if sign != '-' { news += 1 }
+    }
+    // Without a line on a side, Git names the one before.
+    let out = "@@ -${if olds == 0 { std.u64.saturating_sub(old, 1) } else { old }},$olds +${if news == 0 { std.u64.saturating_sub(new, 1) } else { new }},$news @@"
+    for (sign, text) in body {
+        out.push("\n")
+        out.push(match sign { '-' => "-", '+' => "+", _ => " " })
+        out.push(text)
+    }
+    out
+}
+
+/// `hunk` up to the line `last` of `side`, as clients of Forgejo expect it: they show its end as the line that
+/// the comment is about.
+pub fn hunk_until(hunk: str, side: Side, last: i64) -> str {
+    let lines = hunk.split("\n")
+    let words = lines[0].split(" ")
+    if words.len() < 4 { return hunk.clone() }
+    let (old, new) = (first_line(words[1]), first_line(words[2]))
+    let (o, n) = (old, new)
+    let body: Vec<(u8, str)> = []
+    for i in 1..lines.len() {
+        let line = lines[i].clone()
+        if line == "" { continue }
+        let sign = line.byte(0)
+        if sign != ' ' && sign != '+' && sign != '-' { continue }
+        body.push((sign, line[1..line.len()].clone()))
+        let number = match side { .Old => o, .New => n }
+        let is_there = match side { .Old => sign != '+', .New => sign != '-' }
+        if is_there && number.to_i64() >= last { break }
+        if sign != '+' { o += 1 }
+        if sign != '-' { n += 1 }
+    }
+    written(body, old, new)
+}
+
+/// The number that the first line of a hunk has or would have on the side that `word` is about, such as `-12,7`.
+priv fn first_line(word: str) -> u64 {
+    if word.len() < 2 { return 1 }
+    let parts = word[1..word.len()].clone().split(",")
+    let start = std.num.parse_u64(parts[0]) ?? 1
+    if parts.len() > 1 && parts[1] == "0" { start + 1 } else { start }
+}

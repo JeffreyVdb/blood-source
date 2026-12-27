@@ -1,0 +1,46 @@
+/// The settings of a repository on a database in memory.
+namespace bs.settings
+
+test "settings have defaults, and only an administrator of the repository changes them" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        let _ = sql.migrate(bs.store.migrations())?
+        bs.repositories.add_accounts()?
+        let _ = sql.exec("INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at, archived_at) VALUES
+            (1, '1.4.4.4.4.4.4.4.4.4.4.4.4.4.4.4.', 1, 'Tools', 'tools', 1, 'main', 1, 1, NULL),
+            (2, '2.4.4.4.4.4.4.4.4.4.4.4.4.4.4.4.', 1, 'Old', 'old', 0, 'main', 1, 1, 5)", [])?
+        let _ = sql.exec("INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES (1, 2, 'write', 1)", [])?
+        provide { Settings.Live } {
+            let (ann, bob, eve) = (bs.repositories.person(1), bs.repositories.person(2), bs.repositories.person(3))
+            assert Settings.get(bob, 1)? == (Kept {})
+            assert (try Settings.get(eve, 1)).err() == .Some(bs.work.Failure.NotFound)
+            assert (try Settings.change(eve, 1, Change { has_issues: .Some(false) })).err() == .Some(bs.work.Failure.NotFound)
+            assert (try Settings.change(bob, 1, Change { has_issues: .Some(false) })).err() == .Some(bs.work.Failure.Refused(.Permission))
+            assert (try Settings.change(ann, 2, Change { has_issues: .Some(false) })).err() == .Some(bs.work.Failure.Refused(.Archived))
+
+            // One change leaves the rest alone, also in a second one.
+            assert Settings.change(ann, 1, Change { has_issues: .Some(false), delete_branch: .Some(true) })? == (Kept { has_issues: false, delete_branch: true })
+            assert Settings.change(ann, 1, Change { has_issues: .Some(true) })? == (Kept { delete_branch: true })
+            assert Settings.get(ann, 1)? == (Kept { delete_branch: true })
+            // What changes nothing is no event.
+            let _ = Settings.change(ann, 1, Change { delete_branch: .Some(true) })?
+            assert details()? == [r#"{"changed":["has_issues","delete_branch"]}"#, r#"{"changed":["has_issues"]}"#]
+        }
+    }
+}
+
+priv fn details() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    [e.detail.clone() for e in sql"SELECT id, kind, repository_id, account_id, push_id, happened_at, detail FROM events WHERE kind = 'settings.changed' ORDER BY id".query_as<bs.events.Event>()?]
+}
+
+test "there is always a way to merge, and the usual one is allowed" {
+    let next = merged(Kept {}, Change { allow_merge: .Some(false) })?
+    assert next.default_method == .Squash && !next.allow_merge
+    // The usual one stays if it still can.
+    assert merged(Kept { default_method: .Rebase }, Change { allow_merge: .Some(false) })?.default_method == .Rebase
+    assert (try merged(Kept {}, Change { allow_merge: .Some(false), default_method: .Some(.Merge) })).err() == .Some(bs.work.Failure.Bad(.MethodOff))
+    let none = Change { allow_merge: .Some(false), allow_rebase: .Some(false), allow_rebase_merge: .Some(false), allow_squash: .Some(false), allow_fast_forward: .Some(false) }
+    assert (try merged(Kept {}, none)).err() == .Some(bs.work.Failure.Bad(.NoMergeMethod))
+    assert (try merged(Kept {}, Change { default_update: .Some(.Rebase), allow_update_rebase: .Some(false) })).err() == .Some(bs.work.Failure.Bad(.UpdateOff))
+    assert merged(Kept { default_update: .Rebase }, Change { allow_update_rebase: .Some(false) })?.default_update == .Merge
+    for m in METHODS { assert method_named(m.word()) == .Some(m) }
+}

@@ -1,0 +1,360 @@
+/// Issues on a database in memory. The people are those of `bs.repositories.add_accounts`.
+namespace bs.issues
+
+/// Repository 1 is Ann's and private, and Bob may write to it. Repository 2 is Ann's and public, and Bob may
+/// read it like everybody. Repository 3 belongs to the organisation, whose owner is Ann and where Bob writes.
+priv fn prepare() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.migrate(bs.store.migrations())?
+    bs.repositories.add_accounts()?
+    let _ = sql.exec("INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at) VALUES
+        (1, '1.4.4.4.4.4.4.4.4.4.4.4.4.4.4.4.', 1, 'Tools', 'tools', 1, 'main', 1, 1), (2, '2.4.4.4.4.4.4.4.4.4.4.4.4.4.4.4.', 1, 'Open', 'open', 0, 'main', 1, 1),
+        (3, '3.4.4.4.4.4.4.4.4.4.4.4.4.4.4.4.', 5, 'Shared', 'shared', 1, 'main', 1, 1)", [])?
+    let _ = sql.exec("INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES (1, 2, 'write', 1)", [])?
+}
+
+priv fn ann() -> bs.access.Subject { bs.repositories.person(1) }
+priv fn bob() -> bs.access.Subject { bs.repositories.person(2) }
+priv fn eve() -> bs.access.Subject { bs.repositories.person(3) }
+
+priv fn refused<T>(move r: Result<T, bs.work.Failure>) -> bs.work.Failure { match move r { .Ok(_) => .Busy, .Err(f) => f } }
+
+priv fn kinds_of(who: bs.access.Subject, repository: i64, number: i64) -> Vec<str> needs { Issues } fails { bs.work.Failure } {
+    [e.kind.clone() for e in Issues.timeline(who, repository, number, .None, .None, bs.db.Page {})?.items]
+}
+
+priv fn events() -> Vec<str> needs { sql.Db } fails { sql.Error } {
+    ["${e.kind} ${e.detail}" for e in sql"SELECT id, kind, repository_id, account_id, push_id, happened_at, detail FROM events ORDER BY id".query_as<bs.events.Event>()?]
+}
+
+test "an issue from its beginning to its end" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live, Labels.Live } {
+            let i = Issues.open(bob(), 1, New { title: "  The door squeaks ", body: "Oil it." })?
+            assert (i.number, i.title.clone(), i.author, i.version) == (1, "The door squeaks", 2, 1) && i.closed_at is .None
+            // The number of the row says nothing in another repository.
+            assert refused(try Issues.get(ann(), 2, 1)) == .NotFound
+            for who in [eve(), bs.access.Subject.Stranger] {
+                assert refused(try Issues.get(who, 1, 1)) == .NotFound && refused(try Issues.open(who, 1, New { title: "x" })) == .NotFound
+            }
+            assert refused(try Issues.open(.Stranger, 2, New { title: "x" })) == .Refused(.SignIn)
+
+            for (title, body, want) in [
+                (" ", "", bs.errors.Code.NoTitle), ("a\nb", "", .BadText { what: .Title, most: 255 }), ("é".repeat(256), "", .BadText { what: .Title, most: 255 }),
+                ("x", "a\0b", .NulInText), ("x", "y".repeat(65_537), .LongText { field: .Body, most: 65_536 }),
+            ] { assert refused(try Issues.open(bob(), 1, New { title: title.clone(), body: body.clone() })) == .Bad(want.clone()) }
+            // What failed took no number.
+            assert Issues.open(ann(), 1, New { title: "é".repeat(255), body: "y".repeat(65_536) })?.number == 2
+
+            let closed = Issues.change(bob(), 1, 1, Change { is_closed: .Some(true), reason: .Some(.Duplicate) })?
+            assert closed.closed_at is .Some(_) && closed.closed_by == .Some(2) && closed.close_reason == .Some(.Duplicate)
+            // Closing it twice is no news.
+            let _ = Issues.change(bob(), 1, 1, Change { is_closed: .Some(true) })?
+            let open = Issues.change(ann(), 1, 1, Change { is_closed: .Some(false) })?
+            assert open.closed_at is .None && open.close_reason is .None
+            assert kinds_of(bob(), 1, 1)? == ["closed", "reopened"]
+
+            assert refused(try Issues.delete(bob(), 1, 1)) == .Refused(.Permission)
+            Issues.delete(ann(), 1, 1)?
+            assert refused(try Issues.get(ann(), 1, 1)) == .NotFound
+            assert refused(try Issues.undelete(bob(), 1, 1)) == .Refused(.Permission) && refused(try Issues.deleted(bob(), 1, bs.db.Page {})) == .Refused(.Permission)
+            assert Issues.deleted(ann(), 1, bs.db.Page {})?.total == 1
+            assert Issues.undelete(ann(), 1, 1)?.title == "The door squeaks"
+            assert Issues.deleted(ann(), 1, bs.db.Page {})?.total == 0
+            let told = [e.split(" ")[0].clone() for e in events()?]
+            assert told == ["issue.opened", "issue.opened", "issue.closed", "issue.reopened", "issue.deleted", "issue.undeleted"]
+            // Numbers never come back.
+            Issues.delete(ann(), 1, 2)?
+            let _ = sql.exec("UPDATE issues SET purge_after = 1 WHERE number = 2", [])?
+            assert purge_expired()? == 1 && purge_expired()? == 0
+            assert refused(try Issues.undelete(ann(), 1, 2)) == .NotFound
+            assert Issues.open(ann(), 1, New { title: "third" })?.number == 3
+        }
+    }
+}
+
+test "two people who change a text at once do not overwrite each other" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live } {
+            let _ = Issues.open(ann(), 1, New { title: "one", body: "first" })?
+            let second = Issues.change(ann(), 1, 1, Change { body: .Some("second"), version: .Some(1) })?
+            assert second.version == 2 && second.edited_at is .Some(_)
+            let late = Change { title: .Some("mine"), body: .Some("mine"), version: .Some(1), is_closed: .Some(true) }
+            assert refused(try Issues.change(bob(), 1, 1, late)) == .Conflict(.Outdated { what: .Text })
+            let now = Issues.get(bob(), 1, 1)?
+            assert (now.title.clone(), now.body.clone(), now.version, now.closed_at) == ("one", "second", 2, Option<i64>.None)
+            // The same text is no change.
+            assert Issues.change(bob(), 1, 1, Change { title: .Some("one"), body: .Some("second") })?.version == 2
+            assert Issues.change(bob(), 1, 1, Change { title: .Some("two") })?.version == 3
+            let all = [(r.title.clone(), r.body.clone(), r.edited_by) for r in Issues.revisions(bob(), 1, .Issue(1))?]
+            assert all == [("one", "second", Option<i64>.Some(2)), ("one", "first", .Some(1))]
+
+            let c = Issues.comment(bob(), 1, 1, "hello")?
+            assert Issues.change_comment(bob(), 1, c.id, "hello there", .Some(1))?.version == 2
+            assert refused(try Issues.change_comment(ann(), 1, c.id, "mine", .Some(1))) == .Conflict(.Outdated { what: .Text })
+            assert [r.body.clone() for r in Issues.revisions(bob(), 1, .Comment(c.id))?] == ["hello"]
+            // The texts of a comment are not those of its issue.
+            assert Issues.revisions(bob(), 1, .Issue(1))?.len() == 2
+            assert refused(try Issues.revisions(eve(), 1, .Comment(c.id))) == .NotFound
+            assert events()?.contains(r#"issue.edited {"issue":1,"number":1,"from_title":"one"}"#)
+        }
+    }
+}
+
+test "what others wrote is for those who may manage issues" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live, Labels.Live } {
+            let _ = Issues.open(ann(), 2, New { title: "one" })?
+            let _ = Issues.open(eve(), 2, New { title: "two" })?
+            let hers = Issues.comment(ann(), 2, 1, "hers")?.id
+            let mine = Issues.comment(eve(), 2, 1, "mine")?.id
+            // Eve only reads here. Her own is hers.
+            let no = bs.work.Failure.Refused(.Permission)
+            assert Issues.change(eve(), 2, 2, Change { title: .Some("2"), is_closed: .Some(true) })?.title == "2"
+            assert refused(try Issues.change(eve(), 2, 1, Change { title: .Some("x") })) == no && refused(try Issues.change(eve(), 2, 1, Change { is_closed: .Some(true) })) == no
+            assert refused(try Issues.change(eve(), 2, 2, Change { milestone: .Some(.None) })) == no && refused(try Issues.change(eve(), 2, 2, Change { due_at: .Some(.Some(5)) })) == no
+            assert refused(try Issues.label(eve(), 2, 2, .Add, [])) == no && refused(try Issues.assign(eve(), 2, 2, .Add, ["eve"])) == no
+            assert refused(try Issues.open(eve(), 2, New { title: "x", assignees: ["ann"] })) == no
+            assert refused(try Issues.lock(eve(), 2, 2, .Some(""))) == no && refused(try Issues.pin(eve(), 2, 2)) == no
+            assert refused(try Labels.create(eve(), .Repository(2), LabelChange { name: .Some("x"), color: .Some("000000") })) == no
+            assert refused(try Issues.change_comment(eve(), 2, hers, "x", .None)) == no && refused(try Issues.delete_comment(eve(), 2, hers)) == no
+
+            // What Ann deletes, Eve cannot bring back. What she deleted herself, she can.
+            Issues.delete_comment(ann(), 2, mine)?
+            assert Issues.get(eve(), 2, 1)?.comments == 1
+            assert Issues.deleted_comments(eve(), 2, 1)?.is_empty() && refused(try Issues.undelete_comment(eve(), 2, mine)) == .NotFound
+            assert Issues.deleted_comments(ann(), 2, 1)?.len() == 1 && Issues.undelete_comment(ann(), 2, mine)?.body == "mine"
+            Issues.delete_comment(eve(), 2, mine)?
+            assert Issues.undelete_comment(eve(), 2, mine)?.body == "mine" && Issues.get(eve(), 2, 1)?.comments == 2
+
+            // A locked conversation is for those who may write.
+            Issues.lock(ann(), 2, 1, .Some("too loud"))?
+            assert refused(try Issues.lock(ann(), 2, 1, .Some(""))) == .Conflict(.AlreadyLocked)
+            assert refused(try Issues.comment(eve(), 2, 1, "but")) == .Forbidden(.ConversationLocked)
+            assert Issues.comment(ann(), 2, 1, "quiet now")?.version == 1
+            Issues.lock(ann(), 2, 1, .None)?
+            assert refused(try Issues.lock(ann(), 2, 1, .None)) == .Conflict(.NotLocked)
+            assert refused(try Issues.comment(eve(), 2, 1, " \n")) == .Bad(.CommentEmpty)
+
+            assert Issues.react(eve(), 2, .Comment(hers), "heart")?.1 && !Issues.react(eve(), 2, .Comment(hers), "heart")?.1
+            assert refused(try Issues.react(eve(), 2, .Issue(1), "poop")) == .Forbidden(.BadReaction)
+            assert Issues.reactions(.Stranger, 2, .Issue(1))?.is_empty() && Issues.reactions(.Stranger, 2, .Comment(hers))?.len() == 1
+            Issues.unreact(ann(), 2, .Comment(hers), "heart")?
+            assert Issues.reactions(ann(), 2, .Comment(hers))?.len() == 1
+        }
+    }
+}
+
+test "labels, exclusive ones, and those of the organisation" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live, Labels.Live } {
+            let home = Home.Repository(3)
+            let make = LabelChange { name: .Some("size/big"), color: .Some("#FA0"), is_exclusive: .Some(true) }
+            let big = Labels.create(bob(), home, make)?
+            assert big.color == "ffaa00"
+            let small = Labels.create(bob(), home, LabelChange { name: .Some("size/small"), color: .Some("00ff00"), is_exclusive: .Some(true) })?
+            for (change, want) in [
+                (LabelChange { name: .Some("SIZE/BIG"), color: .Some("000000") }, bs.errors.Code.NameTaken { by: .Label }),
+                (LabelChange { name: .Some("x"), color: .Some("red") }, .BadLabelColor), (LabelChange { name: .Some("x") }, .BadLabelColor),
+                (LabelChange { name: .Some("x"), color: .Some("000000"), is_exclusive: .Some(true) }, .LabelScope),
+                (LabelChange { name: .Some(" "), color: .Some("000000") }, .BadText { what: .LabelName, most: 50 }),
+            ] { assert refused(try Labels.create(bob(), home, change)) == .Bad(want.clone()) }
+            // Only the owners of an organisation change its labels, and only its members see them if it is private.
+            let wide = LabelChange { name: .Some("wide"), color: .Some("123456") }
+            assert refused(try Labels.create(bob(), .Organisation(5), wide)) == .Refused(.Permission)
+            let shared = Labels.create(ann(), .Organisation(5), wide)?
+            assert Labels.list(bob(), .Organisation(5), .ByName, bs.db.Page {})?.items == [shared.clone()]
+            let _ = sql.exec("UPDATE accounts SET is_private = 1 WHERE id = 5", [])?
+            assert refused(try Labels.list(eve(), .Organisation(5), .ByName, bs.db.Page {})) == .NotFound
+            assert refused(try Labels.get(ann(), home, shared.id)) == .NotFound
+
+            let _ = Issues.open(bob(), 3, New { title: "one", labels: [.Id(big.id), .Id(shared.id)] })?
+            // The other of the same scope goes.
+            assert [l.name.clone() for l in Issues.label(bob(), 3, 1, .Add, [.Name("SIZE/small")])?] == ["size/small", "wide"]
+            assert [l.name.clone() for l in Issues.label(bob(), 3, 1, .Remove, [.Id(shared.id)])?] == ["size/small"]
+            assert [l.name.clone() for l in Issues.label(bob(), 3, 1, .Replace, [.Id(big.id), .Id(small.id)])?] == ["size/small"]
+            assert refused(try Issues.label(bob(), 3, 1, .Add, [.Name("nothing")])) == .Bad(.NoSuchLabel)
+            let _ = Labels.change(bob(), home, big.id, LabelChange { is_archived: .Some(true) })?
+            assert refused(try Issues.label(bob(), 3, 1, .Add, [.Id(big.id)])) == .Bad(.LabelArchived)
+            // Elsewhere the labels of this organisation do not exist.
+            let _ = Issues.open(ann(), 1, New { title: "one" })?
+            assert refused(try Issues.label(ann(), 1, 1, .Add, [.Id(shared.id)])) == .Bad(.NoSuchLabel)
+
+            assert [l.name.clone() for l in Labels.list(bob(), home, .MostIssues, bs.db.Page {})?.items] == ["size/small", "size/big"]
+            Labels.delete(bob(), home, small.id)?
+            assert Issues.get(bob(), 3, 1)?.labels.is_empty()
+            assert kinds_of(bob(), 3, 1)? == ["labelled", "labelled", "unlabelled", "labelled", "unlabelled", "unlabelled"]
+        }
+    }
+}
+
+test "milestones, assignees, dates and pins" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live, Labels.Live } {
+            let m = Labels.create_milestone(bob(), 1, MilestoneChange { title: .Some("1.0"), due_at: .Some(.Some(9)) })?
+            let other = Labels.create_milestone(ann(), 2, MilestoneChange { title: .Some("1.0") })?
+            let i = Issues.open(bob(), 1, New { title: "one", milestone: .Some(m.id), assignees: ["ANN", "bob"], due_at: .Some(7) })?
+            assert i.assignees == [1, 2] && i.due_at == .Some(7) && i.milestone is .Some(there) && there.open == 1
+            assert refused(try Issues.change(bob(), 1, 1, Change { milestone: .Some(.Some(other.id)) })) == .Bad(.NoSuchMilestone)
+            assert refused(try Issues.assign(bob(), 1, 1, .Add, ["eve"])) == .Bad(.NotAssignable)
+            assert refused(try Issues.assign(bob(), 1, 1, .Add, ["nobody"])) == .Bad(.NoSuchAccount)
+            assert refused(try Issues.assign(bob(), 1, 1, .Add, ["acme"])) == .Bad(.NoSuchAccount)
+            assert Issues.assign(bob(), 1, 1, .Remove, ["ann"])?.assignees == [2]
+            assert Issues.may_be_assigned(bob(), 1, "ann")? && !Issues.may_be_assigned(bob(), 1, "eve")? && !Issues.may_be_assigned(bob(), 1, "nobody")?
+
+            let _ = Issues.change(bob(), 1, 1, Change { is_closed: .Some(true) })?
+            let found = Labels.milestone(bob(), 1, "1.0")?
+            assert (found.open, found.closed) == (0, 1)
+            let closed = Labels.change_milestone(bob(), 1, "${m.id}", MilestoneChange { is_closed: .Some(true) })?
+            assert closed.closed_at is .Some(_) && closed.due_at == .Some(9)
+            assert Labels.milestones(bob(), 1, .Open, "", bs.db.Page {})?.total == 0 && Labels.milestones(bob(), 1, .All, "1.", bs.db.Page {})?.total == 1
+            Labels.delete_milestone(bob(), 1, "1.0")?
+            assert Issues.change(bob(), 1, 1, Change { due_at: .Some(.None) })?.milestone is .None
+            assert kinds_of(bob(), 1, 1)? == ["assigned", "assigned", "milestone", "due", "unassigned", "closed", "milestone", "due"]
+
+            for n in 2..6 { let _ = Issues.open(bob(), 1, New { title: "$n" })? }
+            for n in [2i64, 3, 4] { Issues.pin(bob(), 1, n)? }
+            Issues.pin(bob(), 1, 3)?
+            assert refused(try Issues.pin(bob(), 1, 5)) == .Forbidden(.TooMany { what: .PinnedIssues, most: 3 })
+            Issues.move_pin(bob(), 1, 4, 1)?
+            assert [i.number for i in Issues.pinned(bob(), 1, false)?] == [4, 2, 3]
+            Issues.move_pin(bob(), 1, 4, 99)?
+            Issues.unpin(bob(), 1, 2)?
+            Issues.delete(ann(), 1, 3)?
+            assert [(i.number, i.pinned) for i in Issues.pinned(bob(), 1, false)?] == [(4, Option<i64>.Some(1))]
+            assert refused(try Issues.move_pin(bob(), 1, 5, 1)) == .Bad(.NotPinned)
+        }
+    }
+}
+
+priv fn found(who: bs.access.Subject, f: Filter) -> Vec<i64> needs { Issues } fails { bs.work.Failure } {
+    let l = Issues.list(who, f)?
+    let out = [i.id for i in l.items]
+    if l.total != out.len().to_i64() { out.push(-1) }
+    out
+}
+
+test "lists and searches find what somebody may see, and no more" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live, Labels.Live } {
+            let _ = Labels.create(ann(), .Repository(1), LabelChange { name: .Some("bug"), color: .Some("000000") })?
+            let _ = Labels.create(ann(), .Repository(2), LabelChange { name: .Some("bug"), color: .Some("000000") })?
+            // 1 and 2 are in the private repository, 3 and 4 in the public one, 5 in that of the organisation.
+            let _ = Issues.open(ann(), 1, New { title: "Secret plans", body: "for 100% of @bob.", labels: [.Name("bug")], assignees: ["bob"] })?
+            let _ = Issues.open(bob(), 1, New { title: "plans_b", body: "for @bobby" })?
+            let _ = Issues.open(ann(), 2, New { title: "Plans", labels: [.Name("bug")] })?
+            let _ = Issues.open(eve(), 2, New { title: "A question" })?
+            let _ = Issues.open(bob(), 3, New { title: "Plans too" })?
+            let _ = Issues.comment(ann(), 2, 2, "It is in the Plans, @Bob")?
+            let one = Filter { repository: .Some(1) }
+            let two = Filter { repository: .Some(2) }
+            assert found(bob(), one)? == [2, 1] && found(.Stranger, two)? == [4, 3]
+            assert refused(try Issues.list(eve(), one)) == .NotFound
+            assert found(bob(), Filter { text: "plans", ..one.clone() })? == [2, 1] && found(bob(), Filter { text: "plans SECRET", ..one.clone() })? == [1]
+            // What means something to LIKE is only a character here.
+            assert found(bob(), Filter { text: "100%", ..one.clone() })? == [1] && found(bob(), Filter { text: "s_b", ..one.clone() })? == [2]
+            assert found(bob(), Filter { text: "#2", ..one.clone() })? == [2]
+            assert found(bob(), Filter { text: "plans", ..two.clone() })? == [4, 3] && found(bob(), Filter { text: "plans", sort: .Relevance, ..two.clone() })? == [3, 4]
+            assert found(bob(), Filter { mentioned: .Some(2), ..one.clone() })? == [1] && found(bob(), Filter { mentioned: .Some(2), ..two.clone() })? == [4]
+            assert found(bob(), Filter { labels: ["BUG", "none"], ..one.clone() })? == [1] && found(bob(), Filter { labels: ["none"], ..one.clone() })? == [2, 1]
+            assert found(bob(), Filter { assignee: .Some(2), ..one.clone() })? == [1] && found(bob(), Filter { author: .Some(2), ..one.clone() })? == [2]
+
+            assert found(ann(), Filter { text: "plans" })? == [5, 4, 3, 2, 1] && found(eve(), Filter { text: "plans" })? == [4, 3] && found(.Stranger, Filter {})? == [4, 3]
+            for f in [Filter { text: "secret" }, Filter { assignee: .Some(2) }, Filter { author: .Some(2) }, Filter { owner: "acme" }, Filter { milestones: ["x"] }] {
+                for who in [eve(), bs.access.Subject.Stranger] { assert Issues.list(who, f)? == (bs.db.Listed<Issue> { items: [], total: 0 }) }
+            }
+            assert found(eve(), Filter { labels: ["bug"] })? == [3] && found(ann(), Filter { owner: "ACME" })? == [5]
+            assert found(ann(), Filter { first: .Some(1) })? == [2, 1, 5, 4, 3]
+            // A second page has the same total.
+            let page = Issues.list(ann(), Filter { text: "plans", page: bs.db.Page { page: 2, limit: 2 } })?
+            assert page.total == 5 && [i.id for i in page.items] == [3, 2]
+            assert Issues.list(ann(), Filter { text: "plans", page: bs.db.Page { page: 9, limit: 2 } })?.total == 5
+
+            // A repository without issues has none for anybody, in no list.
+            let _ = bs.settings.change_in(ann(), 2, bs.settings.Change { has_issues: .Some(false) })?
+            assert refused(try Issues.list(ann(), two)) == .NotFound && refused(try Issues.get(ann(), 2, 1)) == .NotFound
+            assert found(ann(), Filter {})? == [5, 2, 1] && found(eve(), Filter {})? == Vec<i64>.new()
+        }
+    }
+}
+
+test "every way to sort works in one repository and in all" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live } {
+            for due in [Option<i64>.Some(30), .None, .Some(10)] { let _ = Issues.open(ann(), 1, New { title: "x", due_at: due })? }
+            let _ = Issues.comment(ann(), 1, 2, "one")?
+            let _ = sql.exec("UPDATE issues SET created_at = id, updated_at = 10 - id", [])?
+            for (sort, want) in [
+                (Sort.Latest, [3i64, 2, 1]), (.Relevance, [3, 2, 1]), (.Oldest, [1, 2, 3]), (.RecentUpdate, [1, 2, 3]), (.LeastUpdate, [3, 2, 1]), (.MostComments, [2, 3, 1]),
+                (.LeastComments, [3, 1, 2]), (.NearDue, [3, 1, 2]), (.FarDue, [1, 3, 2]),
+            ] {
+                for repository in [Option<i64>.None, .Some(1)] { assert found(ann(), Filter { repository, sort })? == want.to_vec() }
+            }
+            assert found(ann(), Filter { repository: .Some(1), since: .Some(8), before: .Some(8) })? == [2]
+        }
+    }
+}
+
+test "a timeline does not tell of a repository that somebody may not see" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live } {
+            let target = Issues.open(ann(), 2, New { title: "public" })?.id
+            let hidden = Issues.open(ann(), 1, New { title: "hidden" })?.id
+            let near = Issues.open(ann(), 2, New { title: "near" })?.id
+            let _ = sql"INSERT INTO issue_references (target_id, from_repository_id, from_issue_id, commit_id, actor_id, created_at) VALUES
+                ($target, 1, $hidden, NULL, 1, 5), ($target, 1, NULL, 'abc', 1, 6), ($target, 2, $near, NULL, 1, 7), ($target, 2, NULL, 'def', 1, 8)".exec()?
+            let _ = close(target, .Some(1), .Done, .Commit { repository: 1, commit: "abc" })?
+            let all = Issues.timeline(ann(), 2, 1, .None, .None, bs.db.Page {})?
+            assert all.total == 5 && [e.kind.clone() for e in all.items] == ["referenced", "referenced", "referenced", "referenced", "closed"]
+            assert all.items[4].commit == .Some(Commit { id: "abc", owner: "Ann", repository: "Tools" })
+            for who in [eve(), bs.access.Subject.Stranger] {
+                let seen = Issues.timeline(who, 2, 1, .None, .None, bs.db.Page {})?
+                assert seen.total == 3 && seen.items.len() == 3
+                assert seen.items[0].issue is .Some(i) && i.id == near
+                assert seen.items[1].commit is .Some(c) && c.id == "def"
+                assert seen.items[2].commit is .None && seen.items[2].detail.encode() == r#"{"reason":"done"}"#
+            }
+            // One that was closed by an issue which is hidden.
+            let _ = reopen(target, .None)?
+            let _ = close(target, .Some(1), .Done, .Merge { issue: hidden })?
+            let last = Issues.timeline(eve(), 2, 1, .None, .None, bs.db.Page {})?
+            assert last.total == 5 && last.items[4].issue is .None && last.items[4].detail.encode() == r#"{"reason":"done"}"#
+            // What was deleted says nothing any more.
+            Issues.delete(ann(), 2, 2)?
+            assert Issues.timeline(eve(), 2, 1, .None, .None, bs.db.Page {})?.total == 4
+            // And what others do with the numbers.
+            assert visible_among(eve(), [hidden, target])? == [target] && visible_among(ann(), [hidden])? == [hidden]
+        }
+    }
+}
+
+test "merge requests are issues too, and merged ones stay as they are" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys, csqlite.Open("", .{ access: .Memory }) } {
+        prepare()?
+        provide { Issues.Live } {
+            let _ = Issues.open(ann(), 1, New { title: "issue" })?
+            let m = begin(bob(), 1, true, New { title: "merge", assignees: ["ann"] })?
+            assert m.number == 2
+            // `bs.merges` writes the rest.
+            let _ = sql"INSERT INTO merge_requests (issue_id, base_branch, head_repository_id, head_branch, head_commit, merge_base) VALUES (${m.id}, 'main', 1, 'x', 'a', 'b')".exec()?
+            assert found(ann(), Filter { repository: .Some(1) })? == [2, 1] && found(ann(), Filter { is_merge: .Some(true) })? == [2]
+            assert Issues.change(bob(), 1, 2, Change { is_closed: .Some(true) })?.close_reason is .None
+            assert reopen(m.id, .None)? && !reopen(m.id, .None)?
+            let _ = sql"UPDATE merge_requests SET merged_at = 5".exec()?
+            let _ = sql"UPDATE issues SET closed_at = 5 WHERE id = ${m.id}".exec()?
+            assert refused(try Issues.change(ann(), 1, 2, Change { is_closed: .Some(false) })) == .Conflict(.MergedStays)
+            assert refused(try Issues.delete(ann(), 1, 2)) == .Conflict(.MergedStays) && !reopen(m.id, .None)?
+            // The repository can have the one without the other.
+            let _ = bs.settings.change_in(ann(), 1, bs.settings.Change { has_merge_requests: .Some(false) })?
+            assert refused(try Issues.get(ann(), 1, 2)) == .NotFound && found(ann(), Filter { repository: .Some(1), state: .All })? == [1]
+            assert [e.split(" ")[0].clone() for e in events()?] == ["issue.opened", "merge.opened", "merge.assignees", "merge.closed", "merge.reopened", "settings.changed"]
+        }
+    }
+}

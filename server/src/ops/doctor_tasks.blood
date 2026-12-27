@@ -1,0 +1,83 @@
+/// What `doctor` says about the work that the server does by itself.
+namespace bs.ops
+
+@derive(sql.Row)
+priv struct FailedTask { id: i64, kind: str, subject: str, attempts: i64, last_error: str }
+
+@derive(Copy, sql.Row)
+priv struct Lateness { tasks: i64, due_at: Option<i64> }
+
+/// The version of the database that has tasks.
+priv const WITH_TASKS: i64 = 9
+
+/// So many failed tasks are described one by one.
+priv const MOST_FAILED: i64 = 10
+
+/// Later than this, something is in the way. Long work can hold up its own lane for minutes.
+priv const LATE_MS: i64 = 3_600_000
+
+priv const TASK_CHECK: str = "tasks"
+
+priv fn check_tasks(l: bs.store.Layout, running: bool) -> Vec<Finding> needs { Machine } {
+    // If the database cannot be read, `check_open_database` has said so.
+    if (try bs.store.check_database_files(l.root)).is_err() || !((try std.sys.Fs.exists(l.database)) is .Ok(true)) { return [] }
+    try { look_at_tasks(l.database, running, std.sys.Clock.wall().ns / 1_000_000)? } catch { csqlite.Failure { .. } => [] }
+}
+
+priv fn look_at_tasks(path: str, running: bool, now: i64) -> Vec<Finding> needs { csqlite.Sys } fails { csqlite.Failure } {
+    let pool = csqlite.Pool.open(path, .{ access: .Inspect, readers: 1, wait_ms: WAIT_MS })?
+    defer csqlite.Pool.close(move pool)
+    provide { csqlite.On(pool.handle()) } {
+        try {
+            if sql"SELECT COALESCE(MAX(version), 0) FROM schema_migrations".scalar<i64>()? < WITH_TASKS { return [] }
+            let failed = sql"SELECT count(*) FROM tasks WHERE state = 'failed'".scalar<i64>()?
+            let shown = sql"SELECT id, kind, subject, attempts, last_error FROM tasks WHERE state = 'failed' ORDER BY failed_at DESC, id LIMIT $MOST_FAILED".query_as<FailedTask>()?
+            let limit = now - LATE_MS
+            let late = sql"SELECT count(*) AS tasks, min(due_at) AS due_at FROM tasks WHERE state = 'waiting' AND due_at < $limit".query_as<Lateness>()?[0]
+            let out: Vec<Finding> = []
+            for t in shown {
+                let about = if t.subject == "" { "" } else { " for ${bs.system.without_hazards(t.subject)}" }
+                out.push(problem(TASK_CHECK,
+                    "The task ${t.kind}$about failed after ${t.attempts} tries and is not tried again by itself: ${bs.system.without_hazards(t.last_error)}",
+                    "Correct the cause, then run \"blood-source tasks run ${t.id}\"."))
+            }
+            if failed > shown.len().to_i64() {
+                out.push(problem(TASK_CHECK, "$failed tasks failed. Only the latest are listed here.", "\"blood-source tasks list --failed\" shows all of them."))
+            }
+            // Without a server, nothing is done in time, and that is no surprise.
+            if running && late.due_at is .Some(at) {
+                out.push(problem(TASK_CHECK,
+                    "${if late.tasks == 1 { "1 task is" } else { "${late.tasks} tasks are" }} late, the oldest by ${(now - at) / 60_000} minutes.",
+                    "\"blood-source tasks list\" shows what runs, and the log of the server says what does not work. If nothing moves, restart the server."))
+            }
+            if out.is_empty() { out.push(ok(TASK_CHECK, "No task of the server failed${if running { ", and none is late" } else { "" }}.")) }
+            out
+        } catch {
+            _ => fail csqlite.Control.last_failure(),
+        }
+    }
+}
+
+test "failed tasks are problems, and late ones while a server runs" {
+    provide { std.sys.Host, csqlite.Sys } {
+        let tmp = std.r#test.TempDir.with_prefix("doctor")?
+        defer { tmp.close()? }
+        let path = tmp.join("a.db")?
+        let now: i64 = 100_000_000
+        provide { csqlite.Open(path, .{ access: .Create }) } {
+            let _ = sql.migrate(bs.store.migrations())?
+            assert look_at_tasks(path, true, now)?.all({ f => f.level is .Ok })
+            let due = now - LATE_MS - 60_000
+            let _ = sql"INSERT INTO tasks (kind, subject, due_at, created_at) VALUES ('hook', '1', $due, 1), ('hook', '2', $now, 1)".exec()?
+            assert look_at_tasks(path, false, now)?.all({ f => f.level is .Ok })
+            let late = look_at_tasks(path, true, now)?
+            assert late.len() == 1 && late[0].level is .Problem && late[0].what == "1 task is late, the oldest by 61 minutes."
+            for n in 10..22i64 {
+                let subject = "$n"
+                let _ = sql"INSERT INTO tasks (kind, subject, state, attempts, last_error, due_at, created_at, failed_at) VALUES ('hook', $subject, 'failed', 5, 'gone', 1, 1, $n)".exec()?
+            }
+            let failed = look_at_tasks(path, false, now)?
+            assert failed.len() == 11 && failed[0].what.contains("hook for 21 failed after 5 tries") && failed[10].what.starts_with("12 tasks failed")
+        }
+    }
+}

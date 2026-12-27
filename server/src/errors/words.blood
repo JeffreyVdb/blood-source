@@ -2,20 +2,46 @@
 /// words of its own for them.
 namespace bs.errors
 
+// Protected branches
+
+/// What a protected branch does not allow. The English is the whole sentence.
+@derive(Copy, Eq, Show)
+pub enum Guarded { Push, Create, Force, Delete, Files }
+
+pub fn Guarded.term(g: Guarded) -> Term {
+    match g {
+        .Push => term("push", "This branch is protected, and you may not change it directly. Use another branch and open a merge request."),
+        .Create => term("create", "A rule protects branches of this name, and you may not create one. Choose another name."),
+        .Force => term("force", "This branch is protected, and its history cannot be rewritten. Push without force."),
+        .Delete => term("delete", "This branch is protected, and you may not delete it."),
+        .Files => term("files", "This branch is protected, and some of these files cannot be changed in it. Take those changes out first."),
+    }
+}
+
 /// What there can be too many of.
 @derive(Copy, Eq, Show)
-pub enum Things { Agents, EmailAddresses }
+pub enum Things { Agents, EmailAddresses, ReviewComments, BoardColumns, PinnedIssues, PinnedMergeRequests, Labels, Webhooks }
 
 pub fn Things.term(t: Things) -> Term {
     match t {
         .Agents => term("agents", "agents"),
         .EmailAddresses => term("email-addresses", "email addresses"),
+        .ReviewComments => term("review-comments", "comments in one request"),
+        // The board
+        .BoardColumns => term("board-columns", "columns"),
+        .PinnedIssues => term("pinned-issues", "pinned issues"),
+        .PinnedMergeRequests => term("pinned-merge-requests", "pinned merge requests"),
+        .Labels => term("labels", "labels"),
+        .Webhooks => term("webhooks", "webhooks in one place"),
     }
 }
 
 /// A text that people write.
 @derive(Copy, Eq, Show)
-pub enum Text { FullName, Description, Location, Website, KeyTitle, TokenName }
+pub enum Text {
+    FullName, Description, Location, Website, KeyTitle, TokenName, LineComment, Review, ColumnName, Title,
+    Body, LabelName, LockReason,
+}
 
 pub fn Text.term(t: Text) -> Term {
     match t {
@@ -25,12 +51,24 @@ pub fn Text.term(t: Text) -> Term {
         .Website => term("website", "website"),
         .KeyTitle => term("title", "title"),
         .TokenName => term("token-name", "name of a token"),
+        .LineComment => term("line-comment", "comment"),
+        .Review => term("review", "review"),
+        // The board
+        .ColumnName => term("column-name", "name of a column"),
+        .Title => term("title", "title"),
+        .Body => term("body", "text"),
+        .LabelName => term("label-name", "name of a label"),
+        .LockReason => term("lock-reason", "reason for locking"),
     }
 }
 
 /// What Forgejo has and Blood Source does not have yet.
 @derive(Copy, Eq, Show)
-pub enum Feature { Issues, Wiki, MergeRequests, Projects, Releases, Packages, Actions, Templates }
+pub enum Feature {
+    Issues, Wiki, MergeRequests, Projects, Releases, Packages, Actions, Templates,
+    // Issues and the settings of a repository
+    Attachments, Dependencies, TimeTracking, Subscriptions, IssueBranches, OwnTimes, SeveralBoards, CreationLimits, CodeOff, MergeUpdateOff, SquashTexts, OtherTrackers,
+}
 
 pub fn Feature.term(f: Feature) -> Term {
     match f {
@@ -42,6 +80,18 @@ pub fn Feature.term(f: Feature) -> Term {
         .Packages => term("packages", "packages"),
         .Actions => term("actions", "actions"),
         .Templates => term("templates", "templates"),
+        .Attachments => term("attachments", "attachments"),
+        .Dependencies => term("dependencies", "dependencies between issues"),
+        .TimeTracking => term("time-tracking", "time tracking"),
+        .Subscriptions => term("subscriptions", "subscriptions to issues"),
+        .IssueBranches => term("issue-branches", "branches that belong to issues"),
+        .OwnTimes => term("own-times", "times that a client chooses"),
+        .SeveralBoards => term("several-boards", "more than one board for a repository"),
+        .CreationLimits => term("creation-limits", "limits on who may open issues and merge requests"),
+        .CodeOff => term("code-off", "repositories without code"),
+        .MergeUpdateOff => term("merge-update-off", "a way to forbid updating by merge"),
+        .SquashTexts => term("squash-texts", "a choice of messages for squashing"),
+        .OtherTrackers => term("other-trackers", "external trackers and wikis"),
     }
 }
 
@@ -59,12 +109,13 @@ pub fn Work.term(w: Work) -> Term {
 
 /// What has the name that somebody wants. The English is the start of the sentence.
 @derive(Copy, Eq, Show)
-pub enum Taken { Name, Repository }
+pub enum Taken { Name, Repository, Label }
 
 pub fn Taken.term(t: Taken) -> Term {
     match t {
         .Name => term("name", "This name is taken."),
         .Repository => term("repository", "There is already a repository of this name."),
+        .Label => term("label", "There is already a label of this name."),
     }
 }
 
@@ -109,12 +160,20 @@ pub fn Needed.term(n: Needed) -> Term {
 
 /// What others changed in the meantime. The English is the start of the sentence.
 @derive(Copy, Eq, Show)
-pub enum Changed { Ref, Branch, File }
+pub enum Changed { Ref, Branch, File, LineComment, Review, Board, Text, MergeRequest, MergeHead }
 
 pub fn Changed.term(c: Changed) -> Term {
     match c {
         .Ref => term("ref", "The branch or tag has changed in the meantime."),
         .Branch => term("branch", "Others changed the branch at the same time."),
         .File => term("file", "The file has changed: its sha is another one now."),
+        .LineComment => term("line-comment", "Somebody changed the comment in the meantime."),
+        .Review => term("review", "Somebody changed the review in the meantime."),
+        // The board
+        .Board => term("board", "The board has changed in the meantime."),
+        .Text => term("text", "Somebody else has changed the text."),
+        // Merge requests
+        .MergeRequest => term("merge-request", "The merge request has changed in the meantime."),
+        .MergeHead => term("merge-head", "Somebody pushed to the branch of this merge request."),
     }
 }

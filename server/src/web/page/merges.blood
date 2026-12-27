@@ -1,0 +1,344 @@
+/// The pages of merge requests: the list `/{owner}/{repo}/pulls` and the page for a new one, `/pulls` for all
+/// repositories, and `/user/waiting` with all that waits for somebody. The pages of one
+/// merge request are in `merges_one.blood`. docs/WEB.md says what each answer holds.
+namespace bs.web.page.merges
+
+priv const LIST: u32 = 1
+priv const NEW: u32 = 2
+priv const ONE: u32 = 3
+priv const COMMITS: u32 = 4
+priv const FILES: u32 = 5
+priv const ALL: u32 = 6
+priv const WAITING: u32 = 7
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let pulls = "/{owner}/{repo}/pulls"
+    [
+        bs.web.page.page_at("/pulls", ALL),
+        // Below `/user`, because nobody can be called that. Somebody may be called `waiting` already.
+        bs.web.page.page_at("/user/waiting", WAITING),
+        bs.web.page.page_at(pulls, LIST),
+        bs.web.page.page_at("$pulls/new", NEW),
+        bs.web.page.page_at("$pulls/{index}", ONE),
+        bs.web.page.page_at("$pulls/{index}/commits", COMMITS),
+        bs.web.page.page_at("$pulls/{index}/files", FILES),
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id == ALL { return list_all(mut call)? }
+    if id == WAITING { return waiting(mut call)? }
+    let s = bs.web.page.show(call, if id == NEW { .Propose } else { .ReadRepository })?
+    if !s.repo.has.merge_requests { fail bs.web.missing() }
+    match id {
+        LIST => list(mut call, move s)?,
+        NEW => new_one(mut call, move s)?,
+        ONE => conversation(mut call, move s)?,
+        COMMITS => commits(mut call, move s)?,
+        _ => files(mut call, move s)?,
+    }
+}
+
+/// `MergeLine` of docs/WEB.md: an `IssueLine` with what matters for a merge.
+@derive(std.Json)
+priv struct MergeLine {
+    @std.Json(flatten)
+    line: bs.web.page.issues.IssueLine,
+    base: str,
+    head: HeadShape,
+    /// What its checks say together, as in [[ChecksShape]].
+    checks: str,
+    checks_passed: u64,
+    checks_total: u64,
+    /// `approved`, `changes`, `waiting` or nothing.
+    review: str,
+    approvals: u64,
+    conflict: bool,
+}
+
+/// Where the commits come from.
+@derive(std.Json)
+priv struct HeadShape {
+    branch: str,
+    /// Both are null for a fork that is gone, or that whoever asks may not read.
+    owner: Option<str>,
+    repository: Option<str>,
+    commit: str,
+    /// Whether the branch is gone.
+    gone: bool,
+}
+
+priv fn head_shape(m: bs.merges.Shown) -> HeadShape {
+    HeadShape {
+        branch: m.it.head_branch.clone(), owner: if m.head is .Some(r) { .Some(r.owner.clone()) } else { .None }, repository: if m.head is .Some(r) { .Some(r.name.clone()) } else { .None },
+        commit: m.it.head_commit.clone(), gone: m.it.head_gone_at is .Some(_) || m.it.head_repository_id is .None,
+    }
+}
+
+priv fn passed(all: [bs.statuses.Status]) -> u64 {
+    let n: u64 = 0
+    for one in all { if bs.statuses.is_passed(one.state) { n += 1 } }
+    n
+}
+
+@derive(std.Json)
+priv struct MergeList { items: Vec<MergeLine>, total: i64, page: u64, more: bool }
+
+@derive(std.Json)
+priv struct ListPage {
+    page: str, repo: bs.web.page.RepoShape, may: MayHere, filter: bs.web.page.issues.FilterShape,
+    /// Whose review is wanted, if the address asks for that.
+    asked: Option<bs.web.page.PersonShape>,
+    open: i64, closed: i64, list: MergeList,
+}
+
+/// What somebody may do with merge requests here.
+@derive(std.Json, Copy)
+priv struct MayHere { open: bool, manage: bool }
+
+priv fn list(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = s.at.who.clone()
+    let a = bs.web.page.issues.asked_for(call, s.at, true)?
+    let asked = bs.web.page.issues.person_named(call, "asked", mut a.shape.unknown)?
+    a.f.asked = bs.web.page.issues.id_of(asked)
+    let page = a.f.page
+    let found = bs.web.page.issues.survey(who, a)?
+    let items = merge_lines(who, found.items)?
+    let may = MayHere { open: s.at.may(.Propose), manage: s.at.may(.WriteRepository) }
+    bs.web.page.reply(mut call, ListPage {
+        page: "merge-requests", repo: s.repo, may, filter: a.shape, asked: bs.web.page.issues.shape_of(asked), open: found.open, closed: found.closed,
+        list: MergeList { items, total: found.total, page: page.page, more: bs.web.page.issues.more_after(page, found.total) },
+    })?
+}
+
+/// Merge requests that `who` was allowed to read, in this order. One that went away in the meantime is left out.
+priv fn merge_lines(who: bs.access.Subject, all: Vec<bs.issues.Issue>) -> Vec<MergeLine> needs { bs.web.Services } fails { bs.web.Refusal } {
+    let lines = bs.web.page.issues.issue_lines(all)?
+    let out: Vec<MergeLine> = []
+    for i in 0..lines.len() {
+        let seen = match try bs.merges.Merges.glances(who, all[i].repository_id, [all[i].number]) {
+            .Ok(found) => found,
+            .Err(.NotFound) => continue,
+            .Err(e) => fail bs.web.refusal_of_work(e),
+        }
+        out.push(merge_line(lines[i], seen[0]))
+    }
+    out
+}
+
+priv fn merge_line(line: bs.web.page.issues.IssueLine, glance: bs.merges.Glance) -> MergeLine {
+    let g = glance.it.clone()
+    let approvals: u64 = 0
+    let wants_changes = false
+    for v in glance.verdicts { if !v.approves { wants_changes = true } else if !v.is_stale { approvals += 1 } }
+    MergeLine {
+        line: line.clone(), base: g.it.base_branch.clone(), head: head_shape(g), checks: bs.statuses.together(glance.checks), checks_passed: passed(glance.checks),
+        checks_total: glance.checks.len(), approvals, conflict: g.it.is_open() && g.it.checked_result == .Some("conflict"),
+        review: if wants_changes { "changes" } else if approvals > 0 { "approved" } else if !g.reviewers.is_empty() { "waiting" } else { "" },
+    }
+}
+
+// All repositories
+
+@derive(std.Json)
+priv struct EverywherePage {
+    page: str,
+    /// `created_by`, `assigned` or `review_requested`.
+    type: str, q: str, state: str, sort: str, open: i64, closed: i64, list: MergeList,
+}
+
+/// Merge requests that have to do with whoever asks, wherever they are.
+priv fn list_all(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let (word, sort) = bs.web.page.issues.wanted_sort(call)
+    let page = bs.web.page.issues.page_wanted(call)
+    let f = bs.issues.Filter { is_merge: .Some(true), state: bs.web.read_state(call), text: bs.web.page.issues.wanted_text(call), sort, page }
+    let kind: str = match call.query("type") ?? "" {
+        "assigned" => { f.assignee = .Some(me.account); "assigned" },
+        "review_requested" => { f.asked = .Some(me.account); "review_requested" },
+        _ => { f.author = .Some(me.account); "created_by" },
+    }
+    let found = bs.web.from_work(try bs.issues.Issues.survey(me.subject, f))?
+    bs.web.page.reply(mut call, EverywherePage {
+        page: "all-merge-requests", type: kind, q: f.text.clone(), state: bs.web.page.issues.wanted_state(call), sort: word, open: found.open, closed: found.closed,
+        list: MergeList { items: merge_lines(me.subject, found.items)?, total: found.total, page: page.page, more: bs.web.page.issues.more_after(page, found.total) },
+    })?
+}
+
+/// How many of each kind the page shows. The rest is in the lists that it leads to.
+priv const MOST_WAITING: u64 = 20
+
+@derive(std.Json)
+priv struct MergesWaiting { total: i64, items: Vec<MergeLine> }
+
+@derive(std.Json)
+priv struct IssuesWaiting { total: i64, items: Vec<bs.web.page.issues.IssueLine> }
+
+/// What somebody has to do, in the order in which others wait for it. One merge request can be in several.
+@derive(std.Json)
+priv struct WaitingPage {
+    page: str,
+    /// Others want their review.
+    reviews: MergesWaiting,
+    /// Theirs, with a review that asks for changes.
+    changes: MergesWaiting,
+    /// Theirs, with a check that failed.
+    checks: MergesWaiting,
+    /// Assigned to them.
+    merges: MergesWaiting,
+    issues: IssuesWaiting,
+}
+
+priv fn waiting(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let who = me.subject.clone()
+    let page = bs.db.Page { page: 1, limit: MOST_WAITING }
+    let wanted = bs.issues.Filter { sort: .RecentUpdate, page, is_merge: .Some(true), asked: .Some(me.account) }
+    let given = bs.issues.Filter { sort: .RecentUpdate, page, is_merge: .Some(true), assignee: .Some(me.account) }
+    let work = bs.issues.Filter { sort: .RecentUpdate, page, is_merge: .Some(false), assignee: .Some(me.account) }
+    let issues = bs.web.from_work(try bs.issues.Issues.list(who, work))?
+    bs.web.page.reply(mut call, WaitingPage {
+        page: "waiting",
+        reviews: merges_waiting(who, bs.web.from_work(try bs.issues.Issues.list(who, wanted))?)?,
+        changes: merges_waiting(who, bs.web.work.troubled(who, .ChangesAsked, page)?)?,
+        checks: merges_waiting(who, bs.web.work.troubled(who, .ChecksFailed, page)?)?,
+        merges: merges_waiting(who, bs.web.from_work(try bs.issues.Issues.list(who, given))?)?,
+        issues: IssuesWaiting { total: issues.total, items: bs.web.page.issues.issue_lines(issues.items)? },
+    })?
+}
+
+priv fn merges_waiting(who: bs.access.Subject, found: bs.db.Listed<bs.issues.Issue>) -> MergesWaiting needs { bs.web.Services } fails { bs.web.Refusal } {
+    MergesWaiting { total: found.total, items: merge_lines(who, found.items)? }
+}
+
+// A new one
+
+@derive(std.Json)
+priv struct PlaceShape { owner: str, repository: str, default_branch: str }
+
+@derive(std.Json)
+priv struct NewPage {
+    page: str, repo: bs.web.page.RepoShape, may: MayHere,
+    /// Where the branch can be: this repository, the one it was forked from, and forks of the reader.
+    from: Vec<PlaceShape>,
+    /// Where it can go instead: this repository first.
+    into: Vec<PlaceShape>,
+    base: str,
+    /// As the address has it. Empty if nobody chose one yet.
+    head: str,
+    head_owner: str, head_repository: str, head_branch: str,
+    /// Why these two cannot be merged, as a code of the API. Nothing if they can.
+    problem: str,
+    /// The open merge request that there is for them already.
+    existing: Option<i64>,
+    ahead: u64, behind: u64,
+    commits: Vec<bs.web.page.history.Row>, more: bool,
+    /// What the commits and the template of the repository suggest.
+    title: str, body: str,
+    maintainers_may_edit: bool,
+    @std.Json(raw)
+    diff: str,
+}
+
+priv fn place_shape(r: bs.repositories.Repository) -> PlaceShape { PlaceShape { owner: r.owner.clone(), repository: r.name.clone(), default_branch: r.default_branch.clone() } }
+
+/// The repositories of the same family that somebody may want to merge from. Whoever asks can read all of them.
+priv fn family(s: bs.web.page.Shown) -> (Vec<bs.repositories.Repository>, Option<bs.repositories.Repository>) needs { bs.repositories.Repositories, bs.forks.Forks } fails { bs.web.Refusal } {
+    let (who, here) = (s.at.who.clone(), s.at.it.clone())
+    let out: Vec<bs.repositories.Repository> = [here.clone()]
+    let known = bs.web.from_repositories(try bs.forks.Forks.families(who, [here.id]))?
+    let root: Option<bs.repositories.Repository> = if known.get_view(0) is .Some(f) { f.parent.clone() } else { .None }
+    if root is .Some(r) { out.push(r.clone()) }
+    let of: Vec<i64> = [here.id]
+    if root is .Some(r) { of.push(r.id) }
+    for id in of {
+        let found = bs.web.from_repositories(try bs.repositories.Repositories.list(who, bs.repositories.Filter { fork_of: .Some(id), is_own: true }))?
+        for r in found.items { if !out.any({ o => o.id == r.id }) { out.push(r.clone()) } }
+    }
+    (out, root)
+}
+
+priv fn new_one(mut call: httpd.Call, move s: bs.web.page.Shown) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let who = s.at.who.clone()
+    let (near, root) = family(s)?
+    let into: Vec<PlaceShape> = [place_shape(s.at.it)]
+    if root is .Some(r) {
+        let kept = bs.web.from_work(try bs.settings.Settings.summaries([r.id]))?
+        if kept.get_view(0) is .Some(k) && k.settings.has_merge_requests { into.push(place_shape(r)) }
+    }
+    let base = call.query("base") ?? ""
+    let text = call.query("head") ?? ""
+    let head = bs.merges.Head.parse(text)
+    let out = NewPage {
+        page: "new-merge-request", repo: s.repo.clone(), may: MayHere { open: true, manage: s.at.may(.WriteRepository) }, from: [place_shape(r) for r in near], into,
+        base: if base == "" { s.repo.default_branch.clone() } else { base.clone() }, head: text.clone(),
+        head_owner: head.owner.clone() ?? s.repo.owner.clone(), head_repository: head.name.clone() ?? "", head_branch: head.branch.clone(), problem: "", existing: .None, ahead: 0, behind: 0,
+        commits: [], more: false, title: "", body: "", maintainers_may_edit: bs.web.from_work(try bs.settings.Settings.get(who, s.repo.id))?.maintainers_may_edit, diff: "null",
+    }
+    if out.head_repository == "" {
+        let key = bs.names.key(out.head_owner)
+        out.head_repository = if near.find({ r => bs.names.key(r.owner) == key }) is .Some(r) { r.name.clone() } else { s.repo.name.clone() }
+    }
+    if text == "" { return bs.web.page.reply(mut call, out)? }
+    match try bs.merges.Merges.compare(who, s.repo.id, out.base, head) {
+        .Ok(p) => weigh(call, s, p, mut out)?,
+        .Err(.Bad(code)) => out.problem = code.said().code.clone(),
+        .Err(e) => fail bs.web.refusal_of_work(e),
+    }
+    if bs.names.key(out.head_owner) == bs.names.key(s.repo.owner) && bs.names.key(out.head_repository) == bs.names.key(s.repo.name) && head.branch == out.base {
+        out.problem = "same-branches"
+    }
+    bs.web.page.reply(mut call, out)?
+}
+
+/// How many pages of commits the page shows.
+priv const COMMIT_PAGES: u64 = 1
+
+priv fn weigh(call: httpd.Call, s: bs.web.page.Shown, p: bs.merges.Prospect, mut out: NewPage) needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    out.existing = p.existing
+    let .Some(parted) = p.merge_base else { out.problem = "unrelated"; return }
+    if parted == p.head { out.problem = "nothing-to-merge" }
+    // What is only in a fork is remembered apart, so that nobody finds it by way of this repository.
+    let place = s.place.clone()
+    place.git = p.git.clone()
+    if p.git.beside is .Some(other) { place.key = "${s.place.key}+$other" }
+    let there = bs.web.page.Shown { at: s.at.clone(), place: place.clone(), repo: s.repo.clone() }
+    let r = bs.web.from_git(try bs.browse.relation(place, p.base, p.head))?
+    out.ahead = r.ahead
+    out.behind = r.behind
+    let trail = bs.browse.Trail { tips: [p.head], without: .Some(p.base), path: bs.vcs.TreePath.top() }
+    let found = bs.web.from_git(try bs.browse.steps(place, trail, 0, .None, bs.web.page.is_patient(call)))?
+    out.commits = bs.web.page.history.rows(call, there, found.steps)?
+    out.more = found.more
+    if out.problem == "" { out.diff = bs.web.page.history.changes(call, there, bs.browse.ChangeQuery { head: p.head, base: .Some(parted) })? }
+    let template = bs.web.from_work(try bs.templates.Templates.all(s.at.who, s.repo.id))?.merge
+    let (title, body) = suggested(place, found.steps, out.commits, found.more, out.head_branch)?
+    out.title = title
+    out.body = body
+    let .Some(t) = template else { return }
+    // A form cannot be asked here, so its headings are what people get to fill in.
+    let start = if t.fields.is_empty() { t.content.clone() } else { std.text.join(["### ${f.label}\n\n${f.value}" for f in t.fields if f.label != ""], "\n\n") }
+    if t.title != "" { out.title = "${t.title}${out.title}" }
+    out.body = if out.body == "" { start } else { "${out.body}\n\n$start" }
+}
+
+/// The words of a single commit, or the first line of the oldest one and a list of all.
+priv fn suggested(p: bs.browse.Place, steps: [bs.browse.Step], rows: [bs.web.page.history.Row], more: bool, branch: str) -> (str, str) needs { bs.web.Services } fails { bs.web.Refusal } {
+    // The merges of a branch that was kept up to date say nothing about it.
+    let own: Vec<u64> = []
+    for i in 0..rows.len() { if rows[i].parents.len() < 2 { own.push(i) } }
+    if own.is_empty() || more { return (branch.clone(), "") }
+    let oldest = rows[own[own.len() - 1]].line.clone()
+    if own.len() == 1 {
+        let .Some(id) = bs.vcs.ObjectId.parse(oldest.id) else { return (oldest.subject.clone(), "") }
+        let (body, _) = bs.web.page.history.parts_of_message(bs.web.from_git(try bs.browse.whole(p, id))?.message)
+        return (oldest.subject.clone(), body)
+    }
+    let lines: Vec<str> = []
+    let i = own.len()
+    while i > 0 {
+        i -= 1
+        lines.push("- ${rows[own[i]].line.subject}")
+    }
+    (oldest.subject.clone(), std.text.join(lines, "\n"))
+}

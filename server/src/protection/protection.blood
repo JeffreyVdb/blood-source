@@ -1,0 +1,208 @@
+/// Protected branches: who may push, and what a merge needs.
+namespace bs.protection
+
+priv const BRANCHES: str = "refs/heads/"
+
+/// Refuses changes of refs that the rules of their branches do not allow. For every way that a ref can
+/// change but a merge: pushes over HTTP and SSH, and the API. `bs.pushes` calls it with its lock held.
+/// `git.incoming` has the new objects while a hook waits.
+///
+/// `who` may write to `r`: whoever calls this has asked.
+pub fn check_push(who: bs.access.Subject, r: bs.repositories.Repository, git: bs.vcs.Repository, changes: [bs.pushes.Change]) needs { sql.Db, bs.pushes.Git } fails { bs.pushes.Failure } {
+    if !changes.any({ c => c.name.starts_with(BRANCHES) }) { return }
+    let rules = for_push(try rules_of(r.id))?
+    if rules.is_empty() { return }
+    for c in changes {
+        if !c.name.starts_with(BRANCHES) { continue }
+        let branch = c.name[BRANCHES.len()..c.name.len()].clone()
+        let .Some(rule) = rule_for(rules, branch) else { continue }
+        let refused = for_push(try refusal(who, r, git, rule, c))?
+        if refused is .Some(why) { fail bs.pushes.Failure.Protected { branch, why } }
+    }
+}
+
+/// What reading rules fails with, in the words of a push.
+priv fn for_push<T>(move r: Result<T, bs.work.Failure>) -> T fails { bs.pushes.Failure } {
+    match move r {
+        .Ok(value) => value,
+        .Err(.Database(e)) => fail bs.pushes.Failure.Database(e),
+        .Err(.Git { reason }) => fail bs.pushes.Failure.Git { reason },
+        .Err(e) => fail bs.pushes.Failure.Git { reason: "the rules of a branch could not be read: $e" },
+    }
+}
+
+priv fn refusal(who: bs.access.Subject, r: bs.repositories.Repository, git: bs.vcs.Repository, rule: Rule, c: bs.pushes.Change) -> Option<bs.pushes.Guard>
+needs { sql.Db, bs.pushes.Git } fails { bs.work.Failure } {
+    let .Some(new) = c.new else { return if has_right(rule, .Delete, who, true)? { .None } else { .Some(.Delete) } }
+    let can_push = has_right(rule, .Push, who, true)?
+    let free = file_patterns(rule.unprotected_files) ?? []
+    // Files that are free let nobody make or rewrite a branch.
+    if !can_push && (c.old is .None || c.forced || free.is_empty()) {
+        return .Some(if c.old is .None { .Create } else { .Push })
+    }
+    if c.forced && !has_right(rule, .ForcePush, who, true)? { return .Some(.Force) }
+    let shut = file_patterns(rule.protected_files) ?? []
+    if can_push && shut.is_empty() { return .None }
+    let paths = changed_by(r, git, c, new)?
+    let broken = fitting(shut, paths)
+    if !broken.is_empty() { return .Some(.Files { paths: broken }) }
+    // Nothing at all changed: then it is a push like any other.
+    if !can_push && (paths.is_empty() || fitting(free, paths).len() < paths.len()) { return .Some(.Push) }
+    .None
+}
+
+/// The files that differ between what a branch was and what it becomes. What was changed and changed
+/// back in between does not count. A new branch is compared with the place where it left the default
+/// branch.
+priv fn changed_by(r: bs.repositories.Repository, git: bs.vcs.Repository, c: bs.pushes.Change, new: str) -> Vec<str> needs { sql.Db, bs.pushes.Git } fails { bs.work.Failure } {
+    let from = c.old.clone()
+    if from is .None {
+        // The first push brings what there is. Nobody could protect it before.
+        if r.is_empty { return [] }
+        if target_of(r.id, r.default_branch)? is .Some(tip) {
+            let parting = bs.pushes.Git.parting(git.dir, git.incoming, tip, new) catch { bs.pushes.GitFailed { reason } => fail bs.work.Failure.Git { reason } }
+            from = .Some(parting ?? tip)
+        }
+    }
+    bs.pushes.Git.changed_paths(git.dir, git.incoming, from, new) catch { bs.pushes.GitFailed { reason } => fail bs.work.Failure.Git { reason } }
+}
+
+/// What a branch points to, by the record.
+priv fn target_of(repository: i64, branch: str) -> Option<str> needs { sql.Db } fails { bs.work.Failure } {
+    let row = bs.work.first<TargetRow>(sql"SELECT target FROM refs WHERE repository_id = $repository AND name = ${"$BRANCHES$branch"}")?
+    if row is .Some(found) { .Some(found.target.clone()) } else { .None }
+}
+
+@derive(sql.Row)
+priv struct TargetRow { target: str }
+
+/// Why a merge has to wait, with one line for each reason. Empty if it may happen.
+@derive(Eq, Show)
+pub enum Obstacle {
+    /// `who` is not among those who may merge into this branch.
+    NotAllowed,
+    Approvals { has: i64, needs: i64 },
+    /// Somebody asked for changes.
+    ChangesAsked,
+    /// Somebody who was asked for a review has not given one.
+    ReviewsOpen,
+    /// The base branch has commits that the merge request lacks.
+    Behind,
+    /// Checks that have not passed. Empty: there are none at all, and some are needed.
+    Checks { missing: Vec<str> },
+    ProtectedFiles { paths: Vec<str> },
+}
+
+/// What stands in the way of merging the merge request `issue`. `is_override` is whether `who` could merge
+/// all the same: as an administrator to whom the rules do not apply, or because the rule names them.
+pub struct Ruling { pub obstacles: Vec<Obstacle>, pub is_override: bool }
+
+@derive(sql.Row)
+priv struct Wanted { base_branch: str, head_commit: str, author_id: i64 }
+
+/// Asks the rules of the base branch. Conflicts, drafts and the state are for `bs.merges`. `git` is the
+/// repository `r`, which has the commits of the merge request.
+pub fn check_merge(who: bs.access.Subject, r: bs.repositories.Repository, git: bs.vcs.Repository, issue: i64) -> Ruling needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let row = bs.work.first<Wanted>(sql"SELECT m.base_branch, m.head_commit, i.author_id FROM merge_requests m JOIN issues i ON i.id = m.issue_id
+        WHERE m.issue_id = $issue AND i.repository_id = ${r.id}")?
+    let .Some(wanted) = row else { fail bs.work.Failure.NotFound }
+    let can_write = r.permission.includes(.Write)
+    let .Some(rule) = rule_for(rules_of(r.id)?, wanted.base_branch) else {
+        return Ruling { obstacles: if can_write { [] } else { [.NotAllowed] }, is_override: false }
+    }
+    let out: Vec<Obstacle> = []
+    if !has_right(rule, .Merge, who, can_write)? { out.push(.NotAllowed) }
+    add_reviews(mut out, r, rule, issue, wanted.author_id, bs.reviews.verdicts(issue)?)?
+    if rule.needs_checks { if missing_checks(rule, bs.statuses.latest(r.id, wanted.head_commit)?) is .Some(missing) { out.push(.Checks { missing }) } }
+    add_history(mut out, r, git, rule, wanted)?
+    let is_override = can_write && ((!rule.applies_to_admins && r.permission.includes(.Admin)) || has_right(rule, .Bypass, who, can_write)?)
+    Ruling { obstacles: out, is_override }
+}
+
+@derive(sql.Row, Copy)
+priv struct Asked { account_id: i64, is_open: bool }
+
+priv fn add_reviews(mut out: Vec<Obstacle>, r: bs.repositories.Repository, rule: Rule, issue: i64, author: i64, given: [bs.reviews.Verdict]) needs { sql.Db } fails { bs.work.Failure } {
+    if rule.approvals > 0 || rule.block_on_changes {
+        let behind = person_of(author)?
+        // An agent counts as its person, so two of them are one approval.
+        let approving: Set<i64> = Set.new()
+        let changes = false
+        for v in given {
+            if !does_count(r, rule, v.account)? { continue }
+            if !v.approves {
+                changes = true
+            } else if !(v.is_stale && (rule.ignore_stale || rule.dismiss_stale)) {
+                let person = person_of(v.account)?
+                if person != behind { let _ = approving.insert(person) }
+            }
+        }
+        let has = approving.len().to_i64()
+        if has < rule.approvals { out.push(.Approvals { has, needs: rule.approvals }) }
+        if changes && rule.block_on_changes { out.push(.ChangesAsked) }
+    }
+    if rule.block_on_requests {
+        let asked = bs.work.all<Asked>(sql"SELECT q.account_id, NOT EXISTS (SELECT 1 FROM reviews v WHERE v.issue_id = q.issue_id
+                AND v.author_id = q.account_id AND v.submitted_at >= q.requested_at) AS is_open
+            FROM review_requests q WHERE q.issue_id = $issue")?
+        for a in asked {
+            if a.is_open && does_count(r, rule, a.account_id)? {
+                out.push(.ReviewsOpen)
+                break
+            }
+        }
+    }
+}
+
+@derive(sql.Row, Copy)
+priv struct PersonRow { person: i64 }
+
+priv fn person_of(account: i64) -> i64 needs { sql.Db } fails { bs.work.Failure } {
+    let row = bs.work.first<PersonRow>(sql"SELECT COALESCE(owner_id, id) AS person FROM accounts WHERE id = $account")?
+    if row is .Some(found) { found.person } else { account }
+}
+
+/// Whether the review of an account counts for this rule now. One that lost its rights, or is disabled
+/// or deleted, does not.
+priv fn does_count(r: bs.repositories.Repository, rule: Rule, account: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let actor = bs.accounts.load_actor(account) catch {
+        bs.accounts.Problem.Database(e) => fail bs.work.Failure.Database(e),
+        // It says no other thing.
+        e => fail bs.work.Failure.Conflict(e.code()),
+    }
+    let .Some(a) = actor else { return false }
+    let who = bs.access.Subject.Known { account: bs.access.Account { id: a.id, is_admin: a.is_admin, belongs_to: a.owner_id }, credential: .Person }
+    let found = bs.repositories.look_up(who, r.id) catch { e => fail bs.work.Failure.Database(e) }
+    let can_write = found is .Some(k) && k.repository.permission.includes(.Write)
+    has_right(rule, .Approve, who, can_write)?
+}
+
+/// The checks that have to pass and have not. `None` if all is well.
+priv fn missing_checks(rule: Rule, now: [bs.statuses.Status]) -> Option<Vec<str>> {
+    if now.is_empty() && rule.checks.is_empty() { return .Some([]) }
+    let missing: Vec<str> = []
+    for s in now {
+        if !bs.statuses.is_passed(s.state) && (rule.checks.is_empty() || rule.checks.any({ c => fits(c, s.context) })) { missing.push(s.context.clone()) }
+    }
+    // One that nobody has reported yet has not passed either.
+    for c in rule.checks { if !now.any({ s => fits(c, s.context) }) { missing.push(c.clone()) } }
+    if missing.is_empty() { .None } else { .Some(missing) }
+}
+
+priv fn add_history(mut out: Vec<Obstacle>, r: bs.repositories.Repository, git: bs.vcs.Repository, rule: Rule, wanted: Wanted) needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let shut = file_patterns(rule.protected_files) ?? []
+    if !rule.block_on_outdated && shut.is_empty() { return }
+    let head = object_of(wanted.head_commit)?
+    // Without the base branch, `bs.merges` has nothing to merge into.
+    let .Some(tip) = target_of(r.id, wanted.base_branch)? else { return }
+    let base = object_of(tip)?
+    let parting = bs.vcs.VersionControl.merge_base(git, base, head) catch { e => fail git_failed(e) }
+    if rule.block_on_outdated && parting != .Some(base) { out.push(.Behind) }
+    if shut.is_empty() { return }
+    let paths = bs.vcs.VersionControl.changed_paths(git, .Some(parting ?? base), head) catch { e => fail git_failed(e) }
+    let broken = fitting(shut, paths)
+    if !broken.is_empty() { out.push(.ProtectedFiles { paths: broken }) }
+}
+
+priv fn object_of(id: str) -> bs.vcs.ObjectId fails { bs.work.Failure } { bs.vcs.ObjectId.parse(id) ?? fail bs.work.Failure.Git { reason: "$id is no object" } }
+priv fn git_failed(e: bs.vcs.Error) -> bs.work.Failure { if e is .Busy { .Busy } else { .Git { reason: "$e" } } }

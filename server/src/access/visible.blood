@@ -8,6 +8,22 @@ namespace bs.access
 /// It is false for all if a token lacks the scope. Then ask [[may_list]] first, to say so.
 pub fn visible_repositories(who: Subject) -> sql.Query {
     if may_list(who) != .Allow { return sql"(0 = 1)" }
+    readable(who)
+}
+
+/// The same for what is read with [[Action.ReadIssues]]: a token needs the scope for issues instead.
+/// Every query that answers with issues of more than one repository, or names an issue of another
+/// repository, has it in its `WHERE`.
+pub fn repositories_with_visible_issues(who: Subject) -> sql.Query {
+    if may_list_issues(who) != .Allow { return sql"(0 = 1)" }
+    readable(who)
+}
+
+/// Whether `who` may read issues at all.
+pub fn may_list_issues(who: Subject) -> Verdict { decide(who, .ReadIssues, .Repository(Repository { is_private: false })) }
+
+/// Without looking at scopes.
+priv fn readable(who: Subject) -> sql.Query {
     let (account, credential) = match who {
         .Stranger => return sql"(r.deleted_at IS NULL AND r.is_private = 0)",
         .Known { account, credential } => (account.clone(), credential.clone()),

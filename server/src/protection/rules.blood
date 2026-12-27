@@ -1,0 +1,164 @@
+/// The rules in the database, and who is meant by them.
+namespace bs.protection
+
+/// What a rule can give to some.
+@derive(Copy, Eq, Show)
+pub enum Right {
+    Push,
+    /// Rewriting the history. Whoever does it needs `Push` too.
+    ForcePush,
+    Delete,
+    Merge,
+    /// To give an approval that counts.
+    Approve,
+    /// To merge although the rule is not met.
+    Bypass,
+}
+
+pub fn Right.word(r: Right) -> str {
+    match r { .Push => "push", .ForcePush => "force-push", .Delete => "delete", .Merge => "merge", .Approve => "approve", .Bypass => "bypass" }
+}
+
+pub const RIGHTS: [Right; 6] = [Right.Push, Right.ForcePush, Right.Delete, Right.Merge, Right.Approve, Right.Bypass]
+
+/// Who has a right.
+@derive(Copy, Eq, Show)
+pub enum Holders { Nobody, Writers, Listed }
+
+impl sql.FromVal for Holders {
+    fn from_val(v: sql.Val) -> Holders fails { sql.Error } {
+        match v.as_str() ?? "" { "nobody" => .Nobody, "writers" => .Writers, "listed" => .Listed, _ => fail sql.Error.Decode }
+    }
+}
+
+pub fn Holders.word(s: Holders) -> str { match s { .Nobody => "nobody", .Writers => "writers", .Listed => "listed" } }
+
+/// Who is listed for a right: accounts, and roles in the organisation that owns the repository.
+@derive(Eq, Show)
+pub struct Listing {
+    pub right: Right,
+    /// Numbers and names, without deleted accounts.
+    pub people: Vec<(i64, str)>,
+    /// A role includes those above it.
+    pub roles: Vec<bs.access.Role>,
+}
+
+@derive(Eq, Show)
+pub struct Rule {
+    pub id: i64,
+    pub repository: i64,
+    pub pattern: str,
+    pub priority: i64,
+    pub push: Holders,
+    pub force_push: Holders,
+    pub deletion: Holders,
+    pub merge: Holders,
+    pub approve: Holders,
+    pub bypass: Holders,
+    pub approvals: i64,
+    pub dismiss_stale: bool,
+    pub ignore_stale: bool,
+    pub block_on_changes: bool,
+    pub block_on_requests: bool,
+    pub block_on_outdated: bool,
+    pub needs_checks: bool,
+    pub checks: Vec<str>,
+    pub protected_files: str,
+    pub unprotected_files: str,
+    pub applies_to_admins: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+    /// One for each of [[RIGHTS]], in that order.
+    pub lists: Vec<Listing>,
+}
+
+@derive(sql.Row)
+priv struct RuleRow {
+    id: i64, repository_id: i64, pattern: str, priority: i64, push: Holders, force_push: Holders, deletion: Holders, merge: Holders, approve: Holders, bypass: Holders,
+    approvals: i64, dismiss_stale: bool, ignore_stale: bool, block_on_changes: bool, block_on_requests: bool, block_on_outdated: bool,
+    needs_checks: bool, checks: str, protected_files: str, unprotected_files: str, applies_to_admins: bool, created_at: i64, updated_at: i64,
+}
+
+@derive(sql.Row)
+priv struct ListRow { protection_id: i64, what: str, account_id: Option<i64>, name: Option<str>, is_deleted: bool, role: Option<str> }
+
+/// All rules of a repository in the order in which they count: names first, then patterns.
+priv fn rules_of(repository: i64) -> Vec<Rule> needs { sql.Db } fails { bs.work.Failure } {
+    let rows = bs.work.all<RuleRow>(sql"SELECT id, repository_id, pattern, priority, push, force_push, deletion, merge, approve, bypass, approvals, dismiss_stale,
+            ignore_stale, block_on_changes, block_on_requests, block_on_outdated, needs_checks, checks, protected_files, unprotected_files,
+            applies_to_admins, created_at, updated_at
+        FROM protected_branches WHERE repository_id = $repository ORDER BY instr(pattern, '*') > 0, priority, id")?
+    if rows.is_empty() { return [] }
+    let listed = bs.work.all<ListRow>(sql"SELECT l.protection_id, l.what, l.account_id, a.name, COALESCE(a.deleted_at IS NOT NULL, FALSE) AS is_deleted, l.role
+        FROM protected_branch_lists l JOIN protected_branches p ON p.id = l.protection_id LEFT JOIN accounts a ON a.id = l.account_id
+        WHERE p.repository_id = $repository ORDER BY a.name_key, l.role")?
+    [rule_from(r, listed) for r in rows]
+}
+
+priv fn rule_from(r: RuleRow, listed: [ListRow]) -> Rule {
+    let lists: Vec<Listing> = []
+    for right in RIGHTS {
+        let one = Listing { right, people: [], roles: [] }
+        for l in listed {
+            if l.protection_id != r.id || l.what != right.word() { continue }
+            if l.account_id is .Some(id) && !l.is_deleted { one.people.push((id, (l.name ?? "").clone())) }
+            match l.role ?? "" { "owner" => one.roles.push(.Owner), "writer" => one.roles.push(.Writer), "reader" => one.roles.push(.Reader), _ => () }
+        }
+        lists.push(one)
+    }
+    Rule {
+        id: r.id, repository: r.repository_id, pattern: r.pattern.clone(), priority: r.priority, push: r.push, force_push: r.force_push, deletion: r.deletion,
+        merge: r.merge, approve: r.approve, bypass: r.bypass, approvals: r.approvals, dismiss_stale: r.dismiss_stale, ignore_stale: r.ignore_stale,
+        block_on_changes: r.block_on_changes, block_on_requests: r.block_on_requests, block_on_outdated: r.block_on_outdated,
+        needs_checks: r.needs_checks, checks: std.json.decode<Vec<str>>(r.checks) ?? [], protected_files: r.protected_files.clone(),
+        unprotected_files: r.unprotected_files.clone(), applies_to_admins: r.applies_to_admins, created_at: r.created_at, updated_at: r.updated_at, lists,
+    }
+}
+
+/// The rule that counts for a branch, by its short name.
+priv fn rule_for(rules: [Rule], branch: str) -> Option<Rule> {
+    for r in rules { if r.pattern == branch { return .Some(r.clone()) } }
+    for r in rules { if r.pattern.contains("*") && fits(r.pattern, branch) { return .Some(r.clone()) } }
+    .None
+}
+
+pub fn Rule.given(r: Rule, right: Right) -> Holders {
+    match right { .Push => r.push, .ForcePush => r.force_push, .Delete => r.deletion, .Merge => r.merge, .Approve => r.approve, .Bypass => r.bypass }
+}
+
+pub fn Rule.listing(r: Rule, right: Right) -> Listing {
+    for l in r.lists { if l.right == right { return l.clone() } }
+    Listing { right, people: [], roles: [] }
+}
+
+/// Whether `who` has a right that the rule gives. `can_write` is whether `who` may write to the
+/// repository at all: no rule gives more than that.
+///
+/// An agent has at most what its person has. So where some are listed, both have to be.
+priv fn has_right(rule: Rule, right: Right, who: bs.access.Subject, can_write: bool) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    if !can_write { return false }
+    match rule.given(right) {
+        .Nobody => false,
+        .Writers => true,
+        .Listed => {
+            let .Known { account, .. } = who else { return false }
+            let list = rule.listing(right)
+            if !is_listed(rule, list, account.id)? { return false }
+            if account.belongs_to is .Some(person) { is_listed(rule, list, person)? } else { true }
+        },
+    }
+}
+
+priv fn is_listed(rule: Rule, list: Listing, account: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    if list.people.any({ p => p.0 == account }) { return true }
+    if list.roles.is_empty() { return false }
+    let role = bs.work.first<RoleRow>(sql"SELECT m.role FROM organisation_members m JOIN repositories r ON r.owner_id = m.organisation_id
+        WHERE r.id = ${rule.repository} AND m.account_id = $account")?
+    let .Some(has) = role else { return false }
+    list.roles.any({ wanted => height(has.role) >= height(wanted) })
+}
+
+@derive(sql.Row, Copy)
+priv struct RoleRow { role: bs.access.Role }
+
+priv fn height(r: bs.access.Role) -> u32 { match r { .Reader => 1, .Writer => 2, .Owner => 3 } }

@@ -1,0 +1,70 @@
+/// What forking does when something happens meanwhile. The files are pretended here: tests/forks has the
+/// real ones.
+namespace bs.repositories
+
+/// What happens while the files are copied. The copy has one branch.
+@derive(Copy, Eq, Show)
+priv enum Meanwhile { Nothing, Hidden, Private, Taken, Full, Stuck }
+
+priv layer Copying(what: Meanwhile): Copies needs { sql.Db } {
+    fn copy(from: str, key: str, branch: str, format: bs.vcs.HashKind) -> Map<str, str> fails { CopyFailed } { pretend(what)? }
+    fn bring(from: str, into: str, branch: str, commit: str) fails { CopyFailed } { () }
+    fn distance(key: str, mine: Option<str>, other: str, theirs: str) -> bs.vcs.AheadBehind fails { CopyFailed } { bs.vcs.AheadBehind { ahead: 0, behind: 0 } }
+}
+
+priv fn pretend(what: Meanwhile) -> Map<str, str> needs { sql.Db } fails { CopyFailed } {
+    let change = match what {
+        .Nothing => "SELECT 1",
+        .Hidden => "UPDATE repositories SET is_private = 1 WHERE id = 1; DELETE FROM collaborators",
+        .Private => "UPDATE repositories SET is_private = 1 WHERE id = 1",
+        .Taken => "UPDATE repositories SET name = 'tool', name_key = 'tool' WHERE id = 2",
+        .Full => fail CopyFailed.DiskFull,
+        .Stuck => fail CopyFailed.Busy,
+    }
+    sql.Db.exec_script(change) catch { e => fail CopyFailed.Broken { reason: "$e" } }
+    let refs: Map<str, str> = Map.new()
+    refs.insert("refs/heads/main", "a".repeat(40))
+    refs
+}
+
+/// Ann's public `tool` and Eve's `other`. Eve may read `tool` also when it is private, and forks it.
+/// Answers how that went, and what is there afterwards: forks, refs, and files to delete.
+priv fn fork_while(what: Meanwhile) -> (Result<Repository, Failure>, i64, i64, i64) needs { std.sys.Host, std.os.Libc, csqlite.Sys } fails { sql.Error, std.sys.IoError, csqlite.Failure } {
+    let tmp = std.r#test.TempDir.with_prefix("forking")?
+    defer { let _ = (try tmp.close()).is_ok() }
+    let l = bs.store.Layout.new(tmp.path())
+    provide { csqlite.Open("", .{ access: .Memory }) } {
+        prepare(l)?
+        add_accounts()?
+        let _ = sql.exec("INSERT INTO repositories (id, storage_key, owner_id, name, name_key, is_private, default_branch, created_at, updated_at)
+            VALUES (1, '00000000000000000000000000000001', 1, 'tool', 'tool', 0, 'main', 1, 1),
+                (2, '00000000000000000000000000000002', 3, 'other', 'other', 0, 'main', 1, 1)", [])?
+        let _ = sql.exec("INSERT INTO collaborators (repository_id, account_id, permission, created_at) VALUES (1, 3, 'read', 1)", [])?
+        provide { PlainGit, Storage.On(l), TestSecrets, Copying(what) } {
+            let made = try create_fork(person(3), 1, NewFork {})
+            let forks = sql"SELECT count(*) FROM repositories WHERE fork_of = 1".scalar<i64>()?
+            let refs = sql"SELECT count(*) FROM refs".scalar<i64>()?
+            let stay = sql"SELECT count(*) FROM repositories WHERE fork_of = 1 AND is_private = 1 AND stays_private = 1".scalar<i64>()?
+            (move made, forks, refs, stay)
+        }
+    }
+}
+
+test "a fork is there with everything or not at all" {
+    provide { std.sys.Host, std.os.Libc, csqlite.Sys } {
+        let (made, forks, refs, stay) = fork_while(.Nothing)?
+        assert made is .Ok(r) && !r.is_private && r.owner == "eve" && !r.is_empty && r.pushed_at is .Some(_)
+        assert (forks, refs, stay) == (1, 1, 0)
+
+        // It became private meanwhile, so the copy is, and stays so.
+        let (hidden, n, _, stays) = fork_while(.Private)?
+        assert hidden is .Ok(r) && r.is_private
+        assert (n, stays) == (1, 1)
+
+        for (what, want) in [(Meanwhile.Hidden, Failure.NotFound), (.Taken, .NameTaken), (.Full, .DiskFull), (.Stuck, .Busy)] {
+            let (refused, none, left, _) = fork_while(what)?
+            assert refused.err() == .Some(want.clone())
+            assert (none, left) == (0, 0)
+        }
+    }
+}

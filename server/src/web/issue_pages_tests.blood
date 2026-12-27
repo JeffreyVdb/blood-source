@@ -1,0 +1,198 @@
+/// The data of the pages about issues, in memory on a real store: who sees what, and what an address finds.
+namespace bs.web
+
+priv const VAULT: str = "/api/v1/repos/bob/vault"
+priv const OWN_VAULT: str = "/api/blood-source/v1/repos/bob/vault"
+
+/// How often `part` is in `text`.
+priv fn times(text: str, part: str) -> u64 { text.split(part).len() - 1 }
+
+test "the page of an issue says what somebody may do, and nothing that they may not know" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        // Issue 2 of each is there already, without a comment. Number 1 is a merge request.
+        let one = "/bob/vault/issues/2"
+        for who in [stranger(), t.carol.clone(), t.bot.clone(), v.narrow.clone()] {
+            for path in ["/issues", "/issues/2", "/issues/new", "/issues/deleted", "/labels", "/milestones"] {
+                assert page_of(t, who, "/bob/vault$path", 404)? == page_of(t, who, "/bob/nothing$path", 404)?
+            }
+        }
+        let _ = expect(t, v.dave, "POST", "$VAULT/issues/2/comments", r#"{"body":"From <b>Dave</b> <script>x</script>"}"#, 201)?
+        let _ = expect(t, t.bob, "POST", "$VAULT/issues/2/comments", r#"{"body":"From Bob"}"#, 201)?
+        for word in ["heart", "eyes"] { let _ = expect(t, v.dave, "POST", "$VAULT/issues/2/reactions", "{\"content\":\"$word\"}", 201)? }
+        let _ = expect(t, t.bob, "POST", "$VAULT/issues/2/reactions", r#"{"content":"heart"}"#, 201)?
+
+        let for_dave = page_of(t, v.dave, one, 200)?
+        assert field(for_dave, "page") == "issue" && for_dave.contains(r#""may":{"comment":true,"react":true,"change":false,"manage":false,"delete":false}"#)
+        // The source is there only for what he may change himself.
+        assert for_dave.contains(r#""body":"From <b>Dave</b> <script>x</script>""#) && for_dave.contains(r#""body":null"#) && !for_dave.contains("\"body\":\"From Bob\"")
+        assert for_dave.contains(r#""content":"heart","count":2,"mine":true"#) && for_dave.contains(r#""content":"eyes","count":1"#)
+        let for_erin = page_of(t, v.erin, one, 200)?
+        assert for_erin.contains(r#""may":{"comment":true,"react":true,"change":true,"manage":true,"delete":false}"#) && !for_erin.contains(r#""body":null"#)
+        assert for_erin.contains(r#""content":"heart","count":2,"mine":false"#)
+        assert page_of(t, t.bob, one, 200)?.contains(r#""delete":true}"#)
+        assert page_of(t, stranger(), "/bob/square/issues/2", 200)?.contains(r#""may":{"comment":false,"react":false,"change":false,"manage":false,"delete":false}"#)
+
+        // A locked conversation is for writers.
+        let _ = expect(t, t.bob, "PUT", "$VAULT/issues/2/lock", r#"{"lock_reason":"Too hot"}"#, 204)?
+        assert page_of(t, v.dave, one, 200)?.contains(r#""comment":false,"react":true"#) && field(page_of(t, v.dave, one, 200)?, "locked") == "Too hot"
+        assert page_of(t, v.erin, one, 200)?.contains(r#""comment":true"#)
+
+        // What speaks of it from where Dave may not look, he does not hear of.
+        let _ = expect(t, t.bob, "POST", "/api/v1/user/repos", r#"{"name":"secret","private":true}"#, 201)?
+        let _ = expect(t, t.bob, "POST", "/api/v1/repos/bob/secret/issues", r#"{"title":"Hush","body":"See bob/vault#2"}"#, 201)?
+        assert page_of(t, t.bob, one, 200)?.contains("Hush") && !page_of(t, v.dave, one, 200)?.contains("Hush")
+        assert !page_of(t, v.dave, one, 200)?.contains("\"referenced\"")
+
+        // Deleted is gone for everybody, and named to those who can bring it back.
+        let _ = expect(t, t.bob, "DELETE", "$VAULT/issues/2", "", 204)?
+        assert page_of(t, v.erin, one, 404)? == page_of(t, v.erin, "/bob/vault/issues/77", 404)?
+        assert field(page_of(t, t.bob, "/bob/vault/issues", 200)?, "deleted") == "1" && field(page_of(t, v.erin, "/bob/vault/issues", 200)?, "deleted") == "0"
+        assert page_of(t, t.bob, "/bob/vault/issues/deleted", 200)?.contains("\"number\":2")
+        for path in ["/issues/x", "/issues/-1", "/issues/99999999999999999999", "/issues/0"] { let _ = page_of(t, t.bob, "/bob/vault$path", 404)? }
+    }
+}
+
+test "a list of issues is what its address says" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        for name in ["bug", "late, very"] { let _ = expect(t, t.bob, "POST", "$VAULT/labels", "{\"name\":\"$name\",\"color\":\"abc\"}", 201)? }
+        let labels = (try std.json.decode<Vec<Numbered>>(expect(t, t.bob, "GET", "$VAULT/labels", "", 200)?)).ok() ?? []
+        let (bug, late) = (labels[0].id, labels[1].id)
+        let _ = expect(t, t.bob, "POST", "$VAULT/milestones", r#"{"title":"one"}"#, 201)?
+        let milestone = field(expect(t, t.bob, "GET", "$VAULT/milestones/one", "", 200)?, "id")
+        // Numbers 3 to 6.
+        let _ = expect(t, t.bob, "POST", "$VAULT/issues", "{\"title\":\"Both\",\"labels\":[$bug,$late],\"milestone\":$milestone,\"assignees\":[\"erin\"]}", 201)?
+        let _ = expect(t, t.bob, "POST", "$VAULT/issues", "{\"title\":\"Only a bug\",\"labels\":[$bug],\"closed\":true}", 201)?
+        let _ = expect(t, v.dave, "POST", "$VAULT/issues", r#"{"title":"By Dave","body":"What does @erin say?"}"#, 201)?
+        let _ = expect(t, t.bob, "POST", "$VAULT/issues", r#"{"title":"Pinned"}"#, 201)?
+        let _ = expect(t, t.bob, "POST", "$VAULT/issues/6/pin", "", 204)?
+
+        let all = page_of(t, v.dave, "/bob/vault/issues", 200)?
+        assert field(all, "total") == "4" && all.contains(r#""open":4,"closed":1"#) && times(all, "\"title\":\"Pinned\"") == 2
+        assert all.contains(r#""has":{"issues":true,"merge_requests":true,"board":true},"open":{"issues":4"#)
+        for (query, total, open, closed) in [
+            ("state=closed", "1", "4", "1"), ("state=all", "5", "4", "1"), ("labels=$bug", "1", "1", "1"), ("labels=$bug,$late", "1", "1", "0"), ("labels=0", "3", "3", "0"),
+            ("milestone=$milestone", "1", "1", "0"), ("milestone=0", "3", "3", "1"), ("assignee=erin", "1", "1", "0"), ("assignee=0", "3", "3", "1"),
+            ("author=dave", "1", "1", "0"), ("mentions=erin", "1", "1", "0"), ("q=both", "1", "1", "0"), ("q=both&state=all&labels=$bug&assignee=Erin", "1", "1", "0"),
+            // What is not there finds nothing, instead of being ignored.
+            ("labels=$bug,999999", "0", "0", "0"), ("labels=x", "0", "0", "0"), ("milestone=nothing", "0", "0", "0"), ("author=nobody", "0", "0", "0"), ("page=99", "4", "4", "1"),
+            ("sort=nonsense&state=nonsense&page=-1", "4", "4", "1"),
+        ] {
+            let got = page_of(t, v.dave, "/bob/vault/issues?$query", 200)?
+            if field(got, "total") != total || !got.contains("\"open\":$open,\"closed\":$closed,\"list\"") { std.test.fail_msg("$query: $got") }
+            assert got.contains("\"unknown\":[]") == (total != "0")
+        }
+        assert page_of(t, v.dave, "/bob/vault/issues?q=pinned", 200)?.contains("\"pinned\":[]")
+
+        // Everything that has to do with somebody.
+        assert field(page_of(t, v.erin, "/issues", 200)?, "total") == "1" && field(page_of(t, v.erin, "/issues?type=mentioned", 200)?, "total") == "1"
+        assert field(page_of(t, v.dave, "/issues?type=created_by", 200)?, "total") == "1" && field(page_of(t, t.carol, "/issues?type=mentioned", 200)?, "total") == "0"
+
+        // Menus and suggestions.
+        let for_dave = expect(t, v.dave, "GET", "$OWN_VAULT/issue-choices", "", 200)?
+        assert for_dave.contains("\"writers\":[]") && for_dave.contains("late, very") && for_dave.contains("\"assignees\":[{\"name\":\"erin\"")
+        assert expect(t, v.erin, "GET", "$OWN_VAULT/issue-choices", "", 200)?.contains("\"writers\":[{")
+        assert expect(t, v.dave, "GET", "$OWN_VAULT/find-issues?q=bug", "", 200)? == r#"{"issues":[{"number":4,"title":"Only a bug","merge":false,"state":"closed"}]}"#
+        assert field(expect(t, v.dave, "GET", "$OWN_VAULT/find-issues?q=5", "", 200)?, "number") == "5" && times(expect(t, v.dave, "GET", "$OWN_VAULT/find-issues", "", 200)?, "number") == 6
+
+        // The page for a new one takes labels, milestone and people from the address of whoever may choose them.
+        let query = "/bob/vault/issues/new?labels=BUG,$late,nothing&milestone=one&assignees=erin,carol"
+        let for_erin = page_of(t, v.erin, query, 200)?
+        assert for_erin.contains("\"given\":{\"labels\":[{\"id\":$bug") && for_erin.contains("late, very") && for_erin.contains("\"title\":\"one\"") && !for_erin.contains("carol")
+        assert page_of(t, v.dave, query, 200)?.contains("\"given\":{\"labels\":[],\"milestone\":null,\"assignees\":[]}")
+
+        // A part that is off is not there for anybody.
+        let _ = expect(t, t.bob, "PATCH", VAULT, r#"{"has_issues":false}"#, 200)?
+        for path in ["/issues", "/issues/new", "/issues/4"] { assert page_of(t, t.bob, "/bob/vault$path", 404)? == page_of(t, t.bob, "/bob/nothing$path", 404)? }
+        assert page_of(t, t.bob, "/bob/vault", 200)?.contains("\"has\":{\"issues\":false,\"merge_requests\":true,\"board\":true},\"open\":{\"issues\":0")
+        assert field(page_of(t, v.dave, "/issues?type=created_by", 200)?, "total") == "0"
+    }
+}
+
+test "a long timeline comes in parts, and any comment is found" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        for i in 0..130 { let _ = expect(t, t.bob, "POST", "$VAULT/issues/2/comments", "{\"body\":\"Number $i.\"}", 201)? }
+        let one = "/bob/vault/issues/2"
+        let usual = page_of(t, v.dave, one, 200)?
+        assert usual.contains("\"total\":130,\"size\":50,\"parts\":[{\"part\":1,") && usual.contains("{\"part\":3,") && !usual.contains("{\"part\":2,")
+        assert usual.contains("Number 0.") && usual.contains("Number 49.") && !usual.contains("Number 50.") && !usual.contains("Number 99.") && usual.contains("Number 100.") && usual.contains("Number 129.")
+        let more = page_of(t, v.dave, "$one?parts=2,2,9,-1,x,3", 200)?
+        assert times(more, "\"part\":") == 3 && more.contains("Number 77.")
+        let comments = (try std.json.decode<Vec<Numbered>>(expect(t, v.dave, "GET", "$VAULT/issues/2/comments", "", 200)?)).ok() ?? []
+        for (at, is_there) in [(0u64, false), (49, false), (50, true), (99, true), (100, false)] {
+            assert page_of(t, v.dave, "$one?comment=${comments[at].id}", 200)?.contains("{\"part\":2,") == is_there
+        }
+        assert !page_of(t, v.dave, "$one?comment=1", 200)?.contains("{\"part\":2,") && !page_of(t, v.dave, "$one?comment=x", 200)?.contains("{\"part\":2,")
+    }
+}
+
+test "labels of an organisation are named to those who may see it" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        // `hidden` is a private organisation of Bob. Carol may read one repository of it.
+        let _ = expect(t, t.bob, "POST", "/api/v1/orgs/hidden/repos", r#"{"name":"shop"}"#, 201)?
+        let _ = expect(t, t.bob, "PUT", "/api/v1/repos/hidden/shop/collaborators/carol", r#"{"permission":"read"}"#, 204)?
+        for name in ["used", "unused"] { let _ = expect(t, t.bob, "POST", "/api/v1/orgs/hidden/labels", "{\"name\":\"$name\",\"color\":\"abcdef\"}", 201)? }
+        let _ = expect(t, t.bob, "POST", "/api/v1/repos/hidden/shop/issues", r#"{"title":"A"}"#, 201)?
+        let _ = expect(t, t.bob, "POST", "/api/v1/repos/hidden/shop/issues/1/labels", r#"{"labels":["used"]}"#, 200)?
+        let _ = page_of(t, t.carol, "/hidden/shop/labels", 200)?
+        for path in ["$PAGES/hidden/shop/labels", "/api/blood-source/v1/repos/hidden/shop/issue-choices"] {
+            assert expect(t, t.bob, "GET", path, "", 200)?.contains("\"unused\"")
+            let outside = expect(t, t.carol, "GET", path, "", 200)?
+            assert outside.contains("\"used\"") && !outside.contains("\"unused\"")
+        }
+        assert page_of(t, t.bob, "/hidden/shop/labels", 200)?.contains("\"owner\":true") && page_of(t, t.carol, "/hidden/shop/labels", 200)?.contains("\"owner\":false")
+        assert page_of(t, t.bob, "/org/hidden/settings/labels", 200)?.contains("\"name\":\"used\"") && page_of(t, t.bob, "/org/hidden/settings/labels", 200)?.contains("\"open\":1}")
+        let _ = page_of(t, t.carol, "/org/hidden/settings/labels", 404)?
+    }
+}
+
+test "a box in a text is ticked where it was seen, or not at all" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        // The first one is in code, so it is none.
+        let text = r#""```\n- [ ] code\n```\n\n- [ ] one\n- [ ] two""#
+        let _ = expect(t, v.dave, "POST", "$VAULT/issues", "{\"title\":\"List\",\"body\":$text}", 201)?
+        let place = "$OWN_VAULT/issues/3/tick"
+        let _ = expect(t, stranger(), "POST", place, r#"{"task":1,"done":true,"content_version":1}"#, 404)?
+        let after = expect(t, v.dave, "POST", place, r#"{"task":1,"done":true,"content_version":1}"#, 200)?
+        assert after.contains(r#"- [ ] code\n```\n\n- [ ] one\n- [x] two"#) && field(after, "version") == "2"
+        // Somebody who saw the older text, a box that is not there, and somebody who may not.
+        for body in [r#"{"task":0,"done":true,"content_version":1}"#, r#"{"task":2,"done":true,"content_version":2}"#, r#"{"task":-1,"done":true,"content_version":2}"#] {
+            assert expect(t, v.dave, "POST", place, body, 409)?.contains("\"code\":\"outdated\"")
+        }
+        let _ = expect(t, v.erin, "POST", place, r#"{"task":0,"done":true,"content_version":2}"#, 200)?
+        let _ = expect(t, t.bob, "POST", "$VAULT/issues/2/comments", r#"{"body":"- [x] his"}"#, 201)?
+        let comments = (try std.json.decode<Vec<Numbered>>(expect(t, t.bob, "GET", "$VAULT/issues/2/comments", "", 200)?)).ok() ?? []
+        let theirs = "$OWN_VAULT/issues/comments/${comments[0].id}/tick"
+        let _ = expect(t, v.dave, "POST", theirs, r#"{"task":0,"done":false,"content_version":1}"#, 403)?
+        assert expect(t, t.bob, "POST", theirs, r#"{"task":0,"done":false,"content_version":1}"#, 200)?.contains("- [ ] his")
+    }
+}

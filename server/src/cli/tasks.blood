@@ -1,0 +1,155 @@
+/// `blood-source tasks`: what the server does by itself, now and on a schedule. The server that runs
+/// answers. Without one this process looks, and what it is told to run is done by the next server.
+namespace bs.cli
+
+@derive(cli.Command)
+pub enum TasksArguments {
+    @cli.Command(help: r#"Show what repeats, and the tasks that wait, run or failed
+
+A task that was done is not kept. Failed ones come first: the server does not try
+them again by itself."#)
+    List(TasksListArguments),
+    @cli.Command(help: "Show everything about one task")
+    Show(TasksShowArguments),
+    @cli.Command(help: r#"Run a task now, or try a failed one again
+
+Name something that repeats, such as cleanup, or give the number of a task from
+"blood-source tasks list". The server does it in the background. If none runs, it
+is done after the next start."#)
+    Run(TasksRunArguments),
+}
+
+@derive(cli.Command)
+pub struct TasksListArguments {
+    @cli.Command(help: "Only those that failed")
+    pub failed: bool,
+    @cli.Command(value_name: "N", help: "Which page, from 1", default: "1")
+    pub page: u64,
+    pub output: Output,
+}
+
+@derive(cli.Command)
+pub struct TasksShowArguments {
+    @cli.Command(positional: true, value_name: "NUMBER", help: "The number of the task")
+    pub number: i64,
+    pub output: Output,
+}
+
+@derive(cli.Command)
+pub struct TasksRunArguments {
+    @cli.Command(positional: true, value_name: "NAME|NUMBER", help: "What repeats, or the number of a task")
+    pub what: str,
+    pub output: Output,
+}
+
+/// For scripts. Times are texts, as in the API.
+@derive(std.Json)
+priv struct TasksAnswer { schedules: Vec<ScheduleLine>, tasks: Vec<TaskLine>, total: i64 }
+
+@derive(std.Json)
+priv struct ScheduleLine {
+    kind: str, rule: Option<str>, next_at: Option<str>, runs: i64, last_finished_at: Option<str>, last_result: Option<str>,
+    last_error: Option<str>, state: Option<str>,
+}
+
+@derive(std.Json)
+priv struct TaskLine {
+    id: i64, kind: str, subject: str, state: str, due_at: str, runs_again: bool, attempts: i64, step: Option<str>, last_error: Option<str>,
+    created_at: str, started_at: Option<str>, failed_at: Option<str>,
+}
+
+priv fn schedule_line(s: bs.tasks.ScheduleState) -> ScheduleLine {
+    ScheduleLine {
+        kind: s.kind.clone(), rule: s.rule.clone(), next_at: moment(s.next_at), runs: s.runs, last_finished_at: moment(s.last_finished_at),
+        last_result: s.last_result.clone(), last_error: unless_empty(s.last_error), state: s.state.clone(),
+    }
+}
+
+priv fn task_line(t: bs.tasks.TaskState) -> TaskLine {
+    TaskLine {
+        id: t.id, kind: t.kind.clone(), subject: t.subject.clone(), state: t.state.clone(), due_at: bs.web.time_text(t.due_at),
+        runs_again: t.runs_again, attempts: t.attempts, step: unless_empty(t.step), last_error: unless_empty(t.last_error),
+        created_at: bs.web.time_text(t.created_at), started_at: moment(t.started_at), failed_at: moment(t.failed_at),
+    }
+}
+
+priv fn moment(ms: Option<i64>) -> Option<str> { bs.web.time_or_none(ms) }
+priv fn unless_empty(text: str) -> Option<str> { if text == "" { .None } else { .Some(text.clone()) } }
+
+/// The words of Git and of other servers are not for a terminal as they are.
+priv fn reason_words(text: str) -> str { bs.system.without_hazards(text) }
+
+impl Answer for TasksAnswer {
+    fn words(a: Self) -> str {
+        let out: str = ""
+        if a.schedules.is_empty() { out.push("Nothing repeats yet. The server writes that down when it starts.\n") } else {
+            let rows: Vec<Vec<str>> = [["NAME", "WHEN, IN UTC", "NEXT", "LAST", "RESULT"]]
+            for s in a.schedules {
+                rows.push([s.kind.clone(), s.rule.clone() ?? "by hand", s.next_at.clone() ?? "-", s.last_finished_at.clone() ?? "-", s.last_result.clone() ?? "-"])
+            }
+            out.push("${columns(rows)}\n")
+        }
+        if a.tasks.is_empty() {
+            out.push("\nNo tasks to show.")
+            return out
+        }
+        let rows: Vec<Vec<str>> = [["NUMBER", "TASK", "ABOUT", "STATE", "DUE", "TRIES", "REASON"]]
+        for t in a.tasks {
+            rows.push(["${t.id}", t.kind.clone(), if t.subject == "" { "-" } else { reason_words(t.subject) }, t.state.clone(), t.due_at.clone(), "${t.attempts}", reason_words(t.last_error ?? "")])
+        }
+        out.push("\n${columns(rows)}")
+        if a.total > a.tasks.len().to_i64() { out.push("\n\n${a.total} tasks in all. Use --page to see others.") }
+        out
+    }
+}
+
+/// One task, and what was done to it.
+@derive(std.Json)
+priv struct TaskAnswer { task: TaskLine, server_runs: bool, asked: bool }
+
+impl Answer for TaskAnswer {
+    fn words(a: Self) -> str {
+        let t = a.task
+        if a.asked {
+            let name = if t.subject == "" { t.kind.clone() } else { "${t.kind} for ${reason_words(t.subject)}" }
+            if !a.server_runs { return "Task ${t.id} ($name) is due. No server runs, so it is done after the next start." }
+            if t.runs_again { return "Task ${t.id} ($name) runs already. It is done once more afterwards." }
+            return "Task ${t.id} ($name) begins now. \"blood-source tasks list\" shows whether it is done."
+        }
+        let rows: Vec<Vec<str>> = [["Number", "${t.id}"], ["Task", t.kind.clone()]]
+        if t.subject != "" { rows.push(["About", reason_words(t.subject)]) }
+        rows.push(["State", if t.runs_again { "${t.state}, and once more afterwards" } else { t.state.clone() }])
+        rows.push(["Due", t.due_at.clone()])
+        rows.push(["Tries", "${t.attempts}"])
+        rows.push(["Asked for", t.created_at.clone()])
+        if t.started_at is .Some(at) { rows.push(["Begun", at.clone()]) }
+        if t.failed_at is .Some(at) { rows.push(["Failed", at.clone()]) }
+        if t.step is .Some(step) { rows.push(["Got to", reason_words(step)]) }
+        if t.last_error is .Some(reason) { rows.push(["Reason", reason_words(reason)]) }
+        if t.state == "failed" { rows.push(["Next", "Correct the cause, then run \"blood-source tasks run ${t.id}\"."]) }
+        columns(rows)
+    }
+}
+
+priv fn tasks(globals: Globals, asked: TasksArguments) -> Exit needs { Machine } fails { Problem } {
+    let config = configure(globals, [])?.config
+    match asked {
+        .List(a) => {
+            let state: Option<bs.tasks.State> = if a.failed { .Some(.Failed) } else { .None }
+            let .Tasks { schedules, tasks: found, total } = ask_or_do(config, .ListTasks { state, page: a.page })? else { fail no_sense() }
+            answer(TasksAnswer { schedules: [schedule_line(s) for s in schedules], tasks: [task_line(t) for t in found], total }, a.output)?
+        },
+        .Show(a) => show_one(config, .ShowTask { id: a.number }, false, a.output)?,
+        .Run(a) => {
+            let number: Option<i64> = try std.num.parse_i64(a.what)
+            show_one(config, if number is .Some(id) { .RunTask { id } } else { .StartTask { kind: a.what.clone() } }, true, a.output)?
+        },
+    }
+    .Fine
+}
+
+priv fn show_one(config: bs.config.Config, task: bs.admin.Task, asked: bool, output: Output) needs { Machine } fails { Problem } {
+    let .OneTask(t) = ask_or_do(config, task)? else { fail no_sense() }
+    let server_runs = (try bs.store.lock_state(config.data)) is .Ok(.Held { .. })
+    answer(TaskAnswer { task: task_line(t), server_runs, asked }, output)?
+}

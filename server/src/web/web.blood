@@ -25,6 +25,7 @@ priv const AGENTS: u32 = 10
 priv const INVITATIONS: u32 = 11
 priv const SESSIONS: u32 = 12
 priv const GIT: u32 = 13
+priv const TASKS: u32 = 14
 
 priv const REPOS: u32 = 30
 priv const COLLABORATORS: u32 = 31
@@ -42,6 +43,20 @@ priv const HISTORY: u32 = 42
 priv const NAMES: u32 = 43
 priv const ACCOUNT: u32 = 44
 priv const SETUP: u32 = 45
+
+priv const ISSUES: u32 = 50
+priv const LABELS: u32 = 51
+priv const BOARD: u32 = 52
+priv const PULLS: u32 = 53
+priv const REVIEWS: u32 = 54
+priv const STATUSES: u32 = 55
+priv const PROTECTION: u32 = 56
+priv const HOOKS: u32 = 57
+priv const WORK: u32 = 58
+priv const FORKS: u32 = 59
+// The board, references and templates.
+priv const REFERENCES: u32 = 61
+priv const TEMPLATES: u32 = 60
 
 /// How many ids a subject has. Its own ids are smaller than this.
 priv const IDS: u32 = 1000
@@ -66,8 +81,18 @@ pub bundle Services = {
     bs.vcs.VersionControl, bs.repositories.Repositories, bs.repositories.Storage, bs.repositories.Places,
     bs.pushes.Pushes, bs.pushes.Underway, bs.pushes.HookPlace, bs.browse.Cache, bs.browse.Answers, bs.browse.Refs, bs.activity.Activity,
     bs.people.People,
-    bs.oversight.Oversight,
-    bs.setup.Setup,
+    bs.oversight.Oversight, bs.setup.Setup, bs.tasks.Tasks,
+    // Reviews.
+    bs.reviews.Reviews,
+    bs.protection.Protections, bs.statuses.Statuses, bs.forks.Forks, bs.hooks.Hooks,
+    // The board, references and templates.
+    bs.board.Board,
+    bs.references.References,
+    bs.templates.Templates,
+    // Issues, labels, milestones and settings
+    bs.issues.Issues, bs.issues.Labels, bs.settings.Settings,
+    // Merge requests
+    bs.merges.Merges,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
@@ -124,6 +149,7 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, INVITATIONS, bs.web.invitations.routes())
     add_subject(mut all, SESSIONS, bs.web.sessions.routes())
     add_subject(mut all, GIT, bs.web.git.routes())
+    add_subject(mut all, TASKS, bs.web.tasks.routes())
     add_subject(mut all, REPOS, bs.web.repos.routes())
     add_subject(mut all, COLLABORATORS, bs.web.collaborators.routes())
     add_subject(mut all, REFS, bs.web.refs.routes())
@@ -140,6 +166,18 @@ priv fn all_routes() -> Vec<Route> {
     add_subject(mut all, SOURCE, bs.web.source.routes())
     add_subject(mut all, NAMES, bs.web.accountnames.routes())
     add_subject(mut all, SETUP, bs.web.setup.routes())
+    add_subject(mut all, ISSUES, bs.web.issues.routes())
+    add_subject(mut all, LABELS, bs.web.labels.routes())
+    add_subject(mut all, BOARD, bs.web.board.routes())
+    add_subject(mut all, REFERENCES, bs.web.references.routes())
+    add_subject(mut all, TEMPLATES, bs.web.templates.routes())
+    add_subject(mut all, PULLS, bs.web.pulls.routes())
+    add_subject(mut all, REVIEWS, bs.web.reviews.routes())
+    add_subject(mut all, STATUSES, bs.web.statuses.routes())
+    add_subject(mut all, PROTECTION, bs.web.protection.routes())
+    add_subject(mut all, HOOKS, bs.web.hooks.routes())
+    add_subject(mut all, WORK, bs.web.work.routes())
+    add_subject(mut all, FORKS, bs.web.forks.routes())
     all
 }
 
@@ -180,6 +218,7 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         INVITATIONS => bs.web.invitations.handle(mut call, id)?,
         SESSIONS => bs.web.sessions.handle(mut call, id)?,
         GIT => bs.web.git.handle(mut call, id)?,
+        TASKS => bs.web.tasks.handle(mut call, id)?,
         REPOS => bs.web.repos.handle(mut call, id)?,
         COLLABORATORS => bs.web.collaborators.handle(mut call, id)?,
         REFS => bs.web.refs.handle(mut call, id)?,
@@ -196,6 +235,18 @@ priv fn dispatch(mut call: httpd.Call, subject: u32, id: u32) needs { Services }
         SOURCE => bs.web.source.handle(mut call, id)?,
         NAMES => bs.web.accountnames.handle(mut call, id)?,
         SETUP => bs.web.setup.handle(mut call, id)?,
+        ISSUES => bs.web.issues.handle(mut call, id)?,
+        LABELS => bs.web.labels.handle(mut call, id)?,
+        BOARD => bs.web.board.handle(mut call, id)?,
+        REFERENCES => bs.web.references.handle(mut call, id)?,
+        TEMPLATES => bs.web.templates.handle(mut call, id)?,
+        PULLS => bs.web.pulls.handle(mut call, id)?,
+        REVIEWS => bs.web.reviews.handle(mut call, id)?,
+        STATUSES => bs.web.statuses.handle(mut call, id)?,
+        PROTECTION => bs.web.protection.handle(mut call, id)?,
+        HOOKS => bs.web.hooks.handle(mut call, id)?,
+        WORK => bs.web.work.handle(mut call, id)?,
+        FORKS => bs.web.forks.handle(mut call, id)?,
         _ => (),
     }
 }
@@ -224,7 +275,8 @@ priv fn is_api(path: str) -> bool { path == "/api" || path.starts_with("/api/") 
 /// Everything that Blood Source answers over HTTP, on an open store. This is the one place that
 /// gives handlers their services.
 pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
-    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.oidc.Provider, Shared,
+    httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.oidc.Provider, Shared, bs.ops.Disk,
+    bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Payloads,
 } {
     let stop_told: std.sync.Shared<std.sync.Atomic<u32>> = new_flag()
     defer release_flag(move stop_told)
@@ -243,8 +295,19 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             bs.repositories.Git.Real, bs.repositories.Storage.On(bs.store.Layout.new(setup.data)), bs.repositories.Repositories.Live, bs.repositories.Places.Live, bs.browse.Refs.Live,
             bs.pushes.Git.Real, bs.pushes.Pushes.Live, bs.pushes.HookPlace.In(setup.data), bs.activity.Activity.Live,
             bs.people.People.Live,
-            bs.oversight.Oversight.Live,
-            bs.setup.Setup.Live,
+            bs.oversight.Oversight.Live, bs.setup.Setup.Live, bs.tasks.Tasks.Live,
+            // Reviews.
+            bs.reviews.Reviews.Live,
+            bs.protection.Protections.Live, bs.statuses.Statuses.Live,
+            bs.repositories.Copies.On(bs.store.Layout.new(setup.data)), bs.forks.Forks.Live, bs.hooks.Hooks.Live,
+            // The board, references and templates.
+            bs.board.Board.Live,
+            bs.references.References.Live,
+            bs.templates.Templates.Live,
+            // Issues, labels, milestones and settings
+            bs.issues.Issues.Live, bs.issues.Labels.Live, bs.settings.Settings.Live,
+            // Merge requests
+            bs.merges.Merges.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

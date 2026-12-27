@@ -19,25 +19,83 @@ priv fn samples() -> Vec<Code> {
         .ProviderUntrusted, .ProviderSetup, .BadScope, .TokenNameTaken, .TokenForSome, .KeyFormat, .KeyType,
         .KeyDamaged, .KeyWeak, .KeyTaken, .NoReadOnlyKeys, .Archived, .RepositoryRenamed, .EmptyRepository,
         .BadReceiver, .BadCollaborator, .BadPermission, .NoTeamRepositories, .BadDirection, .BadSort, .BadOrder,
-        .BadObjectFormat, .NoLicenceTemplates, .NoLabels, .NoTemplates, .NoMirrors, .NoForks, .YearOrDay, .BadDay,
+        .BadObjectFormat, .NoLicenceTemplates, .NoLabels, .NoTemplates, .NoMirrors, .YearOrDay, .BadDay,
         .BadYear, .NoSuchBranch, .NoDefaultBranch, .BadBranchName, .BadTagName, .BadRefName, .BranchExists, .TagExists,
         .NewBranchExists, .BranchInTheWay, .TagInTheWay, .DefaultBranchStays, .ReservedRef, .RefTwice, .RefBusy,
         .Undecided, .AmbiguousId, .Unrelated, .WrongKind, .NoAnnotatedTag, .NoMergePatch, .BadRefKind, .BadArchive,
         .NoSuchFile, .FileExists, .NotAFile, .BadPath, .NoPath, .NothingChanged, .BadOperation, .BadFileCount,
         .TooManyBlobs, .TooLargeForJson, .NotBase64, .NulInMessage, .BadDate, .EarlyDate,
+        // Issues, labels, milestones and the settings of a repository
+        .NoTitle, .NulInText, .BadLabelColor, .LabelScope, .LabelArchived, .NoSuchLabel, .NoSuchMilestone, .NotAssignable,
+        .BadReaction, .ConversationLocked, .AlreadyLocked, .NotLocked, .NotPinned, .MergedStays, .BadIssueState, .BadCloseReason, .BadIssueSort,
+        .BadIssueType, .BadMergeStyle, .BadUpdateStyle, .NoMergeMethod, .MethodOff, .UpdateOff,
         .TooLargeBody { most: 65_536 }, .BadField { field: "name" }, .LongName { most: 39 }, .OwnsRepositories { count: 3 },
         .BadExpiry { most: 30 }, .Throttled { seconds: 7 }, .OtherFormat { is: .Sha1, sent: .Sha256 },
         .OtherFormat { is: .Sha256, sent: .Sha1 },
+        // Reviews
+        .NotInDiff, .NoLineComments, .NotOfMerge, .OwnWork, .MergeClosed, .MergeLocked, .ReviewSubmitted, .ReviewStays,
+        .ReviewEmpty, .BadVerdict, .NoVerdict, .BadReviewer, .AuthorReviews, .NoTeamReviewers, .CommentEmpty,
+        // The board, references and templates
+        .BadColor, .CardsNeedColumn, .LastColumn, .OneBoard, .NoProjectWorkflows,
+        .AnswerMissing { question: 2 }, .AnswerNotNumber { question: 2 }, .AnswerNotOffered { question: 2 },
+        // Merge requests
+        .SameBranches,
+        .NoBaseBranch,
+        .NoHeadBranch,
+        .NotARelatedFork,
+        .MergeRequestExists { number: 7 },
+        .MergeRequestClosed,
+        .MergeRequestMerged,
+        .MergeDraft,
+        .MergeConflicts { count: 2 },
+        .NothingToMerge,
+        .MergeHeadGone,
+        .BadMergeMethod,
+        .MergeMethodOff,
+        .RebaseHasMerges,
+        .RebaseTooLong { most: 500 },
+        .NotFastForward,
+        .NotInBase,
+        .MergeAsked,
+        .MergeNotAsked,
+        .MergeHeadThere,
+        .MergeBlocked,
+        .MayNotMerge,
+        .ApprovalsMissing { has: 1, needs: 2 },
+        .ChangesAsked,
+        .ReviewsOpen,
+        .MergeBehind,
+        .ChecksMissing { count: 2 },
+        .NoChecks,
+        .ProtectedFiles { count: 2 },
     ]
+    // Forks
+    for code in [Code.ForkStaysPrivate, .AlreadyForked, .OwnFork, .DiskFull, .NotAFork, .ForkDiverged, .OriginalPrivate] { all.push(code.clone()) }
+    // Checks of commits
+    for code in [Code.BadCheckState, .BadCheckName { most: 255 }, .BadCheckAddress { most: 2048 }, .TooManyChecks { most: 1000 }] { all.push(code.clone()) }
+    // Webhooks
+    for code in [
+        Code.BadHookUrl { most: 2048 }, .HookInternal { host: "localhost" }, .HookKind { kind: "telegram" }, .HookEvent { event: "wiki" }, .NothingToTest, .BadHookMethod,
+        .BadHookContentType, .BadHookFilter, .BadHookHeader { most: 1000 }, .BadHookSecret { most: 1000 }, .BadHookName { most: 255 }, .NoSecretKey,
+    ] { all.push(code.clone()) }
+    // Protected branches
+    for code in [Code.RuleExists, .BadPattern, .BadFilePatterns, .BadChecks, .NoRolesHere, .BadRuleOrder] { all.push(code.clone()) }
+    all.push(.NotEnforced { field: "require_signed_commits" })
+    all.push(.SameSwitch { one: "apply_to_admins", other: "block_admin_merge_override" })
+    for from in [Guarded.Push, .Create, .Force, .Delete, .Files] { all.push(.BranchProtected { from }) }
     for field in [Needed.Content, .Files, .Sha] { all.push(.Missing { field }) }
     for with in [Work.Anything, .Requests, .Pushes] { all.push(.Busy { with }) }
-    for by in [Taken.Name, .Repository] { all.push(.NameTaken { by }) }
-    for what in [Text.FullName, .Description, .Location, .KeyTitle, .TokenName] { all.push(.BadText { what, most: 100 }) }
-    for field in [Text.Description, .Website] { all.push(.LongText { field, most: 255 }) }
+    for by in [Taken.Name, .Repository, .Label] { all.push(.NameTaken { by }) }
+    for what in [Text.FullName, .Description, .Location, .KeyTitle, .TokenName, .ColumnName, .LabelName, .LockReason] { all.push(.BadText { what, most: 100 }) }
+    for field in [Text.Description, .Website, .LineComment, .Review, .Body] { all.push(.LongText { field, most: 255 }) }
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
-    for what in [Things.Agents, .EmailAddresses] { all.push(.TooMany { what, most: 50 }) }
+    for what in [Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns, .PinnedIssues, .PinnedMergeRequests, .Labels, .Webhooks] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
-    for what in [Changed.Ref, .Branch, .File] { all.push(.Outdated { what }) }
+    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board, .Text, .MergeRequest, .MergeHead] { all.push(.Outdated { what }) }
+    for what in [
+        Feature.Projects, .Attachments, .Dependencies, .TimeTracking, .Subscriptions, .IssueBranches, .OwnTimes, .SeveralBoards, .CreationLimits, .CodeOff,
+        .MergeUpdateOff, .SquashTexts, .OtherTrackers,
+    ] { all.push(.NotPossible { what }) }
     for of in [IdAt.Object, .Target, .Sha, .Commit, .Head, .Base, .Blob] { all.push(.BadId { of }) }
     for (area, _) in bs.tokens.areas() {
         for write in [false, true] { all.push(.TokenScope { needs: bs.access.Scope { area, write } }) }

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Fetches the command lines gt and fj into build/clients, for tests/clients.
+#
+#   scripts/fetch-clients [--machine x86_64|aarch64]
+set -euo pipefail
+. "$(dirname "${BASH_SOURCE[0]}")/lib/common.sh"
+
+machine=$(uname -m)
+if [ "$#" -gt 0 ]; then
+    [ "$#" -eq 2 ] && [ "$1" = --machine ] || die "usage: scripts/fetch-clients [--machine x86_64|aarch64]"
+    machine=$2
+fi
+have xz || die "xz is missing. Ubuntu: apt install xz-utils. Arch: pacman -S xz."
+
+out=$build_dir/clients
+[ "$machine" = "$(uname -m)" ] || out=$build_dir/clients-$machine
+mkdir -p "$out"
+found=no
+while read -r name its_machine sum url; do
+    [ "$its_machine" = "$machine" ] || continue
+    found=yes
+    archive=$build_dir/downloads/$(basename "$url")
+    fetch "$sum" "$archive" "$url"
+    case $url in
+        *.tar.gz) tar --extract --gzip --to-stdout --file "$archive" "$name" > "$out/$name.$$" ;;
+        *.xz) xz --decompress --stdout "$archive" > "$out/$name.$$" ;;
+        *) die "do not know how to unpack $url" ;;
+    esac
+    chmod +x "$out/$name.$$"
+    mv "$out/$name.$$" "$out/$name"
+done < <(grep -v '^#' "$root/scripts/clients.lock")
+[ "$found" = yes ] || die "scripts/clients.lock has nothing for $machine"

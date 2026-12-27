@@ -29,6 +29,8 @@ export interface SwitcherProps {
   about?: Record<PointKind | 'other', (values: { name: string }) => string>;
   /** The key that opens it, `w` without one. */
   keys?: string;
+  /** Where a tag or a commit makes no sense. */
+  only?: 'branch';
   to: (point: { kind: PointKind; name: string }) => string;
   /** Where there is nothing at this path, it leads to the files at the top, and says so. */
   path?: string;
@@ -73,7 +75,8 @@ export function RefSwitcher(props: SwitcherProps) {
       </button>
       <Loading fallback={null}>
         <Show when={open()}>
-          <SwitchRef {...props} onClose={() => setOpen(false)} />
+          {/* Not spread: the code for that alone is 2 KB on the first page. */}
+          <SwitchRef of={props} onClose={() => setOpen(false)} />
         </Show>
       </Loading>
     </>

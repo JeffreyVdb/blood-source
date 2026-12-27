@@ -8,12 +8,14 @@ priv const MEMBERS: u32 = 3
 priv const IS_MEMBER: u32 = 4
 priv const ADD: u32 = 5
 priv const REMOVE: u32 = 6
+priv const REPOSITORIES: u32 = 7
 
 pub fn routes() -> Vec<bs.web.Route> {
     [
         bs.web.Route { method: .Get, path: "/api/v1/orgs/{org}/teams", id: OF_ORGANISATION },
         bs.web.Route { method: .Get, path: "/api/v1/teams/{id}", id: GET },
         bs.web.Route { method: .Get, path: "/api/v1/teams/{id}/members", id: MEMBERS },
+        bs.web.Route { method: .Get, path: "/api/v1/teams/{id}/repos", id: REPOSITORIES },
         bs.web.Route { method: .Get, path: "/api/v1/teams/{id}/members/{username}", id: IS_MEMBER },
         bs.web.Route { method: .Put, path: "/api/v1/teams/{id}/members/{username}", id: ADD },
         bs.web.Route { method: .Delete, path: "/api/v1/teams/{id}/members/{username}", id: REMOVE },
@@ -54,6 +56,8 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             let site = bs.web.site_url(call)
             bs.web.reply_json(mut call, 200, [bs.web.member_shape(m, site) for m in found.items])?
         },
+        // Every role reaches all of them.
+        REPOSITORIES => bs.web.repos.list(mut call, who, bs.repositories.Filter { owner_id: .Some(o.id) })?,
         _ => on_member(mut call, id, who, o.id, role, bs.web.person_at(call, "username")?.id)?,
     }
 }
@@ -91,10 +95,11 @@ priv struct Team {
     units_map: std.Map<str, str>,
     includes_all_repositories: bool,
     can_create_org_repo: bool,
+    visibility: str,
 }
 
 /// What a repository has in the words of Forgejo, as far as it exists here.
-priv const CODE: str = "repo.code"
+priv const UNITS: [str; 4] = ["repo.code", "repo.issues", "repo.pulls", "repo.projects"]
 
 priv fn team(o: bs.accounts.Account, role: bs.access.Role) -> Team {
     let (name, description, permission): (str, str, str) = match role {
@@ -103,10 +108,10 @@ priv fn team(o: bs.accounts.Account, role: bs.access.Role) -> Team {
         .Reader => ("Readers", "Members with the role reader: they can read all repositories.", "read"),
     }
     let units_map = std.Map.new<str, str>()
-    let access: str = if role == .Reader { "read" } else { "write" }
-    units_map.insert(CODE.clone(), move access)
+    let access: str = match role { .Owner => "owner", .Writer => "write", .Reader => "read" }
+    for unit in UNITS { units_map.insert(unit.clone(), access.clone()) }
     Team {
-        id: team_number(o.id, role), name, description, organization: bs.web.organisation_shape(o), permission, units: [CODE], units_map,
-        includes_all_repositories: true, can_create_org_repo: role != .Reader,
+        id: team_number(o.id, role), name, description, organization: bs.web.organisation_shape(o), permission, units: [u.clone() for u in UNITS], units_map,
+        includes_all_repositories: true, can_create_org_repo: role != .Reader, visibility: "public",
     }
 }

@@ -131,6 +131,7 @@ const PAGES = [
   ["/admin", "ada"],
   ["/admin/invitations", "ada"],
   ["/admin/repositories", "ada"],
+  ["/admin/tasks", "ada"],
   ["/admin/server", "ada"],
   ["/nobody/nothing", null],
   // With a day of the heat map open.

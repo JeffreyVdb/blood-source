@@ -38,6 +38,7 @@ pub fn settings() -> Vec<Setting> {
         Setting { key: "git.program", default: "git", about: "The Git to use: a name to look for in PATH, or an absolute path. Version 2.43 or newer." },
         Setting { key: "git.processes", default: "0", about: "How many short Git commands run at the same time, up to 1024. 0 chooses by the number of processor cores." },
         Setting { key: "cache.memory_mb", default: "128", about: "How many MiB of memory may hold what pages of repositories show, up to 65536. 0 keeps nothing." },
+        Setting { key: "webhooks.allowed_hosts", default: "none", about: "Internal hosts that webhooks may reach all the same: names, *.example.com, addresses or prefixes with commas between them, or none." },
         Setting { key: "log.level", default: "info", about: "The lowest log level to write: trace, debug, info, warn or error." },
         Setting { key: "log.format", default: "text", about: "How log lines look: text for people, json for machines." },
     ]
@@ -55,6 +56,8 @@ pub struct Config {
     pub ssh: SshConfig,
     pub git: GitConfig,
     pub cache: CacheConfig,
+    /// Where webhooks may go although it is internal.
+    pub allowed_hosts: Hosts,
     pub log: LogConfig,
 }
 
@@ -137,6 +140,7 @@ priv fn read_config(mut r: Reader) -> Config {
             program: take(mut r, "git.program", read_program) ?? "",
             processes: take(mut r, "git.processes", { text => read_number(text, 0, 1024) }) ?? 0,
         },
+        allowed_hosts: take(mut r, "webhooks.allowed_hosts", read_hosts) ?? Hosts {},
         cache: CacheConfig { memory_mb: take(mut r, "cache.memory_mb", { text => read_number(text, 0, 65_536) }) ?? 0 },
         log: LogConfig {
             level: take(mut r, "log.level", read_level) ?? .Info,

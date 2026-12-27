@@ -1,0 +1,81 @@
+/// What repeats: the table `schedules`, and the thread that makes tasks of it.
+namespace bs.tasks
+
+@derive(sql.Row)
+priv struct Schedule { kind: str, rule: str, other_name: str, is_on: bool, next_at: i64 }
+
+@derive(Copy, sql.Row)
+priv struct First { next_at: Option<i64> }
+
+priv fn schedules() -> Vec<Schedule> needs { sql.Db } fails { bs.accounts.Problem } {
+    bs.db.all<Schedule>(sql"SELECT kind, rule, other_name, is_on, next_at FROM schedules ORDER BY kind")?
+}
+
+/// Makes the table say what the kinds say. A new one with a distance runs at once, and one with a time of
+/// day when that comes.
+priv fn keep_schedules(kinds: [Kind]) needs { sql.Db, std.sys.Clock, std.Log } fails { bs.accounts.Problem } {
+    let there = schedules()?
+    for s in there {
+        if kinds.any({ k => k.name == s.kind && !(k.start is .Asked) }) { continue }
+        let kind = s.kind.clone()
+        let _ = bs.db.run(sql"DELETE FROM schedules WHERE kind = $kind")?
+    }
+    for k in kinds {
+        let (is_on, text) = match k.start { .Asked => continue, .ByHand => (false, ""), .Every(rule) => (true, rule.clone()) }
+        let known = there.any({ s => s.kind == k.name && s.rule == text && s.is_on == is_on && s.other_name == k.other_name })
+        if known { continue }
+        let now = bs.db.now()
+        let next = if !is_on { 0 } else {
+            match read_rule(text) {
+                .Some(.Every(_)) => now,
+                .Some(r) => r.after(now),
+                .None => {
+                    // A test reads the rules of all kinds.
+                    std.Log.log(.Error, "tasks", "a rule cannot be read", [.Str("kind", k.name), .Str("rule", text)])
+                    continue
+                },
+            }
+        }
+        let (kind, other_name) = (k.name.clone(), k.other_name.clone())
+        let _ = bs.db.run(sql"INSERT INTO schedules (kind, rule, other_name, is_on, next_at) VALUES ($kind, $text, $other_name, $is_on, $next)
+            ON CONFLICT (kind) DO UPDATE SET rule = excluded.rule, other_name = excluded.other_name, is_on = excluded.is_on, next_at = excluded.next_at")?
+    }
+}
+
+/// Makes a task of every schedule that is due, once, however often its time went by. Answers when the
+/// next one is due.
+priv fn make_due() -> Option<i64> needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    for s in schedules()? {
+        if !s.is_on || s.next_at > bs.db.now() { continue }
+        let rule = read_rule(s.rule) ?? continue
+        let kind = s.kind.clone()
+        bs.db.write(|tx: u64| { provide { sql.InTx(tx) } {
+            let now = bs.db.now()
+            let next = rule.after(now)
+            let _ = bs.db.run(sql"UPDATE schedules SET next_at = $next WHERE kind = $kind")?
+            add(kind, "", now) catch { e => fail bs.accounts.Problem.Database(e) }
+        } })?
+    }
+    if bs.db.first<First>(sql"SELECT min(next_at) AS next_at FROM schedules WHERE is_on = 1")? is .Some(first) { first.next_at } else { .None }
+}
+
+/// How far ahead of now something can have been written without a clock that was set back.
+priv const SLACK_MS: i64 = bs.db.MINUTE
+
+/// If the clock was wrong and has been set back, times were written that are far ahead. Moves them, so that
+/// nothing waits until the wrong time comes.
+priv fn mend_times() needs { sql.Db, std.sys.Clock } fails { bs.accounts.Problem } {
+    let now = bs.db.now()
+    let limit = now + SLACK_MS
+    // How long it was meant to wait stays the same.
+    let _ = bs.db.run(sql"UPDATE tasks SET due_at = $now + max(due_at - max(created_at, COALESCE(started_at, 0)), 0),
+        created_at = min(created_at, $now), started_at = min(started_at, $now)
+        WHERE state = 'waiting' AND max(created_at, COALESCE(started_at, 0)) > $limit")?
+    for s in schedules()? {
+        let rule = read_rule(s.rule) ?? continue
+        let next = rule.after(now)
+        if !s.is_on || s.next_at <= next + SLACK_MS { continue }
+        let kind = s.kind.clone()
+        let _ = bs.db.run(sql"UPDATE schedules SET next_at = $next WHERE kind = $kind")?
+    }
+}

@@ -1,0 +1,18 @@
+/// Which files differ between two commits, without looking into them.
+namespace bs.vcs
+
+priv fn paths_between(repo: Repository, old: Option<ObjectId>, new: ObjectId) -> Vec<str> needs { Machine } fails { Error } {
+    let args: Vec<str> = ["diff-tree", "-r", "--name-only", "--no-renames", "--no-ext-diff", "-z"]
+    args.push(match old { .Some(id) => id.hex(), .None => empty_tree(new.hash()) })
+    args.push(new.hex())
+    let bytes = ask(repo, Command { args }, [])?
+    let out: Vec<str> = []
+    let from: u64 = 0
+    for i in 0..bytes.len() {
+        if bytes[i] == 0 {
+            out.push(std.text.from_utf8_lossy(bytes[from..i]))
+            from = i + 1
+        }
+    }
+    out
+}

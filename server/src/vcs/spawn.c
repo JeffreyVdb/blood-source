@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -128,6 +129,27 @@ int64_t bs_vcs_spawn(const uint8_t *words, size_t len, uint64_t args, uint64_t v
     /* Closed in other children, as pidfd_open says. */
     ends[3] = (int32_t)syscall(SYS_pidfd_open, pid, 0);
     return pid;
+}
+
+/* The numbers of linux/ioprio.h, which not every system has. */
+#define IO_GROUP 2
+#define IO_CLASS(class, level) (((class) << 13) | (level))
+#define IO_BEST_EFFORT 2
+#define IO_IDLE 3
+
+/* Puts the process group of a child behind everybody else: it gets the processor and the disk when
+ * nobody wants them. What it starts from now on inherits that. A system may refuse either, for example
+ * in a container; then the child runs as it is, which is only less polite. Returns 0, or 1 for the
+ * processor and 2 for the disk that was refused, added up. */
+int32_t bs_vcs_step_back(int32_t pid) {
+    int32_t refused = 0;
+    if (pid <= 1) return 3;
+    if (setpriority(PRIO_PGRP, (id_t)pid, 19) != 0) refused |= 1;
+    if (syscall(SYS_ioprio_set, IO_GROUP, pid, IO_CLASS(IO_IDLE, 0)) != 0
+        && syscall(SYS_ioprio_set, IO_GROUP, pid, IO_CLASS(IO_BEST_EFFORT, 7)) != 0) {
+        refused |= 2;
+    }
+    return refused;
 }
 
 /* Whether the child has ended. It stays a zombie, so its id cannot become somebody else's. */

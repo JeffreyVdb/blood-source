@@ -76,17 +76,8 @@ priv fn write_commit(repo: Repository, new: NewCommit) -> Written needs { Machin
 }
 
 priv fn write_commit_object(repo: Repository, tree: ObjectId, new: NewCommit) -> ObjectId needs { Machine } fails { Error } {
-    let args: Vec<str> = ["commit-tree", tree.hex()]
-    if new.parent is .Some(id) { args.push("-p"); args.push(id.hex()) }
-    args.push("-F")
-    args.push("-")
-    let vars = person_vars("AUTHOR", new.author)
-    for v in person_vars("COMMITTER", new.committer) { vars.push(v.clone()) }
-    // A message is lines, and the last one ends as well.
-    let message = std.bytes.of_str(new.message)
-    if !message.is_empty() && message[message.len() - 1] != '\n' { message.push('\n') }
-    let said = ask(repo, Command { args, vars }, message)?
-    id_said(said)?
+    let parents: Vec<ObjectId> = if new.parent is .Some(id) { [id] } else { [] }
+    commit_tree(repo, tree, parents, new.author, new.committer, new.message)?
 }
 
 priv fn person_vars(role: str, p: Person) -> Vec<str> {

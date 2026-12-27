@@ -1,0 +1,395 @@
+/// The pages of issues, labels and milestones: `/{owner}/{repo}/issues` and what is beside it, and
+/// `/issues` for all repositories. The page of one issue is in `issues_one.blood`, labels and milestones
+/// are in `issues_labels.blood`. docs/WEB.md says what each answer holds.
+///
+/// The public shapes and functions are for merge requests too.
+namespace bs.web.page.issues
+
+priv const ALL: u32 = 1
+priv const LIST: u32 = 2
+priv const NEW: u32 = 3
+priv const DELETED: u32 = 4
+priv const ONE: u32 = 5
+priv const LABELS: u32 = 6
+priv const MILESTONES: u32 = 7
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let of = "/{owner}/{repo}"
+    [
+        bs.web.page.page_at("/issues", ALL),
+        bs.web.page.page_at("$of/issues", LIST),
+        bs.web.page.page_at("$of/issues/new", NEW),
+        bs.web.page.page_at("$of/issues/deleted", DELETED),
+        bs.web.page.page_at("$of/issues/{index}", ONE),
+        bs.web.page.page_at("$of/labels", LABELS),
+        bs.web.page.page_at("$of/milestones", MILESTONES),
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    match id {
+        ALL => list_all(mut call)?,
+        LIST => list_one(mut call)?,
+        NEW => new_issue(mut call)?,
+        DELETED => list_deleted(mut call)?,
+        ONE => one_issue(mut call)?,
+        LABELS => labels(mut call)?,
+        MILESTONES => milestones(mut call)?,
+        _ => (),
+    }
+}
+
+/// `LabelLine` of docs/WEB.md.
+@derive(std.Json)
+pub struct LabelLine {
+    pub id: i64, pub name: str, pub color: str, pub description: str, pub exclusive: bool, pub archived: bool,
+    /// Whether it belongs to the organisation and not to the repository.
+    pub shared: bool,
+}
+
+pub fn label_line(l: bs.issues.Label) -> LabelLine {
+    LabelLine {
+        id: l.id, name: l.name.clone(), color: l.color.clone(), description: l.description.clone(), exclusive: l.is_exclusive,
+        archived: l.archived_at is .Some(_), shared: l.account_id is .Some(_),
+    }
+}
+
+/// `MilestoneLine` of docs/WEB.md.
+@derive(std.Json)
+pub struct MilestoneLine {
+    pub id: i64, pub title: str, pub open: i64, pub closed: i64, pub due_at: Option<str>, pub closed_at: Option<str>,
+}
+
+pub fn milestone_line(m: bs.issues.Milestone) -> MilestoneLine {
+    MilestoneLine {
+        id: m.id, title: m.title.clone(), open: m.open, closed: m.closed, due_at: bs.web.time_or_none(m.due_at), closed_at: bs.web.time_or_none(m.closed_at),
+    }
+}
+
+/// Everybody whom an answer names, looked up at once.
+pub struct Crew { priv known: std.Map<i64, bs.web.page.PersonShape> }
+
+pub fn crew(ids: Vec<i64>) -> Crew needs { bs.issues.Issues } fails { bs.web.Refusal } {
+    let once: std.Set<i64> = std.Set.new()
+    for id in ids { let _ = once.insert(id) }
+    let known: std.Map<i64, bs.web.page.PersonShape> = std.Map.new()
+    let all = once.items_view().to_vec()
+    // SQLite takes only so many values in one question.
+    let from: u64 = 0
+    while from < all.len() {
+        let end = std.num.min(from + 500, all.len())
+        for a in bs.web.from_work(try bs.issues.Issues.people(all[from..end].to_vec()))? {
+            known.insert(a.id, bs.web.page.PersonShape { name: if a.full_name == "" { a.name.clone() } else { a.full_name.clone() }, account: .Some(a.name.clone()), agent: a.kind is .Agent })
+        }
+        from = end
+    }
+    Crew { known }
+}
+
+/// Somebody whose account is gone has neither a name nor an account.
+pub fn Crew.person(c: Crew, id: Option<i64>) -> bs.web.page.PersonShape {
+    if id is .Some(some) && c.known.lookup(some) is .Some(p) { return p }
+    bs.web.page.PersonShape { name: "", account: .None, agent: false }
+}
+
+/// Those that are still there.
+pub fn Crew.persons(c: Crew, ids: Vec<i64>) -> Vec<bs.web.page.PersonShape> { [c.person(.Some(id)) for id in ids if c.known.lookup(id) is .Some(_)] }
+
+/// `IssueLine` of docs/WEB.md: an issue or merge request in a list.
+@derive(std.Json)
+pub struct IssueLine {
+    pub owner: str, pub repository: str, pub number: i64, pub merge: bool, pub draft: bool, pub title: str,
+    /// `open`, `closed` or `merged`.
+    pub state: str,
+    pub reason: Option<str>,
+    pub author: bs.web.page.PersonShape,
+    pub created_at: str, pub updated_at: str, pub closed_at: Option<str>, pub due_at: Option<str>,
+    pub comments: i64,
+    pub labels: Vec<LabelLine>,
+    pub assignees: Vec<bs.web.page.PersonShape>,
+    pub milestone: Option<MilestoneLine>,
+}
+
+pub fn state_of(i: bs.issues.Issue) -> str {
+    if i.merge is .Some(m) && m.merged_at is .Some(_) { return "merged" }
+    if i.closed_at is .Some(_) { "closed" } else { "open" }
+}
+
+/// Issues that whoever asks was allowed to read, in this order.
+pub fn issue_lines(all: Vec<bs.issues.Issue>) -> Vec<IssueLine> needs { bs.issues.Issues } fails { bs.web.Refusal } {
+    let ids: Vec<i64> = []
+    for i in all {
+        ids.push(i.author)
+        for a in i.assignees { ids.push(a) }
+    }
+    let people = crew(ids)?
+    [issue_line(i, people) for i in all]
+}
+
+priv fn issue_line(i: bs.issues.Issue, people: Crew) -> IssueLine {
+    IssueLine {
+        owner: i.owner.clone(), repository: i.repository.clone(), number: i.number, merge: i.is_merge,
+        draft: if i.merge is .Some(m) { m.is_draft } else { false }, title: i.title.clone(), state: state_of(i),
+        reason: if i.close_reason is .Some(r) { .Some(r.word()) } else { .None }, author: people.person(.Some(i.author)),
+        created_at: bs.web.time_text(i.created_at), updated_at: bs.web.time_text(i.updated_at), closed_at: bs.web.time_or_none(i.closed_at),
+        due_at: bs.web.time_or_none(i.due_at), comments: i.comments, labels: [label_line(l) for l in i.labels], assignees: people.persons(i.assignees),
+        milestone: if i.milestone is .Some(m) { .Some(milestone_line(m)) } else { .None },
+    }
+}
+
+/// One page of a list.
+@derive(std.Json)
+pub struct IssueList { pub items: Vec<IssueLine>, pub total: i64, pub page: u64, pub more: bool }
+
+priv const ON_PAGE: u64 = 30
+
+pub fn page_wanted(call: httpd.Call) -> bs.db.Page { bs.db.Page { page: std.num.min<u64>(bs.web.wanted_page(call).page, 1_000_000), limit: ON_PAGE } }
+pub fn more_after(p: bs.db.Page, total: i64) -> bool { (p.page * p.limit).to_i64() < total }
+
+/// What the address says about the order, or the latest first.
+pub fn wanted_sort(call: httpd.Call) -> (str, bs.issues.Sort) {
+    let word = call.query("sort") ?? ""
+    match try bs.web.issues.read_sort(word) { .Ok(sort) => if word == "" { ("latest", sort) } else { (word, sort) }, .Err(_) => ("latest", .Latest) }
+}
+
+pub fn wanted_state(call: httpd.Call) -> str { match call.query("state") ?? "" { "closed" => "closed", "all" => "all", _ => "open" } }
+pub fn wanted_text(call: httpd.Call) -> str { bs.accounts.tidy_text(call.query("q") ?? "", 200) }
+
+// All repositories
+
+@derive(std.Json)
+priv struct EverywherePage {
+    page: str,
+    /// `assigned`, `created_by` or `mentioned`.
+    type: str, q: str, state: str, sort: str, open: i64, closed: i64, list: IssueList,
+}
+
+/// Issues that have to do with whoever asks, wherever they are.
+priv fn list_all(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let me = bs.web.signed_in(call)?
+    let (word, sort) = wanted_sort(call)
+    let page = page_wanted(call)
+    let f = bs.issues.Filter { is_merge: .Some(false), state: bs.web.read_state(call), text: wanted_text(call), sort, page }
+    let kind: str = match call.query("type") ?? "" {
+        "created_by" => { f.author = .Some(me.account); "created_by" },
+        "mentioned" => { f.mentioned = .Some(me.account); "mentioned" },
+        _ => { f.assignee = .Some(me.account); "assigned" },
+    }
+    let found = bs.web.from_work(try bs.issues.Issues.survey(me.subject, f))?
+    bs.web.page.reply(mut call, EverywherePage {
+        page: "all-issues", type: kind, q: f.text.clone(), state: wanted_state(call), sort: word, open: found.open, closed: found.closed,
+        list: IssueList { items: issue_lines(found.items)?, total: found.total, page: page.page, more: more_after(page, found.total) },
+    })?
+}
+
+// One repository
+
+/// What the list is limited to, with the names of it.
+@derive(std.Json)
+pub struct FilterShape {
+    q: str, state: str, sort: str,
+    labels: Vec<LabelLine>,
+    milestone: Option<MilestoneLine>,
+    author: Option<bs.web.page.PersonShape>,
+    assignee: Option<bs.web.page.PersonShape>,
+    mentions: Option<bs.web.page.PersonShape>,
+    /// `labels`, `milestone` and `assignee`, if only issues without them are wanted.
+    without: Vec<str>,
+    /// The labels, milestones and people that the address asks for and that are not there. With any, the list is empty.
+    pub unknown: Vec<str>,
+}
+
+/// What somebody may do with issues here.
+@derive(std.Json, Copy)
+pub struct MayHere { open: bool, manage: bool, admin: bool }
+
+pub fn may_here(at: bs.web.At) -> MayHere needs { bs.repositories.Repositories } {
+    MayHere { open: at.may(.Discuss), manage: at.may(.ManageIssues), admin: at.may(.AdminRepository) }
+}
+
+@derive(std.Json)
+priv struct ListPage {
+    page: str, repo: bs.web.page.RepoShape, may: MayHere, filter: FilterShape, open: i64, closed: i64, list: IssueList,
+    /// In their order, and only where nothing is filtered.
+    pinned: Vec<IssueLine>,
+    /// How many can come back. For those who may bring them back.
+    deleted: i64,
+}
+
+/// Somebody whom the address names, and whether there is such an account. That people exist is no secret.
+pub fn person_named(call: httpd.Call, name: str, mut unknown: Vec<str>) -> Option<bs.accounts.Account> needs { bs.accounts.Accounts } fails { bs.accounts.Problem } {
+    let word = call.query(name) ?? ""
+    if word == "" { return .None }
+    match try bs.accounts.Accounts.find(.Stranger, word) {
+        .Ok(found) => if found.account.kind != .Organisation { return .Some(found.account.clone()) },
+        .Err(.NotFound) => (),
+        .Err(e) => fail e,
+    }
+    unknown.push(word.clone())
+    .None
+}
+
+pub fn shape_of(a: Option<bs.accounts.Account>) -> Option<bs.web.page.PersonShape> {
+    let some = a?
+    .Some(bs.web.page.PersonShape { name: if some.full_name == "" { some.name.clone() } else { some.full_name.clone() }, account: .Some(some.name.clone()), agent: some.kind is .Agent })
+}
+
+pub fn id_of(a: Option<bs.accounts.Account>) -> Option<i64> { if a is .Some(some) { .Some(some.id) } else { .None } }
+
+/// The words of `text` between commas.
+pub fn parts_in(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for p in text.split(",") { if p.trim() != "" && out.len() < bs.issues.MOST_LABELS { out.push(p.trim().clone()) } }
+    out
+}
+
+/// A list as its address filters it.
+pub struct Asked {
+    pub f: bs.issues.Filter,
+    pub shape: FilterShape,
+    /// Whether nothing is filtered but the state.
+    pub is_plain: bool,
+}
+
+/// Reads the filter of a list: `labels` are numbers with commas between them, `milestone` is a number, and
+/// people are named. 0 is nothing: `labels=0` finds issues without a label.
+pub fn asked_for(call: httpd.Call, at: bs.web.At, is_merge: bool) -> Asked needs { bs.web.Services } fails { bs.web.Refusal, bs.accounts.Problem } {
+    let (who, id) = (at.who.clone(), at.it.id)
+    let (word, sort) = wanted_sort(call)
+    let page = page_wanted(call)
+    let unknown: Vec<str> = []
+    let without: Vec<str> = []
+    let f = bs.issues.Filter { repository: .Some(id), is_merge: .Some(is_merge), state: bs.web.read_state(call), text: wanted_text(call), sort, page }
+
+    let labels: Vec<LabelLine> = []
+    let named = parts_in(call.query("labels") ?? "")
+    if named.len() == 1 && named[0] == "0" {
+        f.without.push(.Labels)
+        without.push("labels")
+    } else if !named.is_empty() {
+        let usable = bs.web.from_work(try bs.issues.Labels.usable(who, id))?
+        for n in named {
+            if usable.find({ l => "${l.id}" == n }) is .Some(l) {
+                f.with_labels.push(l.id)
+                labels.push(label_line(l))
+            } else { unknown.push(n.clone()) }
+        }
+    }
+    let milestone: Option<MilestoneLine> = .None
+    match call.query("milestone") ?? "" {
+        "" => (),
+        "0" => {
+            f.without.push(.Milestone)
+            without.push("milestone")
+        },
+        which => match try bs.issues.Labels.milestone(who, id, which) {
+            .Ok(m) => {
+                f.in_milestone = .Some(m.id)
+                milestone = .Some(milestone_line(m))
+            },
+            .Err(.NotFound) => unknown.push(which.clone()),
+            .Err(e) => fail bs.web.refusal_of_work(e),
+        },
+    }
+    let assignee: Option<bs.accounts.Account> = .None
+    if (call.query("assignee") ?? "") == "0" {
+        f.without.push(.Assignees)
+        without.push("assignee")
+    } else { assignee = person_named(call, "assignee", mut unknown)? }
+    let author = person_named(call, "author", mut unknown)?
+    let mentions = person_named(call, "mentions", mut unknown)?
+    f.assignee = id_of(assignee)
+    f.author = id_of(author)
+    f.mentioned = id_of(mentions)
+    let is_plain = unknown.is_empty() && f.text == "" && named.is_empty() && without.is_empty() && milestone is .None && f.assignee is .None && f.author is .None && f.mentioned is .None
+    let shape = FilterShape {
+        q: f.text.clone(), state: wanted_state(call), sort: word, labels, milestone, author: shape_of(author), assignee: shape_of(assignee), mentions: shape_of(mentions),
+        without, unknown,
+    }
+    Asked { f, shape, is_plain }
+}
+
+/// What a filter finds. Nothing, if it asks for something that is not there.
+pub fn survey(who: bs.access.Subject, a: Asked) -> bs.issues.Survey needs { bs.issues.Issues } fails { bs.web.Refusal } {
+    if !a.shape.unknown.is_empty() { return bs.issues.Survey { items: [], total: 0, open: 0, closed: 0 } }
+    bs.web.from_work(try bs.issues.Issues.survey(who, a.f))?
+}
+
+priv fn list_one(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let s = bs.web.page.show(call, .ReadIssues)?
+    if !s.repo.has.issues { fail bs.web.missing() }
+    let (who, id) = (s.at.who.clone(), s.at.it.id)
+    let a = asked_for(call, s.at, false)?
+    let page = a.f.page
+    let found = survey(who, a)?
+    let pinned: Vec<bs.issues.Issue> = if a.is_plain && page.page == 1 && a.f.state == .Open { bs.web.from_work(try bs.issues.Issues.pinned(who, id, false))? } else { [] }
+    let may = may_here(s.at)
+    let deleted: i64 = if may.admin { bs.web.from_work(try bs.issues.Issues.deleted(who, id, bs.db.Page { page: 1, limit: 1 }))?.total } else { 0 }
+    bs.web.page.reply(mut call, ListPage {
+        page: "issues", repo: s.repo, may, open: found.open, closed: found.closed, pinned: issue_lines(pinned)?, deleted,
+        filter: a.shape,
+        list: IssueList { items: issue_lines(found.items)?, total: found.total, page: page.page, more: more_after(page, found.total) },
+    })?
+}
+
+@derive(std.Json)
+priv struct DeletedIssue { number: i64, title: str, author: bs.web.page.PersonShape, deleted_at: Option<str>, purge_after: Option<str> }
+
+@derive(std.Json)
+priv struct DeletedPage { page: str, repo: bs.web.page.RepoShape, items: Vec<DeletedIssue>, total: i64, number: u64, more: bool }
+
+priv fn list_deleted(mut call: httpd.Call) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let s = bs.web.page.show(call, .AdminRepository)?
+    let page = page_wanted(call)
+    let found = bs.web.from_work(try bs.issues.Issues.deleted(s.at.who, s.at.it.id, page))?
+    let people = crew([i.author for i in found.items])?
+    let items = [
+        DeletedIssue {
+            number: i.number, title: i.title.clone(), author: people.person(.Some(i.author)), deleted_at: bs.web.time_or_none(i.deleted_at),
+            purge_after: bs.web.time_or_none(i.purge_after),
+        } for i in found.items if !i.is_merge
+    ]
+    bs.web.page.reply(mut call, DeletedPage { page: "deleted-issues", repo: s.repo, items, total: found.total, number: page.page, more: more_after(page, found.total) })?
+}
+
+// What the menus and suggestions of a page ask for
+
+/// What an issue can have. `writers` can work on issues, and are there only for those who may give them some.
+@derive(std.Json)
+pub struct Choices {
+    pub labels: Vec<LabelLine>, pub milestones: Vec<MilestoneLine>, pub authors: Vec<bs.web.page.PersonShape>, pub assignees: Vec<bs.web.page.PersonShape>,
+    pub writers: Vec<bs.web.page.PersonShape>,
+}
+
+/// More open milestones than anybody can choose from in a menu.
+priv const MILESTONE_PAGES: u64 = 4
+
+pub fn choices(at: bs.web.At, is_merge: bool) -> Choices needs { bs.web.Services } fails { bs.web.Refusal } {
+    let (who, id) = (at.who.clone(), at.it.id)
+    let crowd = bs.web.from_work(try bs.issues.Issues.crowd(who, id, is_merge))?
+    let writers: Vec<i64> = if at.may(.ManageIssues) { bs.web.from_repositories(try bs.repositories.Repositories.writers(who, id))? } else { [] }
+    let milestones: Vec<MilestoneLine> = []
+    for (state, pages) in [(bs.issues.State.Open, MILESTONE_PAGES), (.Closed, 1u64)] {
+        for page in 1..pages + 1 {
+            let found = bs.web.from_work(try bs.issues.Labels.milestones(who, id, state, "", bs.db.Page { page }))?
+            for m in found.items { milestones.push(milestone_line(m)) }
+            if (page * bs.db.MOST_ON_PAGE).to_i64() >= found.total { break }
+        }
+    }
+    let ids = crowd.authors.clone()
+    for one in crowd.assignees { ids.push(one) }
+    for one in writers { ids.push(one) }
+    let people = crew(ids)?
+    Choices {
+        labels: [label_line(l) for l in bs.web.from_work(try bs.issues.Labels.usable(who, id))?], milestones, authors: people.persons(crowd.authors),
+        assignees: people.persons(crowd.assignees), writers: people.persons(writers),
+    }
+}
+
+/// An issue or merge request in few words. `state` as in [[IssueLine]].
+@derive(std.Json)
+pub struct BriefShape { pub number: i64, pub title: str, pub merge: bool, pub state: str }
+
+pub fn brief_shape(b: bs.issues.Brief) -> BriefShape {
+    BriefShape { number: b.number, title: b.title.clone(), merge: b.is_merge, state: if b.is_merged { "merged" } else if b.is_closed { "closed" } else { "open" } }
+}

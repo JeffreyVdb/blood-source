@@ -1,0 +1,147 @@
+/// What people see of a board.
+namespace bs.board
+
+priv fn show_board(who: bs.access.Subject, repository: i64, most: u64) -> Shown needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadIssues)?
+    let has = parts_of(repository)?
+    let columns: Vec<(Column, Cards)> = []
+    for c in columns_of(repository, has)? {
+        let some = if c.cards == 0 { Cards { items: [], more: false } } else { cards_behind(c.id, 0, has, most)? }
+        columns.push((c.clone(), some))
+    }
+    Shown { columns, unplaced: bs.work.number(sql"SELECT COUNT(*) FROM issues i WHERE ${without_card(repository, has, .Issues)}")? }
+}
+
+priv fn more_cards(who: bs.access.Subject, repository: i64, column: i64, after: Option<i64>, most: u64) -> Cards needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadIssues)?
+    let has = parts_of(repository)?
+    let .Some(found) = found_column(repository, column)? else {
+        // One of the usual columns of a board that nobody has changed.
+        if !columns_of(repository, has)?.any({ c => c.id == column }) { fail bs.work.Failure.NotFound }
+        if after is .Some(_) { fail bs.work.Failure.Conflict(.Outdated { what: .Board }) }
+        return Cards { items: [], more: false }
+    }
+    let from: i64 = 0
+    if after is .Some(number) {
+        let last = card_at(repository, found.id, number)? ?? fail bs.work.Failure.Conflict(.Outdated { what: .Board })
+        from = place_of(last)?
+    }
+    cards_behind(found.id, from, has, most)?
+}
+
+priv fn list_columns(who: bs.access.Subject, repository: i64) -> Vec<Column> needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadIssues)?
+    columns_of(repository, parts_of(repository)?)?
+}
+
+priv fn find_column(who: bs.access.Subject, repository: i64, column: i64) -> Column needs { sql.Db } fails { bs.work.Failure } {
+    let all = list_columns(who, repository)?
+    let id = if found_column(repository, column)? is .Some(found) { found.id } else { column }
+    all.find({ c => c.id == id }) ?? fail bs.work.Failure.NotFound
+}
+
+priv fn page_of_cards(who: bs.access.Subject, repository: i64, column: i64, page: bs.db.Page) -> bs.db.Listed<Card> needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadIssues)?
+    let has = parts_of(repository)?
+    let .Some(found) = found_column(repository, column)? else {
+        if columns_of(repository, has)?.any({ c => c.id == column }) { return bs.db.Listed { items: [], total: 0 } }
+        fail bs.work.Failure.NotFound
+    }
+    let total = bs.work.number(sql"SELECT COUNT(*) FROM board_cards c JOIN issues i ON i.id = c.issue_id WHERE c.column_id = ${found.id} AND ${is_shown(has)}")?
+    let rows = bs.work.all<CardRow>(sql"SELECT ${card_columns()} FROM board_cards c JOIN issues i ON i.id = c.issue_id ${card_tables()}
+        WHERE c.column_id = ${found.id} AND ${is_shown(has)} ORDER BY c.place LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items: dressed(rows)?, total }
+}
+
+priv fn count_cards(who: bs.access.Subject, repository: i64) -> Totals needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadIssues)?
+    bs.work.first<Totals>(sql"SELECT COUNT(*) - COUNT(i.closed_at) AS open, COUNT(i.closed_at) AS closed FROM board_columns b
+        JOIN board_cards c ON c.column_id = b.id JOIN issues i ON i.id = c.issue_id
+        WHERE b.repository_id = $repository AND ${is_shown(parts_of(repository)?)}")? ?? Totals { open: 0, closed: 0 }
+}
+
+priv fn list_with_cards(who: bs.access.Subject, repository: i64, issues: Vec<i64>) -> Vec<i64> needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadIssues)?
+    let ids = std.json.encode(issues)
+    bs.work.ids(sql"SELECT c.issue_id AS id FROM board_cards c JOIN board_columns b ON b.id = c.column_id
+        WHERE b.repository_id = $repository AND c.issue_id IN (SELECT value FROM json_each($ids))
+        AND NOT EXISTS (SELECT 1 FROM repository_settings s WHERE s.repository_id = $repository AND s.has_board = 0)")?
+}
+
+@derive(sql.Row)
+priv struct CardRow {
+    id: i64, number: i64, title: str, is_merge: bool, is_closed: bool, close_reason: Option<str>, is_merged: bool, is_draft: bool,
+    comments: i64, milestone: Option<str>, due_at: Option<i64>, updated_at: i64,
+}
+
+/// What a card shows of the issue `i`.
+priv fn card_columns() -> sql.Query {
+    sql.frag("i.id, i.number, i.title, i.is_merge, i.closed_at IS NOT NULL AS is_closed, i.close_reason, COALESCE(m.merged_at IS NOT NULL, 0) AS is_merged,
+        COALESCE(m.is_draft, 0) AS is_draft, i.comments, s.title AS milestone, i.due_at, i.updated_at")
+}
+priv fn card_tables() -> sql.Query { sql.frag("LEFT JOIN merge_requests m ON m.issue_id = i.id LEFT JOIN milestones s ON s.id = i.milestone_id") }
+
+priv fn cards_behind(column: i64, place: i64, has: Has, most: u64) -> Cards needs { sql.Db } fails { bs.work.Failure } {
+    let rows = bs.work.all<CardRow>(sql"SELECT ${card_columns()} FROM board_cards c JOIN issues i ON i.id = c.issue_id ${card_tables()}
+        WHERE c.column_id = $column AND c.place > $place AND ${is_shown(has)} ORDER BY c.place LIMIT ${most + 1}")?
+    let more = rows.len() > most
+    rows.truncate(most)
+    Cards { items: dressed(rows)?, more }
+}
+
+/// The condition that the issue `i` is open and has no card.
+priv fn without_card(repository: i64, has: Has, kind: Unplaced) -> sql.Query {
+    let is_kind = match kind { .Issues => sql"i.is_merge = 0", .Merges => sql"i.is_merge = 1", .Both => sql"i.is_merge IN (0, 1)" }
+    sql"i.repository_id = $repository AND $is_kind AND i.closed_at IS NULL AND ${is_shown(has)}
+        AND NOT EXISTS (SELECT 1 FROM board_cards c WHERE c.issue_id = i.id)"
+}
+
+priv fn list_unplaced(who: bs.access.Subject, repository: i64, kind: Unplaced, text: str, page: bs.db.Page) -> bs.db.Listed<Card> needs { sql.Db } fails { bs.work.Failure } {
+    let _ = bs.work.allowed(who, repository, .ReadIssues)?
+    let where = without_card(repository, parts_of(repository)?, kind)
+    let wanted = text.trim()
+    if wanted != "" {
+        let part = bs.db.containing(wanted)
+        let digits = if wanted.starts_with("#") || wanted.starts_with("!") { wanted[1..wanted.len()].clone() } else { wanted.clone() }
+        let number = std.num.parse_i64(digits) ?? -1
+        where = sql"$where AND (i.title LIKE $part ESCAPE '\\' OR i.number = $number)"
+    }
+    let total = bs.work.number(sql"SELECT COUNT(*) FROM issues i WHERE $where")?
+    let rows = bs.work.all<CardRow>(sql"SELECT ${card_columns()} FROM issues i ${card_tables()}
+        WHERE $where ORDER BY i.number DESC LIMIT ${page.size()} OFFSET ${page.offset()}")?
+    bs.db.Listed { items: dressed(rows)?, total }
+}
+
+@derive(sql.Row)
+priv struct LabelRow { issue_id: i64, name: str, color: str }
+@derive(sql.Row)
+priv struct NameRow { issue_id: i64, name: str }
+
+/// Adds labels and people, with one query each for all cards.
+priv fn dressed(rows: Vec<CardRow>) -> Vec<Card> needs { sql.Db } fails { bs.work.Failure } {
+    if rows.is_empty() { return [] }
+    let ids = std.json.encode([r.id for r in rows])
+    let labels: std.Map<i64, Vec<Label>> = std.Map.new()
+    for l in bs.work.all<LabelRow>(sql"SELECT t.issue_id, l.name, l.color FROM issue_labels t JOIN labels l ON l.id = t.label_id
+            WHERE t.issue_id IN (SELECT value FROM json_each($ids)) ORDER BY l.name, l.id")? {
+        let some = labels.lookup(l.issue_id) ?? []
+        some.push(Label { name: l.name.clone(), color: l.color.clone() })
+        labels.insert(l.issue_id, some)
+    }
+    let people: std.Map<i64, Vec<str>> = std.Map.new()
+    for p in bs.work.all<NameRow>(sql"SELECT t.issue_id, a.name FROM issue_assignees t JOIN accounts a ON a.id = t.account_id
+            WHERE a.deleted_at IS NULL AND t.issue_id IN (SELECT value FROM json_each($ids)) ORDER BY t.assigned_at, a.id")? {
+        let some = people.lookup(p.issue_id) ?? []
+        some.push(p.name.clone())
+        people.insert(p.issue_id, some)
+    }
+    let out: Vec<Card> = []
+    for r in rows {
+        out.push(Card {
+            issue: r.id, number: r.number, title: r.title.clone(), is_merge: r.is_merge, is_closed: r.is_closed, close_reason: r.close_reason.clone(),
+            is_merged: r.is_merged, is_draft: r.is_draft, comments: r.comments, milestone: r.milestone.clone(), due_at: r.due_at,
+            updated_at: r.updated_at, labels: labels.lookup(r.id) ?? [], assignees: people.lookup(r.id) ?? [],
+        })
+    }
+    out
+}

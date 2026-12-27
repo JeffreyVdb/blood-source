@@ -1,0 +1,50 @@
+/// Work that the server still has to do, and when it repeats. docs/BACKGROUND-WORK.md explains it.
+namespace bs.store
+
+priv const M0009: str = r#"
+-- One row for each kind and subject. A task that is done is deleted.
+CREATE TABLE tasks (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    -- Such as 'webhook.deliver' or 'cleanup'.
+    kind        TEXT    NOT NULL,
+    -- What it is about, usually the id of a row. '' if there is only one of this kind.
+    subject     TEXT    NOT NULL DEFAULT '',
+    state       TEXT    NOT NULL DEFAULT 'waiting' CHECK (state IN ('waiting', 'running', 'failed')),
+    due_at      INTEGER NOT NULL,
+    -- Set when somebody asks for it while it runs: then it runs once more afterwards.
+    again_at    INTEGER,
+    -- Counted and committed before the work, so that a task that ends the server cannot do so for ever.
+    attempts    INTEGER NOT NULL DEFAULT 0 CHECK (attempts >= 0),
+    -- Where the kind goes on after a restart, in its own words.
+    step        TEXT    NOT NULL DEFAULT '',
+    last_error  TEXT    NOT NULL DEFAULT '',
+    created_at  INTEGER NOT NULL,
+    started_at  INTEGER,
+    failed_at   INTEGER,
+    UNIQUE (kind, subject),
+    CHECK ((state = 'failed') = (failed_at IS NOT NULL)),
+    CHECK (again_at IS NULL OR state = 'running')
+) STRICT;
+-- Each lane asks for its own kinds, so that a thousand webhooks do not lie in the way of the others.
+CREATE INDEX tasks_waiting ON tasks (kind, due_at, id) WHERE state = 'waiting';
+CREATE INDEX tasks_failed ON tasks (failed_at) WHERE state = 'failed';
+
+-- What repeats, and what people can start. When it is due, a task of this kind without a subject is made.
+CREATE TABLE schedules (
+    kind             TEXT    PRIMARY KEY,
+    -- '@every 1h', or five fields as in cron. '' with is_on = 0 if only people start it.
+    rule             TEXT    NOT NULL,
+    -- What Forgejo and Gitea call the same task, or ''.
+    other_name       TEXT    NOT NULL DEFAULT '',
+    zone             TEXT    NOT NULL DEFAULT 'UTC',
+    is_on            INTEGER NOT NULL DEFAULT 1 CHECK (is_on IN (0, 1)),
+    next_at          INTEGER NOT NULL,
+    -- How often it came to an end, well or not.
+    runs             INTEGER NOT NULL DEFAULT 0,
+    last_started_at  INTEGER,
+    last_finished_at INTEGER,
+    last_result      TEXT    CHECK (last_result IN ('done', 'failed')),
+    last_error       TEXT    NOT NULL DEFAULT ''
+) STRICT, WITHOUT ROWID;
+CREATE INDEX schedules_next ON schedules (next_at) WHERE is_on = 1;
+"#

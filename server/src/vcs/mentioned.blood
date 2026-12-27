@@ -1,0 +1,21 @@
+/// Looking for commits whose ids somebody wrote into a text.
+namespace bs.vcs
+
+priv fn look_for_commits(repo: Repository, words: Vec<str>) -> Vec<Option<ObjectId>> needs { Machine } fails { Error } {
+    let out: Vec<Option<ObjectId>> = []
+    if words.is_empty() { return out }
+    if words.len() > MAX_COMMITS { fail .TooLarge { max: MAX_COMMITS } }
+    for w in words {
+        for b in std.bytes.of_str(w) { if std.enc.hex_nibble(b) is .None { fail .Invalid { what: "ids of commits have only hexadecimal digits" } } }
+        if w.len() < 4 || w.len() > 64 { fail .Invalid { what: "ids of commits have 4 to 64 digits" } }
+    }
+    let t = open_objects(repo)?
+    defer Talk.stop(move t)
+    for w in words { ask_object(mut t, true, std.bytes.of_str(w)) }
+    flush_questions(mut t)
+    // A ref cannot be meant: Git takes 40 or 64 digits as an id, and shorter ones first as the name of a ref.
+    for w in words {
+        out.push(match read_head(mut t)? { .Some(head) if head.kind is .Commit && head.id.hex().starts_with(w) => .Some(head.id), _ => .None })
+    }
+    out
+}

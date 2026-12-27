@@ -4,6 +4,19 @@ namespace bs.web
 /// The largest JSON that an address about accounts takes.
 priv const MOST_JSON: u64 = 65_536
 
+/// The largest JSON with a text of [[bs.issues.MOST_IN_TEXT]] in it, in which each byte may be escaped.
+pub const MOST_TEXT_JSON: u64 = 524_288
+
+/// `state` of a list, as both servers take it: what makes no sense is `open`.
+pub fn read_state(call: httpd.Call) -> bs.issues.State {
+    match call.query("state") ?? "" { "closed" => .Closed, "all" => .All, _ => .Open }
+}
+
+/// `state` in a body.
+pub fn read_is_closed(word: Option<str>) -> Option<bool> fails { Refusal } {
+    match word ?? "" { "" => .None, "open" => .Some(false), "closed" => .Some(true), _ => fail refuse(422, .BadIssueState) }
+}
+
 /// The body as JSON. Fields that `T` does not have are ignored, as Forgejo does.
 pub fn read_json<T: std.Json>(mut call: httpd.Call) -> T needs { httpd.Io } fails { httpd.Error, Refusal } { read_large_json<T>(mut call, MOST_JSON)? }
 

@@ -1,0 +1,100 @@
+/// What can be done with a merge request now, for its page and for lists. Nothing here decides anything:
+/// each operation asks again when somebody does it.
+namespace bs.merges
+
+/// A way to merge that the repository allows, with the message that the commit gets unless somebody writes
+/// another one. Ways that make no commit of their own have none.
+@derive(Eq, Show)
+pub struct Way { pub method: Method, pub title: str, pub message: str }
+
+/// How a merge request stands, for one subject.
+pub struct Outlook {
+    /// Why it has to wait. Empty for one that is not open: then there is nothing to wait for.
+    pub obstacles: Vec<bs.protection.Obstacle>,
+    /// Whether the subject may merge although the rules are against it.
+    pub is_override: bool,
+    /// The one of the repository first. Empty for those who may not merge, and if the base branch is gone.
+    pub ways: Vec<Way>,
+    /// Of its last commit.
+    pub checks: Vec<bs.statuses.Status>,
+    pub verdicts: Vec<bs.reviews.Verdict>,
+    pub settings: bs.settings.Kept,
+    /// Whether its branch is still there.
+    pub has_branch: bool,
+    /// Whether the subject may change that branch, delete it now that nobody needs it, or make it again.
+    pub may_update: bool,
+    pub may_delete_branch: bool,
+    pub may_restore_branch: bool,
+    /// Whether the branch can go with the merge. A rule for the branch can still be against it then.
+    pub may_delete_after: bool,
+}
+
+/// A merge request in a list.
+pub struct Glance { pub it: Shown, pub checks: Vec<bs.statuses.Status>, pub verdicts: Vec<bs.reviews.Verdict> }
+
+priv fn look_ahead(who: bs.access.Subject, repository: i64, number: i64) -> Outlook needs { Parts } fails { bs.work.Failure } {
+    let r = open_to(who, repository, .ReadRepository)?
+    let m = numbered(repository, number)?
+    let settings = bs.settings.of(repository)?
+    let out = Outlook {
+        obstacles: [], is_override: false, ways: [], checks: bs.statuses.latest(repository, m.head_commit)?, verdicts: bs.reviews.verdicts(m.id)?, settings,
+        has_branch: head_tip(m)? is .Some(_), may_update: false, may_delete_branch: false, may_restore_branch: false, may_delete_after: false,
+    }
+    if m.is_open() {
+        let git = place_of(repository)?
+        let ruling = bs.protection.check_merge(who, r, git, m.id)?
+        out.obstacles = ruling.obstacles.clone()
+        out.is_override = ruling.is_override
+        if able(who, repository, .WriteRepository)? && tip_of(repository, m.base_branch)? is .Some(base) { out.ways = ways(r, git, m, id_of(base)?, settings)? }
+    }
+    let .Some(from) = m.head_repository_id else { return out }
+    if who.account_id() is .None { return out }
+    if m.is_open() && out.has_branch && able(who, repository, .Propose)? {
+        out.may_update = match try check_pusher(who, m, from) {
+            .Ok(_) => true,
+            .Err(.Database(e)) => fail bs.work.Failure.Database(e),
+            .Err(_) => false,
+        }
+    }
+    if able(who, from, .WriteRepository)? {
+        out.may_restore_branch = !out.has_branch
+        let can_go = out.has_branch && !is_default(from, m.head_branch)? && !is_needed(m, from)?
+        out.may_delete_branch = can_go && !m.is_open() && head_tip(m)? == .Some(m.head_commit.clone())
+        out.may_delete_after = can_go && m.is_open()
+    }
+    out
+}
+
+priv fn is_default(repository: i64, branch: str) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    bs.work.number(sql"SELECT EXISTS (SELECT 1 FROM repositories WHERE id = $repository AND default_branch = $branch)")? == 1
+}
+
+priv fn ways(r: bs.repositories.Repository, git: bs.vcs.Repository, m: MergeRequest, base: bs.vcs.ObjectId, s: bs.settings.Kept) -> Vec<Way>
+    needs { sql.Db, bs.vcs.VersionControl } fails { bs.work.Failure }
+{
+    let first = method_named(s.default_method.word()) ?? .Merge
+    let order: Vec<Method> = [first]
+    for one in [Method.Merge, .Rebase, .RebaseMerge, .Squash, .FastForward] { if one != first { order.push(one) } }
+    let out: Vec<Way> = []
+    for method in order {
+        if !allows(s, method) { continue }
+        let (title, message): (str, str) = match method {
+            .Merge | .RebaseMerge => (joined_title(m), trailers(r, m)?),
+            .Squash => (squash_title(m), squash_body(commits_of(git, id_of(m.head_commit)?, base)?)),
+            _ => ("", ""),
+        }
+        out.push(Way { method, title, message })
+    }
+    out
+}
+
+/// Without a look at the branches, which would take long for a whole list. The thread does that.
+priv fn glances(who: bs.access.Subject, repository: i64, numbers: Vec<i64>) -> Vec<Glance> needs { Parts } fails { bs.work.Failure } {
+    let _ = open_to(who, repository, .ReadRepository)?
+    let out: Vec<Glance> = []
+    for n in numbers {
+        let m = numbered(repository, n)?
+        out.push(Glance { it: shown(who, m)?, checks: bs.statuses.latest(repository, m.head_commit)?, verdicts: bs.reviews.verdicts(m.id)? })
+    }
+    out
+}

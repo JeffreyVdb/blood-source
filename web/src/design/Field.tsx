@@ -156,7 +156,12 @@ export function NameField(props: NameProps) {
 }
 
 /** A password, which people can look at while they type. */
-export function PasswordField(props: NameProps) {
+export function PasswordField(
+  props: NameProps & {
+    /** The words at the box that shows it, for a secret that is no password. */
+    show?: string;
+  },
+) {
   const [shown, setShown] = createSignal(false);
   return (
     <div class="field">
@@ -176,7 +181,7 @@ export function PasswordField(props: NameProps) {
       <Note {...props} />
       <label class="check">
         <input type="checkbox" onChange={(event) => setShown(event.currentTarget.checked)} />
-        {t.showPassword}
+        {props.show ?? t.showPassword}
       </label>
     </div>
   );

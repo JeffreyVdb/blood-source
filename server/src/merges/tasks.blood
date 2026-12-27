@@ -1,0 +1,109 @@
+/// The tasks of merge requests: following branches, and merging what is to merge by itself. A thread reads what
+/// happened and asks for them. docs/BACKGROUND-WORK.md explains tasks.
+namespace bs.merges
+
+/// Makes the refs of a repository's merge requests whole again. After a start, because a backup may lack some.
+pub const HOLD: str = "merge.hold"
+/// Brings the merge requests of a repository up to date.
+pub const FOLLOW: str = "merge.follow"
+/// Merges one that was asked to merge by itself, if it can.
+pub const AUTO: str = "merge.auto"
+/// Finds what no event tells of, such as a merge that a full disk cut short.
+pub const SWEEP: str = "merge.sweep"
+
+/// How long to wait before the first new try, and after the database failed.
+priv const RETRY_MS: i64 = 1000
+priv const BROKEN_MS: i64 = 10_000
+
+/// The name of this server, for the addresses in commits of accounts without one.
+pub service Host { fn name() -> str; }
+pub layer Host.Of(public_url: Option<str>): Host { fn name() -> str { bs.web.host_of(public_url ?? "http://localhost") } }
+
+pub bundle Listening = { sql.Db, std.sys.Clock, std.Log, bs.vcs.Engine, bs.store.Bell }
+
+/// Turns what happens into tasks until [[bs.vcs.Engine.halt]]. The tasks and the place in the events are written in
+/// one transaction, so nothing is left out.
+pub fn follow_events() needs { Listening } {
+    let (is_first, is_broken) = (true, false)
+    while !bs.vcs.Engine.is_halted() {
+        let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
+        let wait = try {
+            if is_first {
+                ask_for(HOLD, with_merge_requests()?)?
+                is_first = false
+            }
+            while !bs.vcs.Engine.is_halted() && take_news()? { }
+            is_broken = false
+            bs.store.LONGEST_MS
+        } catch {
+            e => {
+                if !is_broken { std.Log.log(.Error, "merges", "could not follow what happened to merge requests", [.Str("reason", bs.system.without_hazards("$e"))]) }
+                is_broken = true
+                BROKEN_MS
+            },
+        }
+        bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait)
+    }
+}
+
+/// Answers whether there may be more.
+priv fn take_news() -> bool needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let news = read_news()?
+    if news.last == 0 { return false }
+    let known = if news.repositories.is_empty() { [] } else { with_branches_of_merge_requests()? }
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        for r in news.repositories { if known.contains(r) { add(FOLLOW, r)? } }
+        note_followed(news.last)?
+    } })?
+    true
+}
+
+/// In a transaction.
+priv fn add(kind: str, subject: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.tasks.add(kind, "$subject", bs.db.now()) catch { e => fail bs.work.Failure.Database(e) }
+}
+
+priv fn ask_for(kind: str, subjects: Vec<i64>) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    if subjects.is_empty() { return }
+    bs.work.write({ tx => provide { sql.InTx(tx) } { for s in subjects { add(kind, s)? } } })?
+}
+
+/// The work of all four kinds.
+pub fn do_task(w: bs.tasks.Work) -> bs.tasks.Outcome needs { Following, Host } {
+    let id = std.num.parse_i64(w.subject) ?? 0
+    try {
+        if w.kind == HOLD { return followed(w, hold_repository(id), FOLLOW, [id])? }
+        if w.kind == FOLLOW { return followed(w, follow_repository(id), AUTO, asked_to_merge(.Some(id))?)? }
+        if w.kind == AUTO { return merged(w, id) }
+        ask_for(FOLLOW, with_begun_merges()?)?
+        ask_for(AUTO, asked_to_merge(.None)?)?
+        bs.tasks.Outcome.Done
+    } catch { e => try_again(w, "$e") }
+}
+
+priv fn merged(w: bs.tasks.Work, issue: i64) -> bs.tasks.Outcome needs { Following, Host } {
+    match try_auto_merge(issue, Host.name()) {
+        .Merged { commit } => {
+            std.Log.log(.Info, "merges", "merged by itself", [.Int("issue", issue), .Str("commit", commit)])
+            .Done
+        },
+        .Waits { .. } | .Never { .. } => .Done,
+        .Later { reason } => try_again(w, reason),
+    }
+}
+
+/// What follows is asked for once this is done.
+priv fn followed(w: bs.tasks.Work, f: Followed, next: str, subjects: Vec<i64>) -> bs.tasks.Outcome needs { sql.Db, std.sys.Clock, bs.vcs.Engine } fails { bs.work.Failure } {
+    match f {
+        .Done => {
+            ask_for(next, subjects)?
+            .Done
+        },
+        .Later { reason } => try_again(w, reason),
+    }
+}
+
+priv fn try_again(w: bs.tasks.Work, reason: str) -> bs.tasks.Outcome needs { bs.vcs.Engine, std.sys.Clock } {
+    if bs.vcs.Engine.is_halted() { return .Later { at: bs.db.now() } }
+    .Again { at: bs.tasks.next_try(w, RETRY_MS), reason: bs.system.without_hazards(reason) }
+}

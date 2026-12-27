@@ -105,6 +105,9 @@ priv fn answer(asked: bs.link.Session, stream: bs.link.Stream, setup: Setup) -> 
             let action: bs.access.Action = if what is .Push { .WriteRepository } else { .ReadRepository }
             let place = bs.repositories.Repositories.find(caller.subject, owner, name, action) catch {
                 bs.repositories.Failure.NotFound => fail no(NO_REPOSITORY),
+                bs.repositories.Failure.Refused(.Permission) => if bs.pushes.find_for_heads(caller.subject, owner, name) is .Some(found) { found } else {
+                    fail no(bs.repositories.explain(.Permission))
+                },
                 bs.repositories.Failure.Refused(reason) => fail no(bs.repositories.explain(reason)),
                 e => fail failed("a repository could not be looked up", e.message(), "$e"),
             }

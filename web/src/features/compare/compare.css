@@ -14,6 +14,9 @@
   min-width: 0;
   overflow-wrap: anywhere;
 }
+.compare-tools > .compare-merge {
+  margin-inline-start: auto;
+}
 /* What is new comes from the right. */
 .swap .icon {
   transform: rotate(180deg);

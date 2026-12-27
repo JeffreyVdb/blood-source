@@ -7,6 +7,7 @@ import subprocess
 import time
 
 import harness as h
+import older
 import ops
 import repos
 from test_kill import killed, side_by_side
@@ -93,14 +94,7 @@ def repositories_from_before_object_formats():
         db = repos.connect(data)
         rows = db.execute("SELECT * FROM repositories ORDER BY id").fetchall()
         [(at,)] = db.execute("SELECT cid FROM pragma_table_info('repositories') WHERE name = 'object_format'")
-        assert h.newest() == 5, "later migrations have to be undone here too"
-        for table in ("commit_counts", "commit_count_work", "commit_tallies", "commit_addresses"):
-            db.execute(f"DROP TABLE {table}")
-        db.execute("DROP INDEX account_redirects_by_account")
-        db.execute("DROP INDEX sign_ins_by_session")
-        db.execute("ALTER TABLE sign_ins DROP COLUMN session_id")
-        db.execute("ALTER TABLE repositories DROP COLUMN object_format")
-        db.execute("DELETE FROM schema_migrations WHERE version >= 3")
+        older.go_back(db, 2)
         db.close()
         before = {r.path: (h.state(r.path), repos.refs(r.path)) for r in there}
         assert h.version_of(data) == 2

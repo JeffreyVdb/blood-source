@@ -22,7 +22,7 @@ export function Menu(props: {
   align?: 'start' | 'end';
   /** Gets a way to close it, for what is not a link. */
   children: JSX.Element | ((close: () => void) => JSX.Element);
-  /** Called as it opens and closes, to load what it shows or to forget it. */
+  /** Called before it opens and after it has closed, to load what it shows or to forget it. */
   onToggle?: (open: boolean) => void;
 }) {
   const id = createUniqueId();
@@ -39,8 +39,12 @@ export function Menu(props: {
       window.addEventListener('scroll', move, { passive: true });
     } else {
       stop();
+      props.onToggle?.(false);
     }
-    props.onToggle?.(open);
+  };
+  // The browser tells of `toggle` later, and by then somebody may have typed into it.
+  const opens = (event: ToggleEvent) => {
+    if (event.newState === 'open') props.onToggle?.(true);
   };
   const stop = () => {
     window.removeEventListener('resize', move);
@@ -81,6 +85,7 @@ export function Menu(props: {
         id={id}
         class={['menu', 'sheet', 'float', 'on-serum', props.kind ?? 'list']}
         popover="auto"
+        onBeforeToggle={opens}
         onToggle={toggled}
         onKeyDown={step}
         onClick={(event) => (event.target as Element).closest('a[href]') && close()}
@@ -91,17 +96,22 @@ export function Menu(props: {
   );
 }
 
-/** Puts an open panel below a button, inside the window. The policy allows styles set like this. */
+/**
+ * Puts an open panel below a button, or above it where it has more room, inside the window. The
+ * policy allows styles set like this.
+ */
 function place(panel: HTMLElement, button: HTMLElement, align: 'start' | 'end') {
   const at = button.getBoundingClientRect();
   const { width } = panel.getBoundingClientRect();
   const most = document.documentElement.clientWidth - width - EDGE;
   const isAtLeft = (align === 'start') !== isRightToLeft();
   const left = Math.max(EDGE, Math.min(most, isAtLeft ? at.left : at.right - width));
-  panel.style.setProperty('left', `${left}px`);
-  panel.style.setProperty('top', `${at.bottom + GAP}px`);
-  panel.style.setProperty(
-    'max-height',
-    `${Math.max(200, window.innerHeight - at.bottom - GAP - EDGE)}px`,
-  );
+  const above = at.top - GAP - EDGE;
+  const below = window.innerHeight - at.bottom - GAP - EDGE;
+  const height = panel.scrollHeight + 2;
+  const isAbove = above > below && height > below;
+  const set = (name: string, value: number) => panel.style.setProperty(name, `${value}px`);
+  set('left', left);
+  set('top', isAbove ? Math.max(EDGE, at.top - GAP - height) : at.bottom + GAP);
+  set('max-height', isAbove ? above : Math.max(200, below));
 }

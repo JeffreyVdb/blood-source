@@ -1,0 +1,274 @@
+#!/usr/bin/env python3
+"""What agents read in one request, and the commands `issue`, `mr` and `waiting` against a running server.
+
+    tests/agents/run.py [binary] [name...]    the tests whose name contains one of the names
+
+Python's standard library and git only.
+"""
+
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from accounts import run as accounts  # noqa: E402
+from repos import run as repos  # noqa: E402
+
+OWN = "/api/blood-source/v1"
+TEXT = "".join(f"line {i}\n" for i in range(1, 21))
+
+
+class Case(repos.Case):
+    def own(self, who, path, want=200, method="GET"):
+        status, text, _ = self.raw(who, method, f"{OWN}/{path}")
+        self.assertEqual(status, want, f"{path}: {text[:500]}")
+        return json.loads(text)
+
+    def until(self, what, seconds=20):
+        """Waits for what the server does by itself."""
+        end = time.monotonic() + seconds
+        while not (found := what()):
+            self.assertLess(time.monotonic(), end, "it did not happen in time")
+            time.sleep(0.05)
+        return found
+
+    def fill(self, name="tool", **more):
+        """A repository of Bob where Dave reads and Erin writes, with an issue and a merge request by Erin that
+        closes it."""
+        self.create(name, **more)
+        path = f"repos/bob/{name}"
+        for who, permission in [("dave", "read"), ("erin", "write")]:
+            self.ask("bob", "PUT", f"{path}/collaborators/{who}", {"permission": permission}, 204)
+        made = self.write("a.txt", TEXT, repo=f"bob/{name}")
+        self.ask("bob", "POST", f"{path}/branches", {"new_branch_name": "topic"}, 201)
+        self.head = self.write_on("topic", name, "a.txt", TEXT.replace("line 3\n", "third\n"), made["content"]["sha"])
+        self.ask("bob", "POST", f"{path}/issues", {"title": "It breaks", "body": "- [x] seen\n- [ ] mended"}, 201)
+        self.ask("erin", "POST", f"{path}/pulls", {"title": "Mend it", "body": "Closes #1", "head": "topic", "base": "main"}, 201)
+        return path
+
+    def write_on(self, branch, name, path, text, sha):
+        return self.ask("erin", "PUT", f"repos/bob/{name}/contents/{path}", {"content": repos.b64(text), "sha": sha, "branch": branch}, 200)["commit"]["sha"]
+
+    def protect(self, path):
+        self.ask("bob", "POST", f"{path}/branch_protections", {"rule_name": "main", "required_approvals": 1, "enable_status_check": True, "status_check_contexts": ["build"]}, 201)
+
+    def report(self, path, state, context="build"):
+        self.ask("bob", "POST", f"{path}/statuses/{self.head}", {"state": state, "context": context, "description": "It ran"}, 201)
+
+
+class Briefs(Case):
+    def test_an_issue(self):
+        path = self.fill()
+        for i in range(25):
+            self.ask("dave", "POST", f"{path}/issues/1/comments", {"body": f"Comment {i}"}, 201)
+        brief = self.until(lambda: (b := self.own("dave", f"{path}/issues/1/brief"))["references"] and b)
+        self.assertEqual((brief["title"], brief["state"], brief["author"]), ("It breaks", "open", "bob"))
+        self.assertEqual((brief["open"]["tasks"], brief["open"]["tasks_done"]), (["mended"], 1))
+        self.assertEqual([(m["number"], m["title"], m["closes"]) for m in brief["open"]["merge_requests"]], [(2, "Mend it", True)])
+        # The last page is the one that is read first, and the answer says that there is more.
+        talk = brief["comments"]
+        self.assertEqual((talk["total"], talk["pages"]), (25, 2))
+        self.assertTrue(any("comments" in c for c in brief["cut"]), brief["cut"])
+        pages = [self.own("dave", f"{path}/issues/1/brief?page={n}")["comments"]["items"] for n in (1, 2)]
+        self.assertEqual(sorted(c["body"] for p in pages for c in p), sorted(f"Comment {i}" for i in range(25)))
+        self.assertEqual(len(self.own("dave", f"{path}/issues/1/brief?limit=3")["comments"]["items"]), 3)
+        self.own("dave", f"{path}/issues/2/brief", 404)
+        self.own("dave", f"{path}/issues/99/brief", 404)
+
+    def test_what_is_cut_is_said(self):
+        path = self.fill()
+        long = "ä" * 9000
+        number = self.ask("bob", "POST", f"{path}/issues", {"title": "Long", "body": long}, 201)["number"]
+        self.ask("bob", "POST", f"{path}/issues/{number}/comments", {"body": long}, 201)
+        short, full = (self.own("dave", f"{path}/issues/{number}/brief{q}") for q in ("", "?full=true"))
+        self.assertLessEqual(len(short["body"].encode()), 8100)
+        self.assertLessEqual(len(short["comments"]["items"][0]["body"].encode()), 2100)
+        self.assertEqual(len(short["cut"]), 2, short["cut"])
+        self.assertEqual((full["body"], full["comments"]["items"][0]["body"], full["cut"]), (long, long, []))
+
+    def test_a_merge_request(self):
+        path = self.fill()
+        self.protect(path)
+        self.report(path, "failure")
+        self.report(path, "success", "lint")
+        line = {"path": "a.txt", "body": "Why?", "new_position": 3}
+        self.ask("bob", "POST", f"{path}/pulls/2/reviews", {"event": "REQUEST_CHANGES", "body": "Not yet", "comments": [line]})
+        # The server looks at it by itself whether it fits.
+        brief = self.until(lambda: (b := self.own("erin", f"{path}/pulls/2/brief"))["merge"]["reasons"][0]["code"] != "busy" and b)
+        merge = brief["merge"]
+        self.assertEqual((merge["ready"], merge["can_override"], merge["conflicts"], merge["checks_missing"]), (False, False, [], ["build"]))
+        self.assertEqual([r["code"] for r in merge["reasons"]], ["approvals-missing", "checks-missing"])
+        self.assertEqual((brief["checks"]["state"], brief["checks"]["total"]), ("failure", 2))
+        self.assertEqual([(r["author"], r["state"], r["body"]) for r in brief["reviews"]], [("bob", "changes", "Not yet")])
+        talk = brief["conversations"]
+        self.assertEqual((talk["open"], talk["resolved"]), (1, 0))
+        one = talk["items"][0]
+        self.assertEqual((one["path"], one["first"], one["side"], one["comments"][0]["body"]), ("a.txt", 3, "new", "Why?"))
+        self.assertTrue(one["code"].endswith("+third"))
+        self.assertEqual((brief["head"]["commit"], brief["changed"]), (self.head, {"files": 1, "additions": 1, "deletions": 1}))
+        # Who cannot write learns that they may not merge, and not what the rules are.
+        self.assertEqual([r["code"] for r in self.own("dave", f"{path}/pulls/2/brief")["merge"]["reasons"]], ["may-not-merge"])
+
+        # A conflict, by the names of its files.
+        there = self.ask("bob", "GET", f"{path}/contents/a.txt")["sha"]
+        self.ask("bob", "DELETE", f"{path}/branch_protections/main", want=204)
+        self.ask("bob", "PUT", f"{path}/contents/a.txt", {"content": repos.b64(TEXT.replace("line 3\n", "3rd\n")), "sha": there}, 200)
+        self.until(lambda: self.own("erin", f"{path}/pulls/2/brief")["merge"]["conflicts"] == ["a.txt"])
+        self.own("erin", f"{path}/pulls/1/brief", 404)
+
+    def test_what_waits(self):
+        path = self.fill()
+        self.ask("bob", "PATCH", f"{path}/issues/1", {"assignees": ["erin"]}, 201)
+        self.ask("erin", "POST", f"{path}/pulls/2/requested_reviewers", {"reviewers": ["bob"]}, 201)
+        count = lambda who: {k: v["total"] for k, v in self.own(who, "waiting").items() if k != "cut"}
+        none = {"assigned": 0, "review_asked": 0, "changes_asked": 0, "checks_failed": 0}
+        self.assertEqual(count("bob"), {**none, "review_asked": 1})
+        self.assertEqual(count("erin"), {**none, "assigned": 1})
+        self.report(path, "failure")
+        self.ask("bob", "POST", f"{path}/pulls/2/reviews", {"event": "REQUEST_CHANGES", "body": "No"})
+        self.assertEqual(count("erin"), {**none, "assigned": 1, "changes_asked": 1, "checks_failed": 1})
+        self.assertEqual((count("bob"), count("dave")), (none, none))
+        self.assertEqual(self.own("erin", "waiting")["assigned"]["items"][0]["url"], f"http://{self.server.address}/bob/tool/issues/1")
+        self.own(None, "waiting", 401)
+        # What was asked for before somebody lost access does not wait for them.
+        self.ask("bob", "PATCH", path, {"private": True})
+        self.ask("bob", "DELETE", f"{path}/collaborators/erin", want=204)
+        self.assertEqual(count("erin"), none)
+
+    def test_a_private_repository_tells_nobody(self):
+        """Neither its addresses, nor titles and counts in what others can see."""
+        shown = self.fill("open")
+        hidden = self.fill("hidden", private=True)
+        self.ask("bob", "POST", f"{hidden}/issues", {"title": "A secret plan", "body": "See bob/open#1"}, 201)
+        self.until(lambda: any(r["title"] == "A secret plan" for r in self.own("bob", f"{shown}/issues/1/brief")["references"]))
+        for who in ("carol", None):
+            text = json.dumps(self.own(who, f"{shown}/issues/1/brief"))
+            self.assertNotIn("secret", text)
+            self.assertNotIn("hidden", text)
+            self.assertEqual(len(json.loads(text)["references"]), 1)
+            for path in ("issues/1/brief", "pulls/2/brief", "pulls/2/brief?full=true", "issues/99/brief"):
+                there, never = (self.raw(who, "GET", f"{OWN}/repos/bob/{name}/{path}") for name in ("hidden", "never"))
+                self.assertEqual(there[:2], never[:2], path)
+                self.assertEqual(there[0], 404)
+        self.assertNotIn("hidden", json.dumps(self.own("carol", "waiting")))
+
+
+class Commands(Case):
+    def setUp(self):
+        super().setUp()
+        self.path = self.fill()
+
+    def run_it(self, who, *words, code=0, stdin="", where=None, **env):
+        settings = {"PATH": os.environ["PATH"], "HOME": str(self.dir), "BLOOD_SOURCE_URL": f"http://{self.server.address}", "BLOOD_SOURCE_REPOSITORY": "bob/tool"}
+        if who:
+            settings["BLOOD_SOURCE_TOKEN"] = self.tokens[who]
+        settings = {k: v for k, v in {**settings, **env}.items() if v is not None}
+        r = subprocess.run([str(accounts.BINARY), *map(str, words)], env=settings, input=stdin, cwd=where or self.dir, capture_output=True, encoding="utf-8", timeout=60)
+        self.assertEqual(r.returncode, code, f"{words}: {r.stdout}{r.stderr}")
+        for token in self.tokens.values():
+            self.assertNotIn(token, r.stdout + r.stderr)
+        if code not in (0, 3, 8):
+            self.assertTrue(r.stderr.startswith("error: "), r.stderr)
+            # Every error ends with what to do next.
+            self.assertGreaterEqual(len(r.stderr.strip().split("\n\n")), 2, r.stderr)
+        return r.stdout if code in (0, 3, 8) else r.stderr
+
+    def test_issues(self):
+        run = lambda *words, **how: self.run_it("bob", "issue", *words, **how)
+        self.assertIn("#1  It breaks", run("list"))
+        self.assertIn("opened", run("open", "--title", "Two", "--body-file", "-", stdin="From a pipe\n"))
+        self.assertEqual(self.ask("bob", "GET", f"{self.path}/issues/3")["body"].strip(), "From a pipe")
+        shown = run("show", 1)
+        for part in ("bob/tool#1 It breaks", "mended", "bob/tool!2" if "bob/tool!2" in shown else "bob/tool#2"):
+            self.assertIn(part, shown)
+        self.assertEqual(json.loads(run("show", 1, "--json"))["title"], "It breaks")
+        run("comment", 1, "--body", "Seen")
+        self.assertIn("Seen", run("show", 1))
+        self.assertIn("closed", run("close", 1))
+        self.assertEqual([i["number"] for i in json.loads(run("list", "--json"))["items"]], [3])
+        self.assertIn("reopened", run("reopen", 1))
+        self.assertIn("does not exist", run("show", 99, code=4))
+
+    def test_a_merge_request_from_open_to_merged(self):
+        run = lambda who, *words, **how: self.run_it(who, "mr", *words, **how)
+        self.protect(self.path)
+        self.assertIn("#2  Mend it", run("erin", "list"))
+        self.assertIn("+third", run("dave", "diff", 2))
+        self.assertIn("Subject:", run("dave", "diff", 2, "--patch"))
+        self.assertIn("build", run("erin", "checks", 2, code=8))
+        self.report(self.path, "failure")
+        self.assertEqual(json.loads(run("erin", "checks", 2, "--json", code=3))["state"], "failure")
+        run("bob", "review", 2, "--request-changes", "--body", "Not yet")
+        self.assertIn("asks for changes", run("erin", "show", 2))
+        run("bob", "comment", 2, "--at", "a.txt:3", "--body", "Why?")
+        talk = json.loads(run("erin", "show", 2, "--json"))["conversations"]["items"][0]
+        run("erin", "comment", 2, "--reply", talk["id"], "--body", "Because")
+        self.assertIn("erin: Because", run("bob", "show", 2))
+        said = self.until(lambda: "approvals" in (text := run("erin", "merge", 2, code=6)) and text)
+        self.assertIn("mr show 2", said)
+        self.assertFalse(self.ask("bob", "GET", f"{self.path}/pulls/2")["merged"])
+        # Nobody approves their own, and Dave may not merge.
+        run("erin", "review", 2, "--approve", code=2)
+        run("dave", "merge", 2, code=5)
+
+        run("bob", "review", 2, "--approve")
+        run("erin", "merge", 2, "--when-ready", code=8)
+        self.report(self.path, "success")
+        self.until(lambda: self.ask("bob", "GET", f"{self.path}/pulls/2")["merged"])
+        self.assertIn("merged", run("erin", "show", 2))
+        run("erin", "checks", 2)
+        run("erin", "merge", 2, code=6)
+        self.assertEqual(json.loads(run("bob", "list", "--json"))["items"], [])
+
+    def test_opening_and_another_head(self):
+        self.ask("bob", "POST", f"{self.path}/branches", {"new_branch_name": "more", "old_ref_name": "topic"}, 201)
+        self.assertIn("opened", self.run_it("erin", "mr", "open", "--title", "More", "--head", "more", "--base", "main"))
+        self.run_it("erin", "mr", "merge", 3, "--head", "0" * 40, code=6)
+        self.assertFalse(self.ask("bob", "GET", f"{self.path}/pulls/3")["merged"])
+        self.until(lambda: self.ask("bob", "GET", f"{self.path}/pulls/3")["mergeable"])
+        self.run_it("erin", "mr", "merge", 3, "--method", "squash", "--delete-branch")
+        self.assertTrue(self.ask("bob", "GET", f"{self.path}/pulls/3")["merged"])
+        self.ask("bob", "GET", f"{self.path}/branches/more", want=404)
+
+    def test_what_waits(self):
+        self.ask("bob", "PATCH", f"{self.path}/issues/1", {"assignees": ["erin"]}, 201)
+        self.assertIn("bob/tool#1  It breaks", self.run_it("erin", "waiting", BLOOD_SOURCE_REPOSITORY=None))
+        self.assertEqual(json.loads(self.run_it("erin", "waiting", "--json"))["assigned"]["total"], 1)
+
+    def test_where_the_token_comes_from(self):
+        (self.dir / "token").write_text(self.tokens["bob"] + "\n")
+        self.ask("bob", "PATCH", self.path, {"private": True})
+        self.run_it(None, "issue", "list", "--token-file", "token")
+        self.run_it(None, "issue", "list", BLOOD_SOURCE_TOKEN_FILE=str(self.dir / "token"))
+        self.run_it(None, "issue", "list", "--token-stdin", stdin=self.tokens["bob"] + "\n")
+        self.run_it(None, "issue", "list", code=4)
+        self.run_it("carol", "issue", "list", code=4)
+        self.run_it(None, "waiting", code=5)
+        self.run_it(None, "issue", "list", code=5, BLOOD_SOURCE_TOKEN="bs_pat_wrong")
+        # There is no way to write it on the command line, where others could read it.
+        self.assertIn("--token", self.run_it(None, "issue", "list", "--token", "x", code=2))
+        with self.server.changed:
+            self.assertNotIn(self.tokens["bob"], json.dumps(self.server.lines))
+
+    def test_the_repository_of_a_clone(self):
+        """Remotes on the server that was named count, and others never do."""
+        for name, remote in [("clone", f"http://{self.server.address}/bob/tool.git"), ("elsewhere", "https://git.example.com/bob/tool.git")]:
+            repos.git(self.dir, "init", "-q", name)
+            repos.git(self.dir / name, "remote", "add", "origin", remote)
+        self.assertIn("It breaks", self.run_it("bob", "issue", "list", where=self.dir / "clone", BLOOD_SOURCE_REPOSITORY=None))
+        self.assertIn("--repo", self.run_it("bob", "issue", "list", where=self.dir / "elsewhere", BLOOD_SOURCE_REPOSITORY=None, code=2))
+        self.assertIn("BLOOD_SOURCE_URL", self.run_it("bob", "issue", "list", where=self.dir / "clone", BLOOD_SOURCE_URL=None, code=2))
+
+    def test_no_server(self):
+        self.run_it("bob", "issue", "list", BLOOD_SOURCE_URL="http://127.0.0.1:1", code=7)
+
+    def test_words_from_others_do_nothing_to_a_terminal(self):
+        self.ask("dave", "POST", f"{self.path}/issues/1/comments", {"body": "a\x1b]0;title\x07b\x1b[2Jc"}, 201)
+        self.assertNotIn("\x1b", self.run_it("bob", "issue", "show", 1))
+
+
+if __name__ == "__main__":
+    accounts.main(__name__)

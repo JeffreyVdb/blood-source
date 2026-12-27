@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds the helper programs used by external tests against scripts/sysroot, so link_desk works on
-# both the host and Enterprise Linux 9 and all four share one incremental database.
+# both the host and Enterprise Linux 9 and all of them share one incremental database.
 #
 #   scripts/build-helpers [--target linux-x64|linux-arm64] [--dir DIR]
 set -euo pipefail
@@ -55,7 +55,9 @@ for spec in \
     "link_desk:bs.testing.link_desk.main" \
     "store_writer:bs.testing.store_writer.main" \
     "oidc_client:bs.testing.oidc_client.main" \
-    "repository_writer:bs.testing.repository_writer.main"; do
+    "repository_writer:bs.testing.repository_writer.main" \
+    "hook_server:bs.testing.hook_server.main" \
+    "task_server:bs.testing.task_server.main"; do
     name=${spec%%:*}
     entry=${spec#*:}
     blood --frozen --db "$build_dir/db/helpers-$target" build --target "$target" "$entry" -o "$out_dir/$name"

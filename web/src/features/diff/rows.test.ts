@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import type { FileChange } from '../../api/shapes-history';
 import { putGutter, putLines } from './paint';
 import { isImage, readPlace, writePlace } from './place';
-import { itemsOf, pairs, piecesOf, type Line } from './rows';
+import { cutAt, itemsOf, lineIn, lineInPair, notesAway, pairs, piecesOf, type Line } from './rows';
 
 const side = (path: string) => ({ path, kind: 'file' as const, id: 'a'.repeat(40) });
 const file = (more: Partial<FileChange>): FileChange => ({
@@ -147,4 +147,40 @@ it('knows images by their names, and never takes a pointer for one', () => {
   expect(isImage({ ...side('a.png'), lfs: true })).toBe(false);
   expect(isImage({ ...side('a.png'), kind: 'link' })).toBe(false);
   expect(isImage(side('png'))).toBe(false);
+});
+
+it('cuts lines after each that has a note, and loses none', () => {
+  const [item] = itemsOf(file({ hunks: [hunk(1, 1, ' -+ ')], lines: 3 }), new Map());
+  const lines = item?.kind === 'lines' ? item.lines : [];
+  expect(cutAt(lines, lineIn, [])).toEqual([{ rows: lines, notes: [] }]);
+  const notes = [
+    { side: 'R', line: 2 },
+    { side: 'L', line: 2 },
+    { side: 'R', line: 3 },
+  ] as const;
+  const signs = (rows: readonly Line[]) => rows.map(({ sign }) => sign).join('');
+  expect(cutAt(lines, lineIn, notes).map(({ rows, notes }) => [signs(rows), notes])).toEqual([
+    [' -', [notes[1]]],
+    ['+', [notes[0]]],
+    [' ', [notes[2]]],
+  ]);
+  // Beside each other, one row has both.
+  expect(
+    cutAt(pairs(lines), lineInPair, notes).map(({ rows, notes }) => [rows.length, notes]),
+  ).toEqual([
+    [2, [notes[0], notes[1]]],
+    [1, [notes[2]]],
+  ]);
+});
+
+it('knows the notes whose lines are left out', () => {
+  const items = itemsOf(file({ hunks: [hunk(10, 10, ' + ')] }), new Map());
+  const notes = [
+    { side: 'R', line: 11 },
+    { side: 'L', line: 11 },
+    { side: 'R', line: 40 },
+    { side: 'L', line: 2 },
+  ] as const;
+  expect(notesAway(items, notes)).toEqual([notes[2], notes[3]]);
+  expect(notesAway([], notes)).toEqual(notes);
 });

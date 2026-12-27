@@ -1,0 +1,92 @@
+/// Patterns for the names of branches, files and checks: `*` stands for anything but `/`, `**` for
+/// anything, also for nothing. Everything else stands for itself, also in upper and lower case.
+namespace bs.protection
+
+/// The longest pattern for branches. As long as the table takes and any name needs.
+priv const MOST_PATTERN: u64 = 255
+/// All patterns of files together, and how many.
+priv const MOST_FILE_PATTERNS: u64 = 4096
+priv const MOST_FILES: u64 = 50
+
+/// Whether `text` is as `pattern` says. It takes at most as many steps as both lengths multiplied,
+/// whatever somebody writes into a pattern.
+pub fn fits(pattern: str, text: str) -> bool {
+    let p = std.bytes.of_str(pattern)
+    let t = std.bytes.of_str(text)
+    // Most patterns begin with letters, and most texts with other ones.
+    let same: u64 = 0
+    while same < p.len() && p[same] != '*' {
+        if same >= t.len() || t[same] != p[same] { return false }
+        same += 1
+    }
+    if same == p.len() { return t.len() == p.len() }
+    // The places in the pattern where the text read so far can end.
+    let seen: Vec<u64> = Vec.filled<u64>(p.len() + 1, 0)
+    let now: Vec<u64> = []
+    reach(p, same, 1, mut seen, mut now)
+    for i in same..t.len() {
+        let round = i - same + 2
+        let next: Vec<u64> = []
+        for at in now {
+            if at == p.len() { continue }
+            if p[at] == '*' {
+                let end = stars_end(p, at)
+                if end - at >= 2 || t[i] != '/' { reach(p, at, round, mut seen, mut next) }
+            } else if p[at] == t[i] {
+                reach(p, at + 1, round, mut seen, mut next)
+            }
+        }
+        if next.is_empty() { return false }
+        now = next
+    }
+    now.contains(p.len())
+}
+
+/// Adds the place `at`, and those behind stars, which can stand for nothing.
+priv fn reach(p: [u8], at: u64, round: u64, mut seen: Vec<u64>, mut into: Vec<u64>) {
+    let place = at
+    while seen[place] != round {
+        seen[place] = round
+        into.push(place)
+        if place == p.len() || p[place] != '*' { return }
+        place = stars_end(p, place)
+    }
+}
+
+priv fn stars_end(p: [u8], at: u64) -> u64 {
+    let end = at
+    while end < p.len() && p[end] == '*' { end += 1 }
+    end
+}
+
+/// Whether nobody could think that a character of `text` is a pattern that we do not know. Otherwise a
+/// rule from elsewhere would be stored and protect nothing.
+priv fn is_plain(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if c < ' ' || c == 127 || c == '?' || c == '[' || c == ']' || c == '{' || c == '}' || c == '\\' { return false }
+    }
+    true
+}
+
+/// Whether this can be the name of a rule: the name of a branch, or a pattern that one can fit.
+pub fn is_branch_pattern(text: str) -> bool {
+    text != "" && text.len() <= MOST_PATTERN && is_plain(text) && bs.vcs.RefName.branch(text.replace("*", "x")) is .Some(_)
+}
+
+/// The patterns of files in a field of the API, which has them behind each other with `;`. `None` if one
+/// of them is not possible.
+pub fn file_patterns(text: str) -> Option<Vec<str>> {
+    if text.len() > MOST_FILE_PATTERNS { return .None }
+    let out: Vec<str> = []
+    for part in text.split(";") {
+        let one = part.trim()
+        if one == "" { continue }
+        if !is_plain(one) { return .None }
+        out.push(one)
+    }
+    if out.len() > MOST_FILES { .None } else { .Some(out) }
+}
+
+/// The paths that fit one of the patterns.
+priv fn fitting(patterns: [str], paths: [str]) -> Vec<str> { [p.clone() for p in paths if patterns.any({ one => fits(one, p) })] }

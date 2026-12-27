@@ -1,0 +1,49 @@
+/// The bell: whoever waits for work sleeps until a commit brings some, instead of looking again and
+/// again. No caller has to ring it. The one connection that writes notices which tables a transaction
+/// changes, and tells after the commit: see [[csqlite.Pool.watch]].
+///
+/// A ring that is lost must cost time only, never work. So nobody sleeps for longer than a minute, and
+/// what there is to do is always in the database.
+namespace bs.store
+
+/// There are new tasks, or old ones changed: see `bs.tasks`.
+pub const NEW_TASKS: u32 = 1
+/// Something happened: see `bs.events`.
+pub const NEW_EVENTS: u32 = 2
+/// Somebody wants the commits of a repository counted: see `bs.activity`.
+pub const NEW_COUNTS: u32 = 4
+/// An order for maintenance was given or is finished. It is not in the database.
+pub const NEW_ORDERS: u32 = 8
+/// The server stops. Everybody hears this one.
+pub const STOPPING: u32 = 32768
+
+priv fn watch(pool: csqlite.Pool) needs { csqlite.Sys } fails { csqlite.Failure } {
+    pool.watch(0, "tasks")?
+    pool.watch(1, "events")?
+    pool.watch(2, "commit_count_work")?
+}
+
+/// The longest sleep. The clock of the machine can be set in the meantime.
+pub const LONGEST_MS: i64 = 60_000
+
+/// One bell for the whole server.
+pub shareable service Bell {
+    /// How often it rang for `news`, which is one of the numbers above or several with `|`. Ask before
+    /// looking for work: then what comes while you look ends the next [[Bell.wait]] at once.
+    fn heard(news: u32) -> u64;
+    /// Sleeps until it has rung for `news` since it was `seen` times, or for `ms`, or for a minute.
+    /// Not at all once the server stops.
+    fn wait(news: u32, seen: u64, ms: i64);
+    /// For news that is not in the database.
+    fn ring(news: u32);
+}
+
+pub layer BellOf(h: Handle): Bell needs { csqlite.Sys, std.sys.Poll } {
+    fn heard(news: u32) -> u64 { h.pool.heard(news | STOPPING) }
+    fn wait(news: u32, seen: u64, ms: i64) {
+        // Whoever asked for `seen` just after the server began to stop would sleep through it.
+        if h.pool.heard(STOPPING) > 0 { return }
+        let _ = h.pool.listen(news | STOPPING, seen, std.num.clamp<i64>(ms, 1, LONGEST_MS).to_u32())
+    }
+    fn ring(news: u32) { h.pool.ring(news) }
+}

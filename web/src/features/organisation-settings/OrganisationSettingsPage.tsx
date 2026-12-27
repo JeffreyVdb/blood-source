@@ -1,5 +1,6 @@
-import { Match, Switch } from 'solid-js';
+import { lazy, Match, Switch } from 'solid-js';
 import * as common from '#texts/common';
+import * as hooks from '#texts/hooks';
 import * as t from '#texts/organisation-settings';
 import type { OrganisationSettingsData } from '../../api/shapes-people';
 import { accountAddress } from '../../app/addresses';
@@ -8,18 +9,28 @@ import { Page } from '../../app/Page';
 import { usePage } from '../../app/use-page';
 import { TextShape } from '../../design/Shape';
 import { Tabs } from '../../design/Tabs';
+import { HOOK_SECTIONS } from '../hooks/sections';
+import { AskBeforeLeaving } from '../settings/parts';
 import { Danger } from './Danger';
 import { Deleted } from './Deleted';
 import { MembersSettings } from './MembersSettings';
 import { Profile } from './Profile';
 import './settings.css';
 
+const Labels = lazy(() => import('./Labels'));
+
 const SECTIONS = [
   { section: 'profile', words: t.profile, to: '' },
   { section: 'members', words: t.members, to: '/members' },
+  { section: 'labels', words: t.labels, to: '/labels' },
+  { section: 'hooks', words: hooks.webhooks, to: '/hooks' },
   { section: 'deleted', words: t.deleted, to: '/deleted' },
   { section: 'danger', words: t.danger, to: '/danger' },
 ] as const;
+
+/** The page of webhooks that the answer is about, if it is about them. */
+const hookSection = (data: OrganisationSettingsData) =>
+  HOOK_SECTIONS.find(({ name }) => name === data.section);
 
 /** `/org/{org}/settings` and what is below it, for owners. */
 export default function OrganisationSettingsPage() {
@@ -40,7 +51,7 @@ export default function OrganisationSettingsPage() {
             tabs={SECTIONS.map(({ section, words, to }) => ({
               words,
               to: `/org/${encodeURIComponent(data().account.name)}/settings${to}`,
-              current: data().section === section,
+              current: (hookSection(data())?.below ?? data().section) === section,
             }))}
           />
           <Switch>
@@ -50,6 +61,12 @@ export default function OrganisationSettingsPage() {
             <Match when={data().members}>
               {(members) => <MembersSettings data={data()} members={members()} />}
             </Match>
+            <Match when={data().labels}>
+              {(labels) => <Labels organisation={data().account.name} labels={labels()} />}
+            </Match>
+            <Match when={hookSection(data())} keyed>
+              {(section) => <section.component data={data() as never} />}
+            </Match>
             <Match when={data().deleted}>
               {(deleted) => <Deleted organisation={data().account.name} deleted={deleted()} />}
             </Match>
@@ -57,6 +74,7 @@ export default function OrganisationSettingsPage() {
               <Danger data={data()} />
             </Match>
           </Switch>
+          <AskBeforeLeaving />
         </Page>
       )}
     </Answered>

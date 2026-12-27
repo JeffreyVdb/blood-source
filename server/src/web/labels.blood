@@ -1,0 +1,118 @@
+/// Labels and milestones, of repositories and organisations.
+namespace bs.web.labels
+
+priv const LIST: u32 = 1
+priv const CREATE: u32 = 2
+priv const GET: u32 = 3
+priv const CHANGE: u32 = 4
+priv const DELETE: u32 = 5
+/// The same five for organisations are this much higher.
+priv const OF_ORGANISATION: u32 = 10
+
+priv const MILESTONES: u32 = 20
+priv const CREATE_MILESTONE: u32 = 21
+priv const MILESTONE: u32 = 22
+priv const CHANGE_MILESTONE: u32 = 23
+priv const DELETE_MILESTONE: u32 = 24
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let all: Vec<bs.web.Route> = []
+    for (home, more) in [("repos/{owner}/{repo}", 0u32), ("orgs/{org}", OF_ORGANISATION)] {
+        all.push(bs.web.Route { method: .Get, path: "/api/v1/$home/labels", id: LIST + more })
+        all.push(bs.web.Route { method: .Post, path: "/api/v1/$home/labels", id: CREATE + more })
+        all.push(bs.web.Route { method: .Get, path: "/api/v1/$home/labels/{id}", id: GET + more })
+        all.push(bs.web.Route { method: .Patch, path: "/api/v1/$home/labels/{id}", id: CHANGE + more })
+        all.push(bs.web.Route { method: .Delete, path: "/api/v1/$home/labels/{id}", id: DELETE + more })
+    }
+    let milestones = "/api/v1/repos/{owner}/{repo}/milestones"
+    let policy = http.RoutePolicy { max_body: .Some(bs.web.MOST_TEXT_JSON) }
+    all.push(bs.web.Route { method: .Get, path: milestones.clone(), id: MILESTONES })
+    all.push(bs.web.Route { method: .Post, path: milestones.clone(), id: CREATE_MILESTONE, policy })
+    all.push(bs.web.Route { method: .Get, path: "$milestones/{id}", id: MILESTONE })
+    all.push(bs.web.Route { method: .Patch, path: "$milestones/{id}", id: CHANGE_MILESTONE, policy })
+    all.push(bs.web.Route { method: .Delete, path: "$milestones/{id}", id: DELETE_MILESTONE })
+    all
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id >= MILESTONES { return on_milestones(mut call, id)? }
+    if id > OF_ORGANISATION {
+        let who = bs.web.who_asks(call)?.subject()
+        let o = bs.web.organisation_at(call, who, "org")?
+        return on_labels(mut call, id - OF_ORGANISATION, who, .Organisation(o.id), o.name, "")?
+    }
+    let at = bs.web.repository_at(call, .ReadIssues)?
+    on_labels(mut call, id, at.who, .Repository(at.it.id), at.it.owner, at.it.name)?
+}
+
+/// `CreateLabelOption` and `EditLabelOption`.
+@derive(std.Json)
+priv struct Edited { name: Option<str>, color: Option<str>, description: Option<str>, exclusive: Option<bool>, is_archived: Option<bool> }
+
+priv fn on_labels(mut call: httpd.Call, id: u32, who: bs.access.Subject, home: bs.issues.Home, owner: str, repository: str) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+    let site = bs.web.site_url(call)
+    match id {
+        LIST => {
+            let page = bs.web.wanted_page(call)
+            let found = bs.web.from_work(try bs.issues.Labels.list(who, home, read_sort(call.query("sort") ?? ""), page))?
+            bs.web.set_page_headers(mut call, page, found.total)
+            bs.web.reply_json(mut call, 200, [bs.web.label_shape(l, owner, repository, site) for l in found.items])?
+        },
+        CREATE | CHANGE => {
+            let e = bs.web.read_json<Edited>(mut call)?
+            let change = bs.issues.LabelChange { name: e.name.clone(), color: e.color.clone(), description: e.description.clone(), is_exclusive: e.exclusive, is_archived: e.is_archived }
+            let l = if id == CREATE { bs.web.from_work(try bs.issues.Labels.create(who, home, change))? } else {
+                bs.web.from_work(try bs.issues.Labels.change(who, home, bs.web.number(call, "id")?, change))?
+            }
+            bs.web.reply_json(mut call, if id == CREATE { 201 } else { 200 }, bs.web.label_shape(l, owner, repository, site))?
+        },
+        GET => {
+            let l = bs.web.from_work(try bs.issues.Labels.get(who, home, bs.web.number(call, "id")?))?
+            bs.web.reply_json(mut call, 200, bs.web.label_shape(l, owner, repository, site))?
+        },
+        DELETE => {
+            bs.web.from_work(try bs.issues.Labels.delete(who, home, bs.web.number(call, "id")?))?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => (),
+    }
+}
+
+priv fn read_sort(word: str) -> bs.issues.LabelSort {
+    match word { "mostissues" => .MostIssues, "leastissues" => .FewestIssues, "reversealphabetically" => .ByNameBackwards, _ => .ByName }
+}
+
+/// `CreateMilestoneOption` and `EditMilestoneOption`.
+@derive(std.Json)
+priv struct EditedMilestone { title: Option<str>, description: Option<str>, state: Option<str>, due_on: Option<str> }
+
+priv fn on_milestones(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    let at = bs.web.repository_at(call, .ReadIssues)?
+    match id {
+        MILESTONES => {
+            let page = bs.web.wanted_page(call)
+            // Both descriptions say that the open ones are meant without `state`. Forgejo shows all, and fj needs that.
+            let state = if (call.query("state") ?? "") == "" { bs.issues.State.All } else { bs.web.read_state(call) }
+            let found = bs.web.from_work(try bs.issues.Labels.milestones(at.who, at.it.id, state, call.query("name") ?? "", page))?
+            bs.web.set_page_headers(mut call, page, found.total)
+            bs.web.reply_json(mut call, 200, [bs.web.milestone_shape(m) for m in found.items])?
+        },
+        CREATE_MILESTONE | CHANGE_MILESTONE => {
+            let e = bs.web.read_large_json<EditedMilestone>(mut call, bs.web.MOST_TEXT_JSON)?
+            let due: Option<Option<i64>> = if e.due_on is .Some(text) { .Some(bs.web.read_day(text)?) } else { .None }
+            // gt sends an empty title when it changes something else.
+            let title: Option<str> = if id == CHANGE_MILESTONE && e.title == .Some("") { .None } else { e.title.clone() }
+            let change = bs.issues.MilestoneChange { title, description: e.description.clone(), due_at: due, is_closed: bs.web.read_is_closed(e.state)? }
+            let m = if id == CREATE_MILESTONE { bs.web.from_work(try bs.issues.Labels.create_milestone(at.who, at.it.id, change))? } else {
+                bs.web.from_work(try bs.issues.Labels.change_milestone(at.who, at.it.id, bs.web.word(call, "id")?, change))?
+            }
+            bs.web.reply_json(mut call, if id == CREATE_MILESTONE { 201 } else { 200 }, bs.web.milestone_shape(m))?
+        },
+        MILESTONE => bs.web.reply_json(mut call, 200, bs.web.milestone_shape(bs.web.from_work(try bs.issues.Labels.milestone(at.who, at.it.id, bs.web.word(call, "id")?))?))?,
+        DELETE_MILESTONE => {
+            bs.web.from_work(try bs.issues.Labels.delete_milestone(at.who, at.it.id, bs.web.word(call, "id")?))?
+            bs.web.reply_nothing(mut call)?
+        },
+        _ => (),
+    }
+}

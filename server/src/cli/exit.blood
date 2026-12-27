@@ -9,8 +9,18 @@ pub enum Exit {
     Failed,
     /// The command line or the configuration is wrong. Trying again does not help.
     Misused,
-    /// It did its work and found problems: `doctor`, `backup`, `backup verify`, `maintenance run`.
+    /// It did its work and found problems: `doctor`, `backup`, `backup verify`, `maintenance run`, `mr checks`.
     Found,
+    /// What a command asked a server for does not exist, or the token may not see it.
+    NotThere,
+    /// The server wants a token, or one with more rights.
+    NotAllowed,
+    /// The state of an issue or merge request does not allow it at the moment.
+    NotNow,
+    /// The server did not answer, or is too busy.
+    Unreachable,
+    /// Something has to happen first: checks still run, or a merge waits for them.
+    Waiting,
 }
 
 /// The number the shell sees.
@@ -20,6 +30,11 @@ pub fn Exit.code(e: Exit) -> u8 {
         .Failed => 1,
         .Misused => 2,
         .Found => 3,
+        .NotThere => 4,
+        .NotAllowed => 5,
+        .NotNow => 6,
+        .Unreachable => 7,
+        .Waiting => 8,
     }
 }
 

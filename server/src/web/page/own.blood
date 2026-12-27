@@ -22,6 +22,10 @@ pub fn reply_section(mut call: httpd.Call, section: str) needs { bs.web.Services
             let agents = [agent_shape(a) for a in bs.accounts.Accounts.agents(me.subject, me.account)?]
             bs.web.page.reply(mut call, Agents { page: PAGE, section: "agents", most: bs.accounts.MOST_AGENTS, agents })?
         },
+        "hooks" => {
+            let (section, view) = bs.web.page.hooks.look(call, me.subject, .Account(me.account))?
+            bs.web.page.reply(mut call, Hooks { page: PAGE, section, hooks: view })?
+        },
         "deleted" => deleted(mut call, me)?,
         _ => fail bs.web.missing(),
     }
@@ -186,6 +190,9 @@ pub fn reply_agent(mut call: httpd.Call) needs { bs.web.Services } fails { httpd
     let keys = keys_of(me, a.id)?
     bs.web.page.reply(mut call, Agent { page: PAGE, section: "agent", agent: agent_shape(shown), tokens, keys })?
 }
+
+@derive(std.Json)
+priv struct Hooks { page: str, section: str, hooks: bs.web.page.hooks.View }
 
 /// A deleted repository that can still come back.
 @derive(std.Json)

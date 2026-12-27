@@ -74,11 +74,15 @@ def start_desk():
 
 
 def stop_servers():
-    inside("for p in /proc/[0-9]*; do case $(cat $p/comm) in link_desk | blood-source) kill ${p#/proc/};; esac; done 2> /dev/null")
-    end = time.monotonic() + 10
-    while inside(f"test -e {SOCKET}", ok=None).returncode == 0:
-        assert time.monotonic() < end, "the server did not stop"
+    """Ends them, and waits until they are gone: a server closes one socket after the other, and the next one is refused
+    while anybody still listens at either."""
+    ours = "for p in /proc/[0-9]*; do case $(cat $p/comm) in link_desk | blood-source) grep -q '^State:.Z' $p/status || %s;; esac; done 2> /dev/null"
+    inside(ours % "kill ${p#/proc/}", ok=None)
+    end = time.monotonic() + 40
+    while left := inside(ours % "echo ${p#/proc/}", ok=None).stdout:
+        assert time.monotonic() < end, f"the server did not stop: {left}"
         time.sleep(0.05)
+    inside(f"test ! -e {SOCKET}")
 
 
 def prepare(binary, desk):

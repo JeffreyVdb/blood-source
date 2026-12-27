@@ -1,0 +1,116 @@
+/// Texts of issues and comments as HTML, with links to what they speak of.
+namespace bs.references
+
+/// References on one page that are looked up.
+priv const MOST_WORDS: u64 = 5000
+/// Commits that are looked for on one page. The others stay text.
+priv const MOST_COMMITS: u64 = 300
+
+priv fn render_texts(who: bs.access.Subject, repository: i64, texts: Vec<str>, site: str) -> Vec<str>
+    needs { sql.Db, bs.repositories.Places, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let it = bs.work.allowed(who, repository, .ReadIssues)?
+    let all: std.Map<str, markdown.Candidate> = std.Map.new()
+    let each: Vec<Vec<str>> = []
+    for text in texts {
+        let words: Vec<str> = []
+        for c in markdown.candidates(text, site) {
+            if all.len() >= MOST_WORDS { break }
+            words.push(c.text.clone())
+            all.insert(c.text.clone(), c.clone())
+        }
+        each.push(words)
+    }
+    let found = targets(who, it, all, site)?
+    let branch = path_text(it.default_branch)
+    let base = "/${it.owner}/${it.name}"
+    let place = markdown.Place { links: "$base/src/branch/$branch/", images: "$base/media/branch/$branch/", folder: "" }
+    let out: Vec<str> = []
+    for i in 0..texts.len() {
+        let here: std.Map<str, markdown.Target> = std.Map.new()
+        for word in each[i] {
+            if found.get_view(word) is .Some(t) { here.insert(word.clone(), markdown.Target { href: t.href.clone(), title: t.title.clone(), text: t.text.clone() }) }
+        }
+        out.push(markdown.render_linked(texts[i], place, site, move here))
+    }
+    out
+}
+
+/// What there is for these words, as far as `who` may know.
+priv fn targets(who: bs.access.Subject, it: bs.repositories.Repository, all: std.Map<str, markdown.Candidate>, site: str) -> std.Map<str, markdown.Target>
+    needs { sql.Db, bs.repositories.Places, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let out: std.Map<str, markdown.Target> = std.Map.new()
+    let wanted: Vec<Wanted> = []
+    let names: Vec<str> = []
+    let ids: Vec<str> = []
+    for (word, c) in all.entries() {
+        match c.kind {
+            .Name => names.push(word.clone()),
+            .Commit => if ids.len() < MOST_COMMITS { ids.push(word.clone()) },
+            _ => if wanted_of(c, site) is .Some(w) { wanted.push(w) },
+        }
+    }
+    for m in issues_meant(it.id, wanted, bs.access.repositories_with_visible_issues(who))? {
+        let mark = if m.is_merge { "!" } else { "#" }
+        let short = if m.repository_id == it.id { "$mark${m.number}" } else { "${m.owner}/${m.name}$mark${m.number}" }
+        let href = "/${m.owner}/${m.name}/${if m.is_merge { "pulls" } else { "issues" }}/${m.number}${place_in_page(m.word, site)}"
+        out.insert(m.word.clone(), markdown.Target { href, title: m.title.clone(), text: .Some(short) })
+    }
+    for p in people_meant(names)? { out.insert(p.word.clone(), markdown.Target { href: "/${p.name}", title: p.full_name.clone() }) }
+    if ids.is_empty() || !may_read_code(who, it.id)? { return out }
+    for (word, id, title) in commits_meant(it, ids)? {
+        out.insert(word.clone(), markdown.Target { href: "/${it.owner}/${it.name}/commit/$id", title: title.clone() })
+    }
+    out
+}
+
+/// `#comment-5` behind the address of an issue, if it is as simple as ours are.
+priv fn place_in_page(word: str, site: str) -> str {
+    if site == "" || !word.starts_with(site) { return "" }
+    let parts = word.split("#")
+    if parts.len() != 2 { return "" }
+    for b in std.bytes.of_str(parts[1]) { if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { return "" } }
+    "#${parts[1]}"
+}
+
+/// A token for issues only does not learn which commits there are.
+priv fn may_read_code(who: bs.access.Subject, repository: i64) -> bool needs { sql.Db } fails { bs.work.Failure } {
+    let found = bs.repositories.look_up(who, repository) catch { e => fail bs.work.Failure.Database(e) }
+    if found is .Some(k) { bs.access.decide(who, .ReadRepository, .Repository(k.facts)) is .Allow } else { false }
+}
+
+/// The commits with these ids or beginnings of ids: the word, the whole id, and the first line. If Git does
+/// not answer, the page is shown without them.
+priv fn commits_meant(it: bs.repositories.Repository, words: Vec<str>) -> Vec<(str, str, str)> needs { bs.repositories.Places, bs.vcs.VersionControl } fails { bs.work.Failure } {
+    let git = bs.repositories.Places.of(it) catch { _ => fail bs.work.Failure.Git { reason: "the directory of a repository has no place" } }
+    ask_git(git, words) catch {
+        bs.vcs.Error.Halted => fail bs.work.Failure.Busy,
+        bs.vcs.Error.Busy | bs.vcs.Error.TooSlow => return [],
+        e => fail bs.work.Failure.Git { reason: e.what() },
+    }
+}
+
+priv fn ask_git(git: bs.vcs.Repository, words: Vec<str>) -> Vec<(str, str, str)> needs { bs.vcs.VersionControl } fails { bs.vcs.Error } {
+    let ids = bs.vcs.VersionControl.find_commits(git, words)?
+    let there: Vec<bs.vcs.ObjectId> = []
+    for id in ids { if id is .Some(one) { there.push(one) } }
+    if there.is_empty() { return [] }
+    let titles: std.Map<str, str> = std.Map.new()
+    for c in bs.vcs.VersionControl.commits(git, there)? { titles.insert(c.id.hex(), c.message.lossy().split("\n")[0].clone()) }
+    let out: Vec<(str, str, str)> = []
+    for i in 0..words.len() {
+        if ids[i] is .Some(id) { out.push((words[i].clone(), id.hex(), titles.lookup(id.hex()) ?? "")) }
+    }
+    out
+}
+
+/// The name of a branch as a part of an address.
+priv fn path_text(name: str) -> str {
+    let out = ""
+    let first = true
+    for part in name.split("/") {
+        if !first { out.push("/") }
+        std.url.encode_component_bytes(mut out, std.bytes.of_str(part))
+        first = false
+    }
+    out
+}

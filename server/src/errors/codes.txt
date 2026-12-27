@@ -4,15 +4,28 @@ account-disabled {} This account is disabled. Ask an administrator of this serve
 account-renamed {} The account has another name now.
 activity-always-shown {} Activity cannot be hidden here.
 agent-beyond-person {} An agent can only be where its person is a member, and with no higher role.
+already-forked {} There is a fork of this repository in this place already.
+already-locked {} The conversation is locked already.
 already-member {} The account is a member already.
 ambiguous-id {} This short id fits several commits. Write more of it.
+answer-missing {"question":2} Question 2 of the form needs an answer.
+answer-not-number {"question":2} The answer to question 2 of the form has to be a number.
+answer-not-offered {"question":2} The form does not offer this answer to question 2.
 answer-too-large {} The answer would be too large. Ask for less at once.
+approvals-missing {"has":1,"needs":2} It has 1 of the 2 approvals that it needs.
+author-as-reviewer {} The author of a merge request cannot be asked to review it. An agent counts as the person it belongs to.
 bad-archive {} An archive can be a .zip or a .tar.gz.
 bad-authorization {} The Authorization header is not valid. Use "token", "Bearer" or "Basic".
 bad-body {} The body has to be a JSON object with the documented fields.
 bad-branch-name {} This cannot be the name of a branch.
+bad-check-address {"most":2048} The field target_url has to be an address that begins with https:// or http://, with at most 2048 bytes and no spaces.
+bad-check-name {"most":255} The context can have at most 255 bytes on one line.
+bad-check-state {} The state can be pending, success, error, failure, warning or skipped.
+bad-checks {} There can be at most 100 checks, each with a name of 1 to 255 bytes.
 bad-chunked-body {} The request body uses invalid chunked encoding.
+bad-close-reason {} The reason for closing can be done, not-planned or duplicate.
 bad-collaborator {} Organisations and the owner cannot be collaborators.
+bad-color {} Enter the colour as six digits or letters from a to f, such as 1d76db.
 bad-credentials {} The token, name or password is wrong, or it is no longer valid.
 bad-date {} A date has to look like 2026-01-31T12:00:00Z.
 bad-day {} The day has to be a date from 1970 to 2099, such as 2026-03-01.
@@ -21,6 +34,7 @@ bad-email {} This is not an email address that can be used here.
 bad-expiry {"most":30} It can be valid for 1 to 30 days.
 bad-field {"field":"name"} The field name is missing or has the wrong type.
 bad-file-count {} One request can change 1 to 1000 files.
+bad-file-patterns {} The patterns of files have to be separated by ;, at most 50 of them with 4096 bytes together. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \ are not allowed.
 bad-id {"of":"base"} The parameter base has to be the full id of a commit.
 bad-id {"of":"blob"} The parameter blob has to be the full id of a file.
 bad-id {"of":"commit"} The parameter commit has to be the full id of a commit.
@@ -29,50 +43,88 @@ bad-id {"of":"object"} This is not the full id of an object.
 bad-id {"of":"sha"} The field sha has to be the full id of the file.
 bad-id {"of":"target"} This is not the id of an object.
 bad-invitation {} This invitation is not valid. It may have expired or been used. Ask for a new one.
+bad-issue-sort {} Issues can be sorted by relevance, latest, oldest, recentupdate, leastupdate, mostcomment, leastcomment, nearduedate and farduedate.
+bad-issue-state {} The state can be open or closed.
+bad-issue-type {} The type can be issues or pulls.
+bad-label-color {} Enter the colour as six digits or letters from a to f, such as #1a2b3c.
+bad-merge-method {} A merge can be merge, rebase, rebase-merge, squash, fast-forward-only or manually-merged.
+bad-merge-style {} The usual way to merge can be merge, rebase, rebase-merge, squash or fast-forward-only.
 bad-object-format {} The object format can be sha1 or sha256.
 bad-operation {} An operation can be create, update or delete.
 bad-order {} This is not one of the documented orders, such as name, newest or recentupdate.
 bad-password {} A password needs at least 12 characters, and at most 1024 bytes.
 bad-path {} No file can have this path.
+bad-pattern {} This is neither the name of a branch nor a pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] { } and \ are not allowed.
 bad-permission {} The permission can be read, write or admin.
+bad-reaction {} A reaction can be +1, -1, laugh, hooray, confused, heart, rocket or eyes.
 bad-receiver {} A repository can be transferred to yourself or to an organisation.
 bad-ref-kind {} The parameter kind can be branch or tag.
 bad-ref-name {} This cannot be the name of a branch or tag.
 bad-return-address {} The address to return to has to be a path on this server.
+bad-reviewer {} There is no such account, or it cannot read this repository.
 bad-role {} The role can be owner, writer or reader.
+bad-rule-order {} The order has to name rules of this repository, each once.
 bad-scope {} The token needs at least one scope, and only scopes that exist.
 bad-setup-code {} This is not the setup code. The log of the server has it, and every start of the server makes a new one.
 bad-sign-in {} This sign-in is no longer valid. Start again.
 bad-sort {} Repositories can be sorted by alpha, created, updated, size, git_size, lfs_size, stars, forks and id.
 bad-tag-name {} This cannot be the name of a tag.
+bad-text {"what":"column-name","most":100} The name of a column has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"description","most":100} The description has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"full-name","most":100} The full name has more than 100 characters, or characters that cannot be shown.
+bad-text {"what":"label-name","most":100} The name of a label has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"location","most":100} The location has more than 100 characters, or characters that cannot be shown.
+bad-text {"what":"lock-reason","most":100} The reason for locking has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"title","most":100} The title has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"token-name","most":100} The name of a token has more than 100 characters, or characters that cannot be shown.
+bad-update-style {} The usual way to update can be merge or rebase.
+bad-verdict {} A review can be a comment, an approval or a request for changes.
 bad-visibility {} The visibility can be public or private.
+bad-webhook-content-type {} The content type of a webhook is json or form.
+bad-webhook-filter {} This cannot be a pattern for branches. * stands for anything but /, ** for anything, and {a,b} for one of several. The characters ? [ ] and \ are not allowed.
+bad-webhook-header {"most":1000} The authorization header can have at most 1000 characters: only plain letters, digits, signs and spaces, and no line breaks.
+bad-webhook-method {} A webhook is sent with POST or GET, and one of the type gogs with POST only.
+bad-webhook-name {"most":255} The name of a webhook can have at most 255 bytes, in one line.
+bad-webhook-secret {"most":1000} The secret of a webhook can have at most 1000 bytes.
+bad-webhook-url {"most":2048} The address of a webhook has to begin with https:// or http://, with at most 2048 characters, only plain letters, digits and signs, and without a user name, a password or a #.
 bad-website {"of":"account"} The website has to begin with https:// or http://, with at most 255 characters and no spaces.
 bad-website {"of":"repository"} The website has to begin with http:// or https://.
 bad-year {} The year has to be a number from 1970 to 2099.
 body-too-large {"most":65536} The request body is larger than the 65536-byte limit.
 branch-exists {} There is a branch of this name already.
 branch-in-the-way {} Another branch is in the way. If one is called "fix", no other can begin with "fix/".
+branch-protected {"from":"create"} A rule protects branches of this name, and you may not create one. Choose another name.
+branch-protected {"from":"delete"} This branch is protected, and you may not delete it.
+branch-protected {"from":"files"} This branch is protected, and some of these files cannot be changed in it. Take those changes out first.
+branch-protected {"from":"force"} This branch is protected, and its history cannot be rewritten. Push without force.
+branch-protected {"from":"push"} This branch is protected, and you may not change it directly. Use another branch and open a merge request.
 busy {"with":"anything"} The server is busy. Try again in a moment.
 busy {"with":"pushes"} The server is busy with other pushes. Try again in a moment.
 busy {"with":"requests"} The server is busy with other requests. Try again in a moment.
+cards-need-column {} The column still has cards. Choose another column for them.
+changes-asked {} Somebody asked for changes.
+checks-missing {"count":2} 2 checks have not passed yet.
+closed-to-reviews {} The merge request is closed. You can still comment on it.
+comment-empty {} A comment needs a text.
+commit-not-in-merge-request {} This commit does not belong to the merge request.
+conversation-locked {} The conversation is locked. Only those who may write to the repository can comment.
 database-failed {} The database did not answer. The log of the server says why.
 database-not-ready {} The database is not ready. To see why, look at the server's log: on standard error, or with journalctl under systemd.
 date-too-early {} A date cannot be before 1970.
 default-branch-missing {} There is no such branch. Push it first.
 default-branch-stays {} The default branch cannot be deleted. Make another one the default first.
+disk-full {} The disk of the server is full. Ask an administrator to make room, then try again.
 email-always-hidden {} Email addresses are always hidden from others here.
 email-taken {} This email address is already in use.
 expiry-in-the-past {} The end of its validity has to be in the future.
 field-missing {"field":"content"} The field content is missing.
 field-missing {"field":"files"} The field files is missing.
 field-missing {"field":"sha"} The field sha is missing. Send the sha that the file had when you read it.
+fields-contradict {"one":"apply_to_admins","other":"block_admin_merge_override"} The fields apply_to_admins and block_admin_merge_override mean the same, so they cannot have different values.
 file-exists {} There is a file of this name already. To change it, use PUT and send its sha.
 file-too-large {} The file is too large for JSON, where it can have at most 6,000,000 bytes. Get it from /raw/ instead of /contents/ or /git/blobs/.
+fork-diverged {} This branch has commits that the original does not have, so it cannot be fast-forwarded. Merge the two with Git and push.
+fork-stays-private {} This repository has commits of a private one, so it can never be public.
 higher-role {} The account has a higher role in this organisation already. Remove it from that team first.
 identity-taken {} This identity belongs to another account.
 invitation-for-email {} This invitation is for one email address. Sign in through the identity provider with that address.
@@ -81,15 +133,34 @@ key-format {} This is not a public key. Paste the one line of a .pub file.
 key-taken {} This key is already in use. A key can belong to one account only.
 key-type {} This type of key is not supported. Use ssh-ed25519, ecdsa-sha2-nistp256, 384 or 521, ssh-rsa, or a security key (sk-).
 key-weak {} RSA keys need at least 2048 bits. A key of type ssh-ed25519 is shorter and safer.
+label-archived {} This label is archived, so nothing can get it any more.
+label-scope-missing {} An exclusive label needs a scope in its name, such as priority/high.
 last-administrator {} This is the last administrator. Make somebody else an administrator first.
+last-column {} A board needs at least one column.
 last-owner {} This is the last owner of an organisation. Give it another owner first.
 last-way-in {} Without this, nobody could sign in to the account. Add another way first.
+may-not-merge {} The rules of the base branch do not let you merge into it.
+merge-asked {} This merge request is set to merge by itself already.
+merge-behind {} The base branch has new commits. Update the branch of this merge request first.
+merge-blocked {} The rules of the base branch do not allow this merge at the moment.
+merge-conflicts {"count":2} Both sides changed the same lines in 2 files. Merge the base branch into yours, resolve the conflicts and push.
+merge-draft {} This is a draft. Mark it as ready first.
+merge-head-gone {} The branch of this merge request is gone. Restore it first.
+merge-head-there {} The branch is there already.
+merge-method-off {} The settings of this repository do not allow this way of merging.
+merge-not-asked {} This merge request is not set to merge by itself.
+merge-request-closed {} The merge request is closed. Open it again first.
+merge-request-exists {"number":7} There is an open merge request for these two branches already: !7.
+merge-request-locked {} The merge request is locked. Only people who can write to the repository can comment.
+merge-request-merged {} The merge request is merged already.
+merged-stays {} This merge request was merged. It cannot be closed, opened again or deleted.
 method-not-allowed {} This HTTP method is not allowed for this address.
 name-characters {} A name can have the letters a to z, digits, and the characters - _ and . only.
 name-ending {} A name cannot end in .git, .wiki, .atom, .rss or .lock.
 name-marks {} A name has to begin and end with a letter or a digit, without two of - _ and . in a row.
 name-missing {} A name is needed.
 name-reserved {} This name is reserved. Choose another one.
+name-taken {"by":"label"} There is already a label of this name. Choose another one.
 name-taken {"by":"name"} This name is taken. Choose another one.
 name-taken {"by":"repository"} There is already a repository of this name. Choose another one.
 name-too-long {"most":39} The name is longer than 39 characters.
@@ -97,31 +168,61 @@ needs-invitation {} There is no account for this sign-in. You need an invitation
 new-branch-exists {} The new branch exists already. Choose another name, or set force_overwrite_new_branch.
 no-active-owner {} None of the owners of this organisation is active. Bring one back, or enable one, first.
 no-annotated-tag {} This is no annotated tag. A tag without a message of its own is only a name for a commit.
+no-base-branch {} There is no such branch to merge into.
+no-checks {} Checks have to pass first, and there are none yet.
 no-common-history {} The two commits have no common history.
-no-forks {} Blood Source cannot fork yet. Create a repository and push to it.
+no-head-branch {} There is no such branch to merge.
 no-labels {} There are no labels yet. Leave issue_labels out.
 no-licence-templates {} Blood Source has no templates for licences and .gitignore files. Leave them out and add the files afterwards.
 no-limited-token-here {} Create a token that is limited to some repositories at /api/blood-source/v1/accounts/{username}/tokens.
+no-line-comments-here {} Lines of this file cannot be commented on, because it is binary or too large.
+no-merge-method {} At least one way to merge has to be allowed.
 no-merge-patch {} A merge commit has no patch. Ask for .diff to see what it changed against its first parent.
 no-mirrors {} There are no mirrors yet. Leave mirror_interval out.
 no-organisation-email {} An organisation has no email address here. You can write one into the description.
 no-password-by-administrator {} Administrators cannot set passwords here. Send an invitation, or run "blood-source admin person set-password" on the server.
 no-permission {} You do not have the permission to do this.
+no-project-workflows {} A board has no workflows here. Closing an issue moves its card to the column for what is done, and the other way round.
 no-pronouns {} Blood Source does not keep pronouns. You can write them into the description.
 no-provider {} This server has no identity provider.
 no-read-only-keys {} Keys that can only read are not supported. Use a token with the scope read:repository instead.
 no-restricted-accounts {} Accounts cannot be restricted here. They can be disabled.
+no-roles-here {} Only the repository of an organisation can have teams in a rule: Owners, Writers or Readers.
 no-such-account {} There is no such account.
 no-such-address {} There is nothing at this address.
 no-such-branch {} There is no such branch.
 no-such-file {} There is no such file.
+no-such-label {} There is no such label here.
+no-such-milestone {} There is no such milestone here.
 no-sudo {} Acting for others with sudo is not possible here. Use a token of that account.
 no-team-repositories {} Teams cannot be given a repository here. Everybody in the organisation has the rights of their role.
+no-team-reviewers {} Teams cannot be asked for a review here. Name the people instead.
 no-template-repositories {} There are no template repositories. Leave template out.
 not-a-file {} This is a directory or a submodule, or a part of the path is a file.
+not-a-fork {} This repository is not a fork, or you may not see the original.
+not-a-related-fork {} Only a branch of this repository or of a fork of it can be merged here.
+not-assignable {} Only somebody who may write to the repository can be assigned.
 not-base64 {} The content has to be base64.
+not-fast-forward {} The base branch has commits that this branch lacks. Update the branch first.
 not-found {} This does not exist, or you may not see it.
+not-in-base {} This commit is not in the base branch.
+not-in-diff {} The merge request does not change this file, or the file does not have these lines. Reload the page and choose the lines again.
 not-in-person {} Sign in to do this. A token or a key is not enough.
+not-locked {} The conversation is not locked.
+not-pinned {} This is not pinned.
+not-possible-yet {"what":"attachments"} Blood Source does not have attachments yet.
+not-possible-yet {"what":"code-off"} Blood Source does not have repositories without code yet.
+not-possible-yet {"what":"creation-limits"} Blood Source does not have limits on who may open issues and merge requests yet.
+not-possible-yet {"what":"dependencies"} Blood Source does not have dependencies between issues yet.
+not-possible-yet {"what":"issue-branches"} Blood Source does not have branches that belong to issues yet.
+not-possible-yet {"what":"merge-update-off"} Blood Source does not have a way to forbid updating by merge yet.
+not-possible-yet {"what":"other-trackers"} Blood Source does not have external trackers and wikis yet.
+not-possible-yet {"what":"own-times"} Blood Source does not have times that a client chooses yet.
+not-possible-yet {"what":"projects"} Blood Source does not have projects yet.
+not-possible-yet {"what":"several-boards"} Blood Source does not have more than one board for a repository yet.
+not-possible-yet {"what":"squash-texts"} Blood Source does not have a choice of messages for squashing yet.
+not-possible-yet {"what":"subscriptions"} Blood Source does not have subscriptions to issues yet.
+not-possible-yet {"what":"time-tracking"} Blood Source does not have time tracking yet.
 not-there-yet {"what":"actions"} Blood Source does not have actions yet. Leave the field out.
 not-there-yet {"what":"issues"} Blood Source does not have issues yet. Leave the field out.
 not-there-yet {"what":"merge-requests"} Blood Source does not have merge requests yet. Leave the field out.
@@ -131,24 +232,39 @@ not-there-yet {"what":"releases"} Blood Source does not have releases yet. Leave
 not-there-yet {"what":"templates"} Blood Source does not have templates yet. Leave the field out.
 not-there-yet {"what":"wiki"} Blood Source does not have a wiki yet. Leave the field out.
 nothing-changed {} The files are like this already, so there is nothing to commit.
+nothing-to-merge {} The base branch has all of these changes already.
 nul-in-message {} A message cannot hold a NUL.
+nul-in-text {} A text cannot hold a NUL.
 object-format-undecided {} Another push to this empty repository is under way, in another object format. Try again when it is over.
+one-board {} A repository has exactly one board. It cannot be renamed, closed or deleted, and there cannot be a second one.
+original-private {} The original is private and this fork is public. Everybody would see the new commits, so nothing was copied.
 other-account {} This browser is now signed in as another account. Reload the page to go on as that one.
 other-object-format {"repository":"sha1","push":"sha256"} The repository has objects in the format sha1, and this push has sha256. Git cannot mix them. Create another repository for it.
 other-object-format {"repository":"sha256","push":"sha1"} The repository has objects in the format sha256, and this push has sha1. Git cannot mix them. Create another repository for it.
 other-site {} This request did not come from a page of this server. If it did, check that public_url in the settings is the address in the browser.
+outdated {"what":"board"} The board has changed in the meantime. Look at it again and retry.
 outdated {"what":"branch"} Others changed the branch at the same time. Look at it again and retry.
 outdated {"what":"file"} The file has changed: its sha is another one now. Look at it again and retry.
+outdated {"what":"line-comment"} Somebody changed the comment in the meantime. Look at it again and retry.
+outdated {"what":"merge-head"} Somebody pushed to the branch of this merge request. Look at it again and retry.
+outdated {"what":"merge-request"} The merge request has changed in the meantime. Look at it again and retry.
 outdated {"what":"ref"} The branch or tag has changed in the meantime. Look at it again and retry.
+outdated {"what":"review"} Somebody changed the review in the meantime. Look at it again and retry.
+outdated {"what":"text"} Somebody else has changed the text. Look at it again and retry.
+own-fork {} A fork cannot belong to the same account as the original. To work on your own repository, make a branch.
+own-merge-request {} Nobody approves or asks for changes on their own merge request. An agent counts as the person it belongs to.
 owns-repositories {"count":3} The account still owns 3 repositories, counting deleted ones that can be restored. Transfer them first.
 path-missing {} The parameter path has to name a file.
 person-deleted {} The person this agent belongs to is deleted. Bring that person back first.
 primary-email {} This is the main address. Make another one the main address first.
 profile-always-public {} The profile of an account is always public here.
+protected-files {"count":2} This changes 2 protected files. Take those changes out first.
 provider-down {} The provider is not responding. Try again in a moment.
 provider-refused {} The provider refused this sign-in. Try again.
 provider-setup {} The sign-in with the provider is not set up correctly. An administrator finds the reason in the log of the server.
 provider-untrusted {} The answer of the provider could not be verified. An administrator finds the reason in the log of the server.
+rebase-has-merges {} The branch has merge commits, so it cannot be rebased. Merge it in another way.
+rebase-too-long {"most":500} The branch has more than 500 commits, too many to rebase here. Merge it in another way.
 ref-busy {} Somebody else is changing this branch or tag. Try again in a moment.
 ref-changed-twice {} One ref cannot be changed twice at once.
 ref-reserved {} Only the server itself changes refs of this name.
@@ -156,6 +272,15 @@ repository-archived {} The repository is archived. Unarchive it first.
 repository-empty {} The repository is empty.
 repository-renamed {} The repository has another name now.
 request-too-slow {} The request took too long to arrive.
+review-empty {} Write something, or comment on a line. Only an approval can do without.
+review-stays {} A submitted review cannot be deleted. It can be dismissed.
+review-submitted {} This review was submitted already.
+review-without-verdict {} Only a submitted review that approves or asks for changes can be dismissed.
+reviews-open {} Somebody who was asked for a review has not given one yet.
+rule-exists {} There is a rule for this name or pattern already. Change that one.
+rule-not-enforced {"field":"require_signed_commits"} Blood Source cannot enforce require_signed_commits yet, so nothing was saved. Switch it off or leave it out.
+same-branches {} A merge request needs two different branches.
+secret-key-unusable {} The server cannot keep secrets, because its key for them is missing or damaged. An administrator can find the reason with blood-source doctor.
 server-failed {} The server could not do this. Its log says why.
 server-mistake {} The server made a mistake.
 server-stopping {} The server is stopping.
@@ -166,8 +291,12 @@ sign-in-again {} You signed in a while ago. Sign in again, then you can do this.
 sign-in-first {} Sign in first.
 tag-exists {} There is a tag of this name already.
 tag-in-the-way {} Another tag is in the way. If one is called "fix", no other can begin with "fix/".
+text-too-long {"field":"body","most":255} The text is longer than 255 bytes.
 text-too-long {"field":"description","most":255} The description is longer than 255 bytes.
+text-too-long {"field":"line-comment","most":255} The comment is longer than 255 bytes.
+text-too-long {"field":"review","most":255} The review is longer than 255 bytes.
 text-too-long {"field":"website","most":255} The website is longer than 255 bytes.
+title-missing {} A title is needed.
 token-name-taken {} There is a token with this name already.
 token-scope-missing {"scope":"read:activitypub"} The token needs the scope read:activitypub.
 token-scope-missing {"scope":"read:admin"} The token needs the scope read:admin.
@@ -188,10 +317,23 @@ token-scope-missing {"scope":"write:package"} The token needs the scope write:pa
 token-scope-missing {"scope":"write:repository"} The token needs the scope write:repository.
 token-scope-missing {"scope":"write:user"} The token needs the scope write:user.
 too-many {"what":"agents","most":50} There can be at most 50 agents.
+too-many {"what":"board-columns","most":50} There can be at most 50 columns.
 too-many {"what":"email-addresses","most":50} There can be at most 50 email addresses.
+too-many {"what":"labels","most":50} There can be at most 50 labels.
+too-many {"what":"pinned-issues","most":50} There can be at most 50 pinned issues.
+too-many {"what":"pinned-merge-requests","most":50} There can be at most 50 pinned merge requests.
+too-many {"what":"review-comments","most":50} There can be at most 50 comments in one request.
+too-many {"what":"webhooks","most":50} There can be at most 50 webhooks in one place.
 too-many-attempts {"seconds":7} Too many failed attempts. Try again in 7 seconds.
+too-many-checks {"most":1000} One commit can have at most 1000 different contexts.
 too-many-files {} At most 50 files can be asked for at once.
 took-too-long {} This took too long. Ask for less at once, or try again.
+update-method-off {} Updating by rebase is not allowed here, so it cannot be offered first.
+usual-method-off {} The way to merge that is offered first has to be one that is allowed.
+webhook-event-unknown {"event":"wiki"} Blood Source has no event wiki, so nothing was saved. Leave it out.
+webhook-internal {"host":"localhost"} localhost leads to an internal address, and webhooks may not go there. An administrator can allow it with webhooks.allowed_hosts.
+webhook-kind-unknown {"kind":"telegram"} Blood Source has no webhooks of the type telegram. It has forgejo, gitea and gogs.
+webhook-nothing-to-test {} There is no repository yet that this webhook would hear of, so there is nothing to test it with.
 wrong-account-kind {} This is not possible for this kind of account.
 wrong-kind {} This exists, but it is of another kind, for example a file where a directory was asked for.
 wrong-password {} The name or the password is wrong.

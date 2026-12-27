@@ -1,0 +1,76 @@
+/// The way out: looking up names, sending, and how much goes to one host at the same time. Tests put a
+/// layer of their own in its place.
+namespace bs.hooks
+
+pub shareable service Wire {
+    /// The internal hosts that webhooks may reach all the same.
+    fn allowed() -> bs.config.Hosts;
+    /// All addresses of a name.
+    fn look_up(host: str, limit_ms: u32) -> Vec<std.sys.IpAddr> fails { copenssl.Failure };
+    fn send(request: copenssl.Request, limits: copenssl.Limits) -> copenssl.Reply fails { copenssl.Failure };
+    /// Takes a turn at `host` at the time `now`, or answers that it is not the time for that: too many are
+    /// at it, or it did not answer a moment ago. The latter does not hold up who is in a `hurry`, because a
+    /// person waits for it. After a turn, call `leave`.
+    fn enter(host: str, now: i64, hurry: bool) -> bool;
+    /// `answered` is whether anything came back, whatever it was.
+    fn leave(host: str, now: i64, answered: bool);
+}
+
+/// How long to wait before something is tried again. In `blood-source` it is always [[Pace.Usual]].
+pub shareable service Pace {
+    fn wait(ms: i64) -> i64;
+}
+
+pub layer Pace.Usual: Pace {
+    fn wait(ms: i64) -> i64 { ms }
+}
+
+/// How many deliveries go to one host at the same time. Fewer than there are threads for them, so that a
+/// host that never answers leaves some for the others.
+priv const AT_ONCE: u64 = 2
+/// How long a host that did not answer is left alone. Many deliveries to it would otherwise keep a thread
+/// busy all the time.
+priv const REST_MS: i64 = 30_000
+
+/// A host that somebody is at, or that did not answer the last time.
+priv struct Turn { host: str, busy: u64, silent_at: Option<i64> }
+
+/// One for the whole server.
+pub layer Wire.Real(hosts: bs.config.Hosts): Wire needs { copenssl.Sys, Pace } {
+    let turns: std.sync.Shared<std.sync.Mutex<Vec<Turn>>> = new_turns()
+    defer drop_turns(move turns)
+
+    fn allowed() -> bs.config.Hosts { hosts.clone() }
+    fn look_up(host: str, limit_ms: u32) -> Vec<std.sys.IpAddr> fails { copenssl.Failure } { copenssl.look_up(host, limit_ms)? }
+    fn send(request: copenssl.Request, limits: copenssl.Limits) -> copenssl.Reply fails { copenssl.Failure } { copenssl.send(request, .None, limits)? }
+    fn enter(host: str, now: i64, hurry: bool) -> bool {
+        let rest = Pace.wait(REST_MS)
+        turns.with_mutex({ mut all => take_turn(mut all, host, now, hurry, rest) })
+    }
+    fn leave(host: str, now: i64, answered: bool) { turns.with_mutex({ mut all => give_back(mut all, host, now, answered) }) }
+}
+
+priv fn take_turn(mut all: Vec<Turn>, host: str, now: i64, hurry: bool, rest: i64) -> bool {
+    for i in 0..all.len() {
+        if all[i].host != host { continue }
+        if all[i].busy >= AT_ONCE { return false }
+        if all[i].silent_at is .Some(at) && !hurry && (all[i].busy > 0 || (now >= at && now - at < rest)) { return false }
+        all[i].busy += 1
+        return true
+    }
+    all.push(Turn { host: host.clone(), busy: 1, silent_at: .None })
+    true
+}
+
+priv fn give_back(mut all: Vec<Turn>, host: str, now: i64, answered: bool) {
+    for i in 0..all.len() {
+        if all[i].host != host { continue }
+        if all[i].busy > 0 { all[i].busy -= 1 }
+        all[i].silent_at = if answered { .None } else { .Some(now) }
+    }
+    // What was silent a day ago says nothing any more, and its host may never be asked again.
+    all.retain({ t => t.busy > 0 || (t.silent_at is .Some(at) && now - at < bs.db.DAY) })
+}
+
+priv fn new_turns() -> std.sync.Shared<std.sync.Mutex<Vec<Turn>>> { std.sync.Shared.new_mutex<Vec<Turn>>([]) }
+priv fn drop_turns(move b: std.sync.Shared<std.sync.Mutex<Vec<Turn>>>) { std.sync.Shared.release_mutex(move b) }

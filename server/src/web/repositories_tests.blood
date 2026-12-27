@@ -39,15 +39,22 @@ priv fn settle_village(db: bs.store.Handle, data: str) -> Village needs { Machin
     Village { town: t, dave, erin, narrow }
 }
 
-/// A repository of Bob with one file, a branch and a tag with slashes in their names, and Dave and Erin.
+/// A repository of Bob with one file, a branch and a tag with slashes in their names, Dave and Erin, and an
+/// issue that is on the board.
 priv fn furnish(t: Town, name: str, is_private: bool) needs { Machine } fails { http.RouteConflict } {
     let _ = expect(t, t.bob, "POST", "/api/v1/user/repos", "{\"name\":\"$name\",\"private\":$is_private}", 201)?
     let one = "/api/v1/repos/bob/$name"
     let _ = expect(t, t.bob, "POST", "$one/contents/dir/a.txt", r#"{"content":"b25lCg=="}"#, 201)?
     let _ = expect(t, t.bob, "POST", "$one/branches", r#"{"new_branch_name":"side/x"}"#, 201)?
     let _ = expect(t, t.bob, "POST", "$one/tags", r#"{"tag_name":"rel/1"}"#, 201)?
+    // Merge requests: number 1 is open, from `topic`.
+    let _ = expect(t, t.bob, "POST", "$one/contents/topic.txt", r#"{"content":"b25lCg==","new_branch":"topic"}"#, 201)?
+    let _ = expect(t, t.bob, "POST", "$one/pulls", r#"{"title":"Topic","base":"main","head":"topic"}"#, 201)?
     let _ = expect(t, t.bob, "PUT", "$one/collaborators/dave", r#"{"permission":"read"}"#, 204)?
     let _ = expect(t, t.bob, "PUT", "$one/collaborators/erin", r#"{"permission":"write"}"#, 204)?
+    // Number 2 is an issue with a card.
+    let _ = expect(t, t.bob, "POST", "$one/issues", r#"{"title":"One"}"#, 201)?
+    let _ = expect(t, t.bob, "PUT", "/api/blood-source/v1/repos/bob/$name/board/cards/2", r#"{"column":-1}"#, 200)?
 }
 
 /// Of `one\n`, which is the file in each of them.
@@ -75,8 +82,6 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 
         ("GET /topics", 200, 200, 200, 200),
         ("GET /languages", 200, 200, 200, 200),
-        ("GET /forks", 200, 200, 200, 200),
-        ("POST /forks", 401, 422, 422, 422),
         ("GET /subscription", 401, 404, 404, 404),
         ("GET /stargazers", 200, 200, 200, 200),
         ("GET /subscribers", 200, 200, 200, 200),
@@ -116,6 +121,24 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /raw/{kind}/{rest}", 200, 200, 200, 200),
         ("GET /media/{kind}/{rest}", 200, 200, 200, 200),
 
+        // Merge requests. What the body asks for cannot be opened, and the author is Bob.
+        ("GET /pulls", 200, 200, 200, 200),
+        ("POST /pulls", 401, 422, 422, 422),
+        ("GET /pulls/pinned", 200, 200, 200, 200),
+        ("GET /pulls/{index}", 200, 200, 200, 200),
+        ("PATCH /pulls/{index}", 401, 403, 201, 201),
+        ("GET /pulls/{index}/{head}", 200, 200, 200, 200),
+        // No merge request brought this commit.
+        ("GET /commits/{ref}/pull", 404, 404, 404, 404),
+        ("GET /pulls/{index}/commits", 200, 200, 200, 200),
+        ("GET /pulls/{index}/files", 200, 200, 200, 200),
+        ("GET /pulls/{index}/merge", 404, 404, 404, 404),
+        ("POST /pulls/{index}/merge", 401, 403, 200, 200),
+        ("DELETE /pulls/{index}/merge", 401, 403, 404, 404),
+        ("POST /pulls/{index}/update", 401, 403, 200, 200),
+        ("DELETE /pulls/{index}/branch", 401, 403, 204, 204),
+        ("POST /pulls/{index}/branch", 401, 403, 409, 409),
+
         ("GET /last-commits", 200, 200, 200, 200),
         ("GET /blame", 200, 200, 200, 200),
         ("GET /licences", 200, 200, 200, 200),
@@ -129,6 +152,122 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /diff-file", 422, 422, 422, 422),
         ("GET /file-lines", 422, 422, 422, 422),
 
+        // Reviews. There is no merge request 7 here. What they answer with one is in tests/reviews/run.py.
+        ("GET /reviewers", 401, 403, 200, 200),
+        ("GET /pulls/{index}/reviews", 404, 404, 404, 404),
+        ("POST /pulls/{index}/reviews", 401, 404, 404, 404),
+        ("GET /pulls/{index}/reviews/{id}", 404, 404, 404, 404),
+        ("POST /pulls/{index}/reviews/{id}", 401, 404, 404, 404),
+        ("PUT /pulls/{index}/reviews/{id}", 401, 404, 404, 404),
+        ("PATCH /pulls/{index}/reviews/{id}", 401, 404, 404, 404),
+        ("DELETE /pulls/{index}/reviews/{id}", 401, 404, 404, 404),
+        ("GET /pulls/{index}/reviews/{id}/comments", 404, 404, 404, 404),
+        ("POST /pulls/{index}/reviews/{id}/comments", 401, 404, 404, 404),
+        ("GET /pulls/{index}/reviews/{id}/comments/{comment}", 404, 404, 404, 404),
+        ("DELETE /pulls/{index}/reviews/{id}/comments/{comment}", 401, 404, 404, 404),
+        ("POST /pulls/{index}/reviews/{id}/dismissals", 401, 404, 404, 404),
+        ("POST /pulls/{index}/reviews/{id}/undismissals", 401, 404, 404, 404),
+        ("GET /pulls/{index}/reviews/{id}/revisions", 404, 404, 404, 404),
+        ("POST /pulls/{index}/requested_reviewers", 401, 404, 404, 404),
+        ("DELETE /pulls/{index}/requested_reviewers", 401, 404, 404, 404),
+        ("POST /pulls/{index}/comments/{id}/replies", 401, 404, 404, 404),
+        ("POST /pulls/comments/{id}/resolve", 401, 404, 404, 404),
+        ("POST /pulls/comments/{id}/unresolve", 401, 404, 404, 404),
+        ("GET /pulls/{index}/conversations", 404, 404, 404, 404),
+        ("POST /pulls/{index}/conversations", 401, 404, 404, 404),
+        ("POST /pulls/{index}/conversations/{id}/replies", 401, 404, 404, 404),
+        ("POST /pulls/{index}/conversations/{id}/resolve", 401, 404, 404, 404),
+        ("POST /pulls/{index}/conversations/{id}/unresolve", 401, 404, 404, 404),
+        ("GET /pulls/{index}/pending-review", 404, 404, 404, 404),
+        ("PUT /pulls/{index}/pending-review", 401, 404, 404, 404),
+        ("POST /pulls/{index}/pending-review", 401, 404, 404, 404),
+        ("DELETE /pulls/{index}/pending-review", 401, 404, 404, 404),
+        ("PATCH /pulls/{index}/line-comments/{id}", 401, 404, 404, 404),
+        ("DELETE /pulls/{index}/line-comments/{id}", 401, 404, 404, 404),
+        ("POST /pulls/{index}/line-comments/{id}/restore", 401, 404, 404, 404),
+        ("GET /pulls/{index}/line-comments/{id}/revisions", 404, 404, 404, 404),
+        ("POST /pulls/{index}/line-comments/{id}/reactions", 401, 404, 404, 404),
+        ("DELETE /pulls/{index}/line-comments/{id}/reactions", 401, 404, 404, 404),
+        // Protected branches. There is no rule `side/x`, and the body has no numbers of rules.
+        ("GET /branch_protections", 401, 403, 403, 200),
+        ("POST /branch_protections", 401, 403, 403, 422),
+        ("POST /branch_protections/priority", 401, 403, 403, 422),
+        // A rule can have this name. There is none.
+        ("GET /branch_protections/priority", 401, 403, 403, 404),
+        ("PATCH /branch_protections/priority", 401, 403, 403, 404),
+        ("DELETE /branch_protections/priority", 401, 403, 403, 404),
+        ("GET /branch_protections/{name}", 401, 403, 403, 404),
+        ("PATCH /branch_protections/{name}", 401, 403, 403, 404),
+        ("DELETE /branch_protections/{name}", 401, 403, 403, 404),
+
+        // Webhooks. There is none, and the body has no address.
+        ("GET /hooks", 401, 403, 403, 200),
+        ("POST /hooks", 401, 403, 403, 422),
+        ("GET /hooks/{id}", 401, 403, 403, 404),
+        ("PATCH /hooks/{id}", 401, 403, 403, 404),
+        ("DELETE /hooks/{id}", 401, 403, 403, 404),
+        ("POST /hooks/{id}/tests", 401, 403, 403, 404),
+        ("GET /hooks/{id}/deliveries", 401, 403, 403, 404),
+        ("GET /hooks/{id}/deliveries/{uuid}", 401, 403, 403, 404),
+        ("POST /hooks/{id}/deliveries/{uuid}/repeat", 401, 403, 403, 404),
+
+        // Checks of commits. One can be reported only by the id of a commit, and this is a branch.
+        ("GET /statuses/{sha}", 200, 200, 200, 200),
+        ("POST /statuses/{sha}", 401, 403, 404, 404),
+        ("GET /commits/{ref}/status", 200, 200, 200, 200),
+        ("GET /commits/{ref}/statuses", 200, 200, 200, 200),
+
+        // Forks. None of these is one.
+        ("GET /forks", 200, 200, 200, 200),
+        ("POST /forks", 401, 202, 202, 202),
+        ("GET /sync_fork", 400, 400, 400, 400),
+        ("POST /sync_fork", 401, 403, 400, 400),
+        ("GET /sync_fork/{branch}", 400, 400, 400, 400),
+        ("POST /sync_fork/{branch}", 401, 403, 400, 400),
+        ("POST /merge-upstream", 401, 403, 400, 400),
+        // The board, references and templates.
+        ("GET /board", 200, 200, 200, 200),
+        ("GET /board/unplaced", 200, 200, 200, 200),
+        ("GET /board/columns/{column}/cards", 200, 200, 200, 200),
+        ("POST /board/columns", 401, 403, 201, 201),
+        ("PUT /board/columns", 401, 403, 200, 200),
+        ("PATCH /board/columns/{column}", 401, 403, 200, 200),
+        ("DELETE /board/columns/{column}", 401, 403, 204, 204),
+        ("PUT /board/cards/{number}", 401, 403, 200, 200),
+        ("DELETE /board/cards/{number}", 401, 403, 204, 204),
+        ("GET /issues/{index}/mentions", 200, 200, 200, 200),
+        ("GET /issues/{index}/brief", 200, 200, 200, 200),
+        ("GET /pulls/{index}/brief", 200, 200, 200, 200),
+        ("POST /rendered", 401, 200, 200, 200),
+        ("GET /templates", 200, 200, 200, 200),
+        // The file is no form. What it answers with one is in tests/templates/run.py.
+        ("POST /templates/filled", 401, 404, 404, 404),
+        ("GET /issue_templates", 200, 200, 200, 200),
+        ("GET /issue_config", 200, 200, 200, 200),
+        ("GET /issue_config/validate", 200, 200, 200, 200),
+        // The same board, as Gitea's projects.
+        ("GET /projects", 200, 200, 200, 200),
+        ("POST /projects", 401, 403, 409, 409),
+        ("GET /projects/{id}", 200, 200, 200, 200),
+        ("PATCH /projects/{id}", 401, 403, 409, 409),
+        ("DELETE /projects/{id}", 401, 403, 409, 409),
+        ("GET /projects/{id}/columns", 200, 200, 200, 200),
+        ("POST /projects/{id}/columns", 401, 403, 201, 201),
+        ("POST /projects/{id}/columns/move", 401, 403, 204, 204),
+        ("GET /projects/{id}/columns/{column_id}", 200, 200, 200, 200),
+        ("PATCH /projects/{id}/columns/{column_id}", 401, 403, 200, 200),
+        ("DELETE /projects/{id}/columns/{column_id}", 401, 403, 204, 204),
+        ("POST /projects/{id}/columns/{column_id}/default", 401, 403, 204, 204),
+        ("GET /projects/{id}/columns/{column_id}/issues", 200, 200, 200, 200),
+        ("POST /projects/{id}/columns/{column_id}/issues/{issue_id}", 401, 403, 201, 201),
+        ("DELETE /projects/{id}/columns/{column_id}/issues/{issue_id}", 401, 403, 204, 204),
+        ("POST /projects/{id}/issues/{issue_id}/move", 401, 403, 204, 204),
+        ("GET /projects/{id}/workflows", 200, 200, 200, 200),
+        ("POST /projects/{id}/workflows", 401, 403, 409, 409),
+        ("GET /projects/{id}/workflows/{workflow_id}", 404, 404, 404, 404),
+        ("PATCH /projects/{id}/workflows/{workflow_id}", 401, 403, 409, 409),
+        ("DELETE /projects/{id}/workflows/{workflow_id}", 401, 403, 409, 409),
+
         // Pages of the interface.
         ("PAGE ", 200, 200, 200, 200),
         ("PAGE /src/{kind}/{rest}", 200, 200, 200, 200),
@@ -141,21 +280,42 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PAGE /compare/{range}", 200, 200, 200, 200),
         ("PAGE /branches", 200, 200, 200, 200),
         ("PAGE /tags", 200, 200, 200, 200),
+        ("PAGE /board", 200, 200, 200, 200),
+        // They lead to the board, for whoever may read it.
+        ("PAGE /projects", 307, 307, 307, 307),
+        ("PAGE /projects/{rest}", 307, 307, 307, 307),
+        // Merge requests. A proposal needs an account and nothing more.
+        ("PAGE /pulls", 200, 200, 200, 200),
+        ("PAGE /pulls/new", 401, 200, 200, 200),
+        ("PAGE /pulls/{index}", 200, 200, 200, 200),
+        ("PAGE /pulls/{index}/commits", 200, 200, 200, 200),
+        ("PAGE /pulls/{index}/files", 200, 200, 200, 200),
+        ("PAGE /issues", 200, 200, 200, 200),
+        ("PAGE /issues/new", 401, 200, 200, 200),
+        ("PAGE /issues/deleted", 401, 403, 403, 200),
+        ("PAGE /issues/{index}", 200, 200, 200, 200),
+        ("PAGE /labels", 200, 200, 200, 200),
+        ("PAGE /milestones", 200, 200, 200, 200),
         ("PAGE /settings", 401, 403, 403, 200),
         ("PAGE /settings/{section}", 401, 403, 403, 200),
+        // There is no webhook.
+        ("PAGE /settings/hooks/{id}", 401, 403, 403, 404),
+        ("PAGE /settings/hooks/{id}/deliveries/{uuid}", 401, 403, 403, 404),
     ]
 }
 
 /// Every field that any of them needs.
 priv const REPOSITORY_BODY: str = r#"{"description":"x","new_owner":"acme","permission":"read","new_branch_name":"more","name":"newer","tag_name":"v2","content":"dHdvCg==",
-    "sha":"5626abf0f72e58d7a153368ba57db4c673c0e171","files":[{"operation":"create","path":"n","content":""}]}"#
+    "sha":"5626abf0f72e58d7a153368ba57db4c673c0e171","files":[{"operation":"create","path":"n","content":""}],
+    "title":"Board","order":[-3,-2,-1],"column":-1,"column_ids":[-3,-2,-1],"column_id":-1,"text":"x","file":"n","answers":[]}"#
 
-/// The line of the table for `r`. An address that ends with a name with slashes has two routes and one line.
+/// The line of the table for `r`. Our addresses about issues are beside those of Forgejo with the same names. An address that ends with a name with slashes has two routes and one line.
 priv fn line_of(r: Route) -> str {
     let parts = r.path.split("/{repo}")
     let rest = parts[1].clone()
     let star = std.bytes.find_byte(rest, 0, rest.len(), '*')
     if star < rest.len() { rest = "${rest[0..star]}{${rest[star + 1..rest.len()]}}" }
+    if is_about_issues(r) && r.path.starts_with("/api/blood-source/") { return "OUR ${http.method_name(r.method)} $rest" }
     "${if r.path.starts_with(bs.web.page.BASE) { "PAGE" } else { http.method_name(r.method) }} $rest"
 }
 
@@ -166,7 +326,7 @@ priv fn is_about_repository(r: Route) -> bool {
 }
 
 /// The address of `r` in the repository `bob/$name`.
-priv fn address_in(name: str, r: Route) -> str {
+priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std.test.Asserts } {
     let last = r.path.split("/")[r.path.split("/").len() - 1].clone()
     let value: str = match last {
         "{branch}" | "*branch" => "side/x",
@@ -177,18 +337,50 @@ priv fn address_in(name: str, r: Route) -> str {
         "*rest" => if r.path.contains("/raw/") || r.path.contains("/media/") || r.path.contains("/blame/") { "side/x/dir/a.txt" } else { "side/x" },
         "*range" => "main...side/x",
         "{id}" => FILE.clone(),
+        "{comment}" => "1000000000001",
         "{section}" => "people",
+        "{head}" => "topic",
         "{archive}" | "*archive" => "side/x.zip",
-        "{sha}" | "*sha" => if r.path.contains("/trees/") || r.path.contains("/commits/") { "side/x" } else { FILE.clone() },
+        "{name}" | "*name" => "side/x",
+        "{sha}" | "*sha" => if r.path.contains("/statuses/") || r.path.contains("/trees/") || r.path.contains("/commits/") { "side/x" } else { FILE.clone() },
         _ => last.clone(),
     }
     // The first route takes the slashes only written like this, and the second one only as they are.
     let written = if last.starts_with("{") { value.replace("/", "%2F") } else { value }
-    let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
+    // Number 1 is a merge request, and 2 an issue.
+    let is_issue = r.path.ends_with("/issues/{index}/brief") || (r.path.ends_with("/{repo}/issues/{index}") && r.path.starts_with(bs.web.page.BASE))
+    let number = if r.id / IDS == REVIEWS { "7" } else if is_issue { "2" } else { "1" }
+    let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{index}/topic", "main/topic").replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
+        .replace("{index}", number).replace("/{id}", "/1000000000001").replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{ref}", "side%2Fx")
+    // The board. The numbers below 0 are the columns that every board begins with.
+    let (its_id, issue) = ids_in(t, name)
+    let column = if r.path.contains("/issues/") { "-1" } else { "-2" }
+    path = path.replace("{column_id}", column).replace("{column}", column).replace("{number}", "2").replace("{issue_id}", "$issue").replace("{workflow_id}", "1")
+    if r.path.contains("/projects/") { path = path.replace("/projects/$FILE", "/projects/$its_id").replace("/projects/1000000000001", "/projects/$its_id").replace("{id}", "$its_id") }
     if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }
 }
 
+@derive(Copy, sql.Row)
+priv struct Ids { repository: i64, issue: i64 }
+
+/// The ids of the repository `bob/$name` and of its issue, or others if there is none.
+priv fn ids_in(t: Town, name: str) -> (i64, i64) needs { csqlite.Sys, std.test.Asserts } {
+    let found = provide { bs.store.Database(t.db) } {
+        try { bs.work.first<Ids>(sql"SELECT r.id AS repository, i.id AS issue FROM repositories r JOIN issues i ON i.repository_id = r.id AND i.is_merge = 0 WHERE r.name = $name")? } catch {
+            e => {
+                std.test.fail_msg(e.code().said().message)
+                .None
+            },
+        }
+    }
+    if found is .Some(ids) { (ids.repository, ids.issue) } else { (1, 1) }
+}
+
 priv fn is_reading(r: Route) -> bool { r.method is .Get }
+
+/// The address of `r` and what is sent there. Issues have tables and texts of their own, in issues_tests.blood.
+priv fn place_of(t: Town, name: str, r: Route) -> str needs { Machine } fails { http.RouteConflict } { if is_about_issues(r) { issue_address(t, name, r)? } else { address_in(t, name, r) } }
+priv fn body_for(r: Route) -> str { if is_reading(r) { "" } else if is_about_issues(r) { issue_body(r) } else { REPOSITORY_BODY.clone() } }
 
 test "every address of a repository has a decision about everybody" {
     provide { TestMachine } {
@@ -197,62 +389,68 @@ test "every address of a repository has a decision about everybody" {
         let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
         defer bs.store.Store.close(move store)
         let v = settle_village(store.handle(), tmp.join("data")?)?
-        let t = v.town
-
-        let table = repository_decisions()
-        let wrong: Vec<str> = []
-        let ours = [r.clone() for r in all_routes() if is_about_repository(r)]
-        for r in ours {
-            let name = line_of(r)
-            let method = http.method_name(r.method)
-            let .Some((_, for_stranger, for_reader, for_writer, for_admin)) = table.find({ d => d.0 == name }) else {
-                wrong.push("$name has no line")
-                continue
-            }
-            let body = if is_reading(r) { "" } else { REPOSITORY_BODY.clone() }
-            // Not one byte says that there is something.
-            let never = send(t, stranger(), method, address_in("never", r), body)?
-            if never.status != 404 { wrong.push("$name answers ${never.status} for a repository that does not exist") }
-            for (whose, who) in [("a stranger", stranger()), ("Carol", t.carol.clone()), ("a token for another repository", v.narrow.clone()), ("the agent", t.bot.clone())] {
-                let got = send(t, who, method, address_in("vault", r), body)?
-                if got.status != 404 || got.text() != never.text() { wrong.push("$name tells $whose about a private repository: ${got.status} ${got.text()}") }
-            }
-            // Bob without the scope for repositories. He may know that it is refused, and nothing happens.
-            let got = send(t, t.reader, method, address_in("vault", r), body)?
-            if got.status != 403 { wrong.push("$name answers ${got.status} to a token without the scope: ${got.text()}") }
-
-            for (whose, who, repository, want) in [
-                ("a stranger", stranger(), "square", for_stranger), ("a reader", v.dave.clone(), "vault", for_reader),
-                ("a writer", v.erin.clone(), "vault", for_writer), ("an administrator", t.ada.clone(), "vault", for_admin),
-            ] {
-                // What changes something is tried below, each on a repository of its own.
-                if !is_reading(r) && want < 400 { continue }
-                let got = send(t, who, method, address_in(repository, r), body)?
-                if got.status != want { wrong.push("$name answers ${got.status} to $whose, not $want: ${got.text()}") }
-            }
-        }
-        for (name, _, _, _, _) in table { if !ours.any({ r => line_of(r) == name }) { wrong.push("$name does not exist") } }
-        if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
-        assert wrong.is_empty()
+        check_everybody(v, repository_decisions(), [r.clone() for r in all_routes() if is_about_repository(r) && !is_about_issues(r)])?
     }
 }
 
+/// Asks at each of `ours` as everybody, and compares with `table`, which has a line for each and no more.
+priv fn check_everybody(v: Village, table: Vec<(str, u16, u16, u16, u16)>, ours: Vec<Route>) needs { Machine } fails { http.RouteConflict } {
+    let t = v.town
+    let wrong: Vec<str> = []
+    for r in ours {
+        let name = line_of(r)
+        let method = http.method_name(r.method)
+        let .Some((_, for_stranger, for_reader, for_writer, for_admin)) = table.find({ d => d.0 == name }) else {
+            wrong.push("$name has no line")
+            continue
+        }
+        let body = body_for(r)
+        // Not one byte says that there is something.
+        let never = send(t, stranger(), method, place_of(t, "never", r)?, body)?
+        if never.status != 404 { wrong.push("$name answers ${never.status} for a repository that does not exist") }
+        for (whose, who) in [("a stranger", stranger()), ("Carol", t.carol.clone()), ("a token for another repository", v.narrow.clone()), ("the agent", t.bot.clone())] {
+            let got = send(t, who, method, place_of(t, "vault", r)?, body)?
+            if got.status != 404 || got.text() != never.text() { wrong.push("$name tells $whose about a private repository: ${got.status} ${got.text()}") }
+        }
+        // Bob without the scope for repositories. He may know that it is refused, and nothing happens.
+        let got = send(t, t.reader, method, place_of(t, "vault", r)?, body)?
+        if got.status != 403 { wrong.push("$name answers ${got.status} to a token without the scope: ${got.text()}") }
+
+        for (whose, who, repository, want) in [
+            ("a stranger", stranger(), "square", for_stranger), ("a reader", v.dave.clone(), "vault", for_reader),
+            ("a writer", v.erin.clone(), "vault", for_writer), ("an administrator", t.ada.clone(), "vault", for_admin),
+        ] {
+            // What changes something is tried below, each on a repository of its own.
+            if !is_reading(r) && want < 400 { continue }
+            let got = send(t, who, method, place_of(t, repository, r)?, body)?
+            if got.status != want { wrong.push("$name answers ${got.status} to $whose, not $want: ${got.text()}") }
+        }
+    }
+    for (name, _, _, _, _) in table { if !ours.any({ r => line_of(r) == name }) { wrong.push("$name does not exist") } }
+    if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
+    assert wrong.is_empty()
+}
+
 /// Sends every request that changes a repository, each to one of its own, as the administrator of
-/// the site or as a writer. One test for each, because both together take too long on a slow machine.
-priv fn try_changes(db: bs.store.Handle, data: str, as_admin: bool) needs { Machine } fails { bs.accounts.Problem, http.RouteConflict } {
+/// the site or as a writer. Every `of`th, beginning with number `part`: all in one test take too long.
+priv fn try_changes(db: bs.store.Handle, data: str, about_issues: bool, as_admin: bool, part: u64, of: u64) needs { Machine } fails { bs.accounts.Problem, http.RouteConflict } {
     let v = settle_village(db, data)?
     let t = v.town
     let wrong: Vec<str> = []
     let n: u64 = 0
+    let tried: u64 = 0
+    let table = if about_issues { issue_decisions() } else { repository_decisions() }
     for r in all_routes() {
-        if !is_about_repository(r) || is_reading(r) { continue }
+        if !is_about_repository(r) || is_reading(r) || is_about_issues(r) != about_issues { continue }
         let name = line_of(r)
-        let .Some((_, _, _, for_writer, for_admin)) = repository_decisions().find({ d => d.0 == name }) else { continue }
+        let .Some((_, _, _, for_writer, for_admin)) = table.find({ d => d.0 == name }) else { continue }
         let (who, want) = if as_admin { (t.ada.clone(), for_admin) } else { (v.erin.clone(), for_writer) }
         if want >= 400 { continue }
         n += 1
-        furnish(t, "own-$n", true)?
-        let got = send(t, who, http.method_name(r.method), address_in("own-$n", r), REPOSITORY_BODY)?
+        if n % of != part { continue }
+        tried += 1
+        if about_issues { furnish_issues(t, "own-$n", true)? } else { furnish(t, "own-$n", true)? }
+        let got = send(t, who, http.method_name(r.method), place_of(t, "own-$n", r)?, body_for(r))?
         if got.status != want { wrong.push("$name answers ${got.status}, not $want: ${got.text()}") }
         // What was given to `acme` or got another name would be in the way of the next one.
         if r.path.ends_with("{repo}") || r.path.ends_with("/transfer") {
@@ -260,7 +458,7 @@ priv fn try_changes(db: bs.store.Handle, data: str, as_admin: bool) needs { Mach
         }
     }
     if !wrong.is_empty() { std.test.fail_msg(std.text.join(wrong, "\n")) }
-    assert wrong.is_empty() && n > 9
+    assert wrong.is_empty() && tried > 4
 }
 
 test "what is hidden and what is missing are the same bytes" {
@@ -289,23 +487,73 @@ test "what is hidden and what is missing are the same bytes" {
     }
 }
 
-test "a writer can change what writers may" {
+test "a writer can change what writers may, part 1 of 3" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web")?
         defer { tmp.close()? }
         let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
         defer bs.store.Store.close(move store)
-        try_changes(store.handle(), tmp.join("data")?, false)?
+        try_changes(store.handle(), tmp.join("data")?, false, false, 0, 3)?
     }
 }
 
-test "an administrator can change everything" {
+test "a writer can change what writers may, part 2 of 3" {
     provide { TestMachine } {
         let tmp = std.r#test.TempDir.with_prefix("web")?
         defer { tmp.close()? }
         let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
         defer bs.store.Store.close(move store)
-        try_changes(store.handle(), tmp.join("data")?, true)?
+        try_changes(store.handle(), tmp.join("data")?, false, false, 1, 3)?
+    }
+}
+
+test "a writer can change what writers may, part 3 of 3" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        try_changes(store.handle(), tmp.join("data")?, false, false, 2, 3)?
+    }
+}
+
+test "an administrator can change everything, part 1 of 4" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        try_changes(store.handle(), tmp.join("data")?, false, true, 0, 4)?
+    }
+}
+
+test "an administrator can change everything, part 2 of 4" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        try_changes(store.handle(), tmp.join("data")?, false, true, 1, 4)?
+    }
+}
+
+test "an administrator can change everything, part 3 of 4" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        try_changes(store.handle(), tmp.join("data")?, false, true, 2, 4)?
+    }
+}
+
+test "an administrator can change everything, part 4 of 4" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        try_changes(store.handle(), tmp.join("data")?, false, true, 3, 4)?
     }
 }
 
