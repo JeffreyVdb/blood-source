@@ -168,3 +168,31 @@ test "labels of an organisation are named to those who may see it" {
         let _ = page_of(t, t.carol, "/org/hidden/settings/labels", 404)?
     }
 }
+
+test "a box in a text is ticked where it was seen, or not at all" {
+    provide { TestMachine } {
+        let tmp = std.r#test.TempDir.with_prefix("web")?
+        defer { tmp.close()? }
+        let store = bs.store.open(tmp.join("data")?, .{ readers: 1 })?
+        defer bs.store.Store.close(move store)
+        let v = settle_village(store.handle(), tmp.join("data")?)?
+        let t = v.town.clone()
+        // The first one is in code, so it is none.
+        let text = r#""```\n- [ ] code\n```\n\n- [ ] one\n- [ ] two""#
+        let _ = expect(t, v.dave, "POST", "$VAULT/issues", "{\"title\":\"List\",\"body\":$text}", 201)?
+        let place = "$OWN_VAULT/issues/2/tick"
+        let _ = expect(t, stranger(), "POST", place, r#"{"task":1,"done":true,"content_version":1}"#, 404)?
+        let after = expect(t, v.dave, "POST", place, r#"{"task":1,"done":true,"content_version":1}"#, 200)?
+        assert after.contains(r#"- [ ] code\n```\n\n- [ ] one\n- [x] two"#) && field(after, "version") == "2"
+        // Somebody who saw the older text, a box that is not there, and somebody who may not.
+        for body in [r#"{"task":0,"done":true,"content_version":1}"#, r#"{"task":2,"done":true,"content_version":2}"#, r#"{"task":-1,"done":true,"content_version":2}"#] {
+            assert expect(t, v.dave, "POST", place, body, 409)?.contains("\"code\":\"outdated\"")
+        }
+        let _ = expect(t, v.erin, "POST", place, r#"{"task":0,"done":true,"content_version":2}"#, 200)?
+        let _ = expect(t, t.bob, "POST", "$VAULT/issues/1/comments", r#"{"body":"- [x] his"}"#, 201)?
+        let comments = (try std.json.decode<Vec<Numbered>>(expect(t, t.bob, "GET", "$VAULT/issues/1/comments", "", 200)?)).ok() ?? []
+        let theirs = "$OWN_VAULT/issues/comments/${comments[0].id}/tick"
+        let _ = expect(t, v.dave, "POST", theirs, r#"{"task":0,"done":false,"content_version":1}"#, 403)?
+        assert expect(t, t.bob, "POST", theirs, r#"{"task":0,"done":false,"content_version":1}"#, 200)?.contains("- [ ] his")
+    }
+}

@@ -51,6 +51,8 @@ priv const OWN_COMMENT_REVISIONS: u32 = 68
 priv const OWN_UNDELETE_COMMENT: u32 = 69
 priv const OWN_CHOICES: u32 = 70
 priv const OWN_FIND: u32 = 71
+priv const OWN_TICK: u32 = 72
+priv const OWN_TICK_COMMENT: u32 = 73
 
 /// The addresses of comments that older clients use are this much higher.
 priv const OLDER: u32 = 100
@@ -125,6 +127,9 @@ pub fn routes() -> Vec<bs.web.Route> {
         bs.web.Route { method: .Patch, path: "$own/issues/comments/{id}", id: OWN_CHANGE_COMMENT, policy },
         bs.web.Route { method: .Get, path: "$own/issues/comments/{id}/revisions", id: OWN_COMMENT_REVISIONS },
         bs.web.Route { method: .Post, path: "$own/issues/comments/{id}/undelete", id: OWN_UNDELETE_COMMENT },
+        // Ticks a box in the text, or takes the tick away. The boxes are counted from 0, as `data-task` in the HTML.
+        bs.web.Route { method: .Post, path: "$own/issues/{index}/tick", id: OWN_TICK },
+        bs.web.Route { method: .Post, path: "$own/issues/comments/{id}/tick", id: OWN_TICK_COMMENT },
         // What an issue can have, for the menus of a page. `type=pulls` for merge requests.
         bs.web.Route { method: .Get, path: "$own/issue-choices", id: OWN_CHOICES },
         // Issues and merge requests with the words of `q` in their title, or whose number begins like it.
@@ -609,7 +614,7 @@ priv fn own_comment(c: bs.issues.Comment, r: bs.repositories.Repository, site: s
     }
 }
 
-priv fn on_own(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal } {
+priv fn on_own(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let site = bs.web.site_url(call)
     let (who, repository) = (at.who.clone(), at.it.id)
     match id {
@@ -647,6 +652,20 @@ priv fn on_own(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Serv
             let found = bs.web.from_work(try bs.issues.Issues.alike(who, repository, bs.accounts.tidy_text(call.query("q") ?? "", 200), 8))?
             bs.web.reply_json(mut call, 200, FoundIssues { issues: [bs.web.page.issues.brief_shape(b) for b in found] })?
         },
+        OWN_TICK => {
+            let _ = bs.web.repository_at(call, .Discuss)?
+            let t = bs.web.read_json<Tick>(mut call)?
+            let was = bs.web.from_work(try bs.issues.Issues.get(who, repository, index(call)?))?
+            let change = bs.issues.Change { body: .Some(ticked(was.body, t)?), version: .Some(t.content_version) }
+            bs.web.reply_json(mut call, 200, own_issue(bs.web.from_work(try bs.issues.Issues.change(who, repository, was.number, change))?, site)?)?
+        },
+        OWN_TICK_COMMENT => {
+            let _ = bs.web.repository_at(call, .Discuss)?
+            let t = bs.web.read_json<Tick>(mut call)?
+            let was = bs.web.from_work(try bs.issues.Issues.read_comment(who, repository, bs.web.number(call, "id")?))?
+            let c = bs.web.from_work(try bs.issues.Issues.change_comment(who, repository, was.id, ticked(was.body, t)?, .Some(t.content_version)))?
+            bs.web.reply_json(mut call, 200, own_comment(c, at.it, site)?)?
+        },
         OWN_REVISIONS | OWN_COMMENT_REVISIONS => {
             let on: bs.issues.On = if id == OWN_REVISIONS { .Issue(index(call)?) } else { .Comment(bs.web.number(call, "id")?) }
             let all = bs.web.from_work(try bs.issues.Issues.revisions(who, repository, on))?
@@ -657,6 +676,16 @@ priv fn on_own(mut call: httpd.Call, id: u32, at: bs.web.At) needs { bs.web.Serv
         },
         _ => (),
     }
+}
+
+/// The version is that of the text in which somebody saw the box.
+@derive(std.Json, Copy)
+priv struct Tick { task: i64, done: bool, content_version: i64 }
+
+/// The text with the box ticked or not. A box that is not there is one of an older version.
+priv fn ticked(text: str, t: Tick) -> str fails { bs.web.Refusal } {
+    let found: Option<str> = if t.task < 0 { .None } else { markdown.ticked(text, t.task.to_u64(), t.done) }
+    if found is .Some(new) { new.clone() } else { fail bs.web.refuse(409, .Outdated { what: .Text }) }
 }
 
 @derive(std.Json)
