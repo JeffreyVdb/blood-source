@@ -70,7 +70,7 @@ pub layer Kinds.Live(db: bs.store.Handle): Kinds needs { Tools, More } {
     fn work(w: Work) -> Outcome { do_own(w) ?? More.work(w, db) }
 }
 
-/// Kinds that only a program for tests has: see `testing/task_server.blood`. In `blood-source` it is
+/// Kinds that only a program for tests has: see `server/src/testing/server.blood`. In `blood-source` it is
 /// always [[More.None]].
 pub shareable service More {
     fn all() -> Vec<Kind>;

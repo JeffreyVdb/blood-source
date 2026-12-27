@@ -1,0 +1,69 @@
+"""Runs external suites for scripts/check: two at a time, and those that need the machine for themselves alone.
+
+    python3 -I scripts/lib/run_suites.py BINARY suite...
+
+The output of a suite comes in one piece when it is over. All of them run, also when one fails, and the
+last lines say which did. WEB_FILES names files for tests/web. Python's standard library only.
+"""
+
+import os
+import subprocess
+import sys
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+SIDE_BY_SIDE = 2
+
+# Suites that nothing may run beside. Everything else mostly waits: for kills, time limits and its own server.
+ALONE = {
+    "crash": "commits and kills without a pause, and counts what it got done",
+    "git": "moves hundreds of megabytes, and has limits on time and memory",
+    "httpd": "opens a thousand connections and measures",
+    "merges": "kills hundreds of times, fills a disk, and counts what it got done",
+    "ops": "kills and backs up without a pause, eight files at once, and counts what it got done",
+    "web": "has a browser, and limits on time",
+}
+
+printing = threading.Lock()
+
+
+def say(*words):
+    print(*words, flush=True)
+
+
+def run(suite, binary):
+    words = [sys.executable, f"tests/{suite}/run.py"]
+    if os.access(binary, os.X_OK):
+        words.append(binary)
+    if suite == "web":
+        words += os.environ.get("WEB_FILES", "").split()
+    began = time.monotonic()
+    done = subprocess.run(words, cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    seconds = time.monotonic() - began
+    with printing:
+        say(f"--- tests/{suite}/run.py")
+        sys.stdout.buffer.write(done.stdout)
+        if done.stdout and not done.stdout.endswith(b"\n"):
+            sys.stdout.buffer.write(b"\n")
+        say(f"    {suite}: {'ok' if done.returncode == 0 else f'FAILED with exit code {done.returncode}'} in {seconds:.0f} s")
+    return done.returncode == 0
+
+
+def main():
+    binary, *suites = sys.argv[1:]
+    if not suites:
+        sys.exit("run_suites: no suites")
+    alone = [s for s in suites if s in ALONE]
+    beside = [s for s in suites if s not in ALONE]
+    failed = [s for s in alone if not run(s, binary)]
+    with ThreadPoolExecutor(SIDE_BY_SIDE) as pool:
+        failed += [s for s, ok in zip(beside, pool.map(lambda s: run(s, binary), beside)) if not ok]
+    say(f"{len(suites)} suites, {len(failed)} failed" + (f": {' '.join(failed)}" if failed else ""))
+    sys.exit(1 if failed else 0)
+
+
+if __name__ == "__main__":
+    main()

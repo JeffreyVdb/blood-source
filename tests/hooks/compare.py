@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""What a real Forgejo or Gitea sends for the steps of steps.py, beside what we send. Needs podman and a built hook_server.
+"""What a real Forgejo or Gitea sends for the steps of steps.py, beside what we send. Needs podman.
 
     tests/hooks/compare.py record forgejo|gitea    plays the steps there, and writes what came to build/hooks-forgejo.json
     tests/hooks/compare.py with forgejo|gitea      plays them on ours, and prints where that differs from the file
@@ -9,7 +9,6 @@ Nothing here runs in CI. It looks at what a running server sends, and at none of
 
 import http.client
 import json
-import os
 import re
 import secrets
 import subprocess
@@ -22,10 +21,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from accounts import run as accounts  # noqa: E402
 from git.world import World, environment, free_port  # noqa: E402
 from hooks.steps import Play  # noqa: E402
+from programs import helper  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 IMAGES = {"forgejo": "codeberg.org/forgejo/forgejo:17.0.5-rootless", "gitea": "docker.gitea.com/gitea:28.5.0-rootless"}
-SERVER = ROOT / "build" / "helpers" / "hook_server"
 PEOPLE = ("ada", "bob", "carol", "dave")
 
 
@@ -232,7 +231,7 @@ def main():
             kept.write_text(json.dumps(plain(play.steps), indent=1, ensure_ascii=False))
             print(f"{sum(map(len, play.steps.values()))} payloads of {len(play.steps)} steps in {kept}")
         else:
-            accounts.BINARY = Path(os.environ.get("BLOOD_SOURCE_HOOK_SERVER", SERVER)).resolve()
+            accounts.BINARY = Path(helper("test_server"))
             w = World(top, people=PEOPLE, config=LOCAL, ssh=False)
             try:
                 w.start(BLOOD_SOURCE_TEST_PACE="600")

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds the helper programs used by external tests against scripts/sysroot, so link_desk works on
-# both the host and Enterprise Linux 9 and all of them share one incremental database.
+# Builds test_programs, all the programs that external tests need beside blood-source, in one file. It
+# does what the name says under which it is started: tests/programs.py makes the names. It is linked
+# against scripts/sysroot, so that it works here and on Enterprise Linux 9.
 #
 #   scripts/build-helpers [--target linux-x64|linux-arm64] [--dir DIR]
 set -euo pipefail
@@ -51,15 +52,7 @@ mv "$build_dir/cc/$target/clang.$$" "$build_dir/cc/$target/clang"
 unset BLOOD_LTO BLOOD_PGO_USE BLOOD_PGO_GENERATE BLOOD_KEEP_SYMS BLOOD_EMIT_RELOCS
 export BLOOD_NO_RELR=1 BLOOD_CC="$build_dir/cc/$target/clang" BLOOD_CPU=$cpu
 cd "$root"
-for spec in \
-    "link_desk:bs.testing.link_desk.main" \
-    "store_writer:bs.testing.store_writer.main" \
-    "oidc_client:bs.testing.oidc_client.main" \
-    "repository_writer:bs.testing.repository_writer.main" \
-    "hook_server:bs.testing.hook_server.main" \
-    "task_server:bs.testing.task_server.main"; do
-    name=${spec%%:*}
-    entry=${spec#*:}
-    blood --frozen --db "$build_dir/db/helpers-$target" build --target "$target" "$entry" -o "$out_dir/$name"
-    say "$out_dir/$name ($(stat -c %s "$out_dir/$name") bytes)"
-done
+# The store of scripts/build: most of it is the server, which is not compiled again after a release build.
+out=$out_dir/test_programs
+blood --frozen --db "$build_dir/db/$target" build --target "$target" --release bs.testing.programs.main -o "$out"
+say "$out ($(stat -c %s "$out") bytes)"
