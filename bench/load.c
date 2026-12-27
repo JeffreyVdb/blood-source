@@ -1,0 +1,211 @@
+// Asks for page views and notes how long each one takes.
+//
+//   load PORT CONNECTIONS SECONDS VIEWS PLAN HEADERS
+//
+// PLAN has one page view on each line: a name, a tab, and the addresses of its requests with blanks
+// between them, each as STATUS:PATH. They are asked one after the other over one connection that stays
+// open, and the lines are taken in order, by whichever connection is free, and again from the first when
+// all were taken. It ends after VIEWS views or SECONDS, whichever comes first; 0 is no limit. HEADERS is a
+// file with lines to send with each request.
+//
+// Plain blocking sockets, one thread for each connection: it has to use little itself.
+#include <arpa/inet.h>
+#include <errno.h>
+#include <netinet/tcp.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { MOST = 16, MOST_VIEWS = 1 << 15, BUFFER = 1 << 18 };
+typedef struct { char *name; int count; char *request[MOST]; size_t length[MOST]; int status[MOST]; } View;
+typedef struct { int view; double ms; } Took;
+typedef struct { pthread_t thread; Took *took; size_t count, room; unsigned long long bytes; } Worker;
+
+static View *views;
+static int port, view_count;
+static long limit;
+static double end_at;
+static atomic_long next;
+
+static double now(void) {
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return t.tv_sec * 1e3 + t.tv_nsec / 1e6;
+}
+
+static void die(const char *what, const char *where) {
+    fprintf(stderr, "load: %s: %.200s\n", what, where);
+    exit(1);
+}
+
+static int dial(void) {
+    struct sockaddr_in to = {.sin_family = AF_INET, .sin_port = htons(port), .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    int s = socket(AF_INET, SOCK_STREAM, 0), on = 1;
+    if (s < 0 || connect(s, (struct sockaddr *)&to, sizeof to)) die("connect", strerror(errno));
+    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+    return s;
+}
+
+typedef struct { int s; char *data; size_t from, to; unsigned long long bytes; } In;
+
+static int more(In *in) {
+    if (in->from == in->to) in->from = in->to = 0;
+    if (in->to == BUFFER) {
+        memmove(in->data, in->data + in->from, in->to - in->from);
+        in->to -= in->from;
+        in->from = 0;
+    }
+    if (in->to == BUFFER) return 0;
+    ssize_t n = recv(in->s, in->data + in->to, BUFFER - in->to, 0);
+    if (n <= 0) return 0;
+    in->to += n;
+    in->bytes += n;
+    return 1;
+}
+
+// A line, without its end. It stays valid until the next call.
+static char *line(In *in) {
+    for (;;) {
+        char *at = memchr(in->data + in->from, '\n', in->to - in->from);
+        if (at) {
+            char *begin = in->data + in->from;
+            in->from = at + 1 - in->data;
+            if (at > begin && at[-1] == '\r') at--;
+            *at = 0;
+            return begin;
+        }
+        if (!more(in)) return NULL;
+    }
+}
+
+static int skip(In *in, size_t n) {
+    while (n) {
+        if (in->from == in->to && !more(in)) return 0;
+        size_t part = in->to - in->from < n ? in->to - in->from : n;
+        in->from += part;
+        n -= part;
+    }
+    return 1;
+}
+
+// Reads one answer. 1 if it is all there, 0 if the connection ended before its first byte.
+static int answer(In *in, int want, int *closes, const char *request) {
+    char *l = line(in);
+    if (!l) return 0;
+    if (strncmp(l, "HTTP/1.1 ", 9) || atoi(l + 9) != want) {
+        fprintf(stderr, "load: wanted %d and got: %s\n", want, l);
+        die("request", request);
+    }
+    long long length = -1;
+    int chunked = 0;
+    while ((l = line(in)) && *l) {
+        if (!strncasecmp(l, "content-length:", 15)) length = atoll(l + 15);
+        else if (!strncasecmp(l, "transfer-encoding:", 18)) chunked = strstr(l, "chunked") != NULL;
+        else if (!strncasecmp(l, "connection:", 11)) *closes = strcasestr(l, "close") != NULL;
+    }
+    if (!l) die("the answer ended early", request);
+    if (chunked) {
+        for (;;) {
+            if (!(l = line(in))) die("the answer ended early", request);
+            size_t n = strtoul(l, NULL, 16);
+            if (n && !skip(in, n)) die("the answer ended early", request);
+            if (!line(in)) die("the answer ended early", request);
+            if (!n) return 1;
+        }
+    }
+    if (length < 0) die("an answer without a length", request);
+    if (!skip(in, length)) die("the answer ended early", request);
+    return 1;
+}
+
+static void *work(void *arg) {
+    Worker *w = arg;
+    In in = {.s = -1, .data = malloc(BUFFER)};
+    for (;;) {
+        long n = atomic_fetch_add(&next, 1);
+        if ((end_at && now() >= end_at) || (limit && n >= limit)) break;
+        View *v = &views[n % view_count];
+        double begin = now();
+        for (int i = 0; i < v->count; i++) {
+            for (int again = 0;; again++) {
+                int closes = 0;
+                if (in.s < 0) {
+                    in.s = dial();
+                    in.from = in.to = 0;
+                }
+                int fine = send(in.s, v->request[i], v->length[i], MSG_NOSIGNAL) == (ssize_t)v->length[i] && answer(&in, v->status[i], &closes, v->request[i]);
+                if (!fine || closes) {
+                    close(in.s);
+                    in.s = -1;
+                }
+                if (fine) break;
+                if (again == 2) die("no answer", v->request[i]);
+            }
+        }
+        if (w->count == w->room) w->took = realloc(w->took, (w->room = w->room * 2 + 64) * sizeof *w->took);
+        w->took[w->count++] = (Took){n % view_count, now() - begin};
+    }
+    w->bytes = in.bytes;
+    if (in.s >= 0) close(in.s);
+    return NULL;
+}
+
+static char *load_file(const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) die("open", path);
+    char *data = calloc(1, 1 << 23);
+    if (fread(data, 1, (1 << 23) - 1, f) == (1 << 23) - 1) die("too long", path);
+    fclose(f);
+    return data;
+}
+
+int main(int argc, char **argv) {
+    if (argc != 7) return fprintf(stderr, "usage: load PORT CONNECTIONS SECONDS VIEWS PLAN HEADERS\n"), 2;
+    port = atoi(argv[1]);
+    int connections = atoi(argv[2]);
+    double seconds = atof(argv[3]);
+    limit = atol(argv[4]);
+    if (!seconds && !limit) die("no end", "SECONDS and VIEWS are 0");
+    char *plan = load_file(argv[5]), *headers = load_file(argv[6]), *kept;
+    views = calloc(MOST_VIEWS, sizeof *views);
+    for (char *l = strtok_r(plan, "\n", &kept); l && view_count < MOST_VIEWS; l = strtok_r(NULL, "\n", &kept)) {
+        View *v = &views[view_count++];
+        char *tab = strchr(l, '\t'), *inner;
+        if (!tab) die("a line without a tab", l);
+        *tab = 0;
+        v->name = l;
+        for (char *p = strtok_r(tab + 1, " ", &inner); p; p = strtok_r(NULL, " ", &inner)) {
+            if (v->count == MOST) die("too many requests", l);
+            char *path = strchr(p, ':');
+            if (!path) die("a request without a status", p);
+            v->status[v->count] = atoi(p);
+            int n = asprintf(&v->request[v->count], "GET %s HTTP/1.1\r\nHost: 127.0.0.1:%d\r\n%s\r\n", path + 1, port, headers);
+            v->length[v->count++] = n;
+        }
+    }
+    if (!view_count) die("no page views", argv[5]);
+    Worker *workers = calloc(connections, sizeof *workers);
+    double begin = now();
+    if (seconds) end_at = begin + seconds * 1e3;
+    for (int i = 0; i < connections; i++) pthread_create(&workers[i].thread, NULL, work, &workers[i]);
+    for (int i = 0; i < connections; i++) pthread_join(workers[i].thread, NULL);
+    double took = now() - begin;
+    struct rusage own;
+    getrusage(RUSAGE_SELF, &own);
+    unsigned long long bytes = 0;
+    for (int i = 0; i < connections; i++) bytes += workers[i].bytes;
+    printf("{\"ms\": %.3f, \"bytes\": %llu, \"own_cpu_ms\": %.1f, \"views\": [", took, bytes,
+        (own.ru_utime.tv_sec + own.ru_stime.tv_sec) * 1e3 + (own.ru_utime.tv_usec + own.ru_stime.tv_usec) / 1e3);
+    const char *between = "";
+    for (int i = 0; i < connections; i++)
+        for (size_t k = 0; k < workers[i].count; k++, between = ", ")
+            printf("%s[\"%s\", %.3f]", between, views[workers[i].took[k].view].name, workers[i].took[k].ms);
+    printf("]}\n");
+}
