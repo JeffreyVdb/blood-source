@@ -48,10 +48,10 @@ fetch() { # sha256, output, url...
             mv "$out.part" "$out"
             return
         fi
-        warn "$url has another SHA-256 than expected ($sum)"
+        warn "$url does not match expected SHA-256 ($sum)"
         rm -f "$out.part"
     done
-    die "no source gave $(basename "$out") with the expected SHA-256"
+    die "could not download $(basename "$out") with the expected SHA-256"
 }
 
 blood_version() { manifest_field "$root/workspace.blood" toolchain; }

@@ -48,34 +48,34 @@ In `server/src/`, one directory per namespace:
   installation               the id of the installation, written once the database is there
   blood-source.db (-wal, -shm)
   snapshots/                 one copy of the database before each update
-  tmp/                       unfinished files. The start deletes those with a name that the program gives, nothing else
-  restore-unfinished         only while a restore runs, or after one was cut off: the store refuses such a directory
+  tmp/                       unfinished files. The next start deletes those that Blood Source made there, and nothing else
+  restore-unfinished         there while a restore runs, or after one was cut short. The store refuses such a directory
   repositories/              phase 2
 ```
 
-The first start of a new version makes one snapshot and then runs all its migrations. Each is a transaction of its own, so one that fails leaves the ones before it in place. The snapshot has the version from before the update.
+The first start of a new version makes one snapshot and then runs all its migrations. Each is a transaction of its own, so one that fails leaves the ones before it in place. The snapshot holds the database as it was before the update.
 
 Only the holder of `lock` writes. Another process may open the database for reading while the server runs; that is how `backup` works. Anything else that wants to write has to ask the server.
 
 `schema_migrations` belongs to `sql.migrate`. `PRAGMA application_id` marks the file as ours, and a file with another mark is refused.
 
-**What the start refuses, it leaves as it was.** It looks first and writes after that, so an error that says "Nothing was changed." is true for the whole directory. The order is:
+**A start that refuses a directory changes nothing in it.** It checks everything before it writes, so when an error says "Nothing was changed.", that is true for the whole directory. The order is:
 
-1. The directory and the parts of it that we use belong to us, and neither the group nor others may write to them.
-2. The directory is empty, or has our database or a trace of it. Files of somebody else without a database are refused.
-3. Only then is a missing `lock` created. It has to be an ordinary file of ours with one name, and it is never followed as a link. Its content is written after flock has succeeded.
-4. Under the lock everything is looked at again, and the database has to be ours and not newer than the program.
-5. Now `tmp/` is tidied, and the database is created or updated.
+1. The directory, `tmp/` and `snapshots/` must belong to the user of the server, and neither the group nor others may write to them.
+2. The directory must be empty or have our database. If the database is gone, or if there are only files of another program, the start is refused.
+3. Only then is a missing `lock` created. It has to be an ordinary file of this user without a second name, and a link in its place is not followed. Its content is written only when step 4 is done.
+4. With the lock held, everything is checked again. The database has to be ours and not newer than the program.
+5. Now `tmp/` is cleaned up, and the database is created or updated.
 
-**A lost database is not replaced by an empty one.** `installation` holds the same id as the database and is durable after the first start. If it is there, or a `-wal` file or a snapshot, and the database is not, the start fails and says what to do. If the first start is cut off between the two, the next one writes `installation`. A backup does not need the file, `restore` writes it from the database. `doctor` compares both ids.
+**A lost database is not replaced by an empty one.** `installation` holds the same id as the database, and it is on disk when the first start is done. If the database is missing, but `installation`, a `-wal` file or a snapshot is there, the start fails and says what to do. If the first start is cut short after it created the database, the next start writes `installation`. A backup does not contain the file, because `restore` writes it again. `doctor` compares the two ids.
 
-**Names are durable, not only content.** Missing parent directories are made one at a time, and the parent of each is synced. SQLite ignores a failed sync of the directory after it created the log, so `pkg/csqlite` syncs it again when it opens a database for writing, and does not open it if that fails.
+**A power cut must not lose the name of a file either.** Missing parent directories are created one at a time, and the parent of each is synced. SQLite creates its log and ignores it when the sync of the directory then fails. So `pkg/csqlite` syncs the directory again when it opens a database for writing, and does not open the database if that fails.
 
-`restore` takes the lock, looks again whether the directory is empty, and then writes `restore-unfinished`, before anything else. So a start and a restore at the same moment cannot both win.
+`restore` takes the lock, checks again that the directory is empty, and then writes `restore-unfinished` before any data. So if a start and a restore begin at the same moment, only one of them continues.
 
 ## Start and stop
 
-`serve` opens its port first, then the store, and answers only after that. So a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. That loses nothing that was acknowledged.
+`serve` opens its port first, then the store, and answers only after that. So a wrong address or too many workers never lead to a migration, and nobody gets an answer from a store that is not ready: whoever connects early waits in the system's queue. On SIGTERM or SIGINT it takes no new connections, lets running requests finish for `http.drain_seconds`, and closes the store last. A second signal ends the process at once. No acknowledged write is lost.
 
 After an I/O error or damage in the file the database stops writing until the next start. `/readyz` then answers 503, `ready` is false in the status, and the log says why, once. `/healthz` stays 200, because a restart by a supervisor does not repair a disk.
 
@@ -104,5 +104,5 @@ After an I/O error or damage in the file the database stops writing until the ne
 | `/api/blood-source/v1/status` | Version, commit, `ready`, and the version of the database |
 | `/api/v1/...` | Compatible with Forgejo, see [COMPATIBILITY.md](COMPATIBILITY.md) |
 | `/api/blood-source/v1/...` | Our own API, for what Forgejo has no address for |
-| `/assets/...` | Embedded files with a hash in their name, cached for good |
+| `/assets/...` | Embedded files with a hash in their name, cached for a year |
 | everything else | The web interface, which reads the address itself. `/{owner}/{repo}/...` keeps the addresses of Forgejo. |

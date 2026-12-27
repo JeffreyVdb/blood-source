@@ -86,7 +86,7 @@ step_parts() {
     [ "$count" -gt 0 ] || die "$list requires nothing"
     for path in tests/*/run.py; do
         grep -qxF "required file $path" "$list" ||
-            notice "$path is not in $list. Add it, so that nobody can lose it unnoticed."
+            notice "$path is not in $list. Add it so it cannot be removed unnoticed."
     done
     [ "$missing" -eq 0 ] || die "parts are missing"
     say "$count parts"

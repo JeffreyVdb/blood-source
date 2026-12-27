@@ -27,10 +27,10 @@ In scope is the code in this repository, on the `main` branch: the server, its w
 - reading or changing something without the right to
 - running commands or code on the server
 - losing or silently damaging data that the server had acknowledged
-- script that runs in the browser of somebody else
+- running scripts in another user's browser (XSS)
 - secrets that end up in logs, pages or error messages
 - making the server stop with a request from outside
 
-Problems in Blood, SQLite, Git or OpenSSH belong to those projects. Report it here as well if Blood Source makes them reachable or worse.
+Problems in Blood, SQLite, Git or OpenSSH belong to those projects. Report them here as well if Blood Source makes them reachable or worse.
 
 Not in scope: what somebody with root, or with write access to the data directory, can do on the server, and copies of Blood Source that you do not run yourself. Test only on your own server.

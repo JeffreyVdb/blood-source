@@ -27,7 +27,7 @@ These rules outrank features and dates. A change that breaks one does not merge.
 
 1. SQLite runs in WAL mode with `synchronous=FULL` and foreign keys on. The process holds a lock, so two servers cannot open one data directory.
 2. A push is acknowledged only after Git has written it durably: `core.fsync=all`, `core.fsyncMethod=fsync`, `receive.fsckObjects=true`.
-3. Before any migration the server takes a snapshot with SQLite's backup API, runs `integrity_check` on it, and refuses to migrate if either fails. One snapshot is enough for an update, however many migrations it runs. Migrations are never edited after they were merged. A binary refuses a database that is newer than itself.
+3. Before any migration the server takes a snapshot with SQLite's backup API, runs `integrity_check` on it, and refuses to migrate if either fails. An update makes one snapshot, however many migrations it runs. Migrations are never edited after they were merged. A binary refuses a database that is newer than itself.
 4. Destructive migrations take two releases: stop using, then remove.
 5. Deleting a repository, issue, merge request or account is a soft delete with a grace period. Unreachable Git objects are kept for at least 30 days, and objects of merge requests are held by refs.
 6. Where the database and the file system both change, the order is chosen so that a crash leaves something that can be repaired, never something lost. `blood-source doctor` finds and explains what is left over.

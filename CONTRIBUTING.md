@@ -1,6 +1,6 @@
 # Contributing
 
-Blood Source is a self-hosted Git forge written in [Blood](https://github.com/anomalyco/blood), to replace Forgejo. It is at the start: [PRODUCT.md](PRODUCT.md) says what it will be, and [docs/PLAN.md](docs/PLAN.md) says what gets built when.
+Blood Source is a self-hosted Git forge written in [Blood](https://github.com/anomalyco/blood), to replace Forgejo. It is in early development: [PRODUCT.md](PRODUCT.md) says what it will be, and [docs/PLAN.md](docs/PLAN.md) says what gets built when.
 
 The project is built with AI, and says so. Work made with AI is welcome and is judged like any other work: is it correct, tested, and small enough to review? You answer for what you send in, whoever or whatever wrote it.
 

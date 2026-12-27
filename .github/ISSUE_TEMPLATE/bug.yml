@@ -16,7 +16,7 @@ body:
     id: repeat
     attributes:
       label: How can we repeat it?
-      description: The commands or clicks, one step after the other.
+      description: The commands or clicks, step by step.
     validations:
       required: true
   - type: input
@@ -34,7 +34,7 @@ body:
     id: logs
     attributes:
       label: Logs
-      description: Remove passwords, tokens and names that are not for the public.
+      description: Remove passwords, tokens, and private names.
       render: text
   - type: checkboxes
     id: data
