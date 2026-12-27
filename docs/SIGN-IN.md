@@ -99,6 +99,8 @@ The command line works without any sign-in, for the user of the server and for r
 
 Setting a password ends all sessions of the account.
 
+After 10 wrong passwords for one name, or 30 from one address, the next attempt has to wait, from 1 second up to 60. That goes away by itself after 15 minutes without a wrong one.
+
 ### Bring a deleted account back
 
 This works for 30 days. After that, everything but the name and the profile is gone for good.
@@ -115,8 +117,6 @@ blood-source admin restore ada
 - **Somebody else has a key, address or identity now:** it stays with them, and the answer says so.
 - **An agent** comes back with its person. One that was deleted by itself comes back by itself, once its person is there.
 - **An organisation** needs one of its owners. Bring that person back first.
-
-After 10 wrong passwords for one name, or 30 from one address, the next attempt has to wait, from 1 second up to 60. That goes away by itself after 15 minutes without a wrong one.
 
 ## What the sign-in page says
 
