@@ -1,7 +1,8 @@
 import { Match, Show, Switch } from 'solid-js';
-import type { ApiError } from '../../api/client';
 import type { Status } from '../../api/status';
 import { Page } from '../../app/Page';
+import { Problem } from '../../app/Problem';
+import { useSession } from '../../app/session';
 import { Icon, State } from '../../design/Icon';
 import { createStatus } from './create-status';
 import './start.css';
@@ -26,6 +27,7 @@ export default function StartPage() {
       <p class="lead prose">
         It runs Blood Source, a Git forge you host yourself. This is an early version.
       </p>
+      <WhoAmI />
 
       <div class="start">
         <section
@@ -87,42 +89,24 @@ export default function StartPage() {
   );
 }
 
-function Problem(props: { error: ApiError }) {
+/** Takes its line from the beginning, so that nothing moves when the answer arrives. */
+function WhoAmI() {
+  const { session } = useSession();
   return (
-    <Switch>
-      <Match when={props.error.kind === 'unreachable'}>
-        <div>
-          <p>
-            <strong>The server is not responding.</strong>
-          </p>
-          <p>
-            Check your connection, and check that <code>blood-source</code> is running.
-          </p>
-        </div>
-      </Match>
-      <Match when={props.error.kind === 'status'}>
-        <div>
-          <p>
-            <strong>The server answered with an error.</strong>
-          </p>
-          <p>
-            HTTP {props.error.status}
-            {props.error.message ? `: ${props.error.message}` : ''}
-          </p>
-        </div>
-      </Match>
-      <Match when={props.error.kind === 'format'}>
-        <div>
-          <p>
-            <strong>Something else answered.</strong>
-          </p>
-          <p>
-            The answer is not from Blood Source. If there is a proxy in front of the server, check
-            where it sends <code>/api</code>.
-          </p>
-        </div>
-      </Match>
-    </Switch>
+    <p class="start-who">
+      <Switch>
+        <Match when={session().person}>
+          {(person) => (
+            <>
+              Signed in as <strong class="address">{person().name}</strong>.
+            </>
+          )}
+        </Match>
+        <Match when={session().state === 'nobody'}>
+          You are not signed in. <a href="/user/login">Sign in</a>
+        </Match>
+      </Switch>
+    </p>
   );
 }
 

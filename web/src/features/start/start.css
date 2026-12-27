@@ -1,4 +1,7 @@
 /* The start page: status and repositories, side by side when there is room. */
+.start-who {
+  min-height: 1.55em;
+}
 .start {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 400px), 1fr));

@@ -27,8 +27,9 @@
   --control:40px;
   --float:0 14px 34px -8px rgb(58 5 16 / .35);
   --ease:cubic-bezier(.16,1,.3,1); --quick:.14s;
-
-  /* roles on a pale, reading page */
+}
+/* Roles on a pale, reading page. The class brings them back inside another ground. */
+:root,.on-serum{
   --ground:var(--serum); --sheet:var(--paper); --ink:var(--clot); --muted:var(--bruise);
   --act:var(--scarlet); --act-hover:#a90c20; --on-act:var(--bone); --focus:var(--clot);
   --line:var(--hairline); --control-edge:var(--edge); --hover:#ffe3dd;
