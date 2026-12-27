@@ -1,0 +1,765 @@
+#!/usr/bin/env python3
+"""Checks pkg/httpd over real sockets.
+
+Builds the site in tests/httpd/site, starts it once per case with the settings that the case needs,
+and exits with 1 if a case fails. Needs `blood` and Python, nothing else.
+
+    tests/httpd/run.py                  all cases
+    tests/httpd/run.py slow fuzz        cases whose name contains one of these
+    tests/httpd/run.py --tsan           with a sanitizer (or --asan)
+    tests/httpd/run.py --bench          requests per second for a small reply
+"""
+
+import argparse
+import concurrent.futures
+import hashlib
+import multiprocessing
+import os
+import pathlib
+import random
+import re
+import resource
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import zlib
+
+HERE = pathlib.Path(__file__).resolve().parent
+ROOT = HERE.parent.parent
+CASES = []
+OPTIONS = None
+BINARY = None
+
+
+def case(f):
+    CASES.append(f)
+    return f
+
+
+def build():
+    """Builds the site in a directory of its own, because the workspace shouldn't have it."""
+    flags = ["--asan"] if OPTIONS.asan else ["--tsan"] if OPTIONS.tsan else ["--release"]
+    name = "blood-source-httpd-" + hashlib.sha256(str(ROOT).encode()).hexdigest()[:12] + flags[0]
+    work = pathlib.Path(tempfile.gettempdir()) / name
+    for source, target in ((HERE / "site", work / "site"), (ROOT / "pkg/httpd", work / "httpd")):
+        shutil.rmtree(target, ignore_errors=True)
+        shutil.copytree(source, target, ignore=shutil.ignore_patterns(".blood"))
+    for f in ("workspace.blood", "package.lock"):
+        shutil.copy(HERE / f, work / f)
+    binary = work / "site.bin"
+    done = subprocess.run(["blood", "build", "httpd_site.main", "-o", binary, *flags], cwd=work, capture_output=True, text=True)
+    if done.returncode != 0:
+        sys.exit(done.stdout + done.stderr + "the site doesn't build")
+    return binary
+
+
+class Server:
+    """A running site. As a context it must still be alive at the end, unless it was stopped."""
+
+    def __init__(self, address="127.0.0.1:0", files=None, **settings):
+        self.lines = []
+        self.ended = False
+        limit = (lambda: resource.setrlimit(resource.RLIMIT_NOFILE, (files, files))) if files else None
+        self.process = subprocess.Popen(
+            [BINARY, address, *(f"{k}={v}" for k, v in settings.items())],
+            stderr=subprocess.PIPE, text=True, preexec_fn=limit,
+        )
+        first = self.process.stderr.readline()
+        found = re.search(r"listening on (.*):(\d+)", first)
+        assert found, f"no address in {first!r}"
+        self.port = int(found[2])
+        self.reader = threading.Thread(target=self.read, daemon=True)
+        self.reader.start()
+
+    def read(self):
+        for line in self.process.stderr:
+            self.lines.append(line.rstrip("\n"))
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, kind, *_):
+        try:
+            if kind is None and not self.ended:
+                assert self.process.poll() is None, f"the server died: {self.lines[-5:]}"
+                self.signal()
+                assert self.wait() == 0, f"bad end: {self.process.returncode} {self.lines[-5:]}"
+        finally:
+            self.process.kill()
+            self.process.wait()
+        self.reader.join()
+        reports = [l for l in self.lines if "Sanitizer" in l or "trap" in l]
+        assert not reports, "\n".join(self.lines[-60:])
+
+    def signal(self, which=signal.SIGTERM):
+        self.ended = True
+        self.process.send_signal(which)
+
+    def wait(self, seconds=15):
+        return self.process.wait(seconds)
+
+    def log(self, text, seconds=5):
+        """The first log line with `text`, waiting for it."""
+        end = time.monotonic() + seconds
+        while True:
+            for line in list(self.lines):
+                if text in line:
+                    return line
+            assert time.monotonic() < end, f"no {text!r} in the log: {self.lines[-5:]}"
+            time.sleep(0.01)
+
+    def status(self, field):
+        for line in open(f"/proc/{self.process.pid}/status"):
+            if line.startswith(field + ":"):
+                return int(line.split()[1])
+        raise AssertionError(field)
+
+    def cpu(self):
+        fields = open(f"/proc/{self.process.pid}/stat").read().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+    def client(self, host="127.0.0.1", timeout=20):
+        return Client(host, self.port, timeout)
+
+    def get(self, path):
+        with self.client() as c:
+            c.send(f"GET {path} HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+            return c.reply()
+
+
+class Client:
+    def __init__(self, host, port, timeout):
+        self.socket = socket.create_connection((host, port), timeout)
+        self.socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        self.rest = b""
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.socket.close()
+
+    def send(self, data):
+        self.socket.sendall(data.encode() if isinstance(data, str) else data)
+
+    def get(self, path):
+        self.send(f"GET {path} HTTP/1.1\r\nHost: a\r\n\r\n")
+        return self.reply()
+
+    def more(self):
+        got = self.socket.recv(1 << 18)
+        self.rest += got
+        return len(got)
+
+    def until(self, mark):
+        while mark not in self.rest:
+            if not self.more():
+                raise EOFError(self.rest[-200:])
+        found, _, self.rest = self.rest.partition(mark)
+        return found
+
+    def head(self):
+        lines = self.until(b"\r\n\r\n").decode("latin-1").split("\r\n")
+        headers = {}
+        for line in lines[1:]:
+            name, _, value = line.partition(":")
+            headers[name.lower()] = value.strip()
+        return int(lines[0].split()[1]), headers
+
+    def reply(self, sink=None):
+        """Status, headers and body. A `sink` gets the body in pieces instead."""
+        status, headers = self.head()
+        body = []
+        sink = sink or body.append
+        if headers.get("transfer-encoding") == "chunked":
+            while True:
+                size = int(self.until(b"\r\n"), 16)
+                self.take(size, sink)
+                assert self.until(b"\r\n") == b""
+                if size == 0:
+                    break
+        elif "content-length" in headers:
+            self.take(int(headers["content-length"]), sink)
+        elif status not in (204, 304):
+            while self.more():
+                pass
+            sink(self.rest)
+        return status, headers, b"".join(body)
+
+    def take(self, n, sink):
+        while n > 0:
+            if not self.rest and not self.more():
+                raise EOFError(f"{n} bytes missing")
+            piece, self.rest = self.rest[:n], self.rest[n:]
+            n -= len(piece)
+            sink(piece)
+
+    def closed(self, seconds=5):
+        """Whether the server closes the connection within this time without saying more."""
+        self.socket.settimeout(seconds)
+        try:
+            return self.rest == b"" and self.socket.recv(1) == b""
+        except ConnectionResetError:
+            return True
+        except TimeoutError:
+            return False
+
+
+def big():
+    return OPTIONS.megabytes << 20
+
+
+@case
+def keep_alive():
+    with Server() as s, s.client() as c:
+        for _ in range(100):
+            status, headers, body = c.get("/hello")
+            assert (status, body) == (200, b"hello\n") and "connection" not in headers
+        assert c.get("/nope")[0] == 404
+        assert c.get("/empty")[0] == 204
+        c.send("HEAD /sized/1000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        assert c.head()[1]["content-length"] == "1000"
+        name, query, peer = c.get("/who/a%20b?q=1")[2].decode().rsplit(" ", 2)
+        assert (name, query) == ("a b", "1") and peer.strip() == "%s:%d" % c.socket.getsockname()
+        c.send("GET /hello HTTP/1.1\r\nHost: a\r\nConnection: close\r\n\r\n")
+        assert c.reply()[1]["connection"] == "close" and c.closed()
+
+
+@case
+def pipelining():
+    with Server() as s, s.client() as c:
+        n = 500
+        c.send("GET /hello HTTP/1.1\r\nHost: a\r\n\r\nPOST /count HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabc" * n)
+        crc = zlib.crc32(b"abc")
+        for _ in range(n):
+            assert c.reply()[2] == b"hello\n"
+            assert c.reply()[2] == b"3 %d\n" % crc
+
+
+@case
+def big_upload():
+    block = random.Random(1).randbytes(1 << 20)
+    with Server() as s, s.client(timeout=60) as c:
+        c.send("POST /count HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n")
+        crc = sent = 0
+        chunk = b"%x\r\n" % len(block) + block + b"\r\n"
+        while sent < big():
+            c.send(chunk)
+            crc = zlib.crc32(block, crc)
+            sent += len(block)
+        c.send("0\r\n\r\n")
+        assert c.reply()[2] == b"%d %d\n" % (sent, crc)
+        assert c.get("/hello")[0] == 200
+        return flat_memory(s)
+
+
+@case
+def big_download():
+    with Server() as s:
+        for path in ("/stream/", "/sized/"):
+            got = [0]
+            def sink(piece):
+                got[0] += len(piece)
+            with s.client(timeout=60) as c:
+                c.send(f"GET {path}{big()} HTTP/1.1\r\nHost: a\r\n\r\n")
+                assert c.reply(sink)[0] == 200 and got[0] == big()
+                assert c.get("/hello")[0] == 200
+        return flat_memory(s)
+
+
+@case
+def big_echo():
+    """Both ways at once, with a client that reads while it writes."""
+    block = random.Random(2).randbytes(100_000)
+    n = big() // 4 // len(block)
+    with Server() as s, s.client(timeout=60) as c:
+        c.send(f"POST /echo HTTP/1.1\r\nHost: a\r\nContent-Length: {n * len(block)}\r\n\r\n")
+        writer = threading.Thread(target=lambda: [c.send(block) for _ in range(n)])
+        writer.start()
+        crc = [0]
+        def sink(piece):
+            crc[0] = zlib.crc32(piece, crc[0])
+        c.reply(sink)
+        writer.join()
+        want = 0
+        for _ in range(n):
+            want = zlib.crc32(block, want)
+        assert crc[0] == want
+        return flat_memory(s)
+
+
+def flat_memory(s):
+    if OPTIONS.asan or OPTIONS.tsan:
+        return
+    peak = s.status("VmHWM") // 1024
+    assert peak < 64, f"{peak} MiB at the peak"
+    return f"at most {peak} MiB resident"
+
+
+@case
+def expect_continue():
+    with Server() as s, s.client() as c:
+        c.send("POST /count HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\nExpect: 100-continue\r\n\r\n")
+        assert c.until(b"\r\n\r\n") == b"HTTP/1.1 100 Continue"
+        c.send("abc")
+        assert c.reply()[2].startswith(b"3 ")
+        # Too long is said before the client sends anything.
+        c.send("POST /small HTTP/1.1\r\nHost: a\r\nContent-Length: 5000\r\nExpect: 100-continue\r\n\r\n")
+        assert c.reply()[0] == 413 and c.closed()
+
+
+@case
+def refusal_reaches_a_client_that_still_sends():
+    with Server() as s, s.client() as c:
+        c.send("POST /small HTTP/1.1\r\nHost: a\r\nContent-Length: 50000000\r\n\r\n")
+        try:
+            for _ in range(40):
+                c.send(bytes(100_000))
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        assert c.reply()[0] == 413
+
+
+@case
+def slow_heads_hold_no_worker():
+    with Server(workers=1, head_ms=1000) as s:
+        slow = [s.client() for _ in range(50)]
+        for c in slow:
+            c.send("GET /hello HT")
+        time.sleep(0.2)
+        began = time.monotonic()
+        assert s.get("/hello")[0] == 200 and time.monotonic() - began < 0.5
+        # A byte now and then doesn't buy more time.
+        for _ in range(4):
+            time.sleep(0.2)
+            slow[0].send("T")
+        for c in slow:
+            assert c.reply()[0] == 408 and c.closed()
+        # One that is only a little slow is served.
+        with s.client() as c:
+            for b in "GET /hello HTTP/1.1\r\nHost: a\r\n\r\n":
+                c.send(b)
+                time.sleep(0.01)
+            assert c.reply()[0] == 200
+
+
+@case
+def slow_bodies_give_workers_back():
+    with Server(workers=2, body_ms=1000, write_ms=1000) as s:
+        slow = [s.client() for _ in range(2)]
+        for c in slow:
+            c.send("POST /count HTTP/1.1\r\nHost: a\r\nContent-Length: 100000\r\n\r\nx")
+        s_began = time.monotonic()
+        time.sleep(0.2)
+        slow[0].send("x")
+        assert s.get("/hello")[0] == 200
+        assert time.monotonic() - s_began < 3
+        for c in slow:
+            assert c.reply()[0] == 408
+        # Clients that ask for a lot and don't read it.
+        lazy = [s.client() for _ in range(2)]
+        for c in lazy:
+            c.send("GET /stream/1000000000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        assert s.get("/hello")[0] == 200
+        assert "TooSlow" in s.log("/stream/1000000000")
+
+
+@case
+def many_idle_connections():
+    with Server(workers=4) as s:
+        clients = [s.client() for _ in range(2000)]
+        for c in clients[::10]:
+            assert c.get("/hello")[0] == 200
+        assert s.status("Threads") < 16, s.status("Threads")
+        before = s.cpu()
+        time.sleep(1)
+        assert s.cpu() - before < 0.2, "idle connections cost time"
+        for c in clients:
+            assert c.get("/hello")[0] == 200
+        for c in clients:
+            c.socket.close()
+        return f"{s.status('VmHWM') // 1024} MiB at the peak"
+
+
+@case
+def idle_connections_time_out():
+    with Server(idle_ms=500) as s, s.client() as fresh, s.client() as used:
+        assert used.get("/hello")[0] == 200
+        assert not used.closed(0.1)
+        assert fresh.closed(2) and used.closed(2)
+
+
+@case
+def parallel_requests():
+    with Server(workers=16) as s:
+        gate = threading.Barrier(500)
+        def one(i):
+            with s.client() as c:
+                gate.wait()
+                body = b"%d" % i * 1000
+                for _ in range(3):
+                    c.send(b"POST /count HTTP/1.1\r\nHost: a\r\nContent-Length: %d\r\n\r\n" % len(body) + body)
+                    if c.reply()[2] != b"%d %d\n" % (len(body), zlib.crc32(body)):
+                        return False
+            return True
+        with concurrent.futures.ThreadPoolExecutor(500) as pool:
+            assert all(pool.map(one, range(500)))
+
+
+@case
+def overload_is_refused():
+    with Server(workers=1, max_queue=2, queue_ms=600) as s:
+        clients = [s.client() for _ in range(6)]
+        clients[0].send("GET /sleep/1000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        time.sleep(0.2)
+        for c in clients[1:]:
+            c.send("GET /hello HTTP/1.1\r\nHost: a\r\n\r\n")
+            time.sleep(0.02)
+        # Three find the queue full. Two wait, but longer than anyone should.
+        for c in clients[3:]:
+            status, headers, _ = c.reply()
+            assert status == 503 and headers["retry-after"] == "2" and c.closed()
+        assert clients[0].reply()[0] == 200
+        for c in clients[1:3]:
+            assert c.reply()[0] == 503
+        assert s.get("/hello")[0] == 200
+
+
+@case
+def connection_limit():
+    with Server(max_connections=10) as s:
+        clients = [s.client() for _ in range(10)]
+        for c in clients:
+            assert c.get("/hello")[0] == 200
+        late = s.client()
+        late.send("GET /hello HTTP/1.1\r\nHost: a\r\n\r\n")
+        assert not late.closed(0.5)
+        clients[0].socket.close()
+        late.socket.settimeout(5)
+        assert late.reply()[0] == 200
+
+
+@case
+def out_of_descriptors():
+    with Server(files=60, workers=4) as s:
+        clients = [s.client() for _ in range(100)]
+        time.sleep(0.3)
+        before = s.cpu()
+        time.sleep(1)
+        assert s.cpu() - before < 0.3, "it spins"
+        assert clients[0].get("/hello")[0] == 200
+        for c in clients:
+            c.socket.close()
+        assert s.get("/hello")[0] == 200
+
+
+SMUGGLED = "GET /hello HTTP/1.1\r\nHost: a\r\n\r\n"
+
+
+@case
+def ambiguous_requests():
+    head = "POST /count HTTP/1.1\r\nHost: a\r\n"
+    chunked = head + "Transfer-Encoding: chunked\r\n"
+    bad = [
+        head + "Content-Length: 3\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        head + "Transfer-Encoding: chunked\r\nContent-Length: 3\r\n\r\n0\r\n\r\n",
+        head + "Content-Length: 3\r\nContent-Length: 0\r\n\r\nabc",
+        head + "Content-Length: 3, 0\r\n\r\nabc",
+        head + "Content-Length: 0x3\r\n\r\nabc",
+        head + "Content-Length: -1\r\n\r\n",
+        head + "Content-Length : 3\r\n\r\nabc",
+        head + "Transfer-Encoding: xchunked\r\n\r\n0\r\n\r\n",
+        head + "Transfer-Encoding: chunked, identity\r\n\r\n0\r\n\r\n",
+        head + "Transfer-Encoding:\x0bchunked\r\n\r\n0\r\n\r\n",
+        head + "X: a\r\n Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        head + "X: a\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        head + "X: a\rTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+        head + "X: a\0b\r\n\r\n",
+        head + "Host: b\r\n\r\n",
+        head.replace("\r\n", "\n") + "\n",
+        "GET /hello HTTP/1.1\r\n\r\n",
+        "GET  /hello HTTP/1.1\r\nHost: a\r\n\r\n",
+        "GET /hello HTTP/1.1 \r\nHost: a\r\n\r\n",
+        "GET /hello HTTP/2.0\r\nHost: a\r\n\r\n",
+        "GET /hello\r\n\r\n",
+        chunked + "\r\n3\nabc\r\n0\r\n\r\n",
+        chunked + "\r\n3\r\nabcX\r\n0\r\n\r\n",
+        chunked + "\r\n3 \r\nabc\r\n0\r\n\r\n",
+        chunked + "\r\n0x3\r\nabc\r\n0\r\n\r\n",
+        chunked + "\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+        chunked + "\r\n10000000000000003\r\nabc\r\n0\r\n\r\n",
+        chunked + "\r\n3;a\nb\r\nabc\r\n0\r\n\r\n",
+    ]
+    taken = []
+    with Server() as s:
+        for text in bad:
+            with s.client() as c:
+                c.send(text.encode("latin-1") + SMUGGLED.encode())
+                status = c.reply()[0]
+                if not (400 <= status < 600 and c.closed()):
+                    taken.append((status, text))
+        assert not taken, taken
+        # Nothing follows here, so a server that waits for a proper end would wait for long.
+        with s.client(timeout=2) as c:
+            c.send("GET /hello HTTP/1.1\nHost: a\n\n")
+            assert c.reply()[0] == 400 and c.closed()
+        # Chunk extensions and trailers are allowed, and what follows is a request of its own.
+        with s.client() as c:
+            c.send(chunked + "\r\n3;a=b\r\nabc\r\n0\r\nX: y\r\n\r\n" + SMUGGLED)
+            assert c.reply()[2].startswith(b"3 ") and c.reply()[2] == b"hello\n"
+
+
+@case
+def headers_cannot_be_injected():
+    with Server() as s:
+        status, headers, body = s.get("/inject?v=a%0d%0aX-Evil:%201")
+        assert status == 200 and body == b"false\n" and "x-evil" not in headers
+        status, headers, _ = s.get("/inject?v=fine")
+        assert headers["x-value"] == "fine" and headers["x-reply"] == "fine"
+
+
+@case
+def clients_that_leave():
+    with Server(workers=4) as s:
+        for _ in range(20):
+            with s.client() as c:
+                c.send("POST /count HTTP/1.1\r\nHost: a\r\nContent-Length: 1000000\r\n\r\nabc")
+            with s.client() as c:
+                c.send("GET /stream/100000000 HTTP/1.1\r\nHost: a\r\n\r\n")
+                c.head()
+                # A reset instead of a normal end.
+                c.socket.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, b"\1\0\0\0\0\0\0\0")
+        assert "ClientGone" in s.log("[/count]")
+        assert "ClientGone" in s.log("[/stream/")
+        for _ in range(8):
+            assert s.get("/hello")[0] == 200
+
+
+@case
+def server_sent_events():
+    with Server() as s:
+        with s.client() as c:
+            c.send("GET /events HTTP/1.1\r\nHost: a\r\n\r\n")
+            status, headers = c.head()
+            assert headers["content-type"] == "text/event-stream"
+            began = time.monotonic()
+            for i in range(5):
+                c.until(b"data: number %d\n\n" % i)
+            took = time.monotonic() - began
+            assert 0.15 < took < 1.5, took
+        assert "ClientGone" in s.log("[/events]", 1)
+        # Bytes that nobody reads yet must not keep the wait for the next event busy.
+        with s.client() as c:
+            c.send("GET /events HTTP/1.1\r\nHost: a\r\n\r\n")
+            c.until(b"number 1\n")
+            c.send("GET /hello HTTP/1.1\r\n")
+            before = s.cpu()
+            c.until(b"number 21\n")
+            assert s.cpu() - before < 0.3, "it spins"
+
+
+@case
+def cut_replies_look_cut():
+    with Server() as s, s.client() as c:
+        # Nothing was sent when the handler broke its promise, so there is still room for the truth.
+        assert c.get("/broken")[0] == 500 and c.closed()
+
+
+@case
+def drain():
+    with Server(drain_ms=5000) as s:
+        idle = s.client()
+        assert idle.get("/hello")[0] == 200
+        running = s.client()
+        running.send("GET /sleep/1000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        stream = s.client()
+        stream.send("GET /events HTTP/1.1\r\nHost: a\r\n\r\n")
+        stream.until(b"number 1\n")
+        time.sleep(0.2)
+        began = time.monotonic()
+        s.signal()
+        assert idle.closed(1)
+        stream.until(b"event: bye")
+        try:
+            s.client().socket.close()
+            raise AssertionError("it still accepts")
+        except ConnectionRefusedError:
+            pass
+        status, headers, body = running.reply()
+        assert (status, body, headers["connection"]) == (200, b"slept\n", "close")
+        running.socket.close()
+        stream.socket.close()
+        assert s.wait() == 0 and time.monotonic() - began < 2
+        s.log("stopped")
+
+
+@case
+def drain_deadline():
+    with Server(drain_ms=300) as s, s.client() as deaf, s.client() as upload:
+        upload.send("POST /count HTTP/1.1\r\nHost: a\r\nContent-Length: 10\r\n\r\n")
+        deaf.send("GET /sleep/60000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        time.sleep(0.2)
+        began = time.monotonic()
+        s.signal(signal.SIGINT)
+        # The one that waits for its client is told; the one that doesn't look goes with the process.
+        assert upload.reply()[0] == 503
+        assert s.wait() == 1 and 2 < time.monotonic() - began < 5
+
+
+@case
+def second_signal():
+    with Server() as s, s.client() as c:
+        c.send("GET /sleep/60000 HTTP/1.1\r\nHost: a\r\n\r\n")
+        time.sleep(0.2)
+        s.signal()
+        time.sleep(0.4)
+        assert s.process.poll() is None
+        began = time.monotonic()
+        s.signal()
+        assert s.wait() == 130
+        # ThreadSanitizer adds a second of its own to every exit.
+        assert OPTIONS.tsan or time.monotonic() - began < 1
+
+
+@case
+def addresses():
+    with Server("[::1]:0") as s, s.client("::1") as c:
+        assert c.get("/who/x")[2].decode().split()[2].startswith("[::1]:")
+        taken = subprocess.run([BINARY, f"[::1]:{s.port}"], capture_output=True, text=True)
+        assert taken.returncode == 1 and "Listen" in taken.stderr
+    with Server("[::]:0") as s, s.client("127.0.0.1") as c:
+        assert c.get("/who/x")[2].decode().split()[2].startswith("127.0.0.1:")
+    for bad in ("nonsense", "127.0.0.1", "127.0.0.1:99999", "example.com:80", ""):
+        r = subprocess.run([BINARY, bad], capture_output=True, text=True)
+        assert r.returncode == 1 and "BadAddress" in r.stderr, (bad, r.stderr)
+
+
+@case
+def fuzz():
+    seed = OPTIONS.seed
+    rng = random.Random(seed)
+    words = [b"GET ", b"POST ", b"HEAD ", b"/count", b"/echo", b"/small", b"/hello", b"/who/", b"%", b"%ff", b"?q=", b" HTTP/1.1\r\n",
+             b" HTTP/1.0\r\n", b"\r\n", b"\n", b"\r", b"\0", b": ", b"Host: a\r\n", b"Content-Length: ", b"Transfer-Encoding: chunked\r\n",
+             b"Connection: keep-alive\r\n", b"Expect: 100-continue\r\n", b"3", b"0", b"ffffffffffffffff", b"18446744073709551616",
+             b"\r\n\r\n", b"0\r\n\r\n", b"3\r\nabc\r\n", b"\xff" * 9, b"a" * 5000]
+    good = b"POST /count HTTP/1.1\r\nHost: a\r\nContent-Length: 3\r\n\r\nabcPOST /echo HTTP/1.1\r\nHost: a\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n0\r\n\r\n"
+    with Server(workers=8, head_ms=300, body_ms=300) as s:
+        def one(data):
+            with s.client(timeout=5) as c:
+                try:
+                    half = len(data) // 2
+                    c.send(data[:half])
+                    c.send(data[half:])
+                    c.socket.shutdown(socket.SHUT_WR)
+                    while c.more():
+                        pass
+                except (ConnectionResetError, BrokenPipeError, OSError):
+                    pass
+        inputs = []
+        for _ in range(3000):
+            if rng.random() < 0.5:
+                inputs.append(b"".join(rng.choice(words) for _ in range(rng.randrange(1, 20))))
+            else:
+                text = bytearray(good)
+                for _ in range(rng.randrange(1, 5)):
+                    text[rng.randrange(len(text))] = rng.randrange(256)
+                inputs.append(bytes(text))
+        with concurrent.futures.ThreadPoolExecutor(32) as pool:
+            list(pool.map(one, inputs))
+        assert s.process.poll() is None and s.get("/hello")[0] == 200, f"seed {seed}"
+        s.log("[/hello]")
+        answers = [l.split("] ")[-1].split()[0] for l in s.lines if l.startswith("log ")]
+        # Both kinds, or the input is too wild or too tame to test anything.
+        assert answers.count("200") > 300 and answers.count("400") > 300, answers[:50]
+        return f"{len(inputs)} inputs, {len(answers)} replies, {answers.count('200')} of them 200"
+
+
+def hammer(port, seconds, connections, results):
+    """One process of the benchmark: as many requests as fit on a few connections."""
+    request = b"GET /hello HTTP/1.1\r\nHost: a\r\n\r\n"
+    sockets = [socket.create_connection(("127.0.0.1", port)) for _ in range(connections)]
+    sockets[0].sendall(request)
+    size = len(sockets[0].recv(4096))
+    done, times, end = 0, [], time.perf_counter() + seconds
+    while time.perf_counter() < end:
+        began = time.perf_counter()
+        for c in sockets:
+            c.sendall(request)
+        for c in sockets:
+            got = 0
+            # The request number in the reply grows, so its length may too.
+            while got < size:
+                got += len(c.recv(4096))
+        times.append(time.perf_counter() - began)
+        done += connections
+    results.put((done, sorted(times)[len(times) // 2]))
+
+
+def bench():
+    clients = min(16, max(1, (os.cpu_count() or 2) // 2))
+    for connections in (1, 8):
+        with subprocess.Popen([BINARY, "127.0.0.1:0"], stderr=subprocess.PIPE, text=True) as p:
+            port = int(p.stderr.readline().rsplit(":", 1)[1])
+            log = threading.Thread(target=lambda: [None for _ in iter(lambda: p.stderr.read(1 << 20), "")])
+            log.start()
+            results = multiprocessing.Queue()
+            workers = [multiprocessing.Process(target=hammer, args=(port, 5, connections, results)) for _ in range(clients)]
+            for w in workers:
+                w.start()
+            got = [results.get() for _ in workers]
+            for w in workers:
+                w.join()
+            p.terminate()
+            log.join()
+        total = sum(n for n, _ in got) / 5
+        print(f"{clients * connections} connections from {clients} Python processes: {total:,.0f} requests/s, "
+              f"median round of {connections}: {sorted(t for _, t in got)[len(got) // 2] * 1e6:.0f} µs")
+
+
+def run(f):
+    began = time.monotonic()
+    try:
+        note = f() or ""
+        failed = None
+    except Exception as e:  # noqa: BLE001 - a case may fail in any way
+        import traceback
+        failed = traceback.format_exc()
+        note = f"{type(e).__name__}"
+    print(f"{'FAIL' if failed else 'ok':4} {f.__name__} {time.monotonic() - began:.1f}s {note}", flush=True)
+    return failed
+
+
+def main():
+    global OPTIONS, BINARY
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("names", nargs="*")
+    parser.add_argument("--asan", action="store_true")
+    parser.add_argument("--tsan", action="store_true")
+    parser.add_argument("--bench", action="store_true")
+    parser.add_argument("--megabytes", type=int, default=1024, help="size of the big bodies")
+    parser.add_argument("--seed", type=int, default=random.randrange(1 << 32), help="for the fuzz case")
+    OPTIONS = parser.parse_args()
+    BINARY = build()
+    if OPTIONS.bench:
+        return bench()
+    print(f"fuzz seed {OPTIONS.seed}")
+    chosen = [f for f in CASES if not OPTIONS.names or any(n in f.__name__ for n in OPTIONS.names)]
+    # Those that measure memory or time against a busy machine run by themselves.
+    alone = [f for f in chosen if f.__name__ in ("many_idle_connections", "parallel_requests", "out_of_descriptors")]
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
+        failures = list(pool.map(run, [f for f in chosen if f not in alone]))
+    failures += [run(f) for f in alone]
+    failures = [f for f in failures if f]
+    for f in failures:
+        print("\n" + f)
+    print(f"{len(chosen) - len(failures)} of {len(chosen)} cases passed")
+    sys.exit(1 if failures or not chosen else 0)
+
+
+if __name__ == "__main__":
+    main()

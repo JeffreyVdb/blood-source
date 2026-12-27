@@ -1,0 +1,178 @@
+/// A site with one address for each thing that run.py checks.
+namespace httpd_site
+
+/// Arguments: the address, then `name=number` for any setting of `httpd.Config`.
+pub fn main() -> u8 {
+    provide { std.sys.Host, std.tasks.PoolTasks, httpd.Sys, httpd.Io.Live, Checks } {
+        let config = httpd.Config {}
+        let at: u64 = 1
+        while std.sys.Env.arg(at) is .Some(arg) {
+            if !set(mut config, arg) {
+                std.sys.Stdio.eprintln("unknown setting $arg")
+                return 2
+            }
+            at += 1
+        }
+        let listener = try { httpd.bind(std.sys.Env.arg(0) ?? "127.0.0.1:0")? } catch {
+            e => {
+                std.sys.Stdio.eprintln("can't listen: $e")
+                return 1
+            },
+        }
+        std.sys.Stdio.eprintln("listening on ${listener.address()}")
+        let stopper = httpd.Stopper.new()
+        let ran = try httpd.serve(move listener, stopper, config)
+        stopper.release()
+        if ran is .Err(e) {
+            std.sys.Stdio.eprintln("can't serve: $e")
+            return 1
+        }
+        std.sys.Stdio.eprintln("stopped")
+    }
+    0
+}
+
+priv fn set(mut c: httpd.Config, arg: str) -> bool {
+    let pair = std.text.split_once(arg, "=") ?? return false
+    let n = std.num.parse_u64(pair.after) ?? return false
+    match pair.before {
+        "workers" => c.workers = n,
+        "max_connections" => c.max_connections = n,
+        "max_queue" => c.max_queue = n,
+        "queue_ms" => c.queue_ms = n,
+        "head_ms" => c.head_ms = n,
+        "idle_ms" => c.idle_ms = n,
+        "body_ms" => c.body_ms = n,
+        "write_ms" => c.write_ms = n,
+        "drain_ms" => c.drain_ms = n,
+        _ => return false,
+    }
+    true
+}
+
+priv const HELLO: u32 = 1
+priv const WHO: u32 = 2
+priv const ECHO: u32 = 3
+priv const COUNT: u32 = 4
+priv const SMALL: u32 = 5
+priv const IGNORE: u32 = 6
+priv const STREAM: u32 = 7
+priv const SIZED: u32 = 8
+priv const SLEEP: u32 = 9
+priv const EVENTS: u32 = 10
+priv const NOTHING: u32 = 11
+priv const BROKEN: u32 = 12
+priv const INJECT: u32 = 13
+priv const EMPTY: u32 = 14
+
+priv layer Checks: httpd.Site needs { httpd.Io, std.sys.Clock, std.sys.Stdio } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        let any_length = http.RoutePolicy { body_plan: http.BodyPlan.Pipe }
+        b.add(.Get, "/hello", HELLO)?
+        b.add(.Get, "/who/{name}", WHO)?
+        b.add(.Post, "/echo", ECHO, any_length)?
+        b.add(.Post, "/count", COUNT, any_length)?
+        b.add(.Post, "/small", SMALL, http.RoutePolicy { max_body: .Some(1000) })?
+        b.add(.Post, "/ignore", IGNORE, any_length)?
+        b.add(.Get, "/stream/{bytes}", STREAM)?
+        b.add(.Get, "/sized/{bytes}", SIZED)?
+        b.add(.Get, "/sleep/{ms}", SLEEP)?
+        b.add(.Get, "/events", EVENTS)?
+        b.add(.Get, "/nothing", NOTHING)?
+        b.add(.Get, "/broken", BROKEN)?
+        b.add(.Get, "/inject", INJECT)?
+        b.add(.Get, "/empty", EMPTY)?
+    }
+
+    fn handle(mut call: httpd.Call) fails { httpd.Error } {
+        match call.route_id() {
+            HELLO => call.reply(http.Response.text(200, "hello\n"))?,
+            WHO => {
+                let peer = if call.peer() is .Some(p) { "$p" } else { "nobody" }
+                call.reply(http.Response.text(200, "${call.param_named("name") ?? "?"} ${call.query("q") ?? "-"} $peer\n"))?
+            },
+            ECHO => {
+                call.start(200, http.HeaderBuf.new())?
+                let buffer = std.bytes.Bytes.new()
+                while call.read(mut buffer, 65_536)? > 0 {
+                    call.write(buffer)?
+                    buffer.clear()
+                }
+            },
+            COUNT => {
+                // The sum shows that no byte was lost, doubled or moved to another place.
+                let total: u64 = 0
+                let sum: u64 = 0
+                let buffer = std.bytes.Bytes.new()
+                while call.read(mut buffer, 65_536)? > 0 {
+                    sum = std.hash.crc32_from(sum.to_u32(), buffer).to_u64()
+                    total += buffer.len()
+                    buffer.clear()
+                }
+                call.reply(http.Response.text(200, "$total $sum\n"))?
+            },
+            SMALL => {
+                let body = call.read_all(1_000_000)?
+                call.reply(http.Response.text(200, "${body.len()}\n"))?
+            },
+            IGNORE => call.reply(http.Response.text(200, "ignored\n"))?,
+            STREAM | SIZED => {
+                let left = std.num.parse_u64(call.param(0) ?? "") ?? 0
+                if call.route_id() == SIZED { call.start_sized(200, http.HeaderBuf.new(), left)? } else { call.start(200, http.HeaderBuf.new())? }
+                let block = std.bytes.Bytes.new()
+                while block.len() < 65_536 { block.push_str("0123456789abcdef") }
+                while left > 0 {
+                    let n = std.num.min(left, block.len())
+                    call.write(block.view_range(0, n))?
+                    left -= n
+                }
+            },
+            SLEEP => {
+                // A handler that doesn't look whether the server is stopping.
+                std.sys.Clock.sleep(std.time.millis(std.num.parse_i64(call.param(0) ?? "") ?? 0))
+                call.reply(http.Response.text(200, "slept\n"))?
+            },
+            EVENTS => {
+                call.start_events()?
+                let n: u64 = 0
+                let out = std.bytes.Bytes.new()
+                loop {
+                    out.clear()
+                    http.sse_event(mut out, "tick", "$n", "number $n")
+                    call.write(out)?
+                    call.flush()?
+                    n += 1
+                    match call.pause(50) {
+                        .Elapsed => (),
+                        .ClientGone => fail .ClientGone,
+                        .Stopping => break,
+                    }
+                }
+                out.clear()
+                http.sse_event(mut out, "bye", "", "stopping")
+                call.write(out)?
+            },
+            BROKEN => {
+                call.start_sized(200, http.HeaderBuf.new(), 100)?
+                call.write(b"only this")?
+            },
+            INJECT => {
+                let value = call.query("v") ?? ""
+                let taken = call.set_header("X-Value", value)
+                call.reply(http.Response.text(200, "$taken\n").with_header("X-Reply", value))?
+            },
+            EMPTY => call.reply(http.Response.empty(204))?,
+            _ => (),
+        }
+    }
+
+    fn begin(mut call: httpd.Call) {
+        let _ = call.set_header("X-Request-Id", "${call.serial()}")
+        let _ = call.set_header("X-Content-Type-Options", "nosniff")
+    }
+
+    fn finished(call: httpd.Call, done: httpd.Done) {
+        let error = if done.error is .Some(e) { "$e" } else { "-" }
+        std.sys.Stdio.eprintln("log ${call.method()} [${call.raw_path()}] [${call.route()}] ${done.status} ${done.sent} ${done.received} ${done.duration_ns / 1_000_000}ms $error")
+    }
+}

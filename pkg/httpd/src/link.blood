@@ -1,0 +1,298 @@
+/// The wire under a request: one connection to a client, or a script that plays one in a test.
+/// Everything above this file is the same for both.
+namespace httpd
+
+/// Why a request could not be read to its end, or a reply not written to its end. A handler passes
+/// it on with `?`; the server then answers with a fitting status if no reply has started, and
+/// closes the connection if one has.
+@derive(Copy, Eq, Show)
+pub enum Error {
+    /// The body is longer than the route accepts. Answered with 413.
+    BodyTooLarge { max: u64 },
+    /// The body breaks the rules of chunked encoding. Answered with 400.
+    BadBody,
+    /// The client sent or read too little for too long. Answered with 408.
+    TooSlow,
+    /// The client closed the connection. There is nobody left to answer.
+    ClientGone,
+    /// The server is ending and no longer waits for this request.
+    Stopping,
+    /// The handler broke the order of a reply: wrote before `start`, started twice, or wrote more
+    /// or less than the length it declared. Answered with 500.
+    Misuse,
+}
+
+/// What to wait for on a [[Link]].
+@derive(Copy, Eq, Show)
+pub enum Want {
+    Read,
+    Write,
+    /// Only for the client to leave. Bytes that arrive don't end the wait.
+    HangUp,
+}
+
+/// How a wait on a [[Link]] ended.
+@derive(Copy, Eq, Show)
+pub enum Woke {
+    Ready,
+    HungUp,
+    Elapsed,
+}
+
+/// The counters that the poller, the workers and running requests share.
+priv struct Control {
+    priv stage: std.sync.Atomic<u32>,
+    priv active: std.sync.Atomic<u64>,
+    priv open: std.sync.Atomic<u64>,
+    priv serial: std.sync.Atomic<u64>,
+}
+
+/// Accepting and answering.
+priv const RUNNING: u32 = 0
+/// Not accepting. Requests that are running may finish.
+priv const DRAINING: u32 = 1
+/// Requests that are still running fail at their next read, write or wait.
+priv const ENDING: u32 = 2
+
+priv fn new_control() -> Control {
+    Control {
+        stage: std.sync.Atomic.new<u32>(RUNNING),
+        active: std.sync.Atomic.new<u64>(0),
+        open: std.sync.Atomic.new<u64>(0),
+        serial: std.sync.Atomic.new<u64>(0),
+    }
+}
+
+priv fn stage_of(control: std.sync.Shared<Control>) -> u32 {
+    control.with { c => c.stage.load(.SeqCst) }
+}
+
+/// The client's side of a test: what it sends, how much of it arrives at once, and what it got.
+priv struct Script {
+    priv input: std.bytes.Bytes = std.bytes.Bytes.new(),
+    priv at: u64 = 0,
+    /// The most bytes one read returns, so that tests can cut a request anywhere.
+    priv step: u64 = 65536,
+    /// Whether the client closes after its last byte, or stays silent.
+    priv closes: bool = true,
+    priv output: std.bytes.Bytes = std.bytes.Bytes.new(),
+    /// The client leaves once it has received this much.
+    priv leaves_after: Option<u64> = .None,
+    /// The clock of the test: waiting moves it.
+    priv now_ns: u64 = 1_000_000_000,
+    priv stopping: bool = false,
+}
+
+/// How patient the server is with a client: the client has `ms` of waiting time to move
+/// `min_bytes`, then the count starts again. Time that the handler spends elsewhere is not the
+/// client's fault and is not counted.
+@derive(Copy)
+priv struct Patience {
+    priv ms: u64,
+    priv min_bytes: u64,
+    priv spent_ns: u64 = 0,
+    priv moved: u64 = 0,
+}
+
+priv fn Patience.credit(mut p: Patience, n: u64) {
+    p.moved = std.u64.saturating_add(p.moved, n)
+    if p.moved >= p.min_bytes {
+        p.moved = 0
+        p.spent_ns = 0
+    }
+}
+
+/// One connection while a request is answered on it.
+pub linear struct Link {
+    /// `None` in a test.
+    priv fd: Option<std.os.Fd>,
+    /// The worker's own readiness queue, opened the first time it has to wait.
+    priv poll: Option<std.sys.Poller>,
+    priv control: std.sync.Shared<Control>,
+    /// Used by tests only.
+    priv script: Script,
+    priv reading: Patience,
+    priv writing: Patience,
+    /// The client is known to have closed its side, or the connection failed.
+    priv ended: bool = false,
+}
+
+/// The network calls behind a [[Call]]. A handler that reads or answers a [[Call]] declares
+/// `needs { httpd.Io }` and never calls it directly. [[Io.Live]] uses sockets, [[Io.Memory]] a
+/// test's script.
+pub shareable service Io default Io.Live {
+    /// Appends at most `max` bytes that have already arrived. `.Some(0)` is the end of the
+    /// client's side, `.None` that nothing is there yet.
+    fn try_recv(mut l: Link, mut into: std.bytes.Bytes, max: u64) -> Option<u64> fails { Error }
+    /// Sends what fits of `bytes[from..]`. `0` says that the client has to read first.
+    fn try_send(mut l: Link, bytes: std.bytes.Bytes, from: u64) -> u64 fails { Error }
+    /// Waits at most `ms`. Can come back early with `Elapsed`, so callers look at the clock.
+    fn wait(mut l: Link, want: Want, ms: u64) -> Woke fails { Error }
+    /// Monotonic time.
+    fn now_ns(l: Link) -> u64
+    fn wall(l: Link) -> std.time.Timestamp
+}
+
+/// The longest wait in the kernel before a request looks whether the server is ending.
+priv const WAIT_SLICE_MS: u64 = 250
+
+/// Sockets. They must be non-blocking.
+pub layer Io.Live: Io needs { std.sys.Net, std.sys.Poll, std.sys.Clock } {
+    fn try_recv(mut l: Link, mut into: std.bytes.Bytes, max: u64) -> Option<u64> fails { Error } {
+        let .Some(fd) = l.fd else { fail .ClientGone }
+        try {
+            .Some(std.sys.Net.recv_upto(fd, mut into, max)?)
+        } catch {
+            std.sys.IoError { kind, .. } => if kind is .WouldBlock { .None } else { fail .ClientGone },
+        }
+    }
+
+    fn try_send(mut l: Link, bytes: std.bytes.Bytes, from: u64) -> u64 fails { Error } {
+        let .Some(fd) = l.fd else { fail .ClientGone }
+        try {
+            std.sys.Net.send_from(fd, bytes, from)?
+        } catch {
+            std.sys.IoError { kind, .. } => if kind is .WouldBlock { 0 } else { fail .ClientGone },
+        }
+    }
+
+    fn wait(mut l: Link, want: Want, ms: u64) -> Woke fails { Error } {
+        try {
+            socket_wait(mut l, want, std.num.min(ms, WAIT_SLICE_MS))?
+        } catch {
+            std.sys.IoError { .. } => fail .ClientGone,
+        }
+    }
+
+    fn now_ns(_l: Link) -> u64 { std.sys.Clock.now() }
+    fn wall(_l: Link) -> std.time.Timestamp { std.sys.Clock.wall() }
+}
+
+/// One wait on the worker's own queue. The socket is registered only while it waits, because
+/// workers move between connections.
+priv fn socket_wait(mut l: Link, want: Want, ms: u64) -> Woke needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    if l.poll is .None { l.poll = .Some(std.sys.Poll.open()?) }
+    let .Some(fd) = l.fd else { return .HungUp }
+    let raw = fd.borrow().raw_fd()
+    // Edge: with unread bytes waiting, a level-triggered queue would report them without end.
+    let interest = match want {
+        .Read => std.sys.Interest.of(.Readable),
+        .Write => std.sys.Interest.of(.Writable),
+        .HangUp => std.sys.Interest.of(.Readable).with(.Edge),
+    }
+    let .Some(poll) = std.mem.replace(mut l.poll, Option<std.sys.Poller>.None) else { return .HungUp }
+    let woke = try wait_on(mut poll, raw, interest, want, ms)
+    l.poll = .Some(move poll)
+    match woke {
+        .Ok(w) => w,
+        .Err(e) => fail e,
+    }
+}
+
+priv fn wait_on(mut poll: std.sys.Poller, raw: i32, interest: std.sys.Interest, want: Want, ms: u64) -> Woke needs { std.sys.Poll, std.sys.Clock } fails { std.sys.IoError } {
+    std.sys.Poll.register(mut poll, raw, std.sys.Token { raw: 1 }, interest)?
+    defer std.sys.Poll.deregister(mut poll, raw) ?? ()
+    let until = std.u64.saturating_add(std.sys.Clock.now(), ms_to_ns(ms))
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        let left = std.u64.saturating_sub(until, std.sys.Clock.now())
+        let _ = std.sys.Poll.wait(mut poll, mut events, .Some(left))?
+        for ev in events {
+            if !(want is .HangUp) { return .Ready }
+            if ev.hangup || ev.error { return .HungUp }
+        }
+        // Bytes arrived that nobody asked for. Going on with the same registration is what keeps
+        // them from being reported again.
+        if std.sys.Clock.now() >= until { break .Elapsed }
+        events.clear()
+    }
+}
+
+/// A script instead of a socket. Waiting takes no time and moves the script's clock.
+pub layer Io.Memory: Io {
+    fn try_recv(mut l: Link, mut into: std.bytes.Bytes, max: u64) -> Option<u64> fails { Error } {
+        if l.script.has_left() { fail .ClientGone }
+        let left = l.script.input.len() - l.script.at
+        if left == 0 { return if l.script.closes { .Some(0) } else { .None } }
+        let n = std.num.min(max, std.num.min(left, l.script.step))
+        into.push_bytes(l.script.input.view_range(l.script.at, l.script.at + n))
+        l.script.at += n
+        .Some(n)
+    }
+
+    fn try_send(mut l: Link, bytes: std.bytes.Bytes, from: u64) -> u64 fails { Error } {
+        if l.script.has_left() { fail .ClientGone }
+        if from >= bytes.len() { return 0 }
+        l.script.output.push_bytes(bytes.view_range(from, bytes.len()))
+        bytes.len() - from
+    }
+
+    fn wait(mut l: Link, _want: Want, ms: u64) -> Woke fails { Error } {
+        l.script.now_ns = std.u64.saturating_add(l.script.now_ns, ms_to_ns(ms))
+        if l.script.has_left() { .HungUp } else { .Elapsed }
+    }
+
+    fn now_ns(l: Link) -> u64 { l.script.now_ns }
+    fn wall(_l: Link) -> std.time.Timestamp { std.time.Timestamp { ns: 1_798_000_000_000_000_000 } }
+}
+
+priv fn Script.has_left(s: Script) -> bool {
+    match s.leaves_after {
+        .Some(n) => s.output.len() >= n,
+        .None => false,
+    }
+}
+
+/// Milliseconds as nanoseconds, at most a year of them.
+priv fn ms_to_ns(ms: u64) -> u64 {
+    std.num.min<u64>(ms, 31_536_000_000) * 1_000_000
+}
+
+/// Whether the server has begun to stop.
+priv fn link_is_stopping(l: Link) -> bool {
+    l.script.stopping || stage_of(l.control) != RUNNING
+}
+
+/// Waits until `want`, charging the time to the client's patience.
+priv fn link_wait(mut l: Link, want: Want) needs { Io } fails { Error } {
+    if stage_of(l.control) == ENDING { fail .Stopping }
+    let p = if want is .Write { l.writing } else { l.reading }
+    let limit_ns = ms_to_ns(p.ms)
+    if p.spent_ns >= limit_ns { fail .TooSlow }
+    let began = Io.now_ns(l)
+    let ms = std.num.max<u64>(1, (limit_ns - p.spent_ns) / 1_000_000)
+    let _ = Io.wait(mut l, want, ms)?
+    let spent = std.u64.saturating_sub(Io.now_ns(l), began)
+    if want is .Write {
+        l.writing.spent_ns = std.u64.saturating_add(l.writing.spent_ns, spent)
+    } else {
+        l.reading.spent_ns = std.u64.saturating_add(l.reading.spent_ns, spent)
+    }
+}
+
+/// Appends at least one and at most `max` bytes to `into`, waiting for them. `0` is the end of the
+/// client's side.
+priv fn link_recv(mut l: Link, mut into: std.bytes.Bytes, max: u64) -> u64 needs { Io } fails { Error } {
+    loop {
+        if Io.try_recv(mut l, mut into, max)? is .Some(n) {
+            l.reading.credit(n)
+            if n == 0 { l.ended = true }
+            break n
+        }
+        link_wait(mut l, .Read)?
+    }
+}
+
+/// Sends all of `bytes`, waiting for the client to take them.
+priv fn link_send(mut l: Link, bytes: std.bytes.Bytes) needs { Io } fails { Error } {
+    let at: u64 = 0
+    while at < bytes.len() {
+        let n = Io.try_send(mut l, bytes, at)?
+        if n == 0 {
+            link_wait(mut l, .Write)?
+        } else {
+            at += n
+            l.writing.credit(n)
+        }
+    }
+}
