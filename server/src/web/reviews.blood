@@ -19,6 +19,7 @@ priv const UNASK: u32 = 14
 priv const REPLY: u32 = 15
 priv const RESOLVE: u32 = 16
 priv const UNRESOLVE: u32 = 17
+priv const REVIEWERS: u32 = 18
 
 /// A review with many comments.
 priv const MOST_REVIEW: u64 = 1_048_576
@@ -46,6 +47,7 @@ pub fn routes() -> Vec<bs.web.Route> {
         route(.Post, "$pull/reviews/{id}/undismissals", UNDISMISS),
         route(.Post, "$pull/requested_reviewers", ASK),
         route(.Delete, "$pull/requested_reviewers", UNASK),
+        route(.Get, "/api/v1/repos/{owner}/{repo}/reviewers", REVIEWERS),
         // Only Gitea has these.
         route(.Put, "$pull/reviews/{id}", REWRITE),
         route(.Post, "$pull/comments/{id}/replies", REPLY),
@@ -61,7 +63,7 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
         handle_own(mut call, id)?
         return
     }
-    let is_reading = id == LIST || id == GET || id == COMMENTS || id == COMMENT
+    let is_reading = id == LIST || id == GET || id == COMMENTS || id == COMMENT || id == REVIEWERS
     let at = bs.web.repository_at(call, if is_reading { .ReadRepository } else { .Propose })?
     match id {
         LIST => list(mut call, at)?,
@@ -88,6 +90,15 @@ pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { h
             let (of, review) = (of(call, at)?, bs.web.number(call, "id")?)
             sent(try bs.reviews.Reviews.undismiss(at.who, of, review))?
             reply_review(mut call, at, of, review)?
+        },
+        // Whoever can read can be asked. These are the ones to choose from first.
+        REVIEWERS => {
+            let _ = at.signed_in()?
+            let out: Vec<bs.web.UserShape> = []
+            for one in bs.web.from_repositories(try bs.repositories.Repositories.writers(at.who, at.it.id))? {
+                out.push(bs.web.user_shape(bs.accounts.Accounts.get(.Stranger, one)?, "", bs.web.site_url(call)))
+            }
+            bs.web.reply_json(mut call, 200, out)?
         },
         ASK | UNASK => ask(mut call, at, id == ASK)?,
         RESOLVE | UNRESOLVE => {

@@ -130,6 +130,7 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /file-lines", 422, 422, 422, 422),
 
         // Reviews. There is no merge request 7 here. What they answer with one is in tests/reviews/run.py.
+        ("GET /reviewers", 401, 403, 200, 200),
         ("GET /pulls/{index}/reviews", 404, 404, 404, 404),
         ("POST /pulls/{index}/reviews", 401, 404, 404, 404),
         ("GET /pulls/{index}/reviews/{id}", 404, 404, 404, 404),
