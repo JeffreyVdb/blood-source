@@ -327,10 +327,17 @@ priv struct NewPull {
     milestone: Option<i64>,
     due_date: Option<str>,
     allow_maintainer_edit: Option<bool>,
+    reviewers: Option<Vec<str>>,
+    team_reviewers: Option<Vec<str>>,
 }
 
 priv fn create(mut call: httpd.Call, at: bs.web.At) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
     let n = bs.web.read_large_json<NewPull>(mut call, MOST_JSON)?
+    // REPLACE for `reviewers`: ask them with `bs.reviews.Reviews.ask` once that is there. Until then nobody is to
+    // believe that they were asked.
+    for (field, wanted) in [("reviewers", n.reviewers), ("team_reviewers", n.team_reviewers)] {
+        if wanted is .Some(all) && !all.is_empty() { fail bs.web.refuse(422, .BadField { field: field.clone() }) }
+    }
     let (title, is_draft) = bs.merges.read_title(n.title)
     let new = bs.merges.New {
         base: n.base.clone(), head: bs.merges.Head.parse(n.head), title, is_draft, body: n.body ?? "", maintainers_may_edit: n.allow_maintainer_edit,

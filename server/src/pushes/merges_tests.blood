@@ -1,0 +1,99 @@
+/// A merge on the way of every push: noted before Git moves the branch, and recorded with it.
+namespace bs.pushes
+
+/// Merge request 1 of bob from dev into main, whose head is b, and issue 2, which it closes.
+priv fn add_merge_request() needs { sql.Db } fails { sql.Error } {
+    let _ = sql.exec("INSERT INTO issues (id, repository_id, number, is_merge, title, body, author_id, created_at, updated_at)
+        VALUES (1, 1, 1, 1, 'm', 'closes #2', 2, 1, 1), (2, 1, 2, 0, 'i', '', 1, 1, 1)", [])?
+    let head = id("b")
+    let base = id("a")
+    let _ = sql"INSERT INTO merge_requests (issue_id, base_branch, head_repository_id, head_branch, merge_base, head_commit) VALUES (1, 'main', 1, 'dev', $base, $head)".exec()?
+}
+
+priv fn wish(head: str) -> Merge { Merge { issue: 1, method: "merge", head: id(head), delete_branch: false, by_force: false } }
+
+@derive(sql.Row, Eq, Show)
+priv struct Standing { intents: i64, merged: Option<str>, notes: i64, events: i64, issue_closed: bool }
+
+/// What the tables say about the merge. `None` for the commit if it is not merged.
+priv fn standing() -> Standing needs { sql.Db } fails { sql.Error } {
+    sql"SELECT (SELECT count(*) FROM merge_intents) AS intents, (SELECT merge_commit FROM merge_requests WHERE merged_at IS NOT NULL) AS merged,
+        (SELECT count(*) FROM timeline WHERE issue_id = 1 AND kind = 'merged') AS notes, (SELECT count(*) FROM events WHERE kind = 'merge.merged') AS events,
+        (SELECT closed_at IS NOT NULL FROM issues WHERE id = 2) AS issue_closed".query_opt<Standing>()? ?? Standing { intents: -1, merged: .None, notes: 0, events: 0, issue_closed: false }
+}
+
+priv fn open_still() -> Standing { Standing { intents: 0, merged: .None, notes: 0, events: 0, issue_closed: false } }
+priv fn merged_once() -> Standing { Standing { intents: 0, merged: .Some(id("c")), notes: 1, events: 1, issue_closed: true } }
+
+test "a merge is recorded with the change of the branch" {
+    provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live, Underway.Live, bs.repositories.Locks.Live } {
+        let _ = sql.migrate(bs.store.migrations())?
+        add_repositories()?
+        add_merge_request()?
+        provide { PretendGit, Shelves, bs.repositories.TestSecrets, Pushes.Live } {
+            let (ann, bob) = (bs.repositories.person(1), bs.repositories.person(2))
+            let _ = Pushes.change_refs(ann, 1, [to(MAIN, "", "a"), to(DEV, "", "b")])?
+            let path = std.text.join(["0000000000000000000000000000000", "1"], "")
+            let change = to(MAIN, "a", "c")
+            // Another head, another branch, somebody who may not write, a rule, and Git: nothing happens.
+            assert (try Pushes.merge(bob, 1, change, wish("d"))).err() == .Some(Failure.MergeChanged)
+            assert (try Pushes.merge(bob, 1, to(DEV, "b", "c"), wish("b"))).err() == .Some(Failure.MergeChanged)
+            assert (try Pushes.merge(bob, 1, to(MAIN, "b", "c"), wish("b"))).err() == .Some(Failure.Outdated { name: MAIN })
+            assert (try Pushes.merge(bs.repositories.person(3), 1, change, wish("b"))).err() == .Some(Failure.NotFound)
+            Pretend.break_next(path, "rule")
+            assert (try Pushes.merge(bob, 1, change, wish("b"))).err() == .Some(Failure.MergeBlocked)
+            // By force only helps whoever may do that.
+            Pretend.break_next(path, "rule")
+            assert (try Pushes.merge(bob, 1, change, Merge { by_force: true, ..wish("b") })).err() == .Some(Failure.MergeBlocked)
+            Pretend.break_next(path, "change")
+            assert (try Pushes.merge(bob, 1, change, wish("b"))).err() == .Some(Failure.Git { reason: "change" })
+            assert standing()? == open_still() && recorded(1)?.len() == 2
+            // And once it works.
+            Pretend.break_next(path, "rule")
+            assert Pushes.merge(ann, 1, change, Merge { by_force: true, ..wish("b") })?.changes == [change.clone()]
+            assert standing()? == merged_once()
+            assert (try Pushes.merge(bob, 1, to(MAIN, "c", "d"), wish("b"))).err() == .Some(Failure.MergeChanged)
+            assert Pushes.reconcile(1)? == 0 && standing()? == merged_once()
+        }
+    }
+}
+
+test "whoever starts after a crash finishes the merge, or forgets it" {
+    for has_moved in [true, false] {
+        provide { std.sys.Host, csqlite.Sys, csqlite.Open("", .{ access: .Memory }), Pretend.Live } {
+            let _ = sql.migrate(bs.store.migrations())?
+            add_repositories()?
+            add_merge_request()?
+            let change = to(MAIN, "a", "c")
+            let path = std.text.join(["0000000000000000000000000000000", "1"], "")
+            provide { PretendGit, Shelves, bs.repositories.TestSecrets, Underway.Live, bs.repositories.Locks.Live, Pushes.Live } {
+                let _ = Pushes.change_refs(bs.repositories.person(1), 1, [to(MAIN, "", "a"), to(DEV, "", "b")])?
+                let b = begun(2)?
+                let running = Underway.find(b.push) ?? fail Failure.NotUnderWay
+                assert try_announce(running, b.path, .None, [change.clone()], .Some(wish("b")))? is .None
+                assert standing()?.intents == 1
+                // A second one that comes now does not get in between.
+                let second = begun(1)?
+                let other = Underway.find(second.push) ?? fail Failure.NotUnderWay
+                assert try_announce(other, b.path, .None, [change.clone()], .Some(wish("b")))? == .Some(MAIN.clone())
+                // Neither does a comparison take it for one that was cut short.
+                assert Pushes.reconcile(1)? == 0 && standing()?.intents == 1
+                if has_moved { assert Pretend.change(path, b.push, change) }
+            }
+            // The server is gone, and with it what it knew of running pushes.
+            provide { PretendGit, Shelves, bs.repositories.TestSecrets, Underway.Live, bs.repositories.Locks.Live, Pushes.Live } {
+                // The first try fails on the way, which leaves everything as it was.
+                Pretend.break_next(path, "refs")
+                assert !Pushes.repair_open()?.problems.is_empty() && standing()?.intents == 1
+                for _ in 0u64..2 {
+                    let _ = Pushes.repair_open()?
+                    assert standing()? == (if has_moved { merged_once() } else { open_still() })
+                }
+                if !has_moved {
+                    assert Pushes.merge(bs.repositories.person(2), 1, change, wish("b"))?.changes.len() == 1
+                    assert standing()? == merged_once()
+                }
+            }
+        }
+    }
+}

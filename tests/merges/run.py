@@ -281,6 +281,7 @@ def opening(w):
         ({"head": "fix", "base": "no"}, 422, "no-base-branch"), ({"head": "nobody:fix"}, 422, "not-a-fork"), ({"head": "ada:fix"}, 422, "not-a-fork"),
         ({"head": "fix", "title": " "}, 422, "bad-field"), ({"head": "fix", "title": "x" * 256}, 422, "bad-text"), ({"head": "fix", "body": "x" * 70_000}, 422, "text-too-long"),
         ({"head": "fix", "labels": [77]}, 422, "bad-field"), ({"head": "fix", "assignees": ["nobody"]}, 422, "no-such-account"), ({"head": "fix", "milestone": 9}, 422, "bad-field"),
+        ({"head": "fix", "reviewers": ["ada"]}, 422, "bad-field"),
     ]:
         said = p.ask("POST", "pulls", {"title": "x", "base": "main", **body}, status)
         assert said["code"] == code, (body, said)
@@ -768,8 +769,9 @@ def main():
     shutil.rmtree(top, ignore_errors=True)
     print(f"ok      {len(results)} tests", flush=True)
     if not words:
-        for other in ("full_disk.py", "torment.py"):
-            subprocess.run([sys.executable, Path(__file__).with_name(other), accounts.BINARY], check=True)
+        others = [subprocess.Popen([sys.executable, Path(__file__).with_name(name), accounts.BINARY]) for name in ("full_disk.py", "torment.py")]
+        if any([other.wait() for other in others]):
+            sys.exit("A full disk or a kill did harm, see above.")
 
 
 if __name__ == "__main__":
