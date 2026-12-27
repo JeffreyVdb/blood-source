@@ -52,7 +52,14 @@ class Server:
             env={}, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, encoding="utf-8")
         self.reader = threading.Thread(target=self._read, daemon=True)
         self.reader.start()
-        self.port = int(self.wait_for(ready)["fields"].get("address", ":0").rsplit(":", 1)[1])
+        try:
+            said = self.wait_for(ready)
+        except AssertionError:
+            # Nobody has this server yet who could end it.
+            self.process.kill()
+            self.process.wait()
+            raise
+        self.port = int(said["fields"].get("address", ":0").rsplit(":", 1)[1])
 
     def _read(self):
         for line in self.process.stderr:
