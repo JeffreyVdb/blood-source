@@ -1,0 +1,89 @@
+/// The part of the program that reads the events and decides what is sent to whom.
+namespace bs.hooks
+
+/// What it is called in `event_consumers`.
+priv const CONSUMER: str = "hooks"
+/// How many events are read at once.
+priv const MOST_EVENTS: u64 = 100
+/// How long to wait when the database or Git does not work.
+priv const BROKEN_MS: i64 = 10_000
+
+pub bundle Following = { sql.Db, std.sys.Clock, std.Log, bs.secrets.Secrets, bs.vcs.Engine, bs.store.Bell, Payloads }
+
+/// Turns events into deliveries until [[bs.vcs.Engine.halt]].
+///
+/// What is sent, the tasks that send it and the place in the events are written in one transaction. So
+/// after a crash no event is left out, and none is there twice.
+pub fn follow_events() needs { Following } {
+    let broken = false
+    while !bs.vcs.Engine.is_halted() {
+        let seen = bs.store.Bell.heard(bs.store.NEW_EVENTS)
+        let wait = try {
+            while !bs.vcs.Engine.is_halted() && follow()? { }
+            broken = false
+            bs.store.LONGEST_MS
+        } catch {
+            // Git has too much to do. Nothing was moved, so the same event comes again.
+            bs.work.Failure.Busy => 1000,
+            e => {
+                if !broken {
+                    let reason = bs.system.without_hazards("$e")
+                    std.Log.log(.Error, "hooks", "could not write down what webhooks have to send, and tries again", [.Str("reason", reason)])
+                }
+                broken = true
+                BROKEN_MS
+            },
+        }
+        bs.store.Bell.wait(bs.store.NEW_EVENTS, seen, wait)
+    }
+}
+
+/// A webhook that hears of a repository.
+@derive(sql.Row)
+priv struct Listener { id: i64, events: str, branch_filter: str }
+
+priv fn listeners(e: bs.events.Event) -> Vec<Listener> needs { sql.Db } fails { bs.work.Failure } {
+    let .Some(repository) = e.repository_id else { return [] }
+    let all = bs.work.all<Listener>(sql"SELECT id, events, branch_filter FROM webhooks WHERE is_active = 1 AND since_event < ${e.id} AND (
+            repository_id = $repository OR account_id = (SELECT owner_id FROM repositories WHERE id = $repository)
+            OR (repository_id IS NULL AND account_id IS NULL)) ORDER BY id")?
+    // Without a wish for them, Git is not asked what a push brought.
+    if e.kind != "push" { return all }
+    [l.clone() for l in all if ["push", "create", "delete"].any({ kind => is_wanted(wanted_by(l), kind) })]
+}
+
+priv fn wanted_by(l: Listener) -> Vec<str> { std.json.decode<Vec<str>>(l.events) catch { std.json.Bad { .. } => [] } }
+
+/// Goes through the next events. Answers whether there may be more.
+priv fn follow() -> bool needs { Following } fails { bs.work.Failure } {
+    let events = bs.events.unread(CONSUMER, MOST_EVENTS) catch { e => fail bs.work.Failure.Database(e) }
+    // Events that nobody listens to move the position with the next one that somebody does, or at the end.
+    let open: i64 = 0
+    for e in events {
+        if bs.vcs.Engine.is_halted() { return false }
+        open = e.id
+        let who = listeners(e)?
+        if who.is_empty() { continue }
+        let parcels = Payloads.of_event(e)?
+        if parcels.is_empty() { continue }
+        let id = e.id
+        bs.work.write({ tx => provide { sql.InTx(tx) } {
+            for p in parcels {
+                let payload: i64 = 0
+                for l in who {
+                    if !is_wanted(wanted_by(l), p.event) { continue }
+                    if p.ref is .Some(ref) && !passes(l.branch_filter, ref) { continue }
+                    // It can be gone by now, or switched off.
+                    let hook = l.id
+                    if bs.work.number(sql"SELECT count(*) FROM webhooks WHERE id = $hook AND is_active = 1")? == 0 { continue }
+                    if payload == 0 { payload = add_payload(p.payload)? }
+                    let _ = add_delivery(hook, .Some(id), .None, p.event, payload)?
+                }
+            }
+            bs.events.advance(CONSUMER, id) catch { e => fail bs.work.Failure.Database(e) }
+        } })?
+        open = 0
+    }
+    if open > 0 { bs.events.advance(CONSUMER, open) catch { e => fail bs.work.Failure.Database(e) } }
+    events.len() == MOST_EVENTS
+}

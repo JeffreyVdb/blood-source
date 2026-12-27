@@ -79,7 +79,7 @@ pub bundle Services = {
     bs.oversight.Oversight,
     // Reviews.
     bs.reviews.Reviews,
-    bs.protection.Protections, bs.statuses.Statuses, bs.forks.Forks,
+    bs.protection.Protections, bs.statuses.Statuses, bs.forks.Forks, bs.hooks.Hooks,
 }
 
 /// What exists once for the whole server, because all its threads and ways in have to share it.
@@ -255,6 +255,7 @@ priv fn is_api(path: str) -> bool { path == "/api" || path.starts_with("/api/") 
 /// gives handlers their services.
 pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
     httpd.Io, csqlite.Sys, bs.assets.Packed, std.Log, std.sys.Random, std.sys.Clock, bs.secrets.Secrets, bs.oidc.Provider, Shared, bs.ops.Disk,
+    bs.secrets.Vault, bs.hooks.Wire, bs.hooks.Payloads,
 } {
     let stop_told: std.sync.Shared<std.sync.Atomic<u32>> = new_flag()
     defer release_flag(move stop_told)
@@ -277,7 +278,7 @@ pub layer Site(db: bs.store.Handle, setup: Setup): httpd.Site needs {
             // Reviews.
             bs.reviews.Reviews.Live,
             bs.protection.Protections.Live, bs.statuses.Statuses.Live,
-            bs.repositories.Copies.On(bs.store.Layout.new(setup.data)), bs.forks.Forks.Live,
+            bs.repositories.Copies.On(bs.store.Layout.new(setup.data)), bs.forks.Forks.Live, bs.hooks.Hooks.Live,
         } {
             let failed = try answer(mut call)
             if failed is .Err(e) { reply_failure(mut call, e)? }

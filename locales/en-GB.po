@@ -7118,3 +7118,41 @@ msgstr ""
 msgctxt "branches.deletedPages"
 msgid "Pages of deleted branches"
 msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.too-many.webhooks"
+msgid "There can be at most {most} webhooks here."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-webhook-url"
+msgid "The address has to begin with https:// or http://, with at most {most} characters, all of them ASCII, and without a user name, a password or a #."
+msgstr ""
+
+#. {host} is a name such as ci.example.com, or an address of the internet.
+msgctxt "errors.webhook-internal"
+msgid "{host} leads to an internal address, and webhooks may not go there. Whoever runs the server can allow it with the setting webhooks.allowed_hosts."
+msgstr ""
+
+msgctxt "errors.bad-webhook-filter"
+msgid "This cannot be a pattern for branches. * stands for anything but /, and ** for anything. The characters ? [ ] and \\ are not possible."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-webhook-header"
+msgid "The authorization header can have at most {most} characters, all of them visible ASCII."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-webhook-secret"
+msgid "The secret can have at most {most} bytes."
+msgstr ""
+
+#. {most} is a number.
+msgctxt "errors.bad-webhook-name"
+msgid "The name can have at most {most} bytes, in one line."
+msgstr ""
+
+msgctxt "errors.secret-key-unusable"
+msgid "The server cannot keep secrets, because its key for them is missing or damaged. Whoever runs it finds the reason with blood-source doctor."
+msgstr ""

@@ -1,0 +1,156 @@
+/// Setting up webhooks and changing them.
+namespace bs.hooks
+
+/// How long looking up a name may take while somebody waits for the answer.
+priv const LOOKUP_MS: u32 = 3000
+
+/// The usual, when nobody says anything.
+priv fn usual() -> Hook {
+    Hook {
+        id: 0, repository_id: .None, account_id: .None, name: "", kind: "gitea", url: "", method: "POST", content_type: "json", has_secret: false,
+        has_authorization: false, events: "[\"push\"]", branch_filter: "*", is_active: true, created_at: 0, updated_at: 0, last_state: "", last_at: .None,
+    }
+}
+
+/// `before` with what `w` changes. Fails if that makes no sense.
+priv fn wished(before: Hook, w: Wish) -> Hook fails { bs.work.Failure } {
+    let h = before.clone()
+    h.kind = w.kind.clone() ?? h.kind
+    h.name = (w.name.clone() ?? h.name).trim()
+    h.url = w.url.clone() ?? h.url
+    h.method = std.text.ascii_upper_str(if w.method == .Some("") { "POST" } else { w.method.clone() ?? h.method })
+    h.content_type = std.text.ascii_lower_str(if w.content_type == .Some("") { "json" } else { w.content_type.clone() ?? h.content_type })
+    h.branch_filter = (w.branch_filter.clone() ?? h.branch_filter).trim()
+    h.is_active = w.is_active ?? h.is_active
+    if !["forgejo", "gitea", "gogs"].any({ k => k == h.kind }) { fail bs.work.Failure.Bad(.HookKind { kind: sayable(h.kind) }) }
+    if h.name.len() > MOST_NAME || has_control(h.name) { fail bs.work.Failure.Bad(.BadHookName { most: MOST_NAME }) }
+    if read_url(h.url) is .None { fail bs.work.Failure.Bad(.BadHookUrl { most: MOST_URL }) }
+    if h.method != "POST" && (h.method != "GET" || h.kind == "gogs") { fail bs.work.Failure.Bad(.BadHookMethod) }
+    if h.content_type != "json" && h.content_type != "form" { fail bs.work.Failure.Bad(.BadHookContentType) }
+    if read_filter(h.branch_filter) is .None { fail bs.work.Failure.Bad(.BadHookFilter) }
+    if (w.secret ?? "").len() > MOST_SECRET { fail bs.work.Failure.Bad(.BadHookSecret { most: MOST_SECRET }) }
+    if !is_header(w.authorization ?? "") { fail bs.work.Failure.Bad(.BadHookHeader { most: MOST_HEADER }) }
+    if !w.events.is_empty() {
+        let once: Vec<str> = []
+        for e in w.events {
+            if !is_event(e) { fail bs.work.Failure.Bad(.HookEvent { event: sayable(e) }) }
+            if !once.contains(e) { once.push(e.clone()) }
+        }
+        h.events = std.json.encode(once)
+    }
+    h
+}
+
+/// A word that somebody sent, for the sentence that refuses it.
+priv fn sayable(word: str) -> str {
+    let out = ""
+    for i in 0..std.num.min(word.len(), 50) {
+        let c = word.byte(i)
+        if std.text.is_ascii_alnum(c) || c == '_' || c == '-' || c == '.' || c == '*' { out.push_byte(c) } else { return "?" }
+    }
+    if out == "" { "?" } else { out }
+}
+
+priv fn has_control(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < ' ' || text.byte(i) == 127 { return true } }
+    false
+}
+
+/// Whether it can stand in the header `Authorization`.
+priv fn is_header(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < ' ' || text.byte(i) >= 127 { return false } }
+    text.len() <= MOST_HEADER && text.trim() == text
+}
+
+/// Fails if `url` leads to an internal address now. A name that cannot be looked up is fine: its server may
+/// not be there yet, and every delivery looks again.
+priv fn check_place(url: str) needs { Wire } fails { bs.work.Failure } {
+    let .Some(place) = read_url(url) else { fail bs.work.Failure.Bad(.BadHookUrl { most: MOST_URL }) }
+    match try find_place(place, LOOKUP_MS) {
+        .Ok(_) | .Err(.Lookup(_)) => (),
+        .Err(.Internal) => fail bs.work.Failure.Bad(.HookInternal { host: place.host }),
+    }
+}
+
+priv fn secret_of(id: i64) -> str { "webhook/$id/secret" }
+priv fn authorization_of(id: i64) -> str { "webhook/$id/authorization" }
+
+/// `text` encrypted for the column that `what` names, or `None` if it is empty.
+priv fn sealed(text: str, what: str) -> Option<str> needs { bs.secrets.Vault } fails { bs.work.Failure } {
+    if text == "" { return .None }
+    .Some(std.enc.hex_str(bs.secrets.Vault.seal(text, what) catch { bs.secrets.Sealed { .. } => fail bs.work.Failure.Conflict(.NoSecretKey) }))
+}
+
+@derive(std.Json)
+priv struct Told { webhook: i64 }
+
+/// Writes down that a webhook was set up, changed or deleted.
+priv fn tell_change(who: bs.access.Subject, home: Home, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let repository: Option<i64> = if home is .Repository(r) { .Some(r) } else { .None }
+    let _ = bs.events.record("webhook.changed", repository, who.account_id(), .None, std.json.encode(Told { webhook: id })) catch { e => fail bs.work.Failure.Database(e) }
+}
+
+priv fn create_hook(who: bs.access.Subject, home: Home, wish: Wish) -> Hook needs { sql.Db, std.sys.Clock, bs.secrets.Vault, Wire } fails { bs.work.Failure } {
+    // Before the name is looked up: nobody else makes the server ask for names.
+    require_managing(who, home)?
+    let h = wished(usual(), wish)?
+    check_place(h.url)?
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        require_managing(who, home)?
+        let there = bs.work.number(sql"SELECT count(*) FROM webhooks h WHERE ${at(home)}")?
+        if there >= MOST_HOOKS.to_i64() { fail bs.work.Failure.Conflict(.TooMany { what: .Webhooks, most: MOST_HOOKS }) }
+        let (repository, account): (Option<i64>, Option<i64>) = match home { .Repository(r) => (.Some(r), .None), .Account(a) => (.None, .Some(a)), .Server => (.None, .None) }
+        let now = bs.db.now()
+        let id = bs.work.insert(sql"INSERT INTO webhooks (repository_id, account_id, name, kind, url, method, content_type, events, branch_filter, is_active,
+                since_event, created_by, created_at, updated_at)
+            VALUES ($repository, $account, ${h.name}, ${h.kind}, ${h.url}, ${h.method}, ${h.content_type}, ${h.events}, ${h.branch_filter}, ${h.is_active},
+                (SELECT COALESCE(max(id), 0) FROM events), ${who.account_id()}, $now, $now) RETURNING id")?
+        let secret = sealed(wish.secret ?? "", secret_of(id))?
+        let authorization = sealed(wish.authorization ?? "", authorization_of(id))?
+        let _ = bs.work.run(sql"UPDATE webhooks SET secret = unhex($secret), authorization = unhex($authorization) WHERE id = $id")?
+        tell_change(who, home, id)?
+        find_hook(home, id)?
+    } })?
+}
+
+priv fn change_hook(who: bs.access.Subject, home: Home, id: i64, wish: Wish) -> Hook needs { sql.Db, std.sys.Clock, bs.secrets.Vault, Wire } fails { bs.work.Failure } {
+    require_managing(who, home)?
+    let seen = find_hook(home, id)?
+    let first = wished(seen, wish)?
+    // One whose address stays can be switched off or renamed wherever it leads by now.
+    if first.url != seen.url { check_place(first.url)? }
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        require_managing(who, home)?
+        let before = find_hook(home, id)?
+        let h = wished(before, wish)?
+        // Somebody else changed it in between, to an address that was not looked at here.
+        if h.url != before.url && h.url != first.url { fail bs.work.Failure.Busy }
+        let now = bs.db.now()
+        let _ = bs.work.run(sql"UPDATE webhooks SET name = ${h.name}, kind = ${h.kind}, url = ${h.url}, method = ${h.method}, content_type = ${h.content_type},
+            events = ${h.events}, branch_filter = ${h.branch_filter}, is_active = ${h.is_active}, updated_at = $now WHERE id = $id")?
+        if wish.secret is .Some(text) {
+            let secret = sealed(text, secret_of(id))?
+            let _ = bs.work.run(sql"UPDATE webhooks SET secret = unhex($secret) WHERE id = $id")?
+        }
+        if wish.authorization is .Some(_) || h.url != before.url {
+            let authorization = sealed(wish.authorization ?? "", authorization_of(id))?
+            let _ = bs.work.run(sql"UPDATE webhooks SET authorization = unhex($authorization) WHERE id = $id")?
+        }
+        if h.is_active && !before.is_active {
+            // What happened while it was off is not sent afterwards.
+            let _ = bs.work.run(sql"UPDATE webhooks SET since_event = (SELECT COALESCE(max(id), 0) FROM events) WHERE id = $id")?
+        }
+        tell_change(who, home, id)?
+        find_hook(home, id)?
+    } })?
+}
+
+priv fn delete_hook(who: bs.access.Subject, home: Home, id: i64) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    bs.work.write({ tx => provide { sql.InTx(tx) } {
+        require_managing(who, home)?
+        let _ = find_hook(home, id)?
+        // The log goes with it. Tasks that find no delivery have nothing to do.
+        let _ = bs.work.run(sql"DELETE FROM webhooks WHERE id = $id")?
+        tell_change(who, home, id)?
+    } })?
+}

@@ -1,0 +1,818 @@
+#!/usr/bin/env python3
+"""Webhooks with real receivers, the real git and kills at random: tests/hooks/run.py [binary] [name...]
+
+Most tests use a server that waits less between its tries (server/src/hooks/testing/hook_server.blood).
+The binary itself is for what must not be there: that way to wait less. The signatures are checked with
+Python's own HMAC. Python's standard library and git only.
+
+BLOOD_SOURCE_HOOK_SERVER     a built bs.testing.hook_server to use instead of building one
+BLOOD_SOURCE_TEST_SECONDS    how long the server is killed at random, 25 by default
+BLOOD_SOURCE_TEST_SEED       repeat the choices of an earlier run. Its timing cannot be repeated
+"""
+
+import concurrent.futures
+import hashlib
+import hmac
+import http.server
+import json
+import os
+import random
+import re
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import urllib.parse
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from accounts import run as accounts  # noqa: E402
+from git.world import World  # noqa: E402
+from repos.run import SHAPES, differences  # noqa: E402
+
+ROOT = Path(__file__).resolve().parents[2]
+SECONDS = float(os.environ.get("BLOOD_SOURCE_TEST_SECONDS", "25"))
+SEED = int(os.environ.get("BLOOD_SOURCE_TEST_SEED", random.randrange(1 << 32)))
+REAL = None
+ONE = "repos/bob/tool"
+HOOKS = f"{ONE}/hooks"
+OURS = "/api/blood-source/v1/repos/bob/tool/hooks"
+SECRET = "a secret, naïve 🩸"
+TOKEN = "Bearer of-the-receiver"
+LOCAL = '[webhooks]\nallowed_hosts = "127.0.0.1, localhost"\n'
+# The fields of both descriptions. Those of the first exist in Forgejo's, those of the second in Gitea's.
+SHAPES["Hook"] = {
+    "active": "boolean", "authorization_header": "string", "branch_filter": "string", "config": "any", "content_type": "string", "created_at": "string",
+    "events": ["string"], "id": "integer", "metadata": "any", "type": "string", "updated_at": "string", "url": "string", "name": "string",
+}
+SHAPES["HookDelivery"] = {
+    "delivered_at": "string", "event_type": "string", "is_delivered": "boolean", "is_succeeded": "boolean", "request": "HookDeliveryRequest",
+    "response": "HookDeliveryResponse", "uuid": "string",
+}
+SHAPES["HookDeliveryRequest"] = {"body": "string", "headers": "any", "http_method": "string", "url": "string"}
+SHAPES["HookDeliveryResponse"] = {"body": "string", "headers": "any", "status": "integer"}
+
+
+class Got:
+    """A request that arrived."""
+
+    def __init__(self, method, target, headers, body):
+        self.method, self.target, self.headers, self.body, self.at = method, target, headers, body, time.monotonic()
+        self.uuid, self.event, self.type = headers["X-Gitea-Delivery"], headers["X-Gitea-Event"], headers["X-Gitea-Event-Type"]
+
+    @property
+    def text(self):
+        """The JSON as it was signed, however it was sent."""
+        if self.method == "GET":
+            return urllib.parse.parse_qs(urllib.parse.urlsplit(self.target).query)["payload"][0].encode()
+        if self.headers["Content-Type"] == "application/x-www-form-urlencoded":
+            return urllib.parse.parse_qs(self.body.decode(), strict_parsing=True)["payload"][0].encode()
+        assert self.headers["Content-Type"] == "application/json"
+        return self.body
+
+    @property
+    def json(self):
+        return json.loads(self.text)
+
+
+class Receiver(http.server.ThreadingHTTPServer):
+    """Answers by the first word of the path: /ok, /status/500, /later/3 (fails three times), /to?..., /slow, /never, /headers, /body, /drip."""
+
+    daemon_threads = True
+    request_queue_size = 100
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), Handler)
+        self.got, self.changed, self.open = [], threading.Condition(), threading.Event()
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def handle_error(self, *_):
+        pass  # The server hung up, as it should.
+
+    def url(self, path="/ok"):
+        return f"http://127.0.0.1:{self.server_port}{path}"
+
+    def at(self, path=""):
+        with self.changed:
+            return [g for g in self.got if g.target.startswith(path)]
+
+    def wait(self, count, path="", seconds=20):
+        with self.changed:
+            fine = self.changed.wait_for(lambda: sum(g.target.startswith(path) for g in self.got) >= count, seconds)
+        assert fine, f"only {len(self.at(path))} of {count} arrived at {path}"
+        return self.at(path)
+
+    def close(self):
+        self.open.set()
+        self.shutdown()
+        self.server_close()
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        room = self.server
+        with room.changed:
+            room.got.append(Got(self.command, self.path, self.headers, body))
+            before = sum(g.target == self.path for g in room.got) - 1
+            room.changed.notify_all()
+        words = urllib.parse.urlsplit(self.path).path.split("/")[1:]
+        status = {"status": lambda: int(words[1]), "later": lambda: 503 if before < int(words[1]) else 200, "to": lambda: 302}.get(words[0], lambda: 200)()
+        if words[0] == "slow":
+            room.open.wait(0.15)  # A kill in here makes it arrive twice.
+        if words[0] == "never":
+            room.open.wait(60)
+            return
+        self.send_response(status)
+        if words[0] == "to":
+            self.send_header("Location", room.url("/ok/redirected"))
+        if words[0] == "headers":
+            for n in range(100_000):
+                self.send_header(f"X-{n}", "x" * 1000)
+                self.flush_headers()
+        if words[0] == "drip":
+            self.end_headers()
+            for _ in range(600):
+                self.wfile.write(b"x")
+                if room.open.wait(0.1):
+                    return
+        if words[0] == "body":
+            self.end_headers()
+            for _ in range(10_000):
+                self.wfile.write(b"x" * 100_000)
+            return
+        answer = b"thanks \xff<script>"
+        self.send_header("Content-Length", str(len(answer)))
+        self.end_headers()
+        self.wfile.write(answer)
+
+    do_POST = do_GET
+
+
+class Case(accounts.unittest.TestCase):
+    maxDiff = None
+
+    def world(self, people=("ada", "bob"), config=LOCAL, pace=600, start=True, **more):
+        temporary = tempfile.TemporaryDirectory(prefix="bs-hooks-", ignore_cleanup_errors=True)
+        self.addCleanup(temporary.cleanup)
+        w = World(Path(temporary.name).resolve(), people=people, config=config, ssh=False, **more)
+        w.pace = {"BLOOD_SOURCE_TEST_PACE": str(pace)}
+        self.addCleanup(w.close)
+        if start:
+            w.start(**w.pace)
+        return w
+
+    def receiver(self):
+        r = Receiver()
+        self.addCleanup(r.close)
+        return r
+
+    def tool(self, w, push=True):
+        """`bob/tool` with one commit on `main`."""
+        made = w.create("tool")["id"]
+        here = w.make()
+        if push:
+            self.push(w, here)
+        return made, here
+
+    def push(self, w, here, *what, who="bob", **more):
+        return w.git(who, "push", "-q", w.url("bob/tool", who, "http"), *(what or ["main"]), cwd=here, **more)
+
+    def hook(self, w, url, where=HOOKS, who="bob", events=("push",), secret=SECRET, kind="forgejo", **more):
+        config = {"url": url, "content_type": more.pop("content_type", "json"), "secret": secret}
+        if "http_method" in more:
+            config["http_method"] = more.pop("http_method")
+        made = w.ask(who, "POST", where, {"type": kind, "config": config, "events": list(events), "active": True, **more}, 201)
+        self.assertEqual(differences(made, "Hook"), [])
+        return made["id"]
+
+    def own(self, w, method, path="", body=None, want=200, who="bob"):
+        headers = {"Authorization": "token " + w.tokens[who]} if who else {}
+        status, text, _ = w.raw(method, OURS + path, None if body is None else json.dumps(body), **headers)
+        self.assertEqual(status, want, (method, path, text))
+        return json.loads(text) if text else None
+
+    def log(self, w, hook):
+        return self.own(w, "GET", f"/{hook}/deliveries?limit=50")
+
+    def settled(self, w, hook, count=1, seconds=30):
+        """The log of a webhook, newest first, once so many are over and none waits."""
+        until = time.monotonic() + seconds
+        while True:
+            log = self.log(w, hook)
+            if len(log) >= count and all(d["state"] != "waiting" for d in log):
+                return log
+            self.assertLess(time.monotonic(), until, log)
+            time.sleep(0.05)
+
+    def signed(self, got, secret=SECRET):
+        """Every signature that the documentation names is right."""
+        long, short = (hmac.new(secret.encode(), got.text, how).hexdigest() for how in (hashlib.sha256, hashlib.sha1))
+        for name in ("X-Forgejo-Signature", "X-Gitea-Signature", "X-Gogs-Signature"):
+            self.assertEqual(got.headers[name], long)
+        self.assertEqual(got.headers["X-Hub-Signature-256"], f"sha256={long}")
+        self.assertEqual(got.headers["X-Hub-Signature"], f"sha1={short}")
+        for brand in ("Forgejo", "Gitea", "Gogs", "GitHub"):
+            self.assertEqual((got.headers[f"X-{brand}-Delivery"], got.headers[f"X-{brand}-Event"]), (got.uuid, got.event))
+        self.assertRegex(got.uuid, r"\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\Z")
+
+    def refused(self, w, who, method, path, body, status, code):
+        answer = w.ask(who, method, path, body, status)
+        self.assertEqual(answer["code"], code, answer)
+        return answer["message"]
+
+
+class Sending(Case):
+    def test_push(self):
+        w, r = self.world(), self.receiver()
+        self.tool(w)
+        id = self.hook(w, r.url("/ok/push?a=b"), authorization_header=TOKEN, name="CI")
+        here = w.work / "work"
+        old = w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip()
+        (here / "new file").write_text("x")
+        (here / "file").unlink()
+        w.git(None, "add", "-A", cwd=here)
+        w.git(None, "commit", "-q", "-m", "second é", cwd=here)
+        new = w.commit(here, "third")
+        self.push(w, here)
+        [got] = r.wait(1)
+        self.signed(got)
+        self.assertEqual((got.method, got.target, got.event, got.type), ("POST", "/ok/push?a=b", "push", "push"))
+        self.assertEqual((got.headers["Authorization"], got.headers["X-Gitea-Hook-Installation-Target-Type"]), (TOKEN, "repository"))
+        p = got.json
+        self.assertEqual((p["ref"], p["before"], p["after"], p["total_commits"]), ("refs/heads/main", old, new, 2))
+        self.assertEqual([c["message"].strip() for c in p["commits"]], ["third", "second é"])
+        self.assertEqual((p["commits"][1]["added"], p["commits"][1]["removed"], p["commits"][1]["modified"]), (["new file"], ["file"], []))
+        self.assertEqual(p["head_commit"], p["commits"][0])
+        self.assertTrue(p["compare_url"].endswith(f"/bob/tool/compare/{old}...{new}"), p["compare_url"])
+        self.assertEqual((p["repository"]["full_name"], p["repository"]["private"], p["sender"]["login"], p["pusher"]["login"]), ("bob/tool", True, "bob", "bob"))
+        self.assertEqual(differences(p["repository"], "Repository"), [])
+        for commit in p["commits"]:
+            self.assertEqual(differences(commit, "PayloadCommit"), [])
+
+        # The log shows all of it, and not what is secret.
+        [d] = self.settled(w, id)
+        self.assertEqual((d["uuid"], d["state"], d["attempts"], d["problem"], d["repeats"], d["next_at"]), (got.uuid, "done", 1, "", None, None))
+        self.assertEqual((d["request"]["body"], d["request"]["http_method"], d["request"]["url"]), (got.body.decode(), "POST", r.url("/ok/push?a=b")))
+        self.assertEqual((d["response"]["status"], d["response"]["body"]), (200, "thanks \ufffd<script>"))
+        self.assertEqual(d["request"]["headers"]["X-Gitea-Signature"], got.headers["X-Gitea-Signature"])
+        gitea = w.ask("bob", "GET", f"{HOOKS}/{id}/deliveries", want=200)
+        self.assertEqual(differences(gitea, ["HookDelivery"]), [])
+        self.assertEqual(w.ask("bob", "GET", f"{HOOKS}/{id}/deliveries/{got.uuid}", want=200), gitea[0])
+        self.assertEqual((gitea[0]["is_delivered"], gitea[0]["is_succeeded"]), (True, True))
+        for text in (json.dumps(d), json.dumps(gitea), json.dumps(w.ask("bob", "GET", HOOKS)), json.dumps(self.own(w, "GET")), json.dumps(w.server.lines)):
+            self.assertNotIn(TOKEN, text)
+            self.assertNotIn(SECRET, text.encode().decode("unicode_escape", "ignore"))
+            self.assertNotIn("a secret, na", text)
+        # Nor does the database have it.
+        for path in w.data.glob("blood-source.db*"):
+            self.assertNotIn(TOKEN.encode(), path.read_bytes())
+            self.assertNotIn(SECRET.encode(), path.read_bytes())
+
+    def test_ways_to_send(self):
+        w, r = self.world(), self.receiver()
+        _, here = self.tool(w)
+        self.hook(w, r.url("/ok/form"), content_type="form")
+        self.hook(w, r.url("/ok/get?a=b"), http_method="get", kind="gitea")
+        self.hook(w, r.url("/ok/plain"), secret="", kind="gogs")
+        w.commit(here, "a & b = c + d % é\n\n#")
+        self.push(w, here)
+        for path in ("form", "get"):
+            [got] = r.wait(1, f"/ok/{path}")
+            self.signed(got)
+            self.assertEqual(got.json["commits"][0]["message"].splitlines()[0], "a & b = c + d % é")
+        self.assertEqual((got.method, got.body), ("GET", b""))
+        self.assertIn("a=b", got.target)
+        [got] = r.wait(1, "/ok/plain")
+        self.assertFalse([k for k in got.headers if "Signature" in k])
+        self.assertIsNone(got.headers["Authorization"])
+
+    def test_branches_and_tags(self):
+        w, r = self.world(), self.receiver()
+        _, here = self.tool(w)
+        all_of = self.hook(w, r.url("/ok/all"), events=["push", "create", "delete"])
+        some = self.hook(w, r.url("/ok/some"), events=["push", "create", "delete"], branch_filter="{v*,release/**}")
+        self.hook(w, r.url("/ok/made"), events=["create"])
+        w.git(None, "tag", "v1", cwd=here)
+        self.push(w, here, "main:release/a/b", "main:side", "v1")
+        self.settled(w, all_of, 6)
+        self.push(w, here, ":side", ":v1")
+        self.settled(w, all_of, 8)
+        self.settled(w, some, 5)
+        seen = lambda path: sorted((g.type, g.json["ref"]) for g in r.at(path))  # noqa: E731
+        made = [("create", "release/a/b"), ("create", "side"), ("create", "v1")]
+        pushed = [("push", "refs/heads/release/a/b"), ("push", "refs/heads/side"), ("push", "refs/tags/v1")]
+        self.assertEqual(seen("/ok/all"), sorted(made + pushed + [("delete", "side"), ("delete", "v1")]))
+        self.assertEqual(seen("/ok/some"), sorted([made[0], made[2], pushed[0], pushed[2], ("delete", "v1")]))
+        self.assertEqual(seen("/ok/made"), made)
+        kinds = {g.json["ref"]: g.json["ref_type"] for g in r.at("/ok/all") if g.type != "push"}
+        self.assertEqual(kinds, {"release/a/b": "branch", "side": "branch", "v1": "tag"})
+        # A branch that begins where main is brings no commits, and says where it is.
+        [side] = [g.json for g in r.at("/ok/all") if g.json["ref"] == "refs/heads/side"]
+        self.assertEqual((side["commits"], side["before"], side["head_commit"]["id"]), ([], "0" * 40, side["after"]))
+
+    def test_retries(self):
+        w, r = self.world(), self.receiver()
+        _, here = self.tool(w)
+        better, worse, moved = (self.hook(w, r.url(path)) for path in ("/later/2", "/status/500", "/to/x"))
+        w.commit(here)
+        self.push(w, here)
+        [d] = self.settled(w, better)
+        self.assertEqual((d["state"], d["attempts"], d["problem"], d["response"]["status"]), ("done", 3, "", 200))
+        self.assertEqual({g.uuid for g in r.at("/later")}, {d["uuid"]})
+        self.assertEqual(len({g.body for g in r.at("/later")}), 1)
+
+        # 1, 5, 30, 120, 360 and 720 minutes, here 600 times faster.
+        end = time.monotonic() + 10
+        while not (d := self.log(w, worse)[0])["next_at"]:  # not while it is being sent
+            self.assertLess(time.monotonic(), end)
+        self.assertEqual((d["state"], d["finished_at"]), ("waiting", None))
+        times = [g.at for g in r.wait(4, "/status/500")]
+        for (one, two), want in zip(zip(times, times[1:]), (0.1, 0.5, 3)):
+            self.assertTrue(want <= two - one < want + 2, (two - one, want))
+
+        # A redirect is not followed, and the log says where it would have led.
+        [d] = self.log(w, moved)
+        self.assertEqual(d["response"]["status"], 302)
+        self.assertIn(f"redirect to {r.url('/ok/redirected')}", d["problem"])
+        self.assertEqual(r.at("/ok"), [])
+
+    def test_gives_up_and_repeats(self):
+        w, r = self.world(pace=20_000), self.receiver()
+        _, here = self.tool(w)
+        id = self.hook(w, r.url("/later/7"))
+        w.commit(here)
+        self.push(w, here)
+        [first] = self.settled(w, id)
+        self.assertEqual((first["state"], first["attempts"], first["problem"], len(r.at())), ("failed", 7, "The answer had the status 503.", 7))
+        shape = self.own(w, "GET", f"/{id}")
+        self.assertEqual(shape["last_state"], "failed")
+        # A person has it sent again: a new one, of the same, that names the first. Also when repeating the repeat.
+        again = self.own(w, "POST", f"/{id}/deliveries/{first['uuid']}/repeat", want=201)
+        self.assertEqual((again["repeats"], again["request"]["body"], again["state"]), (first["uuid"], first["request"]["body"], "waiting"))
+        self.assertNotEqual(again["uuid"], first["uuid"])
+        self.settled(w, id, 2)
+        third = self.own(w, "POST", f"/{id}/deliveries/{again['uuid']}/repeat", want=201)
+        self.assertEqual(third["repeats"], first["uuid"])
+        self.assertEqual([d["state"] for d in self.settled(w, id, 3)], ["done", "done", "failed"])
+        self.assertEqual([g.uuid for g in r.at()[7:]], [again["uuid"], third["uuid"]])
+        self.assertEqual(w.query("SELECT count(*) FROM webhook_payloads"), [(1,)])
+
+    def test_the_test(self):
+        w, r = self.world(), self.receiver()
+        self.tool(w)
+        id = self.hook(w, r.url("/ok"), events=["issues"], active=False)
+        w.ask("bob", "POST", f"{HOOKS}/{id}/tests", want=204)
+        self.own(w, "POST", f"/{id}/tests?ref=main", want=201)
+        self.settled(w, id, 2)
+        for got in r.at():
+            self.signed(got)
+            self.assertEqual((got.type, got.json["ref"], len(got.json["commits"])), ("push", "refs/heads/main", 1))
+        self.refused(w, "bob", "POST", f"{HOOKS}/{id}/tests?ref=nowhere", None, 422, "no-such-branch")
+        # An empty repository can be tested too.
+        w.create("empty")
+        other = self.hook(w, r.url("/ok/empty"), "repos/bob/empty/hooks")
+        w.ask("bob", "POST", f"repos/bob/empty/hooks/{other}/tests", want=204)
+        self.assertEqual(r.wait(1, "/ok/empty")[0].json["commits"], [])
+
+    def test_switched_off_and_deleted(self):
+        w, r = self.world(), self.receiver()
+        _, here = self.tool(w)
+        off, gone = self.hook(w, r.url("/status/500/off")), self.hook(w, r.url("/status/500/gone"))
+        w.commit(here)
+        self.push(w, here)
+        r.wait(1, "/status/500/off")
+        r.wait(1, "/status/500/gone")
+        w.ask("bob", "PATCH", f"{HOOKS}/{off}", {"active": False}, 200)
+        w.ask("bob", "DELETE", f"{HOOKS}/{gone}", want=204)
+        [d] = self.settled(w, off)
+        self.assertEqual(d["state"], "failed")
+        self.assertIn("switched off", d["problem"])
+        self.assertEqual(w.query("SELECT count(*) FROM webhook_deliveries WHERE webhook_id = ?", gone), [(0,)])
+        # What happens while it is off is not sent afterwards.
+        w.commit(here)
+        self.push(w, here)
+        w.ask("bob", "PATCH", f"{HOOKS}/{off}", {"active": True, "config": {"url": r.url("/ok/on")}}, 200)
+        last = w.commit(here)
+        self.push(w, here)
+        self.assertEqual([g.json["after"] for g in r.wait(1, "/ok/on")], [last])
+        time.sleep(0.5)
+        self.assertEqual((len(r.at("/ok/on")), w.query("SELECT count(*) FROM tasks WHERE kind = 'webhook.deliver'")), (1, [(0,)]))
+
+
+class Guard(Case):
+    def test_refuses_internal_addresses(self):
+        w = self.world(config="")
+        self.tool(w)
+        for host in ("127.0.0.1", "localhost", "127.1", "2130706433", "0x7f000001", "0177.0.0.1", "0", "[::1]", "[::ffff:127.0.0.1]", "[::ffff:7f00:1]", "[::]", "10.0.0.1",
+                     "172.16.0.1", "192.168.1.1", "100.64.0.1", "169.254.169.254", "[fe80::1]", "[fd00::1]", "[64:ff9b::7f00:1]", "[2002:7f00:1::]", "224.0.0.1",
+                     "255.255.255.255"):
+            for port in ("", ":8080"):
+                said = self.refused(w, "bob", "POST", HOOKS, {"type": "gitea", "config": {"url": f"http://{host}{port}/", "content_type": "json"}}, 422, "webhook-internal")
+            self.assertIn("internal", said)
+        for url in ("", "ftp://example.com/", "http://user:pass@example.com/", "http://example.com@127.0.0.1/", "http://a b/", "javascript:x", "http://example.com/\r\nX: y"):
+            self.refused(w, "bob", "POST", HOOKS, {"type": "gitea", "config": {"url": url, "content_type": "json"}}, 422, "bad-webhook-url")
+        self.assertEqual(w.ask("bob", "GET", HOOKS), [])
+        # An address that can be reached is one thing; changing it to an internal one is refused as well.
+        id = self.hook(w, "http://192.0.32.10/")
+        self.refused(w, "bob", "PATCH", f"{HOOKS}/{id}", {"config": {"url": "http://127.0.0.1/"}}, 422, "webhook-internal")
+
+    def test_looks_again_at_every_delivery(self):
+        w, r = self.world(), self.receiver()
+        _, here = self.tool(w)
+        id = self.hook(w, r.url("/ok"))
+        w.server.kill()
+        w.config.write_text(w.config.read_text().replace(LOCAL, ""))
+        w.start(**w.pace)
+        w.commit(here)
+        self.push(w, here)
+        [d] = self.settled(w, id)
+        self.assertEqual((d["state"], d["response"], r.at()), ("failed", None, []))
+        self.assertIn("internal address", d["problem"])
+
+    def test_wild_receivers(self):
+        """One that never ends does not keep the others waiting, and costs no memory."""
+        w, r = self.world(pace=1), self.receiver()
+        _, here = self.tool(w)
+        wild = {path: self.hook(w, r.url(path)) for path in ("/never", "/drip", "/headers", "/body")}
+        # Another host, as far as the server knows.
+        good = self.hook(w, f"http://localhost:{r.server_port}/ok")
+        for _ in range(5):
+            w.commit(here)
+            self.push(w, here)
+        began = time.monotonic()
+        r.wait(5, "/ok", seconds=9)
+        self.assertLess(time.monotonic() - began, 9)
+        self.settled(w, good, 5)
+        until = time.monotonic() + 60
+        while not all(any(d["tried_at"] and (d["problem"] or d["state"] == "done") for d in self.log(w, id)) for id in wild.values()):
+            self.assertLess(time.monotonic(), until, {p: self.log(w, id) for p, id in wild.items()})
+            time.sleep(0.2)
+        for path, id in wild.items():
+            for d in self.log(w, id):
+                if d["took_ms"]:
+                    self.assertLess(d["took_ms"], 11_500, path)
+                self.assertLess(len(json.dumps(d["response"])), 60_000)
+        memory = int(re.search(r"VmHWM:\s+(\d+) kB", Path(f"/proc/{w.server.process.pid}/status").read_text())[1])
+        self.assertLess(memory, 600_000)
+        # At the end nobody waits for them either.
+        began = time.monotonic()
+        w.server.stop()
+        self.assertLess(time.monotonic() - began, 15)
+
+
+class Events(Case):
+    def test_repositories_forks_and_checks(self):
+        w, r = self.world(people=("ada", "bob", "carol")), self.receiver()
+        id = self.hook(w, r.url("/ok/bob"), "user/hooks", events=["repository", "fork", "status", "create", "push"])
+        self.hook(w, r.url("/ok/all"), "admin/hooks", who="ada", events=["repository", "fork"])
+        self.assertEqual(id, w.ask("bob", "GET", f"user/hooks/{id}")["id"])
+        _, here = self.tool(w)
+        w.ask("bob", "PATCH", ONE, {"private": False}, 200)
+        sha = w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip()
+        w.ask("bob", "POST", f"{ONE}/statuses/{sha}", {"state": "success", "context": "ci", "description": "fine", "target_url": "https://ci.example.org/1"}, 201)
+        r.wait(4, "/ok/bob")
+        status = [g.json for g in r.at("/ok/bob") if g.type == "status"]
+        self.assertEqual([(s["sha"], s["state"], s["context"], s["description"], s["commit"]["id"]) for s in status], [(sha, "success", "ci", "fine", sha)])
+        # A fork that everybody may see is told of, and a private one is not.
+        w.ask("carol", "POST", f"{ONE}/forks", {"name": "open"}, 202)
+        w.ask("carol", "PATCH", "repos/carol/open", {"description": "x"}, 200)
+        got = next(g for g in r.wait(1, "/ok/all") if g) and [g.json for g in self.until(r, "/ok/bob", "fork", 1)]
+        self.assertEqual([(p["repository"]["full_name"], p["forkee"]["full_name"], p["sender"]["login"]) for p in got], [("carol/open", "bob/tool", "carol")])
+        w.ask("bob", "PATCH", ONE, {"name": "tool2"}, 200)
+        [renamed] = [g.json for g in self.until(r, "/ok/bob", "repository", 2) if g.json["action"] == "renamed"]
+        self.assertEqual((renamed["changes"]["name"]["from"], renamed["repository"]["name"]), ("tool", "tool2"))
+        w.ask("bob", "DELETE", "repos/bob/tool2", want=204)
+        self.assertEqual([g.json["action"] for g in self.until(r, "/ok/bob", "repository", 3)], ["created", "renamed", "deleted"])
+        for g in r.at("/ok/bob"):
+            self.assertEqual(g.headers["X-Gitea-Hook-Installation-Target-Type"], "user")
+            self.signed(g)
+        self.assertEqual({g.headers["X-Gitea-Hook-Installation-Target-Type"] for g in r.at("/ok/all")}, {"system"})
+        self.assertIn("carol", {g.json["repository"]["owner"]["login"] for g in r.at("/ok/all")})
+
+    def until(self, r, path, kind, count):
+        end = time.monotonic() + 15
+        while len(found := [g for g in r.at(path) if g.type == kind]) < count:
+            self.assertLess(time.monotonic(), end, [(g.type, g.target) for g in r.at()])
+            time.sleep(0.02)
+        return found
+
+    def test_a_private_fork_is_not_named(self):
+        w, r = self.world(people=("ada", "bob", "carol")), self.receiver()
+        self.tool(w)
+        w.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "read"}, 204)
+        id = self.hook(w, r.url("/ok"), events=["fork", "push"])
+        w.ask("carol", "POST", f"{ONE}/forks", {"name": "hidden-name"}, 202)
+        w.commit(w.work / "work")
+        self.push(w, w.work / "work")
+        self.settled(w, id)
+        self.assertEqual([g.type for g in r.at()], ["push"])
+        self.assertNotIn("hidden-name", "".join(g.text.decode() for g in r.at()))
+        self.assertEqual(r.at()[0].json["repository"]["forks_count"], 0)
+
+    def test_organisations(self):
+        w, r = self.world(people=("ada", "bob", "carol")), self.receiver()
+        w.ask("bob", "POST", "orgs", {"username": "acme"}, 201)
+        id = self.hook(w, r.url("/ok"), "orgs/acme/hooks", events=["repository"])
+        w.ask("bob", "POST", "orgs/acme/repos", {"name": "one"}, 201)
+        w.create("other")
+        [got] = r.wait(1)
+        self.assertEqual((got.json["repository"]["full_name"], got.json["organization"]["login"], got.json["action"]), ("acme/one", "acme", "created"))
+        self.assertEqual(got.headers["X-Gitea-Hook-Installation-Target-Type"], "organization")
+        end = time.monotonic() + 10
+        while not (log := w.ask("bob", "GET", f"orgs/acme/hooks/{id}/deliveries", want=200)) or not log[0]["is_succeeded"]:
+            self.assertLess(time.monotonic(), end)
+        self.assertEqual(differences(log, ["HookDelivery"]), [])
+        self.assertEqual(w.ask("bob", "GET", f"orgs/acme/hooks/{id}/deliveries/{got.uuid}", want=200), log[0])
+        for method, path in (("GET", ""), ("POST", ""), ("GET", f"/{id}"), ("PATCH", f"/{id}"), ("DELETE", f"/{id}"), ("GET", f"/{id}/deliveries")):
+            w.ask("carol", method, f"orgs/acme/hooks{path}", None if method in ("GET", "DELETE") else {}, 403)
+            w.ask("bob", method, f"admin/hooks{path}" if "deliveries" not in path else "admin/hooks", None if method in ("GET", "DELETE") else {}, 403)
+        # Nor does another place have it.
+        self.assertEqual((w.ask("bob", "GET", f"user/hooks/{id}", want=404)["code"], w.ask("ada", "GET", f"admin/hooks/{id}", want=404)["code"]), ("not-found", "not-found"))
+        w.ask("bob", "DELETE", f"orgs/acme/hooks/{id}", want=204)
+        self.assertEqual(w.ask("bob", "GET", "orgs/acme/hooks"), [])
+
+    def test_issues_and_merge_requests(self):
+        """Other parts write these rows. Here they are put in by hand, as the contract says they are."""
+        w, r = self.world(people=("ada", "bob", "carol")), self.receiver()
+        number, here = self.tool(w)
+        self.hook(w, r.url("/ok"), events=["issues", "issue_comment", "pull_request", "pull_request_review"])
+        self.hook(w, r.url("/ok-labels"), events=["issue_label"])
+        w.server.stop()
+        db = sqlite3.connect(w.data / "blood-source.db", isolation_level=None)
+        [(bob,)], [(carol,)] = (db.execute("SELECT id FROM accounts WHERE name = ?", (n,)).fetchall() for n in ("bob", "carol"))
+        sha, now = w.git(None, "rev-parse", "HEAD", cwd=here).stdout.strip(), 1_790_000_000_000
+        issue = lambda n, merge: db.execute("INSERT INTO issues (repository_id, number, is_merge, title, body, author_id, created_at, updated_at) VALUES (?, ?, ?, ?, 'text', ?, ?, ?)",  # noqa: E731
+                                            (number, n, merge, f"title {n}", carol, now, now)).lastrowid
+        one, two = issue(1, 0), issue(2, 1)
+        db.execute("""INSERT INTO merge_requests (issue_id, base_branch, head_repository_id, head_branch, merge_base, head_commit) VALUES (?, 'main', ?, 'side', ?, ?)""",
+                   (two, number, sha, sha))
+        entry = db.execute("INSERT INTO timeline (issue_id, kind, actor_id, body, created_at, updated_at) VALUES (?, 'comment', ?, 'a comment', ?, ?)", (one, bob, now, now)).lastrowid
+        hidden = db.execute("INSERT INTO timeline (issue_id, kind, actor_id, body, created_at, updated_at, deleted_at, purge_after) VALUES (?, 'comment', ?, 'gone words', ?, ?, 1, 9)",
+                            (one, bob, now, now)).lastrowid
+        review = db.execute("INSERT INTO reviews (issue_id, author_id, state, body, commit_id, created_at, updated_at, submitted_at) VALUES (?, ?, 'approve', 'good', ?, ?, ?, ?)",
+                            (two, bob, sha, now, now, now)).lastrowid
+        for kind, detail in (
+            ("issue.opened", {"issue": one, "number": 1}), ("issue.edited", {"issue": one, "number": 1, "from_title": "before"}),
+            ("issue.labels", {"issue": one, "number": 1, "added": [], "removed": []}), ("issue.commented", {"issue": one, "number": 1, "entry": entry}),
+            ("issue.comment-deleted", {"issue": one, "number": 1, "entry": hidden}), ("issue.closed", {"issue": one, "number": 1}),
+            ("merge.opened", {"issue": two, "number": 2}), ("merge.pushed", {"issue": two, "number": 2, "old": "1" * 40, "new": sha}),
+            ("merge.review-requested", {"issue": two, "number": 2, "account": bob, "asked": True}), ("merge.reviewed", {"issue": two, "number": 2, "review": review}),
+            ("merge.conversation", {"issue": two, "number": 2, "line": 1, "resolved": True}), ("issue.unheard-of", {"issue": one, "number": 1}), ("issue.opened", {}),
+        ):
+            db.execute("INSERT INTO events (kind, repository_id, account_id, happened_at, detail) VALUES (?, ?, ?, ?, ?)", (kind, number, carol, now, json.dumps(detail)))
+        db.close()
+        w.start(**w.pace)
+        r.wait(11)
+        time.sleep(0.3)
+        got = {(g.type, g.json["action"]): g for g in r.at("/ok") if not g.target.startswith("/ok-")}
+        self.assertEqual(sorted(got), sorted([
+            ("issues", "opened"), ("issues", "edited"), ("issue_label", "label_cleared"), ("issue_comment", "created"), ("issue_comment", "deleted"), ("issues", "closed"),
+            ("pull_request", "opened"), ("pull_request_sync", "synchronized"), ("pull_request_review_request", "review_requested"), ("pull_request_review_approved", "reviewed"),
+        ]))
+        self.assertEqual([g.type for g in r.at("/ok-labels")], ["issue_label"])
+        p = got["issues", "edited"].json
+        self.assertEqual((p["number"], p["issue"]["title"], p["issue"]["user"]["login"], p["changes"]), (1, "title 1", "carol", {"title": {"from": "before"}}))
+        p = got["issue_comment", "created"].json
+        self.assertEqual((p["comment"]["body"], p["comment"]["user"]["login"], p["is_pull"], p["issue"]["number"]), ("a comment", "bob", False, 1))
+        self.assertNotIn(b"gone words", got["issue_comment", "deleted"].text)
+        p = got["pull_request", "opened"].json
+        self.assertEqual((p["pull_request"]["head"]["sha"], p["pull_request"]["base"]["ref"], p["pull_request"]["head"]["repo"]["full_name"]), (sha, "main", "bob/tool"))
+        self.assertEqual({got[k].event for k in got if k[0].startswith("pull_request")}, {"pull_request", "pull_request_approved"})
+        self.assertEqual(got["pull_request_review_approved", "reviewed"].json["review"], {"type": "pull_request_review_approved", "content": "good"})
+        self.assertEqual(got["pull_request_sync", "synchronized"].event, "pull_request")
+
+
+class Rules(Case):
+    def test_wishes(self):
+        w, r = self.world(), self.receiver()
+        self.tool(w)
+        good = {"type": "gitea", "config": {"url": r.url(), "content_type": "json"}}
+        self.assertEqual(w.ask("bob", "POST", HOOKS, good, 201)["active"], False)
+        for change, code in (
+            ({"type": "telegram"}, "webhook-kind-unknown"), ({"type": "slack"}, "webhook-kind-unknown"), ({"events": ["push", "wiki"]}, "webhook-event-unknown"),
+            ({"branch_filter": "a["}, "bad-webhook-filter"), ({"authorization_header": "a\r\nX: y"}, "bad-webhook-header"), ({"name": "x" * 300}, "bad-webhook-name"),
+            ({"config": {"url": r.url(), "content_type": "xml"}}, "bad-webhook-content-type"), ({"config": {"url": r.url(), "content_type": "json", "http_method": "PUT"}}, "bad-webhook-method"),
+            ({"config": {"url": r.url(), "content_type": "json", "secret": "x" * 1001}}, "bad-webhook-secret"), ({"config": None}, "bad-field"), ({"type": None}, "bad-field"),
+        ):
+            said = self.refused(w, "bob", "POST", HOOKS, {**good, **change}, 422, code)
+            for word in ("telegram", "slack", "wiki"):
+                if word in json.dumps(change):
+                    self.assertIn(word, said)
+        self.assertEqual(len(w.ask("bob", "GET", HOOKS)), 1)
+
+        id = self.hook(w, r.url(), authorization_header=TOKEN, name="one", events=["push", "issues", "push"])
+        shown = self.own(w, "GET", f"/{id}")
+        self.assertEqual((shown["has_secret"], shown["has_authorization"], shown["events"], shown["kind"], shown["last_state"]), (True, True, ["push", "issues"], "forgejo", None))
+        # What is not mentioned stays. The authorization was meant for this address only.
+        w.ask("bob", "PATCH", f"{HOOKS}/{id}", {"events": []}, 200)
+        self.assertEqual({k: v for k, v in self.own(w, "GET", f"/{id}").items() if k != "updated_at"}, {k: v for k, v in shown.items() if k != "updated_at"})
+        moved = self.own(w, "PATCH", f"/{id}", {"url": r.url("/other")})
+        self.assertEqual((moved["has_secret"], moved["has_authorization"], moved["url"]), (True, False, r.url("/other")))
+        self.assertEqual(self.own(w, "PATCH", f"/{id}", {"secret": ""})["has_secret"], False)
+        made = self.own(w, "POST", "", {"url": r.url("/mine")}, want=201)
+        self.assertEqual((made["is_active"], made["events"], made["kind"], made["branch_filter"], made["method"], made["content_type"]), (True, ["push"], "gitea", "*", "POST", "json"))
+        for _ in range(50 - len(w.ask("bob", "GET", f"{HOOKS}?limit=50"))):
+            w.ask("bob", "POST", HOOKS, good, 201)
+        self.refused(w, "bob", "POST", HOOKS, good, 409, "too-many")
+
+    def test_tells_nobody(self):
+        """Every address about a private repository answers what it answers for one that does not exist."""
+        w, r = self.world(people=("ada", "bob", "carol", "dave", "eve")), self.receiver()
+        self.tool(w)
+        w.ask("bob", "PUT", f"{ONE}/collaborators/carol", {"permission": "write"}, 204)
+        w.ask("bob", "PUT", f"{ONE}/collaborators/dave", {"permission": "admin"}, 204)
+        id = self.hook(w, r.url())
+        uuid = self.own(w, "POST", f"/{id}/tests", want=201)["uuid"]
+        one = [("GET", ""), ("POST", ""), ("GET", f"/{id}"), ("PATCH", f"/{id}"), ("DELETE", f"/{id}"), ("POST", f"/{id}/tests"), ("GET", f"/{id}/deliveries"),
+               ("GET", f"/{id}/deliveries/{uuid}")]
+        for base, paths in (("/api/v1", one), ("/api/blood-source/v1", [*one, ("POST", f"/{id}/deliveries/{uuid}/repeat")])):
+            for method, path in paths:
+                body = None if method in ("GET", "DELETE") else "{}"
+                for who in ("eve", None):
+                    headers = {"Authorization": "token " + w.tokens[who]} if who else {}
+                    there, never = (w.raw(method, f"{base}/repos/bob/{name}/hooks{path}", body, **headers) for name in ("tool", "never"))
+                    self.assertEqual((there[0], there[1]), (404, never[1]), (who, method, path))
+                    self.assertEqual(sorted(k for k in there[2] if k != "X-Request-Id"), sorted(k for k in never[2] if k != "X-Request-Id"))
+                # Who writes may not administer.
+                status, text, _ = w.raw(method, f"{base}/repos/bob/tool/hooks{path}", body, Authorization="token " + w.tokens["carol"])
+                self.assertEqual((status, json.loads(text)["code"]), (403, "no-permission"), (method, path))
+        self.assertEqual(len(self.own(w, "GET", who="dave")), 1)
+        # A webhook of one repository is none of another.
+        w.create("other")
+        for path in (f"/{id}", f"/{id}/deliveries", f"/{id}/deliveries/{uuid}"):
+            w.ask("bob", "GET", f"repos/bob/other/hooks{path}", want=404)
+
+
+class Safety(Case):
+    def test_kills(self):
+        """The server is killed at random. Every push whose client heard yes arrives, and what arrives twice has the same id."""
+        chance = random.Random(SEED)
+        w, r = self.world(pace=3000), self.receiver()
+        number, here = self.tool(w)
+        always, sometimes = self.hook(w, r.url("/slow")), self.hook(w, r.url("/later/20"))
+        yes, kills, end = [], 0, time.monotonic() + SECONDS
+        while time.monotonic() < end:
+            killer = threading.Timer(chance.random() * 1.5, w.server.kill)
+            killer.start()
+            while killer.is_alive():
+                new = w.commit(here, f"{len(yes)} {chance.random()}")
+                if self.push(w, here, ok=None).returncode == 0:
+                    yes.append(new)
+            killer.join()
+            kills += 1
+            w.server.process.wait()
+            w.start(**w.pace)
+        w.commit(here, "the last")
+        self.push(w, here)
+        for id in (always, sometimes):
+            until = time.monotonic() + 40
+            while w.query("SELECT count(*) FROM webhook_deliveries WHERE webhook_id = ? AND state = 'waiting'", id) != [(0,)] or w.query(
+                    "SELECT position FROM event_consumers WHERE name = 'hooks'") != w.query("SELECT max(id) FROM events"):
+                self.assertLess(time.monotonic(), until, w.query("SELECT state, count(*) FROM webhook_deliveries GROUP BY 1"))
+                time.sleep(0.05)
+        arrived = {}
+        for g in r.at("/slow"):
+            arrived.setdefault(g.json["after"], set()).add(g.uuid)
+            self.signed(g)
+        self.assertEqual([c for c in yes if c not in arrived], [])
+        # One id for each event, however often it came.
+        self.assertEqual([c for c, ids in arrived.items() if len(ids) != 1], [])
+        pushes = w.query("SELECT count(*) FROM events WHERE kind = 'push' AND id > (SELECT since_event FROM webhooks WHERE id = ?)", always)
+        for id, path in ((always, "/slow"), (sometimes, "/later")):
+            rows = w.query("SELECT uuid, event_id, state FROM webhook_deliveries WHERE webhook_id = ? ORDER BY id DESC", id)
+            self.assertEqual((len(rows), len({e for _, e, _ in rows})), (pushes[0][0], pushes[0][0]))
+            came = {g.uuid for g in r.at(path)}
+            self.assertEqual([u for u, _, state in rows if state == "done" and u not in came], [])
+        self.assertEqual(w.query("SELECT count(*) FROM tasks WHERE kind = 'webhook.deliver'"), [(0,)])
+        self.assertEqual(w.query("PRAGMA foreign_key_check"), [])
+        w.check(number)
+        self.assertTrue(kills > 5 and len(yes) > 5, (kills, len(yes)))
+        print(f"        {kills} kills, {len(yes)} pushes, {len(r.at('/slow'))} arrivals, {len(r.at('/slow')) - len(arrived)} of them twice", flush=True)
+
+    def test_full_disk(self):
+        """Nothing is lost while the disk is full, and all of it is sent when there is room again."""
+        if subprocess.run(["unshare", "-rm", "true"], capture_output=True).returncode != 0:
+            self.skipTest("unshare is not allowed here")
+        w, r = self.world(start=False), self.receiver()
+        moved = w.top / "moved"
+        w.data.rename(moved)
+        w.data.mkdir()
+        w.start("unshare", "-rm", "--propagation=private", "sh", "-c", f'mount -t tmpfs -o size=60m none {w.data} && cp -a {moved}/. {w.data}/ && exec "$@"', "sh", **w.pace)
+        inside = Path(f"/proc/{w.server.process.pid}/root{w.data}")
+        _, here = self.tool(w)
+        id = self.hook(w, r.url("/later/3"))
+        w.data = inside
+        yes = [w.commit(here)]
+        self.push(w, here)
+        r.wait(1)
+        with (inside / "ballast").open("wb", buffering=0) as f:
+            try:
+                while True:
+                    f.write(bytes(4096))
+            except OSError:
+                pass
+        for _ in range(5):
+            new = w.commit(here, size=20_000)
+            if self.push(w, here, ok=None).returncode == 0:
+                yes.append(new)
+            time.sleep(0.2)
+        os.remove(inside / "ballast")
+        new = w.commit(here)
+        end = time.monotonic() + 30
+        while self.push(w, here, ok=None).returncode != 0:
+            self.assertLess(time.monotonic(), end, w.server.problems()[-5:])
+            time.sleep(0.3)
+        yes.append(new)
+        end = time.monotonic() + 90
+        while not set(yes) <= {g.json["after"] for g in r.at()[3:]}:
+            self.assertLess(time.monotonic(), end, (len(yes), len(r.at()), w.server.problems()[-5:]))
+            time.sleep(0.1)
+        log = self.settled(w, id, len(yes), seconds=70)
+        self.assertEqual({d["state"] for d in log}, {"done"})
+
+    def test_backup_and_restore(self):
+        w, r = self.world(), self.receiver()
+        _, here = self.tool(w)
+        id = self.hook(w, r.url("/ok"), authorization_header=TOKEN)
+
+        def command(*words, code=0):
+            done = subprocess.run([str(accounts.BINARY), *map(str, words)], env={"PATH": os.environ["PATH"]}, capture_output=True, encoding="utf-8", timeout=60)
+            self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+            return done.stdout
+
+        (w.top / "backups").mkdir()
+        made = json.loads(command("backup", w.top / "backups", "--data", w.data, "--json"))
+        command("backup", "verify", made["path"])
+        w.server.stop()
+        shutil.rmtree(w.data)
+        command("restore", made["path"], "--data", w.data)
+        w.start(**w.pace)
+        w.commit(here)
+        self.push(w, here)
+        [got] = r.wait(1)
+        self.signed(got)
+        self.assertEqual(got.headers["Authorization"], TOKEN)
+
+        # Without the key nothing is sent, the log says why, and there is no new key that hides it.
+        w.server.stop()
+        (w.data / "secret-key").unlink()
+        w.start(**w.pace)
+        self.assertTrue([p for p in w.server.problems() if p["msg"] == "webhooks with a secret are not sent"])
+        w.commit(here)
+        self.push(w, here)
+        d = self.settled(w, id, 2)[0]
+        self.assertEqual((d["state"], len(r.at()), (w.data / "secret-key").exists()), ("failed", 1, False))
+        self.assertIn("key", d["problem"])
+        self.refused(w, "bob", "PATCH", f"{HOOKS}/{id}", {"config": {"secret": "new"}}, 409, "secret-key-unusable")
+        # One without a secret needs none.
+        self.hook(w, r.url("/ok/plain"), secret="")
+        w.commit(here)
+        self.push(w, here)
+        r.wait(1, "/ok/plain")
+
+    def test_the_program_does_not_hurry(self):
+        """The way to wait less is not in blood-source."""
+        accounts_binary, r = accounts.BINARY, self.receiver()
+        w = self.world(start=False)
+        w.command = lambda: [str(REAL), *World.command(w)[1:]]
+        w.start(**w.pace)
+        _, here = self.tool(w)
+        id = self.hook(w, r.url("/status/500"))
+        w.commit(here)
+        self.push(w, here)
+        r.wait(1)
+        time.sleep(2)
+        [d] = self.log(w, id)
+        self.assertEqual((len(r.at()), d["state"], accounts_binary), (1, "waiting", accounts.BINARY))
+        wait = w.query("SELECT due_at - ? FROM tasks WHERE kind = 'webhook.deliver'", int(time.time() * 1000))[0][0]
+        self.assertTrue(50_000 < wait <= 60_000, wait)
+
+
+def build():
+    path = ROOT / "build" / "hook_server"
+    # A store of its own, so that it can be built beside the other programs.
+    store = ROOT / "build" / "db" / "hook_server"
+    store.parent.mkdir(parents=True, exist_ok=True)
+    subprocess.run(["blood", "--db", store, "build", "bs.testing.hook_server.main", "-o", path], cwd=ROOT, check=True)
+    return path
+
+
+if __name__ == "__main__":
+    words = sys.argv[1:]
+    if words and words[0].startswith("-"):
+        sys.exit(__doc__)
+    REAL = Path(words[0]).resolve() if words else accounts.BINARY
+    if not REAL.is_file():
+        sys.exit(f"{REAL} does not exist. Build it first, or name the binary as the first word")
+    faster = Path(os.environ.get("BLOOD_SOURCE_HOOK_SERVER") or build()).resolve()
+    sys.argv[1:] = [str(faster), *words[1:]]
+    print(f"seed {SEED}, {SECONDS:g} seconds of random kills", flush=True)
+    accounts.main(__name__)

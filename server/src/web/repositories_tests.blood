@@ -175,6 +175,17 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("PATCH /branch_protections/{name}", 401, 403, 403, 404),
         ("DELETE /branch_protections/{name}", 401, 403, 403, 404),
 
+        // Webhooks. There is none, and the body has no address.
+        ("GET /hooks", 401, 403, 403, 200),
+        ("POST /hooks", 401, 403, 403, 422),
+        ("GET /hooks/{id}", 401, 403, 403, 404),
+        ("PATCH /hooks/{id}", 401, 403, 403, 404),
+        ("DELETE /hooks/{id}", 401, 403, 403, 404),
+        ("POST /hooks/{id}/tests", 401, 403, 403, 404),
+        ("GET /hooks/{id}/deliveries", 401, 403, 403, 404),
+        ("GET /hooks/{id}/deliveries/{uuid}", 401, 403, 403, 404),
+        ("POST /hooks/{id}/deliveries/{uuid}/repeat", 401, 403, 403, 404),
+
         // Checks of commits. One can be reported only by the id of a commit, and this is a branch.
         ("GET /statuses/{sha}", 200, 200, 200, 200),
         ("POST /statuses/{sha}", 401, 403, 404, 404),
@@ -248,7 +259,7 @@ priv fn address_in(name: str, r: Route) -> str {
     // The first route takes the slashes only written like this, and the second one only as they are.
     let written = if last.starts_with("{") { value.replace("/", "%2F") } else { value }
     let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
-        .replace("{index}", "7").replace("/{id}", "/1000000000001").replace("{ref}", "side%2Fx")
+        .replace("{index}", "7").replace("/{id}", "/1000000000001").replace("{uuid}", "0a1b2c3d-0000-4000-8000-000000000000").replace("{ref}", "side%2Fx")
     if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }
 }
 

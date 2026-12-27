@@ -20,13 +20,14 @@ pub fn Guarded.term(g: Guarded) -> Term {
 
 /// What there can be too many of.
 @derive(Copy, Eq, Show)
-pub enum Things { Agents, EmailAddresses, ReviewComments }
+pub enum Things { Agents, EmailAddresses, ReviewComments, Webhooks }
 
 pub fn Things.term(t: Things) -> Term {
     match t {
         .Agents => term("agents", "agents"),
         .EmailAddresses => term("email-addresses", "email addresses"),
         .ReviewComments => term("review-comments", "comments in one request"),
+        .Webhooks => term("webhooks", "webhooks in one place"),
     }
 }
 
