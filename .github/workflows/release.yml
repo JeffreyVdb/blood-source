@@ -20,8 +20,6 @@ on:
   workflow_dispatch:
   push:
     tags: ["v[0-9]*"]
-    # TEMPORARY: to try this out before there is a pull request.
-    branches: [3b/install]
 
 permissions:
   contents: read
