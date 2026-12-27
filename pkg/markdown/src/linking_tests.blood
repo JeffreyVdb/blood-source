@@ -1,0 +1,119 @@
+namespace markdown
+
+priv const SITE: str = "https://code.example"
+
+/// As `same`, in this file, where `blood lint` sees that it asserts.
+priv fn expect_same(got: str, want: str) needs { std.test.Asserts } { same(got, want) }
+
+/// What a text refers to, with `+` for what it closes.
+priv fn found(text: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for c in candidates(text, SITE) {
+        if out.len() > 0 { out.push_byte(' ') }
+        if c.closes { out.push_byte('+') }
+        out.push_str(c.text)
+    }
+    out.into_str_lossy()
+}
+
+/// Rendered with a link for each text of `known`.
+priv fn linked(text: str, known: Vec<str>) -> str {
+    let targets: std.Map<str, Target> = std.Map.new()
+    for k in known { targets.insert(k.clone(), Target { href: "/to", title: "A \"title\"" }) }
+    render_linked(text, docs(), SITE, targets)
+}
+
+test "what is a reference" {
+    for (text, want) in [
+        ("#4", "#4"), ("See #4, !5 and (ada/engine#6).", "#4 !5 ada/engine#6"), ("a.b/c-d.e_f!7", "a.b/c-d.e_f!7"), ("#4 #4 #4", "#4"),
+        ("x#4 a&#4 ##4 #04 #0 #4a #4_ /#4 #", ""), ("ada/engine/x#4 /engine#4 ada/#4 a//b#4", ""), ("#1234567890123456", "#1234567890123456"), ("#12345678901234567", ""),
+        ("hi! !4", "!4"), ("!!4 no!4", ""), ("修复#4", "#4"),
+        ("@ada, @bob. (@c-d) @e.f @g_", "@ada @bob @c-d @e.f @g_"), ("a@ada @ada@b @team/name @ @-x @@x", ""),
+        ("1234567 abcdef0 123456 ABCDEF0 abcdefg 1234567x x1234567 1234567-1 1234567.8 a/1234567 1234567/b", "1234567 abcdef0"),
+        ("Fixed in 0123456789abcdef0123456789abcdef01234567.", "0123456789abcdef0123456789abcdef01234567"),
+        // `md` gives text in pieces.
+        ("*#4* **ada/engine#5** ~~!6~~ \\#7 &#35;8 [#9] a_b_#1", "#4 ada/engine#5 !6 #7 #8 #9"),
+        ("# Heading #4\n\n- item #5\n\n> quote #6\n\n|a|b|\n|-|-|\n|#7|`#8`|\n\nnote[^1]\n\n[^1]: note #9", "#4 #5 #6 #7 #9"),
+    ] { expect_same(found(text), want) }
+}
+
+test "nothing in code, in links or in images counts" {
+    for text in [
+        "`#4`", "``@ada #4``", "```\ncloses #4\n```", "~~~sh\n#4\n~~~", "    #4", "<code>#4</code>", "<pre>\n#4 @ada\n</pre>", "<kbd>#4</kbd>", "<samp>*#4*</samp>",
+        "<code><b>#4</b></code>", "[#4](https://b.example)", "[see @ada](x)", "![#4](x.png)", "<!-- #4 -->", "<a href=\"x\">#4</a>", "<img alt=\"#4\" src=\"x\">",
+        "https://b.example/#4", "<https://b.example/@ada>", "[x]: #4", "ada@code.example", "<script>#4</script>", "- `closes #4`",
+    ] { expect_same(found(text), "") }
+}
+
+test "words that close" {
+    for (text, want) in [
+        ("closes #4", "+#4"), ("Fixes: #4", "+#4"), ("RESOLVED\n#4", "+#4"), ("closes ada/engine#4", "+ada/engine#4"), ("close !4", "+!4"),
+        ("closes #4, #5 and fixes #6", "+#4 #5 +#6"), ("#4, then closes #4", "+#4"), ("closes#4", ""), ("encloses #4", "#4"), ("un-closes #4", "#4"),
+        ("closing #4", "#4"), ("closes the #4", "#4"), ("closes *that* #4", "#4"), ("`closes` #4", "#4"), ("closes\n\n#4", "#4"),
+        ("closes @ada", "@ada"), ("closes https://code.example/ada/engine/issues/4", "+https://code.example/ada/engine/issues/4"),
+        ("closes [that](https://code.example/a)", "+https://code.example/a"), ("closes. https://code.example/a", "https://code.example/a"),
+    ] { expect_same(found(text), want) }
+}
+
+test "addresses of the site" {
+    expect_same(found("https://code.example/a/b <https://code.example/c> [x](https://code.example/d \"t\") https://code.example.org/e https://code.example"),
+        "https://code.example/a/b https://code.example/c https://code.example/d")
+    assert candidates("https://code.example/a #4", "").len() == 1
+}
+
+test "links to references" {
+    expect_same(linked("See #4 & #5.", ["#4"]), "<p>See <a class=\"reference\" href=\"/to\" title=\"A &quot;title&quot;\">#4</a> &amp; #5.</p>\n")
+    expect_same(linked("*@ada*, `@ada`", ["@ada"]), "<p><em><a class=\"mention\" href=\"/to\" title=\"A &quot;title&quot;\">@ada</a></em>, <code>@ada</code></p>\n")
+    expect_same(linked("1234567", ["1234567"]), "<p><a class=\"commit\" href=\"/to\" title=\"A &quot;title&quot;\">1234567</a></p>\n")
+    expect_same(linked("[#4](x) **a#4**", ["#4"]), "<p><a href=\"/o/r/src/branch/main/docs/x\">#4</a> <strong>a#4</strong></p>\n")
+    // Hostile targets stay in their attributes.
+    let targets: std.Map<str, Target> = std.Map.new()
+    targets.insert("#4", Target { href: "/\"><script>", title: "<b>\"", text: .Some("x") })
+    targets.insert("$SITE/a", Target { href: "/a", text: .Some("ada/<b>#4") })
+    expect_same(render_linked("#4 $SITE/a $SITE/b", docs(), SITE, targets),
+        "<p><a class=\"reference\" href=\"/&quot;&gt;&lt;script&gt;\" title=\"&lt;b&gt;&quot;\">#4</a> <a class=\"reference\" href=\"/a\">ada/&lt;b&gt;#4</a> <a href=\"$SITE/b\" rel=\"nofollow noopener noreferrer\">$SITE/b</a></p>\n")
+}
+
+test "without a target the output is that of a file" {
+    let texts: Vec<str> = [
+        "# A #4\n\nText @ada *b* #4<br>c\n\n<table>x #4<tr><td>#5</table>\n\n![a](b.png) ![c](https://d.example/e.png) #6\n\n> [!NOTE]\n> #7",
+        "a[^1] #4 b[^2]\n\n[^1]: one #5\n[^2]: two\n\n    more", "- #4\n- b\n\n1. c\n\n   d #5", "<div>#4 <p>x <h2>y #5</h2> z</div>", "<li>#4 <tr>#5", "a  \nb #4\\\nc",
+    ]
+    for text in texts { expect_same(render_linked(text, docs(), SITE, std.Map.new()), render(text, docs())) }
+}
+
+test "at most so many candidates" {
+    let text = std.bytes.Bytes.new()
+    for i in 1..2000 { text.push_str("#$i ") }
+    assert candidates(text.into_str_lossy(), SITE).len() == MOST_CANDIDATES
+}
+
+test "text that is made to be slow" {
+    for piece in ["#", "@", "a/b#", "a", "!1", " ", "closes ", "[ ] ", "- [ ] x\n", "`", "0123456789abcdef", "@a", "a-", "*#4", "https://code.example/a "] {
+        let text = std.bytes.Bytes.new()
+        while text.len() < 65_536 { text.push_str(piece) }
+        assert candidates(text.into_str_lossy(), SITE).len() <= MOST_CANDIDATES
+    }
+}
+
+test "boxes have numbers" {
+    expect_same(render_linked("- [ ] a\n- [x] b\n\n  1. [X] c\n", docs(), SITE, std.Map.new()).replace("\n", ""),
+        "<ul><li class=\"task\"><p><input type=\"checkbox\" disabled data-task=\"0\" aria-label=\"Not done\"> a</p></li><li class=\"task\"><p><input type=\"checkbox\" disabled data-task=\"1\" checked aria-label=\"Done\"> b</p><ol><li class=\"task\"><input type=\"checkbox\" disabled data-task=\"2\" checked aria-label=\"Done\"> c</li></ol></li></ul>")
+}
+
+test "a box is ticked in the text" {
+    let text = "Say [ ] and `- [ ] x`:\n\n```\n- [ ] code\n```\n\n- [ ] one\n- text [x] no\n- [X] two\n  - [ ] three\r\n\n> * [ ] four\n\n    - [ ] code\n\n1. [ ]\n2. [x] five [ ]"
+    let boxes = boxes_of(text)
+    for n in 0..boxes.len() {
+        for done in [true, false] {
+            let after = ticked(text, n, done) ?? ""
+            assert after.len == text.len
+            let now = boxes_of(after)
+            assert now.len() == boxes.len()
+            for k in 0..now.len() { assert now[k] == (if k == n { done } else { boxes[k] }) }
+        }
+    }
+    assert boxes.len() >= 5
+    assert (ticked(text, 0, true) ?? "").contains("- [x] one\n- text [x] no") && (ticked(text, 0, true) ?? "").contains("- [ ] code\n```")
+    assert ticked(text, boxes.len(), true) is .None && ticked("", 0, true) is .None && ticked("- [ ] é [ ] ü", 0, true) == .Some("- [x] é [ ] ü")
+}

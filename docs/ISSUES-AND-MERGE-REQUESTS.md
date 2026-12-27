@@ -76,7 +76,7 @@ References from elsewhere are not in the timeline: they are found in `issue_refe
 
 **References.** `#4`, `!4` (the same), `owner/name#4` and addresses of this server. Before one of them, `close`, `closes`, `closed`, `fix`, `fixes`, `fixed`, `resolve`, `resolves` and `resolved` close the issue: when a commit with that sentence reaches the default branch, or when a merge request with it in its title or text is merged into the default branch. It works only within one repository, or if whoever pushed or merged may close the issue in the other one. Nothing in blocks or spans of code counts. `@name` and ids of commits become links too.
 
-**Templates** come from the default branch: `.forgejo/`, `.gitea/`, `.github/` and the top, as Forgejo documents, `issue_template` and `ISSUE_TEMPLATE/*.md`, `.yaml` forms, `config.yaml`, and the template for merge requests. A broken one is named with its mistake to those who may write, and does not get in the way of others.
+**Templates** come from the default branch: `.forgejo/`, `.gitea/`, `.github/`, `docs/` and the top, as Forgejo documents, `issue_template` and `ISSUE_TEMPLATE/*.md`, `.yaml` forms, `config.yaml`, and the template for merge requests. A broken one is named with its mistake to those who may write, and does not get in the way of others. The first of these directories with issue templates counts, so that a repository can keep what it has for another forge. Answers to a form become a heading for each question with the answer below it. The server checks what is required, numbers and options. It leaves `regex` to the browser, because an expression from a stranger could take for ever.
 
 ## Board
 

@@ -38,6 +38,8 @@ priv struct Page {
     /// Room for the output. Above it the page is given up.
     priv most: u64
     priv full: bool = false
+    /// Links to references, for texts of people.
+    priv linking: Linking = Linking {}
 }
 
 priv fn page_new(room: u64, most: u64) -> Page {
@@ -81,6 +83,7 @@ priv fn find(s: [u8], what: [u8]) -> Option<u64> {
 
 /// Writes something that is no content, such as a line feed between blocks.
 priv fn put_own(mut p: Page, s: str) {
+    flush(mut p)
     if p.images == 0 && !p.full { p.out.push_str(s) }
 }
 
@@ -89,6 +92,7 @@ priv fn put_text(mut p: Page, s: [u8]) {
     if p.images > 0 { p.alt.push_bytes(s); return }
     if !is_blank(s) { need_cell(mut p) }
     if p.headings > 0 { p.heard.push_bytes(s) }
+    if may_link(p) { p.linking.waiting.push_bytes(s); return }
     put_escaped(s, mut p.out)
     if p.out.len() > p.most { p.full = true }
 }
@@ -97,6 +101,7 @@ priv fn put_text(mut p: Page, s: [u8]) {
 /// by `put_attr`.
 priv fn begin(mut p: Page, el: El, raw: bool, attrs: [u8]) -> u64 {
     if p.full || p.images > 0 { return 0 }
+    flush(mut p)
     if !make_room(mut p, el, raw) { return 0 }
     // Rows and cells may go a little deeper, or a table would lose its shape.
     if p.open.len() >= MOST_DEPTH && !(el is .Tr | .Td | .Th | .Tbody | .Thead | .Tfoot) { return 0 }
@@ -140,7 +145,9 @@ priv fn begin_silent(mut p: Page, el: El) {
 
 /// An element without content.
 priv fn put_lone(mut p: Page, el: El, raw: bool, attrs: [u8]) {
-    if p.full || p.images > 0 || !make_room(mut p, el, raw) { return }
+    if p.full || p.images > 0 { return }
+    flush(mut p)
+    if !make_room(mut p, el, raw) { return }
     p.out.push_byte('<')
     p.out.push_str(tag_name(el))
     p.out.push_bytes(attrs)
@@ -184,6 +191,7 @@ priv fn cut(mut p: Page, keep: u64) {
 }
 
 priv fn pop_open(mut p: Page) {
+    flush(mut p)
     let o = p.open.pop() ?? return
     if o.silent { return }
     if is_heading(o.el) { finish_heading(mut p, o) }

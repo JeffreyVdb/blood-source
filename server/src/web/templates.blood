@@ -1,0 +1,206 @@
+/// Templates for new issues and merge requests: as Forgejo's API has them, and with everything that the
+/// page for a new issue needs.
+///
+///     GET  /api/blood-source/v1/repos/{owner}/{repo}/templates
+///     POST /api/blood-source/v1/repos/{owner}/{repo}/templates/filled    {"file", "answers": [{"id", "values"}]} becomes {"body"}
+namespace bs.web.templates
+
+priv const TEMPLATES: u32 = 1
+priv const FILLED: u32 = 2
+priv const ISSUE_TEMPLATES: u32 = 3
+priv const CONFIG: u32 = 4
+priv const VALIDATE: u32 = 5
+
+/// Several answers of as many characters as an issue may have, which JSON can write with six times as much.
+priv const MOST_BODY: u64 = 1_048_576
+
+pub fn routes() -> Vec<bs.web.Route> {
+    let (ours, api) = ("/api/blood-source/v1/repos/{owner}/{repo}", "/api/v1/repos/{owner}/{repo}")
+    [
+        bs.web.Route { method: .Get, path: "$ours/templates", id: TEMPLATES },
+        bs.web.Route { method: .Post, path: "$ours/templates/filled", id: FILLED, policy: http.RoutePolicy { max_body: .Some(MOST_BODY) } },
+        bs.web.Route { method: .Get, path: "$api/issue_templates", id: ISSUE_TEMPLATES },
+        bs.web.Route { method: .Get, path: "$api/issue_config", id: CONFIG },
+        bs.web.Route { method: .Get, path: "$api/issue_config/validate", id: VALIDATE },
+    ]
+}
+
+pub fn handle(mut call: httpd.Call, id: u32) needs { bs.web.Services } fails { httpd.Error, bs.web.Refusal, bs.accounts.Problem } {
+    if id == FILLED {
+        let at = bs.web.repository_at(call, .Discuss)?
+        let sent = bs.web.read_large_json<Sent>(mut call, MOST_BODY)?
+        let answers = [bs.templates.Answer { id: a.id.clone(), values: a.values.clone() } for a in sent.answers]
+        let body = bs.web.from_work(try bs.templates.Templates.fill(at.who, at.it.id, sent.file, answers))?
+        bs.web.reply_json(mut call, 200, Filled { body })?
+        return
+    }
+    let at = bs.web.repository_at(call, .ReadRepository)?
+    let found = bs.web.from_work(try bs.templates.Templates.all(at.who, at.it.id))?
+    match id {
+        TEMPLATES => { let shape = page(call, at, found)?; bs.web.reply_json(mut call, 200, shape)? },
+        ISSUE_TEMPLATES => bs.web.reply_json(mut call, 200, [theirs(t) for t in found.issues])?,
+        CONFIG => bs.web.reply_json(mut call, 200, TheirConfig {
+            blank_issues_enabled: found.config.allows_blank, contact_links: [LinkShape { name: l.name.clone(), url: l.url.clone(), about: l.about.clone() } for l in found.config.links],
+        })?,
+        _ => bs.web.reply_json(mut call, 200, Validation { valid: !found.is_config_broken, message: config_mistake(found) })?,
+    }
+}
+
+@derive(std.Json)
+priv struct AnswerSent { id: str, values: Vec<str> }
+@derive(std.Json)
+priv struct Sent { file: str, answers: Vec<AnswerSent> }
+@derive(std.Json)
+priv struct Filled { body: str }
+@derive(std.Json)
+priv struct LinkShape { name: str, url: str, about: str }
+
+// For the page
+
+/// `html` of a field is its text, or the description above its input.
+@derive(std.Json)
+priv struct FieldShape {
+    id: str, kind: str, label: str, html: str, placeholder: str, value: str, code: Option<str>, multiple: bool, options: Vec<OptionShape>,
+    required: bool, number: bool, regex: Option<str>,
+}
+/// `label` is what an answer names, and `html` how it is shown.
+@derive(std.Json)
+priv struct OptionShape { label: str, html: str, required: bool }
+@derive(std.Json)
+priv struct LabelShape { id: i64, name: str, color: str }
+@derive(std.Json)
+priv struct TemplateShape {
+    file: str, name: str, about: str, title: str, ref: str, labels: Vec<LabelShape>, content: str, fields: Vec<FieldShape>,
+}
+@derive(std.Json)
+priv struct BrokenShape { file: str, line: u64, what: str }
+@derive(std.Json)
+priv struct Page { issues: Vec<TemplateShape>, merge: Option<TemplateShape>, blank: bool, links: Vec<LinkShape>, broken: Vec<BrokenShape> }
+
+priv fn page(call: httpd.Call, at: bs.web.At, found: bs.templates.Found) -> Page needs { bs.web.Services } fails { bs.web.Refusal } {
+    let all = found.issues.clone()
+    if found.merge is .Some(m) { all.push(m.clone()) }
+    let names: Vec<str> = []
+    let texts: Vec<str> = []
+    for t in all {
+        for l in t.labels { names.push(l.clone()) }
+        for f in t.fields {
+            if !f.shown.in_form { continue }
+            texts.push(if f.kind == .Markdown { f.value.clone() } else { f.description.clone() })
+            if f.kind == .Checkboxes { for o in f.options { texts.push(o.label.clone()) } }
+        }
+    }
+    let labels = bs.web.from_work(try bs.templates.Templates.labels(at.who, at.it.id, names))?
+    let html = bs.web.from_work(try bs.references.References.render_all(at.who, at.it.id, texts, bs.web.site_url(call)))?
+    let next: u64 = 0
+    let shapes: Vec<TemplateShape> = []
+    for t in all {
+        let fields: Vec<FieldShape> = []
+        for f in t.fields {
+            // What only the text of the issue has is added when the answers come.
+            if !f.shown.in_form { continue }
+            let own = html[next].clone()
+            next += 1
+            let options: Vec<OptionShape> = []
+            for o in f.options {
+                let shown = ""
+                if f.kind == .Checkboxes { shown = html[next].clone(); next += 1 }
+                if o.shown.in_form { options.push(OptionShape { label: o.label.clone(), html: shown, required: o.is_required }) }
+            }
+            let is_text = f.kind == .Markdown
+            fields.push(FieldShape {
+                id: f.id.clone(), kind: kind_name(f.kind), label: f.label.clone(), html: own, placeholder: f.placeholder.clone(), value: if is_text { "" } else { f.value.clone() },
+                code: f.render.clone(), multiple: f.takes_several, options, required: f.is_required, number: f.is_number, regex: f.regex.clone(),
+            })
+        }
+        shapes.push(TemplateShape {
+            file: t.file.clone(), name: t.name.clone(), about: t.about.clone(), title: t.title.clone(), ref: t.ref.clone(), labels: these(labels, t.labels),
+            content: t.content.clone(), fields,
+        })
+    }
+    let merge = if found.merge is .Some(_) { (try shapes.pop()).ok() } else { Option<TemplateShape>.None }
+    Page {
+        issues: shapes, merge, blank: found.config.allows_blank, links: [LinkShape { name: l.name.clone(), url: l.url.clone(), about: l.about.clone() } for l in found.config.links],
+        broken: [BrokenShape { file: b.file.clone(), line: b.line, what: b.what.clone() } for b in found.broken],
+    }
+}
+
+/// Those of `labels` with these names, each name once. Names that no label has are left out.
+priv fn these(labels: Vec<bs.templates.Label>, names: Vec<str>) -> Vec<LabelShape> {
+    let out: Vec<LabelShape> = []
+    let done: std.Set<str> = std.Set.new()
+    for name in names {
+        let key = std.text.ascii_lower_str(name)
+        for l in labels {
+            if std.text.ascii_lower_str(l.name) == key && done.insert(key.clone()) { out.push(LabelShape { id: l.id, name: l.name.clone(), color: l.color.clone() }) }
+        }
+    }
+    out
+}
+
+priv fn kind_name(k: bs.templates.Kind) -> str {
+    match k { .Markdown => "markdown", .TextArea => "textarea", .Input => "input", .Dropdown => "dropdown", .Checkboxes => "checkboxes" }
+}
+
+// As Forgejo's API has it
+
+@derive(std.Json)
+priv struct TheirConfig { blank_issues_enabled: bool, contact_links: Vec<LinkShape> }
+@derive(std.Json)
+priv struct Validation { valid: bool, message: str }
+
+@derive(std.Json)
+priv struct TheirTemplate { name: str, title: str, about: str, labels: Vec<str>, ref: str, content: str, body: Vec<TheirField>, file_name: str }
+@derive(std.Json)
+priv struct TheirField { type: str, id: str, attributes: std.json.Value, validations: std.json.Value, visible: Vec<str> }
+
+priv fn config_mistake(found: bs.templates.Found) -> str {
+    if !found.is_config_broken { return "" }
+    for b in found.broken { if b.file.ends_with("/config.yaml") || b.file.ends_with("/config.yml") { return "${b.file}, line ${b.line}: ${b.what}" } }
+    "The configuration has a mistake. Those who may write to the repository see what it is."
+}
+
+priv fn theirs(t: bs.templates.Template) -> TheirTemplate {
+    TheirTemplate {
+        name: t.name.clone(), title: t.title.clone(), about: t.about.clone(), labels: t.labels.clone(), ref: t.ref.clone(), content: t.content.clone(),
+        body: [their_field(f) for f in t.fields], file_name: t.file.clone(),
+    }
+}
+
+priv fn their_field(f: bs.templates.Field) -> TheirField {
+    let (a, v) = (std.json.object(), std.json.object())
+    if f.kind != .Markdown {
+        a.push("label", text(f.label))
+        a.push("description", text(f.description))
+    }
+    if f.options.is_empty() { a.push("value", text(f.value)) }
+    if f.kind == .Input || f.kind == .TextArea { a.push("placeholder", text(f.placeholder)) }
+    if f.render is .Some(r) { a.push("render", text(r)) }
+    if f.kind == .Dropdown {
+        a.push("multiple", .Bool { value: f.takes_several })
+        a.push("options", list([o.label.clone() for o in f.options]))
+    }
+    if f.kind == .Checkboxes { a.push("options", list([TheirOption { label: o.label.clone(), required: o.is_required, visible: places(o.shown) } for o in f.options])) }
+    if f.is_required { v.push("required", .Bool { value: true }) }
+    if f.is_number { v.push("is_number", .Bool { value: true }) }
+    if f.regex is .Some(r) { v.push("regex", text(r)) }
+    TheirField { type: kind_name(f.kind), id: f.id.clone(), attributes: a.finish(), validations: v.finish(), visible: places(f.shown) }
+}
+
+@derive(std.Json)
+priv struct TheirOption { label: str, required: bool, visible: Vec<str> }
+
+priv fn list<T: std.Json>(items: Vec<T>) -> std.json.Value {
+    let read = try std.json.decode<std.json.Value>(std.json.encode(items))
+    // What was just written can be read.
+    read.ok() ?? std.json.Value.Null
+}
+
+priv fn text(s: str) -> std.json.Value { std.json.Value.Str { value: s.clone() } }
+
+priv fn places(s: bs.templates.Shown) -> Vec<str> {
+    let out: Vec<str> = []
+    if s.in_form { out.push("form") }
+    if s.in_content { out.push("content") }
+    out
+}

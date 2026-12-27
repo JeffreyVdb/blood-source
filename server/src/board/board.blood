@@ -1,6 +1,228 @@
 /// The board of a repository: its columns, and which card is where.
+///
+/// A board exists before anybody has changed it: then it shows [[usual_columns]], which are not stored, with the
+/// numbers -1, -2 and -3. The first change writes them down. See [[found_column]] for what those numbers mean
+/// afterwards.
 namespace bs.board
+
+@derive(Eq, Show)
+pub struct Column {
+    /// Below 0 as long as it is not stored.
+    pub id: i64,
+    pub name: str,
+    /// Six hexadecimal digits, or nothing.
+    pub color: str,
+    pub is_done: bool,
+    /// More cards than this are too many. The board shows that, and refuses nothing.
+    pub most: Option<i64>,
+    /// How many cards it has.
+    pub cards: i64,
+    /// Nothing for one that is not stored.
+    pub created_at: Option<i64>,
+}
+
+@derive(Eq, Show)
+pub struct Label { pub name: str, pub color: str }
+
+/// An issue or merge request as the board shows it.
+@derive(Eq, Show)
+pub struct Card {
+    pub issue: i64,
+    pub number: i64,
+    pub title: str,
+    pub is_merge: bool,
+    pub is_closed: bool,
+    pub close_reason: Option<str>,
+    pub is_merged: bool,
+    pub is_draft: bool,
+    pub comments: i64,
+    pub milestone: Option<str>,
+    pub due_at: Option<i64>,
+    pub updated_at: i64,
+    pub labels: Vec<Label>,
+    /// The names of who works on it.
+    pub assignees: Vec<str>,
+}
+
+/// A part of the cards of a column, in order.
+@derive(Eq, Show)
+pub struct Cards {
+    pub items: Vec<Card>,
+    pub more: bool,
+}
+
+pub struct Shown {
+    /// From left to right, each with its first cards.
+    pub columns: Vec<(Column, Cards)>,
+    /// How many open issues have no card.
+    pub unplaced: i64,
+}
+
+/// How somebody names an issue: with its number in the repository, or with its id, as Gitea's projects do.
+@derive(Copy, Eq, Show)
+pub enum Which { Number(i64), Id(i64) }
+
+/// Where a card should go. The numbers are those of issues in the repository.
+@derive(Eq, Show)
+pub struct Move {
+    pub column: i64,
+    pub after: Option<i64> = .None,
+    pub before: Option<i64> = .None,
+    /// For clients that do not know the neighbours: behind this many other cards. Below 0 is the top.
+    pub position: Option<i64> = .None,
+}
+
+/// Where a card is now, and between which others.
+@derive(Eq, Show)
+pub struct Placed {
+    pub number: i64,
+    pub column: i64,
+    pub after: Option<i64>,
+    pub before: Option<i64>,
+    pub is_closed: bool,
+}
+
+pub struct NewColumn {
+    pub name: str,
+    pub color: str = "",
+    pub is_done: bool = false,
+    pub most: Option<i64> = .None,
+}
+
+/// What to change. `None` leaves something as it is.
+pub struct ColumnChange {
+    pub name: Option<str> = .None,
+    pub color: Option<str> = .None,
+    pub is_done: Option<bool> = .None,
+    /// 0 is no limit.
+    pub most: Option<i64> = .None,
+    /// Behind how many other columns it should stand. 0 is the front.
+    pub position: Option<i64> = .None,
+}
+
+/// How many issues and merge requests have a card.
+@derive(Copy, Eq, Show, sql.Row)
+pub struct Totals { pub open: i64, pub closed: i64 }
+
+/// What the list "Not on the board" shows.
+@derive(Copy, Eq, Show)
+pub enum Unplaced { Issues, Merges, Both }
+
+/// Reading needs `ReadIssues`, and changing `ManageIssues`. If the repository has no board, there is nothing.
+pub service Board {
+    /// All columns, each with at most `most` cards.
+    fn show(who: bs.access.Subject, repository: i64, most: u64) -> Shown fails { bs.work.Failure };
+    /// The cards behind the issue `after`, or the first ones. `Outdated` if that card went elsewhere.
+    fn cards(who: bs.access.Subject, repository: i64, column: i64, after: Option<i64>, most: u64) -> Cards fails { bs.work.Failure };
+    /// Open issues without a card, the newest first. `text` is a part of the title, or a number.
+    fn unplaced(who: bs.access.Subject, repository: i64, kind: Unplaced, text: str, page: bs.db.Page) -> bs.db.Listed<Card> fails { bs.work.Failure };
+
+    /// All columns, without their cards.
+    fn columns(who: bs.access.Subject, repository: i64) -> Vec<Column> fails { bs.work.Failure };
+    /// One column, also if somebody has stored the board since the number was read.
+    fn column(who: bs.access.Subject, repository: i64, column: i64) -> Column fails { bs.work.Failure };
+    /// The cards of a column by page.
+    fn page(who: bs.access.Subject, repository: i64, column: i64, page: bs.db.Page) -> bs.db.Listed<Card> fails { bs.work.Failure };
+    fn totals(who: bs.access.Subject, repository: i64) -> Totals fails { bs.work.Failure };
+    /// Which of these issues have a card. None if the repository has no board.
+    fn with_cards(who: bs.access.Subject, repository: i64, issues: Vec<i64>) -> Vec<i64> fails { bs.work.Failure };
+
+    fn place(who: bs.access.Subject, repository: i64, issue: Which, to: Move) -> Placed fails { bs.work.Failure };
+    /// Takes the card off the board. Fine if there is none, but with `from` it has to be in that column.
+    fn remove(who: bs.access.Subject, repository: i64, issue: Which, from: Option<i64>) fails { bs.work.Failure };
+
+    fn add_column(who: bs.access.Subject, repository: i64, new: NewColumn) -> Column fails { bs.work.Failure };
+    fn change_column(who: bs.access.Subject, repository: i64, column: i64, change: ColumnChange) -> Column fails { bs.work.Failure };
+    /// `order` names every column once.
+    fn order_columns(who: bs.access.Subject, repository: i64, order: Vec<i64>) -> Vec<Column> fails { bs.work.Failure };
+    /// `receiver` gets the cards. Without cards it needs none.
+    fn delete_column(who: bs.access.Subject, repository: i64, column: i64, receiver: Option<i64>) fails { bs.work.Failure };
+}
+
+pub layer Board.Live: Board needs { sql.Db, std.sys.Clock } {
+    fn show(who: bs.access.Subject, repository: i64, most: u64) -> Shown fails { bs.work.Failure } {
+        read({ tx => provide { sql.InTx(tx) } { show_board(who, repository, most)? } })?
+    }
+    fn cards(who: bs.access.Subject, repository: i64, column: i64, after: Option<i64>, most: u64) -> Cards fails { bs.work.Failure } {
+        read({ tx => provide { sql.InTx(tx) } { more_cards(who, repository, column, after, most)? } })?
+    }
+    fn unplaced(who: bs.access.Subject, repository: i64, kind: Unplaced, text: str, page: bs.db.Page) -> bs.db.Listed<Card> fails { bs.work.Failure } {
+        read({ tx => provide { sql.InTx(tx) } { list_unplaced(who, repository, kind, text, page)? } })?
+    }
+    fn columns(who: bs.access.Subject, repository: i64) -> Vec<Column> fails { bs.work.Failure } {
+        read({ tx => provide { sql.InTx(tx) } { list_columns(who, repository)? } })?
+    }
+    fn column(who: bs.access.Subject, repository: i64, column: i64) -> Column fails { bs.work.Failure } {
+        read({ tx => provide { sql.InTx(tx) } { find_column(who, repository, column)? } })?
+    }
+    fn page(who: bs.access.Subject, repository: i64, column: i64, page: bs.db.Page) -> bs.db.Listed<Card> fails { bs.work.Failure } {
+        read({ tx => provide { sql.InTx(tx) } { page_of_cards(who, repository, column, page)? } })?
+    }
+    fn totals(who: bs.access.Subject, repository: i64) -> Totals fails { bs.work.Failure } {
+        read({ tx => provide { sql.InTx(tx) } { count_cards(who, repository)? } })?
+    }
+    fn with_cards(who: bs.access.Subject, repository: i64, issues: Vec<i64>) -> Vec<i64> fails { bs.work.Failure } { list_with_cards(who, repository, issues)? }
+    fn place(who: bs.access.Subject, repository: i64, issue: Which, to: Move) -> Placed fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { place_card(who, repository, issue, to)? } })?
+    }
+    fn remove(who: bs.access.Subject, repository: i64, issue: Which, from: Option<i64>) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { remove_card(who, repository, issue, from)? } })?
+    }
+    fn add_column(who: bs.access.Subject, repository: i64, new: NewColumn) -> Column fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { insert_column(who, repository, new)? } })?
+    }
+    fn change_column(who: bs.access.Subject, repository: i64, column: i64, change: ColumnChange) -> Column fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { update_column(who, repository, column, change)? } })?
+    }
+    fn order_columns(who: bs.access.Subject, repository: i64, order: Vec<i64>) -> Vec<Column> fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { sort_columns(who, repository, order)? } })?
+    }
+    fn delete_column(who: bs.access.Subject, repository: i64, column: i64, receiver: Option<i64>) fails { bs.work.Failure } {
+        bs.work.write({ tx => provide { sql.InTx(tx) } { drop_column(who, repository, column, receiver)? } })?
+    }
+}
+
+/// Runs `body` on one state of the database, so that counts and cards belong together.
+priv fn read<T>(body: |u64| -> T from { body } fails E) -> T needs { sql.Db } fails { bs.work.Failure, E } {
+    let tx = sql.Db.begin(.ReadOnly) catch { e => fail bs.work.Failure.Database(e) }
+    defer { let _ = (try sql.Db.rollback(tx)).ok() }
+    body(tx)?
+}
 
 /// Moves the card of an issue that was closed or opened again, in the same transaction. Does nothing if
 /// it has no card, or the board no column for what is done.
-pub fn follow_state(issue: i64, is_closed: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } { () }
+///
+/// The card goes to the top, where people see it. One that is in the column for what is done already stays
+/// where it is: that is where somebody has just put it.
+pub fn follow_state(issue: i64, is_closed: bool) needs { sql.Db, std.sys.Clock } fails { bs.work.Failure } {
+    let .Some(here) = bs.work.first<Standing>(sql"SELECT c.column_id, b.repository_id, b.is_done FROM board_cards c
+        JOIN board_columns b ON b.id = c.column_id WHERE c.issue_id = $issue")? else { return }
+    if is_closed && here.is_done { return }
+    let to = bs.work.first<Number>(sql"SELECT id AS n FROM board_columns WHERE repository_id = ${here.repository_id} AND is_done = $is_closed
+        ORDER BY place, id LIMIT 1")?
+    let .Some(column) = to else { return }
+    if column.n == here.column_id { return }
+    put_card(issue, column.n, .Top)?
+}
+
+@derive(Copy, sql.Row)
+priv struct Standing { column_id: i64, repository_id: i64, is_done: bool }
+
+@derive(Copy, sql.Row)
+priv struct Number { n: i64 }
+
+/// What of the board a repository has. Its rows stay if a part is off, and nobody sees them.
+@derive(Copy, sql.Row)
+priv struct Has { board: bool, issues: bool, merges: bool }
+
+/// Fails as if there were nothing if the repository has no board.
+priv fn parts_of(repository: i64) -> Has needs { sql.Db } fails { bs.work.Failure } {
+    let usual = Has { board: true, issues: true, merges: true }
+    let has = bs.work.first<Has>(sql"SELECT has_board AS board, has_issues AS issues, has_merge_requests AS merges
+        FROM repository_settings WHERE repository_id = $repository")? ?? usual
+    if !has.board { fail bs.work.Failure.NotFound }
+    has
+}
+
+/// The condition that people can see the issue `i` at all.
+priv fn is_shown(has: Has) -> sql.Query { sql"(i.deleted_at IS NULL AND CASE i.is_merge WHEN 1 THEN ${has.merges} ELSE ${has.issues} END)" }

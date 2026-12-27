@@ -62,6 +62,9 @@ pub shareable service VersionControl {
 
     /// These commits in this order, at most [[MAX_COMMITS]].
     fn commits(repo: Repository, ids: Vec<ObjectId>) -> Vec<Commit> fails { Error };
+    /// The commits whose ids are or begin with these words, in the same order. `None` for what is no commit, or
+    /// fits more than one object. For references in texts.
+    fn find_commits(repo: Repository, words: Vec<str>) -> Vec<Option<ObjectId>> fails { Error };
     fn read_tag(repo: Repository, id: ObjectId) -> Tag fails { Error };
     fn history(repo: Repository, query: HistoryQuery) -> History fails { Error };
     /// A part of the history that ends in time, see [[WalkQuery]].
@@ -231,6 +234,7 @@ pub layer Git: VersionControl needs { Machine, std.sys.Clock } {
         read_blobs(repo, ids, each, total)?
     }
     fn sizes(repo: Repository, ids: Vec<ObjectId>) -> Vec<Option<u64>> fails { Error } { read_sizes(repo, ids)? }
+    fn find_commits(repo: Repository, words: Vec<str>) -> Vec<Option<ObjectId>> fails { Error } { look_for_commits(repo, words)? }
     fn count_commits(repo: Repository, from: ObjectId, without: Option<ObjectId>, path: Option<TreePath>, most: u64) -> Count fails { Error } {
         count_history(repo, from, without, path, most)?
     }

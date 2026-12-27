@@ -1,0 +1,9 @@
+/// The part of YAML that people write in settings by hand. It reads text and answers values: no files, no
+/// clock, no C.
+Package {
+    name: "smallyaml"
+    version: "0.1.0"
+    src: "src"
+    deps: []
+    caps: []
+}

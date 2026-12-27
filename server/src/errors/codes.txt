@@ -7,6 +7,9 @@ agent-beyond-person {} An agent can only be where its person is a member, and wi
 already-forked {} There is a fork of this repository in this place already.
 already-member {} The account is a member already.
 ambiguous-id {} This short id fits several commits. Write more of it.
+answer-missing {"question":2} Question 2 of the form needs an answer.
+answer-not-number {"question":2} The answer to question 2 of the form has to be a number.
+answer-not-offered {"question":2} The form does not offer this answer to question 2.
 answer-too-large {} The answer would be too large. Ask for less at once.
 author-as-reviewer {} The author of a merge request cannot review it. An agent counts as the person it belongs to.
 bad-archive {} An archive can be a .zip or a .tar.gz.
@@ -19,6 +22,7 @@ bad-check-state {} The state can be pending, success, error, failure, warning or
 bad-checks {} There can be at most 100 checks, each with a name of 1 to 255 bytes.
 bad-chunked-body {} The request body uses invalid chunked encoding.
 bad-collaborator {} Organisations and the owner cannot be collaborators.
+bad-color {} A colour has six hexadecimal digits, such as 1d76db.
 bad-credentials {} The token, name or password is wrong, or it is no longer valid.
 bad-date {} A date has to look like 2026-01-31T12:00:00Z.
 bad-day {} The day has to be a date from 1970 to 2099, such as 2026-03-01.
@@ -55,6 +59,7 @@ bad-scope {} The token needs at least one scope, and only scopes that exist.
 bad-sign-in {} This sign-in is no longer valid. Start again.
 bad-sort {} Repositories can be sorted by alpha, created, updated, size, git_size, lfs_size, stars, forks and id.
 bad-tag-name {} This cannot be the name of a tag.
+bad-text {"what":"column-name","most":100} The name of a column has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"description","most":100} The description has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"full-name","most":100} The full name has more than 100 characters, or characters that cannot be shown.
 bad-text {"what":"location","most":100} The location has more than 100 characters, or characters that cannot be shown.
@@ -76,6 +81,7 @@ branch-protected {"from":"push"} This branch is protected, and you may not chang
 busy {"with":"anything"} The server is busy. Try again in a moment.
 busy {"with":"pushes"} The server is busy with other pushes. Try again in a moment.
 busy {"with":"requests"} The server is busy with other requests. Try again in a moment.
+cards-need-column {} The column still has cards. Choose another column for them.
 comment-empty {} A comment needs a text.
 commit-not-in-merge-request {} This commit does not belong to the merge request.
 database-failed {} The database did not answer. The log of the server says why.
@@ -104,6 +110,7 @@ key-taken {} This key is already in use. A key can belong to one account only.
 key-type {} This type of key is not supported. Use ssh-ed25519, ecdsa-sha2-nistp256, 384 or 521, ssh-rsa, or a security key (sk-).
 key-weak {} RSA keys need at least 2048 bits. A key of type ssh-ed25519 is shorter and safer.
 last-administrator {} This is the last administrator. Make somebody else an administrator first.
+last-column {} A board needs at least one column.
 last-owner {} This is the last owner of an organisation. Give it another owner first.
 last-way-in {} Without this, nobody could sign in to the account. Add another way first.
 merge-request-closed {} The merge request is closed. You can still comment on it.
@@ -131,6 +138,7 @@ no-mirrors {} There are no mirrors yet. Leave mirror_interval out.
 no-organisation-email {} An organisation has no email address here. You can write one into the description.
 no-password-by-administrator {} Administrators cannot set passwords here. Send an invitation, or run "blood-source admin person set-password" on the server.
 no-permission {} You do not have the permission to do this.
+no-project-workflows {} A board has no workflows here. Closing an issue moves its card to the column for what is done, and the other way round.
 no-pronouns {} Blood Source does not keep pronouns. You can write them into the description.
 no-provider {} This server has no identity provider.
 no-read-only-keys {} Keys that can only read are not supported. Use a token with the scope read:repository instead.
@@ -161,11 +169,13 @@ not-there-yet {"what":"wiki"} Blood Source does not have a wiki yet. Leave the f
 nothing-changed {} The files are like this already, so there is nothing to commit.
 nul-in-message {} A message cannot hold a NUL.
 object-format-undecided {} Another push to this empty repository is under way, in another object format. Try again when it is over.
+one-board {} A repository has exactly one board. It cannot be renamed, closed or deleted, and there cannot be a second one.
 original-private {} The original is private and this fork is public. Everybody would see the new commits, so nothing was copied.
 other-account {} This browser is now signed in as another account. Reload the page to go on as that one.
 other-object-format {"repository":"sha1","push":"sha256"} The repository has objects in the format sha1, and this push has sha256. Git cannot mix them. Create another repository for it.
 other-object-format {"repository":"sha256","push":"sha1"} The repository has objects in the format sha256, and this push has sha1. Git cannot mix them. Create another repository for it.
 other-site {} This request did not come from a page of this server. If it did, check that public_url in the settings is the address in the browser.
+outdated {"what":"board"} The board has changed in the meantime. Look at it again and retry.
 outdated {"what":"branch"} Others changed the branch at the same time. Look at it again and retry.
 outdated {"what":"file"} The file has changed: its sha is another one now. Look at it again and retry.
 outdated {"what":"line-comment"} Somebody changed the comment in the meantime. Look at it again and retry.
@@ -228,6 +238,7 @@ token-scope-missing {"scope":"write:package"} The token needs the scope write:pa
 token-scope-missing {"scope":"write:repository"} The token needs the scope write:repository.
 token-scope-missing {"scope":"write:user"} The token needs the scope write:user.
 too-many {"what":"agents","most":50} There can be at most 50 agents.
+too-many {"what":"board-columns","most":50} There can be at most 50 columns.
 too-many {"what":"email-addresses","most":50} There can be at most 50 email addresses.
 too-many {"what":"review-comments","most":50} There can be at most 50 comments in one request.
 too-many-attempts {"seconds":7} Too many failed attempts. Try again in 7 seconds.

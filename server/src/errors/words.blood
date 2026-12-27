@@ -20,19 +20,21 @@ pub fn Guarded.term(g: Guarded) -> Term {
 
 /// What there can be too many of.
 @derive(Copy, Eq, Show)
-pub enum Things { Agents, EmailAddresses, ReviewComments }
+pub enum Things { Agents, EmailAddresses, ReviewComments, BoardColumns }
 
 pub fn Things.term(t: Things) -> Term {
     match t {
         .Agents => term("agents", "agents"),
         .EmailAddresses => term("email-addresses", "email addresses"),
         .ReviewComments => term("review-comments", "comments in one request"),
+        // The board
+        .BoardColumns => term("board-columns", "columns"),
     }
 }
 
 /// A text that people write.
 @derive(Copy, Eq, Show)
-pub enum Text { FullName, Description, Location, Website, KeyTitle, TokenName, LineComment, Review }
+pub enum Text { FullName, Description, Location, Website, KeyTitle, TokenName, LineComment, Review, ColumnName }
 
 pub fn Text.term(t: Text) -> Term {
     match t {
@@ -44,6 +46,8 @@ pub fn Text.term(t: Text) -> Term {
         .TokenName => term("token-name", "name of a token"),
         .LineComment => term("line-comment", "comment"),
         .Review => term("review", "review"),
+        // The board
+        .ColumnName => term("column-name", "name of a column"),
     }
 }
 
@@ -128,7 +132,7 @@ pub fn Needed.term(n: Needed) -> Term {
 
 /// What others changed in the meantime. The English is the start of the sentence.
 @derive(Copy, Eq, Show)
-pub enum Changed { Ref, Branch, File, LineComment, Review }
+pub enum Changed { Ref, Branch, File, LineComment, Review, Board }
 
 pub fn Changed.term(c: Changed) -> Term {
     match c {
@@ -137,5 +141,7 @@ pub fn Changed.term(c: Changed) -> Term {
         .File => term("file", "The file has changed: its sha is another one now."),
         .LineComment => term("line-comment", "Somebody changed the comment in the meantime."),
         .Review => term("review", "Somebody changed the review in the meantime."),
+        // The board
+        .Board => term("board", "The board has changed in the meantime."),
     }
 }

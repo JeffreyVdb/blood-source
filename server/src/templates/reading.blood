@@ -1,0 +1,228 @@
+/// What the files of [[Templates]] say. They come from whoever can push, so nothing in them is trusted.
+namespace bs.templates
+
+/// Fields of one form, options of one field, and links of one repository.
+priv const MOST_FIELDS: u64 = 100
+priv const MOST_OPTIONS: u64 = 500
+priv const MOST_LINKS: u64 = 50
+priv const MOST_LABELS: u64 = 50
+
+priv fn usual() -> Config { Config { allows_blank: true, links: [] } }
+
+priv fn read_template(file: str, text: str) -> Template fails { smallyaml.Mistake } {
+    if is_form(file) { return read_form(file, text)? }
+    let (front, content) = split_front(text)
+    let v = smallyaml.Value.Null
+    if front is .Some(f) {
+        // Its first line is the second one of the file.
+        v = smallyaml.parse(f) catch { smallyaml.Mistake { line, what } => fail smallyaml.Mistake { line: line + 1, what } }
+        // Something between two lines, and not what is meant here.
+        if v is .Scalar(_) { v = .Null; content = text.clone() }
+    }
+    if v is .List(_) { fail smallyaml.Mistake { line: 2, what: "there should be keys such as name and about between the lines with ---" } }
+    let out = read_head(file, v, 1)?
+    out.content = content
+    out
+}
+
+/// What is between a first line `---` and the next one, and the rest.
+priv fn split_front(text: str) -> (Option<str>, str) {
+    let s: [u8] = text
+    let from: u64 = if std.bytes.starts_with(s, b"\xef\xbb\xbf") { 3 } else { 0 }
+    let first = line_end(s, from)
+    if !is_rule(s[from..first]) { return (.None, text.clone()) }
+    let begin = std.num.min(first + 1, s.len)
+    let at = begin
+    while at < s.len {
+        let end = line_end(s, at)
+        if is_rule(s[at..end]) {
+            let rest = std.num.min(end + 1, s.len)
+            return (.Some(std.text.from_utf8_lossy(s[begin..at])), std.text.from_utf8_lossy(s[rest..s.len]).trim_start())
+        }
+        at = end + 1
+    }
+    (.None, text.clone())
+}
+
+priv fn line_end(s: [u8], from: u64) -> u64 { std.bytes.find_byte(s, from, s.len, '\n') }
+priv fn is_rule(line: [u8]) -> bool { std.text.from_utf8_lossy(line).trim_end() == "---" }
+
+priv fn read_head(file: str, v: smallyaml.Value, before: u64) -> Template fails { smallyaml.Mistake } {
+    let parts = file.split("/")
+    let name = text_of(v, "name", before)?
+    Template {
+        file: file.clone(), name: if name.trim() == "" { parts[parts.len() - 1].clone() } else { one_line(name) },
+        about: one_line(first_of(text_of(v, "about", before)?, text_of(v, "description", before)?)), title: one_line_as_is(text_of(v, "title", before)?),
+        ref: text_of(v, "ref", before)?, labels: read_labels(v, before)?, content: "", fields: [],
+    }
+}
+
+priv fn first_of(a: str, b: str) -> str { if a != "" { a.clone() } else { b.clone() } }
+
+/// A list, or names with commas between them.
+priv fn read_labels(v: smallyaml.Value, before: u64) -> Vec<str> fails { smallyaml.Mistake } {
+    let found = v.get("labels") ?? return []
+    let line = line_of(v, "labels") + before
+    let out: Vec<str> = []
+    match found {
+        .Null => (),
+        .Scalar(t) => for part in t.text.split(",") { out.push(part.trim().clone()) },
+        .List(items) => for i in items { out.push((i.as_text() ?? fail smallyaml.Mistake { line, what: "labels should be a list of names" }).trim().clone()) },
+        .Map(_) => fail smallyaml.Mistake { line, what: "labels should be a list of names" },
+    }
+    if out.len() > MOST_LABELS { fail smallyaml.Mistake { line, what: "there are more than $MOST_LABELS labels" } }
+    [name.clone() for name in out if name != ""]
+}
+
+// Forms
+
+priv fn read_form(file: str, text: str) -> Template fails { smallyaml.Mistake } {
+    let v = smallyaml.parse(text)?
+    let .Map(_) = v else { fail smallyaml.Mistake { line: 1, what: "a form has keys such as name and body" } }
+    let out = read_head(file, v, 0)?
+    let line = line_of(v, "body")
+    let .Some(.List(items)) = v.get("body") else { fail smallyaml.Mistake { line, what: "a form needs a list of fields in body" } }
+    if items.is_empty() { fail smallyaml.Mistake { line, what: "a form needs a list of fields in body" } }
+    if items.len() > MOST_FIELDS { fail smallyaml.Mistake { line, what: "a form can have at most $MOST_FIELDS fields" } }
+    let known: std.Set<str> = std.Set.new()
+    let asks = false
+    for i in 0..items.len() {
+        let f = read_field(items[i], i + 1, line)?
+        if !known.insert(f.id.clone()) { fail smallyaml.Mistake { line: start_of(items[i], line), what: "two fields have the id \"${f.id}\"" } }
+        if f.kind != .Markdown { asks = true }
+        out.fields.push(f)
+    }
+    if !asks { fail smallyaml.Mistake { line, what: "a form needs at least one field that is not markdown" } }
+    out
+}
+
+priv fn read_field(v: smallyaml.Value, number: u64, above: u64) -> Field fails { smallyaml.Mistake } {
+    let line = start_of(v, above)
+    let .Map(_) = v else { fail smallyaml.Mistake { line, what: "a field has keys such as type and attributes" } }
+    let kind: Kind = match text_of(v, "type", 0)? {
+        "markdown" => .Markdown, "textarea" => .TextArea, "input" => .Input, "dropdown" => .Dropdown, "checkboxes" => .Checkboxes,
+        _ => fail smallyaml.Mistake { line: std.num.max(line_of(v, "type"), line), what: "type should be markdown, textarea, input, dropdown or checkboxes" },
+    }
+    let id = text_of(v, "id", 0)?
+    for b in std.bytes.of_str(id) {
+        if !std.text.is_ascii_alnum(b) && b != '-' && b != '_' { fail smallyaml.Mistake { line: line_of(v, "id"), what: "an id has letters, digits, - and _ only" } }
+    }
+    let a = part_of(v, "attributes")?
+    let checks = part_of(v, "validations")?
+    let label = one_line(text_of(a, "label", 0)?)
+    let value = text_of(a, "value", 0)?
+    if kind == .Markdown && value.trim() == "" { fail smallyaml.Mistake { line, what: "a field of type markdown needs a value" } }
+    if kind != .Markdown && label == "" { fail smallyaml.Mistake { line, what: "a field needs a label" } }
+    let is_choice = kind == .Dropdown || kind == .Checkboxes
+    let shown = read_shown(v, Shown { in_form: true, in_content: kind != .Markdown })?
+    let render = one_line(text_of(a, "render", 0)?)
+    let regex = text_of(checks, "regex", 0)?
+    Field {
+        id: if id == "" { "field-$number" } else { id }, kind, label, description: text_of(a, "description", 0)?,
+        placeholder: text_of(a, "placeholder", 0)?, value, render: if kind == .TextArea && render != "" { .Some(render) } else { .None },
+        takes_several: kind == .Checkboxes || (kind == .Dropdown && flag_of(a, "multiple", false)?),
+        options: if is_choice { read_options(a, kind, line)? } else { [] },
+        is_required: kind != .Markdown && flag_of(checks, "required", false)?, is_number: kind == .Input && flag_of(checks, "is_number", false)?,
+        regex: if kind == .Input && regex != "" { .Some(regex) } else { .None }, shown,
+    }
+}
+
+priv fn read_options(a: smallyaml.Value, kind: Kind, above: u64) -> Vec<Choice> fails { smallyaml.Mistake } {
+    let line = std.num.max(line_of(a, "options"), above)
+    let .Some(.List(items)) = a.get("options") else { fail smallyaml.Mistake { line, what: "options should be a list" } }
+    if items.is_empty() { fail smallyaml.Mistake { line, what: "there should be at least one option" } }
+    if items.len() > MOST_OPTIONS { fail smallyaml.Mistake { line, what: "a field can have at most $MOST_OPTIONS options" } }
+    let known: std.Set<str> = std.Set.new()
+    let out: Vec<Choice> = []
+    for i in items {
+        let here = start_of(i, line)
+        let both = Shown { in_form: true, in_content: true }
+        let c = if kind == .Dropdown {
+            Choice { label: one_line(i.as_text() ?? fail smallyaml.Mistake { line: here, what: "an option of a dropdown should be text" }), is_required: false, shown: both }
+        } else {
+            let .Map(_) = i else { fail smallyaml.Mistake { line: here, what: "an option of checkboxes needs a label" } }
+            Choice { label: one_line(text_of(i, "label", 0)?), is_required: flag_of(i, "required", false)?, shown: read_shown(i, both)? }
+        }
+        if c.label == "" { fail smallyaml.Mistake { line: here, what: "an option needs a label" } }
+        if !known.insert(c.label.clone()) { fail smallyaml.Mistake { line: here, what: "two options are the same: \"${c.label}\"" } }
+        out.push(c)
+    }
+    out
+}
+
+priv fn read_shown(v: smallyaml.Value, usual: Shown) -> Shown fails { smallyaml.Mistake } {
+    let found = v.get("visible") ?? return usual
+    if found.is_null() { return usual }
+    let wrong = smallyaml.Mistake { line: line_of(v, "visible"), what: "visible should be a list of form and content" }
+    let out = Shown { in_form: false, in_content: false }
+    for i in found.as_list() ?? fail wrong {
+        match i.as_text() ?? "" { "form" => { out.in_form = true }, "content" => { out.in_content = true }, _ => fail wrong }
+    }
+    out
+}
+
+// The configuration
+
+priv fn read_config(text: str) -> Config fails { smallyaml.Mistake } {
+    let v = smallyaml.parse(text)?
+    if v.is_null() { return usual() }
+    let .Map(_) = v else { fail smallyaml.Mistake { line: 1, what: "there should be keys such as blank_issues_enabled" } }
+    let out = Config { allows_blank: flag_of(v, "blank_issues_enabled", true)?, links: [] }
+    let found = v.get("contact_links") ?? return out
+    if found.is_null() { return out }
+    let line = line_of(v, "contact_links")
+    let items = found.as_list() ?? fail smallyaml.Mistake { line, what: "contact_links should be a list" }
+    if items.len() > MOST_LINKS { fail smallyaml.Mistake { line, what: "there can be at most $MOST_LINKS links" } }
+    for i in items {
+        let here = start_of(i, line)
+        let one = Link { name: one_line(text_of(i, "name", 0)?), url: text_of(i, "url", 0)?.trim().clone(), about: one_line(text_of(i, "about", 0)?) }
+        if one.name == "" || one.url == "" || one.about == "" { fail smallyaml.Mistake { line: here, what: "a link needs name, url and about" } }
+        if !is_address(one.url) { fail smallyaml.Mistake { line: std.num.max(line_of(i, "url"), here), what: "url should begin with https://, http:// or mailto:" } }
+        out.links.push(one)
+    }
+    out
+}
+
+/// It becomes a link in our page, so `javascript:` and the like cannot be one.
+priv fn is_address(url: str) -> bool {
+    let small = std.text.ascii_lower_str(url)
+    if !small.starts_with("https://") && !small.starts_with("http://") && !small.starts_with("mailto:") { return false }
+    for b in std.bytes.of_str(url) { if b <= ' ' || b == 127 { return false } }
+    true
+}
+
+// Values
+
+/// Text, or nothing if the key is missing.
+priv fn text_of(v: smallyaml.Value, key: str, before: u64) -> str fails { smallyaml.Mistake } {
+    let found = v.get(key) ?? return ""
+    if found.is_null() { return "" }
+    found.as_text() ?? fail smallyaml.Mistake { line: line_of(v, key) + before, what: "$key should be text" }
+}
+
+priv fn flag_of(v: smallyaml.Value, key: str, usual: bool) -> bool fails { smallyaml.Mistake } {
+    let found = v.get(key) ?? return usual
+    if found.is_null() { return usual }
+    found.as_bool() ?? fail smallyaml.Mistake { line: line_of(v, key), what: "$key should be true or false" }
+}
+
+priv fn part_of(v: smallyaml.Value, key: str) -> smallyaml.Value fails { smallyaml.Mistake } {
+    let found = v.get(key) ?? return .Null
+    if found is .Map(_) || found.is_null() { return found }
+    fail smallyaml.Mistake { line: line_of(v, key), what: "$key should have keys below it" }
+}
+
+/// Where a key is, or 1.
+priv fn line_of(v: smallyaml.Value, key: str) -> u64 {
+    if v is .Map(entries) { for e in entries { if e.key == key { return e.line } } }
+    1
+}
+
+/// Where a map begins, or `above` for anything else.
+priv fn start_of(v: smallyaml.Value, above: u64) -> u64 {
+    if v is .Map(entries) && !entries.is_empty() { entries[0].line } else { above }
+}
+
+/// Without line feeds, which would end a heading or an item in Markdown.
+priv fn one_line_as_is(text: str) -> str { text.replace("\r", " ").replace("\n", " ") }
+priv fn one_line(text: str) -> str { one_line_as_is(text).trim().clone() }

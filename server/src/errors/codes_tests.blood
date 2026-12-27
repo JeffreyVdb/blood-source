@@ -31,6 +31,9 @@ priv fn samples() -> Vec<Code> {
         // Reviews
         .NotInDiff, .NoLineComments, .NotOfMerge, .OwnWork, .MergeClosed, .MergeLocked, .ReviewSubmitted, .ReviewStays,
         .ReviewEmpty, .BadVerdict, .NoVerdict, .BadReviewer, .AuthorReviews, .NoTeamReviewers, .CommentEmpty, .BadReaction,
+        // The board, references and templates
+        .BadColor, .CardsNeedColumn, .LastColumn, .OneBoard, .NoProjectWorkflows,
+        .AnswerMissing { question: 2 }, .AnswerNotNumber { question: 2 }, .AnswerNotOffered { question: 2 },
     ]
     // Forks
     for code in [Code.ForkStaysPrivate, .AlreadyForked, .OwnFork, .DiskFull, .NotAFork, .ForkDiverged, .OriginalPrivate] { all.push(code.clone()) }
@@ -44,12 +47,12 @@ priv fn samples() -> Vec<Code> {
     for field in [Needed.Content, .Files, .Sha] { all.push(.Missing { field }) }
     for with in [Work.Anything, .Requests, .Pushes] { all.push(.Busy { with }) }
     for by in [Taken.Name, .Repository] { all.push(.NameTaken { by }) }
-    for what in [Text.FullName, .Description, .Location, .KeyTitle, .TokenName] { all.push(.BadText { what, most: 100 }) }
+    for what in [Text.FullName, .Description, .Location, .KeyTitle, .TokenName, .ColumnName] { all.push(.BadText { what, most: 100 }) }
     for field in [Text.Description, .Website, .LineComment, .Review] { all.push(.LongText { field, most: 255 }) }
     for of in [Owner.Account, .Repository] { all.push(.BadWebsite { of }) }
-    for what in [Things.Agents, .EmailAddresses, .ReviewComments] { all.push(.TooMany { what, most: 50 }) }
+    for what in [Things.Agents, .EmailAddresses, .ReviewComments, .BoardColumns] { all.push(.TooMany { what, most: 50 }) }
     for what in [Feature.Issues, .Wiki, .MergeRequests, .Projects, .Releases, .Packages, .Actions, .Templates] { all.push(.NotYet { what }) }
-    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review] { all.push(.Outdated { what }) }
+    for what in [Changed.Ref, .Branch, .File, .LineComment, .Review, .Board] { all.push(.Outdated { what }) }
     for of in [IdAt.Object, .Target, .Sha, .Commit, .Head, .Base, .Blob] { all.push(.BadId { of }) }
     for (area, _) in bs.tokens.areas() {
         for write in [false, true] { all.push(.TokenScope { needs: bs.access.Scope { area, write } }) }

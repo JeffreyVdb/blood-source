@@ -1,0 +1,159 @@
+/// What the files say, and what answers become. Finding them in a repository is tested in tests/templates.
+namespace bs.templates
+
+priv fn same(got: str, want: str) needs { std.test.Asserts } { if got != want { std.test.fail_msg("got  $got\nwant $want") } }
+
+priv fn mistake(file: str, text: str) -> str {
+    match try read_template(file, text) { .Ok(t) => "read as ${t.name}", .Err(e) => "${e.line}: ${e.what}" }
+}
+
+priv fn config_mistake(text: str) -> str {
+    match try read_config(text) { .Ok(_) => "read", .Err(e) => "${e.line}: ${e.what}" }
+}
+
+test "a template in Markdown" {
+    let t = read_template(".forgejo/issue_template/a.md", "---\r\nname: 'Bug'\r\nabout: Something broke\r\ntitle: '[BUG] '\r\nref: main\r\nlabels:\r\n  - bug\r\n  - 'help needed'\r\n---\r\n\r\n## What\r\n")?
+    assert t.name == "Bug" && t.about == "Something broke" && t.title == "[BUG] " && t.ref == "main" && t.labels == ["bug", "help needed"] && t.content == "## What\r\n" && t.fields.is_empty()
+    // Without a front, everything is content.
+    for text in ["# Hello\n", "---\nname: x\n", "---\njust text\n---\nmore", " ---\nname: x\n---\n", ""] {
+        let t = read_template("docs/issue_template.md", text)?
+        assert t.name == "issue_template.md" && t.content == text && t.labels.is_empty()
+    }
+    assert read_template("a.md", "---\nlabels: bug, , help needed\n---\n")?.labels == ["bug", "help needed"]
+    assert read_template("a.md", "---\n---\ntext")?.content == "text"
+    assert read_template("a.md", "---\nname: |\n  two\n  lines\n---\n")?.name == "two lines"
+    same(mistake("a.md", "---\nname: x\nlabels: {a: b}\n---\n"), "3: labels should be a list of names")
+    same(mistake("a.md", "---\nname: [x]\n---\n"), "2: name should be text")
+    same(mistake("a.md", "---\nname: x\nname: y\n---\n"), "3: the key \"name\" is there twice")
+    assert mistake("a.md", "---\n- x\n---\n").starts_with("2: ")
+}
+
+priv const FORM: str = "name: Bug
+description: File a bug
+title: '[Bug]: '
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks!
+  - type: markdown
+    attributes:
+      value: Made with a **form**.
+    visible: [content]
+  - type: input
+    id: contact
+    attributes:
+      label: Contact
+      placeholder: ada@example.org
+    validations:
+      is_number: false
+      regex: '[a-z]+'
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      render: shell
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Browsers
+      multiple: true
+      options:
+        - Firefox
+        - 1.0
+  - type: checkboxes
+    attributes:
+      label: Terms
+      options:
+        - label: I agree
+          required: true
+        - label: I have read it
+          visible: [form]
+        - label: To do
+          visible: [content]
+  - type: input
+    id: count
+    attributes:
+      label: How many
+    validations: {is_number: true}
+"
+
+test "a form" {
+    let t = read_template("x/bug.yaml", FORM)?
+    assert t.name == "Bug" && t.about == "File a bug" && t.title == "[Bug]: " && t.content == ""
+    same(std.text.join([f.id.clone() for f in t.fields], " "), "field-1 field-2 contact logs where field-6 count")
+    let (text, more, contact, logs) = (t.fields[0].clone(), t.fields[1].clone(), t.fields[2].clone(), t.fields[3].clone())
+    assert text.shown == Shown { in_form: true, in_content: false } && more.shown == Shown { in_form: false, in_content: true }
+    assert contact.regex == .Some("[a-z]+") && !contact.is_required && logs.render == .Some("shell") && logs.is_required
+    assert t.fields[4].takes_several && t.fields[4].options[1].label == "1.0" && t.fields[6].is_number
+    let terms = t.fields[5].clone()
+    assert terms.options[0].is_required && !terms.options[1].shown.in_content && !terms.options[2].shown.in_form
+}
+
+test "what is wrong with a form, and where" {
+    let field = "name: x\nbody:\n  - type: input\n    attributes:\n      label: A\n"
+    for (text, want) in [
+        ("", "1: a form has"), ("name: x\n", "1: a form needs a list"), ("name: x\nbody: []", "2: a form needs a list"), ("name: x\nbody: text", "2: a form needs"),
+        ("name: x\nbody:\n  - type: markdown\n    attributes: {value: a}", "2: a form needs at least one field"), ("body:\n  - text", "1: a field has keys"),
+        ("body:\n  - id: a\n    type: video\n", "3: type should be"), ("body:\n  - type: input\n    attributes: {}\n", "2: a field needs a label"),
+        ("body:\n  - type: markdown\n", "2: a field of type markdown"), ("body:\n  - type: input\n    id: a b\n", "3: an id has"),
+        ("body:\n  - type: input\n    attributes: text", "3: attributes should have"), ("$field    validations: {required: maybe}", "6: required should be"),
+        ("$field    visible: form", "6: visible should be"), ("$field    visible: [here]", "6: visible should be"),
+        ("${field}    id: a\n  - type: input\n    id: a\n    attributes:\n      label: B\n", "7: two fields have the id"),
+        ("body:\n  - type: dropdown\n    attributes:\n      label: A\n", "2: options should be"), ("body:\n  - type: dropdown\n    attributes:\n      label: A\n      options: []\n", "5: there should be at least"),
+        ("body:\n  - type: dropdown\n    attributes:\n      label: A\n      options: [a, b, a]\n", "5: two options are the same"),
+        ("body:\n  - type: dropdown\n    attributes:\n      label: A\n      options: [{a: b}]\n", "5: an option of a dropdown"),
+        ("body:\n  - type: checkboxes\n    attributes:\n      label: A\n      options:\n        - required: true\n", "6: an option needs a label"),
+        ("body:\n  - type: checkboxes\n    attributes:\n      label: A\n      options:\n        - a\n", "5: an option of checkboxes"),
+        ("name: x\nbody: &a\n", "2: anchors"),
+    ] {
+        let got = mistake("x.yml", text)
+        assert !got.starts_with("read")
+        if !got.starts_with(want) { std.test.fail_msg("$text\ngot  $got\nwant $want") }
+    }
+}
+
+test "the configuration" {
+    let c = read_config("blank_issues_enabled: false\ncontact_links:\n  - name: Chat\n    url: https://chat.example/a?b=c\n    about: Ask here\n")?
+    assert !c.allows_blank && c.links == [Link { name: "Chat", url: "https://chat.example/a?b=c", about: "Ask here" }]
+    assert read_config("")?.allows_blank && read_config("contact_links:\n")?.links.is_empty()
+    let link = "contact_links:\n  - name: a\n    about: b\n    url: "
+    for (text, want) in [
+        ("- a", "1: "), ("blank_issues_enabled: 3", "1: blank_issues_enabled should be"), ("a: 1\ncontact_links: x", "2: contact_links should be"),
+        ("contact_links:\n  - name: a\n    url: https://x.example\n", "2: a link needs"), ("${link}javascript:alert(1)", "4: url should begin"), ("$link\"https://a b\"", "4: url should"),
+        ("$link\"java\\nscript:x\"", "4: url should"), ("${link}HTTPS://x.example", "read"), ("${link}mailto:ada@example.org", "read"), ("$link//x.example", "4: url"),
+    ] {
+        let got = config_mistake(text)
+        if !got.starts_with(want) { std.test.fail_msg("$text\ngot  $got\nwant $want") }
+    }
+}
+
+priv fn answers(contact: str, logs: str, picked: Vec<str>, terms: Vec<str>, count: str) -> Vec<Answer> {
+    [Answer { id: "contact", values: [contact.clone()] }, Answer { id: "logs", values: [logs.clone()] }, Answer { id: "where", values: picked.clone() },
+        Answer { id: "field-6", values: terms.clone() }, Answer { id: "count", values: [count.clone()] }, Answer { id: "unknown", values: ["x"] }]
+}
+
+test "answers become Markdown" {
+    let fields = read_template("x.yaml", FORM)?.fields
+    let text = filled(fields, answers("ada\n# x", "\n  one\r\n```\n````sh\ntwo\n\n", ["1.0", "Firefox"], ["I agree", "I have read it"], "-1.5e3"))?
+    let want = "Made with a **form**.\n\n### Contact\n\nada # x\n\n### Logs\n\n`````shell\n  one\n```\n````sh\ntwo\n`````\n\n### Browsers\n\nFirefox, 1.0\n\n### Terms\n\n- [x] I agree\n- [ ] To do\n\n### How many\n\n-1.5e3"
+    same(text, want)
+    // What nobody had to answer.
+    let text = filled(fields, [Answer { id: "logs", values: ["x"] }, Answer { id: "field-6", values: ["I agree"] }])?
+    same(text, "Made with a **form**.\n\n### Contact\n\n_No response_\n\n### Logs\n\n```shell\nx\n```\n\n### Browsers\n\n_No response_\n\n### Terms\n\n- [x] I agree\n- [ ] To do\n\n### How many\n\n_No response_")
+    let ok: Vec<str> = ["I agree"]
+    for (a, want) in [
+        (answers("", " \n", [], ok, ""), bs.errors.Code.AnswerMissing { question: 2 }), (answers("", "x", [], [], ""), .AnswerMissing { question: 4 }),
+        (answers("", "x", ["Safari"], ok, ""), .AnswerNotOffered { question: 3 }), (answers("", "x", ["1.0", "1.0"], ok, ""), .AnswerNotOffered { question: 3 }),
+        (answers("", "x", [], ["I agree", "To do"], ""), .AnswerNotOffered { question: 4 }), (answers("", "x", [], ok, "many"), .AnswerNotNumber { question: 5 }),
+    ] { assert (try filled(fields, a)).err() == .Some(bs.work.Failure.Bad(want.clone())) }
+    assert (try filled(fields, [Answer { id: "logs", values: ["a", "b"] }])).err() == .Some(bs.work.Failure.Bad(.AnswerNotOffered { question: 2 }))
+}
+
+test "numbers" {
+    for text in ["0", "-1", "+1", "1.5", ".5", "1e9", "1E-9", "007"] { assert is_number(text) }
+    for text in ["", "-", ".", "1.", "e1", "1e", "1e+", "0x1", "1 2", "1,5", "--1", "NaN", "١"] { assert !is_number(text) }
+}

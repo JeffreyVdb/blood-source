@@ -150,6 +150,9 @@ What is asked for and does not exist here is refused with 422 rather than ignore
 | Licences | Forgejo's API description (Codeberg, 17.0.0) has no field for the licences of a repository. Ours are at `/api/blood-source/v1/repos/{owner}/{repo}/licences?ref=`: identifiers of SPDX, what each permits, requires and excludes, and the files |
 | `/{owner}/{repo}/raw`, `media` and `archive` on the web | Forgejo's addresses: `raw/{branch,tag,commit}/{ref}/{path}`, `archive/{ref}.zip` and `.tar.gz`. Images have their real type if their first bytes prove it, SVG is sandboxed. `raw/blob/{id}` is not there |
 | `raw`, `media`, `archive` in the API | Text is sent as `text/plain` and the rest as `application/octet-stream`, never as what the name of the file says, with `nosniff` and a sandbox. `media` is the same as `raw`: there is no LFS yet. A symbolic link is sent as the text it is |
+| Issue templates | `issue_templates`, `issue_config` and `issue_config/validate`. Files are looked for in `.forgejo`, `.gitea`, `.github`, `docs` and the top, and the first of these with issue templates counts. The same goes for the configuration and for the template of merge requests. At most 50 files of 64 KiB. `content` is empty for a form, `file_name` is the whole path, and a field without an `id` gets one, such as `field-3`. YAML has no anchors, aliases and tags here. `url` in `contact_links` has to be `https`, `http` or `mailto` |
+| Checking a configuration | Whether it is `valid` is told to everybody who may read the repository, and the mistake to those who may write |
+| `projects` (Gitea has them, Forgejo has no API for them) | Each repository has exactly one project, called "Board", with the id of the repository. It is the board of the web interface. Its columns and cards can be read and changed. Creating, renaming, closing and deleting a project, and workflows, are refused with 409. The default column is the first one, so making another one the default moves it to the front. A column with cards is only deleted with `?to=` and the id of the column that gets them. Accounts and organisations have no projects: their lists are empty |
 | Names that are not UTF-8 | In JSON with U+FFFD for each wrong byte. The addresses in the answer have the real bytes (`caf%E9.txt`) and work |
 | Commits that no branch leads to | Can be read by their id by whoever may read the repository, as long as Git has them |
 
@@ -167,6 +170,11 @@ What Forgejo has no address for is under `/api/blood-source/v1`:
 | `accounts/{username}/activity?day=YYYY-MM-DD` | The repositories of one day |
 | `repos/{owner}/{repo}/last-commits?ref=&path=` | The commit that last changed each entry of a directory. An entry whose name is not UTF-8 has a `link` with its bytes, as an address has them. `complete` is false if 10 seconds were not enough |
 | `repos/{owner}/{repo}/blame?ref=&path=&first=&lines=` | Which commit each range of lines comes from, at most 5000 lines, with the same `complete` |
+| `repos/{owner}/{repo}/board`, `board/unplaced`, `board/columns`, `board/columns/{column}`, `board/columns/{column}/cards`, `board/cards/{number}` | The board: `server/src/web/board.blood` says what each takes and answers |
+| `repos/{owner}/{repo}/issues/{number}/mentions` | The issues, merge requests and commits that speak of an issue, as far as whoever asks may read them |
+| `repos/{owner}/{repo}/rendered` | `POST {"text"}` answers `{"html"}`, as the text would look in an issue |
+| `repos/{owner}/{repo}/templates` | Templates, forms, links and labels for the page of a new issue, and `broken` with file, line and mistake for those who may write |
+| `repos/{owner}/{repo}/templates/filled` | `POST {"file", "answers": [{"id", "values"}]}` answers `{"body"}`, the text of the issue in Markdown |
 | `invitations`, `invitations/{id}` | For administrators: list, create, revoke. The code is shown once |
 
 ### Reviews: what is the same, and what differs from Forgejo and Gitea

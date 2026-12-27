@@ -39,7 +39,8 @@ priv fn settle_village(db: bs.store.Handle, data: str) -> Village needs { Machin
     Village { town: t, dave, erin, narrow }
 }
 
-/// A repository of Bob with one file, a branch and a tag with slashes in their names, and Dave and Erin.
+/// A repository of Bob with one file, a branch and a tag with slashes in their names, Dave and Erin, and an
+/// issue that is on the board.
 priv fn furnish(t: Town, name: str, is_private: bool) needs { Machine } fails { http.RouteConflict } {
     let _ = expect(t, t.bob, "POST", "/api/v1/user/repos", "{\"name\":\"$name\",\"private\":$is_private}", 201)?
     let one = "/api/v1/repos/bob/$name"
@@ -48,6 +49,13 @@ priv fn furnish(t: Town, name: str, is_private: bool) needs { Machine } fails { 
     let _ = expect(t, t.bob, "POST", "$one/tags", r#"{"tag_name":"rel/1"}"#, 201)?
     let _ = expect(t, t.bob, "PUT", "$one/collaborators/dave", r#"{"permission":"read"}"#, 204)?
     let _ = expect(t, t.bob, "PUT", "$one/collaborators/erin", r#"{"permission":"write"}"#, 204)?
+    provide { bs.store.Database(t.db) } {
+        let id = std.num.parse_i64(field(expect(t, t.bob, "GET", one, "", 200)?, "id")) ?? 0
+        let author = std.num.parse_i64(field(expect(t, t.bob, "GET", "/api/v1/user", "", 200)?, "id")) ?? 0
+        assert (try bs.work.run(sql"INSERT INTO issues (repository_id, number, title, body, author_id, created_at, updated_at) VALUES ($id, 1, 'One', '', $author, 1, 1)")).is_ok()
+        assert (try bs.work.run(sql"INSERT INTO issue_numbers (repository_id, last) VALUES ($id, 1)")).is_ok()
+    }
+    let _ = expect(t, t.bob, "PUT", "/api/blood-source/v1/repos/bob/$name/board/cards/1", r#"{"column":-1}"#, 200)?
 }
 
 /// Of `one\n`, which is the file in each of them.
@@ -189,6 +197,46 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
         ("GET /sync_fork/{branch}", 400, 400, 400, 400),
         ("POST /sync_fork/{branch}", 401, 403, 400, 400),
         ("POST /merge-upstream", 401, 403, 400, 400),
+        // The board, references and templates.
+        ("GET /board", 200, 200, 200, 200),
+        ("GET /board/unplaced", 200, 200, 200, 200),
+        ("GET /board/columns/{column}/cards", 200, 200, 200, 200),
+        ("POST /board/columns", 401, 403, 201, 201),
+        ("PUT /board/columns", 401, 403, 200, 200),
+        ("PATCH /board/columns/{column}", 401, 403, 200, 200),
+        ("DELETE /board/columns/{column}", 401, 403, 204, 204),
+        ("PUT /board/cards/{number}", 401, 403, 200, 200),
+        ("DELETE /board/cards/{number}", 401, 403, 204, 204),
+        ("GET /issues/{number}/mentions", 200, 200, 200, 200),
+        ("POST /rendered", 401, 200, 200, 200),
+        ("GET /templates", 200, 200, 200, 200),
+        // The file is no form. What it answers with one is in tests/templates/run.py.
+        ("POST /templates/filled", 401, 404, 404, 404),
+        ("GET /issue_templates", 200, 200, 200, 200),
+        ("GET /issue_config", 200, 200, 200, 200),
+        ("GET /issue_config/validate", 200, 200, 200, 200),
+        // The same board, as Gitea's projects.
+        ("GET /projects", 200, 200, 200, 200),
+        ("POST /projects", 401, 403, 409, 409),
+        ("GET /projects/{id}", 200, 200, 200, 200),
+        ("PATCH /projects/{id}", 401, 403, 409, 409),
+        ("DELETE /projects/{id}", 401, 403, 409, 409),
+        ("GET /projects/{id}/columns", 200, 200, 200, 200),
+        ("POST /projects/{id}/columns", 401, 403, 201, 201),
+        ("POST /projects/{id}/columns/move", 401, 403, 204, 204),
+        ("GET /projects/{id}/columns/{column_id}", 200, 200, 200, 200),
+        ("PATCH /projects/{id}/columns/{column_id}", 401, 403, 200, 200),
+        ("DELETE /projects/{id}/columns/{column_id}", 401, 403, 204, 204),
+        ("POST /projects/{id}/columns/{column_id}/default", 401, 403, 204, 204),
+        ("GET /projects/{id}/columns/{column_id}/issues", 200, 200, 200, 200),
+        ("POST /projects/{id}/columns/{column_id}/issues/{issue_id}", 401, 403, 201, 201),
+        ("DELETE /projects/{id}/columns/{column_id}/issues/{issue_id}", 401, 403, 204, 204),
+        ("POST /projects/{id}/issues/{issue_id}/move", 401, 403, 204, 204),
+        ("GET /projects/{id}/workflows", 200, 200, 200, 200),
+        ("POST /projects/{id}/workflows", 401, 403, 409, 409),
+        ("GET /projects/{id}/workflows/{workflow_id}", 404, 404, 404, 404),
+        ("PATCH /projects/{id}/workflows/{workflow_id}", 401, 403, 409, 409),
+        ("DELETE /projects/{id}/workflows/{workflow_id}", 401, 403, 409, 409),
 
         // Pages of the interface.
         ("PAGE ", 200, 200, 200, 200),
@@ -209,7 +257,8 @@ priv fn repository_decisions() -> Vec<(str, u16, u16, u16, u16)> {
 
 /// Every field that any of them needs.
 priv const REPOSITORY_BODY: str = r#"{"description":"x","new_owner":"acme","permission":"read","new_branch_name":"more","name":"newer","tag_name":"v2","content":"dHdvCg==",
-    "sha":"5626abf0f72e58d7a153368ba57db4c673c0e171","files":[{"operation":"create","path":"n","content":""}]}"#
+    "sha":"5626abf0f72e58d7a153368ba57db4c673c0e171","files":[{"operation":"create","path":"n","content":""}],
+    "title":"Board","order":[-3,-2,-1],"column":-1,"column_ids":[-3,-2,-1],"column_id":-1,"text":"x","file":"n","answers":[]}"#
 
 /// The line of the table for `r`. An address that ends with a name with slashes has two routes and one line.
 priv fn line_of(r: Route) -> str {
@@ -227,7 +276,7 @@ priv fn is_about_repository(r: Route) -> bool {
 }
 
 /// The address of `r` in the repository `bob/$name`.
-priv fn address_in(name: str, r: Route) -> str {
+priv fn address_in(t: Town, name: str, r: Route) -> str needs { csqlite.Sys, std.test.Asserts } {
     let last = r.path.split("/")[r.path.split("/").len() - 1].clone()
     let value: str = match last {
         "{branch}" | "*branch" => "side/x",
@@ -249,7 +298,28 @@ priv fn address_in(name: str, r: Route) -> str {
     let written = if last.starts_with("{") { value.replace("/", "%2F") } else { value }
     let path = "${r.path[0..r.path.len() - last.len()]}$written".replace("{owner}", "bob").replace("{repo}", name).replace("{collaborator}", "dave").replace("{kind}", "branch")
         .replace("{index}", "7").replace("/{id}", "/1000000000001").replace("{ref}", "side%2Fx")
+    // The board. The numbers below 0 are the columns that every board begins with.
+    let (its_id, issue) = ids_in(t, name)
+    let column = if r.path.contains("/issues/") { "-1" } else { "-2" }
+    path = path.replace("{column_id}", column).replace("{column}", column).replace("{number}", "1").replace("{issue_id}", "$issue").replace("{workflow_id}", "1")
+    if r.path.contains("/projects/") { path = path.replace("/projects/$FILE", "/projects/$its_id").replace("/projects/1000000000001", "/projects/$its_id").replace("{id}", "$its_id") }
     if last == "blobs" { "$path?shas=$FILE" } else if last == "blame" { "$path?path=dir/a.txt" } else { path }
+}
+
+@derive(Copy, sql.Row)
+priv struct Ids { repository: i64, issue: i64 }
+
+/// The ids of the repository `bob/$name` and of its issue, or others if there is none.
+priv fn ids_in(t: Town, name: str) -> (i64, i64) needs { csqlite.Sys, std.test.Asserts } {
+    let found = provide { bs.store.Database(t.db) } {
+        try { bs.work.first<Ids>(sql"SELECT r.id AS repository, i.id AS issue FROM repositories r JOIN issues i ON i.repository_id = r.id WHERE r.name = $name")? } catch {
+            e => {
+                std.test.fail_msg(e.code().said().message)
+                .None
+            },
+        }
+    }
+    if found is .Some(ids) { (ids.repository, ids.issue) } else { (1, 1) }
 }
 
 priv fn is_reading(r: Route) -> bool { r.method is .Get }
@@ -275,14 +345,14 @@ test "every address of a repository has a decision about everybody" {
             }
             let body = if is_reading(r) { "" } else { REPOSITORY_BODY.clone() }
             // Not one byte says that there is something.
-            let never = send(t, stranger(), method, address_in("never", r), body)?
+            let never = send(t, stranger(), method, address_in(t, "never", r), body)?
             if never.status != 404 { wrong.push("$name answers ${never.status} for a repository that does not exist") }
             for (whose, who) in [("a stranger", stranger()), ("Carol", t.carol.clone()), ("a token for another repository", v.narrow.clone()), ("the agent", t.bot.clone())] {
-                let got = send(t, who, method, address_in("vault", r), body)?
+                let got = send(t, who, method, address_in(t, "vault", r), body)?
                 if got.status != 404 || got.text() != never.text() { wrong.push("$name tells $whose about a private repository: ${got.status} ${got.text()}") }
             }
             // Bob without the scope for repositories. He may know that it is refused, and nothing happens.
-            let got = send(t, t.reader, method, address_in("vault", r), body)?
+            let got = send(t, t.reader, method, address_in(t, "vault", r), body)?
             if got.status != 403 { wrong.push("$name answers ${got.status} to a token without the scope: ${got.text()}") }
 
             for (whose, who, repository, want) in [
@@ -291,7 +361,7 @@ test "every address of a repository has a decision about everybody" {
             ] {
                 // What changes something is tried below, each on a repository of its own.
                 if !is_reading(r) && want < 400 { continue }
-                let got = send(t, who, method, address_in(repository, r), body)?
+                let got = send(t, who, method, address_in(t, repository, r), body)?
                 if got.status != want { wrong.push("$name answers ${got.status} to $whose, not $want: ${got.text()}") }
             }
         }
@@ -319,7 +389,7 @@ priv fn try_changes(db: bs.store.Handle, data: str, as_admin: bool, part: u64, o
         if n % of != part { continue }
         tried += 1
         furnish(t, "own-$n", true)?
-        let got = send(t, who, http.method_name(r.method), address_in("own-$n", r), REPOSITORY_BODY)?
+        let got = send(t, who, http.method_name(r.method), address_in(t, "own-$n", r), REPOSITORY_BODY)?
         if got.status != want { wrong.push("$name answers ${got.status}, not $want: ${got.text()}") }
         // What was given to `acme` or got another name would be in the way of the next one.
         if r.path.ends_with("{repo}") || r.path.ends_with("/transfer") {

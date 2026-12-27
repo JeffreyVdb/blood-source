@@ -29,6 +29,14 @@
 ///                   <a class="footnote-back" href="#user-content-fnref-1"
 ///                   aria-label="Back to reference 1">↩</a></p></li></ol></section>
 ///     plain       <pre class="plain">...</pre>, from `plain_readme`.
+///
+/// Only in what people write into the interface, from `render_linked`:
+///
+///     reference   <a class="reference" href="/ada/engine/issues/4" title="The title of the issue">#4</a>
+///     mention     <a class="mention" href="/ada" title="Ada Example">@ada</a>
+///     commit      <a class="commit" href="/ada/engine/commit/..." title="Its first line">1a2b3c4</a>
+///                 A box of a task has its number too: <input type="checkbox" disabled data-task="0" ...>
+///
 /// How it goes through the events follows Blood's own `pkg/md/render_html.blood` (MIT, Copyright (c) 2026 Anomaly).
 namespace markdown
 
@@ -69,6 +77,13 @@ priv fn pass_new(is_notes: bool) -> Pass {
 pub fn render(source: str, place: Place) -> str {
     if source.len > MOST_SOURCE { return plain_readme(source) }
     let p = page_new(source.len * 2 + 256, source.len * 8 + MOST_SOURCE)
+    read_page(mut p, place, source)
+    if p.full { return plain_readme(source) }
+    p.out.into_str_lossy()
+}
+
+/// Writes a text and the notes below it.
+priv fn read_page(mut p: Page, place: Place, source: str) {
     if split_notes(source) is .Some((text, notes, links)) {
         read_text(mut p, place, text, mut notes, false)
         if notes.order.len() > 0 {
@@ -79,8 +94,7 @@ pub fn render(source: str, place: Place) -> str {
         let none = Notes { all: [], order: [] }
         read_text(mut p, place, source, mut none, false)
     }
-    if p.full { return plain_readme(source) }
-    p.out.into_str_lossy()
+    flush(mut p)
 }
 
 /// A README that is not Markdown: its text, escaped.
@@ -239,11 +253,19 @@ priv fn end_note(mut p: Page, notes: Notes, pass: Pass) {
 priv fn put_tick(mut p: Page, mut pass: Pass) {
     let done = pass.task ?? return
     pass.task = .None
+    if p.linking.is_on {
+        let n = p.linking.boxes.len()
+        p.linking.boxes.push(done)
+        put_own(mut p, "<input type=\"checkbox\" disabled data-task=\"$n\"${if done { " checked aria-label=\"Done\"" } else { " aria-label=\"Not done\"" }}> ")
+        return
+    }
     put_own(mut p, if done { "<input type=\"checkbox\" disabled checked aria-label=\"Done\"> " } else { "<input type=\"checkbox\" disabled aria-label=\"Not done\"> " })
 }
 
 priv fn put_code(mut p: Page, info: [u8], code: [u8], notes: Notes, mut pass: Pass) {
-    if p.images > 0 || p.full || !make_room(mut p, .Pre, false) { return }
+    if p.images > 0 || p.full { return }
+    flush(mut p)
+    if !make_room(mut p, .Pre, false) { return }
     let language = highlight.language_of_fence(std.text.trim(std.text.from_utf8_lossy(info)))
     if !(language is .Plain) {
         pass.coloured += 1
@@ -329,6 +351,7 @@ priv fn put_inline(mut p: Page, place: Place, ev: md.Inline, mut notes: Notes, m
             if kind is .Www { dest.push_str("http://") }
             let shown = restored(notes, text)
             dest.push_bytes(shown.view_of())
+            if meet_address(mut p, dest.view_of(), true) { return }
             // An address in angle brackets always has a scheme, so it is never a path of the repository.
             let link = begin_link(mut p, place, dest.view_of(), .None, .None, false)
             put_text(mut p, shown.view_of())
@@ -337,6 +360,7 @@ priv fn put_inline(mut p: Page, place: Place, ev: md.Inline, mut notes: Notes, m
         .Open { tag } => pass.spans.push(begin(mut p, match tag { .Em => .Em, .Strong => .Strong, .Del => .Del }, false, b"")),
         .Close { .. } | .EndLink => end(mut p, pass.spans.pop() ?? 0),
         .Link { dest, title, .. } => {
+            let _ = if marked { let to = restored(notes, dest); meet_address(mut p, to.view_of(), false) } else { meet_address(mut p, dest, false) }
             let link = if !marked { begin_link(mut p, place, dest, title, .None, false) } else {
                 let to = restored(notes, dest)
                 if title is .Some(t) { let said = restored(notes, t); begin_link(mut p, place, to.view_of(), .Some(said.view_of()), .None, false) }

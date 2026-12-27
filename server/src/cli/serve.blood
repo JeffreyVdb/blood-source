@@ -231,6 +231,8 @@ priv fn serve_all(
         let comparing = fork { compare_all(db, config.data, comparing_ends) }
         let house = fork { maintain_until_halted(db, bs.store.Layout.new(config.data)) }
         let counter = fork { count_until_halted(db, bs.store.Layout.new(config.data)) }
+        // Reads which commits speak of which issues.
+        let reader = fork { refer_until_halted(db, bs.store.Layout.new(config.data), config.public_url ?? "") }
         let served = provide { bs.web.Site(db, setup) } { try httpd.serve(move listener, stopper, limits) }
         stopper.stop()
         stop.cancel()
@@ -245,6 +247,7 @@ priv fn serve_all(
         std.tasks.Task.join_ok(move link)
         std.tasks.Task.join_ok(move house)
         std.tasks.Task.join_ok(move counter)
+        std.tasks.Task.join_ok(move reader)
         served
     }
     bs.link.end(move entry)
@@ -317,12 +320,18 @@ priv fn count_until_halted(db: bs.store.Handle, l: bs.store.Layout) needs {
     provide { bs.store.Database(db) } { bs.activity.follow_repositories(l) }
 }
 
+priv fn refer_until_halted(db: bs.store.Handle, l: bs.store.Layout, site: str) needs {
+    csqlite.Sys, std.sys.Clock, std.Log, bs.vcs.VersionControl, bs.vcs.Engine,
+} {
+    provide { bs.store.Database(db) } { bs.references.follow_pushes(l, site) }
+}
+
 /// The socket for sshd, if there is to be one. Before the store, as the port, so that a mistake in the
 /// settings does not update the database.
 priv fn open_ssh(config: bs.config.Config) -> Vec<bs.link.Door> needs { Machine } fails { Problem } {
     let doors = Vec.new_linear<bs.link.Door>()
-    // One for maintenance, and one that counts commits.
-    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 2
+    // One for maintenance, one that counts commits, and one that reads what they speak of.
+    let need = config.http.workers + bs.link.threads(config.ssh.sessions, config.ssh.socket is .Some(_)) + 3
     let most = std.tasks.Tasks.carrier_limit()
     if need > most {
         close_doors(move doors)
